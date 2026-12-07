@@ -19,6 +19,9 @@ pub(super) struct Flow<'a> {
     pub(super) bidi: bool,
     pub(super) list: Option<i64>,
     pub(super) note: bool,
+    /// Inside a `BlockQuote` container (used in native mode to preserve
+    /// code-block-in-quote nesting on DOCX round-trips).
+    pub(super) quoted: bool,
     /// Inside a table cell, Pandoc gives each `Plain` block the `Compact` style.
     pub(super) compact: bool,
     /// The bibliography attributes in effect for this paragraph.
@@ -87,8 +90,14 @@ impl Renderer<'_> {
             Block::CodeBlock(b) => {
                 let (attr, code) = &**b;
                 let bookmark = self.block_bookmark(out, &attr.id);
-                self.styles.source_code();
-                self.open_paragraph(out, flow, Some("SourceCode"));
+                let style = if self.native && flow.quoted {
+                    self.styles.block_quote_source_code();
+                    "BlockQuoteSourceCode"
+                } else {
+                    self.styles.source_code();
+                    "SourceCode"
+                };
+                self.open_paragraph(out, flow, Some(style));
                 let run = flow.run;
                 self.tracked(out, |this, out| this.code(out, attr, code, run))?;
                 out.raw("</w:p>");
@@ -131,6 +140,7 @@ impl Renderer<'_> {
                     blocks,
                     Flow {
                         style: Some("BlockText"),
+                        quoted: true,
                         ..*flow
                     },
                     depth + 1,
@@ -466,6 +476,7 @@ impl Renderer<'_> {
             let mut item_flow = Flow {
                 level: flow.level + 1,
                 list: Some(id),
+                quoted: false,
                 ..flow
             };
             for (index, (change, block)) in self.item_blocks(item).into_iter().enumerate() {

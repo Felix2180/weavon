@@ -520,6 +520,10 @@ fn render_storage_element(el: &XmlElement, depth: usize, out: &mut String) {
                     "</a>",
                 ],
             );
+        } else if local == "user"
+            && let Some(ident) = user_mention_ident(el)
+        {
+            push_user_mention(out, ident);
         }
         return;
     }
@@ -552,7 +556,16 @@ fn render_storage_element(el: &XmlElement, depth: usize, out: &mut String) {
         return;
     }
     out.push('>');
-    render_storage_children(&el.children, depth + 1, out);
+    if lower == "time"
+        && xml_text_content(el).trim().is_empty()
+        && let Some(dt) = xml_attr(el, "datetime")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        out.push_str(&escape_html_text(dt));
+    } else {
+        render_storage_children(&el.children, depth + 1, out);
+    }
     out.push_str("</");
     out.push_str(&lower);
     out.push('>');
@@ -703,12 +716,29 @@ fn render_ac_task(task: &XmlElement, depth: usize, out: &mut String) {
     out.push_str("</li>");
 }
 
+fn user_mention_ident(el: &XmlElement) -> Option<&str> {
+    xml_attr(el, "username")
+        .or_else(|| xml_attr(el, "userkey"))
+        .or_else(|| xml_attr(el, "account-id"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn push_user_mention(out: &mut String, ident: &str) {
+    if !ident.starts_with('@') {
+        out.push('@');
+    }
+    out.push_str(&escape_html_text(ident));
+}
+
 fn render_ac_link(el: &XmlElement, depth: usize, out: &mut String) {
     let anchor = xml_attr(el, "anchor");
     let mut href = String::new();
     let mut default_label = String::new();
     let mut custom_plain: Option<String> = None;
     let mut custom_rich: Option<&XmlElement> = None;
+    let mut is_user_mention = false;
+    let mut user_ident: Option<String> = None;
 
     for child in &el.children {
         if let XmlNode::Element(ch) = child {
@@ -733,6 +763,12 @@ fn render_ac_link(el: &XmlElement, depth: usize, out: &mut String) {
                         default_label = val.to_owned();
                     }
                 }
+                "user" => {
+                    is_user_mention = true;
+                    if let Some(ident) = user_mention_ident(ch) {
+                        user_ident = Some(ident.to_owned());
+                    }
+                }
                 "plain-text-link-body" => {
                     let txt = xml_text_content(ch);
                     if !txt.trim().is_empty() {
@@ -743,6 +779,17 @@ fn render_ac_link(el: &XmlElement, depth: usize, out: &mut String) {
                 _ => {}
             }
         }
+    }
+
+    if is_user_mention && href.is_empty() && anchor.is_none_or(str::is_empty) {
+        if let Some(rich) = custom_rich {
+            render_storage_children(&rich.children, depth + 1, out);
+        } else if let Some(plain) = custom_plain {
+            out.push_str(&escape_html_text(&plain));
+        } else if let Some(ident) = user_ident {
+            push_user_mention(out, &ident);
+        }
+        return;
     }
 
     if let Some(anc) = anchor.filter(|a| !a.is_empty()) {
@@ -1353,6 +1400,23 @@ fn rewrite_confluence_html(input: &str) -> RewrittenConfluenceHtml {
                     continue;
                 }
 
+                // Preserve Confluence `<time datetime="..."></time>` date lozenges when empty.
+                if lower == "time"
+                    && let Some(dt) = find_attr(attrs, "datetime")
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    && is_empty_element_next(&tokens, i, "time")
+                {
+                    let cleaned = clean_confluence_html_attrs(attrs);
+                    render_open(name, &cleaned, &mut out);
+                    out.push_str(&escape_html_text(dt));
+                    if stack.len() < 512 {
+                        stack.push(Frame::Normal(lower));
+                    }
+                    i += 1;
+                    continue;
+                }
+
                 // Pass through with cleaned Confluence table/style noise removed.
                 let cleaned = clean_confluence_html_attrs(attrs);
                 render_open(name, &cleaned, &mut out);
@@ -1578,4 +1642,92 @@ fn parse_confluence_page_metadata(text: &str) -> (Option<String>, Option<String>
         .map(str::to_owned);
 
     (author, date)
+}
+
+fn is_empty_element_next(tokens: &BorrowedTokens<'_>, start: usize, tag_lower: &str) -> bool {
+    let mut i = start + 1;
+    while let Some(tok) = tokens.tokens.get(i) {
+        match &tok.kind {
+            BorrowedTokenKind::Text(t) if t.trim().is_empty() => i += 1,
+            BorrowedTokenKind::Close(n) if n.eq_ignore_ascii_case(tag_lower) => return true,
+            _ => return false,
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use weavon_core::CompatMode;
+
+    fn collect_links(doc: &Pandoc) -> Vec<String> {
+        let mut urls = Vec::new();
+        let mut clone = doc.clone();
+        walk_inlines_mut(&mut clone, |inline| {
+            if let Inline::Link(b) = inline {
+                urls.push(b.2.url.to_string());
+            }
+        });
+        urls
+    }
+
+    #[test]
+    fn confluence_storage_xml_preserves_empty_time_lozenges_and_user_mentions() {
+        let xml = concat!(
+            r#"<p>Ship date: <time datetime="2026-03-15"/> and <time datetime="2026-04-01">April 1</time>.</p>"#,
+            r#"<p>Owners: <ac:link><ri:user ri:username="alice"/></ac:link>, "#,
+            r#"<ac:link><ri:user ri:account-id="557058:abc"/></ac:link>, "#,
+            r#"<ac:link><ri:user ri:userkey="ff808181"/></ac:link>, "#,
+            r#"<ac:link><ri:user ri:account-id="999"/><ac:plain-text-link-body><![CDATA[Carol Jones]]></ac:plain-text-link-body></ac:link>, "#,
+            r#"<ac:link><ri:user ri:username="bob"/><ac:link-body><strong>Bob</strong></ac:link-body></ac:link>.</p>"#,
+        );
+        let mut ctx = Context::pure().with_compat(CompatMode::Native);
+        let doc = read_confluence(xml.as_bytes(), &ReaderOptions::default(), &mut ctx)
+            .ok()
+            .unwrap_or_default();
+
+        let text = weavon_core::shared::stringify_blocks(&doc.blocks);
+        assert!(text.contains("2026-03-15"), "missing date lozenge: {text}");
+        assert!(
+            text.contains("April 1"),
+            "missing explicit time text: {text}"
+        );
+        assert!(
+            !text.contains("2026-04-01"),
+            "non-empty <time> should not duplicate datetime: {text}"
+        );
+        assert!(text.contains("@alice"), "missing @alice mention: {text}");
+        assert!(
+            text.contains("@557058:abc"),
+            "missing @account-id mention: {text}"
+        );
+        assert!(
+            text.contains("@ff808181"),
+            "missing @userkey mention: {text}"
+        );
+        assert!(
+            text.contains("Carol Jones"),
+            "missing plain-text-link-body mention: {text}"
+        );
+        assert!(
+            text.contains("Bob"),
+            "missing rich link-body mention: {text}"
+        );
+
+        // No broken empty `[](#)` links produced for user mentions.
+        let links = collect_links(&doc);
+        assert!(links.is_empty(), "unexpected links for mentions: {links:?}");
+    }
+
+    #[test]
+    fn confluence_html_preserves_empty_time_lozenge() {
+        let html = r#"<html><body><div id="main-content"><p>Target: <time datetime="2026-03-15"></time></p></div></body></html>"#;
+        let mut ctx = Context::pure().with_compat(CompatMode::Native);
+        let doc = read_confluence(html.as_bytes(), &ReaderOptions::default(), &mut ctx)
+            .ok()
+            .unwrap_or_default();
+        let text = weavon_core::shared::stringify_blocks(&doc.blocks);
+        assert!(text.contains("2026-03-15"), "{text}");
+    }
 }

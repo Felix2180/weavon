@@ -111,6 +111,40 @@ pub(crate) fn xml_limits(limits: &Limits) -> XmlLimits {
     }
 }
 
+/// Well-known OOXML extension namespace prefixes that producers such as
+/// Pandoc 3.14 occasionally emit without a root `xmlns:*` declaration
+/// (for example `<a14:m>` math wrappers inside PPTX table cells).
+const OOXML_DEFAULT_NAMESPACES: &[(&str, &str)] = &[
+    (
+        "a14",
+        "http://schemas.microsoft.com/office/drawing/2010/main",
+    ),
+    (
+        "a15",
+        "http://schemas.microsoft.com/office/drawing/2012/main",
+    ),
+    (
+        "a16",
+        "http://schemas.microsoft.com/office/drawing/2014/main",
+    ),
+    (
+        "p14",
+        "http://schemas.microsoft.com/office/powerpoint/2010/main",
+    ),
+    (
+        "p15",
+        "http://schemas.microsoft.com/office/powerpoint/2012/main",
+    ),
+    (
+        "mc",
+        "http://schemas.openxmlformats.org/markup-compatibility/2006",
+    ),
+    (
+        "m",
+        "http://schemas.openxmlformats.org/officeDocument/2006/math",
+    ),
+];
+
 pub(crate) struct PartXml(XmlDoc);
 
 impl PartXml {
@@ -119,7 +153,13 @@ impl PartXml {
     }
 
     pub fn parse(text: &str, limits: &XmlLimits) -> std::result::Result<Self, XmlError> {
-        xml::parse(text, limits, XmlOptions::default()).map(Self)
+        xml::parse_with_namespaces(
+            text,
+            limits,
+            XmlOptions::default(),
+            OOXML_DEFAULT_NAMESPACES,
+        )
+        .map(Self)
     }
 }
 

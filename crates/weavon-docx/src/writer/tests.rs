@@ -1910,3 +1910,53 @@ fn native_docx_propagates_rtl_table_dir_to_above_and_below_captions() {
         );
     }
 }
+
+#[test]
+fn native_round_trip_keeps_code_blocks_inside_blockquotes_and_list_items() {
+    use weavon_ast::{Attr, Block, Inline, Meta};
+    use weavon_core::{BinaryReader, CompatMode, ReaderOptions};
+
+    let doc = Pandoc {
+        meta: Meta::default(),
+        blocks: vec![
+            Block::BulletList(vec![vec![
+                Block::Para(vec![Inline::Str("First".into())]),
+                Block::BlockQuote(vec![
+                    Block::Para(vec![Inline::Str("Quote".into())]),
+                    Block::code_block(Attr::default(), "code".into()),
+                ]),
+            ]]),
+            Block::BlockQuote(vec![
+                Block::code_block(Attr::default(), "line1\nline2".into()),
+                Block::Para(vec![Inline::Str("After".into())]),
+            ]),
+        ],
+    };
+
+    let mut write_ctx = Context::pure().with_compat(CompatMode::Native);
+    let bytes = super::DocxWriter
+        .write(&doc, &WriterOptions::default(), &mut write_ctx)
+        .unwrap();
+
+    let mut read_ctx = Context::pure().with_compat(CompatMode::Native);
+    let round_tripped = crate::DocxReader
+        .read(&bytes, &ReaderOptions::default(), &mut read_ctx)
+        .unwrap();
+    assert_eq!(round_tripped.blocks, doc.blocks);
+
+    // Compat mode continues to emit Pandoc 3.14's `SourceCode` style.
+    let mut compat_ctx = Context::pure().with_compat(CompatMode::Pandoc3_14);
+    let compat_bytes = super::DocxWriter
+        .write(&doc, &WriterOptions::default(), &mut compat_ctx)
+        .unwrap();
+    let mut archive = weavon_archive::zip::Archive::open(
+        &compat_bytes,
+        weavon_archive::zip::ArchiveLimits::default(),
+    )
+    .unwrap();
+    let xml = String::from_utf8(archive.read("word/document.xml").unwrap().unwrap()).unwrap();
+    assert!(
+        !xml.contains("BlockQuoteSourceCode"),
+        "compat mode must not emit BlockQuoteSourceCode: {xml}"
+    );
+}

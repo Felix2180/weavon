@@ -169,7 +169,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                 continue;
             }
 
-            if is_source_code_style(&p.style_names) {
+            if is_source_code_style(&p.style_names) && !p.style_names.is_blockquote() {
                 if self.keep_styles() {
                     let name = primary_style_name(&p.style_names).unwrap_or("Source Code");
                     let name_text: Text = name.into();
@@ -189,7 +189,9 @@ impl<'a, 'b> Converter<'a, 'b> {
                     let mut joined = take_source_code_text(merged, idx);
                     let mut end = idx + 1;
                     while !rule && let Some(BodyItem::Para(next_p)) = merged.get_mut(end) {
-                        if is_source_code_style(&next_p.style_names) {
+                        if is_source_code_style(&next_p.style_names)
+                            && !next_p.style_names.is_blockquote()
+                        {
                             joined.push('\n');
                             append_source_code_inlines(&mut next_p.inlines, &mut joined);
                             rule = next_p.rule;
@@ -214,9 +216,10 @@ impl<'a, 'b> Converter<'a, 'b> {
             // a heading (it counts for the identifiers of later headings)
             // and such a leading metadata paragraph, also with a bottom
             // border: neither gives a horizontal rule.
-            if p.inlines
-                .iter()
-                .all(|i| matches!(i, Inline::Space | Inline::SoftBreak | Inline::LineBreak))
+            if !is_source_code_style(&p.style_names)
+                && p.inlines
+                    .iter()
+                    .all(|i| matches!(i, Inline::Space | Inline::SoftBreak | Inline::LineBreak))
                 && !(self.keep_heading_edges()
                     && (heading_info(&p.style_names).is_some()
                         || (allow_meta
@@ -298,19 +301,59 @@ impl<'a, 'b> Converter<'a, 'b> {
                 let style_name = primary_style_name(&p.style_names).map(Text::new);
                 let explicit = p.props.has_explicit_style;
                 let mut rule = p.rule;
-                let mut first_inlines = take_inlines(merged, idx);
-                trim_para_edges_in_place(&mut first_inlines);
-                let mut quote_paras = vec![Block::Para(first_inlines)];
-                let mut end = idx + 1;
-                if !self.keep_styles() {
-                    while !rule && let Some(BodyItem::Para(next_p)) = merged.get_mut(end) {
-                        if is_blockquote_para(next_p) && !next_p.inlines.is_empty() {
-                            let mut next_inlines = std::mem::take(&mut next_p.inlines);
-                            trim_para_edges_in_place(&mut next_inlines);
-                            quote_paras.push(Block::Para(next_inlines));
-                            rule = next_p.rule;
+                let mut quote_paras: Vec<Block> = Vec::new();
+                let mut extras: Vec<Block> = Vec::new();
+                let mut end = idx;
+                if self.keep_styles() {
+                    if is_source_code_style(&p.style_names) {
+                        let code = take_source_code_text(merged, idx);
+                        quote_paras.push(Block::code_block(Attr::default(), code));
+                    } else {
+                        let mut first_inlines = take_inlines(merged, idx);
+                        trim_para_edges_in_place(&mut first_inlines);
+                        quote_paras.push(Block::Para(first_inlines));
+                    }
+                    extras.extend(take_extra(merged, idx));
+                    end = idx + 1;
+                } else {
+                    while let Some(BodyItem::Para(cur_p)) = merged.get(end) {
+                        if end > idx
+                            && !(is_blockquote_para(cur_p)
+                                && (is_source_code_style(&cur_p.style_names)
+                                    || !cur_p.inlines.is_empty()))
+                        {
+                            break;
+                        }
+                        let is_code = is_source_code_style(&cur_p.style_names);
+                        rule = cur_p.rule;
+                        if is_code {
+                            let mut joined = take_source_code_text(merged, end);
+                            extras.extend(take_extra(merged, end));
                             end += 1;
+                            while !rule && let Some(BodyItem::Para(next_p)) = merged.get_mut(end) {
+                                if is_source_code_style(&next_p.style_names)
+                                    && next_p.style_names.is_blockquote()
+                                {
+                                    joined.push('\n');
+                                    append_source_code_inlines(&mut next_p.inlines, &mut joined);
+                                    rule = next_p.rule;
+                                    extras.extend(next_p.take_extra_blocks());
+                                    end += 1;
+                                } else {
+                                    break;
+                                }
+                            }
+                            if !joined.is_empty() || self.empty_paragraphs() {
+                                quote_paras.push(Block::code_block(Attr::default(), joined));
+                            }
                         } else {
+                            let mut inlines = take_inlines(merged, end);
+                            trim_para_edges_in_place(&mut inlines);
+                            quote_paras.push(Block::Para(inlines));
+                            extras.extend(take_extra(merged, end));
+                            end += 1;
+                        }
+                        if rule {
                             break;
                         }
                     }
@@ -331,7 +374,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                 if rule {
                     blocks.push(Block::HorizontalRule);
                 }
-                blocks.extend(take_extra(merged, idx));
+                blocks.extend(extras);
                 idx = end;
                 continue;
             }
@@ -735,7 +778,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                             || (cand.props.indent_left.is_some()
                                 && cand.props.indent_left == item_indent))
                 };
-                if is_source_code_style(&p.style_names) {
+                if is_source_code_style(&p.style_names) && !p.style_names.is_blockquote() {
                     if self.keep_styles() {
                         let name = primary_style_name(&p.style_names).unwrap_or("Source Code");
                         let name_text: Text = name.into();
@@ -761,6 +804,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                         while !rule && let Some(BodyItem::Para(next_p)) = items.get_mut(end) {
                             if self.para_list_info(next_p).is_none()
                                 && is_source_code_style(&next_p.style_names)
+                                && !next_p.style_names.is_blockquote()
                                 && is_cont_para(next_p)
                             {
                                 joined.push('\n');
@@ -786,24 +830,67 @@ impl<'a, 'b> Converter<'a, 'b> {
                     let style_name = primary_style_name(&p.style_names).map(Text::new);
                     let explicit = p.props.has_explicit_style;
                     let mut rule = p.rule;
-                    let mut first_inlines = take_inlines(items, idx);
-                    trim_para_edges_in_place(&mut first_inlines);
-                    let mut quote_paras = vec![Block::Para(first_inlines)];
-                    let extra = take_extra(items, idx);
-                    let mut end = idx + 1;
-                    if !self.keep_styles() {
-                        while !rule && let Some(BodyItem::Para(next_p)) = items.get_mut(end) {
-                            if self.para_list_info(next_p).is_none()
-                                && next_p.style_names.is_blockquote()
-                                && !next_p.inlines.is_empty()
-                                && is_cont_para(next_p)
+                    let mut quote_paras: Vec<Block> = Vec::new();
+                    let mut extras: Vec<Block> = Vec::new();
+                    let mut end = idx;
+                    if self.keep_styles() {
+                        if is_source_code_style(&p.style_names) {
+                            let code = take_source_code_text(items, idx);
+                            quote_paras.push(Block::code_block(Attr::default(), code));
+                        } else {
+                            let mut first_inlines = take_inlines(items, idx);
+                            trim_para_edges_in_place(&mut first_inlines);
+                            quote_paras.push(Block::Para(first_inlines));
+                        }
+                        extras.extend(take_extra(items, idx));
+                        end = idx + 1;
+                    } else {
+                        while let Some(BodyItem::Para(cur_p)) = items.get(end) {
+                            if end > idx
+                                && !(self.para_list_info(cur_p).is_none()
+                                    && cur_p.style_names.is_blockquote()
+                                    && is_cont_para(cur_p)
+                                    && (is_source_code_style(&cur_p.style_names)
+                                        || !cur_p.inlines.is_empty()))
                             {
-                                let mut next_inlines = std::mem::take(&mut next_p.inlines);
-                                trim_para_edges_in_place(&mut next_inlines);
-                                quote_paras.push(Block::Para(next_inlines));
-                                rule = next_p.rule;
+                                break;
+                            }
+                            let is_code = is_source_code_style(&cur_p.style_names);
+                            rule = cur_p.rule;
+                            if is_code {
+                                let mut joined = take_source_code_text(items, end);
+                                extras.extend(take_extra(items, end));
                                 end += 1;
+                                while !rule && let Some(BodyItem::Para(next_p)) = items.get_mut(end)
+                                {
+                                    if self.para_list_info(next_p).is_none()
+                                        && is_source_code_style(&next_p.style_names)
+                                        && next_p.style_names.is_blockquote()
+                                        && is_cont_para(next_p)
+                                    {
+                                        joined.push('\n');
+                                        append_source_code_inlines(
+                                            &mut next_p.inlines,
+                                            &mut joined,
+                                        );
+                                        rule = next_p.rule;
+                                        extras.extend(next_p.take_extra_blocks());
+                                        end += 1;
+                                    } else {
+                                        break;
+                                    }
+                                }
+                                if !joined.is_empty() || self.empty_paragraphs() {
+                                    quote_paras.push(Block::code_block(Attr::default(), joined));
+                                }
                             } else {
+                                let mut inlines = take_inlines(items, end);
+                                trim_para_edges_in_place(&mut inlines);
+                                quote_paras.push(Block::Para(inlines));
+                                extras.extend(take_extra(items, end));
+                                end += 1;
+                            }
+                            if rule {
                                 break;
                             }
                         }
@@ -825,7 +912,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                         if rule {
                             last.push(Block::HorizontalRule);
                         }
-                        last.extend(extra);
+                        last.extend(extras);
                     }
                     idx = end;
                 } else {

@@ -97,7 +97,11 @@ impl StyleNames {
             .as_deref()
             .map_or(0, |p| p.flags & SF_INHERITED_MASK);
         let n = name.as_ref();
-        if n.eq_ignore_ascii_case("Source Code") || n.eq_ignore_ascii_case("SourceCode") {
+        if n.eq_ignore_ascii_case("Source Code")
+            || n.eq_ignore_ascii_case("SourceCode")
+            || n.eq_ignore_ascii_case("Block Quote Source Code")
+            || n.eq_ignore_ascii_case("BlockQuoteSourceCode")
+        {
             flags |= SF_SOURCE_CODE;
         }
         if n.eq_ignore_ascii_case("caption")
@@ -112,6 +116,8 @@ impl StyleNames {
             || n.eq_ignore_ascii_case("quotation")
             || n.eq_ignore_ascii_case("blockquote")
             || n.eq_ignore_ascii_case("cita")
+            || n.eq_ignore_ascii_case("block quote source code")
+            || n.eq_ignore_ascii_case("blockquotesourcecode")
         {
             flags |= SF_BLOCKQUOTE;
         }

@@ -520,8 +520,21 @@ pub fn check_xmlns_binding(prefix: Option<&str>, uri: &str) -> Result<(), &'stat
 
 /// Parses an XML document string into an [`XmlDoc`] within `limits`.
 pub fn parse(input: &str, limits: &XmlLimits, options: XmlOptions) -> Result<XmlDoc, XmlError> {
+    parse_with_namespaces(input, limits, options, &[])
+}
+
+/// Parses an XML document string into an [`XmlDoc`] within `limits`,
+/// pre-binding `default_namespaces` (`(prefix, uri)`) in the initial namespace
+/// scope so well-known undeclared prefixes (such as OOXML `a14`) resolve
+/// cleanly while keeping general XML namespace checking strict.
+pub fn parse_with_namespaces(
+    input: &str,
+    limits: &XmlLimits,
+    options: XmlOptions,
+    default_namespaces: &[(&str, &str)],
+) -> Result<XmlDoc, XmlError> {
     let input = input.strip_prefix('\u{FEFF}').unwrap_or(input);
-    let mut nodes = parse_nodes(input, limits, options, false, None)?;
+    let mut nodes = parse_nodes(input, limits, options, false, None, default_namespaces)?;
     match nodes.pop() {
         Some(XmlNode::Element(root)) => Ok(XmlDoc { root }),
         _ => Err(syntax_at(
@@ -538,7 +551,7 @@ pub fn parse_fragment(
     limits: &XmlLimits,
     options: XmlOptions,
 ) -> Result<XmlFragment, XmlError> {
-    parse_nodes(input, limits, options, true, None).map(|nodes| XmlFragment { nodes })
+    parse_nodes(input, limits, options, true, None, &[]).map(|nodes| XmlFragment { nodes })
 }
 
 /// Parses zero or more top-level text and element nodes with one shared budget,
@@ -555,7 +568,8 @@ pub fn parse_fragment_with_pi<F>(
 where
     F: FnMut(Option<usize>, &str, &str),
 {
-    parse_nodes(input, limits, options, true, Some(&mut on_pi)).map(|nodes| XmlFragment { nodes })
+    parse_nodes(input, limits, options, true, Some(&mut on_pi), &[])
+        .map(|nodes| XmlFragment { nodes })
 }
 
 type PiCallback<'pi> = &'pi mut dyn FnMut(Option<usize>, &str, &str);
@@ -566,6 +580,7 @@ fn parse_nodes(
     options: XmlOptions,
     fragment: bool,
     on_pi: Option<PiCallback<'_>>,
+    default_namespaces: &[(&str, &str)],
 ) -> Result<Vec<XmlNode>, XmlError> {
     if let Some((idx, ch)) = first_invalid_xml_char(input) {
         return Err(syntax_at(
@@ -574,7 +589,7 @@ fn parse_nodes(
             "invalid XML 1.0 character",
         ));
     }
-    let mut parser = Parser::new(input, *limits, options, fragment, on_pi);
+    let mut parser = Parser::new(input, *limits, options, fragment, on_pi, default_namespaces);
     parser.parse_stream(input, 0, None)?;
     Ok(parser.nodes)
 }
@@ -679,6 +694,7 @@ impl<'a, 'pi> Parser<'a, 'pi> {
         options: XmlOptions,
         fragment: bool,
         on_pi: Option<PiCallback<'pi>>,
+        default_namespaces: &[(&str, &str)],
     ) -> Self {
         let mut parser = Self {
             root_input,
@@ -706,6 +722,23 @@ impl<'a, 'pi> Parser<'a, 'pi> {
         parser.interned.push(Arc::clone(&xml_uri));
         parser.interned.push(Arc::clone(&xml_prefix));
         parser.namespaces.push((Some(xml_prefix), vec![xml_uri]));
+        for &(prefix, uri) in default_namespaces {
+            if prefix.is_empty()
+                || uri.is_empty()
+                || matches!(prefix, "xml" | "xmlns")
+                || parser
+                    .namespaces
+                    .iter()
+                    .any(|(k, _)| k.as_deref() == Some(prefix))
+            {
+                continue;
+            }
+            let p: Arc<str> = Arc::from(prefix);
+            let u: Arc<str> = Arc::from(uri);
+            parser.interned.push(Arc::clone(&u));
+            parser.interned.push(Arc::clone(&p));
+            parser.namespaces.push((Some(p), vec![u]));
+        }
         parser
     }
 
@@ -2095,5 +2128,37 @@ mod tests {
         )
         .expect("valid fragment");
         assert_eq!(nodes.nodes.len(), 2);
+    }
+
+    #[test]
+    fn parse_with_namespaces_resolves_prebound_prefix_while_keeping_strict_parse_unchanged() {
+        let limits = XmlLimits::default();
+        let options = XmlOptions::default();
+        let xml = r#"<p:sld xmlns:p="urn:p"><a14:m><m:oMath xmlns:m="urn:m"/></a14:m></p:sld>"#;
+        let a14_uri = "http://schemas.microsoft.com/office/drawing/2010/main";
+
+        // Default strict `parse` still rejects undeclared `a14`.
+        assert!(matches!(
+            parse(xml, &limits, options),
+            Err(XmlError::Syntax { .. })
+        ));
+
+        // Pre-binding `a14` resolves it cleanly while still rejecting other undeclared prefixes.
+        let doc = parse_with_namespaces(xml, &limits, options, &[("a14", a14_uri)])
+            .expect("prebound a14");
+        let a14_m = doc.root.child(a14_uri, "m").expect("a14:m element");
+        assert!(a14_m.child("urn:m", "oMath").is_some());
+
+        let unknown = r#"<p:sld xmlns:p="urn:p"><bogus:x/></p:sld>"#;
+        assert!(matches!(
+            parse_with_namespaces(unknown, &limits, options, &[("a14", a14_uri)]),
+            Err(XmlError::Syntax { .. })
+        ));
+
+        // Explicit `xmlns:a14` declaration overrides the prebound URI.
+        let overridden = r#"<p:sld xmlns:p="urn:p" xmlns:a14="urn:override"><a14:m/></p:sld>"#;
+        let doc = parse_with_namespaces(overridden, &limits, options, &[("a14", a14_uri)])
+            .expect("overridden a14");
+        assert!(doc.root.child("urn:override", "m").is_some());
     }
 }

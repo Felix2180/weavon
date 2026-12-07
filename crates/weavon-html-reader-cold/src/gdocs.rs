@@ -26,16 +26,27 @@ const MAX_STACK_DEPTH: usize = 512;
 /// Maximum byte length of a decoded Google redirect target URL.
 const MAX_REDIRECT_URL_BYTES: usize = 8_192;
 
+/// Vertical alignment script mode derived from Google Docs CSS `vertical-align`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Script {
+    None,
+    Super,
+    Sub,
+}
+
 /// Semantic inline formatting derived from Google Docs CSS classes and inline styles.
 ///
-/// Uses tri-state `Option<bool>` fields so an inline declaration such as
-/// `font-style: normal` or `font-weight: 400` clears an inherited class style.
+/// Uses tri-state `Option<bool>` / `Option<Script>` fields so an inline declaration
+/// such as `font-style: normal`, `font-weight: 400`, `text-decoration: none`, or
+/// `vertical-align: baseline` clears an inherited class style.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct InlineStyle {
     bold: Option<bool>,
     italic: Option<bool>,
+    underline: Option<bool>,
     strike: Option<bool>,
     mono: Option<bool>,
+    script: Option<Script>,
 }
 
 impl InlineStyle {
@@ -46,11 +57,17 @@ impl InlineStyle {
         if other.italic.is_some() {
             self.italic = other.italic;
         }
+        if other.underline.is_some() {
+            self.underline = other.underline;
+        }
         if other.strike.is_some() {
             self.strike = other.strike;
         }
         if other.mono.is_some() {
             self.mono = other.mono;
+        }
+        if other.script.is_some() {
+            self.script = other.script;
         }
     }
 
@@ -62,8 +79,16 @@ impl InlineStyle {
         if self.italic == Some(true) {
             tags.push("em");
         }
+        if self.underline == Some(true) {
+            tags.push("u");
+        }
         if self.strike == Some(true) {
             tags.push("del");
+        }
+        match self.script {
+            Some(Script::Super) => tags.push("sup"),
+            Some(Script::Sub) => tags.push("sub"),
+            Some(Script::None) | None => {}
         }
         if self.mono == Some(true) {
             tags.push("code");
@@ -604,10 +629,46 @@ fn parse_declarations(decls: &str) -> InlineStyle {
                 }
             }
             "text-decoration" | "text-decoration-line" => {
-                if val.contains("line-through") {
-                    style.strike = Some(true);
-                } else if matches!(val.as_str(), "none" | "underline" | "overline") {
-                    style.strike = Some(false);
+                let mut has_strike = false;
+                let mut has_underline = false;
+                let mut has_keyword = false;
+                for tok in val.split_whitespace() {
+                    match tok {
+                        "line-through" => {
+                            has_strike = true;
+                            has_keyword = true;
+                        }
+                        "underline" => {
+                            has_underline = true;
+                            has_keyword = true;
+                        }
+                        "none" | "overline" => {
+                            has_keyword = true;
+                        }
+                        _ => {}
+                    }
+                }
+                if has_keyword {
+                    style.strike = Some(has_strike);
+                    style.underline = Some(has_underline);
+                }
+            }
+            "vertical-align" => {
+                if val == "super" {
+                    style.script = Some(Script::Super);
+                } else if val == "sub" {
+                    style.script = Some(Script::Sub);
+                } else if matches!(
+                    val.as_str(),
+                    "baseline"
+                        | "normal"
+                        | "middle"
+                        | "top"
+                        | "bottom"
+                        | "text-top"
+                        | "text-bottom"
+                ) {
+                    style.script = Some(Script::None);
                 }
             }
             "font-family" if !val.is_empty() => {
@@ -825,4 +886,52 @@ fn clean_element_attrs(
         out.push((Text::from(k.as_ref()), Text::from(v.as_ref())));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_superscript_subscript_and_underline_styles() {
+        let html = concat!(
+            r#"<html><head><style type="text/css">"#,
+            r#".c0{text-decoration:none;vertical-align:baseline}"#,
+            r#".c1{vertical-align:super}"#,
+            r#".c2{vertical-align:sub}"#,
+            r#".c3{text-decoration:underline}"#,
+            r#".c4{text-decoration:underline line-through}"#,
+            r#".c5{text-decoration:line-through}"#,
+            r#"</style></head><body class="doc-content"><p>"#,
+            r#"x<span class="c1">2</span> + H<span class="c2">2</span>O "#,
+            r#"<span class="c3">under</span> "#,
+            r#"<span class="c3" style="text-decoration:none">plain</span> "#,
+            r#"<span class="c4">both</span> "#,
+            r#"<span class="c5" style="text-decoration:underline">swap</span> "#,
+            r#"<span class="c1" style="vertical-align:baseline">reset</span> "#,
+            r#"<span style="vertical-align:super;font-family:'Courier New'">k</span>"#,
+            r#"</p></body></html>"#,
+        );
+        let out = normalize_google_docs_html(html);
+        assert!(out.contains("x<sup>2</sup>"), "{out}");
+        assert!(out.contains("H<sub>2</sub>O"), "{out}");
+        assert!(out.contains("<u>under</u>"), "{out}");
+        assert!(
+            out.contains(" plain ") && !out.contains("<u>plain</u>"),
+            "text-decoration:none must clear class underline: {out}"
+        );
+        assert!(out.contains("<u><del>both</del></u>"), "{out}");
+        assert!(
+            out.contains("<u>swap</u>") && !out.contains("<del>swap</del>"),
+            "text-decoration:underline must clear class line-through: {out}"
+        );
+        assert!(
+            out.contains(" reset ") && !out.contains("<sup>reset</sup>"),
+            "vertical-align:baseline must clear class super: {out}"
+        );
+        assert!(
+            out.contains("<sup><code>k</code></sup>"),
+            "code must stay innermost inside sup: {out}"
+        );
+    }
 }

@@ -264,6 +264,29 @@ impl Styles {
         }
     }
 
+    pub(super) fn block_quote_source_code(&mut self) {
+        self.source_code();
+        let id = "BlockQuoteSourceCode";
+        if self.ids.contains(id) {
+            return;
+        }
+        let base = self.id(Kind::Paragraph, "BlockText").to_owned();
+        let properties = concat!(
+            r#"<w:pPr><w:keepLines /><w:shd w:val="clear" w:fill="F0F4F7" />"#,
+            r#"<w:spacing w:before="100" w:after="100" w:line="260" /><w:wordWrap w:val="off" /></w:pPr>"#,
+            r#"<w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas" w:eastAsia="Consolas" w:cs="Consolas" />"#,
+            r#"<w:color w:val="233546" /><w:sz w:val="19" /><w:szCs w:val="19" /></w:rPr>"#,
+        );
+        self.styled(
+            Kind::Paragraph,
+            id,
+            "Block Quote Source Code",
+            Some(&base),
+            properties,
+            true,
+        );
+    }
+
     pub(super) fn mark_highlighting(&mut self) {
         self.used_highlighting = true;
     }

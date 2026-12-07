@@ -2105,3 +2105,68 @@ fn xlsx_native_reads_booleans_and_integral_numbers() {
     let compat = read("xlsx", &bytes, &mut Context::pure()).unwrap();
     assert_eq!(first_row(&compat), expected);
 }
+
+#[test]
+fn pptx_accepts_undeclared_a14_math_wrapper_in_table_cell() {
+    use weavon_ast::MathType;
+
+    // Matches Pandoc 3.14's slide XML output for `# A\n\n| H |\n|---|\n| $x$ |\n`:
+    // `<a14:m>` is emitted inside the table cell without `xmlns:a14` on `<p:sld>`.
+    let slide = concat!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>"#,
+        r#"<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" "#,
+        r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" "#,
+        r#"xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">"#,
+        r#"<p:cSld><p:spTree>"#,
+        r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="Title 1"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>"#,
+        r#"<p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>A</a:t></a:r></a:p></p:txBody></p:sp>"#,
+        r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="6" name="Table"/><p:cNvGraphicFramePr/><p:nvPr><p:ph idx="1"/></p:nvPr></p:nvGraphicFramePr>"#,
+        r#"<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl>"#,
+        r#"<a:tblGrid><a:gridCol w="8229600"/></a:tblGrid>"#,
+        r#"<a:tr h="0"><a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>H</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc></a:tr>"#,
+        r#"<a:tr h="0"><a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p>"#,
+        r#"<a14:m><m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x</m:t></m:r></m:oMath></a14:m>"#,
+        r#"</a:p></a:txBody><a:tcPr/></a:tc></a:tr>"#,
+        r#"</a:tbl></a:graphicData></a:graphic></p:graphicFrame>"#,
+        r#"</p:spTree></p:cSld></p:sld>"#,
+    );
+    let pres = concat!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>"#,
+        r#"<p:presentation xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" "#,
+        r#"xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">"#,
+        r#"<p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>"#,
+    );
+    let pres_rels = concat!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>"#,
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
+        r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>"#,
+        r#"</Relationships>"#,
+    );
+    let mut zip = ArchiveWriter::new();
+    zip.write_deflated("ppt/presentation.xml", pres.as_bytes())
+        .unwrap();
+    zip.write_deflated("ppt/_rels/presentation.xml.rels", pres_rels.as_bytes())
+        .unwrap();
+    zip.write_deflated("ppt/slides/slide1.xml", slide.as_bytes())
+        .unwrap();
+    let bytes = zip.finish().unwrap();
+
+    for mut ctx in [native(), Context::pure()] {
+        let doc = read("pptx", &bytes, &mut ctx).unwrap();
+        let [Block::Header(h), Block::Table(table)] = doc.blocks.as_slice() else {
+            panic!("expected slide header + table, got: {:?}", doc.blocks);
+        };
+        assert_eq!(h.2, vec![Inline::Str("A".into())]);
+        assert_eq!(
+            table.head.rows[0].cells[0].content,
+            vec![Block::Plain(vec![Inline::Str("H".into())])]
+        );
+        assert_eq!(
+            table.bodies[0].body[0].cells[0].content,
+            vec![Block::Plain(vec![Inline::Math(
+                MathType::InlineMath,
+                "x".into()
+            )])]
+        );
+    }
+}

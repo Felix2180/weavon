@@ -21,7 +21,7 @@ use weavon_ast::{
     Table, TableBody, TableFoot, TableHead, Text,
 };
 use weavon_core::shared::stringify;
-use weavon_core::{Context, Extension, ReaderOptions, Result, default_extensions};
+use weavon_core::{Context, Error, Extension, ReaderOptions, Result, default_extensions};
 use weavon_tagsoup::{BorrowedTokenKind, escape_into, render_close, render_open};
 
 use super::{
@@ -29,6 +29,7 @@ use super::{
     is_external_or_special_url, is_html_void as is_void_tag, is_zip_bytes, make_callout_block,
     merge_page_into, meta_inlines, percent_decode_str, read_html_fragment, resolve_virtual_path,
     slugify, store_dedup_media, unique_slug, unpack_zip_entries, warn_escaping_archive_image,
+    words_to_inlines,
 };
 
 /// Maximum recursion depth for nested `<aside>` / `<details>` blocks in Notion Markdown.
@@ -129,6 +130,18 @@ fn has_notion_uuid_in_path(raw: &str) -> bool {
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NotionDocKind {
+    Markdown,
+    Html,
+    Csv,
+}
+
+struct PageTarget {
+    slug: String,
+    id_map: HashMap<String, String>,
+}
+
 fn read_notion_zip(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<Pandoc> {
     let mut budget = ZipBudget::from_limits(&context.limits);
     let mut entries = Vec::new();
@@ -136,7 +149,7 @@ fn read_notion_zip(bytes: &[u8], options: &ReaderOptions, context: &mut Context)
 
     struct DocEntry {
         path: String,
-        is_html: bool,
+        kind: NotionDocKind,
         title: String,
         slug: String,
         bytes: Vec<u8>,
@@ -147,57 +160,60 @@ fn read_notion_zip(bytes: &[u8], options: &ReaderOptions, context: &mut Context)
 
     for (path, data) in entries {
         let lower = path.to_ascii_lowercase();
-        if lower.ends_with(".md") || lower.ends_with(".markdown") {
-            let title = page_title_from_path(&path);
-            let slug = slugify(&title);
-            docs.push(DocEntry {
-                path,
-                is_html: false,
-                title,
-                slug,
-                bytes: data,
-            });
+        let kind = if lower.ends_with(".md") || lower.ends_with(".markdown") {
+            Some(NotionDocKind::Markdown)
         } else if lower.ends_with(".html") || lower.ends_with(".htm") {
+            Some(NotionDocKind::Html)
+        } else if lower.ends_with(".csv") {
+            Some(NotionDocKind::Csv)
+        } else {
+            None
+        };
+        if let Some(kind) = kind {
             let title = page_title_from_path(&path);
             let slug = slugify(&title);
             docs.push(DocEntry {
                 path,
-                is_html: true,
+                kind,
                 title,
                 slug,
                 bytes: data,
             });
-        } else if lower.ends_with(".csv") {
-            // Notion database CSV exports accompany page folders; ignore unless needed.
         } else {
             media_entries.push((path, data));
         }
     }
 
-    // Sort documents deterministically: shallower paths first, then lexicographical.
+    // Sort documents deterministically: primary pages (Markdown/HTML) before CSV
+    // databases, shallower paths first, then lexicographical.
     docs.sort_cold_by(|a, b| {
+        let a_csv = a.kind == NotionDocKind::Csv;
+        let b_csv = b.kind == NotionDocKind::Csv;
         let da = a.path.bytes().filter(|&c| c == b'/').count();
         let db = b.path.bytes().filter(|&c| c == b'/').count();
-        da.cmp(&db).then_with(|| a.path.cmp(&b.path))
+        a_csv
+            .cmp(&b_csv)
+            .then_with(|| da.cmp(&db))
+            .then_with(|| a.path.cmp(&b.path))
     });
 
-    // Deduplicate page slugs and index paths -> #slug.
-    let mut used_slugs: HashSet<String> = HashSet::new();
-    let mut page_lookup: HashMap<String, String> = HashMap::new();
-    for doc in &mut docs {
-        let candidate = unique_slug(&doc.slug, &mut used_slugs);
-        doc.slug = candidate.clone();
-        let anchor = format!("#{candidate}");
-        page_lookup.insert(doc.path.clone(), anchor.clone());
-        page_lookup.insert(doc.path.to_ascii_lowercase(), anchor.clone());
-        page_lookup.insert(clean_notion_path(&doc.path), anchor.clone());
+    // Deduplicate page slugs and index paths -> page index.
+    let mut used_ids: HashSet<String> = HashSet::new();
+    let mut page_lookup: HashMap<String, usize> = HashMap::new();
+    for (idx, doc) in docs.iter_mut().enumerate() {
+        let candidate = unique_slug(&doc.slug, &mut used_ids);
+        doc.slug = candidate;
+        page_lookup.insert(doc.path.clone(), idx);
+        page_lookup.insert(doc.path.to_ascii_lowercase(), idx);
+        page_lookup.insert(clean_notion_path(&doc.path), idx);
         if let Some(base_name) = doc.path.rsplit('/').next() {
+            page_lookup.entry(base_name.to_owned()).or_insert(idx);
             page_lookup
-                .entry(base_name.to_owned())
-                .or_insert_with(|| anchor.clone());
+                .entry(base_name.to_ascii_lowercase())
+                .or_insert(idx);
             page_lookup
                 .entry(clean_notion_path(base_name))
-                .or_insert(anchor);
+                .or_insert(idx);
         }
     }
 
@@ -231,14 +247,62 @@ fn read_notion_zip(bytes: &[u8], options: &ReaderOptions, context: &mut Context)
             .or_insert(key);
     }
 
-    let mut combined = Pandoc::default();
-    for (idx, entry) in docs.iter().enumerate() {
+    // Pass 1: parse every page, anchor it, and deduplicate all IDs across the
+    // combined document while building each page's `(original_id -> final_id)` map.
+    let mut parsed_parts: Vec<Pandoc> = Vec::with_capacity(docs.len());
+    let mut page_targets: Vec<PageTarget> = Vec::with_capacity(docs.len());
+    for entry in &docs {
         let text = decode_text(&entry.bytes);
-        let mut part = if entry.is_html {
-            parse_notion_html(&text, options, context)?
-        } else {
-            parse_notion_markdown(&text, options, context)?
+        let mut part = match entry.kind {
+            NotionDocKind::Html => parse_notion_html(&text, options, context)?,
+            NotionDocKind::Markdown => parse_notion_markdown(&text, options, context)?,
+            NotionDocKind::Csv => parse_notion_csv(&text, &entry.title, context)?,
         };
+        let orig_first_header = match part.blocks.first() {
+            Some(Block::Header(h)) => {
+                let old_id = (!h.1.id.is_empty()).then(|| h.1.id.to_string());
+                let text_slug = slugify(&stringify(&h.2));
+                Some((old_id, text_slug))
+            }
+            _ => None,
+        };
+        ensure_page_anchor(&mut part, &entry.title, &entry.slug);
+        let has_page_anchor_header = matches!(
+            part.blocks.first(),
+            Some(Block::Header(h)) if h.1.id.as_str() == entry.slug
+        );
+        let mut id_map = HashMap::new();
+        register_id_aliases(&mut id_map, &entry.slug, &entry.slug);
+        if let Some((old_id, text_slug)) = orig_first_header {
+            if let Some(old) = old_id {
+                register_id_aliases(&mut id_map, &old, &entry.slug);
+            }
+            id_map
+                .entry(text_slug)
+                .or_insert_with(|| entry.slug.clone());
+        }
+        if !entry.title.is_empty() {
+            id_map
+                .entry(slugify(&entry.title))
+                .or_insert_with(|| entry.slug.clone());
+        }
+        dedup_page_ids(
+            &mut part,
+            has_page_anchor_header,
+            &mut used_ids,
+            &mut id_map,
+        );
+        page_targets.push(PageTarget {
+            slug: entry.slug.clone(),
+            id_map,
+        });
+        parsed_parts.push(part);
+    }
+
+    // Pass 2: rewrite intra-page and cross-page links against the complete
+    // deduplicated ID map, then merge pages in order.
+    let mut combined = Pandoc::default();
+    for (idx, (entry, mut part)) in docs.iter().zip(parsed_parts).enumerate() {
         let base_dir = match entry.path.rsplit_once('/') {
             Some((dir, _)) => dir,
             None => "",
@@ -246,12 +310,13 @@ fn read_notion_zip(bytes: &[u8], options: &ReaderOptions, context: &mut Context)
         rewrite_notion_links(
             &mut part,
             base_dir,
+            Some(idx),
+            &page_targets,
             &page_lookup,
             &media_lookup,
             true,
             context,
         );
-        ensure_page_anchor(&mut part, &entry.title, &entry.slug);
 
         if idx == 0 && part.meta.get("title").is_none() && !entry.title.is_empty() {
             part.meta.insert("title", meta_inlines(&entry.title));
@@ -274,8 +339,229 @@ fn read_notion_single(
     };
     let empty_pages = HashMap::new();
     let empty_media = HashMap::new();
-    rewrite_notion_links(&mut doc, "", &empty_pages, &empty_media, false, context);
+    rewrite_notion_links(
+        &mut doc,
+        "",
+        None,
+        &[],
+        &empty_pages,
+        &empty_media,
+        false,
+        context,
+    );
     Ok(doc)
+}
+
+fn register_id_aliases(id_map: &mut HashMap<String, String>, original: &str, final_id: &str) {
+    if original.is_empty() {
+        return;
+    }
+    id_map
+        .entry(original.to_owned())
+        .or_insert_with(|| final_id.to_owned());
+    let lower = original.to_ascii_lowercase();
+    id_map.entry(lower).or_insert_with(|| final_id.to_owned());
+    let slug = slugify(original);
+    id_map.entry(slug).or_insert_with(|| final_id.to_owned());
+}
+
+fn resolve_fragment<'a>(id_map: &'a HashMap<String, String>, raw_frag: &str) -> Option<&'a str> {
+    if let Some(mapped) = id_map.get(raw_frag) {
+        return Some(mapped.as_str());
+    }
+    let decoded = percent_decode_str(raw_frag);
+    if let Some(mapped) = id_map.get(&decoded) {
+        return Some(mapped.as_str());
+    }
+    let lower = decoded.to_ascii_lowercase();
+    if let Some(mapped) = id_map.get(&lower) {
+        return Some(mapped.as_str());
+    }
+    let slug = slugify(&decoded);
+    id_map.get(&slug).map(String::as_str)
+}
+
+fn dedup_attr_id(
+    attr: &mut Attr,
+    used_ids: &mut HashSet<String>,
+    id_map: &mut HashMap<String, String>,
+) -> Option<String> {
+    if attr.id.is_empty() {
+        return None;
+    }
+    let orig = attr.id.to_string();
+    let final_id = unique_slug(&orig, used_ids);
+    attr.id = weavon_core::shared::text_from(final_id.as_str());
+    register_id_aliases(id_map, &orig, &final_id);
+    Some(final_id)
+}
+
+fn dedup_page_ids(
+    doc: &mut Pandoc,
+    skip_first_header_id: bool,
+    used_ids: &mut HashSet<String>,
+    id_map: &mut HashMap<String, String>,
+) {
+    for (idx, block) in doc.blocks.iter_mut().enumerate() {
+        if idx == 0
+            && skip_first_header_id
+            && let Block::Header(h) = block
+        {
+            dedup_inlines_ids(&mut h.2, used_ids, id_map);
+            continue;
+        }
+        dedup_block_ids(block, used_ids, id_map);
+    }
+}
+
+fn dedup_blocks_ids(
+    blocks: &mut [Block],
+    used_ids: &mut HashSet<String>,
+    id_map: &mut HashMap<String, String>,
+) {
+    for block in blocks {
+        dedup_block_ids(block, used_ids, id_map);
+    }
+}
+
+fn dedup_block_ids(
+    block: &mut Block,
+    used_ids: &mut HashSet<String>,
+    id_map: &mut HashMap<String, String>,
+) {
+    match block {
+        Block::Plain(inlines) | Block::Para(inlines) => {
+            dedup_inlines_ids(inlines, used_ids, id_map);
+        }
+        Block::LineBlock(lines) => {
+            for line in lines {
+                dedup_inlines_ids(line, used_ids, id_map);
+            }
+        }
+        Block::CodeBlock(b) => {
+            dedup_attr_id(&mut b.0, used_ids, id_map);
+        }
+        Block::RawBlock(_) | Block::HorizontalRule => {}
+        Block::BlockQuote(blocks) => dedup_blocks_ids(blocks, used_ids, id_map),
+        Block::OrderedList(b) => {
+            for item in &mut b.1 {
+                dedup_blocks_ids(item, used_ids, id_map);
+            }
+        }
+        Block::BulletList(items) => {
+            for item in items {
+                dedup_blocks_ids(item, used_ids, id_map);
+            }
+        }
+        Block::DefinitionList(entries) => {
+            for (term, defs) in entries {
+                dedup_inlines_ids(term, used_ids, id_map);
+                for def in defs {
+                    dedup_blocks_ids(def, used_ids, id_map);
+                }
+            }
+        }
+        Block::Header(b) => {
+            let text_slug = slugify(&stringify(&b.2));
+            let final_id = if b.1.id.is_empty() {
+                let allocated = unique_slug(&text_slug, used_ids);
+                b.1.id = weavon_core::shared::text_from(allocated.as_str());
+                allocated
+            } else {
+                dedup_attr_id(&mut b.1, used_ids, id_map).unwrap_or_default()
+            };
+            if !final_id.is_empty() {
+                id_map.entry(text_slug).or_insert(final_id);
+            }
+            dedup_inlines_ids(&mut b.2, used_ids, id_map);
+        }
+        Block::Table(table) => {
+            dedup_attr_id(&mut table.attr, used_ids, id_map);
+            if let Some(short) = &mut table.caption.short {
+                dedup_inlines_ids(short, used_ids, id_map);
+            }
+            dedup_blocks_ids(&mut table.caption.long, used_ids, id_map);
+            dedup_attr_id(&mut table.head.attr, used_ids, id_map);
+            dedup_rows_ids(&mut table.head.rows, used_ids, id_map);
+            for body in &mut table.bodies {
+                dedup_attr_id(&mut body.attr, used_ids, id_map);
+                dedup_rows_ids(&mut body.head, used_ids, id_map);
+                dedup_rows_ids(&mut body.body, used_ids, id_map);
+            }
+            dedup_attr_id(&mut table.foot.attr, used_ids, id_map);
+            dedup_rows_ids(&mut table.foot.rows, used_ids, id_map);
+        }
+        Block::Figure(b) => {
+            dedup_attr_id(&mut b.0, used_ids, id_map);
+            if let Some(short) = &mut b.1.short {
+                dedup_inlines_ids(short, used_ids, id_map);
+            }
+            dedup_blocks_ids(&mut b.1.long, used_ids, id_map);
+            dedup_blocks_ids(&mut b.2, used_ids, id_map);
+        }
+        Block::Div(b) => {
+            dedup_attr_id(&mut b.0, used_ids, id_map);
+            dedup_blocks_ids(&mut b.1, used_ids, id_map);
+        }
+    }
+}
+
+fn dedup_rows_ids(
+    rows: &mut [Row],
+    used_ids: &mut HashSet<String>,
+    id_map: &mut HashMap<String, String>,
+) {
+    for row in rows {
+        dedup_attr_id(&mut row.attr, used_ids, id_map);
+        for cell in &mut row.cells {
+            dedup_attr_id(&mut cell.attr, used_ids, id_map);
+            dedup_blocks_ids(&mut cell.content, used_ids, id_map);
+        }
+    }
+}
+
+fn dedup_inlines_ids(
+    inlines: &mut [Inline],
+    used_ids: &mut HashSet<String>,
+    id_map: &mut HashMap<String, String>,
+) {
+    for inline in inlines {
+        match inline {
+            Inline::Emph(inner)
+            | Inline::Underline(inner)
+            | Inline::Strong(inner)
+            | Inline::Strikeout(inner)
+            | Inline::Superscript(inner)
+            | Inline::Subscript(inner)
+            | Inline::SmallCaps(inner) => dedup_inlines_ids(inner, used_ids, id_map),
+            Inline::Quoted(_, inner) => dedup_inlines_ids(inner, used_ids, id_map),
+            Inline::Cite(b) => {
+                for cite in &mut b.0 {
+                    dedup_inlines_ids(&mut cite.prefix, used_ids, id_map);
+                    dedup_inlines_ids(&mut cite.suffix, used_ids, id_map);
+                }
+                dedup_inlines_ids(&mut b.1, used_ids, id_map);
+            }
+            Inline::Code(b) => {
+                dedup_attr_id(&mut b.0, used_ids, id_map);
+            }
+            Inline::Link(b) | Inline::Image(b) => {
+                dedup_attr_id(&mut b.0, used_ids, id_map);
+                dedup_inlines_ids(&mut b.1, used_ids, id_map);
+            }
+            Inline::Span(b) => {
+                dedup_attr_id(&mut b.0, used_ids, id_map);
+                dedup_inlines_ids(&mut b.1, used_ids, id_map);
+            }
+            Inline::Note(blocks) => dedup_blocks_ids(blocks, used_ids, id_map),
+            Inline::Str(_)
+            | Inline::Space
+            | Inline::SoftBreak
+            | Inline::LineBreak
+            | Inline::Math(..)
+            | Inline::RawInline(..) => {}
+        }
+    }
 }
 
 fn looks_like_notion_html(text: &str) -> bool {
@@ -300,10 +586,13 @@ fn page_title_from_path(path: &str) -> String {
     strip_notion_uuid(stem).to_owned()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rewrite_notion_links(
     doc: &mut Pandoc,
     base_dir: &str,
-    page_lookup: &HashMap<String, String>,
+    current_page_idx: Option<usize>,
+    page_targets: &[PageTarget],
+    page_lookup: &HashMap<String, usize>,
     media_lookup: &HashMap<String, String>,
     in_zip: bool,
     context: &mut Context,
@@ -314,6 +603,8 @@ fn rewrite_notion_links(
             target.url = Text::from(rewrite_target(
                 &target.url,
                 base_dir,
+                current_page_idx,
+                page_targets,
                 page_lookup,
                 media_lookup,
                 true,
@@ -326,6 +617,8 @@ fn rewrite_notion_links(
             target.url = Text::from(rewrite_target(
                 &target.url,
                 base_dir,
+                current_page_idx,
+                page_targets,
                 page_lookup,
                 media_lookup,
                 false,
@@ -337,15 +630,33 @@ fn rewrite_notion_links(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rewrite_target(
     raw_url: &str,
     base_dir: &str,
-    page_lookup: &HashMap<String, String>,
+    current_page_idx: Option<usize>,
+    page_targets: &[PageTarget],
+    page_lookup: &HashMap<String, usize>,
     media_lookup: &HashMap<String, String>,
     is_image: bool,
     in_zip: bool,
     context: &mut Context,
 ) -> String {
+    // Intra-page `#fragment` links inside a multi-page Notion ZIP must be rewritten
+    // to this page's deduplicated target ID when the original ID was renamed.
+    if !is_image
+        && in_zip
+        && let Some(frag) = raw_url.trim().strip_prefix('#')
+    {
+        if !frag.is_empty()
+            && let Some(target) = current_page_idx.and_then(|idx| page_targets.get(idx))
+            && let Some(mapped) = resolve_fragment(&target.id_map, frag)
+        {
+            return format!("#{mapped}");
+        }
+        return raw_url.to_owned();
+    }
+
     if is_external_or_special_url(raw_url) {
         return raw_url.to_owned();
     }
@@ -371,26 +682,40 @@ fn rewrite_target(
     }
 
     if let Some(res) = &resolved {
-        let lookup = |map: &HashMap<String, String>, candidate: &str| -> Option<String> {
-            map.get(candidate)
-                .or_else(|| map.get(&candidate.to_ascii_lowercase()))
-                .or_else(|| map.get(&clean_notion_path(candidate)))
+        let lookup_media = |candidate: &str| -> Option<String> {
+            media_lookup
+                .get(candidate)
+                .or_else(|| media_lookup.get(&candidate.to_ascii_lowercase()))
+                .or_else(|| media_lookup.get(&clean_notion_path(candidate)))
                 .cloned()
         };
         // Check bundled media first.
-        if let Some(found) = lookup(media_lookup, res).or_else(|| lookup(media_lookup, &decoded)) {
+        if let Some(found) = lookup_media(res).or_else(|| lookup_media(&decoded)) {
             return found;
         }
 
-        // Check bundled pages (for links), preserving `#fragment` when present.
+        let lookup_page = |candidate: &str| -> Option<usize> {
+            page_lookup
+                .get(candidate)
+                .or_else(|| page_lookup.get(&candidate.to_ascii_lowercase()))
+                .or_else(|| page_lookup.get(&clean_notion_path(candidate)))
+                .copied()
+        };
+        // Check bundled pages (for links), resolving `#fragment` against the target
+        // page's deduplicated ID map and falling back to the target page's top anchor.
         if !is_image
-            && let Some(anchor) = lookup(page_lookup, res).or_else(|| lookup(page_lookup, &decoded))
+            && let Some(target_idx) = lookup_page(res).or_else(|| lookup_page(&decoded))
+            && let Some(target) = page_targets.get(target_idx)
         {
             return match frag {
                 Some(f) if !f.is_empty() => {
-                    format!("#{}", slugify(&percent_decode_str(f)))
+                    if let Some(mapped) = resolve_fragment(&target.id_map, f) {
+                        format!("#{mapped}")
+                    } else {
+                        format!("#{}", target.slug)
+                    }
                 }
-                _ => anchor,
+                _ => format!("#{}", target.slug),
             };
         }
 
@@ -402,6 +727,185 @@ fn rewrite_target(
     match frag {
         Some(f) if !f.is_empty() => format!("{path_part}#{f}"),
         _ => raw_url.to_owned(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Notion CSV database parser
+// ---------------------------------------------------------------------------
+
+fn parse_notion_csv(text: &str, title: &str, context: &Context) -> Result<Pandoc> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let max_cells = context.limits.max_table_cells;
+    let rows = parse_csv_rows(text, max_cells)?;
+
+    let mut meta = Meta::default();
+    let mut blocks = Vec::new();
+    if !title.is_empty() {
+        meta.insert("title", meta_inlines(title));
+        blocks.push(Block::header(
+            1,
+            Attr::new(slugify(title), Vec::new(), Vec::new()),
+            words_to_inlines(title),
+        ));
+    }
+
+    let num_cols = rows.iter().map(Vec::len).max().unwrap_or(0);
+    if rows.is_empty() || num_cols == 0 {
+        return Ok(Pandoc { meta, blocks });
+    }
+    if rows
+        .len()
+        .checked_mul(num_cols)
+        .is_none_or(|total| total > max_cells)
+    {
+        return Err(Error::Parse(
+            format!("Notion CSV table exceeds maximum cell limit ({max_cells})").into(),
+        ));
+    }
+
+    let make_row = |fields: Vec<String>| -> Row {
+        let mut cells = Vec::with_capacity(num_cols);
+        for i in 0..num_cols {
+            let value = fields.get(i).map_or("", String::as_str);
+            let content = csv_cell_blocks(value);
+            cells.push(Cell {
+                attr: Attr::default(),
+                align: Alignment::AlignDefault,
+                row_span: 1,
+                col_span: 1,
+                content,
+            });
+        }
+        Row {
+            attr: Attr::default(),
+            cells,
+        }
+    };
+
+    let mut iter = rows.into_iter();
+    let head_rows = iter.next().map(|r| vec![make_row(r)]).unwrap_or_default();
+    let body_rows: Vec<Row> = iter.map(make_row).collect();
+
+    let col_specs = vec![
+        ColSpec {
+            align: Alignment::AlignDefault,
+            width: ColWidth::ColWidthDefault,
+        };
+        num_cols
+    ];
+
+    blocks.push(Block::Table(Box::new(Table {
+        attr: Attr::new(
+            "",
+            vec![weavon_core::shared::text_from("notion-database")],
+            Vec::new(),
+        ),
+        caption: Caption::default(),
+        col_specs,
+        head: TableHead {
+            attr: Attr::default(),
+            rows: head_rows,
+        },
+        bodies: vec![TableBody {
+            attr: Attr::default(),
+            row_head_columns: 0,
+            head: Vec::new(),
+            body: body_rows,
+        }],
+        foot: TableFoot::default(),
+    })));
+
+    Ok(Pandoc { meta, blocks })
+}
+
+fn parse_csv_rows(input: &str, max_cells: usize) -> Result<Vec<Vec<String>>> {
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut row: Vec<String> = Vec::new();
+    let mut field = String::new();
+    let mut in_quotes = false;
+    let mut field_started = false;
+    let mut total_cells = 0usize;
+
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    field.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                field.push(ch);
+            }
+            continue;
+        }
+        match ch {
+            '"' if !field_started && field.is_empty() => {
+                in_quotes = true;
+                field_started = true;
+            }
+            ',' => {
+                total_cells = total_cells.saturating_add(1);
+                if total_cells > max_cells {
+                    return Err(Error::Parse(
+                        format!("Notion CSV table exceeds maximum cell limit ({max_cells})").into(),
+                    ));
+                }
+                row.push(std::mem::take(&mut field));
+                field_started = false;
+            }
+            '\n' => {
+                if field_started || !field.is_empty() || !row.is_empty() {
+                    total_cells = total_cells.saturating_add(1);
+                    if total_cells > max_cells {
+                        return Err(Error::Parse(
+                            format!("Notion CSV table exceeds maximum cell limit ({max_cells})")
+                                .into(),
+                        ));
+                    }
+                    row.push(std::mem::take(&mut field));
+                    rows.push(std::mem::take(&mut row));
+                }
+                field_started = false;
+            }
+            other => {
+                field.push(other);
+                field_started = true;
+            }
+        }
+    }
+    if field_started || !field.is_empty() || !row.is_empty() {
+        total_cells = total_cells.saturating_add(1);
+        if total_cells > max_cells {
+            return Err(Error::Parse(
+                format!("Notion CSV table exceeds maximum cell limit ({max_cells})").into(),
+            ));
+        }
+        row.push(field);
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
+fn csv_cell_blocks(value: &str) -> Vec<Block> {
+    if value.trim().is_empty() {
+        return Vec::new();
+    }
+    let mut inlines = Vec::new();
+    for (idx, line) in value.split('\n').enumerate() {
+        let line_inlines = words_to_inlines(line);
+        if idx > 0 && !inlines.is_empty() && !line_inlines.is_empty() {
+            inlines.push(Inline::LineBreak);
+        }
+        inlines.extend(line_inlines);
+    }
+    if inlines.is_empty() {
+        Vec::new()
+    } else {
+        vec![Block::Plain(inlines)]
     }
 }
 
@@ -1252,4 +1756,285 @@ fn cell_text(cell: &Cell) -> String {
         }
     }
     out.trim().to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use weavon_archive::zip::ArchiveWriter;
+    use weavon_ast::walk::query_blocks;
+    use weavon_core::CompatMode;
+
+    fn make_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut writer = ArchiveWriter::new();
+        for (name, data) in entries {
+            let _ = writer.write_deflated(name, data);
+        }
+        writer.finish().unwrap_or_default()
+    }
+
+    fn collect_all_ids(doc: &Pandoc) -> Vec<String> {
+        fn push(id: &Text, out: &mut Vec<String>) {
+            if !id.is_empty() {
+                out.push(id.to_string());
+            }
+        }
+        fn visit_inlines(inlines: &[Inline], out: &mut Vec<String>) {
+            for inline in inlines {
+                match inline {
+                    Inline::Emph(xs)
+                    | Inline::Underline(xs)
+                    | Inline::Strong(xs)
+                    | Inline::Strikeout(xs)
+                    | Inline::Superscript(xs)
+                    | Inline::Subscript(xs)
+                    | Inline::SmallCaps(xs) => visit_inlines(xs, out),
+                    Inline::Quoted(_, xs) => visit_inlines(xs, out),
+                    Inline::Cite(b) => visit_inlines(&b.1, out),
+                    Inline::Code(b) => push(&b.0.id, out),
+                    Inline::Link(b) | Inline::Image(b) => {
+                        push(&b.0.id, out);
+                        visit_inlines(&b.1, out);
+                    }
+                    Inline::Span(b) => {
+                        push(&b.0.id, out);
+                        visit_inlines(&b.1, out);
+                    }
+                    Inline::Note(bs) => visit_blocks(bs, out),
+                    _ => {}
+                }
+            }
+        }
+        fn visit_blocks(blocks: &[Block], out: &mut Vec<String>) {
+            for block in blocks {
+                match block {
+                    Block::Plain(xs) | Block::Para(xs) => visit_inlines(xs, out),
+                    Block::LineBlock(lines) => {
+                        for line in lines {
+                            visit_inlines(line, out);
+                        }
+                    }
+                    Block::CodeBlock(b) => push(&b.0.id, out),
+                    Block::BlockQuote(bs) => visit_blocks(bs, out),
+                    Block::OrderedList(b) => {
+                        for item in &b.1 {
+                            visit_blocks(item, out);
+                        }
+                    }
+                    Block::BulletList(items) => {
+                        for item in items {
+                            visit_blocks(item, out);
+                        }
+                    }
+                    Block::DefinitionList(defs) => {
+                        for (t, ds) in defs {
+                            visit_inlines(t, out);
+                            for d in ds {
+                                visit_blocks(d, out);
+                            }
+                        }
+                    }
+                    Block::Header(b) => {
+                        push(&b.1.id, out);
+                        visit_inlines(&b.2, out);
+                    }
+                    Block::Table(t) => {
+                        push(&t.attr.id, out);
+                        push(&t.head.attr.id, out);
+                        for row in &t.head.rows {
+                            push(&row.attr.id, out);
+                            for cell in &row.cells {
+                                push(&cell.attr.id, out);
+                                visit_blocks(&cell.content, out);
+                            }
+                        }
+                        for body in &t.bodies {
+                            push(&body.attr.id, out);
+                            for row in body.head.iter().chain(&body.body) {
+                                push(&row.attr.id, out);
+                                for cell in &row.cells {
+                                    push(&cell.attr.id, out);
+                                    visit_blocks(&cell.content, out);
+                                }
+                            }
+                        }
+                        push(&t.foot.attr.id, out);
+                    }
+                    Block::Figure(b) => {
+                        push(&b.0.id, out);
+                        visit_blocks(&b.2, out);
+                    }
+                    Block::Div(b) => {
+                        push(&b.0.id, out);
+                        visit_blocks(&b.1, out);
+                    }
+                    Block::RawBlock(_) | Block::HorizontalRule => {}
+                }
+            }
+        }
+        let mut ids = Vec::new();
+        visit_blocks(&doc.blocks, &mut ids);
+        ids
+    }
+
+    fn collect_labeled_links(doc: &Pandoc) -> Vec<(String, String)> {
+        let mut links = Vec::new();
+        let mut clone = doc.clone();
+        walk_inlines_mut(&mut clone, |inline| {
+            if let Inline::Link(b) = inline {
+                links.push((stringify(&b.1).into_string(), b.2.url.to_string()));
+            }
+        });
+        links
+    }
+
+    #[test]
+    fn notion_zip_html_deduplicates_heading_and_inline_ids_and_rewrites_fragments() {
+        let uuid_a = "11111111111111111111111111111111";
+        let uuid_b = "22222222222222222222222222222222";
+        let html_a = format!(
+            r##"<html><body><article class="page"><header><h1 class="page-title">Page A</h1></header>
+            <div class="page-body">
+              <h2 id="setup">Setup</h2>
+              <p><span id="note">Note A</span></p>
+              <p><a href="b%20{uuid_b}.html#setup">Jump to B</a></p>
+              <p><a href="b%20{uuid_b}.html#missing">Fallback to B</a></p>
+              <p><a href="#setup">Local A setup</a></p>
+            </div></article></body></html>"##
+        );
+        let html_b = format!(
+            r##"<html><body><article class="page"><header><h1 class="page-title">Page B</h1></header>
+            <div class="page-body">
+              <h2 id="setup">Setup</h2>
+              <p><span id="note">Note B</span></p>
+              <p><a href="#setup">Local B setup</a></p>
+              <p><a href="a%20{uuid_a}.html#setup">Back to A</a></p>
+            </div></article></body></html>"##
+        );
+        let zip = make_zip(&[
+            (&format!("a {uuid_a}.html"), html_a.as_bytes()),
+            (&format!("b {uuid_b}.html"), html_b.as_bytes()),
+        ]);
+
+        let mut ctx = Context::pure().with_compat(CompatMode::Native);
+        let doc = read_notion(&zip, &ReaderOptions::default(), &mut ctx)
+            .ok()
+            .unwrap_or_default();
+
+        // Zero duplicate IDs across the entire combined AST.
+        let ids = collect_all_ids(&doc);
+        let unique: HashSet<&String> = ids.iter().collect();
+        assert_eq!(ids.len(), unique.len(), "duplicate IDs found: {ids:?}");
+
+        // Collect all H2 setup headings in order.
+        let mut setup_ids = Vec::new();
+        query_blocks(&doc, |block| {
+            if let Block::Header(h) = block
+                && h.0 == 2
+                && stringify(&h.2).as_str() == "Setup"
+            {
+                setup_ids.push(h.1.id.to_string());
+            }
+        });
+        assert_eq!(
+            setup_ids.len(),
+            2,
+            "expected two Setup headings: {setup_ids:?}"
+        );
+        assert_ne!(setup_ids[0], setup_ids[1]);
+
+        let links = collect_labeled_links(&doc);
+        let find_link = |label: &str| {
+            links
+                .iter()
+                .find(|(l, _)| l == label)
+                .map(|(_, u)| u.as_str())
+        };
+        assert_eq!(
+            find_link("Jump to B"),
+            Some(format!("#{}", setup_ids[1]).as_str())
+        );
+        assert_eq!(
+            find_link("Local A setup"),
+            Some(format!("#{}", setup_ids[0]).as_str())
+        );
+        assert_eq!(
+            find_link("Local B setup"),
+            Some(format!("#{}", setup_ids[1]).as_str())
+        );
+        assert_eq!(
+            find_link("Back to A"),
+            Some(format!("#{}", setup_ids[0]).as_str())
+        );
+        assert_eq!(find_link("Fallback to B"), Some("#b"));
+    }
+
+    #[test]
+    fn notion_zip_csv_database_parses_into_titled_table_and_resolves_links() {
+        let md = concat!(
+            "# Roadmap\n\n",
+            "Track work in [Tasks DB](Tasks%20abcdef0123456789abcdef0123456789.csv).\n",
+        );
+        let csv = "\u{feff}Name,Owner,Notes\r\n\"Ship, fast\",Alice,\"Line 1\nLine \"\"2\"\"\"\r\nPolish,Bob\r\n";
+        let zip = make_zip(&[
+            ("Roadmap 0123456789abcdef0123456789abcdef.md", md.as_bytes()),
+            ("Tasks abcdef0123456789abcdef0123456789.csv", csv.as_bytes()),
+        ]);
+
+        let mut ctx = Context::pure().with_compat(CompatMode::Native);
+        let doc = read_notion(&zip, &ReaderOptions::default(), &mut ctx)
+            .ok()
+            .unwrap_or_default();
+
+        // Primary markdown page retains root title.
+        assert_eq!(
+            doc.meta
+                .get("title")
+                .map(|v| weavon_core::shared::stringify_meta(v).into_string())
+                .as_deref(),
+            Some("Roadmap")
+        );
+
+        // Link to CSV resolves to `#tasks`.
+        let links = collect_labeled_links(&doc);
+        assert!(
+            links.iter().any(|(l, u)| l == "Tasks DB" && u == "#tasks"),
+            "{links:?}"
+        );
+
+        // Titled heading + Table with parsed CSV cells exist.
+        assert!(doc.blocks.iter().any(
+            |b| matches!(b, Block::Header(h) if h.1.id.as_str() == "tasks" && stringify(&h.2).as_str() == "Tasks")
+        ));
+        let table = doc.blocks.iter().find_map(|b| match b {
+            Block::Table(t) if t.attr.has_class("notion-database") => Some(t),
+            _ => None,
+        });
+        assert!(table.is_some(), "expected notion-database table");
+        if let Some(table) = table {
+            assert_eq!(table.col_specs.len(), 3);
+            assert_eq!(table.head.rows.len(), 1);
+            assert_eq!(table.bodies[0].body.len(), 2);
+            assert_eq!(cell_text(&table.head.rows[0].cells[0]), "Name");
+            assert_eq!(cell_text(&table.bodies[0].body[0].cells[0]), "Ship, fast");
+            assert!(
+                cell_text(&table.bodies[0].body[0].cells[2]).contains("Line \"2\""),
+                "{}",
+                cell_text(&table.bodies[0].body[0].cells[2])
+            );
+            // Ragged row padded to 3 cells.
+            assert_eq!(table.bodies[0].body[1].cells.len(), 3);
+            assert_eq!(cell_text(&table.bodies[0].body[1].cells[2]), "");
+        }
+    }
+
+    #[test]
+    fn notion_zip_csv_enforces_table_cell_limit() {
+        let csv = "A,B,C\n1,2,3\n4,5,6\n";
+        let zip = make_zip(&[("Big 0123456789abcdef0123456789abcdef.csv", csv.as_bytes())]);
+        let mut ctx = Context::pure().with_compat(CompatMode::Native);
+        ctx.limits.max_table_cells = 4;
+        let err = read_notion(&zip, &ReaderOptions::default(), &mut ctx);
+        assert!(err.is_err(), "expected CSV cell limit error");
+    }
 }
