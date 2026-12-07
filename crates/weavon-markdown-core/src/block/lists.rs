@@ -490,6 +490,7 @@ impl Parser {
                 && only.indent() < 4
                 && (only.flags() & (LN_HAS_LT | LN_HAS_BSLASH | LN_HAS_EAGER_BLOCKER)) == 0
                 && let only_t = only.t()
+                && !ends_with_space_break(only_t)
                 && let only_ind = only.indent()
                 && let Some(&b0) = only_t.as_bytes().get(only_ind)
                 && b0.is_ascii_alphabetic()
@@ -578,6 +579,7 @@ impl Parser {
         // with spaces or a marker can continue an item or start a sibling.
         let next = lines.iter().skip(1).find(|l| !l.is_blank());
         if lines.get(1).is_some_and(|l| !l.is_blank())
+            || (lines.len() >= 2 && ends_with_space_break(first.t()))
             || next.is_some_and(|l| l.indent() > 0 || self.marker(l.t(), None).is_some())
             || self.ext(Extension::TaskLists) && first.t().contains('[')
         {

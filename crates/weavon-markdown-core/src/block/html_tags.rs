@@ -88,6 +88,46 @@ pub const BLOCK_TAGS: &[&str] = &[
     "frameset",
     "isindex",
     "noframes",
+    // DocBook block elements recognized by Pandoc's Markdown reader
+    "bibliolist",
+    "calloutlist",
+    "caution",
+    "classsynopsis",
+    "cmdsynopsis",
+    "epigraph",
+    "equation",
+    "example",
+    "formalpara",
+    "funcsynopsis",
+    "glosslist",
+    "important",
+    "informalequation",
+    "informalexample",
+    "informalfigure",
+    "informaltable",
+    "itemizedlist",
+    "literallayout",
+    "mediaobject",
+    "msgset",
+    "note",
+    "orderedlist",
+    "para",
+    "procedure",
+    "programlisting",
+    "programlistingco",
+    "qandaset",
+    "screen",
+    "screenco",
+    "screenshot",
+    "segmentedlist",
+    "sidebar",
+    "simpara",
+    "simplelist",
+    "synopsis",
+    "task",
+    "tip",
+    "variablelist",
+    "warning",
 ];
 
 /// The LaTeX environments that a paragraph reads as raw TeX inlines, not as
@@ -186,9 +226,9 @@ fn html_tag_name_inner(s: &str) -> Option<(Text, bool)> {
 }
 
 /// Zero-allocation ASCII tag name extraction for block-tag checks.
-/// All HTML block tag names are pure ASCII of length <= 10.
+/// All HTML and DocBook block tag names are pure ASCII of length <= 16.
 #[inline]
-fn ascii_tag_name_lower<'a>(s: &str, buf: &'a mut [u8; 16]) -> Option<(&'a str, bool)> {
+fn ascii_tag_name_lower<'a>(s: &str, buf: &'a mut [u8; 24]) -> Option<(&'a str, bool)> {
     let bytes = s.as_bytes();
     if bytes.first() != Some(&b'<') {
         return None;
@@ -255,7 +295,7 @@ pub fn html_comment_or_pi_len(s: &str) -> Option<usize> {
 
 /// Tells whether `s` starts with the name of a block tag that ends a paragraph.
 pub fn is_block_tag_name(s: &str) -> bool {
-    let mut buf = [0u8; 16];
+    let mut buf = [0u8; 24];
     ascii_tag_name_lower(s, &mut buf).is_some_and(|(name, _)| {
         BLOCK_TAGS.contains(&name) && !NON_INTERRUPTING_TAGS.contains(&name)
     })
@@ -264,7 +304,7 @@ pub fn is_block_tag_name(s: &str) -> bool {
 /// Tells whether `s` starts with the name of a block tag that ends a
 /// paragraph after text on the same line.
 pub fn is_mid_line_block_tag_name(s: &str) -> bool {
-    let mut buf = [0u8; 16];
+    let mut buf = [0u8; 24];
     ascii_tag_name_lower(s, &mut buf).is_some_and(|(name, closing)| {
         BLOCK_TAGS.contains(&name)
             && !NON_INTERRUPTING_TAGS.contains(&name)

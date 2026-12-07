@@ -1180,4 +1180,456 @@ mod tests {
             assert_eq!(parse_inlines(input), expected, "input: {input:?}");
         }
     }
+
+    #[test]
+    fn consecutive_abbreviations_join_entire_chain() {
+        use weavon_ast::{Block, Inline};
+
+        let parse_inlines = |input: &str| -> Vec<Inline> {
+            let doc = read_with(input, "markdown");
+            let [Block::Para(inlines)] = doc.blocks.as_slice() else {
+                panic!("expected single Para for {input:?}, got {:?}", doc.blocks);
+            };
+            inlines.clone()
+        };
+        let s = |t: &str| Inline::Str(t.into());
+
+        assert_eq!(
+            parse_inlines("Smith vs. Mr. Jones, e.g. this."),
+            vec![
+                s("Smith"),
+                Inline::Space,
+                s("vs.\u{a0}Mr.\u{a0}Jones,"),
+                Inline::Space,
+                s("e.g.\u{a0}this."),
+            ]
+        );
+        assert_eq!(
+            parse_inlines("vs. Mr. Dr. Jones"),
+            vec![s("vs.\u{a0}Mr.\u{a0}Dr.\u{a0}Jones")]
+        );
+        assert_eq!(
+            parse_inlines("e.g. i.e. Mr. Mrs. Smith"),
+            vec![s("e.g.\u{a0}i.e.\u{a0}Mr.\u{a0}Mrs.\u{a0}Smith")]
+        );
+        assert_eq!(
+            parse_inlines("vs. Mr. Dr. Mrs. Ms. Prof. Smith"),
+            vec![s(
+                "vs.\u{a0}Mr.\u{a0}Dr.\u{a0}Mrs.\u{a0}Ms.\u{a0}Prof.\u{a0}Smith"
+            )]
+        );
+        assert_eq!(
+            parse_inlines("Hello Mr. Dr."),
+            vec![s("Hello"), Inline::Space, s("Mr.\u{a0}Dr.")]
+        );
+        assert_eq!(
+            parse_inlines("vs. Mr. *Jones*"),
+            vec![s("vs.\u{a0}Mr.\u{a0}"), Inline::Emph(vec![s("Jones")])]
+        );
+        assert_eq!(
+            parse_inlines("*vs. Mr. Jones*"),
+            vec![Inline::Emph(vec![s("vs.\u{a0}Mr.\u{a0}Jones")])]
+        );
+        assert_eq!(
+            parse_inlines("vs. Mr.\nDr. Jones"),
+            vec![s("vs.\u{a0}Mr."), Inline::SoftBreak, s("Dr.\u{a0}Jones")]
+        );
+        assert_eq!(
+            parse_inlines("vs\\. Mr. Jones"),
+            vec![s("vs."), Inline::Space, s("Mr.\u{a0}Jones")]
+        );
+        assert_eq!(
+            parse_inlines("vs. Mr\\. Jones"),
+            vec![s("vs.\u{a0}Mr."), Inline::Space, s("Jones")]
+        );
+        assert!(matches!(
+            parse_inlines("vs. Mr. [@k]").as_slice(),
+            [Inline::Str(a), Inline::Space, Inline::Cite(..)] if a == "vs.\u{a0}Mr."
+        ));
+        assert!(matches!(
+            parse_inlines("vs. Mr. [^1]\n\n[^1]: note").as_slice(),
+            [Inline::Str(a), Inline::Space, Inline::Note(_)] if a == "vs.\u{a0}Mr."
+        ));
+    }
+
+    #[test]
+    fn smart_quotes_after_period_and_abbreviations() {
+        use weavon_ast::{Block, Inline, QuoteType};
+
+        let parse_inlines = |input: &str| -> Vec<Inline> {
+            let doc = read_with(input, "markdown");
+            let [Block::Para(inlines)] = doc.blocks.as_slice() else {
+                panic!("expected single Para for {input:?}, got {:?}", doc.blocks);
+            };
+            inlines.clone()
+        };
+        let s = |t: &str| Inline::Str(t.into());
+        let sq = |t: &str| Inline::Quoted(QuoteType::SingleQuote, vec![s(t)]);
+        let dq = |t: &str| Inline::Quoted(QuoteType::DoubleQuote, vec![s(t)]);
+
+        for (input, expected) in [
+            ("C.E.O.'s", vec![s("C.E.O.\u{2019}s")]),
+            ("Ph.D.'s", vec![s("Ph.D.\u{2019}s")]),
+            ("U.S.'s", vec![s("U.S.\u{2019}s")]),
+            ("'a'", vec![sq("a")]),
+            (".'a'", vec![s(".\u{2019}a\u{2019}")]),
+            ("foo.'s", vec![s("foo.\u{2019}s")]),
+            ("bar.'", vec![s("bar.\u{2019}")]),
+            (
+                "C.E.O.'s 'quoted'",
+                vec![s("C.E.O.\u{2019}s"), Inline::Space, sq("quoted")],
+            ),
+            (
+                "C.E.O.'s 'quoted' and Ph.D.'s 'paper'",
+                vec![
+                    s("C.E.O.\u{2019}s"),
+                    Inline::Space,
+                    sq("quoted"),
+                    Inline::Space,
+                    s("and"),
+                    Inline::Space,
+                    s("Ph.D.\u{2019}s"),
+                    Inline::Space,
+                    sq("paper"),
+                ],
+            ),
+            (
+                "foo.'s 'bar'",
+                vec![s("foo.\u{2019}s"), Inline::Space, sq("bar")],
+            ),
+            ("a..'b'", vec![s("a..\u{2019}b\u{2019}")]),
+            ("a...'b'", vec![s("a\u{2026}"), sq("b")]),
+            ("a....'b'", vec![s("a\u{2026}.\u{2019}b\u{2019}")]),
+            ("a\\.'b'", vec![s("a."), sq("b")]),
+            ("a\\\\.'b'", vec![s("a\\.\u{2019}b\u{2019}")]),
+            ("a\\...'b'", vec![s("a...\u{2019}b\u{2019}")]),
+            ("a,'b'", vec![s("a,"), sq("b")]),
+            (
+                "C.E.O.\"hello\" \"world\"",
+                vec![s("C.E.O.\u{201d}hello\u{201d}"), Inline::Space, dq("world")],
+            ),
+            ("a...\"b\"", vec![s("a\u{2026}"), dq("b")]),
+            ("a\\.\"b\"", vec![s("a."), dq("b")]),
+            (
+                "*a*\"b\"",
+                vec![Inline::Emph(vec![s("a")]), s("\u{201d}b\u{201d}")],
+            ),
+        ] {
+            assert_eq!(parse_inlines(input), expected, "input: {input:?}");
+        }
+    }
+
+    #[test]
+    fn trailing_hard_line_break_in_list_items_and_blocks() {
+        use weavon_ast::{Attr, Block, Inline, ListAttributes, ListNumberDelim, ListNumberStyle};
+
+        let s = |t: &str| Inline::Str(t.into());
+        let plain = |xs: Vec<Inline>| Block::Plain(xs);
+        let para = |xs: Vec<Inline>| Block::Para(xs);
+        let ul = |items: Vec<Vec<Block>>| Block::BulletList(items);
+        let ol = |items: Vec<Vec<Block>>| {
+            Block::ordered_list(
+                ListAttributes {
+                    start: 1,
+                    style: ListNumberStyle::Decimal,
+                    delim: ListNumberDelim::Period,
+                },
+                items,
+            )
+        };
+
+        for (input, expected) in [
+            (
+                "- foo\\",
+                vec![ul(vec![vec![plain(vec![s("foo"), Inline::LineBreak])]])],
+            ),
+            (
+                "- foo\\\n",
+                vec![ul(vec![vec![plain(vec![s("foo"), Inline::LineBreak])]])],
+            ),
+            (
+                "- foo\\\n- bar",
+                vec![ul(vec![
+                    vec![plain(vec![s("foo"), Inline::LineBreak])],
+                    vec![plain(vec![s("bar")])],
+                ])],
+            ),
+            (
+                "- foo\\\n  bar",
+                vec![ul(vec![vec![plain(vec![
+                    s("foo"),
+                    Inline::LineBreak,
+                    s("bar"),
+                ])]])],
+            ),
+            (
+                "- foo\\\n  - bar",
+                vec![ul(vec![vec![
+                    plain(vec![s("foo"), Inline::LineBreak]),
+                    ul(vec![vec![plain(vec![s("bar")])]]),
+                ]])],
+            ),
+            (
+                "1. a\\\n2. b",
+                vec![ol(vec![
+                    vec![plain(vec![s("a"), Inline::LineBreak])],
+                    vec![plain(vec![s("b")])],
+                ])],
+            ),
+            ("- foo  ", vec![ul(vec![vec![plain(vec![s("foo")])]])]),
+            ("- foo  \n", vec![ul(vec![vec![plain(vec![s("foo")])]])]),
+            (
+                "- foo  \n- bar",
+                vec![ul(vec![
+                    vec![plain(vec![s("foo"), Inline::LineBreak])],
+                    vec![plain(vec![s("bar")])],
+                ])],
+            ),
+            (
+                "- foo  \n- bar  \n- baz",
+                vec![ul(vec![
+                    vec![plain(vec![s("foo"), Inline::LineBreak])],
+                    vec![plain(vec![s("bar"), Inline::LineBreak])],
+                    vec![plain(vec![s("baz")])],
+                ])],
+            ),
+            (
+                "- foo  \n  bar",
+                vec![ul(vec![vec![plain(vec![
+                    s("foo"),
+                    Inline::LineBreak,
+                    s("bar"),
+                ])]])],
+            ),
+            (
+                "- foo  \n  - bar",
+                vec![ul(vec![vec![
+                    plain(vec![s("foo")]),
+                    ul(vec![vec![plain(vec![s("bar")])]]),
+                ]])],
+            ),
+            (
+                "- foo  \n\n- bar",
+                vec![ul(vec![
+                    vec![para(vec![s("foo")])],
+                    vec![para(vec![s("bar")])],
+                ])],
+            ),
+            (
+                "1. a  \n2. b",
+                vec![ol(vec![
+                    vec![plain(vec![s("a"), Inline::LineBreak])],
+                    vec![plain(vec![s("b")])],
+                ])],
+            ),
+            (
+                "- a\n  b  \n- c",
+                vec![ul(vec![
+                    vec![plain(vec![
+                        s("a"),
+                        Inline::SoftBreak,
+                        s("b"),
+                        Inline::LineBreak,
+                    ])],
+                    vec![plain(vec![s("c")])],
+                ])],
+            ),
+            (
+                "- a\n  - b  \n- c",
+                vec![ul(vec![
+                    vec![
+                        plain(vec![s("a")]),
+                        ul(vec![vec![plain(vec![s("b"), Inline::LineBreak])]]),
+                    ],
+                    vec![plain(vec![s("c")])],
+                ])],
+            ),
+            (
+                "- foo\\  \n- bar",
+                vec![ul(vec![
+                    vec![plain(vec![s("foo\u{a0}")])],
+                    vec![plain(vec![s("bar")])],
+                ])],
+            ),
+            (
+                "- foo\\   \n- bar",
+                vec![ul(vec![
+                    vec![plain(vec![s("foo\u{a0}"), Inline::LineBreak])],
+                    vec![plain(vec![s("bar")])],
+                ])],
+            ),
+            (
+                "- [ ] foo  \n- [x] bar",
+                vec![ul(vec![
+                    vec![plain(vec![
+                        s("\u{2610}"),
+                        Inline::Space,
+                        s("foo"),
+                        Inline::LineBreak,
+                    ])],
+                    vec![plain(vec![s("\u{2612}"), Inline::Space, s("bar")])],
+                ])],
+            ),
+            (
+                "<div>\n- foo  \n</div>",
+                vec![Block::div(
+                    Attr::default(),
+                    vec![ul(vec![vec![plain(vec![s("foo"), Inline::LineBreak])]])],
+                )],
+            ),
+            (
+                "::: d\n- foo  \n:::",
+                vec![Block::div(
+                    Attr::new("", vec!["d".into()], vec![]),
+                    vec![ul(vec![vec![plain(vec![s("foo"), Inline::LineBreak])]])],
+                )],
+            ),
+            (
+                "::: d\n- foo  \n\n:::",
+                vec![Block::div(
+                    Attr::new("", vec!["d".into()], vec![]),
+                    vec![ul(vec![vec![plain(vec![s("foo")])]])],
+                )],
+            ),
+            (
+                "Term\n: foo  \n: bar",
+                vec![Block::DefinitionList(vec![(
+                    vec![s("Term")],
+                    vec![
+                        vec![plain(vec![s("foo"), Inline::LineBreak])],
+                        vec![plain(vec![s("bar")])],
+                    ],
+                )])],
+            ),
+            (
+                "Term\n: foo  ",
+                vec![Block::DefinitionList(vec![(
+                    vec![s("Term")],
+                    vec![vec![plain(vec![s("foo")])]],
+                )])],
+            ),
+            (
+                "foo  \n<div>bar</div>",
+                vec![
+                    plain(vec![s("foo"), Inline::LineBreak]),
+                    Block::div(Attr::default(), vec![plain(vec![s("bar")])]),
+                ],
+            ),
+            (
+                "- - foo  ",
+                vec![ul(vec![vec![ul(vec![vec![plain(vec![s("foo")])]])]])],
+            ),
+            (
+                "<div>\n- - foo  \n</div>",
+                vec![Block::div(
+                    Attr::default(),
+                    vec![ul(vec![vec![ul(vec![vec![plain(vec![
+                        s("foo"),
+                        Inline::LineBreak,
+                    ])]])]])],
+                )],
+            ),
+        ] {
+            let doc = read_with(input, "markdown");
+            assert_eq!(doc.blocks, expected, "input: {input:?}");
+        }
+    }
+
+    #[test]
+    fn custom_html_tags_and_docbook_block_tags_match_pandoc() {
+        use weavon_ast::{Block, Format, Inline};
+
+        let s = |t: &str| Inline::Str(t.into());
+        let raw_i = |t: &str| Inline::raw_inline(Format::new("html"), t.into());
+        let raw_b = |t: &str| Block::raw_block(Format::new("html"), t.into());
+
+        for (format, input, expected) in [
+            (
+                "markdown",
+                "<examples>\nfoo\n</examples>",
+                vec![Block::Para(vec![
+                    raw_i("<examples>"),
+                    Inline::SoftBreak,
+                    s("foo"),
+                    Inline::SoftBreak,
+                    raw_i("</examples>"),
+                ])],
+            ),
+            (
+                "markdown",
+                "<examples>foo</examples>",
+                vec![Block::Para(vec![
+                    raw_i("<examples>"),
+                    s("foo"),
+                    raw_i("</examples>"),
+                ])],
+            ),
+            (
+                "markdown",
+                "<custom-tag>\nbar\n</custom-tag>",
+                vec![Block::Para(vec![
+                    raw_i("<custom-tag>"),
+                    Inline::SoftBreak,
+                    s("bar"),
+                    Inline::SoftBreak,
+                    raw_i("</custom-tag>"),
+                ])],
+            ),
+            (
+                "markdown",
+                "<note>\nhello\n</note>",
+                vec![
+                    raw_b("<note>"),
+                    Block::Plain(vec![s("hello")]),
+                    raw_b("</note>"),
+                ],
+            ),
+            (
+                "markdown",
+                "<example>\n*foo*\n</example>",
+                vec![
+                    raw_b("<example>"),
+                    Block::Plain(vec![Inline::Emph(vec![s("foo")])]),
+                    raw_b("</example>"),
+                ],
+            ),
+            (
+                "markdown",
+                "<warning>\nwatch out\n</warning>",
+                vec![
+                    raw_b("<warning>"),
+                    Block::Plain(vec![s("watch"), Inline::Space, s("out")]),
+                    raw_b("</warning>"),
+                ],
+            ),
+            (
+                "markdown",
+                "<examples>\n<example>\nfoo\n</example>\n</examples>",
+                vec![
+                    Block::Plain(vec![raw_i("<examples>")]),
+                    raw_b("<example>"),
+                    Block::Plain(vec![s("foo")]),
+                    raw_b("</example>"),
+                    Block::Para(vec![raw_i("</examples>")]),
+                ],
+            ),
+            (
+                "markdown",
+                "<informalequation>\nx\n</informalequation>",
+                vec![
+                    raw_b("<informalequation>"),
+                    Block::Plain(vec![s("x")]),
+                    raw_b("</informalequation>"),
+                ],
+            ),
+            (
+                "markdown_strict",
+                "<note>\nhello\n</note>",
+                vec![raw_b("<note>\nhello\n</note>")],
+            ),
+        ] {
+            let doc = read_with(input, format);
+            assert_eq!(doc.blocks, expected, "format={format} input={input:?}");
+        }
+    }
 }

@@ -177,7 +177,7 @@ impl Inl<'_, '_> {
     /// that is not escaped. With `smart`, three full stops are an ellipsis
     /// and not a part of a word (oracle: `._b_` and `...._b_` keep the
     /// underscores, `..._b_` gives an ellipsis and an emphasis).
-    fn after_word(&self) -> bool {
+    pub fn after_word(&self) -> bool {
         if self.word_end.0 == self.i {
             return self.word_end.1;
         }

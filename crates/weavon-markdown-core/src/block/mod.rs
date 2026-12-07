@@ -199,6 +199,17 @@ pub struct PendingInline {
     pub directory: Option<Text>,
     pub skip_plain: bool,
     pub no_trailing_newline: bool,
+    pub trailing_space_break: bool,
+}
+
+/// Tells whether `s` ends with two or more spaces/tabs, which can form a
+/// trailing hard line break when a plain paragraph ends without a blank line.
+#[inline]
+pub fn ends_with_space_break(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    bytes.len() >= 2
+        && matches!(bytes[bytes.len() - 1], b' ' | b'\t')
+        && matches!(bytes[bytes.len() - 2], b' ' | b'\t')
 }
 
 /// Returns the contiguous slice `(src, start, end)` if all `lines` come from
@@ -427,6 +438,10 @@ pub struct Parser {
     /// `true` while creating or resolving a paragraph placeholder whose last
     /// line has no trailing newline.
     pub no_trailing_newline: bool,
+    /// `true` while creating or resolving a plain paragraph whose trailing two
+    /// or more spaces precede a line break (e.g. a tight list item before the
+    /// next item or a plain paragraph interrupted by a block HTML tag).
+    pub trailing_space_break: bool,
     /// Deferred heading metadata indexed by negative `Block::Header` levels.
     pub pending_headers: Vec<PendingHeader>,
     /// Deferred inline payloads indexed by `PLACEHOLDER` raw inlines.
@@ -574,6 +589,7 @@ impl Parser {
             spare_tables: None,
             no_final_newline: false,
             no_trailing_newline: false,
+            trailing_space_break: false,
             pending_headers: Vec::new(),
             pending_inlines: Vec::new(),
             phase2_extra: 0,
@@ -633,6 +649,7 @@ impl Parser {
             directory,
             skip_plain,
             no_trailing_newline: self.no_trailing_newline,
+            trailing_space_break: self.trailing_space_break,
         });
         Inline::raw_inline(Format::new(PLACEHOLDER), encode_placeholder_index(idx))
     }
@@ -1506,6 +1523,12 @@ impl Parser {
         }
         let para_lines = lines.get(..j).unwrap_or(&[]);
         let is_last_no_nl = self.no_final_newline && at + j == all.len();
+        let trailing_space_break = (self.in_list
+            && boundary == ParagraphBoundary::Continue
+            && at + j == all.len()
+            && !is_last_no_nl)
+            || (boundary == ParagraphBoundary::Plain
+                && lines.get(j).is_some_and(|l| self.html_interrupts(l.t())));
         // The inline parse of the text, now or after all blocks, maps the
         // spans of its inlines with this map.
         if self.has_spans {
@@ -1550,6 +1573,8 @@ impl Parser {
                 return Ok(n);
             }
             let prev_no_nl = std::mem::replace(&mut self.no_trailing_newline, is_last_no_nl);
+            let prev_sp_brk =
+                std::mem::replace(&mut self.trailing_space_break, trailing_space_break);
             let trimmed = Self::trim_start_space(text);
             let trim_delta = text.len() - trimmed.len();
             let res = self.resolve_or_defer_text(
@@ -1557,6 +1582,7 @@ impl Parser {
                 Some((src, raw_start + trim_delta, raw_end)),
                 may_block_eager,
             );
+            self.trailing_space_break = prev_sp_brk;
             self.no_trailing_newline = prev_no_nl;
             res
         } else {
@@ -1577,13 +1603,19 @@ impl Parser {
                     return Ok(n);
                 }
                 let prev_no_nl = std::mem::replace(&mut self.no_trailing_newline, is_last_no_nl);
+                let prev_sp_brk =
+                    std::mem::replace(&mut self.trailing_space_break, trailing_space_break);
                 let res = self.inline_or_placeholder(Self::trim_start_space(&owned));
+                self.trailing_space_break = prev_sp_brk;
                 self.no_trailing_newline = prev_no_nl;
                 res
             } else {
                 let prev_no_nl = std::mem::replace(&mut self.no_trailing_newline, is_last_no_nl);
+                let prev_sp_brk =
+                    std::mem::replace(&mut self.trailing_space_break, trailing_space_break);
                 let trimmed = Self::trim_start_space(&scratch);
                 let inlines = self.resolve_or_defer_text(trimmed, None, may_block_eager);
+                self.trailing_space_break = prev_sp_brk;
                 self.no_trailing_newline = prev_no_nl;
                 self.scratch = scratch;
                 inlines

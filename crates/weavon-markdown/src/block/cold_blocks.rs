@@ -199,8 +199,18 @@ impl Cold<'_> {
                     inner.push(line.tail(lt.trim_start_matches(SPACE), line.n));
                     k += 1;
                 }
+                let preserve_blank = !loose
+                    && inner.last().is_some_and(|l| l.is_blank())
+                    && inner
+                        .iter()
+                        .rev()
+                        .find(|l| !l.is_blank())
+                        .is_some_and(|l| ends_with_space_break(l.t()));
                 while inner.last().is_some_and(|l| l.is_blank()) && !loose {
                     inner.pop();
+                }
+                if preserve_blank {
+                    inner.push(Ln::new("", 0));
                 }
                 let k_back = {
                     let mut b = k;
@@ -218,6 +228,7 @@ impl Cold<'_> {
                     && only.indent() < 4
                     && (only.flags() & (LN_HAS_LT | LN_HAS_BSLASH | LN_HAS_EAGER_BLOCKER)) == 0
                     && let only_t = only.t()
+                    && !ends_with_space_break(only_t)
                     && let only_ind = only.indent()
                     && let Some(&b0) = only_t.as_bytes().get(only_ind)
                     && b0.is_ascii_alphabetic()

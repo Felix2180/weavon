@@ -308,9 +308,8 @@ impl<'a, 's> ColdInl<'_, 'a, 's> {
     /// other delimiters, whose closer follows the contents.
     pub fn single_quote(&mut self, out: &mut Vec<Inline>) {
         let start = self.i;
-        if !is_alnum(self.prev())
+        if !self.after_word()
             && !is_space(self.peek(1))
-            && self.word_end != (start, true)
             && !self.peek(1).is_some_and(|c| ");-?".contains(c))
             && !self.failed_before(start, Construct::Opener(Stop::SingleQuote))
             && self.quotes & 1 == 0
@@ -1258,18 +1257,35 @@ pub fn join_abbreviations(
         let at = read;
         read += 1;
         if joins {
-            // The space goes, and the next word joins when it is a `Str`.
-            read += 1;
-            let next = match xs.get_mut(read) {
-                Some(Inline::Str(next)) => {
-                    read += 1;
-                    std::mem::take(next)
+            loop {
+                // The space goes, and the next word joins when it is a `Str`.
+                read += 1;
+                let next = match xs.get_mut(read) {
+                    Some(Inline::Str(next)) => {
+                        read += 1;
+                        Some(std::mem::take(next))
+                    }
+                    _ => None,
+                };
+                if let Some(Inline::Str(s)) = xs.get_mut(at) {
+                    s.push('\u{a0}');
+                    if let Some(ref next) = next {
+                        s.push_str(next);
+                    }
                 }
-                _ => Text::default(),
-            };
-            if let Some(Inline::Str(s)) = xs.get_mut(at) {
-                s.push('\u{a0}');
-                s.push_str(&next);
+                let Some(next) = next else {
+                    break;
+                };
+                let chain = (if only_dot {
+                    next.as_bytes().last() == Some(&b'.')
+                } else {
+                    ends.may_end(&next)
+                }) && matches!(xs.get(read), Some(Inline::Space))
+                    && !matches!(xs.get(read + 1), Some(Inline::Cite(..) | Inline::Note(_)))
+                    && ends.contains(abbrev_tail(&next));
+                if !chain {
+                    break;
+                }
             }
         }
         if write != at {

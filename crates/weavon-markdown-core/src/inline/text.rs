@@ -89,6 +89,13 @@ impl Inl<'_, '_> {
             }
             return self.newline(out);
         }
+        if self.i >= hi
+            && self.i - start >= 2
+            && self.p.trailing_space_break
+            && self.window == Window::Text
+        {
+            return out.push(Inline::LineBreak);
+        }
         out.push(Inline::Space);
     }
 

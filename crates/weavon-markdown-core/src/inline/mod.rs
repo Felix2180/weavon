@@ -672,6 +672,9 @@ impl Parser {
         while hi > lo && matches!(raw_bytes[hi - 1], b' ' | b'\t') {
             hi -= 1;
         }
+        if self.trailing_space_break && raw_bytes.len() - hi >= 2 {
+            return None;
+        }
         if lo == hi {
             crate::step(text.len());
             return Some(Vec::new());
@@ -1491,7 +1494,7 @@ impl<'s> Inl<'_, 's> {
                     if smart {
                         let last_b = bytes[k - 1];
                         if only_dot {
-                            if last_b == b'.' && k < hi && bytes[k] == b' ' {
+                            if last_b == b'.' && k < hi && matches!(bytes[k], b' ' | b'\t') {
                                 maybe_abbrev = true;
                             }
                         } else if self.p.abbreviation_ends.may_end_ascii(last_b) {
@@ -1803,7 +1806,7 @@ impl<'s> Inl<'_, 's> {
             '@' if self.ext(Extension::Citations) || self.ext(Extension::ExampleLists) => {
                 (self.p.cold.inline_at_sign)(self, out)
             }
-            '"' if self.ext(Extension::Smart) && is_alnum(self.prev()) => {
+            '"' if self.ext(Extension::Smart) && self.after_word() => {
                 self.i += 1;
                 return out.push(Inline::Str("\u{201d}".into()));
             }
