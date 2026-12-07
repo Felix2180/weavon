@@ -65,6 +65,20 @@ Three changes give most of the reduction.
 The release workflow builds binaries for all seven targets alongside five C ABI
 shared library archives for the `v0.3.0` GitHub Release assets.
 
+#### Published v0.3.0 release binaries across platforms
+
+Measured directly from the published `v0.3.0` GitHub Release archives.
+
+| Platform | Target | Binary | Binary size | Archive | Archive size |
+| --- | --- | --- | ---: | --- | ---: |
+| macOS ARM64 | `aarch64-apple-darwin` | `weavon` | 8,979,200 B (8.98 MB, 8.56 MiB) | `.tar.gz` | 6,019,291 B (6.02 MB) |
+| macOS x86_64 | `x86_64-apple-darwin` | `weavon` | 11,821,952 B (11.82 MB, 11.27 MiB) | `.tar.gz` | 6,622,458 B (6.62 MB) |
+| Linux ARM64 (glibc) | `aarch64-unknown-linux-gnu` | `weavon` | 9,195,640 B (9.20 MB, 8.77 MiB) | `.tar.gz` | 6,088,961 B (6.09 MB) |
+| Linux ARM64 (static musl) | `aarch64-unknown-linux-musl` | `weavon` | 9,076,176 B (9.08 MB, 8.66 MiB) | `.tar.gz` | 6,159,088 B (6.16 MB) |
+| Linux x86_64 (glibc) | `x86_64-unknown-linux-gnu` | `weavon` | 11,938,760 B (11.94 MB, 11.39 MiB) | `.tar.gz` | 6,517,499 B (6.52 MB) |
+| Linux x86_64 (static musl) | `x86_64-unknown-linux-musl` | `weavon` | 11,821,032 B (11.82 MB, 11.27 MiB) | `.tar.gz` | 6,586,763 B (6.59 MB) |
+| Windows x86_64 | `x86_64-pc-windows-msvc` | `weavon.exe` | 12,153,856 B (12.15 MB, 11.59 MiB) | `.zip` | 6,715,637 B (6.72 MB) |
+
 ### Embedded PDF engine
 
 Measured on 2026-12-07 on Apple M1 (Darwin 27.0.0, arm64, 1m load 4.34 to 3.83,

@@ -131,7 +131,7 @@ prebuilt release archive.
 
 ```sh
 cargo install --locked weavon-cli
-cargo binstall --git https://github.com/weavon/weavon weavon-cli
+cargo binstall weavon-cli
 ```
 
 A source install compresses the embedded data with `flate2`, so the build

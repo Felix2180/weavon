@@ -1293,22 +1293,22 @@ class SiteSeoTests(unittest.TestCase):
                     self.assertLessEqual(len(text.split()), 40)
 
     def test_comparison_charts(self) -> None:
-        for page in ("benchmarks.html", "pandoc-vs-weavon.html"):
-            raw = (SITE / page).read_text(encoding="utf-8")
-            with self.subTest(page=page):
-                self.assertEqual(raw.count("data-compare>"), 1)
-                for metric in ("speed", "memory", "size", "parity"):
-                    self.assertIn(f'id="compare-chart-tab-{metric}"', raw)
-                for value in re.findall(r'class="cbar cbar-[a-z]+" style="--v:([0-9.]+)"', raw):
-                    self.assertTrue(0 < float(value) <= 1, value)
-                self.assertIn('class="cbar-axis"', raw)
-        benchmarks = (SITE / "benchmarks.html").read_text(encoding="utf-8")
-        self.assertEqual(benchmarks.count('class="compare-group" data-case='), 22, "11 speed and 11 memory groups")
-        self.assertEqual(benchmarks.count('class="bench-svg"'), 3, "efficiency, binary coverage, and speedup SVG charts")
-        for svg_str in re.findall(r'<svg class="bench-svg".*?</svg>', benchmarks, re.DOTALL):
+        raw = (SITE / "benchmarks.html").read_text(encoding="utf-8")
+        self.assertEqual(raw.count("data-compare>"), 1)
+        for metric in ("speed", "memory", "size", "parity"):
+            self.assertIn(f'id="compare-chart-tab-{metric}"', raw)
+        for value in re.findall(r'class="cbar cbar-[a-z]+" style="--v:([0-9.]+)"', raw):
+            self.assertTrue(0 < float(value) <= 1, value)
+        self.assertIn('class="cbar-axis"', raw)
+        self.assertEqual(raw.count('class="compare-group" data-case='), 22, "11 speed and 11 memory groups")
+        self.assertEqual(raw.count('class="bench-svg"'), 3, "efficiency, binary coverage, and speedup SVG charts")
+        for svg_str in re.findall(r'<svg class="bench-svg".*?</svg>', raw, re.DOTALL):
             root = ET.fromstring(svg_str)
             self.assertEqual(root.tag, "svg")
             self.assertTrue(root.get("viewBox"))
+        pvw = (SITE / "pandoc-vs-weavon.html").read_text(encoding="utf-8")
+        self.assertEqual(pvw.count('class="bench-svg"'), 1, "v0.3.0 speedup SVG chart on pandoc-vs-weavon.html")
+        self.assertIn("119.0x", pvw)
 
     def test_homepage_structure_and_race_data(self) -> None:
         raw = (SITE / "index.html").read_text(encoding="utf-8")
@@ -1320,19 +1320,14 @@ class SiteSeoTests(unittest.TestCase):
         self.assertNotIn("100% drop-in", raw.lower())
         race = json.loads(html.unescape(re.search(r'data-bench="([^"]*)"', raw).group(1)))
         bench = load(f"data/benchmarks-{load('data/latest.json')['weavonVersion']}.json")
-        cases = {case["key"]: case for case in bench["competitors"]["cases"]}
-        self.assertEqual([case["k"] for case in race["cases"]], list(cases))
-        self.assertEqual([tool["n"] for tool in race["tools"]], ["weavon", "ferrodoc", "carta", "pandoc"])
-        for case in race["cases"]:
+        wall = bench["wallTime"]["rows"]
+        self.assertEqual(len(race["cases"]), len(wall))
+        self.assertEqual([tool["n"] for tool in race["tools"]], ["weavon", "pandoc"])
+        self.assertEqual([tool["v"] for tool in race["tools"]], [bench["weavonVersion"], bench["pandocVersion"]])
+        for case, row in zip(race["cases"], wall):
             with self.subTest(case=case["k"]):
-                results = cases[case["k"]]["results"]
-                for tool, cell in zip(race["tools"], case["r"]):
-                    result = results[tool["n"]]
-                    if not result.get("supported", True):
-                        self.assertIsNone(cell)
-                        continue
-                    self.assertEqual(cell, [result["fastestWallMs"], result["peakRssMiB"]])
-                self.assertEqual(case["x"], round(results["pandoc"]["fastestWallMs"] / results["weavon"]["fastestWallMs"], 1))
+                self.assertEqual(case["r"], [[row["weavonMs"], row["weavonPeakRssMiB"]], [row["pandocMs"], row["pandocPeakRssMiB"]]])
+                self.assertEqual(case["x"], round(row["pandocMs"] / row["weavonMs"], 1))
         for page in GUIDE_PAGES:
             guide_raw = (SITE / page).read_text(encoding="utf-8")
             self.assertEqual(guide_raw.count('class="related-card"'), 3, f"{page} should have 3 related guides")
@@ -1362,7 +1357,7 @@ class SiteSeoTests(unittest.TestCase):
             "irm https://weavon.org/install.ps1 | iex",
             "brew install weavon/tap/weavon",
             "scoop install weavon/weavon",
-            "cargo binstall --git https://github.com/weavon/weavon weavon-cli",
+            "cargo binstall weavon-cli",
             "- uses: weavon/weavon@v0.3.0",
             "ghcr.io/weavon/weavon",
             "id: weavon-lint",
@@ -1407,7 +1402,7 @@ class SiteSeoTests(unittest.TestCase):
                 self.assertNotIn("weavon.github.io", text)
         for name in ("index.html", "install.html"):
             raw = (SITE / name).read_text(encoding="utf-8")
-            for command in ("curl -fsSL https://weavon.org/install.sh | sh", "irm https://weavon.org/install.ps1 | iex", "--as-pandoc", "cargo binstall --git https://github.com/weavon/weavon weavon-cli"):
+            for command in ("curl -fsSL https://weavon.org/install.sh | sh", "irm https://weavon.org/install.ps1 | iex", "--as-pandoc", "cargo binstall weavon-cli"):
                 self.assertIn(command, raw, name)
             self.assertIn('data-os="windows"', raw, name)
             self.assertIn('data-os="unix"', raw, name)
@@ -1424,6 +1419,28 @@ class SiteSeoTests(unittest.TestCase):
         wasm = SITE / "wasm/weavon_wasm.wasm"
         if wasm.exists():
             self.assertEqual(wasm.read_bytes()[:4], b"\0asm")
+
+    def test_primary_widgets_and_release_data_match_current_version(self) -> None:
+        latest = load("data/latest.json")
+        version = latest["weavonVersion"]
+        pandoc = latest["pandocVersion"]
+        bench = load(f"data/benchmarks-{version}.json")
+        self.assertEqual(len(bench["releaseBinaries"]), 7)
+        for row in bench["releaseBinaries"]:
+            self.assertEqual(row["version"], version)
+        index_raw = (SITE / "index.html").read_text(encoding="utf-8")
+        bench_raw = (SITE / "benchmarks.html").read_text(encoding="utf-8")
+        self.assertIn(f"Weavon {version} · Pandoc {pandoc}", index_raw)
+        self.assertIn(f"Weavon {version} · Pandoc {pandoc}", bench_raw)
+        index_bench = json.loads(html.unescape(re.search(r'data-bench="([^"]+)"', index_raw).group(1)))
+        race_bench = json.loads(html.unescape(re.search(r'data-race="([^"]+)"', bench_raw).group(1)))
+        for payload in (index_bench, race_bench):
+            self.assertEqual(payload["tools"][0]["v"], version)
+            self.assertEqual(payload["tools"][-1]["v"], pandoc)
+        og_svg = (SITE / "assets/og-card.svg").read_text(encoding="utf-8")
+        self.assertIn(f"Weavon {version}", og_svg)
+        self.assertIn("9.00 MB", og_svg)
+        self.assertIn("119.0x faster", og_svg)
 
     def test_generator_output_is_in_sync(self) -> None:
         spec = importlib.util.spec_from_file_location("build_site", ROOT / "tools/site/build_site.py")

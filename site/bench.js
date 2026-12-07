@@ -22,7 +22,10 @@ if (band) {
     const c = data.cases[state.w];
     return state.mode === "size" ? data.size.slice() : c.r.map((row) => (row ? row[state.mode === "time" ? 0 : 1] : null));
   };
-  const ratio = (v) => (v[0] && v[3] ? v[3] / v[0] : 0);
+  const ratio = (v) => {
+    const ref = v[v.length - 1];
+    return v[0] && ref ? ref / v[0] : 0;
+  };
 
   let countFrame = 0;
   const countTo = (target) => {

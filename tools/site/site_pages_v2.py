@@ -141,7 +141,7 @@ def build_v2_articles(helpers: dict) -> dict[str, dict]:
 <section id="where-carta-wins" aria-labelledby="where-carta-wins-title">
 <h2 id="where-carta-wins-title">Where Carta is the better choice</h2>
 <ul class="caveats">
-<li>In the {RUN} run, highlighted JSON to HTML (10.93 ms vs 13.95 ms) and highlighted JSON to LaTeX (13.21 ms vs 14.41 ms) ran 1.2 to 3.0 ms faster in Carta than in Weavon {CW} because <code>weavon-highlight</code> compiles with <code>opt-level = "z"</code> for binary size, and Carta writes math spans instead of MathML by default.</li>
+<li>In the {RUN} run, highlighted JSON to HTML (10.93 ms vs 13.95 ms) and highlighted JSON to LaTeX (13.21 ms vs 14.41 ms) ran 1.2 to 3.0 ms faster in Carta than in Weavon {CW} because <code>weavon-highlight</code> compiled with <code>opt-level = "z"</code> for binary size, and Carta writes math spans instead of MathML by default. In Weavon {V} ({D.WALL_METHOD["date"]}), hot and cold crate splitting lowered those same workloads to 8.39 ms and 8.53 ms while shrinking the binary to [[weavon_mb]].</li>
 <li>Carta keeps syntax XML files unpacked on disk in a separate <code>syntax/</code> directory, which is convenient if you prefer editing those XML files directly instead of passing <code>--syntax-definition</code>.</li>
 <li>If you want to benchmark multiple Rust converters against your own documents, run both side by side and diff the output with <code>cmp</code>.</li>
 </ul>
@@ -152,7 +152,7 @@ def build_v2_articles(helpers: dict) -> dict[str, dict]:
     ("./pandoc-vs-weavon.html", "Pandoc vs Weavon", f"Full side-by-side comparison with Pandoc {P}."),
 ])}""",
         "faqs": [
-            ("Why is Carta faster on highlighted JSON to HTML and JSON to LaTeX?", "Weavon compiles `weavon-highlight` with `opt-level = \"z\"` to keep its self-contained binary small. Carta also skips MathML on `json-html` by default, saving work at the cost of Pandoc parity."),
+            ("Why was Carta faster on highlighted JSON to HTML and JSON to LaTeX in v0.2.0?", f"In v{CW}, `weavon-highlight` used `opt-level = \"z\"` and Carta skipped MathML. In v{V} ({D.WALL_METHOD['date']}), hot and cold crates cut those to 8.39 ms and 8.53 ms inside [[weavon_mb]]."),
             ("Does Weavon need an external syntax directory like Carta?", "No. Weavon compresses all 194 built-in syntax definitions inside the single [[weavon_mb]] binary and unpacks them on first use."),
             ("Which converter uses less memory?", f"In the {RUN} run, Weavon {CW} uses lower peak RSS than Carta 0.0.16 on all 11 measured workloads, from 1.08x lower on JSON to HTML to 3.35x lower on DOCX to JSON (35.9 MiB vs 120.1 MiB)."),
             (f"Which converter matches Pandoc {CP} bytes more often?", f"Weavon {CW} matches Pandoc {CP} byte for byte in all 11 timed cases, while default Carta 0.0.16 matches in 4 of 11 cases."),

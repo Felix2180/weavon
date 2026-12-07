@@ -1654,7 +1654,7 @@
       "name": "pdf",
       "status": "not_applicable",
       "checks": [],
-      "reason": "The Pandoc 3.13 matrix has no PDF oracle comparison. Mock-engine tests cover external engines. Native --pdf-engine=embedded has separate tests in crates/weavon-pdf/tests/embedded_pdf.rs."
+      "reason": "The Pandoc 3.14 matrix has no PDF oracle comparison. Mock-engine tests cover external engines. Native --pdf-engine=embedded has separate tests in crates/weavon-pdf/tests/embedded_pdf.rs."
     },
     {
       "name": "plain",

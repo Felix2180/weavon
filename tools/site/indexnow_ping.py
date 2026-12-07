@@ -69,7 +69,7 @@ def main() -> int:
         method="POST",
         headers={
             "Content-Type": "application/json; charset=utf-8",
-            "User-Agent": "weavon-indexnow/0.2.0 (+https://weavon.org)",
+            "User-Agent": "weavon-indexnow/0.3.0 (+https://weavon.org)",
         },
     )
     try:

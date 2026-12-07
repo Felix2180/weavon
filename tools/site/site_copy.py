@@ -139,9 +139,9 @@ INSTALL_SH = f"curl -fsSL {D.SITE_URL}/install.sh | sh"
 INSTALL_AS_PANDOC = f"curl -fsSL {D.SITE_URL}/install.sh | sh -s -- --as-pandoc"
 INSTALL_PS1 = f"irm {D.SITE_URL}/install.ps1 | iex"
 INSTALL_PS1_PANDOC = f"& ([scriptblock]::Create((irm {D.SITE_URL}/install.ps1))) -AsPandoc"
-CARGO_BINSTALL = f"cargo binstall --git {D.REPO_URL} weavon-cli"
+CARGO_BINSTALL = "cargo binstall weavon-cli"
 CARGO_BINSTALL_PANDOC = f"{CARGO_BINSTALL} && weavon setup --as-pandoc"
-CARGO_INSTALL = f"cargo install --locked --git {D.REPO_URL} weavon-cli"
+CARGO_INSTALL = "cargo install --locked weavon-cli"
 PANDOC_LINK = 'ln -s "$(command -v weavon)" ~/.local/bin/pandoc'
 PYTHON_INSTALL = "pip install weavon"
 NODE_INSTALL = "npm install weavon"
@@ -473,10 +473,9 @@ VERSUS = {
     "answer": f"Both accept the same command line and write the same bytes for most documents, and Weavon {V} ships as one [[weavon_mb]] stripped Rust binary.",
     "body": f"""<section id="chart" aria-labelledby="chart-title">
 <h2 id="chart-title">Speed, memory, size, and parity</h2>
-<p class="prose">Weavon {V} is [[speed_span]] faster than Pandoc {P}, uses [[rss_min]] to [[rss_max]] times lower peak RSS, and matches Pandoc bytes in all 11 cases.</p>
-<p class="prose small muted">The charts below come from the {RUN} run of Weavon {CW}, Carta, ferrodoc, and Pandoc {CP}.</p>
-<!--compare-short-->
-<!--svg-efficiency-->
+<p class="prose">Weavon {V} is [[speed_span]] faster than Pandoc {P}, uses [[rss_min]] to [[rss_max]] times lower peak RSS, and matches Pandoc {P} bytes in all 11 workloads (measured on {D.WALL_METHOD["date"]}).</p>
+<!--svg-speedup-->
+<!--bars-->
 </section>
 <section id="table" aria-labelledby="table-title">
 <h2 id="table-title">Feature comparison</h2>
@@ -511,9 +510,10 @@ VERSUS = {
 <tr><th scope="row">Byte-equal to Pandoc {CP}</th><td>11 of 11 cases</td><td>4 of 11 default</td><td>3 of 6 measured (no LaTeX reader)</td></tr>
 <tr><th scope="row">Speed</th><td>Fastest on 9 of 11 vs Carta, 6 of 6 vs ferrodoc</td><td>1.2 to 3.0 ms faster on highlighted json-html and json-latex</td><td>1.15x to 3.11x slower on 6 measured cases</td></tr>
 <tr><th scope="row">Peak RSS</th><td>Lowest on 11 of 11 vs Carta, 6 of 6 vs ferrodoc</td><td>1.08x to 3.35x higher than Weavon</td><td>1.05x to 1.75x higher than Weavon</td></tr>
-<tr><th scope="row">Stripped binary size</th><td>9.26 MB self-contained</td><td>11.52 MB binary (16.37 MB with syntax folder)</td><td>4.92 MB (omits LaTeX reader, Lua, citeproc, Office, PDF, server)</td></tr>
+<tr><th scope="row">Stripped binary size</th><td>9.26 MB in v{CW} ({WEAVON_MB} in v{V})</td><td>11.52 MB binary (16.37 MB with syntax folder)</td><td>4.92 MB (omits LaTeX reader, Lua, citeproc, Office, PDF, server)</td></tr>
 <tr><th scope="row">Cold start (--version)</th><td>2.65 ms, 2.5 MiB</td><td>2.74 ms, 3.4 MiB</td><td>2.20 ms, 2.3 MiB</td></tr>
 </tbody></table></div>
+<p class="prose small muted">In v{V} ({D.WALL_METHOD["date"]}), Weavon shrank to {WEAVON_MB} and cut highlighted JSON to HTML to 8.39 ms and JSON to LaTeX to 8.53 ms, beating Carta's earlier times.</p>
 </section>
 <section id="choose" aria-labelledby="choose-title">
 <h2 id="choose-title">Which one to use</h2>
@@ -930,7 +930,7 @@ WASM_BROWSER = {
 {_tiles([
     ("globe", WASM_CORE_GZ, "Core bundle gzipped"),
     ("pdf", WASM_PDF_GZ, "With PDF feature gzipped"),
-    ("gauge", "9.62 ms", "100 KB Markdown in Node.js with v0.2.0"),
+    ("gauge", f'{D.WASM_SPEED["markdownToHtmlMinMs"]:.2f} ms', f'100 KB Markdown in Node.js with {D.WASM_SPEED["release"]}'),
     ("code", "0 deps", "Plain ES module wrapper"),
 ])}
 </section>
@@ -1076,9 +1076,9 @@ INSTALL = {
 <section id="releases" aria-labelledby="releases-title">
 <h2 id="releases-title">Prebuilt binaries</h2>
 <p class="prose">Every installer checks the SHA-256 checksum before placing the binary. The benchmarked local macOS ARM64 build of v{V} is {WEAVON_MB}.</p>
-<p class="prose small muted">The table shows the sizes of the v{RB} release. The v{V} binaries for these platforms are smaller.</p>
-<p class="prose small muted">Linux GNU archives and 64-bit PyPI wheels require <code>GLIBC_2.35</code> (Ubuntu 22.04 or Debian 12 and newer). Static <code>musl</code> archives for <code>x86_64</code> and <code>aarch64</code> cover Alpine and older Linux from v{V}.</p>
-<div class="table-scroll"><table id="release-sizes"><caption class="sr-only">Stripped binary and compressed archive sizes for the five Weavon v{RB} release targets.</caption>
+<p class="prose small muted">The table shows the published v{RB} GitHub Release binary and archive sizes across all seven targets.</p>
+<p class="prose small muted">Linux GNU archives require <code>GLIBC_2.35</code> (Ubuntu 22.04 or Debian 12 and newer). Static <code>musl</code> archives for <code>x86_64</code> and <code>aarch64</code> cover Alpine and older Linux, and Linux PyPI wheels target <code>manylinux_2_28</code> (<code>GLIBC 2.28</code>).</p>
+<div class="table-scroll"><table id="release-sizes"><caption class="sr-only">Stripped binary and compressed archive sizes for all seven Weavon v{RB} release targets.</caption>
 <thead><tr><th scope="col">Platform</th><th scope="col">Target</th><th scope="col" class="num">Stripped binary</th><th scope="col" class="num">Archive download</th></tr></thead>
 <tbody>{_RELEASE_ROWS}</tbody></table></div>
 </section>
@@ -1106,7 +1106,7 @@ cargo build --release -p weavon-cli</code></pre>
         ],
     },
     "faqs": [
-        ("Which platforms have prebuilt Weavon binaries?", f"The v{V} release ships macOS (ARM64, x86_64), Linux GNU (`GLIBC_2.35`, ARM64, x86_64), static Linux `musl` (`x86_64`, `aarch64`), and Windows x86_64 binaries. The v{RB} binaries were 9.32 MB to 13.70 MB, and macOS ARM64 v{V} is {WEAVON_MB}."),
+        ("Which platforms have prebuilt Weavon binaries?", f"Version {V} ships macOS (ARM64, x86_64), Linux GNU (`GLIBC_2.35`), static Linux `musl` (`x86_64`, `aarch64`), and Windows x86_64 binaries (8.98 MB to 12.15 MB), plus `manylinux_2_28` PyPI wheels."),
         ("What do I need to build Weavon from source?", "You need Rust 1.88 or later and a C compiler, which compiles the bundled Lua 5.4.8 and LPeg 1.1.0 C sources."),
         ("How do I install the Python package?", "Run `pip install weavon`. Prebuilt wheels bundle `libweavon_c` via `ctypes` for macOS, Linux, and Windows, and the optional zero-copy PyO3 module builds from `bindings/python/native`."),
         ("How do I install the Node package?", "Run `npm install weavon` on Node.js 22 or later. The package bundles `weavon_wasm.wasm` with TypeScript types, and the optional N-API native addon builds from `bindings/node/native`."),
@@ -1351,7 +1351,7 @@ Weavon reads born-digital PDFs in native mode. A tagged PDF gives its blocks fro
 
 ## WebAssembly
 
-The `weavon-wasm` crate builds a browser module with an ES module wrapper in `crates/weavon-wasm/js/weavon.mjs` and zero npm dependencies. The operations are `convert`, `convertBytes`, `convertWithLog`, `convertBytesWithLog`, `diff`, `chunk`, `lint`, `sniffFormat`, and `version`. With the `dist` profile, the v{V} core bundle is {WASM_CORE_GZ_BYTES} ({WASM_CORE_GZ}) gzipped ({WASM_CORE_RAW} raw). Adding `--features pdf` gives {WASM_PDF_GZ_BYTES} ({WASM_PDF_GZ}) gzipped ({WASM_PDF_RAW} raw). The v0.2.0 core bundle converted 100 KB Markdown to HTML in 9.62 ms in Node.js. The playground at {D.SITE_URL}/playground.html runs it locally.
+The `weavon-wasm` crate builds a browser module with an ES module wrapper in `crates/weavon-wasm/js/weavon.mjs` and zero npm dependencies. The operations are `convert`, `convertBytes`, `convertWithLog`, `convertBytesWithLog`, `diff`, `chunk`, `lint`, `sniffFormat`, and `version`. With the `dist` profile, the v{V} core bundle is {WASM_CORE_GZ_BYTES} ({WASM_CORE_GZ}) gzipped ({WASM_CORE_RAW} raw). Adding `--features pdf` gives {WASM_PDF_GZ_BYTES} ({WASM_PDF_GZ}) gzipped ({WASM_PDF_RAW} raw). The shipped {D.WASM_SPEED['release']} npm package converted 100 KB Markdown to HTML in {D.WASM_SPEED['markdownToHtmlMinMs']:.2f} ms ({D.WASM_SPEED['commonmarkToHtmlMinMs']:.2f} ms for CommonMark) in {D.WASM_SPEED['runtime']}. The playground at {D.SITE_URL}/playground.html runs it locally.
 
 ## Benchmarks
 
@@ -1363,7 +1363,7 @@ On Apple Silicon ARM64 medians on {D.MEASURED_DATE} across 11 workloads (1 MB in
 
 Cold start (`--version`) takes [[cold_weavon]] and {COLD_W_RSS} for Weavon {V}, and [[cold_pandoc]] and {COLD_P_RSS} for Pandoc {P}.
 
-The benchmarked stripped Weavon {V} `dist` macOS ARM64 binary is {WEAVON_BYTES:,} bytes ([[weavon_mb]], [[weavon_mib]]), {V02_DELTA_BYTES:,} bytes ({V02_DELTA_PCT}) smaller than v{CW} ({V02_BYTES:,} bytes), [[size_ratio]] times smaller than Pandoc {P} (196,964,448 bytes), and links only `/usr/lib/libSystem.B.dylib` on macOS. Published v{RB} CI release binaries are 9.32 MB on macOS ARM64, 11.92 MB on macOS x86_64, 11.10 MB on Linux ARM64, 13.70 MB on Linux x86_64, and 12.07 MB on Windows x86_64, with compressed downloads from 5.96 MB to 6.92 MB. The v{V} binaries for these platforms are smaller. Weavon defaults to MathML for HTML math to match Pandoc 3.11 and later, and passing `--math-method=plain` to Weavon emits legacy `<span>` math for comparisons with Pandoc 3.10 or earlier.
+The benchmarked stripped Weavon {V} `dist` macOS ARM64 binary is {WEAVON_BYTES:,} bytes ([[weavon_mb]], [[weavon_mib]]), {V02_DELTA_BYTES:,} bytes ({V02_DELTA_PCT}) smaller than v{CW} ({V02_BYTES:,} bytes), [[size_ratio]] times smaller than Pandoc {P} (196,964,448 bytes), and links only `/usr/lib/libSystem.B.dylib` on macOS. Published v{RB} CI release binaries across all seven targets are 8.98 MB on macOS ARM64, 11.82 MB on macOS x86_64, 9.20 MB on Linux ARM64 glibc, 9.08 MB on Linux ARM64 static musl, 11.94 MB on Linux x86_64 glibc, 11.82 MB on Linux x86_64 static musl, and 12.15 MB on Windows x86_64, with compressed downloads from 6.02 MB to 6.72 MB. Weavon defaults to MathML for HTML math to match Pandoc 3.11 and later, and passing `--math-method=plain` to Weavon emits legacy `<span>` math for comparisons with Pandoc 3.10 or earlier.
 
 ## Comparison with Carta and ferrodoc
 

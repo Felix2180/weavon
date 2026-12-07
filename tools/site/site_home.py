@@ -27,8 +27,8 @@ REPLAY_SVG = (
 )
 LOGO = brand.origami_body("currentColor")
 
-# The tools in the race, in lane order.
-LANES = [("weavon", "me"), ("ferrodoc", ""), ("carta", ""), ("pandoc", "ref")]
+# The tools in the primary release race, in lane order (same-session v0.3.0 vs Pandoc 3.14 run).
+LANES = [("weavon", "me"), ("pandoc", "ref")]
 DEFAULT_CASE = "md-html"
 
 # The format sheets of the hero, and the workload of each.
@@ -74,18 +74,12 @@ def release_cases() -> dict[str, dict]:
 
 
 def bench_data() -> dict:
-    """The race data of the four-tool run."""
-    sizes = {key: size for key, _, _, size in D.COMPETITOR_TOOLS}
-    versions = {key: version for key, _, version, _ in D.COMPETITOR_TOOLS}
+    """The race data of the current release run against Pandoc."""
     cases = []
-    for slug, _, _, cells in D.COMPETITOR_CASES:
-        rows = []
-        for key, _ in LANES:
-            cell = cells[key]
-            rows.append(None if cell[0] == D.UNSUPPORTED else [cell[0], cell[1]])
-        cases.append({"k": slug, "r": rows, "x": round(cells["pandoc"][0] / cells["weavon"][0], 1)})
-    carta_full = D.BINARY_BYTES["carta-full"]
-    size = [round(sizes["weavon"] / 1e6, 2), round(sizes["ferrodoc"] / 1e6, 2), round(carta_full / 1e6, 2), round(sizes["pandoc"] / 1e6, 2)]
+    for slug, (_name, w_ms, p_ms, w_rss, p_rss) in zip(D.WALL_SLUGS, D.WALL_ROWS):
+        cases.append({"k": slug, "r": [[w_ms, w_rss], [p_ms, p_rss]], "x": round(p_ms / w_ms, 1)})
+    size = [round(D.BINARY_BYTES["weavon"] / 1e6, 2), round(D.BINARY_BYTES["pandoc"] / 1e6, 2)]
+    versions = {"weavon": D.WEAVON_VERSION, "pandoc": D.PANDOC_VERSION}
     tools = [{"n": key, "v": versions[key], **({flag: True} if flag else {})} for key, flag in LANES]
     return {"tools": tools, "cases": cases, "size": size}
 
@@ -323,7 +317,7 @@ def bench(data: dict) -> str:
         )
     metric = tab_buttons([("time", "time", {}), ("rss", "rss", {}), ("size", "size", {})], "time", role="radio")
     side = (
-        f'<div class="bench-ctrl"><span class="bench-date num">{escape(D.COMPETITOR_METHOD["date"])} · Weavon {D.COMPETITOR_WEAVON} · Pandoc {D.COMPETITOR_PANDOC}</span>'
+        f'<div class="bench-ctrl"><span class="bench-date num">{escape(D.WALL_METHOD["date"])} · Weavon {D.WEAVON_VERSION} · Pandoc {D.PANDOC_VERSION}</span>'
         f'<div class="seg" role="radiogroup" aria-label="Metric" data-seg="metric">{metric}</div>'
         f'<button class="copy" id="replay" type="button" aria-label="Replay the race">{REPLAY_SVG}<span>replay</span></button></div>'
     )

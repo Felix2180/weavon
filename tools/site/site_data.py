@@ -213,16 +213,17 @@ BINARY_SIZES = [
 ]
 BINARY_BYTES = {key: size for key, _, size in BINARY_SIZES}
 
-# The v0.2.0 GitHub Release binaries (measured directly from the v0.2.0 release archives).
-# They stay until the v0.3.0 release CI publishes its archives.
+# The v0.3.0 GitHub Release binaries (measured directly from the published v0.3.0 release archives).
 # Tuple: (platform, target, binary_name, binary_bytes, archive_ext, archive_bytes).
-RELEASE_BINARY_VERSION = "0.2.0"
+RELEASE_BINARY_VERSION = "0.3.0"
 RELEASE_BINARY_SIZES = [
-    ("macOS ARM64", "aarch64-apple-darwin", "weavon", 9321696, ".tar.gz", 5960847),
-    ("macOS x86_64", "x86_64-apple-darwin", "weavon", 11923016, ".tar.gz", 6483049),
-    ("Linux ARM64", "aarch64-unknown-linux-gnu", "weavon", 11102632, ".tar.gz", 6518081),
-    ("Linux x86_64", "x86_64-unknown-linux-gnu", "weavon", 13695232, ".tar.gz", 6920710),
-    ("Windows x86_64", "x86_64-pc-windows-msvc", "weavon.exe", 12074496, ".zip", 6504055),
+    ("macOS ARM64", "aarch64-apple-darwin", "weavon", 8979200, ".tar.gz", 6019291),
+    ("macOS x86_64", "x86_64-apple-darwin", "weavon", 11821952, ".tar.gz", 6622458),
+    ("Linux ARM64 (glibc)", "aarch64-unknown-linux-gnu", "weavon", 9195640, ".tar.gz", 6088961),
+    ("Linux ARM64 (static musl)", "aarch64-unknown-linux-musl", "weavon", 9076176, ".tar.gz", 6159088),
+    ("Linux x86_64 (glibc)", "x86_64-unknown-linux-gnu", "weavon", 11938760, ".tar.gz", 6517499),
+    ("Linux x86_64 (static musl)", "x86_64-unknown-linux-musl", "weavon", 11821032, ".tar.gz", 6586763),
+    ("Windows x86_64", "x86_64-pc-windows-msvc", "weavon.exe", 12153856, ".zip", 6715637),
 ]
 
 # The v0.3.0 PDF engine run (`tools/bench/pdf_engines.py --runs 11 --warmup 2`).
@@ -301,14 +302,14 @@ WASM_BUNDLES = [
     ("Core (Markdown and HTML, dist-wasm)", 4463336, 1843856),
 ]
 
-# Node.js conversion speed of the dist core bundle, measured for v0.2.0.
+# Node.js conversion speed of the shipped v0.3.0 npm WebAssembly package.
 WASM_SPEED = {
-    "release": "v0.2.0",
-    "markdownToHtmlMinMs": 9.62,
-    "markdownToHtmlMedianMs": 10.07,
-    "commonmarkToHtmlMinMs": 6.48,
-    "commonmarkToHtmlMedianMs": 6.64,
-    "instantiateMs": 17.2,
+    "release": "v0.3.0",
+    "markdownToHtmlMinMs": 9.91,
+    "markdownToHtmlMedianMs": 10.29,
+    "commonmarkToHtmlMinMs": 5.06,
+    "commonmarkToHtmlMedianMs": 5.16,
+    "instantiateMs": 18.8,
     "inputKb": 100,
     "runtime": "Node.js v22.23.2",
 }

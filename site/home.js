@@ -557,13 +557,14 @@ const LABEL = { time: "faster than pandoc", rss: "less memory than pandoc", size
 
 function ratio(i, mode) {
   const c = BENCH.cases[i];
+  const last = c.r.length - 1;
   if (mode === "time") {
     return c.x;
   }
   if (mode === "rss") {
-    return Math.round((c.r[3][1] / c.r[0][1]) * 10) / 10;
+    return Math.round((c.r[last][1] / c.r[0][1]) * 10) / 10;
   }
-  return Math.round((BENCH.size[3] / BENCH.size[0]) * 10) / 10;
+  return Math.round((BENCH.size[BENCH.size.length - 1] / BENCH.size[0]) * 10) / 10;
 }
 function values() {
   if (bench.mode === "size") {
