@@ -419,7 +419,7 @@ impl Parser {
                     } else {
                         false
                     };
-                    if (starred && self.peek() != Some('{')) || self.raw_group().is_err() {
+                    if !self.skip_flat_group(!starred) {
                         self.pos = start;
                         return;
                     }
@@ -854,6 +854,29 @@ impl Parser {
                 }
             }
         }
+    }
+
+    /// Skips a flat `{...}` group up to the first `}` without tracking nested
+    /// braces or backslash escapes, matching Pandoc/texmath `\label`, `\tag`,
+    /// and `\tag*`.
+    fn skip_flat_group(&mut self, allow_leading_space: bool) -> bool {
+        let saved = self.pos;
+        if allow_leading_space {
+            self.skip_plain_space();
+        }
+        if self.peek() != Some('{') {
+            self.pos = saved;
+            return false;
+        }
+        self.pos += 1;
+        while let Some(c) = self.peek() {
+            self.pos += 1;
+            if c == '}' {
+                return true;
+            }
+        }
+        self.pos = saved;
+        false
     }
 
     fn skip_plain_space(&mut self) {

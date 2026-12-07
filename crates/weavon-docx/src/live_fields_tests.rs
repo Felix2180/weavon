@@ -1667,3 +1667,18 @@ fn compound_page_locators_round_trip() {
         "See [@smith, pp. 42, 45] and [@lee, pp. 42--45, 50, and more].\n"
     );
 }
+
+#[test]
+fn display_math_inside_list_item_omits_list_indent() {
+    let doc = read_markdown("1. Item\n\n   $$x$$\n\n   Second.\n");
+    let bytes = write_native(&doc);
+    let xml = document_xml(&bytes);
+    assert!(
+        xml.contains(r#"<w:p><w:pPr><w:pStyle w:val="BodyText" /></w:pPr><m:oMathPara>"#),
+        "display math in list item should not carry list indent: {xml}"
+    );
+    assert!(
+        xml.contains(r#"<w:ind w:left="720" w:firstLine="0" /></w:pPr><w:r><w:t xml:space="preserve">Second.</w:t></w:r>"#),
+        "following continuation paragraph should still carry list indent: {xml}"
+    );
+}

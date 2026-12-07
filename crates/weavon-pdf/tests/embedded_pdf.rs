@@ -11086,3 +11086,88 @@ fn embedded_pdf_svg_text_tspan_anchors_styles_entities_and_unicode_round_trip() 
         "expected Unicode SVG text extracted, got: {extracted}"
     );
 }
+
+#[test]
+fn captioned_svg_figure_preserves_selectable_text_in_pdf_reader() {
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="150" height="35"><text x="8" y="22">SVG <tspan>Label</tspan></text></svg>"#;
+    let doc = Pandoc {
+        blocks: vec![Block::figure(
+            Attr::default(),
+            weavon_ast::Caption {
+                short: None,
+                long: vec![Block::Plain(vec![
+                    Inline::Str("Diagram".into()),
+                    Inline::Space,
+                    Inline::Str("alt".into()),
+                ])],
+            },
+            vec![Block::Plain(vec![Inline::image(
+                Attr::default(),
+                vec![
+                    Inline::Str("Diagram".into()),
+                    Inline::Space,
+                    Inline::Str("alt".into()),
+                ],
+                Target::new("label.svg", ""),
+            )])],
+        )],
+        ..Pandoc::default()
+    };
+    let mut ctx = Context::pure();
+    ctx.media.insert(
+        "label.svg",
+        MediaItem {
+            mime_type: "image/svg+xml".into(),
+            contents: svg.to_vec(),
+        },
+    );
+    let pdf = write_embedded_pdf(&doc, &EmbeddedPdfOptions::default(), &mut ctx).unwrap();
+    let mut read_ctx = Context::pure();
+    let parsed =
+        weavon_pdf::read_pdf(&pdf, &weavon_core::ReaderOptions::default(), &mut read_ctx).unwrap();
+    let extracted = weavon_core::shared::stringify_blocks(&parsed.blocks).into_string();
+    assert!(
+        extracted.contains("SVG Label"),
+        "expected selectable SVG text from captioned figure, got: {extracted}"
+    );
+    assert!(
+        matches!(parsed.blocks.as_slice(), [Block::Figure(_)]),
+        "expected Figure block preserved, got: {:?}",
+        parsed.blocks
+    );
+}
+
+#[test]
+fn hebrew_ltr_paragraph_with_number_and_english_round_trips_in_logical_order() {
+    for expected in [
+        "עברית 42 English",
+        "42 עברית English",
+        "English עברית 42",
+        "English 42 עברית",
+    ] {
+        let document = doc(
+            &[
+                ("title", meta_text("Review")),
+                ("lang", meta_text("he")),
+                ("dir", meta_text("ltr")),
+                ("pdf-css", meta_text("p { text-align: left }")),
+            ],
+            vec![Block::Para(words(expected))],
+        );
+        let opts = EmbeddedPdfOptions {
+            standards: Some(vec![PdfStandard::Ua1]),
+            ..Default::default()
+        };
+        let mut ctx = Context::pure();
+        let pdf = write_embedded_pdf(&document, &opts, &mut ctx).unwrap();
+        let mut read_ctx = Context::pure();
+        let parsed =
+            weavon_pdf::read_pdf(&pdf, &weavon_core::ReaderOptions::default(), &mut read_ctx)
+                .unwrap();
+        let extracted = weavon_core::shared::stringify_blocks(&parsed.blocks).into_string();
+        assert!(
+            extracted.contains(expected),
+            "expected logical order {expected:?} in extracted PDF text, got: {extracted:?}"
+        );
+    }
+}

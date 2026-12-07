@@ -1181,7 +1181,6 @@ mod tests {
             r"a = b \tag*{*}",
             r"a = b \tag*{foo}",
             r"\tag*{1} a = b",
-            r"a = b \tag*{\text{foo}}",
         ] {
             let mml = to_mathml(MathType::DisplayMath, expr, DEFAULT_DEPTH)?;
             assert!(
@@ -1197,6 +1196,20 @@ mod tests {
                 to_inlines(MathType::DisplayMath, expr, DEFAULT_DEPTH)?,
                 to_inlines(MathType::DisplayMath, "a = b", DEFAULT_DEPTH)?,
                 "inlines mismatch for {expr}"
+            );
+        }
+
+        // Nested braces inside `\tag*`, `\tag`, and `\label` stop at the first `}`
+        // and fail like Pandoc 3.14 / texmath.
+        for bad in [
+            r"a = b \tag*{\text{foo}}",
+            r"a = b \tag{\text{foo}}",
+            r"a = b \label{\text{foo}}",
+            r"a = b \tag*{a {b} c}",
+        ] {
+            assert!(
+                to_mathml(MathType::DisplayMath, bad, DEFAULT_DEPTH).is_err(),
+                "expected error for nested-brace tag: {bad}"
             );
         }
 

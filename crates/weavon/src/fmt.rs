@@ -10,13 +10,15 @@
 //! compares the document tree with the tree of the input. When the trees
 //! are not equivalent, it gives an error and no output.
 
+use std::collections::HashMap;
+
 use weavon_ast::callout::{Callout, CalloutCollapse};
 use weavon_ast::source::NodePath;
 use weavon_ast::walk::{self, VisitorMut, walk_blocks_mut, walk_inlines_mut};
 use weavon_ast::{Block, ColWidth, Format, Inline, ListNumberStyle, Meta, Pandoc, Table};
 use weavon_core::{
-    ByteSpan, Context, Diagnostic, Error, Extension, FileId, ReaderOptions, Result, WrapOption,
-    WriterOptions, default_extensions,
+    ByteSpan, Context, Diagnostic, Error, Extension, FileId, ReaderOptions, ReferenceLocation,
+    Result, WrapOption, WriterOptions, default_extensions,
 };
 
 /// The settings of [`format_markdown`].
@@ -494,6 +496,22 @@ fn block_has_note(block: &Block) -> bool {
     found
 }
 
+fn extract_reference_link_defs(markdown: &str) -> Vec<(String, String)> {
+    let mut defs = Vec::new();
+    for line in markdown.lines() {
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix('[')
+            && let Some((label, target)) = rest.split_once("]:")
+            && !label.is_empty()
+            && !label.starts_with('^')
+            && !label.contains(['[', ']'])
+        {
+            defs.push((label.to_ascii_lowercase(), target.trim().to_owned()));
+        }
+    }
+    defs
+}
+
 fn prefer_pipe_tables(
     doc: &mut Pandoc,
     original_tables: &[Block],
@@ -505,6 +523,7 @@ fn prefer_pipe_tables(
 ) -> Result<Vec<usize>> {
     let mut failure = None;
     let mut rebalanced = Vec::new();
+    let mut used_ref_defs: HashMap<String, String> = HashMap::new();
     let mut table_ordinal = 0usize;
     let mut path = Vec::new();
     walk_blocks_with_paths(
@@ -592,9 +611,66 @@ fn prefer_pipe_tables(
                     } else {
                         // Raw preservation failed (for example, the table contains
                         // footnotes or reference links defined outside the table).
-                        // Rebalance column widths to natural widths so code blocks
-                        // and expanded inline links format without spurious line
-                        // wrapping, and verify exact AST equivalence modulo widths.
+                        // First try writing the grid table with local reference
+                        // links so explicit column widths stay exact.
+                        let mut kept_with_ref_links = false;
+                        if !block_has_note(block) {
+                            let mut ref_opts = writer_options.clone();
+                            ref_opts.reference_links = true;
+                            ref_opts.reference_location = ReferenceLocation::EndOfBlock;
+                            let mut ref_trial = child_context(context);
+                            let ref_written =
+                                match weavon_markdown_writer::write_round_trip_markdown(
+                                    &sub,
+                                    &ref_opts,
+                                    &mut ref_trial,
+                                ) {
+                                    Ok(text) => text,
+                                    Err(err) => {
+                                        failure = Some(err);
+                                        return;
+                                    }
+                                };
+                            let defs = extract_reference_link_defs(&ref_written);
+                            let no_collision = defs.iter().all(|(label, target)| {
+                                used_ref_defs
+                                    .get(label)
+                                    .is_none_or(|existing| existing == target)
+                            });
+                            if no_collision {
+                                let mut ref_read_ctx = child_context(context);
+                                let ref_ok = match weavon_markdown::read_markdown(
+                                    &ref_written,
+                                    "",
+                                    reader_options,
+                                    &mut ref_read_ctx,
+                                ) {
+                                    Ok(parsed) => normalized(parsed, normalize_breaks) == expected,
+                                    Err(err @ (Error::Cancelled | Error::Timeout)) => {
+                                        failure = Some(err);
+                                        return;
+                                    }
+                                    Err(_) => false,
+                                };
+                                if ref_ok {
+                                    for (label, target) in defs {
+                                        used_ref_defs.insert(label, target);
+                                    }
+                                    *block = Block::raw_block(
+                                        Format::new("markdown"),
+                                        ref_written.trim_end_matches('\n').into(),
+                                    );
+                                    kept_with_ref_links = true;
+                                }
+                            }
+                        }
+                        if kept_with_ref_links {
+                            return;
+                        }
+                        // Fallback when local reference links still cannot keep
+                        // the original widths (for example, footnotes or long
+                        // unbreakable code lines): rebalance to natural widths
+                        // and verify exact AST equivalence modulo widths.
                         let mut default_block = block.clone();
                         if let Block::Table(default_table) = &mut default_block {
                             for spec in &mut default_table.col_specs {

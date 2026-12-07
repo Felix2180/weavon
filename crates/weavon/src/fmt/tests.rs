@@ -599,3 +599,49 @@ fn formats_grid_tables_containing_code_blocks_and_multi_block_cells_idempotently
         }
     }
 }
+
+#[test]
+fn grid_table_preserves_explicit_widths_with_external_ref_link() {
+    let sample = "\
++--------------------------+--------------------------+
+| ```c                     | [docs][ref] [@smith]     |
+| x();                     |                          |
+| ```                      | Second.                  |
+|                          |                          |
+| After.                   | - One                    |
++--------------------------+--------------------------+
+
+[ref]: https://example.com
+";
+    let mut read_opts = ReaderOptions::default();
+    read_opts.extensions = default_extensions("markdown");
+    let before = weavon_markdown::read_markdown(sample, "", &read_opts, &mut native()).unwrap();
+
+    for wrap in [
+        WrapOption::WrapPreserve,
+        WrapOption::WrapAuto,
+        WrapOption::WrapNone,
+    ] {
+        let options = FmtOptions {
+            columns: 80,
+            wrap,
+            verify_ast: true,
+        };
+        let first = format_markdown(sample, &options, &mut native())
+            .unwrap_or_else(|e| panic!("first pass ({wrap:?}) failed: {e}"));
+        let after = weavon_markdown::read_markdown(&first.formatted, "", &read_opts, &mut native())
+            .unwrap();
+        assert_eq!(
+            after.blocks, before.blocks,
+            "explicit grid-table widths drifted ({wrap:?}):\n{}",
+            first.formatted
+        );
+        let second = format_markdown(&first.formatted, &options, &mut native())
+            .unwrap_or_else(|e| panic!("second pass ({wrap:?}) failed: {e}"));
+        assert!(
+            !second.changed,
+            "not idempotent ({wrap:?}):\n{}",
+            second.formatted
+        );
+    }
+}

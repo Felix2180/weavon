@@ -1002,7 +1002,8 @@ impl<'r> Builder<'r> {
         for kid in &elem.kids {
             match kid {
                 Node::Elem(child) if child.tag == "Figure" && figure.is_none() => {
-                    figure = Some(child.alt.clone().filter(|alt| !alt.trim().is_empty())?);
+                    let alt = child.alt.clone().filter(|alt| !alt.trim().is_empty())?;
+                    figure = Some((child, alt));
                 }
                 Node::Elem(child) if child.tag == "Caption" && caption.is_none() => {
                     caption = Some(child);
@@ -1010,12 +1011,19 @@ impl<'r> Builder<'r> {
                 _ => return None,
             }
         }
-        let (alt, caption) = (figure?, caption?);
+        let ((fig_elem, alt), caption) = (figure?, caption?);
+        let fig_kids = elem_kids(fig_elem);
+        let inner = self.blocks(&fig_kids);
         let long = self.blocks(&elem_kids(caption));
+        let body = if inner.is_empty() {
+            vec![Block::Plain(vec![image(&alt)])]
+        } else {
+            inner
+        };
         Some(Block::figure(
             Attr::default(),
             Caption { short: None, long },
-            vec![Block::Plain(vec![image(&alt)])],
+            body,
         ))
     }
 

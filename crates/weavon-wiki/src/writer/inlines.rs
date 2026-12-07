@@ -27,14 +27,26 @@ impl Writer<'_> {
                     items.get(index + 1),
                     Some(Inline::Space | Inline::SoftBreak)
                 );
-            if self.wiki == Wiki::Media
-                && matches!(item, Inline::Space | Inline::SoftBreak)
-                && !(matches!(item, Inline::SoftBreak)
+            if self.wiki == Wiki::Media && matches!(item, Inline::Space | Inline::SoftBreak) {
+                let trailing_only_dropped =
+                    depth == 0
+                        && items.get(index + 1..).unwrap_or_default().iter().all(
+                            |next| match next {
+                                Inline::Space | Inline::SoftBreak => true,
+                                Inline::RawInline(b) => b.0.0 != "mediawiki" && b.0.0 != "html",
+                                _ => false,
+                            },
+                        );
+                if trailing_only_dropped {
+                    continue;
+                }
+                if !(matches!(item, Inline::SoftBreak)
                     && self.options.wrap_text == WrapOption::WrapPreserve
                     && !self.in_list)
-                && ((depth == 0 && out.is_empty()) || out.ends_with([' ', '\n']))
-            {
-                continue;
+                    && ((depth == 0 && out.is_empty()) || out.ends_with([' ', '\n']))
+                {
+                    continue;
+                }
             }
             out.push_str(&self.inline(item, adjacent, isolated, depth)?);
         }

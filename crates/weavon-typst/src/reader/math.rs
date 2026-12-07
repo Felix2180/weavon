@@ -315,7 +315,23 @@ impl<'a> Math<'a, '_> {
             }
             '#' => {
                 let word = self.scan(|c| c.is_alphanumeric() || c == '.' || c == '-');
-                self.variable(word)?.unwrap_or_default()
+                if let Some(value) = self.variable(word)? {
+                    value
+                } else if let Some(rest) = word.strip_prefix("sym.") {
+                    if let Some(tex) = symbol(rest) {
+                        tex.into()
+                    } else if let Some(s) = symbols::lookup(word) {
+                        let mut chars = s.chars();
+                        match (chars.next(), chars.next()) {
+                            (Some(ch), None) => unicode(ch).map_or_else(|| s.into(), str::to_owned),
+                            _ => s.into(),
+                        }
+                    } else {
+                        String::new()
+                    }
+                } else {
+                    String::new()
+                }
             }
             '\\' => {
                 if self.take("u{") {

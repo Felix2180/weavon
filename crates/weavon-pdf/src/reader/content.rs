@@ -873,8 +873,20 @@ impl Interpreter<'_, '_> {
         if let Some(last) = self.out.runs.last_mut() {
             let size = last.font_size.max(run.font_size).max(0.1);
             let gap = run.x - last.end_x;
+            let last_has_rtl = last.text.chars().any(is_strong_rtl);
+            let run_has_rtl = run.text.chars().any(is_strong_rtl);
+            let last_has_ltr = last.text.chars().any(is_strong_ltr);
+            let run_has_ltr = run.text.chars().any(is_strong_ltr);
+            let split_trailing_digit = last_has_ltr
+                && last.text.ends_with(char::is_whitespace)
+                && !run_has_ltr
+                && !run_has_rtl
+                && !run.text.ends_with(char::is_whitespace)
+                && run.text.chars().any(is_digit_char);
             if last.mcid == run.mcid
                 && last.is_artifact == run.is_artifact
+                && last_has_rtl == run_has_rtl
+                && !split_trailing_digit
                 && (last.bold, last.italic, last.monospace) == (run.bold, run.italic, run.monospace)
                 && (last.font_size - run.font_size).abs() < 0.05 * size
                 && (last.y - run.y).abs() < 0.05 * size
@@ -1875,9 +1887,13 @@ fn normalize_rtl_runs(
                     }
                 }
             } else {
-                // LTR-base line with embedded RTL span(s): reverse only contiguous
-                // pure-RTL run slices and convert individual RTL runs in place.
+                // LTR-base line with embedded RTL span(s): reverse contiguous
+                // RTL embedding spans (including preceding level-2 digit runs
+                // whose separating space sits on the leading edge of the RTL
+                // run, and digit/neutral runs bridged between RTL runs) and
+                // convert individual RTL runs in place.
                 let mut idx = 0usize;
+                let mut prev_end = 0usize;
                 while idx < seg.len() {
                     if !seg
                         .get(idx)
@@ -1886,27 +1902,56 @@ fn normalize_rtl_runs(
                         idx += 1;
                         continue;
                     }
+                    let mut start = idx;
+                    if !seg[idx].text.chars().any(is_strong_ltr) {
+                        let mut back = idx;
+                        while back > prev_end && seg[back].text.starts_with(char::is_whitespace) {
+                            let prev = &seg[back - 1];
+                            let prev_has_ltr = prev.text.chars().any(is_strong_ltr);
+                            let prev_has_rtl = prev.text.chars().any(is_strong_rtl);
+                            if prev_has_ltr
+                                || prev_has_rtl
+                                || prev.text.ends_with(char::is_whitespace)
+                                || !prev.text.chars().any(is_digit_char)
+                            {
+                                break;
+                            }
+                            start = back - 1;
+                            back -= 1;
+                            // Continue across an immediately preceding neutral
+                            // separator run (e.g. `, `) if another level-2
+                            // digit run sits before it.
+                            if back > prev_end + 1
+                                && seg[back - 1].text.starts_with(char::is_whitespace)
+                                && !seg[back - 1].text.chars().any(is_strong_ltr)
+                                && !seg[back - 1].text.chars().any(is_strong_rtl)
+                                && !seg[back - 1].text.chars().any(is_digit_char)
+                                && !seg[back - 1].text.ends_with(char::is_whitespace)
+                            {
+                                back -= 1;
+                            }
+                        }
+                    }
                     let mut end = idx + 1;
                     let mut scan = idx + 1;
                     while let Some(curr) = seg.get(scan) {
                         let run_has_rtl = curr.text.chars().any(is_strong_rtl);
                         let run_has_ltr = curr.text.chars().any(is_strong_ltr);
-                        let is_ws = curr.text.trim().is_empty();
                         if run_has_rtl && !run_has_ltr {
                             end = scan + 1;
                             scan += 1;
-                        } else if is_ws {
+                        } else if !run_has_ltr {
                             scan += 1;
                         } else {
                             break;
                         }
                     }
-                    if end - idx >= 2
+                    if end - start >= 2
                         && !seg
                             .get(idx)
                             .is_some_and(|r| r.text.chars().any(is_strong_ltr))
                     {
-                        if let Some(slice) = seg.get_mut(idx..end) {
+                        if let Some(slice) = seg.get_mut(start..end) {
                             let start_x = slice.first().map_or(0.0, |r| r.x);
                             let widths: Vec<f64> =
                                 slice.iter().map(|r| (r.end_x - r.x).max(0.0)).collect();
@@ -1919,7 +1964,7 @@ fn normalize_rtl_runs(
                                 .collect();
                             for (offset, run) in slice.iter_mut().enumerate() {
                                 let ranges = seg_actual
-                                    .and_then(|la| la.get(idx + offset))
+                                    .and_then(|la| la.get(start + offset))
                                     .map(Vec::as_slice)
                                     .unwrap_or(&[]);
                                 let trimmed_start = run.text.trim_start();
@@ -1964,6 +2009,7 @@ fn normalize_rtl_runs(
                             run.text = visual_rtl_to_logical_with_actual(&run.text, ranges);
                         }
                     }
+                    prev_end = end;
                     idx = end;
                 }
                 for run in seg.iter_mut() {
@@ -2257,5 +2303,93 @@ mod tests {
             &HashMap::new(),
         );
         assert_eq!(actual_runs[0].text, "(نص بين قوسين)");
+    }
+
+    #[test]
+    fn normalize_rtl_runs_ltr_base_hebrew_number_and_english_order() {
+        let mk = |text: &str, x: f64, end_x: f64| TextRun {
+            text: text.into(),
+            x,
+            y: 660.0,
+            end_x,
+            font_size: 11.0,
+            bold: false,
+            italic: false,
+            monospace: false,
+            mcid: Some(1),
+            is_artifact: false,
+            rtl_ordered: false,
+        };
+        let mut mcid_dirs = HashMap::new();
+        mcid_dirs.insert((0, 1), false);
+
+        // Logical `עברית 42 English` under LTR base renders visually as
+        // `["42", " תירבע", " English"]`.
+        let mut heb_num_eng = vec![
+            mk("42", 72.0, 84.24),
+            mk(" תירבע", 84.24, 116.61),
+            mk(" English", 116.61, 155.0),
+        ];
+        normalize_rtl_runs(
+            &mut heb_num_eng,
+            &[Vec::new(), Vec::new(), Vec::new()],
+            [0.0, 0.0, 612.0, 792.0],
+            true,
+            0,
+            &mcid_dirs,
+        );
+        let text: String = heb_num_eng.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(text, "עברית 42 English");
+
+        // Logical `42 עברית English` under LTR base keeps the space on `"42 "`.
+        let mut num_heb_eng = vec![
+            mk("42 ", 72.0, 87.29),
+            mk("תירבע", 87.29, 116.61),
+            mk(" English", 116.61, 155.0),
+        ];
+        normalize_rtl_runs(
+            &mut num_heb_eng,
+            &[Vec::new(), Vec::new(), Vec::new()],
+            [0.0, 0.0, 612.0, 792.0],
+            true,
+            0,
+            &mcid_dirs,
+        );
+        let text: String = num_heb_eng.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(text, "42 עברית English");
+
+        // Logical `English עברית 42` under LTR base.
+        let mut eng_heb_num = vec![
+            mk("English ", 72.0, 111.13),
+            mk("42", 111.13, 123.37),
+            mk(" תירבע", 123.37, 155.0),
+        ];
+        normalize_rtl_runs(
+            &mut eng_heb_num,
+            &[Vec::new(), Vec::new(), Vec::new()],
+            [0.0, 0.0, 612.0, 792.0],
+            true,
+            0,
+            &mcid_dirs,
+        );
+        let text: String = eng_heb_num.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(text, "English עברית 42");
+
+        // Logical `עברית 42 שלום` embedded in an LTR line.
+        let mut heb_num_heb = vec![
+            mk("םולש ", 72.0, 100.0),
+            mk("42", 100.0, 112.0),
+            mk(" תירבע", 112.0, 144.0),
+        ];
+        normalize_rtl_runs(
+            &mut heb_num_heb,
+            &[Vec::new(), Vec::new(), Vec::new()],
+            [0.0, 0.0, 612.0, 792.0],
+            false,
+            0,
+            &mcid_dirs,
+        );
+        let text: String = heb_num_heb.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(text, "עברית 42 שלום");
     }
 }

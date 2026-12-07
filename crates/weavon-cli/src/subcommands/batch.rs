@@ -1900,6 +1900,33 @@ fn clean_book_outputs(input_paths: &[PathBuf], plans: &[TargetPlan]) -> Result<(
     Ok(())
 }
 
+fn book_context_with_user_data(
+    project_dir: &str,
+    canonical_project_root: &Path,
+    user_data_dir: String,
+    sandboxed: bool,
+    offline: bool,
+    cache: &Arc<BatchCache>,
+) -> Context {
+    let network = weavon::NetworkPolicy::for_mode(CompatMode::Native, offline);
+    let mut policy = weavon::CapabilityPolicy::deny_all()
+        .allow_read_root(canonical_project_root.to_string_lossy().as_ref());
+    policy.sandboxed = sandboxed;
+    let allow_user_data = !sandboxed && Path::new(&user_data_dir).is_dir();
+    if allow_user_data {
+        policy = policy.allow_read_root(user_data_dir.as_str());
+    }
+    let jailed = weavon::PolicyHost::new(weavon::ConfiguredNativeHost::new(network), policy);
+    let mut ctx = Context::new(Box::new(CachedHost::new(jailed, Arc::clone(cache))));
+    ctx.set_compat_mode(CompatMode::Native);
+    ctx.limits.max_nesting_depth = crate::CLI_MAX_NESTING_DEPTH;
+    if allow_user_data {
+        ctx.state.user_data_dir = Some(user_data_dir.into());
+    }
+    ctx.state.resource_path = vec![project_dir.into(), ".".into()];
+    ctx
+}
+
 fn book_context(
     project_dir: &str,
     canonical_project_root: &Path,
@@ -1907,21 +1934,14 @@ fn book_context(
     offline: bool,
     cache: &Arc<BatchCache>,
 ) -> Context {
-    let network = weavon::NetworkPolicy::for_mode(CompatMode::Native, offline);
-    let user_data_dir = crate::default_user_data_dir();
-    let mut policy = weavon::CapabilityPolicy::deny_all()
-        .allow_read_root(canonical_project_root.to_string_lossy().as_ref());
-    policy.sandboxed = sandboxed;
-    if Path::new(&user_data_dir).is_dir() {
-        policy = policy.allow_read_root(user_data_dir.as_str());
-    }
-    let jailed = weavon::PolicyHost::new(weavon::ConfiguredNativeHost::new(network), policy);
-    let mut ctx = Context::new(Box::new(CachedHost::new(jailed, Arc::clone(cache))));
-    ctx.set_compat_mode(CompatMode::Native);
-    ctx.limits.max_nesting_depth = crate::CLI_MAX_NESTING_DEPTH;
-    ctx.state.user_data_dir = Some(user_data_dir.into());
-    ctx.state.resource_path = vec![project_dir.into(), ".".into()];
-    ctx
+    book_context_with_user_data(
+        project_dir,
+        canonical_project_root,
+        crate::default_user_data_dir(),
+        sandboxed,
+        offline,
+        cache,
+    )
 }
 
 /// Resolved HTML heading anchors for one chapter in an assembled book.
@@ -4990,6 +5010,52 @@ mod tests {
         assert!(
             rendered.contains(r#"<html lang="ar" dir="rtl">"#),
             "book HTML must include dir=\"rtl\": {rendered}"
+        );
+    }
+
+    #[test]
+    fn book_context_omits_missing_user_data_dir_without_pdf_font_warnings() {
+        let dir = std::env::temp_dir().join(format!(
+            "weavon-book-missing-data-dir-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let missing = dir.join("no-such-user-data-dir");
+        let canonical = std::fs::canonicalize(&dir).unwrap();
+        let cache = Arc::new(BatchCache::default());
+        let mut ctx = book_context_with_user_data(
+            &dir.to_string_lossy(),
+            &canonical,
+            missing.to_string_lossy().into_owned(),
+            false,
+            true,
+            &cache,
+        );
+        assert!(
+            ctx.state.user_data_dir.is_none(),
+            "missing user data dir should not be probed by embedded PDF"
+        );
+        let doc = Pandoc {
+            blocks: vec![Block::Para(vec![Inline::Str("Hello book.".into())])],
+            ..Default::default()
+        };
+        let pdf = weavon_pdf::write_embedded_pdf_from_writer_options(
+            &doc,
+            &weavon::WriterOptions::default(),
+            &mut ctx,
+        )
+        .expect("embedded PDF build");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(pdf.starts_with(b"%PDF-"));
+        let font_warnings: Vec<_> = ctx
+            .diagnostics()
+            .iter()
+            .filter(|d| d.code == "W_PDF_FONT_UNAVAILABLE")
+            .collect();
+        assert!(
+            font_warnings.is_empty(),
+            "unexpected font policy warnings: {font_warnings:?}"
         );
     }
 }

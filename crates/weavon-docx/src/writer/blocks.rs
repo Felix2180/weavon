@@ -354,7 +354,13 @@ impl Renderer<'_> {
                     self.first = true;
                     self.paragraph(out, text, flow, depth)?;
                 }
-                self.paragraph(out, std::slice::from_ref(inline), flow, depth)?;
+                let _ = flow.list.take();
+                let mut math_flow = Flow {
+                    list: None,
+                    level: 0,
+                    ..*flow
+                };
+                self.paragraph(out, std::slice::from_ref(inline), &mut math_flow, depth)?;
                 self.first = true;
                 start = index + 1;
             }

@@ -732,6 +732,11 @@ fn mediawiki_example_list_and_dropped_raw_inline_spacing_match_pandoc() {
                 Inline::Space,
                 Inline::Str("Start.".into()),
             ]),
+            Block::Para(vec![
+                Inline::Str("left".into()),
+                Inline::Space,
+                Inline::raw_inline(Format::new("latex"), "DROP".into()),
+            ]),
         ],
         ..Pandoc::default()
     };
@@ -744,6 +749,6 @@ fn mediawiki_example_list_and_dropped_raw_inline_spacing_match_pandoc() {
     .expect("mediawiki output");
     assert_eq!(
         out,
-        "<ol style=\"list-style-type: example;\">\n<li>ex</li></ol>\n\nBefore after.\n\nStart.\n"
+        "<ol style=\"list-style-type: example;\">\n<li>ex</li></ol>\n\nBefore after.\n\nStart.\n\nleft\n"
     );
 }

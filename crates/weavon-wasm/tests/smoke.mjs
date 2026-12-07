@@ -376,6 +376,19 @@ function rawCall(name, bytes) {
   }
 }
 
+check("conflicting camelCase option aliases name the JS options", () => {
+  rejects(
+    () => weavon.convert({ input: "$x$", to: "html", math: "mathml", htmlMathMethod: "plain" }),
+    ResultCode.INVALID_ARG,
+    /give math or htmlMathMethod, not both\./,
+  );
+  rejects(
+    () => weavon.convert({ input: "# A", to: "html", toc: true, tableOfContents: false }),
+    ResultCode.INVALID_ARG,
+    /give toc or tableOfContents, not both\./,
+  );
+});
+
 check("the ABI rejects invalid requests", () => {
   const notJson = rawCall("weavon_wasm_convert", new TextEncoder().encode("{not json"));
   assert.equal(notJson.code, ResultCode.INVALID_ARG);

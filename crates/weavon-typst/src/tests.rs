@@ -1290,3 +1290,23 @@ fn typst_content_blocks_preserve_leading_and_trailing_spaces() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn typst_math_hash_sym_resolves_symbols() -> Result<()> {
+    let parse = |input: &str| read(input, &options(), &mut Context::pure()).map(|doc| doc.blocks);
+    assert_eq!(
+        parse("$#sym.alpha$")?,
+        vec![Block::Para(vec![Inline::Math(
+            weavon_ast::MathType::InlineMath,
+            "\\alpha".into(),
+        )])]
+    );
+    assert_eq!(
+        parse("$#sym.pi$")?,
+        vec![Block::Para(vec![Inline::Math(
+            weavon_ast::MathType::InlineMath,
+            "\\pi".into(),
+        )])]
+    );
+    Ok(())
+}

@@ -224,6 +224,15 @@ function decodeBase64(text) {
   return bytes;
 }
 
+// Mutually exclusive request fields that map to the same underlying option.
+const EXCLUSIVE_FIELDS = Object.freeze([
+  ["compat", "compat_mode"],
+  ["math", "html_math_method"],
+  ["toc", "table_of_contents"],
+  ["highlight_style", "syntax_highlighting"],
+  ["id_prefix", "identifier_prefix"],
+]);
+
 /**
  * Makes the JSON request of an operation. Binary `input` becomes
  * `input_base64`, and binary `media` values become base64 text. Two options
@@ -235,6 +244,7 @@ function requestBytes(options) {
   }
   // The request has no prototype, so a `__proto__` key is a plain field.
   const request = Object.create(null);
+  const keyByField = Object.create(null);
   for (const [key, value] of Object.entries(options)) {
     if (value === undefined) {
       continue;
@@ -262,6 +272,15 @@ function requestBytes(options) {
       throw new WeavonError(message, ResultCode.INVALID_ARG);
     }
     request[field] = sent;
+    keyByField[field] = key;
+  }
+  for (const [firstField, secondField] of EXCLUSIVE_FIELDS) {
+    if (Object.hasOwn(request, firstField) && Object.hasOwn(request, secondField)) {
+      throw new WeavonError(
+        `give ${keyByField[firstField]} or ${keyByField[secondField]}, not both.`,
+        ResultCode.INVALID_ARG,
+      );
+    }
   }
   return encoder.encode(JSON.stringify(request));
 }
