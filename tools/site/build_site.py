@@ -1878,13 +1878,13 @@ def benchmarks_body(data: dict) -> str:
     v02_v03_legend = '<ul class="legend"><li class="legend-weavon">Weavon 0.3.0</li><li>Weavon 0.2.0</li></ul>'
     return f"""<section id="v02-vs-v03" aria-labelledby="v02-vs-v03-title">
 <h2 id="v02-vs-v03-title">What changed from v0.2.0 to v0.3.0</h2>
-<p class="prose">Version 0.3.0 speeds up every measured conversion path by 1.37x to 2.70x over v0.2.0 and cuts the stripped macOS ARM64 binary from 9.26 MB to 8.68 MB.</p>
+<p class="prose">Version 0.3.0 adds Pandoc 3.14 parity, CSS Paged Media PDF, mail merge, 1.22 filters, multilingual and security fixes, and Rust 1.88. It also runs 1.37x to 2.70x faster than v0.2.0 in an 8.68 MB binary.</p>
+<details class="fold" open><summary>Feature, fix, and platform changes from v0.2.0 to v0.3.0</summary>
+{table("bench-v02-v03-changes", "Side-by-side feature, parity, fix, and platform changes between Weavon v0.2.0 and v0.3.0.", [("Area", False), ("Weavon 0.2.0", False), ("Weavon 0.3.0", False)], v02_v03_change_rows)}
+</details>
 {v02_v03_legend}
 <ul class="bars">{"".join(v02_v03_bars)}</ul>
 {table("bench-v02-v03", "Weavon v0.2.0 against Weavon v0.3.0 and Pandoc 3.14 median wall times across 11 workloads.", [("Conversion", False), ("Weavon 0.2.0", True), ("Weavon 0.3.0", True), ("v0.3 vs v0.2", True), ("Pandoc 3.14", True), ("v0.3 vs Pandoc", True)], v02_v03_rows)}
-<details class="fold" open><summary>Feature and platform changes from v0.2.0 to v0.3.0</summary>
-{table("bench-v02-v03-changes", "Side-by-side feature, parity, and platform changes between Weavon v0.2.0 and v0.3.0.", [("Area", False), ("Weavon 0.2.0", False), ("Weavon 0.3.0", False)], v02_v03_change_rows)}
-</details>
 </section>
 <section id="compare" aria-labelledby="compare-title">
 <h2 id="compare-title">Weavon {comp["weavonVersion"]}, Carta, ferrodoc, and Pandoc {comp["pandocVersion"]} on {escape(cm["date"])}</h2>

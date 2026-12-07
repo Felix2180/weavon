@@ -172,28 +172,30 @@ V010_WALL_BY_SLUG = {
 }
 
 # Release comparison between v0.2.0 and v0.3.0 in plain language.
+# Lead with substantial improvements, additions, and fixes; place speed and size at the end.
 # Tuple: (area, v0.2.0, v0.3.0).
 V02_VS_V03_ROWS = [
     ("Pandoc target", "Pandoc 3.13 (65,891 of 65,937 units, 99.93%)", "Pandoc 3.14 (66,073 of 66,119 units, 99.93%, 0 regressions) with `--compat=pandoc-3.13` kept as an alias"),
-    ("Speed vs Pandoc", "15.3x to 49.7x faster across 11 workloads", "23.3x to 104.7x faster across 11 workloads, and up to 2.7x faster than v0.2.0"),
-    ("Stripped ARM64 binary", "9.26 MB (9,256,784 B)", "8.68 MB (8,680,800 B), 6.2% smaller with 10 hot and cold split crates"),
-    ("Minimum Rust version", "Rust 1.99", "Rust 1.88 for broader source builds"),
     ("Embedded PDF engine", "Croscore fonts, presets, SVG vectors, basic layout", "CSS Paged Media, Knuth-Plass line breaking, hyphenation, microtypography, `.ttc` font collections, CID CFF CJK fonts, prepend and append, watermarks, Bates numbers, and built-in PDF/A-2u and PDF/UA-1 checks"),
     ("PDF reading and redaction", "Tagged PDF and basic tables, basic redaction", "Layout-aware academic multi-column PDF reader and `weavon redact --verify`"),
     ("Document workflows", "Batch build, watch, diff, chunk, MCP, LSP, HTML books", "Persistent `.weavon-cache`, `weavon merge` mail merge, live Word citation fields, CriticMarkup round-trips, Notion, Confluence, and Google Docs HTML import, `x_charts`, expanded Mermaid diagrams, `weavon audit` loss reports, and bidirectional preview scroll sync"),
     ("Filters and source spans", "Lua 5.4, JSON 1.23, sandboxed WebAssembly filters", "Bidirectional 1.22 JSON filter support (`--filter-api=1.22`) and exact source spans for lint and LSP"),
-    ("Bindings and releases", "5 release targets, Python ctypes, Node.js WASM", "7 release targets with static Linux musl, crates.io publishing, C ABI cancel and timeouts, Python and Node.js timeouts, and `weavon/ast`"),
+    ("CLI, multilingual, and fixes", "Flat help output, baseline script handling", "Grouped `weavon --help` with typo hints, `weavon build` `dist/` defaults, proxy and `--from DIR` font setup, CJK, RTL, Thai, Devanagari, and emoji ZWJ hardening, stricter `--sandbox` for Typst and Org includes, LSP, MCP, and RST crash fixes, and macOS APFS `ENOATTR` resilience"),
+    ("Bindings, releases, and Rust", "5 release targets, Rust 1.99, Python ctypes, Node.js WASM", "7 release targets with static Linux musl, Rust 1.88 MSRV, crates.io publishing, C ABI cancel and timeouts, Python and Node.js timeouts, and `weavon/ast`"),
+    ("Speed vs Pandoc", "15.3x to 49.7x faster across 11 workloads", "23.3x to 104.7x faster across 11 workloads, and up to 2.7x faster than v0.2.0"),
+    ("Stripped ARM64 binary", "9.26 MB (9,256,784 B)", "8.68 MB (8,680,800 B), 6.2% smaller with 10 hot and cold split crates"),
 ]
 
 # Short feature highlights for v0.3.0 cards on the homepage and release summaries.
+# Lead with substantial improvements, additions, and bug fixes; finish with speed and binary size.
 # Tuple: (icon, title, summary).
 V03_HIGHLIGHTS = [
-    ("gauge", "Up to 2.7x faster than v0.2", "Markdown to HTML drops from 62.61 ms to 23.17 ms, and DOCX to JSON drops from 54.65 ms to 22.76 ms, reaching 23.3x to 104.7x faster than Pandoc 3.14."),
-    ("size", "Smaller 8.68 MB single binary", "Hot and cold crate splitting and compact tables shrink the stripped macOS ARM64 program by 576 KB from 9.26 MB while lowering Rust MSRV to 1.88."),
     ("equal-ok", "Pandoc 3.14 parity at 99.93%", "Matches 66,073 of 66,119 test units with 0 regressions. Every remaining difference is an intentional GPL exclusion or an upstream Haskell crash."),
-    ("pdf", "Print-grade embedded PDF", "Adds CSS Paged Media, Knuth-Plass line breaking, hyphenation, `.ttc` font collections, CJK and RTL hardening, PDF merge, watermarks, Bates numbers, and PDF/A and PDF/UA checks."),
-    ("layers", "Books, mail merge, and audits", "Adds persistent incremental builds, `weavon merge`, live Word citation fields, Notion and Confluence import, `x_charts`, `weavon audit` loss reports, and verified PDF redaction."),
-    ("filter", "Legacy 1.22 filters and musl", "Adds bidirectional 1.22 JSON filter support, exact source spans in LSP and lint, cancel and timeout APIs in C, Python, and Node.js, crates.io installs, and static Linux musl binaries."),
+    ("pdf", "Print-grade embedded PDF and reading", "Adds CSS Paged Media, Knuth-Plass line breaking, hyphenation, `.ttc` font collections, CJK and RTL hardening, PDF merge, watermarks, Bates numbers, PDF/A and PDF/UA checks, and academic multi-column PDF reading."),
+    ("layers", "Books, mail merge, charts, and audits", "Adds persistent incremental builds, `weavon merge`, live Word citation fields, Notion and Confluence import, `x_charts`, `weavon audit` loss reports, and verified PDF redaction."),
+    ("filter", "Legacy 1.22 filters, fixes, and Rust 1.88", "Adds bidirectional 1.22 JSON filters, exact LSP and lint spans, stricter `--sandbox` checks, LSP, MCP, and RST crash fixes, Rust 1.88 support, crates.io installs, C, Python, and Node.js timeouts, and static musl binaries."),
+    ("gauge", "Up to 2.7x faster than v0.2", "Markdown to HTML drops from 62.61 ms to 23.17 ms, and DOCX to JSON drops from 54.65 ms to 22.76 ms, reaching 23.3x to 104.7x faster than Pandoc 3.14."),
+    ("size", "Smaller 8.68 MB single binary", "Hot and cold crate splitting and compact tables shrink the stripped macOS ARM64 program by 576 KB from 9.26 MB while keeping all formats and engines built in."),
 ]
 
 # Tuple: (key, name, bytes). The first row is the current release.

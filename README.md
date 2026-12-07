@@ -43,30 +43,30 @@ detail.
 
 ## What changed in v0.3.0 (compared with v0.2.0)
 
-Version `v0.3.0` (released 2026-12-06) brings Pandoc 3.14 parity, much faster
-conversions, a smaller binary, Rust 1.88 support, and major upgrades to PDF
-typesetting, book publishing, filters, and bindings. The
-[changelog](CHANGELOG.md#030---2026-12-06) lists every item.
+Version `v0.3.0` (released 2026-12-06) brings Pandoc 3.14 parity, major
+upgrades to PDF typesetting and layout-aware PDF reading, new publishing and
+mail-merge workflows, bidirectional `1.22` JSON filters, multilingual, CLI, and
+security fixes, and Rust 1.88 support, alongside faster conversions and a
+smaller single binary. The [changelog](CHANGELOG.md#030---2026-12-06) lists
+every item.
 
 | Area | Weavon v0.2.0 | Weavon v0.3.0 |
 | --- | --- | --- |
 | Pandoc target | Pandoc 3.13 (65,891 of 65,937 units, 99.93%) | Pandoc 3.14 (66,073 of 66,119 units, 99.93%, 0 regressions), with `--compat=pandoc-3.13` kept as an alias |
-| Conversion speed vs Pandoc | 15.3x to 49.7x faster across 11 workloads | 23.3x to 104.7x faster across 11 workloads, and 1.37x to 2.70x faster than v0.2.0 |
-| Stripped ARM64 binary | 9.26 MB (9,256,784 B) | 8.68 MB (8,680,800 B), 6.2% smaller using 10 hot and cold split crates |
-| Minimum Rust version | Rust 1.99 | Rust 1.88 for broader source builds |
 | Embedded PDF engine | Croscore fonts, presets, SVG vectors, basic layout | CSS Paged Media, Knuth-Plass line breaking, hyphenation, microtypography, `.ttc` font collections, CID CFF CJK and RTL hardening, PDF merge (`--pdf-prepend`, `--pdf-append`), watermarks, Bates numbers, and built-in PDF/A-2u and PDF/UA-1 checks |
 | PDF reader and redaction | Tagged PDF and basic tables | Layout-aware academic multi-column PDF reader and `weavon redact --verify` |
 | Publishing and workflows | Batch build, watch, diff, chunk, MCP, LSP, HTML books | Persistent `.weavon-cache`, `weavon merge` mail merge, live Word citation fields (`--docx-live-fields`), CriticMarkup round-trips, Notion (`-f notion`), Confluence (`-f confluence`), and Google Docs HTML import, `x_charts`, expanded Mermaid diagrams, `weavon audit` loss reports, and bidirectional preview scroll sync |
-| Filters and source maps | Lua 5.4, JSON 1.23, WebAssembly filters | Bidirectional `1.22` JSON filter support (`--filter-api=1.22`) and exact source spans in `weavon lint` and `weavon lsp` |
-| Bindings and packages | 5 release targets, Python ctypes, Node.js WASM | 7 release targets with static Linux musl, `cargo install weavon-cli` on crates.io, prebuilt C ABI archives with cancel and timeout (`weavon_convert_ex`), Python and Node.js timeouts, and `weavon/ast` |
+| Filters and source spans | Lua 5.4, JSON 1.23, WebAssembly filters | Bidirectional `1.22` JSON filter support (`--filter-api=1.22`) and exact source spans in `weavon lint` and `weavon lsp` |
+| Command line, multilingual, and fixes | Single flat help list, basic script coverage | Grouped `weavon --help` with typo suggestions, `weavon build` `dist/` defaults, proxy and `--from DIR` font setup, CJK, RTL, Thai, Devanagari, and emoji ZWJ hardening, stricter `--sandbox` for Typst and Org includes, LSP, MCP, and RST crash fixes, and macOS APFS `ENOATTR` resilience |
+| Bindings, packages, and Rust version | 5 release targets, Rust 1.99, Python ctypes, Node.js WASM | 7 release targets with static Linux musl, Rust 1.88 MSRV, `cargo install weavon-cli` on crates.io, prebuilt C ABI archives with cancel and timeout (`weavon_convert_ex`), Python and Node.js timeouts, and `weavon/ast` |
+| Conversion speed vs Pandoc | 15.3x to 49.7x faster across 11 workloads | 23.3x to 104.7x faster across 11 workloads, and 1.37x to 2.70x faster than v0.2.0 |
+| Stripped ARM64 binary | 9.26 MB (9,256,784 B) | 8.68 MB (8,680,800 B), 6.2% smaller using 10 hot and cold split crates |
 
-In short, `v0.3.0` cuts Markdown to HTML time from 62.61 ms down to 23.17 ms
-and DOCX to JSON time from 54.65 ms down to 22.76 ms while shrinking the
-stripped binary by 576 KB. The command line also groups commands cleanly in
-`weavon --help`, explains single commands in `weavon help convert`, and
-suggests the nearest command or option after a typo. See the
-[native features guide](docs/NATIVE_FEATURES.md) for syntax and copy-paste
-examples.
+In addition to those features and fixes, `v0.3.0` speeds up every measured
+conversion path (cutting Markdown to HTML from 62.61 ms to 23.17 ms and DOCX to
+JSON from 54.65 ms to 22.76 ms) while shrinking the stripped binary by 576 KB.
+See the [native features guide](docs/NATIVE_FEATURES.md) for syntax and
+copy-paste examples.
 
 ## Quick install
 

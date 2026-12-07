@@ -5,9 +5,11 @@ This file records each notable change to Weavon. The version numbers follow
 
 ## [0.3.0] - 2026-12-06
 
-This release moves compatibility mode to Pandoc 3.14, makes conversion faster
-and the program smaller, and adds many native PDF and document workflow
-features. Measured results are in [the benchmark tables](docs/BENCHMARKS.md#weavon-v030).
+This release moves compatibility mode to Pandoc 3.14, adds major embedded PDF,
+PDF reading, document workflow, and legacy filter features, hardens
+multilingual, CLI, and security behavior, lowers the minimum Rust version to
+1.88, and finishes with faster conversions and a smaller single binary.
+Measured results are in [the benchmark tables](docs/BENCHMARKS.md#weavon-v030).
 
 ### Pandoc 3.14 compatibility
 
@@ -31,36 +33,6 @@ features. Measured results are in [the benchmark tables](docs/BENCHMARKS.md#weav
   headings and the links to them now match. Native mode still trims them.
 - Keep DOCX code blocks and block quotes inside list items, and continue a
   list correctly after them.
-
-### Speed and size
-
-- Make the hot paths faster in the Markdown, CommonMark, HTML, and LaTeX
-  readers and writers, the Pandoc JSON codec, the syntax highlighter, and
-  the DOCX reader. JSON input that is already canonical passes through with
-  one validation pass.
-- Reduce the stripped macOS ARM64 `dist` binary from 9,256,784 bytes
-  (9.26 MB) in v0.2.0 to 8,680,800 bytes (8.68 MB), a 6.2% drop.
-- Split hot code and cold code into 10 internal crates, so that the hot code
-  compiles for speed and the cold code compiles for size. The
-  [architecture decision record](docs/ARCHITECTURE.md#adr-hot-and-cold-split-crates)
-  explains the split and the plan to remove it.
-- Compact cold tables, share one sort routine for cold call sites, discard
-  unused unwind data on Linux, and use smaller linker settings on Windows.
-
-### Command line
-
-- Group the commands in `weavon --help`. `weavon help convert` and
-  `weavon convert --help` explain the conversion options, and
-  `weavon --help-all` prints every native and Pandoc option.
-- Suggest the nearest command, option, format, or extension after a typing
-  error.
-- Write `weavon build` output into `dist/` when no `--output-dir` is given.
-  The input walk skips the output folder, earlier Weavon output folders, and
-  the `dist`, `target`, and `node_modules` folders, so `weavon build .` never
-  reads its own output.
-- Read `pdf-css` from the book subfolder and accept `--toc=false` in book
-  builds.
-- Pandoc compatibility mode stays unchanged by these changes.
 
 ### Embedded PDF
 
@@ -157,9 +129,33 @@ features. Measured results are in [the benchmark tables](docs/BENCHMARKS.md#weav
 - Publish the workspace crates on crates.io, so `cargo install weavon-cli`
   works. Source installs skip Zopfli compression unless `WEAVON_ZOPFLI=1` is
   set, so they build fast.
+- Lower the minimum supported Rust version (MSRV) from 1.99 to 1.88 across
+  all 61 workspace crates, WebAssembly, and Python and Node.js native
+  bindings.
 
-### Security and robustness
+### Command line
 
+- Group the commands in `weavon --help`. `weavon help convert` and
+  `weavon convert --help` explain the conversion options, and
+  `weavon --help-all` prints every native and Pandoc option.
+- Suggest the nearest command, option, format, or extension after a typing
+  error.
+- Write `weavon build` output into `dist/` when no `--output-dir` is given.
+  The input walk skips the output folder, earlier Weavon output folders, and
+  the `dist`, `target`, and `node_modules` folders, so `weavon build .` never
+  reads its own output.
+- Read `pdf-css` from the book subfolder and accept `--toc=false` in book
+  builds.
+- Add proxy support and `--from DIR` offline installation for
+  `weavon setup --fonts`.
+- Pandoc compatibility mode stays unchanged by these changes.
+
+### Security, multilingual support, and bug fixes
+
+- Harden multilingual and complex-script handling across CJK, Korean NFC and
+  NFD, Arabic, Persian, Urdu, and Hebrew RTL, Thai, Devanagari, Vietnamese,
+  Romanian, Cyrillic, Greek, and emoji ZWJ sequences across readers, writers,
+  font shaping, and embedded PDF layout.
 - Enforce `--sandbox` for Typst `#include`, `#import`, and `#read`, and for
   Org `#+INCLUDE:`.
 - Fix a crash in `weavon lsp` and `weavon mcp` on an unfinished `.bib`
@@ -167,10 +163,27 @@ features. Measured results are in [the benchmark tables](docs/BENCHMARKS.md#weav
 - Fix a panic in the RST reader on a trailing backslash.
 - Reject deeply nested Org and RST lists quickly, instead of a scan that
   takes quadratic time.
+- Handle macOS APFS `ENOATTR` errors cleanly when reading compressed system
+  files.
 - Validate the arguments of `weavon mcp` tools strictly, and log the root
   folder and the authentication state of `weavon mcp --http`.
 - Close gaps in `weavon redact`, configuration trust, server binding,
   diagnostics, and `weavon merge` that a security review found.
+
+### Speed and binary size
+
+- Make the hot paths faster in the Markdown, CommonMark, HTML, and LaTeX
+  readers and writers, the Pandoc JSON codec, the syntax highlighter, and
+  the DOCX reader. JSON input that is already canonical passes through with
+  one validation pass.
+- Reduce the stripped macOS ARM64 `dist` binary from 9,256,784 bytes
+  (9.26 MB) in v0.2.0 to 8,680,800 bytes (8.68 MB), a 6.2% drop.
+- Split hot code and cold code into 10 internal crates, so that the hot code
+  compiles for speed and the cold code compiles for size. The
+  [architecture decision record](docs/ARCHITECTURE.md#adr-hot-and-cold-split-crates)
+  explains the split and the plan to remove it.
+- Compact cold tables, share one sort routine for cold call sites, discard
+  unused unwind data on Linux, and use smaller linker settings on Windows.
 
 ### Contributors
 

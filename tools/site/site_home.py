@@ -251,10 +251,10 @@ def v03_section(facts: dict, cases: dict[str, dict]) -> str:
     md_gain = md_v02 / md_v03
 
     delta_items = [
-        (f'{facts["speed_min"]}x to {facts["speed_max"]}x', f"Faster than Pandoc {D.PANDOC_VERSION}, up from 15.3x to 49.7x in v0.2"),
-        (f"{md_gain:.2f}x faster", f"Markdown to HTML drops from {md_v02:.2f} ms to {md_v03:.2f} ms"),
+        (f'{facts["units_pct"]}', f'{facts["units_pass"]} of {facts["units_total"]} Pandoc {D.PANDOC_VERSION} units, 0 regressions'),
+        ("Rust 1.88", "Lowered MSRV, 7 release targets, crates.io, and C, Python, and Node.js updates"),
+        (f'{facts["speed_min"]}x to {facts["speed_max"]}x', f"Faster than Pandoc {D.PANDOC_VERSION}, up to {md_gain:.2f}x faster than v0.2"),
         (f"{v03_mb:.2f} MB", f"Stripped ARM64 binary, down 6.2% from {v02_mb:.2f} MB in v0.2"),
-        (f'{facts["units_pct"]}', f'{facts["units_pass"]} of {facts["units_total"]} Pandoc {D.PANDOC_VERSION} units, Rust 1.88 MSRV'),
     ]
     deltas = "".join(
         f'<div class="v03-stat" style="--i:{i}"><dt>{escape(label)}</dt><dd class="num">{escape(val)}</dd></div>'
@@ -283,21 +283,21 @@ def v03_section(facts: dict, cases: dict[str, dict]) -> str:
         for i, (glyph, title, body) in enumerate(D.V03_HIGHLIGHTS)
     )
 
-    side = '<a class="link" href="./benchmarks.html#v02-vs-v03">Full v0.2 vs v0.3 benchmarks</a>'
+    side = '<a class="link" href="./benchmarks.html#v02-vs-v03">Full v0.2 vs v0.3 comparison</a>'
     return f"""<section class="sec v03-sec" id="v03" aria-labelledby="v03-h">
 <div class="hw">
 {sec_head("v03", "v0.3", side)}
 <div class="v03-intro rv">
-<p class="v03-lead">Weavon is a fast single-binary document converter and publishing tool in Rust. Version {D.WEAVON_VERSION} is live, matching {facts["units_pass"]} of {facts["units_total"]} Pandoc {D.PANDOC_VERSION} test units ({facts["units_pct"]}).</p>
-<p class="v03-sub">Every one of the remaining 46 units is an intentional GPL exclusion or an upstream Haskell crash. Native mode adds built-in PDF, HTML books, diff, redaction, RAG chunking, mail merge, MCP, and an HTTP server.</p>
+<p class="v03-lead">Weavon is a single-binary document converter and publishing tool in Rust. Version {D.WEAVON_VERSION} is live, matching {facts["units_pass"]} of {facts["units_total"]} Pandoc {D.PANDOC_VERSION} test units ({facts["units_pct"]}).</p>
+<p class="v03-sub">Every one of the remaining 46 units is an intentional GPL exclusion or an upstream Haskell crash. Native mode adds built-in PDF typesetting and reading, HTML books, diff, verified redaction, RAG chunking, mail merge, MCP, and an HTTP server.</p>
 </div>
 <dl class="v03-stats rv">{deltas}</dl>
 <div class="v03-split rv">
+<div class="v03-cards-grid">{cards}</div>
 <div class="v03-bars-box">
 <h3 class="v03-subhead">Speed jump from v0.2.0 to v0.3.0</h3>
 <ul class="v03-bars">{"".join(speed_rows)}</ul>
 </div>
-<div class="v03-cards-grid">{cards}</div>
 </div>
 </div>
 </section>"""
