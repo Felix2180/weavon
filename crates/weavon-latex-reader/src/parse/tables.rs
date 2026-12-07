@@ -145,8 +145,6 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         )?;
         let columns = specifications.len();
         let mut rows = Vec::new();
-        let mut explicit_head = Vec::new();
-        let mut has_first_head = false;
         let mut head_rows = None;
         let mut rounds = Rounds::default();
         loop {
@@ -155,30 +153,14 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             let plain_empty = self
                 .peek_raw()
                 .is_some_and(|tok| tok.kind() == Kind::Symbol('\\'));
-            let markers = self.skip_rules(is_longtable)?;
-            if markers.saw_first_head {
-                explicit_head.append(&mut rows);
-                has_first_head = true;
-            }
-            if markers.saw_head {
-                if has_first_head {
-                    rows.clear();
-                } else {
-                    explicit_head.append(&mut rows);
-                }
-            }
-            let rule = markers.saw_rule;
-            if rule && !rows.is_empty() && head_rows.is_none() && explicit_head.is_empty() {
+            let rule = self.skip_rules(is_longtable)?;
+            if rule && !rows.is_empty() && head_rows.is_none() {
                 head_rows = Some(rows.len());
             }
             if self.peek_raw().is_none() || self.at_end_of(name) {
                 break;
             }
-            let available = cell_limit.saturating_sub(
-                rows.len()
-                    .saturating_add(explicit_head.len())
-                    .saturating_mul(columns),
-            );
+            let available = cell_limit.saturating_sub(rows.len().saturating_mul(columns));
             if available < columns.max(1) {
                 return Err(Stop::TableLimit);
             }
@@ -219,29 +201,20 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             }
             rows.push(cells);
         }
-        if explicit_head
-            .iter()
-            .chain(rows.iter())
-            .any(|cells| cells.len() > columns)
-        {
+        if rows.iter().any(|cells| cells.len() > columns) {
             return Err(Stop::Unexpected(Text::from(
                 "a row has more cells than the table has columns",
             )));
         }
-        let simple = explicit_head
+        let simple = rows
             .iter()
-            .chain(rows.iter())
             .flatten()
             .all(|cell| matches!(cell.content.as_slice(), [] | [Block::Para(_)]));
-        // Use explicit `\endfirsthead` / `\endhead` rows when present; otherwise
-        // Pandoc makes a head only of one row before the first rule.
-        let head_cells = if !explicit_head.is_empty() {
-            explicit_head
-        } else {
-            match head_rows {
-                Some(1) => rows.drain(..1).collect(),
-                _ => Vec::new(),
-            }
+        // Pandoc makes a head only of one row before the first rule (or
+        // `\endfirsthead` / `\endhead`), preserving any subsequent rows in body.
+        let head_cells = match head_rows {
+            Some(1) => rows.drain(..1).collect(),
+            _ => Vec::new(),
         };
         let head = fit_section(head_cells, columns, simple);
         let rows = fit_section(rows, columns, simple);
@@ -428,54 +401,43 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
     }
 
     /// Skips the spaces, rules, and `longtable` section markers between rows.
-    fn skip_rules(&mut self, is_longtable: bool) -> R<RuleMarkers> {
-        let mut markers = RuleMarkers::default();
+    /// Returns true when a rule or header boundary (`\endfirsthead` / `\endhead`) was seen.
+    fn skip_rules(&mut self, is_longtable: bool) -> R<bool> {
+        let mut rule = false;
         let mut rounds = Rounds::default();
         loop {
             self.round(&mut rounds)?;
             self.skip_blank();
             if self.peek_kind()? != Some(Kind::Word) {
-                return Ok(markers);
+                return Ok(rule);
             }
             let Some(word) = self.peek_raw().and_then(|tok| self.tok_word(tok)) else {
-                return Ok(markers);
+                return Ok(rule);
             };
             match word {
                 "hline" | "toprule" | "midrule" | "bottomrule" => {
                     self.bump();
-                    markers.saw_rule = true;
+                    rule = true;
                 }
                 "noalign" => {
                     self.bump();
                     self.argument_tokens();
                 }
-                "endfirsthead" if is_longtable => {
+                "endfirsthead" | "endhead" if is_longtable => {
                     self.bump();
-                    markers.saw_first_head = true;
-                }
-                "endhead" if is_longtable => {
-                    self.bump();
-                    markers.saw_head = true;
+                    rule = true;
                 }
                 "endfoot" | "endlastfoot" if is_longtable => {
                     self.bump();
                 }
                 "cline" | "cmidrule" => {
                     self.bump();
-                    markers.saw_rule = true;
-                    return Ok(markers);
+                    return Ok(true);
                 }
-                _ => return Ok(markers),
+                _ => return Ok(rule),
             }
         }
     }
-}
-
-#[derive(Default)]
-struct RuleMarkers {
-    saw_rule: bool,
-    saw_first_head: bool,
-    saw_head: bool,
 }
 
 /// Fits all rows of a table section (`head` or `body`) to the column count:

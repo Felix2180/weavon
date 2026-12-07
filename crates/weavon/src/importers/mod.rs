@@ -417,16 +417,30 @@ pub(crate) fn ensure_page_anchor(doc: &mut Pandoc, title: &str, slug: &str) {
     }
 }
 
-/// Allocates a unique slug against `used`, appending `-1`, `-2`, ... on collisions.
+/// O(1)-amortized allocator for unique slugs, appending `-1`, `-2`, ... on collisions.
 #[cfg(feature = "format-html")]
-pub(crate) fn unique_slug(base: &str, used: &mut HashSet<String>) -> String {
-    let mut candidate = base.to_owned();
-    let mut n = 1usize;
-    while !used.insert(candidate.clone()) {
-        candidate = format!("{base}-{n}");
-        n += 1;
+#[derive(Default)]
+pub(crate) struct SlugPool {
+    used: HashSet<String>,
+    next: HashMap<String, usize>,
+}
+
+#[cfg(feature = "format-html")]
+impl SlugPool {
+    pub(crate) fn allocate(&mut self, base: &str) -> String {
+        if self.used.insert(base.to_owned()) {
+            return base.to_owned();
+        }
+        let counter = self.next.entry(base.to_owned()).or_insert(1);
+        loop {
+            let n = *counter;
+            *counter = n + 1;
+            let candidate = format!("{base}-{n}");
+            if self.used.insert(candidate.clone()) {
+                return candidate;
+            }
+        }
     }
-    candidate
 }
 
 /// Merges `part`'s metadata (first page wins) and blocks into `combined`.

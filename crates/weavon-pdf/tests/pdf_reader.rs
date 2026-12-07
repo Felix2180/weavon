@@ -2983,6 +2983,28 @@ fn round_trip_preserves_mixed_rtl_and_ltr_logical_order() {
         "Hello עברית world"
     );
 
+    // 4b. Explicit `dir=ltr` block inside an RTL document (`lang: he`) keeps LTR order.
+    {
+        let mut meta = Meta::default();
+        meta.0
+            .insert("lang".into(), MetaValue::MetaString("he".into()));
+        let ltr_div = Block::div(
+            Attr::new("", Vec::new(), vec![("dir".into(), "ltr".into())]),
+            vec![Block::Para(words("English שלום"))],
+        );
+        let doc = Pandoc {
+            meta,
+            blocks: vec![ltr_div],
+        };
+        let mut ctx = Context::pure();
+        let pdf = write_embedded_pdf(&doc, &EmbeddedPdfOptions::default(), &mut ctx).unwrap();
+        let (parsed, _) = read(&pdf);
+        assert_eq!(
+            weavon_core::shared::stringify_blocks(&parsed.blocks).as_str(),
+            "English שלום"
+        );
+    }
+
     // 5. Synthetic untagged PDF with out-of-order visual runs on an RTL mixed line
     // (`English`, `42`, `עברית`) verifies `reader/layout.rs` span reordering too.
     let to_unicode = b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap \

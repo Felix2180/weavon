@@ -486,7 +486,7 @@ pub fn split_pipes<P: CellParser>(
         let mut no_more_dquote = false;
         let mut no_more_squote = false;
         let mut no_more_double_dollar = false;
-        let mut no_more_rbrace = false;
+        let mut inline_dollar_cache: Option<InlineDollarCache> = None;
         let mut no_more_bs_paren = false;
         let mut no_more_bs_bracket = false;
         let mut iter_steps = 0usize;
@@ -575,7 +575,12 @@ pub fn split_pipes<P: CellParser>(
                         }
                         index += 1;
                     } else {
-                        match closing_inline_dollar(line, index + 1, &mut no_more_rbrace, parser) {
+                        match closing_inline_dollar(
+                            line,
+                            index + 1,
+                            &mut inline_dollar_cache,
+                            parser,
+                        ) {
                             Ok(Some(end)) => index = end,
                             Ok(None) => index += 1,
                             Err(()) => return false,
@@ -724,6 +729,56 @@ fn closing_double_dollar(
     Ok(None)
 }
 
+/// Per-line index built lazily on the first `{` seen inside inline `$...$`
+/// math so nested braces and repeated unclosed `$` runs scan in O(N) total.
+struct InlineDollarCache {
+    /// For each unescaped `{` byte offset `p`, stores `(close_rbrace + 1) as u32`
+    /// (`0` when unmatched).
+    close_brace: Vec<u32>,
+    /// Non-`$` byte offsets at brace depth 0 already visited by an earlier scan.
+    dead: Vec<bool>,
+}
+
+impl InlineDollarCache {
+    fn build(line: &str, parser: &mut dyn CellParser) -> Result<Self, ()> {
+        let bytes = line.as_bytes();
+        let mut close_brace = vec![0u32; bytes.len()];
+        let mut stack: Vec<usize> = Vec::new();
+        let mut p = 0usize;
+        let mut steps = 0usize;
+        while p < bytes.len() {
+            if (steps & 255) == 0 && !parser.can_read() {
+                return Err(());
+            }
+            steps += 1;
+            crate::step(1);
+            match bytes[p] {
+                b'\\' => {
+                    p += 1;
+                    if let Some(ch) = line.get(p..).and_then(|s| s.chars().next()) {
+                        p += ch.len_utf8();
+                    }
+                }
+                b'{' => {
+                    stack.push(p);
+                    p += 1;
+                }
+                b'}' => {
+                    if let Some(open) = stack.pop() {
+                        close_brace[open] = u32::try_from(p + 1).unwrap_or(0);
+                    }
+                    p += 1;
+                }
+                _ => p += 1,
+            }
+        }
+        Ok(Self {
+            close_brace,
+            dead: vec![false; bytes.len()],
+        })
+    }
+}
+
 /// Scans `line` starting at `from` (the byte right after opening `$`) for a
 /// matching inline-math closing `$`, matching Pandoc's `tex_math_dollars`
 /// rules (no space after opener, no unescaped space before closer, no ASCII
@@ -732,7 +787,7 @@ fn closing_double_dollar(
 fn closing_inline_dollar(
     line: &str,
     from: usize,
-    no_more_rbrace: &mut bool,
+    cache: &mut Option<InlineDollarCache>,
     parser: &mut dyn CellParser,
 ) -> Result<Option<usize>, ()> {
     let bytes = line.as_bytes();
@@ -743,7 +798,6 @@ fn closing_inline_dollar(
         return Ok(None);
     }
     let mut p = from;
-    let mut brace_depth = 0usize;
     let mut after_escape = false;
     let mut steps = 0usize;
     while p < bytes.len() {
@@ -752,7 +806,16 @@ fn closing_inline_dollar(
         }
         steps += 1;
         crate::step(1);
-        match bytes[p] {
+        let b = bytes[p];
+        if b != b'$'
+            && let Some(c) = cache.as_mut()
+        {
+            if c.dead[p] {
+                return Ok(None);
+            }
+            c.dead[p] = true;
+        }
+        match b {
             b'\\' => {
                 p += 1;
                 if let Some(ch) = line.get(p..).and_then(|s| s.chars().next()) {
@@ -760,7 +823,7 @@ fn closing_inline_dollar(
                 }
                 after_escape = true;
             }
-            b'%' if brace_depth == 0 => {
+            b'%' => {
                 after_escape = false;
                 if let Some(rel) = bytes[p + 1..].iter().position(|&ch| ch == b'\n') {
                     p += 1 + rel + 1;
@@ -769,19 +832,19 @@ fn closing_inline_dollar(
                 }
             }
             b'{' => {
-                if *no_more_rbrace {
+                let c = match cache.as_mut() {
+                    Some(c) => c,
+                    None => cache.insert(InlineDollarCache::build(line, parser)?),
+                };
+                c.dead[p] = true;
+                let next = c.close_brace[p] as usize;
+                if next == 0 {
                     return Ok(None);
                 }
-                brace_depth += 1;
-                p += 1;
+                p = next;
                 after_escape = false;
             }
-            b'}' => {
-                brace_depth = brace_depth.saturating_sub(1);
-                p += 1;
-                after_escape = false;
-            }
-            b'$' if brace_depth == 0 => {
+            b'$' => {
                 if p == from {
                     return Ok(None);
                 }
@@ -798,9 +861,6 @@ fn closing_inline_dollar(
                 after_escape = false;
             }
         }
-    }
-    if brace_depth > 0 {
-        *no_more_rbrace = true;
     }
     Ok(None)
 }

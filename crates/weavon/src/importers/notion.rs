@@ -11,7 +11,7 @@
 //!   mapping), `<details><summary>` toggles, Notion header property blocks/tables,
 //!   task list checkboxes, and deduplicated embedded media stored in `context.media`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use weavon_ast::SortCold as _;
 
 use weavon_ast::callout::{CalloutCollapse, CalloutKind};
@@ -25,11 +25,10 @@ use weavon_core::{Context, Error, Extension, ReaderOptions, Result, default_exte
 use weavon_tagsoup::{BorrowedTokenKind, escape_into, render_close, render_open};
 
 use super::{
-    ZipBudget, decode_text, ensure_page_anchor, escape_html_attr, init_media_dedup,
+    SlugPool, ZipBudget, decode_text, ensure_page_anchor, escape_html_attr, init_media_dedup,
     is_external_or_special_url, is_html_void as is_void_tag, is_zip_bytes, make_callout_block,
     merge_page_into, meta_inlines, percent_decode_str, read_html_fragment, resolve_virtual_path,
-    slugify, store_dedup_media, unique_slug, unpack_zip_entries, warn_escaping_archive_image,
-    words_to_inlines,
+    slugify, store_dedup_media, unpack_zip_entries, warn_escaping_archive_image, words_to_inlines,
 };
 
 /// Maximum recursion depth for nested `<aside>` / `<details>` blocks in Notion Markdown.
@@ -198,10 +197,10 @@ fn read_notion_zip(bytes: &[u8], options: &ReaderOptions, context: &mut Context)
     });
 
     // Deduplicate page slugs and index paths -> page index.
-    let mut used_ids: HashSet<String> = HashSet::new();
+    let mut used_ids = SlugPool::default();
     let mut page_lookup: HashMap<String, usize> = HashMap::new();
     for (idx, doc) in docs.iter_mut().enumerate() {
-        let candidate = unique_slug(&doc.slug, &mut used_ids);
+        let candidate = used_ids.allocate(&doc.slug);
         doc.slug = candidate;
         page_lookup.insert(doc.path.clone(), idx);
         page_lookup.insert(doc.path.to_ascii_lowercase(), idx);
@@ -272,7 +271,6 @@ fn read_notion_zip(bytes: &[u8], options: &ReaderOptions, context: &mut Context)
             Some(Block::Header(h)) if h.1.id.as_str() == entry.slug
         );
         let mut id_map = HashMap::new();
-        register_id_aliases(&mut id_map, &entry.slug, &entry.slug);
         if let Some((old_id, text_slug)) = orig_first_header {
             if let Some(old) = old_id {
                 register_id_aliases(&mut id_map, &old, &entry.slug);
@@ -281,17 +279,21 @@ fn read_notion_zip(bytes: &[u8], options: &ReaderOptions, context: &mut Context)
                 .entry(text_slug)
                 .or_insert_with(|| entry.slug.clone());
         }
-        if !entry.title.is_empty() {
-            id_map
-                .entry(slugify(&entry.title))
-                .or_insert_with(|| entry.slug.clone());
-        }
         dedup_page_ids(
             &mut part,
             has_page_anchor_header,
             &mut used_ids,
             &mut id_map,
         );
+        // Register filename-derived slug/title fallbacks only after real in-page
+        // headings and IDs have claimed their targets, so e.g. `B.md#b` resolves
+        // to `## B` (`#b-1`) rather than the page's `# Title` anchor (`#b`).
+        register_id_aliases(&mut id_map, &entry.slug, &entry.slug);
+        if !entry.title.is_empty() {
+            id_map
+                .entry(slugify(&entry.title))
+                .or_insert_with(|| entry.slug.clone());
+        }
         page_targets.push(PageTarget {
             slug: entry.slug.clone(),
             id_map,
@@ -383,14 +385,14 @@ fn resolve_fragment<'a>(id_map: &'a HashMap<String, String>, raw_frag: &str) -> 
 
 fn dedup_attr_id(
     attr: &mut Attr,
-    used_ids: &mut HashSet<String>,
+    used_ids: &mut SlugPool,
     id_map: &mut HashMap<String, String>,
 ) -> Option<String> {
     if attr.id.is_empty() {
         return None;
     }
     let orig = attr.id.to_string();
-    let final_id = unique_slug(&orig, used_ids);
+    let final_id = used_ids.allocate(&orig);
     attr.id = weavon_core::shared::text_from(final_id.as_str());
     register_id_aliases(id_map, &orig, &final_id);
     Some(final_id)
@@ -399,7 +401,7 @@ fn dedup_attr_id(
 fn dedup_page_ids(
     doc: &mut Pandoc,
     skip_first_header_id: bool,
-    used_ids: &mut HashSet<String>,
+    used_ids: &mut SlugPool,
     id_map: &mut HashMap<String, String>,
 ) {
     for (idx, block) in doc.blocks.iter_mut().enumerate() {
@@ -416,7 +418,7 @@ fn dedup_page_ids(
 
 fn dedup_blocks_ids(
     blocks: &mut [Block],
-    used_ids: &mut HashSet<String>,
+    used_ids: &mut SlugPool,
     id_map: &mut HashMap<String, String>,
 ) {
     for block in blocks {
@@ -426,7 +428,7 @@ fn dedup_blocks_ids(
 
 fn dedup_block_ids(
     block: &mut Block,
-    used_ids: &mut HashSet<String>,
+    used_ids: &mut SlugPool,
     id_map: &mut HashMap<String, String>,
 ) {
     match block {
@@ -464,7 +466,7 @@ fn dedup_block_ids(
         Block::Header(b) => {
             let text_slug = slugify(&stringify(&b.2));
             let final_id = if b.1.id.is_empty() {
-                let allocated = unique_slug(&text_slug, used_ids);
+                let allocated = used_ids.allocate(&text_slug);
                 b.1.id = weavon_core::shared::text_from(allocated.as_str());
                 allocated
             } else {
@@ -506,11 +508,7 @@ fn dedup_block_ids(
     }
 }
 
-fn dedup_rows_ids(
-    rows: &mut [Row],
-    used_ids: &mut HashSet<String>,
-    id_map: &mut HashMap<String, String>,
-) {
+fn dedup_rows_ids(rows: &mut [Row], used_ids: &mut SlugPool, id_map: &mut HashMap<String, String>) {
     for row in rows {
         dedup_attr_id(&mut row.attr, used_ids, id_map);
         for cell in &mut row.cells {
@@ -522,7 +520,7 @@ fn dedup_rows_ids(
 
 fn dedup_inlines_ids(
     inlines: &mut [Inline],
-    used_ids: &mut HashSet<String>,
+    used_ids: &mut SlugPool,
     id_map: &mut HashMap<String, String>,
 ) {
     for inline in inlines {
@@ -1923,7 +1921,7 @@ mod tests {
 
         // Zero duplicate IDs across the entire combined AST.
         let ids = collect_all_ids(&doc);
-        let unique: HashSet<&String> = ids.iter().collect();
+        let unique: std::collections::HashSet<&String> = ids.iter().collect();
         assert_eq!(ids.len(), unique.len(), "duplicate IDs found: {ids:?}");
 
         // Collect all H2 setup headings in order.
@@ -2036,5 +2034,43 @@ mod tests {
         ctx.limits.max_table_cells = 4;
         let err = read_notion(&zip, &ReaderOptions::default(), &mut ctx);
         assert!(err.is_err(), "expected CSV cell limit error");
+    }
+
+    #[test]
+    fn notion_zip_fragment_matching_page_slug_resolves_to_actual_heading() {
+        let page_a = "# Index\n\n[Jump](B.md#b) and [Top](B.md).\n";
+        let page_b = "# Title\n\n## B\n\nDetails.\n";
+        let zip = make_zip(&[("A.md", page_a.as_bytes()), ("B.md", page_b.as_bytes())]);
+
+        let mut ctx = Context::pure().with_compat(CompatMode::Native);
+        let doc = read_notion(&zip, &ReaderOptions::default(), &mut ctx)
+            .ok()
+            .unwrap_or_default();
+
+        let links = collect_labeled_links(&doc);
+        let find_link = |label: &str| {
+            links
+                .iter()
+                .find(|(l, _)| l == label)
+                .map(|(_, u)| u.as_str())
+        };
+        // `# Title` claims page slug `#b`; `## B` is deduplicated to `#b-1`.
+        assert_eq!(find_link("Top"), Some("#b"), "{links:?}");
+        assert_eq!(find_link("Jump"), Some("#b-1"), "{links:?}");
+        assert!(doc.blocks.iter().any(|b| matches!(
+            b,
+            Block::Header(h) if h.0 == 2 && h.1.id.as_str() == "b-1" && stringify(&h.2).as_str() == "B"
+        )));
+    }
+
+    #[test]
+    fn notion_slug_pool_deduplicates_thousands_of_duplicate_headings_linearly() {
+        let mut pool = SlugPool::default();
+        let mut seen = std::collections::HashSet::with_capacity(8_000);
+        for _ in 0..8_000 {
+            assert!(seen.insert(pool.allocate("same")));
+        }
+        assert!(seen.contains("same"));
+        assert!(seen.contains("same-7999"));
     }
 }

@@ -364,6 +364,7 @@ impl Pages<'_> {
             .template
             .render_limited(fields, self.page_limit, self.page_limit)
             .map(|mut page| {
+                weavon_archive::xml::strip_illegal_xml_1_0_chars(&mut page);
                 if !self.custom_template && !page.ends_with('\n') {
                     page.push('\n');
                 }
@@ -746,5 +747,40 @@ mod tests {
             large < small * 32 + Duration::from_millis(150),
             "{small:?} for the small input, {large:?} for the large input"
         );
+    }
+
+    #[test]
+    fn epub_chapter_xhtml_strips_illegal_xml_control_characters() {
+        let doc = Pandoc {
+            meta: Meta::default(),
+            blocks: vec![Block::Para(vec![weavon_ast::Inline::Str(
+                "A\u{000b}B\u{000c}C\u{0000}D".into(),
+            )])],
+        };
+        let mut ctx = Context::pure();
+        let bytes = write(
+            &doc,
+            &WriterOptions::default(),
+            &mut ctx,
+            EpubVersion::Epub3,
+        )
+        .unwrap();
+        let mut archive = weavon_archive::zip::Archive::open(
+            &bytes,
+            weavon_archive::zip::ArchiveLimits::default(),
+        )
+        .unwrap();
+        let ch_bytes = archive.read("EPUB/text/ch001.xhtml").unwrap().unwrap();
+        let ch = std::str::from_utf8(&ch_bytes).unwrap();
+        assert!(!ch.contains('\u{000b}'), "{ch:?}");
+        assert!(!ch.contains('\u{000c}'), "{ch:?}");
+        assert!(!ch.contains('\u{0000}'), "{ch:?}");
+        assert!(ch.contains("ABCD"), "{ch:?}");
+        weavon_archive::xml::parse(
+            ch,
+            &weavon_archive::xml::XmlLimits::default(),
+            weavon_archive::xml::XmlOptions::default(),
+        )
+        .expect("EPUB chapter XHTML must be valid XML 1.0");
     }
 }

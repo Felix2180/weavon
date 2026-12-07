@@ -10,7 +10,7 @@
 //! - Confluence HTML/XML ZIP exports with strict ZIP-bomb & path-traversal checks
 //!   and content-deduplicated attachments in `context.media`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use weavon_ast::SortCold as _;
 
 use weavon_archive::xml::{XmlElement, XmlLimits, XmlNode, XmlOptions};
@@ -22,10 +22,10 @@ use weavon_core::{Context, ReaderOptions, Result};
 use weavon_tagsoup::{BorrowedTokenKind, BorrowedTokens, escape_into, render_close, render_open};
 
 use super::{
-    ZipBudget, decode_text, ensure_page_anchor, escape_html_attr, escape_html_text,
+    SlugPool, ZipBudget, decode_text, ensure_page_anchor, escape_html_attr, escape_html_text,
     init_media_dedup, is_external_or_special_url, is_html_void, is_zip_bytes, merge_page_into,
     meta_inlines, percent_decode_str, read_html_fragment, resolve_virtual_path, slugify,
-    store_dedup_media, unique_slug, unpack_zip_entries, warn_escaping_archive_image,
+    store_dedup_media, unpack_zip_entries, warn_escaping_archive_image,
 };
 
 /// Maximum recursion depth when walking Confluence XML DOM trees.
@@ -138,14 +138,14 @@ fn read_confluence_zip(
     }
 
     let mut parsed_pages = Vec::with_capacity(pages.len());
-    let mut used_slugs: HashSet<String> = HashSet::new();
+    let mut used_slugs = SlugPool::default();
     let mut page_lookup: HashMap<String, String> = HashMap::new();
 
     for (path, data) in &pages {
         let text = decode_text(data);
         let doc = read_confluence_text(&text, options, context)?;
         let title = confluence_page_title(path, &doc);
-        let slug = unique_slug(&slugify(&title), &mut used_slugs);
+        let slug = used_slugs.allocate(&slugify(&title));
         let anchor = format!("#{}", slug);
         page_lookup.insert(path.clone(), anchor.clone());
         page_lookup.insert(path.to_ascii_lowercase(), anchor.clone());

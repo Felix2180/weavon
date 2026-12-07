@@ -1845,6 +1845,31 @@ mod tests {
             vec![Block::Plain(vec![Inline::Str("Title".into())])]
         );
         assert_eq!(table.head.rows.len(), 1);
-        assert_eq!(table.bodies[0].body.len(), 1);
+        assert_eq!(table.bodies[0].body.len(), 2);
+
+        // Rows between `\endfirsthead` and `\endhead` are preserved in the body,
+        // matching Pandoc 3.14.
+        let distinct = convert(
+            "\\begin{longtable}{l} First\\\\\\endfirsthead Repeated\\\\\\endhead Body\\\\\\end{longtable}\n",
+            "latex",
+        )
+        .expect("distinct firsthead and head");
+        let [Block::Table(table)] = distinct.blocks.as_slice() else {
+            panic!("expected table: {:?}", distinct.blocks);
+        };
+        assert_eq!(table.head.rows.len(), 1);
+        assert_eq!(
+            table.head.rows[0].cells[0].content,
+            vec![Block::Plain(vec![Inline::Str("First".into())])]
+        );
+        assert_eq!(table.bodies[0].body.len(), 2);
+        assert_eq!(
+            table.bodies[0].body[0].cells[0].content,
+            vec![Block::Plain(vec![Inline::Str("Repeated".into())])]
+        );
+        assert_eq!(
+            table.bodies[0].body[1].cells[0].content,
+            vec![Block::Plain(vec![Inline::Str("Body".into())])]
+        );
     }
 }

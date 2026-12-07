@@ -436,12 +436,20 @@ fn write_qname(name: &QName, out: &mut String) {
     out.push_str(&name.local);
 }
 
+/// Returns `true` if `ch` is forbidden in XML 1.0 character data.
 #[inline]
-fn is_illegal_xml_1_0_char(ch: char) -> bool {
+pub fn is_illegal_xml_1_0_char(ch: char) -> bool {
     matches!(
         ch,
         '\0'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}'
     )
+}
+
+/// Strips characters forbidden by XML 1.0 in place (no-op when none are present).
+pub fn strip_illegal_xml_1_0_chars(text: &mut String) {
+    if text.chars().any(is_illegal_xml_1_0_char) {
+        text.retain(|c| !is_illegal_xml_1_0_char(c));
+    }
 }
 
 /// Escapes character data for XML text content, stripping illegal XML 1.0 control characters.

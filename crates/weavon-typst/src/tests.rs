@@ -1245,5 +1245,39 @@ fn typst_content_blocks_preserve_leading_and_trailing_spaces() -> Result<()> {
             vec![Inline::Str("foo".into())],
         )])]
     );
+    assert_eq!(
+        parse("a#emph[ ]b")?,
+        vec![Block::Para(vec![
+            Inline::Str("a".into()),
+            Inline::Emph(vec![Inline::Space]),
+            Inline::Str("b".into()),
+        ])]
+    );
+    assert_eq!(
+        parse("#emph[ ]")?,
+        vec![Block::Para(vec![Inline::Emph(vec![Inline::Space])])]
+    );
+    assert_eq!(parse("#emph[\n]")?, Vec::<Block>::new());
+    assert_eq!(
+        parse("a#strong[ ]b")?,
+        vec![Block::Para(vec![
+            Inline::Str("a".into()),
+            Inline::Strong(vec![Inline::Space]),
+            Inline::Str("b".into()),
+        ])]
+    );
+    assert_eq!(
+        parse("#quote[ ]")?,
+        vec![Block::Para(vec![Inline::Quoted(
+            weavon_ast::QuoteType::DoubleQuote,
+            vec![],
+        )])]
+    );
+    assert_eq!(
+        parse("#emph[a\n\n ]")?,
+        vec![Block::Para(vec![Inline::Emph(vec![Inline::Str(
+            "a".into()
+        )])])]
+    );
     Ok(())
 }

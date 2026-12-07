@@ -428,10 +428,13 @@ pub struct Tables {
     /// The same for the CriticMarkup closers, which skip escaped
     /// characters and code spans.
     pub critic_closers: FastHashMap<&'static str, (usize, Option<usize>)>,
-    /// The next closing dollar after the end of each TeX comment.
+    /// The next closing dollar after the end of each TeX comment or braced group.
     math_comments: FastHashMap<usize, Option<MathEnd>>,
     /// The closing brace of each TeX group, if present.
     math_braces: FastHashMap<usize, Option<usize>>,
+    /// Sorted byte offsets of unescaped `$`, `%`, `{` built lazily on first `{`/`%`.
+    math_boundaries: Vec<u32>,
+    math_boundaries_ready: bool,
     /// The positions of each `\end{name}`, by name.
     pub env_ends: Option<FastHashMap<Text, Vec<EnvEnd>>>,
     /// The TeX environments of the text, for the environments whose content
@@ -485,6 +488,7 @@ impl Tables {
         if !self.math_braces.is_empty() {
             self.math_braces.clear();
         }
+        self.math_boundaries_ready = false;
         self.env_ends = None;
         self.environments = None;
         self.parens_ready = false;

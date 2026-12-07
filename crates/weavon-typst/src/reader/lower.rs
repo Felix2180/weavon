@@ -420,12 +420,14 @@ fn wrap_dyn(flow: Flow, wrapper: &mut dyn FnMut(Vec<Inline>) -> Inline) -> Flow 
         out.items
             .push(Item::Block(Block::header(level, attr, vec![inline])));
     } else {
+        let has_boundary = items.iter().any(|item| !matches!(item, Item::Inline(_)));
         let mut run = Vec::new();
         let mut flush = |out: &mut Flow, run: &mut Vec<Inline>| {
-            if run
+            let keep = run
                 .iter()
                 .any(|inline| !matches!(inline, Inline::SoftBreak | Inline::Space))
-            {
+                || (!has_boundary && run.iter().any(|inline| matches!(inline, Inline::Space)));
+            if keep {
                 let inline = wrap_run(normalize(std::mem::take(run), false), &mut out.shape);
                 out.items.push(Item::Inline(inline));
             } else {

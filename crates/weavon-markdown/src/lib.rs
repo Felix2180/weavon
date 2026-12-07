@@ -757,6 +757,20 @@ mod tests {
             ]]
         );
 
+        // Unmatched `{` in an earlier cell must not suppress valid braced math later on the row.
+        let unclosed_brace_doc = read_fmt(
+            "| A | B | C |\n|---|---|---|\n| ${oops | $x{a|b}$ | good |\n",
+            "markdown",
+        );
+        assert_eq!(
+            body_rows(unclosed_brace_doc),
+            vec![vec![
+                vec![Inline::Str("${oops".into())],
+                vec![Inline::Math(MathType::InlineMath, "x{a|b}".into())],
+                vec![Inline::Str("good".into())],
+            ]]
+        );
+
         // Currency / unclosed `$` must still split at `|`, while closed spans stay intact.
         let edge_doc = read_fmt(
             concat!(
@@ -1115,6 +1129,53 @@ mod tests {
                 ])],
             ),
             ("~~~~\n", vec![Inline::Subscript(vec![])]),
+            (
+                "~~x~y~~~\n",
+                vec![Inline::Strikeout(vec![
+                    s("x"),
+                    Inline::Subscript(vec![s("y")]),
+                ])],
+            ),
+            (
+                "~~x~y~~~~\n",
+                vec![
+                    Inline::Strikeout(vec![s("x"), Inline::Subscript(vec![s("y")])]),
+                    s("~"),
+                ],
+            ),
+            (
+                "~~x~~~a~~~y~~\n",
+                vec![
+                    Inline::Strikeout(vec![s("x")]),
+                    Inline::Subscript(vec![s("a")]),
+                    Inline::Strikeout(vec![s("y")]),
+                ],
+            ),
+            (
+                "~a~~~y~~\n",
+                vec![
+                    Inline::Subscript(vec![s("a")]),
+                    Inline::Strikeout(vec![s("y")]),
+                ],
+            ),
+            ("~y~~~\n", vec![Inline::Subscript(vec![s("y")])]),
+            ("~~~a~~~\n", vec![Inline::Subscript(vec![s("a")])]),
+            (
+                "~~~~a~~~~\n",
+                vec![
+                    Inline::Subscript(vec![]),
+                    Inline::Strikeout(vec![s("a")]),
+                    Inline::Subscript(vec![]),
+                ],
+            ),
+            (
+                "~~x~y~~~~z~~\n",
+                vec![
+                    Inline::Strikeout(vec![s("x"), Inline::Subscript(vec![s("y")])]),
+                    Inline::Subscript(vec![s("z")]),
+                    s("~"),
+                ],
+            ),
         ] {
             assert_eq!(parse_inlines(input), expected, "input: {input:?}");
         }

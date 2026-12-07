@@ -732,6 +732,21 @@ fn pipe_table_unclosed_math_and_html_grow_linearly() {
             "pipe-table {name} grew faster than linear: {small} then {large}"
         );
     }
+
+    // Balanced nested `${` ... `}` runs in a pipe-table row must also scale linearly.
+    let make_balanced = |n: usize| {
+        format!(
+            "| h | h2 |\n|---|---|\n| {}{} | x |\n",
+            "${".repeat(n),
+            "}".repeat(n)
+        )
+    };
+    let small = read_steps(&make_balanced(400)).max(1);
+    let large = read_steps(&make_balanced(1600));
+    assert!(
+        large <= small.saturating_mul(6),
+        "pipe-table nested braced math grew faster than linear: {small} then {large}"
+    );
 }
 
 #[test]

@@ -305,39 +305,86 @@ impl Inl<'_, '_> {
         })
     }
 
+    fn ensure_math_boundaries(&self, tables: &Rc<TablesCell>) {
+        if tables.borrow().math_boundaries_ready {
+            return;
+        }
+        let bytes = self.s.bytes();
+        let hi = self.s.hi;
+        let mut t = tables.borrow_mut();
+        t.math_boundaries.clear();
+        let mut k = 0usize;
+        let mut backslashes = 0usize;
+        while k < hi {
+            match bytes[k] {
+                b'\\' => backslashes += 1,
+                b'$' | b'%' | b'{' => {
+                    if (backslashes & 1) == 0
+                        && let Ok(pos) = u32::try_from(k)
+                    {
+                        t.math_boundaries.push(pos);
+                    }
+                    backslashes = 0;
+                }
+                _ => backslashes = 0,
+            }
+            k += 1;
+        }
+        crate::step(hi);
+        t.math_boundaries_ready = true;
+    }
+
+    fn next_math_boundary(&mut self, tables: &Rc<TablesCell>, from: usize) -> Option<usize> {
+        let ready = tables.borrow().math_boundaries_ready;
+        if ready {
+            let t = tables.borrow();
+            let idx = t
+                .math_boundaries
+                .partition_point(|&pos| (pos as usize) < from);
+            return t.math_boundaries.get(idx).map(|&pos| pos as usize);
+        }
+        self.find_in_buffer(Find::MathBoundary, from)
+    }
+
     fn inline_math_end(&mut self, mut from: usize) -> Option<MathEnd> {
         let tables = Rc::clone(&self.ix.tables);
-        let mut comments = Vec::new();
+        let mut memo_points = Vec::new();
+        let mut after_comment = false;
         let end = loop {
-            let Some(at) = self.find_in_buffer(Find::MathBoundary, from) else {
+            let Some(at) = self.next_math_boundary(&tables, from) else {
                 break None;
             };
             if self.s.byte(at) == Some(b'$') {
                 break Some(MathEnd {
                     dollar: at,
-                    after_comment: at == from && !comments.is_empty(),
+                    after_comment: after_comment && at == from,
                 });
-            }
-            if self.s.byte(at) == Some(b'{') {
-                let Some(end) = self.math_group_end(at) else {
-                    break None;
-                };
-                from = end + 1;
-                continue;
             }
             if let Some(&end) = tables.borrow().math_comments.get(&at) {
                 break end;
             }
-            comments.push(at);
+            self.ensure_math_boundaries(&tables);
+            memo_points.push(at);
+            if self.s.byte(at) == Some(b'{') {
+                let Some(end) = self.math_group_end(at) else {
+                    break None;
+                };
+                after_comment = false;
+                from = end + 1;
+                continue;
+            }
             let Some(newline) = self.find_in_buffer(Find::Char('\n'), at + 1) else {
                 break None;
             };
+            after_comment = true;
             from = newline + 1;
         };
-        tables
-            .borrow_mut()
-            .math_comments
-            .extend(comments.into_iter().map(|at| (at, end)));
+        if !memo_points.is_empty() {
+            tables
+                .borrow_mut()
+                .math_comments
+                .extend(memo_points.into_iter().map(|at| (at, end)));
+        }
         end
     }
 

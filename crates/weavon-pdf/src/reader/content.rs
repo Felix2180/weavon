@@ -1623,9 +1623,6 @@ pub(crate) fn segment_is_rtl_base(runs: &[&TextRun], page_box: [f64; 4], doc_is_
         (Some(StrongDir::Rtl), Some(StrongDir::Rtl)) => true,
         (Some(StrongDir::Ltr), Some(StrongDir::Ltr)) => false,
         _ => {
-            if doc_is_rtl {
-                return true;
-            }
             let size = runs
                 .iter()
                 .map(|r| r.font_size)
@@ -1646,6 +1643,9 @@ pub(crate) fn segment_is_rtl_base(runs: &[&TextRun], page_box: [f64; 4], doc_is_
                         return false;
                     }
                 }
+            }
+            if doc_is_rtl {
+                return true;
             }
             if first_strong == Some(StrongDir::Ltr)
                 && last_strong == Some(StrongDir::Rtl)

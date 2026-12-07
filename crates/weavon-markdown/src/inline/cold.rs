@@ -146,21 +146,10 @@ impl<'a, 's> ColdInl<'_, 'a, 's> {
         if delimiter == '^' && !self.ext(Extension::Superscript) {
             return false;
         }
-        let delim_byte = delimiter as u8;
-        let mut start = self.i + 1;
-        let Some(mut end) = self.script_end(start, delimiter) else {
+        let start = self.i + 1;
+        let Some(end) = self.script_end(start, delimiter) else {
             return false;
         };
-        // Pandoc permits an extra pair of tildes on either side of a subscript.
-        if delimiter == '~'
-            && end == start
-            && self.s.byte(start + 1) == Some(delim_byte)
-            && self.s.byte(start + 2).is_some_and(|b| b != delim_byte)
-            && let Some(close) = self.script_end(start + 2, delimiter)
-        {
-            start += 2;
-            end = close;
-        }
         // Pandoc reads the escapes and the character references of the
         // contents first and parses the result again (oracle: `^\*a*^`
         // gives an emphasis, and `^\._b_^` keeps the underscores after
@@ -177,17 +166,6 @@ impl<'a, 's> ColdInl<'_, 'a, 's> {
             }
         };
         self.i = end + 1;
-        let pair = if delimiter == '~' { "~~" } else { "^^" };
-        if (delimiter == '~' || start == end)
-            && self.s.starts_with_at(self.i, pair)
-            && !(start == end
-                && self
-                    .s
-                    .char_at(self.i + 2)
-                    .is_some_and(|c| c != delimiter && !c.is_whitespace()))
-        {
-            self.i += 2;
-        }
         out.push(make(contents));
         true
     }
