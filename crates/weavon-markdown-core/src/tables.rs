@@ -700,13 +700,24 @@ pub fn pipe_separator<P: CellParser>(
 ) -> Option<SmallBuf<(Alignment, usize)>> {
     let bytes = line.as_bytes();
     let len = bytes.len();
+    // Reject lines without a pipe before allocating any column entries.
+    let mut found_pipe = false;
+    for chunk in bytes.chunks(1024) {
+        if !parser.can_read() {
+            return None;
+        }
+        if chunk.contains(&b'|') {
+            found_pipe = true;
+            break;
+        }
+    }
+    if !found_pipe {
+        return None;
+    }
     let mut out = SmallBuf::new((Alignment::AlignDefault, 0));
     let mut has_pipe = false;
     let mut i = 0usize;
     let mut next_check = 256usize;
-    if !parser.can_read() {
-        return None;
-    }
     // Skip leading spaces, then an optional leading `|` or `+`.
     while i < len && bytes[i] == b' ' {
         i += 1;

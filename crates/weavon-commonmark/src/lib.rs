@@ -25,8 +25,9 @@ use std::sync::Arc;
 use weavon_ast::{Meta, Pandoc};
 use weavon_core::{Context, Extension, Limits, Reader, ReaderOptions, Result, Sources};
 
-/// Fast deterministic hasher for parser maps, avoiding per-parse `RandomState`
-/// TLS initialization and SipHash overhead.
+/// Fast deterministic hasher for internal integer-indexed maps only (never
+/// document-controlled labels, which use randomized `HashMap` to resist hash
+/// flooding).
 #[derive(Default)]
 pub(crate) struct FxHasher(u64);
 

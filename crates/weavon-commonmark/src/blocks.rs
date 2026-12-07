@@ -10,6 +10,7 @@ pub(crate) use weavon_commonmark_cold::leaves::Align;
 pub(crate) use weavon_commonmark_cold::lists::{NumStyle, alert_title};
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 use weavon_ast::{Attr, Text};
 
@@ -297,7 +298,7 @@ pub(crate) struct TableData {
 pub(crate) struct Tree<'a> {
     pub(crate) source: Cow<'a, str>,
     pub(crate) nodes: Vec<Node>,
-    pub(crate) refs: FastHashMap<Text, LinkDef>,
+    pub(crate) refs: HashMap<Text, LinkDef>,
     pub(crate) tables: Vec<TableData>,
     pub(crate) code_blocks: Vec<CodeBlockData>,
     /// The footnote definitions, in the order in which they closed. A closed
@@ -336,7 +337,7 @@ struct Parser<'c> {
     /// line is no blank line of any container.
     skip_blank_line: bool,
     is_last_line: bool,
-    refs: FastHashMap<Text, LinkDef>,
+    refs: HashMap<Text, LinkDef>,
     notes: Vec<usize>,
     tip: usize,
     oldtip: usize,
@@ -423,7 +424,7 @@ pub(crate) fn parse_with_flags<'a>(
             skip_blank_line: false,
             is_last_line: false,
             nodes,
-            refs: FastHashMap::default(),
+            refs: HashMap::new(),
             notes: Vec::new(),
             tip: 0,
             oldtip: 0,

@@ -12,6 +12,8 @@ use crate::blocks::{
 use crate::inlines::{Env, LinkDef, parse_inlines};
 use crate::sourcepos::{CellPos, InlineSource};
 use crate::spans::{InlineSink, Spans};
+use std::collections::HashMap;
+
 use crate::{Config, FastHashMap};
 use weavon_commonmark_cold::cold_helpers::{
     add_block_attrs, format_raw_text, make_figure, raw_format,
@@ -22,11 +24,11 @@ struct Converter<'a> {
     config: &'a Config,
     source: &'a str,
     nodes: &'a mut [Node],
-    refs: &'a FastHashMap<Text, LinkDef>,
+    refs: &'a HashMap<Text, LinkDef>,
     tables: &'a mut [TableData],
     code_blocks: &'a [CodeBlockData],
-    implicit_refs: FastHashMap<Text, LinkDef>,
-    notes: FastHashMap<String, Vec<Block>>,
+    implicit_refs: HashMap<Text, LinkDef>,
+    notes: HashMap<String, Vec<Block>>,
     /// The label of the footnote body that is converted.
     current_note: Option<String>,
     heading_ids: FastHashMap<usize, String>,
@@ -55,8 +57,8 @@ pub(crate) fn convert(tree: &mut Tree<'_>, config: &Config, spans: Option<&Spans
         refs: &tree.refs,
         tables: &mut tree.tables,
         code_blocks: &tree.code_blocks,
-        implicit_refs: FastHashMap::default(),
-        notes: FastHashMap::default(),
+        implicit_refs: HashMap::new(),
+        notes: HashMap::new(),
         current_note: None,
         heading_ids: FastHashMap::default(),
         heading_inlines: FastHashMap::default(),
@@ -78,7 +80,7 @@ pub(crate) fn convert(tree: &mut Tree<'_>, config: &Config, spans: Option<&Spans
                 labels.push((label.clone(), index));
             }
         }
-        let mut notes = FastHashMap::default();
+        let mut notes = HashMap::new();
         for (label, index) in &labels {
             let (children, depth) = converter
                 .nodes

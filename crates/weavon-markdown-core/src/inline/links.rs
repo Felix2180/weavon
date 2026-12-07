@@ -199,7 +199,7 @@ impl Inl<'_, '_> {
             let hi = self.s.hi;
             while j < hi && !matches!(bytes[j], b'>' | b'\n') {
                 let b = bytes[j];
-                if b >= 0x80
+                if b >= 0x7F
                     || b <= b' '
                     || matches!(
                         b,
@@ -249,7 +249,7 @@ impl Inl<'_, '_> {
                         k += 1;
                     }
                     b if b < 0x80 => {
-                        if b.is_ascii_whitespace() {
+                        if is_ascii_unicode_whitespace(b) {
                             let mut m = k + 1;
                             while let Some(ch) = self.s.char_at(m) {
                                 if !ch.is_whitespace() {
@@ -278,19 +278,22 @@ impl Inl<'_, '_> {
                             part_start = m;
                             k = m;
                         } else {
-                            if matches!(
-                                b,
-                                b'&' | b'<'
-                                    | b'>'
-                                    | b'|'
-                                    | b'"'
-                                    | b'{'
-                                    | b'}'
-                                    | b'['
-                                    | b']'
-                                    | b'^'
-                                    | b'`'
-                            ) {
+                            if b < 0x20
+                                || b == 0x7F
+                                || matches!(
+                                    b,
+                                    b'&' | b'<'
+                                        | b'>'
+                                        | b'|'
+                                        | b'"'
+                                        | b'{'
+                                        | b'}'
+                                        | b'['
+                                        | b']'
+                                        | b'^'
+                                        | b'`'
+                                )
+                            {
                                 url_needs_slow = true;
                             }
                             k += 1;
@@ -525,7 +528,7 @@ impl Inl<'_, '_> {
                 prev_space = true;
             } else {
                 already_normal = false;
-                if !b.is_ascii_whitespace() {
+                if !is_ascii_unicode_whitespace(b) {
                     non_ws += 1;
                     if non_ws > longest {
                         return false;
@@ -864,6 +867,12 @@ fn title_lines(raw: &str) -> Option<String> {
     Some(out)
 }
 
+/// Matches `char::is_whitespace` for ASCII bytes (including U+000B vertical tab).
+#[inline]
+fn is_ascii_unicode_whitespace(b: u8) -> bool {
+    b == b' ' || (0x09..=0x0D).contains(&b)
+}
+
 /// Returns `(byte_len, is_email)` for an automatic link `<...>` at the start of `s`.
 pub fn autolink_info(s: &str, html_tag_len: fn(&str) -> Option<usize>) -> Option<(usize, bool)> {
     let inner = s.strip_prefix('<')?;
@@ -880,7 +889,7 @@ pub fn autolink_info(s: &str, html_tag_len: fn(&str) -> Option<usize>) -> Option
                 end = Some(i);
                 break;
             }
-            if b == b'<' || b.is_ascii_whitespace() {
+            if b == b'<' || is_ascii_unicode_whitespace(b) {
                 return None;
             }
             if b == b'@' {

@@ -13,6 +13,8 @@ use std::cell::Cell;
 
 use weavon_ast::{Attr, Block, Inline, QuoteType, Text};
 
+use std::collections::HashMap;
+
 use crate::builder::Inlines;
 use crate::scan::HtmlMemo;
 use crate::sourcepos::{InlinePos, InlineSource};
@@ -30,11 +32,11 @@ pub(crate) struct LinkDef {
 /// What the inline parser needs from the document.
 pub(crate) struct Env<'a> {
     pub(crate) config: &'a Config,
-    pub(crate) refs: &'a FastHashMap<Text, LinkDef>,
+    pub(crate) refs: &'a HashMap<Text, LinkDef>,
     /// Implicit heading references added after first-pass heading ID assignment.
-    pub(crate) implicit_refs: &'a FastHashMap<Text, LinkDef>,
+    pub(crate) implicit_refs: &'a HashMap<Text, LinkDef>,
     /// The footnotes: label to converted blocks.
-    pub(crate) notes: &'a FastHashMap<String, Vec<Block>>,
+    pub(crate) notes: &'a HashMap<String, Vec<Block>>,
     /// The label of the footnote body that is parsed. In a body, a reference
     /// to this label stays text, and a reference to another note becomes an empty `Str`.
     pub(crate) current_note: Option<&'a str>,

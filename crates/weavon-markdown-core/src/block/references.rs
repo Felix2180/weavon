@@ -97,7 +97,7 @@ impl Parser {
                         continue;
                     }
                     let prev_ws = if t_bytes[i - 1] < 0x80 {
-                        t_bytes[i - 1].is_ascii_whitespace()
+                        t_bytes[i - 1] == b' ' || (0x09..=0x0D).contains(&t_bytes[i - 1])
                     } else {
                         t.get(..i).is_some_and(|b| b.ends_with(char::is_whitespace))
                     };
@@ -180,7 +180,7 @@ impl Parser {
         let key = normalize_key(label);
         let url_fast = url_str.as_bytes().iter().all(|&b| {
             b > b' '
-                && b < 0x80
+                && b < 0x7F
                 && !matches!(
                     b,
                     b'\\'
@@ -255,7 +255,7 @@ impl Parser {
                 return false;
             }
             let prev_ws = if bytes[end - 1] < 0x80 {
-                bytes[end - 1].is_ascii_whitespace()
+                bytes[end - 1] == b' ' || (0x09..=0x0D).contains(&bytes[end - 1])
             } else {
                 text.get(..end)
                     .is_some_and(|b| b.ends_with(char::is_whitespace))
@@ -293,7 +293,7 @@ impl Parser {
                 continue;
             }
             let prev_ws = if bytes[i - 1] < 0x80 {
-                bytes[i - 1].is_ascii_whitespace()
+                bytes[i - 1] == b' ' || (0x09..=0x0D).contains(&bytes[i - 1])
             } else {
                 text.get(..i)
                     .is_some_and(|b| b.ends_with(char::is_whitespace))
