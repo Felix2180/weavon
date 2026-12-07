@@ -2170,3 +2170,69 @@ fn pptx_accepts_undeclared_a14_math_wrapper_in_table_cell() {
         );
     }
 }
+
+#[test]
+fn pptx_native_mode_reused_svg_targets_rasterized_png_on_every_slide() {
+    use weavon_core::MediaItem;
+
+    let svg =
+        br##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40" viewBox="0 0 80 40">
+<rect x="0" y="0" width="80" height="40" fill="#0ea5e9"/>
+</svg>"##;
+
+    let slide_with_svg = |title: &str, src: &str| {
+        vec![
+            header(1, title),
+            Block::Para(vec![Inline::image(
+                Attr::default(),
+                vec![Inline::Str("diagram".into())],
+                Target::new(src, ""),
+            )]),
+        ]
+    };
+
+    let mut blocks = slide_with_svg("Slide One", "media/diagram-1.svg");
+    blocks.extend(slide_with_svg("Slide Two", "media/diagram-1.svg"));
+    blocks.extend(slide_with_svg("Slide Three", "media/diagram-copy.svg"));
+    let doc = Pandoc {
+        blocks,
+        ..Pandoc::default()
+    };
+
+    let mut ctx = native();
+    for path in ["media/diagram-1.svg", "media/diagram-copy.svg"] {
+        ctx.media.insert(
+            path,
+            MediaItem {
+                mime_type: "image/svg+xml".into(),
+                contents: svg.to_vec(),
+            },
+        );
+    }
+
+    let bytes = write(&doc, &WriterOptions::default(), &mut ctx).unwrap();
+    let parts = pptx_parts(&bytes);
+    let png_entries: Vec<_> = parts
+        .keys()
+        .filter(|path| path.starts_with("ppt/media/") && path.ends_with(".png"))
+        .cloned()
+        .collect();
+    assert_eq!(png_entries.len(), 1, "expected 1 PNG: {png_entries:?}");
+    let expected_target = png_entries[0].replace("ppt/media/", "../media/");
+
+    for slide_num in 1..=3 {
+        let rels_path = format!("ppt/slides/_rels/slide{slide_num}.xml.rels");
+        let rels = pptx_xml(&parts, &rels_path);
+        assert!(
+            rels.contains(&format!("Target=\"{expected_target}\"")),
+            "{rels_path} should target {expected_target}, got: {rels}"
+        );
+        assert!(
+            !rels.contains(".svg"),
+            "{rels_path} should not target removed .svg part, got: {rels}"
+        );
+    }
+
+    let roundtrip = read("pptx", &bytes, &mut native()).unwrap();
+    assert!(!roundtrip.blocks.is_empty());
+}

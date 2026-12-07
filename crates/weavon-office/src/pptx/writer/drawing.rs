@@ -1,4 +1,3 @@
-use weavon_archive::media::sha1_hex;
 use weavon_archive::opc::Relationship;
 use weavon_archive::xml::escape_xml_text;
 
@@ -670,12 +669,16 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
             path: png_path,
             size: (width.max(1), height.max(1)),
         };
-        self.state
-            .media_hashes
-            .push((sha1_hex(&svg_bytes), png_media.clone()));
-        self.state
-            .media_sources
-            .push((source.to_owned(), png_media.clone()));
+        for (_, cached) in &mut self.state.media_hashes {
+            if cached.path == media.path {
+                *cached = png_media.clone();
+            }
+        }
+        for (_, cached) in &mut self.state.media_sources {
+            if cached.path == media.path {
+                *cached = png_media.clone();
+            }
+        }
         Ok(png_media)
     }
 
