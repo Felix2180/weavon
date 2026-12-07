@@ -370,9 +370,9 @@ pub(super) struct BoxRule {
     pub(super) flex_basis: Option<FlexBasis>,
     pub(super) width: Option<FlexBasis>,
     pub(super) min_width: Option<f64>,
-    pub(super) fill: Option<Rgb>,
-    pub(super) border: Option<Option<(Option<Rgb>, f64)>>,
-    pub(super) border_color: Option<Rgb>,
+    pub(super) fill: Option<Option<Rgb>>,
+    pub(super) border_style: Option<bool>,
+    pub(super) border_color: Option<Option<Rgb>>,
     pub(super) border_width: Option<f64>,
     pub(super) border_radius: Option<f64>,
     pub(super) pad_y: Option<f64>,
@@ -415,6 +415,9 @@ impl BoxRule {
             width,
             min_width,
             fill,
+            border_style,
+            border_color,
+            border_width,
             border_radius,
             pad_y,
             pad_x,
@@ -430,41 +433,23 @@ impl BoxRule {
             string_set,
             direction
         );
-        if other.border.is_some() {
-            self.border = other.border;
-            self.border_color = None;
-            self.border_width = None;
-        }
-        if other.border_color.is_some() {
-            self.border_color = other.border_color;
-        }
-        if let Some(w) = other.border_width {
-            self.border_width = Some(w);
-            if w > 0.0 && other.border.is_none() && self.border == Some(None) {
-                self.border = None;
-            }
-        }
         self.underline |= other.underline;
         self.strike |= other.strike;
     }
 
-    /// Resolves any separate `border-color` / `border-width` overrides onto
-    /// `border`.
+    /// Resolves `border-style`, `border-color`, and `border-width` into a
+    /// stroke when a visible border is active.
     pub(super) fn resolved_border(&self, default_color: Rgb) -> Option<(Rgb, f64)> {
-        if self.border == Some(None) {
+        if self.border_style == Some(false) || self.border_width == Some(0.0) {
             return None;
         }
-        let base = self.border.flatten();
-        if base.is_none() && self.border_color.is_none() && self.border_width.is_none() {
+        if self.border_style.is_none() && self.border_color.is_none() && self.border_width.is_none()
+        {
             return None;
         }
-        if self.border_width == Some(0.0) {
-            return None;
-        }
-        let (base_c, base_w) = base.unwrap_or((None, 0.75));
         Some((
-            self.border_color.or(base_c).unwrap_or(default_color),
-            self.border_width.unwrap_or(base_w).clamp(0.25, 6.0),
+            self.border_color.flatten().unwrap_or(default_color),
+            self.border_width.unwrap_or(0.75).clamp(0.25, 6.0),
         ))
     }
 
@@ -1809,41 +1794,61 @@ pub(super) fn parse_box_declarations(decls: &[(String, String)], out: &mut BoxRu
                     out.min_width = Some(pts);
                 }
             }
-            "background" | "background-color" => {
-                if let Some(color) = split_tokens(value).into_iter().find_map(parse_color) {
+            "background" => {
+                if let Some(color) = parse_background_shorthand(value) {
+                    out.fill = Some(color);
+                }
+            }
+            "background-color" => {
+                if let Some(color) = parse_background_color(value) {
                     out.fill = Some(color);
                 }
             }
             "border" => {
                 if let Some(parsed) = parse_border_value(value) {
-                    out.border = Some(parsed);
-                    out.border_color = None;
-                    out.border_width = None;
-                }
-            }
-            "border-color" => {
-                if let Some(color) = parse_color(value) {
-                    out.border_color = Some(color);
-                }
-            }
-            "border-width" => {
-                if let Some(pts) = parse_non_neg_pts(value) {
-                    if pts == 0.0 {
-                        out.border = Some(None);
-                        out.border_width = Some(0.0);
-                    } else {
-                        out.border_width = Some(pts.clamp(0.25, 6.0));
-                        if out.border == Some(None) {
-                            out.border = None;
+                    match parsed {
+                        Some((color, width)) => {
+                            out.border_style = Some(true);
+                            out.border_color = Some(color);
+                            out.border_width = Some(width);
+                        }
+                        None => {
+                            out.border_style = Some(false);
+                            out.border_color = Some(None);
+                            out.border_width = Some(0.75);
                         }
                     }
                 }
             }
+            "border-color" => {
+                if let Some(color) = parse_color(value) {
+                    out.border_color = Some(Some(color));
+                }
+            }
+            "border-width" => {
+                if let Some(pts) = parse_non_neg_pts(value) {
+                    out.border_width = Some(if pts == 0.0 {
+                        0.0
+                    } else {
+                        pts.clamp(0.25, 6.0)
+                    });
+                }
+            }
             "border-style" => {
                 if matches!(lower.as_str(), "none" | "hidden") {
-                    out.border = Some(None);
-                } else if !lower.is_empty() && matches!(out.border, None | Some(None)) {
-                    out.border = Some(Some((None, 0.75)));
+                    out.border_style = Some(false);
+                } else if matches!(
+                    lower.as_str(),
+                    "solid"
+                        | "dashed"
+                        | "dotted"
+                        | "double"
+                        | "groove"
+                        | "ridge"
+                        | "inset"
+                        | "outset"
+                ) {
+                    out.border_style = Some(true);
                 }
             }
             "border-radius" => {
@@ -2476,9 +2481,14 @@ pub(super) fn inline_style(style: &str) -> InlineStyle {
                     out.color = Some(color);
                 }
             }
-            "background" | "background-color" => {
-                if let Some(color) = split_tokens(&value).into_iter().find_map(parse_color) {
-                    out.background = Some(color);
+            "background" => {
+                if let Some(color) = parse_background_shorthand(&value) {
+                    out.background = color;
+                }
+            }
+            "background-color" => {
+                if let Some(color) = parse_background_color(&value) {
+                    out.background = color;
                 }
             }
             "font-weight" => {
@@ -2497,6 +2507,95 @@ pub(super) fn inline_style(style: &str) -> InlineStyle {
         }
     }
     out
+}
+
+/// Parses `background-color` (`transparent` clears the fill; invalid or
+/// multi-token values return `None` so earlier declarations remain intact).
+fn parse_background_color(value: &str) -> Option<Option<Rgb>> {
+    let trimmed = value.trim();
+    if trimmed.eq_ignore_ascii_case("transparent") {
+        return Some(None);
+    }
+    parse_color(trimmed).map(Some)
+}
+
+fn is_background_shorthand_token(token: &str) -> bool {
+    let lower = token.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "none"
+            | "no-repeat"
+            | "repeat"
+            | "repeat-x"
+            | "repeat-y"
+            | "space"
+            | "round"
+            | "scroll"
+            | "fixed"
+            | "local"
+            | "left"
+            | "right"
+            | "top"
+            | "bottom"
+            | "center"
+            | "cover"
+            | "contain"
+            | "auto"
+            | "border-box"
+            | "padding-box"
+            | "content-box"
+            | "/"
+    ) {
+        return true;
+    }
+    if let Some((name, _)) = lower.split_once('(')
+        && lower.ends_with(')')
+        && matches!(
+            name,
+            "url"
+                | "image-set"
+                | "linear-gradient"
+                | "radial-gradient"
+                | "conic-gradient"
+                | "repeating-linear-gradient"
+                | "repeating-radial-gradient"
+                | "repeating-conic-gradient"
+        )
+    {
+        return true;
+    }
+    if let Some((pos, size)) = lower.split_once('/') {
+        return !pos.is_empty()
+            && !size.is_empty()
+            && !size.contains('/')
+            && is_background_shorthand_token(pos)
+            && is_background_shorthand_token(size);
+    }
+    if let Some(pct) = lower.strip_suffix('%') {
+        return pct.parse::<f64>().is_ok_and(f64::is_finite);
+    }
+    parse_non_neg_pts(token.strip_prefix('-').unwrap_or(token)).is_some()
+}
+
+/// Parses a `background` shorthand declaration, rejecting declarations with
+/// unknown tokens or duplicate colors.
+fn parse_background_shorthand(value: &str) -> Option<Option<Rgb>> {
+    let tokens = split_tokens(value);
+    if tokens.is_empty() {
+        return None;
+    }
+    let mut color: Option<Option<Rgb>> = None;
+    for tok in tokens {
+        if let Some(parsed) = parse_background_color(tok) {
+            if color.is_some() {
+                return None;
+            }
+            color = Some(parsed);
+        } else if !is_background_shorthand_token(tok) {
+            return None;
+        }
+    }
+    Some(color.flatten())
 }
 
 /// Parses a finite numeric or percentage CSS color channel with no embedded
@@ -2951,5 +3050,44 @@ mod tests {
 
         let bg_shorthand = inline_style("background: blue; background: invalid");
         assert_eq!(bg_shorthand.background, parse_color("blue"));
+
+        let bg_transparent =
+            inline_style("background-color: #00ff00; background-color: transparent");
+        assert_eq!(bg_transparent.background, None);
+
+        let bg_multi_invalid =
+            inline_style("background-color: #00ff00; background-color: red bogus");
+        assert_eq!(bg_multi_invalid.background, parse_color("#00ff00"));
+
+        let shorthand_multi_invalid = inline_style("background: #00ff00; background: red bogus");
+        assert_eq!(shorthand_multi_invalid.background, parse_color("#00ff00"));
+
+        let shorthand_transparent = inline_style("background: #00ff00; background: transparent");
+        assert_eq!(shorthand_transparent.background, None);
+    }
+
+    #[test]
+    fn box_border_style_cascade_preserves_earlier_color_and_width() {
+        let sheet = parse_sheet(
+            "div { border: 2pt solid red; background-color: yellow; } \
+             .box { border-style: solid; } \
+             .clear { background-color: transparent; } \
+             .noborder { border-style: none; }",
+        );
+        let default_color = [0.78, 0.80, 0.84];
+        let box_rule = sheet.resolve_box("div", &Attr::new("", vec!["box".into()], vec![]), &[]);
+        assert_eq!(
+            box_rule.resolved_border(default_color),
+            Some(([1.0, 0.0, 0.0], 2.0))
+        );
+        assert_eq!(box_rule.fill, Some(parse_color("yellow")));
+
+        let clear_rule =
+            sheet.resolve_box("div", &Attr::new("", vec!["clear".into()], vec![]), &[]);
+        assert_eq!(clear_rule.fill, Some(None));
+
+        let no_border =
+            sheet.resolve_box("div", &Attr::new("", vec!["noborder".into()], vec![]), &[]);
+        assert_eq!(no_border.resolved_border(default_color), None);
     }
 }

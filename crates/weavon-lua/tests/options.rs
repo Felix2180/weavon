@@ -285,34 +285,35 @@ fn svg_math_needs_native_mode_and_no_url() {
 }
 
 #[test]
-fn writer_options_html_math_method_coerces_numbers_and_rejects_invalid_utf8() {
-    let numeric_url = br#"
-local opts = pandoc.WriterOptions{html_math_method = {method = "katex", url = 42}}
-assert(opts.html_math_method.method == "katex")
-assert(opts.html_math_method.url == "42", tostring(opts.html_math_method.url))
-"#;
-    assert_eq!(filter_error(numeric_url, CompatMode::Pandoc3_14), None);
-
-    let invalid_url =
-        br#"pandoc.WriterOptions{html_math_method = {method = "katex", url = "\255"}}"#;
-    let error = filter_error(invalid_url, CompatMode::Pandoc3_14)
-        .expect("invalid UTF-8 url must be rejected");
+fn writer_options_html_math_method_matches_pandoc_json_decoding() {
+    let numeric_url = br#"pandoc.WriterOptions{html_math_method = {method = "katex", url = 42}}"#;
+    let error = filter_error(numeric_url, CompatMode::Pandoc3_14)
+        .expect("numeric url must be rejected to match Pandoc");
     assert!(
-        error.contains("utf") || error.contains("UTF") || error.contains("invalid"),
-        "unexpected error for invalid UTF-8 url: {error}"
+        error.contains("failed to decode"),
+        "unexpected error for numeric url: {error}"
     );
 
+    let lossy_url = br#"
+local opts = pandoc.WriterOptions{html_math_method = {method = "katex", url = "\255"}}
+assert(opts.html_math_method.method == "katex")
+assert(opts.html_math_method.url == "\239\191\189", tostring(opts.html_math_method.url))
+"#;
+    assert_eq!(filter_error(lossy_url, CompatMode::Pandoc3_14), None);
+
     let invalid_method = br#"pandoc.WriterOptions{html_math_method = {method = "\255"}}"#;
+    let error = filter_error(invalid_method, CompatMode::Pandoc3_14)
+        .expect("unknown lossy method must be rejected");
     assert!(
-        filter_error(invalid_method, CompatMode::Pandoc3_14).is_some(),
-        "invalid UTF-8 method must be rejected"
+        error.contains("Unknown HTML math method \u{fffd}"),
+        "unexpected error for invalid UTF-8 method: {error}"
     );
 
     let numeric_method = br#"pandoc.WriterOptions{html_math_method = {method = 42}}"#;
     let error = filter_error(numeric_method, CompatMode::Pandoc3_14)
-        .expect("numeric method should coerce then fail as unknown method");
+        .expect("numeric method must be rejected");
     assert!(
-        error.contains("Unknown HTML math method 42"),
+        error.contains("failed to decode"),
         "unexpected error for numeric method: {error}"
     );
 }

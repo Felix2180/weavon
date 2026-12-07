@@ -9509,7 +9509,7 @@ fn div_style_with_base(mut rule: BoxRule, attr: &Attr, body_size: f64) -> DivSty
         css::parse_box_declarations(&decls, &mut rule);
     }
     DivStyle {
-        fill: rule.fill,
+        fill: rule.fill.flatten(),
         border: rule.resolved_border(CODE_BORDER),
         border_radius: rule.border_radius.unwrap_or(0.0).clamp(0.0, 36.0),
         pad_y: rule.pad_y,
