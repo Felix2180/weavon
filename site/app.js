@@ -137,6 +137,36 @@ export function paletteOpen() {
   return Boolean(pal?.open);
 }
 
+const PALETTE_PAGES = [
+  ["./", "Overview"],
+  ["./playground.html", "Playground"],
+  ["./benchmarks.html", "Benchmarks"],
+  ["./dashboard.html", "Compatibility"],
+  ["./install.html", "Install"],
+  ["./pandoc-rust.html", "Pandoc in Rust"],
+  ["./weavon-vs-carta.html", "Weavon vs Carta"],
+  ["./weavon-vs-ferrodoc.html", "Weavon vs ferrodoc"],
+  ["./docx-to-markdown.html", "DOCX to Markdown"],
+  ["./pdf-to-markdown-rust.html", "PDF to Markdown"],
+  ["./markitdown-alternative.html", "MarkItDown alternative"],
+  ["./weavon-mcp.html", "Weavon MCP"],
+  ["./weavon-lsp.html", "Weavon LSP"],
+  ["./pandoc-replacement.html", "Migration guide"],
+  ["./faster-pandoc.html", "Performance deep dive"],
+  ["./better-pandoc.html", "Native workflows"],
+  ["./pandoc-vs-weavon.html", "Compare tools"],
+  ["./best-pandoc-alternative.html", "Alternatives"],
+  ["./markdown-to-pdf-without-latex.html", "PDF without LaTeX"],
+  ["./embedded-pdf.html", "Embedded PDF"],
+  ["./llm-rag-pipeline.html", "LLM and RAG"],
+  ["./pandoc-lua-filters-rust.html", "Lua filters"],
+  ["./docx-diff-tracked-changes.html", "Word DOCX diff"],
+  ["./pandoc-server-rust.html", "HTTP server"],
+  ["./pandoc-wasm-browser.html", "Browser WebAssembly"],
+  ["./pandoc-python-node-bindings.html", "Python and Node"],
+  ["https://github.com/weavon/weavon", "GitHub"],
+];
+
 function setupPalette() {
   pal = document.getElementById("pal");
   if (!pal) {
@@ -145,7 +175,8 @@ function setupPalette() {
   const input = document.getElementById("palIn");
   const list = document.getElementById("palList");
   const here = new URL(location.href).pathname.split("/").pop() || "index.html";
-  const pages = JSON.parse(pal.dataset.pages || "[]")
+  const sourcePages = pal.dataset.pages ? JSON.parse(pal.dataset.pages) : PALETTE_PAGES;
+  const pages = sourcePages
     .filter(([href]) => (href === "./" ? "index.html" : href.replace("./", "")) !== here)
     .map(([href, label]) => ({ t: label, g: "Pages", f: () => { location.href = href; } }));
   const go = (el) => el.scrollIntoView({ behavior: reduceMotion.matches ? "auto" : "smooth", block: "start" });
@@ -195,12 +226,15 @@ function setupPalette() {
         b.append(tag);
       }
       b.addEventListener("click", () => run(c));
-      b.addEventListener("pointermove", () => {
+      b.addEventListener("pointermove", (e) => {
+        if (e.pointerType === "touch") {
+          return;
+        }
         if (selected !== i) {
           selected = i;
           mark();
         }
-      });
+      }, { passive: true });
       li.append(b);
       rows.push(li);
     });
@@ -334,6 +368,7 @@ export function selectTab(tab, { focus = false } = {}) {
     if (controls) {
       const panel = document.getElementById(controls);
       if (panel && !panel.hasAttribute("data-shared-panel") && panel.id !== "wb-out-panel") {
+        panel.removeAttribute("data-init-hidden");
         panel.hidden = !selected;
       }
     }
@@ -380,9 +415,7 @@ function setupTabs() {
   }
 }
 
-const ICON_ATTRS =
-  'viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" ' +
-  'stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"';
+const ICON_ATTRS = 'viewBox="0 0 24 24" aria-hidden="true"';
 const ICON_COPY =
   `<svg class="icon icon-copy" ${ICON_ATTRS}><rect x="8.5" y="8.5" width="11" height="11" rx="2.5"/>` +
   '<path d="M15.5 8.5v-2a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg>';
@@ -521,6 +554,7 @@ function setupCharts() {
       field.hidden = !byCase;
       const panel = document.getElementById(tab.getAttribute("aria-controls"));
       for (const group of panel.querySelectorAll(".compare-group")) {
+        group.removeAttribute("data-init-hidden");
         group.hidden = byCase && group.dataset.case !== select.value;
       }
       if (animate) {

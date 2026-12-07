@@ -3,18 +3,19 @@
 // and quick jump. Zero always-on idle loops, zero per-scroll layout reads.
 
 import { addCommands, copyText, paletteOpen, selectTab } from "./app.js";
+import { clamp, finePointer, onFrame, spring as S, springLive, stepSprings, wake } from "./physics.js";
 
 const $ = (selector, scope = document) => scope.querySelector(selector);
 const $$ = (selector, scope = document) => [...scope.querySelectorAll(selector)];
 const NS = "http://www.w3.org/2000/svg";
 const root = document.documentElement;
 const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const easeOut = (t) => 1 - Math.pow(1 - t, 4);
 const lerp = (a, b, t) => a + (b - a) * t;
 const fmt = (v, d) => v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
 const isDark = () => root.dataset.theme === "dark";
 const idle = (fn) => (window.requestIdleCallback ? requestIdleCallback(fn, { timeout: 2000 }) : setTimeout(fn, 600));
+const stepAll = (list, dt) => stepSprings(list, dt, 0.015);
 
 function spawn(tag, attrs, parent) {
   const el = document.createElementNS(NS, tag);
@@ -23,58 +24,6 @@ function spawn(tag, attrs, parent) {
   }
   parent.append(el);
   return el;
-}
-
-/* ---------- demand-driven spring scheduler (0% idle CPU) ---------- */
-const S = (v, k, d) => ({ x: v, v: 0, t: v, k, d });
-const springLive = (s, eps = 0.015) => Math.abs(s.x - s.t) > eps || Math.abs(s.v) > 0.08;
-function stepS(s, dt) {
-  s.v += (-s.k * (s.x - s.t) - s.d * s.v) * dt;
-  s.x += s.v * dt;
-}
-function stepAll(list, dt) {
-  const h = dt / 2;
-  let active = false;
-  for (let n = 0; n < 2; n++) {
-    for (const s of list) {
-      stepS(s, h);
-    }
-  }
-  for (const s of list) {
-    if (springLive(s)) {
-      active = true;
-    } else {
-      s.x = s.t;
-      s.v = 0;
-    }
-  }
-  return active;
-}
-
-const LOOPS = [];
-let rafId = 0;
-let lastFrame = 0;
-const onFrame = (fn) => LOOPS.push(fn);
-function wake() {
-  if (reduce || rafId) {
-    return;
-  }
-  lastFrame = 0;
-  rafId = requestAnimationFrame(frameLoop);
-}
-function frameLoop(now) {
-  rafId = 0;
-  const dt = lastFrame ? Math.min(1 / 30, (now - lastFrame) / 1000) : 1 / 60;
-  lastFrame = now;
-  let keep = false;
-  for (const fn of LOOPS) {
-    if (fn(dt, now)) {
-      keep = true;
-    }
-  }
-  if (keep) {
-    rafId = requestAnimationFrame(frameLoop);
-  }
 }
 
 /* ---------- copy buttons ---------- */
@@ -238,6 +187,7 @@ function deckSnap() {
   SS.forEach((s) => s.all.forEach((q) => { q.x = q.t; q.v = 0; }));
   renderDeck();
 }
+let deckActive = false;
 onFrame((dt, now) => {
   if (!D.vis) {
     return false;
@@ -251,9 +201,16 @@ onFrame((dt, now) => {
       s.fl.x = s.fl.t;
     }
   }
-  renderDeck();
   const fxActive = stepFx(dt);
-  return pending || springsActive || fxActive || now < D.boostUntil || Boolean(D.drag);
+  const keep = pending || springsActive || fxActive || now < D.boostUntil || Boolean(D.drag);
+  if (keep !== deckActive) {
+    deckActive = keep;
+    for (const s of SS) {
+      s.el.style.willChange = keep ? "transform" : "";
+    }
+  }
+  renderDeck();
+  return keep;
 });
 new IntersectionObserver((entries) => {
   for (const e of entries) {
@@ -356,7 +313,10 @@ onTab(fmtSeg, (tab) => {
 function deckPoint(e) {
   return { x: (e.clientX - D.rect.left) / D.ds, y: (e.clientY - (D.rect.top - scrollY)) / D.ds };
 }
-deckBox.addEventListener("pointerenter", () => {
+deckBox.addEventListener("pointerenter", (e) => {
+  if (e.pointerType === "touch" || !finePointer.matches) {
+    return;
+  }
   const r = deckBox.getBoundingClientRect();
   D.rect = { left: r.left, top: r.top + scrollY };
 }, { passive: true });
@@ -364,12 +324,17 @@ deckBox.addEventListener("pointermove", (e) => {
   const p = deckPoint(e);
   D.px = p.x;
   D.py = p.y;
-  D.inside = e.pointerType !== "touch";
-  wake();
   const g = D.drag;
+  if (e.pointerType !== "touch" && finePointer.matches) {
+    D.inside = true;
+    wake();
+  } else if (!g) {
+    return;
+  }
   if (!g || g.id !== e.pointerId) {
     return;
   }
+  wake();
   const now = performance.now();
   g.hist.push({ x: p.x, y: p.y, t: now });
   while (g.hist.length > 6) {
@@ -413,7 +378,7 @@ for (const s of SS) {
     } catch {
       // The pointer is gone.
     }
-  });
+  }, { passive: true });
   const end = (e) => {
     const g = D.drag;
     if (!g || g.s !== s || g.id !== e.pointerId) {
@@ -440,8 +405,8 @@ for (const s of SS) {
     const back = e.pointerType !== "mouse" && moved && s.i === D.order[0] && dx > 0 && dx > Math.abs(p.y - g.sy);
     bringFront(back ? D.order[D.order.length - 1] : s.i, moved ? "fling" : "click");
   };
-  s.el.addEventListener("pointerup", end);
-  s.el.addEventListener("pointercancel", end);
+  s.el.addEventListener("pointerup", end, { passive: true });
+  s.el.addEventListener("pointercancel", end, { passive: true });
   s.el.addEventListener("keydown", (e) => {
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
@@ -469,9 +434,9 @@ deckBox.addEventListener("pointerup", (e) => {
 }, { passive: true });
 deckBox.addEventListener("pointercancel", () => { swipe = null; }, { passive: true });
 
-/* install box hover ripples the deck; copy flips it */
-$("#heroTerm").addEventListener("pointerenter", () => {
-  if (reduce) {
+/* install box hover ripples the deck (fine hover pointers only); copy flips it */
+$("#heroTerm").addEventListener("pointerenter", (e) => {
+  if (reduce || e.pointerType === "touch" || !finePointer.matches) {
     return;
   }
   D.boostUntil = performance.now() + 420;
@@ -608,7 +573,7 @@ function values() {
   return BENCH.cases[bench.w].r.map((cell) => (cell ? cell[k] : null));
 }
 
-/* hover measurement ruler with cached track bounds */
+/* hover measurement ruler with cached track bounds (fine hover pointers only) */
 const mrule = document.createElement("div");
 mrule.className = "mrule";
 mrule.setAttribute("aria-hidden", "true");
@@ -616,12 +581,18 @@ const mLabel = document.createElement("span");
 mrule.append(mLabel);
 lanesEl.append(mrule);
 let laneBounds = null;
-lanesEl.addEventListener("pointerenter", () => {
+lanesEl.addEventListener("pointerenter", (e) => {
+  if (e.pointerType === "touch" || !finePointer.matches) {
+    return;
+  }
   const tr = track0.getBoundingClientRect();
   const lr = lanesEl.getBoundingClientRect();
   laneBounds = { tLeft: tr.left, tRight: tr.right, tWidth: tr.width, lLeft: lr.left, lWidth: lr.width };
 }, { passive: true });
 lanesEl.addEventListener("pointermove", (e) => {
+  if (e.pointerType === "touch" || !finePointer.matches) {
+    return;
+  }
   if (!laneBounds) {
     const tr = track0.getBoundingClientRect();
     const lr = lanesEl.getBoundingClientRect();
@@ -636,11 +607,12 @@ lanesEl.addEventListener("pointermove", (e) => {
   const vals = values();
   const max = Math.max(...vals.filter((v) => v != null));
   const v = ((x - tLeft) / tWidth) * max;
-  mLabel.textContent = `${fmt(v, bench.mode === "rss" ? 1 : 2)}${UNIT[bench.mode]} · ${fmt(v / vals[0], 1)}× weavon`;
+  const labelText = `${fmt(v, bench.mode === "rss" ? 1 : 2)}${UNIT[bench.mode]} · ${fmt(v / vals[0], 1)}× weavon`;
+  const estW = labelText.length * 7.8 + 18;
   const lx = x - lLeft;
+  mLabel.textContent = labelText;
   mrule.style.transform = `translate3d(${lx.toFixed(1)}px,0,0)`;
-  const w = mLabel.offsetWidth;
-  mLabel.style.transform = `translate3d(${clamp(-w / 2, -lx, lWidth - lx - w).toFixed(1)}px,0,0)`;
+  mLabel.style.transform = `translate3d(${clamp(-estW / 2, -lx, lWidth - lx - estW).toFixed(1)}px,0,0)`;
   lanesEl.classList.add("meas");
 }, { passive: true });
 lanesEl.addEventListener("pointerleave", () => {
@@ -686,6 +658,7 @@ function runRace(instant) {
     return;
   }
   bench.racing = true;
+  laneBars.forEach((b) => { b.style.willChange = "transform"; });
   const t0 = performance.now();
   function frame(now) {
     if (token !== bench.run) {
@@ -715,6 +688,7 @@ function runRace(instant) {
       requestAnimationFrame(frame);
     } else {
       bench.racing = false;
+      laneBars.forEach((b) => { b.style.willChange = ""; });
     }
   }
   requestAnimationFrame(frame);
@@ -1176,6 +1150,10 @@ addEventListener("resize", () => {
 }, { passive: true });
 document.fonts?.ready.then(relayout);
 addEventListener("load", relayout, { once: true });
+document.addEventListener("contentvisibilityautostatechange", () => {
+  measureLayout();
+  onScroll();
+}, { capture: true, passive: true });
 setActive("hero");
 measureLayout();
 onScroll();

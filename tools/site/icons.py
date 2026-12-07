@@ -86,7 +86,4 @@ PATHS = {
 
 def icon(name: str, css: str = "icon") -> str:
     """Returns one icon as an inline SVG element that screen readers skip."""
-    return (
-        f'<svg class="{css}" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" '
-        f'stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">{PATHS[name]}</svg>'
-    )
+    return f'<svg class="{css}" viewBox="0 0 24 24" aria-hidden="true">{PATHS[name]}</svg>'

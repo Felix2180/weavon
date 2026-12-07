@@ -295,7 +295,7 @@ def compare_bar(key: str, name: str, value: float, scale: float, text: str, mark
     )
 
 
-def compare_group(metric: str, case: tuple) -> str:
+def compare_group(metric: str, case: tuple, *, init_hidden: bool = False) -> str:
     slug, label, size, cells = case
     values = [compare_value(metric, cell) for cell in cells.values() if cell[0] != D.UNSUPPORTED]
     scale = max(values)
@@ -319,8 +319,9 @@ def compare_group(metric: str, case: tuple) -> str:
                 note = cell[2]
         bars.append(compare_bar(key, name, value, scale, text, mark, note))
     unit = "ms" if metric == "speed" else "MiB"
+    hide_attr = " data-init-hidden" if init_hidden else ""
     return (
-        f'<div class="compare-group" data-case="{slug}"><h3 class="compare-title">{escape(label)}, {escape(size)} input</h3>'
+        f'<div class="compare-group" data-case="{slug}"{hide_attr}><h3 class="compare-title">{escape(label)}, {escape(size)} input</h3>'
         f'<ul class="cbars">{"".join(bars)}</ul>{compare_axis(scale, unit)}</div>'
     )
 
@@ -349,8 +350,8 @@ def compare_chart(chart_id: str, cases: list[str] | None = None) -> str:
         for key, name, _, _ in D.COMPETITOR_TOOLS
     )
     metrics = [
-        ("speed", "Speed", "gauge", "".join(compare_group("speed", case) for case in chosen), True),
-        ("memory", "Peak memory", "memory", "".join(compare_group("memory", case) for case in chosen), True),
+        ("speed", "Speed", "gauge", "".join(compare_group("speed", case, init_hidden=i > 0) for i, case in enumerate(chosen)), True),
+        ("memory", "Peak memory", "memory", "".join(compare_group("memory", case, init_hidden=i > 0) for i, case in enumerate(chosen)), True),
         ("size", "Binary size", "size", f'<div class="compare-group"><h3 class="compare-title">Release binary size</h3><ul class="cbars">{size_bars}</ul>{compare_axis(size_scale / 1e6, "MB")}</div>', False),
         ("parity", "Pandoc parity", "equal", f'<div class="compare-group"><h3 class="compare-title">Byte-equal cases against Pandoc {D.COMPETITOR_PANDOC}</h3><ul class="cbars">{parity_bars}</ul>{compare_axis(total, "count")}</div>', False),
     ]
@@ -358,12 +359,13 @@ def compare_chart(chart_id: str, cases: list[str] | None = None) -> str:
     for index, (key, label, glyph, body, by_case) in enumerate(metrics):
         selected = "true" if index == 0 else "false"
         cased = ' data-by-case=""' if by_case else ""
+        hide_attr = " data-init-hidden" if index > 0 else ""
         tabs.append(
             f'<button type="button" role="tab" id="{chart_id}-tab-{key}" aria-controls="{chart_id}-{key}" aria-selected="{selected}"{cased}>'
             f'{icons.icon(glyph)}<span>{label}</span></button>'
         )
         panels.append(
-            f'<div role="tabpanel" class="compare-panel" id="{chart_id}-{key}" aria-labelledby="{chart_id}-tab-{key}">'
+            f'<div role="tabpanel" class="compare-panel" id="{chart_id}-{key}" aria-labelledby="{chart_id}-tab-{key}"{hide_attr}>'
             f'<p class="panel-label">{label}</p>{body}</div>'
         )
     options = "".join(f'<option value="{case[0]}">{escape(case[1])}</option>' for case in chosen)
@@ -720,8 +722,9 @@ def dropin_html() -> str:
             f'{icons.icon(glyph)}<span>{escape(label)}</span></button>'
         )
         code = "\n".join(_format_term_line(kind, text) for kind, text in lines)
+        hide_attr = " data-init-hidden" if index > 0 else ""
         panels.append(
-            f'<div role="tabpanel" class="terminal-panel" id="term-panel-{key}" aria-labelledby="term-tab-{key}">'
+            f'<div role="tabpanel" class="terminal-panel" id="term-panel-{key}" aria-labelledby="term-tab-{key}"{hide_attr}>'
             f'<p class="panel-label">{escape(label)}</p>'
             f'<pre aria-label="Terminal example for {escape(label)}"><code>{code}</code></pre></div>'
         )
@@ -730,7 +733,6 @@ def dropin_html() -> str:
         f'<ul class="proof">{items}</ul>'
         '<div class="terminal terminal-switcher">'
         '<div class="terminal-head">'
-        '<div class="terminal-dots" aria-hidden="true"><span></span><span></span><span></span></div>'
         f'<div class="tab-list terminal-tabs" role="tablist" aria-label="Workflow">{"".join(tabs)}</div>'
         "</div>"
         f'{"".join(panels)}'
@@ -1239,8 +1241,8 @@ def canonical(page: str) -> str:
 
 def json_ld(graph: list[dict]) -> str:
     payload = {"@context": "https://schema.org", "@graph": graph}
-    text = json.dumps(payload, indent=2, ensure_ascii=False).replace("</", "<\\/")
-    return f'<script type="application/ld+json">\n{text}\n</script>'
+    text = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).replace("</", "<\\/")
+    return f'<script type="application/ld+json">{text}</script>'
 
 
 # Zero-flash theme and JS-marker inline script. Runs synchronously after CSS
@@ -1276,8 +1278,9 @@ def install_widget(widget_id: str, tabs: list[tuple], *, compact: bool = False, 
         )
         note_html = ""
         prompt = "PS&gt; " if key == "windows" else "$ "
+        hide_attr = " data-init-hidden" if index > 0 else ""
         panels.append(
-            f'<div role="tabpanel" class="install-panel" id="{widget_id}-{key}" aria-labelledby="{widget_id}-tab-{key}">'
+            f'<div role="tabpanel" class="install-panel" id="{widget_id}-{key}" aria-labelledby="{widget_id}-tab-{key}"{hide_attr}>'
             f'<p class="panel-label">{escape(label)}</p>'
             f'<div class="command install-cmd" data-base-cmd="{escape(base_cmd)}" data-pandoc-cmd="{escape(pandoc_cmd)}">'
             f'<pre class="term-panel"><span class="term-prompt" aria-hidden="true">{prompt}</span><code>{escape(base_cmd.strip(), quote=False)}</code></pre>'
@@ -1368,11 +1371,8 @@ def floating_nav(page: str) -> str:
 
 
 def palette() -> str:
-    """The quick jump dialog of every page. `app.js` fills it from `data-pages` and the page sections."""
-    pages = [["./", "Overview"]] + [[href, label] for href, label in FOOTER_PRODUCT[1:] + PALETTE_GUIDES if href.endswith(".html")]
-    pages.append([REPO, "GitHub"])
-    data = escape(json.dumps(pages, separators=(",", ":"), ensure_ascii=False), quote=True)
-    return f"""<dialog class="pal" id="pal" aria-label="Quick jump" data-pages="{data}">
+    """The quick jump dialog of every page. `app.js` fills it with pages and the sections of this page."""
+    return """<dialog class="pal" id="pal" aria-label="Quick jump">
 <input id="palIn" type="text" placeholder="Jump to a page or section" autocomplete="off" spellcheck="false" aria-label="Filter commands" aria-controls="palList">
 <ul id="palList" role="listbox" aria-label="Commands"></ul>
 </dialog>"""
@@ -2135,7 +2135,7 @@ def playground_main() -> str:
 <div class="container tool">
 <div class="tool-controls">
 <div class="toolbar">
-<label class="field field-inline"><span>Example</span><span class="select-wrap"><select id="pg-preset"></select>{chevron}</span></label>
+<label class="field field-inline"><span>Example</span><span class="select-wrap"><select id="pg-preset"><option value="0">Report with math and a table</option><option value="1">Task list and code (GFM)</option><option value="2">Web page to clean Markdown</option><option value="3">Report as PDF 1.7</option><option value="4">Pandoc JSON tree</option></select>{chevron}</span></label>
 <div class="options" role="tabpanel" id="pg-opt-convert" aria-labelledby="pg-tab-convert">
 <div class="io-bar">
 <label class="field field-inline"><span class="sr-only">From</span><span class="select-wrap"><select id="pg-from" aria-label="From">
@@ -2150,17 +2150,17 @@ def playground_main() -> str:
 <label class="check"><input id="pg-main" type="checkbox" data-native="true"> Main content only</label>
 <label class="check"><input id="pg-compat" type="checkbox" aria-describedby="pg-compat-hint"> Pandoc {D.PANDOC_VERSION} compat</label>
 </div>
-<div class="options" role="tabpanel" id="pg-opt-diff" aria-labelledby="pg-tab-diff">
+<div class="options" role="tabpanel" id="pg-opt-diff" aria-labelledby="pg-tab-diff" data-init-hidden>
 <label class="field field-inline"><span>Output</span><span class="select-wrap"><select id="pg-diff-to"><option value="html">HTML with ins and del</option><option value="criticmarkup">CriticMarkup</option><option value="markdown">Markdown</option><option value="json">JSON</option><option value="pdf">PDF redline</option></select>{chevron}</span></label>
 </div>
-<div class="options" role="tabpanel" id="pg-opt-chunk" aria-labelledby="pg-tab-chunk">
+<div class="options" role="tabpanel" id="pg-opt-chunk" aria-labelledby="pg-tab-chunk" data-init-hidden>
 <label class="field field-inline"><span>Max tokens</span><input id="pg-max-tokens" type="number" min="8" max="8192" value="512"></label>
 <label class="field field-inline"><span>Overlap</span><input id="pg-overlap" type="number" min="0" max="4096" value="0"></label>
 </div>
-<div class="options" role="tabpanel" id="pg-opt-lint" aria-labelledby="pg-tab-lint">
+<div class="options" role="tabpanel" id="pg-opt-lint" aria-labelledby="pg-tab-lint" data-init-hidden>
 <label class="field field-inline"><span>Format</span><span class="select-wrap"><select id="pg-lint-format"><option value="human">Human</option><option value="sarif">SARIF 2.1.0</option><option value="json">JSON</option></select>{chevron}</span></label>
 </div>
-<div class="options" role="tabpanel" id="pg-opt-sniff" aria-labelledby="pg-tab-sniff"></div>
+<div class="options" role="tabpanel" id="pg-opt-sniff" aria-labelledby="pg-tab-sniff" data-init-hidden></div>
 <div class="toolbar-end">
 <p id="pg-status" class="tool-status" role="status" aria-live="polite">The playground needs JavaScript.</p>
 <label class="check"><input id="pg-auto" type="checkbox" checked> Auto</label>
@@ -2196,7 +2196,7 @@ def playground_main() -> str:
 </div></div>
 <div class="output-body">
 <div role="tabpanel" id="pg-out-source" aria-labelledby="pg-view-source"><pre><code id="pg-code"></code></pre></div>
-<div role="tabpanel" id="pg-out-preview" aria-labelledby="pg-view-preview">
+<div role="tabpanel" id="pg-out-preview" aria-labelledby="pg-view-preview" data-init-hidden>
 <iframe id="pg-frame-html" title="HTML preview" sandbox="" hidden></iframe>
 <iframe id="pg-frame-pdf" title="PDF preview" hidden></iframe>
 </div>

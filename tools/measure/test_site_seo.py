@@ -830,13 +830,19 @@ class SiteSeoTests(unittest.TestCase):
         css = (SITE / "styles.css").read_text(encoding="utf-8")
         self.assertNotIn("@import", css)
         faces = re.findall(r"@font-face\s*\{([^}]*)\}", css)
-        self.assertEqual(len(faces), 1)
-        for face in faces:
+        url_faces = [face for face in faces if "url(" in face]
+        local_faces = [face for face in faces if "url(" not in face]
+        self.assertEqual(len(url_faces), 1)
+        self.assertLessEqual(len(local_faces), 1)
+        for face in url_faces:
             self.assertIn("font-display: swap", face)
             for url in re.findall(r"url\(([^)]*)\)", face):
                 path = url.strip("\"'")
                 self.assertRegex(path, r"^\./assets/fonts/[a-z0-9-]+\.woff2$")
                 self.assertTrue((SITE / path).is_file(), path)
+        for face in local_faces:
+            self.assertIn("local(", face)
+            self.assertIn("size-adjust:", face)
         for url in re.findall(r"url\(([^)]*)\)", css):
             value = url.strip("\"'")
             self.assertFalse(re.match(r"^(https?:)?//", value), value)
@@ -1226,6 +1232,38 @@ class SiteSeoTests(unittest.TestCase):
         _, bpage = parse("benchmarks.html")
         self.assertEqual(len(bpage.tables["bench-v02-v03"]), len(bench["v02VsV03"]["rows"]))
         self.assertGreaterEqual(len(bpage.tables["bench-v02-v03-changes"]), 8)
+
+    def test_speed_touch_and_responsive_invariants(self) -> None:
+        """Stylesheets and scripts enforce load-speed, touch ergonomics, and responsive rules."""
+        styles_css = (SITE / "styles.css").read_text(encoding="utf-8")
+        home_css = (SITE / "home.css").read_text(encoding="utf-8")
+        physics_js = (SITE / "physics.js").read_text(encoding="utf-8")
+        home_js = (SITE / "home.js").read_text(encoding="utf-8")
+
+        for name, css in (("styles.css", styles_css), ("home.css", home_css)):
+            with self.subTest(css=name):
+                self.assertNotIn("will-change:", css, f"{name} must not plaster static will-change on nodes")
+                self.assertIn("content-visibility: auto", css)
+                self.assertIn("contain-intrinsic-size:", css)
+                self.assertIn("@media (hover: none), (pointer: coarse)", css)
+                self.assertIn("env(safe-area-inset-bottom", css)
+
+        self.assertIn("html.js [data-init-hidden] { display: none; }", styles_css)
+        self.assertIn("touch-action: manipulation", styles_css)
+        self.assertIn("-webkit-tap-highlight-color: transparent", styles_css)
+        self.assertIn("scroll-snap-type: x proximity", styles_css)
+        self.assertIn("min-height: 44px; min-width: 44px;", styles_css)
+        self.assertIn("min-height: 44px; min-width: 44px;", home_css)
+        self.assertNotIn(".float-dock { display: none; }", styles_css)
+        self.assertNotIn(".sec-dock { display: none; }", home_css)
+
+        self.assertIn("(hover: hover) and (pointer: fine)", physics_js)
+        self.assertIn("setupTactilePress", physics_js)
+        self.assertIn('"pointerdown"', physics_js)
+        self.assertIn('"pointerup"', physics_js)
+        self.assertIn('"pointercancel"', physics_js)
+        self.assertIn('from "./physics.js"', home_js)
+        self.assertNotIn("function frameLoop(", home_js)
 
     def test_parity_rings(self) -> None:
         latest = load("data/latest.json")
