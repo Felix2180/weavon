@@ -267,12 +267,12 @@ fn stderr_mentions_api_version(stderr: &[u8]) -> bool {
         || text.contains("1.23")
         || (text.contains("figure")
             && [
-                "unknown",
-                "unexpected",
+                "unknown tag",
+                "unknown constructor",
                 "keyerror",
-                "invalid",
-                "unsupported",
-                "parse",
+                "parsing block",
+                "expecting a block",
+                "unsupported block",
             ]
             .iter()
             .any(|needle| text.contains(needle)))

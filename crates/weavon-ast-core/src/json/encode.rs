@@ -376,6 +376,8 @@ enum Task<'a> {
     Definitions(&'a [(Vec<Inline>, Vec<Vec<Block>>)]),
     Definition(&'a (Vec<Inline>, Vec<Vec<Block>>)),
     Table(&'a Table),
+    ColSpecs(&'a [ColSpec]),
+    ColSpecsFrom(&'a [ColSpec], usize),
     Caption(&'a Caption),
     Head(&'a TableHead),
     Bodies(&'a [TableBody]),
@@ -789,12 +791,31 @@ fn step<'a>(
                 &[
                     T::Attr(&table.attr),
                     T::Caption(&table.caption),
-                    T::Leaf(&table.col_specs),
+                    T::ColSpecs(&table.col_specs),
                     T::Head(&table.head),
                     T::Bodies(&table.bodies),
                     T::Foot(&table.foot),
                 ],
             );
+        }
+        T::ColSpecs(specs) => {
+            out.push(b'[');
+            stack.push(T::Lit(b"]"));
+            if !specs.is_empty() {
+                stack.push(T::ColSpecsFrom(specs, 0));
+            }
+        }
+        T::ColSpecsFrom(specs, index) => {
+            for (offset, spec) in specs.iter().enumerate().skip(index) {
+                if offset > 0 {
+                    out.push(b',');
+                }
+                spec.encode(out);
+                if out.len() >= flush_limit && offset + 1 < specs.len() {
+                    stack.push(T::ColSpecsFrom(specs, offset + 1));
+                    return;
+                }
+            }
         }
         T::Caption(caption) => {
             out.push(b'[');
@@ -1679,7 +1700,8 @@ fn blocks_from<'a>(
                     && !attr_has_long_text(&table.foot.attr)
                     && table.foot.rows.is_empty()
                     && (flush_limit == usize::MAX
-                        || (table.attr.is_empty()
+                        || (table.col_specs.len() <= 256
+                            && table.attr.is_empty()
                             && table.head.attr.is_empty()
                             && table.bodies[0].attr.is_empty()
                             && table.foot.attr.is_empty())) =>
@@ -1860,7 +1882,7 @@ fn simple_figure_v1_22<'a>(
     }
     let cap_inlines: &'a [Inline] = match caption.long.as_slice() {
         [] => &[],
-        [Block::Plain(inlines) | Block::Para(inlines)] => inlines.as_slice(),
+        [Block::Plain(inlines) | Block::Para(inlines)] if !inlines.is_empty() => inlines.as_slice(),
         _ => return None,
     };
     let [Block::Plain(inlines) | Block::Para(inlines)] = body else {

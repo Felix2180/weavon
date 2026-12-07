@@ -3172,6 +3172,9 @@ pub(crate) fn swar_eq_mask(w: u64, splat: u64) -> u64 {
     x.wrapping_sub(0x0101_0101_0101_0101) & !x & 0x8080_8080_8080_8080
 }
 
+/// `(text_start, text_len, len_flags, has_space_attr, after_r_close)` from [`scan_wt_run_close`].
+type FastWtRun = (usize, usize, u32, bool, usize);
+
 /// Scans `<w:t xml:space="preserve">TEXT</w:t></w:r>` or `<w:t>TEXT</w:t></w:r>` with 8-byte SWAR,
 /// decoding predefined/numeric XML entities into `decoded` when present.
 /// Returns `(text_start, text_len, len_flags, has_space_attr, after_r_close)`.
@@ -3180,7 +3183,8 @@ fn scan_wt_run_close(
     source: &str,
     pos: usize,
     decoded: &mut String,
-) -> Option<(usize, usize, u32, bool, usize)> {
+    max_decoded: usize,
+) -> Result<Option<FastWtRun>, XmlError> {
     const WT_PRESERVE_LEN: usize = 26; // b"<w:t xml:space=\"preserve\">"
     let (start, has_space_attr) = if let Some(head) = bytes.get(pos..pos + WT_PRESERVE_LEN)
         && load_u64_slice(&head[..8]) == u64::from_ne_bytes(*b"<w:t xml")
@@ -3193,7 +3197,7 @@ fn scan_wt_run_close(
     } else if eq5(bytes, pos, b"<w:t>") {
         (pos + 5, false)
     } else {
-        return None;
+        return Ok(None);
     };
 
     let len = bytes.len();
@@ -3227,15 +3231,15 @@ fn scan_wt_run_close(
             if b == b'<' {
                 if eq12(bytes, p, b"</w:t></w:r>") {
                     let tl = p - start;
-                    return (tl <= FastRun::LEN_MASK as usize).then_some((
+                    return Ok((tl <= FastRun::LEN_MASK as usize).then_some((
                         start,
                         tl,
                         FastRun::pack_len_flags(tl, non_ascii == 0, false),
                         has_space_attr,
                         p + 12,
-                    ));
+                    )));
                 }
-                return None;
+                return Ok(None);
             }
             if b == b'&' {
                 return scan_wt_run_close_entities(
@@ -3246,22 +3250,24 @@ fn scan_wt_run_close(
                     non_ascii,
                     has_space_attr,
                     decoded,
+                    max_decoded,
                 );
             }
             if b == b'\r' {
-                return None;
+                return Ok(None);
             }
         } else if b >= 0x80 {
             non_ascii = 1;
         }
         p += 1;
     }
-    None
+    Ok(None)
 }
 
 /// Entity-decoding slow tail for [`scan_wt_run_close`] so runs containing `&quot;`,
 /// `&amp;`, `&lt;`, `&gt;`, `&apos;`, or numeric character references stay on
 /// the zero-arena fast path.
+#[allow(clippy::too_many_arguments)]
 fn scan_wt_run_close_entities(
     bytes: &[u8],
     source: &str,
@@ -3270,9 +3276,13 @@ fn scan_wt_run_close_entities(
     mut non_ascii: u64,
     has_space_attr: bool,
     decoded: &mut String,
-) -> Option<(usize, usize, u32, bool, usize)> {
+    max_decoded: usize,
+) -> Result<Option<FastWtRun>, XmlError> {
     let dec_start = decoded.len();
     if p > start {
+        if p - start > max_decoded {
+            return Err(XmlError::DomBudget);
+        }
         decoded.push_str(&source[start..p]);
     }
     let len = bytes.len();
@@ -3283,26 +3293,35 @@ fn scan_wt_run_close_entities(
             if b == b'<' {
                 if eq12(bytes, p, b"</w:t></w:r>") {
                     if p > copy_start {
+                        if (decoded.len() - dec_start).saturating_add(p - copy_start) > max_decoded
+                        {
+                            decoded.truncate(dec_start);
+                            return Err(XmlError::DomBudget);
+                        }
                         decoded.push_str(&source[copy_start..p]);
                     }
                     let tl = decoded.len() - dec_start;
                     if decoded.len() > MAX_INDEX || tl > FastRun::LEN_MASK as usize {
                         decoded.truncate(dec_start);
-                        return None;
+                        return Ok(None);
                     }
-                    return Some((
+                    return Ok(Some((
                         dec_start,
                         tl,
                         FastRun::pack_len_flags(tl, non_ascii == 0, true),
                         has_space_attr,
                         p + 12,
-                    ));
+                    )));
                 }
                 decoded.truncate(dec_start);
-                return None;
+                return Ok(None);
             }
             if b == b'&' {
                 if p > copy_start {
+                    if (decoded.len() - dec_start).saturating_add(p - copy_start) > max_decoded {
+                        decoded.truncate(dec_start);
+                        return Err(XmlError::DomBudget);
+                    }
                     decoded.push_str(&source[copy_start..p]);
                 }
                 let semi_limit = (p + 32).min(len);
@@ -3310,13 +3329,13 @@ fn scan_wt_run_close_entities(
                 while semi < semi_limit && bytes[semi] != b';' {
                     if bytes[semi] == b'<' || bytes[semi] == b'&' {
                         decoded.truncate(dec_start);
-                        return None;
+                        return Ok(None);
                     }
                     semi += 1;
                 }
                 if semi >= semi_limit || bytes[semi] != b';' {
                     decoded.truncate(dec_start);
-                    return None;
+                    return Ok(None);
                 }
                 let name = &source[p + 1..semi];
                 let ch = match name {
@@ -3334,14 +3353,18 @@ fn scan_wt_run_close_entities(
                         }
                         None => {
                             decoded.truncate(dec_start);
-                            return None;
+                            return Ok(None);
                         }
                     },
                     _ => {
                         decoded.truncate(dec_start);
-                        return None;
+                        return Ok(None);
                     }
                 };
+                if (decoded.len() - dec_start).saturating_add(ch.len_utf8()) > max_decoded {
+                    decoded.truncate(dec_start);
+                    return Err(XmlError::DomBudget);
+                }
                 decoded.push(ch);
                 p = semi + 1;
                 copy_start = p;
@@ -3349,7 +3372,7 @@ fn scan_wt_run_close_entities(
             }
             if b == b'\r' {
                 decoded.truncate(dec_start);
-                return None;
+                return Ok(None);
             }
         } else if b >= 0x80 {
             non_ascii = 1;
@@ -3357,7 +3380,7 @@ fn scan_wt_run_close_entities(
         p += 1;
     }
     decoded.truncate(dec_start);
-    None
+    Ok(None)
 }
 
 /// Scans `<w:TAG w:val="..." />` or `<w:TAG w:val="..."/>` given `prefix = b"<w:TAG w:val=\""`.
@@ -3853,8 +3876,9 @@ fn scan_fast_para_runs(
                 p = after_ref + 6;
                 continue;
             }
+            let max_decoded = rem_bytes.saturating_sub(add_bytes);
             let Some((ts, tl, len_flags, has_space, after_r)) =
-                scan_wt_run_close(bytes, source, p, decoded)
+                scan_wt_run_close(bytes, source, p, decoded, max_decoded)?
             else {
                 return Ok(None);
             };
@@ -4029,8 +4053,9 @@ fn scan_fast_para_runs(
                 add_bytes += ELEMENT_OVERHEAD_BYTES + 6 + 5 + vl;
                 hp = next + 8;
             }
+            let max_decoded = rem_bytes.saturating_sub(add_bytes);
             let Some((ts, tl, len_flags, has_space, after_r)) =
-                scan_wt_run_close(bytes, source, hp, decoded)
+                scan_wt_run_close(bytes, source, hp, decoded, max_decoded)?
             else {
                 return Ok(None);
             };
