@@ -1098,12 +1098,17 @@ impl<'a, 'c> Parser<'a, 'c> {
         }
         match self.fast_list_body(name, opened) {
             Ok(block) => {
-                blocks.push(block);
                 if self.peek_raw().is_none() {
                     self.ends_inside(&format!(
                         "unexpected end of input\nexpecting \\end{{{name}}}"
                     ))?;
                 }
+                if self.environment_name_ahead_cow().as_deref() != Some(name) {
+                    return Err(Stop::Unexpected(
+                        format!("expecting \\end{{{name}}}").into(),
+                    ));
+                }
+                blocks.push(block);
                 self.end_environment();
                 Ok(true)
             }

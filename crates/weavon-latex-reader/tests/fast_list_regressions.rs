@@ -114,4 +114,15 @@ mod tests {
         });
         assert_eq!(ref_text, Some([Inline::Str("2".into())].as_slice()));
     }
+
+    #[test]
+    fn fast_list_mismatched_end_before_first_item_skips_list_and_keeps_tail() {
+        let input = "\\begin{enumerate}\n\\end{itemize}\n\\item a\n\\end{enumerate}\n\nAfter.\n";
+        let mut context = Context::pure();
+        let doc = parse_latex(input, &mut context);
+        assert_eq!(
+            doc.blocks,
+            vec![Block::Para(vec![Inline::Str("After.".into())])]
+        );
+    }
 }
