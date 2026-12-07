@@ -66,12 +66,15 @@ NAV = [
 # each pointing at https://weavon.org so `curl -fsSL https://weavon.org/install.sh | sh` works.
 INSTALLERS = ["install.sh", "install.ps1"]
 
-FOOTER_PRIMARY = [
+FOOTER_PRODUCT = [
     ("./", "Overview"),
     ("./playground.html", "Playground"),
     ("./benchmarks.html", "Benchmarks"),
     ("./dashboard.html", "Compatibility"),
     ("./install.html", "Install"),
+]
+
+FOOTER_PROJECT = [
     (REPO, "GitHub"),
     (RELEASES, "Releases"),
     (D.IDEAS_URL, "Ideas"),
@@ -79,7 +82,11 @@ FOOTER_PRIMARY = [
     (INTEGRATIONS, "Integrations"),
 ]
 
-FOOTER_MORE = [
+FOOTER_PRIMARY = FOOTER_PRODUCT + FOOTER_PROJECT
+
+# Guide pages stay indexed in sitemap.xml, llms.txt, and the Command K quick
+# jump palette, while the site footer stays minimal with core links only.
+PALETTE_GUIDES = [
     ("./pandoc-rust.html", "Pandoc in Rust"),
     ("./weavon-vs-carta.html", "Weavon vs Carta"),
     ("./weavon-vs-ferrodoc.html", "Weavon vs ferrodoc"),
@@ -101,11 +108,17 @@ FOOTER_MORE = [
     ("./pandoc-server-rust.html", "HTTP server"),
     ("./pandoc-wasm-browser.html", "Browser WebAssembly"),
     ("./pandoc-python-node-bindings.html", "Python and Node"),
-    ("./llms.txt", "LLMs.txt"),
-    ("./feed.xml", "Atom feed"),
 ]
 
-FOOTER = FOOTER_PRIMARY + FOOTER_MORE
+FOOTER = FOOTER_PRIMARY
+
+DOCK_PAGES = [
+    ("./", "Overview", "index.html", "home"),
+    ("./playground.html", "Playground", "playground.html", "terminal"),
+    ("./benchmarks.html", "Benchmarks", "benchmarks.html", "gauge"),
+    ("./dashboard.html", "Compatibility", "dashboard.html", "equal-ok"),
+    ("./install.html", "Install", "install.html", "package"),
+]
 
 # --------------------------------------------------------------------------
 # Numbers derived from the receipts
@@ -874,6 +887,27 @@ def benchmarks_json() -> dict:
                 for name, weavon, pandoc, w_rss, p_rss in D.WALL_ROWS
             ],
         },
+        "v02VsV03": {
+            "binarySize": {
+                "v020Bytes": D.BINARY_BYTES["weavon-0.2.0"],
+                "v030Bytes": D.BINARY_BYTES["weavon"],
+                "deltaBytes": D.BINARY_BYTES["weavon-0.2.0"] - D.BINARY_BYTES["weavon"],
+            },
+            "rows": [
+                {
+                    "slug": slug,
+                    "name": name,
+                    "v020Ms": D.V020_WALL_BY_SLUG[slug][0],
+                    "v020RssMiB": D.V020_WALL_BY_SLUG[slug][1],
+                    "v030Ms": weavon,
+                    "v030RssMiB": w_rss,
+                    "pandoc314Ms": pandoc,
+                    "speedupVsV020": round(D.V020_WALL_BY_SLUG[slug][0] / weavon, 2),
+                    "speedupVsPandoc": round(pandoc / weavon, 1),
+                }
+                for slug, (name, weavon, pandoc, w_rss, _) in zip(D.WALL_SLUGS, D.WALL_ROWS)
+            ],
+        },
         "v010Comparison": {slug: {"medianMs": ms, "peakRssMiB": rss} for slug, (ms, rss) in D.V010_WALL_BY_SLUG.items()},
         "binarySize": [{"key": key, "name": name, "bytes": size, "mib": round(size / 2**20, 2)} for key, name, size in D.BINARY_SIZES],
         "releaseBinaries": [
@@ -1289,32 +1323,26 @@ def header(page: str) -> str:
 </header>"""
 
 
-PEEK_FACE, PEEK_PAWS = brand.panda_face_parts()
-
-
 def colophon_static() -> str:
-    """The footer lead of every inner page: the outline wordmark and a panda resting on the rule."""
+    """The footer lead of every inner page with the outline wordmark and clean typographic edition bar."""
     return f"""<div class="container colo-lite" aria-hidden="true">
 <div class="colo-word">weavon</div>
-<div class="colo-line"><svg class="colo-panda" viewBox="0 0 256 256" focusable="false"><defs><clipPath id="coloClip"><rect x="-200" y="-300" width="656" height="{300 + brand.RULE_Y}"/></clipPath></defs><g clip-path="url(#coloClip)"><g class="colo-rise"><g class="np">{PEEK_FACE}</g></g></g><g class="np">{PEEK_PAWS}</g></svg></div>
+<div class="colo-line"><div class="colo-meta num"><span>v{D.WEAVON_VERSION}</span><span>Pandoc {D.PANDOC_VERSION} parity</span><span>{D.BINARY_BYTES["weavon"] / 1e6:.2f} MB Rust</span><span>MIT or Apache-2.0</span></div></div>
 </div>"""
 
 
 def footer(lead: str = "") -> str:
-    """The shared footer: a colophon lead, a Swiss link grid, and the legal line."""
-    primary = "".join(f'<a href="{escape(href)}">{escape(label)}</a>' for href, label in FOOTER_PRIMARY)
-    more = "".join(f'<a href="{escape(href)}">{escape(label)}</a>' for href, label in FOOTER_MORE)
+    """The shared minimal footer with core product and project links only."""
+    product = "".join(f'<a href="{escape(href)}">{escape(label)}</a>' for href, label in FOOTER_PRODUCT)
+    project = "".join(f'<a href="{escape(href)}">{escape(label)}</a>' for href, label in FOOTER_PROJECT)
     klass = "footer site-footer colo" if lead else "footer site-footer"
     top = lead or colophon_static()
     return f"""<footer class="{klass}">
 {top}
 <div class="container footer-inner">
 <p class="brand brand-sm" aria-label="Weavon">{INLINE_MARK}</p>
-<nav class="footer-nav" aria-label="Footer">{primary}</nav>
-<details class="footer-more fold" open>
-<summary>Guides and feeds</summary>
-<nav class="footer-more-nav" aria-label="Guides and feeds">{more}</nav>
-</details>
+<nav class="footer-nav" aria-label="Product">{product}</nav>
+<nav class="footer-nav footer-nav-project" aria-label="Project">{project}</nav>
 </div>
 <div class="container footer-legal">
 <span>Weavon {D.WEAVON_VERSION}, MIT or Apache-2.0. Independent project, design owed to John MacFarlane and the Pandoc contributors. See <code>THIRD_PARTY_NOTICES.md</code>.</span>
@@ -1322,9 +1350,26 @@ def footer(lead: str = "") -> str:
 </footer>"""
 
 
+def floating_nav(page: str) -> str:
+    """The magnetic hover-expand floating navigation bar rendered on every inner page."""
+    items = []
+    for href, label, target, glyph in DOCK_PAGES:
+        on = ' class="on" aria-current="page"' if target == page else ""
+        items.append(
+            f'<a href="{href}"{on} aria-label="{escape(label)}">'
+            f'{icons.icon(glyph, "icon dock-ico")}<span class="lbl">{escape(label)}</span></a>'
+        )
+    return (
+        '<nav class="float-dock" id="floatDock" aria-label="Quick navigation">'
+        f'<span class="dock-knob" aria-hidden="true"></span>{"".join(items)}'
+        f'<button type="button" class="dock-top" data-scroll-top aria-label="Back to top">{icons.icon("up", "icon dock-ico")}<span class="lbl">Top</span></button>'
+        "</nav>"
+    )
+
+
 def palette() -> str:
     """The quick jump dialog of every page. `app.js` fills it from `data-pages` and the page sections."""
-    pages = [["./", "Overview"]] + [[href, label] for href, label in FOOTER_PRIMARY[1:5] + FOOTER_MORE if href.endswith(".html")]
+    pages = [["./", "Overview"]] + [[href, label] for href, label in FOOTER_PRODUCT[1:] + PALETTE_GUIDES if href.endswith(".html")]
     pages.append([REPO, "GitHub"])
     data = escape(json.dumps(pages, separators=(",", ":"), ensure_ascii=False), quote=True)
     return f"""<dialog class="pal" id="pal" aria-label="Quick jump" data-pages="{data}">
@@ -1338,7 +1383,8 @@ def head(page: str, title: str, description: str, og_type: str, graph: list[dict
     title, description = fill(title), fill(description)
     base_tag = f'<base href="{base}">\n' if base else ""
     modules = ["app.js", *scripts]
-    module_preloads = "".join(f'<link rel="modulepreload" href="./{name}">\n' for name in modules)
+    preloads = ["physics.js", *modules]
+    module_preloads = "".join(f'<link rel="modulepreload" href="./{name}">\n' for name in preloads)
     module_tags = "\n".join(f'<script type="module" src="./{name}"></script>' for name in modules)
     ld = f"\n{json_ld(graph)}" if graph else ""
     t, d = escape(title), escape(description)
@@ -1394,6 +1440,8 @@ def page_html(page: str, spec: dict, main: str, graph: list[dict]) -> str:
         + header(page)
         + f'\n<main id="main">\n{main}\n</main>\n'
         + footer()
+        + "\n"
+        + floating_nav(page)
         + "\n"
         + palette()
         + "\n</body>\n</html>\n"
@@ -1805,7 +1853,40 @@ def benchmarks_body(data: dict) -> str:
         ("globe", f'{wasm_core["gzipBytes"] / 2**20:.2f} MiB', "Core browser bundle, gzipped"),
         ("pdf", f'{wasm_pdf["gzipBytes"] / 2**20:.2f} MiB', "Browser bundle with PDF, gzipped"),
     ])
-    return f"""<section id="compare" aria-labelledby="compare-title">
+    v02_v03_rows = [
+        [
+            escape(r["name"]),
+            fmt_ms(r["v020Ms"]),
+            fmt_ms(r["v030Ms"]),
+            f'{r["speedupVsV020"]:.2f}x',
+            fmt_ms(r["pandoc314Ms"]),
+            f'{r["speedupVsPandoc"]:.1f}x',
+        ]
+        for r in data["v02VsV03"]["rows"]
+    ]
+    v02_v03_change_rows = [[escape(a), inline(b), inline(c)] for a, b, c in D.V02_VS_V03_ROWS]
+    v02_v03_bars = []
+    for idx, r in enumerate(data["v02VsV03"]["rows"]):
+        share_v03 = max(0.04, r["v030Ms"] / r["v020Ms"])
+        v02_v03_bars.append(
+            f'<li class="bar-row" style="--i:{idx}"><span class="bar-name">{escape(r["name"])}</span><div class="bar-pair">'
+            f'<div class="bar bar-weavon"><span class="bar-track"><span class="bar-fill" style="--w:{share_v03:.3f}"></span></span>'
+            f'<span class="bar-value">{fmt_ms(r["v030Ms"])}</span></div>'
+            f'<div class="bar bar-pandoc"><span class="bar-track"><span class="bar-fill" style="--w:1"></span></span>'
+            f'<span class="bar-value">{fmt_ms(r["v020Ms"])}</span></div></div></li>'
+        )
+    v02_v03_legend = '<ul class="legend"><li class="legend-weavon">Weavon 0.3.0</li><li>Weavon 0.2.0</li></ul>'
+    return f"""<section id="v02-vs-v03" aria-labelledby="v02-vs-v03-title">
+<h2 id="v02-vs-v03-title">What changed from v0.2.0 to v0.3.0</h2>
+<p class="prose">Version 0.3.0 speeds up every measured conversion path by 1.37x to 2.70x over v0.2.0 and cuts the stripped macOS ARM64 binary from 9.26 MB to 8.68 MB.</p>
+{v02_v03_legend}
+<ul class="bars">{"".join(v02_v03_bars)}</ul>
+{table("bench-v02-v03", "Weavon v0.2.0 against Weavon v0.3.0 and Pandoc 3.14 median wall times across 11 workloads.", [("Conversion", False), ("Weavon 0.2.0", True), ("Weavon 0.3.0", True), ("v0.3 vs v0.2", True), ("Pandoc 3.14", True), ("v0.3 vs Pandoc", True)], v02_v03_rows)}
+<details class="fold" open><summary>Feature and platform changes from v0.2.0 to v0.3.0</summary>
+{table("bench-v02-v03-changes", "Side-by-side feature, parity, and platform changes between Weavon v0.2.0 and v0.3.0.", [("Area", False), ("Weavon 0.2.0", False), ("Weavon 0.3.0", False)], v02_v03_change_rows)}
+</details>
+</section>
+<section id="compare" aria-labelledby="compare-title">
 <h2 id="compare-title">Weavon {comp["weavonVersion"]}, Carta, ferrodoc, and Pandoc {comp["pandocVersion"]} on {escape(cm["date"])}</h2>
 <!--compare-->
 <details class="fold"><summary>Full table and method</summary>
@@ -2007,10 +2088,9 @@ def bench_lead() -> str:
         klass = "rl" + (f" {flag}" if flag else "") + (" na" if value is None else "")
         scale = 0 if value is None else max(0.008, value / longest)
         shown = "n/a" if value is None else f"{value:,.2f} ms"
-        glider = f'<span class="rl-gw" aria-hidden="true">{site_home.glider()}</span>' if flag == "me" else ""
         lanes.append(
             f'<div class="{klass}" style="--s:{scale:.4f}"><div class="rl-n">{key}<small class="num">{tool["v"]}</small></div>'
-            f'<div class="rl-track"><span class="rl-bar"></span>{glider}</div><div class="rl-val num">{shown}</div></div>'
+            f'<div class="rl-track"><span class="rl-bar"></span></div><div class="rl-val num">{shown}</div></div>'
         )
     metric = "".join(
         f'<button type="button" role="radio" aria-checked="{"true" if k == "time" else "false"}" tabindex="{0 if k == "time" else -1}" data-k="{k}">{k}</button>'
@@ -2152,7 +2232,7 @@ def render_benchmarks(data: dict) -> str:
     spec["body"] = benchmarks_body(data)
     spec["lead"] = bench_lead()
     spec["scripts"] = ["bench.js"]
-    spec["toc"] = {"compare": "Compare tools", "wall-time": "Wall time", "corpus": "Real documents", "memory": "Peak memory", "size": "Binary size", "in-process": "In one process", "release": "Release 0.1.0", "method": "Reproduce"}
+    spec["toc"] = {"v02-vs-v03": "v0.2 vs v0.3", "compare": "Compare tools", "wall-time": "Wall time", "corpus": "Real documents", "memory": "Peak memory", "size": "Binary size", "in-process": "In one process", "pdf-engines": "PDF engines", "release": "Release 0.1.0", "method": "Reproduce"}
     spec["dataset"] = dataset(
         "benchmarks.html",
         f"Weavon {D.WEAVON_VERSION} benchmarks against Pandoc {D.PANDOC_VERSION}",
@@ -2234,6 +2314,8 @@ def render_404() -> str:
         + header("404.html")
         + f'\n<main id="main">\n{main}\n</main>\n'
         + footer()
+        + "\n"
+        + floating_nav("404.html")
         + "\n"
         + palette()
         + "\n</body>\n</html>\n"

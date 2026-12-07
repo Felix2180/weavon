@@ -1,8 +1,9 @@
-// Shared behavior of each Weavon page: light/dark theme toggle, topbar
-// scroll state, the chapter rail, the quick jump palette, sliding-pill
-// segmented controls, copy buttons, comparison chart switchers, and smooth
-// FAQ accordions. Every section renders at full opacity immediately, and no
-// scroll handler reads layout.
+// Shared behavior of each Weavon page: light/dark theme toggle, spring physics,
+// magnetic floating navigation, the chapter rail, the quick jump palette,
+// sliding segmented controls, copy buttons, comparison chart switchers, and
+// smooth FAQ accordions. Every section renders at full opacity immediately.
+
+import { animateBars, initPhysics, popElement } from "./physics.js";
 
 const root = document.documentElement;
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -78,48 +79,7 @@ function setupTheme() {
   });
 }
 
-function setupHeader() {
-  const header = document.querySelector(".topbar");
-  const bar = document.querySelector(".scroll-progress");
-  if (!header && !bar) {
-    return;
-  }
-  let frame = 0;
-  let span = 0;
-  let scrolled = null;
-  const measure = () => {
-    span = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
-  };
-  const update = () => {
-    frame = 0;
-    const sy = window.scrollY;
-    if (header) {
-      const next = sy > 8;
-      if (next !== scrolled) {
-        scrolled = next;
-        header.classList.toggle("is-scrolled", next);
-      }
-    }
-    if (bar) {
-      const ratio = span > 0 ? Math.min(1, Math.max(0, sy / span)) : 0;
-      bar.style.setProperty("--scroll-progress", ratio.toFixed(4));
-    }
-  };
-  const onScroll = () => {
-    if (!frame) {
-      frame = requestAnimationFrame(update);
-    }
-  };
-  const onResize = () => {
-    measure();
-    onScroll();
-  };
-  window.addEventListener("scroll", onScroll, { passive: true });
-  window.addEventListener("resize", onResize, { passive: true });
-  window.addEventListener("load", onResize, { once: true });
-  measure();
-  update();
-}
+// Header scroll state and spring-damped progress bar are driven by physics.js.
 
 function setupChapters() {
   const nav = document.querySelector(".chapter-nav");
@@ -483,6 +443,7 @@ export async function copyText(button, text) {
   const message = done ? "Copied" : "Select the text and copy it";
   if (done) {
     button.dataset.copied = "";
+    popElement(button, 4.0);
   }
   if (label) {
     label.textContent = message;
@@ -554,7 +515,7 @@ function setupCharts() {
     const select = chart.querySelector("[data-compare-case]");
     const field = select.closest(".compare-case");
     const list = chart.querySelector('[role="tablist"]');
-    const show = () => {
+    const show = (animate = false) => {
       const tab = list.querySelector('[aria-selected="true"]');
       const byCase = tab.hasAttribute("data-by-case");
       field.hidden = !byCase;
@@ -562,10 +523,13 @@ function setupCharts() {
       for (const group of panel.querySelectorAll(".compare-group")) {
         group.hidden = byCase && group.dataset.case !== select.value;
       }
+      if (animate) {
+        animateBars(panel);
+      }
     };
-    list.addEventListener("tabchange", show);
-    select.addEventListener("change", show);
-    show();
+    list.addEventListener("tabchange", () => show(true));
+    select.addEventListener("change", () => show(true));
+    show(false);
   }
 }
 
@@ -605,7 +569,6 @@ function setupFaq() {
 // iOS Safari applies :active styles only when a touch listener exists.
 addEventListener("touchstart", () => {}, { passive: true });
 setupTheme();
-setupHeader();
 setupChapters();
 setupPalette();
 setupTabs();
@@ -613,3 +576,4 @@ setupCopy();
 setupCodeBlocks();
 setupCharts();
 setupFaq();
+initPhysics();

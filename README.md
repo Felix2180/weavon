@@ -21,49 +21,52 @@ weavon notes.md -o notes.pdf
 
 <p align="center"><a href="https://weavon.org/"><strong>Website</strong></a> · <a href="https://weavon.org/playground.html">Playground</a> · <a href="https://weavon.org/benchmarks.html">Benchmarks</a> · <a href="https://weavon.org/dashboard.html">Compatibility</a> · <a href="https://weavon.org/install.html">Install</a> · <a href="docs/NATIVE_FEATURES.md">Native features</a> · <a href="docs/INTEGRATIONS.md">Integrations</a> · <a href="https://github.com/weavon/weavon/tree/main/docs">Docs</a></p>
 
-Weavon converts Markdown, HTML, Word, LaTeX, and many other document formats.
-It reads 56 input formats and writes 83 output formats in native mode (52 and
-77 in Pandoc 3.14 compatibility mode). Run it as `pandoc`,
-and your existing scripts and filters work in Pandoc 3.14 compatibility
-mode. Weavon matches 66,073 of 66,119 baseline test units of Pandoc 3.14
-(99.93%), and 65,958 of these units are byte-identical. All 46 remaining units
-(the other 0.07%) are intentional differences where Weavon excludes GPL assets
-or returns a clean result instead of reproducing a Pandoc crash or Haskell
-stack trace. The count leaves out the units that the test harness skips, and
-[Differences from Pandoc](#differences-from-pandoc) breaks down every
-intentional difference. Weavon is an independent project under the MIT or
-Apache 2.0 license.
+Weavon is a fast, single-binary document converter and publishing tool written
+in Rust. It turns Markdown, Word, HTML, LaTeX, PDF, and dozens of other formats
+into each other, and it works as a drop-in replacement for Pandoc 3.14. In
+native mode it reads 56 formats and writes 83 (52 and 77 in Pandoc 3.14
+compatibility mode).
 
-## New in v0.3.0
+Version `v0.3.0` is live today. It matches 66,073 of 66,119 baseline test units
+of Pandoc 3.14 (99.93%, with 65,958 byte-identical and 0 regressions). Every
+one of the remaining 46 units (the other 0.07%) is an intentional difference
+where Weavon leaves out GPL-licensed Pandoc files or returns a clean result
+instead of reproducing an upstream Haskell crash or stack trace. Run the binary
+as `pandoc` (or pass `--compat=pandoc-3.14`) to mirror Pandoc 3.14, or run it
+as `weavon` to unlock native features like a built-in PDF engine with no TeX,
+HTML books, RAG chunking, semantic diff and Word redlines, redaction, mail
+merge, an MCP and HTTP server, exact source spans, bidirectional `1.22` JSON
+filters, and sandboxed WebAssembly filters. Weavon is an independent project
+under the MIT or Apache 2.0 license, and
+[Differences from Pandoc](#differences-from-pandoc) covers every difference in
+detail.
 
-Released 2026-12-06. The [changelog](CHANGELOG.md#030---2026-12-06) gives
-the full list.
+## What changed in v0.3.0 (compared with v0.2.0)
 
-- Compatibility mode now targets Pandoc 3.14. The old value
-  `--compat=pandoc-3.13` still works as an alias of `--compat=pandoc-3.14`.
-  The conformance harness shows 0 regressions.
-- Conversions are faster in Markdown, CommonMark, HTML, LaTeX, Pandoc JSON,
-  syntax highlighting, and DOCX. The stripped macOS ARM64 binary is 8.68 MB,
-  down from 9.26 MB in v0.2.0.
-- The command line is easier to learn. `weavon --help` groups the commands,
-  `weavon help convert` explains one command, and a typing error gets a
-  "did you mean?" suggestion.
-- The embedded PDF engine supports CSS Paged Media, Knuth-Plass line
-  breaking, hyphenation, font collections, watermarks, and Bates numbers.
-  It also runs built-in structural checks for PDF/A-2u and PDF/UA-1
-  compliance.
-- Word output keeps citations and cross-references as live Word fields.
-  CriticMarkup makes a round trip through Markdown.
-- Weavon imports Notion exports (`-f notion`) and Confluence exports
-  (`-f confluence`) and cleans Google Docs HTML (`-f html`). It draws data
-  charts with `x_charts` and fills templates from data with `weavon merge`.
-  See the [native features guide](docs/NATIVE_FEATURES.md) for syntax and
-  examples.
-- `--loss-report` and `weavon audit` show the content that a conversion drops.
-- The C ABI, Python, and Node.js can cancel a conversion. The C ABI and
-  Python can also stop a conversion at a time limit.
-- `cargo install weavon-cli` installs Weavon from crates.io. Static Linux
-  musl binaries are available for Alpine and older Linux systems.
+Version `v0.3.0` (released 2026-12-06) brings Pandoc 3.14 parity, much faster
+conversions, a smaller binary, Rust 1.88 support, and major upgrades to PDF
+typesetting, book publishing, filters, and bindings. The
+[changelog](CHANGELOG.md#030---2026-12-06) lists every item.
+
+| Area | Weavon v0.2.0 | Weavon v0.3.0 |
+| --- | --- | --- |
+| Pandoc target | Pandoc 3.13 (65,891 of 65,937 units, 99.93%) | Pandoc 3.14 (66,073 of 66,119 units, 99.93%, 0 regressions), with `--compat=pandoc-3.13` kept as an alias |
+| Conversion speed vs Pandoc | 15.3x to 49.7x faster across 11 workloads | 23.3x to 104.7x faster across 11 workloads, and 1.37x to 2.70x faster than v0.2.0 |
+| Stripped ARM64 binary | 9.26 MB (9,256,784 B) | 8.68 MB (8,680,800 B), 6.2% smaller using 10 hot and cold split crates |
+| Minimum Rust version | Rust 1.99 | Rust 1.88 for broader source builds |
+| Embedded PDF engine | Croscore fonts, presets, SVG vectors, basic layout | CSS Paged Media, Knuth-Plass line breaking, hyphenation, microtypography, `.ttc` font collections, CID CFF CJK and RTL hardening, PDF merge (`--pdf-prepend`, `--pdf-append`), watermarks, Bates numbers, and built-in PDF/A-2u and PDF/UA-1 checks |
+| PDF reader and redaction | Tagged PDF and basic tables | Layout-aware academic multi-column PDF reader and `weavon redact --verify` |
+| Publishing and workflows | Batch build, watch, diff, chunk, MCP, LSP, HTML books | Persistent `.weavon-cache`, `weavon merge` mail merge, live Word citation fields (`--docx-live-fields`), CriticMarkup round-trips, Notion (`-f notion`), Confluence (`-f confluence`), and Google Docs HTML import, `x_charts`, expanded Mermaid diagrams, `weavon audit` loss reports, and bidirectional preview scroll sync |
+| Filters and source maps | Lua 5.4, JSON 1.23, WebAssembly filters | Bidirectional `1.22` JSON filter support (`--filter-api=1.22`) and exact source spans in `weavon lint` and `weavon lsp` |
+| Bindings and packages | 5 release targets, Python ctypes, Node.js WASM | 7 release targets with static Linux musl, `cargo install weavon-cli` on crates.io, prebuilt C ABI archives with cancel and timeout (`weavon_convert_ex`), Python and Node.js timeouts, and `weavon/ast` |
+
+In short, `v0.3.0` cuts Markdown to HTML time from 62.61 ms down to 23.17 ms
+and DOCX to JSON time from 54.65 ms down to 22.76 ms while shrinking the
+stripped binary by 576 KB. The command line also groups commands cleanly in
+`weavon --help`, explains single commands in `weavon help convert`, and
+suggests the nearest command or option after a typo. See the
+[native features guide](docs/NATIVE_FEATURES.md) for syntax and copy-paste
+examples.
 
 ## Quick install
 

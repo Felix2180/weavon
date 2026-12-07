@@ -1,9 +1,9 @@
 """The markup of the weavon.org homepage.
 
-`build_site.py` calls `home_main()`, `colophon()` and `home_extras()`. Each
+`build_site.py` calls `home_main()`, `colophon()`, and `home_extras()`. Each
 number on the page comes from the receipts in `site_data.py` and
-`site_copy.py`. The page works without JavaScript: the script `home.js`
-only animates and switches what this module renders.
+`site_copy.py`. The page works without JavaScript, and the scripts `app.js`,
+`physics.js`, and `home.js` only animate and switch what this module renders.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import math
 from html import escape
 
 import brand
+import icons
 import site_copy
 import site_data as D
 
@@ -26,7 +27,6 @@ REPLAY_SVG = (
     '<path d="M2.5 8a5.5 5.5 0 1 0 1.7-4"/><path d="M2.5 2.5v3h3"/></svg>'
 )
 LOGO = brand.origami_body("currentColor")
-FACE, PAWS = brand.panda_face_parts()
 
 # The tools in the race, in lane order.
 LANES = [("weavon", "me"), ("ferrodoc", ""), ("carta", ""), ("pandoc", "ref")]
@@ -36,12 +36,15 @@ DEFAULT_CASE = "md-html"
 SHEETS = [("md", "Markdown", "md-html"), ("tex", "LaTeX", "latex-json"), ("docx", "Word document", "docx-json"), ("html", "HTML", "html-json"), ("pdf", "PDF", None)]
 PDF_NOTE = "embedded engine · no TeX"
 
+# Featured workloads for the v0.2 vs v0.3 speed comparison bars on the homepage.
+V03_SPOTLIGHT_SLUGS = ["md-html", "docx-json", "md-html-plain", "html-json", "json-html", "cm-json"]
+
 PREVIEW_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:;"
-SAMPLE_MD = "# Hello, weavon\n\nPandoc **compatible**. Written in *Rust*.\n\n- 52 readers\n- 77 writers\n\n> PDF without TeX."
-# The Pandoc 3.14 HTML output of SAMPLE_MD, checked against the Pandoc 3.14 binary. The preview shows it before the WebAssembly module loads.
+SAMPLE_MD = "# Hello, weavon\n\nPandoc **compatible**. Written in *Rust*.\n\n- 56 native readers\n- 83 native writers\n\n> PDF without TeX."
+# The Pandoc 3.14 HTML output of SAMPLE_MD. The preview shows it before the WebAssembly module loads.
 SAMPLE_HTML = (
     '<h1 id="hello-weavon">Hello, weavon</h1>\n<p>Pandoc <strong>compatible</strong>. Written in <em>Rust</em>.</p>\n'
-    "<ul>\n<li>52 readers</li>\n<li>77 writers</li>\n</ul>\n<blockquote>\n<p>PDF without TeX.</p>\n</blockquote>\n"
+    "<ul>\n<li>56 native readers</li>\n<li>83 native writers</li>\n</ul>\n<blockquote>\n<p>PDF without TeX.</p>\n</blockquote>\n"
 )
 
 
@@ -54,20 +57,25 @@ def fmt(value: float, digits: int) -> str:
     return f"{value:,.{digits}f}"
 
 
+def inline_code(text: str) -> str:
+    parts = text.split("`")
+    return "".join(f"<code>{escape(part)}</code>" if i % 2 else escape(part, quote=False) for i, part in enumerate(parts))
+
+
 # --------------------------------------------------------------------------
 # Receipts
 
 
 def release_cases() -> dict[str, dict]:
-    """The current release against the current Pandoc target, by workload: median ms, peak MiB, and speedup."""
+    """The current release against the current Pandoc target, by workload."""
     return {
-        slug: {"ms": weavon, "rss": w_rss, "pandocMs": pandoc, "pandocRss": p_rss, "x": round(pandoc / weavon, 1)}
-        for slug, (_, weavon, pandoc, w_rss, p_rss) in zip(D.WALL_SLUGS, D.WALL_ROWS)
+        slug: {"label": name, "ms": weavon, "rss": w_rss, "pandocMs": pandoc, "pandocRss": p_rss, "x": round(pandoc / weavon, 1)}
+        for slug, (name, weavon, pandoc, w_rss, p_rss) in zip(D.WALL_SLUGS, D.WALL_ROWS)
     }
 
 
 def bench_data() -> dict:
-    """The race data of the four-tool run: per workload the median ms and peak MiB of each lane, and the Pandoc speedup."""
+    """The race data of the four-tool run."""
     sizes = {key: size for key, _, _, size in D.COMPETITOR_TOOLS}
     versions = {key: version for key, _, version, _ in D.COMPETITOR_TOOLS}
     cases = []
@@ -99,7 +107,7 @@ def preview_style(dark: bool) -> str:
 
 
 def preview_doc(html: str) -> str:
-    """The srcdoc of the preview: a trusted head with the CSP before the converted HTML."""
+    """The srcdoc of the preview with a trusted head and CSP before the converted HTML."""
     style = preview_style(False) + "@media (prefers-color-scheme: dark){" + preview_style(True) + "}"
     return f'<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="{PREVIEW_CSP}"><style>{style}</style>{html}'
 
@@ -201,7 +209,7 @@ def hero(cases: dict[str, dict]) -> str:
 <div class="hw">
 <div class="hero-copy">
 <h1 class="mega" id="h1" aria-label="weavon">{letters}</h1>
-<p class="claim">Drop-in Pandoc {D.PANDOC_VERSION} <span>in {D.BINARY_BYTES["weavon"] / 1e6:.2f} MB of Rust.</span></p>
+<p class="claim">Drop-in Pandoc {D.PANDOC_VERSION} in {D.BINARY_BYTES["weavon"] / 1e6:.2f} MB of Rust. <span>Version {D.WEAVON_VERSION} is live, with built-in PDF and no TeX.</span></p>
 <div class="term inv slab" id="heroTerm">
 <div class="term-head">
 <div class="seg" role="tablist" aria-label="Installer" data-seg="hero">{tab_buttons(hero_tabs, "sh")}</div>
@@ -231,20 +239,72 @@ def hero(cases: dict[str, dict]) -> str:
 
 
 # --------------------------------------------------------------------------
+# Plain-language overview and v0.2 vs v0.3 comparison
+
+
+def v03_section(facts: dict, cases: dict[str, dict]) -> str:
+    """Clear human overview of Weavon, live v0.3.0, and the v0.2 to v0.3 jump."""
+    v02_mb = D.BINARY_BYTES["weavon-0.2.0"] / 1e6
+    v03_mb = D.BINARY_BYTES["weavon"] / 1e6
+    md_v02 = D.V020_WALL_BY_SLUG["md-html"][0]
+    md_v03 = cases["md-html"]["ms"]
+    md_gain = md_v02 / md_v03
+
+    delta_items = [
+        (f'{facts["speed_min"]}x to {facts["speed_max"]}x', f"Faster than Pandoc {D.PANDOC_VERSION}, up from 15.3x to 49.7x in v0.2"),
+        (f"{md_gain:.2f}x faster", f"Markdown to HTML drops from {md_v02:.2f} ms to {md_v03:.2f} ms"),
+        (f"{v03_mb:.2f} MB", f"Stripped ARM64 binary, down 6.2% from {v02_mb:.2f} MB in v0.2"),
+        (f'{facts["units_pct"]}', f'{facts["units_pass"]} of {facts["units_total"]} Pandoc {D.PANDOC_VERSION} units, Rust 1.88 MSRV'),
+    ]
+    deltas = "".join(
+        f'<div class="v03-stat" style="--i:{i}"><dt>{escape(label)}</dt><dd class="num">{escape(val)}</dd></div>'
+        for i, (val, label) in enumerate(delta_items)
+    )
+
+    speed_rows = []
+    for idx, slug in enumerate(V03_SPOTLIGHT_SLUGS):
+        c = cases[slug]
+        v02_ms, _ = D.V020_WALL_BY_SLUG[slug]
+        v03_ms = c["ms"]
+        gain = v02_ms / v03_ms
+        share_v03 = max(0.06, v03_ms / v02_ms)
+        speed_rows.append(
+            f'<li class="v03-bar-row" style="--i:{idx}">'
+            f'<div class="v03-bar-top"><span class="v03-bar-name">{escape(c["label"])}</span>'
+            f'<span class="v03-bar-gain num">{gain:.2f}x faster than v0.2 · {c["x"]:.1f}x vs Pandoc</span></div>'
+            '<div class="v03-bar-tracks">'
+            f'<div class="v03-track-line"><span class="v03-ver num">v0.3</span><span class="v03-track"><span class="v03-fill is-v03" style="--w:{share_v03:.4f}"></span></span><span class="v03-ms num">{fmt(v03_ms, 2)} ms</span></div>'
+            f'<div class="v03-track-line"><span class="v03-ver num">v0.2</span><span class="v03-track"><span class="v03-fill is-v02" style="--w:1"></span></span><span class="v03-ms num">{fmt(v02_ms, 2)} ms</span></div>'
+            "</div></li>"
+        )
+
+    cards = "".join(
+        f'<article class="v03-card" style="--i:{i}">{icons.icon(glyph)}<h3>{escape(title)}</h3><p>{inline_code(body)}</p></article>'
+        for i, (glyph, title, body) in enumerate(D.V03_HIGHLIGHTS)
+    )
+
+    side = '<a class="link" href="./benchmarks.html#v02-vs-v03">Full v0.2 vs v0.3 benchmarks</a>'
+    return f"""<section class="sec v03-sec" id="v03" aria-labelledby="v03-h">
+<div class="hw">
+{sec_head("v03", "v0.3", side)}
+<div class="v03-intro rv">
+<p class="v03-lead">Weavon is a fast single-binary document converter and publishing tool in Rust. Version {D.WEAVON_VERSION} is live, matching {facts["units_pass"]} of {facts["units_total"]} Pandoc {D.PANDOC_VERSION} test units ({facts["units_pct"]}).</p>
+<p class="v03-sub">Every one of the remaining 46 units is an intentional GPL exclusion or an upstream Haskell crash. Native mode adds built-in PDF, HTML books, diff, redaction, RAG chunking, mail merge, MCP, and an HTTP server.</p>
+</div>
+<dl class="v03-stats rv">{deltas}</dl>
+<div class="v03-split rv">
+<div class="v03-bars-box">
+<h3 class="v03-subhead">Speed jump from v0.2.0 to v0.3.0</h3>
+<ul class="v03-bars">{"".join(speed_rows)}</ul>
+</div>
+<div class="v03-cards-grid">{cards}</div>
+</div>
+</div>
+</section>"""
+
+
+# --------------------------------------------------------------------------
 # Bench
-
-
-def glider() -> str:
-    spark = "".join(
-        f'<path d="M{94 + math.cos(k * math.pi / 4) * 7:.1f} {23 + math.sin(k * math.pi / 4) * 7:.1f}'
-        f'L{94 + math.cos(k * math.pi / 4) * 13:.1f} {23 + math.sin(k * math.pi / 4) * 13:.1f}"/>'
-        for k in range(8)
-    )
-    return (
-        '<svg class="glider" viewBox="0 0 96 48" aria-hidden="true"><g class="gl-trail"><path d="M-16 20H16M-6 27H22M-20 34H12"/></g>'
-        '<g class="gl-body"><path class="gl-up" d="M94 23 22 7 42 26Z"/><path class="gl-lo" d="M94 23 42 26 30 40Z"/><path class="gl-fold" d="M94 23 42 26"/>'
-        f'<g class="gl-mark" transform="translate(38.6 11.9) scale(.21)">{LOGO}</g></g><g class="gl-spark">{spark}</g></svg>'
-    )
 
 
 def bench(data: dict) -> str:
@@ -261,10 +321,9 @@ def bench(data: dict) -> str:
         klass = "lane" + (f" {flag}" if flag else "") + (" na" if value is None else " done")
         scale = "0" if value is None else f"{max(0.008, value / longest):.4f}"
         shown = "n/a" if value is None else f"{fmt(value, 2)} ms"
-        extra = glider() if flag == "me" else ""
         lanes.append(
             f'<div class="{klass}"><div class="nm">{key}<small class="num">{tool["v"]}</small></div>'
-            f'<div class="track"><span class="lbar" style="transform:scaleX({scale})"></span>{extra}</div><div class="val num">{shown}</div></div>'
+            f'<div class="track"><span class="lbar" style="transform:scaleX({scale})"></span></div><div class="val num">{shown}</div></div>'
         )
     metric = tab_buttons([("time", "time", {}), ("rss", "rss", {}), ("size", "size", {})], "time", role="radio")
     side = (
@@ -361,6 +420,7 @@ DIORAMA = """<svg class="dio" id="dio" viewBox="0 0 440 440">
 <circle class="d-hair" cx="220" cy="196" r="170" stroke-dasharray="1 5"/>
 <g class="reg"><circle cx="24" cy="24" r="6"/><path d="M12 24h24M24 12v24"/><circle cx="416" cy="24" r="6"/><path d="M404 24h24M416 12v24"/></g>
 <path class="ink-h" d="M16 386H424"/><path class="ink-h" id="dioTicks" d=""/>
+<g class="dio-axis-marks" aria-hidden="true"><path class="ink-h" d="M220 378v16M96 382v8M158 382v8M282 382v8M344 382v8"/><path class="d-k" d="M220 382 224 386 220 390 216 386Z"/></g>
 <g class="vg on" data-s="0"><circle class="d-ht" cx="306" cy="100" r="42"/><path class="d-hair dr" pathLength="1" d="M57.4 167.4A230 230 0 0 1 382.6 167.4M61.6 171.6L53.1 163.1M378.4 171.6L386.9 163.1M220 106V94"/><g id="fan">FAN</g></g>
 <g class="vg" data-s="1"><circle class="d-ht" cx="128" cy="270" r="40"/><path class="d-pg" d="M150 150H272L290 168V306H150Z"/><path class="d-kl" d="M272 150V168H290Z"/><path class="d-ln2" d="M168 178H238M168 192H262M168 206H222"/>
 <g id="imprint"><circle class="d-ln imp" pathLength="1" cx="220" cy="250" r="27"/><path class="d-ln imp imp-eq" pathLength="1" d="M208 244H232M208 256H232"/></g>
@@ -376,7 +436,6 @@ DIORAMA = """<svg class="dio" id="dio" viewBox="0 0 440 440">
 <g id="gearB"><circle class="d-pg gear" cx="294" cy="279" r="19"/><path class="d-ln" d="M294 264v30M279 279h30"/><circle class="d-k" cx="294" cy="279" r="3.5"/></g></g>
 <g class="vg" data-s="4"><circle class="d-hair d-dash" cx="220" cy="196" r="66"/><circle class="d-hair dr" pathLength="1" cx="220" cy="196" r="124"/><g id="spokes">SPOKES</g><g id="packets">PACKETS</g><g id="hubNodes">NODES</g>
 <circle class="d-pg hub" cx="220" cy="196" r="40"/><g class="hub-mark" transform="translate(193.8 169.3) scale(.82)">LOGO</g></g>
-<g transform="translate(180 314.75) scale(.3125)"><g class="np" id="dioPanda">FACEPAWS</g></g>
 </svg>"""
 
 HUB = [(99.7, 160.4, "MCP"), (146.6, 110.8, "LSP"), (220, 92, "WASM"), (293.4, 110.8, "Py"), (340.3, 160.4, "Node")]
@@ -398,28 +457,28 @@ def diorama(pct: str) -> str:
         packets.append('<path class="d-k" d="M0-4.5 4.5 0 0 4.5-4.5 0Z" transform="scale(0)"/>')
     return (
         DIORAMA.replace("FAN", fan).replace("SPOKES", "".join(spokes)).replace("PACKETS", "".join(packets))
-        .replace("NODES", "".join(nodes)).replace("LOGO", LOGO).replace("FACEPAWS", FACE + PAWS).replace("PCT", pct)
+        .replace("NODES", "".join(nodes)).replace("LOGO", LOGO).replace("PCT", pct)
     )
 
 
 def spec(facts: dict, modes: dict) -> str:
     rows = [
-        ("formats", f'{facts["in_total"]} readers · {facts["out_total"]} writers'),
-        ("parity", f'{facts["units_pass"]} / {facts["units_total"]} units'),
-        ("filters", f'{facts["lua_equal"]} / {facts["lua_total"]} Lua 5.4'),
-        ("pdf", "Embedded PDF 1.7 / PDF/UA"),
-        ("surfaces", "MCP · LSP · WASM · Python · Node"),
+        ("formats", "56 native readers · 83 native writers", f'Compat mode mirrors Pandoc {D.PANDOC_VERSION} with {facts["in_total"]} readers and {facts["out_total"]} writers.'),
+        ("parity", f'{facts["units_pass"]} / {facts["units_total"]} units', "All 46 remaining differences are GPL exclusions or upstream Haskell crashes."),
+        ("filters", f'{facts["lua_equal"]} / {facts["lua_total"]} Lua 5.4', "Supports Lua 5.4, bidirectional 1.22 JSON filters, and sandboxed WebAssembly filters."),
+        ("pdf", "CSS Paged Media · Knuth-Plass", "Built-in PDF 1.7 engine with font collections, CJK and RTL support, and PDF/A and PDF/UA checks."),
+        ("surfaces", "Books · Diff · RAG · MCP · HTTP", "Native mode adds HTML books, mail merge, redaction, exact source spans, LSP, and HTTP routes."),
     ]
     srows = "".join(
-        f'<div class="srow"><span class="k">{k}</span><span class="v num">{escape(v)}</span></div>'
-        for k, v in rows
+        f'<div class="srow"><span class="k">{k}</span><span class="v num">{escape(v)}</span><p class="srow-note">{escape(note)}</p></div>'
+        for k, v, note in rows
     )
     lines = "".join(f'<div class="mline"><code>{escape(cmd)}</code><span class="r">{escape(result)}</span></div>' for cmd, result in modes["weavon"])
     mode_seg = tab_buttons([("pandoc", "pandoc", {}), ("weavon", "weavon", {})], "weavon", role="radio")
     return f"""<section class="sec" id="spec" aria-labelledby="spec-h">
 <span id="workflows" class="sr-only" aria-hidden="true"></span><span id="checked" class="sr-only" aria-hidden="true"></span>
 <div class="hw">
-{sec_head("spec", "spec")}
+{sec_head("spec", "spec", '<a class="link" href="./dashboard.html">Full compatibility report</a>')}
 <div class="spec-grid">
 <div class="spec-art" aria-hidden="true">{diorama(facts["units_pct"])}</div>
 <div>
@@ -435,7 +494,7 @@ def spec(facts: dict, modes: dict) -> str:
 
 
 # --------------------------------------------------------------------------
-# Install, FAQ, colophon
+# Install, colophon, and extras
 
 
 def install() -> str:
@@ -455,32 +514,44 @@ def home_main(facts: dict) -> str:
     cases = release_cases()
     md = cases[DEFAULT_CASE]
     modes = {
-        "pandoc": [["$ pandoc in.md -o out.html", f"{fmt(md['pandocMs'], 2)} ms · {md['pandocRss']:.1f} MiB"], ["$ pandoc in.md -o out.pdf", "needs a TeX engine"]],
-        "weavon": [["$ weavon in.md -o out.html", f"{fmt(md['ms'], 2)} ms · {md['rss']:.1f} MiB · same bytes"], ["$ weavon in.md -o out.pdf", PDF_NOTE]],
+        "pandoc": [
+            ["$ pandoc in.md -o out.html", f"{fmt(md['pandocMs'], 2)} ms · {md['pandocRss']:.1f} MiB"],
+            ["$ pandoc in.md -o out.pdf", "needs a TeX engine"],
+        ],
+        "weavon": [
+            ["$ weavon in.md -o out.html", f"{fmt(md['ms'], 2)} ms · {md['rss']:.1f} MiB · same bytes"],
+            ["$ weavon in.md -o out.pdf", PDF_NOTE],
+        ],
     }
-    return "\n".join([hero(cases), bench(bench_data()), try_section(), spec(facts, modes), install()])
+    return "\n".join([hero(cases), v03_section(facts, cases), bench(bench_data()), try_section(), spec(facts, modes), install()])
 
 
 def colophon() -> str:
-    """The lead of the homepage footer: the outline wordmark and the panda on the rule."""
-    clip = brand.RULE_Y
+    """The lead of the homepage footer with the outline wordmark and clean typographic edition bar."""
     return f"""<div class="hw colo-top">
 <div class="outline" id="outline" aria-hidden="true">weavon</div>
 <div class="colo-rule" id="coloGrid">
-<svg class="pk" id="peek" viewBox="0 0 256 256" role="button" tabindex="0" aria-label="Say hi to the panda">
-<defs><clipPath id="peekClip"><rect x="-200" y="-300" width="656" height="{300 + clip}"/></clipPath></defs>
-<g clip-path="url(#peekClip)"><g class="pk-rise"><g class="pk-hop"><g class="pk-tilt"><g class="np" id="peekPanda">{FACE}</g></g></g></g></g>
-<g class="np">{PAWS}</g>
-</svg>
+<div class="colo-meta num"><span>v{D.WEAVON_VERSION}</span><span>Pandoc {D.PANDOC_VERSION} parity</span><span>{D.BINARY_BYTES["weavon"] / 1e6:.2f} MB Rust</span><span>MIT or Apache-2.0</span></div>
 </div>
 </div>"""
 
 
+HOME_DOCK_ITEMS = [
+    ("hero", "weavon", "home"),
+    ("v03", "v0.3", "sparkle"),
+    ("bench", "bench", "gauge"),
+    ("try", "try", "terminal"),
+    ("spec", "spec", "equal-ok"),
+    ("install", "install", "package"),
+]
+
+
 def home_extras() -> str:
-    """The section dock and the shared SVG patterns. `build_site.py` adds the shared quick jump dialog."""
+    """The magnetic hover-expand section dock and shared SVG patterns."""
     dock = "".join(
-        f'<a href="#{slug}" data-sec="{slug}" aria-label="{label}"{" class=on" if i == 0 else ""}><b aria-hidden="true">0{i}</b><span class="lbl">{label}</span></a>'
-        for i, (slug, label) in enumerate([("hero", "weavon"), ("bench", "bench"), ("try", "try"), ("spec", "spec"), ("install", "install")])
+        f'<a href="#{slug}" data-sec="{slug}" aria-label="{label}"{" class=on" if i == 0 else ""}>'
+        f'{icons.icon(glyph, "icon dock-ico")}<span class="lbl">{label}</span></a>'
+        for i, (slug, label, glyph) in enumerate(HOME_DOCK_ITEMS)
     )
-    return f"""<nav class="sec-dock at-hero" id="secDock" aria-label="Sections"><span class="knob" aria-hidden="true"></span>{dock}</nav>
+    return f"""<nav class="float-dock sec-dock at-hero" id="secDock" aria-label="Sections"><span class="dock-knob knob" aria-hidden="true"></span>{dock}</nav>
 <svg class="defs" aria-hidden="true" focusable="false"><defs><pattern id="ht-i2" width="7" height="7" patternUnits="userSpaceOnUse"><circle class="ht-dot" cx="3.5" cy="3.5" r="1"/></pattern></defs></svg>"""

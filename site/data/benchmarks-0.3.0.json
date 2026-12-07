@@ -118,6 +118,136 @@
       }
     ]
   },
+  "v02VsV03": {
+    "binarySize": {
+      "v020Bytes": 9256784,
+      "v030Bytes": 8680800,
+      "deltaBytes": 575984
+    },
+    "rows": [
+      {
+        "slug": "cm-json",
+        "name": "CommonMark to JSON",
+        "v020Ms": 28.51,
+        "v020RssMiB": 27.1,
+        "v030Ms": 17.89,
+        "v030RssMiB": 22.8,
+        "pandoc314Ms": 662.56,
+        "speedupVsV020": 1.59,
+        "speedupVsPandoc": 37.0
+      },
+      {
+        "slug": "html-json",
+        "name": "HTML to JSON",
+        "v020Ms": 19.53,
+        "v020RssMiB": 20.0,
+        "v030Ms": 10.53,
+        "v030RssMiB": 18.8,
+        "pandoc314Ms": 747.39,
+        "speedupVsV020": 1.85,
+        "speedupVsPandoc": 71.0
+      },
+      {
+        "slug": "json-json",
+        "name": "JSON to JSON",
+        "v020Ms": 7.87,
+        "v020RssMiB": 9.3,
+        "v030Ms": 5.15,
+        "v030RssMiB": 5.0,
+        "pandoc314Ms": 120.22,
+        "speedupVsV020": 1.53,
+        "speedupVsPandoc": 23.3
+      },
+      {
+        "slug": "json-html",
+        "name": "JSON to HTML",
+        "v020Ms": 13.95,
+        "v020RssMiB": 11.1,
+        "v030Ms": 7.87,
+        "v030RssMiB": 9.3,
+        "pandoc314Ms": 253.35,
+        "speedupVsV020": 1.77,
+        "speedupVsPandoc": 32.2
+      },
+      {
+        "slug": "json-html-plain",
+        "name": "JSON to HTML, no highlighting",
+        "v020Ms": 9.52,
+        "v020RssMiB": 10.2,
+        "v030Ms": 6.93,
+        "v030RssMiB": 8.4,
+        "pandoc314Ms": 205.69,
+        "speedupVsV020": 1.37,
+        "speedupVsPandoc": 29.7
+      },
+      {
+        "slug": "json-latex",
+        "name": "JSON to LaTeX",
+        "v020Ms": 14.41,
+        "v020RssMiB": 10.7,
+        "v030Ms": 8.32,
+        "v030RssMiB": 9.1,
+        "pandoc314Ms": 234.11,
+        "speedupVsV020": 1.73,
+        "speedupVsPandoc": 28.1
+      },
+      {
+        "slug": "json-latex-plain",
+        "name": "JSON to LaTeX, no highlighting",
+        "v020Ms": 9.89,
+        "v020RssMiB": 9.9,
+        "v030Ms": 7.19,
+        "v030RssMiB": 8.2,
+        "pandoc314Ms": 193.66,
+        "speedupVsV020": 1.38,
+        "speedupVsPandoc": 26.9
+      },
+      {
+        "slug": "md-html",
+        "name": "Markdown to HTML",
+        "v020Ms": 62.61,
+        "v020RssMiB": 29.3,
+        "v030Ms": 23.17,
+        "v030RssMiB": 29.4,
+        "pandoc314Ms": 2421.9,
+        "speedupVsV020": 2.7,
+        "speedupVsPandoc": 104.5
+      },
+      {
+        "slug": "md-html-plain",
+        "name": "Markdown to HTML, no highlighting",
+        "v020Ms": 44.82,
+        "v020RssMiB": 28.2,
+        "v030Ms": 21.29,
+        "v030RssMiB": 28.3,
+        "pandoc314Ms": 2229.93,
+        "speedupVsV020": 2.11,
+        "speedupVsPandoc": 104.7
+      },
+      {
+        "slug": "latex-json",
+        "name": "LaTeX to JSON",
+        "v020Ms": 26.06,
+        "v020RssMiB": 27.3,
+        "v030Ms": 17.26,
+        "v030RssMiB": 21.9,
+        "pandoc314Ms": 584.84,
+        "speedupVsV020": 1.51,
+        "speedupVsPandoc": 33.9
+      },
+      {
+        "slug": "docx-json",
+        "name": "DOCX (106 KB) to JSON",
+        "v020Ms": 54.65,
+        "v020RssMiB": 35.9,
+        "v030Ms": 22.76,
+        "v030RssMiB": 22.9,
+        "pandoc314Ms": 1833.91,
+        "speedupVsV020": 2.4,
+        "speedupVsPandoc": 80.6
+      }
+    ]
+  },
   "v010Comparison": {
     "cm-json": {
       "medianMs": 49.37,

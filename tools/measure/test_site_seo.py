@@ -158,29 +158,6 @@ FOOTER = [
     (IDEAS, "Ideas"),
     (ISSUES, "Issues"),
     (f"{REPO}/blob/main/docs/INTEGRATIONS.md", "Integrations"),
-    ("./pandoc-rust.html", "Pandoc in Rust"),
-    ("./weavon-vs-carta.html", "Weavon vs Carta"),
-    ("./weavon-vs-ferrodoc.html", "Weavon vs ferrodoc"),
-    ("./docx-to-markdown.html", "DOCX to Markdown"),
-    ("./pdf-to-markdown-rust.html", "PDF to Markdown"),
-    ("./markitdown-alternative.html", "MarkItDown alternative"),
-    ("./weavon-mcp.html", "Weavon MCP"),
-    ("./weavon-lsp.html", "Weavon LSP"),
-    ("./pandoc-replacement.html", "Migration guide"),
-    ("./faster-pandoc.html", "Performance deep dive"),
-    ("./better-pandoc.html", "Native workflows"),
-    ("./pandoc-vs-weavon.html", "Compare tools"),
-    ("./best-pandoc-alternative.html", "Alternatives"),
-    ("./markdown-to-pdf-without-latex.html", "PDF without LaTeX"),
-    ("./embedded-pdf.html", "Embedded PDF"),
-    ("./llm-rag-pipeline.html", "LLM and RAG"),
-    ("./pandoc-lua-filters-rust.html", "Lua filters"),
-    ("./docx-diff-tracked-changes.html", "Word DOCX diff"),
-    ("./pandoc-server-rust.html", "HTTP server"),
-    ("./pandoc-wasm-browser.html", "Browser WebAssembly"),
-    ("./pandoc-python-node-bindings.html", "Python and Node"),
-    ("./llms.txt", "LLMs.txt"),
-    ("./feed.xml", "Atom feed"),
 ]
 
 HEADER_NAV = [
@@ -1221,18 +1198,34 @@ class SiteSeoTests(unittest.TestCase):
             self.assertNotIn("sitting", alt, name)
 
     def test_panda_illustrations_are_lazy_and_clean(self) -> None:
-        """No page loads raster panda PNGs. The homepage draws two live SVG panda faces."""
-        index_raw = (SITE / "index.html").read_text(encoding="utf-8")
-        self.assertEqual(re.findall(r'<g class="np" id="([a-zA-Z]+)"', index_raw), ["dioPanda", "peekPanda"])
-        hero = re.search(r'<section class="splash" id="hero".*?</section>', index_raw, re.DOTALL).group(0)
-        self.assertNotIn('class="np', hero, "no panda sits on the hero deck")
-        home_css = (SITE / "home.css").read_text(encoding="utf-8")
-        self.assertEqual(re.findall(r"--np-(face|ink):\s*(#[0-9a-f]{6})", home_css), [("face", "#fafafa"), ("ink", "#0b0b0b")], "the panda keeps true colors in both themes")
-        dark = re.search(r':root\[data-theme="dark"\]\s*\{([^}]*)\}', home_css).group(1)
-        self.assertIn("--rim0: #fafafa", dark, "a light rim outlines the panda on dark paper")
+        """No page or asset contains the removed peeking panda or paper-plane graphics."""
+        removed = ("dioPanda", "peekPanda", "colo-panda", "np-paw", "class=\"glider", "gl-trail", "gl-spark", "id=\"peek\"")
         for page in [*EXPECTED_PAGES, "404.html"]:
             raw = (SITE / page).read_text(encoding="utf-8")
             self.assertEqual(re.findall(r"panda-([a-z0-9]+)\.png", raw), [], f"{page} uses no raster panda")
+            for needle in removed:
+                self.assertNotIn(needle, raw, f"{page} still contains removed graphic {needle}")
+        for asset_name in ("styles.css", "home.css", "app.js", "home.js", "bench.js", "physics.js"):
+            text = (SITE / asset_name).read_text(encoding="utf-8")
+            for needle in ("dioPanda", "peekPanda", "colo-panda", "np-paw", ".glider", "gl-trail", "gl-spark"):
+                self.assertNotIn(needle, text, f"{asset_name} still contains removed graphic {needle}")
+
+    def test_full_site_physics_and_floating_nav(self) -> None:
+        """Every HTML page loads the spring physics engine and magnetic floating nav bar."""
+        physics_src = (SITE / "physics.js").read_text(encoding="utf-8")
+        self.assertIn("prefers-reduced-motion: reduce", physics_src)
+        self.assertIn("export function initPhysics", physics_src)
+        self.assertIn("./physics.js", (SITE / "app.js").read_text(encoding="utf-8"))
+        for page in [*EXPECTED_PAGES, "404.html"]:
+            raw = (SITE / page).read_text(encoding="utf-8")
+            with self.subTest(page=page):
+                self.assertIn('href="./physics.js"', raw)
+                self.assertIn('src="./app.js"', raw)
+                self.assertIn('class="float-dock', raw)
+        bench = load(f"data/benchmarks-{load('data/latest.json')['weavonVersion']}.json")
+        _, bpage = parse("benchmarks.html")
+        self.assertEqual(len(bpage.tables["bench-v02-v03"]), len(bench["v02VsV03"]["rows"]))
+        self.assertGreaterEqual(len(bpage.tables["bench-v02-v03-changes"]), 8)
 
     def test_parity_rings(self) -> None:
         latest = load("data/latest.json")
@@ -1282,9 +1275,9 @@ class SiteSeoTests(unittest.TestCase):
     def test_homepage_structure_and_race_data(self) -> None:
         raw = (SITE / "index.html").read_text(encoding="utf-8")
         self.assertEqual(raw.count('class="chapter-nav"'), 0, "homepage uses one single fixed header with no duplicate chapter nav")
-        for widget in ('id="hero"', 'id="bench"', 'id="try"', 'id="spec"', 'id="install"', 'id="wb-input"', 'id="wb-preview"', 'id="secDock"', 'id="peek"', 'id="palBtn"'):
+        for widget in ('id="hero"', 'id="v03"', 'id="bench"', 'id="try"', 'id="spec"', 'id="install"', 'id="wb-input"', 'id="wb-preview"', 'id="secDock"', 'id="palBtn"'):
             self.assertEqual(raw.count(widget), 1, widget)
-        self.assertEqual(re.findall(r'<a href="#([a-z]+)" data-sec=', raw), ["hero", "bench", "try", "spec", "install"])
+        self.assertEqual(re.findall(r'<a href="#([a-z0-9]+)" data-sec=', raw), ["hero", "v03", "bench", "try", "spec", "install"])
         self.assertIn("Pandoc 3.14", raw)
         self.assertNotIn("100% drop-in", raw.lower())
         race = json.loads(html.unescape(re.search(r'data-bench="([^"]*)"', raw).group(1)))
@@ -1308,10 +1301,12 @@ class SiteSeoTests(unittest.TestCase):
 
     def test_no_raw_seo_clutter_and_clean_footer(self) -> None:
         raw_keywords = ("Better Pandoc", "Faster Pandoc", "Best Pandoc alternative", "Pandoc replacement")
+        guide_hrefs = {f"./{name}" for name in GUIDE_PAGES}
         for page in [*EXPECTED_PAGES, "404.html"]:
             raw, parsed = parse(page)
-            self.assertEqual(raw.count('class="footer-more fold"'), 1, page)
-            for _, label in parsed.footer_links:
+            self.assertEqual(raw.count("footer-more"), 0, f"{page} footer must not include SEO guide drawer")
+            for href, label in parsed.footer_links:
+                self.assertNotIn(href, guide_hrefs, f"{page} footer must not list SEO landing page {href}")
                 for kw in raw_keywords:
                     self.assertNotEqual(label.lower(), kw.lower(), f"{page} footer: {label}")
             for _, label, _ in parsed.nav_links:

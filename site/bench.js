@@ -51,7 +51,7 @@ if (band) {
     const digits = state.mode === "time" ? 2 : state.mode === "size" ? 2 : 1;
     lanes.forEach((lane, i) => {
       lane.classList.toggle("na", v[i] === null);
-      lane.classList.remove("done", "landed");
+      lane.classList.remove("done");
       if (animate && !reduce) {
         lane.style.setProperty("--dur", "0s");
         lane.style.setProperty("--s", "0");
@@ -73,9 +73,6 @@ if (band) {
           }
           vals[i].textContent = value === null ? "n/a" : `${fmt(value, digits)}${UNIT[state.mode]}`;
           lane.classList.add("done");
-          if (i === 0) {
-            lane.classList.add("landed");
-          }
         }, dur * 1000));
       });
       label.textContent = LABEL[state.mode];

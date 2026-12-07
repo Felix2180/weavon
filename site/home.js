@@ -1,6 +1,6 @@
 // Homepage behavior: demand-driven spring deck, GPU-composited benchmark race,
-// live WebAssembly converter, spec diorama, installers, footer panda, section
-// dock, and quick jump. Zero always-on idle loops, zero per-scroll layout reads.
+// live WebAssembly converter, spec diorama, installers, section scroll spy,
+// and quick jump. Zero always-on idle loops, zero per-scroll layout reads.
 
 import { addCommands, copyText, paletteOpen, selectTab } from "./app.js";
 
@@ -75,118 +75,6 @@ function frameLoop(now) {
   if (keep) {
     rafId = requestAnimationFrame(frameLoop);
   }
-}
-
-/* ---------- normal panda face: eye glints follow target, ears wiggle ---------- */
-const pointer = { x: innerWidth * 0.72, y: innerHeight * 0.36 };
-const PANDAS = [];
-function Panda(g, options = {}) {
-  const glints = $$(".np-glint", g);
-  const ears = $$(".np-ear-g", g).map((el) => ({ el, side: el.dataset.ear === "l" ? -1 : 1, px: el.dataset.px, py: el.dataset.py, s: S(0, 260, 12) }));
-  const springs = [];
-  const p = {
-    g,
-    gx: S(0, 170, 18),
-    gy: S(0, 170, 18),
-    max: options.max || 5,
-    vis: false,
-    cx: 0,
-    cy: 0,
-    delta: options.delta || null,
-    lastShift: "",
-  };
-  springs.push(p.gx, p.gy, ...ears.map((e) => e.s));
-  p.measure = () => {
-    const r = g.getBoundingClientRect();
-    p.cx = r.left + r.width / 2;
-    p.cy = r.top + r.height * 0.55 + scrollY;
-  };
-  p.blink = () => {
-    g.classList.add("blink");
-    setTimeout(() => g.classList.remove("blink"), 120);
-  };
-  p.happy = (ms) => {
-    g.classList.add("happy");
-    clearTimeout(p.ht);
-    p.ht = setTimeout(() => g.classList.remove("happy"), ms || 560);
-  };
-  p.flick = (a) => {
-    ears.forEach((ear) => { ear.s.v += ear.side * a * 25; });
-    wake();
-  };
-  p.perkSide = (left, right) => {
-    let changed = false;
-    ears.forEach((ear) => {
-      const next = (ear.side < 0 ? left : right) ? ear.side * 9 : 0;
-      if (ear.s.t !== next) {
-        ear.s.t = next;
-        changed = true;
-      }
-    });
-    if (changed) {
-      wake();
-    }
-  };
-  p.render = () => {
-    const shift = `translate(${p.gx.x.toFixed(2)} ${p.gy.x.toFixed(2)})`;
-    if (shift !== p.lastShift) {
-      p.lastShift = shift;
-      glints.forEach((c) => c.setAttribute("transform", shift));
-    }
-    for (const ear of ears) {
-      const rot = ear.s.x.toFixed(2);
-      if (rot !== ear.lastRot) {
-        ear.lastRot = rot;
-        ear.el.setAttribute("transform", `rotate(${rot} ${ear.px} ${ear.py})`);
-      }
-    }
-  };
-  p.update = (dt) => {
-    if (!p.vis) {
-      return false;
-    }
-    const [dx, dy] = p.delta ? p.delta() : [pointer.x - p.cx, pointer.y - (p.cy - scrollY)];
-    const d = Math.hypot(dx, dy) || 1;
-    const m = Math.min(1, d / 140) * p.max;
-    p.gx.t = (dx / d) * m;
-    p.gy.t = (dy / d) * m;
-    const extraLive = options.extra ? options.extra(dt, dx, dy) : false;
-    const active = stepAll(springs, dt) || extraLive;
-    p.render();
-    return active;
-  };
-  p.render();
-  PANDAS.push(p);
-  return p;
-}
-onFrame((dt) => {
-  let active = false;
-  for (const p of PANDAS) {
-    if (p.update(dt)) {
-      active = true;
-    }
-  }
-  return active;
-});
-addEventListener("pointermove", (e) => {
-  pointer.x = e.clientX;
-  pointer.y = e.clientY;
-  for (const p of PANDAS) {
-    if (p.vis && !p.delta) {
-      wake();
-      break;
-    }
-  }
-}, { passive: true });
-if (!reduce) {
-  (function blinker() {
-    PANDAS.forEach((p) => {
-      if (p.vis && Math.random() < 0.5) {
-        setTimeout(p.blink, Math.random() * 700);
-      }
-    });
-    setTimeout(blinker, 2600 + Math.random() * 2200);
-  })();
 }
 
 /* ---------- copy buttons ---------- */
@@ -698,9 +586,6 @@ const lanes = $$(".lane", lanesEl);
 const laneBars = lanes.map((lane) => $(".lbar", lane));
 const laneVals = lanes.map((lane) => $(".val", lane));
 const track0 = $(".track", lanes[0]);
-const glider = $(".glider", lanesEl);
-const glBody = $(".gl-body", glider);
-const glSpark = $(".gl-spark", glider);
 const bench = { mode: "time", w: Number($('[aria-checked="true"]', wl).dataset.i), run: 0, seen: false, racing: false, trackW: 0 };
 const UNIT = { time: " ms", rss: " MiB", size: " MB" };
 const LABEL = { time: "faster than pandoc", rss: "less memory than pandoc", size: "smaller than pandoc" };
@@ -721,29 +606,6 @@ function values() {
   }
   const k = bench.mode === "time" ? 0 : 1;
   return BENCH.cases[bench.w].r.map((cell) => (cell ? cell[k] : null));
-}
-let lastGliderFrac = 0;
-function placeGlider(frac) {
-  lastGliderFrac = frac;
-  const px = (bench.trackW || track0.clientWidth) * frac;
-  glider.style.transform = `translate3d(${px.toFixed(1)}px,0,0)`;
-}
-function landGlider() {
-  glider.classList.remove("go");
-  if (reduce) {
-    return;
-  }
-  glSpark.animate([{ transform: "scale(.3)" }, { transform: "scale(1.2)", offset: 0.5 }, { transform: "scale(1.7)", strokeWidth: "0px" }], { duration: 480, easing: "cubic-bezier(.22,1,.36,1)" });
-  glBody.animate([
-    { transform: "none" },
-    { transform: "translate(3px,-7px) rotate(-9deg)", offset: 0.3 },
-    { transform: "translate(-1px,2px) rotate(3deg)", offset: 0.6 },
-    { transform: "none" },
-  ], { duration: 640, easing: "cubic-bezier(.3,.7,.4,1)" }).onfinish = () => {
-    if (bench.racing) {
-      glider.classList.add("idle");
-    }
-  };
 }
 
 /* hover measurement ruler with cached track bounds */
@@ -804,15 +666,13 @@ function runRace(instant) {
   const dec = bench.mode === "rss" ? 1 : 2;
   const target = ratio(bench.w, bench.mode);
   roLbl.textContent = LABEL[bench.mode];
-  const plan = vals.map((v) => (v == null ? null : { v, frac: v / max, dur: bench.mode === "time" ? Math.max(120, (v / max) * 1450) : 900 }));
-  glider.classList.remove("go", "idle");
+  const plan = vals.map((v) => (v == null ? null : { v, frac: v / max, dur: bench.mode === "time" ? Math.max(110, (v / max) * 1100) : 700 }));
   lanes.forEach((lane, i) => {
     lane.classList.remove("done");
     lane.classList.toggle("na", plan[i] == null);
     laneBars[i].style.transform = "scaleX(0)";
     laneVals[i].textContent = plan[i] == null ? "n/a" : `0${unit}`;
   });
-  placeGlider(0);
   if (reduce || instant) {
     lanes.forEach((lane, i) => {
       if (!plan[i]) {
@@ -822,14 +682,11 @@ function runRace(instant) {
       laneVals[i].textContent = fmt(plan[i].v, dec) + unit;
       lane.classList.add("done");
     });
-    placeGlider(plan[0].frac);
     ro.textContent = `${fmt(target, 1)}×`;
     return;
   }
-  glider.classList.add("go");
   bench.racing = true;
   const t0 = performance.now();
-  let landed = false;
   function frame(now) {
     if (token !== bench.run) {
       return;
@@ -846,26 +703,18 @@ function runRace(instant) {
       const s = raw === 0 ? 0 : Math.max(0.006, p.frac * k);
       laneBars[i].style.transform = `scaleX(${s.toFixed(4)})`;
       laneVals[i].textContent = fmt(p.v * k, dec) + unit;
-      if (i === 0) {
-        placeGlider(p.frac * k);
-      }
       if (raw < 1) {
         live = true;
       } else {
         lane.classList.add("done");
       }
     });
-    if (!landed && lanes[0].classList.contains("done")) {
-      landed = true;
-      landGlider();
-    }
-    const rk = easeOut(Math.min(1, elapsed / 800));
+    const rk = easeOut(Math.min(1, elapsed / 680));
     ro.textContent = `${fmt(1 + (target - 1) * rk, 1)}×`;
     if (live || rk < 1) {
       requestAnimationFrame(frame);
     } else {
       bench.racing = false;
-      glider.classList.remove("idle");
     }
   }
   requestAnimationFrame(frame);
@@ -1121,16 +970,7 @@ function placeBrace(el, a) {
   el.setAttribute("transform", `translate(${p[0].toFixed(1)} ${p[1].toFixed(1)}) scale(${(0.78 + 0.15 * (p[2] + 1)).toFixed(3)})`);
   return p;
 }
-const LOOK = [[220, 162], [220, 236], null, [220, 186], [220, 196]];
 let stage = -1;
-let braceAt = [220, 190];
-const dioPanda = Panda($("#dioPanda"), {
-  max: 5,
-  delta() {
-    const target = LOOK[Math.max(0, stage)] || braceAt;
-    return [target[0] - 220, target[1] - 355];
-  },
-});
 function drawScene(v) {
   const s = clamp(Math.floor(v), 0, 4);
   const t = clamp(v - s, 0, 1);
@@ -1139,8 +979,6 @@ function drawScene(v) {
     stage = s;
     scenes.forEach((g) => g.classList.toggle("on", Number(g.dataset.s) === s));
     srows.forEach((r, i) => r.classList.toggle("on", i === s));
-    dioPanda.blink();
-    dioPanda.flick(8);
   }
   if (s === 0) {
     CARDS.forEach((g, i) => g.setAttribute("transform", `rotate(${((i - 2) * (9 + 12 * e)).toFixed(2)} 220 330)`));
@@ -1153,9 +991,8 @@ function drawScene(v) {
     pct.setAttribute("transform", `translate(0 ${((1 - ink) * 8).toFixed(1)})`);
   } else if (s === 2) {
     const a = t * Math.PI * 2 + 0.6;
-    const left = placeBrace(braceL, a);
-    const right = placeBrace(braceR, a + Math.PI);
-    braceAt = left[2] > 0 ? left : right;
+    placeBrace(braceL, a);
+    placeBrace(braceR, a + Math.PI);
   } else if (s === 3) {
     pressPage.setAttribute("transform", `translate(0 ${((1 - e) * 160).toFixed(1)})`);
     gearA.setAttribute("transform", `rotate(${(t * 540).toFixed(1)} 146 279)`);
@@ -1196,7 +1033,6 @@ onFrame((dt) => {
 new IntersectionObserver((entries) => {
   for (const e of entries) {
     dioVisible = e.isIntersecting;
-    dioPanda.vis = dioVisible;
     if (dioVisible) {
       wake();
     }
@@ -1228,67 +1064,13 @@ const revealer = new IntersectionObserver((entries) => {
 }, { rootMargin: "0px 0px -6% 0px" });
 reveals.forEach((el) => revealer.observe(el));
 
-/* ---------- panda on the footer rule ---------- */
-const peek = $("#peek");
-const peekTilt = $(".pk-tilt", peek);
-const peekHop = $(".pk-hop", peek);
-const peekRot = S(0, 130, 14);
-let lastPeekRot = "";
-const peekPanda = Panda($("#peekPanda"), {
-  max: 5.5,
-  extra(dt, dx, dy) {
-    const close = Math.hypot(dx, dy) < 320;
-    peekRot.t = clamp(dx / 28, -11, 11) * (close ? 1 : 0.4);
-    peekPanda.perkSide(close && dx < 70, close && dx > -70);
-    const active = stepAll([peekRot], dt);
-    const r = peekRot.x.toFixed(2);
-    if (r !== lastPeekRot) {
-      lastPeekRot = r;
-      peekTilt.setAttribute("transform", `rotate(${r} 128 228)`);
-    }
-    return active;
-  },
-});
-new IntersectionObserver((entries) => {
-  for (const e of entries) {
-    peekPanda.vis = e.isIntersecting;
-    if (peekPanda.vis) {
-      peekPanda.measure();
-      wake();
-    }
-  }
-}).observe(peek);
-function peekBounce() {
-  peekPanda.happy(700);
-  peekPanda.flick(10);
-  if (reduce) {
-    return;
-  }
-  peekHop.animate([
-    { transform: "none" },
-    { transform: "translateY(8px) scale(1.08, .9)", offset: 0.15 },
-    { transform: "translateY(-48px) scale(.95, 1.06)", offset: 0.45 },
-    { transform: "translateY(4px) scale(1.04, .96)", offset: 0.75 },
-    { transform: "none" },
-  ], { duration: 600, easing: "cubic-bezier(.3,.7,.4,1)" });
-}
-peek.addEventListener("click", peekBounce);
-peek.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" || e.key === " ") {
-    e.preventDefault();
-    peekBounce();
-  }
-});
-copyHooks.push(peekBounce);
-
 /* ---------- scroll choreography (pure cached arithmetic, ZERO layout reads) ---------- */
 const topbar = $(".topbar");
 const bands = $$(".slab").filter((b) => !b.closest(".hero-copy") && b.id !== "modes");
 const outline = $("#outline");
 const dock = $("#secDock");
 const dockLinks = $$("a", dock);
-const knob = $(".knob", dock);
-const sections = ["hero", "bench", "try", "spec", "install"].map((id) => document.getElementById(id));
+const sections = ["hero", "v03", "bench", "try", "spec", "install"].map((id) => document.getElementById(id));
 let activeSection = "";
 let topInv = null;
 let dockInv = null;
@@ -1309,17 +1091,8 @@ function measureLayout() {
   L.rowsH = Math.max(1, rr.height);
   L.outlineTop = outline.getBoundingClientRect().top + sy;
   bench.trackW = track0.clientWidth;
-  peekPanda.measure();
 }
 
-function placeKnob() {
-  const on = $("a.on", dock);
-  if (!on) {
-    return;
-  }
-  knob.style.width = `${on.offsetWidth}px`;
-  knob.style.transform = `translate3d(${on.offsetLeft - 4}px,0,0)`;
-}
 function setActive(id) {
   if (id === activeSection) {
     return;
@@ -1327,13 +1100,7 @@ function setActive(id) {
   activeSection = id;
   dockLinks.forEach((a) => a.classList.toggle("on", a.dataset.sec === id));
   dock.classList.toggle("at-hero", id === "hero");
-  requestAnimationFrame(placeKnob);
 }
-dock.addEventListener("transitionend", (e) => {
-  if (e.propertyName === "max-width") {
-    placeKnob();
-  }
-});
 
 const overBand = (docY) => L.bands.some(([top, bot]) => top <= docY && bot >= docY);
 
@@ -1401,11 +1168,7 @@ let resizeTimer = 0;
 function relayout() {
   layoutDeck();
   measureLayout();
-  if (!bench.racing) {
-    placeGlider(lastGliderFrac);
-  }
   onScroll();
-  placeKnob();
 }
 addEventListener("resize", () => {
   clearTimeout(resizeTimer);
@@ -1426,10 +1189,11 @@ $$(".srow", rowsEl).forEach((row, i, rows) => row.addEventListener("click", () =
 /* ---------- quick jump: the shared palette in app.js plus the homepage commands ---------- */
 const go = (id) => document.getElementById(id)?.scrollIntoView({ behavior: reduce ? "auto" : "smooth" });
 addCommands([
-  { t: "bench", k: "1", f: () => go("bench") },
-  { t: "try", k: "2", f: () => go("try") },
-  { t: "spec", k: "3", f: () => go("spec") },
-  { t: "install", k: "4", f: () => go("install") },
+  { t: "v0.3", k: "1", f: () => go("v03") },
+  { t: "bench", k: "2", f: () => go("bench") },
+  { t: "try", k: "3", f: () => go("try") },
+  { t: "spec", k: "4", f: () => go("spec") },
+  { t: "install", k: "5", f: () => go("install") },
   { t: "replay bench", k: "r", f: () => { go("bench"); runRace(); } },
   { t: "shuffle format deck", f: () => { go("hero"); setTimeout(() => bringFront(D.order[0], "cmd"), 260); } },
   { t: "copy install command", f: () => copyText($("#heroTerm .copy"), heroCmd.dataset.fullCmd || heroCmd.textContent) },
@@ -1439,7 +1203,7 @@ addEventListener("keydown", (e) => {
   if (paletteOpen() || tag === "input" || tag === "textarea" || tag === "select" || e.target.isContentEditable || e.metaKey || e.ctrlKey || e.altKey) {
     return;
   }
-  const jumps = { 0: "hero", 1: "bench", 2: "try", 3: "spec", 4: "install" };
+  const jumps = { 0: "hero", 1: "v03", 2: "bench", 3: "try", 4: "spec", 5: "install" };
   if (jumps[e.key]) {
     e.preventDefault();
     go(jumps[e.key]);
