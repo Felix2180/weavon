@@ -1,12 +1,12 @@
 use std::collections::HashSet;
-use std::fmt::Write;
 use std::path::Path;
 
+use crate::CrateResult as Result;
 use weavon_archive::media::{decode_percent_bytes, is_safe_media_path, mime_from_extension};
 use weavon_archive::xml::{self, XmlDoc, XmlLimits, XmlOptions};
 use weavon_archive::zip::{Archive, ArchiveError, ArchiveLimits, ArchiveWriter};
 use weavon_ast::{Pandoc, SortCold as _};
-use weavon_core::{Context, Error, Result, WriterOptions};
+use weavon_core::{Context, Error, WriterOptions};
 
 use super::document_parts::{
     XML, document_language, flat_document, meta_xml, styles_xml, timestamp,
@@ -87,9 +87,9 @@ impl Resources {
         if self.added_bytes > context.limits.max_archive_size
             || self.parts.len().saturating_add(entries) > context.limits.max_archive_entries
         {
-            return Err(Error::App(
-                "The OpenDocument package limit was exceeded.".into(),
-            ));
+            return Err(crate::BoxError::from(Error::App(
+                weavon_core::shared::text_from("The OpenDocument package limit was exceeded."),
+            )));
         }
         Ok(())
     }
@@ -152,7 +152,7 @@ pub(super) fn write_odt(
     for (name, part) in parts {
         write(&name, &part.bytes)?;
     }
-    archive.finish().map_err(zip_error)
+    (archive.finish().map_err(zip_error)).map_err(Into::into)
 }
 
 pub(super) fn write_fodt(
@@ -166,14 +166,18 @@ pub(super) fn write_fodt(
     let styles = styles_xml(reference, options, lang.as_ref(), context)?;
     let content = parse_xml(&content, "content.xml", context)?.root;
     if !is_el(&content, OFFICE, "document-content") && !is_el(&content, OFFICE, "document") {
-        return Err(Error::App(
-            "The FODT template must produce an OpenDocument root element.".into(),
-        ));
+        return Err(crate::BoxError::from(Error::App(
+            weavon_core::shared::text_from(
+                "The FODT template must produce an OpenDocument root element.",
+            ),
+        )));
     }
     let meta = meta_xml(&doc.meta, timestamp(context));
     let meta = parse_xml(&meta, "meta.xml", context)?.root;
     let styles = parse_xml(&styles, "styles.xml", context)?.root;
-    Ok(flat_document(content, &styles, meta).into())
+    Ok(weavon_core::shared::text_owned(flat_document(
+        content, &styles, meta,
+    )))
 }
 
 pub(super) fn zip_error(error: ArchiveError) -> Error {
@@ -181,15 +185,16 @@ pub(super) fn zip_error(error: ArchiveError) -> Error {
 }
 
 pub(super) fn parse_xml(value: &str, name: &str, context: &Context) -> Result<XmlDoc> {
-    xml::parse(
+    (xml::parse(
         value,
         &XmlLimits::from_limits(&context.limits),
         XmlOptions::default(),
     )
     .map_err(|error| Error::Xml {
-        file: weavon_data::concat3("'", &*name, "'").into(),
+        file: weavon_core::shared::text_owned(weavon_data::concat3("'", &*name, "'")),
         message: error.format_pandoc(),
-    })
+    }))
+    .map_err(Into::into)
 }
 
 fn reference(
@@ -208,7 +213,7 @@ fn reference(
     } else {
         data_dirs
             .iter()
-            .map(|dir| format!("{dir}/reference.odt"))
+            .map(|dir| weavon_data::concat2(dir, "/reference.odt"))
             .find(|path| is_file(context, path))
     };
     let mut resources = Resources::default();
@@ -251,7 +256,7 @@ fn reference(
     resources.layout = DEFAULT_LAYOUT.map(str::to_owned).to_vec();
     for dir in &data_dirs {
         if styles.is_none() {
-            let path = format!("{dir}/odt/styles.xml");
+            let path = weavon_data::concat2(dir, "/odt/styles.xml");
             if is_file(context, &path) {
                 let bytes = context.read_file_limited(&path, limit)?;
                 resources.text_width = Some(super::resources::text_width(&bytes, context));
@@ -261,7 +266,7 @@ fn reference(
         if copy_parts {
             for name in ["manifest.rdf", "settings.xml"] {
                 if !resources.contains(name) {
-                    let path = format!("{dir}/odt/{name}");
+                    let path = weavon_data::concat3(dir, "/odt/", name);
                     if is_file(context, &path) {
                         let bytes = context.read_file_limited(&path, limit)?;
                         resources.charge(context, bytes.len(), 1)?;
@@ -306,7 +311,9 @@ fn reference_path(name: &str, context: &mut Context) -> Result<String> {
         {
             return Ok(path);
         }
-        return Err(Error::ResourceNotFound(weavon_ast::Text::new(name)));
+        return Err(crate::BoxError::from(Error::ResourceNotFound(
+            weavon_core::shared::text_from(name),
+        )));
     }
     if Path::new(name).is_absolute() {
         return Ok(name.to_owned());
@@ -321,7 +328,9 @@ fn reference_path(name: &str, context: &mut Context) -> Result<String> {
             return Ok(path);
         }
     }
-    Err(Error::ResourceNotFound(weavon_ast::Text::new(name)))
+    Err(crate::BoxError::from(Error::ResourceNotFound(
+        weavon_core::shared::text_from(name),
+    )))
 }
 
 fn reserved_part(path: &str) -> bool {
@@ -354,10 +363,14 @@ fn part_type(path: &str) -> &'static str {
 /// reverse order, the other parts in the order of the reference, and then the
 /// folder of each formula part, one time for each part in it.
 fn manifest(resources: &Resources) -> String {
-    let mut out = format!(
-        "{XML}<manifest:manifest xmlns:manifest=\"{}\" manifest:version=\"1.3\">\n  <manifest:file-entry manifest:media-type=\"{MIME}\" manifest:full-path=\"/\" manifest:version=\"1.3\" />\n",
-        ns::MANIFEST
-    );
+    let mut out = weavon_data::concat_slices(&[
+        XML,
+        "<manifest:manifest xmlns:manifest=\"",
+        ns::MANIFEST,
+        "\" manifest:version=\"1.3\">\n  <manifest:file-entry manifest:media-type=\"",
+        MIME,
+        "\" manifest:full-path=\"/\" manifest:version=\"1.3\" />\n",
+    ]);
     let mut extra_keys: Vec<&str> = resources.parts.iter().map(|(k, _)| k.as_str()).collect();
     extra_keys.sort_cold();
     let mut seen = HashSet::new();
@@ -375,21 +388,30 @@ fn manifest(resources: &Resources) -> String {
         let Some((_, part)) = resources.parts.iter().find(|(k, _)| k == path) else {
             continue;
         };
-        let _ = writeln!(
-            out,
-            "  <manifest:file-entry manifest:media-type=\"{}\" manifest:full-path=\"{}\" />",
-            escaped(&part.media_type),
-            escaped(path)
+        weavon_data::push_slices(
+            &mut out,
+            &[
+                "  <manifest:file-entry manifest:media-type=\"",
+                &escaped(&part.media_type),
+                "\" manifest:full-path=\"",
+                &escaped(path),
+                "\" />\n",
+            ],
         );
     }
     for path in &listed {
         if path.starts_with("Formula-")
             && let Some((folder, _)) = path.split_once('/')
         {
-            let _ = writeln!(
-                out,
-                "  <manifest:file-entry manifest:media-type=\"{FORMULA_MIME}\" manifest:full-path=\"{}/\" />",
-                escaped(folder)
+            weavon_data::push_slices(
+                &mut out,
+                &[
+                    "  <manifest:file-entry manifest:media-type=\"",
+                    FORMULA_MIME,
+                    "\" manifest:full-path=\"",
+                    &escaped(folder),
+                    "/\" />\n",
+                ],
             );
         }
     }

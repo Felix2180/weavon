@@ -64,7 +64,6 @@ mod tests {
         let private = [
             ("babel_aliases.tsv", BABEL_ALIASES),
             ("csl/locales.tsv", CSL_LOCALES),
-            ("csl/terms.tsv", CSL_TERMS),
             ("csl/weavon-author-date.csl", CSL_STYLE),
         ];
         let files = FILES

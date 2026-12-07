@@ -21,7 +21,7 @@ impl Write<'_> {
                 });
             let attrs = self.id(&a.id) + &attrs;
             literal(weavon_data::concat4("<", tag, &attrs, ">"))
-                + flush(contents + literal(format!("</{tag}>")))
+                + flush(contents + literal(weavon_data::concat3("</", tag, ">")))
         } else if self.fb() {
             let mut lines_out = Vec::new();
             for line in value.split_terminator('\n') {
@@ -189,7 +189,7 @@ impl Write<'_> {
         } else {
             tagged(
                 "hi",
-                &self.attr("rendition", &format!("simple:{}", tag[3])),
+                &self.attr("rendition", &weavon_data::concat2("simple:", tag[3])),
                 content,
             )
         })
@@ -329,9 +329,10 @@ impl Write<'_> {
             if self.dialect == Dialect::ArticleAuthoring {
                 tagged(tag, "", math)
             } else {
-                let tex = format!(
-                    "<tex-math><![CDATA[{}]]></tex-math>",
-                    value.replace("]]>", "]]]]><![CDATA[>")
+                let tex = weavon_data::concat3(
+                    "<tex-math><![CDATA[",
+                    &(value.replace("]]>", "]]]]><![CDATA[>")),
+                    "]]></tex-math>",
                 );
                 tagged(
                     tag,
@@ -364,20 +365,39 @@ impl Write<'_> {
             self.blocks(blocks, 0)?
         };
         if self.fb() {
-            let title = literal(format!("<title><p>{number}</p></title>"));
-            self.notes[number - 1] = tagged("section", &format!(" id=\"n{number}\""), title + body);
-            Ok(literal(format!(
-                "<a l:href=\"#n{number}\" type=\"note\">[{number}]</a>"
+            let title = literal(weavon_data::wrap_u64(
+                "<title><p>",
+                (number) as u64,
+                "</p></title>",
+            ));
+            self.notes[number - 1] = tagged(
+                "section",
+                &weavon_data::wrap_u64(" id=\"n", (number) as u64, "\""),
+                title + body,
+            );
+            Ok(literal(weavon_data::concat5(
+                "<a l:href=\"#n",
+                &weavon_data::usize_str(number),
+                "\" type=\"note\">[",
+                &weavon_data::usize_str(number),
+                "]</a>",
             )))
         } else {
             self.notes[number - 1] = container(
                 "fn",
-                &self.id(&format!("fn{number}")),
-                literal(format!("<label>{number}</label>")) + body,
+                &self.id(&weavon_data::prefix_u64("fn", (number) as u64)),
+                literal(weavon_data::wrap_u64(
+                    "<label>",
+                    (number) as u64,
+                    "</label>",
+                )) + body,
             );
-            Ok(literal(format!(
-                "<xref ref-type=\"fn\"{}>{number}</xref>",
-                self.attr("rid", &self.prefixed_id(&format!("fn{number}")))
+            Ok(literal(weavon_data::concat5(
+                "<xref ref-type=\"fn\"",
+                &(self.attr("rid", &self.prefixed_id(&format!("fn{number}")))),
+                ">",
+                &weavon_data::usize_str(number),
+                "</xref>",
             )))
         }
     }

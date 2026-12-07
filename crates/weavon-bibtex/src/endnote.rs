@@ -1,6 +1,7 @@
+use crate::CrateResult as Result;
 use weavon_archive::xml::{self, XmlElement, XmlError, XmlLimits, XmlNode, XmlOptions};
 use weavon_ast::{Inline, MetaValue, Pandoc, Text};
-use weavon_core::{Context, Error, ReaderOptions, Result, Sources};
+use weavon_core::{Context, Error, ReaderOptions, Sources};
 
 use crate::{Fields, charge, document, names, string};
 
@@ -40,7 +41,11 @@ pub(super) fn read(sources: &Sources, _: &ReaderOptions, context: &mut Context) 
             XmlNode::Text(_) => has_extra_content = true,
         }
     }
-    let root = root.ok_or_else(|| invalid_xml("XML document has no root element".into()))?;
+    let root = root.ok_or_else(|| {
+        invalid_xml(weavon_core::shared::text_from(
+            "XML document has no root element",
+        ))
+    })?;
     // Consume the DOM with an explicit stack.
     let mut pending = vec![XmlNode::Element(root)];
     let mut references = Vec::new();
@@ -55,9 +60,9 @@ pub(super) fn read(sources: &Sources, _: &ReaderOptions, context: &mut Context) 
         }
     }
     if has_extra_content {
-        return Err(invalid_xml(
-            "unexpected content after the root XML element".into(),
-        ));
+        return Err(crate::BoxError::from(invalid_xml(
+            weavon_core::shared::text_from("unexpected content after the root XML element"),
+        )));
     }
     Ok(document(references))
 }
@@ -79,7 +84,7 @@ fn drop_nodes(mut nodes: Vec<XmlNode>) {
 
 fn invalid_xml(message: Text) -> Error {
     Error::Xml {
-        file: "'EndNote references'".into(),
+        file: weavon_core::shared::text_from("'EndNote references'"),
         message,
     }
 }
@@ -90,7 +95,10 @@ fn xml_message(error: &XmlError) -> Text {
             .strip_prefix("unclosed element <")
             .and_then(|rest| rest.strip_suffix('>'))
     {
-        return format!("Missing close tag for {name}").into();
+        return weavon_core::shared::text_owned(weavon_data::concat2(
+            "Missing close tag for ",
+            name,
+        ));
     }
     error.format_pandoc()
 }
@@ -140,7 +148,10 @@ fn reference(record: &XmlElement) -> MetaValue {
         .map(|author| names::ris(&text(author)))
         .collect();
     if !authors.is_empty() {
-        fields.insert("author".into(), MetaValue::MetaList(authors));
+        fields.insert(
+            weavon_core::shared::text_from("author"),
+            MetaValue::MetaList(authors),
+        );
     }
     for dates in children(record, "dates") {
         for year in children(dates, "year") {
@@ -177,7 +188,9 @@ fn inline_fields(fields: &mut Fields, parent: &XmlElement, tag: &str, key: &str)
         for (pos, ch) in value.char_indices() {
             if matches!(ch, ' ' | '\t' | '\n' | '\r') {
                 if separator.is_none() && start < pos {
-                    parts.push(Inline::Str(value[start..pos].into()));
+                    parts.push(Inline::Str(weavon_core::shared::text_from(
+                        weavon_core::shared::str_range(value, start, pos),
+                    )));
                 }
                 if ch == '\n' || separator.is_none() {
                     separator = Some(if ch == '\n' {
@@ -192,9 +205,14 @@ fn inline_fields(fields: &mut Fields, parent: &XmlElement, tag: &str, key: &str)
             }
         }
         if start < value.len() {
-            parts.push(Inline::Str(value[start..].into()));
+            parts.push(Inline::Str(weavon_core::shared::text_from(
+                weavon_core::shared::str_from(value, start),
+            )));
         }
-        fields.insert(key.into(), MetaValue::MetaInlines(parts));
+        fields.insert(
+            weavon_core::shared::text_from(key),
+            MetaValue::MetaInlines(parts),
+        );
     }
 }
 
@@ -202,39 +220,22 @@ fn issued(year: &str) -> String {
     if year.starts_with('+') {
         return String::new();
     }
-    match year.parse::<i64>() {
-        Ok(1..=9999) => format!("{:0>4}", year.trim_start_matches('0')),
-        Ok(-1) => "-001".into(),
-        Ok(year @ -10000..=-2) => format!("-{:04}", -(year + 1)),
-        Ok(year) if year > 9999 => format!("y{year}"),
-        Ok(year) if year < -10000 => format!("y{}", year + 1),
+    match weavon_data::parse_i64(year) {
+        Some(year @ 1..=9999) => weavon_data::prefix_i64_padded("", year, 4),
+        Some(-1) => "-001".into(),
+        Some(year @ -10000..=-2) => {
+            let mut out = String::from("-");
+            weavon_data::push_u64_padded(&mut out, (-(year + 1)) as u64, 4);
+            out
+        }
+        Some(year) if year > 9999 => weavon_data::prefix_i64("y", year),
+        Some(year) if year < -10000 => weavon_data::prefix_i64("y", year + 1),
         _ => String::new(),
     }
 }
 
 fn reference_type(name: &str) -> &'static str {
-    match name {
-        "Journal Article" => "article-journal",
-        "Book" | "Edited Book" | "Electronic Book" | "Dictionary" | "Encyclopedia" => "book",
-        "Book Section" => "chapter",
-        "Conference Proceedings" => "periodical",
-        "Conference Paper" | "Electronic Article" => "article",
-        "Magazine Article" => "article-magazine",
-        "Newspaper Article" => "article-newspaper",
-        "Report" => "report",
-        "Thesis" => "thesis",
-        "Patent" => "patent",
-        "Manuscript" => "manuscript",
-        "Map" => "map",
-        "Dataset" => "dataset",
-        "Unpublished Work" => "unpublished",
-        "Web Page" => "webpage",
-        "Personal Communication" => "personal_communication",
-        "Film or Broadcast" => "motion_picture",
-        "Artwork" => "graphic",
-        "Blog" => "post-weblog",
-        _ => "document",
-    }
+    weavon_data::cold::lookup(weavon_data::cold::BIBTEX_ENDNOTE_KIND, name).unwrap_or("document")
 }
 
 #[cfg(test)]
@@ -280,7 +281,7 @@ mod tests {
     fn rejects_external_xml_entities() {
         let input = r#"<!DOCTYPE record [<!ENTITY x SYSTEM "file:///unused.xml">]><record><volume>&x;</volume></record>"#;
         assert!(matches!(
-            read_xml(input, &mut Context::pure()),
+            read_xml(input, &mut Context::pure()).map_err(Error::from),
             Err(Error::Xml { .. })
         ));
     }
@@ -300,11 +301,14 @@ mod tests {
                 assert!(read_xml(&input, &mut context).is_ok());
                 context.limits.max_nesting_depth -= 1;
                 assert!(matches!(
-                    read_xml(&input, &mut context),
+                    read_xml(&input, &mut context).map_err(Error::from),
                     Err(Error::Xml { .. })
                 ));
                 context.limits.max_input_size = 8;
-                assert!(matches!(read_xml(&input, &mut context), Err(Error::App(_))));
+                assert!(matches!(
+                    read_xml(&input, &mut context).map_err(Error::from),
+                    Err(Error::App(_))
+                ));
             })
             .unwrap()
             .join()

@@ -1,5 +1,3 @@
-use std::fmt::Write;
-
 use weavon_ast::{MetaValue, Pandoc};
 
 use super::super::reference::{DECLARATION, Reference, relationship, with_declaration};
@@ -16,8 +14,12 @@ pub(super) fn add(reference: &mut Reference, doc: &Pandoc, stamp: i64, count: us
     const APP: &str = "http://schemas.openxmlformats.org/officeDocument/2006/extended-properties";
     const PACKAGE: &str = "http://schemas.openxmlformats.org/package/2006/relationships/metadata";
     if !reference.parts.contains_key("docProps/app.xml") {
-        let app = format!(
-            r#"<Properties xmlns="{APP}"><Application>Weavon</Application><Slides>{count}</Slides></Properties>"#
+        let app = weavon_data::concat5(
+            "<Properties xmlns=\"",
+            APP,
+            "\"><Application>Weavon</Application><Slides>",
+            &weavon_data::usize_str(count),
+            "</Slides></Properties>",
         );
         reference.parts.insert(
             "docProps/app.xml".into(),
@@ -59,15 +61,18 @@ pub(super) fn add(reference: &mut Reference, doc: &Pandoc, stamp: i64, count: us
     // Pandoc gives both property parts the package metadata type.
     for rel in &mut rels[1..3] {
         if let Some((_, kind)) = rel.kind.rsplit_once('/') {
-            rel.kind = weavon_data::concat3(PACKAGE, "/", kind).into();
+            rel.kind = weavon_core::shared::text_owned(weavon_data::concat3(PACKAGE, "/", kind));
         }
     }
     reference.root_rels = rels;
 }
 
 fn core(doc: &Pandoc, stamp: i64) -> String {
-    let mut out = format!(
-        r#"{DECLARATION}<cp:coreProperties xmlns:cp="{CORE}" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:dcmitype="http://purl.org/dc/dcmitype/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">"#
+    let mut out = weavon_data::concat4(
+        DECLARATION,
+        "<cp:coreProperties xmlns:cp=\"",
+        CORE,
+        "\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:dcterms=\"http://purl.org/dc/terms/\" xmlns:dcmitype=\"http://purl.org/dc/dcmitype/\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">",
     );
     for (key, tag, optional, separator) in [
         ("title", "dc:title", false, " "),
@@ -80,14 +85,20 @@ fn core(doc: &Pandoc, stamp: i64) -> String {
         if optional && doc.meta.get(key).is_none() {
             continue;
         }
-        let _ = write!(out, "<{tag}>");
+        weavon_data::push3(&mut out, "<", tag, ">");
         escape(&meta_value(doc, key, separator), &mut out);
-        let _ = write!(out, "</{tag}>");
+        weavon_data::push3(&mut out, "</", tag, ">");
     }
     let date = iso_time(stamp);
-    let _ = write!(
-        out,
-        r#"<dcterms:created xsi:type="dcterms:W3CDTF">{date}</dcterms:created><dcterms:modified xsi:type="dcterms:W3CDTF">{date}</dcterms:modified></cp:coreProperties>"#
+    weavon_data::push_slices(
+        &mut out,
+        &[
+            "<dcterms:created xsi:type=\"dcterms:W3CDTF\">",
+            &date,
+            "</dcterms:created><dcterms:modified xsi:type=\"dcterms:W3CDTF\">",
+            &date,
+            "</dcterms:modified></cp:coreProperties>",
+        ],
     );
     out
 }
@@ -95,8 +106,11 @@ fn core(doc: &Pandoc, stamp: i64) -> String {
 /// Writes each metadata field that `core.xml` does not hold as a custom
 /// property, as Pandoc does.
 fn custom(doc: &Pandoc) -> String {
-    let mut out = format!(
-        r#"{DECLARATION}<Properties xmlns="{CUSTOM}" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes""#
+    let mut out = weavon_data::concat4(
+        DECLARATION,
+        "<Properties xmlns=\"",
+        CUSTOM,
+        "\" xmlns:vt=\"http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes\"",
     );
     let fields: Vec<_> = doc
         .meta
@@ -115,10 +129,11 @@ fn custom(doc: &Pandoc) -> String {
     }
     out.push('>');
     for (index, name) in fields.into_iter().enumerate() {
-        let _ = write!(
-            out,
-            r#"<property fmtid="{{D5CDD505-2E9C-101B-9397-08002B2CF9AE}}" pid="{}" name=""#,
-            index + 2
+        weavon_data::push_wrap_u64(
+            &mut out,
+            "<property fmtid=\"{D5CDD505-2E9C-101B-9397-08002B2CF9AE}\" pid=\"",
+            (index + 2) as u64,
+            "\" name=\"",
         );
         escape(name, &mut out);
         out.push_str(r#""><vt:lpwstr>"#);
@@ -151,21 +166,7 @@ fn escape(text: &str, out: &mut String) {
 }
 
 fn iso_time(seconds: i64) -> String {
-    let days = seconds.div_euclid(86_400) + 719_468;
-    let era = days.div_euclid(146_097);
-    let day_of_era = days.rem_euclid(146_097);
-    let year_of_era =
-        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_index = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
-    let month = (month_index + 2) % 12 + 1;
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
-    let time = seconds.rem_euclid(86_400);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        time / 3600,
-        time / 60 % 60,
-        time % 60
-    )
+    let (year, month, day) = weavon_core::shared::civil_date(seconds.div_euclid(86_400));
+    let time = seconds.rem_euclid(86_400) as u64;
+    weavon_data::iso_datetime(year, month, day, time)
 }

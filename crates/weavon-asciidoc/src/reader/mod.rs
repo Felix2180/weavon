@@ -6,8 +6,9 @@ mod tables;
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
+use crate::CrateResult as Result;
 use weavon_ast::{Attr, Block, Inline, Meta, MetaValue, Pandoc, Target, Text};
-use weavon_core::{Context, Error, LogMessage, Reader, ReaderOptions, Result, SourcePos, Sources};
+use weavon_core::{Context, Error, LogMessage, Reader, ReaderOptions, SourcePos, Sources};
 
 use crate::limit;
 
@@ -63,13 +64,18 @@ pub(super) fn read(
             *first = first.trim_start_matches('\u{feff}');
         }
         let start = if index == 0 { state.header(&lines)? } else { 0 };
-        state.header_chars = lines[..start]
+        state.header_chars = lines
+            .get(..start)
+            .unwrap_or_default()
             .iter()
             .map(|line| line.chars().count() + 1)
             .sum();
-        document
-            .blocks
-            .extend(state.blocks(&lines[start..], path, 0, blocks::Sections::Top)?);
+        document.blocks.extend(state.blocks(
+            lines.get(start..).unwrap_or_default(),
+            path,
+            0,
+            blocks::Sections::Top,
+        )?);
         state.includes.pop();
     }
     document.meta = std::mem::take(&mut state.meta);
@@ -100,7 +106,7 @@ struct State<'a> {
 impl State<'_> {
     fn depth(&self, depth: usize) -> Result<()> {
         if depth > self.context.limits.max_nesting_depth {
-            return Err(limit("nesting depth"));
+            return Err(crate::BoxError::from(limit("nesting depth")));
         }
         Ok(())
     }
@@ -141,13 +147,13 @@ impl State<'_> {
                     if let Some(email) = email.strip_suffix('>') {
                         name.extend([
                             Inline::Space,
-                            Inline::Str("(".into()),
+                            Inline::Str(weavon_core::shared::text_from("(")),
                             Inline::link(
                                 Attr::default(),
-                                vec![Inline::Str(email.into())],
+                                vec![Inline::Str(weavon_core::shared::text_from(email))],
                                 Target::new(format!("mailto:{email}"), ""),
                             ),
-                            Inline::Str(")".into()),
+                            Inline::Str(weavon_core::shared::text_from(")")),
                         ]);
                     }
                     values.push(MetaValue::MetaInlines(name));
@@ -156,14 +162,21 @@ impl State<'_> {
                 i += 1;
                 if let Some((version, date, remark)) = lines.get(i).and_then(|line| revision(line))
                 {
-                    self.meta
-                        .insert("version", MetaValue::MetaString(version.into()));
+                    self.meta.insert(
+                        "version",
+                        MetaValue::MetaString(weavon_core::shared::text_from(version)),
+                    );
                     if !date.is_empty() {
-                        self.meta.insert("date", MetaValue::MetaString(date.into()));
+                        self.meta.insert(
+                            "date",
+                            MetaValue::MetaString(weavon_core::shared::text_from(date)),
+                        );
                     }
                     if let Some(remark) = remark {
-                        self.meta
-                            .insert("remark", MetaValue::MetaString(remark.into()));
+                        self.meta.insert(
+                            "remark",
+                            MetaValue::MetaString(weavon_core::shared::text_from(remark)),
+                        );
                     }
                     i += 1;
                 }
@@ -211,7 +224,9 @@ impl State<'_> {
 
     fn html(&mut self, text: &str, depth: usize) -> Result<Vec<Block>> {
         let Some(Reader::Text(reader)) = weavon_html_reader::reader("html") else {
-            return Err(Error::Parse("Missing HTML reader".into()));
+            return Err(crate::BoxError::from(Error::Parse(
+                weavon_core::shared::text_from("Missing HTML reader"),
+            )));
         };
         let mut options = self.options.clone();
         for ext in [
@@ -234,7 +249,9 @@ impl State<'_> {
         let path = parent.parent().unwrap_or(Path::new("")).join(target);
         let display = path.to_string_lossy();
         if self.context.host().is_sandboxed() {
-            return Err(Error::ResourceNotFound(display.into_owned().into()));
+            return Err(crate::BoxError::from(Error::ResourceNotFound(
+                display.into_owned().into(),
+            )));
         }
         if self.includes.contains(&include_key(&path)) {
             self.context.report(LogMessage::CouldNotLoadIncludeFile(

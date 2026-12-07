@@ -1,5 +1,5 @@
+use crate::CrateResult as Result;
 use weavon_ast::{Row, Table};
-use weavon_core::Result;
 use weavon_layout::{Doc, chomp, cr, literal, real_length};
 
 use super::Render;
@@ -103,7 +103,9 @@ impl Render<'_> {
     fn charge_cells(&mut self, cells: usize) -> Result<()> {
         self.table_cells = self.table_cells.saturating_add(cells);
         if self.table_cells > self.context.limits.max_table_cells {
-            return Err(crate::parse_err("Org tables exceed the cell limit."));
+            return Err(crate::BoxError::from(crate::parse_err(
+                "Org tables exceed the cell limit.",
+            )));
         }
         Ok(())
     }

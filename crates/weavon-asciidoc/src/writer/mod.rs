@@ -2,8 +2,9 @@ mod blocks;
 mod inlines;
 mod tables;
 
+use crate::CrateResult as Result;
 use weavon_ast::{Block, Inline, MetaValue, Pandoc, Text};
-use weavon_core::{Context, LogMessage, Result, WrapOption, WriterOptions};
+use weavon_core::{Context, LogMessage, WrapOption, WriterOptions};
 use weavon_layout::{Doc, literal};
 use weavon_templates::{Context as TemplateContext, Val};
 
@@ -75,7 +76,7 @@ pub(super) fn write(
     for message in renderer.messages {
         context.report(message);
     }
-    output
+    (output).map_err(Into::into)
 }
 
 struct Renderer<'a> {
@@ -108,7 +109,7 @@ fn inspect(doc: &Pandoc, limit_depth: usize) -> Result<bool> {
     let mut math = false;
     while let Some((depth, node)) = stack.pop() {
         if depth > limit_depth {
-            return Err(limit("nesting depth"));
+            return Err(crate::BoxError::from(limit("nesting depth")));
         }
         let next = depth + 1;
         match node {
@@ -163,22 +164,28 @@ fn inspect(doc: &Pandoc, limit_depth: usize) -> Result<bool> {
                         }
                         Block::Table(table) => {
                             stack.push((next, Node::Blocks(&table.caption.long)));
-                            let rows = table
-                                .head
-                                .rows
-                                .iter()
-                                .chain(
-                                    table
-                                        .bodies
-                                        .iter()
-                                        .flat_map(|body| body.head.iter().chain(&body.body)),
-                                )
-                                .chain(&table.foot.rows);
-                            stack.extend(rows.flat_map(|row| {
-                                row.cells
-                                    .iter()
-                                    .map(|cell| (next, Node::Blocks(&cell.content)))
-                            }));
+                            for row in &table.head.rows {
+                                for cell in &row.cells {
+                                    stack.push((next, Node::Blocks(&cell.content)));
+                                }
+                            }
+                            for body in &table.bodies {
+                                for row in &body.head {
+                                    for cell in &row.cells {
+                                        stack.push((next, Node::Blocks(&cell.content)));
+                                    }
+                                }
+                                for row in &body.body {
+                                    for cell in &row.cells {
+                                        stack.push((next, Node::Blocks(&cell.content)));
+                                    }
+                                }
+                            }
+                            for row in &table.foot.rows {
+                                for cell in &row.cells {
+                                    stack.push((next, Node::Blocks(&cell.content)));
+                                }
+                            }
                         }
                         _ => {}
                     }

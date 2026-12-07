@@ -28,7 +28,13 @@ pub fn reader(format: &str) -> Option<Reader> {
         "bibtex" => BibFormat::BibTeX,
         "biblatex" => BibFormat::BibLaTeX,
         "ris" => BibFormat::Ris,
-        "endnotexml" => return Some(Reader::Text(Arc::new(endnote::read))),
+        "endnotexml" => {
+            return Some(Reader::Text(Arc::new(
+                |s: &Sources, o: &ReaderOptions, c: &mut Context| {
+                    endnote::read(s, o, c).map_err(Into::into)
+                },
+            )));
+        }
         _ => return None,
     };
     Some(Reader::Text(Arc::new(
@@ -71,7 +77,7 @@ pub fn writer(format: &str) -> Option<Writer> {
     };
     Some(Writer::Text(Arc::new(TemplateWriter(
         move |doc: &Pandoc, options: &WriterOptions, context: &mut Context| {
-            write::write(doc, options, context, latex)
+            write::write(doc, options, context, latex).map_err(Into::into)
         },
     ))))
 }
@@ -97,14 +103,14 @@ fn read_references(
     let mut remaining = context.limits.max_input_size;
     charge(&mut remaining, text.len())?;
     match format {
-        BibFormat::Ris => ris::read(text, locations),
+        BibFormat::Ris => (ris::read(text, locations)).map_err(Into::into),
         BibFormat::BibTeX | BibFormat::BibLaTeX => {
             let mut limits = context.limits;
             // Field and citation case parsers use the thread stack.
             limits.max_nesting_depth = limits
                 .max_nesting_depth
                 .min(Limits::default().max_nesting_depth);
-            bib::read(text, &limits, format == BibFormat::BibLaTeX, locations)
+            (bib::read(text, &limits, format == BibFormat::BibLaTeX, locations)).map_err(Into::into)
         }
     }
 }
@@ -112,7 +118,7 @@ fn read_references(
 fn document(references: Vec<MetaValue>) -> Pandoc {
     let mut meta = Meta::default();
     let citation = Citation {
-        id: "*".into(),
+        id: weavon_core::shared::text_from("*"),
         prefix: Vec::new(),
         suffix: Vec::new(),
         mode: CitationMode::NormalCitation,
@@ -123,7 +129,7 @@ fn document(references: Vec<MetaValue>) -> Pandoc {
         "nocite",
         MetaValue::MetaInlines(vec![Inline::cite(
             vec![citation],
-            vec![Inline::Str("[@*]".into())],
+            vec![Inline::Str(weavon_core::shared::text_from("[@*]"))],
         )]),
     );
     meta.insert("references", MetaValue::MetaList(references));
@@ -166,7 +172,7 @@ fn words(text: &str) -> Vec<Inline> {
         if !out.is_empty() {
             out.push(Inline::Space);
         }
-        out.push(Inline::Str(word.into()));
+        out.push(Inline::Str(weavon_core::shared::text_from(word)));
     }
     out
 }
@@ -177,7 +183,10 @@ fn string(map: &mut Fields, key: &str, value: impl Into<Text>) {
 
 #[inline(never)]
 fn string_inner(map: &mut Fields, key: &str, value: Text) {
-    map.insert(key.into(), MetaValue::MetaString(value));
+    map.insert(
+        weavon_core::shared::text_from(key),
+        MetaValue::MetaString(value),
+    );
 }
 
 enum Locations<'a> {
@@ -203,15 +212,18 @@ fn diagnostic(
     end: EndOfInput,
 ) -> Error {
     let (start, name) = locations.source(offset);
-    let text = &text[start..];
+    let text = weavon_core::shared::str_from(text, start);
     let offset = offset - start;
     let bom = text.len() - text.trim_start_matches('\u{feff}').len();
-    let (text, offset) = (&text[bom..], offset.saturating_sub(bom));
-    let before = &text[..offset];
+    let (text, offset) = (
+        weavon_core::shared::str_from(text, bom),
+        offset.saturating_sub(bom),
+    );
+    let before = weavon_core::shared::str_to(text, offset);
     let mut line = before.bytes().filter(|&byte| byte == b'\n').count() + 1;
     let start = before.rfind('\n').map_or(0, |pos| pos + 1);
-    let mut column = before[start..].chars().count() + 1;
-    let unexpected = match text[offset..].chars().next() {
+    let mut column = weavon_core::shared::str_from(before, start).chars().count() + 1;
+    let unexpected = match weavon_core::shared::str_from(text, offset).chars().next() {
         None if matches!(end, EndOfInput::Bib) && matches!(locations, Locations::Sources(_)) => {
             line += 1;
             column = 1;
@@ -220,18 +232,28 @@ fn diagnostic(
         None if matches!(end, EndOfInput::Ris) => "'\\n'".into(),
         None => "end of input".into(),
         Some('\n') => "'\\n'".into(),
-        Some(c) => format!("'{c}'"),
+        Some(c) => weavon_data::concat3("'", (c).encode_utf8(&mut [0; 4]), "'"),
     };
-    let source = text[start..].split('\n').next().unwrap_or("");
-    let mut message = format!("(line {line}, column {column}):\nunexpected {unexpected}");
+    let source = weavon_core::shared::str_from(text, start)
+        .split('\n')
+        .next()
+        .unwrap_or("");
+    let mut message = weavon_data::concat_slices(&[
+        "(line ",
+        &weavon_data::usize_str(line),
+        ", column ",
+        &weavon_data::usize_str(column),
+        "):\nunexpected ",
+        &unexpected,
+    ]);
     if let Some(expected) = expected {
         message.push_str("\nexpecting ");
         message.push_str(expected);
     }
     if let Locations::Bibliography(file) = locations {
         return Error::Bibliography {
-            file: format!("'{file}'").into(),
-            message: message.into(),
+            file: weavon_core::shared::text_owned(weavon_data::concat3("'", file, "'")),
+            message: weavon_core::shared::text_owned(message),
         };
     }
     let location = if name.is_empty() {
@@ -239,13 +261,17 @@ fn diagnostic(
     } else {
         format!("{name:?} ")
     };
-    Error::Parse(
-        format!(
-            "Error at {location}{message}\n{source}\n{}",
-            format_args!("{:>column$}", "^")
-        )
-        .into(),
-    )
+    Error::Parse(weavon_core::shared::text_owned(weavon_data::concat_slices(
+        &[
+            "Error at ",
+            &location,
+            &message,
+            "\n",
+            source,
+            "\n",
+            &(format_args!("{:>column$}", "^")).to_string(),
+        ],
+    )))
 }
 
 enum EndOfInput {
@@ -257,7 +283,43 @@ enum EndOfInput {
 #[cold]
 #[inline(never)]
 pub(crate) fn app_err(msg: &str) -> weavon_core::Error {
-    weavon_core::Error::App(msg.into())
+    weavon_core::Error::App(weavon_core::shared::text_from(msg))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct BoxError(pub(crate) Box<weavon_core::Error>);
+
+pub(crate) type CrateResult<T> = std::result::Result<T, BoxError>;
+
+impl std::ops::Deref for BoxError {
+    type Target = weavon_core::Error;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for BoxError {
+    #[cold]
+    #[inline(never)]
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl From<weavon_core::Error> for BoxError {
+    #[cold]
+    #[inline(never)]
+    fn from(err: weavon_core::Error) -> Self {
+        Self(Box::new(err))
+    }
+}
+
+impl From<BoxError> for weavon_core::Error {
+    #[cold]
+    #[inline(never)]
+    fn from(err: BoxError) -> Self {
+        *err.0
+    }
 }
 
 #[cfg(test)]

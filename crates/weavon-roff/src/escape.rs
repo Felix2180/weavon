@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
+use crate::CrateResult as Result;
 use weavon_ast::{Attr, Inline};
-use weavon_core::{Context, Error, Result, SourcePos, Sources};
+use weavon_core::{Context, Error, SourcePos, Sources};
 
 #[derive(Clone)]
 pub(crate) struct Line {
@@ -42,9 +43,9 @@ pub(crate) fn input_size(sources: &Sources, ctx: &Context) -> Result<usize> {
         .iter()
         .fold(0usize, |size, src| size.saturating_add(src.text.len()));
     if size as u64 > ctx.limits.max_input_size {
-        return Err(Error::Parse(
-            "The roff input exceeds the size limit.".into(),
-        ));
+        return Err(crate::BoxError::from(Error::Parse(
+            weavon_core::shared::text_from("The roff input exceeds the size limit."),
+        )));
     }
     Ok(size)
 }
@@ -104,7 +105,7 @@ pub(crate) fn scan(source: &str, text: &str, man: bool) -> Vec<Line> {
         if logical.is_empty() && physical.starts_with(".\\\"") {
             continue;
         }
-        logical.push_str(&physical[..end]);
+        logical.push_str(weavon_core::shared::str_to(physical, end));
         pending = continues;
         if !continues {
             lines.push(Line {
@@ -142,7 +143,7 @@ pub(crate) fn args(mut input: &str) -> Vec<Arg<'_>> {
         let offset = length - input.len();
         let quoted = input.starts_with('"');
         if quoted {
-            input = &input[1..];
+            input = weavon_core::shared::str_from(input, 1);
         }
         let mut chars = input.char_indices();
         let mut end = input.len();
@@ -159,11 +160,11 @@ pub(crate) fn args(mut input: &str) -> Vec<Arg<'_>> {
             }
         }
         out.push(Arg {
-            text: &input[..end],
+            text: weavon_core::shared::str_to(input, end),
             quoted,
             offset,
         });
-        input = &input[tail..];
+        input = weavon_core::shared::str_from(input, tail);
     }
     out
 }
@@ -210,7 +211,7 @@ pub(crate) fn words(text: &str) -> Vec<Inline> {
         if !out.is_empty() {
             out.push(Inline::Space);
         }
-        out.push(Inline::Str(word.into()));
+        out.push(Inline::Str(weavon_core::shared::text_from(word)));
     }
     out
 }
@@ -219,7 +220,7 @@ pub(crate) fn push_str(out: &mut Vec<Inline>, text: &str) {
     if let Some(Inline::Str(last)) = out.last_mut() {
         last.push_str(text);
     } else {
-        out.push(Inline::Str(text.into()));
+        out.push(Inline::Str(weavon_core::shared::text_from(text)));
     }
 }
 
@@ -248,7 +249,7 @@ pub(crate) fn escape(rest: &str, man: bool) -> (&str, Action<'_>) {
     let Some(ch) = rest.chars().next() else {
         return ("", Skip);
     };
-    let tail = &rest[ch.len_utf8()..];
+    let tail = weavon_core::shared::str_from(rest, ch.len_utf8());
     match ch {
         '(' | '[' => {
             let (symbol, tail) = name(rest);
@@ -292,16 +293,16 @@ pub(crate) fn escape(rest: &str, man: bool) -> (&str, Action<'_>) {
 
 pub(crate) fn attr(class: &str) -> Attr {
     Attr {
-        classes: vec![class.into()],
+        classes: vec![weavon_core::shared::text_from(class)],
         ..Attr::default()
     }
 }
 
 pub(crate) fn depth(depth: usize, limit: usize) -> Result<()> {
     if depth > limit {
-        return Err(Error::Parse(
-            "The roff nesting depth exceeds the limit.".into(),
-        ));
+        return Err(crate::BoxError::from(Error::Parse(
+            weavon_core::shared::text_from("The roff nesting depth exceeds the limit."),
+        )));
     }
     Ok(())
 }

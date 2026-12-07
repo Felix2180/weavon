@@ -1,5 +1,5 @@
+use crate::CrateResult as Result;
 use weavon_ast::{Alignment, Block, Cell, ColWidth, Row, Table};
-use weavon_core::Result;
 use weavon_layout as layout;
 use weavon_layout::{Doc, literal};
 
@@ -51,7 +51,7 @@ impl<'a, 'd> State<'a, 'd> {
         for (row, header) in rows {
             generated = generated.saturating_add(columns.saturating_sub(row.cells.len()));
             if generated > self.context.limits.max_table_cells {
-                return Err(output_limit());
+                return Err(crate::BoxError::from(output_limit()));
             }
             let mut rendered = Vec::new();
             for cell in row.cells.iter().take(columns) {
@@ -128,16 +128,18 @@ impl<'a, 'd> State<'a, 'd> {
                     lines.push(caption);
                 }
                 for row in cells {
-                    lines.push(format!(
-                        "|{}|",
-                        row.iter()
+                    lines.push(weavon_data::concat3(
+                        "|",
+                        &(row
+                            .iter()
                             .enumerate()
                             .map(|(i, s)| {
                                 let single = s.split_whitespace().collect::<Vec<_>>().join(" ");
                                 pad(&single, widths[i], aligns[i])
                             })
                             .collect::<Vec<_>>()
-                            .join("|")
+                            .join("|")),
+                        "|",
                     ));
                 }
                 lines.join("\n")
@@ -174,7 +176,7 @@ impl<'a, 'd> State<'a, 'd> {
             TableMode::Vimdoc => self.vim_table(table, &cells, &headers, &caption, widths)?,
         };
         if result.len() > self.budget {
-            return Err(output_limit());
+            return Err(crate::BoxError::from(output_limit()));
         }
         Ok(literal(result))
     }
@@ -219,7 +221,7 @@ impl<'a, 'd> State<'a, 'd> {
             }
         }
         if result.len() > self.budget {
-            return Err(output_limit());
+            return Err(crate::BoxError::from(output_limit()));
         }
         Ok(literal(result))
     }
@@ -232,7 +234,7 @@ impl<'a, 'd> State<'a, 'd> {
             .saturating_add(widths.len().saturating_mul(separator))
             .saturating_mul(rows);
         if bytes > self.budget {
-            return Err(output_limit());
+            return Err(crate::BoxError::from(output_limit()));
         }
         Ok(())
     }
@@ -247,7 +249,7 @@ impl<'a, 'd> State<'a, 'd> {
                 .sum::<usize>()
             + table.foot.rows.len();
         if rows.saturating_mul(columns) > self.context.limits.max_table_cells {
-            return Err(output_limit());
+            return Err(crate::BoxError::from(output_limit()));
         }
 
         let mut out = literal("<table>");

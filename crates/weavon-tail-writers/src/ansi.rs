@@ -2,12 +2,13 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::fmt::Write;
 
+use crate::CrateResult as Result;
 use weavon_ast::{
     Alignment, Block, ColWidth, Inline, ListAttributes, ListNumberDelim, ListNumberStyle, MathType,
     Pandoc, QuoteType, Table,
 };
 use weavon_core::shared::meta_context::meta_to_context;
-use weavon_core::{Context, LogMessage, Result, WrapOption, WriterOptions};
+use weavon_core::{Context, LogMessage, WrapOption, WriterOptions};
 use weavon_layout::{
     Color, Doc, bg, blankline, bold, cblock, chomp, cr, fg, hang, hcat, hsep, italic, lblock, link,
     literal, nest, nowrap, prefixed, rblock, space, strikeout, text, underlined, vcat, vfill, vsep,
@@ -58,7 +59,13 @@ pub(super) fn write(
         let items = std::mem::take(&mut render.notes)
             .into_iter()
             .enumerate()
-            .map(|(index, note)| hang(5, text(format!("  {}. ", index + 1)), note));
+            .map(|(index, note)| {
+                hang(
+                    5,
+                    text(weavon_data::wrap_u64("  ", (index + 1) as u64, ". ")),
+                    note,
+                )
+            });
         body += vsep(items);
     }
     let output = if let Some(template) = &options.template {
@@ -94,10 +101,14 @@ pub(super) fn write(
         body
     };
     if render.table_limit_exceeded {
-        return Err(crate::app_err("The table needs too many padding cells."));
+        return Err(crate::BoxError::from(crate::app_err(
+            "The table needs too many padding cells.",
+        )));
     }
     if output.estimated_size() > limit {
-        return Err(crate::app_err("The ANSI output exceeds the size limit."));
+        return Err(crate::BoxError::from(crate::app_err(
+            "The ANSI output exceeds the size limit.",
+        )));
     }
     let output = if options.template.is_none() && !has_notes && ends_with_line_break(&doc.blocks) {
         output + literal("\n")
@@ -105,13 +116,14 @@ pub(super) fn write(
         output
     };
     let output_limit = usize::try_from(render.context.limits.max_output_size).unwrap_or(usize::MAX);
-    output
+    (output
         .render_ansi_limited_until(
             super::columns(options),
             output_limit,
             render.context.deadline(),
         )
-        .ok_or_else(super::output_limit_error)
+        .ok_or_else(super::output_limit_error))
+    .map_err(Into::into)
 }
 
 fn ends_with_line_break(mut blocks: &[Block]) -> bool {
@@ -326,9 +338,9 @@ impl Renderer<'_> {
                 };
                 let number = format_number(attrs.style, attrs.start, index);
                 match attrs.delim {
-                    ListNumberDelim::OneParen => format!("{number})"),
-                    ListNumberDelim::TwoParens => format!("({number})"),
-                    _ => format!("{number}."),
+                    ListNumberDelim::OneParen => weavon_data::concat2(&number, ")"),
+                    ListNumberDelim::TwoParens => weavon_data::concat3("(", &number, ")"),
+                    _ => weavon_data::concat2(&number, "."),
                 }
             })
             .collect();
@@ -428,14 +440,21 @@ impl Renderer<'_> {
                     let height = usize::try_from(cell.row_span.max(1))
                         .unwrap_or(usize::MAX)
                         .min(rows.len() - i);
-                    let end = active[column..column + cols]
+                    let end = active
+                        .get(column..column + cols)
+                        .unwrap_or_default()
                         .iter()
                         .position(|&slots| slots > 0)
                         .map_or(column + cols, |index| column + index);
                     let cols = end - column;
-                    active[column..end].fill(height - 1);
+                    active
+                        .get_mut(column..end)
+                        .unwrap_or_default()
+                        .fill(height - 1);
                     self.padding = self.padding.saturating_add(cols - 1);
-                    let cell_width = widths[column..end]
+                    let cell_width = widths
+                        .get(column..end)
+                        .unwrap_or_default()
                         .iter()
                         .fold(cols - 1, |sum, &width| sum.saturating_add(width));
                     let body = chomp(self.blocks(&cell.content));

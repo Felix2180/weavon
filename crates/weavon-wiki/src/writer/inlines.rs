@@ -1,8 +1,7 @@
-use std::fmt::Write as _;
-
+use crate::CrateResult as Result;
 use weavon_ast::{Attr, Block, Inline, MathType, QuoteType, Target};
 use weavon_core::shared::stringify;
-use weavon_core::{Extension, LogMessage, Result, WrapOption};
+use weavon_core::{Extension, LogMessage, WrapOption};
 
 use super::{Writer, html_attr};
 use crate::Wiki;
@@ -94,18 +93,21 @@ impl Writer<'_> {
                 match self.wiki {
                     Wiki::Media => weavon_data::concat3("<code>", &(escape_html(text)), "</code>"),
                     Wiki::Doku => weavon_data::concat3("''%%", text, "%%''"),
-                    Wiki::Jira => format!("{{{{{}}}}}", escape_jira(text, false)),
+                    Wiki::Jira => weavon_data::concat3("{{", &(escape_jira(text, false)), "}}"),
                     Wiki::Creole => text.to_string(),
                 }
             }
             Inline::Math(kind, text) => match self.wiki {
-                Wiki::Media => format!(
-                    "<math display=\"{}\">{text}</math>",
+                Wiki::Media => weavon_data::concat5(
+                    "<math display=\"",
                     if *kind == MathType::DisplayMath {
                         "block"
                     } else {
                         "inline"
-                    }
+                    },
+                    "\">",
+                    text,
+                    "</math>",
                 ),
                 Wiki::Doku => {
                     let delim = if *kind == MathType::DisplayMath {
@@ -143,9 +145,10 @@ impl Writer<'_> {
             Inline::Note(blocks) => match self.wiki {
                 Wiki::Media => {
                     self.media_notes = true;
-                    format!(
-                        "<ref>{}</ref>",
-                        self.blocks(blocks, depth + 1)?.trim_end_matches('\n')
+                    weavon_data::concat3(
+                        "<ref>",
+                        self.blocks(blocks, depth + 1)?.trim_end_matches('\n'),
+                        "</ref>",
                     )
                 }
                 Wiki::Doku => {
@@ -175,7 +178,7 @@ impl Writer<'_> {
                     self.notes.push(String::new());
                     let content = self.blocks(blocks, depth + 1)?;
                     self.notes[index] = content;
-                    format!("[{}]", index + 1)
+                    weavon_data::wrap_u64("[", (index + 1) as u64, "]")
                 }
                 Wiki::Creole => String::new(),
             },
@@ -187,16 +190,16 @@ impl Writer<'_> {
                         let mut attr = attr.clone();
                         for (key, _) in &mut attr.attributes {
                             if key == "key" {
-                                *key = "data-key".into();
+                                *key = weavon_core::shared::text_from("data-key");
                             }
                         }
                         weavon_data::concat5("<span", &(html_attr(&attr)), ">", &body, "</span>")
                     }
                     Wiki::Jira => {
                         if !attr.id.is_empty() {
-                            format!("{{anchor:{}}}{body}", attr.id)
+                            weavon_data::concat4("{anchor:", &attr.id, "}", &body)
                         } else if let Some(color) = attr.get("color") {
-                            format!("{{color:{color}}}{body}{{color}}")
+                            weavon_data::concat5("{color:", color, "}", &body, "{color}")
                         } else {
                             body
                         }
@@ -270,7 +273,7 @@ impl Writer<'_> {
         Ok(if let Some(tag) = mark.strip_prefix('<') {
             weavon_data::concat4(mark, &body, "</", tag)
         } else if adjacent {
-            format!("{{{mark}}}{body}{{{mark}}}")
+            weavon_data::concat_slices(&["{", mark, "}", &body, "{", mark, "}"])
         } else {
             weavon_data::concat3(mark, &body, mark)
         })
@@ -345,7 +348,7 @@ impl Writer<'_> {
             Ok(inlines) => self.inlines(&inlines, depth)?,
             Err(error) => {
                 self.messages.push(LogMessage::CouldNotConvertTexMath(
-                    tex.into(),
+                    weavon_core::shared::text_from(tex),
                     error.detail(tex).into(),
                 ));
                 let delim = if display { "$$" } else { "$" };
@@ -377,11 +380,12 @@ impl Writer<'_> {
         let width = pixels("width");
         let height = pixels("height");
         let size = match height {
-            Some(height) => format!(
-                "{}x{height}",
+            Some(height) => weavon_data::concat3(
                 width
                     .as_deref()
-                    .unwrap_or(if self.wiki == Wiki::Doku { "0" } else { "" })
+                    .unwrap_or(if self.wiki == Wiki::Doku { "0" } else { "" }),
+                "x",
+                &height,
             ),
             None => width.unwrap_or_default(),
         };
@@ -396,7 +400,7 @@ impl Writer<'_> {
                     out.push_str("|thumb|none");
                 }
                 if !size.is_empty() {
-                    let _ = write!(out, "|{size}px");
+                    weavon_data::push3(&mut out, "|", &size, "px");
                 }
                 if let Some(title) = thumb_title {
                     let alt = if title.is_empty() { &body } else { title };
@@ -409,10 +413,10 @@ impl Writer<'_> {
                         .saturating_add(2);
                     self.output_size(bytes)?;
                     if !alt.is_empty() {
-                        let _ = write!(out, "|alt={alt}");
+                        weavon_data::push2(&mut out, "|alt=", alt);
                     }
                     if !body.is_empty() {
-                        let _ = write!(out, "|{body}");
+                        weavon_data::push2(&mut out, "|", &body);
                     }
                 } else {
                     let label = if alt.is_empty() {
@@ -421,7 +425,7 @@ impl Writer<'_> {
                         body.as_str()
                     };
                     if !label.is_empty() {
-                        let _ = write!(out, "|{label}");
+                        weavon_data::push2(&mut out, "|", label);
                     }
                 }
                 out.push_str("]]");
@@ -431,7 +435,7 @@ impl Writer<'_> {
                 let query = if size.is_empty() {
                     String::new()
                 } else {
-                    format!("?{size}")
+                    weavon_data::concat2("?", &size)
                 };
                 let label = if target.title.is_empty() {
                     body.as_str()
@@ -443,7 +447,7 @@ impl Writer<'_> {
                 } else {
                     weavon_data::concat2("|", label)
                 };
-                format!("{{{{{url}{query}{label}}}}}")
+                weavon_data::concat5("{{", url, &query, &label, "}}")
             }
             Wiki::Jira if attr.has_class("thumbnail") => {
                 weavon_data::concat3("!", url, "|thumbnail!")
@@ -497,7 +501,7 @@ fn image_pixels(value: &str, dpi: i64) -> Option<String> {
         "em" => 96.0 / 16.5,
         _ => return None,
     };
-    let pixels = number.parse::<f64>().ok()? / factor * dpi as f64;
+    let pixels = weavon_data::parse_f64(number)? / factor * dpi as f64;
     pixels.is_finite().then(|| format!("{}", pixels.floor()))
 }
 
@@ -532,13 +536,13 @@ pub(super) fn escape_doku(text: &str) -> String {
     let mut out = String::new();
     let mut at = 0;
     while at < text.len() {
-        let tail = &text[at..];
+        let tail = weavon_core::shared::str_from(text, at);
         if ["**", "//", "__", "''", "[[", "{{", "%%", "(("]
             .iter()
             .any(|mark| tail.starts_with(mark))
             && !url
         {
-            let _ = write!(out, "%%{}%%", &tail[..2]);
+            weavon_data::push3(&mut out, "%%", weavon_core::shared::str_to(tail, 2), "%%");
             at += 2;
         } else if let Some(ch) = tail.chars().next() {
             out.push(ch);
@@ -551,8 +555,8 @@ pub(super) fn escape_doku(text: &str) -> String {
 fn escape_jira_math(tex: &str) -> String {
     let mut out = String::new();
     for (index, ch) in tex.char_indices() {
-        let rest = &tex[index..];
-        let previous = tex[..index].chars().next_back();
+        let rest = weavon_core::shared::str_from(tex, index);
+        let previous = weavon_core::shared::str_to(tex, index).chars().next_back();
         let follows_escape =
             previous.is_some_and(|c| c.is_whitespace() || matches!(c, '{' | '}' | '('));
         if ch == '\\' && (follows_escape || previous == Some('\\') || rest.starts_with("\\\\")) {
@@ -566,7 +570,9 @@ fn escape_jira_math(tex: &str) -> String {
         ]
         .iter()
         .any(|face| rest.starts_with(face));
-        let next = rest[ch.len_utf8()..].chars().next();
+        let next = weavon_core::shared::str_from(rest, ch.len_utf8())
+            .chars()
+            .next();
         if matches!(ch, '{' | '}' | '[')
             || ch == ']' && !previous.is_some_and(char::is_whitespace)
             || mark
@@ -596,7 +602,7 @@ fn escape_jira(text: &str, isolated: bool) -> String {
     while let Some((at, ch)) = chars.next() {
         if matches!(ch, ':' | ';' | '(')
             && let Some(face) = FACES.iter().find(|face| {
-                text[at..]
+                weavon_core::shared::str_from(text, at)
                     .strip_prefix(**face)
                     .is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))
             })

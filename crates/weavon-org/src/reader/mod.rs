@@ -6,9 +6,10 @@ mod tables;
 
 use std::collections::{HashMap, HashSet};
 
+use crate::CrateResult as Result;
 use weavon_ast::{Meta, Pandoc};
 use weavon_core::shared::{IdentifierSet, auto_identifier};
-use weavon_core::{Context, Extension, ReaderOptions, Result, Sources};
+use weavon_core::{Context, Extension, ReaderOptions, Sources};
 
 use crate::shared::STACK_LIMIT;
 
@@ -136,7 +137,9 @@ impl Parser<'_> {
 
     fn check_depth(&self, depth: usize) -> Result<()> {
         if depth >= self.context.limits.max_nesting_depth.min(STACK_LIMIT) {
-            return Err(crate::parse_err("Org content is nested too deeply."));
+            return Err(crate::BoxError::from(crate::parse_err(
+                "Org content is nested too deeply.",
+            )));
         }
         Ok(())
     }

@@ -271,7 +271,13 @@ fn to_citation(citations: &[PandocCitation], terms: &[(String, String)]) -> Cita
             && let Some(Inline::Str(text)) = suffix.first()
             && text.chars().next().is_some_and(char::is_alphanumeric)
         {
-            suffix.splice(0..0, [Inline::Str(",".into()), Inline::Space]);
+            suffix.splice(
+                0..0,
+                [
+                    Inline::Str(weavon_core::shared::text_from(",")),
+                    Inline::Space,
+                ],
+            );
         }
         let prefix = (!c.prefix.is_empty()).then(|| {
             let mut prefix = crate::csljson::Inlines(c.prefix.clone());
@@ -391,7 +397,7 @@ fn units_to_inlines(units: &[Unit<'_>]) -> Vec<Inline> {
                 if !text.is_empty() {
                     out.push(Inline::Str(std::mem::take(&mut text)));
                 }
-                out.push(Inline::Str(c.to_string().into()));
+                out.push(Inline::Str(weavon_core::shared::text_owned(c.to_string())));
             }
             Unit::Char(c) => text.push(*c),
             Unit::Space => {

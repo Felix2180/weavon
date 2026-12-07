@@ -140,6 +140,26 @@ pub struct Formatting {
 }
 
 impl Formatting {
+    /// Returns `true` when every field equals its default value.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.lang.is_none()
+            && self.font_style.is_none()
+            && self.font_variant.is_none()
+            && self.font_weight.is_none()
+            && self.text_decoration.is_none()
+            && self.vertical_align.is_none()
+            && self.prefix.is_none()
+            && self.suffix.is_none()
+            && self.display.is_none()
+            && self.text_case.is_none()
+            && self.delimiter.is_none()
+            && !self.strip_periods
+            && !self.quotes
+            && !self.affixes_inside
+    }
+}
+
+impl Formatting {
     /// Combines two formattings: a field of `self` wins over the field of `other`.
     pub fn combine(&self, other: &Formatting) -> Formatting {
         Formatting {

@@ -1,16 +1,15 @@
-use std::fmt::Write;
-
 use weavon_archive::media::sha1_hex;
 use weavon_archive::opc::Relationship;
 use weavon_archive::xml::escape_xml_text;
 
+use crate::CrateResult as Result;
 use crate::package::{PartXml, xml_limits};
 use weavon_ast::{
     Alignment, Attr, Block, Caption, ColWidth, Format, Inline, ListAttributes, ListNumberDelim,
     ListNumberStyle, MathType, QuoteType, Table, Target,
 };
 use weavon_core::shared::{stringify, stringify_blocks};
-use weavon_core::{Diagnostic, Error, LogMessage, Result};
+use weavon_core::{Diagnostic, Error, LogMessage};
 use weavon_vector::SvgLimits;
 
 use super::super::reference::{
@@ -52,8 +51,10 @@ pub(super) fn draw_slide<'d>(
     let mut shapes = String::new();
     let background = if let Some(url) = slide.attr.and_then(|attr| attr.get("background-image")) {
         let id = builder.image_rel(url)?;
-        format!(
-            r#"<p:bg><p:bgPr><a:blipFill><a:blip r:embed="{id}" /><a:stretch><a:fillRect /></a:stretch></a:blipFill><a:effectLst /></p:bgPr></p:bg>"#
+        weavon_data::concat3(
+            "<p:bg><p:bgPr><a:blipFill><a:blip r:embed=\"",
+            &id,
+            "\" /><a:stretch><a:fillRect /></a:stretch></a:blipFill><a:effectLst /></p:bgPr></p:bg>",
         )
     } else {
         String::new()
@@ -115,9 +116,15 @@ pub(super) fn draw_slide<'d>(
                 },
             )?;
             let level = level.saturating_sub(1).clamp(0, 8);
-            let _ = write!(paras, r#"<a:p><a:pPr lvl="{level}" />{run}</a:p>"#);
+            {
+                weavon_data::push_wrap_i64(&mut paras, "<a:p><a:pPr lvl=\"", level, "\" />");
+                paras.push_str(&run);
+                paras.push_str("</a:p>");
+            }
             if paras.len() as u64 > super::output_limit(builder.state.context) {
-                return Err(crate::app_err("PPTX exceeds the output limit"));
+                return Err(crate::BoxError::from(crate::app_err(
+                    "PPTX exceeds the output limit",
+                )));
             }
         }
         if !builder.state.endnotes.is_empty() && builder.state.options.toc_depth >= 1 {
@@ -129,7 +136,7 @@ pub(super) fn draw_slide<'d>(
                     ..Style::default()
                 },
             );
-            let _ = write!(paras, r#"<a:p><a:pPr lvl="0" />{run}</a:p>"#);
+            weavon_data::push3(&mut paras, "<a:p><a:pPr lvl=\"0\" />", &run, "</a:p>");
         }
         builder.suppress_notes = false;
         if !paras.is_empty() {
@@ -244,7 +251,11 @@ fn metadata_paragraph(text: &str, authors: &str) -> String {
     if runs.is_empty() {
         return runs;
     }
-    format!(r#"<a:p><a:pPr lvl="0" indent="0" marL="0"><a:buNone /></a:pPr>{runs}</a:p>"#)
+    weavon_data::concat3(
+        "<a:p><a:pPr lvl=\"0\" indent=\"0\" marL=\"0\"><a:buNone /></a:pPr>",
+        &runs,
+        "</a:p>",
+    )
 }
 
 pub(super) fn draw_endnotes(
@@ -267,7 +278,7 @@ pub(super) fn draw_endnotes(
             Item::Paragraph(para) => Some(para),
             _ => None,
         });
-        let prefix = format!("{}. ", index + 1);
+        let prefix = weavon_data::concat2(&weavon_data::usize_str(index + 1), ". ");
         if let Some(first) = paragraphs.next() {
             paras.push_str(&builder.paragraph_with_prefix(first, "", 2000, &prefix, false)?);
             for para in paragraphs {
@@ -637,9 +648,11 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
             }
             self.state.context.emit_diagnostic(Diagnostic::warning(
                 "W_SVG_FEATURE_UNSUPPORTED",
-                format!(
-                    "SVG '{source}' uses unsupported feature(s) skipped during rasterization: {}",
-                    features.join(", ")
+                weavon_data::concat4(
+                    "SVG '",
+                    source,
+                    "' uses unsupported feature(s) skipped during rasterization: ",
+                    &(features.join(", ")),
                 ),
             ));
         }
@@ -669,7 +682,10 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
     fn image_rel(&mut self, source: &str) -> Result<String> {
         let media = self.resolve_media(source)?;
         let path = relative_target(&self.state.slide_paths[self.slide], &media.path);
-        Ok(format!("rId{}", self.add_rel("image", path, false)))
+        Ok(weavon_data::prefix_u64(
+            "rId",
+            (self.add_rel("image", path, false)) as u64,
+        ))
     }
 
     fn shape_id(&mut self) -> usize {
@@ -692,9 +708,19 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
         } else {
             (NAMESPACES.to_owned(), COLOR_OVERRIDE)
         };
-        let xml = format!(
-            r#"<p:sld {namespaces}><p:cSld>{background}<p:spTree>{group}{shapes}</p:spTree></p:cSld>{color}{timing}</p:sld>"#
-        );
+        let xml = weavon_data::concat_slices(&[
+            "<p:sld ",
+            &namespaces,
+            "><p:cSld>",
+            background,
+            "<p:spTree>",
+            group,
+            shapes,
+            "</p:spTree></p:cSld>",
+            color,
+            &timing,
+            "</p:sld>",
+        ]);
         self.state
             .charge(xml.len() + notes.as_ref().map_or(0, String::len))?;
         Ok(SlideOutput {
@@ -802,7 +828,9 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
             }
             parts = parts.saturating_add(shapes.len() - initial);
             if parts as u64 > super::output_limit(self.state.context) {
-                return Err(crate::app_err("PPTX exceeds the output limit"));
+                return Err(crate::BoxError::from(crate::app_err(
+                    "PPTX exceeds the output limit",
+                )));
             }
             shape += 1;
         }
@@ -897,7 +925,7 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
         let alignment = if alignment.is_empty() {
             String::new()
         } else {
-            format!(r#" algn="{alignment}""#)
+            weavon_data::concat3(" algn=\"", alignment, "\"")
         };
         let level = para.indent.min(8);
         let space = if imported && para.heading {
@@ -907,30 +935,66 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
         };
         let margin = if imported && para.quote { 1_270_000 } else { 0 };
         let properties = match para.bullet {
-            Bullet::None if para.code.is_some() => {
-                format!(r#"<a:pPr lvl="{level}" indent="0"{alignment}><a:buNone /></a:pPr>"#)
-            }
-            Bullet::None => format!(
-                r#"<a:pPr lvl="{level}" indent="0" marL="{margin}"{alignment}>{space}<a:buNone /></a:pPr>"#
+            Bullet::None if para.code.is_some() => weavon_data::concat5(
+                "<a:pPr lvl=\"",
+                &weavon_data::usize_str(level),
+                "\" indent=\"0\"",
+                &alignment,
+                "><a:buNone /></a:pPr>",
             ),
-            Bullet::Unordered => format!(r#"<a:pPr lvl="{level}"{alignment} />"#),
+            Bullet::None => weavon_data::concat_slices(&[
+                "<a:pPr lvl=\"",
+                &weavon_data::usize_str(level),
+                "\" indent=\"0\" marL=\"",
+                &weavon_data::i64_str((margin) as i64),
+                "\"",
+                &alignment,
+                ">",
+                space,
+                "<a:buNone /></a:pPr>",
+            ]),
+            Bullet::Unordered => weavon_data::concat5(
+                "<a:pPr lvl=\"",
+                &weavon_data::usize_str(level),
+                "\"",
+                &alignment,
+                " />",
+            ),
             Bullet::Ordered(list, start) => {
                 let kind = number_style(list);
                 let number = list.start.clamp(1, 32767);
                 let start = if (imported || start) && number != 1 {
-                    format!(r#" startAt="{number}""#)
+                    weavon_data::wrap_i64(" startAt=\"", number, "\"")
                 } else {
                     String::new()
                 };
                 if imported {
-                    format!(
-                        r#"<a:pPr lvl="{level}"{alignment}><a:buAutoNum{start} type="{kind}" /></a:pPr>"#
-                    )
+                    weavon_data::concat_slices(&[
+                        "<a:pPr lvl=\"",
+                        &weavon_data::usize_str(level),
+                        "\"",
+                        &alignment,
+                        "><a:buAutoNum",
+                        &start,
+                        " type=\"",
+                        &kind,
+                        "\" /></a:pPr>",
+                    ])
                 } else {
                     let margin = 342_900 * (level + 1);
-                    format!(
-                        r#"<a:pPr lvl="{level}" indent="-342900" marL="{margin}"{alignment}><a:buAutoNum type="{kind}"{start} /></a:pPr>"#
-                    )
+                    weavon_data::concat_slices(&[
+                        "<a:pPr lvl=\"",
+                        &weavon_data::usize_str(level),
+                        "\" indent=\"-342900\" marL=\"",
+                        &weavon_data::usize_str(margin),
+                        "\"",
+                        &alignment,
+                        "><a:buAutoNum type=\"",
+                        &kind,
+                        "\"",
+                        &start,
+                        " /></a:pPr>",
+                    ])
                 }
             }
         };
@@ -948,7 +1012,7 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
         let alignment = if alignment.is_empty() {
             String::new()
         } else {
-            format!(r#" algn="{alignment}""#)
+            weavon_data::concat3(" algn=\"", alignment, "\"")
         };
         let run = make_run(
             text,
@@ -958,8 +1022,12 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
                 ..Style::default()
             },
         );
-        Ok(format!(
-            r#"<a:p><a:pPr{alignment}><a:buNone /></a:pPr>{run}</a:p>"#
+        Ok(weavon_data::concat5(
+            "<a:p><a:pPr",
+            &alignment,
+            "><a:buNone /></a:pPr>",
+            &run,
+            "</a:p>",
         ))
     }
 
@@ -1004,9 +1072,15 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
         self.animations
             .extend(animate.iter().map(|paragraph| (id, *paragraph)));
         let placeholder = match (kind, slot) {
-            (Some(kind), 0) => format!(r#"<p:ph type="{kind}" />"#),
-            (Some(""), _) => format!(r#"<p:ph idx="{slot}" />"#),
-            (Some(kind), _) => format!(r#"<p:ph type="{kind}" idx="{slot}" />"#),
+            (Some(kind), 0) => weavon_data::concat3("<p:ph type=\"", kind, "\" />"),
+            (Some(""), _) => weavon_data::wrap_u64("<p:ph idx=\"", (slot) as u64, "\" />"),
+            (Some(kind), _) => weavon_data::concat5(
+                "<p:ph type=\"",
+                kind,
+                "\" idx=\"",
+                &weavon_data::usize_str(slot),
+                "\" />",
+            ),
             (None, _) => String::new(),
         };
         let bounds = bounds.map_or_else(String::new, |bounds| bounds.transform("a"));
@@ -1016,9 +1090,22 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
         } else {
             ""
         };
-        let xml = format!(
-            r#"<p:sp><p:nvSpPr><p:cNvPr id="{id}" name="Text {id}" /><p:cNvSpPr{box_kind} /><p:nvPr>{placeholder}</p:nvPr></p:nvSpPr><p:spPr>{bounds}{shape}</p:spPr><p:txBody><a:bodyPr /><a:lstStyle />{paras}</p:txBody></p:sp>"#
-        );
+        let xml = weavon_data::concat_slices(&[
+            "<p:sp><p:nvSpPr><p:cNvPr id=\"",
+            &weavon_data::usize_str(id),
+            "\" name=\"Text ",
+            &weavon_data::usize_str(id),
+            "\" /><p:cNvSpPr",
+            box_kind,
+            " /><p:nvPr>",
+            &placeholder,
+            "</p:nvPr></p:nvSpPr><p:spPr>",
+            &bounds,
+            shape,
+            "</p:spPr><p:txBody><a:bodyPr /><a:lstStyle />",
+            paras,
+            "</p:txBody></p:sp>",
+        ]);
         math_shape(xml, paras.contains("<a14:m>"))
     }
 
@@ -1030,37 +1117,35 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
         slot: usize,
     ) -> Result<String> {
         check_depth(depth, self.state.context.limits.max_nesting_depth)?;
-        let rows = table
-            .head
-            .rows
-            .iter()
-            .chain(
-                table
-                    .bodies
-                    .iter()
-                    .flat_map(|body| body.head.iter().chain(&body.body)),
-            )
-            .chain(&table.foot.rows);
-        let height = rows.clone().count();
-        let width = rows
-            .clone()
-            .map(|row| {
-                row.cells.iter().try_fold(0usize, |total, cell| {
-                    total.checked_add(usize::try_from(cell.col_span.max(1)).ok()?)
-                })
-            })
-            .try_fold(table.col_specs.len(), |max, value| {
-                value.map(|value| max.max(value))
-            })
-            .ok_or_else(|| crate::app_err("Table exceeds the cell limit"))?;
+        let mut rows: Vec<&weavon_ast::Row> = Vec::new();
+        rows.extend(&table.head.rows);
+        for body in &table.bodies {
+            rows.extend(&body.head);
+            rows.extend(&body.body);
+        }
+        rows.extend(&table.foot.rows);
+        let height = rows.len();
+        let mut width = table.col_specs.len();
+        let mut real_cells = 0usize;
+        for row in &rows {
+            real_cells += row.cells.len();
+            let mut row_w = 0usize;
+            for cell in &row.cells {
+                let span = usize::try_from(cell.col_span.max(1))
+                    .ok()
+                    .and_then(|s| row_w.checked_add(s))
+                    .ok_or_else(|| crate::app_err("Table exceeds the cell limit"))?;
+                row_w = span;
+            }
+            width = width.max(row_w);
+        }
         if width == 0 || height == 0 {
             return Ok(String::new());
         }
-        let real_cells: usize = rows.clone().map(|row| row.cells.len()).sum();
         let area_cells = height.checked_mul(width).ok_or_else(table_limit)?;
         let remaining = self.state.context.limits.max_table_cells - self.state.table_cells;
         if area_cells.saturating_sub(real_cells) > remaining {
-            return Err(table_limit());
+            return Err(crate::BoxError::from(table_limit()));
         }
         let has_caption = !table.caption.long.is_empty() || table.caption.short.is_some();
         let native = self.reference.native;
@@ -1098,20 +1183,44 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
             // Pandoc 3.13 uses ID 6 for each table frame.
             r#"<p:cNvPr id="6" name="Content Placeholder 5" /><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1" /></p:cNvGraphicFramePr>"#.to_owned()
         } else {
-            format!(r#"<p:cNvPr id="{id}" name="Table {id}" /><p:cNvGraphicFramePr />"#)
+            weavon_data::concat5(
+                "<p:cNvPr id=\"",
+                &weavon_data::usize_str(id),
+                "\" name=\"Table ",
+                &weavon_data::usize_str(id),
+                "\" /><p:cNvGraphicFramePr />",
+            )
         };
         let table_properties = if imported {
             let mut style = String::new();
             escape_content(&self.reference.table_style, &mut style);
-            format!(
-                r#"<a:tblPr firstRow="{first}" bandRow="1"><a:tableStyleId>{style}</a:tableStyleId></a:tblPr>"#
+            weavon_data::concat5(
+                "<a:tblPr firstRow=\"",
+                &weavon_data::usize_str(first),
+                "\" bandRow=\"1\"><a:tableStyleId>",
+                &style,
+                "</a:tableStyleId></a:tblPr>",
             )
         } else {
-            format!(r#"<a:tblPr firstRow="{first}" bandRow="1" />"#)
+            weavon_data::wrap_u64(
+                "<a:tblPr firstRow=\"",
+                (first) as u64,
+                "\" bandRow=\"1\" />",
+            )
         };
-        let mut xml = format!(
-            r#"<p:graphicFrame><p:nvGraphicFramePr>{frame_properties}<p:nvPr><p:ph idx="{slot}" /></p:nvPr></p:nvGraphicFramePr>{position}<a:graphic><a:graphicData uri="{TABLE_URI}"><a:tbl>{table_properties}<a:tblGrid>"#
-        );
+        let mut xml = weavon_data::concat_slices(&[
+            "<p:graphicFrame><p:nvGraphicFramePr>",
+            &frame_properties,
+            "<p:nvPr><p:ph idx=\"",
+            &weavon_data::usize_str(slot),
+            "\" /></p:nvPr></p:nvGraphicFramePr>",
+            &position,
+            "<a:graphic><a:graphicData uri=\"",
+            TABLE_URI,
+            "\"><a:tbl>",
+            &table_properties,
+            "<a:tblGrid>",
+        ]);
         let equal = (area.w / width as i64).max(1);
         let custom = table.col_specs.len() == width && table.col_specs.iter().all(|spec| matches!(spec.width, ColWidth::ColWidth(frac) if frac.is_finite() && frac > 0.0 && frac <= 1.0));
         for col in 0..width {
@@ -1121,7 +1230,7 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
                 }
                 _ => equal,
             };
-            let _ = write!(xml, r#"<a:gridCol w="{width}" />"#);
+            weavon_data::push_wrap_i64(&mut xml, "<a:gridCol w=\"", width, "\" />");
         }
         xml.push_str("</a:tblGrid>");
         let row_height = if imported {
@@ -1131,8 +1240,8 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
         };
         let mut covering = vec![Merge::default(); width];
         let mut has_math = false;
-        for (row_index, row) in rows.enumerate() {
-            let _ = write!(xml, r#"<a:tr h="{row_height}">"#);
+        for (row_index, row) in rows.into_iter().enumerate() {
+            weavon_data::push_wrap_i64(&mut xml, "<a:tr h=\"", row_height, "\">");
             let mut col = 0;
             for cell in &row.cells {
                 while col < width && covering[col].end > row_index {
@@ -1144,7 +1253,12 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
                 }
                 let span = (cell.col_span.max(1) as usize).min(width - col);
                 let rowspan = (cell.row_span.max(1) as usize).min(height - row_index);
-                for (offset, merge) in covering[col..col + span].iter_mut().enumerate() {
+                for (offset, merge) in covering
+                    .get_mut(col..col + span)
+                    .unwrap_or_default()
+                    .iter_mut()
+                    .enumerate()
+                {
                     *merge = Merge {
                         end: row_index + rowspan,
                         cols: span,
@@ -1195,12 +1309,12 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
                     xml.push_str("<a:tcPr />");
                 }
                 xml.push_str("</a:tc>");
-                for &merge in &covering[col + 1..col + span] {
+                for &merge in covering.get(col + 1..col + span).unwrap_or_default() {
                     self.merge_cell(&mut xml, merge, false, native)?;
                 }
                 col += span;
             }
-            for &merge in &covering[col..] {
+            for &merge in covering.get(col..).unwrap_or_default() {
                 if native && merge.end > row_index {
                     self.merge_cell(&mut xml, merge, true, true)?;
                 } else {
@@ -1209,7 +1323,9 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
             }
             xml.push_str("</a:tr>");
             if xml.len() as u64 > super::output_limit(self.state.context) {
-                return Err(crate::app_err("PPTX exceeds the output limit"));
+                return Err(crate::BoxError::from(crate::app_err(
+                    "PPTX exceeds the output limit",
+                )));
             }
         }
         xml.push_str("</a:tbl></a:graphicData></a:graphic></p:graphicFrame>");
@@ -1234,10 +1350,18 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
                         ..Style::default()
                     },
                 );
-                let _ = write!(
-                    xml,
-                    r#"<p:sp><p:nvSpPr><p:cNvPr id="1" name="TextBox 3" /><p:cNvSpPr txBox="1" /><p:nvPr><p:ph idx="{slot}" /></p:nvPr></p:nvSpPr><p:spPr>{position}<a:prstGeom prst="rect"><a:avLst /></a:prstGeom><a:noFill /></p:spPr><p:txBody><a:bodyPr /><a:lstStyle /><a:p><a:pPr lvl="0" indent="0" marL="0" algn="ctr"><a:buNone /></a:pPr>{run}</a:p></p:txBody></p:sp>"#
-                );
+                {
+                    weavon_data::push_wrap_u64(
+                        &mut xml,
+                        "<p:sp><p:nvSpPr><p:cNvPr id=\"1\" name=\"TextBox 3\" /><p:cNvSpPr txBox=\"1\" /><p:nvPr><p:ph idx=\"",
+                        (slot) as u64,
+                        "\" /></p:nvPr></p:nvSpPr><p:spPr>",
+                    );
+                    xml.push_str(&position);
+                    xml.push_str("<a:prstGeom prst=\"rect\"><a:avLst /></a:prstGeom><a:noFill /></p:spPr><p:txBody><a:bodyPr /><a:lstStyle /><a:p><a:pPr lvl=\"0\" indent=\"0\" marL=\"0\" algn=\"ctr\"><a:buNone /></a:pPr>");
+                    xml.push_str(&run);
+                    xml.push_str("</a:p></p:txBody></p:sp>");
+                }
             } else {
                 let para = self.plain_paragraph(&caption, "ctr", 1400, false)?;
                 xml.push_str(&self.text_shape(None, 0, Some(bounds), &para, &[]));
@@ -1296,7 +1420,7 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
         let rel = self.add_rel("image", path, false);
         let id = self.shape_id();
         let name = if target.title.is_empty() {
-            format!("Picture {id}")
+            weavon_data::prefix_u64("Picture ", (id) as u64)
         } else {
             attr(&target.title)
         };
@@ -1314,13 +1438,25 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
         area.h = h;
         let position = area.transform("a");
         let placeholder = if self.reference.native {
-            format!(r#"<p:nvPr><p:ph idx="{slot}" /></p:nvPr>"#)
+            weavon_data::wrap_u64("<p:nvPr><p:ph idx=\"", (slot) as u64, "\" /></p:nvPr>")
         } else {
             "<p:nvPr />".to_owned()
         };
-        Ok(format!(
-            r#"<p:pic><p:nvPicPr><p:cNvPr id="{id}" name="{name}" descr="{caption}" /><p:cNvPicPr><a:picLocks noChangeAspect="1" /></p:cNvPicPr>{placeholder}</p:nvPicPr><p:blipFill><a:blip r:embed="rId{rel}" /><a:stretch><a:fillRect /></a:stretch></p:blipFill><p:spPr>{position}<a:prstGeom prst="rect"><a:avLst /></a:prstGeom></p:spPr></p:pic>"#
-        ))
+        Ok(weavon_data::concat_slices(&[
+            "<p:pic><p:nvPicPr><p:cNvPr id=\"",
+            &weavon_data::usize_str(id),
+            "\" name=\"",
+            &name,
+            "\" descr=\"",
+            &caption,
+            "\" /><p:cNvPicPr><a:picLocks noChangeAspect=\"1\" /></p:cNvPicPr>",
+            &placeholder,
+            "</p:nvPicPr><p:blipFill><a:blip r:embed=\"rId",
+            &weavon_data::usize_str(rel),
+            "\" /><a:stretch><a:fillRect /></a:stretch></p:blipFill><p:spPr>",
+            &position,
+            "<a:prstGeom prst=\"rect\"><a:avLst /></a:prstGeom></p:spPr></p:pic>",
+        ]))
     }
 
     fn speaker_notes(&mut self, notes: &Notes<'c>) -> Result<Option<String>> {
@@ -1346,22 +1482,33 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
         let body = self.text_shape(Some("body"), 1, None, &paragraphs, &[]);
         let number = self.plain_paragraph(&(self.slide + 1).to_string(), "", 1200, true)?;
         let number = self.text_shape(Some("sldNum"), 2, None, &number, &[]);
-        Ok(Some(format!(
-            r#"<p:notes {NAMESPACES}><p:cSld><p:spTree>{TREE}{body}{number}</p:spTree></p:cSld>{COLOR_OVERRIDE}</p:notes>"#
-        )))
+        Ok(Some(weavon_data::concat_slices(&[
+            "<p:notes ",
+            NAMESPACES,
+            "><p:cSld><p:spTree>",
+            TREE,
+            &body,
+            &number,
+            "</p:spTree></p:cSld>",
+            COLOR_OVERRIDE,
+            "</p:notes>",
+        ])))
     }
 
     fn raw(&self, raw: &str) -> Result<()> {
         let limits = xml_limits(&self.state.context.limits);
         if raw.len() as u64 > super::output_limit(self.state.context) {
-            return Err(crate::app_err("PPTX exceeds the output limit"));
+            return Err(crate::BoxError::from(crate::app_err(
+                "PPTX exceeds the output limit",
+            )));
         }
         let input = weavon_data::concat5("<root ", NAMESPACES, ">", raw, "</root>");
-        PartXml::parse(&input, &limits)
+        (PartXml::parse(&input, &limits)
             .map(|_| ())
             .map_err(|error| {
                 crate::app_err_fmt(format_args!("Invalid Open XML: {}", error.format_pandoc()))
-            })
+            }))
+        .map_err(Into::into)
     }
 }
 
@@ -1376,10 +1523,10 @@ struct Merge {
 impl Merge {
     fn attributes(self, xml: &mut String, below: bool) {
         if self.cols > 1 && !self.right {
-            let _ = write!(xml, r#" gridSpan="{}""#, self.cols);
+            weavon_data::push_wrap_u64(xml, " gridSpan=\"", (self.cols) as u64, "\"");
         }
         if self.rows > 1 && !below {
-            let _ = write!(xml, r#" rowSpan="{}""#, self.rows);
+            weavon_data::push_wrap_u64(xml, " rowSpan=\"", (self.rows) as u64, "\"");
         }
         if self.right {
             xml.push_str(r#" hMerge="1""#);
@@ -1396,8 +1543,10 @@ fn table_limit() -> Error {
 
 fn math_shape(xml: String, has_math: bool) -> String {
     if has_math {
-        format!(
-            r#"<mc:AlternateContent><mc:Choice Requires="a14">{xml}</mc:Choice></mc:AlternateContent>"#
+        weavon_data::concat3(
+            "<mc:AlternateContent><mc:Choice Requires=\"a14\">",
+            &xml,
+            "</mc:Choice></mc:AlternateContent>",
         )
     } else {
         xml
@@ -1410,7 +1559,7 @@ fn length(value: Option<&str>, area: i64, dpi: i64) -> Option<i64> {
         .find(|ch: char| ch != '.' && !ch.is_ascii_digit())
         .unwrap_or(value.len());
     let (value, unit) = value.split_at(index);
-    let value = value.parse::<f64>().ok()?;
+    let value = weavon_data::parse_f64(value)?;
     let scale = match unit {
         "%" => area as f64 / 100.0,
         "in" => 914_400.0,
@@ -1483,7 +1632,9 @@ impl<'c> Builder<'_, '_, 'c> {
         let max_depth = self.state.context.limits.max_nesting_depth;
         while let Some(item) = work.pop() {
             if xml.len().saturating_add(run.len()) as u64 > limit {
-                return Err(crate::app_err("PPTX exceeds the output limit"));
+                return Err(crate::BoxError::from(crate::app_err(
+                    "PPTX exceeds the output limit",
+                )));
             }
             let (text, style) = match item {
                 Run::Text(text, style) => (text, style),
@@ -1603,7 +1754,7 @@ impl<'c> Builder<'_, '_, 'c> {
                                         .context
                                         .report(LogMessage::CouldNotConvertTexMath(
                                             text.clone(),
-                                            error.detail(text).into(),
+                                            weavon_core::shared::text_owned(error.detail(text)),
                                         ));
                                     let delimiter = if *kind == MathType::DisplayMath {
                                         "$$"
@@ -1654,7 +1805,9 @@ impl<'c> Builder<'_, '_, 'c> {
         }
         flush_run(&mut xml, &mut run, previous);
         if xml.len() as u64 > limit {
-            return Err(crate::app_err("PPTX exceeds the output limit"));
+            return Err(crate::BoxError::from(crate::app_err(
+                "PPTX exceeds the output limit",
+            )));
         }
         Ok(xml)
     }
@@ -1689,10 +1842,10 @@ fn make_run(text: &str, style: Style) -> String {
         }
     }
     if style.baseline != 0 {
-        let _ = write!(xml, r#" baseline="{}""#, style.baseline);
+        weavon_data::push_wrap_i64(&mut xml, " baseline=\"", i64::from(style.baseline), "\"");
     }
     if style.size != 0 {
-        let _ = write!(xml, r#" sz="{}""#, style.size);
+        weavon_data::push_wrap_u64(&mut xml, " sz=\"", u64::from(style.size), "\"");
     }
     if style.compact && style.color.is_none() && !style.code && style.link.is_none() {
         xml.push_str(" /><a:t>");
@@ -1703,10 +1856,9 @@ fn make_run(text: &str, style: Style) -> String {
     xml.push('>');
     if let Some(color) = style.color {
         let weavon_highlight::Color { r, g, b } = color;
-        let _ = write!(
-            xml,
-            r#"<a:solidFill><a:srgbClr val="{r:02X}{g:02X}{b:02X}" /></a:solidFill>"#
-        );
+        xml.push_str("<a:solidFill><a:srgbClr val=\"");
+        weavon_data::push_rgb_hex(&mut xml, r, g, b, true);
+        xml.push_str("\" /></a:solidFill>");
     }
     if style.code {
         xml.push_str(r#"<a:latin typeface="Courier" />"#);
@@ -1717,7 +1869,11 @@ fn make_run(text: &str, style: Style) -> String {
         } else {
             ""
         };
-        let _ = write!(xml, r#"<a:hlinkClick r:id="rId{id}"{action} />"#);
+        {
+            weavon_data::push_wrap_u64(&mut xml, "<a:hlinkClick r:id=\"rId", (id) as u64, "\"");
+            xml.push_str(action);
+            xml.push_str(" />");
+        }
     }
     xml.push_str("</a:rPr><a:t>");
     escape_content(text, &mut xml);
@@ -1745,44 +1901,58 @@ fn timing(animations: &[(usize, usize)]) -> String {
     let mut xml = String::from(
         r#"<p:timing><p:tnLst><p:par><p:cTn id="1" dur="indefinite" restart="never" nodeType="tmRoot"><p:childTnLst><p:seq concurrent="1" nextAc="seek"><p:cTn id="2" dur="indefinite" nodeType="mainSeq"><p:childTnLst>"#,
     );
+    let tpl = weavon_data::cold::get(weavon_data::cold::PPTX_TIMING);
     for (index, (shape, paragraph)) in animations.iter().copied().enumerate() {
-        let event = 3 + index * 4;
-        let click = event + 1;
-        let effect = event + 2;
-        let behavior = event + 3;
-        let _ = write!(
-            xml,
-            concat!(
-                r#"<p:par><p:cTn id="{event}" fill="hold"><p:stCondLst><p:cond delay="indefinite" /></p:stCondLst><p:childTnLst>"#,
-                r#"<p:par><p:cTn id="{click}" fill="hold"><p:stCondLst><p:cond delay="0" /></p:stCondLst><p:childTnLst>"#,
-                r#"<p:par><p:cTn id="{effect}" presetID="1" presetClass="entr" presetSubtype="0" fill="hold" grpId="0" nodeType="clickEffect"><p:stCondLst><p:cond delay="0" /></p:stCondLst><p:childTnLst>"#,
-                r#"<p:set><p:cBhvr><p:cTn id="{behavior}" dur="1" fill="hold"><p:stCondLst><p:cond delay="0" /></p:stCondLst></p:cTn>"#,
-                r#"<p:tgtEl><p:spTgt spid="{shape}"><p:txEl><p:pRg st="{paragraph}" end="{paragraph}" /></p:txEl></p:spTgt></p:tgtEl>"#,
-                r#"<p:attrNameLst><p:attrName>style.visibility</p:attrName></p:attrNameLst></p:cBhvr><p:to><p:strVal val="visible" /></p:to></p:set>"#,
-                "</p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par>"
-            ),
-            event = event,
-            click = click,
-            effect = effect,
-            behavior = behavior,
-            shape = shape,
-            paragraph = paragraph
-        );
+        let event = (3 + index * 4) as u64;
+        let vals = [
+            event,
+            event + 1,
+            event + 2,
+            event + 3,
+            shape as u64,
+            paragraph as u64,
+        ];
+        let mut rest = tpl;
+        while let Some(pos) = rest.find('{') {
+            xml.push_str(weavon_core::shared::str_to(rest, pos));
+            let after = weavon_core::shared::str_from(rest, pos + 1);
+            if let Some((digits, tail)) = after.split_once('}')
+                && let Some(idx) = weavon_data::parse_usize(digits)
+                && let Some(&val) = vals.get(idx)
+            {
+                weavon_data::push_u64(&mut xml, val);
+                rest = tail;
+            } else {
+                xml.push('{');
+                rest = after;
+            }
+        }
+        xml.push_str(rest);
     }
     xml.push_str("</p:childTnLst></p:cTn>");
     for (condition, event) in [("prevCondLst", "onPrev"), ("nextCondLst", "onNext")] {
-        let _ = write!(
-            xml,
-            r#"<p:{condition}><p:cond evt="{event}" delay="0"><p:tgtEl><p:sldTgt /></p:tgtEl></p:cond></p:{condition}>"#
+        weavon_data::push_slices(
+            &mut xml,
+            &[
+                "<p:",
+                condition,
+                "><p:cond evt=\"",
+                event,
+                "\" delay=\"0\"><p:tgtEl><p:sldTgt /></p:tgtEl></p:cond></p:",
+                condition,
+                ">",
+            ],
         );
     }
     xml.push_str("</p:seq></p:childTnLst></p:cTn></p:par></p:tnLst><p:bldLst>");
     let mut previous = None;
     for (shape, _) in animations {
         if previous != Some(*shape) {
-            let _ = write!(
-                xml,
-                r#"<p:bldP spid="{shape}" grpId="0" uiExpand="1" build="p" />"#
+            weavon_data::push_wrap_u64(
+                &mut xml,
+                "<p:bldP spid=\"",
+                (*shape) as u64,
+                "\" grpId=\"0\" uiExpand=\"1\" build=\"p\" />",
             );
             previous = Some(*shape);
         }

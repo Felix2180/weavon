@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
+use crate::CrateResult as Result;
 use weavon_ast::MetaValue;
-use weavon_core::Result;
 
 use crate::{EndOfInput, Fields, Locations, diagnostic, names, string, words};
 
@@ -11,19 +11,19 @@ pub(crate) fn read(text: &str, locations: &Locations<'_>) -> Result<Vec<MetaValu
     let mut used = HashSet::new();
     let mut counters = HashMap::new();
     let mut offset = text.len() - text.trim_start_matches('\u{feff}').len();
-    let body = &text[offset..];
+    let body = weavon_core::shared::str_from(text, offset);
     if body.starts_with(char::is_whitespace) {
         let start = text.len() - body.trim_start().len();
         if start == text.len() {
             return Ok(out);
         }
-        return Err(diagnostic(
+        return Err(crate::BoxError::from(diagnostic(
             text,
             start,
             Some("end of input"),
             locations,
             EndOfInput::Actual,
-        ));
+        )));
     }
     for line in body.split_inclusive('\n') {
         if !(fields.is_empty() && line.trim().is_empty()) {
@@ -38,13 +38,13 @@ pub(crate) fn read(text: &str, locations: &Locations<'_>) -> Result<Vec<MetaValu
         offset += line.len();
     }
     if !fields.is_empty() {
-        return Err(diagnostic(
+        return Err(crate::BoxError::from(diagnostic(
             text,
             text.len(),
             None,
             locations,
             EndOfInput::Ris,
-        ));
+        )));
     }
     Ok(out)
 }
@@ -71,19 +71,22 @@ fn tag_value<'a>(
             Some((_, c)) if c.is_ascii_uppercase() || c.is_ascii_digit() => {}
             Some((index, _)) => {
                 let expected = (outside && index == 0).then_some("white space or end of input");
-                return Err(error(index, expected));
+                return Err(crate::BoxError::from(error(index, expected)));
             }
-            None => return Err(error(line.len(), None)),
+            None => return Err(crate::BoxError::from(error(line.len(), None))),
         }
     }
-    let tag = &line[..2];
-    let rest = &line[2..];
+    let tag = weavon_core::shared::str_to(line, 2);
+    let rest = weavon_core::shared::str_from(line, 2);
     let spaces = rest.trim_start_matches([' ', '\t']);
     if rest.len() == spaces.len() {
-        return Err(error(2, None));
+        return Err(crate::BoxError::from(error(2, None)));
     }
     let Some(value) = spaces.strip_prefix('-') else {
-        return Err(error(line.len() - spaces.len(), None));
+        return Err(crate::BoxError::from(error(
+            line.len() - spaces.len(),
+            None,
+        )));
     };
     Ok((tag, value.trim()))
 }
@@ -130,7 +133,7 @@ fn reference(
     if !used.insert(id.clone()) {
         let count = counters.entry(base.clone()).or_insert(0);
         loop {
-            id = format!("{base}{}", suffix(*count));
+            id = weavon_data::concat2(&base, &suffix(*count));
             *count += 1;
             if used.insert(id.clone()) {
                 break;
@@ -148,7 +151,10 @@ fn reference(
     }
     for (key, values) in [("author", author_vals), ("editor", editors)] {
         if !values.is_empty() {
-            map.insert(key.into(), MetaValue::MetaList(values));
+            map.insert(
+                weavon_core::shared::text_from(key),
+                MetaValue::MetaList(values),
+            );
         }
     }
     for (tags, key) in [
@@ -166,15 +172,24 @@ fn reference(
         (&["LA"], "language"),
     ] {
         if let Some(value) = first(tags) {
-            map.insert(key.into(), MetaValue::MetaInlines(words(value)));
+            map.insert(
+                weavon_core::shared::text_from(key),
+                MetaValue::MetaInlines(words(value)),
+            );
         }
     }
     let start = first(&["SP"]);
     let end = first(&["EP"]);
     if start.is_some() || end.is_some() {
         let start = start.unwrap_or("");
-        let pages = end.map_or_else(|| start.to_owned(), |end| format!("{start}-{end}"));
-        map.insert("page".into(), MetaValue::MetaInlines(words(&pages)));
+        let pages = end.map_or_else(
+            || start.to_owned(),
+            |end| weavon_data::concat3(start, "-", end),
+        );
+        map.insert(
+            weavon_core::shared::text_from("page"),
+            MetaValue::MetaInlines(words(&pages)),
+        );
     }
     let keywords: Vec<_> = fields
         .iter()

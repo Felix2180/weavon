@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 
+use crate::CrateResult as Result;
 use weavon_ast::{Block, MetaValue, Pandoc};
-use weavon_core::Result;
 use weavon_core::shared::meta_context::meta_to_context;
 use weavon_layout::{Doc, literal};
 use weavon_templates::Val;
@@ -17,8 +17,8 @@ impl Writer<'_> {
             &doc.meta,
             &options.variables,
             max_depth,
-            &mut |blocks| shared.borrow_mut().blocks(blocks, 0),
-            &mut |inlines| shared.borrow_mut().inlines(inlines, 0),
+            &mut |blocks| (shared.borrow_mut().blocks(blocks, 0)).map_err(Into::into),
+            &mut |inlines| (shared.borrow_mut().inlines(inlines, 0)).map_err(Into::into),
         )?;
         if matches!(doc.meta.get("abstract"), Some(MetaValue::MetaBlocks(blocks))
             if matches!(blocks.last(), Some(Block::Para(_))))

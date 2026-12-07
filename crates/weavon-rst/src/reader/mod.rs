@@ -8,9 +8,10 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use crate::CrateResult as Result;
 use weavon_ast::{Block, Inline, Pandoc};
 use weavon_core::shared::IdentifierSet;
-use weavon_core::{Context, Error, Extension, ReaderOptions, Result, SourcePos, Sources};
+use weavon_core::{Context, Error, Extension, ReaderOptions, SourcePos, Sources};
 
 type Options = Vec<(String, String)>;
 
@@ -63,7 +64,9 @@ impl<'a> Line<'a> {
         if bytes[first].is_ascii() && !bytes[first].is_ascii_whitespace() {
             return false;
         }
-        self.text[first..].trim().is_empty()
+        weavon_core::shared::str_from(self.text, first)
+            .trim()
+            .is_empty()
     }
 }
 
@@ -187,7 +190,10 @@ fn attr(id: impl Into<weavon_ast::Text>, classes: &[&str]) -> weavon_ast::Attr {
 fn attr_inner(id: weavon_ast::Text, classes: &[&str]) -> weavon_ast::Attr {
     weavon_ast::Attr::new(
         id,
-        classes.iter().map(|&c| weavon_ast::Text::new(c)).collect(),
+        classes
+            .iter()
+            .map(|&c| weavon_core::shared::text_from(c))
+            .collect(),
         Vec::new(),
     )
 }
@@ -203,9 +209,11 @@ fn too_large() -> Error {
 impl Parser<'_> {
     fn check_depth(&self, depth: usize) -> Result<()> {
         if depth >= self.context.limits.max_nesting_depth.min(128) {
-            return Err(Error::Parse(
-                "The reStructuredText document is nested too deeply.".into(),
-            ));
+            return Err(crate::BoxError::from(Error::Parse(
+                weavon_core::shared::text_from(
+                    "The reStructuredText document is nested too deeply.",
+                ),
+            )));
         }
         Ok(())
     }
@@ -231,7 +239,7 @@ pub(super) fn read(
         total.saturating_add(source.text.len() as u64)
     });
     if bytes > context.limits.max_input_size {
-        return Err(too_large());
+        return Err(crate::BoxError::from(too_large()));
     }
 
     let expanded: Vec<_> = sources

@@ -1,0 +1,24 @@
+Journal Article	article-journal
+Book	book
+Edited Book	book
+Electronic Book	book
+Dictionary	book
+Encyclopedia	book
+Book Section	chapter
+Conference Proceedings	periodical
+Conference Paper	article
+Electronic Article	article
+Magazine Article	article-magazine
+Newspaper Article	article-newspaper
+Report	report
+Thesis	thesis
+Patent	patent
+Manuscript	manuscript
+Map	map
+Dataset	dataset
+Unpublished Work	unpublished
+Web Page	webpage
+Personal Communication	personal_communication
+Film or Broadcast	motion_picture
+Artwork	graphic
+Blog	post-weblog

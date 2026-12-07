@@ -1,6 +1,7 @@
+use crate::CrateResult as Result;
 use weavon_ast::{Inline, MathType, QuoteType, Target};
 use weavon_core::shared::stringify;
-use weavon_core::{LogMessage, Result, WrapOption};
+use weavon_core::{LogMessage, WrapOption};
 use weavon_layout::{Doc, after_break, cr, literal, space};
 
 use super::{Format, Lead, Renderer, protect, render_parts};
@@ -268,7 +269,7 @@ impl<'doc> Renderer<'_, 'doc> {
                     let (_, label, Target { url, .. }) = &**b;
                     if self.format == Format::Man && super::uri::is_uri(url) {
                         let (start, end, target) = man_link(url);
-                        let mut request = format!("\\c\n{start}\n");
+                        let mut request = weavon_data::concat3("\\c\n", &start, "\n");
                         if stringify(label) != target && !label.is_empty() {
                             request.push_str(&self.render_inlines(
                                 label,
@@ -288,7 +289,18 @@ impl<'doc> Renderer<'_, 'doc> {
                             .map_or(("W", url.as_str()), |id| ("L", id));
                         let target = target.replace('@', "%40");
                         let label = self.render_inlines(label, font, level + 1, false)?;
-                        out.extend([literal(format!("\\c\n.pdfhref {kind} -D \"{target}\" -A \"\\c\" \\\n -- \"{label}\"")), cr()]);
+                        out.extend([
+                            literal(weavon_data::concat_slices(&[
+                                "\\c\n.pdfhref ",
+                                kind,
+                                " -D \"",
+                                &target,
+                                "\" -A \"\\c\" \\\n -- \"",
+                                &label,
+                                "\"",
+                            ])),
+                            cr(),
+                        ]);
                         after_link = true;
                     } else {
                         self.inlines(label, font, level + 1, wrap, out)?;
@@ -303,7 +315,15 @@ impl<'doc> Renderer<'_, 'doc> {
                         }
                         let image = if super::uri::is_uri(src) {
                             let (start, end, _) = man_link(src);
-                            format!("[IMAGE: \\c\n{start}\n{text}\n{end} \\c\n]")
+                            weavon_data::concat_slices(&[
+                                "[IMAGE: \\c\n",
+                                &start,
+                                "\n",
+                                &text,
+                                "\n",
+                                end,
+                                " \\c\n]",
+                            ])
                         } else {
                             weavon_data::concat3("[IMAGE: ", &text, "]")
                         };
@@ -315,10 +335,14 @@ impl<'doc> Renderer<'_, 'doc> {
                             .map_or_else(String::new, |pts| format!(" \"{pts:.0}p\""));
                         out.extend([
                             cr(),
-                            literal(format!(
-                                "[IMAGE: {text}] \\\" \"{}\"{width}",
-                                self.escape(src)
-                            )),
+                            literal(weavon_data::concat_slices(&[
+                                "[IMAGE: ",
+                                &text,
+                                "] \\\" \"",
+                                &self.escape(src),
+                                "\"",
+                                &width,
+                            ])),
                             cr(),
                         ]);
                         if iter
@@ -332,7 +356,11 @@ impl<'doc> Renderer<'_, 'doc> {
                 Inline::Note(blocks) => {
                     if self.format == Format::Man {
                         self.notes.push(blocks);
-                        out.push(literal(format!("[{}]", self.notes.len())));
+                        out.push(literal(weavon_data::wrap_u64(
+                            "[",
+                            (self.notes.len()) as u64,
+                            "]",
+                        )));
                     } else {
                         out.push(literal("\\**"));
                         if let Some(Inline::Str(val)) = iter.peek()
@@ -502,7 +530,7 @@ fn man_link(url: &str) -> (String, &'static str, &str) {
     let start = if target.is_empty() {
         start.to_owned()
     } else {
-        format!("{start} {target}")
+        weavon_data::concat3(start, " ", target)
     };
     (start, end, target)
 }

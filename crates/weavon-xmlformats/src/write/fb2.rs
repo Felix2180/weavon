@@ -40,7 +40,10 @@ impl Write<'_> {
         let Some((mime, bytes)) = resource else {
             self.context.report(LogMessage::CouldNotFetchResource(
                 target.url.clone(),
-                weavon_data::concat2("PandocResourceNotFound ", &(show_string(&target.url))).into(),
+                weavon_core::shared::text_owned(weavon_data::concat2(
+                    "PandocResourceNotFound ",
+                    &(show_string(&target.url)),
+                )),
             ));
             return Ok(if block {
                 compact_tag("p", "", self.esc(alt))
@@ -56,7 +59,7 @@ impl Write<'_> {
             .ok_or_else(|| limit_error("FB2 encoded media size", self.remaining_encoded_media))?;
         self.remaining_media -= bytes.len();
         self.remaining_encoded_media -= encoded_size;
-        let key = format!("image{}", self.binaries.len() + 1);
+        let key = weavon_data::prefix_u64("image", (self.binaries.len() + 1) as u64);
         let binary_attrs = self.attr("id", &key) + &self.attr("content-type", &mime);
         self.binaries.push(compact_tag(
             "binary",
@@ -87,7 +90,7 @@ impl Write<'_> {
             .meta
             .get("genre")
             .map(stringify_meta)
-            .unwrap_or_else(|| "unrecognised".into());
+            .unwrap_or_else(|| weavon_core::shared::text_from("unrecognised"));
         info.push(compact_tag("genre", "", self.esc(&genre)));
         if let Some(authors) = doc.meta.get("author") {
             for value in meta_items(authors) {

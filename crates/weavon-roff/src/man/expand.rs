@@ -1,7 +1,8 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use weavon_core::{Context, Error, LogMessage, Result, SourcePos};
+use crate::CrateResult as Result;
+use weavon_core::{Context, Error, LogMessage, SourcePos};
 
 use crate::escape::{Line, args, name, scan};
 
@@ -52,7 +53,9 @@ struct Expander<'a> {
 impl Expander<'_> {
     fn charge(&mut self, bytes: usize, line: &Line, level: usize) -> Result<()> {
         if level > self.depth || self.operations == 0 || bytes > self.bytes {
-            return Err(line.error("The roff expansion exceeds the limit."));
+            return Err(crate::BoxError::from(
+                line.error("The roff expansion exceeds the limit."),
+            ));
         }
         self.operations -= 1;
         self.operation_limit -= 1;
@@ -112,7 +115,7 @@ impl Expander<'_> {
             } else if let Some(ch) = rest.chars().next() {
                 out.push('\\');
                 out.push(ch);
-                input = &rest[ch.len_utf8()..];
+                input = weavon_core::shared::str_from(rest, ch.len_utf8());
             } else {
                 out.push('\\');
                 return Ok(out);
@@ -171,7 +174,7 @@ impl Expander<'_> {
                 "de" | "am" => {
                     let args = args(rest);
                     let key = args.first().map_or("", |arg| arg.text);
-                    let end = format!(".{}", args.get(1).map_or(".", |arg| arg.text));
+                    let end = weavon_data::concat2(".", args.get(1).map_or(".", |arg| arg.text));
                     let start = index;
                     while let Some(line) = lines.get(index) {
                         if line.text.trim_end() == end {
@@ -181,14 +184,20 @@ impl Expander<'_> {
                     }
                     if mac == "am" {
                         if let Some((_, body)) = self.macros.iter_mut().find(|(k, _)| k == key) {
-                            body.extend_from_slice(&lines[start..index]);
+                            body.extend_from_slice(lines.get(start..index).unwrap_or_default());
                         } else {
-                            self.macros.push((key.into(), lines[start..index].to_vec()));
+                            self.macros.push((
+                                key.into(),
+                                lines.get(start..index).unwrap_or_default().to_vec(),
+                            ));
                         }
                     } else if let Some((_, body)) = self.macros.iter_mut().find(|(k, _)| k == key) {
-                        *body = lines[start..index].to_vec();
+                        *body = lines.get(start..index).unwrap_or_default().to_vec();
                     } else {
-                        self.macros.push((key.into(), lines[start..index].to_vec()));
+                        self.macros.push((
+                            key.into(),
+                            lines.get(start..index).unwrap_or_default().to_vec(),
+                        ));
                     }
                     index = index.saturating_add(1);
                 }
@@ -306,7 +315,7 @@ impl Expander<'_> {
                     .unwrap_or("");
                 self.charge(value.len(), line, level)?;
                 out.push_str(value);
-                input = &tail[ch.len_utf8()..];
+                input = weavon_core::shared::str_from(tail, ch.len_utf8());
             } else {
                 input = tail;
             }
@@ -338,11 +347,11 @@ impl Expander<'_> {
         for path in paths {
             let name = path.to_string_lossy();
             if self.active_includes.contains(&path) {
-                return Err(line.error(&weavon_data::concat3(
+                return Err(crate::BoxError::from(line.error(&weavon_data::concat3(
                     "The roff include cycle returns to ",
                     &name,
                     ".",
-                )));
+                ))));
             }
             let bytes = match self
                 .ctx
@@ -351,7 +360,9 @@ impl Expander<'_> {
             {
                 Ok(bytes) => bytes,
                 Err(err) if err.kind() == ErrorKind::FileTooLarge => {
-                    return Err(Error::Io(format!("{name}: {err}").into()));
+                    return Err(crate::BoxError::from(Error::Io(
+                        format!("{name}: {err}").into(),
+                    )));
                 }
                 Err(_) => continue,
             };
@@ -360,8 +371,10 @@ impl Expander<'_> {
                 .checked_sub(bytes.len())
                 .ok_or_else(|| line.error("The roff include exceeds the size limit."))?;
             let Ok(text) = std::str::from_utf8(&bytes) else {
-                self.ctx
-                    .report(LogMessage::CouldNotParseIncludeFile(file.text.into(), pos));
+                self.ctx.report(LogMessage::CouldNotParseIncludeFile(
+                    weavon_core::shared::text_from(file.text),
+                    pos,
+                ));
                 return Ok(());
             };
             self.bytes = self
@@ -378,8 +391,10 @@ impl Expander<'_> {
             self.active_includes.pop();
             return result;
         }
-        self.ctx
-            .report(LogMessage::CouldNotLoadIncludeFile(file.text.into(), pos));
+        self.ctx.report(LogMessage::CouldNotLoadIncludeFile(
+            weavon_core::shared::text_from(file.text),
+            pos,
+        ));
         Ok(())
     }
 }

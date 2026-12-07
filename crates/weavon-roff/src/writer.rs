@@ -3,11 +3,12 @@ mod inline;
 mod table;
 mod uri;
 
+use crate::CrateResult as Result;
 use weavon_ast::{
     Attr, Block, Inline, ListAttributes, ListNumberDelim, ListNumberStyle, MetaValue, Pandoc,
 };
 use weavon_core::shared::{stringify, stringify_meta};
-use weavon_core::{Context, Error, Result, WrapOption, WriterOptions};
+use weavon_core::{Context, Error, WrapOption, WriterOptions};
 use weavon_layout::{Doc, literal};
 use weavon_templates::{Context as Vars, Val};
 
@@ -56,16 +57,20 @@ pub(crate) fn write(
         let mut index = 0;
         while let Some(note) = renderer.notes.get(index).copied() {
             index += 1;
-            line(&mut out, &format!(".SS [{index}]"));
+            line(
+                &mut out,
+                &weavon_data::wrap_u64(".SS [", (index) as u64, "]"),
+            );
             renderer.blocks(note, &mut out, Lead::First, 1)?;
         }
     }
     if let Some(template) = &options.template {
         let vars = renderer.variables(doc, out.trim_end_matches('\n'))?;
         let max = usize::try_from(renderer.ctx.limits.max_input_size).unwrap_or(usize::MAX);
-        template
+        (template
             .render_limited(&vars, max.saturating_mul(4), max)
-            .ok_or_else(|| crate::app_err("The roff template exceeds the output limit."))
+            .ok_or_else(|| crate::app_err("The roff template exceeds the output limit.")))
+        .map_err(Into::into)
     } else {
         if format == Format::Man {
             out.truncate(out.trim_end_matches('\n').len());
@@ -103,9 +108,9 @@ enum Lead {
 impl<'a, 'doc> Renderer<'a, 'doc> {
     fn check_depth(&self, level: usize) -> Result<()> {
         if level > self.limit {
-            return Err(Error::App(
-                "The roff nesting depth exceeds the writer limit.".into(),
-            ));
+            return Err(crate::BoxError::from(Error::App(
+                weavon_core::shared::text_from("The roff nesting depth exceeds the writer limit."),
+            )));
         }
         Ok(())
     }
@@ -191,19 +196,29 @@ impl<'a, 'doc> Renderer<'a, 'doc> {
                     } else {
                         ".SH"
                     };
-                    line(out, &format!("{request} {n}"));
+                    line(
+                        out,
+                        &weavon_data::concat3(request, " ", &weavon_data::i64_str(*n)),
+                    );
                     line(out, &text_layout);
                     if self.pdf {
                         line(
                             out,
-                            &format!(".pdfhref O {n} \"{}\"", self.escape(&stringify(text))),
+                            &weavon_data::concat5(
+                                ".pdfhref O ",
+                                &weavon_data::i64_str(*n),
+                                " \"",
+                                &self.escape(&stringify(text)),
+                                "\"",
+                            ),
                         );
                         line(
                             out,
-                            &format!(
-                                ".pdfhref M \"{}{}\"",
-                                self.options.identifier_prefix,
-                                self.escape(&attr.id)
+                            &weavon_data::concat4(
+                                ".pdfhref M \"",
+                                &self.options.identifier_prefix,
+                                &self.escape(&attr.id),
+                                "\"",
                             ),
                         );
                     }
@@ -403,7 +418,10 @@ impl<'a, 'doc> Renderer<'a, 'doc> {
         level: usize,
     ) -> Result<()> {
         self.check_depth(level)?;
-        line(out, &format!(".IP {tag} {indent}"));
+        line(
+            out,
+            &weavon_data::concat4(".IP ", tag, " ", &weavon_data::usize_str(indent)),
+        );
         if let Some((first, rest)) = item.split_first() {
             self.block(first, out, Lead::Bare, level)?;
             if !rest.is_empty() {
@@ -412,7 +430,7 @@ impl<'a, 'doc> Renderer<'a, 'doc> {
                 } else {
                     indent
                 };
-                line(out, &format!(".RS {continuation}"));
+                line(out, &weavon_data::prefix_u64(".RS ", (continuation) as u64));
                 self.blocks(rest, out, Lead::Normal, level)?;
                 line(out, ".RE");
             }
@@ -616,7 +634,7 @@ fn csl_macros(attr: &Attr, out: &mut String) {
     );
     if attr
         .get("entry-spacing")
-        .and_then(|n| n.parse::<i64>().ok())
+        .and_then(weavon_data::parse_i64)
         .is_some_and(|n| n > 0)
     {
         line(out, ".sp");

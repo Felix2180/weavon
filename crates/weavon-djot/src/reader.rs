@@ -1,12 +1,13 @@
 use std::collections::{HashMap, HashSet};
 
+use crate::CrateResult as Result;
 use weavon_ast::{
     Alignment, Attr, Block, Cell, ColSpec, Format, Inline, ListAttributes, ListNumberDelim,
     ListNumberStyle, Pandoc, Row, Table, TableBody, Target,
     walk::{VisitorMut, walk_mut},
 };
 use weavon_core::{
-    Context, Extension, LogMessage, ReaderOptions, Result, SourcePos, Sources, shared::stringify,
+    Context, Extension, LogMessage, ReaderOptions, SourcePos, Sources, shared::stringify,
 };
 
 use crate::{attrs, depth_error, identifier, inlines, size_error};
@@ -30,8 +31,11 @@ struct Line<'a> {
 impl<'a> Line<'a> {
     fn tail(self, bytes: usize) -> Self {
         Self {
-            text: &self.text[bytes..],
-            column: self.column + self.text[..bytes].chars().count(),
+            text: weavon_core::shared::str_from(self.text, bytes),
+            column: self.column
+                + weavon_core::shared::str_to(self.text, bytes)
+                    .chars()
+                    .count(),
             ..self
         }
     }
@@ -63,7 +67,7 @@ pub(crate) fn read(
         size.saturating_add(source.text.len() as u64)
     });
     if size > context.limits.max_input_size {
-        return Err(size_error());
+        return Err(crate::BoxError::from(size_error()));
     }
     let source = expand_tabs((sources.concat()).into_string(), options.tab_stop);
     let lines = source
@@ -176,7 +180,7 @@ impl NoteReferences {
         let next = depth + 1;
         for block in blocks {
             if depth > self.limit {
-                return Err(depth_error());
+                return Err(crate::BoxError::from(depth_error()));
             }
             match block {
                 Block::Plain(nodes) | Block::Para(nodes) => {
@@ -231,7 +235,7 @@ impl NoteReferences {
     fn inlines(&mut self, nodes: &[Inline], depth: usize) -> Result<()> {
         for node in nodes {
             if depth > self.limit {
-                return Err(depth_error());
+                return Err(crate::BoxError::from(depth_error()));
             }
             match node {
                 Inline::RawInline(b) if b.0.0 == inlines::NOTE => {
@@ -260,7 +264,7 @@ impl NoteReferences {
 impl<'s> State<'_, 's> {
     fn check_depth(&self, depth: usize) -> Result<()> {
         if depth > self.context.limits.max_nesting_depth {
-            Err(depth_error())
+            Err(crate::BoxError::from(depth_error()))
         } else {
             Ok(())
         }
@@ -301,7 +305,7 @@ impl<'s> State<'_, 's> {
                 } else {
                     let mut attr = std::mem::take(&mut frame.pending);
                     if !name.is_empty() {
-                        attr.classes.insert(0, name.into());
+                        attr.classes.insert(0, weavon_core::shared::text_from(name));
                     }
                     self.check_depth(level_depth + 1)?;
                     frames.push(Frame {
@@ -423,14 +427,14 @@ impl<'s> State<'_, 's> {
             if section.attr.id.is_empty() {
                 let id = identifier(&section.title);
                 section.attr.id = if self.ids.insert(id.clone()) {
-                    id.into()
+                    weavon_core::shared::text_owned(id)
                 } else {
                     let next = self.suffixes.entry(id.clone()).or_insert(1);
                     loop {
-                        let unique = format!("{id}-{next}");
+                        let unique = weavon_data::concat3(&id, "-", &weavon_data::usize_str(*next));
                         *next += 1;
                         if self.ids.insert(unique.clone()) {
-                            break unique.into();
+                            break weavon_core::shared::text_owned(unique);
                         }
                     }
                 };
@@ -438,7 +442,10 @@ impl<'s> State<'_, 's> {
                 self.ids.insert(section.attr.id.to_string());
             }
             if !section.attr.has_class("section") {
-                section.attr.classes.push("section".into());
+                section
+                    .attr
+                    .classes
+                    .push(weavon_core::shared::text_from("section"));
             }
             charge(
                 &mut self.budget,
@@ -488,14 +495,20 @@ impl<'s> State<'_, 's> {
                 cursor += 1;
             }
             if let Some(format) = info.strip_prefix('=') {
-                Block::raw_block(Format(format.into()), payload.into())
+                Block::raw_block(
+                    Format(weavon_core::shared::text_from(format)),
+                    weavon_core::shared::text_owned(payload),
+                )
             } else {
                 let classes = if info.is_empty() {
                     vec![]
                 } else {
-                    vec![info.into()]
+                    vec![weavon_core::shared::text_from(info)]
                 };
-                Block::code_block(Attr::new("", classes, vec![]), payload.into())
+                Block::code_block(
+                    Attr::new("", classes, vec![]),
+                    weavon_core::shared::text_owned(payload),
+                )
             }
         } else if let Some((level, text)) = headline(line.text) {
             let mut parts = vec![line.tail(line.text.len() - text.len())];
@@ -579,7 +592,7 @@ impl<'s> State<'_, 's> {
             }
             Block::Para(self.inline_lines(&parts, depth)?)
         };
-        let last_line = lines[cursor - 1];
+        let last_line = lines.get(cursor.saturating_sub(1)).copied().unwrap_or(line);
         let positioned_end = if matches!(
             block,
             Block::Header(..)
@@ -678,7 +691,7 @@ impl<'s> State<'_, 's> {
         let mut items = Vec::new();
         let mut definitions = Vec::new();
         let mut loose = false;
-        let base_column = lines[start].trim().column;
+        let base_column = lines.get(start).map_or(0, |l| l.trim().column);
         while let Some(line) = lines.get(cursor).copied() {
             let line = line.trim();
             let Some(current) = list_marker(line.text)
@@ -733,14 +746,18 @@ impl<'s> State<'_, 's> {
                     .position(|line| line.text.trim().is_empty())
                     .unwrap_or(body.len());
                 let term = self.inline_lines(&body[..split], depth + 1)?;
-                let definition = self.blocks(&body[split..], depth + 1)?;
+                let definition = self.blocks(body.get(split..).unwrap_or_default(), depth + 1)?;
                 definitions.push((term, vec![definition]));
             } else if current.task {
                 if let Some(line) = body.first_mut() {
                     let checked = line.text.starts_with("[x]") || line.text.starts_with("[X]");
                     *line = line.tail(3).trim();
                     let mut item = self.blocks(&body, depth + 1)?;
-                    let label = Inline::Str(if checked { "[X]" } else { "[ ]" }.into());
+                    let label = Inline::Str(weavon_core::shared::text_from(if checked {
+                        "[X]"
+                    } else {
+                        "[ ]"
+                    }));
                     match item.first_mut() {
                         Some(Block::Para(inlines) | Block::Plain(inlines)) => {
                             inlines.splice(..0, [label, Inline::Space]).for_each(drop)
@@ -789,11 +806,13 @@ impl<'s> State<'_, 's> {
                 continue;
             }
             if !block_start(first.text) {
-                let stop = lines[start..]
+                let stop = lines
+                    .get(start..)
+                    .unwrap_or_default()
                     .iter()
                     .position(|line| line.text.trim().is_empty())
                     .map_or(lines.len(), |offset| start + offset);
-                for line in &mut lines[start..stop] {
+                for line in lines.get_mut(start..stop).unwrap_or_default() {
                     *line = line.trim();
                 }
                 let para = self.inline_lines(&lines[start..stop], depth + chain.len())?;
@@ -802,7 +821,7 @@ impl<'s> State<'_, 's> {
                     set_pos(
                         &mut attr,
                         (first.number, first.column),
-                        line_boundary(lines[stop - 1]),
+                        line_boundary(lines.get(stop.saturating_sub(1)).copied().unwrap_or(first)),
                     );
                 }
                 leading.push(attrs::block(attr, Block::Para(para)));
@@ -817,7 +836,9 @@ impl<'s> State<'_, 's> {
             else {
                 break;
             };
-            if lines[start + 1..]
+            if lines
+                .get(start + 1..)
+                .unwrap_or_default()
                 .iter()
                 .any(|line| !line.text.trim().is_empty() && line.trim().column <= first.column)
             {
@@ -831,12 +852,12 @@ impl<'s> State<'_, 's> {
             }
             chain.push((marker, attr));
             lines[start] = first.tail(marker.skip);
-            for line in &mut lines[start + 1..] {
+            for line in lines.get_mut(start + 1..).unwrap_or_default() {
                 let width = (first.column + marker.skip).saturating_sub(line.column);
                 *line = remove_indent(*line, width);
             }
         }
-        leading.extend(self.blocks(&lines[start..], depth + chain.len())?);
+        leading.extend(self.blocks(lines.get(start..).unwrap_or_default(), depth + chain.len())?);
         let mut blocks = leading;
         for (marker, attr) in chain.into_iter().rev() {
             if !blocks
@@ -916,7 +937,9 @@ impl<'s> State<'_, 's> {
                 for (index, (start, part)) in parts.into_iter().enumerate() {
                     let trimmed = part.trim_start();
                     let offset = start + part.len() - trimmed.len();
-                    column += line.text[previous..offset].chars().count();
+                    column += weavon_core::shared::str_range(line.text, previous, offset)
+                        .chars()
+                        .count();
                     previous = offset;
                     let cell = Line {
                         text: trimmed,
@@ -1083,7 +1106,7 @@ impl<'s> State<'_, 's> {
                             &mut self.budget,
                             id.len().saturating_add(1 + EXPANSION_OVERHEAD),
                         )?;
-                        target.url = format!("#{id}").into();
+                        target.url = weavon_core::shared::text_owned(weavon_data::concat2("#", id));
                     } else {
                         self.context.report(LogMessage::ReferenceNotFound(
                             label,
@@ -1124,15 +1147,26 @@ fn line_boundary(line: Line<'_>) -> (usize, usize) {
 
 fn set_pos(attr: &mut Attr, first: (usize, usize), last: (usize, usize)) {
     attr.attributes.push((
-        "data-pos".into(),
-        format!("{}:{}-{}:{}", first.0, first.1, last.0, last.1).into(),
+        weavon_core::shared::text_from("data-pos"),
+        weavon_core::shared::text_owned(weavon_data::concat_slices(&[
+            &weavon_data::usize_str(first.0),
+            ":",
+            &weavon_data::usize_str(first.1),
+            "-",
+            &weavon_data::usize_str(last.0),
+            ":",
+            &weavon_data::usize_str(last.1),
+        ])),
     ));
 }
 
 fn headline(text: &str) -> Option<(i64, &str)> {
     let count = text.bytes().take_while(|b| *b == b'#').count();
-    if count > 0 && text[count..].starts_with(char::is_whitespace) {
-        Some((count as i64, text[count..].trim_start()))
+    if count > 0 && weavon_core::shared::str_from(text, count).starts_with(char::is_whitespace) {
+        Some((
+            count as i64,
+            weavon_core::shared::str_from(text, count).trim_start(),
+        ))
     } else {
         None
     }
@@ -1140,7 +1174,7 @@ fn headline(text: &str) -> Option<(i64, &str)> {
 
 fn fence(text: &str, marker: char) -> Option<(usize, &str)> {
     let count = text.bytes().take_while(|b| *b == marker as u8).count();
-    (count >= 3).then(|| (count, text[count..].trim()))
+    (count >= 3).then(|| (count, weavon_core::shared::str_from(text, count).trim()))
 }
 
 fn horizontal(text: &str) -> bool {
@@ -1234,9 +1268,9 @@ fn list_block(marker: Marker, items: Vec<Vec<Block>>) -> Block {
 
 fn list_marker(text: &str) -> Option<Marker> {
     let split = text.find([' ', '\t']).unwrap_or(text.len());
-    let token = &text[..split];
+    let token = weavon_core::shared::str_to(text, split);
     let skip = if split < text.len() { split + 1 } else { split };
-    let body = &text[skip..];
+    let body = weavon_core::shared::str_from(text, skip);
     if let "-" | "+" | "*" | ":" = token {
         let task = token != ":"
             && ["[x]", "[X]", "[ ]"].iter().any(|mark| {
@@ -1244,7 +1278,7 @@ fn list_marker(text: &str) -> Option<Marker> {
                     .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t']))
             });
         return Some(Marker {
-            kind: token.as_bytes()[0] as char,
+            kind: token.as_bytes().first().copied().unwrap_or(0) as char,
             ordered: None,
             skip,
             task,
@@ -1339,7 +1373,12 @@ fn table_parts(text: &str) -> Option<Vec<(usize, &str)>> {
         if escaped {
             escaped = false;
         } else if byte == b'`' {
-            let count = body[cursor..].bytes().take_while(|b| *b == b'`').count();
+            let count = body
+                .get(cursor..)
+                .unwrap_or_default()
+                .bytes()
+                .take_while(|b| *b == b'`')
+                .count();
             if ticks == 0 {
                 ticks = count;
             } else if ticks == count {
@@ -1350,7 +1389,7 @@ fn table_parts(text: &str) -> Option<Vec<(usize, &str)>> {
         } else if byte == b'\\' && ticks == 0 {
             escaped = true;
         } else if byte == b'|' && ticks == 0 {
-            out.push((start + 1, &body[start..cursor]));
+            out.push((start + 1, body.get(start..cursor).unwrap_or_default()));
             start = cursor + 1;
         }
         cursor += 1;

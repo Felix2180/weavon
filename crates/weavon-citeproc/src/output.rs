@@ -38,6 +38,17 @@ pub enum Output {
     Null,
 }
 
+/// Boxed payload of [`Tag::Names`] to keep `Output` compact on the stack.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TagNames {
+    /// The variable.
+    pub variable: String,
+    /// The options of the `names` element.
+    pub format: NamesFormat,
+    /// The names.
+    pub names: Vec<Name>,
+}
+
 /// The tags of output (`Tag`). Rendering reads the item and the names
 /// tags; sorting, disambiguation, collapse and the subsequent author
 /// substitute read the others.
@@ -52,14 +63,7 @@ pub enum Tag {
     },
     /// The names of a `names` element (`TagNames`): the variable (empty for
     /// a substitute that is not a name), the options and the names.
-    Names {
-        /// The variable.
-        variable: String,
-        /// The options of the `names` element.
-        format: Box<NamesFormat>,
-        /// The names.
-        names: Vec<Name>,
-    },
+    Names(Box<TagNames>),
     /// One name (`TagName`).
     Name(Box<Name>),
     /// A term (`TagTerm`).
@@ -91,16 +95,20 @@ pub struct RenderOptions {
     pub link_bibliography: bool,
 }
 
+impl Output {
+    /// Returns `true` when `self` is [`Output::Null`].
+    pub(crate) fn is_null(&self) -> bool {
+        matches!(self, Output::Null)
+    }
+}
+
 /// `formatted`: `Null` for no parts, the part itself for one part with no
 /// formatting, else the formatted parts.
 pub fn formatted(formatting: Formatting, parts: Vec<Output>) -> Output {
-    let mut parts: Vec<Output> = parts
-        .into_iter()
-        .filter(|part| *part != Output::Null)
-        .collect();
+    let mut parts: Vec<Output> = parts.into_iter().filter(|part| !part.is_null()).collect();
     if parts.is_empty() {
         Output::Null
-    } else if parts.len() == 1 && formatting == Formatting::default() {
+    } else if parts.len() == 1 && formatting.is_empty() {
         parts.pop().unwrap_or(Output::Null)
     } else {
         Output::Formatted(Box::new(formatting), parts)
@@ -125,11 +133,9 @@ pub fn render_output(
         Output::Tagged(Tag::Item { kind, id }, inner)
             if options.link_citations && *kind != ItemType::AuthorOnly =>
         {
-            add_hyperlink(&format!("#ref-{id}"), render(inner)?)
+            add_hyperlink(&weavon_data::concat2("#ref-", id), render(inner)?)
         }
-        Output::Tagged(Tag::Names { names, .. }, inner)
-            if names.iter().any(has_nonstandard_case) =>
-        {
+        Output::Tagged(Tag::Names(tn), inner) if tn.names.iter().any(has_nonstandard_case) => {
             add_text_case(None, TextCase::PreserveCase, render(inner)?, depth)?
         }
         Output::Tagged(_, inner) => render(inner)?,
@@ -137,7 +143,7 @@ pub fn render_output(
             if let [Output::Linked(url, inner)] = parts.as_slice() {
                 let anchor: String = inner.iter().map(output_to_text).collect();
                 let prefix = formatting.prefix.as_deref().unwrap_or("");
-                if options.link_bibliography && *url == format!("{prefix}{anchor}") {
+                if options.link_bibliography && *url == weavon_data::concat2(prefix, &anchor) {
                     let moved = Output::Linked(
                         url.clone(),
                         vec![Output::Formatted(formatting.clone(), inner.clone())],
@@ -637,7 +643,7 @@ pub fn finish(
 
 fn span(class: &str, inlines: Vec<Inline>) -> Vec<Inline> {
     vec![Inline::span(
-        Attr::new("", vec![class.into()], Vec::new()),
+        Attr::new("", vec![weavon_core::shared::text_from(class)], Vec::new()),
         inlines,
     )]
 }
@@ -789,7 +795,7 @@ fn map_text(inlines: &mut [Inline], f: &dyn Fn(&str) -> String) {
     let mut pending: Vec<&mut Inline> = inlines.iter_mut().collect();
     while let Some(inline) = pending.pop() {
         if let Inline::Str(text) = inline {
-            *text = weavon_ast::Text::from(f(text));
+            *text = weavon_core::shared::text_owned(f(text));
         } else if let Some(parts) = children_mut(inline) {
             pending.extend(parts.iter_mut());
         }

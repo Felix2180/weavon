@@ -2,12 +2,12 @@ mod inlines;
 mod lists;
 
 use std::cell::RefCell;
-use std::fmt::Write as _;
 
+use crate::CrateResult as Result;
 use weavon_ast::{Alignment, Attr, Block, Inline, Pandoc, Row, Table, Text};
 use weavon_core::shared::meta_context::meta_to_context;
 use weavon_core::shared::stringify;
-use weavon_core::{Context, Extension, LogMessage, Result, WriterOptions};
+use weavon_core::{Context, Extension, LogMessage, WriterOptions};
 use weavon_html::shared::is_html5_attribute;
 use weavon_layout::literal;
 use weavon_templates::Val;
@@ -43,8 +43,10 @@ pub(crate) fn write(
             &doc.meta,
             &options.variables,
             limit,
-            &mut |blocks| writer.borrow_mut().blocks(blocks, 0).map(literal),
-            &mut |inlines| writer.borrow_mut().inlines(inlines, 0).map(literal),
+            &mut |blocks| (writer.borrow_mut().blocks(blocks, 0).map(literal)).map_err(Into::into),
+            &mut |inlines| {
+                (writer.borrow_mut().inlines(inlines, 0).map(literal)).map_err(Into::into)
+            },
         )?)
     } else {
         None
@@ -59,12 +61,11 @@ pub(crate) fn write(
     if !writer.notes.is_empty() {
         for (index, note) in writer.notes.iter().enumerate() {
             body.push('\n');
-            let _ = write!(
-                body,
-                "\\[{}] {}\n\n",
-                index + 1,
-                note.trim_end_matches('\n')
-            );
+            {
+                weavon_data::push_wrap_u64(&mut body, "\\[", (index + 1) as u64, "] ");
+                body.push_str(note.trim_end_matches('\n'));
+                body.push_str("\n\n");
+            }
         }
     }
     if let (Some(template), Some(fields)) = (&options.template, fields.as_mut()) {
@@ -72,9 +73,10 @@ pub(crate) fn write(
         if options.table_of_contents {
             fields.insert("toc", Val::Bool(true));
         }
-        return context
+        return (context
             .render_template(template, fields, None)
-            .map(Into::into);
+            .map(Into::into))
+        .map_err(Into::into);
     }
     if writer.media_notes || !writer.notes.is_empty() {
         return Ok(body.into());
@@ -149,7 +151,7 @@ struct Writer<'a> {
 impl Writer<'_> {
     fn depth(&self, depth: usize) -> Result<()> {
         if depth > self.depth_limit {
-            Err(depth_error())
+            Err(crate::BoxError::from(depth_error()))
         } else {
             Ok(())
         }
@@ -157,7 +159,9 @@ impl Writer<'_> {
 
     fn output_size(&self, bytes: usize) -> Result<()> {
         if bytes as u64 > self.output_limit {
-            return Err(crate::parse_err("Wiki output size limit exceeded"));
+            return Err(crate::BoxError::from(crate::parse_err(
+                "Wiki output size limit exceeded",
+            )));
         }
         Ok(())
     }
@@ -259,13 +263,28 @@ impl Writer<'_> {
                                 "\"></span>\n",
                             )
                         };
-                        format!("{id}{marks} {body} {marks}\n\n")
+                        weavon_data::concat_slices(&[&id, &marks, " ", &body, " ", &marks, "\n\n"])
                     }
                     Wiki::Doku => {
                         let marks = "=".repeat((7 - (*level).clamp(1, 6)) as usize);
-                        format!("{marks} {} {marks}\n\n", escape_doku(&stringify(items)))
+                        weavon_data::concat_slices(&[
+                            &marks,
+                            " ",
+                            &escape_doku(&stringify(items)),
+                            " ",
+                            &marks,
+                            "\n\n",
+                        ])
                     }
-                    Wiki::Jira => format!("h{level}. {{anchor:{}}}{body}\n", attr.id),
+                    Wiki::Jira => weavon_data::concat_slices(&[
+                        "h",
+                        &weavon_data::i64_str(*level),
+                        ". {anchor:",
+                        &attr.id,
+                        "}",
+                        &body,
+                        "\n",
+                    ]),
                     Wiki::Creole => String::new(),
                 }
             }
@@ -340,10 +359,12 @@ impl Writer<'_> {
                 let (attr, blocks) = &**b;
                 let content = self.blocks(blocks, depth + 1)?;
                 match self.wiki {
-                    Wiki::Media => format!(
-                        "<div{}>\n{}</div>\n\n",
-                        html_attr(attr),
-                        ensure_newline(content)
+                    Wiki::Media => weavon_data::concat5(
+                        "<div",
+                        &html_attr(attr),
+                        ">\n",
+                        &ensure_newline(content),
+                        "</div>\n\n",
                     ),
                     Wiki::Doku if content.is_empty() => "\n\n".into(),
                     Wiki::Doku => content + "\n",
@@ -377,7 +398,7 @@ impl Writer<'_> {
         let (content, ending) = self.block_run(blocks, depth, inner_anchor)?;
         let content = if has_anchor {
             let content = if content.is_empty() { "\n\n" } else { &content };
-            format!("{{anchor:{}}}{content}", attr.id)
+            weavon_data::concat4("{anchor:", &attr.id, "}", content)
         } else {
             content
         };
@@ -389,10 +410,14 @@ impl Writer<'_> {
             };
             let content = content.strip_suffix('\n').unwrap_or(&content);
             Ok((
-                format!(
-                    "{separator}{{panel{}}}\n{content}{{panel}}\n",
-                    jira_args(attr)
-                ),
+                weavon_data::concat_slices(&[
+                    separator,
+                    "{panel",
+                    &jira_args(attr),
+                    "}\n",
+                    content,
+                    "{panel}\n",
+                ]),
                 BlockEnd::NoLine,
             ))
         } else {
@@ -416,10 +441,16 @@ impl Writer<'_> {
                     let start = attr.get("startFrom").map_or_else(String::new, |start| {
                         weavon_data::concat3(" start=\"", &(escape_html(start)), "\"")
                     });
-                    format!(
-                        "<syntaxhighlight lang=\"{}\"{line}{start}>{code}</syntaxhighlight>\n",
-                        escape_html(lang)
-                    )
+                    weavon_data::concat_slices(&[
+                        "<syntaxhighlight lang=\"",
+                        &escape_html(lang),
+                        "\"",
+                        line,
+                        &start,
+                        ">",
+                        code,
+                        "</syntaxhighlight>\n",
+                    ])
                 } else {
                     let class = if attr.classes.is_empty() {
                         String::new()
@@ -447,12 +478,19 @@ impl Writer<'_> {
                 let anchor = if attr.id.is_empty() {
                     String::new()
                 } else {
-                    format!("{{anchor:{}}}\n\n", attr.id)
+                    weavon_data::concat3("{anchor:", &attr.id, "}\n\n")
                 };
                 if let Some(lang) = lang {
-                    format!("{anchor}{{code:{lang}}}\n{code}\n{{code}}\n")
+                    weavon_data::concat_slices(&[
+                        &anchor,
+                        "{code:",
+                        lang,
+                        "}\n",
+                        code,
+                        "\n{code}\n",
+                    ])
                 } else {
-                    format!("{anchor}{{noformat}}\n{code}{{noformat}}\n")
+                    weavon_data::concat4(&anchor, "{noformat}\n", code, "{noformat}\n")
                 }
             }
             Wiki::Creole => String::new(),
@@ -478,9 +516,9 @@ impl Writer<'_> {
                     Some(Block::CodeBlock(..) | Block::BlockQuote(_))
                 ) =>
             {
-                format!("{{quote}}\n{body}{{quote}}\n")
+                weavon_data::concat3("{quote}\n", body, "{quote}\n")
             }
-            Wiki::Jira => format!("{{quote}}\n{body}\n{{quote}}\n"),
+            Wiki::Jira => weavon_data::concat3("{quote}\n", body, "\n{quote}\n"),
             Wiki::Doku => {
                 let mut out = String::new();
                 for block in blocks {
@@ -534,30 +572,38 @@ impl Writer<'_> {
                 {
                     let (image_attr, alt, target) = &**b;
                     let mut figure_attr = attr.clone();
-                    figure_attr.classes.insert(0, "figure".into());
+                    figure_attr
+                        .classes
+                        .insert(0, weavon_core::shared::text_from("figure"));
                     if url_start(&target.url)
                         && caption.is_empty()
                         && alt.is_empty()
                         && attr.is_empty()
                     {
-                        return Ok(format!(
-                            "{}\n\n",
-                            self.image(image_attr, alt, target, false, depth)?
+                        return Ok(weavon_data::concat2(
+                            &(self.image(image_attr, alt, target, false, depth)?),
+                            "\n\n",
                         ));
                     }
                     let thumb = matches!(blocks, [Block::Para(_)]);
                     let image = self.image(image_attr, alt, target, thumb, depth)?;
-                    Ok(format!(
-                        "<div{}>\n{image}\n</div>\n\n",
-                        html_attr(&figure_attr)
+                    Ok(weavon_data::concat5(
+                        "<div",
+                        &html_attr(&figure_attr),
+                        ">\n",
+                        &image,
+                        "\n</div>\n\n",
                     ))
                 } else {
                     let mut attr = attr.clone();
-                    attr.classes.insert(0, "figure".into());
-                    Ok(format!(
-                        "<div{}>\n{}</div>\n\n",
-                        html_attr(&attr),
-                        self.blocks(blocks, depth)?
+                    attr.classes
+                        .insert(0, weavon_core::shared::text_from("figure"));
+                    Ok(weavon_data::concat5(
+                        "<div",
+                        &html_attr(&attr),
+                        ">\n",
+                        &(self.blocks(blocks, depth)?),
+                        "</div>\n\n",
                     ))
                 }
             }
@@ -574,10 +620,15 @@ impl Writer<'_> {
             Wiki::Jira if attr.get("title").is_some() => {
                 let body = self.blocks(blocks, depth)?;
                 let title = attr.get("title").unwrap_or_default();
-                Ok(format!(
-                    "{{panel:title={title}}}\n{{anchor:{}}}\n{body}{{panel}}\n",
-                    attr.id
-                ))
+                Ok(weavon_data::concat_slices(&[
+                    "{panel:title=",
+                    title,
+                    "}\n{anchor:",
+                    &attr.id,
+                    "}\n",
+                    &body,
+                    "{panel}\n",
+                ]))
             }
             _ => self.blocks(blocks, depth),
         }
@@ -620,18 +671,20 @@ impl Writer<'_> {
         };
         if self.wiki == Wiki::Media {
             let mut attr = table.attr.clone();
-            attr.classes.insert(0, "wikitable".into());
-            let mut out = format!("{{|{}\n", html_attr(&attr));
+            attr.classes
+                .insert(0, weavon_core::shared::text_from("wikitable"));
+            let mut out = weavon_data::concat3("{|", &html_attr(&attr), "\n");
             if !caption.trim().is_empty() {
-                let _ = writeln!(
-                    out,
-                    "|+ {}",
-                    caption.split_whitespace().collect::<Vec<_>>().join(" ")
+                weavon_data::push3(
+                    &mut out,
+                    "|+ ",
+                    &(caption.split_whitespace().collect::<Vec<_>>().join(" ")),
+                    "\n",
                 );
             }
             let mut occupancy = vec![0; width];
             for (index, (row, heads)) in rows.iter().enumerate() {
-                let _ = writeln!(out, "|-{}", html_attr(&row.attr));
+                weavon_data::push3(&mut out, "|-", &html_attr(&row.attr), "\n");
                 self.media_row(&mut out, table, row, *heads, &mut occupancy, index, depth)?;
             }
             out.push_str("|}\n\n");
@@ -667,17 +720,25 @@ impl Writer<'_> {
             };
             let mut attr = cell.attr.clone();
             if cell.row_span > 1 {
-                attr.attributes
-                    .push(("rowspan".into(), cell.row_span.to_string().into()));
+                attr.attributes.push((
+                    weavon_core::shared::text_from("rowspan"),
+                    cell.row_span.to_string().into(),
+                ));
             }
             if cell.col_span > 1 {
-                attr.attributes
-                    .push(("colspan".into(), cell.col_span.to_string().into()));
+                attr.attributes.push((
+                    weavon_core::shared::text_from("colspan"),
+                    cell.col_span.to_string().into(),
+                ));
             }
             if let Some(align) = alignment_name(align) {
                 attr.attributes.push((
-                    "style".into(),
-                    weavon_data::concat3("text-align: ", align, ";").into(),
+                    weavon_core::shared::text_from("style"),
+                    weavon_core::shared::text_owned(weavon_data::concat3(
+                        "text-align: ",
+                        align,
+                        ";",
+                    )),
                 ));
             }
             let body = self.blocks(&cell.content, depth)?;
@@ -695,7 +756,10 @@ impl Writer<'_> {
             let next = column.saturating_add(cell.col_span.max(1) as usize);
             let last = next.min(occupancy.len());
             if column < last {
-                occupancy[column..last].fill(index.saturating_add(cell.row_span.max(1) as usize));
+                occupancy
+                    .get_mut(column..last)
+                    .unwrap_or_default()
+                    .fill(index.saturating_add(cell.row_span.max(1) as usize));
             }
             column = next;
         }
@@ -746,10 +810,15 @@ impl Writer<'_> {
                 let next = column
                     .saturating_add(cell.col_span.max(1) as usize)
                     .min(width);
-                occupancy[column..next].fill(index.saturating_add(cell.row_span.max(1) as usize));
+                occupancy
+                    .get_mut(column..next)
+                    .unwrap_or_default()
+                    .fill(index.saturating_add(cell.row_span.max(1) as usize));
                 cells.resize(next, (String::new(), 0));
             }
-            let padding = occupancy[cells.len()..]
+            let padding = occupancy
+                .get(cells.len()..)
+                .unwrap_or_default()
                 .iter()
                 .filter(|&&end| end <= index)
                 .count();
@@ -759,7 +828,7 @@ impl Writer<'_> {
         }
         let mut out = String::new();
         if !caption.trim().is_empty() {
-            let _ = writeln!(out, "{}", caption.trim_end());
+            weavon_data::push2(&mut out, caption.trim_end(), "\n");
         }
         for (heading, row) in rendered {
             let mark = match (self.wiki, heading) {
@@ -827,19 +896,29 @@ fn alignment_name(align: Alignment) -> Option<&'static str> {
 fn html_attr(attr: &Attr) -> String {
     let mut out = String::new();
     if !attr.id.is_empty() {
-        let _ = write!(out, " id=\"{}\"", escape_html(&attr.id));
+        weavon_data::push3(&mut out, " id=\"", &escape_html(&attr.id), "\"");
     }
     if !attr.classes.is_empty() {
-        let _ = write!(out, " class=\"{}\"", escape_html(&attr.classes.join(" ")));
+        weavon_data::push3(
+            &mut out,
+            " class=\"",
+            &(escape_html(&attr.classes.join(" "))),
+            "\"",
+        );
     }
     for (key, value) in &attr.attributes {
         // Pandoc 3.13 applies the HTML5 writer rule: other names get a `data-` prefix.
         let prefix = if is_html5_attribute(key) { "" } else { "data-" };
-        let _ = write!(
-            out,
-            " {prefix}{}=\"{}\"",
-            escape_html(key),
-            escape_html(value)
+        weavon_data::push_slices(
+            &mut out,
+            &[
+                " ",
+                prefix,
+                &escape_html(key),
+                "=\"",
+                &escape_html(value),
+                "\"",
+            ],
         );
     }
     out

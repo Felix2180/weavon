@@ -52,15 +52,33 @@ impl Wiki {
 /// Returns the text reader for the selected wiki format.
 pub fn reader(format: &str) -> Option<Reader> {
     match format {
-        "tikiwiki" => return Some(Reader::Text(Arc::new(tikiwiki::read))),
-        "twiki" => return Some(Reader::Text(Arc::new(twiki::read))),
-        "vimwiki" => return Some(Reader::Text(Arc::new(vimwiki::read))),
+        "tikiwiki" => {
+            return Some(Reader::Text(Arc::new(
+                |s: &Sources, o: &ReaderOptions, c: &mut Context| {
+                    tikiwiki::read(s, o, c).map_err(Into::into)
+                },
+            )));
+        }
+        "twiki" => {
+            return Some(Reader::Text(Arc::new(
+                |s: &Sources, o: &ReaderOptions, c: &mut Context| {
+                    twiki::read(s, o, c).map_err(Into::into)
+                },
+            )));
+        }
+        "vimwiki" => {
+            return Some(Reader::Text(Arc::new(
+                |s: &Sources, o: &ReaderOptions, c: &mut Context| {
+                    vimwiki::read(s, o, c).map_err(Into::into)
+                },
+            )));
+        }
         _ => {}
     }
     let wiki = Wiki::from_name(format)?;
     Some(Reader::Text(Arc::new(
         move |sources: &Sources, options: &ReaderOptions, context: &mut Context| {
-            reader::read(wiki, sources, options, context)
+            reader::read(wiki, sources, options, context).map_err(Into::into)
         },
     )))
 }
@@ -68,8 +86,16 @@ pub fn reader(format: &str) -> Option<Reader> {
 /// Returns the text writer for the selected wiki format.
 pub fn writer(format: &str) -> Option<Writer> {
     match format {
-        "xwiki" => return Some(Writer::Text(Arc::new(TemplateWriter(xwiki::write)))),
-        "zimwiki" => return Some(Writer::Text(Arc::new(TemplateWriter(zimwiki::write)))),
+        "xwiki" => {
+            return Some(Writer::Text(Arc::new(TemplateWriter::from_fn(
+                |doc, options, context| xwiki::write(doc, options, context).map_err(Into::into),
+            ))));
+        }
+        "zimwiki" => {
+            return Some(Writer::Text(Arc::new(TemplateWriter::from_fn(
+                |doc, options, context| zimwiki::write(doc, options, context).map_err(Into::into),
+            ))));
+        }
         _ => {}
     }
     let wiki = Wiki::from_name(format)?;
@@ -78,7 +104,7 @@ pub fn writer(format: &str) -> Option<Writer> {
     }
     Some(Writer::Text(Arc::new(TemplateWriter(
         move |doc: &weavon_ast::Pandoc, options: &WriterOptions, context: &mut Context| {
-            writer::write(wiki, doc, options, context)
+            writer::write(wiki, doc, options, context).map_err(Into::into)
         },
     ))))
 }
@@ -94,7 +120,35 @@ fn cell_error() -> weavon_core::Error {
 #[cold]
 #[inline(never)]
 pub(crate) fn parse_err(msg: &str) -> weavon_core::Error {
-    weavon_core::Error::Parse(msg.into())
+    weavon_core::Error::Parse(weavon_core::shared::text_from(msg))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct BoxError(pub(crate) Box<weavon_core::Error>);
+
+pub(crate) type CrateResult<T> = std::result::Result<T, BoxError>;
+
+impl std::ops::Deref for BoxError {
+    type Target = weavon_core::Error;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl From<weavon_core::Error> for BoxError {
+    #[cold]
+    #[inline(never)]
+    fn from(err: weavon_core::Error) -> Self {
+        Self(Box::new(err))
+    }
+}
+
+impl From<BoxError> for weavon_core::Error {
+    #[cold]
+    #[inline(never)]
+    fn from(err: BoxError) -> Self {
+        *err.0
+    }
 }
 
 #[cfg(test)]

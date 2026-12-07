@@ -28,9 +28,11 @@ fn read(sources: &Sources, options: &ReaderOptions, context: &mut Context) -> Re
     let mut names = Vec::new();
     for source in &sources.0 {
         let size = source.text.len() as u64 + u64::from(!source.text.ends_with('\n')) + 1;
-        remaining = remaining
-            .checked_sub(size)
-            .ok_or_else(|| Error::App("the POD document exceeds the input size limit".into()))?;
+        remaining = remaining.checked_sub(size).ok_or_else(|| {
+            Error::App(weavon_core::shared::text_from(
+                "the POD document exceeds the input size limit",
+            ))
+        })?;
         names.push((input.len(), source.name.as_str()));
         let text = source.text.strip_prefix('\u{feff}').unwrap_or(&source.text);
         input.extend(text.chars().filter(|&ch| ch != '\r'));
@@ -56,11 +58,13 @@ fn read(sources: &Sources, options: &ReaderOptions, context: &mut Context) -> Re
 }
 
 fn class(name: &str) -> Attr {
-    Attr::new("", vec![name.into()], Vec::new())
+    Attr::new("", vec![weavon_core::shared::text_from(name)], Vec::new())
 }
 
 fn depth_error() -> Error {
-    Error::App("the POD document is nested too deeply".into())
+    Error::App(weavon_core::shared::text_from(
+        "the POD document is nested too deeply",
+    ))
 }
 
 #[derive(PartialEq)]
@@ -226,7 +230,10 @@ impl<'a> Parser<'a> {
         while self.lines.get(self.pos).is_some_and(|line| !blank(line)) {
             self.pos += 1;
         }
-        self.lines[start..self.pos].join("\n")
+        self.lines
+            .get(start..self.pos)
+            .unwrap_or_default()
+            .join("\n")
     }
 
     fn verbatim(&mut self) -> Block {
@@ -250,7 +257,7 @@ impl<'a> Parser<'a> {
                 text.push('\n');
             }
         }
-        Block::code_block(Attr::default(), text.into())
+        Block::code_block(Attr::default(), weavon_core::shared::text_owned(text))
     }
 
     fn skip_blank(&mut self) {
@@ -260,16 +267,16 @@ impl<'a> Parser<'a> {
     }
 
     fn command(&mut self, line: &'a str) -> Result<()> {
-        let (command, tail) = line[1..]
+        let (command, tail) = weavon_core::shared::str_from(line, 1)
             .split_once(HORIZONTAL_SPACE)
-            .unwrap_or((&line[1..], ""));
+            .unwrap_or((weavon_core::shared::str_from(line, 1), ""));
         match command {
             "pod" | "encoding" | "cut" => {
                 self.active = command != "cut";
                 self.paragraph();
             }
             "head1" | "head2" | "head3" | "head4" | "head5" | "head6" => {
-                let level = i64::from(command.as_bytes()[4] - b'0');
+                let level = i64::from(command.as_bytes().get(4).copied().unwrap_or(0) - b'0');
                 let tail = tail.trim_start_matches(HORIZONTAL_SPACE);
                 let (text, row, offset, leading_space) = if tail.is_empty() {
                     self.pos += 1;
@@ -283,7 +290,12 @@ impl<'a> Parser<'a> {
                     let row = self.pos;
                     let offset = line.len() - tail.len();
                     let paragraph = self.paragraph();
-                    (paragraph[offset..].into(), row, offset, false)
+                    (
+                        weavon_core::shared::str_from(&paragraph, offset).into(),
+                        row,
+                        offset,
+                        false,
+                    )
                 };
                 let mut parts = self.inline(text.trim_end_matches('\n'), false, row, offset)?;
                 if (leading_space || text.is_empty())
@@ -348,7 +360,7 @@ impl<'a> Parser<'a> {
             return Err(self.unexpected(start, 1, None));
         }
         let paragraph = self.paragraph();
-        let rest = &paragraph[command_length(line, tail)..];
+        let rest = weavon_core::shared::str_from(&paragraph, command_length(line, tail));
         let raw = rest.trim_start_matches(POD_SPACE);
         let offset = paragraph.len() - raw.len();
         let raw = raw.trim_end_matches(POD_SPACE);
@@ -387,12 +399,19 @@ impl<'a> Parser<'a> {
                     .strip_prefix(HORIZONTAL_SPACE)
                     .ok_or_else(|| self.unexpected(self.pos, "=end".len(), None))?;
                 self.check_end_format(line, tail, format)?;
-                let mut raw = self.lines[start..self.pos].join("\n");
+                let mut raw = self
+                    .lines
+                    .get(start..self.pos)
+                    .unwrap_or_default()
+                    .join("\n");
                 if start < self.pos {
                     raw.push('\n');
                 }
                 self.end_command_line()?;
-                self.block(Block::raw_block(Format::new(format), raw.into()));
+                self.block(Block::raw_block(
+                    Format::new(format),
+                    weavon_core::shared::text_owned(raw),
+                ));
                 return Ok(());
             }
             self.pos += 1;
@@ -405,7 +424,7 @@ impl<'a> Parser<'a> {
         let format = self.read_format(line, tail)?;
         let column = line.len() - tail.trim_start_matches(HORIZONTAL_SPACE).len() + format.len();
         let paragraph = self.paragraph();
-        let raw = &paragraph[column..];
+        let raw = weavon_core::shared::str_from(&paragraph, column);
         if let Some(name) = format.strip_prefix(':') {
             let text = raw.trim_start_matches(POD_SPACE);
             let offset = paragraph.len() - text.len();
@@ -421,7 +440,7 @@ impl<'a> Parser<'a> {
         } else {
             self.block(Block::raw_block(
                 Format::new(format),
-                format!("{raw}\n").into(),
+                weavon_core::shared::text_owned(format!("{raw}\n")),
             ));
         }
         Ok(())
@@ -436,7 +455,10 @@ impl<'a> Parser<'a> {
         if length == 0 {
             return Err(self.unexpected(self.pos, line.len() - name.len(), None));
         }
-        Ok(&tail[..tail.len() - name.len() + length])
+        Ok(weavon_core::shared::str_to(
+            tail,
+            tail.len() - name.len() + length,
+        ))
     }
 
     fn check_end_format(&self, line: &str, tail: &str, format: &str) -> Result<()> {
@@ -466,7 +488,7 @@ impl<'a> Parser<'a> {
                 self.diagnostic(self.pos + 1, 0, "'\\n'", Some("Pod paragraph"))
             }
             inlines::InlineError::UrlSpace(pos) => {
-                let before = &text[..pos];
+                let before = weavon_core::shared::str_to(text, pos);
                 let (line, column) =
                     before
                         .rsplit_once('\n')
@@ -505,7 +527,7 @@ impl<'a> Parser<'a> {
 
     fn unexpected(&self, line: usize, offset: usize, expected: Option<&str>) -> Error {
         let text = self.lines.get(line).copied().unwrap_or("");
-        let character = text[floor_char_boundary(text, offset)..]
+        let character = weavon_core::shared::str_from(text, floor_char_boundary(text, offset))
             .chars()
             .next()
             .unwrap_or('\n');
@@ -521,7 +543,7 @@ impl<'a> Parser<'a> {
     ) -> Error {
         let text = self.lines.get(line).copied().unwrap_or("");
         let offset = floor_char_boundary(text, offset);
-        let column = text[..offset].chars().count() + 1;
+        let column = weavon_core::shared::str_to(text, offset).chars().count() + 1;
         let start = self
             .lines
             .iter()
@@ -534,7 +556,7 @@ impl<'a> Parser<'a> {
             .partition_point(|(position, _)| *position <= start);
         let (source_start, name) = source.checked_sub(1).map_or((0, ""), |i| self.names[i]);
         let row = line + 1
-            - self.input[..source_start]
+            - weavon_core::shared::str_to(self.input, source_start)
                 .bytes()
                 .filter(|&byte| byte == b'\n')
                 .count();
@@ -550,7 +572,7 @@ impl<'a> Parser<'a> {
             message.push_str(expected);
         }
         message.push_str(&format!("\n{text}\n{:>column$}", "^"));
-        Error::Parse(message.into())
+        Error::Parse(weavon_core::shared::text_owned(message))
     }
 }
 

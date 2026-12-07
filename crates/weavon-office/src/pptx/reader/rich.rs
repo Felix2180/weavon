@@ -232,7 +232,7 @@ impl RichText<'_> {
         let id = rel_attr(click, "id")?;
         let rel = self.rels.get(id)?;
         if rel.external || rel.target.starts_with('#') {
-            return Some((id.into(), rel.target.clone()));
+            return Some((weavon_core::shared::text_from(id), rel.target.clone()));
         }
         if !self.native {
             return None;
@@ -247,7 +247,10 @@ impl RichText<'_> {
             .iter()
             .find(|(k, _)| k == &target)
             .map(|(_, n)| n)?;
-        Some((id.into(), format!("#slide-{number}").into()))
+        Some((
+            weavon_core::shared::text_from(id),
+            weavon_core::shared::text_owned(weavon_data::prefix_u64("#slide-", (*number) as u64)),
+        ))
     }
 }
 
@@ -295,7 +298,7 @@ fn number_attributes(number: &XmlElement) -> ListAttributes {
     };
     let start = number
         .attr_unqualified("startAt")
-        .and_then(|start| start.parse::<i64>().ok())
+        .and_then(weavon_data::parse_i64)
         .unwrap_or(1);
     ListAttributes {
         start,
@@ -355,7 +358,7 @@ fn style(props: &XmlElement, native: bool) -> Style {
         .unwrap_or_default();
     let baseline = props
         .attr_unqualified("baseline")
-        .and_then(|value| value.parse::<i64>().ok())
+        .and_then(weavon_data::parse_i64)
         .unwrap_or(0);
     Style {
         bold: on("b"),
@@ -474,7 +477,10 @@ fn format_text(style: &Style, text: &str) -> Vec<Inline> {
     }
     if !trimmed.is_empty() {
         let mut inner = if style.code {
-            vec![Inline::code(Attr::default(), trimmed.into())]
+            vec![Inline::code(
+                Attr::default(),
+                weavon_core::shared::text_from(trimmed),
+            )]
         } else {
             words(trimmed)
         };
@@ -515,7 +521,7 @@ fn words(text: &str) -> Vec<Inline> {
             output.push(Inline::Space);
         }
         if !word.is_empty() {
-            output.push(Inline::Str(word.into()));
+            output.push(Inline::Str(weavon_core::shared::text_from(word)));
         }
     }
     output

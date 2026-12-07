@@ -1,5 +1,5 @@
+use crate::CrateResult as Result;
 use weavon_ast::{Block, Meta, Row, Table};
-use weavon_core::Result;
 use weavon_core::shared::chunks::inspect_tree;
 
 pub(crate) use weavon_core::shared::chunks::{block_attrs, inline_attr};
@@ -27,16 +27,13 @@ pub(crate) fn inspect(blocks: &[Block], meta: Option<&Meta>, max_depth: usize) -
     Ok(cells)
 }
 
-fn rows(table: &Table) -> impl Iterator<Item = &Row> {
-    table
-        .head
-        .rows
-        .iter()
-        .chain(
-            table
-                .bodies
-                .iter()
-                .flat_map(|body| body.head.iter().chain(&body.body)),
-        )
-        .chain(&table.foot.rows)
+fn rows(table: &Table) -> Vec<&Row> {
+    let mut out = Vec::new();
+    out.extend(&table.head.rows);
+    for body in &table.bodies {
+        out.extend(&body.head);
+        out.extend(&body.body);
+    }
+    out.extend(&table.foot.rows);
+    out
 }

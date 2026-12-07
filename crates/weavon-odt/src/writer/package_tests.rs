@@ -351,7 +351,7 @@ fn reference_documents_use_resource_lookup_and_size_limit() -> Result<()> {
     let doc = Pandoc::default();
     let mut options = WriterOptions::default();
     options.reference_doc = Some("reference.odt".into());
-    let err = write_odt(&doc, &options, &mut Context::pure());
+    let err = write_odt(&doc, &options, &mut Context::pure()).map_err(Error::from);
     assert!(matches!(err, Err(Error::ResourceNotFound(name)) if name == "reference.odt"));
 
     let styles = format!(
@@ -379,7 +379,7 @@ fn reference_documents_use_resource_lookup_and_size_limit() -> Result<()> {
     context.limits.max_input_size = size;
     context.limits.max_resource_size = size - 1;
     assert!(matches!(
-        write_odt(&doc, &options, &mut context),
+        write_odt(&doc, &options, &mut context).map_err(Error::from),
         Err(Error::Io(_))
     ));
     Ok(())

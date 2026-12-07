@@ -1,5 +1,5 @@
+use crate::CrateResult as Result;
 use weavon_ast::{Alignment, Block, ColWidth, Row, Table};
-use weavon_core::Result;
 
 use crate::escape::charge_cells;
 
@@ -135,7 +135,10 @@ impl<'doc> Renderer<'_, 'doc> {
                 let end = index
                     .saturating_add(cell.col_span.max(1) as usize)
                     .min(widths.len());
-                occupancy[index..end].fill(row_index.saturating_add(cell.row_span.max(1) as usize));
+                occupancy
+                    .get_mut(index..end)
+                    .unwrap_or_default()
+                    .fill(row_index.saturating_add(cell.row_span.max(1) as usize));
                 self.blocks(&cell.content, out, Lead::Normal, level)?;
             }
             line(out, "T}");

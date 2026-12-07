@@ -17,14 +17,13 @@ enum Node<'a> {
 /// nested deeper than `max_depth`. The walks of the citation filter recurse
 /// once for each level, so this check comes first.
 pub(crate) fn check_document(doc: &Pandoc, max_depth: usize) -> Result<(), TooDeep> {
-    let pending = doc
-        .meta
-        .0
-        .values()
-        .map(Node::Meta)
-        .chain(doc.blocks.iter().map(Node::Block))
-        .map(|node| (node, 1))
-        .collect();
+    let mut pending = Vec::with_capacity(doc.meta.0.len() + doc.blocks.len());
+    for value in doc.meta.0.values() {
+        pending.push((Node::Meta(value), 1));
+    }
+    for block in &doc.blocks {
+        pending.push((Node::Block(block), 1));
+    }
     check(pending, max_depth)
 }
 

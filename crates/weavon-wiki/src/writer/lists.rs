@@ -1,7 +1,5 @@
-use std::fmt::Write as _;
-
+use crate::CrateResult as Result;
 use weavon_ast::{Block, Inline, ListAttributes, MathType};
-use weavon_core::Result;
 
 use super::{Writer, ensure_newline};
 use crate::Wiki;
@@ -30,16 +28,16 @@ impl Writer<'_> {
         for (term, definitions) in terms {
             let term = self.inlines(term, depth)?;
             if html {
-                let _ = writeln!(out, "<dt>{term}</dt>");
+                weavon_data::push3(&mut out, "<dt>", &term, "</dt>\n");
                 for body in definitions {
                     let content = self.html_blocks(body, depth)?;
-                    let _ = writeln!(out, "<dd>{}</dd>", content.trim_end_matches('\n'));
+                    weavon_data::push3(&mut out, "<dd>", content.trim_end_matches('\n'), "</dd>\n");
                 }
                 continue;
             }
             let mut rendered = Vec::new();
             if self.wiki == Wiki::Doku && definitions.iter().any(|body| doku_wrap_item(body)) {
-                let _ = writeln!(out, "  * **{term}** <WRAP>");
+                weavon_data::push3(&mut out, "  * **", &term, "** <WRAP>\n");
                 for block in definitions.iter().flatten() {
                     if let Some(list) = WikiList::from_block(block) {
                         out.push_str(&self.list(list, "  ", depth + 1)?);
@@ -57,15 +55,26 @@ impl Writer<'_> {
             }
             match self.wiki {
                 Wiki::Doku => {
-                    let _ = writeln!(out, "  * **{term}** {}", rendered.join("; "));
+                    weavon_data::push_slices(
+                        &mut out,
+                        &["  * **", &term, "** ", &(rendered.join("; ")), "\n"],
+                    );
                 }
                 Wiki::Jira => {
-                    let _ = writeln!(out, "* *{term}*\n{}", rendered.join("\n"));
+                    weavon_data::push_slices(
+                        &mut out,
+                        &["* *", &term, "*\n", &rendered.join("\n"), "\n"],
+                    );
                 }
                 _ => {
-                    let _ = writeln!(out, "; {}", term.replace(':', "<nowiki>:</nowiki>"));
+                    weavon_data::push3(
+                        &mut out,
+                        "; ",
+                        &(term.replace(':', "<nowiki>:</nowiki>")),
+                        "\n",
+                    );
                     for definition in rendered {
-                        let _ = writeln!(out, ": {definition}");
+                        weavon_data::push3(&mut out, ": ", &definition, "\n");
                     }
                 }
             }
@@ -140,12 +149,12 @@ impl Writer<'_> {
         let (line_prefix, nested_prefix) = if self.wiki == Wiki::Doku {
             (
                 weavon_data::concat4(prefix, "  ", marker, " "),
-                format!("{prefix}  "),
+                weavon_data::concat2(prefix, "  "),
             )
         } else {
             (
                 weavon_data::concat3(prefix, marker, " "),
-                format!("{prefix}{marker}"),
+                weavon_data::concat2(prefix, marker),
             )
         };
         let mut out = String::new();
@@ -186,7 +195,12 @@ impl Writer<'_> {
                         }
                         out.push_str(&text);
                     } else if self.wiki == Wiki::Media && !first {
-                        let _ = write!(out, "{nested_prefix}: {}", text.trim_end_matches('\n'));
+                        weavon_data::push3(
+                            &mut out,
+                            &nested_prefix,
+                            ": ",
+                            text.trim_end_matches('\n'),
+                        );
                     } else if self.wiki == Wiki::Jira && ends_with_display_math(child) {
                         out.push_str(&text);
                     } else {
@@ -212,7 +226,7 @@ impl Writer<'_> {
         let mut out = weavon_data::concat2("<", tag);
         if let Some(attr) = list.ordered {
             if attr.start != 1 {
-                let _ = write!(out, " start=\"{}\"", attr.start);
+                weavon_data::push_wrap_i64(&mut out, " start=\"", attr.start, "\"");
             }
             let style = match attr.style {
                 weavon_ast::ListNumberStyle::Decimal => Some("decimal"),
@@ -226,7 +240,7 @@ impl Writer<'_> {
                 _ => None,
             };
             if let Some(style) = style {
-                let _ = write!(out, " style=\"list-style-type: {style};\"");
+                weavon_data::push3(&mut out, " style=\"list-style-type: ", style, ";\"");
             }
         }
         out.push_str(">\n");
@@ -237,7 +251,7 @@ impl Writer<'_> {
             out.push_str("</li>\n");
         }
         out.truncate(out.trim_end_matches('\n').len());
-        let _ = writeln!(out, "</{tag}>");
+        weavon_data::push3(&mut out, "</", tag, ">\n");
         Ok(out)
     }
 
@@ -247,13 +261,14 @@ impl Writer<'_> {
         for block in blocks {
             match block {
                 Block::Para(items) => {
-                    let _ = writeln!(out, "<p>{}</p>", self.inlines(items, depth)?);
+                    weavon_data::push3(&mut out, "<p>", &(self.inlines(items, depth)?), "</p>\n");
                 }
                 Block::BlockQuote(children) => {
-                    let _ = writeln!(
-                        out,
-                        "<blockquote>{}</blockquote>",
-                        self.html_blocks(children, depth + 1)?
+                    weavon_data::push3(
+                        &mut out,
+                        "<blockquote>",
+                        &(self.html_blocks(children, depth + 1)?),
+                        "</blockquote>\n",
                     );
                 }
                 Block::BulletList(items) => {

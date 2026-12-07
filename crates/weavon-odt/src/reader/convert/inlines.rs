@@ -1,9 +1,10 @@
+use crate::CrateResult as Result;
 use weavon_archive::mathml::mathml_to_tex;
 use weavon_archive::media::{base64_decode, image_size_and_mime, is_safe_media_path};
 use weavon_archive::xml::{self, XmlElement, XmlLimits, XmlNode, XmlOptions};
 use weavon_ast::{Attr, Citation, CitationMode, Inline, MathType, Target};
 use weavon_core::shared::{auto_identifier, stringify};
-use weavon_core::{Error, Extensions, MediaItem, Result};
+use weavon_core::{Error, Extensions, MediaItem};
 
 use super::Converter;
 use crate::ns::{DRAW, MATH, OFFICE, SVG, TEXT, XLINK, is_el};
@@ -85,7 +86,14 @@ impl<'a, 'b> Converter<'a, 'b> {
                 };
                 if let Some(custom) = custom_style {
                     out.push(Inline::span(
-                        Attr::new("", Vec::new(), vec![("custom-style".into(), custom.into())]),
+                        Attr::new(
+                            "",
+                            Vec::new(),
+                            vec![(
+                                weavon_core::shared::text_from("custom-style"),
+                                weavon_core::shared::text_owned(custom),
+                            )],
+                        ),
                         styled,
                     ));
                 } else {
@@ -154,7 +162,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                     Attr::default(),
                     inner,
                     Target {
-                        url: weavon_data::concat2("#", id).into(),
+                        url: weavon_core::shared::text_owned(weavon_data::concat2("#", id)),
                         title: weavon_ast::Text::default(),
                     },
                 ));
@@ -175,7 +183,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                     Attr::default(),
                     inner,
                     Target {
-                        url: weavon_data::concat2("#", ref_name).into(),
+                        url: weavon_core::shared::text_owned(weavon_data::concat2("#", ref_name)),
                         title: weavon_ast::Text::default(),
                     },
                 ));
@@ -273,7 +281,10 @@ impl<'a, 'b> Converter<'a, 'b> {
             match formula {
                 FrameFormula::Formula(tex) => {
                     self.charge_repeated_bytes(tex.len())?;
-                    out.push(Inline::Math(MathType::DisplayMath, tex.into()));
+                    out.push(Inline::Math(
+                        MathType::DisplayMath,
+                        weavon_core::shared::text_owned(tex),
+                    ));
                     return Ok(());
                 }
                 FrameFormula::Omit => return Ok(()),
@@ -315,9 +326,14 @@ impl<'a, 'b> Converter<'a, 'b> {
             Ok(Some(b)) => b,
             Ok(None) => return Ok(FrameFormula::Fallback),
             Err(err) => {
-                return Err(Error::Parse(
-                    format!("Could not read ODT object '{entry_path}': {err}").into(),
-                ));
+                return Err(crate::BoxError::from(Error::Parse(
+                    weavon_core::shared::text_owned(weavon_data::concat4(
+                        "Could not read ODT object '",
+                        &entry_path,
+                        "': ",
+                        &(err).to_string(),
+                    )),
+                )));
             }
         };
         let Ok(text) = xml::decode_utf8(&bytes) else {
@@ -341,10 +357,16 @@ impl<'a, 'b> Converter<'a, 'b> {
     ) -> Result<Option<(Attr, Target)>> {
         let mut kvs = Vec::new();
         if let Some(w) = frame.attr(SVG, "width") {
-            kvs.push(("width".into(), weavon_ast::Text::new(w)));
+            kvs.push((
+                weavon_core::shared::text_from("width"),
+                weavon_core::shared::text_from(w),
+            ));
         }
         if let Some(h) = frame.attr(SVG, "height") {
-            kvs.push(("height".into(), weavon_ast::Text::new(h)));
+            kvs.push((
+                weavon_core::shared::text_from("height"),
+                weavon_core::shared::text_from(h),
+            ));
         }
         let title = frame
             .child(SVG, "title")
@@ -366,18 +388,23 @@ impl<'a, 'b> Converter<'a, 'b> {
                 .unwrap_or("application/octet-stream");
             let ext = ext_for_mime(mime);
             self.fodt_image_count += 1;
-            let path = format!("Pictures/image{}.{ext}", self.fodt_image_count);
+            let path = weavon_data::concat4(
+                "Pictures/image",
+                &weavon_data::usize_str(self.fodt_image_count),
+                ".",
+                ext,
+            );
             self.context.media.insert(
                 path.clone(),
                 MediaItem {
-                    mime_type: weavon_ast::Text::new(mime),
+                    mime_type: weavon_core::shared::text_from(mime),
                     contents: bytes,
                 },
             );
             return Ok(Some((
                 Attr::new(String::new(), Vec::new(), kvs),
                 Target {
-                    url: path.into(),
+                    url: weavon_core::shared::text_owned(path),
                     title,
                 },
             )));
@@ -394,7 +421,7 @@ impl<'a, 'b> Converter<'a, 'b> {
             return Ok(Some((
                 Attr::new(String::new(), Vec::new(), kvs),
                 Target {
-                    url: weavon_ast::Text::new(stripped),
+                    url: weavon_core::shared::text_from(stripped),
                     title,
                 },
             )));
@@ -419,7 +446,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                 self.context.media.insert(
                     key,
                     MediaItem {
-                        mime_type: weavon_ast::Text::new(mime),
+                        mime_type: weavon_core::shared::text_from(mime),
                         contents: bytes,
                     },
                 );
@@ -429,7 +456,7 @@ impl<'a, 'b> Converter<'a, 'b> {
         Ok(Some((
             Attr::new(String::new(), Vec::new(), kvs),
             Target {
-                url: weavon_ast::Text::new(href),
+                url: weavon_core::shared::text_from(href),
                 title,
             },
         )))
@@ -543,7 +570,7 @@ pub(super) fn strip_leading_caption_separator(inlines: Vec<Inline>) -> Vec<Inlin
         } else if trimmed.len() != s.len() {
             let owned = trimmed.to_owned();
             iter.next();
-            let mut rest = vec![Inline::Str(owned.into())];
+            let mut rest = vec![Inline::Str(weavon_core::shared::text_owned(owned))];
             rest.extend(iter);
             return rest;
         }
@@ -562,11 +589,11 @@ fn decode_inline_image(mut encoded: String, max_bytes: usize) -> Result<Option<V
     };
     encoded.retain(|ch| !ch.is_ascii_whitespace());
     if (encoded.len() / 4).saturating_mul(3) > max_bytes.saturating_add(2) {
-        return Err(too_large());
+        return Err(crate::BoxError::from(too_large()));
     }
     let bytes = base64_decode(&encoded);
     if bytes.as_ref().is_some_and(|bytes| bytes.len() > max_bytes) {
-        return Err(too_large());
+        return Err(crate::BoxError::from(too_large()));
     }
     Ok(bytes)
 }
@@ -700,7 +727,7 @@ mod tests {
             Ok(Some(b"abcabcabcabc".to_vec()))
         );
         assert!(matches!(
-            decode_inline_image(encoded, 11),
+            decode_inline_image(encoded, 11).map_err(Error::from),
             Err(Error::Parse(_))
         ));
     }

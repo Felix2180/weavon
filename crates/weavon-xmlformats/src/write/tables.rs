@@ -1,5 +1,5 @@
+use crate::CrateResult as Result;
 use weavon_ast::{Alignment, Block, Cell, ColWidth, Row, Table};
-use weavon_core::Result;
 use weavon_layout::{Doc, hcat, vcat};
 
 use crate::table::align_name;
@@ -165,7 +165,10 @@ impl Write<'_> {
                 let row_span = usize::try_from(cell.row_span.max(1))
                     .unwrap_or(usize::MAX)
                     .min(rows.len() - row_index);
-                occupied[col..col + span].fill(row_index + row_span);
+                occupied
+                    .get_mut(col..col + span)
+                    .unwrap_or_default()
+                    .fill(row_index + row_span);
                 let rendered = self.cell(
                     cell,
                     table.col_specs[col].align,

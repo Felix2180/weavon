@@ -1,4 +1,3 @@
-use std::fmt::Write;
 use weavon_ast::SortCold as _;
 
 use weavon_highlight::{Color, Registry, Style, TokenType};
@@ -9,26 +8,27 @@ impl Renderer<'_> {
     pub(super) fn code(&mut self, attr: &Attr, source: &str, block: bool) -> Result<Doc> {
         if let HighlightMethod::Style(name) = &self.options.highlight_method {
             if self.highlight.is_none() {
-                let style = if let Some(style) = Style::builtin(name) {
-                    style
-                } else {
-                    let bytes = match &self.options.highlight_theme {
-                        Some(file) if file.path == *name => file.bytes.clone(),
-                        _ => self.context.read_file(name)?.into(),
+                let style =
+                    if let Some(style) = Style::builtin(name) {
+                        style
+                    } else {
+                        let bytes = match &self.options.highlight_theme {
+                            Some(file) if file.path == *name => file.bytes.clone(),
+                            _ => self.context.read_file(name)?.into(),
+                        };
+                        Style::from_json(std::str::from_utf8(&bytes).map_err(|e| {
+                            Error::App(weavon_core::shared::text_owned(e.to_string()))
+                        })?)
+                        .map_err(|e| Error::App(e.into()))?
                     };
-                    Style::from_json(
-                        std::str::from_utf8(&bytes)
-                            .map_err(|e| Error::App(e.to_string().into()))?,
-                    )
-                    .map_err(|e| Error::App(e.into()))?
-                };
                 let registry = if self.options.syntax_definitions.is_empty() {
                     None
                 } else {
                     let mut registry = Registry::embedded().clone();
                     for file in &self.options.syntax_definitions {
-                        let text = std::str::from_utf8(&file.bytes)
-                            .map_err(|e| Error::App(e.to_string().into()))?;
+                        let text = std::str::from_utf8(&file.bytes).map_err(|e| {
+                            Error::App(weavon_core::shared::text_owned(e.to_string()))
+                        })?;
                         registry
                             .add_definition(&file.path, text)
                             .map_err(|e| Error::App(e.into()))?;
@@ -57,7 +57,10 @@ impl Renderer<'_> {
                 .map(|line| {
                     let mut result = String::new();
                     for (kind, text) in line {
-                        let _ = write!(result, "#{}Tok({});", kind.name(), raw_string(&text));
+                        weavon_data::push_slices(
+                            &mut result,
+                            &["#", kind.name(), "Tok(", &raw_string(&text), ");"],
+                        );
                     }
                     result
                 })
@@ -70,16 +73,23 @@ impl Renderer<'_> {
                 };
                 let start = attr
                     .get("startFrom")
-                    .and_then(|s| s.parse::<i64>().ok())
+                    .and_then(weavon_data::parse_i64)
                     .filter(|n| *n != 1)
-                    .map(|n| format!("start: {n}, "))
+                    .map(|n| weavon_data::wrap_i64("start: ", n, ", "))
                     .unwrap_or_default();
                 let lines = lines
                     .iter()
-                    .map(|line| format!("[{line}],"))
+                    .map(|line| weavon_data::concat3("[", line, "],"))
                     .collect::<Vec<_>>()
                     .join("\n");
-                literal(format!("#Skylighting({number}{start}({lines}));"))
+                literal(weavon_data::concat_slices(&[
+                    "#Skylighting(",
+                    number,
+                    &start,
+                    "(",
+                    &lines,
+                    "));",
+                ]))
             } else {
                 literal(lines.join("\n"))
             });
@@ -108,15 +118,21 @@ impl Renderer<'_> {
                 }
             }
             let fence = "`".repeat((longest + 1).max(3));
-            literal(format!(
-                "{fence}{}\n{source}\n{fence}",
-                lang.map_or("", |s| s.as_str())
-            ))
+            literal(weavon_data::concat_slices(&[
+                &fence,
+                lang.map_or("", |s| s.as_str()),
+                "\n",
+                source,
+                "\n",
+                &fence,
+            ]))
         } else if let Some(lang) = lang {
-            literal(format!(
-                "#raw(lang:{}, {})",
-                quoted(lang),
-                raw_string(source)
+            literal(weavon_data::concat5(
+                "#raw(lang:",
+                &quoted(lang),
+                ", ",
+                &raw_string(source),
+                ")",
             ))
         } else if source.contains('`') {
             literal(weavon_data::concat3("#raw(", &(raw_string(source)), ")"))
@@ -134,28 +150,18 @@ fn raw_string(text: &str) -> String {
 }
 
 fn rgb(color: Color) -> String {
-    format!("rgb(\"#{:02x}{:02x}{:02x}\")", color.r, color.g, color.b)
+    weavon_data::wrap_rgb_hex("rgb(\"#", color.r, color.g, color.b, "\")", false)
 }
 
 pub(super) fn definitions(style: &Style) -> String {
     let background = style.background_color.map_or_else(|| "none".into(), rgb);
     let numbers = rgb(style.line_number_color.unwrap_or(Color::from_hex(0xaaaaaa)));
-    let mut result = format!(
-        r#"/* Function definitions for syntax highlighting generated by skylighting: */
-#let EndLine() = raw("\n")
-#let Skylighting(fill: none, number: false, start: 1, sourcelines) = {{
-   let blocks = []
-   let lnum = start - 1
-   let bgcolor = {background}
-   for ln in sourcelines {{
-     if number {{
-       lnum = lnum + 1
-       blocks = blocks + box(width: if start + sourcelines.len() > 999 {{ 30pt }} else {{ 24pt }}, text(fill: {numbers}, [ #lnum ]))
-     }}
-     blocks = blocks + ln + EndLine()
-   }}
-   block(fill: bgcolor, blocks)
-}}"#
+    let mut result = weavon_data::concat5(
+        "/* Function definitions for syntax highlighting generated by skylighting: */\n#let EndLine() = raw(\"\\n\")\n#let Skylighting(fill: none, number: false, start: 1, sourcelines) = {\n   let blocks = []\n   let lnum = start - 1\n   let bgcolor = ",
+        &background,
+        "\n   for ln in sourcelines {\n     if number {\n       lnum = lnum + 1\n       blocks = blocks + box(width: if start + sourcelines.len() > 999 { 30pt } else { 24pt }, text(fill: ",
+        &numbers,
+        ", [ #lnum ]))\n     }\n     blocks = blocks + ln + EndLine()\n   }\n   block(fill: bgcolor, blocks)\n}",
     );
     let mut types = TokenType::ALL;
     types.sort_cold_by_key(|t| t.name());
@@ -169,7 +175,7 @@ pub(super) fn definitions(style: &Style) -> String {
             args.push_str("style: \"italic\",");
         }
         if let Some(color) = token.and_then(|t| t.color).or(style.default_color) {
-            let _ = write!(args, "fill: {},", rgb(color));
+            weavon_data::push3(&mut args, "fill: ", &rgb(color), ",");
         }
         let text = weavon_data::concat3("text(", &args, "raw(s))");
         let value = if token.is_some_and(|t| t.underline) {
@@ -177,7 +183,7 @@ pub(super) fn definitions(style: &Style) -> String {
         } else {
             text
         };
-        let _ = write!(result, "\n#let {}Tok(s) = {value}", kind.name());
+        weavon_data::push_slices(&mut result, &["\n#let ", kind.name(), "Tok(s) = ", &value]);
     }
     result
 }

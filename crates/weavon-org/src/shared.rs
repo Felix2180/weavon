@@ -24,10 +24,10 @@ pub(crate) fn code_line(line: &str, escape: bool) -> String {
     let (indent, _) = line.split_at(line.len() - value.len());
     if marker.starts_with('*') || marker.starts_with("#+") {
         if escape {
-            return format!("{indent},{value}");
+            return weavon_data::concat3(indent, ",", value);
         }
         if let Some(value) = value.strip_prefix(',') {
-            return format!("{indent}{value}");
+            return weavon_data::concat2(indent, value);
         }
     }
     line.to_owned()

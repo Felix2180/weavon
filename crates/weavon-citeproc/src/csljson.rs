@@ -229,7 +229,7 @@ fn date_parts_to_text(parts: &DateParts) -> String {
         [year, rest @ ..] => {
             let mut out = year_to_text(*year);
             for part in rest.iter().take(2) {
-                out.push_str(&format!("-{}", haskell_pad2(*part)));
+                out.push_str(&weavon_data::concat2("-", &haskell_pad2(*part)));
             }
             out
         }
@@ -238,11 +238,13 @@ fn date_parts_to_text(parts: &DateParts) -> String {
 
 fn year_to_text(year: i64) -> String {
     if year > 9999 {
-        format!("y{year}")
+        weavon_data::prefix_i64("y", year)
     } else if year < -10000 {
-        format!("y{}", year + 1)
+        weavon_data::prefix_i64("y", year + 1)
     } else if year < -1 {
-        format!("-{:04}", -(year + 1))
+        let mut out = String::from("-");
+        weavon_data::push_u64_padded(&mut out, (-(year + 1)) as u64, 4);
+        out
     } else {
         haskell_pad(year, 4)
     }
@@ -250,11 +252,7 @@ fn year_to_text(year: i64) -> String {
 
 /// `printf "%0Nd"`: the sign counts in the width.
 fn haskell_pad(value: i64, width: usize) -> String {
-    if value < 0 {
-        format!("-{:0>1$}", value.unsigned_abs(), width.saturating_sub(1))
-    } else {
-        format!("{value:0width$}")
-    }
+    weavon_data::prefix_i64_padded("", value, width)
 }
 
 fn haskell_pad2(value: i64) -> String {
@@ -380,7 +378,9 @@ fn markup_to_inlines(markup: &[Markup]) -> Vec<Inline> {
             Markup::Div(class, parts) => out.push(Inline::span(
                 weavon_ast::Attr::new(
                     "",
-                    vec![weavon_core::shared::text_owned(format!("csl-{class}"))],
+                    vec![weavon_core::shared::text_owned(weavon_data::concat2(
+                        "csl-", class,
+                    ))],
                     Vec::new(),
                 ),
                 markup_to_inlines(parts),
@@ -686,8 +686,12 @@ fn inlines_to_markup(inlines: &[Inline], depth: usize) -> Result<Vec<Markup>> {
                 let (_, code) = &**b;
                 out.push(text(code.clone()))
             }
-            Inline::Math(MathType::InlineMath, math) => out.push(text(format!("${math}$"))),
-            Inline::Math(MathType::DisplayMath, math) => out.push(text(format!("$${math}$$"))),
+            Inline::Math(MathType::InlineMath, math) => {
+                out.push(text(weavon_data::concat3("$", math, "$")))
+            }
+            Inline::Math(MathType::DisplayMath, math) => {
+                out.push(text(weavon_data::concat3("$$", math, "$$")))
+            }
             Inline::RawInline(..) | Inline::Note(_) => {}
             Inline::Span(b) => {
                 let (attr, i) = &**b;
@@ -770,21 +774,26 @@ fn block_to_markup(block: &Block, depth: usize) -> Result<Vec<Markup>> {
             out
         }
         Block::Table(table) => {
-            let rows = table.head.rows.iter().chain(
-                table
-                    .bodies
-                    .iter()
-                    .flat_map(|body| body.head.iter().chain(&body.body)),
-            );
             let mut out = Vec::new();
-            for (index, row) in rows.chain(&table.foot.rows).enumerate() {
-                if index > 0 {
-                    out.push(text("\n"));
+            let mut first = true;
+            let mut push_rows = |rows: &[weavon_ast::Row]| -> Result<()> {
+                for row in rows {
+                    if !first {
+                        out.push(text("\n"));
+                    }
+                    first = false;
+                    for cell in &row.cells {
+                        out.extend(blocks_to_markup(&cell.content, inner)?);
+                    }
                 }
-                for cell in &row.cells {
-                    out.extend(blocks_to_markup(&cell.content, inner)?);
-                }
+                Ok(())
+            };
+            push_rows(&table.head.rows)?;
+            for body in &table.bodies {
+                push_rows(&body.head)?;
+                push_rows(&body.body)?;
             }
+            push_rows(&table.foot.rows)?;
             out
         }
         Block::RawBlock(..) | Block::HorizontalRule => Vec::new(),

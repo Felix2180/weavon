@@ -75,7 +75,15 @@ impl<'a> Positions<'a> {
     fn range(&self, start: usize, end: usize) -> Option<String> {
         let (start_line, start_column) = self.coordinate(start, false)?;
         let (line, column) = self.coordinate(end.checked_sub(1)?, true)?;
-        Some(format!("{start_line}:{start_column}-{line}:{column}"))
+        Some(weavon_data::concat_slices(&[
+            &weavon_data::usize_str(start_line),
+            ":",
+            &weavon_data::usize_str(start_column),
+            "-",
+            &weavon_data::usize_str(line),
+            ":",
+            &weavon_data::usize_str(column),
+        ]))
     }
 
     fn coordinate(&self, offset: usize, end: bool) -> Option<(usize, usize)> {
@@ -96,7 +104,11 @@ impl<'a> Positions<'a> {
         }
         let point = self.checkpoints.get(next.checked_sub(1)?)?;
         // Count UTF-8 leading bytes to include the character at the end offset.
-        let width = self.source.as_bytes()[point.offset..=offset]
+        let width = self
+            .source
+            .as_bytes()
+            .get(point.offset..=offset)
+            .unwrap_or_default()
             .iter()
             .filter(|&&b| b & 0xc0 != 0x80)
             .count();
@@ -177,7 +189,10 @@ impl Scan<'_> {
 
     #[inline(never)]
     fn literal_str(&mut self, text: &str) {
-        self.emit(Inline::Str(text.into()), self.cursor);
+        self.emit(
+            Inline::Str(weavon_core::shared::text_from(text)),
+            self.cursor,
+        );
     }
 
     fn emit(&mut self, node: Inline, start: usize) {
@@ -228,10 +243,12 @@ impl Scan<'_> {
         while pos < self.source.len() {
             self.finish(pos);
             self.cursor = pos;
-            let text = &self.source[pos..];
+            let text = weavon_core::shared::str_from(self.source, pos);
             let Some(c) = text.chars().next() else { break };
-            let after = &text[c.len_utf8()..];
-            let prev = self.source[..pos].chars().next_back();
+            let after = weavon_core::shared::str_from(text, c.len_utf8());
+            let prev = weavon_core::shared::str_to(self.source, pos)
+                .chars()
+                .next_back();
             let next = after.chars().next();
             if c == '\\' && next.is_some_and(|c| matches!(c, ' ' | '\t' | '\n')) {
                 let rest = after.trim_start_matches([' ', '\t']);
@@ -245,8 +262,10 @@ impl Scan<'_> {
                 && let Some(escaped) = next
             {
                 let node = match escaped {
-                    ' ' => Some(Inline::Str("\u{a0}".into())),
-                    c if c.is_ascii_punctuation() => Some(Inline::Str(c.to_string().into())),
+                    ' ' => Some(Inline::Str(weavon_core::shared::text_from("\u{a0}"))),
+                    c if c.is_ascii_punctuation() => {
+                        Some(Inline::Str(weavon_core::shared::text_owned(c.to_string())))
+                    }
                     _ => None,
                 };
                 if let Some(node) = node {
@@ -264,20 +283,20 @@ impl Scan<'_> {
             };
             if c == '`' || dollars > 0 {
                 let start = pos + dollars;
-                let width = self.source[start..]
+                let width = weavon_core::shared::str_from(self.source, start)
                     .bytes()
                     .take_while(|b| *b == b'`')
                     .count();
                 let close = pos_get(&self.ticks, start);
                 let end = close.unwrap_or(self.source.len());
-                let payload = &self.source[start + width..end];
+                let payload = weavon_core::shared::str_range(self.source, start + width, end);
                 let payload = if payload.starts_with(' ')
                     && payload.ends_with(' ')
                     && payload.len() >= 2
                     && (payload.trim_matches(' ').starts_with('`')
                         || payload.trim_matches(' ').ends_with('`'))
                 {
-                    &payload[1..payload.len() - 1]
+                    weavon_core::shared::str_range(payload, 1, payload.len() - 1)
                 } else {
                     payload
                 };
@@ -289,17 +308,21 @@ impl Scan<'_> {
                         } else {
                             MathType::DisplayMath
                         },
-                        payload.into(),
+                        weavon_core::shared::text_from(payload),
                     )
-                } else if let Some(raw) = self.source[pos..].strip_prefix("{=")
+                } else if let Some(raw) =
+                    weavon_core::shared::str_from(self.source, pos).strip_prefix("{=")
                     && let Some((format, remainder)) =
                         bounded_suffix(raw, '}', |c| c.is_whitespace() || c == '{')
                     && !format.is_empty()
                 {
                     pos = self.source.len() - remainder.len();
-                    Inline::raw_inline(Format(format.into()), payload.into())
+                    Inline::raw_inline(
+                        Format(weavon_core::shared::text_from(format)),
+                        weavon_core::shared::text_from(payload),
+                    )
                 } else {
-                    Inline::code(Attr::default(), payload.into())
+                    Inline::code(Attr::default(), weavon_core::shared::text_from(payload))
                 };
                 self.emit(node, self.cursor);
                 continue;
@@ -307,7 +330,11 @@ impl Scan<'_> {
             if c == '[' || text.starts_with("![") {
                 let image = c == '!';
                 let width = if image { 2 } else { 1 };
-                self.push(if image { 17 } else { 16 }, pos, &text[..width])?;
+                self.push(
+                    if image { 17 } else { 16 },
+                    pos,
+                    weavon_core::shared::str_to(text, width),
+                )?;
                 pos += width;
                 continue;
             }
@@ -316,18 +343,27 @@ impl Scan<'_> {
             {
                 let opening = self.open[index];
                 let label_start = opening.start + if opening.slot == 17 { 2 } else { 1 };
-                let label = &self.source[label_start..pos];
+                let label = weavon_core::shared::str_range(self.source, label_start, pos);
                 if label.starts_with('^')
-                    && !label[1..].contains(|c: char| c.is_whitespace() || matches!(c, '[' | ']'))
+                    && !weavon_core::shared::str_from(label, 1)
+                        .contains(|c: char| c.is_whitespace() || matches!(c, '[' | ']'))
                 {
                     self.pop(index);
                     self.emit(
-                        Inline::raw_inline(Format(NOTE.into()), label[1..].into()),
+                        Inline::raw_inline(
+                            Format(weavon_core::shared::text_from(NOTE)),
+                            weavon_core::shared::text_from(weavon_core::shared::str_from(label, 1)),
+                        ),
                         opening.start,
                     );
                 } else if let Some((url, end)) = pos_get(&self.parens, pos + 1)
                     .filter(|_| after.starts_with('('))
-                    .map(|end| (destination(&self.source[pos + 2..end]), end))
+                    .map(|end| {
+                        (
+                            destination(weavon_core::shared::str_range(self.source, pos + 2, end)),
+                            end,
+                        )
+                    })
                 {
                     if let Some((_, children)) = self.pop(index) {
                         self.link(opening, children, url, None);
@@ -342,7 +378,7 @@ impl Scan<'_> {
                         let key = if key.is_empty() {
                             stringify(&children)
                         } else {
-                            key.into()
+                            weavon_core::shared::text_from(key)
                         };
                         self.link(opening, children, String::new(), Some(key.into_string()));
                         pos = self.source.len() - rest.len();
@@ -374,7 +410,7 @@ impl Scan<'_> {
                     let literal = match next {
                         Some('\'') => "’",
                         Some('"') => "“",
-                        _ => &text[..2],
+                        _ => weavon_core::shared::str_to(text, 2),
                     };
                     self.push(explicit_slot(marker), pos, literal)?;
                     pos += 2;
@@ -413,7 +449,7 @@ impl Scan<'_> {
                         } else if c == '"' {
                             "“"
                         } else {
-                            &text[..1]
+                            weavon_core::shared::str_to(text, 1)
                         },
                     )?;
                     pos += 1;
@@ -441,14 +477,14 @@ impl Scan<'_> {
                 };
                 if let Some(class) = class {
                     let target = if class == "email" {
-                        format!("mailto:{link}")
+                        weavon_data::concat2("mailto:", link)
                     } else {
                         link.into()
                     };
                     self.emit(
                         Inline::link(
-                            Attr::new("", vec![class.into()], vec![]),
-                            vec![Inline::Str(link.into())],
+                            Attr::new("", vec![weavon_core::shared::text_from(class)], vec![]),
+                            vec![Inline::Str(weavon_core::shared::text_from(link))],
                             Target::new(target, ""),
                         ),
                         self.cursor,
@@ -475,17 +511,23 @@ impl Scan<'_> {
                         &mut attr,
                         Attr::new(
                             "",
-                            vec!["emoji".into()],
-                            vec![("data-emoji".into(), name.into())],
+                            vec![weavon_core::shared::text_from("emoji")],
+                            vec![(
+                                weavon_core::shared::text_from("data-emoji"),
+                                weavon_core::shared::text_from(name),
+                            )],
                         ),
                     );
                     emoji
                 } else {
-                    attr.classes.push("symbol".into());
+                    attr.classes.push(weavon_core::shared::text_from("symbol"));
                     name
                 };
                 self.emit(
-                    Inline::span(attr, vec![Inline::Str(payload.into())]),
+                    Inline::span(
+                        attr,
+                        vec![Inline::Str(weavon_core::shared::text_from(payload))],
+                    ),
                     self.cursor,
                 );
                 self.finish(pos);
@@ -537,7 +579,7 @@ impl Scan<'_> {
                     } else {
                         ((count - 4) / 3, 2)
                     };
-                    self.literal(format!("{}{}", "—".repeat(em), "–".repeat(en)));
+                    self.literal(weavon_data::concat2(&"—".repeat(em), &"–".repeat(en)));
                     pos += count;
                     continue;
                 }
@@ -549,7 +591,7 @@ impl Scan<'_> {
                     } else {
                         c.len_utf8()
                     };
-                    self.literal(&text[..width]);
+                    self.literal(weavon_core::shared::str_to(text, width));
                     pos += width;
                     continue;
                 }
@@ -597,7 +639,10 @@ impl Scan<'_> {
         }
         let floor = self.open.last().map_or(0, |opening| opening.index + 1);
         let len = self.nodes.len();
-        let start = self.nodes[floor..]
+        let start = self
+            .nodes
+            .get(floor..)
+            .unwrap_or_default()
             .iter()
             .rposition(|token| !matches!(token.node, Inline::Str(_)))
             .map_or(floor, |index| floor + index + 1);
@@ -612,7 +657,7 @@ impl Scan<'_> {
             }
         }
         Token {
-            node: Inline::Str(text.into()),
+            node: Inline::Str(weavon_core::shared::text_owned(text)),
             start: first,
             end: self.cursor,
         }
@@ -627,7 +672,10 @@ impl Scan<'_> {
     ) {
         let mut attr = Attr::default();
         if let Some(reference) = reference {
-            attr.attributes.push((REFERENCE.into(), reference.into()));
+            attr.attributes.push((
+                weavon_core::shared::text_from(REFERENCE),
+                weavon_core::shared::text_owned(reference),
+            ));
         }
         let target = Target::new(url, "");
         let node = if opening.slot == 17 {
@@ -696,14 +744,22 @@ fn delimited(marker: char, children: Vec<Inline>) -> Inline {
                 '+' => "inserted",
                 _ => "mark",
             };
-            Inline::span(Attr::new("", vec![class.into()], vec![]), children)
+            Inline::span(
+                Attr::new("", vec![weavon_core::shared::text_from(class)], vec![]),
+                children,
+            )
         }
     }
 }
 
 fn bounded_suffix(text: &str, close: char, invalid: impl Fn(char) -> bool) -> Option<(&str, &str)> {
     let end = text.find(|c| c == close || invalid(c))?;
-    (text[end..].starts_with(close)).then(|| (&text[..end], &text[end + close.len_utf8()..]))
+    (weavon_core::shared::str_from(text, end).starts_with(close)).then(|| {
+        (
+            weavon_core::shared::str_to(text, end),
+            weavon_core::shared::str_from(text, end + close.len_utf8()),
+        )
+    })
 }
 
 // Index matching link destinations once so unmatched openings do not rescan the input.
@@ -788,7 +844,14 @@ fn positioned(node: Inline, positions: Option<&Positions<'_>>, start: usize, end
         return node;
     };
     attrs::inline(
-        Attr::new("", vec![], vec![("data-pos".into(), pos.into())]),
+        Attr::new(
+            "",
+            vec![],
+            vec![(
+                weavon_core::shared::text_from("data-pos"),
+                weavon_core::shared::text_owned(pos),
+            )],
+        ),
         node,
     )
 }

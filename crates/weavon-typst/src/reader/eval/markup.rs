@@ -3,7 +3,7 @@ use std::rc::Rc;
 use super::super::lower::{Flow, Item, finish, inline_text, wrap};
 use super::super::parser::{Expr, Kind, Mark};
 use super::super::{Attr, Block, Extension, Inline, MathType, Result, limit_error, lower, math};
-use super::{EvalResult, Evaluator, Interrupt, Scope, Selector, Value};
+use super::{EvalErr, EvalResult, Evaluator, Interrupt, Scope, Selector, Value};
 
 impl<'a> Evaluator<'a, '_> {
     pub(super) fn markup(&mut self, marks: &'a [Mark<'a>], depth: usize) -> EvalResult<'a, Flow> {
@@ -17,8 +17,14 @@ impl<'a> Evaluator<'a, '_> {
             index += 1;
             let result = if let Mark::Expression(expr) = mark {
                 if let Kind::Show(None, transform) = &expr.kind {
-                    self.show_rest(transform, &marks[index..], &mut out, depth, expr.pos)
-                        .map(|()| marks.len())
+                    self.show_rest(
+                        transform,
+                        marks.get(index..).unwrap_or_default(),
+                        &mut out,
+                        depth,
+                        expr.pos,
+                    )
+                    .map(|()| marks.len())
                 } else {
                     self.markup_expr(expr, marks.get(index), &mut out, depth)
                         .map(|used_label| index + usize::from(used_label))
@@ -28,12 +34,14 @@ impl<'a> Evaluator<'a, '_> {
             };
             match result {
                 Ok(next) => index = next,
-                Err(Interrupt::Control(control, value, pos)) => {
-                    out.append(self.content(value, depth, pos)?);
-                    let value = self.new_content(out, pos)?;
-                    return Err(Interrupt::Control(control, value, pos));
-                }
-                Err(interrupt) => return Err(interrupt),
+                Err(err) => match *err.0 {
+                    Interrupt::Control(control, value, pos) => {
+                        out.append(self.content(value, depth, pos)?);
+                        let value = self.new_content(out, pos)?;
+                        return Err(EvalErr::boxed(Interrupt::Control(control, value, pos)));
+                    }
+                    other => return Err(EvalErr::boxed(other)),
+                },
             }
         }
         if self
@@ -56,7 +64,9 @@ impl<'a> Evaluator<'a, '_> {
     ) -> EvalResult<'a, usize> {
         match mark {
             Mark::Text(text) => self.markup_text(text, out, depth)?,
-            Mark::Escape(c) => out.push(Item::Inline(Inline::Str(c.to_string().into()))),
+            Mark::Escape(c) => out.push(Item::Inline(Inline::Str(
+                weavon_core::shared::text_owned(c.to_string()),
+            ))),
             Mark::Space => out.push(Item::Inline(Inline::Space)),
             Mark::Break(_) => out.push(Item::Inline(Inline::SoftBreak)),
             Mark::Paragraph(_) => out.push(Item::Paragraph),
@@ -97,7 +107,9 @@ impl<'a> Evaluator<'a, '_> {
                     lower::inlines(self.markup(body, depth - 1)?, true)
                 };
                 if body.is_empty() {
-                    body.push(Inline::Str(weavon_data::concat3("[", id, "]").into()));
+                    body.push(Inline::Str(weavon_core::shared::text_owned(
+                        weavon_data::concat3("[", id, "]"),
+                    )));
                 }
                 out.push(Item::Inline(lower::reference(id, body)));
             }
@@ -122,7 +134,8 @@ impl<'a> Evaluator<'a, '_> {
                 let term = lower::inlines(self.markup(term, depth - 1)?, true);
                 let mut definition = self.markup(definition, depth - 1)?;
                 let end = continuation(marks, index, *indent);
-                definition.append(self.markup(&marks[index..end], depth - 1)?);
+                definition
+                    .append(self.markup(marks.get(index..end).unwrap_or_default(), depth - 1)?);
                 index = end;
                 let definition = finish(definition);
                 if matches!(out.last(), Some(Item::Inline(Inline::SoftBreak))) {
@@ -232,7 +245,7 @@ impl<'a> Evaluator<'a, '_> {
             Attr::new(id, vec![], vec![]),
             lower::inlines(title, true),
         ));
-        let selector = format!("heading:{level}");
+        let selector = weavon_data::prefix_i64("heading:", level);
         if let Some(rule) = self.rule(0, 1, |rule| {
             matches!(
                 &rule.selector,
@@ -330,7 +343,10 @@ impl<'a> Evaluator<'a, '_> {
             }
             math::Error::Evaluation(error) => error,
         })?;
-        Ok(Item::Inline(Inline::Math(kind, tex.into())))
+        Ok(Item::Inline(Inline::Math(
+            kind,
+            weavon_core::shared::text_owned(tex),
+        )))
     }
 
     pub(super) fn eval_content(
@@ -340,7 +356,7 @@ impl<'a> Evaluator<'a, '_> {
         pos: usize,
     ) -> EvalResult<'a, Value<'a>> {
         let flow = self.scoped(|eval| eval.markup(marks, depth - 1))?;
-        self.new_content(flow, pos).map_err(Interrupt::from)
+        self.new_content(flow, pos).map_err(EvalErr::from)
     }
 }
 
@@ -349,7 +365,9 @@ fn continuation(marks: &[Mark<'_>], start: usize, indent: usize) -> usize {
     {
         return start;
     }
-    marks[start + 1..]
+    marks
+        .get(start + 1..)
+        .unwrap_or_default()
         .iter()
         .position(
             |mark| matches!(mark, Mark::Break(next) | Mark::Paragraph(next) if *next <= indent),
@@ -364,7 +382,9 @@ fn is_bullet(marker: &str) -> bool {
 type ListMark<'a> = (usize, &'a str, usize, &'a [Mark<'a>]);
 
 fn next_list<'a>(marks: &'a [Mark<'a>], index: usize) -> Option<ListMark<'a>> {
-    let (offset, mark) = marks[index..]
+    let (offset, mark) = marks
+        .get(index..)
+        .unwrap_or_default()
         .iter()
         .enumerate()
         .find(|(_, mark)| !matches!(mark, Mark::Break(_) | Mark::Paragraph(_)))?;

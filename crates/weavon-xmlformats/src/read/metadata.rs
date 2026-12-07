@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
+use crate::CrateResult as Result;
 use weavon_ast::{Attr, Block, Inline, MetaValue};
-use weavon_core::Result;
 
 use super::{Element, Read, attr, name, words};
 
@@ -91,7 +91,10 @@ impl<'a> Read<'a, '_> {
                 }
             }
             if let Some(subtitle) = group.child_local("subtitle") {
-                let mut inlines = vec![Inline::Str(":".into()), Inline::Space];
+                let mut inlines = vec![
+                    Inline::Str(weavon_core::shared::text_from(":")),
+                    Inline::Space,
+                ];
                 inlines.extend(self.inlines(&subtitle.children, depth)?);
                 self.meta
                     .insert("subtitle", MetaValue::MetaInlines(inlines));
@@ -167,7 +170,10 @@ impl<'a> Read<'a, '_> {
                 ("copyright-holder", "holder"),
             ] {
                 if let Some(child) = permissions.child_local(tag) {
-                    copyright.insert(key.into(), MetaValue::MetaString(child.all_text()));
+                    copyright.insert(
+                        weavon_core::shared::text_from(key),
+                        MetaValue::MetaString(child.all_text()),
+                    );
                 }
             }
             if !copyright.is_empty() {
@@ -176,15 +182,24 @@ impl<'a> Read<'a, '_> {
             if let Some(license) = permissions.child_local("license") {
                 let mut fields = BTreeMap::new();
                 if let Some(kind) = license.attr_local("license-type") {
-                    fields.insert("type".into(), MetaValue::MetaString(kind.into()));
+                    fields.insert(
+                        weavon_core::shared::text_from("type"),
+                        MetaValue::MetaString(weavon_core::shared::text_from(kind)),
+                    );
                 }
                 if let Some(link) =
                     license.child("http://www.niso.org/schemas/ali/1.0/", "license_ref")
                 {
-                    fields.insert("link".into(), MetaValue::MetaString(link.all_text()));
+                    fields.insert(
+                        weavon_core::shared::text_from("link"),
+                        MetaValue::MetaString(link.all_text()),
+                    );
                 }
                 if let Some(text) = license.child_local("license-p") {
-                    fields.insert("text".into(), MetaValue::MetaString(text.text()));
+                    fields.insert(
+                        weavon_core::shared::text_from("text"),
+                        MetaValue::MetaString(text.text()),
+                    );
                 }
                 if !fields.is_empty() {
                     self.meta.insert("license", MetaValue::MetaMap(fields));
@@ -205,8 +220,10 @@ impl<'a> Read<'a, '_> {
             let id = attr(reference, "id");
             let mut map = BTreeMap::new();
             map.insert(
-                "id".into(),
-                MetaValue::MetaString(id.strip_prefix("ref-").unwrap_or(id).into()),
+                weavon_core::shared::text_from("id"),
+                MetaValue::MetaString(weavon_core::shared::text_from(
+                    id.strip_prefix("ref-").unwrap_or(id),
+                )),
             );
             if let Some(citation) = reference
                 .elements()
@@ -222,7 +239,10 @@ impl<'a> Read<'a, '_> {
                     ("fpage", "page-first"),
                 ] {
                     if let Some(value) = citation.child_local(tag) {
-                        map.insert(key.into(), MetaValue::MetaString(value.all_text()));
+                        map.insert(
+                            weavon_core::shared::text_from(key),
+                            MetaValue::MetaString(value.all_text()),
+                        );
                     }
                 }
                 let typ = attr(citation, "publication-type");
@@ -233,11 +253,17 @@ impl<'a> Read<'a, '_> {
                         "web" => "webpage",
                         other => other,
                     };
-                    map.insert("type".into(), MetaValue::MetaString(csl.into()));
+                    map.insert(
+                        weavon_core::shared::text_from("type"),
+                        MetaValue::MetaString(weavon_core::shared::text_from(csl)),
+                    );
                 }
                 for pid in citation.children_local("pub-id") {
                     if attr(pid, "pub-id-type") == "doi" {
-                        map.insert("DOI".into(), MetaValue::MetaString(pid.all_text()));
+                        map.insert(
+                            weavon_core::shared::text_from("DOI"),
+                            MetaValue::MetaString(pid.all_text()),
+                        );
                     }
                 }
                 let date = date_parts(citation);
@@ -248,10 +274,13 @@ impl<'a> Read<'a, '_> {
                         .collect();
                     let mut issued = BTreeMap::new();
                     issued.insert(
-                        "date-parts".into(),
+                        weavon_core::shared::text_from("date-parts"),
                         MetaValue::MetaList(vec![MetaValue::MetaList(parts)]),
                     );
-                    map.insert("issued".into(), MetaValue::MetaMap(issued));
+                    map.insert(
+                        weavon_core::shared::text_from("issued"),
+                        MetaValue::MetaMap(issued),
+                    );
                 }
                 let mut authors = Vec::new();
                 for group in citation
@@ -266,14 +295,20 @@ impl<'a> Read<'a, '_> {
                             ("suffix", "suffix"),
                         ] {
                             if let Some(child) = name.child_local(tag) {
-                                fields.insert(key.into(), MetaValue::MetaString(child.all_text()));
+                                fields.insert(
+                                    weavon_core::shared::text_from(key),
+                                    MetaValue::MetaString(child.all_text()),
+                                );
                             }
                         }
                         authors.push(MetaValue::MetaMap(fields));
                     }
                 }
                 if !authors.is_empty() {
-                    map.insert("author".into(), MetaValue::MetaList(authors));
+                    map.insert(
+                        weavon_core::shared::text_from("author"),
+                        MetaValue::MetaList(authors),
+                    );
                 }
             }
             refs.push(MetaValue::MetaMap(map));

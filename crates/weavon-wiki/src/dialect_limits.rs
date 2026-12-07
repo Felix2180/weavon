@@ -55,7 +55,7 @@ fn readers_use_heap_frames_on_small_stacks() {
                 }
                 assert_eq!(count, 512);
                 if format == "twiki" {
-                    let text = format!("{}Item</i>", "<i>".repeat(512));
+                    let text = weavon_data::concat2(&"<i>".repeat(512), "Item</i>");
                     assert!(read(format, &text, &mut context).is_ok());
                     context.limits.max_nesting_depth = 511;
                     assert!(read(format, &text, &mut context).is_err());
@@ -289,7 +289,7 @@ fn twiki_macros_use_the_current_frame() {
     );
 
     for marker in ["_", "*", "__"] {
-        let input = format!("{marker}%A{{x{marker} %B{{y}}%");
+        let input = weavon_data::concat4(marker, "%A{x", marker, " %B{y}%");
         let doc = read("twiki", &input, &mut context).unwrap();
         let [Block::Para(items)] = doc.blocks.as_slice() else {
             panic!("Expected a paragraph");
@@ -297,7 +297,7 @@ fn twiki_macros_use_the_current_frame() {
         assert!(
             matches!(items.as_slice(), [Inline::Str(prefix), Inline::Span(b)]
             if prefix == marker && b.0.classes == ["twiki-macro", "A"]
-                && b.1 == [Inline::Str(format!("x{marker} %B{{y").into())])
+                && b.1 == [Inline::Str(weavon_core::shared::text_owned(weavon_data::concat3("x", marker, " %B{y")))])
         );
     }
     let doc = read("twiki", "_%A_x_%", &mut context).unwrap();
@@ -321,7 +321,7 @@ fn vimwiki_images_keep_single_classes() {
         ("class=\"c\" class=\"d\"", &["c"][..]),
     ] {
         for alt in ["alt", ""] {
-            let input = format!("{{{{img.png|{alt}|{attributes}}}}}");
+            let input = weavon_data::concat5("{{img.png|", alt, "|", attributes, "}}");
             let doc = read("vimwiki", &input, &mut Context::pure()).unwrap();
             let [Block::Para(items)] = doc.blocks.as_slice() else {
                 panic!("Expected a paragraph");

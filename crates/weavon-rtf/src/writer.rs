@@ -2,13 +2,14 @@ use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
 use std::path::Path;
 
+use crate::CrateResult as Result;
 use weavon_archive::media::{decode_data_uri, image_size_and_mime};
 use weavon_ast::{
     Alignment, Attr, Block, ColWidth, Inline, ListAttributes, ListNumberDelim, ListNumberStyle,
     MathType, MetaValue, Pandoc, QuoteType, Row, Table, Target,
 };
 use weavon_core::shared::meta_context::meta_to_context;
-use weavon_core::{Context, Error, LogMessage, Result, WriterOptions};
+use weavon_core::{Context, Error, LogMessage, WriterOptions};
 use weavon_layout::Doc;
 use weavon_templates::Val;
 
@@ -128,7 +129,7 @@ pub(crate) fn write(
             fields.insert("table-of-contents", Val::text(toc));
         }
     }
-    context.render_template(template, &fields, None)
+    (context.render_template(template, &fields, None)).map_err(Into::into)
 }
 
 fn has_metadata_text(value: Option<&MetaValue>) -> bool {
@@ -157,7 +158,9 @@ impl Renderer<'_> {
 
     fn check_depth(&self, depth: usize) -> Result<()> {
         if depth >= self.context.limits.max_nesting_depth {
-            return Err(crate::app_err("The RTF document is nested too deeply."));
+            return Err(crate::BoxError::from(crate::app_err(
+                "The RTF document is nested too deeply.",
+            )));
         }
         Ok(())
     }
@@ -196,14 +199,18 @@ impl Renderer<'_> {
                 paragraph_start(out, p, false);
                 let outline = level.saturating_sub(1);
                 let size = (p.size as i64 + 12).saturating_sub(level.saturating_mul(2));
-                let _ = write!(out, "\\outlinelevel{outline} \\b \\fs{size} ");
+                {
+                    weavon_data::push_wrap_i64(out, "\\outlinelevel", outline, " \\b \\fs");
+                    weavon_data::push_i64(out, size);
+                    (out).push(' ');
+                }
                 self.inlines(out, items, nested.depth)?;
                 out.push_str("\\par}\n");
             }
             Block::CodeBlock(b) => {
                 let (_, text) = &**b;
                 paragraph_start(out, p, false);
-                let _ = write!(out, "\\f1 \\fs{} ", p.size);
+                weavon_data::push_wrap_u64(out, "\\f1 \\fs", (p.size) as u64, " ");
                 escape(out, text.strip_suffix('\n').unwrap_or(text));
                 out.push_str("\\par}\n");
             }
@@ -351,7 +358,7 @@ impl Renderer<'_> {
                 Some(_) => 0,
             };
             let start = attrs.map_or(1, |attrs| attrs.start);
-            let _ = write!(table, "{{\\list\\listtemplateid{id}");
+            weavon_data::push_prefix_u64(&mut table, "{\\list\\listtemplateid", (id) as u64);
             for level in 0..=level {
                 let indent = (level + 1) * 360;
                 let _ = write!(
@@ -359,14 +366,20 @@ impl Renderer<'_> {
                     "{{\\listlevel\\levelnfc{kind}\\levelnfcn{kind}\\leveljc0\\leveljcn0\\levelfollow0\\levelstartat{start}\\levelindent0{{\\leveltext\\'01\\u8226 ?;}}{{\\levelnumbers;}}\\fi-360\\li{indent}\\lin{indent} }}"
                 );
             }
-            let _ = writeln!(table, "{{\\listname ;}}\\listid{id}}}");
+            weavon_data::push_wrap_u64(&mut table, "{\\listname ;}\\listid", (id) as u64, "}\n");
         }
         table.push_str("}\n{\\*\\listoverridetable");
         for id in 1..=self.lists.len() {
-            let _ = write!(
-                table,
-                "{{\\listoverride\\listid{id}\\listoverridecount0\\ls{id}}}"
-            );
+            {
+                weavon_data::push_wrap_u64(
+                    &mut table,
+                    "{\\listoverride\\listid",
+                    (id) as u64,
+                    "\\listoverridecount0\\ls",
+                );
+                weavon_data::push_usize(&mut table, id);
+                table.push('}');
+            }
         }
         table.push('}');
         table
@@ -473,7 +486,7 @@ impl Renderer<'_> {
             if head {
                 out.push_str("\\clbrdrb\\brdrs");
             }
-            let _ = write!(out, "\\cellx{boundary}");
+            weavon_data::push_prefix_i64(out, "\\cellx", *boundary);
         }
         out.push_str("\n\\trkeep\\intbl\n{\n");
         let mut cells = row.cells.iter();
@@ -547,7 +560,12 @@ impl Renderer<'_> {
                 Inline::LineBreak => out.push_str("\\line "),
                 Inline::Code(b) => {
                     let (_, text) = &**b;
-                    let _ = write!(out, "{{\\f1 \\fs{} ", self.base_paragraph().size);
+                    weavon_data::push_wrap_u64(
+                        out,
+                        "{\\f1 \\fs",
+                        (self.base_paragraph().size) as u64,
+                        " ",
+                    );
                     escape(out, text);
                     out.push('}');
                 }
@@ -660,11 +678,17 @@ impl Renderer<'_> {
                 }
                 let indent = levels.len() * 360;
                 let bullet = bullet(levels.len() - 1);
-                let _ = write!(
-                    out,
-                    "{{\\pard \\ql \\f0 \\fs24 \\sa0 \\li{indent} \\fi-360 {bullet}\\tx360\\tab "
-                );
-                self.link(&mut out, items, &format!("#{}", attr.id), 0)?;
+                {
+                    weavon_data::push_wrap_u64(
+                        &mut out,
+                        "{\\pard \\ql \\f0 \\fs24 \\sa0 \\li",
+                        (indent) as u64,
+                        " \\fi-360 ",
+                    );
+                    out.push_str(bullet);
+                    out.push_str("\\tx360\\tab ");
+                }
+                self.link(&mut out, items, &weavon_data::concat2("#", &attr.id), 0)?;
                 out.push_str("\\par}\n");
             }
         }
@@ -679,7 +703,7 @@ impl Renderer<'_> {
     fn read_image_file(&mut self, url: &str, limit: usize) -> Result<Vec<u8>> {
         let direct = self.context.read_file_limited(url, limit);
         if direct.is_ok() || Path::new(url).is_absolute() {
-            return direct;
+            return (direct).map_err(Into::into);
         }
         for directory in self.context.state.resource_path.clone() {
             if directory != "."
@@ -689,7 +713,7 @@ impl Renderer<'_> {
                 return Ok(bytes);
             }
         }
-        direct
+        (direct).map_err(Into::into)
     }
 
     fn image(&mut self, out: &mut String, attr: &Attr, target: &Target) -> Result<()> {
@@ -704,7 +728,8 @@ impl Renderer<'_> {
                     .map(|(_, bytes)| bytes)
                     .ok_or_else(|| Error::ResourceNotFound(url.clone()))
             } else {
-                self.read_image_file(url, usize::try_from(max).unwrap_or(usize::MAX))
+                (self.read_image_file(url, usize::try_from(max).unwrap_or(usize::MAX)))
+                    .map_err(Into::into)
             };
             owned = match result {
                 Ok(bytes) => bytes,
@@ -720,9 +745,9 @@ impl Renderer<'_> {
             &owned
         };
         if bytes.len() as u64 > max {
-            return Err(Error::App(
-                "The RTF picture size limit was exceeded.".into(),
-            ));
+            return Err(crate::BoxError::from(Error::App(
+                weavon_core::shared::text_from("The RTF picture size limit was exceeded."),
+            )));
         }
         let (size, mime) = image_size_and_mime(bytes, Some(url));
         let blip = match mime {
@@ -731,7 +756,7 @@ impl Renderer<'_> {
             _ => {
                 self.context.report(LogMessage::CouldNotFetchResource(
                     url.clone(),
-                    "image is not a jpeg or png".into(),
+                    weavon_core::shared::text_from("image is not a jpeg or png"),
                 ));
                 image_placeholder(out, url);
                 return Ok(());
@@ -755,12 +780,20 @@ impl Renderer<'_> {
             .ok_or_else(|| crate::app_err("The RTF picture size limit was exceeded."))?;
         out.try_reserve(hex_size)
             .map_err(|_| crate::app_err("Cannot allocate the RTF picture."))?;
-        let _ = write!(
-            out,
-            "{{\\pict\\{blip}\\picw{w}\\pich{h}\\picwgoal{}\\pichgoal{} ",
-            goal_w.round_ties_even() as i64,
-            goal_h.round_ties_even() as i64
-        );
+        {
+            (out).push_str("{\\pict\\");
+            (out).push_str(blip);
+            weavon_data::push_wrap_u64(out, "\\picw", u64::from(w), "\\pich");
+            weavon_data::push_u64(out, u64::from(h));
+            weavon_data::push_wrap_i64(
+                out,
+                "\\picwgoal",
+                goal_w.round_ties_even() as i64,
+                "\\pichgoal",
+            );
+            weavon_data::push_i64(out, goal_h.round_ties_even() as i64);
+            (out).push(' ');
+        }
         for &byte in bytes {
             const HEX: &[u8; 16] = b"0123456789abcdef";
             out.push(char::from(HEX[usize::from(byte >> 4)]));
@@ -778,7 +811,11 @@ fn paragraph_start(out: &mut String, p: Paragraph<'_>, plain: bool) {
     {
         write_markers(out, marker, false);
     } else if let Some((id, level)) = p.list.filter(|(id, _)| *id != 0) {
-        let _ = write!(out, "\\ls{id}\\ilvl{level}\\fi0 ");
+        {
+            weavon_data::push_wrap_u64(out, "\\ls", (id) as u64, "\\ilvl");
+            weavon_data::push_usize(out, level);
+            (out).push_str("\\fi0 ");
+        }
     } else {
         out.push_str("\\fi0 ");
     }
@@ -795,11 +832,13 @@ fn paragraph_prefix(out: &mut String, p: Paragraph<'_>, plain: bool) {
     for _ in 0..p.table_depth {
         out.push_str("\\intbl");
     }
-    let _ = write!(
-        out,
-        " \\{alignment} \\f0 \\fs{} \\sa{spacing} \\li{} ",
-        p.size, p.indent
-    );
+    {
+        (out).push_str(" \\");
+        (out).push_str(alignment);
+        weavon_data::push_wrap_u64(out, " \\f0 \\fs", (p.size) as u64, " \\sa");
+        weavon_data::push_i64(out, (spacing) as i64);
+        weavon_data::push_wrap_u64(out, " \\li", (p.indent) as u64, " ");
+    }
 }
 
 fn write_markers(out: &mut String, marker: &ListMarker<'_>, empty: bool) {
@@ -813,12 +852,15 @@ fn write_markers(out: &mut String, marker: &ListMarker<'_>, empty: bool) {
             id, level, text, ..
         } = marker;
         if *id == 0 {
-            let _ = write!(out, " {text}\\tx360\\tab");
+            weavon_data::push3(out, " ", text, "\\tx360\\tab");
         } else {
-            let _ = write!(
-                out,
-                "\\ls{id}\\ilvl{level}\\tx360 {{\\listtext\\tab {text}\\tab}}"
-            );
+            {
+                weavon_data::push_wrap_u64(out, "\\ls", (*id) as u64, "\\ilvl");
+                weavon_data::push_usize(out, *level);
+                (out).push_str("\\tx360 {\\listtext\\tab ");
+                (out).push_str(text);
+                (out).push_str("\\tab}");
+            }
         }
     }
 
@@ -870,9 +912,9 @@ fn list_marker(attrs: ListAttributes, index: usize, level: usize) -> String {
         _ => number.to_string(),
     };
     match attrs.delim {
-        ListNumberDelim::OneParen => format!("{value})"),
-        ListNumberDelim::TwoParens => format!("({value})"),
-        _ => format!("{value}."),
+        ListNumberDelim::OneParen => weavon_data::concat2(&value, ")"),
+        ListNumberDelim::TwoParens => weavon_data::concat3("(", &value, ")"),
+        _ => weavon_data::concat2(&value, "."),
     }
 }
 
@@ -914,17 +956,17 @@ pub(crate) fn escape(out: &mut String, text: &str) {
             9 => out.push_str("\\tab "),
             10 => out.push_str("\\line\n"),
             8216 | 8217 => {
-                let _ = write!(out, "\\u{unit}'");
+                weavon_data::push_wrap_u64(out, "\\u", u64::from(unit), "'");
             }
             8220 | 8221 => {
-                let _ = write!(out, "\\u{unit}\"");
+                weavon_data::push_wrap_u64(out, "\\u", u64::from(unit), "\"");
             }
             8211 | 8212 => {
-                let _ = write!(out, "\\u{unit}-");
+                weavon_data::push_wrap_u64(out, "\\u", u64::from(unit), "-");
             }
             0..=127 => out.push(char::from(unit as u8)),
             _ => {
-                let _ = write!(out, "\\u{unit} ?");
+                weavon_data::push_wrap_u64(out, "\\u", u64::from(unit), " ?");
             }
         }
     }
@@ -941,8 +983,8 @@ fn dimension(value: Option<&str>, dpi: i64) -> Option<f64> {
     let end = value
         .find(|c: char| !c.is_ascii_digit() && c != '.' && c != '-')
         .unwrap_or(value.len());
-    let number: f64 = value[..end].parse().ok()?;
-    let factor = match &value[end..] {
+    let number: f64 = weavon_core::shared::str_to(value, end).parse().ok()?;
+    let factor = match weavon_core::shared::str_from(value, end) {
         "in" => 1440.0,
         "cm" => 1440.0 / 2.54,
         "mm" => 1440.0 / 25.4,

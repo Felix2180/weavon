@@ -1,5 +1,6 @@
+use crate::CrateResult as Result;
 use weavon_ast::{CitationMode, Inline, MathType, QuoteType, Target};
-use weavon_core::{Extension, LogMessage, Result, WrapOption};
+use weavon_core::{Extension, LogMessage, WrapOption};
 use weavon_layout::{Doc, after_break, cr, hang, literal, space};
 
 use super::Render;
@@ -66,7 +67,7 @@ impl Render<'_> {
                     && (self.options.native_features
                         || b.0.classes.is_empty() && b.0.attributes.is_empty()) =>
             {
-                literal(format!("<<{}>>", b.0.id))
+                literal(weavon_data::concat3("<<", &b.0.id, ">>"))
             }
             Inline::Span(b) => {
                 let (_, body) = &**b;
@@ -79,7 +80,11 @@ impl Render<'_> {
                 } else {
                     '='
                 };
-                literal(format!("{marker}{s}{marker}"))
+                literal(weavon_data::concat3(
+                    (marker).encode_utf8(&mut [0; 4]),
+                    s,
+                    (marker).encode_utf8(&mut [0; 4]),
+                ))
             }
             Inline::Quoted(kind, body) => {
                 let (start, end) = match (kind, smart) {
@@ -95,7 +100,7 @@ impl Render<'_> {
                     MathType::InlineMath => ("\\(", "\\)"),
                     MathType::DisplayMath => ("\\[", "\\]"),
                 };
-                literal(format!("{start}{body}{end}"))
+                literal(weavon_data::concat3(start, body, end))
             }
             Inline::RawInline(b) if raw_format(&b.0) => literal(&b.1),
             Inline::RawInline(_) => {
@@ -115,14 +120,18 @@ impl Render<'_> {
             }
             Inline::Image(b) => {
                 let (_, _, target) = &**b;
-                literal(format!("[[{}]]", url(target)))
+                literal(weavon_data::concat3("[[", &url(target), "]]"))
             }
             Inline::Note(blocks) => {
                 let index = self.notes.len();
-                let label = format!("[fn:{}]", index + 1);
+                let label = weavon_data::wrap_u64("[fn:", (index + 1) as u64, "]");
                 self.notes.push(Doc::default());
                 let note = self.blocks(blocks, depth + 1)?;
-                self.notes[index] = hang(label.len() + 1, literal(format!("{label} ")), note);
+                self.notes[index] = hang(
+                    label.len() + 1,
+                    literal(weavon_data::concat2(&label, " ")),
+                    note,
+                );
                 literal(label)
             }
             Inline::Cite(b) if self.enabled(Extension::Citations) && !b.0.is_empty() => {
@@ -132,7 +141,7 @@ impl Render<'_> {
                     [citation] if citation.mode == CitationMode::SuppressAuthor => "/na",
                     _ => "",
                 };
-                let mut doc = literal(format!("[cite{style}:"));
+                let mut doc = literal(weavon_data::concat3("[cite", style, ":"));
                 for (index, citation) in citations.iter().enumerate() {
                     if index > 0 {
                         doc += literal(";") + space();
@@ -140,7 +149,7 @@ impl Render<'_> {
                     if !citation.prefix.is_empty() {
                         doc += self.inlines(&citation.prefix, depth + 1)? + space();
                     }
-                    doc += literal(format!("@{}", citation.id));
+                    doc += literal(weavon_data::concat2("@", &citation.id));
                     doc += self.citation_suffix(&citation.suffix, depth)?;
                 }
                 doc + literal("]")
@@ -165,7 +174,7 @@ impl Render<'_> {
             if start == suffix.len() {
                 return Ok(Doc::default());
             }
-            let suffix = locator_space(&suffix[start..]);
+            let suffix = locator_space(suffix.get(start..).unwrap_or_default());
             return Ok(space() + self.inlines(&suffix, depth + 1)?);
         }
         let mut suffix = suffix.to_vec();
@@ -175,7 +184,7 @@ impl Render<'_> {
             if rest.is_empty() {
                 suffix.remove(0);
             } else {
-                *first = rest.into();
+                *first = weavon_core::shared::text_from(rest);
             }
         }
         let start = suffix
@@ -185,7 +194,10 @@ impl Render<'_> {
         if start == suffix.len() {
             return Ok(Doc::default());
         }
-        let text = self.inlines(&locator_space(&suffix[start..]), depth + 1)?;
+        let text = self.inlines(
+            &locator_space(suffix.get(start..).unwrap_or_default()),
+            depth + 1,
+        )?;
         if locator(&text.render(None)) {
             Ok(space() + text)
         } else {
@@ -202,7 +214,7 @@ impl Render<'_> {
         let description = self.inlines(body, depth + 1)?;
         let text = description.render(None);
         if text == target.url && !text.contains(char::is_whitespace) {
-            return Ok(literal(format!("[[{destination}]]")));
+            return Ok(literal(weavon_data::concat3("[[", &destination, "]]")));
         }
         let trailing_bracket = text.ends_with(']');
         let content = text.strip_suffix(']').unwrap_or(&text);
@@ -221,7 +233,13 @@ impl Render<'_> {
         } else {
             "]]"
         };
-        Ok(literal(format!("[[{destination}][{escaped}{end}")))
+        Ok(literal(weavon_data::concat5(
+            "[[",
+            &destination,
+            "][",
+            &escaped,
+            end,
+        )))
     }
 }
 
@@ -237,7 +255,7 @@ fn url(target: &Target) -> String {
     } else {
         "file:"
     };
-    format!("{prefix}{}", url.replace('[', "\\[").replace(']', "\\]"))
+    weavon_data::concat2(prefix, &(url.replace('[', "\\[").replace(']', "\\]")))
 }
 
 /// Returns `true` when text starts with a locator: a word with a digit, or a
@@ -251,7 +269,7 @@ fn locator_space(suffix: &[Inline]) -> Vec<Inline> {
         && !label.is_empty()
         && locator(first)
     {
-        *first = format!("{label} {rest}").into();
+        *first = weavon_core::shared::text_owned(weavon_data::concat3(label, " ", rest));
     }
     suffix
 }
@@ -263,70 +281,10 @@ fn locator(text: &str) -> bool {
         return false;
     };
     digit(first)
-        || ([
-            "book",
-            "bk",
-            "books",
-            "bks",
-            "chapter",
-            "chap",
-            "chapters",
-            "chaps",
-            "column",
-            "col",
-            "columns",
-            "cols",
-            "figure",
-            "fig",
-            "figures",
-            "figs",
-            "folio",
-            "fol",
-            "folios",
-            "fols",
-            "number",
-            "no",
-            "numbers",
-            "nos",
-            "line",
-            "l",
-            "lines",
-            "ll",
-            "note",
-            "n",
-            "notes",
-            "nn",
-            "opus",
-            "op",
-            "opera",
-            "opp",
-            "page",
-            "p",
-            "pages",
-            "pp",
-            "paragraph",
-            "para",
-            "paragraphs",
-            "paras",
-            "part",
-            "pt",
-            "parts",
-            "pts",
-            "section",
-            "sec",
-            "sections",
-            "secs",
-            "verse",
-            "v",
-            "verses",
-            "vv",
-            "volume",
-            "vol",
-            "volumes",
-            "vols",
-        ]
-        .contains(&first.strip_suffix('.').unwrap_or(first))
-            && words.next().is_some_and(digit))
+        || (weavon_data::cold::contains_line(
+            weavon_data::cold::ORG_LOCATORS,
+            first.strip_suffix('.').unwrap_or(first),
+        ) && words.next().is_some_and(digit))
 }
 
 fn list_word(word: &str) -> bool {

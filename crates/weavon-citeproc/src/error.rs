@@ -27,7 +27,7 @@ impl From<CiteprocError> for weavon_core::Error {
     #[cold]
     #[inline(never)]
     fn from(error: CiteprocError) -> Self {
-        weavon_core::Error::App(error.to_string().into())
+        weavon_core::Error::App(weavon_core::shared::text_owned(error.to_string()))
     }
 }
 

@@ -4,9 +4,10 @@ mod tables;
 
 use std::cell::RefCell;
 
+use crate::CrateResult as Result;
 use weavon_ast::{Pandoc, Text};
 use weavon_core::shared::meta_context::meta_to_context;
-use weavon_core::{Context, Extension, Result, WrapOption, WriterOptions};
+use weavon_core::{Context, Extension, WrapOption, WriterOptions};
 use weavon_layout::{Doc, chomp, literal, vsep};
 use weavon_templates::Val;
 
@@ -35,8 +36,8 @@ pub(super) fn write(doc: &Pandoc, options: &WriterOptions, context: &mut Context
             &doc.meta,
             &options.variables,
             max_depth,
-            &mut |blocks| shared.borrow_mut().blocks(blocks, 0),
-            &mut |inlines| shared.borrow_mut().inlines(inlines, 0),
+            &mut |blocks| (shared.borrow_mut().blocks(blocks, 0)).map_err(Into::into),
+            &mut |inlines| (shared.borrow_mut().inlines(inlines, 0)).map_err(Into::into),
         )?
     } else {
         weavon_templates::Context::new()
@@ -55,19 +56,22 @@ pub(super) fn write(doc: &Pandoc, options: &WriterOptions, context: &mut Context
     let body = chomp(vsep([body, vsep(std::mem::take(&mut writer.notes))]));
     if let Some(template) = &options.template {
         fields.insert("body", Val::Simple(body));
-        writer
+        (writer
             .context
             .render_template(template, &fields, writer.width())
-            .map(Text::from)
+            .map(Text::from))
+        .map_err(Into::into)
     } else {
-        Ok(body.render(writer.width()).into())
+        Ok(weavon_core::shared::text_owned(body.render(writer.width())))
     }
 }
 
 impl Render<'_> {
     fn depth(&self, depth: usize) -> Result<()> {
         if depth >= self.context.limits.max_nesting_depth.min(STACK_LIMIT) {
-            return Err(crate::parse_err("Org content is nested too deeply."));
+            return Err(crate::BoxError::from(crate::parse_err(
+                "Org content is nested too deeply.",
+            )));
         }
         Ok(())
     }

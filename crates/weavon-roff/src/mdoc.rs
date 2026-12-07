@@ -1,8 +1,9 @@
+use crate::CrateResult as Result;
 use weavon_ast::{
     Attr, Block, Cell, ColSpec, Inline, ListAttributes, Meta, MetaValue, Pandoc, QuoteType, Row,
     Table, TableBody, Target,
 };
-use weavon_core::{Context, Error, ReaderOptions, Result, Sources};
+use weavon_core::{Context, Error, ReaderOptions, Sources};
 
 use crate::escape::{
     Arg, Line, args, attr, charge_cells, decode, depth, input_size, push_str, source_lines, words,
@@ -50,22 +51,49 @@ fn standard_name(key: &str) -> &'static str {
 }
 
 fn diagnostic(line: &Line, byte: usize, description: &str, expected: &str) -> Error {
-    let column = line.text[..byte].chars().count() + 1;
-    let location = format!("(line {}, column {column})", line.number);
+    let column = weavon_core::shared::str_to(&line.text, byte)
+        .chars()
+        .count()
+        + 1;
+    let location = weavon_data::concat5(
+        "(line ",
+        &weavon_data::u64_str(u64::from(line.number)),
+        ", column ",
+        &weavon_data::usize_str(column),
+        ")",
+    );
     let source = if line.source.is_empty() {
         String::new()
     } else {
-        format!("{:?} ", line.source)
+        weavon_data::debug_str_suffix(&line.source, " ")
     };
-    crate::parse_err_fmt(format_args!(
-        "Error at {source}{location}:\nunexpected {description} {source}{location}\n{expected}{}\n{}^",
-        line.text,
-        " ".repeat(column - 1)
-    ))
+    Error::Parse(weavon_core::shared::text_owned(weavon_data::concat_slices(
+        &[
+            "Error at ",
+            &source,
+            &location,
+            ":\nunexpected ",
+            description,
+            " ",
+            &source,
+            &location,
+            "\n",
+            expected,
+            &line.text,
+            "\n",
+            &" ".repeat(column - 1),
+            "^",
+        ],
+    )))
 }
 
 fn macro_error(line: &Line, byte: usize, name: &str) -> Error {
-    diagnostic(line, byte, &format!("Macro {name:?}"), "")
+    diagnostic(
+        line,
+        byte,
+        &weavon_data::prefix_debug_str("Macro ", name),
+        "",
+    )
 }
 
 fn param_offset(line: &Line, text: &str) -> usize {
@@ -127,63 +155,7 @@ fn opening(s: &str) -> Option<(&'static str, &'static str, &'static str)> {
 
 fn callable(s: &str) -> bool {
     opening(s).is_some()
-        || matches!(
-            s,
-            "Ad" | "An"
-                | "Ap"
-                | "Aq"
-                | "Ar"
-                | "At"
-                | "Bq"
-                | "Brq"
-                | "Bx"
-                | "Cd"
-                | "Cm"
-                | "Dx"
-                | "Dv"
-                | "Dq"
-                | "Em"
-                | "Er"
-                | "Ev"
-                | "Fa"
-                | "Fl"
-                | "Fn"
-                | "Fr"
-                | "Ft"
-                | "Fx"
-                | "Ic"
-                | "In"
-                | "Lb"
-                | "Li"
-                | "Lk"
-                | "Ms"
-                | "Mt"
-                | "Nd"
-                | "Nm"
-                | "No"
-                | "Ns"
-                | "Nx"
-                | "Op"
-                | "Ox"
-                | "Pa"
-                | "Pf"
-                | "Pq"
-                | "Ql"
-                | "Qq"
-                | "Rv"
-                | "Sm"
-                | "Sq"
-                | "St"
-                | "Sx"
-                | "Sy"
-                | "Tn"
-                | "Ud"
-                | "Ux"
-                | "Va"
-                | "Vt"
-                | "Xr"
-                | "Ex"
-        )
+        || weavon_data::cold::contains_line(weavon_data::cold::ROFF_MDOC_CALLABLE, s)
 }
 
 fn delimiter(s: &str) -> bool {
@@ -248,12 +220,12 @@ impl<'a> Parser<'a> {
             && let ("Os", system) = request(os)
         {
             if let Some(arg) = args(system).first() {
-                return Err(diagnostic(
+                return Err(crate::BoxError::from(diagnostic(
                     os,
                     param_offset(os, system),
-                    &format!("Text {:?}", arg.text),
+                    &weavon_data::prefix_debug_str("Text ", arg.text),
                     "",
-                ));
+                )));
             }
             meta.insert("date", MetaValue::MetaInlines(printed(date)));
             for (key, arg) in ["title", "section", "architecture"]
@@ -280,12 +252,12 @@ impl<'a> Parser<'a> {
             self.i += 1;
             match mac {
                 "Ss" if self.section == "SYNOPSIS" => {
-                    return Err(diagnostic(
+                    return Err(crate::BoxError::from(diagnostic(
                         line,
                         1,
                         "Macro \"Ss\"",
                         "expecting end of input or text lines or inline macros\n",
-                    ));
+                    )));
                 }
                 "Sh" | "Ss" => {
                     flush(&mut out, &mut para);
@@ -337,9 +309,11 @@ impl<'a> Parser<'a> {
                 }
                 "Bk" | "Ek" => {}
                 "Xo" | "Xc" | "." | "It" | "El" | "Ed" => {
-                    return Err(macro_error(line, 1, mac));
+                    return Err(crate::BoxError::from(macro_error(line, 1, mac)));
                 }
-                _ if mac.starts_with('%') => return Err(macro_error(line, 1, mac)),
+                _ if mac.starts_with('%') => {
+                    return Err(crate::BoxError::from(macro_error(line, 1, mac)));
+                }
                 "" if line.text == "." => {}
                 "" if line.text.is_empty() => flush(&mut out, &mut para),
                 "" if !line.text.starts_with('.') => {
@@ -400,7 +374,11 @@ impl<'a> Parser<'a> {
         for mut token in args(text) {
             token.offset += offset;
             if !token.quoted && token.text == "Xo" {
-                return Err(macro_error(line, token.offset, token.text));
+                return Err(crate::BoxError::from(macro_error(
+                    line,
+                    token.offset,
+                    token.text,
+                )));
             }
             tokens.push(token);
         }
@@ -427,9 +405,9 @@ impl<'a> Parser<'a> {
                 return Ok(result);
             }
             let Some(line) = self.lines.get(self.i) else {
-                return Err(Error::Parse(
-                    "The mdoc enclosure has no closing macro.".into(),
-                ));
+                return Err(crate::BoxError::from(Error::Parse(
+                    weavon_core::shared::text_from("The mdoc enclosure has no closing macro."),
+                )));
             };
             self.i += 1;
             let (mac, text) = request(line);
@@ -463,7 +441,7 @@ impl<'a> Parser<'a> {
         level: usize,
     ) -> Result<Vec<Inline>> {
         depth(level, self.limit)?;
-        let tokens = &line.tokens[..end];
+        let tokens = line.tokens.get(..end).unwrap_or_default();
         let mut out = Vec::new();
         let mut glue = false;
         while let Some(token) = tokens.get(*index) {
@@ -471,7 +449,9 @@ impl<'a> Parser<'a> {
             *index += 1;
             let mut joint = !token.quoted && delimiter(name);
             let value = if !is_macro(token) {
-                vec![Inline::Str(weavon_ast::Text::from(decode(name, false)))]
+                vec![Inline::Str(weavon_core::shared::text_owned(decode(
+                    name, false,
+                )))]
             } else if let Some((_, left, right)) = opening(name) {
                 let close = line.closes[*index - 1].min(end);
                 let value = self.inline_range(line, index, close, level + 1)?;
@@ -499,7 +479,7 @@ impl<'a> Parser<'a> {
                     }
                     "Ap" => {
                         joint = true;
-                        vec![Inline::Str("’".into())]
+                        vec![Inline::Str(weavon_core::shared::text_from("’"))]
                     }
                     "Op" | "Aq" | "Bq" | "Brq" | "Pq" | "Dq" | "Sq" | "Qq" | "Pf" => {
                         let start = *index;
@@ -542,7 +522,9 @@ impl<'a> Parser<'a> {
                 }
                 *index += 1;
             }
-            let parameters = tokens[start..*index]
+            let parameters = tokens
+                .get(start..*index)
+                .unwrap_or_default()
                 .iter()
                 .map(|arg| decode(arg.text, false))
                 .collect::<Vec<_>>();
@@ -569,7 +551,7 @@ impl<'a> Parser<'a> {
                 *index = punctuation;
                 break;
             }
-            for arg in &tokens[punctuation..*index] {
+            for arg in tokens.get(punctuation..*index).unwrap_or_default() {
                 push_str(&mut out, arg.text);
             }
         }
@@ -608,10 +590,16 @@ impl<'a> Parser<'a> {
             }
             "In" => vec![code(name, weavon_data::concat3("<", &text, ">"))],
             "Fn" => {
-                let mut out = vec![code("Fn", arg.into()), Inline::Str("(".into())];
+                let mut out = vec![
+                    code("Fn", arg.into()),
+                    Inline::Str(weavon_core::shared::text_from("(")),
+                ];
                 for (i, value) in values.iter().skip(1).enumerate() {
                     if i > 0 {
-                        out.extend([Inline::Str(",".into()), Inline::Space]);
+                        out.extend([
+                            Inline::Str(weavon_core::shared::text_from(",")),
+                            Inline::Space,
+                        ]);
                     }
                     out.push(code("variable", value.clone()));
                 }
@@ -683,11 +671,11 @@ impl<'a> Parser<'a> {
             "Ex" => {
                 let mut out = if let Some(utility) = values.get(1) {
                     vec![
-                        Inline::Str("The".into()),
+                        Inline::Str(weavon_core::shared::text_from("The")),
                         Inline::Space,
                         code("Nm", utility.clone()),
                         Inline::Space,
-                        Inline::Str("utility".into()),
+                        Inline::Str(weavon_core::shared::text_from("utility")),
                     ]
                 } else {
                     words("The utility")
@@ -700,7 +688,7 @@ impl<'a> Parser<'a> {
                 out
             }
             "Lb" => vec![
-                Inline::Str("library".into()),
+                Inline::Str(weavon_core::shared::text_from("library")),
                 Inline::Space,
                 Inline::Quoted(QuoteType::DoubleQuote, words(&text)),
             ],
@@ -736,12 +724,12 @@ impl<'a> Parser<'a> {
                         terms.push((term, vec![body]));
                     } else {
                         if let Some(arg) = args(text).first() {
-                            return Err(diagnostic(
+                            return Err(crate::BoxError::from(diagnostic(
                                 line,
                                 param_offset(line, text) + arg.offset,
-                                &format!("Text {:?}", arg.text),
+                                &weavon_data::prefix_debug_str("Text ", arg.text),
                                 "",
-                            ));
+                            )));
                         }
                         items.push(self.blocks(&["It", "El"], level)?);
                     }
@@ -877,12 +865,12 @@ impl<'a> Parser<'a> {
         while let Some(source) = self.lines.get(self.i) {
             let (mac, text) = request(source);
             if mac == "Ss" {
-                return Err(diagnostic(
+                return Err(crate::BoxError::from(diagnostic(
                     source,
                     1,
                     "Macro \"Ss\"",
                     "expecting synopsis inlines, end of input or text lines or inline macros\n",
-                ));
+                )));
             }
             if mac == "Sh" {
                 break;

@@ -356,7 +356,7 @@ fn parse_list_style(el: &XmlElement) -> ListStyle {
     for child in el.elements() {
         let Some(level) = child
             .attr(TEXT, "level")
-            .and_then(|s| s.trim().parse::<usize>().ok())
+            .and_then(|s| weavon_data::parse_usize(s.trim()))
         else {
             continue;
         };
@@ -367,7 +367,7 @@ fn parse_list_style(el: &XmlElement) -> ListStyle {
         } else if is_el(child, TEXT, "list-level-style-number") {
             let start = child
                 .attr(TEXT, "start-value")
-                .and_then(|s| s.trim().parse::<i64>().ok())
+                .and_then(|s| weavon_data::parse_i64(s.trim()))
                 .unwrap_or(1);
             let style = match child.attr(STYLE, "num-format").map(str::trim) {
                 Some("1") => ListNumberStyle::Decimal,
@@ -415,7 +415,7 @@ pub fn parse_length_mm(raw: &str) -> Option<f64> {
     } else {
         (s.strip_suffix("px")?, 25.4 / 96.0)
     };
-    let val = num_str.trim().parse::<f64>().ok()?;
+    let val = weavon_data::parse_f64(num_str.trim())?;
     if val.is_finite() {
         Some(val * factor)
     } else {

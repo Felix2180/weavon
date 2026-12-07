@@ -1,8 +1,0 @@
-<style:paragraph-properties fo:keep-with-next="always" fo:margin-bottom="0.18in" /><style:text-properties fo:font-size="32pt" fo:font-weight="bold" fo:color="#17344a" />
-<style:text-properties fo:font-size="16pt" fo:color="#4e6577" />
-<style:paragraph-properties fo:margin-left="0.25in" fo:border-left="1.5pt solid #7497a6" fo:padding-left="0.12in" />
-<style:paragraph-properties fo:background-color="#f0f4f7" fo:padding="0.10in" fo:line-height="120%" /><style:text-properties style:font-name="Courier New" fo:font-size="10pt" />
-<style:paragraph-properties fo:margin-bottom="0in" /><style:text-properties fo:font-weight="bold" fo:color="#17344a" />
-<style:paragraph-properties fo:margin-bottom="0in" />
-<style:text-properties fo:font-size="9pt" fo:color="#465d6e" />
-<style:paragraph-properties fo:border-bottom="0.5pt solid #a8bac7" />

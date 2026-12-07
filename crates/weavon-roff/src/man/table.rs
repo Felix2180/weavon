@@ -1,5 +1,5 @@
+use crate::CrateResult as Result;
 use weavon_ast::{Alignment, Block, Cell, ColSpec, ColWidth, Row, Table, TableBody, TableHead};
-use weavon_core::Result;
 
 use super::{Cursor, Font, Parser, Stop, styled};
 use crate::escape::{charge_cells, depth};
@@ -88,7 +88,7 @@ impl Parser {
                         cursor.next();
                         end = cursor.index;
                     }
-                    let mut sub = Cursor::new(&cursor.lines[start..end]);
+                    let mut sub = Cursor::new(cursor.lines.get(start..end).unwrap_or_default());
                     let mut content = self.blocks(&mut sub, Stop::Document, level)?;
                     if let [Block::Para(text)] = content.as_mut_slice()
                         && !cursor.lines[start..end]

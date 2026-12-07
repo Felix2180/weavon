@@ -1,5 +1,5 @@
+use crate::CrateResult as Result;
 use weavon_ast::{Alignment, Block, ColWidth, MetaValue, Pandoc, Table};
-use weavon_core::Result;
 use weavon_core::shared::stringify;
 use weavon_layout as layout;
 use weavon_layout::literal;
@@ -15,14 +15,15 @@ impl<'a, 'd> State<'a, 'd> {
         if id.is_empty() {
             return label.into();
         }
-        let tag = format!(
-            "*{}{}*",
+        let tag = weavon_data::concat4(
+            "*",
             if id.starts_with(':') {
                 ""
             } else {
                 &self.vim_prefix
             },
-            id
+            id,
+            "*",
         );
         let gap = self
             .columns
@@ -75,7 +76,7 @@ impl<'a, 'd> State<'a, 'd> {
             .fold(4usize, usize::saturating_add)
             .saturating_add(widths.len());
         if line_width > self.budget {
-            return Err(output_limit());
+            return Err(crate::BoxError::from(output_limit()));
         }
         let mut out = String::new();
         for (index, (row, header)) in rows.iter().zip(headers).enumerate() {
@@ -99,7 +100,7 @@ impl<'a, 'd> State<'a, 'd> {
             let height = wrapped.iter().map(Vec::len).max().unwrap_or(1);
             for y in 0..height {
                 if out.len() > self.budget {
-                    return Err(output_limit());
+                    return Err(crate::BoxError::from(output_limit()));
                 }
                 if y > 0 {
                     out.push('\n');
@@ -163,18 +164,23 @@ pub(super) fn vim_variables(
     if !title.is_empty() {
         vars.insert(
             "combined-title",
-            Val::text(format!(
-                "{}{title}",
-                " ".repeat(state.columns.saturating_sub(display_width(&title)) / 2)
+            Val::text(weavon_data::concat2(
+                &(" ".repeat(state.columns.saturating_sub(display_width(&title)) / 2)),
+                &title,
             )),
         );
     }
     vars.insert(
         "modeline",
-        Val::text(format!(
-            "vim:tw={}:sw={}:ts={}:ft=help:norl:et:",
-            state.columns, state.options.tab_stop, state.options.tab_stop
-        )),
+        Val::text(weavon_data::concat_slices(&[
+            "vim:tw=",
+            &weavon_data::usize_str(state.columns),
+            ":sw=",
+            &weavon_data::i64_str(state.options.tab_stop),
+            ":ts=",
+            &weavon_data::i64_str(state.options.tab_stop),
+            ":ft=help:norl:et:",
+        ])),
     );
     vars.insert(
         "toc-reminder",
@@ -226,10 +232,10 @@ pub(super) fn vim_variables(
                 sections.resize(level, 0);
                 sections[level - 1] = sections[level - 1].saturating_add(1);
                 let extra = if level >= 3 { 2 } else { 0 };
-                format!(
-                    "{}{} ",
-                    " ".repeat(base_indent + extra),
-                    section_number(&sections)
+                weavon_data::concat3(
+                    &(" ".repeat(base_indent + extra)),
+                    &section_number(&sections),
+                    " ",
                 )
             } else {
                 indent
@@ -249,9 +255,12 @@ pub(super) fn vim_variables(
                 }
                 weavon_data::concat3(&short, "... ", &target)
             } else {
-                format!(
-                    "{label} {} {target}",
-                    ".".repeat(available - display_width(&label) - 1)
+                weavon_data::concat5(
+                    &label,
+                    " ",
+                    &(".".repeat(available - display_width(&label) - 1)),
+                    " ",
+                    &target,
                 )
             };
             lines.push(line);

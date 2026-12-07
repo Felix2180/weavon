@@ -1,12 +1,13 @@
 use weavon_ast::SortCold as _;
 
+use crate::CrateResult as Result;
 use weavon_archive::media::{image_size_and_mime, mime_from_extension};
 use weavon_archive::xml::{self, XmlElement, XmlError, XmlLimits, XmlOptions};
 use weavon_archive::zip::{Archive, ArchiveError, ArchiveLimits};
 use weavon_ast::walk::{VisitorMut, walk_blocks_mut, walk_inlines_mut, walk_mut};
 use weavon_ast::{Attr, Block, Inline, Meta, MetaValue, Pandoc, Target, Text};
 use weavon_core::{
-    BinaryReader, Context, Error, Extension, MediaItem, Reader, ReaderOptions, Result, Sources,
+    BinaryReader, Context, Error, Extension, MediaItem, Reader, ReaderOptions, Sources,
 };
 
 use crate::{path, tree, xhtml};
@@ -18,8 +19,13 @@ const DC: &str = "http://purl.org/dc/elements/1.1/";
 pub(crate) struct EpubReader;
 
 impl BinaryReader for EpubReader {
-    fn read(&self, bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<Pandoc> {
-        read(bytes, options, context)
+    fn read(
+        &self,
+        bytes: &[u8],
+        options: &ReaderOptions,
+        context: &mut Context,
+    ) -> weavon_core::Result<Pandoc> {
+        (read(bytes, options, context)).map_err(Into::into)
     }
 }
 
@@ -36,10 +42,11 @@ fn archive_error(error: ArchiveError) -> Error {
 }
 
 fn entry(archive: &mut Archive<'_>, name: &str) -> Result<Vec<u8>> {
-    archive
+    (archive
         .read(name)
         .map_err(archive_error)?
-        .ok_or_else(|| missing(name))
+        .ok_or_else(|| missing(name)))
+    .map_err(Into::into)
 }
 
 fn missing(name: &str) -> Error {
@@ -47,24 +54,26 @@ fn missing(name: &str) -> Error {
 }
 
 fn utf8(bytes: &[u8]) -> Result<&str> {
-    xml::decode_utf8(bytes).map_err(|err| match err {
-        XmlError::NotUtf8 { byte, .. } => Error::Fatal(
-            format!(
-                "Cannot decode byte '\\x{byte:02x}': Data.Text.Internal.Encoding: Invalid UTF-8 stream"
-            )
-            .into(),
-        ),
+    (xml::decode_utf8(bytes).map_err(|err| match err {
+        XmlError::NotUtf8 { byte, .. } => {
+            let mut msg = String::from("Cannot decode byte '\\x");
+            weavon_data::push_hex(&mut msg, u64::from(byte), 2, false);
+            msg.push_str("': Data.Text.Internal.Encoding: Invalid UTF-8 stream");
+            Error::Fatal(weavon_core::shared::text_owned(msg))
+        }
         other => Error::Fatal(other.format_pandoc()),
-    })
+    }))
+    .map_err(Into::into)
 }
 
 fn document(bytes: &[u8], name: &str, limits: &XmlLimits) -> Result<XmlElement> {
-    xml::parse(utf8(bytes)?, limits, XmlOptions::default())
+    (xml::parse(utf8(bytes)?, limits, XmlOptions::default())
         .map(|doc| doc.root)
         .map_err(|err| Error::Xml {
-            file: weavon_data::concat3("'", &*name, "'").into(),
+            file: weavon_core::shared::text_owned(weavon_data::concat3("'", &*name, "'")),
             message: err.format_pandoc(),
-        })
+        }))
+    .map_err(Into::into)
 }
 
 fn read(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<Pandoc> {
@@ -77,12 +86,11 @@ fn read(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<
         .child(CONTAINER_NS, "rootfiles")
         .and_then(|files| files.child(CONTAINER_NS, "rootfile"))
         .ok_or_else(|| {
-            Error::Parse(
-                format!(
-                    "Unable to find element: QName {{qName = \"rootfile\", qURI = Just \"{CONTAINER_NS}\", qPrefix = Nothing}}"
-                )
-                .into(),
-            )
+            Error::Parse(weavon_core::shared::text_owned(weavon_data::concat3(
+                "Unable to find element: QName {qName = \"rootfile\", qURI = Just \"",
+                CONTAINER_NS,
+                "\", qPrefix = Nothing}",
+            )))
         })?;
     let opf = rootfile.attr_unqualified("full-path").unwrap_or_default();
     let opf = path::resolve("", opf).ok_or_else(|| missing(opf))?;
@@ -136,7 +144,9 @@ fn read(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<
         )]));
     }
     let Some(Reader::Text(html)) = weavon_html_reader::reader("html") else {
-        return Err(crate::app_err("The HTML reader is unavailable."));
+        return Err(crate::BoxError::from(crate::app_err(
+            "The HTML reader is unavailable.",
+        )));
     };
     let table_limit = context.limits.max_table_cells;
     let mut remaining = table_limit;
@@ -180,19 +190,22 @@ fn read(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<
         let mut chapter = chapter?.blocks;
         let used = tree::inspect(&chapter, None, original.max_nesting_depth)?;
         remaining = remaining.checked_sub(used).ok_or_else(|| {
-            Error::Parse(
-                format!(
-                    "the tables need more than {table_limit} cells that the input does not write"
-                )
-                .into(),
-            )
+            Error::Parse(weavon_core::shared::text_owned(weavon_data::wrap_u64(
+                "the tables need more than ",
+                (table_limit) as u64,
+                " cells that the input does not write",
+            )))
         })?;
         if options.extensions.contains(Extension::EpubHtmlExts) {
             remove_title_pages(&mut chapter);
         }
         let rename = |attr: &mut Attr| {
             if !attr.id.is_empty() {
-                attr.id = weavon_data::concat3(&chapter_id, "_", &(attr.id)).into();
+                attr.id = weavon_core::shared::text_owned(weavon_data::concat3(
+                    &chapter_id,
+                    "_",
+                    &(attr.id),
+                ));
             }
         };
         walk_blocks_mut(&mut chapter, |block| {
@@ -227,7 +240,7 @@ fn read(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<
                 Inline::Image(b) if !path::external(&b.2.url) && !b.2.url.starts_with('/') => {
                     let (_, _, target) = &mut **b;
                     match media.load(&path::join(path::parent(item.href), &target.url), context) {
-                        Ok(url) => target.url = url.into(),
+                        Ok(url) => target.url = weavon_core::shared::text_owned(url),
                         Err(error) => result = Err(error),
                     }
                 }
@@ -270,7 +283,7 @@ fn read_metadata(metadata: Option<&XmlElement>) -> Meta {
         if let Some((_, list)) = values.iter_mut().find(|(k, _)| k.as_str() == name) {
             list.push(entry);
         } else {
-            values.push((Text::new(name), vec![entry]));
+            values.push((weavon_core::shared::text_from(name), vec![entry]));
         }
     }
     let mut map = std::collections::BTreeMap::new();
@@ -315,7 +328,7 @@ fn rewrite_link(url: &mut Text, chapter: &str, basenames: &[String]) {
     if url == "#" {
         url.clear();
     } else if let Some(fragment) = url.strip_prefix('#') {
-        *url = weavon_data::concat4("#", chapter, "_", fragment).into();
+        *url = weavon_core::shared::text_owned(weavon_data::concat4("#", chapter, "_", fragment));
     } else if let Some((target, fragment)) = url.split_once('#') {
         let target = path::basename(target);
         let prefix = if basenames.iter().any(|b| b == target) {
@@ -323,7 +336,7 @@ fn rewrite_link(url: &mut Text, chapter: &str, basenames: &[String]) {
         } else {
             ""
         };
-        *url = weavon_data::concat4(prefix, target, "_", fragment).into();
+        *url = weavon_core::shared::text_owned(weavon_data::concat4(prefix, target, "_", fragment));
     } else if basenames.iter().any(|b| b == url.as_str()) {
         url.insert(0, '#');
     }
@@ -361,7 +374,7 @@ impl Media<'_, '_> {
         context.media.insert(
             display.as_str(),
             MediaItem {
-                mime_type: mime.into(),
+                mime_type: weavon_core::shared::text_from(mime),
                 contents,
             },
         );

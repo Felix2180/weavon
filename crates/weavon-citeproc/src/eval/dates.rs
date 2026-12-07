@@ -62,8 +62,9 @@ impl<'a> Eval<'a, '_> {
             None => return Ok(Output::Null),
             Some(Val::Date(date)) => date,
             Some(_) => {
-                self.warnings.push(format!(
-                    "date element for variable with non-date value {name}"
+                self.warnings.push(weavon_data::concat2(
+                    "date element for variable with non-date value ",
+                    name,
                 ));
                 return Ok(Output::Null);
             }
@@ -98,7 +99,7 @@ impl<'a> Eval<'a, '_> {
         } else {
             self.date_parts(&parts, dates.first(), dates.get(1), depth)?
         };
-        if xs.iter().all(|x| *x == Output::Null) {
+        if xs.iter().all(Output::is_null) {
             self.update_var_count(0, -1);
         }
         xs.extend(self.year_suffix());
@@ -200,7 +201,7 @@ impl<'a> Eval<'a, '_> {
         let mut out = Vec::with_capacity(specs.len());
         for spec in specs {
             let part = self.date_part(ymd, spec, depth)?;
-            if part != Output::Null {
+            if !part.is_null() {
                 out.push(part);
             }
         }
@@ -229,11 +230,11 @@ impl<'a> Eval<'a, '_> {
         let n = if is_year { n.wrapping_abs() } else { n };
         let text = |text: String| Ok(Output::Literal(output::from_text(&text)));
         let main = match spec.form {
-            DatePartForm::Numeric => text(n.to_string()),
-            DatePartForm::NumericLeadingZeros => text(format!("{n:02}")),
+            DatePartForm::Numeric => text(weavon_data::i64_str(n)),
+            DatePartForm::NumericLeadingZeros => text(weavon_data::prefix_i64_padded("", n, 2)),
             DatePartForm::Ordinal => {
                 if self.locale.limit_day_ordinals_to_day_1 == Some(true) && n != 1 {
-                    text(n.to_string())
+                    text(weavon_data::i64_str(n))
                 } else {
                     self.eval_number(NumberForm::Ordinal, None, &Val::Num(n), depth)
                 }
@@ -250,7 +251,7 @@ impl<'a> Eval<'a, '_> {
                 match spec.name {
                     DatePartName::Month if n <= 0 => Ok(Output::Null),
                     DatePartName::Month if n <= 12 => {
-                        self.term(&term(format!("month-{n:02}")), depth)
+                        self.term(&term(weavon_data::prefix_i64_padded("month-", n, 2)), depth)
                     }
                     DatePartName::Month => {
                         let season = match n {
@@ -258,9 +259,12 @@ impl<'a> Eval<'a, '_> {
                             17..=20 => n - 16,
                             _ => n - 20,
                         };
-                        self.term(&term(format!("season-{season:02}")), depth)
+                        self.term(
+                            &term(weavon_data::prefix_i64_padded("season-", season, 2)),
+                            depth,
+                        )
                     }
-                    _ => text(n.to_string()),
+                    _ => text(weavon_data::i64_str(n)),
                 }
             }
         }?;
@@ -277,13 +281,13 @@ fn format_sort_date(specs: &[DatePart], ymd: Ymd) -> Output {
     let has = |name: DatePartName| specs.iter().any(|p| p.name == name);
     let mut text = String::new();
     if let (Some(year), true) = (ymd[0], has(DatePartName::Year)) {
-        text.push_str(&format!("{:04}", year.saturating_add(5000)));
+        weavon_data::push_i64_padded(&mut text, year.saturating_add(5000), 4);
     }
     if let (Some(month), true) = (ymd[1], has(DatePartName::Month)) {
-        text.push_str(&format!("{month:02}"));
+        weavon_data::push_i64_padded(&mut text, month, 2);
     }
     if let (Some(day), true) = (ymd[2], has(DatePartName::Day)) {
-        text.push_str(&format!("{day:02}"));
+        weavon_data::push_i64_padded(&mut text, day, 2);
     }
     Output::Literal(output::from_text(&text))
 }

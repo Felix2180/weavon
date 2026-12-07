@@ -1,0 +1,19 @@
+newseries	New series
+oldseries	Old series
+inpress	in press
+inpreparation	in preparation
+phdthesis	PhD thesis
+mathesis	Master’s thesis
+resreport	research report
+techreport	technical report
+patreqfr	French patent request
+patenteu	European patent
+patentus	U.S. patent
+patentde	German patent
+patentfr	French patent
+patentuk	British patent
+countryfr	France
+countryuk	United Kingdom
+countryde	Germany
+countryus	United States
+countryeu	European Union

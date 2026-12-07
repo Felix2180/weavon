@@ -1,4 +1,5 @@
-use weavon_core::{Error, Result};
+use crate::CrateResult as Result;
+use weavon_core::Error;
 
 #[derive(Debug)]
 pub(super) enum Mark<'a> {
@@ -61,13 +62,14 @@ pub(super) struct Arg<'a> {
 }
 
 pub(super) fn parse<'a>(source: &'a str, name: &str, depth: usize) -> Result<Vec<Mark<'a>>> {
-    Parser {
+    (Parser {
         source,
         pos: 0,
         max_depth: depth,
     }
     .markup(None, depth)
-    .map_err(|error| with_source_name(error, name))
+    .map_err(|error| with_source_name(weavon_core::Error::from(error), name)))
+    .map_err(Into::into)
 }
 
 pub(super) fn with_source_name(error: Error, name: &str) -> Error {
@@ -80,7 +82,7 @@ pub(super) fn with_source_name(error: Error, name: &str) -> Error {
 }
 
 pub(super) fn error(source: &str, pos: usize, message: &str) -> Error {
-    let before = &source[..pos.min(source.len())];
+    let before = weavon_core::shared::str_to(source, pos.min(source.len()));
     let line = before.bytes().filter(|b| *b == b'\n').count() + 1;
     let column = before
         .rsplit('\n')
@@ -97,7 +99,7 @@ struct Parser<'a> {
 
 impl<'a> Parser<'a> {
     fn tail(&self) -> &'a str {
-        &self.source[self.pos..]
+        weavon_core::shared::str_from(self.source, self.pos)
     }
     fn peek(&self) -> Option<char> {
         self.tail().chars().next()
@@ -124,7 +126,7 @@ impl<'a> Parser<'a> {
         while self.peek().is_some_and(predicate) {
             self.step();
         }
-        &self.source[start..self.pos]
+        weavon_core::shared::str_range(self.source, start, self.pos)
     }
     fn fail(&self, message: &str) -> Error {
         if self.pos == self.source.len() {
@@ -138,7 +140,9 @@ impl<'a> Parser<'a> {
         if self.take(token) {
             Ok(())
         } else {
-            Err(self.fail(&format!("Expected {token:?}.")))
+            Err(crate::BoxError::from(
+                self.fail(&format!("Expected {token:?}.")),
+            ))
         }
     }
     fn comment(&mut self) -> Result<bool> {
@@ -156,10 +160,12 @@ impl<'a> Parser<'a> {
             } else if self.take("/*") {
                 nesting += 1;
                 if nesting > self.max_depth {
-                    return Err(self.fail("The Typst comment is nested too deeply."));
+                    return Err(crate::BoxError::from(
+                        self.fail("The Typst comment is nested too deeply."),
+                    ));
                 }
             } else if self.step().is_none() {
-                return Err(self.fail("Unclosed Typst comment."));
+                return Err(crate::BoxError::from(self.fail("Unclosed Typst comment.")));
             }
         }
         Ok(true)
@@ -210,10 +216,10 @@ impl<'a> Parser<'a> {
         let start = self.pos;
         let Some(end) = self.tail().find(ticks) else {
             self.pos = self.source.len();
-            return Err(self.fail("Unclosed raw text."));
+            return Err(crate::BoxError::from(self.fail("Unclosed raw text.")));
         };
         self.pos += end + ticks.len();
-        let value = &self.source[start..start + end];
+        let value = weavon_core::shared::str_range(self.source, start, start + end);
         if ticks.len() >= 3
             && let Some((lang, code)) = value.split_once('\n')
         {
@@ -233,11 +239,13 @@ impl<'a> Parser<'a> {
         self.expect("\"")?;
         loop {
             match self.step() {
-                Some('"') => return Ok(&self.source[start..self.pos]),
+                Some('"') => {
+                    return Ok(weavon_core::shared::str_range(self.source, start, self.pos));
+                }
                 Some('\\') => {
                     self.step();
                 }
-                None => return Err(self.fail("Unclosed string.")),
+                None => return Err(crate::BoxError::from(self.fail("Unclosed string."))),
                 _ => {}
             }
         }
@@ -248,7 +256,7 @@ impl<'a> Parser<'a> {
         loop {
             match self.peek() {
                 Some('$') => {
-                    let math = &self.source[start..self.pos];
+                    let math = weavon_core::shared::str_range(self.source, start, self.pos);
                     self.step();
                     return Ok(math);
                 }
@@ -262,13 +270,15 @@ impl<'a> Parser<'a> {
                 Some(_) => {
                     self.step();
                 }
-                None => return Err(self.fail("Unclosed equation.")),
+                None => return Err(crate::BoxError::from(self.fail("Unclosed equation."))),
             }
         }
     }
     fn markup(&mut self, end: Option<char>, depth: usize) -> Result<Vec<Mark<'a>>> {
         if depth == 0 {
-            return Err(self.fail("The Typst document is nested too deeply."));
+            return Err(crate::BoxError::from(
+                self.fail("The Typst document is nested too deeply."),
+            ));
         }
         let mut marks = Vec::new();
         let mut line_start = end.is_none() || end == Some(']');
@@ -353,13 +363,13 @@ impl<'a> Parser<'a> {
                 let marker = if c.is_ascii_digit() {
                     self.scan(|c| c.is_ascii_digit());
                     if self.take(".") {
-                        &self.source[start..self.pos]
+                        weavon_core::shared::str_range(self.source, start, self.pos)
                     } else {
                         ""
                     }
                 } else {
                     self.step();
-                    &self.source[start..self.pos]
+                    weavon_core::shared::str_range(self.source, start, self.pos)
                 };
                 if !marker.is_empty() && self.take(" ") {
                     if marker == "/" {
@@ -404,7 +414,10 @@ impl<'a> Parser<'a> {
                     Mark::Raw(lang, source, block)
                 }
                 '$' => Mark::Math(self.math()?, start),
-                '*' | '_' if !self.source[..start].ends_with(char::is_alphanumeric) => {
+                '*' | '_'
+                    if !weavon_core::shared::str_to(self.source, start)
+                        .ends_with(char::is_alphanumeric) =>
+                {
                     self.step();
                     if self.tail().contains(c) {
                         Mark::Styled(
@@ -412,15 +425,19 @@ impl<'a> Parser<'a> {
                             self.markup(Some(c), depth - 1)?,
                         )
                     } else {
-                        Mark::Text(&self.source[start..self.pos])
+                        Mark::Text(weavon_core::shared::str_range(self.source, start, self.pos))
                     }
                 }
                 '<' => {
                     if let Some(id) = self.label() {
-                        Mark::Label(id, !self.source[..start].ends_with(char::is_whitespace))
+                        Mark::Label(
+                            id,
+                            !weavon_core::shared::str_to(self.source, start)
+                                .ends_with(char::is_whitespace),
+                        )
                     } else {
                         self.step();
-                        Mark::Text(&self.source[start..self.pos])
+                        Mark::Text(weavon_core::shared::str_range(self.source, start, self.pos))
                     }
                 }
                 '@' => {
@@ -491,20 +508,24 @@ impl<'a> Parser<'a> {
                             )
                             && Some(c) != end
                     });
-                    Mark::Text(&self.source[start..self.pos])
+                    Mark::Text(weavon_core::shared::str_range(self.source, start, self.pos))
                 }
             };
             marks.push(mark);
         }
         if end.is_some_and(|c| c != '\r') {
-            return Err(self.fail(&format!("Unclosed Typst markup. Expected {end:?}.")));
+            return Err(crate::BoxError::from(
+                self.fail(&format!("Unclosed Typst markup. Expected {end:?}.")),
+            ));
         }
         Ok(marks)
     }
 
     fn expr(&mut self, depth: usize, precedence: u8, code: bool) -> Result<Expr<'a>> {
         if depth == 0 {
-            return Err(self.fail("The Typst expression is nested too deeply."));
+            return Err(crate::BoxError::from(
+                self.fail("The Typst expression is nested too deeply."),
+            ));
         }
         let start = self.pos;
         let kind = self.atom(depth - 1)?;
@@ -550,7 +571,9 @@ impl<'a> Parser<'a> {
             if self.take("(") {
                 calls += 1;
                 if calls >= depth {
-                    return Err(self.fail("The Typst expression is nested too deeply."));
+                    return Err(crate::BoxError::from(
+                        self.fail("The Typst expression is nested too deeply."),
+                    ));
                 }
                 let args = self.args(depth - 1)?;
                 left = Expr {
@@ -667,7 +690,10 @@ impl<'a> Parser<'a> {
                         return None;
                     }
                 }
-                return Some((&self.source[start..self.pos], binding));
+                return Some((
+                    weavon_core::shared::str_range(self.source, start, self.pos),
+                    binding,
+                ));
             }
         }
         None
@@ -748,10 +774,12 @@ impl<'a> Parser<'a> {
                 if let [arg] = args.as_slice()
                     && arg.name.is_none()
                     && !arg.spread
-                    && !self.source[pos..self.pos - 1].trim_end().ends_with(',')
+                    && !weavon_core::shared::str_range(self.source, pos, self.pos - 1)
+                        .trim_end()
+                        .ends_with(',')
                 {
                     let Some(Arg { expr, .. }) = args.into_iter().next() else {
-                        return Err(self.fail("Expected an expression."));
+                        return Err(crate::BoxError::from(self.fail("Expected an expression.")));
                     };
                     expr.kind
                 } else {
@@ -769,11 +797,13 @@ impl<'a> Parser<'a> {
                 let (lang, source, block) = self.raw()?;
                 Kind::Raw(lang, source, block)
             }
-            '<' if self.label().is_some() => Kind::Literal(&self.source[pos..self.pos]),
+            '<' if self.label().is_some() => {
+                Kind::Literal(weavon_core::shared::str_range(self.source, pos, self.pos))
+            }
             '+' | '-' => {
                 self.step();
                 Kind::Unary(
-                    &self.source[pos..self.pos],
+                    weavon_core::shared::str_range(self.source, pos, self.pos),
                     Box::new(self.expr(depth, 7, true)?),
                 )
             }
@@ -786,10 +816,10 @@ impl<'a> Parser<'a> {
                 self.pos += 2;
                 let digits = self.scan(|c| c.is_digit(radix));
                 if digits.is_empty() {
-                    return Err(self.fail("Invalid Typst integer."));
+                    return Err(crate::BoxError::from(self.fail("Invalid Typst integer.")));
                 }
                 self.scan(|c| c.is_ascii_alphabetic() || c == '%');
-                Kind::Literal(&self.source[pos..self.pos])
+                Kind::Literal(weavon_core::shared::str_range(self.source, pos, self.pos))
             }
             c if c.is_ascii_digit()
                 || c == '.'
@@ -809,7 +839,7 @@ impl<'a> Parser<'a> {
                     self.scan(|c| c.is_ascii_digit());
                 }
                 self.scan(|c| c.is_ascii_alphabetic() || c == '%');
-                Kind::Literal(&self.source[pos..self.pos])
+                Kind::Literal(weavon_core::shared::str_range(self.source, pos, self.pos))
             }
             _ => return self.keyword_expr(depth),
         })
@@ -818,7 +848,11 @@ impl<'a> Parser<'a> {
     fn keyword_expr(&mut self, depth: usize) -> Result<Kind<'a>> {
         let word = self.word();
         Ok(match word {
-            "" => return Err(self.fail("Expected a Typst expression.")),
+            "" => {
+                return Err(crate::BoxError::from(
+                    self.fail("Expected a Typst expression."),
+                ));
+            }
             "let" => return self.let_expr(depth),
             "if" => return self.if_expr(depth),
             "while" => {
@@ -897,7 +931,7 @@ impl<'a> Parser<'a> {
         let pat = self.expr(depth, 5, true)?;
         self.whitespace(true)?;
         if !self.keyword("in") {
-            return Err(self.fail("Expected in."));
+            return Err(crate::BoxError::from(self.fail("Expected in.")));
         }
         self.whitespace(true)?;
         let items = self.expr(depth, 0, true)?;
@@ -951,7 +985,7 @@ impl<'a> Parser<'a> {
                 loop {
                     let name = self.word();
                     if name.is_empty() {
-                        return Err(self.fail("Expected an import name."));
+                        return Err(crate::BoxError::from(self.fail("Expected an import name.")));
                     }
                     names.push(name);
                     self.whitespace(false)?;

@@ -1,5 +1,5 @@
+use crate::CrateResult as Result;
 use weavon_ast::{Attr, Block, Inline, MathType};
-use weavon_core::Result;
 
 use super::{Element, Node, Read, append, attr, class, id, mathml_to_tex, name, space};
 
@@ -8,13 +8,13 @@ pub(super) fn parse_table_width(mut attrs: &str) -> Option<f64> {
         let (key, value) = attrs.trim_start_matches(space).split_once('=')?;
         let value = value.trim_start_matches(space);
         let quote = value.chars().next().filter(|ch| matches!(ch, '\'' | '"'))?;
-        let (value, rest) = value[1..].split_once(quote)?;
+        let (value, rest) = weavon_core::shared::str_from(value, 1).split_once(quote)?;
         if key.trim_end_matches(space) == "table-width" {
             let end = value
                 .find(|c: char| !(c.is_ascii_digit() || c == '.'))
                 .unwrap_or(value.len());
             return (end > 0)
-                .then(|| value[..end].parse::<f64>().ok())
+                .then(|| weavon_core::shared::str_to(value, end).parse::<f64>().ok())
                 .flatten()
                 .filter(|width| width.is_finite());
         }
@@ -24,9 +24,14 @@ pub(super) fn parse_table_width(mut attrs: &str) -> Option<f64> {
 
 pub(super) fn element_attr(el: &Element) -> Attr {
     let mut attributes = id(el);
-    attributes.classes.push(name(el).into());
+    attributes
+        .classes
+        .push(weavon_core::shared::text_from(name(el)));
     if let Some(role) = el.attr_local("role") {
-        attributes.attributes.push(("role".into(), role.into()));
+        attributes.attributes.push((
+            weavon_core::shared::text_from("role"),
+            weavon_core::shared::text_from(role),
+        ));
     }
     attributes
 }
@@ -35,7 +40,16 @@ pub(super) fn role_wrapper(role: &str) -> Attr {
     Attr::new(
         "",
         Vec::new(),
-        vec![("wrapper".into(), "1".into()), ("role".into(), role.into())],
+        vec![
+            (
+                weavon_core::shared::text_from("wrapper"),
+                weavon_core::shared::text_from("1"),
+            ),
+            (
+                weavon_core::shared::text_from("role"),
+                weavon_core::shared::text_from(role),
+            ),
+        ],
     )
 }
 
@@ -133,8 +147,8 @@ impl<'a> Read<'a, '_> {
         if let Some(Block::Para(first)) = blocks.first_mut() {
             let label = if name(el) == "question" { "Q:" } else { "A:" };
             let mut lines = vec![
-                Inline::Strong(vec![Inline::Str(label.into())]),
-                Inline::Str(" ".into()),
+                Inline::Strong(vec![Inline::Str(weavon_core::shared::text_from(label))]),
+                Inline::Str(weavon_core::shared::text_from(" ")),
             ];
             append(&mut lines, std::mem::take(first));
             *first = lines;

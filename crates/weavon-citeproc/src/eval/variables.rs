@@ -82,7 +82,8 @@ impl<'a> Eval<'a, '_> {
                         } else {
                             "citation-label of unknown type for "
                         };
-                        self.warnings.push(format!("{what}{}", self.reference.id));
+                        self.warnings
+                            .push(weavon_data::concat2(what, &self.reference.id));
                         Output::Null
                     }
                 }
@@ -103,7 +104,7 @@ impl<'a> Eval<'a, '_> {
             }
             _ => {
                 let value = if form == VariableForm::Short {
-                    let short = self.ask_variable(&format!("{name}-short"));
+                    let short = self.ask_variable(&weavon_data::concat2(name, "-short"));
                     let long = self.ask_variable(name);
                     short.or(long).map(|value| {
                         self.abbreviations
@@ -116,7 +117,7 @@ impl<'a> Eval<'a, '_> {
                 if value.is_some() {
                     self.delete_substituted(name);
                     if form == VariableForm::Short {
-                        self.delete_substituted(&format!("{name}-short"));
+                        self.delete_substituted(&weavon_data::concat2(name, "-short"));
                     }
                 }
                 let result = match value {
@@ -126,10 +127,12 @@ impl<'a> Eval<'a, '_> {
                         self.page_range(&output::stringify(&x), depth)?
                     }
                     Some(Val::Fancy(x)) => Output::Literal(x),
-                    Some(Val::Num(n)) => Output::Literal(output::from_text(&n.to_string())),
+                    Some(Val::Num(n)) => {
+                        Output::Literal(output::from_text(&weavon_data::i64_str(n)))
+                    }
                     _ => Output::Null,
                 };
-                if special == "title" && result != Output::Null {
+                if special == "title" && !result.is_null() {
                     self.used.title = true;
                     Output::Tagged(Tag::Title, Box::new(result))
                 } else {
@@ -197,7 +200,11 @@ impl<'a> Eval<'a, '_> {
             NumberForm::Roman => Ok(Output::Literal(output::from_text(&roman(i)))),
             NumberForm::LongOrdinal if (1..=10).contains(&i) => {
                 match self
-                    .lookup_term(&numbered(format!("long-ordinal-{i:02}")))
+                    .lookup_term(&numbered(weavon_data::prefix_i64_padded(
+                        "long-ordinal-",
+                        i,
+                        2,
+                    )))
                     .into_iter()
                     .next()
                 {
@@ -206,14 +213,22 @@ impl<'a> Eval<'a, '_> {
                 }
             }
             NumberForm::LongOrdinal | NumberForm::Ordinal => {
-                let two = numbered(format!("ordinal-{:02}", i.rem_euclid(100)));
+                let two = numbered(weavon_data::prefix_i64_padded(
+                    "ordinal-",
+                    i.rem_euclid(100),
+                    2,
+                ));
                 let found = lookup_term_entries(self.locale, &two)
                     .into_iter()
                     .find(|(term, _)| i <= 99 || term.matching != Some(TermMatch::WholeNumber));
                 if let Some((_, suffix)) = found {
                     return with_suffix(self, suffix);
                 }
-                let one = numbered(format!("ordinal-{:02}", i.rem_euclid(10)));
+                let one = numbered(weavon_data::prefix_i64_padded(
+                    "ordinal-",
+                    i.rem_euclid(10),
+                    2,
+                ));
                 let found = lookup_term_entries(self.locale, &one)
                     .into_iter()
                     .find(|(term, _)| {
@@ -227,8 +242,10 @@ impl<'a> Eval<'a, '_> {
                 if let Some(suffix) = self.lookup_term(&term_named("ordinal")).into_iter().next() {
                     return with_suffix(self, suffix);
                 }
-                self.warnings
-                    .push(format!("no ordinal suffix found for {decimal}"));
+                self.warnings.push(weavon_data::concat2(
+                    "no ordinal suffix found for ",
+                    &decimal,
+                ));
                 Ok(Output::Literal(output::from_text(&decimal)))
             }
         }
@@ -294,7 +311,8 @@ impl<'a> Eval<'a, '_> {
             && !formatting.strip_periods
         {
             let mut formatting = formatting.clone();
-            formatting.suffix = (suffix.chars().count() > 1).then(|| suffix[1..].to_owned());
+            formatting.suffix = (suffix.chars().count() > 1)
+                .then(|| weavon_core::shared::str_from(suffix, 1).to_owned());
             return Ok(output::formatted(formatting, vec![term]));
         }
         Ok(output::formatted(formatting.clone(), vec![term]))
@@ -349,7 +367,7 @@ pub(super) fn lookup_reference_variable(
             }
             let digits = |text: &str| -> Option<Val<Vec<Inline>>> {
                 let digits: String = text.chars().take_while(char::is_ascii_digit).collect();
-                digits.parse().ok().map(Val::Num)
+                weavon_data::parse_i64(&digits).map(Val::Num)
             };
             match reference
                 .variables
@@ -433,7 +451,7 @@ fn split_nums(text: &str) -> Vec<Val<Vec<Inline>>> {
         match first {
             Some(f) if class(f) == class(c) => {}
             Some(_) => {
-                runs.push(&text[start..at]);
+                runs.push(weavon_core::shared::str_range(text, start, at));
                 start = at;
                 first = Some(c);
             }
@@ -441,7 +459,7 @@ fn split_nums(text: &str) -> Vec<Val<Vec<Inline>>> {
         }
     }
     if start < text.len() {
-        runs.push(&text[start..]);
+        runs.push(weavon_core::shared::str_from(text, start));
     }
     runs.into_iter()
         .map(|run| match crate::types::read_as_int(run) {
@@ -530,7 +548,7 @@ pub(crate) fn identifier_url(variable: &str, text: &str) -> String {
     if text.is_empty() || text.contains("://") {
         text.to_owned()
     } else {
-        format!("{prefix}{text}")
+        weavon_data::concat2(prefix, text)
     }
 }
 
@@ -586,7 +604,7 @@ pub fn format_page_range(format: Option<PageRangeFormat>, delimiter: &str, text:
     };
     let in_range = |prefix: &str, xs: &[&str]| -> String {
         let joined = xs.join(delimiter);
-        format!("{prefix}{joined}")
+        weavon_data::concat2(prefix, &joined)
     };
     match parts.as_slice() {
         [] => String::new(),
@@ -664,9 +682,13 @@ pub fn format_page_range(format: Option<PageRangeFormat>, delimiter: &str, text:
                         minimal(2)
                     }
                 }
-                PageRangeFormat::Expanded => {
-                    in_range("", &[&format!("{prefix}{xs}"), &format!("{prefix}{ys}")])
-                }
+                PageRangeFormat::Expanded => in_range(
+                    "",
+                    &[
+                        &weavon_data::concat2(prefix, &xs),
+                        &weavon_data::concat2(prefix, &ys),
+                    ],
+                ),
                 PageRangeFormat::Minimal => minimal(1),
                 PageRangeFormat::MinimalTwo => minimal(2),
             }

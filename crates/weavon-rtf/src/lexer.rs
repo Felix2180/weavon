@@ -1,4 +1,5 @@
-use weavon_core::{Error, Result};
+use crate::CrateResult as Result;
+use weavon_core::Error;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Token<'a> {
@@ -23,7 +24,9 @@ pub(crate) fn tokenize(input: &str, max_depth: usize) -> Result<Vec<Token<'_>>> 
         let token = match byte {
             b'{' => {
                 if groups.len() >= max_depth {
-                    return Err(crate::app_err("RTF groups are nested too deeply."));
+                    return Err(crate::BoxError::from(crate::app_err(
+                        "RTF groups are nested too deeply.",
+                    )));
                 }
                 groups.push(tokens.len());
                 Token::Open(0)
@@ -45,7 +48,7 @@ pub(crate) fn tokenize(input: &str, max_depth: usize) -> Result<Vec<Token<'_>>> 
                 while bytes.get(pos).is_some_and(u8::is_ascii_alphabetic) {
                     pos += 1;
                 }
-                let name = &input[name_start..pos];
+                let name = weavon_core::shared::str_range(input, name_start, pos);
                 let number_start = pos;
                 if bytes.get(pos) == Some(&b'-')
                     && bytes.get(pos + 1).is_some_and(u8::is_ascii_digit)
@@ -56,7 +59,7 @@ pub(crate) fn tokenize(input: &str, max_depth: usize) -> Result<Vec<Token<'_>>> 
                     pos += 1;
                 }
                 let number = (number_start != pos).then(|| {
-                    let digits = &input[number_start..pos];
+                    let digits = weavon_core::shared::str_range(input, number_start, pos);
                     if name == "u" {
                         let (sign, digits) =
                             digits.strip_prefix('-').map_or((1, digits), |n| (-1, n));
@@ -79,16 +82,16 @@ pub(crate) fn tokenize(input: &str, max_depth: usize) -> Result<Vec<Token<'_>>> 
                     let count = number.unwrap_or(0);
                     let count = usize::try_from(count).unwrap_or_default();
                     if count > input.len() - pos {
-                        return Err(parse_error(input, input.len()));
+                        return Err(crate::BoxError::from(parse_error(input, input.len())));
                     }
-                    let mut rest = input[pos..].chars();
+                    let mut rest = weavon_core::shared::str_from(input, pos).chars();
                     for _ in 0..count {
                         if rest.next().is_none() {
-                            return Err(parse_error(input, input.len()));
+                            return Err(crate::BoxError::from(parse_error(input, input.len())));
                         }
                     }
                     let end = input.len() - rest.as_str().len();
-                    let token = Token::Binary(&input[pos..end]);
+                    let token = Token::Binary(weavon_core::shared::str_range(input, pos, end));
                     pos = end;
                     token
                 } else {
@@ -108,8 +111,8 @@ pub(crate) fn tokenize(input: &str, max_depth: usize) -> Result<Vec<Token<'_>>> 
                 Token::Hex(value as u8)
             }
             b'\\' => {
-                let Some(symbol) = input[pos..].chars().next() else {
-                    return Err(parse_error(input, pos));
+                let Some(symbol) = weavon_core::shared::str_from(input, pos).chars().next() else {
+                    return Err(crate::BoxError::from(parse_error(input, pos)));
                 };
                 pos += symbol.len_utf8();
                 if symbol == '\r' && bytes.get(pos) == Some(&b'\n') {
@@ -124,7 +127,7 @@ pub(crate) fn tokenize(input: &str, max_depth: usize) -> Result<Vec<Token<'_>>> 
                 {
                     pos += 1;
                 }
-                Token::Text(&input[start..pos])
+                Token::Text(weavon_core::shared::str_range(input, start, pos))
             }
         };
         if skipped_depth.is_some() {
@@ -134,7 +137,10 @@ pub(crate) fn tokenize(input: &str, max_depth: usize) -> Result<Vec<Token<'_>>> 
             token,
             Token::Word("datafield" | "themedata" | "colorschememapping", _)
         ) && let Some(&open) = groups.last()
-            && matches!(&tokens[open + 1..], [Token::Symbol('*')])
+            && matches!(
+                tokens.get(open + 1..).unwrap_or_default(),
+                [Token::Symbol('*')]
+            )
         {
             // Keep the destination header. Validate the payload without storing its tokens.
             skipped_depth = Some(groups.len());
@@ -142,33 +148,44 @@ pub(crate) fn tokenize(input: &str, max_depth: usize) -> Result<Vec<Token<'_>>> 
         tokens.push(token);
     }
     if !groups.is_empty() {
-        return Err(parse_error(input, input.len()));
+        return Err(crate::BoxError::from(parse_error(input, input.len())));
     }
     Ok(tokens)
 }
 
 fn parse_error(input: &str, pos: usize) -> Error {
-    let before = &input[..pos];
+    let before = weavon_core::shared::str_to(input, pos);
     let line =
         before.bytes().filter(|byte| *byte == b'\n').count() + 1 + usize::from(pos == input.len());
     let start = before.rfind('\n').map_or(0, |index| index + 1);
-    let column = before[start..].chars().count() + 1;
-    let source = input[start..]
+    let column = weavon_core::shared::str_from(before, start).chars().count() + 1;
+    let source = weavon_core::shared::str_from(input, start)
         .split('\n')
         .next()
         .unwrap_or_default()
         .replace('\t', " ");
-    let unexpected = input[pos..].chars().next().map_or_else(
-        || "end of input".to_owned(),
-        |character| format!("{character:?}"),
-    );
-    Error::Parse(
-        format!(
-            "Error at (line {line}, column {column}):\nunexpected {unexpected}\n{source}\n{}^",
-            " ".repeat(column - 1)
-        )
-        .into(),
-    )
+    let unexpected = weavon_core::shared::str_from(input, pos)
+        .chars()
+        .next()
+        .map_or_else(
+            || "end of input".to_owned(),
+            |character| format!("{character:?}"),
+        );
+    Error::Parse(weavon_core::shared::text_owned(weavon_data::concat_slices(
+        &[
+            "Error at (line ",
+            &weavon_data::usize_str(line),
+            ", column ",
+            &weavon_data::usize_str(column),
+            "):\nunexpected ",
+            &unexpected,
+            "\n",
+            &source,
+            "\n",
+            &(" ".repeat(column - 1)),
+            "^",
+        ],
+    )))
 }
 
 #[derive(Clone, Copy, Default)]

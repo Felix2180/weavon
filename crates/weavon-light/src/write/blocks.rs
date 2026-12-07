@@ -1,6 +1,7 @@
+use crate::CrateResult as Result;
 use weavon_ast::{Attr, Block, ColWidth, Inline};
+use weavon_core::WrapOption;
 use weavon_core::shared::stringify;
-use weavon_core::{Result, WrapOption};
 use weavon_layout as layout;
 use weavon_layout::{Doc, literal};
 
@@ -143,10 +144,12 @@ impl<'a, 'd> State<'a, 'd> {
             Block::RawBlock(b) => {
                 let (format, text) = &**b;
                 if f == Muse && format.as_str() != "muse" {
-                    literal(format!(
-                        "<literal style=\"{}\">\n{}\n</literal>",
+                    literal(weavon_data::concat5(
+                        "<literal style=\"",
                         format.as_str(),
-                        text.trim_end_matches('\n')
+                        "\">\n",
+                        text.trim_end_matches('\n'),
+                        "\n</literal>",
                     ))
                 } else if format.as_str() == "html" && f == Textile
                     || Format::get(format.as_str()) == Some(f)
@@ -281,7 +284,13 @@ impl<'a, 'd> State<'a, 'd> {
         let title = self.render_unwrapped(&doc)?;
         let id = &attr.id;
         Ok(literal(match self.format {
-            Format::Textile => format!("h{level}{}. {title}", textile_attributes(attr)),
+            Format::Textile => weavon_data::concat5(
+                "h",
+                &weavon_data::i64_str(level),
+                &textile_attributes(attr),
+                ". ",
+                &title,
+            ),
             Format::Muse => {
                 let default = weavon_core::shared::auto_identifier(xs, self.options.extensions);
                 let mut title = weavon_data::concat3(&("*".repeat(marker_count)), " ", &title);
@@ -346,9 +355,10 @@ impl<'a, 'd> State<'a, 'd> {
                 let class = if lang.is_empty() {
                     String::new()
                 } else {
-                    format!(
-                        " class=\"{}\"",
-                        weavon_html::shared::escape_attribute(&attr.classes.join(" "), false)
+                    weavon_data::concat3(
+                        " class=\"",
+                        &(weavon_html::shared::escape_attribute(&attr.classes.join(" "), false)),
+                        "\"",
                     )
                 };
                 let body = weavon_html::shared::escape_attribute(code, false);
@@ -383,8 +393,13 @@ impl<'a, 'd> State<'a, 'd> {
                 .collect::<Vec<_>>()
                 .join("\n"),
             Format::Vimdoc => {
-                return literal(format!(">{lang}\n{}", indent_text(code, 4)))
-                    .above(layout::flush(literal("<")));
+                return literal(weavon_data::concat4(
+                    ">",
+                    lang,
+                    "\n",
+                    &(indent_text(code, 4)),
+                ))
+                .above(layout::flush(literal("<")));
             }
             _ => code.into(),
         })
@@ -407,7 +422,7 @@ impl<'a, 'd> State<'a, 'd> {
             let prefix = match self.format {
                 Textile => match ordered {
                     Some(attr) if index == 0 && attr.start > 1 => {
-                        format!("{}{} ", self.list.concat(), attr.start)
+                        weavon_data::wrap_i64(&self.list.concat(), attr.start, " ")
                     }
                     _ => weavon_data::concat2(&(self.list.concat()), " "),
                 },
@@ -578,7 +593,10 @@ impl<'a, 'd> State<'a, 'd> {
                     Format::Muse if index == 0 => row + layout::nest(muse_indent, body),
                     Format::Muse => row.above(layout::hang(
                         muse_indent,
-                        literal(format!("{}:: ", " ".repeat(muse_indent.saturating_sub(3)))),
+                        literal(weavon_data::concat2(
+                            &(" ".repeat(muse_indent.saturating_sub(3))),
+                            ":: ",
+                        )),
                         body,
                     )),
                     Format::T2t => row.above(body),
@@ -616,19 +634,28 @@ impl<'a, 'd> State<'a, 'd> {
             };
             let n = index + 1;
             let entry = match self.format {
-                Format::Textile => literal(format!("fn{n}. ")) + text,
+                Format::Textile => literal(weavon_data::wrap_u64("fn", (n) as u64, ". ")) + text,
                 Format::Muse => {
-                    let marker = format!("[{n}] ");
+                    let marker = weavon_data::wrap_u64("[", (n) as u64, "] ");
                     self.charge_indent(marker.len(), breaks)?;
                     layout::hang(marker.len(), literal(marker), text)
                 }
                 Format::Haddock => {
                     self.charge_indent(4, breaks)?;
-                    layout::hang(4, literal(format!("{n}.  ")), text)
+                    layout::hang(
+                        4,
+                        literal(weavon_data::concat2(&weavon_data::usize_str(n), ".  ")),
+                        text,
+                    )
                 }
                 Format::Vimdoc => {
                     self.charge_generated(self.columns)?;
-                    literal(self.vim_tag("", &format!("footnote{n}"), false)).above(text)
+                    literal(self.vim_tag(
+                        "",
+                        &weavon_data::prefix_u64("footnote", (n) as u64),
+                        false,
+                    ))
+                    .above(text)
                 }
                 _ => text,
             };
@@ -668,7 +695,7 @@ impl<'a, 'd> State<'a, 'd> {
         let mut block = block.clone();
         weavon_ast::walk::walk_inlines_mut(&mut block, |inline| {
             if let Inline::Str(text) = inline {
-                *text = text.replace('’', "'").into();
+                *text = weavon_core::shared::text_owned(text.replace('’', "'"));
             }
         });
         weavon_ast::walk::walk_blocks_mut(&mut block, |block| {
@@ -679,7 +706,7 @@ impl<'a, 'd> State<'a, 'd> {
                 let raw = self.code_block(attr, code).render(None);
                 *block = Block::raw_block(
                     weavon_ast::Format::new("html"),
-                    weavon_data::concat2(&raw, "\n\n").into(),
+                    weavon_core::shared::text_owned(weavon_data::concat2(&raw, "\n\n")),
                 );
             }
         });
@@ -749,7 +776,7 @@ pub(super) fn indent_text(text: &str, width: usize) -> String {
             if line.is_empty() {
                 String::new()
             } else {
-                format!("{prefix}{line}")
+                weavon_data::concat2(&prefix, line)
             }
         })
         .collect::<Vec<_>>()

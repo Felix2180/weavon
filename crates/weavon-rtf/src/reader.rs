@@ -1,9 +1,10 @@
+use crate::CrateResult as Result;
 use weavon_archive::media::sha1_hex;
 use weavon_ast::{
     Attr, Block, Inline, ListAttributes, ListNumberDelim, ListNumberStyle, MetaValue, Pandoc,
     Target,
 };
-use weavon_core::{Context, Error, LogMessage, MediaItem, ReaderOptions, Result, Sources};
+use weavon_core::{Context, Error, LogMessage, MediaItem, ReaderOptions, Sources};
 
 use crate::blocks::{Budget, Flow, ListItem};
 use crate::lexer::{self, CodePage, Token};
@@ -150,7 +151,9 @@ fn words(text: &str) -> Vec<Inline> {
     for (index, character) in text.char_indices() {
         if matches!(character, ' ' | '\t') {
             if start != index {
-                inlines.push(Inline::Str(weavon_ast::Text::new(&text[start..index])));
+                inlines.push(Inline::Str(weavon_core::shared::text_from(
+                    weavon_core::shared::str_range(text, start, index),
+                )));
             }
             if !matches!(inlines.last(), Some(Inline::Space)) {
                 inlines.push(Inline::Space);
@@ -159,7 +162,9 @@ fn words(text: &str) -> Vec<Inline> {
         }
     }
     if start < text.len() {
-        inlines.push(Inline::Str(weavon_ast::Text::new(&text[start..])));
+        inlines.push(Inline::Str(weavon_core::shared::text_from(
+            weavon_core::shared::str_from(text, start),
+        )));
     }
     inlines
 }
@@ -355,7 +360,9 @@ pub(crate) fn read(sources: &Sources, _: &ReaderOptions, context: &mut Context) 
         sum.checked_add(source.text.len() as u64)
     });
     if size.is_none_or(|size| size > context.limits.max_input_size) {
-        return Err(crate::app_err("The RTF input size limit was exceeded."));
+        return Err(crate::BoxError::from(crate::app_err(
+            "The RTF input size limit was exceeded.",
+        )));
     }
     let input = sources.concat();
     let tokens = lexer::tokenize(&input, context.limits.max_nesting_depth)?;
@@ -452,7 +459,7 @@ impl Parser<'_> {
             self.inline(
                 output,
                 state,
-                Inline::code(Attr::default(), text.into()),
+                Inline::code(Attr::default(), weavon_core::shared::text_from(text)),
                 link,
             );
         } else if !text.is_empty() {
@@ -706,7 +713,9 @@ impl Parser<'_> {
                     state.para.table.max(2)
                 };
                 if depth > self.budget.depth {
-                    return Err(crate::app_err("RTF tables are nested too deeply."));
+                    return Err(crate::BoxError::from(crate::app_err(
+                        "RTF tables are nested too deeply.",
+                    )));
                 }
                 output.flow.cell(depth, &mut self.budget)?;
             }
@@ -720,7 +729,9 @@ impl Parser<'_> {
                     state.para.table.max(2)
                 };
                 if depth > self.budget.depth {
-                    return Err(crate::app_err("RTF tables are nested too deeply."));
+                    return Err(crate::BoxError::from(crate::app_err(
+                        "RTF tables are nested too deeply.",
+                    )));
                 }
                 output.flow.row(depth, &mut self.budget)?;
             }
@@ -741,7 +752,9 @@ impl Parser<'_> {
     fn depth(&self, value: i64) -> Result<usize> {
         let depth = usize::try_from(value).unwrap_or_default();
         if depth > self.budget.depth {
-            return Err(crate::app_err("The RTF nesting limit was exceeded."));
+            return Err(crate::BoxError::from(crate::app_err(
+                "The RTF nesting limit was exceeded.",
+            )));
         }
         Ok(depth)
     }
@@ -1031,17 +1044,23 @@ impl Parser<'_> {
         state: State,
         output: &mut Output,
     ) -> Result<()> {
-        let Some(Token::Open(instruction_end)) = tokens[start..end].first().copied() else {
+        let Some(Token::Open(instruction_end)) =
+            tokens.get(start..end).unwrap_or_default().first().copied()
+        else {
             return Ok(());
         };
         let ("fldinst", instruction, true) = destination(tokens, start + 1, instruction_end) else {
             return Ok(());
         };
         let (instruction_tokens, grouped) = match tokens.get(instruction) {
-            Some(Token::Open(close)) if instruction < instruction_end => {
-                (&tokens[instruction + 1..*close], true)
-            }
-            _ => (&tokens[instruction..instruction_end], false),
+            Some(Token::Open(close)) if instruction < instruction_end => (
+                tokens.get(instruction + 1..*close).unwrap_or_default(),
+                true,
+            ),
+            _ => (
+                tokens.get(instruction..instruction_end).unwrap_or_default(),
+                false,
+            ),
         };
         let url = hyperlink(instruction_tokens, grouped);
         let url = url.as_deref();
@@ -1125,22 +1144,24 @@ impl Parser<'_> {
         for (key, value) in [("width", width), ("height", height)] {
             if let Some(value) = value {
                 let inches = value as f64 / 1440.0;
-                attr.attributes
-                    .push((key.into(), format!("{inches:?}in").into()));
+                attr.attributes.push((
+                    weavon_core::shared::text_from(key),
+                    format!("{inches:?}in").into(),
+                ));
             }
         }
-        let path = format!("{}.{ext}", sha1_hex(&media));
+        let path = weavon_data::concat3(&sha1_hex(&media), ".", ext);
         vec_map_set(
             &mut self.media,
             path.clone(),
             MediaItem {
-                mime_type: mime.into(),
+                mime_type: weavon_core::shared::text_from(mime),
                 contents: media,
             },
         );
         Ok(Some(Inline::image(
             attr,
-            vec![Inline::Str("image".into())],
+            vec![Inline::Str(weavon_core::shared::text_from("image"))],
             Target::new(path, ""),
         )))
     }
@@ -1165,7 +1186,7 @@ fn hyperlink(tokens: &[Token<'_>], grouped: bool) -> Option<String> {
             .strip_prefix('l')
             .filter(|mark| mark.starts_with(char::is_whitespace))
     {
-        return Some(format!("#{}", field_target(mark.trim_start())));
+        return Some(weavon_data::concat2("#", field_target(mark.trim_start())));
     }
     Some(field_target(rest).to_owned())
 }
@@ -1180,9 +1201,9 @@ fn field_target(text: &str) -> &str {
 
 fn picture_byte(bytes: &mut Vec<u8>, limit: u64, byte: u8) -> Result<()> {
     if bytes.len() as u64 >= limit {
-        return Err(Error::App(
-            "The RTF picture size limit was exceeded.".into(),
-        ));
+        return Err(crate::BoxError::from(Error::App(
+            weavon_core::shared::text_from("The RTF picture size limit was exceeded."),
+        )));
     }
     bytes.push(byte);
     Ok(())

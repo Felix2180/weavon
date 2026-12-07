@@ -24,7 +24,7 @@ pub(crate) fn write(
     let mut index = 0;
     while let Some(&(blocks, depth)) = render.notes.get(index) {
         index += 1;
-        let label = format!("[^{index}]: ");
+        let label = weavon_data::wrap_u64("[^", (index) as u64, "]: ");
         notes.push(layout::hang(
             4,
             layout::literal(label),
@@ -148,7 +148,7 @@ impl<'a> Render<'a> {
             }
             Block::RawBlock(b) => {
                 let (format, content) = &**b;
-                code_block(content, &format!("={}", format.0))
+                code_block(content, &weavon_data::concat2("=", &format.0))
             }
             Block::Header(b) => {
                 let (level, attr, nodes) = &**b;
@@ -219,7 +219,7 @@ impl<'a> Render<'a> {
                     self.fence = 2;
                     let caption = self.blocks(&caption.long, next)?;
                     let caption = self.div(
-                        &Attr::new("", vec!["caption".into()], vec![]),
+                        &Attr::new("", vec![weavon_core::shared::text_from("caption")], vec![]),
                         caption,
                         saved,
                     );
@@ -256,8 +256,9 @@ impl<'a> Render<'a> {
             return Err(size_error());
         }
         let body = self.inlines(nodes, depth)?;
-        Ok(block_attr(&attr)
-            .above(layout::literal(format!("{} ", "#".repeat(level))) + layout::nowrap(body)))
+        Ok(block_attr(&attr).above(
+            layout::literal(weavon_data::concat2(&"#".repeat(level), " ")) + layout::nowrap(body),
+        ))
     }
 
     fn list(
@@ -276,7 +277,7 @@ impl<'a> Render<'a> {
                 || bullet.to_string(),
                 |attr| number_marker(attr, attr.start.saturating_add(i as i64)),
             );
-            let start = format!("{mark} ");
+            let start = weavon_data::concat2(&mark, " ");
             let contents = self.blocks(item, depth)?;
             rendered.push(layout::hang(start.len(), layout::literal(start), contents));
         }
@@ -370,7 +371,7 @@ impl<'a> Render<'a> {
             }
             Inline::RawInline(b) => {
                 let (format, text) = &**b;
-                code_inline(text) + layout::literal(format!("{{={}}}", format.0))
+                code_inline(text) + layout::literal(weavon_data::concat3("{=", &format.0, "}"))
             }
             Inline::Span(b) => {
                 let (attr, nodes) = &**b;
@@ -387,7 +388,7 @@ impl<'a> Render<'a> {
                 } else if attr.is_empty() {
                     contents
                 } else {
-                    wrapped("[", &format!("]{}", attributes(attr)), contents)
+                    wrapped("[", &weavon_data::concat2("]", &attributes(attr)), contents)
                 }
             }
             Inline::Link(b) => {
@@ -401,7 +402,7 @@ impl<'a> Render<'a> {
             Inline::Note(blocks) => {
                 self.depth(next)?;
                 self.notes.push((blocks, next));
-                layout::literal(format!("[^{}]", self.notes.len()))
+                layout::literal(weavon_data::wrap_u64("[^", (self.notes.len()) as u64, "]"))
             }
         })
     }
@@ -418,7 +419,7 @@ impl<'a> Render<'a> {
         let url = target.url.replace('\\', "\\\\");
         if !image && attr.has_class("uri") && stringify(nodes) == target.url {
             attr.classes.retain(|class| class != "uri");
-            return Ok(layout::literal(format!("<{}>", target.url))
+            return Ok(layout::literal(weavon_data::concat3("<", &target.url, ">"))
                 + link_attributes(&attr, &target.title));
         }
         if !image
@@ -429,19 +430,26 @@ impl<'a> Render<'a> {
                 .is_some_and(|mail| stringify(nodes) == mail)
         {
             attr.classes.retain(|class| class != "email");
-            return Ok(layout::literal(format!("<{}>", &target.url[7..]))
-                + link_attributes(&attr, &target.title));
+            return Ok(layout::literal(weavon_data::concat3(
+                "<",
+                weavon_core::shared::str_from(&target.url, 7),
+                ">",
+            )) + link_attributes(&attr, &target.title));
         }
         let attr = link_attributes(&attr, &target.title);
         let start = if image { "![" } else { "[" };
         let label = self.inlines(nodes, depth)?;
         let tail = if self.options.reference_links {
             let index = self.references.len() + 1;
-            self.references
-                .push(layout::literal(format!("[{index}]: {url}")));
-            format!("][{index}]")
+            self.references.push(layout::literal(weavon_data::concat4(
+                "[",
+                &weavon_data::usize_str(index),
+                "]: ",
+                &url,
+            )));
+            weavon_data::wrap_u64("][", (index) as u64, "]")
         } else {
-            format!("]({url})")
+            weavon_data::concat3("](", &url, ")")
         };
         Ok(layout::literal(start) + label + layout::literal(tail) + attr)
     }
@@ -454,7 +462,10 @@ fn block_attr(attr: &Attr) -> Doc {
 fn link_attributes(attr: &Attr, title: &str) -> Doc {
     let mut parts = attribute_parts(attr);
     if !title.is_empty() {
-        parts.insert(0, format!("title=\"{}\"", escape_attribute(title)));
+        parts.insert(
+            0,
+            weavon_data::concat3("title=\"", &escape_attribute(title), "\""),
+        );
     }
     if parts.is_empty() {
         layout::empty()
@@ -469,20 +480,24 @@ fn attributes(attr: &Attr) -> String {
     if attr.is_empty() {
         String::new()
     } else {
-        format!("{{{}}}", attribute_parts(attr).join(" "))
+        weavon_data::concat3("{", &(attribute_parts(attr).join(" ")), "}")
     }
 }
 
 fn attribute_parts(attr: &Attr) -> Vec<String> {
     let mut parts = Vec::new();
     if !attr.id.is_empty() {
-        parts.push(format!("#{}", attr.id));
+        parts.push(weavon_data::concat2("#", &attr.id));
     }
-    parts.extend(attr.classes.iter().map(|class| format!(".{class}")));
+    parts.extend(
+        attr.classes
+            .iter()
+            .map(|class| weavon_data::concat2(".", class)),
+    );
     parts.extend(
         attr.attributes
             .iter()
-            .map(|(k, v)| format!("{k}=\"{}\"", escape_attribute(v))),
+            .map(|(k, v)| weavon_data::concat4(k, "=\"", &escape_attribute(v), "\"")),
     );
     parts
 }
@@ -502,7 +517,7 @@ fn escape(text: &str, after_markup: bool, trailing_dollar: bool) -> String {
     let mut result = String::new();
     let mut after_bracket = after_markup;
     for (offset, c) in text.char_indices() {
-        let rest = &text[offset + c.len_utf8()..];
+        let rest = weavon_core::shared::str_from(text, offset + c.len_utf8());
         match c {
             '…' => result.push_str("..."),
             '–' => result.push_str("--"),
@@ -552,19 +567,19 @@ fn code_inline(text: &str) -> Doc {
     } else {
         ""
     };
-    layout::literal(format!("{fence}{pad}{text}{pad}{fence}"))
+    layout::literal(weavon_data::concat5(&fence, pad, text, pad, &fence))
 }
 
 fn code_block(text: &str, info: &str) -> Doc {
     let fence = "`".repeat((max_ticks(text) + 1).max(3));
-    layout::literal(format!(
-        "{fence}{info}\n{}{fence}",
-        if text.is_empty() || text.ends_with('\n') {
-            text.into()
-        } else {
-            format!("{text}\n")
-        }
-    ))
+    let trailing = if text.is_empty() || text.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    layout::literal(weavon_data::concat_slices(&[
+        &fence, info, "\n", text, trailing, &fence,
+    ]))
 }
 
 fn number_marker(attr: ListAttributes, number: i64) -> String {
@@ -610,8 +625,8 @@ fn number_marker(attr: ListAttributes, number: i64) -> String {
         _ => number.to_string(),
     };
     match attr.delim {
-        ListNumberDelim::OneParen => format!("{value})"),
-        ListNumberDelim::TwoParens => format!("({value})"),
-        _ => format!("{value}."),
+        ListNumberDelim::OneParen => weavon_data::concat2(&value, ")"),
+        ListNumberDelim::TwoParens => weavon_data::concat3("(", &value, ")"),
+        _ => weavon_data::concat2(&value, "."),
     }
 }

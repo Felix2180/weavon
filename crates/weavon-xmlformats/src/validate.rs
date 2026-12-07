@@ -1,5 +1,5 @@
+use crate::CrateResult as Result;
 use weavon_ast::*;
-use weavon_core::Result;
 
 use crate::{limit_error, table::check_grid};
 
@@ -25,7 +25,10 @@ pub(crate) fn validate(
     let mut table_cells_left = max_cells;
     while let Some((depth, node)) = pending.pop() {
         if depth > max_depth {
-            return Err(limit_error("XML writer nesting depth", max_depth));
+            return Err(crate::BoxError::from(limit_error(
+                "XML writer nesting depth",
+                max_depth,
+            )));
         }
         bytes = bytes.saturating_add(1);
         let child = depth + 1;
@@ -115,17 +118,13 @@ pub(crate) fn validate(
                         bytes = bytes.saturating_add(attr_bytes(&body.attr));
                     }
                     add_caption(&mut pending, child, &table.caption);
-                    let rows = table
-                        .head
-                        .rows
-                        .iter()
-                        .chain(
-                            table
-                                .bodies
-                                .iter()
-                                .flat_map(|body| body.head.iter().chain(&body.body)),
-                        )
-                        .chain(&table.foot.rows);
+                    let mut rows: Vec<&Row> = Vec::new();
+                    rows.extend(&table.head.rows);
+                    for body in &table.bodies {
+                        rows.extend(&body.head);
+                        rows.extend(&body.body);
+                    }
+                    rows.extend(&table.foot.rows);
                     let mut count = 0usize;
                     let mut cols = table.col_specs.len();
                     for row in rows {
@@ -197,7 +196,10 @@ pub(crate) fn validate(
             },
         }
         if bytes > max_input {
-            return Err(limit_error("XML writer input size", max_input));
+            return Err(crate::BoxError::from(limit_error(
+                "XML writer input size",
+                max_input,
+            )));
         }
     }
     Ok(())

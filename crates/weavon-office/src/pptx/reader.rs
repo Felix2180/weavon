@@ -2,12 +2,13 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::CrateResult as Result;
 use weavon_archive::media::{image_size_and_mime, sanitize_media_path};
 use weavon_archive::xml::XmlElement;
 use weavon_ast::{Attr, Block, Cell, ColWidth, Inline, Pandoc, Row, Target};
 use weavon_core::{
-    BinaryReader, Context, MediaItem, OfficeFamily, OfficeShadow, ReaderOptions, Result,
-    SlideShadow, SourcePackage,
+    BinaryReader, Context, MediaItem, OfficeFamily, OfficeShadow, ReaderOptions, SlideShadow,
+    SourcePackage,
 };
 
 use crate::package::{
@@ -26,86 +27,94 @@ impl BinaryReader for PptxReader {
     fn read(
         &self,
         bytes: &[u8],
-        _options: &ReaderOptions,
+        options: &ReaderOptions,
         context: &mut Context,
-    ) -> Result<Pandoc> {
-        let native = context.compat_mode().is_native();
-        let mut package = Package::open(bytes, &context.limits, "PPTX")?;
-        let preserve_shadow = context.preserve_office_shadow();
-        let shadow = if preserve_shadow {
-            context.office_shadow = None;
-            let names: Vec<_> = package
-                .entry_names()
-                .into_iter()
-                .map(str::to_owned)
-                .collect();
-            let mut entries = BTreeMap::new();
-            for name in names {
-                context.check_deadline()?;
-                let bytes = package.read(&name)?;
-                entries.insert(name, bytes);
-            }
-            Some(OfficeShadow::new(
-                OfficeFamily::Pptx,
-                Arc::new(SourcePackage { entries }),
-            ))
-        } else {
-            None
-        };
-        if let Some(shadow) = &shadow {
-            package = Package::from_shadow(&shadow.package, &context.limits);
-        }
-        let root = package.relationships("")?;
-        let part = root
-            .iter()
-            .find(|rel| rel_kind(rel, "officeDocument"))
-            .and_then(|rel| internal_target("", rel))
-            .unwrap_or_else(|| "ppt/presentation.xml".into());
-        let presentation = package.xml(&part)?;
-        let rels = rel_index(package.relationships(&part)?);
-        let mut paths = Vec::new();
-        if let Some(list) = presentation.root.child(P, "sldIdLst") {
-            for slide in list.children_ns(P, "sldId") {
-                let target = rel_attr(slide, "id")
-                    .and_then(|id| rels.get(id))
-                    .and_then(|rel| internal_target(&part, rel))
-                    .ok_or_else(|| package.error("Invalid slide relationship"))?;
-                paths.push(target);
-            }
-        }
-        let slide_numbers: Vec<(String, usize)> = paths
-            .iter()
-            .enumerate()
-            .map(|(index, path)| (path.clone(), index + 1))
-            .collect();
-        let mut reader = SlideReader {
-            package,
-            context,
-            media: Vec::new(),
-            used_cells: 0,
-            groups: true,
-            native,
-            preserve_shadow,
-            slide_numbers: Rc::new(slide_numbers),
-        };
-        let mut blocks = Vec::new();
-        let mut slide_shadows = Vec::new();
-        for (number, path) in paths.iter().enumerate() {
-            let slide = reader.slide(path, number + 1, &mut blocks)?;
-            if let Some(slide) = slide {
-                slide_shadows.push(slide);
-            }
-        }
-        if let Some(mut shadow) = shadow {
-            shadow.slides = slide_shadows;
-            shadow.archive = Some(Arc::from(bytes));
-            context.office_shadow = Some(shadow);
-        }
-        Ok(Pandoc {
-            blocks,
-            ..Pandoc::default()
-        })
+    ) -> weavon_core::Result<Pandoc> {
+        read_pptx_inner(bytes, options, context).map_err(Into::into)
     }
+}
+
+fn read_pptx_inner(
+    bytes: &[u8],
+    _options: &ReaderOptions,
+    context: &mut Context,
+) -> Result<Pandoc> {
+    let native = context.compat_mode().is_native();
+    let mut package = Package::open(bytes, &context.limits, "PPTX")?;
+    let preserve_shadow = context.preserve_office_shadow();
+    let shadow = if preserve_shadow {
+        context.office_shadow = None;
+        let names: Vec<_> = package
+            .entry_names()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let mut entries = BTreeMap::new();
+        for name in names {
+            context.check_deadline()?;
+            let bytes = package.read(&name)?;
+            entries.insert(name, bytes);
+        }
+        Some(OfficeShadow::new(
+            OfficeFamily::Pptx,
+            Arc::new(SourcePackage { entries }),
+        ))
+    } else {
+        None
+    };
+    if let Some(shadow) = &shadow {
+        package = Package::from_shadow(&shadow.package, &context.limits);
+    }
+    let root = package.relationships("")?;
+    let part = root
+        .iter()
+        .find(|rel| rel_kind(rel, "officeDocument"))
+        .and_then(|rel| internal_target("", rel))
+        .unwrap_or_else(|| "ppt/presentation.xml".into());
+    let presentation = package.xml(&part)?;
+    let rels = rel_index(package.relationships(&part)?);
+    let mut paths = Vec::new();
+    if let Some(list) = presentation.root.child(P, "sldIdLst") {
+        for slide in list.children_ns(P, "sldId") {
+            let target = rel_attr(slide, "id")
+                .and_then(|id| rels.get(id))
+                .and_then(|rel| internal_target(&part, rel))
+                .ok_or_else(|| package.error("Invalid slide relationship"))?;
+            paths.push(target);
+        }
+    }
+    let slide_numbers: Vec<(String, usize)> = paths
+        .iter()
+        .enumerate()
+        .map(|(index, path)| (path.clone(), index + 1))
+        .collect();
+    let mut reader = SlideReader {
+        package,
+        context,
+        media: Vec::new(),
+        used_cells: 0,
+        groups: true,
+        native,
+        preserve_shadow,
+        slide_numbers: Rc::new(slide_numbers),
+    };
+    let mut blocks = Vec::new();
+    let mut slide_shadows = Vec::new();
+    for (number, path) in paths.iter().enumerate() {
+        let slide = reader.slide(path, number + 1, &mut blocks)?;
+        if let Some(slide) = slide {
+            slide_shadows.push(slide);
+        }
+    }
+    if let Some(mut shadow) = shadow {
+        shadow.slides = slide_shadows;
+        shadow.archive = Some(Arc::from(bytes));
+        context.office_shadow = Some(shadow);
+    }
+    Ok(Pandoc {
+        blocks,
+        ..Pandoc::default()
+    })
 }
 
 struct SlideReader<'a, 'b> {
@@ -177,18 +186,20 @@ impl SlideReader<'_, '_> {
             .filter(|title| !title.is_empty())
             .unwrap_or_else(|| {
                 if self.native {
-                    vec![Inline::Str(format!("Slide {number}").into())]
+                    vec![Inline::Str(weavon_core::shared::text_owned(
+                        weavon_data::prefix_u64("Slide ", (number) as u64),
+                    ))]
                 } else {
                     vec![
-                        Inline::Str("Slide".into()),
+                        Inline::Str(weavon_core::shared::text_from("Slide")),
                         Inline::Space,
-                        Inline::Str(number.to_string().into()),
+                        Inline::Str(weavon_core::shared::text_owned(number.to_string())),
                     ]
                 }
             });
         let hidden = xml.root.attr_unqualified("show") == Some("0");
         let classes = if hidden {
-            vec!["hidden".into()]
+            vec![weavon_core::shared::text_from("hidden")]
         } else {
             Vec::new()
         };
@@ -196,11 +207,16 @@ impl SlideReader<'_, '_> {
         output.push(Block::header(
             2,
             Attr::new(
-                format!("slide-{number}"),
+                weavon_data::prefix_u64("slide-", (number) as u64),
                 classes,
                 layout_name
                     .into_iter()
-                    .map(|name| ("layout".into(), name.into()))
+                    .map(|name| {
+                        (
+                            weavon_core::shared::text_from("layout"),
+                            weavon_core::shared::text_from(name),
+                        )
+                    })
                     .collect(),
             ),
             title,
@@ -231,7 +247,7 @@ impl SlideReader<'_, '_> {
                 .any(|block| !matches!(block, Block::Para(inlines) if inlines.is_empty()));
             if has_nonempty_notes || self.native {
                 output.push(Block::div(
-                    Attr::new("", vec!["notes".into()], vec![]),
+                    Attr::new("", vec![weavon_core::shared::text_from("notes")], vec![]),
                     content,
                 ));
             }
@@ -243,7 +259,9 @@ impl SlideReader<'_, '_> {
             layout_name: layout_name.map(Into::into),
             layout_path: layout_path.map(Into::into),
             notes_path: notes_path.map(Into::into),
-            content_hash: Some(OfficeShadow::hash_blocks(&output[start..])),
+            content_hash: Some(OfficeShadow::hash_blocks(
+                output.get(start..).unwrap_or_default(),
+            )),
         }))
     }
 
@@ -361,11 +379,18 @@ impl SlideReader<'_, '_> {
             output.insert(
                 position,
                 Block::div(
-                    Attr::new("", vec!["columns".into()], vec![]),
+                    Attr::new("", vec![weavon_core::shared::text_from("columns")], vec![]),
                     columns
                         .into_iter()
                         .map(|blocks| {
-                            Block::div(Attr::new("", vec!["column".into()], vec![]), blocks)
+                            Block::div(
+                                Attr::new(
+                                    "",
+                                    vec![weavon_core::shared::text_from("column")],
+                                    vec![],
+                                ),
+                                blocks,
+                            )
                         })
                         .collect(),
                 ),
@@ -391,14 +416,18 @@ impl SlideReader<'_, '_> {
         } else {
             let contents = self.package.read(&part)?;
             if contents.len() as u64 > self.context.limits.max_resource_size {
-                return Err(self.package.error("Image exceeds the resource limit"));
+                return Err(crate::BoxError::from(
+                    self.package.error("Image exceeds the resource limit"),
+                ));
             }
             let (_, mime) = image_size_and_mime(&contents, Some(&part));
             let name = sanitize_media_path(&part, &contents);
             self.context.media.insert(
                 name.clone(),
                 MediaItem {
-                    mime_type: mime.unwrap_or("application/octet-stream").into(),
+                    mime_type: weavon_core::shared::text_from(
+                        mime.unwrap_or("application/octet-stream"),
+                    ),
                     contents,
                 },
             );
@@ -469,7 +498,7 @@ impl SlideReader<'_, '_> {
                 .children_ns(A, "gridCol")
                 .map(|col| {
                     col.attr_unqualified("w")
-                        .and_then(|w| w.parse::<u32>().ok())
+                        .and_then(weavon_data::parse_u32)
                         .unwrap_or_default()
                 })
                 .collect();
@@ -570,7 +599,7 @@ impl SlideReader<'_, '_> {
                         seen.push(child_id);
                         if let Some((_, val)) = text.iter().find(|&&(k, _)| k == child_id) {
                             items.push(vec![Block::Plain(vec![Inline::Str(
-                                weavon_ast::Text::from(val.clone()),
+                                weavon_core::shared::text_owned(val.clone()),
                             )])]);
                         }
                     }
@@ -580,7 +609,7 @@ impl SlideReader<'_, '_> {
                 }
                 if let Some((_, title)) = text.iter().find(|&&(k, _)| k == id) {
                     blocks.push(Block::Para(vec![Inline::Strong(vec![Inline::Str(
-                        title.clone().into(),
+                        weavon_core::shared::text_owned(title.clone()),
                     )])]));
                 }
                 if !items.is_empty() {
@@ -591,8 +620,14 @@ impl SlideReader<'_, '_> {
         Ok(Some(Block::div(
             Attr::new(
                 "",
-                vec!["smartart".into(), layout.clone().into()],
-                vec![("layout".into(), layout.into())],
+                vec![
+                    weavon_core::shared::text_from("smartart"),
+                    weavon_core::shared::text_owned(layout.clone()),
+                ],
+                vec![(
+                    weavon_core::shared::text_from("layout"),
+                    weavon_core::shared::text_owned(layout),
+                )],
             ),
             blocks,
         )))
@@ -617,7 +652,7 @@ fn body_text(body: &XmlElement) -> String {
 fn cell_span(cell: &XmlElement, name: &str, limit: usize) -> i64 {
     let limit = i64::try_from(limit).unwrap_or(i64::MAX).max(1);
     cell.attr_unqualified(name)
-        .and_then(|value| value.parse::<i64>().ok())
+        .and_then(weavon_data::parse_i64)
         .unwrap_or(1)
         .clamp(1, limit)
 }

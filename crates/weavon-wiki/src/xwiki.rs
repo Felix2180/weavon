@@ -1,5 +1,6 @@
+use crate::CrateResult as Result;
 use weavon_ast::{Pandoc, Text};
-use weavon_core::{Context, Result, WriterOptions};
+use weavon_core::{Context, WriterOptions};
 
 use crate::dialect_writer::{self, Dialect};
 

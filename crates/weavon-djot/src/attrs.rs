@@ -54,8 +54,13 @@ pub(crate) fn block(attr: Attr, block: Block) -> Block {
                 .iter()
                 .position(|(key, _)| key == "data-pos")
                 .unwrap_or(attr.attributes.len());
-            attr.attributes
-                .insert(position, ("wrapper".into(), "1".into()));
+            attr.attributes.insert(
+                position,
+                (
+                    weavon_core::shared::text_from("wrapper"),
+                    weavon_core::shared::text_from("1"),
+                ),
+            );
             block = Block::div(attr, vec![block]);
         }
     }
@@ -89,8 +94,13 @@ pub(crate) fn inline(attr: Attr, mut inline: Inline) -> Inline {
                 .iter()
                 .position(|(key, _)| key == "data-pos")
                 .unwrap_or(attr.attributes.len());
-            attr.attributes
-                .insert(position, ("wrapper".into(), "1".into()));
+            attr.attributes.insert(
+                position,
+                (
+                    weavon_core::shared::text_from("wrapper"),
+                    weavon_core::shared::text_from("1"),
+                ),
+            );
             Inline::span(attr, vec![inline])
         }
     }
@@ -106,16 +116,16 @@ pub(crate) fn parse(mut text: &str) -> Option<(Attr, &str)> {
         }
         if let Some(comment) = text.strip_prefix('%') {
             let end = comment.find(['%', '}'])?;
-            text = if comment.as_bytes()[end] == b'%' {
-                &comment[end + 1..]
+            text = if comment.as_bytes().get(end).copied().unwrap_or(0) == b'%' {
+                weavon_core::shared::str_from(comment, end + 1)
             } else {
-                &comment[end..]
+                weavon_core::shared::str_from(comment, end)
             };
             continue;
         }
         let first = text.as_bytes().first().copied()?;
         if matches!(first, b'#' | b'.') {
-            let body = &text[1..];
+            let body = weavon_core::shared::str_from(text, 1);
             let end = body
                 .find(|c: char| c.is_whitespace() || matches!(c, '}' | '{' | '=' | '"'))
                 .unwrap_or(body.len());
@@ -123,15 +133,17 @@ pub(crate) fn parse(mut text: &str) -> Option<(Attr, &str)> {
                 return None;
             }
             if first == b'#' {
-                attr.id = body[..end].into();
+                attr.id = weavon_core::shared::text_from(body.get(..end).unwrap_or_default());
             } else {
-                attr.classes.push(body[..end].into());
+                attr.classes.push(weavon_core::shared::text_from(
+                    body.get(..end).unwrap_or_default(),
+                ));
             }
-            text = &body[end..];
+            text = body.get(end..).unwrap_or_default();
             continue;
         }
         let end = text.find(|c: char| c.is_whitespace() || matches!(c, '=' | '}' | '{'))?;
-        let key = &text[..end];
+        let key = weavon_core::shared::str_to(text, end);
         if key.is_empty()
             || !key
                 .chars()
@@ -139,7 +151,7 @@ pub(crate) fn parse(mut text: &str) -> Option<(Attr, &str)> {
         {
             return None;
         }
-        let body = text[end..].strip_prefix('=')?;
+        let body = weavon_core::shared::str_from(text, end).strip_prefix('=')?;
         let value;
         if let Some(body) = body.strip_prefix('"') {
             let mut chars = body.char_indices();
@@ -147,7 +159,7 @@ pub(crate) fn parse(mut text: &str) -> Option<(Attr, &str)> {
             loop {
                 let (offset, c) = chars.next()?;
                 if c == '"' {
-                    text = &body[offset + 1..];
+                    text = body.get(offset + 1..).unwrap_or_default();
                     break;
                 }
                 if c == '\\'
@@ -166,9 +178,12 @@ pub(crate) fn parse(mut text: &str) -> Option<(Attr, &str)> {
             if end == 0 {
                 return None;
             }
-            value = body[..end].into();
-            text = &body[end..];
+            value = body.get(..end).unwrap_or_default().into();
+            text = body.get(end..).unwrap_or_default();
         }
-        attr.attributes.push((key.into(), value.into()));
+        attr.attributes.push((
+            weavon_core::shared::text_from(key),
+            weavon_core::shared::text_owned(value),
+        ));
     }
 }

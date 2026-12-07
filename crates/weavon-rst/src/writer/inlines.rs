@@ -1,6 +1,7 @@
+use crate::CrateResult as Result;
 use weavon_ast::{Attr, Inline, MathType, QuoteType, Target};
 use weavon_core::shared::stringify;
-use weavon_core::{Extension, LogMessage, Result, WrapOption};
+use weavon_core::{Extension, LogMessage, WrapOption};
 use weavon_layout::{Doc, blankline, cr, hcat, literal, nest, space, vcat};
 
 use super::{Image, Writer};
@@ -34,11 +35,11 @@ fn escape(text: &str) -> String {
 fn escape_smart(mut text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     while let Some(c) = text.chars().next() {
-        text = &text[c.len_utf8()..];
+        text = weavon_core::shared::str_from(text, c.len_utf8());
         match c {
             '-' | '.' => {
                 let run = text.bytes().take_while(|&next| next == c as u8).count();
-                text = &text[run..];
+                text = weavon_core::shared::str_from(text, run);
                 let len = run + 1;
                 let minimum = if c == '-' { 2 } else { 3 };
                 if len >= minimum {
@@ -203,26 +204,34 @@ impl Writer<'_> {
                     .get("role")
                     .filter(|_| attr.has_class("interpreted-text"))
                 {
-                    literal(format!(":{role}:`{}`", text.replace('`', "\\`")))
+                    literal(crate::concat_slices(&[
+                        ":",
+                        role,
+                        ":`",
+                        &(text.replace('`', "\\`")),
+                        "`",
+                    ]))
                 } else if text.contains('`') {
-                    literal(format!(":literal:`{}`", escape(text)))
+                    literal(crate::concat_slices(&[":literal:`", &escape(text), "`"]))
                 } else {
-                    literal(format!("``{text}``"))
+                    literal(crate::concat_slices(&["``", text, "``"]))
                 }
             }
-            Inline::Math(MathType::InlineMath, s) => literal(format!(":math:`{s}`")),
+            Inline::Math(MathType::InlineMath, s) => {
+                literal(crate::concat_slices(&[":math:`", s, "`"]))
+            }
             Inline::Math(MathType::DisplayMath, s) => {
                 let math = if s.contains('\n') {
                     literal(".. math::").above_blank(nest(3, literal(s)))
                 } else {
-                    literal(format!(".. math:: {s}"))
+                    literal(crate::concat_slices(&[".. math:: ", s]))
                 };
                 blankline() + math + blankline()
             }
             Inline::RawInline(b) if b.0 == "rst" => literal(&b.1),
             Inline::RawInline(b) if b.0 == "tex" || b.0 == "latex" => {
                 self.raw_tex = true;
-                literal(format!(":raw-latex:`{}`", b.1))
+                literal(crate::concat_slices(&[":raw-latex:`", &b.1, "`"]))
             }
             Inline::RawInline(..) => {
                 let text =
@@ -247,7 +256,11 @@ impl Writer<'_> {
                 let number = self.notes.len() + 1;
                 self.check_depth(depth)?;
                 self.notes.push((blocks.clone(), depth));
-                literal(format!(" [{number}]_"))
+                literal(crate::concat_slices(&[
+                    " [",
+                    &crate::usize_str(number),
+                    "]_",
+                ]))
             }
         })
     }
@@ -280,7 +293,7 @@ impl Writer<'_> {
         for (index, inline) in plain.iter().enumerate() {
             if matches!(inline, Inline::Link(..) | Inline::Image(..)) {
                 if start < index {
-                    let run = &plain[start..index];
+                    let run = plain.get(start..index).unwrap_or_default();
                     let first = usize::from(matches!(run.first(), Some(Inline::Space)));
                     let end = run.len() - usize::from(matches!(run.last(), Some(Inline::Space)));
                     if first > 0 {
@@ -289,7 +302,10 @@ impl Writer<'_> {
                     if first < end {
                         docs.push(wrap(
                             mark,
-                            self.inline_sequence(run[first..end].iter().copied(), depth)?,
+                            self.inline_sequence(
+                                run.get(first..end).unwrap_or_default().iter().copied(),
+                                depth,
+                            )?,
                             mark,
                         ));
                     }
@@ -344,12 +360,13 @@ impl Writer<'_> {
         {
             if !self.link_urls.iter().any(|(k, _)| k == plain.as_str()) {
                 self.link_urls.push((plain.into_string(), url.to_string()));
-                self.links
-                    .push(literal(".. _") + text.clone() + literal(format!(": {url}")));
+                self.links.push(
+                    literal(".. _") + text.clone() + literal(crate::concat_slices(&[": ", url])),
+                );
             }
             return Ok(wrap("`", text, "`_"));
         }
-        Ok(wrap("`", text, &format!(" <{url}>`__")))
+        Ok(wrap("`", text, &crate::concat_slices(&[" <", url, ">`__"])))
     }
 
     fn image(&mut self, a: &Attr, label: &[Inline], target: &Target, link: Option<&str>) -> Doc {
@@ -367,10 +384,18 @@ impl Writer<'_> {
                 .is_some_and(|(_, old)| *old != image);
         if generated {
             self.image_number += 1;
-            name = format!("image{}", self.image_number).into();
+            name = weavon_core::shared::text_owned(crate::concat_slices(&[
+                "image",
+                &crate::usize_str(self.image_number),
+            ]));
         }
         if generated || !self.image_ids.iter().any(|(k, _)| k == name.as_str()) {
-            let definition = literal(format!(".. |{name}| image:: {}", target.url));
+            let definition = literal(crate::concat_slices(&[
+                ".. |",
+                &name,
+                "| image:: ",
+                &target.url,
+            ]));
             let options = image_options(a, None, None, link);
             self.images.push(definition.above(vcat(options)));
             if let Some((_, slot)) = self.image_ids.iter_mut().find(|(k, _)| k == name.as_str()) {
@@ -391,16 +416,19 @@ pub(super) fn image_options(
 ) -> Vec<Doc> {
     let mut out = Vec::new();
     if let Some(f) = figure.filter(|a| !a.id.is_empty()) {
-        out.push(literal(format!("   name: {}", f.id)));
+        out.push(literal(crate::concat_slices(&["   name: ", &f.id])));
     }
     if let Some(alt) = alt {
         out.push(literal("   :alt: ") + alt);
     }
     if let Some(f) = figure.filter(|a| !a.classes.is_empty()) {
-        out.push(literal(format!("   :figclass: {}", f.classes.join(" "))));
+        out.push(literal(crate::concat_slices(&[
+            "   :figclass: ",
+            &(f.classes.join(" ")),
+        ])));
     }
     if !a.id.is_empty() {
-        out.push(literal(format!("   :name: {}", a.id)));
+        out.push(literal(crate::concat_slices(&["   :name: ", &a.id])));
     }
     match a.classes.as_slice() {
         [align]
@@ -409,7 +437,10 @@ pub(super) fn image_options(
                 "align-top" | "align-middle" | "align-bottom"
             ) =>
         {
-            out.push(literal(format!("   :align: {}", &align[6..])));
+            out.push(literal(crate::concat_slices(&[
+                "   :align: ",
+                weavon_core::shared::str_from(align, 6),
+            ])));
         }
         [align]
             if matches!(
@@ -417,7 +448,10 @@ pub(super) fn image_options(
                 "align-left" | "align-center" | "align-right"
             ) => {}
         classes if !classes.is_empty() => {
-            out.push(literal(format!("   :class: {}", classes.join(" "))));
+            out.push(literal(crate::concat_slices(&[
+                "   :class: ",
+                &(classes.join(" ")),
+            ])));
         }
         _ => {}
     }
@@ -427,11 +461,11 @@ pub(super) fn image_options(
                 .strip_suffix('%')
                 .and_then(|v| v.parse::<f64>().ok())
                 .map_or_else(|| value.into(), |p| format!("{p:?}%"));
-            out.push(literal(format!("   :{name}: {value}")));
+            out.push(literal(crate::concat_slices(&["   :", name, ": ", &value])));
         }
     }
     if let Some(link) = link {
-        out.push(literal(format!("   :target: {link}")));
+        out.push(literal(crate::concat_slices(&["   :target: ", link])));
     }
     out
 }

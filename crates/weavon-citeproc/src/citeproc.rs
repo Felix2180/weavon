@@ -144,12 +144,18 @@ pub(crate) fn citeproc_until(
     for (citation, inlines) in citations_in.iter().zip(&citations) {
         if inlines.is_empty() {
             let ids: Vec<&str> = citation.items.iter().map(|i| i.id.as_str()).collect();
-            no_form.push(format!("Citation with no printed form: {}", ids.join(",")));
+            no_form.push(weavon_data::concat2(
+                "Citation with no printed form: ",
+                &ids.join(","),
+            ));
         }
     }
     for (id, inlines) in &bibliography {
         if inlines.is_empty() {
-            no_form.push(format!("Bibliography entry with no printed form: {id}"));
+            no_form.push(weavon_data::concat2(
+                "Bibliography entry with no printed form: ",
+                id,
+            ));
         }
     }
     no_form.sort_cold();
@@ -230,15 +236,19 @@ fn evaluate_with_budget(input: Input, budget: eval::EvalBudget) -> Result<Evalua
     let citations = input.citations;
     let mut order: Vec<usize> = vec![usize::MAX; ref_count];
     let mut has_missing_cite = false;
-    for (n, item) in citations.iter().flat_map(|c| &c.items).enumerate() {
-        if let Some(&idx) = engine.index.get(&item.id) {
-            if let Some(slot) = order.get_mut(idx)
-                && *slot == usize::MAX
-            {
-                *slot = n;
+    let mut n = 0usize;
+    for citation in citations {
+        for item in &citation.items {
+            if let Some(&idx) = engine.index.get(&item.id) {
+                if let Some(slot) = order.get_mut(idx)
+                    && *slot == usize::MAX
+                {
+                    *slot = n;
+                }
+            } else {
+                has_missing_cite = true;
             }
-        } else {
-            has_missing_cite = true;
+            n += 1;
         }
     }
     let mut sorted_cite_ids: Vec<String> = engine.refs.iter().map(|r| r.id.clone()).collect();
@@ -385,7 +395,8 @@ fn reference_map(
                     && date.parts.is_empty()
                     && let Some(literal) = &date.literal
                     && let Some((start, end)) = literal.split_once('_')
-                    && let Some(range) = crate::reference::raw_date_edtf(&format!("{start}/{end}"))
+                    && let Some(range) =
+                        crate::reference::raw_date_edtf(&weavon_data::concat3(start, "/", end))
                 {
                     *date = range;
                 }
@@ -501,7 +512,8 @@ impl Engine<'_> {
                 let elements = match self.style.macro_elements(name) {
                     Some(elements) => elements,
                     None => {
-                        self.warnings.push(format!("undefined macro {name}"));
+                        self.warnings
+                            .push(weavon_data::concat2("undefined macro ", name));
                         &[]
                     }
                 };
@@ -547,7 +559,7 @@ impl Engine<'_> {
                 let words = match value {
                     None => None,
                     Some(Val::Text(t)) => Some(sort::normalize_sort_key(&t)),
-                    Some(Val::Num(n)) => Some(vec![format!("{n:09}")]),
+                    Some(Val::Num(n)) => Some(vec![weavon_data::prefix_i64_padded("", n, 9)]),
                     Some(Val::Fancy(x)) => Some(sort::normalize_sort_key(&output::stringify(&x))),
                     Some(Val::Names(names)) => {
                         let demote = self.style.options.demote_non_dropping_particle;
@@ -771,10 +783,10 @@ impl Engine<'_> {
     ) -> Result<Vec<Output>, EvalError> {
         let Some(&n) = self.index.get(&item.id) else {
             self.warnings
-                .push(format!("citation {} not found", item.id));
+                .push(weavon_data::concat3("citation ", &item.id, " not found"));
             return Ok(vec![Output::Literal(output::add_font_weight(
                 crate::types::FontWeight::Bold,
-                output::from_text(&format!("{}?", item.id)),
+                output::from_text(&weavon_data::concat2(&item.id, "?")),
             ))]);
         };
         let Some(reference) = self.refs.get(n) else {
@@ -847,7 +859,7 @@ fn name_sort_order(
     let text = |x: &Option<String>| x.clone().unwrap_or_default();
     let join = |x: &Option<String>, y: &Option<String>| match (x, y) {
         (None, None) => String::new(),
-        _ => format!("{}{}", text(x), text(y)),
+        _ => weavon_data::concat2(&text(x), &text(y)),
     };
     if let Some(literal) = &name.literal {
         return vec![literal.clone()];

@@ -46,21 +46,55 @@ fn table() -> &'static Table {
 impl Table {
     fn load() -> Option<Self> {
         let bytes = weavon_data::inflate_zlib(BLOB).ok()?;
-        let text = String::from_utf8(bytes).ok()?;
-        let mut rows = Vec::new();
-        let mut offset = 0usize;
-        for line in text.split('\n') {
-            if line.is_empty() {
-                offset += 1;
-                continue;
+        let count = usize::from(u16::from_le_bytes(*bytes.first_chunk::<2>()?));
+        let mut pos = 2usize;
+        let mut text = String::new();
+        let mut name_spans = Vec::with_capacity(count);
+        let mut prev_start = 0usize;
+        for _ in 0..count {
+            let lcp = usize::from(*bytes.get(pos)?);
+            pos += 1;
+            let nul = bytes.get(pos..)?.iter().position(|&b| b == 0)?;
+            let suffix = std::str::from_utf8(bytes.get(pos..pos + nul)?).ok()?;
+            pos += nul + 1;
+            let start = text.len();
+            if lcp > 0 {
+                let prefix_end = prev_start + lcp;
+                let prefix = text.get(prev_start..prefix_end)?.to_owned();
+                text.push_str(&prefix);
             }
-            let tab = line.find('\t')?;
-            let name_start = u16::try_from(offset).ok()?;
-            let name_end = u16::try_from(offset + tab).ok()?;
-            let val_start = u16::try_from(offset + tab + 1).ok()?;
-            let val_end = u16::try_from(offset + line.len()).ok()?;
-            rows.push(((name_start, name_end), (val_start, val_end)));
-            offset += line.len() + 1;
+            text.push_str(suffix);
+            let end = text.len();
+            prev_start = start;
+            name_spans.push((u16::try_from(start).ok()?, u16::try_from(end).ok()?));
+        }
+        let cp_lens = bytes.get(pos..pos + count)?;
+        pos += count;
+        let mut rows = Vec::with_capacity(count);
+        let mut prev_cp = 0i64;
+        for (name_span, &cp_len) in name_spans.into_iter().zip(cp_lens) {
+            let val_start = text.len();
+            for _ in 0..cp_len {
+                let mut v = 0u32;
+                let mut shift = 0u32;
+                loop {
+                    let b = *bytes.get(pos)?;
+                    pos += 1;
+                    v |= u32::from(b & 0x7F) << shift;
+                    if b < 128 {
+                        break;
+                    }
+                    shift += 7;
+                }
+                let delta = (i64::from(v) >> 1) ^ -(i64::from(v) & 1);
+                prev_cp += delta;
+                text.push(char::from_u32(u32::try_from(prev_cp).ok()?)?);
+            }
+            let val_end = text.len();
+            rows.push((
+                name_span,
+                (u16::try_from(val_start).ok()?, u16::try_from(val_end).ok()?),
+            ));
         }
         Some(Self { text, rows })
     }

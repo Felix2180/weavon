@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::path::Path;
 
+use crate::CrateResult as Result;
 use weavon_archive::image::{ImageType, image_size, image_type};
 use weavon_archive::media::{
     base64_encode, decode_data_uri, extension_for_mime, image_size_and_mime,
@@ -8,7 +9,7 @@ use weavon_archive::media::{
 use weavon_archive::xml::{self, XmlLimits, XmlOptions};
 use weavon_ast::json::show_double;
 use weavon_ast::{Attr, Inline, MathType, Target};
-use weavon_core::{Context, LogMessage, Result};
+use weavon_core::{Context, LogMessage};
 use weavon_html::shared::{Dimension, Unit, show_fixed};
 use weavon_layout::{Doc, text};
 
@@ -26,42 +27,64 @@ impl Renderer<'_> {
         } else {
             let mut index = self.resources.next_index;
             let path = loop {
-                let path = format!("Formula-{index}");
-                if !self.resources.contains(&format!("{path}/content.xml"))
-                    && !self.resources.contains(&format!("{path}/settings.xml"))
+                let path = weavon_data::prefix_u64("Formula-", (index) as u64);
+                if !self
+                    .resources
+                    .contains(&weavon_data::concat2(&path, "/content.xml"))
+                    && !self
+                        .resources
+                        .contains(&weavon_data::concat2(&path, "/settings.xml"))
                 {
                     break path;
                 }
                 index += 1;
             };
             let content = weavon_data::concat3("<?xml version='1.0' ?>\n", &math, "\n");
-            let settings = format!(
-                "{XML}<office:document-settings xmlns:office=\"{OFFICE}\" xmlns:xlink=\"{XLINK}\" xmlns:config=\"{}\" xmlns:ooo=\"{OOO}\" office:version=\"1.3\">\n  <office:settings><config:config-item-set config:name=\"ooo:configuration-settings\"><config:config-item config:name=\"IsTextMode\" config:type=\"boolean\">{is_inline}</config:config-item></config:config-item-set></office:settings>\n</office:document-settings>",
-                ns::CONFIG
-            );
+            let settings = weavon_data::concat_slices(&[
+                XML,
+                "<office:document-settings xmlns:office=\"",
+                OFFICE,
+                "\" xmlns:xlink=\"",
+                XLINK,
+                "\" xmlns:config=\"",
+                ns::CONFIG,
+                "\" xmlns:ooo=\"",
+                OOO,
+                "\" office:version=\"1.3\">\n  <office:settings><config:config-item-set config:name=\"ooo:configuration-settings\"><config:config-item config:name=\"IsTextMode\" config:type=\"boolean\">",
+                if is_inline { "true" } else { "false" },
+                "</config:config-item></config:config-item-set></office:settings>\n</office:document-settings>",
+            ]);
             self.resources.charge(
                 self.context,
                 content.len().saturating_add(settings.len()),
                 2,
             )?;
             self.resources.add(
-                format!("{path}/content.xml"),
+                weavon_data::concat2(&path, "/content.xml"),
                 "application/xml",
                 content.into_bytes(),
             );
             self.resources.add(
-                format!("{path}/settings.xml"),
+                weavon_data::concat2(&path, "/settings.xml"),
                 "application/xml",
                 settings.into_bytes(),
             );
             self.resources.next_index = index + 2;
-            format!(
-                "<draw:object xlink:href=\"{path}/\" xlink:type=\"simple\" xlink:show=\"embed\" xlink:actuate=\"onLoad\" />"
+            weavon_data::concat3(
+                "<draw:object xlink:href=\"",
+                &path,
+                "/\" xlink:type=\"simple\" xlink:show=\"embed\" xlink:actuate=\"onLoad\" />",
             )
         };
-        Ok(text(format!(
-            "<draw:frame draw:style-name=\"{style}\" text:anchor-type=\"{anchor}\">{object}</draw:frame>"
-        )))
+        Ok(text(weavon_data::concat_slices(&[
+            "<draw:frame draw:style-name=\"",
+            style,
+            "\" text:anchor-type=\"",
+            anchor,
+            "\">",
+            &object,
+            "</draw:frame>",
+        ])))
     }
 
     pub(super) fn href<'a>(&self, url: &'a str) -> Cow<'a, str> {
@@ -154,7 +177,7 @@ impl Renderer<'_> {
                         };
                         self.context.report(LogMessage::CouldNotDetermineImageSize(
                             target.url.clone(),
-                            reason.into(),
+                            weavon_core::shared::text_owned(reason),
                         ));
                         width = width.filter(|raw| Dimension::parse_finite(raw).is_some());
                         height = height.filter(|raw| Dimension::parse_finite(raw).is_some());
@@ -164,17 +187,24 @@ impl Renderer<'_> {
                     if !self.options.link_images && self.format == Format::Fodt {
                         let encoded_size = bytes.len().saturating_add(2) / 3 * 4;
                         self.resources.charge(self.context, encoded_size, 0)?;
-                        embedded = Some(format!(
-                            "<draw:image draw:mime-type=\"{}\"><office:binary-data>{}</office:binary-data></draw:image>",
-                            escaped(&mime),
-                            base64_encode(&bytes)
+                        embedded = Some(weavon_data::concat5(
+                            "<draw:image draw:mime-type=\"",
+                            &escaped(&mime),
+                            "\"><office:binary-data>",
+                            &base64_encode(&bytes),
+                            "</office:binary-data></draw:image>",
                         ));
                     } else if !self.options.link_images {
                         let extension = extension_for_mime(&mime).unwrap_or("bin");
                         loop {
                             let index = self.resources.next_index;
                             self.resources.next_index += 1;
-                            reference = format!("Pictures/{index}.{extension}");
+                            reference = weavon_data::concat4(
+                                "Pictures/",
+                                &weavon_data::usize_str(index),
+                                ".",
+                                extension,
+                            );
                             if !self.resources.contains(&reference) {
                                 break;
                             }
@@ -186,7 +216,10 @@ impl Renderer<'_> {
                 None => {
                     self.context.report(LogMessage::CouldNotFetchResource(
                         target.url.clone(),
-                        format!("PandocResourceNotFound {:?}", target.url).into(),
+                        weavon_core::shared::text_owned(weavon_data::prefix_debug_str(
+                            "PandocResourceNotFound ",
+                            &target.url,
+                        )),
                     ));
                     return Ok(if alt.is_empty() {
                         Doc::default()
@@ -203,9 +236,10 @@ impl Renderer<'_> {
                 "\" xlink:type=\"simple\" xlink:show=\"embed\" xlink:actuate=\"onLoad\" />",
             )
         });
-        let mut attrs = format!(
-            "draw:name=\"img{}\" text:anchor-type=\"as-char\"",
-            self.image_count
+        let mut attrs = weavon_data::wrap_u64(
+            "draw:name=\"img",
+            (self.image_count) as u64,
+            "\" text:anchor-type=\"as-char\"",
         );
         if let Some((rel_width, rel_height)) = relative {
             attrs.push_str(&attribute("style:rel-width", &rel_width));
@@ -243,7 +277,7 @@ impl Length {
     /// inches.
     fn parse(text: &str, dpi: f64) -> Option<Length> {
         let length = match Dimension::parse_finite(text)? {
-            Dimension::Pixel(digits) => Length::Inches(digits.parse::<f64>().ok()? / dpi),
+            Dimension::Pixel(digits) => Length::Inches(weavon_data::parse_f64(&digits)? / dpi),
             Dimension::Length(value, unit) => match unit {
                 Unit::Centimeter => Length::Inches(value * 0.393_700_787_4),
                 Unit::Millimeter => Length::Inches(value * 0.039_370_078_74),
@@ -316,7 +350,7 @@ pub(super) fn text_width(styles: &[u8], context: &Context) -> f64 {
         }
         let start = pending.len();
         pending.extend(element.elements());
-        pending[start..].reverse();
+        pending.get_mut(start..).unwrap_or_default().reverse();
     }
     FALLBACK_TEXT_WIDTH
 }
@@ -573,7 +607,7 @@ fn fetch(context: &mut Context, url: &str) -> Option<(Vec<u8>, Option<weavon_ast
     }
     if url.starts_with("data:") {
         let (mime, bytes) = decode_data_uri(url, max)?;
-        return Some((bytes, Some(weavon_ast::Text::new(&mime))));
+        return Some((bytes, Some(weavon_core::shared::text_from(&mime))));
     }
     if url.starts_with("https://") || url.starts_with("http://") {
         let headers = context.state.request_headers.clone();

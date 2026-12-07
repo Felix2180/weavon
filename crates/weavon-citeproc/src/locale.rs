@@ -42,7 +42,7 @@ pub fn primary_dialect(lang: &Lang) -> Option<Lang> {
 /// The name of the locale file of a tag: the language and the region.
 pub fn locale_code(lang: &Lang) -> String {
     match &lang.region {
-        Some(region) => format!("{}-{region}", lang.language),
+        Some(region) => weavon_data::concat3(&lang.language, "-", region),
         None => lang.language.clone(),
     }
 }

@@ -1,9 +1,10 @@
 mod lists;
 mod tables;
 
+use crate::CrateResult as Result;
 use weavon_ast::{Alignment, Attr, Block, Format as RawFormat, Inline, Meta, MetaValue, Pandoc};
 use weavon_core::shared::{IdentifierSet, auto_identifier, default_abbreviations};
-use weavon_core::{Extension, Limits, ReaderOptions, Result};
+use weavon_core::{Extension, Limits, ReaderOptions};
 
 use crate::inline::{Parser, T2tMacros, attributes, muse_literal_open, t2t_macro};
 use crate::{Format, check_depth, expansion_budget};
@@ -52,7 +53,7 @@ pub(crate) fn read(
                 end += 1;
             }
             let start = body.as_ptr() as usize - input.as_ptr() as usize;
-            let last = lines[end - 1];
+            let last = lines.get(end - 1).copied().unwrap_or("");
             let finish = last.as_ptr() as usize - input.as_ptr() as usize + last.len();
             if let Some(body) = input.get(start..finish) {
                 state.inline.notes.insert(id, body.trim_end());
@@ -111,8 +112,10 @@ impl State<'_> {
                     .strip_prefix("%!")
                     .and_then(|text| text.split_once(':'))
                 {
-                    self.meta
-                        .insert(name.trim(), MetaValue::MetaString(value.trim().into()));
+                    self.meta.insert(
+                        name.trim(),
+                        MetaValue::MetaString(weavon_core::shared::text_from(value.trim())),
+                    );
                 } else if !line.trim().is_empty() && !t2t_comment(line) {
                     break;
                 }
@@ -210,7 +213,13 @@ impl State<'_> {
                         i += 1;
                     }
                     let text = std::iter::once(title.trim())
-                        .chain(lines[start..i].iter().map(|line| line.trim()))
+                        .chain(
+                            lines
+                                .get(start..i)
+                                .unwrap_or_default()
+                                .iter()
+                                .map(|line| line.trim()),
+                        )
                         .collect::<Vec<_>>()
                         .join("\n");
                     self.inline.parse(&text, depth)?
@@ -243,12 +252,15 @@ impl State<'_> {
                     if name == "###" {
                         continue;
                     }
-                    let text = joined(body, &lines[start..i]);
+                    let text = joined(body, lines.get(start..i).unwrap_or_default());
                     let text = text.trim_end_matches('\n');
                     let block = match name {
                         "bc" | "pre" => Block::code_block(
                             Attr::default(),
-                            expand_tabs(text, self.inline.options.tab_stop).into(),
+                            weavon_core::shared::text_owned(expand_tabs(
+                                text,
+                                self.inline.options.tab_stop,
+                            )),
                         ),
                         "bq" => Block::BlockQuote(vec![Block::Para(
                             self.inline.parse(text, depth + 1)?,
@@ -278,12 +290,15 @@ impl State<'_> {
                         ));
                         i = end.unwrap_or(lines.len());
                     } else {
-                        out.push(Block::raw_block(RawFormat::new("html"), "<pre>".into()));
+                        out.push(Block::raw_block(
+                            RawFormat::new("html"),
+                            weavon_core::shared::text_from("<pre>"),
+                        ));
                         i += 1;
                         if !body.trim().is_empty() {
                             let start = i;
                             i = paragraph_end(format, lines, i);
-                            let text = joined(body.trim(), &lines[start..i]);
+                            let text = joined(body.trim(), lines.get(start..i).unwrap_or_default());
                             split_textile_html(self.inline.parse(&text, depth)?, &mut out);
                         }
                     }
@@ -291,7 +306,9 @@ impl State<'_> {
                 }
                 if let Some(body) = line.strip_prefix("<notextile>") {
                     let (text, end) = collect_delimited(lines, i, body, "</notextile>");
-                    out.push(Block::Para(vec![Inline::Str(text.into())]));
+                    out.push(Block::Para(vec![Inline::Str(
+                        weavon_core::shared::text_owned(text),
+                    )]));
                     i = end.unwrap_or(lines.len());
                     continue;
                 }
@@ -300,10 +317,17 @@ impl State<'_> {
                 {
                     out.push(Block::raw_block(
                         RawFormat::new("html"),
-                        line[..=end].into(),
+                        weavon_core::shared::text_from(&line[..=end]),
                     ));
-                    if !line[end + 1..].trim().is_empty() {
-                        split_textile_html(self.inline.parse(&line[end + 1..], depth)?, &mut out);
+                    if !weavon_core::shared::str_from(line, end + 1)
+                        .trim()
+                        .is_empty()
+                    {
+                        split_textile_html(
+                            self.inline
+                                .parse(weavon_core::shared::str_from(line, end + 1), depth)?,
+                            &mut out,
+                        );
                     }
                     i += 1;
                     continue;
@@ -316,9 +340,10 @@ impl State<'_> {
                 let (text, end) = collect_delimited(lines, i, "", close);
                 let text = text.trim_matches('\n');
                 let block = match region {
-                    MuseRegion::Example => {
-                        Block::code_block(Attr::default(), strip_shared_margin(text).into())
-                    }
+                    MuseRegion::Example => Block::code_block(
+                        Attr::default(),
+                        weavon_core::shared::text_owned(strip_shared_margin(text)),
+                    ),
                     MuseRegion::Verse => {
                         let mut verse = Vec::new();
                         for line in text.lines() {
@@ -341,14 +366,16 @@ impl State<'_> {
                 if let Some(end) = end {
                     out.push(Block::code_block(
                         Attr::default(),
-                        strip_shared_margin(text.trim_matches('\n')).into(),
+                        weavon_core::shared::text_owned(strip_shared_margin(
+                            text.trim_matches('\n'),
+                        )),
                     ));
                     i = end;
                     if let Some((_, tail)) = lines[end - 1].split_once("}}}")
                         && !tail.trim().is_empty()
                     {
                         i = paragraph_end(format, lines, i);
-                        let text = joined(tail.trim(), &lines[end..i]);
+                        let text = joined(tail.trim(), lines.get(end..i).unwrap_or_default());
                         out.push(Block::Para(self.inline.parse(&text, depth)?));
                     }
                     continue;
@@ -360,7 +387,7 @@ impl State<'_> {
                 let (text, end) = collect_delimited(lines, i, "", "</literal>");
                 out.push(Block::raw_block(
                     RawFormat::new(raw_format),
-                    text.trim_matches('\n').into(),
+                    weavon_core::shared::text_from(text.trim_matches('\n')),
                 ));
                 i = end.unwrap_or(lines.len());
                 continue;
@@ -385,23 +412,23 @@ impl State<'_> {
             {
                 let start = i;
                 i += 1;
-                let text = if line[3..].trim().is_empty() {
+                let text = if weavon_core::shared::str_from(line, 3).trim().is_empty() {
                     while i < lines.len() && lines[i].trim_end() != fence {
                         i += 1;
                     }
-                    let mut text = lines[start + 1..i].join("\n");
+                    let mut text = lines.get(start + 1..i).unwrap_or_default().join("\n");
                     if !text.is_empty() {
                         text.push('\n');
                     }
                     i = (i + 1).min(lines.len());
                     text
                 } else {
-                    format!("{}\n", line[4..].trim_end())
+                    weavon_data::concat2(weavon_core::shared::str_from(line, 4).trim_end(), "\n")
                 };
                 out.push(if raw {
-                    Block::Para(vec![Inline::Str(text.into())])
+                    Block::Para(vec![Inline::Str(weavon_core::shared::text_owned(text))])
                 } else {
-                    Block::code_block(Attr::default(), text.into())
+                    Block::code_block(Attr::default(), weavon_core::shared::text_owned(text))
                 });
                 continue;
             }
@@ -438,13 +465,23 @@ impl State<'_> {
                         code.push(rest.strip_prefix(' ').unwrap_or(rest));
                         i += 1;
                     }
-                    out.push(Block::code_block(Attr::default(), code.join("\n").into()));
+                    out.push(Block::code_block(
+                        Attr::default(),
+                        weavon_core::shared::text_owned(code.join("\n")),
+                    ));
                     continue;
                 }
                 if let Some(property) = trim.strip_prefix("prop>") {
                     out.push(Block::code_block(
-                        Attr::new("", vec!["property".into(), "haskell".into()], vec![]),
-                        property.trim_start().into(),
+                        Attr::new(
+                            "",
+                            vec![
+                                weavon_core::shared::text_from("property"),
+                                weavon_core::shared::text_from("haskell"),
+                            ],
+                            vec![],
+                        ),
+                        weavon_core::shared::text_from(property.trim_start()),
                     ));
                     i += 1;
                     continue;
@@ -468,7 +505,10 @@ impl State<'_> {
                     out.push(if has_markup {
                         Block::Para(xs)
                     } else {
-                        Block::code_block(Attr::default(), weavon_data::concat2(text, "\n").into())
+                        Block::code_block(
+                            Attr::default(),
+                            weavon_core::shared::text_owned(weavon_data::concat2(text, "\n")),
+                        )
                     });
                     i = end;
                     continue;
@@ -497,7 +537,9 @@ impl State<'_> {
                 && (2..6).contains(&(line.len() - line.trim_start_matches(' ').len()));
             let start = i;
             i = paragraph_end(format, lines, i + 1);
-            let text = lines[start..i]
+            let text = lines
+                .get(start..i)
+                .unwrap_or_default()
                 .iter()
                 .filter(|line| format != Format::T2t || !t2t_comment(line))
                 .map(|line| line.trim())
@@ -605,7 +647,7 @@ fn collect_delimited(
 ) -> (String, Option<usize>) {
     let mut out = String::new();
     for (offset, line) in std::iter::once(first)
-        .chain(lines[start + 1..].iter().copied())
+        .chain(lines.get(start + 1..).unwrap_or_default().iter().copied())
         .enumerate()
     {
         if close == "\n@" && offset > 0 && line.trim() == "@" {
@@ -689,7 +731,10 @@ fn note_definition(format: Format, line: &str) -> Option<(&str, &str)> {
             return (!id.is_empty()
                 && id.bytes().all(|c| c.is_ascii_digit())
                 && body.starts_with(char::is_whitespace))
-            .then_some((&line[..id.len() + 2], body.trim_start()));
+            .then_some((
+                weavon_core::shared::str_to(line, id.len() + 2),
+                body.trim_start(),
+            ));
         }
         _ => return None,
     };
@@ -721,7 +766,7 @@ fn heading(format: Format, line: &str) -> Option<(i64, Attr, &str)> {
             if !(1..=6).contains(&level) {
                 return None;
             }
-            let (attr, rest) = attributes(&rest[1..]);
+            let (attr, rest) = attributes(weavon_core::shared::str_from(rest, 1));
             let text = rest.strip_prefix('.')?;
             text.starts_with(char::is_whitespace)
                 .then_some((i64::from(level), attr, text))
@@ -746,7 +791,10 @@ fn heading(format: Format, line: &str) -> Option<(i64, Attr, &str)> {
                 } else {
                     (line, "")
                 };
-            let body = text.get(count..)?.strip_suffix(&line[..count])?.trim();
+            let body = text
+                .get(count..)?
+                .strip_suffix(weavon_core::shared::str_to(line, count))?
+                .trim();
             if body.is_empty() || body.starts_with(marker) || body.ends_with(marker) {
                 return None;
             }
@@ -755,10 +803,17 @@ fn heading(format: Format, line: &str) -> Option<(i64, Attr, &str)> {
         Format::Muse | Format::Haddock => {
             let marker = if format == Format::Muse { b'*' } else { b'=' };
             let count = line.bytes().take_while(|&c| c == marker).count();
-            if count == 0 || count > 6 || !line[count..].starts_with(char::is_whitespace) {
+            if count == 0
+                || count > 6
+                || !weavon_core::shared::str_from(line, count).starts_with(char::is_whitespace)
+            {
                 return None;
             }
-            Some((count as i64, Attr::default(), &line[count..]))
+            Some((
+                count as i64,
+                Attr::default(),
+                weavon_core::shared::str_from(line, count),
+            ))
         }
         _ => None,
     }
@@ -885,8 +940,15 @@ fn paragraph_ends(format: Format, line: &str) -> bool {
 
 fn classed_code(classes: &[&str], text: &str) -> Inline {
     Inline::code(
-        Attr::new("", classes.iter().map(|s| (*s).into()).collect(), vec![]),
-        text.into(),
+        Attr::new(
+            "",
+            classes
+                .iter()
+                .map(|s| weavon_core::shared::text_from(s))
+                .collect(),
+            vec![],
+        ),
+        weavon_core::shared::text_from(text),
     )
 }
 
@@ -896,7 +958,7 @@ pub(crate) fn is_abbreviation(word: &str, options: &ReaderOptions) -> bool {
 
 fn verse_line(line: &str) -> String {
     let body = line.trim_start_matches(' ');
-    format!("{}{}", "\u{a0}".repeat(line.len() - body.len()), body)
+    weavon_data::concat2(&("\u{a0}".repeat(line.len() - body.len())), body)
 }
 
 fn close_muse_region(outer: &mut Vec<Block>, inner: Vec<Block>, close: &str) {

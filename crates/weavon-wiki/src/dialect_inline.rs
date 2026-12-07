@@ -1,5 +1,5 @@
+use crate::CrateResult as Result;
 use weavon_ast::{Attr, Inline, MathType, QuoteType, Target};
-use weavon_core::Result;
 use weavon_core::shared::stringify;
 
 use crate::depth_error;
@@ -81,8 +81,8 @@ struct Frame<'a> {
 enum Wrapper<'a> {
     Root,
     Style(Mark),
-    Link(Attr, &'a str),
-    Image(Attr, &'a str, bool),
+    Link(Box<Attr>, &'a str),
+    Image(Box<Attr>, &'a str, bool),
 }
 
 struct Pair {
@@ -111,8 +111,8 @@ fn pairs(text: &str, dialect: Dialect, smart: bool) -> Vec<Pair> {
         .collect();
     let mut pairs = Vec::new();
     for (at, ch) in text.char_indices().rev() {
-        let tail = &text[at..];
-        let left = text[..at].chars().next_back();
+        let tail = weavon_core::shared::str_from(text, at);
+        let left = weavon_core::shared::str_to(text, at).chars().next_back();
         let within_word = left.is_some_and(char::is_alphanumeric);
         for (rule, state) in &mut states {
             let Rule(open, close, mark) = *rule;
@@ -145,7 +145,8 @@ fn pairs(text: &str, dialect: Dialect, smart: bool) -> Vec<Pair> {
                 && stop > at + open.len()
                 && tail.starts_with(open)
                 && (open != close
-                    || !tail[open.len()..].starts_with(char::is_whitespace)
+                    || !weavon_core::shared::str_from(tail, open.len())
+                        .starts_with(char::is_whitespace)
                     || matches!(mark, Mark::Math | Mark::Code | Mark::Boxed))
                 && (!matches!(mark, Mark::Quote(_)) || !within_word)
                 && (allows_repeat || !repeated(text, at, open, close, ch, left))
@@ -193,25 +194,26 @@ pub(super) fn pipe_fields(text: &str, dialect: Dialect) -> Vec<&str> {
     let mut fields = Vec::new();
     let mut start = 0;
     let mut at = 0;
-    while let Some(ch) = text[at..].chars().next() {
+    while let Some(ch) = weavon_core::shared::str_from(text, at).chars().next() {
         if let Some((rule, end)) = pairs_at(&mut pending, at).next() {
             at = end + rule.1.len();
         } else {
             if ch == '|' {
-                fields.push(&text[start..at]);
+                fields.push(weavon_core::shared::str_range(text, start, at));
                 start = at + 1;
             }
             at += ch.len_utf8();
         }
     }
-    fields.push(&text[start..]);
+    fields.push(weavon_core::shared::str_from(text, start));
     fields
 }
 
 fn repeated(text: &str, at: usize, token: &str, other: &str, ch: char, left: Option<char>) -> bool {
     token == other
         && token.bytes().all(|b| b as char == ch)
-        && (left == Some(ch) || text[at + token.len()..].starts_with(ch))
+        && (left == Some(ch)
+            || weavon_core::shared::str_from(text, at + token.len()).starts_with(ch))
 }
 
 pub(super) fn parse(
@@ -252,7 +254,7 @@ pub(super) fn parse(
             at = frame.resume;
             continue;
         }
-        let tail = &text[at..frame.end];
+        let tail = weavon_core::shared::str_range(text, at, frame.end);
         if let Some(ch) = tail.chars().next().filter(|ch| ch.is_whitespace()) {
             flush(&mut frame.items, &mut plain, dialect, smart);
             at += ch.len_utf8();
@@ -282,7 +284,7 @@ pub(super) fn parse(
         if dialect == Dialect::TWiki {
             if tail.starts_with("<nop>") || (plain.is_empty() && tail.starts_with('!')) {
                 let marker = if tail.starts_with('<') { 5 } else { 1 };
-                let word = &tail[marker..];
+                let word = weavon_core::shared::str_from(tail, marker);
                 if marker == 5
                     || url_start(word)
                     || words.get(text, at + marker, frame.end).is_some()
@@ -291,7 +293,7 @@ pub(super) fn parse(
                     let end = pairs_at(&mut pending, at).next().map_or_else(
                         || {
                             if at >= nonspace_end {
-                                nonspace_end = text[at..]
+                                nonspace_end = weavon_core::shared::str_from(text, at)
                                     .find(char::is_whitespace)
                                     .map_or(text.len(), |offset| at + offset);
                             }
@@ -322,7 +324,7 @@ pub(super) fn parse(
             if tail.starts_with("TODO:") {
                 frame.items.push(Inline::span(
                     class("todo"),
-                    vec![Inline::Str("TODO:".into())],
+                    vec![Inline::Str(weavon_core::shared::text_from("TODO:"))],
                 ));
                 at += 5;
                 continue;
@@ -341,21 +343,25 @@ pub(super) fn parse(
         {
             let Rule(open, close, mark) = *rule;
             let start = at + open.len();
-            let content = &text[start..end];
+            let content = weavon_core::shared::str_range(text, start, end);
             // TWiki allows nested HTML style tags to share a closing tag.
             let resume = (end + close.len()).min(frame.end);
             let nested = match mark {
                 Mark::Link => link_parts(dialect, content).and_then(|(attr, target, label)| {
-                    label.map(|label| (Wrapper::Link(attr, target), label))
+                    label.map(|label| (Wrapper::Link(Box::new(attr), target), label))
                 }),
                 Mark::Image if dialect == Dialect::Vim => {
                     let mut parts = content.splitn(4, '|');
                     let target = parts.next().unwrap_or("");
                     let label = parts.next();
                     let implicit_label = label.is_none();
-                    let label = label.unwrap_or(&content[content.len()..]);
+                    let label =
+                        label.unwrap_or(weavon_core::shared::str_from(content, content.len()));
                     let attr = parts.next().map(vim_image_attrs).unwrap_or_default();
-                    Some((Wrapper::Image(attr, target, implicit_label), label))
+                    Some((
+                        Wrapper::Image(Box::new(attr), target, implicit_label),
+                        label,
+                    ))
                 }
                 Mark::Strong
                 | Mark::Emph
@@ -370,7 +376,7 @@ pub(super) fn parse(
             if let Some((wrapper, label)) = nested {
                 flush(&mut frame.items, &mut plain, dialect, smart);
                 if frames.len() > limit {
-                    return Err(depth_error());
+                    return Err(crate::BoxError::from(depth_error()));
                 }
                 at = label.as_ptr() as usize - text.as_ptr() as usize;
                 frames.push(Frame {
@@ -390,7 +396,7 @@ pub(super) fn parse(
                     } else {
                         (Attr::default(), content)
                     };
-                    let code = Inline::code(attr, code.into());
+                    let code = Inline::code(attr, weavon_core::shared::text_from(code));
                     Some(if open == "==" {
                         Inline::Strong(vec![code])
                     } else {
@@ -404,11 +410,19 @@ pub(super) fn parse(
                         } else {
                             target.to_owned()
                         };
-                        link(attr, vec![Inline::Str(target.into())], &url, "")
+                        link(
+                            attr,
+                            vec![Inline::Str(weavon_core::shared::text_from(target))],
+                            &url,
+                            "",
+                        )
                     })
                 }),
-                Mark::Math => Some(Inline::Math(MathType::InlineMath, content.into())),
-                Mark::Literal => Some(Inline::Str(content.into())),
+                Mark::Math => Some(Inline::Math(
+                    MathType::InlineMath,
+                    weavon_core::shared::text_from(content),
+                )),
+                Mark::Literal => Some(Inline::Str(weavon_core::shared::text_from(content))),
                 Mark::Boxed => {
                     let prefix = " NOT SUPPORTED: ^ (boxed) BEGIN: ";
                     let suffix = " :END ";
@@ -416,7 +430,7 @@ pub(super) fn parse(
                         .checked_sub((prefix.len() + suffix.len()) as u64)
                         .ok_or_else(|| crate::parse_err("Wiki inline output limit exceeded"))?;
                     plain.push_str(prefix);
-                    plain.push_str(&text[at..resume]);
+                    plain.push_str(weavon_core::shared::str_range(text, at, resume));
                     plain.push_str(suffix);
                     at = resume;
                     continue;
@@ -427,7 +441,7 @@ pub(super) fn parse(
                         let label = attr.get("alt").unwrap_or(src);
                         Inline::image(
                             attr.clone(),
-                            vec![Inline::Str(label.into())],
+                            vec![Inline::Str(weavon_core::shared::text_from(label))],
                             Target::new(src, src),
                         )
                     })
@@ -464,9 +478,12 @@ pub(super) fn parse(
                 None
             };
             if let Some((word, attr, target)) = auto_link {
-                frame
-                    .items
-                    .push(link(attr, vec![Inline::Str(word.into())], &target, ""));
+                frame.items.push(link(
+                    attr,
+                    vec![Inline::Str(weavon_core::shared::text_from(word))],
+                    &target,
+                    "",
+                ));
                 at += word.len();
                 continue;
             }
@@ -545,7 +562,7 @@ fn finish(
             } else {
                 target.to_owned()
             };
-            link(attr, items, &target, "")
+            link(*attr, items, &target, "")
         }
         Wrapper::Image(attr, target, implicit_label) => {
             let items = if implicit_label {
@@ -553,7 +570,7 @@ fn finish(
             } else {
                 items
             };
-            Inline::image(attr, items, Target::new(vim_target(target), ""))
+            Inline::image(*attr, items, Target::new(vim_target(target), ""))
         }
         Wrapper::Root => return Ok(()),
     };
@@ -598,7 +615,7 @@ fn vim_target(text: &str) -> String {
 
 pub(super) fn class(value: &str) -> Attr {
     Attr {
-        classes: vec![value.into()],
+        classes: vec![weavon_core::shared::text_from(value)],
         ..Attr::default()
     }
 }
@@ -614,11 +631,14 @@ fn vim_image_attrs(text: &str) -> Attr {
         };
         match key {
             "class" if attr.classes.is_empty() && !value.is_empty() => {
-                attr.classes.push(value.into());
+                attr.classes.push(weavon_core::shared::text_from(value));
             }
-            "id" if attr.id.is_empty() => attr.id = value.into(),
+            "id" if attr.id.is_empty() => attr.id = weavon_core::shared::text_from(value),
             "class" | "id" => {}
-            _ => attr.attributes.push((key.into(), value.into())),
+            _ => attr.attributes.push((
+                weavon_core::shared::text_from(key),
+                weavon_core::shared::text_from(value),
+            )),
         }
     }
     attr
@@ -636,35 +656,49 @@ impl AutoWords {
     fn get<'a>(&mut self, text: &'a str, at: usize, limit: usize) -> Option<(&'a str, bool)> {
         let word_char =
             |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '@' | '.' | '+' | '-');
-        if !text[at..limit].starts_with(word_char) {
+        if !weavon_core::shared::str_range(text, at, limit).starts_with(word_char) {
             return None;
         }
         if at >= self.end {
             self.end = at
-                + text[at..]
+                + weavon_core::shared::str_from(text, at)
                     .find(|ch| !word_char(ch))
                     .unwrap_or(text.len() - at);
         }
         let end = self.end.min(limit);
         if self.address.is_none_or(|address| address < at) {
-            self.address = Some(text[at..].find('@').map_or(usize::MAX, |i| at + i));
+            self.address = Some(
+                weavon_core::shared::str_from(text, at)
+                    .find('@')
+                    .map_or(usize::MAX, |i| at + i),
+            );
         }
         if let Some(address) = self
             .address
             .filter(|&address| at < address && address < end)
         {
             if self.dot_end.is_none_or(|dot| dot <= address) {
-                self.dot_end = Some(text[address + 1..].find('.').map_or(usize::MAX, |i| {
-                    let dot = address + 1 + i;
-                    dot + text[dot..].bytes().take_while(|&b| b == b'.').count()
-                }));
+                self.dot_end = Some(
+                    weavon_core::shared::str_from(text, address + 1)
+                        .find('.')
+                        .map_or(usize::MAX, |i| {
+                            let dot = address + 1 + i;
+                            dot + weavon_core::shared::str_from(text, dot)
+                                .bytes()
+                                .take_while(|&b| b == b'.')
+                                .count()
+                        }),
+                );
             }
             if self.dot_end.is_some_and(|dot| dot < end) {
-                return Some((text[at..end].trim_end_matches('.'), true));
+                return Some((
+                    weavon_core::shared::str_range(text, at, end).trim_end_matches('.'),
+                    true,
+                ));
             }
         }
 
-        let word = &text[at..end];
+        let word = weavon_core::shared::str_range(text, at, end);
         let mut chars = word.chars();
         if !chars.next().is_some_and(char::is_uppercase)
             || !chars
@@ -677,8 +711,11 @@ impl AutoWords {
         let mut uppercase = false;
         for (offset, ch) in word.char_indices().skip(1) {
             if !ch.is_alphanumeric() {
-                return (uppercase && word[offset..].bytes().all(|b| b == b'.'))
-                    .then_some((&word[..offset], false));
+                return (uppercase
+                    && weavon_core::shared::str_from(word, offset)
+                        .bytes()
+                        .all(|b| b == b'.'))
+                .then_some((weavon_core::shared::str_to(word, offset), false));
             }
             uppercase |= ch.is_uppercase();
         }
@@ -690,7 +727,7 @@ fn url_word(text: &str) -> &str {
     let end = text
         .find(|ch: char| ch.is_whitespace() || "<>[]{}|".contains(ch))
         .unwrap_or(text.len());
-    text[..end].trim_end_matches(['.', ',', ';', ':', '!', '?', ')'])
+    weavon_core::shared::str_to(text, end).trim_end_matches(['.', ',', ';', ':', '!', '?', ')'])
 }
 
 fn tag_inlines(text: &str, tag_at_end: bool) -> Option<(usize, Vec<Inline>)> {
@@ -713,21 +750,21 @@ fn tag_inlines(text: &str, tag_at_end: bool) -> Option<(usize, Vec<Inline>)> {
         }
         items.push(Inline::span(
             Attr {
-                id: weavon_data::concat2("-", tag).into(),
+                id: weavon_core::shared::text_owned(weavon_data::concat2("-", tag)),
                 ..Attr::default()
             },
             vec![Inline::Str(Default::default())],
         ));
         items.push(Inline::span(
             Attr {
-                id: tag.into(),
+                id: weavon_core::shared::text_from(tag),
                 ..class("tag")
             },
-            vec![Inline::Str(tag.into())],
+            vec![Inline::Str(weavon_core::shared::text_from(tag))],
         ));
         at += part.len();
     }
-    let rest = &text[at..];
+    let rest = weavon_core::shared::str_from(text, at);
     (at > 1 && (rest.starts_with(char::is_whitespace) || rest.is_empty() && tag_at_end))
         .then_some((at, items))
 }
@@ -746,12 +783,12 @@ impl MacroIndex {
             ..Self::default()
         };
         for (at, _) in text.match_indices('%') {
-            let tail = &text[at..];
+            let tail = weavon_core::shared::str_from(text, at);
             let end = macro_name_end(tail);
             if end == 1 {
                 continue;
             }
-            let rest = &tail[end..];
+            let rest = weavon_core::shared::str_from(tail, end);
             if rest.starts_with('{') {
                 index.opens.push(at);
             } else if simple_macro_end(rest) {
@@ -785,22 +822,26 @@ impl MacroIndex {
     }
 
     fn parse(&self, text: &str, at: usize, limit: usize) -> Option<(usize, Inline)> {
-        let tail = &text[at..limit];
+        let tail = weavon_core::shared::str_range(text, at, limit);
         let end = macro_name_end(tail);
         if end == 1 {
             return None;
         }
-        let rest = &tail[end..];
-        let body = if rest.starts_with('%') && simple_macro_end(&text[at + end..]) {
+        let rest = weavon_core::shared::str_from(tail, end);
+        let body = if rest.starts_with('%')
+            && simple_macro_end(weavon_core::shared::str_from(text, at + end))
+        {
             None
         } else {
             rest.strip_prefix('{')?;
             let close = self.next_close(at + end + 1)? - at;
             tail.get(close..close + 2)?;
-            Some((close, &tail[end + 1..close]))
+            Some((close, weavon_core::shared::str_range(tail, end + 1, close)))
         };
         let mut attr = class("twiki-macro");
-        attr.classes.push(tail[1..end].into());
+        attr.classes.push(weavon_core::shared::text_from(
+            weavon_core::shared::str_range(tail, 1, end),
+        ));
         let (len, content) = match body {
             Some((close, body)) => (
                 close + 2,
@@ -820,7 +861,7 @@ fn simple_macro_end(rest: &str) -> bool {
 }
 
 fn macro_name_end(tail: &str) -> usize {
-    1 + tail[1..]
+    1 + weavon_core::shared::str_from(tail, 1)
         .bytes()
         .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == b'_')
         .count()
@@ -840,7 +881,7 @@ fn macro_args(mut body: &str, attr: &mut Attr) -> String {
             .bytes()
             .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
             .count();
-        let Some(value) = body[end..].strip_prefix('=') else {
+        let Some(value) = body.get(end..).unwrap_or_default().strip_prefix('=') else {
             break;
         };
         if end == 0 {
@@ -855,7 +896,10 @@ fn macro_args(mut body: &str, attr: &mut Attr) -> String {
             let end = value.find(char::is_whitespace).unwrap_or(value.len());
             value.split_at(end)
         };
-        attr.attributes.push((body[..end].into(), value.into()));
+        attr.attributes.push((
+            weavon_core::shared::text_from(body.get(..end).unwrap_or_default()),
+            weavon_core::shared::text_from(value),
+        ));
         body = rest.trim_start();
     }
     content.push_str(body);

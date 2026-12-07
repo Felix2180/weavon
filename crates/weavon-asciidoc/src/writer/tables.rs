@@ -71,7 +71,7 @@ impl Renderer<'_> {
             .map(|(column, percent)| {
                 let align = alignment(column.align);
                 match percent {
-                    Some(percent) => format!("{align}{percent}%"),
+                    Some(percent) => weavon_data::wrap_i64(align, percent, "%"),
                     None => align.to_owned(),
                 }
             })
@@ -93,7 +93,7 @@ impl Renderer<'_> {
             attributes.push_str(&weavon_data::concat3("options=\"", options, "\","));
         }
         let marker = if level == 0 { '|' } else { '!' };
-        let fence = format!("{marker}===");
+        let fence = weavon_data::concat2((marker).encode_utf8(&mut [0; 4]), "===");
         let mut output = vec![
             self.caption(&table.caption, level),
             literal(weavon_data::concat3("[", &attributes, "]")),
@@ -199,7 +199,7 @@ impl Renderer<'_> {
                 prefix.push_str(&cols.to_string());
             }
             if rows > 1 {
-                prefix.push_str(&format!(".{rows}"));
+                prefix.push_str(&weavon_data::prefix_u64(".", (rows) as u64));
             }
             if cols > 1 || rows > 1 {
                 prefix.push('+');

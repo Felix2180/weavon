@@ -2,9 +2,9 @@ mod drawing;
 mod highlight;
 mod properties;
 
-use std::fmt::Write;
 use weavon_ast::SortCold as _;
 
+use crate::CrateResult as Result;
 use weavon_archive::media::{decode_data_uri, extension_for_mime, image_size_and_mime, sha1_hex};
 use weavon_archive::xml::escape_xml_attr;
 use weavon_archive::zip::ArchiveWriter;
@@ -12,7 +12,7 @@ use weavon_ast::{Attr, Block, Inline, MetaValue, Pandoc};
 use weavon_core::shared::sections::{prepare_slides, slide_level};
 use weavon_core::shared::stringify_meta;
 use weavon_core::{
-    BinaryWriter, Context, Error, OfficeFamily, OfficeShadow, Result, SlideShadow, SourcePackage,
+    BinaryWriter, Context, Error, OfficeFamily, OfficeShadow, SlideShadow, SourcePackage,
     WriterOptions,
 };
 
@@ -44,190 +44,211 @@ impl BinaryWriter for PptxWriter {
         doc: &Pandoc,
         options: &WriterOptions,
         context: &mut Context,
-    ) -> Result<Vec<u8>> {
-        let depth = context.limits.max_nesting_depth;
-        let level = options
-            .slide_level
-            .unwrap_or_else(|| slide_level(&doc.blocks));
-        if !(0..=6).contains(&level) {
-            return Err(Error::Option("Slide level must be between 0 and 6".into()));
-        }
-        let mut slides = plan(&doc.blocks, level, depth)?;
-        let metadata = slide_metadata(doc);
-        if metadata.iter().any(|value| !value.is_empty()) {
-            let mut title = Slide {
-                layout: Layout::Title,
-                ..Slide::default()
-            };
-            if let Some(first) = slides.first_mut()
-                && first.attr.is_none()
-            {
-                let lead = first
-                    .body
-                    .iter()
-                    .take_while(|block| is_notes(block))
-                    .count();
-                title.body = first.body.drain(..lead).collect();
-                if first.body.is_empty() {
-                    slides.remove(0);
-                }
-            }
-            slides.insert(0, title);
-        }
-        let toc = options.table_of_contents;
-        if toc {
-            let position = usize::from(matches!(
-                slides.first().map(|slide| slide.layout),
-                Some(Layout::Title)
-            ));
-            slides.insert(
-                position,
-                Slide {
-                    layout: Layout::Content,
-                    toc,
-                    ..Slide::default()
-                },
-            );
-        }
-        if slides.len() > context.limits.max_archive_entries {
-            return Err(crate::app_err("PPTX exceeds the archive entry limit"));
-        }
-        if let Some(shadow) = source_shadow(options, context)
-            && !toc
-            && metadata.iter().all(String::is_empty)
-            && slides.len() == shadow.slides.len()
-            && slides
-                .iter()
-                .zip(&shadow.slides)
-                .enumerate()
-                .all(|(index, (slide, origin))| {
-                    slide.source_index() == Some(index) && slide.unchanged(origin)
-                })
-        {
-            if let Some(bytes) = &shadow.archive {
-                context.check_deadline()?;
-                if shadow.package.entries.len() > context.limits.max_archive_entries {
-                    return Err(crate::app_err("PPTX exceeds the archive entry limit"));
-                }
-                let limit = output_limit(context);
-                if bytes.len() as u64 > limit
-                    || shadow
-                        .package
-                        .entries
-                        .values()
-                        .map(|part| part.len() as u64)
-                        .sum::<u64>()
-                        > limit
-                {
-                    return Err(crate::app_err("PPTX exceeds the output limit"));
-                }
-                return Ok(bytes.to_vec());
-            }
-            let package = std::sync::Arc::clone(&shadow.package);
-            let stamp = timestamp(context);
-            let entries: Vec<(&str, &[u8])> = package
-                .entries
-                .iter()
-                .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
-                .collect();
-            return write_entries(&entries, stamp, context);
-        }
-        let headings = index_headings(&slides, depth)?;
-        let mut reference = Reference::load(options, context)?;
-        let shadow = source_shadow(options, context).map(|shadow| {
-            (
-                std::sync::Arc::clone(&shadow.package),
-                shadow.slides.clone(),
-            )
-        });
-        let mut paths = slide_paths(&reference, slides.len() + 1).into_iter();
-        let mut assigned: Vec<&str> = Vec::new();
-        let mut slide_paths: Vec<_> = slides
-            .iter()
-            .map(|slide| {
-                slide
-                    .source_index()
-                    .and_then(|index| reference.source_slides.get(index))
-                    .filter(|path| {
-                        let s = path.as_str();
-                        if assigned.contains(&s) {
-                            false
-                        } else {
-                            assigned.push(s);
-                            true
-                        }
-                    })
-                    .cloned()
-                    .or_else(|| paths.next())
-                    .unwrap_or_default()
-            })
-            .collect();
-        slide_paths.extend(paths.next());
-        let stamp = timestamp(context);
-        let mut state = DocumentState {
-            context,
-            options,
-            slide_paths,
-            heading_slides: headings
-                .iter()
-                .map(|(id, _, _, number)| (*id, *number))
-                .filter(|(id, _)| !id.is_empty())
-                .collect(),
-            media_sources: Vec::new(),
-            media_hashes: Vec::new(),
-            endnotes: Vec::new(),
-            highlight: None,
-            table_cells: 0,
-            assembly_bytes: 0,
-            endnote_slide: slides.len(),
-        };
-        // Draw the contents slide after the other slides have collected the endnotes.
-        let order = slides
-            .iter()
-            .enumerate()
-            .filter(|(_, slide)| !slide.toc)
-            .chain(slides.iter().enumerate().filter(|(_, slide)| slide.toc));
-        for (index, slide) in order {
-            reference.select_layout(slide.attr.and_then(|attr| attr.get("layout")));
-            if let Some((package, origins)) = &shadow
-                && let Some(origin_index) = slide.source_index()
-                && let Some(origin) = origins.get(origin_index)
-                && reference.source_slides.get(origin_index) == state.slide_paths.get(index)
-                && slide.unchanged(origin)
-            {
-                replay_slide(
-                    package,
-                    &mut reference,
-                    &state.slide_paths[index],
-                    &state.context.limits,
-                )?;
-                continue;
-            }
-            let output = drawing::draw_slide(
-                &mut state,
-                &mut reference,
-                slide,
-                index,
-                &metadata,
-                &headings,
-            )?;
-            write_slide(&state, &mut reference, index, output);
-        }
-        let mut count = slides.len();
-        if !state.endnotes.is_empty() {
-            reference.select_layout(None);
-            let output = drawing::draw_endnotes(&mut state, &mut reference)?;
-            write_slide(&state, &mut reference, count, output);
-            count += 1;
-        }
-        finish(
-            reference,
-            &state.slide_paths[..count],
-            doc,
-            stamp,
-            state.context,
-        )
+    ) -> weavon_core::Result<Vec<u8>> {
+        write_inner(doc, options, context).map_err(Into::into)
     }
+}
+
+fn write_inner(doc: &Pandoc, options: &WriterOptions, context: &mut Context) -> Result<Vec<u8>> {
+    let depth = context.limits.max_nesting_depth;
+    let level = options
+        .slide_level
+        .unwrap_or_else(|| slide_level(&doc.blocks));
+    if !(0..=6).contains(&level) {
+        return Err(crate::BoxError::from(Error::Option(
+            weavon_core::shared::text_from("Slide level must be between 0 and 6"),
+        )));
+    }
+    let mut slides = plan(&doc.blocks, level, depth)?;
+    let metadata = slide_metadata(doc);
+    if metadata.iter().any(|value| !value.is_empty()) {
+        let mut title = Slide {
+            layout: Layout::Title,
+            ..Slide::default()
+        };
+        if let Some(first) = slides.first_mut()
+            && first.attr.is_none()
+        {
+            let lead = first
+                .body
+                .iter()
+                .take_while(|block| is_notes(block))
+                .count();
+            title.body = first.body.drain(..lead).collect();
+            if first.body.is_empty() {
+                slides.remove(0);
+            }
+        }
+        slides.insert(0, title);
+    }
+    let toc = options.table_of_contents;
+    if toc {
+        let position = usize::from(matches!(
+            slides.first().map(|slide| slide.layout),
+            Some(Layout::Title)
+        ));
+        slides.insert(
+            position,
+            Slide {
+                layout: Layout::Content,
+                toc,
+                ..Slide::default()
+            },
+        );
+    }
+    if slides.len() > context.limits.max_archive_entries {
+        return Err(crate::BoxError::from(crate::app_err(
+            "PPTX exceeds the archive entry limit",
+        )));
+    }
+    if let Some(shadow) = source_shadow(options, context)
+        && !toc
+        && metadata.iter().all(String::is_empty)
+        && slides.len() == shadow.slides.len()
+        && slides
+            .iter()
+            .zip(&shadow.slides)
+            .enumerate()
+            .all(|(index, (slide, origin))| {
+                slide.source_index() == Some(index) && slide.unchanged(origin)
+            })
+    {
+        if let Some(bytes) = &shadow.archive {
+            context.check_deadline()?;
+            if shadow.package.entries.len() > context.limits.max_archive_entries {
+                return Err(crate::BoxError::from(crate::app_err(
+                    "PPTX exceeds the archive entry limit",
+                )));
+            }
+            let limit = output_limit(context);
+            if bytes.len() as u64 > limit
+                || shadow
+                    .package
+                    .entries
+                    .values()
+                    .map(|part| part.len() as u64)
+                    .sum::<u64>()
+                    > limit
+            {
+                return Err(crate::BoxError::from(crate::app_err(
+                    "PPTX exceeds the output limit",
+                )));
+            }
+            return Ok(bytes.to_vec());
+        }
+        let package = std::sync::Arc::clone(&shadow.package);
+        let stamp = timestamp(context);
+        let entries: Vec<(&str, &[u8])> = package
+            .entries
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+            .collect();
+        return write_entries(&entries, stamp, context);
+    }
+    let headings = index_headings(&slides, depth)?;
+    let mut reference = Reference::load(options, context)?;
+    let shadow = source_shadow(options, context).map(|shadow| {
+        (
+            std::sync::Arc::clone(&shadow.package),
+            shadow.slides.clone(),
+        )
+    });
+    let mut paths = slide_paths(&reference, slides.len() + 1).into_iter();
+    let mut assigned: Vec<&str> = Vec::new();
+    let mut slide_paths: Vec<_> = slides
+        .iter()
+        .map(|slide| {
+            slide
+                .source_index()
+                .and_then(|index| reference.source_slides.get(index))
+                .filter(|path| {
+                    let s = path.as_str();
+                    if assigned.contains(&s) {
+                        false
+                    } else {
+                        assigned.push(s);
+                        true
+                    }
+                })
+                .cloned()
+                .or_else(|| paths.next())
+                .unwrap_or_default()
+        })
+        .collect();
+    slide_paths.extend(paths.next());
+    let stamp = timestamp(context);
+    let mut state = DocumentState {
+        context,
+        options,
+        slide_paths,
+        heading_slides: headings
+            .iter()
+            .map(|(id, _, _, number)| (*id, *number))
+            .filter(|(id, _)| !id.is_empty())
+            .collect(),
+        media_sources: Vec::new(),
+        media_hashes: Vec::new(),
+        endnotes: Vec::new(),
+        highlight: None,
+        table_cells: 0,
+        assembly_bytes: 0,
+        endnote_slide: slides.len(),
+    };
+    // Draw the contents slide after the other slides have collected the endnotes.
+    let mut order: Vec<usize> = Vec::with_capacity(slides.len());
+    for (index, slide) in slides.iter().enumerate() {
+        if !slide.toc {
+            order.push(index);
+        }
+    }
+    for (index, slide) in slides.iter().enumerate() {
+        if slide.toc {
+            order.push(index);
+        }
+    }
+    for index in order {
+        let Some(slide) = slides.get(index) else {
+            continue;
+        };
+        reference.select_layout(slide.attr.and_then(|attr| attr.get("layout")));
+        if let Some((package, origins)) = &shadow
+            && let Some(origin_index) = slide.source_index()
+            && let Some(origin) = origins.get(origin_index)
+            && reference.source_slides.get(origin_index) == state.slide_paths.get(index)
+            && slide.unchanged(origin)
+        {
+            replay_slide(
+                package,
+                &mut reference,
+                &state.slide_paths[index],
+                &state.context.limits,
+            )?;
+            continue;
+        }
+        let output = drawing::draw_slide(
+            &mut state,
+            &mut reference,
+            slide,
+            index,
+            &metadata,
+            &headings,
+        )?;
+        write_slide(&state, &mut reference, index, output);
+    }
+    let mut count = slides.len();
+    if !state.endnotes.is_empty() {
+        reference.select_layout(None);
+        let output = drawing::draw_endnotes(&mut state, &mut reference)?;
+        write_slide(&state, &mut reference, count, output);
+        count += 1;
+    }
+    finish(
+        reference,
+        state.slide_paths.get(..count).unwrap_or_default(),
+        doc,
+        stamp,
+        state.context,
+    )
 }
 
 struct Slide<'a> {
@@ -471,9 +492,13 @@ fn index_headings<'a>(slides: &[Slide<'a>], depth: usize) -> Result<Vec<Heading<
 
 fn check_depth(depth: usize, max: usize) -> Result<()> {
     if depth > max {
-        return Err(Error::App(
-            format!("the value is nested deeper than the limit of {max} levels").into(),
-        ));
+        return Err(crate::BoxError::from(Error::App(
+            weavon_core::shared::text_owned(weavon_data::wrap_u64(
+                "the value is nested deeper than the limit of ",
+                (max) as u64,
+                " levels",
+            )),
+        )));
     }
     Ok(())
 }
@@ -536,19 +561,21 @@ impl DocumentState<'_, '_> {
         let limit = self.context.limits.max_resource_size;
         let (bytes, declared) = if let Some(item) = self.context.media.get(source) {
             if item.contents.len() as u64 > limit {
-                return Err(crate::app_err("Image exceeds the resource limit"));
+                return Err(crate::BoxError::from(crate::app_err(
+                    "Image exceeds the resource limit",
+                )));
             }
             (item.contents.clone(), Some(item.mime_type.clone()))
         } else if source.starts_with("data:") {
             let (mime, bytes) = decode_data_uri(source, limit)
                 .ok_or_else(|| Error::ResourceNotFound(source.chars().take(80).collect()))?;
-            (bytes, Some(weavon_ast::Text::from(mime)))
+            (bytes, Some(weavon_core::shared::text_owned(mime)))
         } else if source.starts_with("https://") || source.starts_with("http://") {
             let headers = self.context.state.request_headers.clone();
             self.context.host().fetch_url(source, &headers)?
         } else {
             let path = resource_path(self.context, source)
-                .ok_or_else(|| Error::ResourceNotFound(source.into()))?;
+                .ok_or_else(|| Error::ResourceNotFound(weavon_core::shared::text_from(source)))?;
             (
                 self.context
                     .read_file_limited(&path, usize::try_from(limit).unwrap_or(usize::MAX))?,
@@ -556,7 +583,9 @@ impl DocumentState<'_, '_> {
             )
         };
         if bytes.len() as u64 > limit {
-            return Err(crate::app_err("Image exceeds the resource limit"));
+            return Err(crate::BoxError::from(crate::app_err(
+                "Image exceeds the resource limit",
+            )));
         }
         let hash = sha1_hex(&bytes);
         if let Some((_, media)) = self.media_hashes.iter().find(|(k, _)| k == &hash) {
@@ -619,7 +648,7 @@ fn write_slide(
 fn slide_paths(reference: &Reference, count: usize) -> Vec<String> {
     let mut paths = Vec::new();
     for number in 1.. {
-        let path = format!("ppt/slides/slide{number}.xml");
+        let path = weavon_data::wrap_i64("ppt/slides/slide", (number) as i64, ".xml");
         if !reference.parts.contains_key(&path)
             && reference.main_path != path
             && !reference.source_slides.contains(&path)
@@ -671,7 +700,7 @@ fn finish(
             && let Some(number) = rel
                 .id
                 .strip_prefix("rId")
-                .and_then(|id| id.parse::<usize>().ok())
+                .and_then(weavon_data::parse_usize)
             && number >= next
         {
             trailing.push((index, number));
@@ -683,7 +712,8 @@ fn finish(
         loop {
             let number = next;
             next = next.checked_add(1).unwrap_or(1);
-            let candidate: weavon_ast::Text = format!("rId{number}").into();
+            let candidate: weavon_ast::Text =
+                weavon_core::shared::text_owned(weavon_data::prefix_u64("rId", (number) as u64));
             if !used.contains(&candidate) {
                 used.push(candidate);
                 return number;
@@ -721,9 +751,17 @@ fn finish(
             id
         };
         let id = attr(&id);
-        let _ = write!(
-            notes_xml,
-            r#"<p:notesMasterIdLst xmlns:p="{P}" xmlns:r="{R}"><p:notesMasterId r:id="{id}" /></p:notesMasterIdLst>"#
+        weavon_data::push_slices(
+            &mut notes_xml,
+            &[
+                "<p:notesMasterIdLst xmlns:p=\"",
+                P,
+                "\" xmlns:r=\"",
+                R,
+                "\"><p:notesMasterId r:id=\"",
+                &id,
+                "\" /></p:notesMasterIdLst>",
+            ],
         );
     }
     let mut source_ids: Vec<(&str, u32)> = Vec::new();
@@ -749,7 +787,8 @@ fn finish(
         .unwrap_or(255)
         .max(255);
     let mut retained_ids: Vec<u32> = Vec::new();
-    let mut slide_xml = format!(r#"<p:sldIdLst xmlns:p="{P}" xmlns:r="{R}">"#);
+    let mut slide_xml =
+        weavon_data::concat5("<p:sldIdLst xmlns:p=\"", P, "\" xmlns:r=\"", R, "\">");
     for (index, path) in slides.iter().enumerate() {
         let rel = if let Some(rel) = slide_rels.get(index) {
             rel.clone()
@@ -768,7 +807,16 @@ fn finish(
                 .ok_or_else(|| crate::app_err("PPTX slide ID limit exceeded"))?;
             max_slide_id
         };
-        let _ = write!(slide_xml, r#"<p:sldId id="{id}" r:id="{}" />"#, rel.id);
+        {
+            weavon_data::push_wrap_u64(
+                &mut slide_xml,
+                "<p:sldId id=\"",
+                u64::from(id),
+                "\" r:id=\"",
+            );
+            slide_xml.push_str(&rel.id);
+            slide_xml.push_str("\" />");
+        }
         if !reference.imported {
             reference.main_rels.push(rel);
         }
@@ -777,7 +825,9 @@ fn finish(
         // Allocate the property IDs in numeric order and keep their XML order.
         trailing.sort_cold_by_key(|&(_, number)| number);
         for (index, _) in trailing {
-            reference.main_rels[index].id = format!("rId{}", allocate()).into();
+            reference.main_rels[index].id = weavon_core::shared::text_owned(
+                weavon_data::prefix_u64("rId", (allocate()) as u64),
+            );
         }
         slide_rels.append(&mut reference.main_rels);
         reference.main_rels = slide_rels;
@@ -796,9 +846,11 @@ fn finish(
     properties::add(&mut reference, doc, stamp, slides.len());
     let root_rels = std::mem::take(&mut reference.root_rels);
     reference.add_rels("", &root_rels);
-    let mut types = format!(
-        r#"{}<Types xmlns="{TYPES}">"#,
-        super::reference::DECLARATION
+    let mut types = weavon_data::concat4(
+        super::reference::DECLARATION,
+        "<Types xmlns=\"",
+        TYPES,
+        "\">",
     );
     let mut defaults: Vec<_> = reference.defaults.iter().collect();
     let mut overrides: Vec<_> = reference.overrides.iter().collect();
@@ -814,19 +866,27 @@ fn finish(
         overrides.sort_cold_by(|a, b| a.0.cmp(b.0));
     }
     for (ext, mime) in defaults {
-        let _ = write!(
-            types,
-            r#"<Default Extension="{}" ContentType="{}" />"#,
-            attr(ext),
-            attr(mime)
+        weavon_data::push_slices(
+            &mut types,
+            &[
+                "<Default Extension=\"",
+                &attr(ext),
+                "\" ContentType=\"",
+                &attr(mime),
+                "\" />",
+            ],
         );
     }
     for (part, mime) in overrides {
-        let _ = write!(
-            types,
-            r#"<Override PartName="/{}" ContentType="{}" />"#,
-            attr(part),
-            attr(mime)
+        weavon_data::push_slices(
+            &mut types,
+            &[
+                "<Override PartName=\"/",
+                &attr(part),
+                "\" ContentType=\"",
+                &attr(mime),
+                "\" />",
+            ],
         );
     }
     types.push_str("</Types>");
@@ -844,7 +904,9 @@ fn finish(
 
 fn write_entries(entries: &[(&str, &[u8])], stamp: i64, context: &Context) -> Result<Vec<u8>> {
     if entries.len() > context.limits.max_archive_entries {
-        return Err(crate::app_err("PPTX exceeds the archive entry limit"));
+        return Err(crate::BoxError::from(crate::app_err(
+            "PPTX exceeds the archive entry limit",
+        )));
     }
     let mut archive = ArchiveWriter::with_input_limit(output_limit(context));
     let error = |error| crate::app_err_fmt(format_args!("Could not write PPTX: {error}"));
@@ -854,7 +916,7 @@ fn write_entries(entries: &[(&str, &[u8])], stamp: i64, context: &Context) -> Re
             .write_deflated_with_time(name, bytes, Some(stamp))
             .map_err(error)?;
     }
-    archive.finish().map_err(error)
+    (archive.finish().map_err(error)).map_err(Into::into)
 }
 
 /// Returns the time of the ZIP entries and of `docProps/core.xml`.

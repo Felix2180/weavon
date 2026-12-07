@@ -13,7 +13,6 @@ use std::path::PathBuf;
 const PRIVATE: &[(&str, &str)] = &[
     ("babel_aliases.tsv", "BABEL_ALIASES"),
     ("csl/locales.tsv", "CSL_LOCALES"),
-    ("csl/terms.tsv", "CSL_TERMS"),
     ("csl/weavon-author-date.csl", "CSL_STYLE"),
 ];
 
@@ -125,15 +124,37 @@ fn compress(texts: &[(String, bool)]) -> io::Result<(Vec<u8>, String, String)> {
 struct FontStreams {
     headers: Vec<u8>,
     other: Vec<u8>,
+    cmap_meta: Vec<u8>,
+    cmap_start: Vec<u8>,
+    cmap_len: Vec<u8>,
+    cmap_delta: Vec<u8>,
+    cmap_ro: Vec<u8>,
+    cmap_gids: Vec<u8>,
+    hmtx_adv: Vec<u8>,
+    hmtx_empty_lsb: Vec<u8>,
     nconts: Vec<u8>,
     endpts: Vec<u8>,
     flags: Vec<u8>,
     xs1: Vec<u8>,
-    xs2: Vec<u8>,
+    xs2_hi: Vec<u8>,
+    xs2_lo: Vec<u8>,
     ys1: Vec<u8>,
-    ys2: Vec<u8>,
-    comp_bbox: Vec<u8>,
+    ys2_hi: Vec<u8>,
+    ys2_lo: Vec<u8>,
     comp_data: Vec<u8>,
+}
+
+fn push_varint(out: &mut Vec<u8>, mut u: u32) {
+    while u >= 128 {
+        out.push((u as u8 & 0x7F) | 0x80);
+        u >>= 7;
+    }
+    out.push(u as u8);
+}
+
+fn push_zigzag(out: &mut Vec<u8>, v: i32) {
+    let u = ((v << 1) ^ (v >> 31)) as u32;
+    push_varint(out, u);
 }
 
 fn read_u16_be(bytes: &[u8], off: usize) -> io::Result<u16> {
@@ -166,10 +187,15 @@ fn encode_ttf(bytes: &[u8], s: &mut FontStreams) -> io::Result<()> {
     );
 
     let mut head_off = 0usize;
+    let mut hhea_off = 0usize;
     let mut maxp_off = 0usize;
     let mut loca_off = 0usize;
     let mut glyf_off = 0usize;
     let mut glyf_len = 0usize;
+    let mut hmtx_off = 0usize;
+    let mut hmtx_len = 0usize;
+    let mut cmap_off = 0usize;
+    let mut cmap_len = 0usize;
     for i in 0..ntables {
         let rec = 12 + i * 16;
         let tag = &bytes[rec..rec + 4];
@@ -178,6 +204,10 @@ fn encode_ttf(bytes: &[u8], s: &mut FontStreams) -> io::Result<()> {
         match tag {
             b"head" => {
                 head_off = off;
+                s.other.extend_from_slice(&bytes[off..off + len]);
+            }
+            b"hhea" => {
+                hhea_off = off;
                 s.other.extend_from_slice(&bytes[off..off + len]);
             }
             b"maxp" => {
@@ -189,9 +219,55 @@ fn encode_ttf(bytes: &[u8], s: &mut FontStreams) -> io::Result<()> {
                 glyf_off = off;
                 glyf_len = len;
             }
+            b"hmtx" => {
+                hmtx_off = off;
+                hmtx_len = len;
+            }
+            b"cmap" => {
+                cmap_off = off;
+                cmap_len = len;
+            }
             _ => s.other.extend_from_slice(&bytes[off..off + len]),
         }
     }
+    // Encode cmap Format 4 (Format 12 is reconstructed from Format 4 at runtime).
+    let cmap = bytes
+        .get(cmap_off..cmap_off + cmap_len)
+        .ok_or_else(|| io::Error::other("bad cmap range"))?;
+    let f4_off = read_u32_be(cmap, 8)? as usize;
+    let f4_len = usize::from(read_u16_be(cmap, f4_off + 2)?);
+    let segc = usize::from(read_u16_be(cmap, f4_off + 6)?) / 2;
+    let gids_off = f4_off + 16 + segc * 8;
+    let ngids = (f4_off + f4_len - gids_off) / 2;
+    push_varint(&mut s.cmap_meta, segc as u32);
+    push_varint(&mut s.cmap_meta, ngids as u32);
+    let mut prev_end = 0u32;
+    for i in 0..segc {
+        let end = u32::from(read_u16_be(cmap, f4_off + 14 + i * 2)?);
+        let start = u32::from(read_u16_be(cmap, f4_off + 16 + segc * 2 + i * 2)?);
+        let delta = i32::from(read_i16_be(cmap, f4_off + 16 + segc * 4 + i * 2)?);
+        let ro = u32::from(read_u16_be(cmap, f4_off + 16 + segc * 6 + i * 2)?);
+        if ro & 1 != 0 {
+            return Err(io::Error::other("odd idRangeOffset in cmap"));
+        }
+        push_varint(
+            &mut s.cmap_start,
+            start
+                .checked_sub(prev_end)
+                .ok_or_else(|| io::Error::other("unsorted cmap"))?,
+        );
+        push_varint(&mut s.cmap_len, end - start);
+        prev_end = end;
+        push_zigzag(&mut s.cmap_delta, delta);
+        push_varint(&mut s.cmap_ro, ro / 2);
+    }
+    let mut prev_gid = 0i32;
+    for i in 0..ngids {
+        let g = i32::from(read_u16_be(cmap, gids_off + i * 2)?);
+        push_zigzag(&mut s.cmap_gids, g - prev_gid);
+        prev_gid = g;
+    }
+
     let loc_fmt = read_i16_be(bytes, head_off + 50)?;
     if loc_fmt != 0 {
         return Err(io::Error::other(format!(
@@ -199,35 +275,53 @@ fn encode_ttf(bytes: &[u8], s: &mut FontStreams) -> io::Result<()> {
         )));
     }
     let num_glyphs = usize::from(read_u16_be(bytes, maxp_off + 4)?);
+    let num_hmetrics = usize::from(read_u16_be(bytes, hhea_off + 34)?);
+    let hmtx = bytes
+        .get(hmtx_off..hmtx_off + hmtx_len)
+        .ok_or_else(|| io::Error::other("bad hmtx range"))?;
     let glyf = bytes
         .get(glyf_off..glyf_off + glyf_len)
         .ok_or_else(|| io::Error::other("bad glyf range"))?;
 
+    let mut bboxes: Vec<(i16, i16, i16, i16)> = vec![(0, 0, 0, 0); num_glyphs];
+    let mut base_gids: Vec<Option<usize>> = vec![None; num_glyphs];
     for g in 0..num_glyphs {
         let start = usize::from(read_u16_be(bytes, loca_off + g * 2)?) * 2;
         let end = usize::from(read_u16_be(bytes, loca_off + (g + 1) * 2)?) * 2;
         let gd = glyf
             .get(start..end)
             .ok_or_else(|| io::Error::other("bad glyph slice"))?;
+        let lsb = if g < num_hmetrics {
+            read_i16_be(hmtx, g * 4 + 2)?
+        } else {
+            read_i16_be(hmtx, num_hmetrics * 4 + (g - num_hmetrics) * 2)?
+        };
         if gd.is_empty() {
             s.nconts.extend_from_slice(&0i16.to_be_bytes());
+            push_zigzag(&mut s.hmtx_empty_lsb, i32::from(lsb));
             continue;
         }
         let nc = read_i16_be(gd, 0)?;
+        let xmin = read_i16_be(gd, 2)?;
+        let ymin = read_i16_be(gd, 4)?;
+        let xmax = read_i16_be(gd, 6)?;
+        let ymax = read_i16_be(gd, 8)?;
+        if lsb != xmin {
+            return Err(io::Error::other(format!(
+                "glyph {g} lsb {lsb} != xmin {xmin}"
+            )));
+        }
+        bboxes[g] = (xmin, ymin, xmax, ymax);
         s.nconts.extend_from_slice(&nc.to_be_bytes());
         if nc < 0 {
-            s.comp_bbox.extend_from_slice(&gd[2..10]);
             let rest = &gd[10..];
+            base_gids[g] = Some(usize::from(read_u16_be(rest, 2)?));
             let rlen = u16::try_from(rest.len()).map_err(io::Error::other)?;
             s.comp_data.extend_from_slice(&rlen.to_le_bytes());
             s.comp_data.extend_from_slice(rest);
             continue;
         }
         let nc_u = usize::try_from(nc).map_err(io::Error::other)?;
-        let xmin = read_i16_be(gd, 2)?;
-        let ymin = read_i16_be(gd, 4)?;
-        let xmax = read_i16_be(gd, 6)?;
-        let ymax = read_i16_be(gd, 8)?;
         let mut pos = 10usize;
         let mut prev_ep = -1i32;
         for _ in 0..nc_u {
@@ -276,7 +370,8 @@ fn encode_ttf(bytes: &[u8], s: &mut FontStreams) -> io::Result<()> {
                 0
             } else {
                 let v = read_i16_be(gd, pos)?;
-                s.xs2.extend_from_slice(&gd[pos..pos + 2]);
+                s.xs2_hi.push(gd[pos]);
+                s.xs2_lo.push(gd[pos + 1]);
                 pos += 2;
                 i32::from(v)
             };
@@ -299,7 +394,8 @@ fn encode_ttf(bytes: &[u8], s: &mut FontStreams) -> io::Result<()> {
                 0
             } else {
                 let v = read_i16_be(gd, pos)?;
-                s.ys2.extend_from_slice(&gd[pos..pos + 2]);
+                s.ys2_hi.push(gd[pos]);
+                s.ys2_lo.push(gd[pos + 1]);
                 pos += 2;
                 i32::from(v)
             };
@@ -324,6 +420,23 @@ fn encode_ttf(bytes: &[u8], s: &mut FontStreams) -> io::Result<()> {
             return Err(io::Error::other(format!("glyph {g} bbox mismatch")));
         }
     }
+    // Encode hmtx advance widths (composite glyphs predicted from first component).
+    let mut advs = Vec::with_capacity(num_hmetrics);
+    for g in 0..num_hmetrics {
+        advs.push(i32::from(read_u16_be(hmtx, g * 4)?));
+    }
+    let mut prev_adv = 0i32;
+    for g in 0..num_hmetrics {
+        if let Some(base) = base_gids[g]
+            && base < num_hmetrics
+        {
+            push_zigzag(&mut s.hmtx_adv, advs[g] - advs[base]);
+        } else {
+            push_zigzag(&mut s.hmtx_adv, advs[g] - prev_adv);
+            prev_adv = advs[g];
+        }
+    }
+    let _ = bboxes;
     Ok(())
 }
 
@@ -335,14 +448,23 @@ fn compress_binaries(data: &std::path::Path, out: &std::path::Path) -> io::Resul
     let mut streams = FontStreams {
         headers: Vec::new(),
         other: Vec::new(),
+        cmap_meta: Vec::new(),
+        cmap_start: Vec::new(),
+        cmap_len: Vec::new(),
+        cmap_delta: Vec::new(),
+        cmap_ro: Vec::new(),
+        cmap_gids: Vec::new(),
+        hmtx_adv: Vec::new(),
+        hmtx_empty_lsb: Vec::new(),
         nconts: Vec::new(),
         endpts: Vec::new(),
         flags: Vec::new(),
         xs1: Vec::new(),
-        xs2: Vec::new(),
+        xs2_hi: Vec::new(),
+        xs2_lo: Vec::new(),
         ys1: Vec::new(),
-        ys2: Vec::new(),
-        comp_bbox: Vec::new(),
+        ys2_hi: Vec::new(),
+        ys2_lo: Vec::new(),
         comp_data: Vec::new(),
     };
     for path in &BINARIES[..3] {
@@ -354,17 +476,26 @@ fn compress_binaries(data: &std::path::Path, out: &std::path::Path) -> io::Resul
     println!("cargo:rerun-if-changed=data/{icc_path}");
     let icc = fs::read(data.join(icc_path))?;
 
-    let parts: [&[u8]; 12] = [
+    let parts: [&[u8]; 21] = [
         &streams.headers,
         &streams.other,
+        &streams.cmap_meta,
+        &streams.cmap_start,
+        &streams.cmap_len,
+        &streams.cmap_delta,
+        &streams.cmap_ro,
+        &streams.cmap_gids,
+        &streams.hmtx_adv,
+        &streams.hmtx_empty_lsb,
         &streams.nconts,
         &streams.endpts,
         &streams.flags,
         &streams.xs1,
-        &streams.xs2,
+        &streams.xs2_hi,
+        &streams.xs2_lo,
         &streams.ys1,
-        &streams.ys2,
-        &streams.comp_bbox,
+        &streams.ys2_hi,
+        &streams.ys2_lo,
         &streams.comp_data,
         &icc,
     ];
@@ -472,9 +603,8 @@ fn main() -> io::Result<()> {
         } else {
             private_slots.push((path.clone(), slot));
         }
-        let standalone = path == "csl/terms.tsv";
         let text = fs::read_to_string(data.join(path))?.replace("\r\n", "\n");
-        texts.push((text, standalone));
+        texts.push((text, false));
     }
     public_slots.sort_by(|a, b| a.0.cmp(&b.0));
     println!("cargo:rerun-if-changed=data/{TERMS}");
@@ -600,8 +730,130 @@ fn main() -> io::Result<()> {
     );
     compress_binaries(&data, &out)?;
     pack_cold_tables(&data, &out)?;
+    pack_csl_terms(&data, &out)?;
     fs::write(out.join("data.zlib"), &blob)?;
     fs::write(out.join("data-index.rs"), index)
+}
+
+fn pack_csl_terms(data: &std::path::Path, out: &std::path::Path) -> io::Result<()> {
+    use std::collections::BTreeMap;
+    let path = data.join("csl/terms.tsv");
+    println!("cargo:rerun-if-changed=data/csl/terms.tsv");
+    let raw = fs::read_to_string(&path)?.replace("\r\n", "\n");
+    let mut by_tag: BTreeMap<String, Vec<[String; 7]>> = BTreeMap::new();
+    let mut name_set = std::collections::BTreeSet::new();
+    for line in raw.lines().skip(1) {
+        let cols: Vec<&str> = line.split('\t').collect();
+        if cols.len() != 9 {
+            return Err(io::Error::other(format!("csl/terms.tsv: bad row {line:?}")));
+        }
+        if !matches!(cols[8], "linguistic" | "style-manual" | "observed") {
+            return Err(io::Error::other(format!(
+                "csl/terms.tsv: bad source {}",
+                cols[8]
+            )));
+        }
+        name_set.insert(cols[1].to_string());
+        by_tag.entry(cols[0].to_string()).or_default().push([
+            cols[1].to_string(),
+            cols[2].to_string(),
+            cols[3].to_string(),
+            cols[4].to_string(),
+            cols[5].to_string(),
+            cols[6].to_string(),
+            cols[7].to_string(),
+        ]);
+    }
+    let names: Vec<String> = name_set.into_iter().collect();
+    if names.len() > 255 {
+        return Err(io::Error::other("csl/terms.tsv: too many term names"));
+    }
+    let mut buf = Vec::new();
+    for (i, tag) in by_tag.keys().enumerate() {
+        if i > 0 {
+            buf.push(b'\n');
+        }
+        buf.extend_from_slice(tag.as_bytes());
+    }
+    buf.push(0);
+    for (i, name) in names.iter().enumerate() {
+        if i > 0 {
+            buf.push(b'\n');
+        }
+        buf.extend_from_slice(name.as_bytes());
+    }
+    buf.push(0);
+    let mut col_name = Vec::new();
+    let mut col_fm = Vec::new();
+    let mut col_gm = Vec::new();
+    let mut col_single = Vec::new();
+    let mut col_mult = Vec::new();
+    for rows in by_tag.values() {
+        let count = u16::try_from(rows.len()).map_err(io::Error::other)?;
+        buf.extend_from_slice(&count.to_le_bytes());
+        for [name, form, single, multiple, gender, gender_form, matching] in rows {
+            let nidx = names
+                .binary_search(name)
+                .map_err(|_| io::Error::other("missing name"))?;
+            col_name.push(nidx as u8);
+            let f: u8 = match form.as_str() {
+                "long" => 0,
+                "short" => 1,
+                "verb" => 2,
+                "verb-short" => 3,
+                "symbol" => 4,
+                other => return Err(io::Error::other(format!("bad form {other}"))),
+            };
+            let mm: u8 = if multiple.is_empty() {
+                0
+            } else if multiple == single {
+                1
+            } else {
+                2
+            };
+            col_fm.push(f | (mm << 3));
+            let enc_g = |s: &str| -> io::Result<u8> {
+                match s {
+                    "" => Ok(0),
+                    "masculine" => Ok(1),
+                    "feminine" => Ok(2),
+                    other => Err(io::Error::other(format!("bad gender {other}"))),
+                }
+            };
+            let m: u8 = match matching.as_str() {
+                "" => 0,
+                "last-digit" => 1,
+                "last-two-digits" => 2,
+                "whole-number" => 3,
+                other => return Err(io::Error::other(format!("bad match {other}"))),
+            };
+            col_gm.push(enc_g(gender)? | (enc_g(gender_form)? << 2) | (m << 4));
+            let sb = single.as_bytes();
+            col_single.extend_from_slice(sb);
+            col_single.push(0);
+            if mm == 2 {
+                let mb = multiple.as_bytes();
+                let mut lcp = 0usize;
+                let lim = sb.len().min(mb.len()).min(255);
+                while lcp < lim && sb[lcp] == mb[lcp] {
+                    lcp += 1;
+                }
+                // Ensure UTF-8 boundary for clean slicing in decoder
+                while lcp > 0 && !single.is_char_boundary(lcp) {
+                    lcp -= 1;
+                }
+                col_mult.push(lcp as u8);
+                col_mult.extend_from_slice(&mb[lcp..]);
+                col_mult.push(0);
+            }
+        }
+    }
+    buf.extend_from_slice(&col_name);
+    buf.extend_from_slice(&col_fm);
+    buf.extend_from_slice(&col_gm);
+    buf.extend_from_slice(&col_single);
+    buf.extend_from_slice(&col_mult);
+    fs::write(out.join("csl-terms.zlib"), weavon_buildutil::zlib(&buf)?)
 }
 
 fn pack_cold_tables(data: &std::path::Path, out: &std::path::Path) -> io::Result<()> {
@@ -619,7 +871,22 @@ fn pack_cold_tables(data: &std::path::Path, out: &std::path::Path) -> io::Result
             names.push(name);
         }
     }
-    names.sort();
+    names.sort_by(|a, b| {
+        let group = |s: &str| -> u8 {
+            if s.starts_with("odt_")
+                || s.starts_with("docx_")
+                || s.starts_with("pptx_")
+                || s.starts_with("epub_")
+            {
+                0
+            } else if s.starts_with("cli_") || s.starts_with("srv_") {
+                1
+            } else {
+                2
+            }
+        };
+        (group(a), a).cmp(&(group(b), b))
+    });
     let mut raw = Vec::new();
     let mut index = String::new();
     let mut slots = String::from("    0,\n");

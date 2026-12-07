@@ -7,7 +7,6 @@ mod tables;
 use jats::{Fields, reference_index};
 
 use std::cell::RefCell;
-use std::fmt::Write as _;
 
 use weavon_archive::{
     media::mime_from_extension,
@@ -170,9 +169,9 @@ impl TextWriter for XmlWriter {
             .render_template(template, &vars, writer.width())?;
         let text = writer.escape_output(text);
         if text.len() as u64 > writer.context.limits.max_output_size {
-            return Err(weavon_core::Error::App(
-                "The output exceeds the output limit.".into(),
-            ));
+            return Err(weavon_core::Error::App(weavon_core::shared::text_from(
+                "The output exceeds the output limit.",
+            )));
         }
         Ok(text.into())
     }
@@ -218,7 +217,9 @@ fn attribute(name: &str, value: &str, fb2: bool) -> String {
 }
 
 fn tagged(tag: &str, attrs: &str, contents: Doc) -> Doc {
-    literal(weavon_data::concat4("<", tag, attrs, ">")) + contents + literal(format!("</{tag}>"))
+    literal(weavon_data::concat4("<", tag, attrs, ">"))
+        + contents
+        + literal(weavon_data::concat3("</", tag, ">"))
 }
 
 fn container(tag: &str, attrs: &str, contents: Doc) -> Doc {
@@ -257,7 +258,9 @@ impl Write<'_> {
             if ch.is_ascii() {
                 escaped.push(ch);
             } else {
-                let _ = write!(escaped, "&#x{:X};", u32::from(ch));
+                escaped.push_str("&#x");
+                weavon_data::push_hex(&mut escaped, u64::from(u32::from(ch)), 1, true);
+                escaped.push(';');
             }
         }
         escaped
@@ -496,7 +499,7 @@ impl Write<'_> {
         nesting: usize,
     ) -> Result<Doc> {
         if self.dialect.jats() {
-            return self.jats_section(a, title, children, nesting);
+            return (self.jats_section(a, title, children, nesting)).map_err(Into::into);
         }
         let docbook = self.dialect.docbook();
         let division = self.opts.top_level_division;
@@ -530,7 +533,7 @@ impl Write<'_> {
                 } else if section > 5 {
                     "section".into()
                 } else {
-                    format!("level{section}")
+                    weavon_data::prefix_i64("level", section)
                 };
                 attrs = self.attr("type", &kind) + &attrs;
                 "div".to_owned()
@@ -538,7 +541,7 @@ impl Write<'_> {
             _ if level == 1 && top.is_some() => top.unwrap_or_default().into(),
             _ if section <= 0 => "chapter".into(),
             _ if section > 5 => "simplesect".into(),
-            Dialect::DocBook4 => format!("sect{section}"),
+            Dialect::DocBook4 => weavon_data::prefix_i64("sect", section),
             _ => "section".into(),
         };
         if self.dialect == Dialect::DocBook5 && self.opts.template.is_none() && nesting == 0 {
@@ -709,7 +712,7 @@ impl Write<'_> {
             "list"
         } else {
             let typ = if attrs.is_some() {
-                format!("ordered:{}", style.0)
+                weavon_data::concat2("ordered:", style.0)
             } else {
                 "unordered".into()
             };
@@ -785,7 +788,7 @@ impl Write<'_> {
                 } else if self.dialect.jats() {
                     self.wrapper_paragraphs(blocks, level)
                 } else {
-                    self.blocks(blocks, level)
+                    (self.blocks(blocks, level)).map_err(Into::into)
                 };
                 content.push(rendered?);
             }

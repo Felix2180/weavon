@@ -1,13 +1,13 @@
 use std::cell::RefCell;
-use std::fmt::Write;
 
+use crate::CrateResult as Result;
 use weavon_archive::{media::image_size_and_mime, xml::escape_xml_attr};
 use weavon_ast::{
     Alignment, Attr, Block, Inline, ListAttributes, ListNumberStyle, Pandoc, QuoteType,
     SortCold as _, Table,
 };
 use weavon_core::shared::{meta_context::meta_to_context, sections::make_sections};
-use weavon_core::{Context, LogMessage, Result, WriterOptions};
+use weavon_core::{Context, LogMessage, WriterOptions};
 use weavon_layout::literal;
 use weavon_templates::Val;
 
@@ -120,8 +120,10 @@ pub(super) fn write(
         &doc.meta,
         &options.variables,
         depth,
-        &mut |blocks| state.borrow_mut().blocks(blocks, "").map(literal),
-        &mut |inlines| state.borrow_mut().inline_fragment(inlines).map(literal),
+        &mut |blocks| (state.borrow_mut().blocks(blocks, "").map(literal)).map_err(Into::into),
+        &mut |inlines| {
+            (state.borrow_mut().inline_fragment(inlines).map(literal)).map_err(Into::into)
+        },
     )?;
     super::set_template_defaults(
         &mut scope,
@@ -134,9 +136,10 @@ pub(super) fn write(
     );
     scope.insert("body", Val::Simple(literal(body)));
     let state = state.into_inner();
-    state
+    (state
         .context
-        .render_template(template, &scope, super::columns(options))
+        .render_template(template, &scope, super::columns(options)))
+    .map_err(Into::into)
 }
 
 fn heading_style(level: i64, attr: &Attr) -> String {
@@ -145,7 +148,7 @@ fn heading_style(level: i64, attr: &Attr) -> String {
     } else {
         ""
     };
-    format!("Header{level}{suffix}")
+    weavon_data::wrap_i64("Header", level, suffix)
 }
 
 fn xml(text: &str) -> String {
@@ -255,7 +258,8 @@ impl Renderer<'_> {
                         None,
                     )?;
                     let rest = self.blocks(rest, prefix)?;
-                    return join_two(&heading, &rest, PARAGRAPH_BREAK, self.limit(), true);
+                    return (join_two(&heading, &rest, PARAGRAPH_BREAK, self.limit(), true))
+                        .map_err(Into::into);
                 }
                 self.blocks(blocks, prefix)
             }
@@ -288,7 +292,7 @@ impl Renderer<'_> {
                 let (_, caption, blocks) = &**b;
                 let body = self.blocks_as(blocks, &combine(prefix, "Figure"))?;
                 let caption = self.blocks_as(&caption.long, &combine(prefix, "Caption"))?;
-                join_two(&body, &caption, PARAGRAPH_BREAK, self.limit(), true)
+                (join_two(&body, &caption, PARAGRAPH_BREAK, self.limit(), true)).map_err(Into::into)
             }
             Block::Table(table) => self.table(table, prefix),
             Block::RawBlock(b) if b.0 == "icml" => {
@@ -346,7 +350,7 @@ impl Renderer<'_> {
                 base.clone()
             };
             if start != 1 {
-                label = combine(&label, &format!("beginsWith-{start}"));
+                label = combine(&label, &weavon_data::prefix_i64("beginsWith-", start));
             }
             label = combine(&label, number_style);
             let mut rendered = String::new();
@@ -410,7 +414,12 @@ impl Renderer<'_> {
         if let Some(start) = start {
             attrs.push_str(" NumberingContinue=\"false\"");
             if start != 1 {
-                attrs = format!("NumberingStartAt=\"{start}\" {attrs}");
+                attrs = weavon_data::concat4(
+                    "NumberingStartAt=\"",
+                    &weavon_data::i64_str(start),
+                    "\" ",
+                    &attrs,
+                );
             }
         }
         let body = self.runs(runs, id)?;
@@ -547,7 +556,7 @@ impl Renderer<'_> {
             }
             Err(error) => {
                 self.context.report(LogMessage::CouldNotConvertTexMath(
-                    tex.into(),
+                    weavon_core::shared::text_from(tex),
                     error.detail(tex).into(),
                 ));
                 let delimiter = if kind == weavon_ast::MathType::DisplayMath {
@@ -590,13 +599,21 @@ impl Renderer<'_> {
         self.collect(label, style.with(3), &mut linked, anchor)?;
         let linked = self.runs(linked, anchor)?;
         let title = xml(&target.title);
-        runs.push(Run::Markup(format!("  <HyperlinkTextSource Self=\"htss-{index}\" Name=\"{title}\" Hidden=\"false\">\n{}\n  </HyperlinkTextSource>", indent(&linked, 1, runs.remaining)?)))?;
+        runs.push(Run::Markup(weavon_data::concat_slices(&[
+            "  <HyperlinkTextSource Self=\"htss-",
+            &weavon_data::usize_str(index),
+            "\" Name=\"",
+            &title,
+            "\" Hidden=\"false\">\n",
+            &(indent(&linked, 1, runs.remaining)?),
+            "\n  </HyperlinkTextSource>",
+        ])))?;
         Ok(())
     }
 
     fn collect_note(&mut self, blocks: &[Block], runs: &mut Runs) -> Result<()> {
         let note = self.blocks(blocks, "Footnote")?;
-        runs.push(Run::Markup(format!("  <CharacterStyleRange AppliedCharacterStyle=\"{NORMAL}\" Position=\"Superscript\">\n    <Footnote>\n      <ParagraphStyleRange>\n        <CharacterStyleRange>\n          <Content><?ACE 4?></Content>\n        </CharacterStyleRange>\n      </ParagraphStyleRange>\n{}\n    </Footnote>\n  </CharacterStyleRange>", indent(&note, 3, runs.remaining)?)))?;
+        runs.push(Run::Markup(weavon_data::concat5("  <CharacterStyleRange AppliedCharacterStyle=\"", NORMAL, "\" Position=\"Superscript\">\n    <Footnote>\n      <ParagraphStyleRange>\n        <CharacterStyleRange>\n          <Content><?ACE 4?></Content>\n        </CharacterStyleRange>\n      </ParagraphStyleRange>\n", &(indent(&note, 3, runs.remaining)?), "\n    </Footnote>\n  </CharacterStyleRange>")))?;
         Ok(())
     }
 
@@ -632,9 +649,16 @@ impl Renderer<'_> {
                         }
                         weavon_data::concat2("CharacterStyle/", &name)
                     };
-                    let rendered = format!(
-                        "  <CharacterStyleRange AppliedCharacterStyle=\"{name}\">\n{anchor}{destination}    <Content>{text}</Content>\n  </CharacterStyleRange>"
-                    );
+                    let rendered = weavon_data::concat_slices(&[
+                        "  <CharacterStyleRange AppliedCharacterStyle=\"",
+                        &name,
+                        "\">\n",
+                        &anchor,
+                        &destination,
+                        "    <Content>",
+                        &text,
+                        "</Content>\n  </CharacterStyleRange>",
+                    ]);
                     destination.clear();
                     rendered
                 }
@@ -657,8 +681,12 @@ impl Renderer<'_> {
             }
             append_output(
                 &mut output,
-                &format!(
-                    "  <CharacterStyleRange AppliedCharacterStyle=\"{NORMAL}\">\n{destination}  </CharacterStyleRange>"
+                &weavon_data::concat5(
+                    "  <CharacterStyleRange AppliedCharacterStyle=\"",
+                    NORMAL,
+                    "\">\n",
+                    &destination,
+                    "  </CharacterStyleRange>",
                 ),
                 self.limit(),
             )?;
@@ -692,9 +720,18 @@ impl Renderer<'_> {
                     target,
                 )
             };
-            let entry = format!(
-                "{declaration}<Hyperlink Self=\"uf-{i}\" Name=\"{name}\" Source=\"htss-{i}\" Visible=\"false\" DestinationUniqueKey=\"1\">\n  <Properties>\n    <BorderColor type=\"enumeration\">Black</BorderColor>\n    <Destination type=\"object\">{target}</Destination>\n  </Properties>\n</Hyperlink>"
-            );
+            let entry = weavon_data::concat_slices(&[
+                &declaration,
+                "<Hyperlink Self=\"uf-",
+                &weavon_data::usize_str(i),
+                "\" Name=\"",
+                &name,
+                "\" Source=\"htss-",
+                &weavon_data::usize_str(i),
+                "\" Visible=\"false\" DestinationUniqueKey=\"1\">\n  <Properties>\n    <BorderColor type=\"enumeration\">Black</BorderColor>\n    <Destination type=\"object\">",
+                &target,
+                "</Destination>\n  </Properties>\n</Hyperlink>",
+            ]);
             push_joined(&mut out, &mut first, &entry, "\n", limit, false)?;
         }
         Ok(out)
@@ -705,23 +742,37 @@ impl Renderer<'_> {
         let rows = super::rows(table);
         let columns = table.col_specs.len();
         let table_style = xml(table.attr.get("custom-style").unwrap_or("Table"));
-        let mut output = format!(
-            "<Table AppliedTableStyle=\"TableStyle/{table_style}\" HeaderRowCount=\"{head}\" BodyRowCount=\"{}\" ColumnCount=\"{columns}\">",
-            rows.len().saturating_sub(head)
-        );
+        let mut output = weavon_data::concat_slices(&[
+            "<Table AppliedTableStyle=\"TableStyle/",
+            &table_style,
+            "\" HeaderRowCount=\"",
+            &weavon_data::usize_str(head),
+            "\" BodyRowCount=\"",
+            &weavon_data::usize_str(rows.len().saturating_sub(head)),
+            "\" ColumnCount=\"",
+            &weavon_data::usize_str(columns),
+            "\">",
+        ]);
         let limit = self.limit();
         check_output(output.len(), limit)?;
         for i in 0..columns {
             let column_width = match table.col_specs[i].width {
-                weavon_ast::ColWidth::ColWidth(fraction) => format!(
-                    " SingleColumnWidth=\"{}\"",
-                    weavon_ast::json::show_double(fraction * 500.0)
+                weavon_ast::ColWidth::ColWidth(fraction) => weavon_data::concat3(
+                    " SingleColumnWidth=\"",
+                    &(weavon_ast::json::show_double(fraction * 500.0)),
+                    "\"",
                 ),
                 weavon_ast::ColWidth::ColWidthDefault => String::new(),
             };
             append_output(
                 &mut output,
-                &format!("\n  <Column Name=\"{i}\"{column_width} />"),
+                &weavon_data::concat5(
+                    "\n  <Column Name=\"",
+                    &weavon_data::usize_str(i),
+                    "\"",
+                    &column_width,
+                    " />",
+                ),
                 limit,
             )?;
         }
@@ -753,9 +804,15 @@ impl Renderer<'_> {
                 let text = indent(&text, 2, limit.saturating_sub(output.len() as u64))?;
                 append_output(
                     &mut output,
-                    &format!(
-                        "\n  <Cell Name=\"{column}:{index}\" AppliedCellStyle=\"CellStyle/Cell\">\n{text}\n  </Cell>"
-                    ),
+                    &weavon_data::concat_slices(&[
+                        "\n  <Cell Name=\"",
+                        &weavon_data::i64_str(column),
+                        ":",
+                        &weavon_data::usize_str(index),
+                        "\" AppliedCellStyle=\"CellStyle/Cell\">\n",
+                        &text,
+                        "\n  </Cell>",
+                    ]),
                     limit,
                 )?;
                 column = column.saturating_add(cell.col_span.max(1));
@@ -795,8 +852,8 @@ impl Renderer<'_> {
                 };
                 let (w, h) = size.unwrap_or_else(|| {
                     self.context.report(LogMessage::CouldNotDetermineImageSize(
-                        url.into(),
-                        "could not determine image type".into(),
+                        weavon_core::shared::text_from(url),
+                        weavon_core::shared::text_from("could not determine image type"),
                     ));
                     (300.0, 200.0)
                 });
@@ -807,16 +864,18 @@ impl Renderer<'_> {
                 }
             }
             Err(error) => {
-                let detail = if matches!(error, weavon_core::Error::ResourceNotFound(_)) {
-                    format!(
-                        "PandocResourceNotFound {}",
-                        weavon_ast::json::show_string(url)
+                let detail = if matches!(*error.0, weavon_core::Error::ResourceNotFound(_)) {
+                    weavon_data::concat2(
+                        "PandocResourceNotFound ",
+                        &weavon_ast::json::show_string(url),
                     )
                 } else {
                     error.to_string()
                 };
-                self.context
-                    .report(LogMessage::CouldNotFetchResource(url.into(), detail.into()));
+                self.context.report(LogMessage::CouldNotFetchResource(
+                    weavon_core::shared::text_from(url),
+                    detail.into(),
+                ));
                 (300.0, 200.0)
             }
         };
@@ -825,7 +884,7 @@ impl Renderer<'_> {
             attr.get(name)
                 .and_then(|text| {
                     if let Some(inches) = text.strip_suffix("in") {
-                        inches.parse::<f64>().ok().map(|inches| inches * 72.0)
+                        weavon_data::parse_f64(inches).map(|inches| inches * 72.0)
                     } else {
                         text.strip_suffix("px")
                             .unwrap_or(text)
@@ -845,15 +904,43 @@ impl Renderer<'_> {
         let scale_x = sx.or(sy).unwrap_or(1.0);
         let scale_y = sy.or(sx).unwrap_or(1.0);
         let decimals = short_number;
-        let mut out = format!(
-            "  <CharacterStyleRange AppliedCharacterStyle=\"{NORMAL}\">\n    <Rectangle Self=\"uec\" StrokeWeight=\"0\" ItemTransform=\"{} 0 0 {} {x} -{y}\"{object}>\n      <Properties>\n        <PathGeometry>\n          <GeometryPathType PathOpen=\"false\">\n            <PathPointArray>",
-            decimals(scale_x),
-            decimals(scale_y)
-        );
-        for (x, y) in [(-x, -y), (-x, y), (x, y), (x, -y)] {
-            let _ = write!(
-                out,
-                "\n              <PathPointType Anchor=\"{x} {y}\" LeftDirection=\"{x} {y}\" RightDirection=\"{x} {y}\" />"
+        let xs = x.to_string();
+        let ys = y.to_string();
+        let mut out = weavon_data::concat_slices(&[
+            "  <CharacterStyleRange AppliedCharacterStyle=\"",
+            NORMAL,
+            "\">\n    <Rectangle Self=\"uec\" StrokeWeight=\"0\" ItemTransform=\"",
+            &decimals(scale_x),
+            " 0 0 ",
+            &decimals(scale_y),
+            " ",
+            &xs,
+            " -",
+            &ys,
+            "\"",
+            &object,
+            ">\n      <Properties>\n        <PathGeometry>\n          <GeometryPathType PathOpen=\"false\">\n            <PathPointArray>",
+        ]);
+        for (px, py) in [(-x, -y), (-x, y), (x, y), (x, -y)] {
+            let pxs = px.to_string();
+            let pys = py.to_string();
+            weavon_data::push_slices(
+                &mut out,
+                &[
+                    "\n              <PathPointType Anchor=\"",
+                    &pxs,
+                    " ",
+                    &pys,
+                    "\" LeftDirection=\"",
+                    &pxs,
+                    " ",
+                    &pys,
+                    "\" RightDirection=\"",
+                    &pxs,
+                    " ",
+                    &pys,
+                    "\" />",
+                ],
             );
         }
         let (contents, link) = if let Some((_, encoded)) = url
@@ -862,8 +949,10 @@ impl Renderer<'_> {
         {
             let encoded = encoded.replace("]]>", "]]]]><![CDATA[>");
             (
-                format!(
-                    "\n          <Contents>\n            <![CDATA[{encoded}]]>\n          </Contents>"
+                weavon_data::concat3(
+                    "\n          <Contents>\n            <![CDATA[",
+                    &encoded,
+                    "]]>\n          </Contents>",
                 ),
                 String::new(),
             )
@@ -871,7 +960,7 @@ impl Renderer<'_> {
             let uri = if url.contains("://") {
                 xml(url)
             } else {
-                weavon_data::concat2("file:", &(xml(url)))
+                weavon_data::concat2("file:", &xml(url))
             };
             (
                 String::new(),
@@ -882,13 +971,27 @@ impl Renderer<'_> {
                 ),
             )
         };
-        let _ = write!(
-            out,
-            "\n            </PathPointArray>\n          </GeometryPathType>\n        </PathGeometry>\n      </Properties>\n      <Image Self=\"ue6\" ItemTransform=\"{} 0 0 {} -{x} -{y}\">\n        <Properties>\n          <Profile type=\"string\">\n            $ID/Embedded\n          </Profile>\n          <GraphicBounds Left=\"0\" Top=\"0\" Right=\"{}\" Bottom=\"{}\" />{contents}\n        </Properties>{link}\n      </Image>\n    </Rectangle>\n  </CharacterStyleRange>",
-            decimals(scale_x),
-            decimals(scale_y),
-            decimals(w / scale_x),
-            decimals(h / scale_y)
+        weavon_data::push_slices(
+            &mut out,
+            &[
+                "\n            </PathPointArray>\n          </GeometryPathType>\n        </PathGeometry>\n      </Properties>\n      <Image Self=\"ue6\" ItemTransform=\"",
+                &decimals(scale_x),
+                " 0 0 ",
+                &decimals(scale_y),
+                " -",
+                &xs,
+                " -",
+                &ys,
+                "\">\n        <Properties>\n          <Profile type=\"string\">\n            $ID/Embedded\n          </Profile>\n          <GraphicBounds Left=\"0\" Top=\"0\" Right=\"",
+                &decimals(w / scale_x),
+                "\" Bottom=\"",
+                &decimals(h / scale_y),
+                "\" />",
+                &contents,
+                "\n        </Properties>",
+                &link,
+                "\n      </Image>\n    </Rectangle>\n  </CharacterStyleRange>",
+            ],
         );
         out
     }
@@ -903,8 +1006,10 @@ enum Run {
 
 fn destination(id: &str) -> String {
     let id = xml(id);
-    format!(
-        "    <HyperlinkTextDestination Self=\"HyperlinkTextDestination/#{id}\" Name=\"Destination\" DestinationUniqueKey=\"1\" />\n"
+    weavon_data::concat3(
+        "    <HyperlinkTextDestination Self=\"HyperlinkTextDestination/#",
+        &id,
+        "\" Name=\"Destination\" DestinationUniqueKey=\"1\" />\n",
     )
 }
 
@@ -1070,7 +1175,7 @@ fn character_style(name: &str) -> String {
         _ => "",
     };
     if !font.is_empty() {
-        let _ = write!(props, " FontStyle=\"{font}\"");
+        weavon_data::push3(&mut props, " FontStyle=\"", font, "\"");
     }
     for (style, value) in [
         ("Strikeout", "StrikeThru=\"true\""),
@@ -1080,7 +1185,7 @@ fn character_style(name: &str) -> String {
         ("Superscript", "Position=\"Superscript\""),
     ] {
         if has(style) {
-            let _ = write!(props, " {value}");
+            weavon_data::push2(&mut props, " ", value);
         }
     }
     let font = if has("Code") {
@@ -1088,9 +1193,19 @@ fn character_style(name: &str) -> String {
     } else {
         ""
     };
-    format!(
-        "<CharacterStyle Self=\"CharacterStyle/{escaped}\" Name=\"{escaped}\"{props}>\n  <Properties>\n    <BasedOn type=\"object\">{NORMAL}</BasedOn>{font}\n  </Properties>\n</CharacterStyle>"
-    )
+    weavon_data::concat_slices(&[
+        "<CharacterStyle Self=\"CharacterStyle/",
+        &escaped,
+        "\" Name=\"",
+        &escaped,
+        "\"",
+        &props,
+        ">\n  <Properties>\n    <BasedOn type=\"object\">",
+        NORMAL,
+        "</BasedOn>",
+        font,
+        "\n  </Properties>\n</CharacterStyle>",
+    ])
 }
 
 fn paragraph_style(style: &str) -> String {
@@ -1106,9 +1221,11 @@ fn paragraph_style(style: &str) -> String {
         props.push_str(" BulletsAndNumberingListType=\"BulletList\"");
     }
     if list_type == Some("NumList") {
-        let _ = write!(
-            props,
-            " NumberingExpression=\"^#.^t\" NumberingLevel=\"{list_level}\""
+        weavon_data::push_wrap_u64(
+            &mut props,
+            " NumberingExpression=\"^#.^t\" NumberingLevel=\"",
+            (list_level) as u64,
+            "\"",
         );
         if !continuation {
             props.push_str(" BulletsAndNumberingListType=\"NumberedList\"");
@@ -1126,19 +1243,19 @@ fn paragraph_style(style: &str) -> String {
     } else {
         20 * quotes + 10 * definition
     };
-    let _ = write!(props, " LeftIndent=\"{indentation}\"");
+    weavon_data::push_wrap_u64(&mut props, " LeftIndent=\"", (indentation) as u64, "\"");
     if style.contains("DefListTerm") {
         props.push_str(" BulletsAndNumberingListType=\"BulletList\" FontStyle=\"Bold\"");
     }
     if let Some(level) = style.split(" > ").find_map(|part| {
         part.strip_prefix("Header")
-            .and_then(|i| i.parse::<usize>().ok())
+            .and_then(weavon_data::parse_usize)
     }) {
         let point_size = [36, 30, 24, 18, 14, 12]
             .get(level.saturating_sub(1))
             .copied()
             .unwrap_or(12);
-        let _ = write!(props, " PointSize=\"{point_size}\"");
+        weavon_data::push_wrap_i64(&mut props, " PointSize=\"", (point_size) as i64, "\"");
     }
     if style.contains("RightAlign") {
         props.push_str(" Justification=\"RightAlign\"");
@@ -1153,8 +1270,10 @@ fn paragraph_style(style: &str) -> String {
     };
     let tabs = if list_type == Some("BulList") && !continuation {
         let tab = indentation + 10;
-        format!(
-            "\n    <TabList type=\"list\">\n      <ListItem type=\"record\">\n        <Alignment type=\"enumeration\">LeftAlign</Alignment>\n        <AlignmentCharacter type=\"string\">.</AlignmentCharacter>\n        <Leader type=\"string\" />\n        <Position type=\"unit\">{tab}</Position>\n      </ListItem>\n    </TabList>"
+        weavon_data::wrap_u64(
+            "\n    <TabList type=\"list\">\n      <ListItem type=\"record\">\n        <Alignment type=\"enumeration\">LeftAlign</Alignment>\n        <AlignmentCharacter type=\"string\">.</AlignmentCharacter>\n        <Leader type=\"string\" />\n        <Position type=\"unit\">",
+            (tab) as u64,
+            "</Position>\n      </ListItem>\n    </TabList>",
         )
     } else {
         String::new()
@@ -1174,7 +1293,19 @@ fn paragraph_style(style: &str) -> String {
             "</NumberingFormat>",
         )
     });
-    format!(
-        "<ParagraphStyle Self=\"ParagraphStyle/{name}\" Name=\"{name}\"{props}>\n  <Properties>\n    <BasedOn type=\"object\">{BASE}</BasedOn>{font}{tabs}{numbers}\n  </Properties>\n</ParagraphStyle>"
-    )
+    weavon_data::concat_slices(&[
+        "<ParagraphStyle Self=\"ParagraphStyle/",
+        &name,
+        "\" Name=\"",
+        &name,
+        "\"",
+        &props,
+        ">\n  <Properties>\n    <BasedOn type=\"object\">",
+        BASE,
+        "</BasedOn>",
+        font,
+        &tabs,
+        &numbers,
+        "\n  </Properties>\n</ParagraphStyle>",
+    ])
 }

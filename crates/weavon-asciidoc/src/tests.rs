@@ -9,6 +9,7 @@ fn read(text: &str, context: &mut Context) -> weavon_core::Result<Pandoc> {
         &ReaderOptions::default(),
         context,
     )
+    .map_err(Into::into)
 }
 
 #[test]

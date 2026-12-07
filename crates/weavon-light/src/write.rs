@@ -5,9 +5,10 @@ mod vimdoc;
 
 use std::cell::RefCell;
 
+use crate::CrateResult as Result;
 use weavon_ast::{Attr, Block, Pandoc};
 use weavon_core::shared::meta_context;
-use weavon_core::{Context, Result, WrapOption, WriterOptions};
+use weavon_core::{Context, WrapOption, WriterOptions};
 use weavon_layout as layout;
 use weavon_layout::Doc;
 use weavon_templates::Val;
@@ -25,7 +26,7 @@ pub(crate) fn write(
     let budget = document_budget(doc, context)?;
     let columns = usize::try_from(options.columns).unwrap_or(1).max(1);
     if columns > budget.max(1) && matches!(format, Format::Vimdoc | Format::Haddock) {
-        return Err(output_limit());
+        return Err(crate::BoxError::from(output_limit()));
     }
     let vars = if options.template.is_some() {
         let max_depth = context.limits.max_nesting_depth;
@@ -35,11 +36,13 @@ pub(crate) fn write(
             &options.variables,
             max_depth,
             &mut |blocks| {
-                State::new(format, options, &mut shared.borrow_mut(), columns, budget)
-                    .blocks(blocks)
+                (State::new(format, options, &mut shared.borrow_mut(), columns, budget)
+                    .blocks(blocks))
+                .map_err(Into::into)
             },
             &mut |xs| {
-                State::new(format, options, &mut shared.borrow_mut(), columns, budget).inlines(xs)
+                (State::new(format, options, &mut shared.borrow_mut(), columns, budget).inlines(xs))
+                    .map_err(Into::into)
             },
         )?)
     } else {
@@ -86,12 +89,12 @@ pub(crate) fn write(
         _ => 0,
     };
     if body.len().saturating_add(trailing_lines) > budget {
-        return Err(output_limit());
+        return Err(crate::BoxError::from(output_limit()));
     }
     body.extend(std::iter::repeat_n('\n', trailing_lines));
 
     let (Some(template), Some(mut vars)) = (&options.template, vars) else {
-        return Ok(body.into());
+        return Ok(weavon_core::shared::text_owned(body));
     };
     if format == Format::Vimdoc {
         vim_variables(doc, &mut vars, &mut state)?;
@@ -111,8 +114,8 @@ pub(crate) fn write(
             let toc = state.render_unwrapped(toc)?;
             let offset = text.find(&toc).map(|start| start + toc.len());
             if let Some(offset) = offset
-                && text[offset..].starts_with("\n\n\n")
-                && text[offset + 3..].starts_with(['=', '-'])
+                && weavon_core::shared::str_from(&text, offset).starts_with("\n\n\n")
+                && weavon_core::shared::str_from(&text, offset + 3).starts_with(['=', '-'])
             {
                 text.remove(offset);
             }
@@ -120,7 +123,7 @@ pub(crate) fn write(
             text.replace_range(offset..offset + 3, "");
         }
     }
-    Ok(text.into())
+    Ok(weavon_core::shared::text_owned(text))
 }
 
 struct State<'a, 'd> {
@@ -173,7 +176,7 @@ impl<'a, 'd> State<'a, 'd> {
     fn charge_generated(&mut self, bytes: usize) -> Result<()> {
         self.generated = self.generated.saturating_add(bytes);
         if self.generated > self.budget {
-            return Err(output_limit());
+            return Err(crate::BoxError::from(output_limit()));
         }
         Ok(())
     }
@@ -194,13 +197,13 @@ impl<'a, 'd> State<'a, 'd> {
             .ok_or_else(output_limit)?;
         let text = doc.render(Some(self.columns));
         if text.len() > self.budget {
-            return Err(output_limit());
+            return Err(crate::BoxError::from(output_limit()));
         }
         Ok(text)
     }
 
     fn render_unwrapped(&self, doc: &Doc) -> Result<String> {
-        doc.render_limited(self.budget).ok_or_else(output_limit)
+        (doc.render_limited(self.budget).ok_or_else(output_limit)).map_err(Into::into)
     }
 
     fn breaking_space(&mut self) -> Doc {
@@ -228,7 +231,7 @@ fn textile_attributes(attr: &Attr) -> String {
         text.push(')');
     }
     if let Some(style) = attr.get("style") {
-        text.push_str(&format!("{{{style}}}"));
+        text.push_str(&weavon_data::concat3("{", style, "}"));
     }
     if let Some(lang) = attr.get("lang") {
         text.push_str(&weavon_data::concat3("[", lang, "]"));

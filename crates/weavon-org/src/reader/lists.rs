@@ -1,5 +1,6 @@
+use crate::CrateResult as Result;
 use weavon_ast::{Block, Inline, ListAttributes, ListNumberDelim, ListNumberStyle};
-use weavon_core::{Extension, Result};
+use weavon_core::Extension;
 
 use super::Parser;
 use super::blocks::Boundaries;
@@ -79,7 +80,7 @@ impl Parser<'_> {
     ) -> Result<(Block, usize)> {
         self.check_depth(depth + 1)?;
         let offset = start;
-        let lines = &lines[start..];
+        let lines = lines.get(start..).unwrap_or_default();
         let fancy = self.enabled(Extension::FancyLists);
         let tasks = self.enabled(Extension::TaskLists);
         let definitions = first.ordering.is_none() && definition(first.text).is_some();
@@ -127,7 +128,11 @@ impl Parser<'_> {
                     .iter()
                     .position(|&b| b != b' ' && b != b'\t')
                     .unwrap_or(bytes.len());
-                if indent == bytes.len() || line[indent..].trim().is_empty() {
+                if indent == bytes.len()
+                    || weavon_core::shared::str_from(line, indent)
+                        .trim()
+                        .is_empty()
+                {
                     blank += 1;
                     position += 1;
                     if blank == 2 {
@@ -143,7 +148,7 @@ impl Parser<'_> {
                     loose = true;
                     blank = 0;
                 }
-                child.push(&line[item.indent + 1..]);
+                child.push(weavon_core::shared::str_from(line, item.indent + 1));
                 // A block belongs to the item when its first line does. Its other
                 // lines keep their indentation.
                 if let Some(end) = boundaries.block_end(offset + position) {
@@ -155,9 +160,18 @@ impl Parser<'_> {
             let mut blocks = self.item_blocks(&child, depth + 1)?;
             if let Some(checkbox) = checkbox {
                 if let Some(Block::Para(text) | Block::Plain(text)) = blocks.first_mut() {
-                    text.splice(0..0, [Inline::Str(checkbox.into()), Inline::Space]);
+                    text.splice(
+                        0..0,
+                        [
+                            Inline::Str(weavon_core::shared::text_from(checkbox)),
+                            Inline::Space,
+                        ],
+                    );
                 } else {
-                    blocks.insert(0, Block::Para(vec![Inline::Str(checkbox.into())]));
+                    blocks.insert(
+                        0,
+                        Block::Para(vec![Inline::Str(weavon_core::shared::text_from(checkbox))]),
+                    );
                 }
             }
             let next_item = lines
@@ -241,7 +255,7 @@ impl Parser<'_> {
         }
         let boundaries = Boundaries::new(lines);
         let end = self.paragraph_end(lines, &boundaries, 0);
-        let text = self.inlines(&lines[..end].join("\n"), depth + 1)?;
+        let text = self.inlines(&lines.get(..end).unwrap_or_default().join("\n"), depth + 1)?;
         let mut blocks = Vec::new();
         if !text.is_empty() {
             blocks.push(Block::Para(text));

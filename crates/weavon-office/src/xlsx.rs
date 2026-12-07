@@ -1,7 +1,8 @@
+use crate::CrateResult as Result;
 use weavon_archive::opc::Relationship;
 use weavon_archive::xml::XmlElement;
 use weavon_ast::{Attr, Block, Cell, Inline, Pandoc, Row, SortCold as _, json::show_double};
-use weavon_core::{BinaryReader, Context, Error, ReaderOptions, Result};
+use weavon_core::{BinaryReader, Context, Error, ReaderOptions};
 
 use crate::package::{Package, PartXml, internal_target, rel_attr, rel_index, rel_kind, table};
 
@@ -112,13 +113,15 @@ fn open_worksheet<'a>(
                 index - 1
             } else {
                 let available: Vec<&str> = sheet_entries.iter().map(|(n, _)| n.as_str()).collect();
-                return Err(Error::App(
-                    format!(
-                        "sheet `{name}` not found (available: {})",
-                        available.join(", ")
-                    )
-                    .into(),
-                ));
+                return Err(crate::BoxError::from(Error::App(
+                    weavon_core::shared::text_owned(weavon_data::concat5(
+                        "sheet `",
+                        name,
+                        "` not found (available: ",
+                        &(available.join(", ")),
+                        ")",
+                    )),
+                )));
             }
         }
     };
@@ -331,9 +334,24 @@ pub fn extract_sheet_rows<F>(
     max_rows: Option<usize>,
     context: &mut Context,
     select_columns: F,
+) -> weavon_core::Result<Vec<Row>>
+where
+    F: FnOnce(&[Cell]) -> weavon_core::Result<Vec<usize>>,
+{
+    extract_sheet_rows_inner(bytes, sheet, range, max_rows, context, select_columns)
+        .map_err(Into::into)
+}
+
+fn extract_sheet_rows_inner<F>(
+    bytes: &[u8],
+    sheet: Option<&str>,
+    range: Option<(usize, usize, usize, usize)>,
+    max_rows: Option<usize>,
+    context: &mut Context,
+    select_columns: F,
 ) -> Result<Vec<Row>>
 where
-    F: FnOnce(&[Cell]) -> Result<Vec<usize>>,
+    F: FnOnce(&[Cell]) -> weavon_core::Result<Vec<usize>>,
 {
     let native = true;
     let Some(mut opened) = open_worksheet(bytes, sheet, true, context)? else {
@@ -356,9 +374,14 @@ where
     let width = window.end_col - window.start_col + 1;
     let max_cells = context.limits.max_table_cells;
     if width > max_cells.max(16_384) {
-        return Err(Error::App(
-            format!("table width ({width}) exceeds max_table_cells limit of {max_cells}").into(),
-        ));
+        return Err(crate::BoxError::from(Error::App(
+            weavon_core::shared::text_owned(weavon_data::concat4(
+                "table width (",
+                &weavon_data::usize_str(width),
+                ") exceeds max_table_cells limit of ",
+                &weavon_data::usize_str(max_cells),
+            )),
+        )));
     }
 
     // Decode only the first row in the selected window to resolve column selection.
@@ -387,10 +410,16 @@ where
     let num_rows = window.end_row - window.start_row + 1;
     let num_cols = selected.len();
     if num_rows.checked_mul(num_cols).is_none_or(|n| n > max_cells) {
-        return Err(Error::App(
-            format!("table ({num_rows}x{num_cols}) exceeds max_table_cells limit of {max_cells}")
-                .into(),
-        ));
+        return Err(crate::BoxError::from(Error::App(
+            weavon_core::shared::text_owned(weavon_data::concat_slices(&[
+                "table (",
+                &weavon_data::usize_str(num_rows),
+                "x",
+                &weavon_data::usize_str(num_cols),
+                ") exceeds max_table_cells limit of ",
+                &weavon_data::usize_str(max_cells),
+            ])),
+        )));
     }
 
     let mut rows = Vec::with_capacity(num_rows);
@@ -451,6 +480,18 @@ pub fn extract_sheet_values(
     max_rows: Option<usize>,
     max_columns: Option<usize>,
     context: &mut Context,
+) -> weavon_core::Result<SheetTable> {
+    extract_sheet_values_inner(bytes, sheet, range, max_rows, max_columns, context)
+        .map_err(Into::into)
+}
+
+fn extract_sheet_values_inner(
+    bytes: &[u8],
+    sheet: Option<&str>,
+    range: Option<(usize, usize, usize, usize)>,
+    max_rows: Option<usize>,
+    max_columns: Option<usize>,
+    context: &mut Context,
 ) -> Result<SheetTable> {
     let Some(mut opened) = open_worksheet(bytes, sheet, false, context)? else {
         return Ok(SheetTable {
@@ -482,23 +523,37 @@ pub fn extract_sheet_values(
     if let Some(limit) = max_columns
         && width > limit
     {
-        return Err(Error::App(
-            format!("worksheet exceeds the maximum column limit of {limit}").into(),
-        ));
+        return Err(crate::BoxError::from(Error::App(
+            weavon_core::shared::text_owned(weavon_data::prefix_u64(
+                "worksheet exceeds the maximum column limit of ",
+                (limit) as u64,
+            )),
+        )));
     }
     let max_cells = context.limits.max_table_cells;
     if width > max_cells.max(16_384) {
-        return Err(Error::App(
-            format!("table width ({width}) exceeds max_table_cells limit of {max_cells}").into(),
-        ));
+        return Err(crate::BoxError::from(Error::App(
+            weavon_core::shared::text_owned(weavon_data::concat4(
+                "table width (",
+                &weavon_data::usize_str(width),
+                ") exceeds max_table_cells limit of ",
+                &weavon_data::usize_str(max_cells),
+            )),
+        )));
     }
 
     let num_rows = window.end_row - window.start_row + 1;
     if num_rows.checked_mul(width).is_none_or(|n| n > max_cells) {
-        return Err(Error::App(
-            format!("table ({num_rows}x{width}) exceeds max_table_cells limit of {max_cells}")
-                .into(),
-        ));
+        return Err(crate::BoxError::from(Error::App(
+            weavon_core::shared::text_owned(weavon_data::concat_slices(&[
+                "table (",
+                &weavon_data::usize_str(num_rows),
+                "x",
+                &weavon_data::usize_str(width),
+                ") exceeds max_table_cells limit of ",
+                &weavon_data::usize_str(max_cells),
+            ])),
+        )));
     }
 
     let mut rows = Vec::with_capacity(num_rows);
@@ -656,85 +711,98 @@ fn decode_cell(
 }
 
 impl BinaryReader for XlsxReader {
-    fn read(&self, bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<Pandoc> {
-        let native = options.native_features;
-        let mut package = Package::open(bytes, &context.limits, "XLSX")?;
-        let root = package.relationships("")?;
-        let workbook = match root.iter().find(|rel| rel_kind(rel, "officeDocument")) {
-            Some(rel) => target(&package, "", rel, native)?,
-            None => "xl/workbook.xml".into(),
-        };
-        let doc = package.xml(&workbook)?;
-        let ns = doc.root.name.ns.as_deref().unwrap_or_default();
-        let date1904 = doc
-            .root
-            .child(ns, "workbookPr")
-            .and_then(|pr| pr.attr_unqualified("date1904"))
-            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-        let rels = package.relationships(&workbook)?;
-        let mut strings = Vec::new();
-        let mut styles = Vec::new();
-        for rel in &rels {
-            if rel_kind(rel, "sharedStrings") {
-                let path = target(&package, &workbook, rel, true)?;
-                let xml = package.xml(&path)?;
-                strings = xml
-                    .root
-                    .children_ns(ns, "si")
-                    .map(|element| SharedText::from(shared_text(element, ns, true)))
-                    .collect();
-            } else if rel_kind(rel, "styles") {
-                let path = target(&package, &workbook, rel, true)?;
-                styles = font_styles(&package.xml(&path)?.root, ns);
-            }
-        }
-        let rels = rel_index(rels);
-        let mut remaining_cells = context.limits.max_table_cells;
-        let mut remaining_text = context
-            .limits
-            .max_input_size
-            .min(package.xml_limits.max_dom_bytes as u64)
-            .min((bytes.len() as u64).saturating_mul(256));
-        let mut blocks = Vec::new();
-        for (index, sheet) in doc
-            .root
-            .child(ns, "sheets")
-            .into_iter()
-            .flat_map(|sheets| sheets.children_ns(ns, "sheet"))
-            .enumerate()
-        {
-            let rel = rel_attr(sheet, "id")
-                .and_then(|id| rels.get(id))
-                .ok_or_else(|| package.error("Missing sheet relationship"))?;
+    fn read(
+        &self,
+        bytes: &[u8],
+        options: &ReaderOptions,
+        context: &mut Context,
+    ) -> weavon_core::Result<Pandoc> {
+        read_xlsx_inner(bytes, options, context).map_err(Into::into)
+    }
+}
+
+fn read_xlsx_inner(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<Pandoc> {
+    let native = options.native_features;
+    let mut package = Package::open(bytes, &context.limits, "XLSX")?;
+    let root = package.relationships("")?;
+    let workbook = match root.iter().find(|rel| rel_kind(rel, "officeDocument")) {
+        Some(rel) => target(&package, "", rel, native)?,
+        None => "xl/workbook.xml".into(),
+    };
+    let doc = package.xml(&workbook)?;
+    let ns = doc.root.name.ns.as_deref().unwrap_or_default();
+    let date1904 = doc
+        .root
+        .child(ns, "workbookPr")
+        .and_then(|pr| pr.attr_unqualified("date1904"))
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    let rels = package.relationships(&workbook)?;
+    let mut strings = Vec::new();
+    let mut styles = Vec::new();
+    for rel in &rels {
+        if rel_kind(rel, "sharedStrings") {
             let path = target(&package, &workbook, rel, true)?;
             let xml = package.xml(&path)?;
-            blocks.push(Block::header(
-                2,
-                Attr::new(format!("sheet-{}", index + 1), vec![], vec![]),
-                text_inlines(sheet.attr_unqualified("name").unwrap_or_default()),
-            ));
-            if let Some(data) = xml.root.child(ns, "sheetData")
-                && let Some(table) = sheet_table(
-                    &package,
-                    &xml.root,
-                    data,
-                    ns,
-                    &strings,
-                    &styles,
-                    date1904,
-                    &mut remaining_cells,
-                    &mut remaining_text,
-                    native,
-                )?
-            {
-                blocks.push(table);
-            }
+            strings = xml
+                .root
+                .children_ns(ns, "si")
+                .map(|element| SharedText::from(shared_text(element, ns, true)))
+                .collect();
+        } else if rel_kind(rel, "styles") {
+            let path = target(&package, &workbook, rel, true)?;
+            styles = font_styles(&package.xml(&path)?.root, ns);
         }
-        Ok(Pandoc {
-            blocks,
-            ..Pandoc::default()
-        })
     }
+    let rels = rel_index(rels);
+    let mut remaining_cells = context.limits.max_table_cells;
+    let mut remaining_text = context
+        .limits
+        .max_input_size
+        .min(package.xml_limits.max_dom_bytes as u64)
+        .min((bytes.len() as u64).saturating_mul(256));
+    let mut blocks = Vec::new();
+    for (index, sheet) in doc
+        .root
+        .child(ns, "sheets")
+        .into_iter()
+        .flat_map(|sheets| sheets.children_ns(ns, "sheet"))
+        .enumerate()
+    {
+        let rel = rel_attr(sheet, "id")
+            .and_then(|id| rels.get(id))
+            .ok_or_else(|| package.error("Missing sheet relationship"))?;
+        let path = target(&package, &workbook, rel, true)?;
+        let xml = package.xml(&path)?;
+        blocks.push(Block::header(
+            2,
+            Attr::new(
+                weavon_data::prefix_u64("sheet-", (index + 1) as u64),
+                vec![],
+                vec![],
+            ),
+            text_inlines(sheet.attr_unqualified("name").unwrap_or_default()),
+        ));
+        if let Some(data) = xml.root.child(ns, "sheetData")
+            && let Some(table) = sheet_table(
+                &package,
+                &xml.root,
+                data,
+                ns,
+                &strings,
+                &styles,
+                date1904,
+                &mut remaining_cells,
+                &mut remaining_text,
+                native,
+            )?
+        {
+            blocks.push(table);
+        }
+    }
+    Ok(Pandoc {
+        blocks,
+        ..Pandoc::default()
+    })
 }
 
 /// Resolves the target of `rel` from the part `owner`.
@@ -744,8 +812,9 @@ impl BinaryReader for XlsxReader {
 /// root. Compat mode gives the error of Pandoc, which joins the target to the
 /// folder of `owner`.
 fn target(package: &Package<'_>, owner: &str, rel: &Relationship, _native: bool) -> Result<String> {
-    internal_target(owner, rel)
-        .ok_or_else(|| package.error(format_args!("Invalid target: {}", rel.target)))
+    (internal_target(owner, rel)
+        .ok_or_else(|| package.error(format_args!("Invalid target: {}", rel.target))))
+    .map_err(Into::into)
 }
 
 /// Returns the text of a string item: `si` in the shared strings, or `is` in
@@ -973,20 +1042,6 @@ fn parse_clipped_merges(
     ClippedMerges { spans, rects }
 }
 
-fn civil_from_days(z: i64) -> (i64, u32, u32) {
-    let z = z + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = y + i64::from(m <= 2);
-    (y, m as u32, d as u32)
-}
-
 fn format_excel_date_time(serial: f64, kind: NumFmtKind, date1904: bool) -> Option<String> {
     if matches!(kind, NumFmtKind::General)
         || !serial.is_finite()
@@ -1013,15 +1068,17 @@ fn format_excel_date_time(serial: f64, kind: NumFmtKind, date1904: bool) -> Opti
     let (y, m, d) = if !date1904 && days == 60 {
         (1900, 2, 29)
     } else {
-        civil_from_days(unix_days)
+        weavon_core::shared::civil_date(unix_days)
     };
+    let hms_secs = (hh as u64) * 3600 + (mm as u64) * 60 + (ss as u64);
     Some(match kind {
-        NumFmtKind::Date => format!("{y:04}-{m:02}-{d:02}"),
-        NumFmtKind::Time { seconds: false } => format!("{hh:02}:{mm:02}"),
-        NumFmtKind::Time { seconds: true } => format!("{hh:02}:{mm:02}:{ss:02}"),
-        NumFmtKind::DateTime { seconds: false } => format!("{y:04}-{m:02}-{d:02} {hh:02}:{mm:02}"),
-        NumFmtKind::DateTime { seconds: true } => {
-            format!("{y:04}-{m:02}-{d:02} {hh:02}:{mm:02}:{ss:02}")
+        NumFmtKind::Date => weavon_data::iso_date(y, m, d),
+        NumFmtKind::Time { seconds } => weavon_data::iso_hms(hms_secs, seconds),
+        NumFmtKind::DateTime { seconds } => {
+            let mut out = weavon_data::iso_date(y, m, d);
+            out.push(' ');
+            out.push_str(&weavon_data::iso_hms(hms_secs, seconds));
+            out
         }
         NumFmtKind::General => return None,
     })
@@ -1039,14 +1096,15 @@ fn format_excel_general(number: f64) -> String {
         let raw = format!("{number:.10E}");
         if let Some((mantissa, exp)) = raw.split_once('E') {
             let trimmed = mantissa.trim_end_matches('0').trim_end_matches('.');
-            let exp_val: i32 = exp.parse().unwrap_or(0);
-            let sign = if exp_val >= 0 { '+' } else { '-' };
-            return format!("{trimmed}E{sign}{:02}", exp_val.abs());
+            let exp_val = weavon_data::parse_i32(exp).unwrap_or(0);
+            let mut out = weavon_data::concat2(trimmed, if exp_val >= 0 { "E+" } else { "E-" });
+            weavon_data::push_u64_padded(&mut out, u64::from(exp_val.unsigned_abs()), 2);
+            return out;
         }
         return raw;
     }
     if number.fract() == 0.0 {
-        return format!("{}", number as i64);
+        return weavon_data::i64_str(number as i64);
     }
     // Use plain decimal without scientific notation for values in [1e-9, 1e11).
     let s = format!("{number}");
@@ -1061,7 +1119,7 @@ fn format_excel_general(number: f64) -> String {
 }
 
 fn index(element: &XmlElement, name: &str) -> Option<usize> {
-    element.attr_unqualified(name)?.parse().ok()
+    weavon_data::parse_usize(element.attr_unqualified(name)?)
 }
 
 fn coordinate(value: &str) -> Option<(usize, usize)> {
@@ -1143,7 +1201,9 @@ fn sheet_table(
                     if let Some(dt) = format_excel_date_time(number, num_fmt, date1904) {
                         text_inlines(&dt)
                     } else {
-                        vec![Inline::Str(format_excel_general(number).into())]
+                        vec![Inline::Str(weavon_core::shared::text_owned(
+                            format_excel_general(number),
+                        ))]
                     }
                 } else {
                     text_inlines(&value)
@@ -1275,8 +1335,8 @@ fn inline_string(
 /// spreadsheet programs show them. Pandoc shows the number (`1.0`).
 fn bool_inlines(value: &str) -> Vec<Inline> {
     match parse_excel_bool(value) {
-        Some(true) => vec![Inline::Str("TRUE".into())],
-        Some(false) => vec![Inline::Str("FALSE".into())],
+        Some(true) => vec![Inline::Str(weavon_core::shared::text_from("TRUE"))],
+        Some(false) => vec![Inline::Str(weavon_core::shared::text_from("FALSE"))],
         None => text_inlines(value),
     }
 }
@@ -1302,9 +1362,9 @@ fn read_value(
     } else if (!native || cell_type != Some("str"))
         && let Some(number) = read_double(value)
     {
-        Ok(vec![Inline::Str(weavon_ast::Text::from(show_double(
-            number,
-        )))])
+        Ok(vec![Inline::Str(weavon_core::shared::text_owned(
+            show_double(number),
+        ))])
     } else {
         Ok(text_inlines(value))
     }
@@ -1429,7 +1489,7 @@ fn text_inlines(text: &str) -> Vec<Inline> {
     let mut result = Vec::new();
     split_text(text, |part| {
         result.push(match part {
-            TextPart::Word(word) => Inline::Str(word.into()),
+            TextPart::Word(word) => Inline::Str(weavon_core::shared::text_from(word)),
             TextPart::Space => Inline::Space,
             TextPart::Break => Inline::SoftBreak,
         })
@@ -1448,7 +1508,9 @@ fn split_text<'a>(text: &'a str, mut emit: impl FnMut(TextPart<'a>)) {
         };
         if let Some(separator) = separator {
             if whitespace.is_none() && word_start < index {
-                emit(TextPart::Word(&text[word_start..index]));
+                emit(TextPart::Word(weavon_core::shared::str_range(
+                    text, word_start, index,
+                )));
             }
             if whitespace.is_none() || matches!(separator, TextPart::Break) {
                 whitespace = Some(separator);
@@ -1461,7 +1523,9 @@ fn split_text<'a>(text: &'a str, mut emit: impl FnMut(TextPart<'a>)) {
     if let Some(separator) = whitespace {
         emit(separator);
     } else if word_start < text.len() {
-        emit(TextPart::Word(&text[word_start..]));
+        emit(TextPart::Word(weavon_core::shared::str_from(
+            text, word_start,
+        )));
     }
 }
 

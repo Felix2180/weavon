@@ -3,10 +3,11 @@
 mod convert;
 mod styles;
 
+use crate::CrateResult as Result;
 use weavon_archive::xml::{self, XmlError, XmlLimits, XmlOptions};
 use weavon_archive::zip::{Archive, ArchiveLimits};
 use weavon_ast::Pandoc;
-use weavon_core::{Context, Error, ReaderOptions, Result, Sources};
+use weavon_core::{Context, Error, ReaderOptions, Sources};
 
 use crate::ns::{OFFICE, is_el};
 use crate::reader::convert::convert_office_text;
@@ -37,10 +38,14 @@ pub fn read_odt(bytes: &[u8], options: &ReaderOptions, context: &mut Context) ->
     let content_doc = parse_part("content.xml", content_str, &xml_limits, xml_opts)?;
 
     if !is_el(&styles_doc.root, OFFICE, "document-styles") {
-        return Err(crate::parse_err("Could not convert opendocument"));
+        return Err(crate::BoxError::from(crate::parse_err(
+            "Could not convert opendocument",
+        )));
     }
     if !is_el(&content_doc.root, OFFICE, "document-content") {
-        return Err(crate::parse_err("Could not convert opendocument"));
+        return Err(crate::BoxError::from(crate::parse_err(
+            "Could not convert opendocument",
+        )));
     }
 
     let office_text = content_doc
@@ -80,13 +85,15 @@ pub fn read_fodt(
                 ))
         });
     if size as u64 > context.limits.max_input_size {
-        return Err(Error::Parse(
-            format!(
-                "FODT input size {} exceeds limit of {} bytes",
-                size, context.limits.max_input_size
-            )
-            .into(),
-        ));
+        return Err(crate::BoxError::from(Error::Parse(
+            weavon_core::shared::text_owned(weavon_data::concat5(
+                "FODT input size ",
+                &weavon_data::usize_str(size),
+                " exceeds limit of ",
+                &weavon_data::u64_str(context.limits.max_input_size),
+                " bytes",
+            )),
+        )));
     }
     let xml_limits = XmlLimits::from_limits(&context.limits);
     let xml_opts = XmlOptions::default();
@@ -96,14 +103,18 @@ pub fn read_fodt(
     })?;
 
     if !is_el(&doc.root, OFFICE, "document") {
-        return Err(Error::Parse(
-            "Expected office:document at the root of the flat OpenDocument file".into(),
-        ));
+        return Err(crate::BoxError::from(Error::Parse(
+            weavon_core::shared::text_from(
+                "Expected office:document at the root of the flat OpenDocument file",
+            ),
+        )));
     }
     if doc.root.child(OFFICE, "styles").is_none()
         && doc.root.child(OFFICE, "automatic-styles").is_none()
     {
-        return Err(crate::parse_err("Could not read styles"));
+        return Err(crate::BoxError::from(crate::parse_err(
+            "Could not read styles",
+        )));
     }
     let office_text = doc
         .root
@@ -117,17 +128,19 @@ pub fn read_fodt(
 }
 
 fn decode_part(bytes: &[u8]) -> Result<&str> {
-    xml::decode_utf8(bytes).map_err(|err| match err {
+    (xml::decode_utf8(bytes).map_err(|err| match err {
         XmlError::NotUtf8 { .. } => Error::Fatal(err.format_pandoc()),
         other => Error::Parse(other.format_pandoc()),
-    })
+    }))
+    .map_err(Into::into)
 }
 
 fn parse_part(name: &str, text: &str, limits: &XmlLimits, opts: XmlOptions) -> Result<xml::XmlDoc> {
-    xml::parse(text, limits, opts).map_err(|err| Error::Xml {
-        file: weavon_data::concat3("'", &*name, "'").into(),
+    (xml::parse(text, limits, opts).map_err(|err| Error::Xml {
+        file: weavon_core::shared::text_owned(weavon_data::concat3("'", &*name, "'")),
         message: err.format_pandoc(),
-    })
+    }))
+    .map_err(Into::into)
 }
 
 #[cfg(test)]
@@ -159,7 +172,8 @@ mod tests {
                 &Sources::from_text("<a><b></a>"),
                 &ReaderOptions::default(),
                 &mut Context::pure(),
-            ),
+            )
+            .map_err(Error::from),
             Err(Error::Xml {
                 file: weavon_ast::Text::default(),
                 message: "1:7 (6)-1:11 (10): Unexpected close tag a".into(),
@@ -194,14 +208,14 @@ mod tests {
             .stack_size(2 << 20)
             .spawn(|| {
                 let deep = "<text:section>".repeat(10_000) + &"</text:section>".repeat(10_000);
-                assert!(matches!(flat("", &deep, &mut Context::pure()), Err(Error::Xml { .. })));
+                assert!(matches!(flat("", &deep, &mut Context::pure()).map_err(Error::from), Err(Error::Xml { .. })));
 
                 for table in [
                     "<table:table><table:table-row table:number-rows-repeated=\"1000000000\" /></table:table>",
                     "<table:table><table:table-row table:number-rows-repeated=\"1000\"><table:table-cell table:number-columns-repeated=\"1000\" /></table:table-row></table:table>",
                     "<table:table><table:table-row><table:table-cell table:number-columns-spanned=\"1000000000\" /></table:table-row></table:table>",
                 ] {
-                    assert!(matches!(flat("", table, &mut Context::pure()), Err(Error::Parse(_))));
+                    assert!(matches!(flat("", table, &mut Context::pure()).map_err(Error::from), Err(Error::Parse(_))));
                 }
 
                 let cycle = concat!(
@@ -263,7 +277,7 @@ mod tests {
         let mut context = Context::pure();
         context.limits.max_input_size = 5_000;
         assert!(
-            matches!(flat("", &body, &mut context), Err(Error::Parse(message)) if message.contains("space count"))
+            matches!(flat("", &body, &mut context).map_err(Error::from), Err(Error::Parse(message)) if message.contains("space count"))
         );
         Ok(())
     }
@@ -308,7 +322,7 @@ mod tests {
         )?;
         let [Block::Para(_), Block::Table(empty), Block::Table(single)] = doc.blocks.as_slice()
         else {
-            return Err(Error::App("Expected a paragraph and two tables.".into()));
+            return Err(Error::App("Expected a paragraph and two tables.".into()).into());
         };
         assert!(empty.col_specs.is_empty() && empty.bodies[0].body[0].cells.is_empty());
         assert_eq!(
@@ -338,7 +352,7 @@ mod tests {
             &mut context,
         )?;
         let [Block::Figure(bx)] = doc.blocks.as_slice() else {
-            return Err(Error::App("Expected a figure.".into()));
+            return Err(Error::App("Expected a figure.".into()).into());
         };
         let (_, caption, body) = &**bx;
         assert_eq!(caption.long, [Block::Plain(Vec::new())]);

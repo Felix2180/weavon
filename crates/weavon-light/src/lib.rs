@@ -56,7 +56,7 @@ pub fn reader(name: &str) -> Option<Reader> {
             }
             let input = sources.concat();
             if format == Format::Opml {
-                opml::read(&input, options, context)
+                (opml::read(&input, options, context)).map_err(Into::into)
             } else {
                 let macros = (format == Format::T2t).then(|| {
                     let input = context
@@ -74,7 +74,7 @@ pub fn reader(name: &str) -> Option<Reader> {
                     let clock = context.host();
                     let seconds = clock
                         .environment_variable("SOURCE_DATE_EPOCH")
-                        .and_then(|value| value.trim().parse().ok())
+                        .and_then(|value| weavon_data::parse_i64(value.trim()))
                         .unwrap_or_else(|| clock.current_time().unix_seconds);
                     let mtime = if input == "-" {
                         String::new()
@@ -83,13 +83,8 @@ pub fn reader(name: &str) -> Option<Reader> {
                             .path_times(&input)
                             .ok()
                             .map_or_else(String::new, |times| {
-                                let seconds = times.modified.unix_seconds.rem_euclid(86_400);
-                                format!(
-                                    "{:02}:{:02}:{:02}",
-                                    seconds / 3600,
-                                    seconds / 60 % 60,
-                                    seconds % 60
-                                )
+                                let seconds = times.modified.unix_seconds.rem_euclid(86_400) as u64;
+                                weavon_data::iso_hms(seconds, true)
                             })
                     };
                     inline::T2tMacros {
@@ -99,7 +94,8 @@ pub fn reader(name: &str) -> Option<Reader> {
                         mtime,
                     }
                 });
-                read::read(format, &input, options, &context.limits, macros.as_ref())
+                (read::read(format, &input, options, &context.limits, macros.as_ref()))
+                    .map_err(Into::into)
             }
         },
     )))
@@ -111,9 +107,9 @@ pub fn writer(name: &str) -> Option<Writer> {
     Some(Writer::Text(Arc::new(TemplateWriter(
         move |doc: &Pandoc, options: &WriterOptions, context: &mut Context| {
             if format == Format::Opml {
-                opml::write(doc, options, context)
+                opml::write(doc, options, context).map_err(Into::into)
             } else {
-                write::write(format, doc, options, context)
+                write::write(format, doc, options, context).map_err(Into::into)
             }
         },
     ))))
@@ -121,7 +117,7 @@ pub fn writer(name: &str) -> Option<Writer> {
 
 fn iso_date(seconds: i64) -> String {
     let (year, month, day) = weavon_core::shared::civil_date(seconds.div_euclid(86_400));
-    format!("{year:04}-{month:02}-{day:02}")
+    weavon_data::iso_date(year, month, day)
 }
 
 fn check_depth(depth: usize, limit: usize) -> Result<()> {
@@ -240,18 +236,14 @@ pub(crate) fn document_budget(doc: &Pandoc, context: &Context) -> Result<usize> 
                             if let Some(short) = &table.caption.short {
                                 todo.push((child, Inlines(short)));
                             }
-                            for row in table
-                                .head
-                                .rows
-                                .iter()
-                                .chain(
-                                    table
-                                        .bodies
-                                        .iter()
-                                        .flat_map(|body| body.head.iter().chain(&body.body)),
-                                )
-                                .chain(&table.foot.rows)
-                            {
+                            let mut rows: Vec<&weavon_ast::Row> = Vec::new();
+                            rows.extend(&table.head.rows);
+                            for body in &table.bodies {
+                                rows.extend(&body.head);
+                                rows.extend(&body.body);
+                            }
+                            rows.extend(&table.foot.rows);
+                            for row in rows {
                                 bytes = bytes
                                     .saturating_add(attr_size(&row.attr))
                                     .saturating_add(row.cells.len());
@@ -352,7 +344,35 @@ pub(crate) fn document_budget(doc: &Pandoc, context: &Context) -> Result<usize> 
 #[cold]
 #[inline(never)]
 pub(crate) fn app_err(msg: &str) -> weavon_core::Error {
-    weavon_core::Error::App(msg.into())
+    weavon_core::Error::App(weavon_core::shared::text_from(msg))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct BoxError(pub(crate) Box<weavon_core::Error>);
+
+pub(crate) type CrateResult<T> = std::result::Result<T, BoxError>;
+
+impl std::ops::Deref for BoxError {
+    type Target = weavon_core::Error;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl From<weavon_core::Error> for BoxError {
+    #[cold]
+    #[inline(never)]
+    fn from(err: weavon_core::Error) -> Self {
+        Self(Box::new(err))
+    }
+}
+
+impl From<BoxError> for weavon_core::Error {
+    #[cold]
+    #[inline(never)]
+    fn from(err: BoxError) -> Self {
+        *err.0
+    }
 }
 
 #[cfg(test)]

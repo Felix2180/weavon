@@ -208,9 +208,11 @@ impl Parser {
             }
             closers.push(close.chars().collect());
         }
-        let quote_class = char_class(&format!(
-            "{}{}{}{}",
-            quotes.outer.0, quotes.outer.1, quotes.inner.0, quotes.inner.1
+        let quote_class = char_class(&weavon_data::concat4(
+            &quotes.outer.0,
+            &quotes.outer.1,
+            &quotes.inner.0,
+            &quotes.inner.1,
         ));
         let mut parser = Parser {
             word_end: vec![to_u32(n); n + 1],
@@ -594,11 +596,11 @@ pub fn render(markup: &[Markup]) -> String {
                 (parts, inner, close)
             }
             Markup::Div(class, parts) => {
-                out.push_str(&format!("<div class=\"csl-{class}\">"));
+                out.push_str(&weavon_data::concat3("<div class=\"csl-", class, "\">"));
                 (parts, c, "</div>")
             }
             Markup::Link(url, parts) => {
-                out.push_str(&format!("<a href=\"{url}\">"));
+                out.push_str(&weavon_data::concat3("<a href=\"", url, "\">"));
                 (parts, c, "</a>")
             }
         };
@@ -643,138 +645,12 @@ fn take_children(markup: &mut Markup) -> Vec<Markup> {
 
 /// The plain character of a superscript character (`superscriptChars`).
 fn superscript(c: char) -> Option<&'static str> {
-    SUPERSCRIPTS
-        .binary_search_by_key(&c, |&(key, _)| key)
-        .ok()
-        .and_then(|index| SUPERSCRIPTS.get(index))
-        .map(|&(_, span)| superscript_text(span))
+    let mut buf = [0u8; 4];
+    weavon_data::cold::lookup(
+        weavon_data::cold::CITEPROC_SUPERSCRIPTS,
+        c.encode_utf8(&mut buf),
+    )
 }
-
-/// A string of `SUPERSCRIPT_TEXT`: its start and end byte offsets.
-type Span = (u16, u16);
-
-fn superscript_text((start, end): Span) -> &'static str {
-    SUPERSCRIPT_TEXT
-        .get(usize::from(start)..usize::from(end))
-        .unwrap_or_default()
-}
-
-/// The text of `SUPERSCRIPTS`.
-const SUPERSCRIPT_TEXT: &str = concat!(
-    "\u{1D02}\u{1D16}\u{1D17}\u{1D1D}\u{1D25}\u{2212}\u{4E00}\u{4E01}\u{4E09}\u{4E0A}\u{4E0B}",
-    "\u{4E19}\u{4E2D}\u{4E59}\u{4E8C}\u{4EBA}\u{56DB}\u{5730}\u{5929}\u{7532}SMTM\u{C6}",
-    "\u{14B}\u{18E}\u{222}\u{250}\u{251}\u{254}\u{259}\u{25B}\u{25C}\u{263}\u{266}\u{26F}",
-    "\u{279}\u{27B}\u{281}\u{294}\u{295}\u{3B2}\u{3B3}\u{3B4}\u{3C6}\u{3C7}\u{648}\u{64A}()+0",
-    "123456789=ABDEGHIJKLNOPRUWabdeghijklmnoprstuvwxy",
-);
-
-/// `superscriptChars` of `Citeproc.Types`, sorted by the first column.
-static SUPERSCRIPTS: [(char, Span); 104] = [
-    ('\u{00AA}', (144, 145)),
-    ('\u{00B2}', (119, 120)),
-    ('\u{00B3}', (120, 121)),
-    ('\u{00B9}', (118, 119)),
-    ('\u{00BA}', (156, 157)),
-    ('\u{02B0}', (149, 150)),
-    ('\u{02B1}', (86, 88)),
-    ('\u{02B2}', (151, 152)),
-    ('\u{02B3}', (158, 159)),
-    ('\u{02B4}', (90, 92)),
-    ('\u{02B5}', (92, 94)),
-    ('\u{02B6}', (94, 96)),
-    ('\u{02B7}', (163, 164)),
-    ('\u{02B8}', (165, 166)),
-    ('\u{02C0}', (96, 98)),
-    ('\u{02C1}', (98, 100)),
-    ('\u{02E0}', (84, 86)),
-    ('\u{02E1}', (153, 154)),
-    ('\u{02E2}', (159, 160)),
-    ('\u{02E3}', (164, 165)),
-    ('\u{02E4}', (98, 100)),
-    ('\u{06E5}', (110, 112)),
-    ('\u{06E6}', (112, 114)),
-    ('\u{1D2C}', (128, 129)),
-    ('\u{1D2D}', (64, 66)),
-    ('\u{1D2E}', (129, 130)),
-    ('\u{1D30}', (130, 131)),
-    ('\u{1D31}', (131, 132)),
-    ('\u{1D32}', (68, 70)),
-    ('\u{1D33}', (132, 133)),
-    ('\u{1D34}', (133, 134)),
-    ('\u{1D35}', (134, 135)),
-    ('\u{1D36}', (135, 136)),
-    ('\u{1D37}', (136, 137)),
-    ('\u{1D38}', (137, 138)),
-    ('\u{1D39}', (61, 62)),
-    ('\u{1D3A}', (138, 139)),
-    ('\u{1D3C}', (139, 140)),
-    ('\u{1D3D}', (70, 72)),
-    ('\u{1D3E}', (140, 141)),
-    ('\u{1D3F}', (141, 142)),
-    ('\u{1D40}', (62, 63)),
-    ('\u{1D41}', (142, 143)),
-    ('\u{1D42}', (143, 144)),
-    ('\u{1D43}', (144, 145)),
-    ('\u{1D44}', (72, 74)),
-    ('\u{1D45}', (74, 76)),
-    ('\u{1D46}', (0, 3)),
-    ('\u{1D47}', (145, 146)),
-    ('\u{1D48}', (146, 147)),
-    ('\u{1D49}', (147, 148)),
-    ('\u{1D4A}', (78, 80)),
-    ('\u{1D4B}', (80, 82)),
-    ('\u{1D4C}', (82, 84)),
-    ('\u{1D4D}', (148, 149)),
-    ('\u{1D4F}', (152, 153)),
-    ('\u{1D50}', (154, 155)),
-    ('\u{1D51}', (66, 68)),
-    ('\u{1D52}', (156, 157)),
-    ('\u{1D53}', (76, 78)),
-    ('\u{1D54}', (3, 6)),
-    ('\u{1D55}', (6, 9)),
-    ('\u{1D56}', (157, 158)),
-    ('\u{1D57}', (160, 161)),
-    ('\u{1D58}', (161, 162)),
-    ('\u{1D59}', (9, 12)),
-    ('\u{1D5A}', (88, 90)),
-    ('\u{1D5B}', (162, 163)),
-    ('\u{1D5C}', (12, 15)),
-    ('\u{1D5D}', (100, 102)),
-    ('\u{1D5E}', (102, 104)),
-    ('\u{1D5F}', (104, 106)),
-    ('\u{1D60}', (106, 108)),
-    ('\u{1D61}', (108, 110)),
-    ('\u{2070}', (117, 118)),
-    ('\u{2071}', (150, 151)),
-    ('\u{2074}', (121, 122)),
-    ('\u{2075}', (122, 123)),
-    ('\u{2076}', (123, 124)),
-    ('\u{2077}', (124, 125)),
-    ('\u{2078}', (125, 126)),
-    ('\u{2079}', (126, 127)),
-    ('\u{207A}', (116, 117)),
-    ('\u{207B}', (15, 18)),
-    ('\u{207C}', (127, 128)),
-    ('\u{207D}', (114, 115)),
-    ('\u{207E}', (115, 116)),
-    ('\u{207F}', (155, 156)),
-    ('\u{2120}', (60, 62)),
-    ('\u{2122}', (62, 64)),
-    ('\u{3192}', (18, 21)),
-    ('\u{3193}', (42, 45)),
-    ('\u{3194}', (24, 27)),
-    ('\u{3195}', (48, 51)),
-    ('\u{3196}', (27, 30)),
-    ('\u{3197}', (36, 39)),
-    ('\u{3198}', (30, 33)),
-    ('\u{3199}', (57, 60)),
-    ('\u{319A}', (39, 42)),
-    ('\u{319B}', (33, 36)),
-    ('\u{319C}', (21, 24)),
-    ('\u{319D}', (54, 57)),
-    ('\u{319E}', (51, 54)),
-    ('\u{319F}', (45, 48)),
-];
 
 #[cfg(test)]
 mod tests {
@@ -794,12 +670,17 @@ mod tests {
 
     #[test]
     fn the_superscript_table_is_sorted() {
-        assert!(SUPERSCRIPTS.windows(2).all(|w| w[0].0 < w[1].0));
+        let raw = weavon_data::cold::get(weavon_data::cold::CITEPROC_SUPERSCRIPTS);
+        let mut prev = None;
         let mut fp: u64 = 0xcbf2_9ce4_8422_2325;
-        for &(c, span) in &SUPERSCRIPTS {
-            let s = SUPERSCRIPT_TEXT
-                .get(usize::from(span.0)..usize::from(span.1))
-                .expect("valid span");
+        let mut count = 0usize;
+        for line in raw.lines() {
+            let (k, s) = line.split_once('\t').expect("tab");
+            let c = k.chars().next().expect("char");
+            if let Some(p) = prev {
+                assert!(p < c);
+            }
+            prev = Some(c);
             assert_eq!(superscript(c), Some(s));
             for byte in u32::from(c).to_le_bytes().into_iter().chain([0xFF]) {
                 fp = (fp ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
@@ -807,7 +688,9 @@ mod tests {
             for byte in s.bytes().chain([0xFF]) {
                 fp = (fp ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
             }
+            count += 1;
         }
+        assert_eq!(count, 104);
         assert_eq!(fp, 0x8de7_763a_317e_8ec6);
         assert_eq!(superscript('a'), None);
     }

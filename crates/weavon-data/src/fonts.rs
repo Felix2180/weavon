@@ -45,6 +45,22 @@ impl<'a> Cursor<'a> {
     fn i16_be(&mut self) -> Option<i16> {
         Some(i16::from_be_bytes(*self.take_array()?))
     }
+    fn varint(&mut self) -> Option<u32> {
+        let mut out = 0u32;
+        let mut shift = 0u32;
+        loop {
+            let b = self.u8()?;
+            out |= u32::from(b & 0x7F) << shift;
+            if b & 0x80 == 0 {
+                return Some(out);
+            }
+            shift += 7;
+        }
+    }
+    fn zigzag(&mut self) -> Option<i32> {
+        let u = self.varint()?;
+        Some(((u >> 1) as i32) ^ -((u & 1) as i32))
+    }
 }
 
 fn u16_be(bytes: &[u8], offset: usize) -> Option<u16> {
@@ -55,18 +71,37 @@ fn u32_be(bytes: &[u8], offset: usize) -> Option<u32> {
     Some(u32::from_be_bytes(*bytes.get(offset..)?.first_chunk()?))
 }
 
-fn decode_ttf(streams: &mut [Cursor<'_>; 11]) -> Option<Vec<u8>> {
+fn put_u16_be(buf: &mut [u8], off: usize, v: u16) -> Option<()> {
+    buf.get_mut(off..off + 2)?.copy_from_slice(&v.to_be_bytes());
+    Some(())
+}
+
+fn put_u32_be(buf: &mut [u8], off: usize, v: u32) -> Option<()> {
+    buf.get_mut(off..off + 4)?.copy_from_slice(&v.to_be_bytes());
+    Some(())
+}
+
+fn decode_ttf(streams: &mut [Cursor<'_>; 20]) -> Option<Vec<u8>> {
     let [
         headers,
         other,
+        cmap_meta,
+        cmap_start,
+        cmap_len,
+        cmap_delta,
+        cmap_ro,
+        cmap_gids,
+        hmtx_adv,
+        hmtx_empty_lsb,
         contours,
         endpoints,
         flags,
         x_short,
-        x_long,
+        x_long_hi,
+        x_long_lo,
         y_short,
-        y_long,
-        boxes,
+        y_long_hi,
+        y_long_lo,
         composites,
     ] = streams;
     let file_len = headers.u32_le()? as usize;
@@ -78,9 +113,12 @@ fn decode_ttf(streams: &mut [Cursor<'_>; 11]) -> Option<Vec<u8>> {
     out.get_mut(..12)?.copy_from_slice(sfnt);
     out.get_mut(12..12 + ntables * 16)?.copy_from_slice(recs);
 
+    let mut hhea_off = 0usize;
     let mut maxp_off = 0usize;
     let mut loca_off = 0usize;
     let mut glyf_off = 0usize;
+    let mut hmtx_off = 0usize;
+    let mut cmap_off = 0usize;
     for rec in recs.as_chunks::<16>().0 {
         let tag = rec.first_chunk::<4>()?;
         let off = u32_be(rec, 8)? as usize;
@@ -88,9 +126,13 @@ fn decode_ttf(streams: &mut [Cursor<'_>; 11]) -> Option<Vec<u8>> {
         match tag {
             b"loca" => loca_off = off,
             b"glyf" => glyf_off = off,
+            b"hmtx" => hmtx_off = off,
+            b"cmap" => cmap_off = off,
             _ => {
                 if tag == b"maxp" {
                     maxp_off = off;
+                } else if tag == b"hhea" {
+                    hhea_off = off;
                 }
                 let src = other.take(len)?;
                 out.get_mut(off..off + len)?.copy_from_slice(src);
@@ -98,31 +140,127 @@ fn decode_ttf(streams: &mut [Cursor<'_>; 11]) -> Option<Vec<u8>> {
         }
     }
 
+    // Reconstruct cmap Format 4 and Format 12.
+    let segc = cmap_meta.varint()? as usize;
+    let ngids = cmap_meta.varint()? as usize;
+    let f4_len = 16 + segc * 8 + ngids * 2;
+    let f4_off = cmap_off + 28;
+    let f12_off = f4_off + f4_len;
+    put_u16_be(&mut out, cmap_off, 0)?;
+    put_u16_be(&mut out, cmap_off + 2, 3)?;
+    // Encoding records: (0,3,28), (3,1,28), (3,10,28+f4_len)
+    put_u16_be(&mut out, cmap_off + 4, 0)?;
+    put_u16_be(&mut out, cmap_off + 6, 3)?;
+    put_u32_be(&mut out, cmap_off + 8, 28)?;
+    put_u16_be(&mut out, cmap_off + 12, 3)?;
+    put_u16_be(&mut out, cmap_off + 14, 1)?;
+    put_u32_be(&mut out, cmap_off + 16, 28)?;
+    put_u16_be(&mut out, cmap_off + 20, 3)?;
+    put_u16_be(&mut out, cmap_off + 22, 10)?;
+    put_u32_be(&mut out, cmap_off + 24, (28 + f4_len) as u32)?;
+    // Format 4 header
+    let segx2 = (segc * 2) as u16;
+    let entry_sel = (segc as u32).ilog2() as u16;
+    let search_range = 2u16 << entry_sel;
+    let range_shift = segx2.saturating_sub(search_range);
+    put_u16_be(&mut out, f4_off, 4)?;
+    put_u16_be(&mut out, f4_off + 2, f4_len as u16)?;
+    put_u16_be(&mut out, f4_off + 6, segx2)?;
+    put_u16_be(&mut out, f4_off + 8, search_range)?;
+    put_u16_be(&mut out, f4_off + 10, entry_sel)?;
+    put_u16_be(&mut out, f4_off + 12, range_shift)?;
+    let mut prev_end = 0u32;
+    let mut segs = Vec::with_capacity(segc);
+    for i in 0..segc {
+        let start = prev_end + cmap_start.varint()?;
+        let end = start + cmap_len.varint()?;
+        prev_end = end;
+        let delta = cmap_delta.zigzag()? as i16;
+        let ro = (cmap_ro.varint()? * 2) as u16;
+        put_u16_be(&mut out, f4_off + 14 + i * 2, end as u16)?;
+        put_u16_be(&mut out, f4_off + 16 + segc * 2 + i * 2, start as u16)?;
+        put_u16_be(&mut out, f4_off + 16 + segc * 4 + i * 2, delta as u16)?;
+        put_u16_be(&mut out, f4_off + 16 + segc * 6 + i * 2, ro)?;
+        segs.push((start as u16, end as u16, delta, ro));
+    }
+    let gids_off = f4_off + 16 + segc * 8;
+    let mut prev_gid = 0i32;
+    for i in 0..ngids {
+        prev_gid += cmap_gids.zigzag()?;
+        put_u16_be(&mut out, gids_off + i * 2, prev_gid as u16)?;
+    }
+    // Derive Format 12 groups from Format 4
+    let mut groups: Vec<(u32, u32, u32)> = Vec::new();
+    let ro_base = f4_off + 16 + segc * 6;
+    for (i, &(start, end, delta, ro)) in segs.iter().enumerate() {
+        if start == 0xFFFF && end == 0xFFFF {
+            continue;
+        }
+        for c in u32::from(start)..=u32::from(end) {
+            let g = if ro == 0 {
+                (c as u16).wrapping_add(delta as u16)
+            } else {
+                let addr =
+                    ro_base + i * 2 + usize::from(ro) + ((c as usize) - usize::from(start)) * 2;
+                let raw_g = u16_be(&out, addr)?;
+                if raw_g == 0 {
+                    0
+                } else {
+                    raw_g.wrapping_add(delta as u16)
+                }
+            };
+            if g == 0 {
+                continue;
+            }
+            let g = u32::from(g);
+            if let Some(last) = groups.last_mut()
+                && c == last.1 + 1
+                && g == last.2 + (c - last.0)
+            {
+                last.1 = c;
+            } else {
+                groups.push((c, c, g));
+            }
+        }
+    }
+    put_u16_be(&mut out, f12_off, 12)?;
+    put_u32_be(&mut out, f12_off + 4, (16 + groups.len() * 12) as u32)?;
+    put_u32_be(&mut out, f12_off + 12, groups.len() as u32)?;
+    for (k, &(sc, ec, sg)) in groups.iter().enumerate() {
+        let p = f12_off + 16 + k * 12;
+        put_u32_be(&mut out, p, sc)?;
+        put_u32_be(&mut out, p + 4, ec)?;
+        put_u32_be(&mut out, p + 8, sg)?;
+    }
+
     let num_glyphs = usize::from(u16_be(&out, maxp_off + 4)?);
+    let num_hmetrics = usize::from(u16_be(&out, hhea_off + 34)?);
     let mut gpos = 0usize;
     let mut fl_list = Vec::new();
     let mut x_buf = Vec::new();
     let mut y_buf = Vec::new();
+    let mut bboxes: Vec<(i16, i16, i16, i16)> = vec![(0, 0, 0, 0); num_glyphs];
+    let mut comp_glyphs: Vec<(usize, usize, usize)> = Vec::new();
+    let mut base_gids: Vec<Option<usize>> = vec![None; num_glyphs];
+    let mut empty_lsb: Vec<Option<i16>> = vec![None; num_glyphs];
 
     for g in 0..num_glyphs {
         let loca_slot = loca_off + g * 2;
-        out.get_mut(loca_slot..loca_slot + 2)?
-            .copy_from_slice(&(u16::try_from(gpos / 2).ok()?).to_be_bytes());
+        put_u16_be(&mut out, loca_slot, u16::try_from(gpos / 2).ok()?)?;
         let nc = contours.i16_be()?;
         if nc == 0 {
+            empty_lsb[g] = Some(hmtx_empty_lsb.zigzag()? as i16);
             continue;
         }
         let start = glyf_off + gpos;
         if nc < 0 {
-            let bbox = boxes.take(8)?;
             let rlen = usize::from(composites.u16_le()?);
             let rest = composites.take(rlen)?;
+            base_gids[g] = Some(usize::from(u16_be(rest, 2)?));
             let dst = out.get_mut(start..start + 10 + rlen)?;
-            let (count, dst) = dst.split_at_mut_checked(2)?;
-            let (bounds, data) = dst.split_at_mut_checked(8)?;
-            count.copy_from_slice(&nc.to_be_bytes());
-            bounds.copy_from_slice(bbox);
-            data.copy_from_slice(rest);
+            dst.get_mut(..2)?.copy_from_slice(&nc.to_be_bytes());
+            dst.get_mut(10..)?.copy_from_slice(rest);
+            comp_glyphs.push((g, start, rlen));
             gpos += 10 + rlen;
             continue;
         }
@@ -137,8 +275,7 @@ fn decode_ttf(streams: &mut [Cursor<'_>; 11]) -> Option<Vec<u8>> {
                 b0
             };
             prev_ep += i32::from(delta);
-            out.get_mut(p..p + 2)?
-                .copy_from_slice(&u16::try_from(prev_ep).ok()?.to_be_bytes());
+            put_u16_be(&mut out, p, u16::try_from(prev_ep).ok()?)?;
             p += 2;
         }
         let npts = usize::try_from(prev_ep + 1).ok()?;
@@ -176,9 +313,9 @@ fn decode_ttf(streams: &mut [Cursor<'_>; 11]) -> Option<Vec<u8>> {
             } else if fl & 0x10 != 0 {
                 0
             } else {
-                let bytes = x_long.take_array()?;
-                x_buf.extend_from_slice(bytes);
-                i32::from(i16::from_be_bytes(*bytes))
+                let bytes = [x_long_hi.u8()?, x_long_lo.u8()?];
+                x_buf.extend_from_slice(&bytes);
+                i32::from(i16::from_be_bytes(bytes))
             };
             x += dx;
             cxmin = cxmin.min(x);
@@ -201,9 +338,9 @@ fn decode_ttf(streams: &mut [Cursor<'_>; 11]) -> Option<Vec<u8>> {
             } else if fl & 0x20 != 0 {
                 0
             } else {
-                let bytes = y_long.take_array()?;
-                y_buf.extend_from_slice(bytes);
-                i32::from(i16::from_be_bytes(*bytes))
+                let bytes = [y_long_hi.u8()?, y_long_lo.u8()?];
+                y_buf.extend_from_slice(&bytes);
+                i32::from(i16::from_be_bytes(bytes))
             };
             y += dy;
             cymin = cymin.min(y);
@@ -212,6 +349,7 @@ fn decode_ttf(streams: &mut [Cursor<'_>; 11]) -> Option<Vec<u8>> {
         out.get_mut(p..p + y_buf.len())?.copy_from_slice(&y_buf);
         p += y_buf.len();
 
+        bboxes[g] = (cxmin as i16, cymin as i16, cxmax as i16, cymax as i16);
         let header = out.get_mut(start..start + 10)?;
         let bounds = [nc, cxmin as i16, cymin as i16, cxmax as i16, cymax as i16];
         for (dst, value) in header.as_chunks_mut::<2>().0.iter_mut().zip(bounds) {
@@ -223,19 +361,101 @@ fn decode_ttf(streams: &mut [Cursor<'_>; 11]) -> Option<Vec<u8>> {
         gpos += glyph_len + pad;
     }
     let last_loca = loca_off + num_glyphs * 2;
-    out.get_mut(last_loca..last_loca + 2)?
-        .copy_from_slice(&(u16::try_from(gpos / 2).ok()?).to_be_bytes());
+    put_u16_be(&mut out, last_loca, u16::try_from(gpos / 2).ok()?)?;
+
+    // Reconstruct composite glyph bboxes from component bboxes.
+    for &(g, start, rlen) in &comp_glyphs {
+        let mut pos = start + 10;
+        let end = pos + rlen;
+        let (mut xmin, mut ymin, mut xmax, mut ymax) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+        while pos + 4 <= end {
+            let fl = u16_be(&out, pos)?;
+            let gid = usize::from(u16_be(&out, pos + 2)?);
+            pos += 4;
+            let (dx, dy) = if fl & 1 != 0 {
+                let a1 = i16::from_be_bytes(*out.get(pos..)?.first_chunk()?);
+                let a2 = i16::from_be_bytes(*out.get(pos + 2..)?.first_chunk()?);
+                pos += 4;
+                (i32::from(a1), i32::from(a2))
+            } else {
+                let a1 = *out.get(pos)? as i8;
+                let a2 = *out.get(pos + 1)? as i8;
+                pos += 2;
+                (i32::from(a1), i32::from(a2))
+            };
+            if let Some(&(bx0, by0, bx1, by1)) = bboxes.get(gid) {
+                xmin = xmin.min(i32::from(bx0) + dx);
+                ymin = ymin.min(i32::from(by0) + dy);
+                xmax = xmax.max(i32::from(bx1) + dx);
+                ymax = ymax.max(i32::from(by1) + dy);
+            }
+            if fl & 8 != 0 {
+                pos += 2;
+            } else if fl & 64 != 0 {
+                pos += 4;
+            } else if fl & 128 != 0 {
+                pos += 8;
+            }
+            if fl & 32 == 0 {
+                break;
+            }
+        }
+        bboxes[g] = (xmin as i16, ymin as i16, xmax as i16, ymax as i16);
+        let bounds = [xmin as i16, ymin as i16, xmax as i16, ymax as i16];
+        for (dst, value) in out
+            .get_mut(start + 2..start + 10)?
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .zip(bounds)
+        {
+            *dst = value.to_be_bytes();
+        }
+    }
+
+    // Reconstruct hmtx table.
+    let mut advs = vec![0i32; num_hmetrics];
+    let mut prev_adv = 0i32;
+    let mut pending_comp = Vec::new();
+    for g in 0..num_hmetrics {
+        let d = hmtx_adv.zigzag()?;
+        if let Some(base) = base_gids[g]
+            && base < num_hmetrics
+        {
+            pending_comp.push((g, base, d));
+        } else {
+            prev_adv += d;
+            advs[g] = prev_adv;
+        }
+    }
+    for (g, base, d) in pending_comp {
+        advs[g] = advs[base] + d;
+    }
+    for g in 0..num_glyphs {
+        let lsb = empty_lsb[g].unwrap_or(bboxes[g].0);
+        if g < num_hmetrics {
+            put_u16_be(&mut out, hmtx_off + g * 4, advs[g] as u16)?;
+            put_u16_be(&mut out, hmtx_off + g * 4 + 2, lsb as u16)?;
+        } else {
+            put_u16_be(
+                &mut out,
+                hmtx_off + num_hmetrics * 4 + (g - num_hmetrics) * 2,
+                lsb as u16,
+            )?;
+        }
+    }
+
     Some(out)
 }
 
 fn decode_bundle(raw: &[u8]) -> Option<[Vec<u8>; 4]> {
     let mut head = Cursor(raw);
-    let mut lengths = [0usize; 11];
+    let mut lengths = [0usize; 20];
     for len in &mut lengths {
         *len = head.u32_le()? as usize;
     }
     let icc_len = head.u32_le()? as usize;
-    let mut cursors = [Cursor(&[]); 11];
+    let mut cursors = [Cursor(&[]); 20];
     for (cursor, len) in cursors.iter_mut().zip(lengths) {
         *cursor = Cursor(head.take(len)?);
     }

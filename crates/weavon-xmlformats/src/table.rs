@@ -1,15 +1,17 @@
+use crate::CrateResult as Result;
 use weavon_archive::xml::XmlElement;
 use weavon_ast::*;
-use weavon_core::Result;
 
 use crate::limit_error;
 use crate::read::{Read, attr, id, name};
 
 pub(crate) fn check_grid(rows: usize, cols: usize, limit: usize) -> Result<usize> {
-    rows.max(1)
+    (rows
+        .max(1)
         .checked_mul(cols.max(1))
         .filter(|size| *size <= limit)
-        .ok_or_else(|| limit_error("Table cell count", limit))
+        .ok_or_else(|| limit_error("Table cell count", limit)))
+    .map_err(Into::into)
 }
 
 pub(crate) fn alignment(s: &str) -> Alignment {
@@ -146,7 +148,10 @@ pub(crate) fn read<'a>(
             );
             for (field, key) in [("role", "role"), ("tabstyle", "custom-style")] {
                 if let Some(value) = el.attr_local(field) {
-                    attributes.attributes.push((key.into(), value.into()));
+                    attributes.attributes.push((
+                        weavon_core::shared::text_from(key),
+                        weavon_core::shared::text_from(value),
+                    ));
                 }
             }
             attributes
@@ -215,12 +220,17 @@ pub(crate) fn read<'a>(
                 }
                 rowspan = rowspan.min(rows.len() - r);
                 colspan = colspan.min(cols - col);
-                let free = occupied[col..col + colspan]
+                let free = occupied
+                    .get(col..col + colspan)
+                    .unwrap_or_default()
                     .iter()
                     .take_while(|end| **end <= r)
                     .count();
                 colspan = colspan.min(free);
-                occupied[col..col + colspan].fill(r + rowspan);
+                occupied
+                    .get_mut(col..col + colspan)
+                    .unwrap_or_default()
+                    .fill(r + rowspan);
                 col += colspan;
                 out.cells.push(Cell {
                     attr: id(cell),

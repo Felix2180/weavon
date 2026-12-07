@@ -1,6 +1,7 @@
+use crate::CrateResult as Result;
 use weavon_ast::{Attr, Block, Inline, Meta, MetaValue, Pandoc, Row, Target};
 use weavon_core::shared::stringify;
-use weavon_core::{LogMessage, Result, SourcePos};
+use weavon_core::{LogMessage, SourcePos};
 
 use super::inlines::words;
 use super::{Parser, Reference, TargetDef, attr, key, str_inline, too_large};
@@ -25,7 +26,7 @@ fn is_footnote(label: &str) -> bool {
 fn pending_reference(reference: Reference, out: &mut Vec<Inline>) -> (Vec<Inline>, String) {
     match reference {
         Reference::Link(_, label) => {
-            let url = format!("##REF##{}", stringify(&label));
+            let url = crate::concat_slices(&["##REF##", &stringify(&label)]);
             (label, url)
         }
         Reference::Anonymous(label) => (label, "##REF##_".into()),
@@ -33,17 +34,17 @@ fn pending_reference(reference: Reference, out: &mut Vec<Inline>) -> (Vec<Inline
             if matches!(out.last(), Some(Inline::Space)) {
                 out.pop();
             }
-            let url = format!("##NOTE##{label}");
+            let url = crate::concat_slices(&["##NOTE##", &label]);
             (vec![str_inline(label)], url)
         }
         Reference::Note(label) => {
-            let label = format!("[{label}]");
-            let url = format!("##REF##{label}");
+            let label = crate::concat_slices(&["[", &label, "]"]);
+            let url = crate::concat_slices(&["##REF##", &label]);
             (vec![str_inline(label)], url)
         }
         Reference::Substitution(name, _) => {
-            let label = words(&format!("|{name}|"), false);
-            let url = format!("##SUBST##{}", stringify(&label));
+            let label = words(&crate::concat_slices(&["|", &name, "|"]), false);
+            let url = crate::concat_slices(&["##SUBST##", &stringify(&label)]);
             (label, url)
         }
     }
@@ -143,8 +144,10 @@ impl Resolver<'_, '_> {
                 if let Some(replacement) = replacement {
                     out.extend(replacement);
                 } else {
-                    self.missing(&format!("\"{}\"", key(&name)), &pos);
-                    out.push(Block::Para(vec![str_inline(format!("|{name}|"))]));
+                    self.missing(&crate::concat_slices(&["\"", &key(&name), "\""]), &pos);
+                    out.push(Block::Para(vec![str_inline(crate::concat_slices(&[
+                        "|", &name, "|",
+                    ]))]));
                 }
                 continue;
             }
@@ -259,10 +262,10 @@ impl Resolver<'_, '_> {
                             } else {
                                 format!("{:?} ", pos.source)
                             };
-                            return Err(crate::parse_err_fmt(format_args!(
+                            return Err(crate::BoxError::from(crate::parse_err_fmt(format_args!(
                                 "Error at {location}(line {}, column 1):\nunexpected end of input\nexpecting end of input\n\n^",
                                 pos.line
-                            )));
+                            ))));
                         };
                         let url = self.url(None, Some(target), &pos);
                         inline = Inline::link(Attr::default(), label, Target::new(url, ""));
@@ -273,8 +276,8 @@ impl Resolver<'_, '_> {
                         {
                             inline = Inline::link(
                                 attr("", &["citation"]),
-                                vec![str_inline(format!("[{label}]"))],
-                                Target::new(format!("#{id}"), ""),
+                                vec![str_inline(crate::concat_slices(&["[", &label, "]"]))],
+                                Target::new(crate::concat_slices(&["#", id]), ""),
                             );
                         } else if is_footnote(&label) {
                             if matches!(out.last(), Some(Inline::Space)) {
@@ -300,14 +303,14 @@ impl Resolver<'_, '_> {
                                 Inline::link(
                                     Attr::default(),
                                     vec![str_inline(&label)],
-                                    Target::new(format!("##NOTE##{label}"), ""),
+                                    Target::new(crate::concat_slices(&["##NOTE##", &label]), ""),
                                 )
                             };
                         } else {
                             self.missing(&name, &pos);
                             inline = Inline::link(
                                 Attr::default(),
-                                vec![str_inline(format!("[{label}]"))],
+                                vec![str_inline(crate::concat_slices(&["[", &label, "]"]))],
                                 Target::new("", ""),
                             );
                         }
@@ -319,10 +322,13 @@ impl Resolver<'_, '_> {
                             Some(Block::Para(ils) | Block::Plain(ils)) => ils,
                             Some(_) => Vec::new(),
                             None => {
-                                self.missing(&format!("\"{}\"", key(&name)), &pos);
+                                self.missing(
+                                    &crate::concat_slices(&["\"", &key(&name), "\""]),
+                                    &pos,
+                                );
                                 inline = Inline::span(
                                     Attr::default(),
-                                    vec![str_inline(format!("|{name}|"))],
+                                    vec![str_inline(crate::concat_slices(&["|", &name, "|"]))],
                                 );
                                 out.push(inline);
                                 continue;
@@ -380,9 +386,10 @@ impl Resolver<'_, '_> {
     }
 
     fn missing(&mut self, key: &str, pos: &SourcePos) {
-        self.parser
-            .context
-            .report(LogMessage::ReferenceNotFound(key.into(), pos.clone()));
+        self.parser.context.report(LogMessage::ReferenceNotFound(
+            weavon_core::shared::text_from(key),
+            pos.clone(),
+        ));
     }
 
     fn substitution(
@@ -393,12 +400,13 @@ impl Resolver<'_, '_> {
     ) -> Result<Option<Vec<Block>>> {
         let key = key(name);
         if self.active.substitutions.contains(&key) {
-            self.parser
-                .context
-                .report(LogMessage::CircularReference(name.into(), pos.clone()));
+            self.parser.context.report(LogMessage::CircularReference(
+                weavon_core::shared::text_from(name),
+                pos.clone(),
+            ));
             return Ok(Some(vec![Block::Para(vec![Inline::span(
                 Attr::default(),
-                vec![str_inline(format!("|{name}|"))],
+                vec![str_inline(crate::concat_slices(&["|", name, "|"]))],
             )])]));
         }
         self.active.substitutions.push(key.clone());
@@ -427,9 +435,10 @@ impl Resolver<'_, '_> {
         for _ in 0..self.parser.context.limits.max_nesting_depth.min(128) {
             if let Some(key) = next.take() {
                 if seen.contains(&key) {
-                    self.parser
-                        .context
-                        .report(LogMessage::CircularReference(key.into(), pos.clone()));
+                    self.parser.context.report(LogMessage::CircularReference(
+                        weavon_core::shared::text_owned(key),
+                        pos.clone(),
+                    ));
                     return String::new();
                 }
                 seen.push(key.clone());
@@ -459,7 +468,10 @@ fn promote(blocks: &mut Vec<Block>) -> Meta {
             && let Block::Header(b) = blocks.remove(0)
         {
             let (_, _, inlines) = *b;
-            meta.0.insert(name.into(), MetaValue::MetaInlines(inlines));
+            meta.0.insert(
+                weavon_core::shared::text_from(name),
+                MetaValue::MetaInlines(inlines),
+            );
             promoted += 1;
         } else {
             break;
@@ -507,11 +519,14 @@ fn promote(blocks: &mut Vec<Block>) -> Meta {
                     }
                 }
             } else {
-                meta.0.insert(name.into(), value);
+                meta.0.insert(weavon_core::shared::text_owned(name), value);
             }
         }
         if !authors.is_empty() {
-            meta.0.insert("author".into(), MetaValue::MetaList(authors));
+            meta.0.insert(
+                weavon_core::shared::text_from("author"),
+                MetaValue::MetaList(authors),
+            );
         }
     }
     for block in blocks {

@@ -1,5 +1,6 @@
+use crate::CrateResult as Result;
 use weavon_ast::{Block, Cell, ColSpec, ColWidth, Row, Table, TableBody};
-use weavon_core::{Error, Result};
+use weavon_core::Error;
 
 use super::blocks::{indented, joined, plain_first, skip_blanks};
 use super::directives::field;
@@ -106,9 +107,11 @@ impl Parser<'_> {
     fn reserve_cells(&mut self, amount: usize) -> Result<()> {
         self.cells = self.cells.saturating_add(amount);
         if self.cells > self.context.limits.max_table_cells {
-            return Err(Error::Parse(
-                "The reStructuredText document exceeds the table cell limit.".into(),
-            ));
+            return Err(crate::BoxError::from(Error::Parse(
+                weavon_core::shared::text_from(
+                    "The reStructuredText document exceeds the table cell limit.",
+                ),
+            )));
         }
         Ok(())
     }
@@ -219,10 +222,11 @@ impl Parser<'_> {
             let mut positions: Vec<_> = spans.iter().map(|(i, _)| layout[*i].0).collect();
             positions.push(usize::MAX);
             let mut contents = vec![Vec::new(); spans.len()];
-            for &line in &input[row_start..row_end] {
+            for &line in input.get(row_start..row_end).unwrap_or_default() {
                 let offsets = cuts(line.text, &positions);
                 for (cell, range) in contents.iter_mut().zip(offsets.windows(2)) {
-                    let text = line.text[range[0]..range[1]].trim_end();
+                    let text =
+                        weavon_core::shared::str_range(line.text, range[0], range[1]).trim_end();
                     cell.push(line.with(if text.trim() == "\\" { "" } else { text }));
                 }
             }
@@ -293,7 +297,7 @@ impl Parser<'_> {
                     break;
                 }
                 rows.push(GridRow {
-                    content: &input[band..i],
+                    content: input.get(band..i).unwrap_or_default(),
                     bottom: line,
                     end: i,
                 });
@@ -350,10 +354,14 @@ impl Parser<'_> {
                 });
                 let cell = &mut all[index];
                 cell.span += 1;
-                let segment = &row.bottom.text[bottom[left]..bottom[col]];
+                let segment =
+                    weavon_core::shared::str_range(row.bottom.text, bottom[left], bottom[col]);
                 let closed =
                     segment.starts_with('+') && segment.bytes().all(|b| b"+-=".contains(&b));
-                active[left..col].fill(if closed { None } else { Some(index) });
+                active
+                    .get_mut(left..col)
+                    .unwrap_or_default()
+                    .fill(if closed { None } else { Some(index) });
                 row_cells.push((index, closed));
             }
             for (offset, &line) in row
@@ -554,7 +562,7 @@ impl Parser<'_> {
         let text = if let Some(file) = field(fields, "file") {
             (_, external) = self
                 .load(file, None)?
-                .ok_or_else(|| Error::ResourceNotFound(weavon_ast::Text::new(file)))?;
+                .ok_or_else(|| Error::ResourceNotFound(weavon_core::shared::text_from(file)))?;
             external.as_ref()
         } else {
             inline = joined(body);

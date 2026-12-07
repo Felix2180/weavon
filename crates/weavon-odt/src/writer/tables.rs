@@ -1,5 +1,6 @@
+use crate::CrateResult as Result;
 use weavon_ast::{Alignment, ColWidth, Row, Table};
-use weavon_core::{CaptionPosition, Error, Result};
+use weavon_core::{CaptionPosition, Error};
 use weavon_layout::{Doc, text, vcat};
 
 use super::{Renderer, attribute, structure};
@@ -10,7 +11,7 @@ impl Renderer<'_> {
         self.charge_cells(table.col_specs.len())?;
         self.table_count += 1;
         let number = self.table_count;
-        let name = format!("Table{number}");
+        let name = weavon_data::prefix_u64("Table", (number) as u64);
         let total_width: f64 = table
             .col_specs
             .iter()
@@ -20,8 +21,8 @@ impl Renderer<'_> {
             })
             .sum();
         let width = if total_width > 0.0 && total_width <= 1.0 {
-            let percent = (total_width * 100.0).round_ties_even();
-            format!(" style:rel-width=\"{percent}%\"")
+            let percent = (total_width * 100.0).round_ties_even() as u64;
+            weavon_data::wrap_u64(" style:rel-width=\"", percent, "%\"")
         } else {
             String::new()
         };
@@ -32,8 +33,9 @@ impl Renderer<'_> {
                 ("TableRowCell", ""),
             ] {
                 let properties = if native {
-                    format!(
-                        r##"fo:border-bottom="0.5pt solid #c3d1db" fo:padding="0.08in"{shading}"##
+                    weavon_data::concat2(
+                        "fo:border-bottom=\"0.5pt solid #c3d1db\" fo:padding=\"0.08in\"",
+                        shading,
                     )
                 } else {
                     r#"fo:border="none""#.to_owned()
@@ -47,24 +49,38 @@ impl Renderer<'_> {
                 ));
             }
         }
-        self.table_styles.push(format!("<style:style style:name=\"{name}\" style:family=\"table\">\n  <style:table-properties table:align=\"center\"{width} />\n</style:style>"));
+        self.table_styles.push(weavon_data::concat5(
+            "<style:style style:name=\"",
+            &name,
+            "\" style:family=\"table\">\n  <style:table-properties table:align=\"center\"",
+            &width,
+            " />\n</style:style>",
+        ));
         let mut content = Vec::new();
         for (index, col) in table.col_specs.iter().enumerate() {
             let column = weavon_data::concat3(&name, ".", &(column_name(index)));
-            let start =
-                format!("<style:style style:name=\"{column}\" style:family=\"table-column\"");
+            let start = weavon_data::concat3(
+                "<style:style style:name=\"",
+                &column,
+                "\" style:family=\"table-column\"",
+            );
             let style = match col.width {
-                ColWidth::ColWidthDefault => format!("{start} />"),
+                ColWidth::ColWidthDefault => weavon_data::concat2(&start, " />"),
                 ColWidth::ColWidth(width) => {
                     let width = (width.clamp(0.0, 1.0) * 65535.0) as u32;
-                    format!(
-                        "{start}>\n  <style:table-column-properties style:rel-column-width=\"{width}*\" />\n</style:style>"
+                    weavon_data::concat4(
+                        &start,
+                        ">\n  <style:table-column-properties style:rel-column-width=\"",
+                        &weavon_data::u64_str(u64::from(width)),
+                        "*\" />\n</style:style>",
                     )
                 }
             };
             self.table_styles.push(style);
-            content.push(text(format!(
-                "<table:table-column table:style-name=\"{column}\" />"
+            content.push(text(weavon_data::concat3(
+                "<table:table-column table:style-name=\"",
+                &column,
+                "\" />",
             )));
         }
         let caption_above = self.options.table_caption_position == CaptionPosition::CaptionAbove;
@@ -141,9 +157,9 @@ impl Renderer<'_> {
     fn charge_cells(&mut self, count: usize) -> Result<()> {
         self.table_cells = self.table_cells.saturating_add(count);
         if self.table_cells > self.context.limits.max_table_cells {
-            return Err(Error::App(
-                "The OpenDocument table cell limit was exceeded.".into(),
-            ));
+            return Err(crate::BoxError::from(Error::App(
+                weavon_core::shared::text_from("The OpenDocument table cell limit was exceeded."),
+            )));
         }
         Ok(())
     }
@@ -200,7 +216,11 @@ impl Renderer<'_> {
                 if layout.occupied.len() < end {
                     layout.occupied.resize(end, 0);
                 }
-                layout.occupied[column..end].fill(layout.index + row_span);
+                layout
+                    .occupied
+                    .get_mut(column..end)
+                    .unwrap_or_default()
+                    .fill(layout.index + row_span);
             }
             column = end;
         }

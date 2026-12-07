@@ -195,9 +195,10 @@ impl<'a> Parser<'a> {
 
     fn finish(mut self) -> Result<XmlElement, XmlError> {
         if let Some(open) = self.stack.last() {
-            return Err(XmlError::new(format!(
-                "Expected end element for: {}, but received: EventEndDocument",
-                show_name(&open.element.name)
+            return Err(XmlError::new(weavon_data::concat3(
+                "Expected end element for: ",
+                &show_name(&open.element.name),
+                ", but received: EventEndDocument",
             )));
         }
         self.root
@@ -206,18 +207,18 @@ impl<'a> Parser<'a> {
     }
 
     fn range(&self, start: usize, end: usize) -> String {
-        format!(
-            "{}-{}",
-            position(self.input, start),
-            position(self.input, end)
+        weavon_data::concat3(
+            &(position(self.input, start)),
+            "-",
+            &(position(self.input, end)),
         )
     }
 
     fn after_root(&self, event: ShownEvent, start: usize, end: usize) -> XmlError {
-        XmlError::new(format!(
-            "{}: Found content after root element: {}",
-            self.range(start, end),
-            show_event(&event)
+        XmlError::new(weavon_data::concat3(
+            &(self.range(start, end)),
+            ": Found content after root element: ",
+            &show_event(&event),
         ))
     }
 
@@ -286,9 +287,10 @@ impl<'a> Parser<'a> {
             return Err(self.after_root(ShownEvent::Begin(name, attributes), start, end));
         }
         if self.stack.len() >= self.max_depth {
-            return Err(XmlError::new(format!(
-                "the style is nested deeper than {} levels (a Weavon limit)",
-                self.max_depth
+            return Err(XmlError::new(weavon_data::wrap_u64(
+                "the style is nested deeper than ",
+                (self.max_depth) as u64,
+                " levels (a Weavon limit)",
             )));
         }
         let mut keyed: Vec<(String, Option<String>, String)> = Vec::new();
@@ -343,11 +345,12 @@ impl<'a> Parser<'a> {
             return Err(self.after_root(ShownEvent::End(name), start, end));
         };
         if open.element.name != name {
-            return Err(XmlError::new(format!(
-                "{}: Expected end element for: {}, but received: {}",
-                self.range(start, end),
-                show_name(&open.element.name),
-                show_event(&ShownEvent::End(name))
+            return Err(XmlError::new(weavon_data::concat5(
+                &(self.range(start, end)),
+                ": Expected end element for: ",
+                &show_name(&open.element.name),
+                ", but received: ",
+                &show_event(&ShownEvent::End(name)),
             )));
         }
         self.close();
@@ -417,18 +420,21 @@ impl<'a> Parser<'a> {
             .chars()
             .take_while(|c| is_name_char(*c) && *c != '[')
             .collect();
-        let shown = format!("EventBeginDoctype {} Nothing", show_string(&name));
+        let shown = weavon_data::concat3("EventBeginDoctype ", &show_string(&name), " Nothing");
         if let Some(open) = self.stack.last() {
-            return Err(XmlError::new(format!(
-                "{}: Expected end element for: {}, but received: {shown}",
-                self.range(start, end),
-                show_name(&open.element.name)
+            return Err(XmlError::new(weavon_data::concat5(
+                &(self.range(start, end)),
+                ": Expected end element for: ",
+                &show_name(&open.element.name),
+                ", but received: ",
+                &shown,
             )));
         }
         if self.root.is_some() || self.seen_doctype {
-            return Err(XmlError::new(format!(
-                "{}: Found content after root element: {shown}",
-                self.range(start, end)
+            return Err(XmlError::new(weavon_data::concat3(
+                &(self.range(start, end)),
+                ": Found content after root element: ",
+                &shown,
             )));
         }
         self.seen_doctype = true;
@@ -445,8 +451,10 @@ impl<'a> Parser<'a> {
         })?;
         for (name, value) in entities {
             if self.entities.len() >= MAX_ENTITIES {
-                return Err(XmlError::new(format!(
-                    "the style declares more than {MAX_ENTITIES} entities (a Weavon limit)"
+                return Err(XmlError::new(weavon_data::wrap_u64(
+                    "the style declares more than ",
+                    (MAX_ENTITIES) as u64,
+                    " entities (a Weavon limit)",
                 )));
             }
             if let Err(idx) = self
@@ -729,17 +737,20 @@ enum ValueError {
 #[cold]
 #[inline(never)]
 fn unresolved(name: &str) -> XmlError {
-    XmlError::new(format!(
-        "UnresolvedEntityException (fromList [{}])",
-        show_string(name)
+    XmlError::new(weavon_data::concat3(
+        "UnresolvedEntityException (fromList [",
+        &show_string(name),
+        "])",
     ))
 }
 
 #[cold]
 #[inline(never)]
 fn budget_error() -> XmlError {
-    XmlError::new(format!(
-        "entity references add more than {MAX_ENTITY_BYTES} bytes (a Weavon limit)"
+    XmlError::new(weavon_data::wrap_u64(
+        "entity references add more than ",
+        (MAX_ENTITY_BYTES) as u64,
+        " bytes (a Weavon limit)",
     ))
 }
 

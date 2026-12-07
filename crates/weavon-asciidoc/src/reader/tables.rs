@@ -1,7 +1,7 @@
 use std::path::Path;
 
+use crate::CrateResult as Result;
 use weavon_ast::{Alignment, Block, Cell, ColSpec, ColWidth, Inline, Row, Table, TableBody};
-use weavon_core::Result;
 
 use super::{
     State, attrs,
@@ -47,9 +47,10 @@ impl State<'_> {
         let mut columns = Vec::new();
         if let Some(specs) = attributes.attr.get("cols") {
             for spec in specs.split(',') {
-                let (repeat, spec) = spec
-                    .split_once('*')
-                    .map_or(Ok((1, spec)), |(count, spec)| Ok((number(count)?, spec)))?;
+                let (repeat, spec) = match spec.split_once('*') {
+                    Some((count, spec)) => (number(count)?, spec),
+                    None => (1, spec),
+                };
                 charge_cells(&mut generated, repeat - 1)?;
                 for _ in 0..repeat {
                     columns.push(Column {
@@ -63,7 +64,7 @@ impl State<'_> {
                 }
             }
         }
-        let separator = fence.as_bytes()[0] as char;
+        let separator = fence.as_bytes().first().copied().unwrap_or(0) as char;
         let format = attributes.attr.get("format").unwrap_or(match separator {
             ',' => "csv",
             ':' => "dsv",
@@ -111,11 +112,15 @@ impl State<'_> {
             let mut escaped = false;
             for (index, ch) in body.char_indices() {
                 if ch == separator && !escaped {
-                    let candidate = &body[token..index];
+                    let candidate = body.get(token..index).unwrap_or_default();
                     let spec = if valid_spec(candidate) { candidate } else { "" };
                     let start = index - spec.len();
                     if let Some((start_value, previous_spec)) = previous {
-                        entries.push(entry(previous_spec, &body[start_value..start], cap)?);
+                        entries.push(entry(
+                            previous_spec,
+                            body.get(start_value..start).unwrap_or_default(),
+                            cap,
+                        )?);
                     }
                     previous = Some((index + ch.len_utf8(), spec));
                     if columns.is_empty() && *first_line.get_or_insert(line) == line {
@@ -124,7 +129,7 @@ impl State<'_> {
                         first_columns = first_columns.saturating_add(slots);
                         inferred_extra = inferred_extra.saturating_add(slots - 1);
                         if inferred_extra > generated {
-                            return Err(limit("table cells"));
+                            return Err(crate::BoxError::from(limit("table cells")));
                         }
                     }
                     token = index + ch.len_utf8();
@@ -137,7 +142,7 @@ impl State<'_> {
                 escaped = ch == '\\' && !escaped;
             }
             if let Some((start, spec)) = previous {
-                entries.push(entry(spec, &body[start..], cap)?);
+                entries.push(entry(spec, body.get(start..).unwrap_or_default(), cap)?);
             }
         }
         if columns.is_empty() {
@@ -191,12 +196,17 @@ impl State<'_> {
                 if col == width {
                     break;
                 }
-                let span = occupied[col..]
+                let span = occupied
+                    .get(col..)
+                    .unwrap_or_default()
                     .iter()
                     .take(item.col)
                     .take_while(|until| **until <= rows.len())
                     .count();
-                occupied[col..col + span].fill(rows.len().saturating_add(item.row));
+                occupied
+                    .get_mut(col..col + span)
+                    .unwrap_or_default()
+                    .fill(rows.len().saturating_add(item.row));
                 let style = column_style(item.spec).or(columns[col].style);
                 // Each parsing mode reads the input once. Inline styles apply after parsing.
                 let mode = style.filter(|style| matches!(style, 'a' | 'l'));
@@ -284,13 +294,13 @@ impl State<'_> {
     fn copy_cell_headings(&mut self, blocks: &mut Vec<Block>) {
         weavon_ast::walk::walk_blocks_mut(blocks, |block| {
             if let Block::Header(b) = block
-                && let Some(index) =
-                    b.1.id
-                        .strip_prefix('\0')
-                        .and_then(|id| id.parse::<usize>().ok())
+                && let Some(index) = b.1.id.strip_prefix('\0').and_then(weavon_data::parse_usize)
                 && let Some(heading) = self.headings.get(index).cloned()
             {
-                b.1.id = format!("\0{}", self.headings.len()).into();
+                b.1.id = weavon_core::shared::text_owned(weavon_data::prefix_u64(
+                    "\0",
+                    (self.headings.len()) as u64,
+                ));
                 self.headings.push(heading);
             }
         });
@@ -314,7 +324,7 @@ impl State<'_> {
             )?,
             Some('l') => vec![Block::code_block(
                 Default::default(),
-                raw.trim_start().into(),
+                weavon_core::shared::text_from(raw.trim_start()),
             )],
             _ if value.is_empty() => Vec::new(),
             _ => {
@@ -409,7 +419,7 @@ fn entry<'a>(spec: &'a str, value: &'a str, cap: usize) -> Result<Entry<'a>> {
         col = number(horizontal)?;
         row = number(vertical)?;
         if row.saturating_mul(col) - 1 > cap || row > i64::MAX as usize {
-            return Err(limit("table cells"));
+            return Err(crate::BoxError::from(limit("table cells")));
         }
     } else if let Some((count, _)) = spec.split_once('*') {
         copies = number(count)?;

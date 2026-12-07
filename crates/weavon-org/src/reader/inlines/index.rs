@@ -53,7 +53,7 @@ impl Index {
         let mut chars = text.char_indices().rev().peekable();
         while let Some((pos, c)) = chars.next() {
             let before = chars.peek().map(|(_, c)| *c);
-            let tail = &text[pos..];
+            let tail = weavon_core::shared::str_from(text, pos);
             if c == '\n' {
                 line += 1;
             }
@@ -200,8 +200,8 @@ impl Index {
         {
             return None;
         }
-        let destination = &text[start..destination_end];
-        let rest = &text[destination_end + 1..];
+        let destination = weavon_core::shared::str_range(text, start, destination_end);
+        let rest = weavon_core::shared::str_from(text, destination_end + 1);
         if rest.starts_with(']') {
             return Some((destination_end + 2, destination, None));
         }
@@ -210,8 +210,13 @@ impl Index {
         }
         let start = destination_end + 2;
         let end = self.next_match(start, "]")?;
-        (end > start && text[end..].starts_with("]]"))
-            .then(|| (end + 2, destination, Some(&text[start..end])))
+        (end > start && weavon_core::shared::str_from(text, end).starts_with("]]")).then(|| {
+            (
+                end + 2,
+                destination,
+                Some(weavon_core::shared::str_range(text, start, end)),
+            )
+        })
     }
 
     pub fn next_match(&self, start: usize, pattern: &str) -> Option<usize> {
@@ -229,7 +234,7 @@ impl Index {
             return end;
         }
         let end = start
-            + text[start..]
+            + weavon_core::shared::str_from(text, start)
                 .find(|c: char| !(c.is_alphanumeric() || "-_".contains(c)))
                 .unwrap_or(text.len() - start);
         self.word.set((start, end));
@@ -284,7 +289,7 @@ impl Index {
         if first == '{' || (first == '(' && setting == "t") {
             let end = self.group(start)?;
             let body = if first == '{' {
-                &text[start + 1..end]
+                weavon_core::shared::str_range(text, start + 1, end)
             } else {
                 &text[start..=end]
             };
@@ -297,24 +302,41 @@ impl Index {
             return Some((start + 1, "*"));
         }
         let offset = usize::from(matches!(first, '+' | '-'));
-        let signed = &tail[offset..];
+        let signed = weavon_core::shared::str_from(tail, offset);
         let len = signed
             .find(|c: char| !c.is_alphanumeric())
             .unwrap_or(signed.len());
-        (len > 0).then(|| (start + offset + len, &tail[..offset + len]))
+        (len > 0).then(|| {
+            (
+                start + offset + len,
+                weavon_core::shared::str_to(tail, offset + len),
+            )
+        })
     }
 
     pub fn math<'a>(&self, text: &'a str, pos: usize) -> Option<(usize, &'a str, MathType)> {
         let tail = text.get(pos..)?;
         if tail.starts_with("$$") {
             let end = self.find(pos + 2, "$$")?;
-            return Some((end + 2, &text[pos + 2..end], MathType::DisplayMath));
+            return Some((
+                end + 2,
+                weavon_core::shared::str_range(text, pos + 2, end),
+                MathType::DisplayMath,
+            ));
         }
-        if tail[1..].starts_with(|c: char| c.is_whitespace() || matches!(c, '.' | ',')) {
+        if weavon_core::shared::str_from(tail, 1)
+            .starts_with(|c: char| c.is_whitespace() || matches!(c, '.' | ','))
+        {
             return None;
         }
         let end = lookup_pos(&self.math_close, pos)?;
-        (end > pos + 1).then(|| (end + 1, &text[pos + 1..end], MathType::InlineMath))
+        (end > pos + 1).then(|| {
+            (
+                end + 1,
+                weavon_core::shared::str_range(text, pos + 1, end),
+                MathType::InlineMath,
+            )
+        })
     }
 }
 

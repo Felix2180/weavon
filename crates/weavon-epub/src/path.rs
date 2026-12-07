@@ -12,7 +12,7 @@ pub(crate) fn join(dir: &str, path: &str) -> String {
     if dir.is_empty() {
         path.to_owned()
     } else {
-        format!("{dir}/{path}")
+        weavon_data::concat3(dir, "/", path)
     }
 }
 

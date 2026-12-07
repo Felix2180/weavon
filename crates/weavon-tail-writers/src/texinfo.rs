@@ -1,8 +1,9 @@
 use std::cell::RefCell;
 
+use crate::CrateResult as Result;
 use weavon_ast::{Block, Inline, ListNumberStyle, MathType, MetaValue, Pandoc, QuoteType, Table};
 use weavon_core::shared::sections::make_sections;
-use weavon_core::{Context, Result, WrapOption, WriterOptions};
+use weavon_core::{Context, WrapOption, WriterOptions};
 use weavon_layout::{Doc, blankline, chomp, cr, hcat, inside, literal, space, text, vcat};
 use weavon_templates::Val;
 
@@ -74,7 +75,7 @@ pub(super) fn write(
         node.name = if count == 1 {
             node.base.clone()
         } else {
-            format!("{} {count}", node.base)
+            weavon_data::concat3(&node.base, " ", &weavon_data::usize_str(count))
         };
         if let Some((_, existing)) = render.names.iter_mut().find(|(k, _)| k == node.id) {
             *existing = node.name.clone();
@@ -148,7 +149,7 @@ pub(super) fn write(
     super::check_layout(&body, context.limits.max_input_size)?;
     let strikeout = render.strikeout;
     let render = RefCell::new(render);
-    super::render_template(
+    (super::render_template(
         doc,
         options,
         context,
@@ -168,7 +169,8 @@ pub(super) fn write(
             ("strikeout", Val::Bool(strikeout)),
             ("titlepage", Val::Bool(doc.meta.get("title").is_some())),
         ],
-    )
+    ))
+    .map_err(Into::into)
 }
 
 struct Node<'a> {
@@ -375,7 +377,11 @@ impl Renderer<'_> {
                     _ => attrs.start.to_string(),
                 };
                 return (
-                    self.list(&format!("@enumerate {start}"), "@end enumerate", items),
+                    self.list(
+                        &weavon_data::concat2("@enumerate ", &start),
+                        "@end enumerate",
+                        items,
+                    ),
                     true,
                 );
             }
@@ -479,7 +485,11 @@ impl Renderer<'_> {
             }
         } else {
             for prototype in prototypes {
-                out.push(text(format!("{{{}}} ", prototype.replace('\n', " "))));
+                out.push(text(weavon_data::concat3(
+                    "{",
+                    &(prototype.replace('\n', " ")),
+                    "} ",
+                )));
             }
         }
         out.push(cr());
@@ -613,7 +623,7 @@ impl Renderer<'_> {
                         && text.contains(',')
                     {
                         *item = Inline::raw_inline(
-                            weavon_ast::Format("texinfo".into()),
+                            weavon_ast::Format(weavon_core::shared::text_from("texinfo")),
                             argument(&escape(text)).into(),
                         );
                     }
@@ -623,8 +633,14 @@ impl Renderer<'_> {
                 let height = dimension("height");
                 command(
                     "image",
-                    text(format!("{},{width},{height},", escape(base)))
-                        + alt
+                    text(weavon_data::concat_slices(&[
+                        &escape(base),
+                        ",",
+                        &width,
+                        ",",
+                        &height,
+                        ",",
+                    ])) + alt
                         + text(weavon_data::concat2(",", &(escape(ext)))),
                 )
             }
@@ -648,7 +664,7 @@ fn tex(raw: &str) -> Doc {
 }
 
 fn command(name: &str, body: Doc) -> Doc {
-    inside(text(format!("@{name}{{")), text("}"), body)
+    inside(text(weavon_data::concat3("@", name, "{")), text("}"), body)
 }
 
 fn alpha(start: i64, base: u8) -> String {

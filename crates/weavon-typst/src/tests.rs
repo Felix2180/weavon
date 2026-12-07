@@ -4,7 +4,7 @@ use weavon_core::{
 };
 
 fn read(input: &str, options: &ReaderOptions, context: &mut Context) -> Result<Pandoc> {
-    super::reader::read(&Sources::from_text(input), options, context)
+    super::reader::read(&Sources::from_text(input), options, context).map_err(Into::into)
 }
 
 fn options() -> ReaderOptions {
@@ -273,7 +273,7 @@ fn writer_checks_depth_on_a_two_mib_stack() -> std::io::Result<()> {
             while let Some(Block::BlockQuote(child)) = doc.blocks.pop() {
                 doc.blocks = child;
             }
-            assert!(matches!(result, Err(Error::App(_))));
+            assert!(matches!(result.map_err(Error::from), Err(Error::App(_))));
             let mut inline = Inline::Str("x".into());
             for _ in 0..10_000 {
                 inline = Inline::Emph(vec![inline]);
@@ -285,7 +285,7 @@ fn writer_checks_depth_on_a_two_mib_stack() -> std::io::Result<()> {
                     xs = child;
                 }
             }
-            assert!(matches!(result, Err(Error::App(_))));
+            assert!(matches!(result.map_err(Error::from), Err(Error::App(_))));
         })?;
     assert!(thread.join().is_ok());
     Ok(())
@@ -495,7 +495,7 @@ fn reader_reports_named_and_end_of_input_parse_errors() {
         }]);
         let result = super::reader::read(&sources, &options(), &mut Context::pure());
         assert!(
-            matches!(result, Err(Error::Parse(message))
+            matches!(result.map_err(Error::from), Err(Error::Parse(message))
             if message.starts_with(&format!("\"e.typ\" {location}:"))),
             "{input}"
         );
@@ -589,7 +589,7 @@ fn writer_uses_the_configured_nesting_limit() -> Result<()> {
     let mut context = Context::pure();
     let opts = WriterOptions::default();
     assert!(matches!(
-        super::writer::write(&doc, &opts, &mut context),
+        super::writer::write(&doc, &opts, &mut context).map_err(Error::from),
         Err(Error::App(_))
     ));
     context.limits.max_nesting_depth = 256;
@@ -637,7 +637,7 @@ fn write_blocks(blocks: Vec<Block>) -> Result<String> {
     };
     let mut options = WriterOptions::default();
     options.extensions = default_extensions("typst");
-    super::writer::write(&doc, &options, &mut Context::pure())
+    super::writer::write(&doc, &options, &mut Context::pure()).map_err(Into::into)
 }
 
 fn write_equation(id: &str) -> Result<String> {

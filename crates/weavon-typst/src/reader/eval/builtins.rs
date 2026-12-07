@@ -49,9 +49,11 @@ impl<'a> Evaluator<'a, '_> {
             }
             ("+", Value::Text(a), Value::Text(b)) => {
                 self.spend(a.len().saturating_add(b.len()), pos)?;
-                Value::Text(format!("{a}{b}").into())
+                Value::Text(weavon_data::concat2(&a, &b).into())
             }
-            ("+", Value::Builtin(a), Value::Builtin(b)) => Value::Builtin(format!("{a} + {b}")),
+            ("+", Value::Builtin(a), Value::Builtin(b)) => {
+                Value::Builtin(weavon_data::concat3(&a, " + ", &b))
+            }
             ("+", a, b) => {
                 let mut items = self.content(a, depth, pos)?;
                 items.append(self.content(b, depth, pos)?);
@@ -158,7 +160,14 @@ impl<'a> Evaluator<'a, '_> {
                 self.spend(items.len().saturating_mul(32), pos)?;
                 Value::array(items)
             }
-            _ => return Err(self.fail(pos, &format!("Method {key:?} not found")).into()),
+            _ => {
+                return Err(self
+                    .fail(
+                        pos,
+                        &weavon_data::wrap_debug_str("Method ", key, " not found"),
+                    )
+                    .into());
+            }
         })
     }
 
@@ -245,15 +254,12 @@ impl<'a> Evaluator<'a, '_> {
             ),
             "datetime" => {
                 let number = |key| named.get(key).and_then(Value::number).unwrap_or(0.) as i64;
-                Value::Text(
-                    format!(
-                        "{:04}-{:02}-{:02}",
-                        number("year"),
-                        number("month"),
-                        number("day")
-                    )
-                    .into(),
-                )
+                let mut out = weavon_data::prefix_i64_padded("", number("year"), 4);
+                out.push('-');
+                weavon_data::push_i64_padded(&mut out, number("month"), 2);
+                out.push('-');
+                weavon_data::push_i64_padded(&mut out, number("day"), 2);
+                Value::Text(out.into())
             }
             "label" => {
                 let text = self.text(&first, pos)?;
@@ -302,7 +308,7 @@ impl<'a> Evaluator<'a, '_> {
                         n => {
                             let count = n as usize;
                             self.spend(count.saturating_mul(3), pos)?;
-                            format!("\u{200a}{}", "\u{2001}".repeat(count))
+                            weavon_data::concat2("\u{200a}", &"\u{2001}".repeat(count))
                         }
                     };
                     Value::Text(text.into())
@@ -316,12 +322,14 @@ impl<'a> Evaluator<'a, '_> {
                         .fail(pos, "The Typst read path is outside the permitted scope.")
                         .into());
                 }
-                let path = self
-                    .path
-                    .rsplit_once('/')
-                    .map_or(path.clone(), |(dir, _)| format!("{dir}/{path}"));
+                let path = self.path.rsplit_once('/').map_or(path.clone(), |(dir, _)| {
+                    weavon_data::concat3(dir, "/", &path)
+                });
                 if self.context.host().is_sandboxed() {
-                    return Err(weavon_core::Error::ResourceNotFound(path.into()).into());
+                    return Err(weavon_core::Error::ResourceNotFound(
+                        weavon_core::shared::text_owned(path),
+                    )
+                    .into());
                 }
                 let limit = usize::try_from(self.context.limits.max_input_size)
                     .unwrap_or(usize::MAX)
@@ -365,7 +373,10 @@ impl<'a> Evaluator<'a, '_> {
             }
             _ => {
                 return Err(self
-                    .fail(pos, &format!("Function {name:?} not found"))
+                    .fail(
+                        pos,
+                        &weavon_data::wrap_debug_str("Function ", name, " not found"),
+                    )
                     .into());
             }
         })
@@ -373,116 +384,5 @@ impl<'a> Evaluator<'a, '_> {
 }
 
 pub(super) fn builtin(name: &str) -> bool {
-    matches!(
-        name,
-        "align"
-            | "auto"
-            | "bibliography"
-            | "black"
-            | "block"
-            | "blue"
-            | "box"
-            | "bytes"
-            | "calc"
-            | "circle"
-            | "cite"
-            | "cmyk"
-            | "columns"
-            | "context"
-            | "counter"
-            | "csv"
-            | "datetime"
-            | "divider"
-            | "document"
-            | "emph"
-            | "enum"
-            | "figure"
-            | "float"
-            | "footnote"
-            | "grid"
-            | "h"
-            | "heading"
-            | "hide"
-            | "highlight"
-            | "image"
-            | "include"
-            | "int"
-            | "json"
-            | "label"
-            | "line"
-            | "linebreak"
-            | "link"
-            | "list"
-            | "lorem"
-            | "lower"
-            | "luma"
-            | "math"
-            | "metadata"
-            | "outline"
-            | "pad"
-            | "page"
-            | "pagebreak"
-            | "panic"
-            | "par"
-            | "parbreak"
-            | "place"
-            | "quote"
-            | "range"
-            | "raw"
-            | "read"
-            | "rect"
-            | "ref"
-            | "regex"
-            | "repr"
-            | "rgb"
-            | "rotate"
-            | "set"
-            | "smallcaps"
-            | "smartquote"
-            | "square"
-            | "state"
-            | "std"
-            | "str"
-            | "strike"
-            | "strong"
-            | "style"
-            | "sub"
-            | "super"
-            | "sym"
-            | "emoji"
-            | "sys"
-            | "table"
-            | "terms"
-            | "text"
-            | "title"
-            | "toml"
-            | "underline"
-            | "upper"
-            | "v"
-            | "xml"
-            | "yaml"
-            | "left"
-            | "center"
-            | "right"
-            | "top"
-            | "bottom"
-            | "horizon"
-            | "red"
-            | "orange"
-            | "green"
-            | "purple"
-            | "white"
-            | "measure"
-            | "assert"
-            | "table.header"
-            | "table.footer"
-            | "table.cell"
-            | "table.hline"
-            | "table.vline"
-            | "grid.header"
-            | "grid.footer"
-            | "grid.cell"
-            | "grid.hline"
-            | "grid.vline"
-    )
+    weavon_data::cold::contains_line(weavon_data::cold::TYPST_BUILTINS, name)
 }

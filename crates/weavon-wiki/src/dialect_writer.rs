@@ -1,9 +1,10 @@
 use std::cell::RefCell;
 
+use crate::CrateResult as Result;
 use weavon_ast::{Alignment, Attr, Block, Inline, MathType, Pandoc, QuoteType, Row, Table, Text};
 use weavon_core::shared::meta_context::meta_to_context;
 use weavon_core::shared::stringify;
-use weavon_core::{Context, Error, Result, WrapOption, WriterOptions};
+use weavon_core::{Context, Error, WrapOption, WriterOptions};
 use weavon_layout::literal;
 use weavon_templates::Val;
 
@@ -38,16 +39,18 @@ pub(super) fn write(
             &options.variables,
             limit,
             &mut |blocks| {
-                writer
+                (writer
                     .borrow_mut()
                     .render(Task::Blocks(blocks, 0))
-                    .map(|p| literal(p.text))
+                    .map(|p| literal(p.text)))
+                .map_err(Into::into)
             },
             &mut |inlines| {
-                writer
+                (writer
                     .borrow_mut()
                     .render(Task::Inlines(inlines, 0))
-                    .map(|p| literal(p.text))
+                    .map(|p| literal(p.text)))
+                .map_err(Into::into)
             },
         )?)
     } else {
@@ -66,7 +69,7 @@ pub(super) fn write(
         let output =
             template.render_limited_width(fields, None, work_limit, limit, context.deadline());
         context.check_deadline()?;
-        output.map(Into::into).ok_or_else(output_error)
+        (output.map(Into::into).ok_or_else(output_error)).map_err(Into::into)
     } else {
         let mut text = body.text;
         let final_break = if dialect == Dialect::XWiki {
@@ -126,21 +129,21 @@ enum Task<'a> {
     Block(&'a Block, usize),
     Inlines(&'a [Inline], usize),
     Inline(&'a Inline, usize),
-    Emit(Piece),
+    Emit(Box<Piece>),
     Join(usize, Join),
     Container(bool),
     Anchor(&'a Attr),
-    Decorate(String, String, usize),
+    Decorate(Box<(String, String, usize)>),
     Quote,
     Link(&'a str),
     ZimLink(&'a [Inline], &'a str),
     Image(&'a Attr, &'a str, &'a str),
     Figure(&'a Attr),
-    Table(&'a Table, Vec<(&'a Row, usize)>),
+    Table(Box<(&'a Table, Vec<(&'a Row, usize)>)>),
     EnterCell,
     ExitCell,
-    List(&'a [Vec<Block>], usize, bool, String),
-    Item(String, bool, bool, bool),
+    List(Box<(&'a [Vec<Block>], usize, bool, String)>),
+    Item(Box<(String, bool, bool, bool)>),
     Definition(usize, bool),
     Definitions(usize, bool),
 }
@@ -153,10 +156,31 @@ enum Join {
     XWikiLines,
 }
 
+#[inline(never)]
+fn push_emit(tasks: &mut Vec<Task<'_>>, piece: Piece) {
+    tasks.push(Task::Emit(Box::new(piece)));
+}
+
+#[inline(never)]
+fn push_decorate(tasks: &mut Vec<Task<'_>>, prefix: String, suffix: String, after: usize) {
+    tasks.push(Task::Decorate(Box::new((prefix, suffix, after))));
+}
+
+#[inline(never)]
+fn push_list<'a>(
+    tasks: &mut Vec<Task<'a>>,
+    items: &'a [Vec<Block>],
+    depth: usize,
+    ordered: bool,
+    prefix: String,
+) {
+    tasks.push(Task::List(Box::new((items, depth, ordered, prefix))));
+}
+
 impl Renderer<'_> {
     fn output_size(&self, bytes: usize) -> Result<()> {
         if bytes > self.output_limit {
-            return Err(output_error());
+            return Err(crate::BoxError::from(output_error()));
         }
         Ok(())
     }
@@ -169,7 +193,7 @@ impl Renderer<'_> {
 
     fn depth(&self, depth: usize) -> Result<()> {
         if depth > self.limit {
-            Err(depth_error())
+            Err(crate::BoxError::from(depth_error()))
         } else {
             Ok(())
         }
@@ -195,7 +219,7 @@ impl Renderer<'_> {
                             .map(|inline| Task::Inline(inline, depth)),
                     );
                 }
-                Task::Emit(piece) => self.push(&mut values, piece)?,
+                Task::Emit(piece) => self.push(&mut values, *piece)?,
                 Task::Block(block, depth) => self.block(block, depth, &mut tasks)?,
                 Task::Inline(inline, depth) => self.inline(inline, depth, &mut tasks)?,
                 Task::Join(count, blocks) => {
@@ -219,7 +243,8 @@ impl Renderer<'_> {
                     }
                     values.push(piece);
                 }
-                Task::Decorate(prefix, suffix, after) => {
+                Task::Decorate(b) => {
+                    let (prefix, suffix, after) = *b;
                     let mut piece: Piece = values.pop().unwrap_or_default();
                     self.output_size(
                         piece
@@ -278,17 +303,20 @@ impl Renderer<'_> {
                 }
                 Task::EnterCell => self.table_depth += 1,
                 Task::ExitCell => self.table_depth -= 1,
-                Task::Table(table, rows) => {
+                Task::Table(b) => {
+                    let (table, rows) = *b;
                     let count = rows.iter().map(|(row, _)| row.cells.len()).sum::<usize>();
                     let mut rendered = values.split_off(values.len().saturating_sub(count + 1));
                     let caption = rendered.pop().unwrap_or_default().text;
                     let result = self.table(table, rows, rendered, caption)?;
                     values.push(result);
                 }
-                Task::List(items, depth, ordered, prefix) => {
+                Task::List(b) => {
+                    let (items, depth, ordered, prefix) = *b;
                     self.list(items, depth, ordered, &prefix, &mut tasks)?;
                 }
-                Task::Item(marker, first_para, nested_first, complex_end) => {
+                Task::Item(b) => {
+                    let (marker, first_para, nested_first, complex_end) = *b;
                     let mut body: Piece = values.pop().unwrap_or_default();
                     self.output_size(
                         body.text
@@ -378,7 +406,8 @@ impl Renderer<'_> {
         let next = depth + 1;
         let piece = match block {
             Block::Plain(items) | Block::Para(items) => {
-                tasks.push(Task::Decorate(
+                push_decorate(
+                    tasks,
                     String::new(),
                     String::new(),
                     if matches!(block, Block::Para(_)) {
@@ -386,12 +415,12 @@ impl Renderer<'_> {
                     } else {
                         1
                     },
-                ));
+                );
                 tasks.push(Task::Inlines(items, depth));
                 return Ok(());
             }
             Block::LineBlock(lines) => {
-                tasks.push(Task::Decorate(String::new(), String::new(), 2));
+                push_decorate(tasks, String::new(), String::new(), 2);
                 tasks.push(Task::Join(
                     lines.len(),
                     if x { Join::XWikiLines } else { Join::Block },
@@ -415,11 +444,7 @@ impl Renderer<'_> {
                 } else {
                     weavon_data::concat3(" ", &id, &marker)
                 };
-                tasks.push(Task::Decorate(
-                    weavon_data::concat2(&marker, " "),
-                    suffix,
-                    2,
-                ));
+                push_decorate(tasks, weavon_data::concat2(&marker, " "), suffix, 2);
                 tasks.push(Task::Inlines(items, depth));
                 return Ok(());
             }
@@ -435,11 +460,20 @@ impl Renderer<'_> {
                     let language = lang.map_or_else(String::new, |lang| {
                         weavon_data::concat3(" language=\"", lang, "\"")
                     });
-                    Piece::section(format!("{{{{code{language}}}}}\n{code}\n{{{{/code}}}}"), 2)
+                    Piece::section(
+                        weavon_data::concat5("{{code", &language, "}}\n", code, "\n{{/code}}"),
+                        2,
+                    )
                 } else if let Some(lang) = lang {
                     let lang = if lang == "bash" { "sh" } else { lang };
                     Piece::block(
-                        format!("{{{{{{code: lang=\"{lang}\" linenumbers=\"True\"\n{code}\n}}}}}}"),
+                        weavon_data::concat5(
+                            "{{{code: lang=\"",
+                            lang,
+                            "\" linenumbers=\"True\"\n",
+                            code,
+                            "\n}}}",
+                        ),
                         2,
                     )
                 } else {
@@ -468,11 +502,11 @@ impl Renderer<'_> {
                 return Ok(());
             }
             Block::BulletList(items) => {
-                tasks.push(Task::List(items, depth, false, String::new()));
+                push_list(tasks, items, depth, false, String::new());
                 return Ok(());
             }
             Block::OrderedList(b) => {
-                tasks.push(Task::List(&b.1, depth, true, String::new()));
+                push_list(tasks, &b.1, depth, true, String::new());
                 return Ok(());
             }
             Block::DefinitionList(items) => {
@@ -489,12 +523,12 @@ impl Renderer<'_> {
                         for block in blocks.iter().rev() {
                             match block {
                                 Block::BulletList(items) if x => {
-                                    tasks.push(Task::Decorate(String::new(), String::new(), 1));
-                                    tasks.push(Task::List(items, next, false, ";".into()));
+                                    push_decorate(tasks, String::new(), String::new(), 1);
+                                    push_list(tasks, items, next, false, ";".into());
                                 }
                                 Block::OrderedList(b) if x => {
-                                    tasks.push(Task::Decorate(String::new(), String::new(), 1));
-                                    tasks.push(Task::List(&b.1, next, true, ";".into()));
+                                    push_decorate(tasks, String::new(), String::new(), 1);
+                                    push_list(tasks, &b.1, next, true, ";".into());
                                 }
                                 _ => tasks.push(Task::Block(block, next)),
                             }
@@ -519,7 +553,7 @@ impl Renderer<'_> {
                         }
                     }
                 }
-                tasks.insert(start, Task::Table(table, rows));
+                tasks.insert(start, Task::Table(Box::new((table, rows))));
                 return Ok(());
             }
             Block::RawBlock(b) => {
@@ -537,7 +571,7 @@ impl Renderer<'_> {
                 }
             }
         };
-        tasks.push(Task::Emit(piece));
+        push_emit(tasks, piece);
         Ok(())
     }
 
@@ -579,11 +613,12 @@ impl Renderer<'_> {
             Inline::Quoted(QuoteType::DoubleQuote, items) => ("“", items, "”"),
             Inline::Span(b) => {
                 let (attr, items) = &**b;
-                tasks.push(Task::Decorate(
+                push_decorate(
+                    tasks,
                     if x { anchor(attr) } else { String::new() },
                     String::new(),
                     0,
-                ));
+                );
                 tasks.push(Task::Inlines(items, depth + 1));
                 return Ok(());
             }
@@ -595,7 +630,7 @@ impl Renderer<'_> {
                         && url_start(url)
                     {
                         self.depth(depth + 1)?;
-                        tasks.push(Task::Emit(Piece::text(url.as_str())));
+                        push_emit(tasks, Piece::text(url.as_str()));
                     } else {
                         tasks.push(Task::Link(url));
                         tasks.push(Task::Inlines(items, depth + 1));
@@ -618,7 +653,7 @@ impl Renderer<'_> {
                                 "]]",
                             )
                         };
-                        tasks.push(Task::Emit(Piece::text(out)));
+                        push_emit(tasks, Piece::text(out));
                     } else {
                         tasks.push(Task::ZimLink(items, url));
                         tasks.push(Task::Inlines(items, depth + 1));
@@ -638,7 +673,7 @@ impl Renderer<'_> {
                 } else {
                     (" **{Note:** ", "**}**")
                 };
-                tasks.push(Task::Decorate(open.into(), close.into(), 0));
+                push_decorate(tasks, open.into(), close.into(), 0);
                 tasks.push(Task::Blocks(blocks, depth + 1));
                 return Ok(());
             }
@@ -670,7 +705,7 @@ impl Renderer<'_> {
                             let language = lang.map_or_else(String::new, |lang| {
                                 weavon_data::concat3(" language=\"", lang, "\"")
                             });
-                            format!("{{{{code{language}}}}}{text}{{{{/code}}}}")
+                            weavon_data::concat5("{{code", &language, "}}", text, "{{/code}}")
                         } else {
                             weavon_data::concat3("''", text, "''")
                         }
@@ -678,7 +713,7 @@ impl Renderer<'_> {
                     Inline::Math(kind, text) => {
                         let text = text.replace('\n', " ");
                         if x {
-                            format!("{{{{formula}}}}{text}{{{{/formula}}}}")
+                            weavon_data::concat3("{{formula}}", &text, "{{/formula}}")
                         } else {
                             let mark = if *kind == MathType::DisplayMath {
                                 "$$"
@@ -693,11 +728,11 @@ impl Renderer<'_> {
                     }
                     _ => String::new(),
                 };
-                tasks.push(Task::Emit(Piece::text(text)));
+                push_emit(tasks, Piece::text(text));
                 return Ok(());
             }
         };
-        tasks.push(Task::Decorate(open.into(), close.into(), 0));
+        push_decorate(tasks, open.into(), close.into(), 0);
         tasks.push(Task::Inlines(items, depth + 1));
         Ok(())
     }
@@ -714,17 +749,17 @@ impl Renderer<'_> {
         let x = self.dialect == Dialect::XWiki;
         let level_marker = if ordered { '1' } else { '*' };
         let next_prefix = if x {
-            format!("{prefix}{level_marker}")
+            weavon_data::concat2(prefix, (level_marker).encode_utf8(&mut [0; 4]))
         } else {
             weavon_data::concat2(prefix, "\t")
         };
-        tasks.push(Task::Decorate(String::new(), String::new(), 2));
+        push_decorate(tasks, String::new(), String::new(), 2);
         tasks.push(Task::Join(items.len(), Join::Block));
         for (index, blocks) in items.iter().enumerate().rev() {
             let marker = if x {
                 weavon_data::concat2(&next_prefix, ". ")
             } else if ordered {
-                format!("{prefix}{}. ", index + 1)
+                weavon_data::wrap_u64(prefix, (index + 1) as u64, ". ")
             } else {
                 weavon_data::concat2(prefix, "* ")
             };
@@ -735,12 +770,12 @@ impl Renderer<'_> {
             );
             let complex_end =
                 !x && matches!(blocks.last(), Some(Block::CodeBlock(..) | Block::Table(_)));
-            tasks.push(Task::Item(
+            tasks.push(Task::Item(Box::new((
                 marker,
                 para && blocks.len() == 1,
                 nested_first,
                 complex_end,
-            ));
+            ))));
             tasks.push(Task::Join(
                 blocks.len(),
                 if x { Join::Block } else { Join::Tight },
@@ -748,10 +783,10 @@ impl Renderer<'_> {
             for block in blocks.iter().rev() {
                 match block {
                     Block::BulletList(children) => {
-                        tasks.push(Task::List(children, depth + 1, false, next_prefix.clone()));
+                        push_list(tasks, children, depth + 1, false, next_prefix.clone());
                     }
                     Block::OrderedList(b) => {
-                        tasks.push(Task::List(&b.1, depth + 1, true, next_prefix.clone()));
+                        push_list(tasks, &b.1, depth + 1, true, next_prefix.clone());
                     }
                     _ => tasks.push(Task::Block(block, depth + 1)),
                 }
@@ -773,7 +808,7 @@ impl Renderer<'_> {
             if x && byte == b'~' {
                 len = len.saturating_add(1);
                 self.output_size(len)?;
-                escaped.push_str(&value[start..at]);
+                escaped.push_str(weavon_core::shared::str_range(value, start, at));
                 escaped.push_str("~~");
                 start = at + 1;
             } else if (if x {
@@ -784,7 +819,7 @@ impl Renderer<'_> {
             {
                 len = len.saturating_add(if x { 2 } else { 4 });
                 self.output_size(len)?;
-                escaped.push_str(&value[start..at]);
+                escaped.push_str(weavon_core::shared::str_range(value, start, at));
                 let ch = char::from(byte);
                 if x {
                     escaped.extend(['~', ch, '~', ch]);
@@ -794,7 +829,7 @@ impl Renderer<'_> {
                 start = at + 2;
             }
         }
-        escaped.push_str(&value[start..]);
+        escaped.push_str(weavon_core::shared::str_from(value, start));
         Ok(escaped)
     }
 
@@ -843,14 +878,19 @@ impl Renderer<'_> {
             let height = dimensions(attr.get("height"), self.options.dpi);
             let size = match (width, height) {
                 (None, None) => String::new(),
-                (Some(width), None) => format!("?{width}"),
-                (width, Some(height)) => format!("?{}x{height}", width.unwrap_or(0)),
+                (Some(width), None) => weavon_data::prefix_u64("?", width),
+                (width, Some(height)) => weavon_data::concat4(
+                    "?",
+                    &weavon_data::u64_str(width.unwrap_or(0)),
+                    "x",
+                    &weavon_data::u64_str(height),
+                ),
             };
             let label = if title.is_empty() { &label } else { title };
             if label.is_empty() {
-                format!("{{{{{target}{size}}}}}")
+                weavon_data::concat4("{{", target, &size, "}}")
             } else {
-                format!("{{{{{target}{size}|{label}}}}}")
+                weavon_data::concat_slices(&["{{", target, &size, "|", label, "}}"])
             }
         }
     }
@@ -964,11 +1004,15 @@ impl Renderer<'_> {
                     continue;
                 }
                 let span = span_length(cell.col_span, width - column);
-                let span = occupied_until[column..column + span]
+                let span = occupied_until
+                    .get(column..column + span)
+                    .unwrap_or_default()
                     .iter()
                     .take_while(|&&end| end <= r)
                     .count();
-                occupied_until[column..column + span]
+                occupied_until
+                    .get_mut(column..column + span)
+                    .unwrap_or_default()
                     .fill(r + span_length(cell.row_span, group_end - r));
                 let text = if x && (cell.content.len() > 1 || piece.text.contains('\n')) {
                     weavon_data::concat3("(((", piece.text.trim(), "\n)))")
@@ -1104,7 +1148,7 @@ fn anchor(attr: &Attr) -> String {
     if attr.id.is_empty() {
         String::new()
     } else {
-        format!("{{{{id name=\"{}\" /}}}}", attr.id)
+        weavon_data::concat3("{{id name=\"", &attr.id, "\" /}}")
     }
 }
 
@@ -1113,8 +1157,10 @@ fn dimensions(value: Option<&str>, dpi: i64) -> Option<u64> {
     let end = value
         .find(|c: char| !matches!(c, '0'..='9' | '.'))
         .unwrap_or(value.len());
-    let size = value[..end].parse::<f64>().ok()?;
-    let factor = match &value[end..] {
+    let size = weavon_core::shared::str_to(value, end)
+        .parse::<f64>()
+        .ok()?;
+    let factor = match weavon_core::shared::str_from(value, end) {
         "" | "px" => 1.0,
         "in" => dpi as f64,
         "cm" => dpi as f64 / 2.54,

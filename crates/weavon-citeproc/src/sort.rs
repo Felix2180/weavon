@@ -43,20 +43,33 @@ pub fn normalize_sort_key(text: &str) -> Vec<String> {
 /// `dateToText`: `P` and the year for a year after zero, `N` and
 /// 999999999 plus the year before, then the month and the day.
 pub fn date_to_text(date: &Date) -> String {
-    let year = |y: i64| {
+    let push_year = |out: &mut String, y: i64| {
         if y < 0 {
-            format!("N{:09}", 999_999_999 + y)
+            out.push('N');
+            weavon_data::push_i64_padded(out, 999_999_999 + y, 9);
         } else {
-            format!("P{y:09}")
+            out.push('P');
+            weavon_data::push_i64_padded(out, y, 9);
         }
     };
     let mut out = String::new();
     for parts in &date.parts {
         match parts.0.as_slice() {
             [] => {}
-            [y] => out.push_str(&format!("{}0000", year(*y))),
-            [y, m] => out.push_str(&format!("{}{m:02}00", year(*y))),
-            [y, m, d, ..] => out.push_str(&format!("{}{m:02}{d:02}", year(*y))),
+            [y] => {
+                push_year(&mut out, *y);
+                out.push_str("0000");
+            }
+            [y, m] => {
+                push_year(&mut out, *y);
+                weavon_data::push_i64_padded(&mut out, *m, 2);
+                out.push_str("00");
+            }
+            [y, m, d, ..] => {
+                push_year(&mut out, *y);
+                weavon_data::push_i64_padded(&mut out, *m, 2);
+                weavon_data::push_i64_padded(&mut out, *d, 2);
+            }
         }
     }
     out

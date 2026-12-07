@@ -1,9 +1,10 @@
+use crate::CrateResult as Result;
 use weavon_ast::walk::{query_blocks, walk_blocks_mut};
 use weavon_ast::{Attr, Block, Inline, Text};
+use weavon_core::WriterOptions;
 use weavon_core::shared::{
     auto_identifier, chunks::rewrite_chunk_links, sections::make_sections, stringify,
 };
-use weavon_core::{Result, WriterOptions};
 
 use weavon_html::epub_identifier;
 
@@ -23,7 +24,10 @@ pub(super) struct Heading {
 }
 
 pub(super) fn name(index: usize) -> String {
-    format!("ch{:03}.xhtml", index + 1)
+    let mut out = String::from("ch");
+    weavon_data::push_u64_padded(&mut out, (index + 1) as u64, 3);
+    out.push_str(".xhtml");
+    out
 }
 
 pub(super) fn split(
@@ -59,7 +63,7 @@ pub(super) fn split(
     if !blocks.first().is_some_and(starts_chapter) {
         let attr = Attr::new(
             unique_id(title, &mut used, &mut suffixes, options),
-            vec!["unnumbered".into()],
+            vec![weavon_core::shared::text_from("unnumbered")],
             Vec::new(),
         );
         blocks.insert(0, Block::header(1, attr, title.to_vec()));
@@ -91,10 +95,11 @@ pub(super) fn split(
                     .number_sections
                     .then(|| attr.get("number").map(str::to_owned))
                     .flatten(),
-                href: format!(
-                    "text/{}#{}",
-                    name(index),
-                    epub_identifier(&options.identifier_prefix, &attr.id)
+                href: weavon_data::concat4(
+                    "text/",
+                    &name(index),
+                    "#",
+                    &(epub_identifier(&options.identifier_prefix, &attr.id)),
                 ),
             });
         }
@@ -108,7 +113,7 @@ pub(super) fn split(
             .iter()
             .zip(&mut chapters)
             .map(|(path, chapter)| (path.as_str(), &mut chapter.blocks)),
-        |id| epub_identifier(&options.identifier_prefix, id).into(),
+        |id| weavon_core::shared::text_owned(epub_identifier(&options.identifier_prefix, id)),
     );
     Ok((chapters, headings))
 }
@@ -154,7 +159,7 @@ fn unique_id(
 ) -> Text {
     let base = auto_identifier(text, options.extensions);
     let base = if base.is_empty() {
-        Text::new("section")
+        weavon_core::shared::text_from("section")
     } else {
         base
     };
@@ -170,7 +175,11 @@ fn unique_id(
     };
     loop {
         suffixes[idx].1 += 1;
-        let id = Text::from(format!("{base}-{}", suffixes[idx].1));
+        let id = Text::from(weavon_data::concat3(
+            &base,
+            "-",
+            &weavon_data::usize_str(suffixes[idx].1),
+        ));
         if !used.contains(&id) {
             used.push(id.clone());
             return id;

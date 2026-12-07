@@ -1,5 +1,6 @@
+use crate::CrateResult as Result;
 use weavon_ast::{Attr, Block, Caption, Inline, ListAttributes, ListNumberDelim};
-use weavon_core::{Error, Extension, LogMessage, Result};
+use weavon_core::{Error, Extension, LogMessage};
 use weavon_layout::{Doc, blankline, chomp, cr, hang, literal, nest, real_length};
 
 use super::Render;
@@ -55,14 +56,23 @@ impl Render<'_> {
             Block::LineBlock(lines) => {
                 let mut body = String::new();
                 let end = lines.iter().rposition(|line| !line.is_empty());
-                for line in &lines[..end.map_or(0, |index| index + 1)] {
+                for line in lines
+                    .get(..end.map_or(0, |index| index + 1))
+                    .unwrap_or_default()
+                {
                     if !line.is_empty() {
                         body.push_str("  ");
                         body.push_str(&self.inlines(line, depth + 1)?.render(None));
                     }
                     body.push('\n');
                 }
-                blankline() + literal(format!("#+begin_verse\n{body}#+end_verse")) + blankline()
+                blankline()
+                    + literal(weavon_data::concat3(
+                        "#+begin_verse\n",
+                        &body,
+                        "#+end_verse",
+                    ))
+                    + blankline()
             }
             Block::BulletList(items) => self.list(items, None, depth)? + blankline(),
             Block::OrderedList(b) => {
@@ -86,9 +96,9 @@ impl Render<'_> {
     fn header(&mut self, level: i64, attr: &Attr, content: &[Inline], depth: usize) -> Result<Doc> {
         let level = usize::try_from(level.max(1)).unwrap_or(usize::MAX);
         if level as u64 > self.context.limits.max_input_size || level > 1_000_000 {
-            return Err(Error::Parse(
-                "The Org heading exceeds the size limit.".into(),
-            ));
+            return Err(crate::BoxError::from(Error::Parse(
+                weavon_core::shared::text_from("The Org heading exceeds the size limit."),
+            )));
         }
         let mut end = content.len();
         let mut tags = Vec::new();
@@ -106,11 +116,13 @@ impl Render<'_> {
         if !tags.is_empty() && end > 0 && matches!(content[end - 1], Inline::Space) {
             end -= 1;
         }
-        let text = self.inlines(&content[..end], depth + 1)?.render(None);
-        let mut title = format!("{} {text}", "*".repeat(level));
+        let text = self
+            .inlines(content.get(..end).unwrap_or_default(), depth + 1)?
+            .render(None);
+        let mut title = weavon_data::concat3(&"*".repeat(level), " ", &text);
         if !tags.is_empty() {
             tags.reverse();
-            let tags = format!(":{}:", tags.join(":"));
+            let tags = weavon_data::concat3(":", &tags.join(":"), ":");
             let width = real_length(&title).saturating_add(real_length(&tags));
             let columns = usize::try_from(self.options.columns).unwrap_or(0);
             title.push_str(&" ".repeat(columns.saturating_sub(width).max(1)));
@@ -119,13 +131,16 @@ impl Render<'_> {
         if !attr.is_empty() {
             title.push_str("\n:PROPERTIES:");
             if !attr.id.is_empty() {
-                title.push_str(&format!("\n:CUSTOM_ID: {}", attr.id));
+                title.push_str(&weavon_data::concat2("\n:CUSTOM_ID: ", &attr.id));
             }
             if !attr.classes.is_empty() {
-                title.push_str(&format!("\n:CLASS: {}", attr.classes.join(" ")));
+                title.push_str(&weavon_data::concat2(
+                    "\n:CLASS: ",
+                    &(attr.classes.join(" ")),
+                ));
             }
             for (key, value) in &attr.attributes {
-                title.push_str(&format!("\n:{key}: {value}"));
+                title.push_str(&weavon_data::concat4("\n:", key, ": ", value));
             }
             title.push_str("\n:END:");
         }
@@ -161,14 +176,18 @@ impl Render<'_> {
                 } else {
                     '.'
                 };
-                format!("{}{mark} ", attr.start.saturating_add(i as i64))
+                weavon_data::concat3(
+                    &weavon_data::i64_str(attr.start.saturating_add(i as i64)),
+                    (mark).encode_utf8(&mut [0; 4]),
+                    " ",
+                )
             } else {
                 "- ".into()
             };
             let indent = marker.len();
             let mut prefix = marker;
             if let Some(attr) = attr.filter(|attr| i == 0 && attr.start != 1) {
-                prefix.push_str(&format!("[@{}] ", attr.start));
+                prefix.push_str(&weavon_data::wrap_i64("[@", attr.start, "] "));
             }
             let content = if self.enabled(Extension::TaskLists)
                 && let Some(Block::Para(text) | Block::Plain(text)) = item.first()
@@ -184,7 +203,7 @@ impl Render<'_> {
                 } else {
                     1
                 };
-                let tail = self.inlines(&text[start..], depth + 1)?;
+                let tail = self.inlines(text.get(start..).unwrap_or_default(), depth + 1)?;
                 let sep = if matches!(item.first(), Some(Block::Para(_))) {
                     blankline()
                 } else {
@@ -260,7 +279,7 @@ impl Render<'_> {
         match attr.classes.as_slice() {
             [name, class] if class == "drawer" => {
                 let body = chomp(self.blocks(blocks, depth + 1)?);
-                Ok(literal(format!(":{name}:"))
+                Ok(literal(weavon_data::concat3(":", name, ":"))
                     + blankline()
                     + body
                     + blankline()
@@ -294,16 +313,16 @@ impl Render<'_> {
                 };
                 let mut prefix = Doc::default();
                 if !attr.id.is_empty() {
-                    prefix += literal(format!("#+name: {}", attr.id)) + cr();
+                    prefix += literal(weavon_data::concat2("#+name: ", &attr.id)) + cr();
                 }
                 if !attr.attributes.is_empty() {
                     let pairs = attr
                         .attributes
                         .iter()
-                        .map(|(key, val)| format!(":{key} {val}"))
+                        .map(|(key, val)| weavon_data::concat4(":", key, " ", val))
                         .collect::<Vec<_>>()
                         .join(" ");
-                    prefix += literal(format!("#+attr_html: {pairs}")) + cr();
+                    prefix += literal(weavon_data::concat2("#+attr_html: ", &pairs)) + cr();
                 }
                 Ok(blankline()
                     + prefix
@@ -334,23 +353,23 @@ fn anchor(attr: &Attr) -> Doc {
     if attr.id.is_empty() {
         Doc::default()
     } else {
-        literal(format!("<<{}>>", attr.id)) + cr()
+        literal(weavon_data::concat3("<<", &attr.id, ">>")) + cr()
     }
 }
 
 fn fenced(class: &str, body: &Doc) -> Doc {
-    literal(format!("#+begin_{class}"))
+    literal(weavon_data::concat2("#+begin_", class))
         + cr()
         + body.clone()
         + cr()
-        + literal(format!("#+end_{class}"))
+        + literal(weavon_data::concat2("#+end_", class))
 }
 
 fn code_block(attr: &Attr, code: &str, language_prefix: &str) -> Doc {
     let mut head = if attr.id.is_empty() {
         String::new()
     } else {
-        format!("#+name: {}\n", attr.id)
+        weavon_data::concat3("#+name: ", &attr.id, "\n")
     };
     let lang = attr
         .classes
@@ -364,7 +383,7 @@ fn code_block(attr: &Attr, code: &str, language_prefix: &str) -> Doc {
             "bash" => "sh",
             lang => lang,
         };
-        head.push_str(&format!("#+begin_src {language_prefix}{lang}"));
+        head.push_str(&weavon_data::concat3("#+begin_src ", language_prefix, lang));
         "src"
     } else {
         head.push_str("#+begin_example");
@@ -384,7 +403,7 @@ fn code_block(attr: &Attr, code: &str, language_prefix: &str) -> Doc {
         }
         for (key, value) in &attr.attributes {
             if !matches!(key.as_str(), "startFrom" | "org-language") {
-                head.push_str(&format!(" :{key} {value}"));
+                head.push_str(&weavon_data::concat4(" :", key, " ", value));
             }
         }
     }
@@ -393,6 +412,6 @@ fn code_block(attr: &Attr, code: &str, language_prefix: &str) -> Doc {
         head.push_str(&code_line(line, true));
         head.push('\n');
     }
-    head.push_str(&format!("#+end_{kind}"));
+    head.push_str(&weavon_data::concat2("#+end_", kind));
     literal(head)
 }

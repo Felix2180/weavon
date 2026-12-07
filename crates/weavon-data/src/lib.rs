@@ -198,6 +198,385 @@ pub fn concat5(a: &str, b: &str, c: &str, d: &str, e: &str) -> String {
     out
 }
 
+/// Concatenates a slice of string slices without invoking `core::fmt`.
+#[inline(never)]
+pub fn concat_slices(parts: &[&str]) -> String {
+    let mut cap = 0usize;
+    for part in parts {
+        cap += part.len();
+    }
+    let mut out = String::with_capacity(cap);
+    for part in parts {
+        out.push_str(part);
+    }
+    out
+}
+
+/// Appends every slice in `parts` to `out` without invoking `core::fmt`.
+#[inline(never)]
+pub fn push_slices(out: &mut String, parts: &[&str]) {
+    for part in parts {
+        out.push_str(part);
+    }
+}
+
+/// Appends the decimal representation of `n` to `out` without invoking `core::fmt`.
+#[inline(never)]
+pub fn push_u64(out: &mut String, mut n: u64) {
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    if let Ok(s) = std::str::from_utf8(&buf[i..]) {
+        out.push_str(s);
+    }
+}
+
+/// Appends the decimal representation of `n` to `out` without invoking `core::fmt`.
+#[inline(never)]
+pub fn push_i64(out: &mut String, n: i64) {
+    if n < 0 {
+        out.push('-');
+    }
+    push_u64(out, n.unsigned_abs());
+}
+
+/// Appends the decimal representation of `n` to `out` without invoking `core::fmt`.
+#[inline(never)]
+pub fn push_usize(out: &mut String, n: usize) {
+    push_u64(out, n as u64);
+}
+
+/// Formats `n` as a decimal `String` without invoking `core::fmt`.
+#[inline(never)]
+pub fn u64_str(n: u64) -> String {
+    let mut out = String::new();
+    push_u64(&mut out, n);
+    out
+}
+
+/// Formats `n` as a decimal `String` without invoking `core::fmt`.
+#[inline(never)]
+pub fn i64_str(n: i64) -> String {
+    let mut out = String::new();
+    push_i64(&mut out, n);
+    out
+}
+
+/// Formats `n` as a decimal `String` without invoking `core::fmt`.
+#[inline(never)]
+pub fn usize_str(n: usize) -> String {
+    u64_str(n as u64)
+}
+
+/// Appends `n` in decimal, zero-padded on the left to at least `width` digits.
+#[inline(never)]
+pub fn push_u64_padded(out: &mut String, n: u64, width: usize) {
+    let mut buf = [b'0'; 20];
+    let mut i = buf.len();
+    let mut v = n;
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    let digits = buf.len() - i;
+    for _ in digits..width {
+        out.push('0');
+    }
+    if let Ok(s) = std::str::from_utf8(&buf[i..]) {
+        out.push_str(s);
+    }
+}
+
+/// Appends `n` in hexadecimal, zero-padded on the left to at least `width` digits.
+#[inline(never)]
+pub fn push_hex(out: &mut String, mut n: u64, width: usize, upper: bool) {
+    let digits_lut = if upper {
+        b"0123456789ABCDEF"
+    } else {
+        b"0123456789abcdef"
+    };
+    let mut buf = [b'0'; 16];
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = digits_lut[(n & 0xF) as usize];
+        n >>= 4;
+        if n == 0 {
+            break;
+        }
+    }
+    let digits = buf.len() - i;
+    for _ in digits..width {
+        out.push('0');
+    }
+    if let Ok(s) = std::str::from_utf8(&buf[i..]) {
+        out.push_str(s);
+    }
+}
+
+/// Concatenates `prefix` and the decimal representation of `n` without `core::fmt`.
+#[inline(never)]
+pub fn prefix_u64(prefix: &str, n: u64) -> String {
+    let mut out = String::with_capacity(prefix.len() + 4);
+    out.push_str(prefix);
+    push_u64(&mut out, n);
+    out
+}
+
+/// Concatenates `prefix`, the decimal representation of `n`, and `suffix` without `core::fmt`.
+#[inline(never)]
+pub fn wrap_u64(prefix: &str, n: u64, suffix: &str) -> String {
+    let mut out = String::with_capacity(prefix.len() + suffix.len() + 4);
+    out.push_str(prefix);
+    push_u64(&mut out, n);
+    out.push_str(suffix);
+    out
+}
+
+/// Concatenates `prefix` and the decimal representation of `n` without `core::fmt`.
+#[inline(never)]
+pub fn prefix_i64(prefix: &str, n: i64) -> String {
+    let mut out = String::with_capacity(prefix.len() + 4);
+    out.push_str(prefix);
+    push_i64(&mut out, n);
+    out
+}
+
+/// Concatenates `prefix`, the decimal representation of `n`, and `suffix` without `core::fmt`.
+#[inline(never)]
+pub fn wrap_i64(prefix: &str, n: i64, suffix: &str) -> String {
+    let mut out = String::with_capacity(prefix.len() + suffix.len() + 4);
+    out.push_str(prefix);
+    push_i64(&mut out, n);
+    out.push_str(suffix);
+    out
+}
+
+/// Appends `prefix` and the decimal representation of `n` to `out`.
+#[inline(never)]
+pub fn push_prefix_u64(out: &mut String, prefix: &str, n: u64) {
+    out.push_str(prefix);
+    push_u64(out, n);
+}
+
+/// Appends `prefix`, the decimal representation of `n`, and `suffix` to `out`.
+#[inline(never)]
+pub fn push_wrap_u64(out: &mut String, prefix: &str, n: u64, suffix: &str) {
+    out.push_str(prefix);
+    push_u64(out, n);
+    out.push_str(suffix);
+}
+
+/// Appends `prefix` and the decimal representation of `n` to `out`.
+#[inline(never)]
+pub fn push_prefix_i64(out: &mut String, prefix: &str, n: i64) {
+    out.push_str(prefix);
+    push_i64(out, n);
+}
+
+/// Appends `prefix` and the decimal representation of `n`, and `suffix` to `out`.
+#[inline(never)]
+pub fn push_wrap_i64(out: &mut String, prefix: &str, n: i64, suffix: &str) {
+    out.push_str(prefix);
+    push_i64(out, n);
+    out.push_str(suffix);
+}
+
+/// Appends `n` in decimal, zero-padded to at least `width` chars (including `-` for negatives,
+/// matching Rust `{n:0width}`).
+#[inline(never)]
+pub fn push_i64_padded(out: &mut String, n: i64, width: usize) {
+    if n < 0 {
+        out.push('-');
+        push_u64_padded(out, n.unsigned_abs(), width.saturating_sub(1));
+    } else {
+        push_u64_padded(out, n as u64, width);
+    }
+}
+
+/// Concatenates `prefix` and `n` zero-padded to `width` chars (matching `format!("{prefix}{n:0width}")`).
+#[inline(never)]
+pub fn prefix_i64_padded(prefix: &str, n: i64, width: usize) -> String {
+    let mut out = String::with_capacity(prefix.len() + width);
+    out.push_str(prefix);
+    push_i64_padded(&mut out, n, width);
+    out
+}
+
+/// Appends two slices to `out` without building a stack slice array.
+#[inline(never)]
+pub fn push2(out: &mut String, a: &str, b: &str) {
+    out.push_str(a);
+    out.push_str(b);
+}
+
+/// Appends three slices to `out` without building a stack slice array.
+#[inline(never)]
+pub fn push3(out: &mut String, a: &str, b: &str, c: &str) {
+    out.push_str(a);
+    out.push_str(b);
+    out.push_str(c);
+}
+
+/// Parses an ASCII base-10 `u64` without per-crate generic monomorphization.
+#[inline(never)]
+pub fn parse_u64(s: &str) -> Option<u64> {
+    let bytes = s.as_bytes();
+    let bytes = bytes.strip_prefix(b"+").unwrap_or(bytes);
+    if bytes.is_empty() {
+        return None;
+    }
+    let mut acc = 0u64;
+    for &b in bytes {
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        acc = acc.checked_mul(10)?.checked_add(u64::from(b - b'0'))?;
+    }
+    Some(acc)
+}
+
+/// Parses an ASCII base-10 `i64` without per-crate generic monomorphization.
+#[inline(never)]
+pub fn parse_i64(s: &str) -> Option<i64> {
+    if let Some(rest) = s.strip_prefix('-') {
+        if rest.starts_with('+') {
+            return None;
+        }
+        let mag = parse_u64(rest)?;
+        if mag == (i64::MAX as u64) + 1 {
+            Some(i64::MIN)
+        } else {
+            i64::try_from(mag).ok().map(|v| -v)
+        }
+    } else {
+        i64::try_from(parse_u64(s)?).ok()
+    }
+}
+
+/// Parses an ASCII base-10 `usize` without per-crate generic monomorphization.
+#[inline(never)]
+pub fn parse_usize(s: &str) -> Option<usize> {
+    usize::try_from(parse_u64(s)?).ok()
+}
+
+/// Parses an ASCII base-10 `u32` without per-crate generic monomorphization.
+#[inline(never)]
+pub fn parse_u32(s: &str) -> Option<u32> {
+    u32::try_from(parse_u64(s)?).ok()
+}
+
+/// Parses an ASCII base-10 `i32` without per-crate generic monomorphization.
+#[inline(never)]
+pub fn parse_i32(s: &str) -> Option<i32> {
+    i32::try_from(parse_i64(s)?).ok()
+}
+
+/// Parses an ASCII `f64` without per-crate generic monomorphization.
+#[inline(never)]
+pub fn parse_f64(s: &str) -> Option<f64> {
+    s.parse().ok()
+}
+
+/// Formats `YYYY-MM-DD` without invoking `core::fmt`.
+#[inline(never)]
+pub fn iso_date(year: i64, month: u8, day: u8) -> String {
+    let mut out = String::with_capacity(10);
+    push_i64_padded(&mut out, year, 4);
+    out.push('-');
+    push_u64_padded(&mut out, u64::from(month), 2);
+    out.push('-');
+    push_u64_padded(&mut out, u64::from(day), 2);
+    out
+}
+
+/// Formats `HH:MM:SS` (or `HH:MM` when `with_seconds` is false) from seconds-of-day without `core::fmt`.
+#[inline(never)]
+pub fn iso_hms(seconds: u64, with_seconds: bool) -> String {
+    let mut out = String::with_capacity(8);
+    push_u64_padded(&mut out, seconds / 3600, 2);
+    out.push(':');
+    push_u64_padded(&mut out, seconds / 60 % 60, 2);
+    if with_seconds {
+        out.push(':');
+        push_u64_padded(&mut out, seconds % 60, 2);
+    }
+    out
+}
+
+/// Formats `YYYY-MM-DDTHH:MM:SSZ` without invoking `core::fmt`.
+#[inline(never)]
+pub fn iso_datetime(year: i64, month: u8, day: u8, seconds: u64) -> String {
+    let mut out = iso_date(year, month, day);
+    out.push('T');
+    push_u64_padded(&mut out, seconds / 3600, 2);
+    out.push(':');
+    push_u64_padded(&mut out, seconds / 60 % 60, 2);
+    out.push(':');
+    push_u64_padded(&mut out, seconds % 60, 2);
+    out.push('Z');
+    out
+}
+
+/// Appends `s` formatted like Rust `{s:?}` via one shared `core::fmt` call.
+#[inline(never)]
+pub fn push_debug_str(out: &mut String, s: &str) {
+    let _ = std::fmt::Write::write_fmt(out, format_args!("{s:?}"));
+}
+
+/// Formats `{s:?}{suffix}` without invoking `core::fmt`.
+#[inline(never)]
+pub fn debug_str_suffix(s: &str, suffix: &str) -> String {
+    let mut out = String::with_capacity(s.len() + suffix.len() + 2);
+    push_debug_str(&mut out, s);
+    out.push_str(suffix);
+    out
+}
+
+/// Formats `{prefix}{s:?}` without invoking `core::fmt`.
+#[inline(never)]
+pub fn prefix_debug_str(prefix: &str, s: &str) -> String {
+    wrap_debug_str(prefix, s, "")
+}
+
+/// Formats `{prefix}{s:?}{suffix}` without invoking `core::fmt`.
+#[inline(never)]
+pub fn wrap_debug_str(prefix: &str, s: &str, suffix: &str) -> String {
+    let mut out = String::with_capacity(prefix.len() + s.len() + suffix.len() + 2);
+    out.push_str(prefix);
+    push_debug_str(&mut out, s);
+    out.push_str(suffix);
+    out
+}
+
+/// Appends 6-digit hex `RRGGBB` to `out` without invoking `core::fmt`.
+#[inline(never)]
+pub fn push_rgb_hex(out: &mut String, r: u8, g: u8, b: u8, upper: bool) {
+    let v = (u64::from(r) << 16) | (u64::from(g) << 8) | u64::from(b);
+    push_hex(out, v, 6, upper);
+}
+
+/// Formats 6-digit hex `RRGGBB` wrapped with `prefix` and `suffix`.
+#[inline(never)]
+pub fn wrap_rgb_hex(prefix: &str, r: u8, g: u8, b: u8, suffix: &str, upper: bool) -> String {
+    let mut out = String::with_capacity(prefix.len() + 6 + suffix.len());
+    out.push_str(prefix);
+    push_rgb_hex(&mut out, r, g, b, upper);
+    out.push_str(suffix);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -289,5 +668,26 @@ mod tests {
     fn html_template_starts_as_pandoc_prints_it() {
         let text = default_template("html").unwrap_or_default();
         assert!(text.starts_with("<!DOCTYPE html>"));
+    }
+
+    #[test]
+    fn formatting_helpers_match_std_fmt() {
+        assert_eq!(concat_slices(&["a", "bb", "ccc"]), "abbccc");
+        let mut s = String::new();
+        push_slices(&mut s, &["x", "y"]);
+        push_u64(&mut s, 0);
+        push_i64(&mut s, i64::MIN);
+        push_usize(&mut s, 42);
+        assert_eq!(s, "xy0-922337203685477580842");
+        assert_eq!(u64_str(123_456), "123456");
+        assert_eq!(i64_str(-7), "-7");
+        assert_eq!(usize_str(9), "9");
+        s.clear();
+        push_u64_padded(&mut s, 7, 4);
+        push_hex(&mut s, 0xab, 4, false);
+        push_hex(&mut s, 0xab, 2, true);
+        assert_eq!(s, "000700abAB");
+        assert_eq!(prefix_u64("rId", 12), "rId12");
+        assert_eq!(wrap_u64("slide", 3, ".xml"), "slide3.xml");
     }
 }

@@ -17,11 +17,11 @@ impl Renderer<'_> {
                 .iter()
                 .map(|col| match col.width {
                     ColWidth::ColWidthDefault => "auto".into(),
-                    ColWidth::ColWidth(w) => format!(
-                        "{}%",
+                    ColWidth::ColWidth(w) => weavon_data::concat2(
                         format!("{:.2}", w * 100.)
                             .trim_end_matches('0')
-                            .trim_end_matches('.')
+                            .trim_end_matches('.'),
+                        "%",
                     ),
                 })
                 .collect::<Vec<_>>()
@@ -117,7 +117,7 @@ impl Renderer<'_> {
             surround("#", content, "")
         } else {
             surround(
-                format!("#{{{}", rules.trim_start_matches('#')),
+                weavon_data::concat2("#{", rules.trim_start_matches('#')),
                 content,
                 "}",
             )
@@ -137,10 +137,10 @@ impl Renderer<'_> {
                 }
                 let (mut args, rules) = properties(&cell.attr, cell.attr.get("lang"), self.native);
                 if cell.col_span > 1 {
-                    args.insert(0, format!("colspan: {}", cell.col_span));
+                    args.insert(0, weavon_data::prefix_i64("colspan: ", cell.col_span));
                 }
                 if cell.row_span > 1 {
-                    args.insert(0, format!("rowspan: {}", cell.row_span));
+                    args.insert(0, weavon_data::prefix_i64("rowspan: ", cell.row_span));
                 }
                 if cell.align != Alignment::AlignDefault {
                     let align = alignment(cell.align);

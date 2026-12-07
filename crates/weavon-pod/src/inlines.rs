@@ -130,7 +130,8 @@ impl Parts {
         if let Some(Inline::Str(previous)) = self.0.last_mut() {
             previous.push_str(text);
         } else {
-            self.0.push(Inline::Str(text.into()));
+            self.0
+                .push(Inline::Str(weavon_core::shared::text_from(text)));
         }
     }
 
@@ -212,7 +213,10 @@ fn check_code(code: u8) -> std::result::Result<(), InlineError> {
 }
 
 fn unknown_code(code: u8) -> Error {
-    Error::Parse(format!("unknown Pod formatting code {}", char::from(code)).into())
+    Error::Parse(weavon_core::shared::text_owned(format!(
+        "unknown Pod formatting code {}",
+        char::from(code)
+    )))
 }
 
 pub(super) fn parse(
@@ -240,7 +244,7 @@ pub(super) fn parse(
                 return Ok(frame.parts.0);
             };
             if let (Some(start), Some(space)) = (frame.target_start, frame.target_space)
-                && has_url_prefix(&text[start..space])
+                && has_url_prefix(weavon_core::shared::str_range(text, start, space))
             {
                 return Err(InlineError::UrlSpace(space));
             }
@@ -253,19 +257,19 @@ pub(super) fn parse(
             && pos == start
         {
             spans.next();
-            let code = text.as_bytes()[pos];
+            let code = text.as_bytes().get(pos).copied().unwrap_or(0);
             check_code(code)?;
             let Some(mut span) = span.filter(|span| span.end <= frame.span.close) else {
                 // An unclosed code can still contain an unknown code.
                 for (start, _) in spans {
-                    check_code(text.as_bytes()[start])?;
+                    check_code(text.as_bytes().get(start).copied().unwrap_or(0))?;
                 }
                 return Err(InlineError::Unclosed);
             };
             if frames.len() > limit {
                 return Err(InlineError::Parse(depth_error()));
             }
-            let content = &text[span.body..span.close];
+            let content = weavon_core::shared::str_range(text, span.body, span.close);
             if content.ends_with([' ', '\t']) {
                 let start = content.trim_start_matches([' ', '\t']);
                 let start = if code == b'L' {
@@ -286,10 +290,10 @@ pub(super) fn parse(
             pos = span.body;
             continue;
         }
-        let Some(ch) = text[pos..].chars().next() else {
+        let Some(ch) = weavon_core::shared::str_from(text, pos).chars().next() else {
             break;
         };
-        let byte = text.as_bytes()[pos];
+        let byte = text.as_bytes().get(pos).copied().unwrap_or(0);
         if matches!(byte, b'|' | b'/') && frame.link_separator(byte) {
             if byte == b'|' && frame.target_start.is_some() {
                 frame.target_start = Some(pos + 1);
@@ -304,7 +308,11 @@ pub(super) fn parse(
             }
             frame.output().push(Inline::Space);
         } else {
-            frame.output().text(&text[pos..pos + ch.len_utf8()]);
+            frame.output().text(weavon_core::shared::str_range(
+                text,
+                pos,
+                pos + ch.len_utf8(),
+            ));
         }
         pos += ch.len_utf8();
     }
@@ -395,15 +403,22 @@ fn link(
             target = format!("#{}", auto_identifier(&section.0, extensions));
         } else {
             target = String::new();
-            attr.attributes.push(("manual".into(), manual_name));
             attr.attributes
-                .push(("section".into(), stringify(&section.0)));
+                .push((weavon_core::shared::text_from("manual"), manual_name));
+            attr.attributes.push((
+                weavon_core::shared::text_from("section"),
+                stringify(&section.0),
+            ));
         }
         let label = label.map_or_else(
             || {
                 let mut out = vec![Inline::Quoted(QuoteType::DoubleQuote, section.0)];
                 if !manual.0.is_empty() {
-                    out.extend([Inline::Space, Inline::Str("in".into()), Inline::Space]);
+                    out.extend([
+                        Inline::Space,
+                        Inline::Str(weavon_core::shared::text_from("in")),
+                        Inline::Space,
+                    ]);
                     out.extend(manual.0);
                 }
                 out
@@ -416,8 +431,10 @@ fn link(
         target = (stringify(&manual.0)).into_string();
     } else {
         target = String::new();
-        attr.attributes
-            .push(("manual".into(), stringify(&manual.0)));
+        attr.attributes.push((
+            weavon_core::shared::text_from("manual"),
+            stringify(&manual.0),
+        ));
     }
     Inline::link(attr, label.unwrap_or(manual).0, Target::new(target, ""))
 }

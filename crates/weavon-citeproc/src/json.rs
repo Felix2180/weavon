@@ -56,7 +56,10 @@ impl Decimal {
             None => (false, text),
         };
         let (mantissa, exponent) = match text.find(['e', 'E']) {
-            Some(at) => (&text[..at], &text[at + 1..]),
+            Some(at) => (
+                weavon_core::shared::str_to(text, at),
+                weavon_core::shared::str_from(text, at + 1),
+            ),
             None => (text, "0"),
         };
         let exponent = exponent.strip_prefix('+').unwrap_or(exponent);
@@ -163,9 +166,9 @@ impl Number {
         match self {
             Number::Int(value) => Ok(*value),
             Number::Decimal(decimal) => decimal.to_i64().ok_or_else(|| {
-                DecodeError::new(format!(
-                    "parsing Int failed, value is either floating or will cause over or underflow {}",
-                    decimal.show()
+                DecodeError::new(weavon_data::concat2(
+                    "parsing Int failed, value is either floating or will cause over or underflow ",
+                    &decimal.show(),
                 ))
             }),
         }
@@ -253,19 +256,25 @@ impl DecodeError {
     #[cold]
     #[inline(never)]
     pub fn mismatch_in(parser: &str, expected: &str, value: &Json) -> DecodeError {
-        DecodeError::new_string(format!(
-            "parsing {parser} failed, expected {expected}, but encountered {}",
-            value.type_name()
-        ))
+        DecodeError::new_string(weavon_data::concat_slices(&[
+            "parsing ",
+            parser,
+            " failed, expected ",
+            expected,
+            ", but encountered ",
+            value.type_name(),
+        ]))
     }
 
     /// The `aeson` error of `typeMismatch`.
     #[cold]
     #[inline(never)]
     pub fn mismatch(expected: &str, value: &Json) -> DecodeError {
-        DecodeError::new_string(format!(
-            "expected {expected}, but encountered {}",
-            value.type_name()
+        DecodeError::new_string(weavon_data::concat4(
+            "expected ",
+            expected,
+            ", but encountered ",
+            value.type_name(),
         ))
     }
 
@@ -352,7 +361,8 @@ pub fn write_string(out: &mut String, text: &str) {
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
             c if u32::from(c) < 0x20 => {
-                out.push_str(&format!("\\u{:04x}", u32::from(c)));
+                out.push_str("\\u");
+                weavon_data::push_hex(out, u64::from(u32::from(c)), 4, false);
             }
             c => out.push(c),
         }

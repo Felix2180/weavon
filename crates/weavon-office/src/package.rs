@@ -1,11 +1,12 @@
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 
+use crate::CrateResult as Result;
 use weavon_archive::opc::{self, Relationship};
 use weavon_archive::xml::{self, XmlDoc, XmlElement, XmlError, XmlLimits, XmlOptions};
 use weavon_archive::zip::{Archive, ArchiveLimits};
 use weavon_ast::{Block, ColSpec, Row, Table, TableBody, TableHead, Text};
-use weavon_core::{Context, Error, Limits, PathKind, Result, SourcePackage};
+use weavon_core::{Context, Error, Limits, PathKind, SourcePackage};
 
 pub(crate) const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 pub(crate) const RELS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
@@ -81,13 +82,15 @@ impl<'a> Package<'a> {
             PackageSource::Zip(archive) => archive.read(name).map_err(|error| self.error(error))?,
             PackageSource::Shadow(package) => package.entries.get(name).cloned(),
         };
-        entry.ok_or_else(|| self.error(format_args!("Entry not found: {name}")))
+        (entry.ok_or_else(|| self.error(format_args!("Entry not found: {name}"))))
+            .map_err(Into::into)
     }
 
     pub fn xml(&mut self, name: &str) -> Result<PartXml> {
         let bytes = self.read(name)?;
-        PartXml::from_bytes(&bytes, &self.xml_limits)
-            .map_err(|error| self.error(error.format_pandoc()))
+        (PartXml::from_bytes(&bytes, &self.xml_limits)
+            .map_err(|error| self.error(error.format_pandoc())))
+        .map_err(Into::into)
     }
 
     pub fn relationships(&mut self, part: &str) -> Result<Vec<Relationship>> {
@@ -217,7 +220,7 @@ pub(crate) fn resource_path(context: &mut Context, name: &str) -> Option<String>
         return Some(name.into());
     }
     for dir in context.state.resource_path.clone() {
-        let path = format!("{dir}/{name}");
+        let path = weavon_data::concat3(&dir, "/", name);
         if context.host().path_kind(&path, true).ok() == Some(PathKind::File) {
             return Some(path);
         }

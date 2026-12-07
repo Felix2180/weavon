@@ -1,6 +1,7 @@
+use crate::CrateResult as Result;
 use weavon_ast::{MetaValue, Text};
+use weavon_core::Limits;
 use weavon_core::shared::stringify;
-use weavon_core::{Limits, Result};
 use weavon_latex_reader::FieldOptions;
 
 use crate::{Fields, parse_field, string};
@@ -20,8 +21,8 @@ pub(crate) fn split<'a>(text: &'a str, separator: &str) -> Vec<&'a str> {
             escaped = false;
             continue;
         }
-        if depth == 0 && text[index..].starts_with(separator) {
-            parts.push(text[start..index].trim());
+        if depth == 0 && weavon_core::shared::str_from(text, index).starts_with(separator) {
+            parts.push(weavon_core::shared::str_range(text, start, index).trim());
             end = index + separator.len();
             start = end;
         } else {
@@ -33,7 +34,7 @@ pub(crate) fn split<'a>(text: &'a str, separator: &str) -> Vec<&'a str> {
             }
         }
     }
-    parts.push(text[start..].trim());
+    parts.push(weavon_core::shared::str_from(text, start).trim());
     parts
 }
 
@@ -115,25 +116,31 @@ fn name_parts(parts: &[&str], use_prefix: bool) -> [(&'static str, String); 4] {
         [only] => {
             let tokens = split(only, " ");
             let last = tokens.len() - 1;
-            let start = tokens[..last]
+            let start = tokens
+                .get(..last)
+                .unwrap_or_default()
                 .iter()
                 .position(|word| lowercase(word))
                 .unwrap_or(last);
             let end = start
-                + tokens[start..last]
+                + tokens
+                    .get(start..last)
+                    .unwrap_or_default()
                     .iter()
                     .take_while(|word| lowercase(word))
                     .count();
             (
-                tokens[..start].join(" "),
-                tokens[start..end].join(" "),
-                tokens[end..].join(" "),
+                tokens.get(..start).unwrap_or_default().join(" "),
+                tokens.get(start..end).unwrap_or_default().join(" "),
+                tokens.get(end..).unwrap_or_default().join(" "),
                 "",
             )
         }
         [last, rest @ ..] => {
             let tokens = split(last, " ");
-            let end = tokens[..tokens.len() - 1]
+            let end = tokens
+                .get(..tokens.len() - 1)
+                .unwrap_or_default()
                 .iter()
                 .take_while(|word| lowercase(word))
                 .count();
@@ -144,8 +151,8 @@ fn name_parts(parts: &[&str], use_prefix: bool) -> [(&'static str, String); 4] {
             };
             (
                 rest.last().copied().unwrap_or("").to_owned(),
-                tokens[..end].join(" "),
-                tokens[end..].join(" "),
+                tokens.get(..end).unwrap_or_default().join(" "),
+                tokens.get(end..).unwrap_or_default().join(" "),
                 suffix,
             )
         }

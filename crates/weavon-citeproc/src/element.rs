@@ -111,11 +111,10 @@ pub(crate) fn locale(node: &XmlElement) -> CiteResult<Locale> {
         }
     }
     let mut terms: Vec<(String, Vec<(Term, String)>)> = Vec::new();
-    for term_node in node
-        .children_named("terms")
-        .flat_map(|t| t.children_named("term"))
-    {
-        parse_term(&mut terms, term_node)?;
+    for terms_node in node.children_named("terms") {
+        for term_node in terms_node.children_named("term") {
+            parse_term(&mut terms, term_node)?;
+        }
     }
     // The upstream code prepends each term, so the last term of the file comes first.
     for (_, list) in &mut terms {

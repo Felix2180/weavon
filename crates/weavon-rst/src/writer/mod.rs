@@ -3,8 +3,9 @@ mod inlines;
 mod standalone;
 mod tables;
 
+use crate::CrateResult as Result;
 use weavon_ast::{Attr, Block, Pandoc, Text};
-use weavon_core::{Context, Error, Result, WrapOption, WriterOptions};
+use weavon_core::{Context, Error, WrapOption, WriterOptions};
 use weavon_layout::{Doc, literal, nest, vcat, vsep};
 
 struct Writer<'a> {
@@ -30,9 +31,11 @@ struct Image {
 impl Writer<'_> {
     fn check_depth(&self, depth: usize) -> Result<()> {
         if depth >= self.context.limits.max_nesting_depth.min(128) {
-            return Err(Error::Parse(
-                "The reStructuredText document is nested too deeply.".into(),
-            ));
+            return Err(crate::BoxError::from(Error::Parse(
+                weavon_core::shared::text_from(
+                    "The reStructuredText document is nested too deeply.",
+                ),
+            )));
         }
         Ok(())
     }
@@ -49,7 +52,14 @@ impl Writer<'_> {
             let number = notes.len() + 1;
             let (blocks, depth) = std::mem::take(&mut self.notes[number - 1]);
             let body = self.blocks(&blocks, depth)?;
-            notes.push(literal(format!(".. [{number}]")).above(nest(3, body)));
+            notes.push(
+                literal(crate::concat_slices(&[
+                    ".. [",
+                    &crate::usize_str(number),
+                    "]",
+                ]))
+                .above(nest(3, body)),
+            );
         }
         self.notes.clear();
         Ok(vsep([
@@ -82,6 +92,6 @@ pub(super) fn write(doc: &Pandoc, options: &WriterOptions, context: &mut Context
         if !output.is_empty() && !output.ends_with('\n') {
             output.push('\n');
         }
-        Ok(output.into())
+        Ok(weavon_core::shared::text_owned(output))
     }
 }

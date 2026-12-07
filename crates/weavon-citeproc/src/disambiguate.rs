@@ -92,7 +92,7 @@ pub(crate) fn disambiguate_citations(
     }
 
     let states = engine.disamb.clone();
-    let ambiguities = group_ambiguities(rendered.iter().flat_map(|r| r.data.iter().cloned()));
+    let ambiguities = group_ambiguities(&rendered);
     if !ambiguities.is_empty() {
         let mut disamb = Disambiguation {
             engine,
@@ -104,10 +104,12 @@ pub(crate) fn disambiguate_citations(
         };
         disamb.analyze(ambiguities)?;
     }
-    Ok(render_all(engine, citations)?
-        .into_iter()
-        .map(|r| r.output)
-        .collect())
+    let rendered_out = render_all(engine, citations)?;
+    let mut outputs = Vec::with_capacity(rendered_out.len());
+    for r in rendered_out {
+        outputs.push(r.output);
+    }
+    Ok(outputs)
 }
 
 /// `renderAll`: each citation with an empty cite history at the start.
@@ -182,7 +184,7 @@ fn to_disamb_data(item: &str, x: &Output) -> DisambData {
     let mut dates = Vec::new();
     for y in universe(x) {
         match y {
-            Output::Tagged(Tag::Names { names: ns, .. }, _) => names.extend(ns.iter().cloned()),
+            Output::Tagged(Tag::Names(tn), _) => names.extend(tn.names.iter().cloned()),
             Output::Tagged(Tag::Date(date), _) => dates.push((**date).clone()),
             _ => {}
         }
@@ -197,8 +199,11 @@ fn to_disamb_data(item: &str, x: &Output) -> DisambData {
 
 /// `groupAmbiguities`: the groups of at least two items with the same
 /// rendered text, each item once.
-fn group_ambiguities(data: impl Iterator<Item = DisambData>) -> Vec<Vec<DisambData>> {
-    let mut data: Vec<DisambData> = data.collect();
+fn group_ambiguities(rendered: &[Rendered]) -> Vec<Vec<DisambData>> {
+    let mut data: Vec<DisambData> = Vec::new();
+    for r in rendered {
+        data.extend(r.data.iter().cloned());
+    }
     data.sort_cold_by(|a, b| a.rendered.cmp(&b.rendered));
     let mut out = Vec::new();
     let mut start = 0;
@@ -236,8 +241,8 @@ fn global_names_map(
     let mut groups: Vec<&Vec<Name>> = Vec::new();
     for r in rendered {
         for y in universe(&r.output) {
-            if let Output::Tagged(Tag::Names { names, .. }, _) = y {
-                groups.push(names);
+            if let Output::Tagged(Tag::Names(tn), _) = y {
+                groups.push(&tn.names);
             }
         }
     }
@@ -407,9 +412,7 @@ impl Disambiguation<'_, '_, '_> {
             }
         }
         self.states = self.engine.disamb.clone();
-        Ok(group_ambiguities(
-            self.rendered.iter().flat_map(|r| r.data.iter().cloned()),
-        ))
+        Ok(group_ambiguities(&self.rendered))
     }
 
     fn set(&mut self, id: &str, f: impl FnOnce(&mut DisambiguationData)) {
@@ -686,7 +689,7 @@ fn get_names(x: &Output) -> Option<FirstNames> {
     };
     let first = parts.first()?;
     universe(first).into_iter().find_map(|y| match y {
-        Output::Tagged(Tag::Names { names, .. }, inner) => Some((names.clone(), (**inner).clone())),
+        Output::Tagged(Tag::Names(tn), inner) => Some((tn.names.clone(), (**inner).clone())),
         _ => None,
     })
 }
@@ -707,7 +710,7 @@ fn replace_match(
         Output::Formatted(_, parts) if !parts.is_empty() => {
             replace_match(rule, replacement, first, &mut parts[0], depth)
         }
-        Output::Tagged(Tag::Names { .. }, _) => replace_names(rule, replacement, first, z, depth),
+        Output::Tagged(Tag::Names(_), _) => replace_names(rule, replacement, first, z, depth),
         _ => Ok(false),
     }
 }
@@ -720,10 +723,10 @@ fn replace_names(
     z: &mut Output,
     depth: usize,
 ) -> Result<bool, EvalError> {
-    let Output::Tagged(Tag::Names { names: ns, .. }, r) = z else {
+    let Output::Tagged(Tag::Names(tn), r) = z else {
         return Ok(false);
     };
-    let ns = ns.clone();
+    let ns = tn.names.clone();
     let rule = if names.is_empty() {
         SubsequentAuthorSubstituteRule::CompleteAll
     } else {

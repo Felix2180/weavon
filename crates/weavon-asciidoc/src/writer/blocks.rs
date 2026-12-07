@@ -261,7 +261,7 @@ impl Renderer<'_> {
                     return if options.start == 1 {
                         empty()
                     } else {
-                        literal(format!("[start={}]", options.start))
+                        literal(weavon_data::wrap_i64("[start=", options.start, "]"))
                     };
                 }
                 _ => "arabic",
@@ -269,7 +269,13 @@ impl Renderer<'_> {
             literal(if options.start == 1 {
                 weavon_data::concat3("[", style, "]")
             } else {
-                format!("[{style}, start={}]", options.start)
+                weavon_data::concat5(
+                    "[",
+                    style,
+                    ", start=",
+                    &weavon_data::i64_str(options.start),
+                    "]",
+                )
             })
         });
         let items = vcat(items.iter().map(|item| {
@@ -315,7 +321,7 @@ impl Renderer<'_> {
                         vcat([
                             self.inlines(&inlines[..index], false, table > 0),
                             literal("+"),
-                            self.paragraph(&inlines[index..], table > 0),
+                            self.paragraph(inlines.get(index..).unwrap_or_default(), table > 0),
                         ])
                     } else if self.dialect != Dialect::Legacy
                         && let Some(Inline::Str(mark)) = inlines.first()
@@ -323,7 +329,7 @@ impl Renderer<'_> {
                     {
                         hcat([
                             literal(if mark == "☒" { "[x]" } else { "[ ]" }),
-                            self.inlines(&inlines[1..], false, table > 0),
+                            self.inlines(inlines.get(1..).unwrap_or_default(), false, table > 0),
                         ])
                     } else {
                         self.inlines(inlines, false, table > 0)

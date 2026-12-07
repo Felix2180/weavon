@@ -3,12 +3,13 @@ use std::cell::RefCell;
 use std::fmt::Write;
 use weavon_ast::SortCold as _;
 
+use crate::CrateResult as Result;
 use weavon_ast::{
     Alignment, Attr, Block, Cell, ColWidth, Inline, ListAttributes, ListNumberDelim,
     ListNumberStyle, MathType, MetaValue, Pandoc, QuoteType, Row, Table,
 };
 use weavon_core::shared::{sections::make_sections, stringify_meta};
-use weavon_core::{Context, Extension, Result, TopLevelDivision, WrapOption, WriterOptions};
+use weavon_core::{Context, Extension, TopLevelDivision, WrapOption, WriterOptions};
 use weavon_layout::{
     Doc, blankline, chomp, cr, flush, hcat, inside, literal, nest, nowrap, space, text, vcat,
 };
@@ -75,7 +76,7 @@ pub(super) fn write(
             Val::Bool(options.extensions.contains(Extension::Tagging)),
         ),
     ];
-    super::render_template_with(
+    (super::render_template_with(
         doc,
         options,
         context,
@@ -108,10 +109,11 @@ pub(super) fn write(
                 && !number.is_empty()
                 && number.bytes().all(|byte| byte.is_ascii_digit())
             {
-                scope.insert("papersize", Val::text(format!("A{number}")));
+                scope.insert("papersize", Val::text(weavon_data::concat2("A", number)));
             }
         },
-    )
+    ))
+    .map_err(Into::into)
 }
 
 struct Renderer<'a> {
@@ -128,9 +130,9 @@ struct Renderer<'a> {
 impl Renderer<'_> {
     fn check_layout(&self, body: &Doc, limit: u64) -> Result<()> {
         if self.text_limit_exceeded {
-            return Err(super::output_limit_error());
+            return Err(crate::BoxError::from(super::output_limit_error()));
         }
-        super::check_layout(body, limit)
+        (super::check_layout(body, limit)).map_err(Into::into)
     }
 
     fn blocks(&mut self, blocks: &[Block]) -> Doc {
@@ -275,11 +277,16 @@ impl Renderer<'_> {
                     let mut tokens = line.into_iter();
                     if let Some((kind, source)) = tokens.next() {
                         let first = source.trim_start_matches(' ');
-                        output.push_str(&source[..source.len() - first.len()]);
+                        output.push_str(weavon_core::shared::str_to(
+                            &source,
+                            source.len() - first.len(),
+                        ));
                         output.push_str("/BTEX");
                         if !first.is_empty() {
-                            let _ =
-                                write!(output, "\\{}Tok{{{}}}", kind.name(), escape_code(first));
+                            weavon_data::push_slices(
+                                &mut output,
+                                &["\\", kind.name(), "Tok{", &escape_code(first), "}"],
+                            );
                         }
                         for (kind, source) in tokens {
                             if kind == weavon_highlight::TokenType::Normal
@@ -287,11 +294,9 @@ impl Renderer<'_> {
                             {
                                 output.push_str(&source);
                             } else {
-                                let _ = write!(
-                                    output,
-                                    "\\{}Tok{{{}}}",
-                                    kind.name(),
-                                    escape_code(&source)
+                                weavon_data::push_slices(
+                                    &mut output,
+                                    &["\\", kind.name(), "Tok{", &escape_code(&source), "}"],
                                 );
                             }
                         }
@@ -331,12 +336,16 @@ impl Renderer<'_> {
             _ => "sectionlevel",
         };
         let mut props = vec![
-            text(format!("\\start{command}[title={{")),
+            text(weavon_data::concat3("\\start", command, "[title={")),
             self.inlines(title),
             text("}"),
         ];
         if !attr.id.is_empty() {
-            props.push(text(format!(",reference={{{}}}", reference(&attr.id))));
+            props.push(text(weavon_data::concat3(
+                ",reference={",
+                &reference(&attr.id),
+                "}",
+            )));
         }
         if attr.has_class("unnumbered") {
             props.push(text(",number=no,incrementnumber=no"));
@@ -384,7 +393,13 @@ impl Renderer<'_> {
             end.push(text("\\stopalignment") + spacing);
         }
         if !attr.id.is_empty() {
-            start.push(text(format!("\\reference[{}]{{}}%", reference(&attr.id))) + cr());
+            start.push(
+                text(weavon_data::concat3(
+                    "\\reference[",
+                    &reference(&attr.id),
+                    "]{}%",
+                )) + cr(),
+            );
         }
         hcat(start) + body + hcat(end.into_iter().rev())
     }
@@ -420,7 +435,7 @@ impl Renderer<'_> {
         let extras = attrs.map_or_else(String::new, |attr| {
             let mut fields = Vec::new();
             if attr.start != 1 {
-                fields.push(format!("start={}", attr.start));
+                fields.push(weavon_data::prefix_i64("start=", attr.start));
             }
             match attr.delim {
                 ListNumberDelim::TwoParens => fields.extend(["left=(".into(), "stopper=)".into()]),
@@ -454,7 +469,7 @@ impl Renderer<'_> {
         let reference = if name.is_empty() {
             String::new()
         } else {
-            format!(",reference={{{}}}", reference(name))
+            weavon_data::concat3(",reference={", &reference(name), "}")
         };
         let place = if title.is_empty() {
             text(weavon_data::concat3(
@@ -463,16 +478,21 @@ impl Renderer<'_> {
                 "]",
             ))
         } else {
-            text("\\startplacetable[title={") + title + text(format!("}}{reference}]"))
+            text("\\startplacetable[title={")
+                + title
+                + text(weavon_data::concat3("}", &reference, "]"))
         };
         let mut out = vec![place, cr()];
         if self.options.extensions.contains(Extension::Ntb) {
             for (index, spec) in table.col_specs.iter().enumerate() {
                 if let Some(align) = table_alignment(spec.align) {
                     out.extend([
-                        text(format!(
-                            "\\setupTABLE[column][{}][align={align}]",
-                            index + 1
+                        text(weavon_data::concat5(
+                            "\\setupTABLE[column][",
+                            &weavon_data::usize_str(index + 1),
+                            "][align=",
+                            align,
+                            "]",
                         )),
                         cr(),
                     ]);
@@ -535,10 +555,10 @@ impl Renderer<'_> {
                 + hcat(row.cells.iter().map(|cell| {
                     let mut props = Vec::new();
                     if cell.col_span != 1 {
-                        props.push(format!("nx={}", cell.col_span));
+                        props.push(weavon_data::prefix_i64("nx=", cell.col_span));
                     }
                     if cell.row_span != 1 {
-                        props.push(format!("ny={}", cell.row_span));
+                        props.push(weavon_data::prefix_i64("ny=", cell.row_span));
                     }
                     if let Some(align) = table_alignment(cell.align) {
                         props.push(weavon_data::concat2("align=", align));
@@ -578,9 +598,11 @@ impl Renderer<'_> {
                 let end = column.saturating_add(cell.col_span.max(1) as usize);
                 let clipped = end.min(occupancy.len());
                 let specs = if column < clipped {
-                    occupancy[column..clipped]
+                    occupancy
+                        .get_mut(column..clipped)
+                        .unwrap_or_default()
                         .fill(index.saturating_add(cell.row_span.max(1) as usize));
-                    &table.col_specs[column..clipped]
+                    table.col_specs.get(column..clipped).unwrap_or_default()
                 } else {
                     &[]
                 };
@@ -620,10 +642,10 @@ impl Renderer<'_> {
             props.push(format!("width={{{width:.2}\\textwidth}}"));
         }
         if cell.col_span != 1 {
-            props.push(format!("nc={}", cell.col_span));
+            props.push(weavon_data::prefix_i64("nc=", cell.col_span));
         }
         if cell.row_span != 1 {
-            props.push(format!("nr={}", cell.row_span));
+            props.push(weavon_data::prefix_i64("nr=", cell.row_span));
         }
         let body = self.table_content(&cell.content);
         let suffix = if props.is_empty() {
@@ -685,13 +707,17 @@ impl Renderer<'_> {
                 }
                 if let Some(lang) = attr.get("lang") {
                     body = inside(
-                        text(format!("{{\\language[{}]", lang_name(lang))),
+                        text(weavon_data::concat3("{\\language[", &lang_name(lang), "]")),
                         text("}"),
                         body,
                     );
                 }
                 if !attr.id.is_empty() {
-                    body = text(format!("\\reference[{}]{{}}", reference(&attr.id))) + body;
+                    body = text(weavon_data::concat3(
+                        "\\reference[",
+                        &reference(&attr.id),
+                        "]{}",
+                    )) + body;
                 }
                 body
             }
@@ -704,12 +730,21 @@ impl Renderer<'_> {
                     .into_iter()
                     .find(|&c| !code.contains(c))
                     {
-                        nowrap(text(format!("\\type{sep}{code}{sep}")))
+                        nowrap(text(weavon_data::concat4(
+                            "\\type",
+                            (sep).encode_utf8(&mut [0; 4]),
+                            code,
+                            (sep).encode_utf8(&mut [0; 4]),
+                        )))
                     } else {
                         let escaped = code
                             .replace('{', "/BTEX\\letteropenbrace /ETEX")
                             .replace('}', "/BTEX\\letterclosebrace /ETEX");
-                        nowrap(text(format!("\\type[escape=yes]{{{escaped}}}")))
+                        nowrap(text(weavon_data::concat3(
+                            "\\type[escape=yes]{",
+                            &escaped,
+                            "}",
+                        )))
                     }
                 } else {
                     nowrap(argument("type", literal(code)))
@@ -742,10 +777,15 @@ impl Renderer<'_> {
                     && label.render_limited(url.len()).as_deref() == Some(url.as_str())
                 {
                     self.url_counter += 1;
-                    return text(format!(
-                        "\\useURL[url{}][{}]\\from[url{}]",
-                        self.url_counter, url, self.url_counter
-                    ));
+                    return text(weavon_data::concat_slices(&[
+                        "\\useURL[url",
+                        &weavon_data::usize_str(self.url_counter),
+                        "][",
+                        &url,
+                        "]\\from[url",
+                        &weavon_data::usize_str(self.url_counter),
+                        "]",
+                    ]));
                 }
                 let dest = target.url.strip_prefix('#').map_or_else(
                     || weavon_data::concat3("url(", &url, ")"),
@@ -768,7 +808,13 @@ impl Renderer<'_> {
                 } else {
                     weavon_data::concat3("[", &(dims.join(",")), "]")
                 };
-                text(format!("{{\\externalfigure[{}]{suffix}}}", target.url))
+                text(weavon_data::concat5(
+                    "{\\externalfigure[",
+                    &target.url,
+                    "]",
+                    &suffix,
+                    "}",
+                ))
             }
             Inline::RawInline(b)
                 if b.0 == "context"
@@ -825,11 +871,15 @@ fn escape(value: &str) -> String {
 }
 
 fn styled(name: &str, body: Doc) -> Doc {
-    inside(text(format!("{{\\{name}")) + space(), text("}"), body)
+    inside(
+        text(weavon_data::concat2("{\\", name)) + space(),
+        text("}"),
+        body,
+    )
 }
 
 fn argument(name: &str, body: Doc) -> Doc {
-    inside(text(format!("\\{name}{{")), text("}"), body)
+    inside(text(weavon_data::concat3("\\", name, "{")), text("}"), body)
 }
 
 fn lang_name(lang: &str) -> String {
@@ -871,9 +921,9 @@ pub(super) fn dimension(value: &str, dpi: i64) -> Option<String> {
         _ => return None,
     };
     let decimal = format!("{number:.5}");
-    Some(format!(
-        "{}{unit}",
-        decimal.trim_end_matches('0').trim_end_matches('.')
+    Some(weavon_data::concat2(
+        decimal.trim_end_matches('0').trim_end_matches('.'),
+        unit,
     ))
 }
 
@@ -927,7 +977,10 @@ fn highlighting_commands(theme: &weavon_highlight::Style) -> String {
             let [r, g, b] = [color.r, color.g, color.b].map(|part| f64::from(part) / 255.0);
             body = format!("\\colored[r={r:.2},g={g:.2},b={b:.2}]{{{body}}}");
         }
-        let _ = writeln!(out, "\\define[1]\\{}Tok{{{body}}}", token.name());
+        weavon_data::push_slices(
+            &mut out,
+            &["\\define[1]\\", token.name(), "Tok{", &body, "}\n"],
+        );
     }
     out.trim_end_matches('\n').into()
 }

@@ -29,10 +29,15 @@ pub(crate) fn parse_style<E>(
     let default_locale = root
         .attr("default-locale")
         .and_then(|tag| parse_lang(tag).ok());
-    let link = root
-        .children_named("info")
-        .flat_map(|info| info.children_named("link"))
-        .find(|link| link.attr("rel") == Some("independent-parent"));
+    let mut link = None;
+    'find_link: for info in root.children_named("info") {
+        for cand in info.children_named("link") {
+            if cand.attr("rel") == Some("independent-parent") {
+                link = Some(cand);
+                break 'find_link;
+            }
+        }
+    }
     let Some(link) = link else {
         return Ok(StyleParser { max_depth }
             .style(default_locale, &root)
@@ -117,14 +122,18 @@ impl StyleParser {
             max_depth: self.max_depth,
         };
         let mut uses_year_suffix_variable = false;
-        for element in citation
-            .elements
-            .iter()
-            .chain(bibliography.iter().flat_map(|b| b.elements.iter()))
-        {
+        for element in &citation.elements {
             if search.element(element, 0)? {
                 uses_year_suffix_variable = true;
                 break;
+            }
+        }
+        if !uses_year_suffix_variable && let Some(b) = &bibliography {
+            for element in &b.elements {
+                if search.element(element, 0)? {
+                    uses_year_suffix_variable = true;
+                    break;
+                }
             }
         }
         let attr = |name: &str| node.attr(name);
@@ -213,7 +222,7 @@ impl StyleParser {
             "number" => number(node),
             "label" => Ok(label(node)),
             "names" => self.names(node),
-            name => fail(format!("unknown element {}", show_string(name))),
+            name => fail(weavon_data::concat2("unknown element ", &show_string(name))),
         }
     }
 
@@ -260,9 +269,10 @@ impl StyleParser {
                 }
                 "name" => names.name = Some((name_format(child), formatting(child))),
                 other => {
-                    return fail(format!(
-                        "element {} not a valid child of names",
-                        show_string(other)
+                    return fail(weavon_data::concat3(
+                        "element ",
+                        &show_string(other),
+                        " not a valid child of names",
                     ));
                 }
             }
@@ -278,11 +288,16 @@ impl StyleParser {
         let layouts: Vec<&XmlElement> = node.children_named("layout").collect();
         let layout = match layouts.as_slice() {
             [one] => *one,
-            [] => return fail(format!("No layout element present in {}", node.name.local)),
+            [] => {
+                return fail(weavon_data::concat2(
+                    "No layout element present in ",
+                    &node.name.local,
+                ));
+            }
             _ => {
-                return fail(format!(
-                    "Multiple layout elements present in {}",
-                    node.name.local
+                return fail(weavon_data::concat2(
+                    "Multiple layout elements present in ",
+                    &node.name.local,
                 ));
             }
         };
@@ -306,11 +321,12 @@ impl StyleParser {
                 .or_else(|| layout_formatting.delimiter.clone()),
             name_format: inheritable_name_format(&|name: &str| node.attr(name)),
         };
-        let sort_keys = node
-            .children_named("sort")
-            .flat_map(|sort| sort.children_named("key"))
-            .map(sort_key)
-            .collect();
+        let mut sort_keys = Vec::new();
+        for sort in node.children_named("sort") {
+            for key in sort.children_named("key") {
+                sort_keys.push(sort_key(key));
+            }
+        }
         Ok(Layout {
             options,
             formatting: Formatting {
@@ -336,9 +352,10 @@ struct YearSuffixSearch<'a> {
 impl<'a> YearSuffixSearch<'a> {
     fn element(&mut self, element: &'a Element, depth: usize) -> CiteResult<bool> {
         if depth > self.max_depth {
-            return Err(fail_err(format!(
-                "macros are nested deeper than {} levels (a Weavon limit)",
-                self.max_depth
+            return Err(fail_err(weavon_data::wrap_u64(
+                "macros are nested deeper than ",
+                (self.max_depth) as u64,
+                " levels (a Weavon limit)",
             )));
         }
         match &element.kind {

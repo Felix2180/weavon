@@ -49,7 +49,7 @@ fn sequence(
     while let Some(c) = input.trim_start().chars().next() {
         *input = input.trim_start();
         if c == '}' {
-            *input = &input[1..];
+            *input = weavon_core::shared::str_from(input, 1);
             return grouped.then_some(());
         }
         let start = out.len();
@@ -110,7 +110,7 @@ fn scripts(
         if target.is_some() {
             return None;
         }
-        *input = input[1..].trim_start();
+        *input = weavon_core::shared::str_from(input, 1).trim_start();
         let mut text = String::new();
         atom(&mut text, input, depth - 1, style)?;
         *target = Some(text);
@@ -134,7 +134,7 @@ fn atom(out: &mut String, input: &mut &str, depth: usize, style: Style) -> Optio
     }
     let source = *input;
     let c = input.chars().next()?;
-    *input = &input[c.len_utf8()..];
+    *input = weavon_core::shared::str_from(input, c.len_utf8());
     let mut buf = [0; 4];
     let (kind, text) = match c {
         '{' => {
@@ -145,12 +145,12 @@ fn atom(out: &mut String, input: &mut &str, depth: usize, style: Style) -> Optio
             let end = input
                 .find(|c: char| !c.is_ascii_alphabetic())
                 .unwrap_or(input.len());
-            let word = &input[..end];
-            *input = &input[end..];
+            let word = weavon_core::shared::str_to(input, end);
+            *input = weavon_core::shared::str_from(input, end);
             match word {
                 "" => {
                     let symbol = input.chars().next()?;
-                    *input = &input[symbol.len_utf8()..];
+                    *input = weavon_core::shared::str_from(input, symbol.len_utf8());
                     match symbol {
                         ',' => (Space, "\u{2006}"),
                         ';' => (Space, "\u{2005}"),
@@ -168,7 +168,7 @@ fn atom(out: &mut String, input: &mut &str, depth: usize, style: Style) -> Optio
                     ]
                     .iter()
                     .find(|&&delimiter| input.starts_with(delimiter))?;
-                    *input = &input[delimiter.len()..];
+                    *input = weavon_core::shared::str_from(input, delimiter.len());
                     let text = match *delimiter {
                         "." => "",
                         "\\{" => "{",
@@ -201,14 +201,14 @@ fn atom(out: &mut String, input: &mut &str, depth: usize, style: Style) -> Optio
         '0'..='9' if style != Style::Default => {
             let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
             let mut end = digits(source);
-            if let Some(fraction) = source[end..].strip_prefix('.') {
+            if let Some(fraction) = weavon_core::shared::str_from(source, end).strip_prefix('.') {
                 let count = digits(fraction);
                 if count > 0 {
                     end += 1 + count;
                 }
             }
-            *input = &source[end..];
-            (Ordinary, &source[..end])
+            *input = weavon_core::shared::str_from(source, end);
+            (Ordinary, weavon_core::shared::str_to(source, end))
         }
         '0'..='9' | '.' | '/' | '|' => (Ordinary, &*c.encode_utf8(&mut buf)),
         _ => return None,
@@ -239,7 +239,7 @@ fn command(word: &str) -> Option<(Kind, &str)> {
     let mut parts = weavon_data::cold::get(weavon_data::cold::RTF_MATH).split('\0');
     while let (Some(k), Some(v)) = (parts.next(), parts.next()) {
         if k == word {
-            let kind = match v.as_bytes()[0] {
+            let kind = match v.as_bytes().first().copied().unwrap_or(0) {
                 1 => Variable,
                 2 => Binary,
                 3 => Relation,
@@ -250,7 +250,7 @@ fn command(word: &str) -> Option<(Kind, &str)> {
                 8 => Space,
                 _ => Limits,
             };
-            return Some((kind, &v[1..]));
+            return Some((kind, weavon_core::shared::str_from(v, 1)));
         }
     }
     None

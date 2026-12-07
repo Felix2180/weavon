@@ -8,11 +8,12 @@ mod tables_and_lists;
 
 use std::collections::HashMap;
 
+use crate::CrateResult as Result;
 use weavon_archive::xml::{XmlElement, XmlNode};
 use weavon_archive::zip::Archive;
 use weavon_ast::{Attr, Block, Caption, Inline, Meta, Pandoc};
 use weavon_core::shared::{IdentifierSet, auto_identifier, stringify};
-use weavon_core::{Context, Error, ReaderOptions, Result};
+use weavon_core::{Context, Error, ReaderOptions};
 
 use self::inlines::{
     apply_text_props, is_effectively_empty, normalize_inlines, strip_leading_caption_separator,
@@ -104,13 +105,13 @@ enum RawBlock {
 impl<'a, 'b> Converter<'a, 'b> {
     fn check_depth(&self, depth: usize) -> Result<()> {
         if depth > self.max_depth {
-            return Err(Error::Parse(
-                format!(
-                    "ODT document nesting exceeded limit of {} levels",
-                    self.max_depth
-                )
-                .into(),
-            ));
+            return Err(crate::BoxError::from(Error::Parse(
+                weavon_core::shared::text_owned(weavon_data::wrap_u64(
+                    "ODT document nesting exceeded limit of ",
+                    (self.max_depth) as u64,
+                    " levels",
+                )),
+            )));
         }
         Ok(())
     }
@@ -120,13 +121,12 @@ impl<'a, 'b> Converter<'a, 'b> {
             .table_cells_used
             .saturating_add(count.saturating_mul(self.repeat));
         if self.table_cells_used > self.context.limits.max_table_cells {
-            return Err(Error::Parse(
-                format!(
-                    "ODT table cell count exceeded limit of {}",
-                    self.context.limits.max_table_cells
-                )
-                .into(),
-            ));
+            return Err(crate::BoxError::from(Error::Parse(
+                weavon_core::shared::text_owned(weavon_data::prefix_u64(
+                    "ODT table cell count exceeded limit of ",
+                    (self.context.limits.max_table_cells) as u64,
+                )),
+            )));
         }
         Ok(())
     }
@@ -136,13 +136,12 @@ impl<'a, 'b> Converter<'a, 'b> {
             .spaces_emitted
             .saturating_add(count.saturating_mul(self.repeat));
         if self.spaces_emitted > self.max_spaces {
-            return Err(Error::Parse(
-                format!(
-                    "ODT repeated space count exceeded limit of {}",
-                    self.max_spaces
-                )
-                .into(),
-            ));
+            return Err(crate::BoxError::from(Error::Parse(
+                weavon_core::shared::text_owned(weavon_data::prefix_u64(
+                    "ODT repeated space count exceeded limit of ",
+                    (self.max_spaces) as u64,
+                )),
+            )));
         }
         Ok(())
     }
@@ -154,9 +153,13 @@ impl<'a, 'b> Converter<'a, 'b> {
                 .saturating_add(bytes.saturating_mul(self.repeat));
             let limit = self.context.limits.max_resource_size.min(64 << 20);
             if self.repeated_bytes as u64 > limit {
-                return Err(Error::Parse(
-                    format!("ODT repeated content exceeded limit of {limit} bytes").into(),
-                ));
+                return Err(crate::BoxError::from(Error::Parse(
+                    weavon_core::shared::text_owned(weavon_data::wrap_u64(
+                        "ODT repeated content exceeded limit of ",
+                        limit,
+                        " bytes",
+                    )),
+                )));
             }
         }
         Ok(())
@@ -200,7 +203,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                 let id = if self.bookmark_count == 0 {
                     "anchor".to_owned()
                 } else {
-                    format!("anchor-{}", self.bookmark_count)
+                    weavon_data::prefix_u64("anchor-", (self.bookmark_count) as u64)
                 };
                 self.bookmark_count += 1;
                 self.bookmark_ids.insert(name.to_owned(), id);
@@ -237,7 +240,7 @@ impl<'a, 'b> Converter<'a, 'b> {
         } else if is_el(el, TEXT, "h") {
             let level = el
                 .attr(TEXT, "outline-level")
-                .and_then(|s| s.trim().parse::<i64>().ok())
+                .and_then(|s| weavon_data::parse_i64(s.trim()))
                 .unwrap_or(1);
             let inlines = self.convert_inlines(el, depth + 1)?;
             let id = self.make_heading_id(&inlines);
@@ -315,7 +318,14 @@ impl<'a, 'b> Converter<'a, 'b> {
                     style_name.and_then(|sn| self.styles.custom_style_name(sn, self.max_depth))
             {
                 Block::div(
-                    Attr::new("", Vec::new(), vec![("custom-style".into(), custom.into())]),
+                    Attr::new(
+                        "",
+                        Vec::new(),
+                        vec![(
+                            weavon_core::shared::text_from("custom-style"),
+                            weavon_core::shared::text_owned(custom),
+                        )],
+                    ),
                     vec![para],
                 )
             } else {
@@ -464,7 +474,10 @@ fn merge_raw_blocks(raw: Vec<RawBlock>) -> Vec<Block> {
         if !code_lines.is_empty() {
             let text = code_lines.join("\n");
             code_lines.clear();
-            mid.push(Mid::Block(Block::code_block(Attr::default(), text.into())));
+            mid.push(Mid::Block(Block::code_block(
+                Attr::default(),
+                weavon_core::shared::text_owned(text),
+            )));
         }
     };
     let flush_quote = |quote_paras: &mut Vec<Block>, mid: &mut Vec<Mid>| {

@@ -663,7 +663,6 @@ fn term_matches(a: &Term, b: &Term) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
 
     use super::{Citation, CitationItem, EvalBudget, EvalError, STEPS, eval_citation};
     use crate::output::{fix_punct, from_text};
@@ -693,7 +692,7 @@ mod tests {
             variables: variables
                 .into_iter()
                 .map(|(k, v)| (Variable::new(k), v))
-                .collect::<BTreeMap<_, _>>(),
+                .collect(),
         };
         STEPS.with(|steps| steps.set(0));
         let citation = Citation {
@@ -802,7 +801,7 @@ mod tests {
                 let reference = Reference {
                     id: "a".into(),
                     kind: "book".into(),
-                    variables: BTreeMap::new(),
+                    variables: crate::reference::VarMap::new(),
                 };
                 STEPS.with(|steps| steps.set(0));
                 let citation = Citation {

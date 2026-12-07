@@ -1,6 +1,7 @@
+use crate::CrateResult as Result;
 use weavon_ast::{Attr, Block, Inline, MathType, QuoteType, Target};
+use weavon_core::WrapOption;
 use weavon_core::shared::stringify;
-use weavon_core::{Result, WrapOption};
 use weavon_layout as layout;
 use weavon_layout::{Doc, literal};
 
@@ -171,9 +172,10 @@ impl<'a, 'd> State<'a, 'd> {
             }
             Inline::Math(kind, s) if f == Muse => self.math(*kind, s)?,
             Inline::Math(kind, s) => literal(match f {
-                Textile => format!(
-                    "<span class=\"math\">{}</span>",
-                    weavon_html::shared::escape_text(s, false)
+                Textile => weavon_data::concat3(
+                    "<span class=\"math\">",
+                    &(weavon_html::shared::escape_text(s, false)),
+                    "</span>",
                 ),
                 Haddock => {
                     if *kind == MathType::DisplayMath {
@@ -190,9 +192,12 @@ impl<'a, 'd> State<'a, 'd> {
             Inline::RawInline(b) => {
                 let (format, s) = &**b;
                 if f == Muse && format.as_str() != "muse" {
-                    literal(format!(
-                        "<literal style=\"{}\">{s}</literal>",
-                        format.as_str()
+                    literal(weavon_data::concat5(
+                        "<literal style=\"",
+                        format.as_str(),
+                        "\">",
+                        s,
+                        "</literal>",
                     ))
                 } else if format.as_str() == "html" && f == Textile
                     || Format::get(format.as_str()) == Some(f)
@@ -220,9 +225,9 @@ impl<'a, 'd> State<'a, 'd> {
                     });
                     let n = self.notes.len();
                     literal(match f {
-                        Haddock => format!("<#notes [{n}]>"),
-                        Vimdoc => format!(" |footnote{n}|"),
-                        _ => format!("[{n}]"),
+                        Haddock => weavon_data::wrap_u64("<#notes [", (n) as u64, "]>"),
+                        Vimdoc => weavon_data::wrap_u64(" |footnote", (n) as u64, "|"),
+                        _ => weavon_data::wrap_u64("[", (n) as u64, "]"),
                     })
                 }
             }
@@ -280,7 +285,10 @@ impl<'a, 'd> State<'a, 'd> {
         options.wrap_text = WrapOption::WrapNone;
         options.html_math_method = weavon_core::HtmlMathMethod::PlainMath;
         let html = weavon_html::render_blocks(
-            &[Block::Plain(vec![Inline::Math(kind, tex.into())])],
+            &[Block::Plain(vec![Inline::Math(
+                kind,
+                weavon_core::shared::text_from(tex),
+            )])],
             &options,
             self.context,
         )?;
@@ -381,7 +389,7 @@ impl<'a, 'd> State<'a, 'd> {
                 layout::nowrap(
                     literal(weavon_data::concat2("\"", &classes))
                         + label
-                        + literal(format!("\":{url}")),
+                        + literal(weavon_data::concat2("\":", url)),
                 )
             }
             Format::Muse if auto && !url.starts_with("mailto:") || xs.is_empty() => {
@@ -410,8 +418,12 @@ impl<'a, 'd> State<'a, 'd> {
                     } else {
                         label + self.breaking_space() + help
                     }
-                } else if url.starts_with('#') && url[1..] == plain {
-                    literal(format!("|{}|", &url[1..]))
+                } else if url.starts_with('#') && weavon_core::shared::str_from(url, 1) == plain {
+                    literal(weavon_data::concat3(
+                        "|",
+                        weavon_core::shared::str_from(url, 1),
+                        "|",
+                    ))
                 } else if auto || xs.is_empty() {
                     literal(url.strip_prefix("mailto:").unwrap_or(url))
                 } else {
@@ -459,12 +471,12 @@ impl<'a, 'd> State<'a, 'd> {
                             },
                         )
                     };
-                    format!("{{width:{};height:{};}}", css(width), css(height))
+                    weavon_data::concat5("{width:", &css(width), ";height:", &css(height), ";}")
                 };
                 if title.is_empty() {
                     weavon_data::concat4("!", &style, url, "!")
                 } else {
-                    format!("!{style}{url}({title})!")
+                    weavon_data::concat_slices(&["!", &style, url, "(", title, ")!"])
                 }
             }
             Format::Muse => {
@@ -480,15 +492,15 @@ impl<'a, 'd> State<'a, 'd> {
                 };
                 let size = match (pixels("width"), pixels("height")) {
                     (width, Some(height)) => {
-                        format!("?{}x{height}", width.as_deref().unwrap_or("0"))
+                        weavon_data::concat4("?", width.as_deref().unwrap_or("0"), "x", &height)
                     }
-                    (Some(width), None) => format!("?{width}"),
+                    (Some(width), None) => weavon_data::concat2("?", &width),
                     (None, None) => String::new(),
                 };
                 if title.is_empty() {
-                    format!("[{url}{size}]")
+                    weavon_data::concat4("[", url, &size, "]")
                 } else {
-                    format!("[{url}{size}|{title}]")
+                    weavon_data::concat_slices(&["[", url, &size, "|", title, "]"])
                 }
             }
             Format::Haddock => {
@@ -526,7 +538,7 @@ fn escape(format: Format, s: &str) -> String {
             (Format::Textile, '>') => "&gt;",
             (Format::Textile, '&') => "&amp;",
             (Format::Textile, '*' | '+' | '-' | '@' | '_' | '|') => {
-                out.push_str(&format!("&#{};", c as u32));
+                out.push_str(&weavon_data::wrap_u64("&#", u64::from(c as u32), ";"));
                 continue;
             }
             (Format::Textile | Format::Vimdoc, '’') => "'",

@@ -1,5 +1,3 @@
-use std::fmt::Write as _;
-
 use weavon_ast::Attr;
 use weavon_core::{HighlightMethod, LogMessage};
 use weavon_highlight::{Color, Registry, Style, TokenType};
@@ -47,9 +45,15 @@ impl Renderer<'_, '_> {
                     for (kind, text) in tokens {
                         let text = self.escape(&text);
                         if self.format == Format::Ms {
-                            let _ = write!(line, "\\*[{}Tok \"{}\"]", kind.name(), text);
+                            weavon_data::push_slices(
+                                &mut line,
+                                &["\\*[", kind.name(), "Tok \"", &text, "\"]"],
+                            );
                         } else if let Some(font) = man_token_font(kind) {
-                            let _ = write!(line, "\\f[{font}]{text}\\f[R]");
+                            weavon_data::push_slices(
+                                &mut line,
+                                &["\\f[", font, "]", &text, "\\f[R]"],
+                            );
                         } else {
                             line.push_str(&text);
                         }
@@ -110,17 +114,20 @@ impl Renderer<'_, '_> {
         let mut macros = String::new();
         for token in TokenType::ALL {
             let style = style.token_styles.get(&token).copied().unwrap_or_default();
-            let _ = write!(macros, ".ds {}Tok \\&", token.name());
+            weavon_data::push3(&mut macros, ".ds ", token.name(), "Tok \\&");
             if let Some(color) = style.color {
                 colors.push(color);
-                let _ = write!(macros, "\\\\m[{}]", hex(color));
+                weavon_data::push3(&mut macros, "\\\\m[", &hex(color), "]");
             }
             if style.bold || style.italic {
-                let _ = write!(
-                    macros,
-                    "\\\\f[C{}{}]",
-                    if style.bold { "B" } else { "" },
-                    if style.italic { "I" } else { "" }
+                weavon_data::push_slices(
+                    &mut macros,
+                    &[
+                        "\\\\f[C",
+                        if style.bold { "B" } else { "" },
+                        if style.italic { "I" } else { "" },
+                        "]",
+                    ],
                 );
             }
             macros.push_str("\\\\$1");
@@ -138,7 +145,7 @@ impl Renderer<'_, '_> {
             if !used.contains(&color) {
                 used.push(color);
                 let color = hex(color);
-                let _ = writeln!(out, ".defcolor {color} rgb #{color}");
+                weavon_data::push_slices(&mut out, &[".defcolor ", &color, " rgb #", &color, "\n"]);
             }
         }
         out.push_str(macros.trim_end_matches('\n'));
@@ -147,7 +154,7 @@ impl Renderer<'_, '_> {
 }
 
 fn hex(color: Color) -> String {
-    format!("{:02x}{:02x}{:02x}", color.r, color.g, color.b)
+    weavon_data::wrap_rgb_hex("", color.r, color.g, color.b, "", false)
 }
 
 fn man_token_font(token: TokenType) -> Option<&'static str> {

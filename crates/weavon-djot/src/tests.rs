@@ -9,6 +9,7 @@ fn read(source: &str, context: &mut Context) -> weavon_core::Result<Pandoc> {
         &ReaderOptions::default(),
         context,
     )
+    .map_err(Into::into)
 }
 
 fn write(doc: &Pandoc, context: &mut Context) -> weavon_core::Result<String> {

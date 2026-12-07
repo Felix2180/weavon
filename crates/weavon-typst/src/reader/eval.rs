@@ -129,17 +129,37 @@ impl<'a, V> IntoIterator for &'a VecMap<V> {
 
 pub(super) type Scope<'a> = VecMap<Value<'a>>;
 type Args<'a> = (Vec<Value<'a>>, Scope<'a>);
-type EvalResult<'a, T> = std::result::Result<T, Interrupt<'a>>;
+type EvalResult<'a, T> = std::result::Result<T, EvalErr<'a>>;
+
+struct EvalErr<'a>(Box<Interrupt<'a>>);
+
+impl<'a> EvalErr<'a> {
+    #[cold]
+    #[inline(never)]
+    fn boxed(interrupt: Interrupt<'a>) -> Self {
+        Self(Box::new(interrupt))
+    }
+}
 
 enum Interrupt<'a> {
-    Error(Error),
+    Error(crate::BoxError),
     Control(Control, Value<'a>, usize),
     ReturnValue(Value<'a>, usize),
 }
 
-impl From<Error> for Interrupt<'_> {
+impl From<Error> for EvalErr<'_> {
+    #[cold]
+    #[inline(never)]
     fn from(error: Error) -> Self {
-        Self::Error(error)
+        Self(Box::new(Interrupt::Error(crate::BoxError::from(error))))
+    }
+}
+
+impl From<crate::BoxError> for EvalErr<'_> {
+    #[cold]
+    #[inline(never)]
+    fn from(error: crate::BoxError) -> Self {
+        Self(Box::new(Interrupt::Error(error)))
     }
 }
 
@@ -379,14 +399,14 @@ fn evaluate_file<'a>(
     };
     let flow = eval
         .markup(marks, depth)
-        .map_err(|interrupt| match interrupt {
+        .map_err(|interrupt| match *interrupt.0 {
             Interrupt::Error(error) => error,
             Interrupt::Control(_, _, pos) | Interrupt::ReturnValue(_, pos) => {
-                eval.fail(pos, "Unexpected Typst control statement.")
+                crate::BoxError::from(eval.fail(pos, "Unexpected Typst control statement."))
             }
         })?;
     if flow.depth() > depth {
-        return Err(limit_error(0, source));
+        return Err(crate::BoxError::from(limit_error(0, source)));
     }
     Ok((flow, eval.meta))
 }
@@ -479,7 +499,7 @@ fn child_depth<'v, 'a: 'v>(values: impl Iterator<Item = &'v Value<'a>>) -> usize
 impl<'a> Evaluator<'a, '_> {
     fn new_content(&mut self, flow: Flow, pos: usize) -> Result<Value<'a>> {
         if flow.depth() > self.max_depth {
-            return Err(limit_error(pos, self.source));
+            return Err(crate::BoxError::from(limit_error(pos, self.source)));
         }
         Ok(Value::Content(Rc::new(flow)))
     }
@@ -526,7 +546,7 @@ impl<'a> Evaluator<'a, '_> {
 
     fn step(&mut self, pos: usize, depth: usize) -> Result<()> {
         if self.budget.fuel == 0 || depth == 0 {
-            return Err(limit_error(pos, self.source));
+            return Err(crate::BoxError::from(limit_error(pos, self.source)));
         }
         self.budget.fuel -= 1;
         Ok(())

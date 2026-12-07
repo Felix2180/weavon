@@ -72,7 +72,7 @@ impl<'a> Read<'a, '_> {
             let previous_base = self.section_base;
             let (section, inner_level, skip) = if self.dialect == Dialect::Fb2 && tag == "section" {
                 let mut a = id(el);
-                a.classes.push("section".into());
+                a.classes.push(weavon_core::shared::text_from("section"));
                 (Some(a), level + 1, &[][..])
             } else if self.dialect != Dialect::Fb2 && self.is_section(tag) {
                 let (_, level) = self.section_start(el, level, depth, &mut frame.out)?;
@@ -97,7 +97,10 @@ impl<'a> Read<'a, '_> {
 
     pub(super) fn enter(&mut self) -> Result<()> {
         if self.call_depth == self.depth {
-            return Err(limit_error("XML conversion call depth", self.depth));
+            return Err(crate::BoxError::from(limit_error(
+                "XML conversion call depth",
+                self.depth,
+            )));
         }
         self.call_depth += 1;
         Ok(())
@@ -216,7 +219,7 @@ impl<'a> Read<'a, '_> {
         let tag = name(el);
         let docbook = self.dialect.docbook();
         let mut attributes = id(el);
-        attributes.classes.push(tag.into());
+        attributes.classes.push(weavon_core::shared::text_from(tag));
         let mut children = Vec::new();
         if docbook {
             let title = if let Some(title) = el.child_local("title") {
@@ -263,7 +266,7 @@ impl<'a> Read<'a, '_> {
                     return Ok(true);
                 }
                 Block::header(
-                    attr(el, "display-as").parse().unwrap_or(level),
+                    weavon_data::parse_i64(attr(el, "display-as")).unwrap_or(level),
                     id(el),
                     self.inlines(&el.children, depth)?,
                 )
@@ -399,7 +402,8 @@ impl<'a> Read<'a, '_> {
             if let Node::Element(child) = node
                 && container.is_block(child)
             {
-                let inlines = self.inlines(&el.children[start..index], depth)?;
+                let inlines =
+                    self.inlines(el.children.get(start..index).unwrap_or_default(), depth)?;
                 if !inlines.is_empty() {
                     out.push(inline_block(inlines));
                 }
@@ -408,7 +412,7 @@ impl<'a> Read<'a, '_> {
                 start = index + 1;
             }
         }
-        let inlines = self.inlines(&el.children[start..], depth)?;
+        let inlines = self.inlines(el.children.get(start..).unwrap_or_default(), depth)?;
         if !inlines.is_empty() {
             out.push(inline_block(inlines));
         }
@@ -416,35 +420,8 @@ impl<'a> Read<'a, '_> {
     }
 
     fn is_section(&self, name: &str) -> bool {
-        matches!(
-            name,
-            "chapter"
-                | "appendix"
-                | "part"
-                | "section"
-                | "sect1"
-                | "sect2"
-                | "sect3"
-                | "sect4"
-                | "sect5"
-                | "simplesect"
-                | "refsect1"
-                | "refsect2"
-                | "refsect3"
-                | "sec"
-                | "bibliography"
-                | "bibliodiv"
-                | "index-group"
-                | "index"
-                | "index-div"
-                | "toc-group"
-                | "toc"
-                | "toc-div"
-                | "toc-entry"
-                | "dedication"
-                | "foreword"
-                | "preface"
-        ) || self.dialect.jats() && matches!(name, "back" | "ack" | "app" | "app-group")
+        weavon_data::cold::contains_line(weavon_data::cold::XMLF_SECTIONS, name)
+            || self.dialect.jats() && matches!(name, "back" | "ack" | "app" | "app-group")
             || self.dialect.docbook() && name == "qandadiv"
     }
 
@@ -463,7 +440,7 @@ impl<'a> Read<'a, '_> {
             && let Some(number) = tag
                 .strip_prefix("sect")
                 .or_else(|| tag.strip_prefix("refsect"))
-            && let Ok(number) = number.parse::<i64>()
+            && let Some(number) = weavon_data::parse_i64(number)
         {
             self.section_base.saturating_add(number)
         } else {
@@ -477,7 +454,7 @@ impl<'a> Read<'a, '_> {
         if let Some(title) = title {
             if attr(title, "suppress") != "yes" {
                 out.push(Block::header(
-                    attr(title, "display-as").parse().unwrap_or(level),
+                    weavon_data::parse_i64(attr(title, "display-as")).unwrap_or(level),
                     heading_attr(el, docbook),
                     self.inlines(&title.children, depth)?,
                 ));
@@ -486,7 +463,9 @@ impl<'a> Read<'a, '_> {
             out.push(Block::header(level, heading_attr(el, docbook), Vec::new()));
         } else if matches!(tag, "dedication" | "foreword" | "preface") {
             let mut title = tag.to_owned();
-            title[..1].make_ascii_uppercase();
+            if let Some(first) = title.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
             out.push(Block::header(level, id(el), words(&title)));
         }
         let previous = self.section_base;
@@ -507,7 +486,7 @@ impl<'a> Read<'a, '_> {
             if docbook { &skip } else { &skip[1..] },
         )?;
         if let Some(attribution) = el.child_local(key) {
-            let mut label = vec![Inline::Str("— ".into())];
+            let mut label = vec![Inline::Str(weavon_core::shared::text_from("— "))];
             append(&mut label, self.inlines(&attribution.children, depth)?);
             blocks.push(Block::Para(label));
         }
@@ -541,7 +520,7 @@ impl<'a> Read<'a, '_> {
         {
             Block::ordered_list(
                 ListAttributes {
-                    start: attr(el, "startingnumber").parse().unwrap_or(1),
+                    start: weavon_data::parse_i64(attr(el, "startingnumber")).unwrap_or(1),
                     style: if typ == "order" {
                         ListNumberStyle::DefaultStyle
                     } else if self.dialect.jats() {
@@ -590,12 +569,18 @@ impl<'a> Read<'a, '_> {
                 let term = self.inlines(&term.children, depth)?;
                 if self.dialect.docbook() {
                     if !terms.is_empty() {
-                        append(&mut terms, [Inline::Str("; ".into())]);
+                        append(
+                            &mut terms,
+                            [Inline::Str(weavon_core::shared::text_from("; "))],
+                        );
                     }
                     append(&mut terms, term);
                 } else {
                     if !terms.is_empty() {
-                        terms.extend([Inline::Str(",".into()), Inline::Space]);
+                        terms.extend([
+                            Inline::Str(weavon_core::shared::text_from(",")),
+                            Inline::Space,
+                        ]);
                     }
                     terms.extend(term);
                 }
@@ -691,13 +676,20 @@ const SECTION_SKIP: &[&str] = &[
 pub(super) fn code_block(el: &Element) -> Block {
     let mut attributes = id(el);
     if let Some(language) = el.attr_local("language") {
-        attributes.classes.push(language.into());
+        attributes
+            .classes
+            .push(weavon_core::shared::text_from(language));
     }
     if attr(el, "linenumbering") == "numbered" {
-        attributes.classes.push("numberLines".into());
+        attributes
+            .classes
+            .push(weavon_core::shared::text_from("numberLines"));
     }
     let code = el.all_text();
-    Block::code_block(attributes, code.trim_matches('\n').into())
+    Block::code_block(
+        attributes,
+        weavon_core::shared::text_from(code.trim_matches('\n')),
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -730,46 +722,5 @@ impl InlineContainer {
 }
 
 fn docbook_nested_block(el: &Element) -> bool {
-    matches!(
-        name(el),
-        "para"
-            | "simpara"
-            | "itemizedlist"
-            | "orderedlist"
-            | "variablelist"
-            | "blockquote"
-            | "table"
-            | "informaltable"
-            | "programlisting"
-            | "screen"
-            | "note"
-            | "tip"
-            | "caution"
-            | "warning"
-            | "important"
-            | "example"
-            | "informalexample"
-            | "figure"
-            | "informalfigure"
-            | "mediaobject"
-            | "literallayout"
-            | "bridgehead"
-            | "formalpara"
-            | "abstract"
-            | "glosslist"
-            | "epigraph"
-            | "calloutlist"
-            | "procedure"
-            | "substeps"
-            | "bibliography"
-            | "chapter"
-            | "part"
-            | "preface"
-            | "section"
-            | "sect1"
-            | "sect2"
-            | "sect3"
-            | "sect4"
-            | "sect5"
-    )
+    weavon_data::cold::contains_line(weavon_data::cold::XMLF_DOCBOOK_NESTED, name(el))
 }

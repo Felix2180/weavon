@@ -1,6 +1,7 @@
+use crate::CrateResult as Result;
 use weavon_ast::{Attr, Inline, MathType, QuoteType};
 use weavon_citeproc::parse_lang;
-use weavon_core::{Extension, LogMessage, Result, WrapOption};
+use weavon_core::{Extension, LogMessage, WrapOption};
 use weavon_layout::{Doc, cr, space, text};
 
 use super::{Format, Renderer, attribute, bookmark, code_text, escaped, span, tag};
@@ -67,7 +68,10 @@ impl Renderer<'_> {
         let lang = match parse_lang(value) {
             Ok(lang) => lang,
             Err(_) => {
-                self.context.report(LogMessage::InvalidLang(value.into()));
+                self.context
+                    .report(LogMessage::InvalidLang(weavon_core::shared::text_from(
+                        value,
+                    )));
                 return None;
             }
         };
@@ -119,7 +123,7 @@ impl Renderer<'_> {
                 .push(((styles, self.languages.clone()), next));
             next
         };
-        let name = format!("T{index}");
+        let name = weavon_data::prefix_u64("T", (index) as u64);
         if index == next {
             // Pandoc writes the properties in the order of their names.
             let lang = self.languages.last();
@@ -213,9 +217,10 @@ impl Renderer<'_> {
                 }
                 if content.is_empty() && !attr.id.is_empty() {
                     // Pandoc 3.13 writes one point bookmark for a span without content.
-                    text(format!(
-                        "<text:bookmark text:name=\"{}\" />",
-                        escaped(&attr.id)
+                    text(weavon_data::concat3(
+                        "<text:bookmark text:name=\"",
+                        &escaped(&attr.id),
+                        "\" />",
                     ))
                 } else {
                     bookmark(&attr.id, content)
@@ -259,10 +264,10 @@ impl Renderer<'_> {
                     }
                     out
                 } else {
-                    let attrs = format!(
-                        " xlink:type=\"simple\"{}{}",
-                        attribute("xlink:href", &self.href(&target.url)),
-                        attribute("office:name", &target.title)
+                    let attrs = weavon_data::concat3(
+                        " xlink:type=\"simple\"",
+                        &(attribute("xlink:href", &self.href(&target.url))),
+                        &(attribute("office:name", &target.title)),
                     );
                     tag(
                         "text:a",
@@ -286,9 +291,16 @@ impl Renderer<'_> {
                 let number = id + 1;
                 tag(
                     "text:note",
-                    &format!(" text:id=\"ftn{id}\" text:note-class=\"footnote\""),
-                    text(format!("<text:note-citation>{number}</text:note-citation>"))
-                        + tag("text:note-body", "", content),
+                    &weavon_data::wrap_u64(
+                        " text:id=\"ftn",
+                        (id) as u64,
+                        "\" text:note-class=\"footnote\"",
+                    ),
+                    text(weavon_data::wrap_u64(
+                        "<text:note-citation>",
+                        (number) as u64,
+                        "</text:note-citation>",
+                    )) + tag("text:note-body", "", content),
                 )
             }
             Inline::Math(kind, tex) => self.math(*kind, tex, styles, depth)?,
@@ -317,8 +329,8 @@ impl Renderer<'_> {
             ) {
                 Ok(math) => return self.formula(kind, math),
                 Err(error) => self.context.report(LogMessage::CouldNotConvertTexMath(
-                    tex.into(),
-                    error.detail(tex).into(),
+                    weavon_core::shared::text_from(tex),
+                    weavon_core::shared::text_owned(error.detail(tex)),
                 )),
             }
             return Ok(literal_math(kind, tex));
@@ -327,8 +339,8 @@ impl Renderer<'_> {
             Ok(inlines) => self.inline_run(&inlines, styles, depth + 1),
             Err(error) => {
                 self.context.report(LogMessage::CouldNotConvertTexMath(
-                    tex.into(),
-                    error.detail(tex).into(),
+                    weavon_core::shared::text_from(tex),
+                    weavon_core::shared::text_owned(error.detail(tex)),
                 ));
                 Ok(literal_math(kind, tex))
             }

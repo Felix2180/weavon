@@ -2,8 +2,9 @@ use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::path::{Component, Path};
 
+use crate::CrateResult as Result;
 use weavon_ast::{Attr, Block, Format, Inline, MetaValue, Text};
-use weavon_core::{LogMessage, Result, SourcePos};
+use weavon_core::{LogMessage, SourcePos};
 
 use super::blocks::{
     Boundaries, block_mark, comment, fixed, heading, heading_tags, note_definition,
@@ -17,34 +18,7 @@ pub(super) fn directive(line: &str) -> Option<(&str, &str)> {
 }
 
 pub(super) fn document_directive(key: &str) -> bool {
-    matches!(
-        key.to_ascii_lowercase().as_str(),
-        "options"
-            | "todo"
-            | "seq_todo"
-            | "typ_todo"
-            | "macro"
-            | "select_tags"
-            | "export_select_tags"
-            | "exclude_tags"
-            | "link"
-            | "title"
-            | "subtitle"
-            | "date"
-            | "institute"
-            | "keywords"
-            | "description"
-            | "nocite"
-            | "author"
-            | "email"
-            | "language"
-            | "creator"
-            | "bibliography"
-            | "html_head"
-            | "html_head_extra"
-            | "latex_header"
-            | "latex_header_extra"
-    )
+    weavon_data::cold::contains_line(weavon_data::cold::ORG_DIRECTIVES, &key.to_ascii_lowercase())
 }
 
 pub(super) struct Words<'a>(&'a str);
@@ -57,7 +31,9 @@ impl<'a> Iterator for Words<'a> {
         self.0 = self.0.trim_start();
         let first = self.0.chars().next()?;
         let end = match first {
-            '"' => self.0[1..].find('"').map(|i| i + 2),
+            '"' => weavon_core::shared::str_from(self.0, 1)
+                .find('"')
+                .map(|i| i + 2),
             '(' => self.0.find(')').map(|i| i + 1),
             _ => self.0.find(char::is_whitespace),
         }
@@ -81,13 +57,13 @@ pub(super) fn attributes(input: &str) -> Vec<(Text, Text)> {
                 pairs.push((
                     key,
                     if value.is_empty() {
-                        "yes".into()
+                        weavon_core::shared::text_from("yes")
                     } else {
                         value
                     },
                 ));
             }
-            current = Some((key.into(), Text::default()));
+            current = Some((weavon_core::shared::text_from(key), Text::default()));
         } else if let Some((_, value)) = &mut current {
             if !value.is_empty() {
                 value.push(' ');
@@ -99,7 +75,7 @@ pub(super) fn attributes(input: &str) -> Vec<(Text, Text)> {
         pairs.push((
             key,
             if value.is_empty() {
-                "yes".into()
+                weavon_core::shared::text_from("yes")
             } else {
                 value
             },
@@ -117,7 +93,12 @@ pub(super) fn block_parameters(args: &str) -> Vec<(Text, Text)> {
     }
     org_parameters(args)
         .or_else(|| python_parameters(args))
-        .unwrap_or_else(|| vec![("parameters".into(), args.into())])
+        .unwrap_or_else(|| {
+            vec![(
+                weavon_core::shared::text_from("parameters"),
+                weavon_core::shared::text_from(args),
+            )]
+        })
 }
 
 fn parameter_name(name: &str) -> bool {
@@ -138,15 +119,17 @@ fn parameter_words(mut input: &str) -> Option<Vec<(&str, bool)>> {
         }
         if let Some(rest) = input.strip_prefix('"') {
             let close = rest.find('"')?;
-            if rest[close + 1..].starts_with(|c: char| !c.is_whitespace()) {
+            if weavon_core::shared::str_from(rest, close + 1)
+                .starts_with(|c: char| !c.is_whitespace())
+            {
                 return None;
             }
-            words.push((&rest[..close], true));
-            input = &rest[close + 1..];
+            words.push((weavon_core::shared::str_to(rest, close), true));
+            input = weavon_core::shared::str_from(rest, close + 1);
         } else {
             let end = input.find(char::is_whitespace).unwrap_or(input.len());
-            words.push((&input[..end], false));
-            input = &input[end..];
+            words.push((weavon_core::shared::str_to(input, end), false));
+            input = weavon_core::shared::str_from(input, end);
         }
     }
 }
@@ -163,7 +146,7 @@ fn org_parameters(args: &str) -> Option<Vec<(Text, Text)>> {
         let value: Text = match words.get(index) {
             Some(&(value, true)) => {
                 index += 1;
-                value.into()
+                weavon_core::shared::text_from(value)
             }
             Some(_) => {
                 let mut parts = Vec::new();
@@ -177,11 +160,11 @@ fn org_parameters(args: &str) -> Option<Vec<(Text, Text)>> {
                     parts.push(part);
                     index += 1;
                 }
-                parts.join(" ").into()
+                weavon_core::shared::text_owned(parts.join(" "))
             }
             None => return None,
         };
-        pairs.push((key.into(), value));
+        pairs.push((weavon_core::shared::text_from(key), value));
     }
     Some(pairs)
 }
@@ -193,7 +176,10 @@ fn python_parameters(args: &str) -> Option<Vec<(Text, Text)>> {
         if !parameter_name(key) || !parameter_name(value) {
             return None;
         }
-        out.push((key.into(), value.into()));
+        out.push((
+            weavon_core::shared::text_from(key),
+            weavon_core::shared::text_from(value),
+        ));
     }
     Some(out)
 }
@@ -244,11 +230,11 @@ impl Parser<'_> {
                 match kind.to_ascii_lowercase().as_str() {
                     "src" | "example" | "comment" | "export" | "html" | "latex" | "ascii" => {}
                     "verse" => {
-                        for line in &lines[index + 1..end] {
+                        for line in lines.get(index + 1..end).unwrap_or_default() {
                             self.collect_inline_definitions(line, depth + 1);
                         }
                     }
-                    _ => self.collect(&lines[index + 1..end], depth + 1),
+                    _ => self.collect(lines.get(index + 1..end).unwrap_or_default(), depth + 1),
                 }
                 index = end + 1;
                 continue;
@@ -275,7 +261,7 @@ impl Parser<'_> {
                         index = last + 1;
                         continue;
                     }
-                    let line = lines[index];
+                    let line = lines.get(index).copied().unwrap_or("");
                     if let Some((name, value)) =
                         directive(line).filter(|(key, _)| document_directive(key))
                     {
@@ -299,7 +285,10 @@ impl Parser<'_> {
                 && !line.trim_start().starts_with("#+")
             {
                 let end = self.paragraph_end(lines, &boundaries, index);
-                self.collect_inline_definitions(&lines[index..end].join("\n"), depth + 1);
+                self.collect_inline_definitions(
+                    &lines.get(index..end).unwrap_or_default().join("\n"),
+                    depth + 1,
+                );
                 index = end;
                 continue;
             }
@@ -362,20 +351,37 @@ impl Parser<'_> {
             if value.is_empty() && words.peek().is_some_and(|word| !word.contains(':')) {
                 value = words.next().unwrap_or_default();
             }
-            match key {
-                "tags" | "todo" | "arch" | "d" | "p" | "H" | "author" | "email" if global => {
+            if matches!(
+                key,
+                "tags" | "todo" | "arch" | "d" | "p" | "H" | "author" | "email"
+            ) {
+                if global {
                     self.settings.insert(key.into(), value.into());
                 }
-                "^" | "*" | "'" | "-" | "e" | "f" | "tex" | "\\n" if !global => {
+            } else if matches!(key, "^" | "*" | "'" | "-" | "e" | "f" | "tex" | "\\n") {
+                if !global {
                     self.settings.insert(key.into(), value.into());
                 }
-                "tags" | "todo" | "arch" | "d" | "p" | "H" | "author" | "email" | "^" | "*"
-                | "'" | "-" | "e" | "f" | "tex" | "\\n" | "toc" | "pri" | "c" | "stat"
-                | "title" | "num" | "creator" | "date" | "inline" | "timestamp" | "prop" | "<" => {}
-                _ if global => self.context.report(LogMessage::UnknownOrgExportOption(
-                    format!("{key}:{value}").into(),
-                )),
-                _ => {}
+            } else if global
+                && !matches!(
+                    key,
+                    "toc"
+                        | "pri"
+                        | "c"
+                        | "stat"
+                        | "title"
+                        | "num"
+                        | "creator"
+                        | "date"
+                        | "inline"
+                        | "timestamp"
+                        | "prop"
+                        | "<"
+                )
+            {
+                self.context.report(LogMessage::UnknownOrgExportOption(
+                    weavon_core::shared::text_owned(weavon_data::concat3(key, ":", value)),
+                ));
             }
         }
     }
@@ -439,7 +445,10 @@ impl Parser<'_> {
             "email" | "language" | "creator" => {
                 if name != "email" || self.setting("email", "t") != "nil" {
                     let key = if name == "language" { "lang" } else { &name };
-                    self.meta.insert(key, MetaValue::MetaString(value.into()));
+                    self.meta.insert(
+                        key,
+                        MetaValue::MetaString(weavon_core::shared::text_from(value)),
+                    );
                 }
             }
             "bibliography" => {
@@ -460,18 +469,21 @@ impl Parser<'_> {
                     "header-includes",
                     MetaValue::MetaInlines(vec![Inline::raw_inline(
                         Format::new(format),
-                        value.into(),
+                        weavon_core::shared::text_from(value),
                     )]),
                 );
             }
             "html" | "latex" | "texinfo" | "beamer" => {
-                return Ok(vec![Block::raw_block(Format::new(name), value.into())]);
+                return Ok(vec![Block::raw_block(
+                    Format::new(name),
+                    weavon_core::shared::text_from(value),
+                )]);
             }
             "include" => return self.include(line, value, depth, number),
             _ => {
                 return Ok(vec![Block::raw_block(
                     Format::new("org"),
-                    line.trim_start().into(),
+                    weavon_core::shared::text_from(line.trim_start()),
                 )]);
             }
         }
@@ -482,7 +494,7 @@ impl Parser<'_> {
         let item = self
             .meta
             .0
-            .entry(key.into())
+            .entry(weavon_core::shared::text_from(key))
             .or_insert_with(|| MetaValue::MetaList(Vec::new()));
         if let MetaValue::MetaList(values) = item {
             values.push(value);
@@ -499,7 +511,7 @@ impl Parser<'_> {
         let raw = || {
             vec![Block::raw_block(
                 Format::new("org"),
-                line.trim_start().into(),
+                weavon_core::shared::text_from(line.trim_start()),
             )]
         };
         let mut args = words(value).peekable();
@@ -538,12 +550,18 @@ impl Parser<'_> {
         let literal = |body: String| match kind {
             "src" if !lang.is_empty() => {
                 vec![Block::code_block(
-                    Attr::new("", vec![lang.into()], vec![]),
-                    body.into(),
+                    Attr::new("", vec![weavon_core::shared::text_from(lang)], vec![]),
+                    weavon_core::shared::text_owned(body),
                 )]
             }
-            "src" | "example" => vec![Block::code_block(Attr::default(), body.into())],
-            "export" => vec![Block::raw_block(Format::new(lang), body.into())],
+            "src" | "example" => vec![Block::code_block(
+                Attr::default(),
+                weavon_core::shared::text_owned(body),
+            )],
+            "export" => vec![Block::raw_block(
+                Format::new(lang),
+                weavon_core::shared::text_owned(body),
+            )],
             _ => Vec::new(),
         };
         let resource = Path::new(file);
@@ -603,10 +621,10 @@ impl Parser<'_> {
                     continue;
                 }
                 Err(error) => {
-                    return Err(crate::app_err_fmt(format_args!(
+                    return Err(crate::BoxError::from(crate::app_err_fmt(format_args!(
                         "{}: {error}",
                         path.display()
-                    )));
+                    ))));
                 }
             };
             self.charge(bytes.len() as u64)?;
@@ -616,7 +634,7 @@ impl Parser<'_> {
             let mut slice = source;
             if let Some((start, end)) = field("lines").and_then(|value| value.split_once('-')) {
                 let start = start.parse::<usize>().unwrap_or(1).saturating_sub(1);
-                let end = end.parse::<usize>().ok().map(|line| line.saturating_sub(1));
+                let end = weavon_data::parse_usize(end).map(|line| line.saturating_sub(1));
                 let mut offsets =
                     std::iter::once(0).chain(slice.match_indices('\n').map(|(pos, _)| pos + 1));
                 let start_pos = offsets.nth(start).unwrap_or(slice.len());
@@ -627,14 +645,14 @@ impl Parser<'_> {
                         offsets.nth(end - start - 1).unwrap_or(slice.len())
                     }
                 });
-                slice = &slice[start_pos..end_pos];
+                slice = slice.get(start_pos..end_pos).unwrap_or_default();
             }
             if matches!(kind, "src" | "example" | "export") {
                 return Ok(literal(slice.to_owned()));
             }
             let lines = slice.lines().collect::<Vec<_>>();
             let shift = field("minlevel")
-                .and_then(|v| v.parse::<i64>().ok())
+                .and_then(weavon_data::parse_i64)
                 .map_or(0, |level| {
                     let minimum = Boundaries::new(&lines)
                         .headings(&lines)
@@ -656,7 +674,7 @@ impl Parser<'_> {
             return result;
         }
         self.context.report(LogMessage::CouldNotLoadIncludeFile(
-            file.into(),
+            weavon_core::shared::text_from(file),
             SourcePos::new(
                 &self.source,
                 u32::try_from(number).unwrap_or(u32::MAX).saturating_add(1),

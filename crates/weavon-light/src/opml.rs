@@ -1,7 +1,8 @@
+use crate::CrateResult as Result;
 use weavon_archive::xml::{self, QName, XmlElement, XmlLimits, XmlNode, XmlOptions};
 use weavon_ast::{Attr, Block, Inline, Meta, MetaValue, Pandoc, Target};
 use weavon_core::shared::{meta_context, stringify_meta};
-use weavon_core::{Context, Error, Reader, ReaderOptions, Result, Sources, WriterOptions};
+use weavon_core::{Context, Error, Reader, ReaderOptions, Sources, WriterOptions};
 use weavon_layout::literal;
 use weavon_templates::Val;
 
@@ -33,7 +34,9 @@ pub(crate) fn read(input: &str, options: &ReaderOptions, context: &mut Context) 
     meta.insert("author", MetaValue::MetaList(owners));
 
     let Some(Reader::Text(markdown)) = weavon_markdown::reader("markdown") else {
-        return Err(Error::UnknownReader("markdown".into()));
+        return Err(crate::BoxError::from(Error::UnknownReader(
+            weavon_core::shared::text_from("markdown"),
+        )));
     };
     let mut note_options = options.clone();
     note_options.standalone = false;
@@ -99,7 +102,7 @@ fn metadata_text(text: &str) -> Vec<Inline> {
         if !out.is_empty() {
             out.push(Inline::Space);
         }
-        out.push(Inline::Str(word.into()));
+        out.push(Inline::Str(weavon_core::shared::text_from(word)));
     }
     if text.starts_with(inline::markup_space) {
         out.insert(0, Inline::Space);
@@ -123,7 +126,9 @@ fn read_label(text: &str, limits: &XmlLimits, smart: bool) -> Result<Vec<Inline>
     let mut xs = match parsed {
         Ok(fragment) => label_nodes(&fragment.nodes, 0, limits.max_depth, smart)?,
         Err(xml::XmlError::Depth(_)) => {
-            return Err(crate::app_err("The outline label is nested too deeply."));
+            return Err(crate::BoxError::from(crate::app_err(
+                "The outline label is nested too deeply.",
+            )));
         }
         Err(xml::XmlError::Syntax { .. } | xml::XmlError::UnknownEntity { .. }) => {
             let trimmed = text.trim();
@@ -134,13 +139,13 @@ fn read_label(text: &str, limits: &XmlLimits, smart: bool) -> Result<Vec<Inline>
             {
                 vec![Inline::raw_inline(
                     weavon_ast::Format::new("html"),
-                    token.into(),
+                    weavon_core::shared::text_from(token),
                 )]
             } else {
                 label_nodes(&recover_label(text, limits)?, 0, limits.max_depth, smart)?
             }
         }
-        Err(error) => return Err(Error::App(error.format_pandoc())),
+        Err(error) => return Err(crate::BoxError::from(Error::App(error.format_pandoc()))),
     };
     while matches!(xs.last(), Some(Inline::Space | Inline::LineBreak)) {
         xs.pop();
@@ -160,7 +165,7 @@ fn read_label(text: &str, limits: &XmlLimits, smart: bool) -> Result<Vec<Inline>
         if text.ends_with(&closing) || self_closing {
             xs.push(Inline::raw_inline(
                 weavon_ast::Format::new("html"),
-                closing.as_str().into(),
+                weavon_core::shared::text_from(closing.as_str()),
             ));
         }
     }
@@ -171,24 +176,26 @@ fn close_void_tags(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(start) = rest.find('<') {
-        out.push_str(&rest[..start + 1]);
-        rest = &rest[start + 1..];
+        out.push_str(weavon_core::shared::str_to(rest, start + 1));
+        rest = weavon_core::shared::str_from(rest, start + 1);
         let name_end = rest
             .find(|c: char| !c.is_ascii_alphanumeric())
             .unwrap_or(rest.len());
         if matches!(
-            rest[..name_end].to_ascii_lowercase().as_str(),
+            weavon_core::shared::str_to(rest, name_end)
+                .to_ascii_lowercase()
+                .as_str(),
             "meta" | "link" | "br" | "hr" | "img" | "input"
         ) && let Some(end) = rest.find(['<', '>'])
-            && rest.as_bytes()[end] == b'>'
+            && rest.as_bytes().get(end).copied().unwrap_or(0) == b'>'
         {
-            let tag = &rest[..end];
+            let tag = weavon_core::shared::str_to(rest, end);
             out.push_str(tag);
             if !tag.trim_end().ends_with('/') {
                 out.push('/');
             }
             out.push('>');
-            rest = &rest[end + 1..];
+            rest = weavon_core::shared::str_from(rest, end + 1);
         }
     }
     out.push_str(rest);
@@ -208,7 +215,7 @@ fn recover_label(mut text: &str, limits: &XmlLimits) -> Result<Vec<XmlNode>> {
             .checked_sub(1)
             .ok_or_else(|| crate::app_err("The outline label has too many nodes."))?;
         if let Some((tag, closing, token)) = label_tag(text) {
-            text = &text[token.len()..];
+            text = weavon_core::shared::str_from(text, token.len());
             let tag = tag.to_ascii_lowercase();
             if closing
                 && let Some(index) = open
@@ -223,59 +230,29 @@ fn recover_label(mut text: &str, limits: &XmlLimits) -> Result<Vec<XmlNode>> {
             let content = open
                 .last_mut()
                 .map_or(&mut root, |element| &mut element.children);
-            let known = matches!(
-                tag.as_str(),
-                "b" | "strong"
-                    | "em"
-                    | "i"
-                    | "u"
-                    | "s"
-                    | "del"
-                    | "strike"
-                    | "sup"
-                    | "sub"
-                    | "code"
-                    | "br"
-                    | "a"
-                    | "img"
-                    | "span"
-                    | "p"
-                    | "div"
-                    | "body"
-                    | "blockquote"
-                    | "ul"
-                    | "ol"
-                    | "li"
-                    | "h1"
-                    | "h2"
-                    | "h3"
-                    | "h4"
-                    | "h5"
-                    | "h6"
-                    | "hr"
-                    | "html"
-                    | "head"
-            );
+            let known =
+                weavon_data::cold::contains_line(weavon_data::cold::OPML_HTML_TAGS, tag.as_str());
             if !closing && known {
                 let element = XmlElement {
                     name: QName {
                         ns: None,
                         prefix: None,
-                        local: tag.as_str().into(),
+                        local: weavon_core::shared::text_from(tag.as_str()),
                     },
                     attrs: Vec::new(),
                     ns_decls: Vec::new(),
                     children: Vec::new(),
                 };
                 let start = token.trim_end_matches('>').trim_end_matches('/');
-                let element = xml::parse_fragment(&format!("{start}/>"), limits, options)
-                    .ok()
-                    .and_then(|fragment| fragment.nodes.into_iter().next())
-                    .and_then(|node| match node {
-                        XmlNode::Element(node) => Some(node),
-                        XmlNode::Text(_) => None,
-                    })
-                    .unwrap_or(element);
+                let element =
+                    xml::parse_fragment(&weavon_data::concat2(start, "/>"), limits, options)
+                        .ok()
+                        .and_then(|fragment| fragment.nodes.into_iter().next())
+                        .and_then(|node| match node {
+                            XmlNode::Element(node) => Some(node),
+                            XmlNode::Text(_) => None,
+                        })
+                        .unwrap_or(element);
                 if token.ends_with("/>") || matches!(tag.as_str(), "br" | "img" | "hr") {
                     content.push(XmlNode::Element(element));
                 } else {
@@ -292,7 +269,7 @@ fn recover_label(mut text: &str, limits: &XmlLimits) -> Result<Vec<XmlNode>> {
                     },
                     attrs: Vec::new(),
                     ns_decls: Vec::new(),
-                    children: vec![XmlNode::Text(token.into())],
+                    children: vec![XmlNode::Text(weavon_core::shared::text_from(token))],
                 }));
             }
         } else if let Some(comment) = text.strip_prefix("<!--") {
@@ -311,7 +288,7 @@ fn recover_label(mut text: &str, limits: &XmlLimits) -> Result<Vec<XmlNode>> {
             let escaped = plain.replace('<', "&lt;");
             let decoded: weavon_ast::Text = xml::parse_fragment(&escaped, limits, options)
                 .map_or_else(
-                    |_| plain.into(),
+                    |_| weavon_core::shared::text_from(plain),
                     |fragment| {
                         fragment
                             .nodes
@@ -346,14 +323,18 @@ fn label_tag(text: &str) -> Option<(&str, bool, &str)> {
     }
     let name_end = body.find(|ch: char| !ch.is_ascii_alphanumeric() && !matches!(ch, '-' | ':'))?;
     let mut quote = None;
-    for (index, ch) in body[name_end..].char_indices() {
+    for (index, ch) in body.get(name_end..).unwrap_or_default().char_indices() {
         match ch {
             ch if quote == Some(ch) => quote = None,
             '\'' | '"' if quote.is_none() => quote = Some(ch),
             '<' if quote.is_none() => return None,
             '>' if quote.is_none() => {
                 let length = 2 + usize::from(closing) + name_end + index;
-                return Some((&body[..name_end], closing, &text[..length]));
+                return Some((
+                    body.get(..name_end).unwrap_or_default(),
+                    closing,
+                    weavon_core::shared::str_to(text, length),
+                ));
             }
             _ => {}
         }
@@ -501,7 +482,9 @@ fn label_nodes(nodes: &[XmlNode], depth: usize, limit: usize, smart: bool) -> Re
                         let end = end.unwrap_or_default();
                         out.push(Inline::raw_inline(
                             weavon_ast::Format::new("html"),
-                            format!("{start}{content}{end}").into(),
+                            weavon_core::shared::text_owned(weavon_data::concat3(
+                                &start, &content, &end,
+                            )),
                         ));
                     }
                     "html" | "head" => out.append(&mut xs),
@@ -510,7 +493,7 @@ fn label_nodes(nodes: &[XmlNode], depth: usize, limit: usize, smart: bool) -> Re
                             let (opening, closing) = label_tags(element);
                             out.push(Inline::raw_inline(
                                 weavon_ast::Format::new("html"),
-                                opening.into(),
+                                weavon_core::shared::text_owned(opening),
                             ));
                             if matches!(tag.as_str(), "title" | "li") {
                                 label_break(&mut out);
@@ -522,7 +505,7 @@ fn label_nodes(nodes: &[XmlNode], depth: usize, limit: usize, smart: bool) -> Re
                             if let Some(closing) = closing {
                                 out.push(Inline::raw_inline(
                                     weavon_ast::Format::new("html"),
-                                    closing.into(),
+                                    weavon_core::shared::text_owned(closing),
                                 ));
                             }
                         }
@@ -603,7 +586,9 @@ pub(crate) fn write(
             _ => {}
         }
         if output.len() > budget {
-            return Err(crate::app_err("The outline output is too large."));
+            return Err(crate::BoxError::from(crate::app_err(
+                "The outline output is too large.",
+            )));
         }
     }
     if let Some(label) = heading {
@@ -613,11 +598,13 @@ pub(crate) fn write(
         close_outline(&mut output, stack.len());
     }
     if output.len() > budget {
-        return Err(crate::app_err("The outline output is too large."));
+        return Err(crate::BoxError::from(crate::app_err(
+            "The outline output is too large.",
+        )));
     }
     output.pop();
     let Some(template) = &options.template else {
-        return Ok(output.into());
+        return Ok(weavon_core::shared::text_owned(output));
     };
     // Pandoc 3.13 puts the metadata text in the template as it is, so
     // `title: R&D` gives XML that is not well-formed. Native mode escapes it.
@@ -646,10 +633,11 @@ pub(crate) fn write(
         .unwrap_or_default();
     vars.insert("date", Val::text(date));
     vars.insert("body", Val::text(output));
-    template
+    (template
         .render_limited(&vars, budget, budget)
         .map(weavon_ast::Text::from)
-        .ok_or_else(|| crate::app_err("The outline output is too large."))
+        .ok_or_else(|| crate::app_err("The outline output is too large.")))
+    .map_err(Into::into)
 }
 
 fn open_outline(
@@ -670,7 +658,9 @@ fn open_outline(
     output.push('"');
     if !note.is_empty() {
         let Some(markdown) = weavon_markdown_writer::writer("markdown") else {
-            return Err(Error::UnknownWriter("markdown".into()));
+            return Err(crate::BoxError::from(Error::UnknownWriter(
+                weavon_core::shared::text_from("markdown"),
+            )));
         };
         fragment.wrap_text = options.wrap_text;
         fragment.extensions = weavon_core::default_extensions("markdown");
@@ -704,9 +694,9 @@ fn close_outline(output: &mut String, depth: usize) {
 
 fn opml_date(date: &str) -> Option<String> {
     let mut parts = date.split('-');
-    let year: i64 = parts.next()?.parse().ok()?;
-    let month: usize = parts.next()?.parse().ok()?;
-    let day: i64 = parts.next()?.parse().ok()?;
+    let year = weavon_data::parse_i64(parts.next()?)?;
+    let month = weavon_data::parse_usize(parts.next()?)?;
+    let day = weavon_data::parse_i64(parts.next()?)?;
     let months = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
@@ -758,7 +748,7 @@ fn label_attributes(element: &XmlElement, consumed: &[&str]) -> Attr {
                 .classes
                 .extend(value.split_whitespace().map(weavon_ast::Text::new)),
             key if !consumed.contains(&key) => attr.attributes.push((
-                key.strip_prefix("data-").unwrap_or(key).into(),
+                weavon_core::shared::text_from(key.strip_prefix("data-").unwrap_or(key)),
                 value.clone(),
             )),
             _ => {}

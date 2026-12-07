@@ -1,10 +1,11 @@
 use std::cell::RefCell;
 
+use crate::CrateResult as Result;
 use weavon_ast::{
     Attr, Block, Inline, ListNumberStyle, MathType, Pandoc, QuoteType, Table, Target,
 };
 use weavon_core::shared::stringify;
-use weavon_core::{Context, Result, WrapOption, WriterOptions};
+use weavon_core::{Context, WrapOption, WriterOptions};
 use weavon_layout::literal;
 
 use super::{append_output, charge_output, check_output, join_two, push_joined};
@@ -41,9 +42,9 @@ impl Dialect {
 
     fn heading(self, level: i64, text: &str) -> String {
         match self {
-            Self::Hubzilla => tag(&format!("h{level}"), text),
-            Self::Steam => tag(&format!("h{}", level.clamp(1, 3)), text),
-            Self::Xenforo => pair(&format!("heading={level}"), "heading", text),
+            Self::Hubzilla => tag(&weavon_data::prefix_i64("h", level), text),
+            Self::Steam => tag(&weavon_data::prefix_i64("h", level.clamp(1, 3)), text),
+            Self::Xenforo => pair(&weavon_data::prefix_i64("heading=", level), "heading", text),
             _ => match level {
                 1 => tag("u", &tag("b", text)),
                 2 => tag("b", text),
@@ -98,7 +99,7 @@ pub(super) fn write(
         for (index, note) in notes.iter().enumerate() {
             append_output(
                 &mut body,
-                &format!("\n\n({}) {note}", index + 1),
+                &weavon_data::concat4("\n\n(", &weavon_data::usize_str(index + 1), ") ", note),
                 context.limits.max_input_size,
             )?;
         }
@@ -108,8 +109,8 @@ pub(super) fn write(
         options,
         context,
         literal(body),
-        &mut |blocks| renderer.borrow_mut().blocks(blocks).map(literal),
-        &mut |inlines| renderer.borrow_mut().inlines(inlines).map(literal),
+        &mut |blocks| (renderer.borrow_mut().blocks(blocks).map(literal)).map_err(Into::into),
+        &mut |inlines| (renderer.borrow_mut().inlines(inlines).map(literal)).map_err(Into::into),
         [],
     )?;
     check_output(output.len(), context.limits.max_input_size)?;
@@ -121,7 +122,7 @@ fn tag(name: &str, text: &str) -> String {
 }
 
 fn pair(open: &str, close: &str, text: &str) -> String {
-    format!("[{open}]{text}[/{close}]")
+    weavon_data::concat_slices(&["[", open, "]", text, "[/", close, "]"])
 }
 
 struct Renderer<'a> {
@@ -194,7 +195,7 @@ impl Renderer<'_> {
                 let (_, caption, blocks) = &**b;
                 let a = self.blocks(blocks)?;
                 let b = self.blocks(&caption.long)?;
-                return join_two(&a, &b, "\n", self.limit, true);
+                return (join_two(&a, &b, "\n", self.limit, true)).map_err(Into::into);
             }
             Block::Table(table) => return self.table(table),
             Block::RawBlock(b) if b.0 == "bbcode" => {
@@ -261,7 +262,7 @@ impl Renderer<'_> {
     fn table(&mut self, table: &Table) -> Result<String> {
         if matches!(self.dialect, Dialect::Fluxbb | Dialect::Phpbb) {
             let caption = self.blocks(&table.caption.long)?;
-            return join_two(&caption, "(TABLE)", "\n", self.limit, true);
+            return (join_two(&caption, "(TABLE)", "\n", self.limit, true)).map_err(Into::into);
         }
         let mut body = String::from("[table]\n");
         for (head, row) in super::rows(table) {
@@ -275,7 +276,7 @@ impl Renderer<'_> {
         }
         append_output(&mut body, "[/table]", self.limit)?;
         let caption = self.blocks(&table.caption.long)?;
-        join_two(&caption, &body, "\n", self.limit, true)
+        (join_two(&caption, &body, "\n", self.limit, true)).map_err(Into::into)
     }
 
     fn inlines(&mut self, items: &[Inline]) -> Result<String> {
@@ -326,7 +327,11 @@ impl Renderer<'_> {
                 } else {
                     '"'
                 };
-                format!("{quote}{}{quote}", self.inlines(items)?)
+                weavon_data::concat3(
+                    (quote).encode_utf8(&mut [0; 4]),
+                    &self.inlines(items)?,
+                    (quote).encode_utf8(&mut [0; 4]),
+                )
             }
             Inline::Code(b) => {
                 let (_, text) = &**b;
@@ -363,7 +368,7 @@ impl Renderer<'_> {
                 if let Some(slot) = self.notes.get_mut(index) {
                     *slot = note;
                 }
-                format!("({})", index + 1)
+                weavon_data::wrap_u64("(", (index + 1) as u64, ")")
             }
             Inline::RawInline(b) if b.0 == "bbcode" => {
                 let (_, text) = &**b;

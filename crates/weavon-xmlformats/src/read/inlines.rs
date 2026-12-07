@@ -94,9 +94,19 @@ impl<'a> Read<'a, '_> {
             "indexterm" if docbook => {
                 let mut fields = Vec::new();
                 for child in el.elements() {
-                    fields.push((weavon_ast::Text::new(name(child)), child.all_text()));
+                    fields.push((
+                        weavon_core::shared::text_from(name(child)),
+                        child.all_text(),
+                    ));
                 }
-                Inline::span(Attr::new("", vec!["indexterm".into()], fields), Vec::new())
+                Inline::span(
+                    Attr::new(
+                        "",
+                        vec![weavon_core::shared::text_from("indexterm")],
+                        fields,
+                    ),
+                    Vec::new(),
+                )
             }
             "anchor" if docbook => Inline::span(id(el), Vec::new()),
             "phrase" if docbook && el.attr_local("role").is_some() => {
@@ -104,8 +114,11 @@ impl<'a> Read<'a, '_> {
                 Inline::span(
                     Attr::new(
                         attr(el, "id"),
-                        vec![role.into()],
-                        vec![("role".into(), role.into())],
+                        vec![weavon_core::shared::text_from(role)],
+                        vec![(
+                            weavon_core::shared::text_from("role"),
+                            weavon_core::shared::text_from(role),
+                        )],
                     ),
                     self.inline_content(&el.children, depth)?,
                 )
@@ -164,16 +177,22 @@ impl<'a> Read<'a, '_> {
                 Inline::Quoted(kind, inlines?)
             }
             "replaceable" if docbook => {
-                append(out, [Inline::Str("<".into())]);
+                append(out, [Inline::Str(weavon_core::shared::text_from("<"))]);
                 append(out, self.inlines(&el.children, depth)?);
-                append(out, [Inline::Str(">".into())]);
+                append(out, [Inline::Str(weavon_core::shared::text_from(">"))]);
                 return Ok(());
             }
             "simplelist" if docbook && attr(el, "type") == "inline" => {
                 let mut first = true;
                 for member in el.children_local("member") {
                     if !first {
-                        append(out, [Inline::Str(",".into()), Inline::Space]);
+                        append(
+                            out,
+                            [
+                                Inline::Str(weavon_core::shared::text_from(",")),
+                                Inline::Space,
+                            ],
+                        );
                     }
                     first = false;
                     append(out, self.inlines(&member.children, depth)?);
@@ -181,9 +200,9 @@ impl<'a> Read<'a, '_> {
                 return Ok(());
             }
             "optional" if docbook => {
-                append(out, [Inline::Str("[".into())]);
+                append(out, [Inline::Str(weavon_core::shared::text_from("["))]);
                 append(out, self.inline_content(&el.children, depth)?);
-                append(out, [Inline::Str("]".into())]);
+                append(out, [Inline::Str(weavon_core::shared::text_from("]"))]);
                 return Ok(());
             }
             "citerefentry" if docbook => {
@@ -197,12 +216,15 @@ impl<'a> Read<'a, '_> {
                     .unwrap_or_default();
                 Inline::code(
                     class("citerefentry"),
-                    weavon_data::concat4(&title, "(", &volume, ")").into(),
+                    weavon_core::shared::text_owned(weavon_data::concat4(
+                        &title, "(", &volume, ")",
+                    )),
                 )
             }
-            _ if docbook && docbook_code(tag) => {
-                Inline::code(Attr::default(), weavon_ast::Text::from(docbook_literal(el)))
-            }
+            _ if docbook && docbook_code(tag) => Inline::code(
+                Attr::default(),
+                weavon_core::shared::text_owned(docbook_literal(el)),
+            ),
             "monospace" | "code" | "literal" => Inline::code(Attr::default(), el.all_text()),
             _ => {
                 if let Some(wrap) = inline_wrapper(el) {
@@ -323,7 +345,7 @@ impl<'a> Read<'a, '_> {
             let citations = key
                 .split_whitespace()
                 .map(|id| Citation {
-                    id: id.into(),
+                    id: weavon_core::shared::text_from(id),
                     prefix: Vec::new(),
                     suffix: Vec::new(),
                     mode: CitationMode::NormalCitation,
@@ -339,11 +361,14 @@ impl<'a> Read<'a, '_> {
             return Ok(note);
         }
         if label.is_empty() && self.id_element(key).is_none() {
-            label.push(Inline::Str("???".into()));
+            label.push(Inline::Str(weavon_core::shared::text_from("???")));
         }
         let mut attributes = id(el);
         if !typ.is_empty() {
-            attributes.attributes.push(("ref-type".into(), typ.into()));
+            attributes.attributes.push((
+                weavon_core::shared::text_from("ref-type"),
+                weavon_core::shared::text_from(typ),
+            ));
         }
         Ok(Inline::link(
             attributes,
@@ -374,14 +399,23 @@ impl<'a> Read<'a, '_> {
                         | "sect2" | "sect3" | "sect4" | "sect5" => target
                             .child_local("title")
                             .or_else(|| target.child_local("info")?.child_local("title"))
-                            .map_or_else(|| "???".into(), Element::all_text)
+                            .map_or_else(
+                                || weavon_core::shared::text_from("???"),
+                                Element::all_text,
+                            )
                             .into_string(),
                         "cmdsynopsis" => target
                             .child_local("command")
-                            .map_or_else(|| "???".into(), Element::all_text)
+                            .map_or_else(
+                                || weavon_core::shared::text_from("???"),
+                                Element::all_text,
+                            )
                             .into_string(),
                         "funcsynopsis" => descendant(target, "function")
-                            .map_or_else(|| "???".into(), Element::all_text)
+                            .map_or_else(
+                                || weavon_core::shared::text_from("???"),
+                                Element::all_text,
+                            )
                             .into_string(),
                         _ => weavon_data::concat2(tag, "_title"),
                     }
@@ -462,16 +496,22 @@ impl<'a> Read<'a, '_> {
             (if docbook { "depth" } else { "height" }, "height"),
         ] {
             if let Some(value) = graphic.attr_local(field) {
-                attributes.attributes.push((key.into(), value.into()));
+                attributes.attributes.push((
+                    weavon_core::shared::text_from(key),
+                    weavon_core::shared::text_from(value),
+                ));
             }
         }
         let title = if docbook {
             el.child_local("imageobject")
                 .and_then(|image| image.child_local("objectinfo"))
                 .and_then(|info| info.child_local("title"))
-                .map_or_else(|| attr(graphic, "title").into(), Element::all_text)
+                .map_or_else(
+                    || weavon_core::shared::text_from(attr(graphic, "title")),
+                    Element::all_text,
+                )
         } else {
-            attr(graphic, "title").into()
+            weavon_core::shared::text_from(attr(graphic, "title"))
         };
         Ok(Some(Inline::image(
             attributes,
@@ -517,30 +557,6 @@ pub(super) fn jats_nested_block(el: &Element) -> bool {
 }
 
 pub(super) fn is_inline_element(tag: &str, docbook: bool) -> bool {
-    matches!(
-        tag,
-        "xref"
-            | "anchor"
-            | "ext-link"
-            | "link"
-            | "ulink"
-            | "graphic"
-            | "inline-graphic"
-            | "mediaobject"
-            | "inlinemediaobject"
-            | "inline-formula"
-            | "disp-formula"
-            | "inlineequation"
-            | "informalequation"
-            | "math"
-            | "italic"
-            | "bold"
-            | "emphasis"
-            | "strong"
-            | "sup"
-            | "sub"
-            | "monospace"
-            | "optional"
-            | "alternatives"
-    ) || docbook && tag == "citerefentry"
+    weavon_data::cold::contains_line(weavon_data::cold::XMLF_INLINES, tag)
+        || docbook && tag == "citerefentry"
 }

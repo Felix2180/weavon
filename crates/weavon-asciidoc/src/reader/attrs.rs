@@ -24,13 +24,16 @@ impl Attributes<'_> {
             if let Some((key, value)) = field.split_once('=') {
                 let value = unquote(value.trim());
                 match key {
-                    "id" => self.attr.id = value.into(),
+                    "id" => self.attr.id = weavon_core::shared::text_from(value),
                     "role" => self
                         .attr
                         .classes
                         .extend(value.split_whitespace().map(Text::new)),
                     "options" | "opts" => self.options.extend(value.split(',').map(str::to_owned)),
-                    _ => self.attr.attributes.push((key.into(), value.into())),
+                    _ => self.attr.attributes.push((
+                        weavon_core::shared::text_from(key),
+                        weavon_core::shared::text_from(value),
+                    )),
                 }
                 continue;
             }
@@ -44,15 +47,19 @@ impl Attributes<'_> {
                 };
                 self.position.push(unquote(positional).into());
                 start = positional.len();
-                parts = field[start..].split_inclusive(['#', '.', '%']);
+                parts =
+                    weavon_core::shared::str_from(field, start).split_inclusive(['#', '.', '%']);
             }
             for part in parts {
                 let end = start + part.len();
                 if start > 0 {
                     let value = part.trim_end_matches(['#', '.', '%']);
-                    match field.as_bytes()[start - 1] {
-                        b'#' => self.attr.id = value.into(),
-                        b'.' => self.attr.classes.push(value.into()),
+                    match field.as_bytes().get(start - 1).copied().unwrap_or(0) {
+                        b'#' => self.attr.id = weavon_core::shared::text_from(value),
+                        b'.' => self
+                            .attr
+                            .classes
+                            .push(weavon_core::shared::text_from(value)),
                         b'%' => self.options.push(value.into()),
                         _ => {}
                     }
@@ -64,9 +71,10 @@ impl Attributes<'_> {
 
     pub fn finish(mut self) -> Attr {
         if !self.options.is_empty() {
-            self.attr
-                .attributes
-                .push(("options".into(), self.options.join(",").into()));
+            self.attr.attributes.push((
+                weavon_core::shared::text_from("options"),
+                self.options.join(",").into(),
+            ));
         }
         self.attr
     }

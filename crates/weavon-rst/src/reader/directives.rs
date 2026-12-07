@@ -3,8 +3,9 @@ use std::path::{Component, Path, PathBuf};
 
 use std::rc::Rc;
 
+use crate::CrateResult as Result;
 use weavon_ast::{Attr, Block, Caption, Format, Inline, MathType, Target, Text};
-use weavon_core::{Error, LogMessage, Result, SourcePos};
+use weavon_core::{Error, LogMessage, SourcePos};
 
 use super::blocks::{indented, joined, plain_first, skip_blanks};
 use super::{
@@ -28,9 +29,10 @@ pub(super) fn field_line(text: &str) -> Option<(&str, &str)> {
     let text = text.strip_prefix(':')?;
     for (i, c) in text.char_indices() {
         if c == ':' && i > 0 {
-            let value = &text[i + 1..];
+            let value = weavon_core::shared::str_from(text, i + 1);
             if value.is_empty() || value.starts_with(' ') {
-                return (!text[..i].contains('`')).then_some((&text[..i], value.trim_start()));
+                return (!weavon_core::shared::str_to(text, i).contains('`'))
+                    .then_some((weavon_core::shared::str_to(text, i), value.trim_start()));
             }
         }
     }
@@ -65,9 +67,9 @@ fn target_line(text: &str) -> Option<(&str, &str)> {
     text.char_indices().find_map(|(i, c)| {
         let was_escaped = escaped;
         escaped = c == '\\' && !escaped;
-        let after = &text[i + c.len_utf8()..];
+        let after = weavon_core::shared::str_from(text, i + c.len_utf8());
         (c == ':' && !was_escaped && (after.is_empty() || after.starts_with(' ')))
-            .then_some((&text[..i], after))
+            .then_some((weavon_core::shared::str_to(text, i), after))
     })
 }
 
@@ -85,7 +87,12 @@ fn attributes(kind: Option<&str>, fields: &Options) -> Attr {
     let rest = fields
         .iter()
         .filter(|(k, _)| k != "class" && k != "name")
-        .map(|(k, v)| (Text::new(k), Text::new(v)))
+        .map(|(k, v)| {
+            (
+                weavon_core::shared::text_from(k),
+                weavon_core::shared::text_from(v),
+            )
+        })
         .collect();
     Attr::new(id, classes, rest)
 }
@@ -94,18 +101,21 @@ fn code(arg: &str, fields: &Options, body: String) -> Block {
     let mut attr = attributes(None, fields);
     let mut classes = Vec::new();
     if !arg.is_empty() {
-        classes.push(Text::new(arg));
+        classes.push(weavon_core::shared::text_from(arg));
     }
     if field(fields, "number-lines").is_some() {
-        classes.push("numberLines".into());
+        classes.push(weavon_core::shared::text_from("numberLines"));
     }
     classes.append(&mut attr.classes);
     attr.classes = classes;
     attr.attributes.retain(|(key, _)| key != "number-lines");
     if let Some(start) = field(fields, "number-lines").filter(|text| !text.is_empty()) {
-        attr.attributes.push(("startFrom".into(), Text::new(start)));
+        attr.attributes.push((
+            weavon_core::shared::text_from("startFrom"),
+            weavon_core::shared::text_from(start),
+        ));
     }
-    Block::code_block(attr, body.into())
+    Block::code_block(attr, weavon_core::shared::text_owned(body))
 }
 
 fn unicode(arg: &str) -> String {
@@ -128,8 +138,10 @@ fn unicode(arg: &str) -> String {
 }
 
 fn alignment_classes(class: &str, fields: &Options) -> impl Iterator<Item = Text> {
-    let value = field(fields, "align")
-        .map_or_else(|| class.to_owned(), |align| format!("{class}align-{align}"));
+    let value = field(fields, "align").map_or_else(
+        || class.to_owned(),
+        |align| crate::concat_slices(&[class, "align-", align]),
+    );
     value
         .split_whitespace()
         .map(Text::new)
@@ -166,7 +178,10 @@ fn image(arg: &str, fields: &Options, alt: Vec<Inline>, figure: bool) -> Inline 
     let mut sizes = Vec::new();
     for k in ["width", "height"] {
         if let Some(val) = field(fields, k).and_then(|v| image_size(v, scale)) {
-            sizes.push((Text::new(k), Text::from(val)));
+            sizes.push((
+                weavon_core::shared::text_from(k),
+                weavon_core::shared::text_owned(val),
+            ));
         }
     }
     let img = Inline::image(
@@ -200,24 +215,31 @@ fn image_size(text: &str, scale: Option<f64>) -> Option<String> {
     if matches!(unit, "" | "px") {
         if let Some(scale) = scale {
             let pixels = (integer.parse::<f64>().ok()? * scale).round_ties_even();
-            return pixels.is_finite().then(|| format!("{}px", pixels as i64));
+            return pixels
+                .is_finite()
+                .then(|| crate::concat_slices(&[&crate::i64_str(pixels as i64), "px"]));
         }
         let integer = integer.trim_start_matches('0');
-        return Some(format!(
-            "{}px",
-            if integer.is_empty() { "0" } else { integer }
-        ));
+        return Some(crate::concat_slices(&[
+            if integer.is_empty() { "0" } else { integer },
+            "px",
+        ]));
     }
     let value = if fraction.is_empty() {
         integer.parse::<f64>().ok()?
     } else {
-        text[..integer_len + fraction_len].parse::<f64>().ok()?
+        weavon_core::shared::str_to(text, integer_len + fraction_len)
+            .parse::<f64>()
+            .ok()?
     } * scale.unwrap_or(1.0);
     if !value.is_finite() {
         return None;
     }
     match unit {
-        "%" => Some(format!("{}%", weavon_ast::json::show_double(value))),
+        "%" => Some(crate::concat_slices(&[
+            &weavon_ast::json::show_double(value),
+            "%",
+        ])),
         "cm" | "mm" | "in" | "inch" | "pt" | "pc" | "em" => {
             let unit = if unit == "inch" { "in" } else { unit };
             let rounded = (value * 1e5).round_ties_even() / 1e5;
@@ -269,14 +291,16 @@ impl Parser<'_> {
             } else {
                 String::new()
             };
-            let value = format!("{value}{continuation}");
+            let value = crate::concat_slices(&[value, &continuation]);
             if name == "_" {
                 self.anonymous.push_back(target(&value));
             } else if value.is_empty() {
-                targets.push(name.as_str().into());
+                targets.push(weavon_core::shared::text_from(name.as_str()));
                 self.ids.register(&name);
-                self.targets
-                    .insert(key(&name), TargetDef::Url(format!("#{name}")));
+                self.targets.insert(
+                    key(&name),
+                    TargetDef::Url(crate::concat_slices(&["#", &name])),
+                );
                 return Ok((Vec::new(), i + 1));
             } else {
                 for alias in targets.drain(..) {
@@ -348,11 +372,13 @@ impl Parser<'_> {
                 .get(start)
                 .is_some_and(|next| !next.blank() && next.indent() > margin)
             {
-                let end = body[start..]
+                let end = body
+                    .get(start..)
+                    .unwrap_or_default()
                     .iter()
                     .position(|line| line.indent() == 0 && field_line(line.text).is_some())
                     .map_or(body.len(), |offset| start + offset);
-                for next in &body[start..end] {
+                for next in body.get(start..end).unwrap_or_default() {
                     if !value.is_empty() {
                         value.push('\n');
                     }
@@ -362,7 +388,7 @@ impl Parser<'_> {
             }
             fields.push((key.to_ascii_lowercase(), value));
         }
-        let body = &body[skip_blanks(&body, start)..];
+        let body = body.get(skip_blanks(&body, start)..).unwrap_or_default();
         let adjusted;
         let body = if matches!(kind, "code" | "code-block" | "sourcecode" | "raw") {
             body
@@ -397,7 +423,9 @@ impl Parser<'_> {
         let result = if kind == "include" {
             let mut last = input[end - 1];
             let mut next = None;
-            for &row in input[end..]
+            for &row in input
+                .get(end..)
+                .unwrap_or_default()
                 .iter()
                 .take_while(|row| row.number != 0 && row.source == line.source)
             {
@@ -409,7 +437,7 @@ impl Parser<'_> {
             }
             let pos = SourcePos::new(
                 if line.column > 1 {
-                    format!("{}_chunk", line.source)
+                    crate::concat_slices(&[line.source, "_chunk"])
                 } else {
                     line.source.to_owned()
                 },
@@ -459,7 +487,10 @@ impl Parser<'_> {
                 return Ok(Vec::new());
             }
             "bibliography" => Block::div(super::attr("refs", &[]), Vec::new()),
-            "raw" => Block::raw_block(Format::new(arg), weavon_ast::Text::from(joined(body))),
+            "raw" => Block::raw_block(
+                Format::new(arg),
+                weavon_core::shared::text_owned(joined(body)),
+            ),
             "image" | "figure" => {
                 let mut caption = if kind == "figure" {
                     self.blocks(body, depth)?
@@ -545,11 +576,14 @@ impl Parser<'_> {
                 let mut inlines = Vec::with_capacity(eqs.len());
                 for eq in eqs {
                     let text = if eq.contains("\\\\\n") && !eq.starts_with("\\begin{") {
-                        format!("\\begin{{aligned}}\n{eq}\n\\end{{aligned}}")
+                        crate::concat_slices(&["\\begin{aligned}\n", &eq, "\n\\end{aligned}"])
                     } else {
                         eq
                     };
-                    inlines.push(Inline::Math(MathType::DisplayMath, text.into()));
+                    inlines.push(Inline::Math(
+                        MathType::DisplayMath,
+                        weavon_core::shared::text_owned(text),
+                    ));
                 }
                 let a = attributes(None, fields);
                 Block::Para(if a.is_empty() {
@@ -607,7 +641,9 @@ impl Parser<'_> {
                 let mut content = Vec::new();
                 if ADMONITIONS.contains(&kind) {
                     let mut title = kind.to_owned();
-                    title[..1].make_ascii_uppercase();
+                    if let Some(first) = title.get_mut(..1) {
+                        first.make_ascii_uppercase();
+                    }
                     content.push(Block::div(
                         super::attr("", &["title"]),
                         vec![Block::Para(vec![str_inline(title)])],
@@ -618,8 +654,10 @@ impl Parser<'_> {
                         .splice(1..1, arg.split_whitespace().map(Text::new));
                 } else if !arg.is_empty() {
                     let title = if kind == "sidebar" {
-                        field(fields, "subtitle")
-                            .map_or_else(|| arg.to_owned(), |s| format!("{arg}: {s}"))
+                        field(fields, "subtitle").map_or_else(
+                            || arg.to_owned(),
+                            |s| crate::concat_slices(&[arg, ": ", s]),
+                        )
                     } else {
                         arg.to_owned()
                     };
@@ -647,13 +685,15 @@ impl Parser<'_> {
     ) -> Result<Vec<Block>> {
         // Pandoc checks the include names as written before it loads the file.
         if self.include_stack.iter().any(|frame| frame.name == arg) {
-            return Err(include_loop(&pos.source, &pos));
+            return Err(crate::BoxError::from(include_loop(&pos.source, &pos)));
         }
         let relative_to = Path::new(source).parent().unwrap_or_else(|| Path::new(""));
         let file = self.load(arg, Some(relative_to))?;
         if file.is_none() {
-            self.context
-                .report(LogMessage::CouldNotLoadIncludeFile(arg.into(), pos.clone()));
+            self.context.report(LogMessage::CouldNotLoadIncludeFile(
+                weavon_core::shared::text_from(arg),
+                pos.clone(),
+            ));
         }
         let text = file.as_ref().map_or("", |(_, text)| text.as_ref());
         let start = field(fields, "start-line")
@@ -686,7 +726,7 @@ impl Parser<'_> {
                     let value = if value.is_empty() || matches!(key.as_str(), "name" | "class") {
                         value.clone()
                     } else {
-                        format!("{value}\n\n")
+                        crate::concat_slices(&[value, "\n\n"])
                     };
                     (key.clone(), value)
                 })
@@ -701,7 +741,10 @@ impl Parser<'_> {
             if !matches!(root, "" | "-") && path_key == normalize_path(&self.working_dir.join(root))
             {
                 let suffix = if pos.source == source { "" } else { "_chunk" };
-                return Err(include_loop(&format!("{arg}{suffix}"), root_pos));
+                return Err(crate::BoxError::from(include_loop(
+                    &crate::concat_slices(&[arg, suffix]),
+                    root_pos,
+                )));
             }
             self.include_stack.push(IncludeFrame {
                 name: arg.into(),
@@ -771,12 +814,12 @@ impl Parser<'_> {
                 {
                     Ok(bytes) => bytes,
                     Err(error) if error.kind() == ErrorKind::FileTooLarge => {
-                        return Err(too_large());
+                        return Err(crate::BoxError::from(too_large()));
                     }
                     Err(_) => continue,
                 };
                 if bytes.len() > max {
-                    return Err(too_large());
+                    return Err(crate::BoxError::from(too_large()));
                 }
                 let text = Rc::<str>::from(String::from_utf8_lossy(&bytes).as_ref());
                 let cached_bytes = self.cached_bytes.saturating_add(text.len());
@@ -788,7 +831,7 @@ impl Parser<'_> {
                 (text, bytes.len())
             };
             if size > max {
-                return Err(too_large());
+                return Err(crate::BoxError::from(too_large()));
             }
             self.bytes = self.bytes.saturating_add(size as u64);
             return Ok(Some((cache_key, text)));
@@ -827,12 +870,15 @@ impl Parser<'_> {
 
 fn include_loop(source: &str, pos: &SourcePos) -> Error {
     Error::Parse(
-        format!(
-            "Include file loop at {} (line {}, column {})",
-            weavon_ast::json::show_string(source),
-            pos.line,
-            pos.column
-        )
+        crate::concat_slices(&[
+            "Include file loop at ",
+            &weavon_ast::json::show_string(source),
+            " (line ",
+            &crate::u64_str(u64::from(pos.line)),
+            ", column ",
+            &crate::u64_str(u64::from(pos.column)),
+            ")",
+        ])
         .into(),
     )
 }

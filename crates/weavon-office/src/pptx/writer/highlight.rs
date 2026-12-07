@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 
-use weavon_core::{Error, HighlightMethod, Result, WriterOptions};
+use crate::CrateResult as Result;
+use weavon_core::{Error, HighlightMethod, WriterOptions};
 use weavon_highlight::{Registry, Style};
 
 pub(super) struct Highlight {
@@ -12,9 +13,9 @@ impl Highlight {
     pub fn new(options: &WriterOptions, name: &str) -> Result<Self> {
         let decode = |bytes| {
             std::str::from_utf8(bytes).map_err(|error| {
-                Error::App(weavon_ast::Text::from(weavon_highlight::utf8_message(
-                    bytes, &error,
-                )))
+                Error::App(weavon_core::shared::text_owned(
+                    weavon_highlight::utf8_message(bytes, &error),
+                ))
             })
         };
         let theme = if let Some(file) = &options.highlight_theme {

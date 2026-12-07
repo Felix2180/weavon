@@ -1,5 +1,4 @@
-use std::fmt::Write;
-
+use crate::CrateResult as Result;
 use weavon_archive::{
     media::{hashed_media_path, is_safe_media_path},
     zip::ArchiveWriter,
@@ -7,7 +6,7 @@ use weavon_archive::{
 use weavon_ast::walk::{query_inlines, walk_inlines_mut};
 use weavon_ast::{Block, Inline, Pandoc};
 use weavon_core::shared::{auto_identifier, chunks::split_into_chunks, stringify, stringify_meta};
-use weavon_core::{BinaryWriter, Context, Error, Result, WriterOptions};
+use weavon_core::{BinaryWriter, Context, Error, WriterOptions};
 use weavon_html::shared::{escape_attribute, escape_text};
 use weavon_templates::{Context as TemplateContext, Val};
 
@@ -40,246 +39,260 @@ impl BinaryWriter for ChunkedHtml {
         doc: &Pandoc,
         options: &WriterOptions,
         context: &mut Context,
-    ) -> Result<Vec<u8>> {
-        super::validate(doc, context)?;
-        let depth = context.limits.max_nesting_depth;
-        let template = match &options.template {
-            Some(template) => template.clone(),
-            None => super::default_template("chunkedhtml", depth)?,
+    ) -> weavon_core::Result<Vec<u8>> {
+        write_inner(doc, options, context).map_err(Into::into)
+    }
+}
+
+fn write_inner(doc: &Pandoc, options: &WriterOptions, context: &mut Context) -> Result<Vec<u8>> {
+    super::validate(doc, context)?;
+    let depth = context.limits.max_nesting_depth;
+    let template = match &options.template {
+        Some(template) => template.clone(),
+        None => super::default_template("chunkedhtml", depth)?,
+    };
+    let writer = weavon_html::writer("html5")
+        .ok_or_else(|| Error::UnknownWriter(weavon_core::shared::text_from("html5")))?;
+    let title = doc
+        .meta
+        .get("title")
+        .map_or_else(String::new, |v| stringify_meta(v).into_string());
+    let title_slug = auto_identifier(
+        &[Inline::Str(weavon_core::shared::text_from(title.as_str()))],
+        options.extensions,
+    );
+    // Limit the depth of recursive section and HTML processing.
+    let mut chunks = split_into_chunks(
+        doc,
+        options.split_level,
+        &options.chunk_template,
+        true,
+        depth.min(128),
+    )?;
+    let mut path_changes: Vec<(weavon_ast::Text, String)> = Vec::new();
+    for chunk in &mut chunks {
+        let path = if chunk.level == 0 {
+            preamble_path(&options.chunk_template, &title_slug, &title)
+        } else {
+            safe_path(&chunk.path)
         };
-        let writer =
-            weavon_html::writer("html5").ok_or_else(|| Error::UnknownWriter("html5".into()))?;
-        let title = doc
-            .meta
-            .get("title")
-            .map_or_else(String::new, |v| stringify_meta(v).into_string());
-        let title_slug = auto_identifier(&[Inline::Str(title.as_str().into())], options.extensions);
-        // Limit the depth of recursive section and HTML processing.
-        let mut chunks = split_into_chunks(
-            doc,
-            options.split_level,
-            &options.chunk_template,
-            true,
-            depth.min(128),
-        )?;
-        let mut path_changes: Vec<(weavon_ast::Text, String)> = Vec::new();
-        for chunk in &mut chunks {
-            let path = if chunk.level == 0 {
-                preamble_path(&options.chunk_template, &title_slug, &title)
-            } else {
-                safe_path(&chunk.path)
-            };
-            if !path_changes.iter().any(|(k, _)| *k == chunk.path) {
-                path_changes.push((chunk.path.clone(), path.clone()));
-            }
-            chunk.path = path.into();
+        if !path_changes.iter().any(|(k, _)| *k == chunk.path) {
+            path_changes.push((chunk.path.clone(), path.clone()));
         }
+        chunk.path = path.into();
+    }
 
-        let mut pages = vec![Page {
-            path: "index.html".into(),
-            title: title.clone(),
-            up: 0,
-            blocks: vec![],
-        }];
-        let mut sections = vec![Section {
-            id: String::new(),
-            title,
-            level: 0,
-            number: None,
-            path: "index.html".into(),
-            children: vec![],
-            unlisted: false,
-        }];
-        let mut ancestors = vec![0];
-        let mut chunk_ancestors: Vec<(i64, usize)> = Vec::new();
-        let mut preamble = 0;
-        let mut media_seen: Vec<weavon_ast::Text> = Vec::new();
-        let mut media_order = Vec::new();
+    let mut pages = vec![Page {
+        path: "index.html".into(),
+        title: title.clone(),
+        up: 0,
+        blocks: vec![],
+    }];
+    let mut sections = vec![Section {
+        id: String::new(),
+        title,
+        level: 0,
+        number: None,
+        path: "index.html".into(),
+        children: vec![],
+        unlisted: false,
+    }];
+    let mut ancestors = vec![0];
+    let mut chunk_ancestors: Vec<(i64, usize)> = Vec::new();
+    let mut preamble = 0;
+    let mut media_seen: Vec<weavon_ast::Text> = Vec::new();
+    let mut media_order = Vec::new();
 
-        for mut chunk in chunks {
-            let page = pages.len();
-            query_inlines(&chunk.blocks, |inline| {
-                if let Inline::Image(b) = inline
-                    && !b.2.url.contains(':')
-                    && is_safe_media_path(&b.2.url)
-                    && !media_seen.contains(&b.2.url)
-                {
-                    let (_, _, target) = &**b;
-                    media_seen.push(target.url.clone());
-                    media_order.push(target.url.clone());
-                }
-            });
-            walk_inlines_mut(&mut chunk.blocks, |inline| {
-                if let Inline::Link(b) = inline
-                    && let Some((path, id)) = b.2.url.rsplit_once('#')
-                    && let Some((_, replacement)) = path_changes.iter().find(|(k, _)| k == path)
-                {
-                    let new_url =
-                        weavon_data::concat4(replacement, "#", &(options.identifier_prefix), id)
-                            .into();
-                    b.2.url = new_url;
-                }
-            });
-            if chunk.level == 0 {
-                preamble = page;
+    for mut chunk in chunks {
+        let page = pages.len();
+        query_inlines(&chunk.blocks, |inline| {
+            if let Inline::Image(b) = inline
+                && !b.2.url.contains(':')
+                && is_safe_media_path(&b.2.url)
+                && !media_seen.contains(&b.2.url)
+            {
+                let (_, _, target) = &**b;
+                media_seen.push(target.url.clone());
+                media_order.push(target.url.clone());
             }
-            let mut parent = preamble;
-            while let Some(&(level, _)) = chunk_ancestors.last() {
-                if level < chunk.level {
-                    break;
-                }
-                chunk_ancestors.pop();
+        });
+        walk_inlines_mut(&mut chunk.blocks, |inline| {
+            if let Inline::Link(b) = inline
+                && let Some((path, id)) = b.2.url.rsplit_once('#')
+                && let Some((_, replacement)) = path_changes.iter().find(|(k, _)| k == path)
+            {
+                let new_url = weavon_core::shared::text_owned(weavon_data::concat4(
+                    replacement,
+                    "#",
+                    &(options.identifier_prefix),
+                    id,
+                ));
+                b.2.url = new_url;
             }
-            if let Some(&(_, up)) = chunk_ancestors.last() {
-                parent = up;
-            }
-            if preamble != page {
-                chunk_ancestors.push((chunk.level, page));
-            } else {
-                parent = 0;
-            }
-            let mut blocks = Vec::new();
-            flatten_sections(
-                chunk.blocks,
-                &chunk.path,
-                options,
-                &mut sections,
-                &mut ancestors,
-                &mut blocks,
-            );
-            let page_title = if chunk.level == 0 {
-                pages[0].title.clone()
-            } else {
-                stringify(&chunk.title).into_string()
-            };
-            pages.push(Page {
-                path: chunk.path.into_string(),
-                title: page_title,
-                up: parent,
-                blocks,
-            });
+        });
+        if chunk.level == 0 {
+            preamble = page;
         }
-
-        let limits = context.limits;
-        if pages
-            .len()
-            .saturating_add(1)
-            .saturating_add(media_order.len())
-            > limits.max_archive_entries
-        {
-            return Err(crate::app_err("The ZIP archive has too many entries."));
+        let mut parent = preamble;
+        while let Some(&(level, _)) = chunk_ancestors.last() {
+            if level < chunk.level {
+                break;
+            }
+            chunk_ancestors.pop();
         }
-        let sitemap = sitemap(&sections);
-        let mut remaining = limits.max_input_size;
-        super::charge_output(&mut remaining, sitemap.len())?;
-        let timestamp = context
-            .host()
-            .environment_variable("SOURCE_DATE_EPOCH")
-            .and_then(|time| time.parse().ok())
-            .unwrap_or_else(|| context.host().current_time().unix_seconds);
-        let mut archive = ArchiveWriter::with_input_limit(limits.max_archive_size);
-        let mut used: Vec<String> = Vec::new();
+        if let Some(&(_, up)) = chunk_ancestors.last() {
+            parent = up;
+        }
+        if preamble != page {
+            chunk_ancestors.push((chunk.level, page));
+        } else {
+            parent = 0;
+        }
+        let mut blocks = Vec::new();
+        flatten_sections(
+            chunk.blocks,
+            &chunk.path,
+            options,
+            &mut sections,
+            &mut ancestors,
+            &mut blocks,
+        );
+        let page_title = if chunk.level == 0 {
+            pages[0].title.clone()
+        } else {
+            stringify(&chunk.title).into_string()
+        };
+        pages.push(Page {
+            path: chunk.path.into_string(),
+            title: page_title,
+            up: parent,
+            blocks,
+        });
+    }
+
+    let limits = context.limits;
+    if pages
+        .len()
+        .saturating_add(1)
+        .saturating_add(media_order.len())
+        > limits.max_archive_entries
+    {
+        return Err(crate::BoxError::from(crate::app_err(
+            "The ZIP archive has too many entries.",
+        )));
+    }
+    let sitemap = sitemap(&sections);
+    let mut remaining = limits.max_input_size;
+    super::charge_output(&mut remaining, sitemap.len())?;
+    let timestamp = context
+        .host()
+        .environment_variable("SOURCE_DATE_EPOCH")
+        .and_then(|time| time.parse().ok())
+        .unwrap_or_else(|| context.host().current_time().unix_seconds);
+    let mut archive = ArchiveWriter::with_input_limit(limits.max_archive_size);
+    let mut used: Vec<String> = Vec::new();
+    add(
+        &mut archive,
+        &mut used,
+        "sitemap.json",
+        sitemap.as_bytes(),
+        timestamp,
+        limits.max_archive_entries,
+    )?;
+    let toc = options.table_of_contents.then(|| toc(&sections, options));
+    let mut page_options = options.clone();
+    page_options.template = Some(template);
+    page_options.table_of_contents = false;
+    page_options.number_sections = false;
+    page_options.section_divs = false;
+    if page_options.variables.get("lang").is_none() && doc.meta.get("lang").is_none() {
+        page_options.variables.insert("lang", Val::text(""));
+    }
+    let mut media = Vec::new();
+    let mut media_bytes = 0u64;
+    for source in media_order {
+        let bytes = super::resource::fetch(&source, context)?;
+        media_bytes = media_bytes
+            .checked_add(bytes.len() as u64)
+            .filter(|&total| total <= limits.max_archive_size)
+            .ok_or_else(|| crate::app_err("The ZIP resources exceed the size limit."))?;
+        media.push((source, bytes));
+    }
+    let mut bodies = Vec::new();
+    for page in &mut pages {
+        bodies.push(std::mem::take(&mut page.blocks));
+    }
+    for (index, blocks) in bodies.into_iter().enumerate() {
+        let page = &pages[index];
+        if used.contains(&page.path) {
+            continue;
+        }
+        let mut current = page_options.clone();
+        let title = if page.title.is_empty() {
+            "-"
+        } else {
+            &page.title
+        };
+        current
+            .variables
+            .insert("pagetitle", Val::text(escape_attribute(title, false)));
+        if index > 0 {
+            current.variables.insert("up", nav(&pages[page.up]));
+            current.variables.insert("top", nav(&pages[0]));
+            current.variables.insert("previous", nav(&pages[index - 1]));
+        } else if let Some(toc) = &toc {
+            current.variables.insert("toc", Val::Bool(true));
+            current
+                .variables
+                .insert("table-of-contents", Val::text(toc));
+        }
+        if let Some(next) = pages.get(index + 1) {
+            current.variables.insert("next", nav(next));
+        }
+        if remaining == 0 {
+            return Err(crate::BoxError::from(super::output_limit_error()));
+        }
+        let page_doc = Pandoc {
+            meta: doc.meta.clone(),
+            blocks,
+        };
+        context.limits.max_nesting_depth = depth.saturating_add(1);
+        context.limits.max_input_size = remaining;
+        let rendered = writer.write(&page_doc, &current, context);
+        context.limits = limits;
+        let mut html = rendered?.into_bytes();
+        if options.template.is_none() && !html.ends_with(b"\n") {
+            html.push(b'\n');
+        }
+        super::charge_output(&mut remaining, html.len())?;
         add(
             &mut archive,
             &mut used,
-            "sitemap.json",
-            sitemap.as_bytes(),
+            &page.path,
+            &html,
             timestamp,
             limits.max_archive_entries,
         )?;
-        let toc = options.table_of_contents.then(|| toc(&sections, options));
-        let mut page_options = options.clone();
-        page_options.template = Some(template);
-        page_options.table_of_contents = false;
-        page_options.number_sections = false;
-        page_options.section_divs = false;
-        if page_options.variables.get("lang").is_none() && doc.meta.get("lang").is_none() {
-            page_options.variables.insert("lang", Val::text(""));
-        }
-        let mut media = Vec::new();
-        let mut media_bytes = 0u64;
-        for source in media_order {
-            let bytes = super::resource::fetch(&source, context)?;
-            media_bytes = media_bytes
-                .checked_add(bytes.len() as u64)
-                .filter(|&total| total <= limits.max_archive_size)
-                .ok_or_else(|| crate::app_err("The ZIP resources exceed the size limit."))?;
-            media.push((source, bytes));
-        }
-        let mut bodies = Vec::new();
-        for page in &mut pages {
-            bodies.push(std::mem::take(&mut page.blocks));
-        }
-        for (index, blocks) in bodies.into_iter().enumerate() {
-            let page = &pages[index];
-            if used.contains(&page.path) {
-                continue;
-            }
-            let mut current = page_options.clone();
-            let title = if page.title.is_empty() {
-                "-"
-            } else {
-                &page.title
-            };
-            current
-                .variables
-                .insert("pagetitle", Val::text(escape_attribute(title, false)));
-            if index > 0 {
-                current.variables.insert("up", nav(&pages[page.up]));
-                current.variables.insert("top", nav(&pages[0]));
-                current.variables.insert("previous", nav(&pages[index - 1]));
-            } else if let Some(toc) = &toc {
-                current.variables.insert("toc", Val::Bool(true));
-                current
-                    .variables
-                    .insert("table-of-contents", Val::text(toc));
-            }
-            if let Some(next) = pages.get(index + 1) {
-                current.variables.insert("next", nav(next));
-            }
-            if remaining == 0 {
-                return Err(super::output_limit_error());
-            }
-            let page_doc = Pandoc {
-                meta: doc.meta.clone(),
-                blocks,
-            };
-            context.limits.max_nesting_depth = depth.saturating_add(1);
-            context.limits.max_input_size = remaining;
-            let rendered = writer.write(&page_doc, &current, context);
-            context.limits = limits;
-            let mut html = rendered?.into_bytes();
-            if options.template.is_none() && !html.ends_with(b"\n") {
-                html.push(b'\n');
-            }
-            super::charge_output(&mut remaining, html.len())?;
-            add(
-                &mut archive,
-                &mut used,
-                &page.path,
-                &html,
-                timestamp,
-                limits.max_archive_entries,
-            )?;
-        }
-        for (path, bytes) in media {
-            add(
-                &mut archive,
-                &mut used,
-                &path,
-                &bytes,
-                timestamp,
-                limits.max_archive_entries,
-            )?;
-        }
-        let result = archive
-            .finish()
-            .map_err(|error| Error::App(error.to_string().into()))?;
-        if result.len() as u64 > limits.max_archive_size {
-            return Err(crate::app_err("The ZIP archive exceeds the size limit."));
-        }
-        Ok(result)
     }
+    for (path, bytes) in media {
+        add(
+            &mut archive,
+            &mut used,
+            &path,
+            &bytes,
+            timestamp,
+            limits.max_archive_entries,
+        )?;
+    }
+    let result = archive
+        .finish()
+        .map_err(|error| Error::App(error.to_string().into()))?;
+    if result.len() as u64 > limits.max_archive_size {
+        return Err(crate::BoxError::from(crate::app_err(
+            "The ZIP archive exceeds the size limit.",
+        )));
+    }
+    Ok(result)
 }
 
 fn add(
@@ -294,7 +307,9 @@ fn add(
         return Ok(());
     }
     if paths.len() >= max {
-        return Err(crate::app_err("The ZIP archive has too many entries."));
+        return Err(crate::BoxError::from(crate::app_err(
+            "The ZIP archive has too many entries.",
+        )));
     }
     archive
         .write_deflated_with_time(path, bytes, Some(time))
@@ -329,7 +344,7 @@ fn preamble_path(template: &str, id: &str, title: &str) -> String {
                 continue;
             }
         }
-        rest = &after[1..];
+        rest = weavon_core::shared::str_from(after, 1);
     }
     path.push_str(rest);
     safe_path(&path)
@@ -391,7 +406,7 @@ fn flatten_sections(
                 title: title.into_string(),
                 level,
                 number: number.clone(),
-                path: format!("{path}#{}{id}", options.identifier_prefix),
+                path: weavon_data::concat4(path, "#", &options.identifier_prefix, &id),
                 children: vec![],
                 unlisted: attr.has_class("unlisted") || section.has_class("unlisted"),
             });
@@ -404,16 +419,21 @@ fn flatten_sections(
             }
             if let Some(number) = number {
                 attr.attributes.retain(|(key, _)| key != "number");
-                attr.attributes
-                    .insert(0, ("number".into(), number.as_str().into()));
+                attr.attributes.insert(
+                    0,
+                    (
+                        weavon_core::shared::text_from("number"),
+                        weavon_core::shared::text_from(number.as_str()),
+                    ),
+                );
                 if options.number_sections {
                     let number = Inline::raw_inline(
                         weavon_ast::Format::new("html"),
-                        format!(
-                            "<span class=\"header-section-number\">{}</span>",
-                            escape_text(&number, false)
-                        )
-                        .into(),
+                        weavon_core::shared::text_owned(weavon_data::concat3(
+                            "<span class=\"header-section-number\">",
+                            &(escape_text(&number, false)),
+                            "</span>",
+                        )),
                     );
                     inlines.splice(..0, [number, Inline::Space]);
                 }
@@ -430,7 +450,7 @@ fn flatten_sections(
 }
 
 fn json_string(text: &str) -> String {
-    weavon_ast::json::value_to_json(&weavon_ast::Text::new(text))
+    weavon_ast::json::value_to_json(&weavon_core::shared::text_from(text))
 }
 
 fn sitemap(sections: &[Section]) -> String {
@@ -449,14 +469,22 @@ fn sitemap(sections: &[Section]) -> String {
                     .number
                     .as_deref()
                     .map_or_else(|| "null".into(), json_string);
-                let _ = write!(
-                    output,
-                    "{{\"section\":{{\"id\":{},\"level\":\"{}\",\"number\":{number},\"path\":{},\"title\":{}}},\"subsections\":[",
-                    json_string(&section.id),
-                    section.level,
-                    json_string(&section.path),
-                    json_string(&section.title)
-                );
+                {
+                    output.push_str("{\"section\":{\"id\":");
+                    output.push_str(&json_string(&section.id));
+                    weavon_data::push_wrap_i64(
+                        &mut output,
+                        ",\"level\":\"",
+                        section.level,
+                        "\",\"number\":",
+                    );
+                    output.push_str(&number);
+                    output.push_str(",\"path\":");
+                    output.push_str(&json_string(&section.path));
+                    output.push_str(",\"title\":");
+                    output.push_str(&json_string(&section.title));
+                    output.push_str("},\"subsections\":[");
+                }
                 work.push(Event::End);
                 for (index, &child) in section.children.iter().enumerate().rev() {
                     work.push(Event::Section(child));
@@ -504,19 +532,29 @@ fn toc(sections: &[Section], options: &WriterOptions) -> String {
             }
             Event::Item(index) => {
                 let section = &sections[index];
-                let _ = write!(
-                    out,
-                    "<li><a href=\"{}\" id=\"{}toc-{}\">",
-                    escape_attribute(&section.path, false),
-                    options.identifier_prefix,
-                    escape_attribute(&section.id, false)
+                weavon_data::push_slices(
+                    &mut out,
+                    &[
+                        "<li><a href=\"",
+                        &(escape_attribute(&section.path, false)),
+                        "\" id=\"",
+                        &options.identifier_prefix,
+                        "toc-",
+                        &(escape_attribute(&section.id, false)),
+                        "\">",
+                    ],
                 );
                 if options.number_sections
                     && let Some(number) = &section.number
                 {
-                    let _ = write!(out, "<span class=\"toc-section-number\">{number}</span> ");
+                    weavon_data::push3(
+                        &mut out,
+                        "<span class=\"toc-section-number\">",
+                        number,
+                        "</span> ",
+                    );
                 }
-                let _ = write!(out, "{}</a>", escape_text(&section.title, false));
+                weavon_data::push2(&mut out, &(escape_text(&section.title, false)), "</a>");
                 work.push(Event::EndItem);
                 work.push(Event::List(index));
             }

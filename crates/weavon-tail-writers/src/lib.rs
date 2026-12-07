@@ -22,12 +22,20 @@ use weavon_templates::{Template, Val};
 
 /// Returns a reader for the requested format, if available.
 pub fn reader(format: &str) -> Option<Reader> {
-    (format == "xml").then(|| Reader::Text(Arc::new(xml::read)))
+    (format == "xml").then(|| {
+        Reader::Text(Arc::new(
+            |sources: &weavon_core::Sources,
+             options: &weavon_core::ReaderOptions,
+             context: &mut Context| {
+                xml::read(sources, options, context).map_err(Into::into)
+            },
+        ))
+    })
 }
 
 /// Returns a writer for the requested format, if available.
 pub fn writer(format: &str) -> Option<Writer> {
-    type Render = fn(&Pandoc, &WriterOptions, &mut Context) -> Result<String>;
+    type Render = fn(&Pandoc, &WriterOptions, &mut Context) -> CrateResult<String>;
     let render: Render = match format {
         "xml" => xml::write,
         "chunkedhtml" => return Some(Writer::Binary(Arc::new(chunked::ChunkedHtml))),
@@ -40,7 +48,9 @@ pub fn writer(format: &str) -> Option<Writer> {
             return Some(Writer::Text(Arc::new(TemplateWriter(
                 move |doc: &Pandoc, options: &WriterOptions, context: &mut Context| {
                     validate(doc, context)?;
-                    bbcode::write(dialect, doc, options, context).map(Into::into)
+                    bbcode::write(dialect, doc, options, context)
+                        .map(weavon_core::shared::text_owned)
+                        .map_err(Into::into)
                 },
             ))));
         }
@@ -48,11 +58,11 @@ pub fn writer(format: &str) -> Option<Writer> {
     Some(Writer::Text(Arc::new(TemplateWriter(
         move |doc: &Pandoc, options: &WriterOptions, context: &mut Context| {
             validate(doc, context)?;
-            let output = render(doc, options, context)?;
+            let output = render(doc, options, context).map_err(weavon_core::Error::from)?;
             if output.len() as u64 > context.limits.max_input_size {
                 return Err(output_limit_error());
             }
-            Ok(output.into())
+            Ok(weavon_core::shared::text_owned(output))
         },
     ))))
 }
@@ -183,7 +193,11 @@ fn render_template_with(
 
 fn default_template(format: &str, depth: usize) -> Result<Template> {
     let source = weavon_data::default_template(format).ok_or_else(|| {
-        Error::Template(weavon_data::concat3("No template is available for ", &*format, ".").into())
+        Error::Template(weavon_core::shared::text_owned(weavon_data::concat3(
+            "No template is available for ",
+            &*format,
+            ".",
+        )))
     })?;
     Template::compile(format, source, depth, &mut |name: &str| {
         weavon_data::data_file(&weavon_data::concat2("templates/", name))
@@ -219,13 +233,49 @@ fn rows(table: &weavon_ast::Table) -> Vec<(bool, &weavon_ast::Row)> {
 #[cold]
 #[inline(never)]
 pub(crate) fn app_err(msg: &str) -> weavon_core::Error {
-    weavon_core::Error::App(msg.into())
+    weavon_core::Error::App(weavon_core::shared::text_from(msg))
 }
 
 #[cold]
 #[inline(never)]
 pub(crate) fn app_err_fmt(args: std::fmt::Arguments<'_>) -> weavon_core::Error {
     weavon_core::Error::App(args.to_string().into())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct BoxError(pub(crate) Box<weavon_core::Error>);
+
+impl std::fmt::Display for BoxError {
+    #[cold]
+    #[inline(never)]
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+pub(crate) type CrateResult<T> = std::result::Result<T, BoxError>;
+
+impl std::ops::Deref for BoxError {
+    type Target = weavon_core::Error;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl From<weavon_core::Error> for BoxError {
+    #[cold]
+    #[inline(never)]
+    fn from(err: weavon_core::Error) -> Self {
+        Self(Box::new(err))
+    }
+}
+
+impl From<BoxError> for weavon_core::Error {
+    #[cold]
+    #[inline(never)]
+    fn from(err: BoxError) -> Self {
+        *err.0
+    }
 }
 
 #[cfg(test)]

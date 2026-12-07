@@ -1,8 +1,9 @@
 use weavon_ast::SortCold as _;
 
+use crate::CrateResult as Result;
 use weavon_ast::{Attr, Block, Caption, Format, Inline, ListAttributes, MetaValue};
+use weavon_core::Extension;
 use weavon_core::shared::auto_identifier;
-use weavon_core::{Extension, Result};
 
 use super::Parser;
 use super::directives::{Affiliated, attributes, block_parameters, directive, words};
@@ -118,7 +119,7 @@ fn dynamic_block(line: &str) -> Option<(&str, &str)> {
     if !rest.get(..8)?.eq_ignore_ascii_case("#+begin:") {
         return None;
     }
-    let rest = rest[8..].trim();
+    let rest = weavon_core::shared::str_from(rest, 8).trim();
     let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
     (!name.is_empty()).then(|| (name, args.trim()))
 }
@@ -132,7 +133,8 @@ pub(super) fn latex_name(text: &str) -> Option<&str> {
         .bytes()
         .take_while(|byte| byte.is_ascii_alphanumeric() || b"*-_".contains(byte))
         .count();
-    (len > 0 && text.as_bytes().get(len) == Some(&b'}')).then(|| &text[..len])
+    (len > 0 && text.as_bytes().get(len) == Some(&b'}'))
+        .then(|| weavon_core::shared::str_to(text, len))
 }
 
 fn planning_entries(mut line: &str) -> Vec<(&str, &str)> {
@@ -157,7 +159,7 @@ fn planning_entries(mut line: &str) -> Vec<(&str, &str)> {
             break;
         }
         entries.push((key, &rest[..=end]));
-        line = &rest[end + 1..];
+        line = weavon_core::shared::str_from(rest, end + 1);
     }
     entries.sort_cold_by_key(|(key, _)| *key);
     entries
@@ -193,7 +195,7 @@ impl Boundaries {
                 .iter()
                 .position(|&b| b != b' ' && b != b'\t')
                 .unwrap_or(bytes.len());
-            let trimmed = line[start..].trim();
+            let trimmed = weavon_core::shared::str_from(line, start).trim();
             if trimmed.is_empty() {
                 continue;
             }
@@ -224,7 +226,7 @@ impl Boundaries {
             // A LaTeX block ends with a line whose `\\end{NAME}` has no text after it.
             if trimmed.ends_with('}')
                 && let Some(offset) = trimmed.rfind("\\end{")
-                && let Some(env) = latex_name(&trimmed[offset + 5..])
+                && let Some(env) = latex_name(weavon_core::shared::str_from(trimmed, offset + 5))
                 && offset + 5 + env.len() + 1 == trimmed.len()
             {
                 if let Some((_, existing)) = latex_ends.iter_mut().find(|(k, _)| *k == env) {
@@ -389,7 +391,7 @@ impl Parser<'_> {
                     .is_some_and(|name| name.eq_ignore_ascii_case("properties"))
                     && let Some(end) = boundaries.drawers[index]
                 {
-                    attr = heading_properties(&lines[index + 1..end]);
+                    attr = heading_properties(lines.get(index + 1..end).unwrap_or_default());
                     index = end + 1;
                 }
                 output.push(self.header(level, text, &tags, attr, depth)?);
@@ -413,7 +415,7 @@ impl Parser<'_> {
                 let end = boundaries.note_end(lines, index + 1);
                 index += 1;
                 while index < end {
-                    if let Some((key, value)) = directive(lines[index])
+                    if let Some((key, value)) = directive(lines.get(index).copied().unwrap_or(""))
                         && super::directives::document_directive(key)
                     {
                         self.keyword(lines[index], key, value, depth, index + 1)?;
@@ -428,11 +430,21 @@ impl Parser<'_> {
                 index += 1;
             }
             let Some(&line) = lines.get(index) else {
-                output.extend(lines[start..index].iter().map(|line| raw_org(line)));
+                output.extend(
+                    lines
+                        .get(start..index)
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|line| raw_org(line)),
+                );
                 break;
             };
-            if let Some(count) = grid_table_len(&lines[index..]) {
-                output.push(self.grid_table(&lines[index..index + count], &affiliated, depth)?);
+            if let Some(count) = grid_table_len(lines.get(index..).unwrap_or_default()) {
+                output.push(self.grid_table(
+                    lines.get(index..index + count).unwrap_or_default(),
+                    &affiliated,
+                    depth,
+                )?);
                 index += count;
                 continue;
             }
@@ -444,14 +456,23 @@ impl Parser<'_> {
                 {
                     index += 1;
                 }
-                output.push(self.table(&lines[first..index], &affiliated, depth)?);
+                output.push(self.table(
+                    lines.get(first..index).unwrap_or_default(),
+                    &affiliated,
+                    depth,
+                )?);
                 continue;
             }
             if let Some((name, args)) = block_mark(line, "#+begin_")
                 && let Some(end) = boundaries.block_end(index)
             {
-                let parsed =
-                    self.greater(name, args, &lines[index + 1..end], &affiliated, depth)?;
+                let parsed = self.greater(
+                    name,
+                    args,
+                    lines.get(index + 1..end).unwrap_or_default(),
+                    &affiliated,
+                    depth,
+                )?;
                 index = end + 1;
                 output.extend(parsed);
                 if name.eq_ignore_ascii_case("src")
@@ -467,7 +488,9 @@ impl Parser<'_> {
                         attr.as_ref().and_then(|attr| attr.get("exports")),
                         Some("results" | "both")
                     ) {
-                        output.extend(self.blocks(&lines[start..finish], depth + 1)?);
+                        output.extend(
+                            self.blocks(lines.get(start..finish).unwrap_or_default(), depth + 1)?,
+                        );
                     }
                     index = finish;
                 }
@@ -476,8 +499,8 @@ impl Parser<'_> {
             if let Some((name, args)) = dynamic_block(line)
                 && let Some(end) = lookup_pos(&boundaries.dynamic, index)
             {
-                let body = self.blocks(&lines[index + 1..end], depth + 1)?;
-                let mut attr = Attr::new("", vec![name.into()], vec![]);
+                let body = self.blocks(lines.get(index + 1..end).unwrap_or_default(), depth + 1)?;
+                let mut attr = Attr::new("", vec![weavon_core::shared::text_from(name)], vec![]);
                 attr.attributes.extend(block_parameters(args));
                 output.push(Block::div(attr, body));
                 index = end + 1;
@@ -520,7 +543,7 @@ impl Parser<'_> {
                     .any(|item| item.eq_ignore_ascii_case(&name));
                 if name == "PROPERTIES" {
                     let properties = if leading == Some(index) {
-                        &lines[index + 1..end]
+                        lines.get(index + 1..end).unwrap_or_default()
                     } else {
                         &[]
                     };
@@ -528,16 +551,24 @@ impl Parser<'_> {
                         if let Some((key, value)) = property(line) {
                             self.meta.insert(
                                 key.to_ascii_lowercase(),
-                                MetaValue::MetaString(value.into()),
+                                MetaValue::MetaString(weavon_core::shared::text_from(value)),
                             );
                         }
                     }
                 } else if settings == "t"
                     || (settings.starts_with('(') && (settings.starts_with("(not ") != has_name))
                 {
-                    let contents = self.blocks(&lines[index + 1..end], depth + 1)?;
+                    let contents =
+                        self.blocks(lines.get(index + 1..end).unwrap_or_default(), depth + 1)?;
                     output.push(Block::div(
-                        Attr::new("", vec![name.into(), "drawer".into()], vec![]),
+                        Attr::new(
+                            "",
+                            vec![
+                                weavon_core::shared::text_owned(name),
+                                weavon_core::shared::text_from("drawer"),
+                            ],
+                            vec![],
+                        ),
                         contents,
                     ));
                 }
@@ -551,7 +582,10 @@ impl Parser<'_> {
                     text.push('\n');
                     index += 1;
                 }
-                output.push(Block::code_block(Attr::default(), text.into()));
+                output.push(Block::code_block(
+                    Attr::default(),
+                    weavon_core::shared::text_owned(text),
+                ));
                 continue;
             }
             if rule(line) {
@@ -573,14 +607,14 @@ impl Parser<'_> {
                     let text = lines[index..=end].join("\n");
                     output.push(Block::raw_block(
                         Format::new("latex"),
-                        format!("{text}\n").into(),
+                        weavon_core::shared::text_owned(weavon_data::concat2(&text, "\n")),
                     ));
                 }
                 index = end + 1;
                 continue;
             }
             index = self.paragraph_end(lines, boundaries, index);
-            let paragraph = lines[start..index].join("\n");
+            let paragraph = lines.get(start..index).unwrap_or_default().join("\n");
             let inlines = self.inlines(&paragraph, depth + 1)?;
             if !inlines.is_empty() {
                 output.push(if final_plain && index == lines.len() {
@@ -632,8 +666,11 @@ impl Parser<'_> {
         let verbatim = self.setting("tex", "t") == "verbatim";
         // A LaTeX math environment is inline text: the paragraph goes on after it.
         let inline_end = |index: usize| {
-            lookup_pos(&boundaries.latex, index)
-                .filter(|_| !verbatim && latex_env(lines[index]).is_some_and(math_environment))
+            lookup_pos(&boundaries.latex, index).filter(|_| {
+                !verbatim
+                    && latex_env(lines.get(index).copied().unwrap_or(""))
+                        .is_some_and(math_environment)
+            })
         };
         let mut index = inline_end(start).unwrap_or(start) + 1;
         while let Some(line) = lines.get(index) {
@@ -743,7 +780,10 @@ impl Parser<'_> {
             let base = auto_identifier(&text, self.options.extensions);
             if base.is_empty() {
                 self.empty_headings += 1;
-                attr.id = self.ids.unique(&format!("section-{}", self.empty_headings));
+                attr.id = self.ids.unique(&weavon_data::prefix_u64(
+                    "section-",
+                    (self.empty_headings) as u64,
+                ));
             } else {
                 attr.id = self.ids.unique(&base);
             }
@@ -755,10 +795,13 @@ impl Parser<'_> {
             content.push(Inline::span(
                 Attr::new(
                     "",
-                    vec![if done { "done" } else { "todo" }.into(), word.into()],
+                    vec![
+                        weavon_core::shared::text_from(if done { "done" } else { "todo" }),
+                        weavon_core::shared::text_from(word),
+                    ],
                     vec![],
                 ),
-                vec![Inline::Str(word.into())],
+                vec![Inline::Str(weavon_core::shared::text_from(word))],
             ));
             if !text.is_empty() {
                 content.push(Inline::Space);
@@ -769,15 +812,20 @@ impl Parser<'_> {
             content.push(Inline::Space);
             for (i, tag) in tags.iter().enumerate() {
                 if i > 0 {
-                    content.push(Inline::Str("\u{a0}".into()));
+                    content.push(Inline::Str(weavon_core::shared::text_from("\u{a0}")));
                 }
                 content.push(Inline::span(
                     Attr::new(
                         "",
-                        vec!["tag".into()],
-                        vec![("tag-name".into(), (*tag).into())],
+                        vec![weavon_core::shared::text_from("tag")],
+                        vec![(
+                            weavon_core::shared::text_from("tag-name"),
+                            weavon_core::shared::text_from(tag),
+                        )],
                     ),
-                    vec![Inline::SmallCaps(vec![Inline::Str((*tag).into())])],
+                    vec![Inline::SmallCaps(vec![Inline::Str(
+                        weavon_core::shared::text_from(tag),
+                    )])],
                 ));
             }
         }
@@ -843,7 +891,7 @@ impl Parser<'_> {
                 };
                 Block::raw_block(
                     Format::new(format),
-                    weavon_ast::Text::from(block_text(lines, false, false)),
+                    weavon_core::shared::text_owned(block_text(lines, false, false)),
                 )
             }
             "src" | "example" => {
@@ -853,21 +901,25 @@ impl Parser<'_> {
                     return Ok(vec![]);
                 }
                 if attr.id.is_empty() {
-                    attr.id = affiliated.id.into();
+                    attr.id = weavon_core::shared::text_from(affiliated.id);
                 }
                 let code = Block::code_block(
                     attr,
-                    weavon_ast::Text::from(block_text(lines, preserve, true)),
+                    weavon_core::shared::text_owned(block_text(lines, preserve, true)),
                 );
                 if affiliated.caption.is_empty() {
                     code
                 } else {
                     let title = Block::div(
-                        Attr::new("", vec!["caption".into()], vec![]),
+                        Attr::new("", vec![weavon_core::shared::text_from("caption")], vec![]),
                         self.caption(affiliated, depth)?.long,
                     );
                     Block::div(
-                        Attr::new("", vec!["captioned-content".into()], vec![]),
+                        Attr::new(
+                            "",
+                            vec![weavon_core::shared::text_from("captioned-content")],
+                            vec![],
+                        ),
                         vec![title, code],
                     )
                 }
@@ -884,7 +936,9 @@ impl Parser<'_> {
                             Some(Inline::Str(str)) => str.insert_str(0, &"\u{a0}".repeat(indent)),
                             _ => inlines.insert(
                                 0,
-                                Inline::Str(weavon_ast::Text::from("\u{a0}".repeat(indent))),
+                                Inline::Str(weavon_core::shared::text_owned(
+                                    "\u{a0}".repeat(indent),
+                                )),
                             ),
                         }
                     }
@@ -908,17 +962,22 @@ impl Parser<'_> {
                     kind.as_str(),
                     "note" | "tip" | "important" | "caution" | "warning"
                 ) {
-                    let title = format!("{}{}", kind[..1].to_ascii_uppercase(), &kind[1..]);
+                    let title = weavon_data::concat2(
+                        &(weavon_core::shared::str_to(&kind, 1).to_ascii_uppercase()),
+                        weavon_core::shared::str_from(&kind, 1),
+                    );
                     body.insert(
                         0,
                         Block::div(
-                            Attr::new("", vec!["title".into()], vec![]),
-                            vec![Block::Para(vec![Inline::Str(title.into())])],
+                            Attr::new("", vec![weavon_core::shared::text_from("title")], vec![]),
+                            vec![Block::Para(vec![Inline::Str(
+                                weavon_core::shared::text_owned(title),
+                            )])],
                         ),
                     );
-                    attr.classes.push(kind.into());
+                    attr.classes.push(weavon_core::shared::text_owned(kind));
                 } else {
-                    attr.classes.push(name.into());
+                    attr.classes.push(weavon_core::shared::text_from(name));
                     attr.attributes.extend(block_parameters(args));
                 }
                 Block::div(attr, body)
@@ -934,15 +993,22 @@ fn planning_block(entries: Vec<(&str, &str)>) -> Block {
         if !content.is_empty() {
             content.push(Inline::Space);
         }
-        content.push(Inline::Strong(vec![Inline::Str(key.into())]));
+        content.push(Inline::Strong(vec![Inline::Str(
+            weavon_core::shared::text_from(key),
+        )]));
         content.push(Inline::Space);
-        content.push(Inline::Emph(vec![Inline::Str(timestamp.into())]));
+        content.push(Inline::Emph(vec![Inline::Str(
+            weavon_core::shared::text_from(timestamp),
+        )]));
     }
     Block::Plain(content)
 }
 
 fn raw_org(line: &str) -> Block {
-    Block::raw_block(Format::new("org"), line.trim_start().into())
+    Block::raw_block(
+        Format::new("org"),
+        weavon_core::shared::text_from(line.trim_start()),
+    )
 }
 
 /// Returns the lines of the results of a source block: the element after a
@@ -953,15 +1019,19 @@ fn result_range(
     index: usize,
     fancy: bool,
 ) -> Option<(usize, usize)> {
-    let offset = lines[index..]
+    let offset = lines
+        .get(index..)
+        .unwrap_or_default()
         .iter()
         .position(|line| !line.trim().is_empty())?;
     let mark = index + offset;
-    if results_marker(lines[mark]) {
+    if results_marker(lines.get(mark).copied().unwrap_or("")) {
         return Some((mark + 1, result_end(lines, boundaries, mark + 1, fancy)));
     }
-    let keywords = affiliated_lines(&lines[mark..]);
-    lines[mark..mark + keywords]
+    let keywords = affiliated_lines(lines.get(mark..).unwrap_or_default());
+    lines
+        .get(mark..mark + keywords)
+        .unwrap_or_default()
         .iter()
         .any(|line| results_marker(line))
         .then(|| (mark, result_end(lines, boundaries, mark, fancy)))
@@ -983,14 +1053,16 @@ fn affiliated_lines(lines: &[&str]) -> usize {
 /// Returns the end of the element that starts at `start`. Affiliated keywords
 /// before an element that does not take them are each an element of their own.
 fn result_end(lines: &[&str], boundaries: &Boundaries, start: usize, fancy: bool) -> usize {
-    let keywords = affiliated_lines(&lines[start..]);
+    let keywords = affiliated_lines(lines.get(start..).unwrap_or_default());
     let element = start + keywords;
     let first = lines.get(element).copied().unwrap_or_default();
-    if let Some(count) = grid_table_len(&lines[element..]) {
+    if let Some(count) = grid_table_len(lines.get(element..).unwrap_or_default()) {
         element + count
     } else if first.trim_start().starts_with('|') {
         element
-            + lines[element..]
+            + lines
+                .get(element..)
+                .unwrap_or_default()
                 .iter()
                 .take_while(|line| line.trim_start().starts_with('|'))
                 .count()
@@ -1000,13 +1072,17 @@ fn result_end(lines: &[&str], boundaries: &Boundaries, start: usize, fancy: bool
         start + 1
     } else if fixed(first).is_some() {
         element
-            + lines[element..]
+            + lines
+                .get(element..)
+                .unwrap_or_default()
                 .iter()
                 .take_while(|line| fixed(line).is_some())
                 .count()
     } else {
         element
-            + lines[element..]
+            + lines
+                .get(element..)
+                .unwrap_or_default()
                 .iter()
                 .take_while(|line| {
                     !line.trim().is_empty()
@@ -1031,19 +1107,24 @@ fn heading_properties(lines: &[&str]) -> Attr {
     for line in lines {
         if let Some((key, value)) = property(line) {
             match key.to_ascii_lowercase().as_str() {
-                "custom_id" => attr.id = value.into(),
+                "custom_id" => attr.id = weavon_core::shared::text_from(value),
                 "id" => id = value,
                 "class" => attr
                     .classes
                     .extend(value.split_whitespace().map(Into::into)),
-                "unnumbered" if value != "nil" => attr.classes.push("unnumbered".into()),
+                "unnumbered" if value != "nil" => attr
+                    .classes
+                    .push(weavon_core::shared::text_from("unnumbered")),
                 "unnumbered" => {}
-                key => attr.attributes.push((key.into(), value.into())),
+                key => attr.attributes.push((
+                    weavon_core::shared::text_from(key),
+                    weavon_core::shared::text_from(value),
+                )),
             }
         }
     }
     if attr.id.is_empty() {
-        attr.id = id.into();
+        attr.id = weavon_core::shared::text_from(id);
     }
     attr
 }
@@ -1062,7 +1143,7 @@ fn block_text(lines: &[&str], preserve: bool, unescape: bool) -> String {
     let mut text = String::new();
     for line in lines {
         let leading = line.len() - line.trim_start_matches([' ', '\t']).len();
-        let line = &line[leading.min(indent)..];
+        let line = weavon_core::shared::str_from(line, leading.min(indent));
         if unescape {
             text.push_str(&code_line(line, false));
         } else {
@@ -1076,7 +1157,10 @@ fn block_text(lines: &[&str], preserve: bool, unescape: bool) -> String {
 /// Adds the classes and attributes for the language of a source block.
 pub(super) fn language(lang: &str, attr: &mut Attr) {
     if let Some(lang) = lang.strip_prefix("jupyter-") {
-        attr.classes.extend([lang.into(), "code".into()]);
+        attr.classes.extend([
+            weavon_core::shared::text_from(lang),
+            weavon_core::shared::text_from("code"),
+        ]);
         return;
     }
     let mapped = match lang {
@@ -1088,9 +1172,12 @@ pub(super) fn language(lang: &str, attr: &mut Attr) {
         "sqlite" => "sql",
         _ => lang,
     };
-    attr.classes.push(mapped.into());
+    attr.classes.push(weavon_core::shared::text_from(mapped));
     if mapped != lang {
-        attr.attributes.push(("org-language".into(), lang.into()));
+        attr.attributes.push((
+            weavon_core::shared::text_from("org-language"),
+            weavon_core::shared::text_from(lang),
+        ));
     }
 }
 
@@ -1122,11 +1209,16 @@ fn code_attributes(kind: &str, args: &str, affiliated: &Affiliated<'_>) -> Optio
         if !start.is_empty() && args.peek().is_some() {
             return None;
         }
-        attr.classes.push("numberLines".into());
+        attr.classes
+            .push(weavon_core::shared::text_from("numberLines"));
         if flag == "+n" {
-            attr.classes.push("continuedSourceBlock".into());
+            attr.classes
+                .push(weavon_core::shared::text_from("continuedSourceBlock"));
         }
-        attr.attributes.push(("startFrom".into(), start.into()));
+        attr.attributes.push((
+            weavon_core::shared::text_from("startFrom"),
+            weavon_core::shared::text_from(start),
+        ));
     }
     if args.peek().is_some_and(|word| !word.starts_with(':')) {
         return None;
@@ -1139,7 +1231,7 @@ fn code_attributes(kind: &str, args: &str, affiliated: &Affiliated<'_>) -> Optio
         }
     }
     if !affiliated.id.is_empty() {
-        attr.id = affiliated.id.into();
+        attr.id = weavon_core::shared::text_from(affiliated.id);
     }
     attr.attributes
         .extend(attributes(&args.collect::<Vec<_>>().join(" ")));

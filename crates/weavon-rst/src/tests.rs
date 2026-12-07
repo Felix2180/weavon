@@ -11,7 +11,7 @@ fn read(input: &str, context: &mut Context) -> weavon_core::Result<Pandoc> {
     options.extensions = FormatSpec::parse("rst")
         .extensions()
         .expect("RST extensions");
-    super::reader::read(&Sources::from_text(input), &options, context)
+    super::reader::read(&Sources::from_text(input), &options, context).map_err(Into::into)
 }
 
 #[test]

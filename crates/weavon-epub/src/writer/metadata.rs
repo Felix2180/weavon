@@ -1,5 +1,3 @@
-use std::fmt::Write as _;
-
 use weavon_archive::xml::{self, XmlElement, XmlLimits, XmlNode, XmlOptions};
 use weavon_ast::{Inline, Meta, MetaValue, sort::SortCold};
 use weavon_core::{
@@ -191,13 +189,15 @@ impl Metadata {
     pub fn append_package_metadata(&mut self, meta: &Meta, cover_id: Option<&str>, modern: bool) {
         let xml = &mut self.xml;
         if let Some(id) = cover_id {
-            let _ = writeln!(xml, "    <meta name=\"cover\" content=\"{id}\" />");
+            weavon_data::push3(xml, "    <meta name=\"cover\" content=\"", id, "\" />\n");
         }
         if modern {
             let modified = iso_time(self.timestamp);
-            let _ = writeln!(
+            weavon_data::push3(
                 xml,
-                "    <meta property=\"dcterms:modified\">{modified}</meta>"
+                "    <meta property=\"dcterms:modified\">",
+                &modified,
+                "</meta>\n",
             );
             for (key, value) in [
                 ("accessMode", "textual"),
@@ -208,22 +208,43 @@ impl Metadata {
                 ("accessibilityFeature", "tableOfContents"),
                 ("accessibilityHazard", "none"),
             ] {
-                let _ = writeln!(xml, "    <meta property=\"schema:{key}\">{value}</meta>");
+                weavon_data::push_slices(
+                    xml,
+                    &[
+                        "    <meta property=\"schema:",
+                        key,
+                        "\">",
+                        value,
+                        "</meta>\n",
+                    ],
+                );
             }
             if let Some(collection) = meta.get("belongs-to-collection") {
                 for (index, value) in values(collection).enumerate() {
-                    let id = format!("epub-collection-{}", index + 1);
-                    let _ = writeln!(
+                    let id = weavon_data::prefix_u64("epub-collection-", (index + 1) as u64);
+                    weavon_data::push_slices(
                         xml,
-                        "    <meta property=\"belongs-to-collection\" id=\"{id}\">{}</meta>",
-                        escape(&stringify_meta(plain_value(value)))
+                        &[
+                            "    <meta property=\"belongs-to-collection\" id=\"",
+                            &id,
+                            "\">",
+                            &escape(&stringify_meta(plain_value(value))),
+                            "</meta>\n",
+                        ],
                     );
                     for key in ["collection-type", "group-position"] {
                         if let Some(value) = field(value, key).or_else(|| text(meta, key)) {
-                            let _ = writeln!(
+                            weavon_data::push_slices(
                                 xml,
-                                "    <meta refines=\"#{id}\" property=\"{key}\">{}</meta>",
-                                escape(&value)
+                                &[
+                                    "    <meta refines=\"#",
+                                    &id,
+                                    "\" property=\"",
+                                    key,
+                                    "\">",
+                                    &escape(&value),
+                                    "</meta>\n",
+                                ],
                             );
                         }
                     }
@@ -231,11 +252,15 @@ impl Metadata {
             }
             if let Some(MetaValue::MetaMap(settings)) = meta.get("ibooks") {
                 for (key, value) in settings {
-                    let _ = writeln!(
+                    weavon_data::push_slices(
                         xml,
-                        "    <meta property=\"ibooks:{}\">{}</meta>",
-                        escape(key),
-                        escape(&stringify_meta(value))
+                        &[
+                            "    <meta property=\"ibooks:",
+                            &escape(key),
+                            "\">",
+                            &escape(&stringify_meta(value)),
+                            "</meta>\n",
+                        ],
                     );
                 }
             }
@@ -384,7 +409,7 @@ fn write_entries_dyn(
         dc(
             xml,
             key,
-            &format!("{id}-{}", index + 1),
+            &weavon_data::concat3(id, "-", &weavon_data::usize_str(index + 1)),
             &entry.text,
             &entry.fields,
             modern,
@@ -400,9 +425,9 @@ fn dc(
     fields: &[(&str, String)],
     modern: bool,
 ) {
-    let _ = write!(output, "    <dc:{key}");
+    weavon_data::push2(output, "    <dc:", key);
     if !id.is_empty() {
-        let _ = write!(output, " id=\"{id}\"");
+        weavon_data::push3(output, " id=\"", id, "\"");
     }
     if !modern {
         for (field, value) in fields.iter().filter(|(_, value)| !value.is_empty()) {
@@ -412,11 +437,11 @@ fn dc(
                 field
             };
             if field != "title-type" {
-                let _ = write!(output, " opf:{field}=\"{}\"", escape(value));
+                weavon_data::push_slices(output, &[" opf:", field, "=\"", &escape(value), "\""]);
             }
         }
     }
-    let _ = writeln!(output, ">{}</dc:{key}>", escape(value));
+    weavon_data::push_slices(output, &[">", &escape(value), "</dc:", key, ">\n"]);
     if modern {
         for (field, value) in fields.iter().filter(|(_, value)| !value.is_empty()) {
             let (value, scheme) = match (*field, value.as_str()) {
@@ -430,10 +455,19 @@ fn dc(
                 },
                 (_, text) => (text, ""),
             };
-            let _ = writeln!(
+            weavon_data::push_slices(
                 output,
-                "    <meta refines=\"#{id}\" property=\"{field}\"{scheme}>{}</meta>",
-                escape(value)
+                &[
+                    "    <meta refines=\"#",
+                    id,
+                    "\" property=\"",
+                    field,
+                    "\"",
+                    scheme,
+                    ">",
+                    &escape(value),
+                    "</meta>\n",
+                ],
             );
         }
     }
@@ -445,15 +479,15 @@ fn extra_metadata(options: &WriterOptions, context: &Context) -> Result<Vec<XmlE
         return Ok(entries);
     };
     if text.len() as u64 > context.limits.max_input_size {
-        return Err(Error::App(
-            "The EPUB metadata exceeds the input size limit.".into(),
-        ));
+        return Err(Error::App(weavon_core::shared::text_from(
+            "The EPUB metadata exceeds the input size limit.",
+        )));
     }
     let mut limits = XmlLimits::from_limits(&context.limits);
     limits.max_depth = limits.max_depth.min(crate::tree::STACK_DEPTH);
     let fragment =
         xml::parse_fragment(text, &limits, XmlOptions::default()).map_err(|err| Error::Xml {
-            file: "'epub metadata'".into(),
+            file: weavon_core::shared::text_from("'epub metadata'"),
             message: err.format_pandoc(),
         })?;
     for node in fragment.nodes {
@@ -503,7 +537,11 @@ fn stable_uuid(seconds: i64, meta: &Meta) -> String {
     let digest = weavon_archive::media::sha1_hex(payload.as_bytes());
     let mut bytes = [0u8; 16];
     for (index, out) in bytes.iter_mut().enumerate() {
-        *out = u8::from_str_radix(&digest[index * 2..index * 2 + 2], 16).unwrap_or(0);
+        *out = u8::from_str_radix(
+            weavon_core::shared::str_range(&digest, index * 2, index * 2 + 2),
+            16,
+        )
+        .unwrap_or(0);
     }
     uuid_text(bytes, 0x50)
 }
@@ -518,18 +556,13 @@ fn uuid_text(mut bytes: [u8; 16], version: u8) -> String {
         if matches!(index, 4 | 6 | 8 | 10) {
             id.push('-');
         }
-        let _ = write!(id, "{byte:02x}");
+        weavon_data::push_hex(&mut id, u64::from(*byte), 2, false);
     }
     id
 }
 
 fn iso_time(unix_seconds: i64) -> String {
     let (year, month, day) = civil_date(unix_seconds.div_euclid(86_400));
-    let seconds = unix_seconds.rem_euclid(86_400);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        seconds / 3600,
-        seconds / 60 % 60,
-        seconds % 60
-    )
+    let seconds = unix_seconds.rem_euclid(86_400) as u64;
+    weavon_data::iso_datetime(year, month, day, seconds)
 }

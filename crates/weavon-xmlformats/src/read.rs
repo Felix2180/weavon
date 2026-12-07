@@ -9,99 +9,117 @@ use inlines::{is_inline_element, jats_nested_block};
 
 use weavon_ast::SortCold as _;
 
+use crate::CrateResult as Result;
 use weavon_archive::{
     mathml::mathml_to_tex,
     xml::{self, XmlElement as Element, XmlError, XmlLimits, XmlNode as Node, XmlOptions},
 };
 use weavon_ast::*;
-use weavon_core::{Context, ReaderOptions, Result, Sources, TextReader};
+use weavon_core::{Context, ReaderOptions, Sources, TextReader};
 
 use crate::{Dialect, entities::docbook_entity, limit_error, xml_error};
 
 pub(crate) struct XmlReader(pub(crate) Dialect);
 
 impl TextReader for XmlReader {
-    fn read(&self, sources: &Sources, _: &ReaderOptions, context: &mut Context) -> Result<Pandoc> {
-        let max_input = usize::try_from(context.limits.max_input_size).unwrap_or(usize::MAX);
-        let size = sources
-            .0
-            .iter()
-            .enumerate()
-            .try_fold(0usize, |size, (index, source)| {
-                size.checked_add(source.text.len())?
-                    .checked_add(usize::from(index > 0))
-            });
-        if size.is_none_or(|size| size > max_input) {
-            return Err(limit_error("XML input size", max_input));
+    fn read(
+        &self,
+        sources: &Sources,
+        options: &ReaderOptions,
+        context: &mut Context,
+    ) -> weavon_core::Result<Pandoc> {
+        read_xml_inner(self.0, sources, options, context).map_err(Into::into)
+    }
+}
+
+fn read_xml_inner(
+    dialect: Dialect,
+    sources: &Sources,
+    _: &ReaderOptions,
+    context: &mut Context,
+) -> Result<Pandoc> {
+    let max_input = usize::try_from(context.limits.max_input_size).unwrap_or(usize::MAX);
+    let size = sources
+        .0
+        .iter()
+        .enumerate()
+        .try_fold(0usize, |size, (index, source)| {
+            size.checked_add(source.text.len())?
+                .checked_add(usize::from(index > 0))
+        });
+    if size.is_none_or(|size| size > max_input) {
+        return Err(crate::BoxError::from(limit_error(
+            "XML input size",
+            max_input,
+        )));
+    }
+    let mut input = String::with_capacity(size.unwrap_or_default());
+    for (index, source) in sources.0.iter().enumerate() {
+        if index > 0 {
+            input.push('\n');
         }
-        let mut input = String::with_capacity(size.unwrap_or_default());
-        for (index, source) in sources.0.iter().enumerate() {
-            if index > 0 {
-                input.push('\n');
-            }
-            input.push_str(&source.text);
-        }
-        let input = input.strip_prefix('\u{feff}').unwrap_or(&input);
-        let limits = XmlLimits::from_limits(&context.limits);
-        let mut raw_table_widths: Vec<(usize, f64)> = Vec::new();
-        let nodes = if self.0 == Dialect::Fb2 {
-            vec![Node::Element(
-                xml::parse(input, &limits, XmlOptions::default())
-                    .map_err(|error| fb2_xml_error(error, input))?
-                    .root,
-            )]
+        input.push_str(&source.text);
+    }
+    let input = input.strip_prefix('\u{feff}').unwrap_or(&input);
+    let limits = XmlLimits::from_limits(&context.limits);
+    let mut raw_table_widths: Vec<(usize, f64)> = Vec::new();
+    let nodes = if dialect == Dialect::Fb2 {
+        vec![Node::Element(
+            xml::parse(input, &limits, XmlOptions::default())
+                .map_err(|error| fb2_xml_error(error, input))?
+                .root,
+        )]
+    } else {
+        let options = XmlOptions {
+            html_entities: dialect.docbook(),
+            extra_entities: dialect.docbook().then_some(docbook_entity),
+        };
+        if dialect.docbook() {
+            xml::parse_fragment_with_pi(input, &limits, options, |parent, target, content| {
+                if let Some(parent) = parent
+                    && target == "dbfo"
+                    && !raw_table_widths.iter().any(|&(k, _)| k == parent)
+                    && let Some(width) = docbook::parse_table_width(content)
+                {
+                    raw_table_widths.push((parent, width));
+                }
+            })
+            .map_err(xml_error)?
+            .nodes
         } else {
-            let options = XmlOptions {
-                html_entities: self.0.docbook(),
-                extra_entities: self.0.docbook().then_some(docbook_entity),
-            };
-            if self.0.docbook() {
-                xml::parse_fragment_with_pi(input, &limits, options, |parent, target, content| {
-                    if let Some(parent) = parent
-                        && target == "dbfo"
-                        && !raw_table_widths.iter().any(|&(k, _)| k == parent)
-                        && let Some(width) = docbook::parse_table_width(content)
-                    {
-                        raw_table_widths.push((parent, width));
-                    }
-                })
+            xml::parse_fragment(input, &limits, options)
                 .map_err(xml_error)?
                 .nodes
-            } else {
-                xml::parse_fragment(input, &limits, options)
-                    .map_err(xml_error)?
-                    .nodes
-            }
-        };
-        let mut state = Read {
-            dialect: self.0,
-            ids: Vec::new(),
-            active: Vec::new(),
-            quote_depth: 0,
-            section_base: 0,
-            call_depth: 0,
-            work_left: limits.max_nodes,
-            work_limit: limits.max_nodes,
-            literal_layout: false,
-            expansions_left: limits.max_dom_bytes,
-            note_costs: Vec::new(),
-            table_cells_left: context.limits.max_table_cells,
-            table_widths: Vec::new(),
-            reference_labels: Vec::new(),
-            depth: limits.max_depth,
-            context,
-            meta: Meta::default(),
-        };
-        state.index(&nodes, &raw_table_widths);
-        let blocks = state.blocks(&nodes, 1, 0)?;
-        if self.0 == Dialect::Fb2 {
-            state.media(&nodes)?;
         }
-        Ok(Pandoc {
-            blocks,
-            meta: state.meta,
-        })
+    };
+    let mut state = Read {
+        dialect,
+        ids: Vec::new(),
+        active: Vec::new(),
+        quote_depth: 0,
+        section_base: 0,
+        call_depth: 0,
+        work_left: limits.max_nodes,
+        work_limit: limits.max_nodes,
+        literal_layout: false,
+        expansions_left: limits.max_dom_bytes,
+        note_costs: Vec::new(),
+        table_cells_left: context.limits.max_table_cells,
+        table_widths: Vec::new(),
+        reference_labels: Vec::new(),
+        depth: limits.max_depth,
+        context,
+        meta: Meta::default(),
+    };
+    state.index(&nodes, &raw_table_widths);
+    let blocks = state.blocks(&nodes, 1, 0)?;
+    if dialect == Dialect::Fb2 {
+        state.media(&nodes)?;
     }
+    Ok(Pandoc {
+        blocks,
+        meta: state.meta,
+    })
 }
 
 pub(crate) struct Read<'a, 'c> {
@@ -146,7 +164,7 @@ fn fb2_xml_error(error: XmlError, input: &str) -> weavon_core::Error {
     };
     let mut error = xml_error(error);
     if let (Some(legacy), weavon_core::Error::Xml { message, .. }) = (legacy, &mut error) {
-        *message = legacy.into();
+        *message = weavon_core::shared::text_from(legacy);
     }
     error
 }
@@ -197,22 +215,28 @@ pub(crate) fn id(el: &Element) -> Attr {
 }
 
 pub(crate) fn class(name: &str) -> Attr {
-    Attr::new("", vec![name.into()], Vec::new())
+    Attr::new("", vec![weavon_core::shared::text_from(name)], Vec::new())
 }
 
 fn heading_attr(el: &Element, docbook: bool) -> Attr {
     let mut result = id(el);
     if docbook {
         if let Some(role) = el.attr_local("role") {
-            result.attributes.push(("role".into(), role.into()));
+            result.attributes.push((
+                weavon_core::shared::text_from("role"),
+                weavon_core::shared::text_from(role),
+            ));
         }
         if name(el) == "simplesect" {
-            result.classes.push("unnumbered".into());
+            result
+                .classes
+                .push(weavon_core::shared::text_from("unnumbered"));
         }
         if let Some(abbrev) = el.child_local("titleabbrev") {
-            result
-                .attributes
-                .push(("titleabbrev".into(), abbrev.all_text().trim().into()));
+            result.attributes.push((
+                weavon_core::shared::text_from("titleabbrev"),
+                weavon_core::shared::text_from(abbrev.all_text().trim()),
+            ));
         }
     }
     result
@@ -259,7 +283,7 @@ fn text(items: &mut Vec<Inline>, mut value: &str, soft: bool) {
             .unwrap_or(value.len());
         let (run, rest) = value.split_at(end);
         let item = if !whitespace {
-            Inline::Str(run.into())
+            Inline::Str(weavon_core::shared::text_from(run))
         } else if soft && run.contains(['\n', '\r']) {
             Inline::SoftBreak
         } else {
@@ -290,33 +314,7 @@ fn style(value: &str) -> ListNumberStyle {
 }
 
 fn docbook_code(tag: &str) -> bool {
-    matches!(
-        tag,
-        "literal"
-            | "code"
-            | "filename"
-            | "command"
-            | "option"
-            | "varname"
-            | "constant"
-            | "function"
-            | "parameter"
-            | "envar"
-            | "computeroutput"
-            | "userinput"
-            | "classname"
-            | "methodname"
-            | "type"
-            | "systemitem"
-            | "prompt"
-            | "email"
-            | "returnvalue"
-            | "structname"
-            | "structfield"
-            | "symbol"
-            | "errorcode"
-            | "property"
-    )
+    weavon_data::cold::contains_line(weavon_data::cold::XMLF_DOCBOOK_CODE, tag)
 }
 
 impl<'a> Read<'a, '_> {
@@ -358,7 +356,10 @@ impl<'a> Read<'a, '_> {
 
     fn check(&mut self, depth: usize) -> Result<()> {
         if depth > self.depth {
-            return Err(limit_error("XML conversion depth", self.depth));
+            return Err(crate::BoxError::from(limit_error(
+                "XML conversion depth",
+                self.depth,
+            )));
         }
         self.work_left = self
             .work_left

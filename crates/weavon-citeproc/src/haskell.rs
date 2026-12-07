@@ -36,8 +36,8 @@ pub fn read_int(text: &str) -> Option<i64> {
         None => (false, text),
     };
     let (radix, digits) = match digits.get(..2) {
-        Some("0x" | "0X") => (16, &digits[2..]),
-        Some("0o" | "0O") => (8, &digits[2..]),
+        Some("0x" | "0X") => (16, weavon_core::shared::str_from(digits, 2)),
+        Some("0o" | "0O") => (8, weavon_core::shared::str_from(digits, 2)),
         _ => (10, digits),
     };
     if digits.is_empty() {

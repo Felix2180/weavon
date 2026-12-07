@@ -1,12 +1,13 @@
 mod expand;
 mod table;
 
+use crate::CrateResult as Result;
 use weavon_ast::{
     Attr, Block, Inline, ListAttributes, ListNumberDelim, ListNumberStyle, Meta, MetaValue, Pandoc,
     Target,
 };
 use weavon_core::shared::{IdentifierSet, auto_identifier};
-use weavon_core::{Context, Extension, Extensions, ReaderOptions, Result, Sources};
+use weavon_core::{Context, Extension, Extensions, ReaderOptions, Sources};
 
 use crate::escape::{Action, Line, args, decode, depth, escape, input_size, source_lines, words};
 
@@ -196,7 +197,7 @@ impl Parser {
                 }
                 "SY" => append(&mut para, styled(rest, Font::Bold), true),
                 "OP" => {
-                    let mut content = vec![Inline::Str("[".into())];
+                    let mut content = vec![Inline::Str(weavon_core::shared::text_from("["))];
                     for (i, arg) in args(rest).into_iter().enumerate() {
                         append(
                             &mut content,
@@ -204,7 +205,11 @@ impl Parser {
                             true,
                         );
                     }
-                    append(&mut content, vec![Inline::Str("]".into())], true);
+                    append(
+                        &mut content,
+                        vec![Inline::Str(weavon_core::shared::text_from("]"))],
+                        true,
+                    );
                     append(&mut para, content, true);
                 }
                 "YS" => {}
@@ -428,7 +433,7 @@ fn inline_request(cursor: &mut Cursor<'_>, line: &Line) -> Vec<Inline> {
     }
     let mut out = Vec::new();
     for (i, arg) in args(rest).into_iter().enumerate() {
-        let font = &fonts[i % fonts.len()..][..1];
+        let font = weavon_core::shared::str_to(&fonts[i % fonts.len()..], 1);
         let value = styled(arg.text, Font::Roman);
         if fonts.len() == 1 {
             append(&mut out, value, true);

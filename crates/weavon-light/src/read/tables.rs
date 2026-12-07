@@ -1,5 +1,5 @@
+use crate::CrateResult as Result;
 use weavon_ast::{Alignment, Block, Cell, ColSpec, Row, Table, TableBody};
-use weavon_core::Result;
 
 use super::{State, t2t_comment, textile_alignment_rank};
 use crate::Format;
@@ -40,7 +40,7 @@ impl State<'_> {
             let row_index = rows.len();
             let end = textile_rows.get(row_index).copied().unwrap_or(i + 1);
             if end > i + 1 {
-                multiline = Some(lines[i..end].join("\n"));
+                multiline = Some(lines.get(i..end).unwrap_or_default().join("\n"));
             }
             let Some((text, heading, separator)) =
                 table_row(format, multiline.as_deref().unwrap_or(line))
@@ -179,9 +179,18 @@ fn textile_field(field: &str) -> (bool, Alignment, &str) {
         .strip_prefix('_')
         .map_or((false, field), |rest| (true, rest));
     let (align, value) = match value.as_bytes().first() {
-        Some(b'>') => (Alignment::AlignRight, &value[1..]),
-        Some(b'<') => (Alignment::AlignLeft, &value[1..]),
-        Some(b'=') => (Alignment::AlignCenter, &value[1..]),
+        Some(b'>') => (
+            Alignment::AlignRight,
+            weavon_core::shared::str_from(value, 1),
+        ),
+        Some(b'<') => (
+            Alignment::AlignLeft,
+            weavon_core::shared::str_from(value, 1),
+        ),
+        Some(b'=') => (
+            Alignment::AlignCenter,
+            weavon_core::shared::str_from(value, 1),
+        ),
         _ => (Alignment::AlignDefault, value),
     };
     let mut rest = value;
@@ -190,8 +199,11 @@ fn textile_field(field: &str) -> (bool, Alignment, &str) {
             Some(b'{') => rest.split_once('}').map(|(_, rest)| rest),
             Some(b'(') => rest.split_once(')').map(|(_, rest)| rest),
             Some(b'\\' | b'/') => {
-                let digits = rest[1..].bytes().take_while(u8::is_ascii_digit).count();
-                (digits != 0).then(|| &rest[1 + digits..])
+                let digits = weavon_core::shared::str_from(rest, 1)
+                    .bytes()
+                    .take_while(u8::is_ascii_digit)
+                    .count();
+                (digits != 0).then(|| weavon_core::shared::str_from(rest, 1 + digits))
             }
             _ => None,
         };
@@ -265,7 +277,7 @@ fn table_row(format: Format, line: &str) -> Option<(&str, bool, &'static str)> {
         Format::T2t => {
             let line = line.trim_start_matches(' ');
             let (line, header) = if line.starts_with("|| ") {
-                (&line[2..], true)
+                (weavon_core::shared::str_from(line, 2), true)
             } else {
                 (line.strip_prefix('|')?, false)
             };

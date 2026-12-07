@@ -1,9 +1,10 @@
+use crate::CrateResult as Result;
 use weavon_ast::{Inline, MetaValue, Text};
 use weavon_citeproc::case_transform::add_text_case;
 use weavon_citeproc::csljson::reference_to_meta;
 use weavon_citeproc::reference::{Date, DateParts, Reference, Val, Variable, raw_date_edtf};
 use weavon_citeproc::types::TextCase;
-use weavon_core::{Limits, Result};
+use weavon_core::Limits;
 use weavon_latex_reader::FieldOptions;
 
 use crate::{Fields, Locations, charge, depth_error, names, parse_field, string, syntax};
@@ -77,7 +78,7 @@ impl<'a> Record<'a> {
                             .and_then(|arg| arg.trim_start().strip_prefix('{'))
                             .and_then(|arg| arg.strip_suffix('}'))
                 {
-                    *item = Inline::Str(bibstring(key).into());
+                    *item = Inline::Str(weavon_core::shared::text_from(bibstring(key)));
                 }
             });
         }
@@ -124,7 +125,7 @@ impl<'a> Record<'a> {
                     && b.1.iter().any(|item| matches!(item, Inline::Str(text)
                         if text.split(|c: char| !c.is_alphanumeric()).any(|word| word.starts_with(char::is_lowercase))))
                 {
-                    b.0.classes.push("nocase".into());
+                    b.0.classes.push(weavon_core::shared::text_from("nocase"));
                 }
             });
             protect_spans(&mut parts, true);
@@ -167,7 +168,7 @@ impl<'a> Record<'a> {
         for value in values {
             let text = if localize { bibstring(value) } else { value };
             let next = if text != value {
-                vec![Inline::Str(text.into())]
+                vec![Inline::Str(weavon_core::shared::text_from(text))]
             } else {
                 let Some(parts) = self.parsed_field(text)? else {
                     return Ok(Vec::new());
@@ -179,7 +180,10 @@ impl<'a> Record<'a> {
                     join(&mut out, next, ";");
                     continue;
                 }
-                out.extend([Inline::Str(";".into()), Inline::Space]);
+                out.extend([
+                    Inline::Str(weavon_core::shared::text_from(";")),
+                    Inline::Space,
+                ]);
             }
             out.extend(next);
         }
@@ -243,7 +247,7 @@ fn convert(entry: &syntax::Entry, latex: bool, limits: &Limits) -> Result<MetaVa
                 field
             };
             if let Some(name) = names::bib(value, use_prefix, limits)? {
-                map.insert(target.into(), name);
+                map.insert(weavon_core::shared::text_from(target), name);
             }
         }
     }
@@ -278,7 +282,7 @@ fn convert(entry: &syntax::Entry, latex: bool, limits: &Limits) -> Result<MetaVa
     if let Some(value) = record.get("series") {
         let localized = bibstring(value);
         let parts = if localized != value {
-            vec![Inline::Str(localized.into())]
+            vec![Inline::Str(weavon_core::shared::text_from(localized))]
         } else if kind == "article-journal"
             && let Ok(number) = value.parse::<u64>()
         {
@@ -290,9 +294,12 @@ fn convert(entry: &syntax::Entry, latex: bool, limits: &Limits) -> Result<MetaVa
                 _ => "th",
             };
             vec![
-                Inline::Str(format!("{number}{suffix}").into()),
+                Inline::Str(weavon_core::shared::text_owned(weavon_data::concat2(
+                    &weavon_data::u64_str(number),
+                    suffix,
+                ))),
                 Inline::Space,
-                Inline::Str("series".into()),
+                Inline::Str(weavon_core::shared::text_from("series")),
             ]
         } else {
             record.title(value, true)?
@@ -308,16 +315,17 @@ fn convert(entry: &syntax::Entry, latex: bool, limits: &Limits) -> Result<MetaVa
         string(&mut map, "genre", bibstring(genre));
     }
     if let Some(volume) = record.get("volume") {
-        let volume = record
-            .get("part")
-            .map_or_else(|| volume.to_owned(), |part| format!("{volume}.{part}"));
+        let volume = record.get("part").map_or_else(
+            || volume.to_owned(),
+            |part| weavon_data::concat3(volume, ".", part),
+        );
         insert(&mut map, "volume", record.field(&volume, false)?);
     }
     if let Some(pages) = record.get("pages") {
         let mut parts = record.field(pages, false)?;
         weavon_ast::walk::walk_inlines_mut(&mut parts, |item| {
             if let Inline::Str(text) = item {
-                *text = text.replace('–', "-").into();
+                *text = weavon_core::shared::text_owned(text.replace('–', "-"));
             }
         });
         insert(&mut map, "page", parts);
@@ -390,7 +398,7 @@ fn convert(entry: &syntax::Entry, latex: bool, limits: &Limits) -> Result<MetaVa
             _ => None,
         };
         if let Some(base) = base {
-            string(&mut map, "url", format!("{base}{id}"));
+            string(&mut map, "url", weavon_data::concat2(base, id));
         }
     }
     for key in ["doi", "isbn", "issn", "url", "pmid", "pmcid"] {
@@ -408,7 +416,11 @@ fn convert(entry: &syntax::Entry, latex: bool, limits: &Limits) -> Result<MetaVa
     } else if let Some(year) = record.get("year") {
         string(&mut map, "issued", year);
         if year == "forthcoming" {
-            insert(&mut map, "status", vec![Inline::Str(year.into())]);
+            insert(
+                &mut map,
+                "status",
+                vec![Inline::Str(weavon_core::shared::text_from(year))],
+            );
         }
     }
     for (key, target) in [
@@ -429,7 +441,9 @@ fn convert(entry: &syntax::Entry, latex: bool, limits: &Limits) -> Result<MetaVa
         insert(
             &mut map,
             "status",
-            vec![Inline::Str(bibstring(value).into())],
+            vec![Inline::Str(weavon_core::shared::text_from(bibstring(
+                value,
+            )))],
         );
     }
     Ok(MetaValue::MetaMap(map))
@@ -491,7 +505,7 @@ fn before_colon(title: &[Inline]) -> Vec<Inline> {
             && let Some((left, _)) = s.split_once(':')
         {
             if !left.is_empty() {
-                prefix.push(Inline::Str(left.into()));
+                prefix.push(Inline::Str(weavon_core::shared::text_from(left)));
             }
             return prefix;
         }
@@ -515,8 +529,9 @@ fn protect_spans(parts: &mut [Inline], protect: bool) {
             Inline::Span(b) => {
                 let (attr, _) = &mut **b;
                 if protect && !attr.classes.iter().any(|c| c == "nocase") {
-                    attr.classes.push("bibtex-protected".into());
-                    attr.classes.push("nocase".into());
+                    attr.classes
+                        .push(weavon_core::shared::text_from("bibtex-protected"));
+                    attr.classes.push(weavon_core::shared::text_from("nocase"));
                 } else if !protect && attr.classes.iter().any(|c| c == "bibtex-protected") {
                     attr.classes.pop();
                     attr.classes.pop();
@@ -538,7 +553,10 @@ fn protect_spans(parts: &mut [Inline], protect: bool) {
 
 fn insert(map: &mut Fields, key: &str, value: Vec<Inline>) {
     if !value.is_empty() {
-        map.insert(key.into(), MetaValue::MetaInlines(value));
+        map.insert(
+            weavon_core::shared::text_from(key),
+            MetaValue::MetaInlines(value),
+        );
     }
 }
 
@@ -549,7 +567,7 @@ fn join(out: &mut Vec<Inline>, next: Vec<Inline>, separator: &str) {
     if !out.is_empty() {
         match out.last_mut() {
             Some(Inline::Str(text)) => text.push_str(separator),
-            _ => out.push(Inline::Str(separator.into())),
+            _ => out.push(Inline::Str(weavon_core::shared::text_from(separator))),
         }
         out.push(Inline::Space);
     }
@@ -582,7 +600,7 @@ fn year_month_day(record: &Record<'_>) -> Option<Text> {
     if let Ok(number) = year.parse::<i64>() {
         let mut parts = vec![number];
         if let Some(month) = record.get("month").and_then(|month| {
-            month.parse::<i64>().ok().or_else(|| {
+            weavon_data::parse_i64(month).or_else(|| {
                 MONTHS
                     .iter()
                     .zip(1..)
@@ -590,7 +608,7 @@ fn year_month_day(record: &Record<'_>) -> Option<Text> {
             })
         }) {
             parts.push(month);
-            if let Some(day) = record.get("day").and_then(|day| day.parse::<i64>().ok()) {
+            if let Some(day) = record.get("day").and_then(weavon_data::parse_i64) {
                 parts.push(day);
             }
         }
@@ -623,8 +641,8 @@ fn protect_quotes(text: &str) -> String {
     let mut quoted = Vec::new();
     let mut depth = 0usize;
     let mut offset = 0;
-    while let Some(c) = text[offset..].chars().next() {
-        let rest = &text[offset..];
+    while let Some(c) = weavon_core::shared::str_from(text, offset).chars().next() {
+        let rest = weavon_core::shared::str_from(text, offset);
         if rest.starts_with("\\mkbibquote{") {
             out.push_str("{\\enquote{");
             quoted.push(depth);
@@ -635,8 +653,8 @@ fn protect_quotes(text: &str) -> String {
         out.push(c);
         offset += c.len_utf8();
         match c {
-            '\\' if text[offset..].starts_with(['{', '}', '\\']) => {
-                out.push_str(&text[offset..offset + 1]);
+            '\\' if weavon_core::shared::str_from(text, offset).starts_with(['{', '}', '\\']) => {
+                out.push_str(weavon_core::shared::str_range(text, offset, offset + 1));
                 offset += 1;
             }
             '{' => depth += 1,
@@ -654,84 +672,13 @@ fn protect_quotes(text: &str) -> String {
 }
 
 fn bibstring(key: &str) -> &str {
-    match key {
-        "newseries" => "New series",
-        "oldseries" => "Old series",
-        "inpress" => "in press",
-        "inpreparation" => "in preparation",
-        "phdthesis" => "PhD thesis",
-        "mathesis" => "Master’s thesis",
-        "resreport" => "research report",
-        "techreport" => "technical report",
-        "patreqfr" => "French patent request",
-        "patenteu" => "European patent",
-        "patentus" => "U.S. patent",
-        "patentde" => "German patent",
-        "patentfr" => "French patent",
-        "patentuk" => "British patent",
-        "countryfr" => "France",
-        "countryuk" => "United Kingdom",
-        "countryde" => "Germany",
-        "countryus" => "United States",
-        "countryeu" => "European Union",
-        _ => key,
-    }
+    weavon_data::cold::lookup(weavon_data::cold::BIBTEX_BIBSTRING, key).unwrap_or(key)
 }
 
 fn language(value: &str) -> &str {
-    match value {
-        "english" | "american" | "USenglish" => "en-US",
-        "british" | "UKenglish" => "en-GB",
-        "australian" => "en-AU",
-        "canadian" => "en-CA",
-        "newzealand" => "en-NZ",
-        "german" | "ngerman" => "de-DE",
-        "austrian" | "naustrian" => "de-AT",
-        "french" | "francais" => "fr-FR",
-        "canadien" => "fr-CA",
-        "spanish" => "es-ES",
-        "italian" => "it-IT",
-        "latin" => "la",
-        "dutch" => "nl-NL",
-        "portuguese" => "pt-PT",
-        "brazilian" | "brazil" => "pt-BR",
-        "russian" => "ru-RU",
-        "greek" => "el-GR",
-        "polish" => "pl-PL",
-        "swedish" => "sv-SE",
-        "danish" => "da-DK",
-        "finnish" => "fi-FI",
-        "norwegian" | "norsk" => "nb-NO",
-        "czech" => "cs-CZ",
-        "turkish" => "tr-TR",
-        _ => value,
-    }
+    weavon_data::cold::lookup(weavon_data::cold::BIBTEX_LANGUAGE, value).unwrap_or(value)
 }
 
 fn kind(kind: &str) -> &'static str {
-    match kind {
-        "article" | "periodical" | "suppperiodical" => "article-journal",
-        "book" | "manual" | "proceedings" | "mvbook" | "collection" | "mvcollection"
-        | "mvproceedings" | "reference" | "mvreference" | "bookinbook" => "book",
-        "inbook" | "incollection" | "suppbook" | "suppcollection" => "chapter",
-        "inproceedings" => "paper-conference",
-        "inreference" => "entry-encyclopedia",
-        "phdthesis" | "mastersthesis" | "thesis" => "thesis",
-        "techreport" | "report" => "report",
-        "online" | "www" | "electronic" => "webpage",
-        "unpublished" => "manuscript",
-        "booklet" => "pamphlet",
-        "patent" => "patent",
-        "dataset" => "dataset",
-        "software" => "software",
-        "review" => "review",
-        "standard" | "legislation" => "legislation",
-        "jurisdiction" => "legal_case",
-        "letter" => "personal_communication",
-        "audio" => "song",
-        "movie" | "video" => "motion_picture",
-        "artwork" => "graphic",
-        "performance" => "speech",
-        _ => "",
-    }
+    weavon_data::cold::lookup(weavon_data::cold::BIBTEX_KIND, kind).unwrap_or("")
 }

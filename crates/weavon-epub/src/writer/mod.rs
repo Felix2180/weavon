@@ -3,12 +3,11 @@ mod metadata;
 mod nav;
 mod resources;
 
-use std::fmt::Write as _;
-
+use crate::CrateResult as Result;
 use weavon_archive::media::image_size_and_mime;
 use weavon_archive::zip::ArchiveWriter;
 use weavon_ast::{Block, Meta, Pandoc};
-use weavon_core::{BinaryWriter, Context, Error, Result, WriterOptions};
+use weavon_core::{BinaryWriter, Context, Error, WriterOptions};
 use weavon_html::{EpubChapter, EpubVersion, write_epub_chapter};
 use weavon_templates::{Context as TemplateContext, Template, Val};
 
@@ -32,8 +31,8 @@ impl BinaryWriter for EpubWriter {
         doc: &Pandoc,
         options: &WriterOptions,
         context: &mut Context,
-    ) -> Result<Vec<u8>> {
-        write(doc, options, context, self.0)
+    ) -> weavon_core::Result<Vec<u8>> {
+        (write(doc, options, context, self.0)).map_err(Into::into)
     }
 }
 
@@ -45,7 +44,9 @@ fn write(
 ) -> Result<Vec<u8>> {
     let subdir = &options.epub_subdirectory;
     if !subdir.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
-        return Err(Error::EpubSubdirectory(subdir.clone()));
+        return Err(crate::BoxError::from(Error::EpubSubdirectory(
+            subdir.clone(),
+        )));
     }
     let depth = context.limits.max_nesting_depth.min(tree::STACK_DEPTH);
     tree::inspect(&doc.blocks, Some(&doc.meta), depth)?;
@@ -263,9 +264,11 @@ fn write(
         metadata::text(&doc.meta, "page-progression-direction").as_deref(),
         cover_page.is_some(),
     );
-    let container = format!(
-        "{XML}<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\">\n  <rootfiles>\n    <rootfile full-path=\"{}\" media-type=\"application/oebps-package+xml\" />\n  </rootfiles>\n</container>\n",
-        path::join(subdir, "content.opf")
+    let container = weavon_data::concat4(
+        XML,
+        "<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\">\n  <rootfiles>\n    <rootfile full-path=\"",
+        &(path::join(subdir, "content.opf")),
+        "\" media-type=\"application/oebps-package+xml\" />\n  </rootfiles>\n</container>\n",
     );
 
     let mut zip = PackageZip::new(context, metadata.timestamp)?;
@@ -291,16 +294,19 @@ fn write(
         add(&entry.href, &entry.bytes)?;
     }
     for (index, entry) in fonts.iter().enumerate() {
-        if !fonts[index + 1..]
+        if !fonts
+            .get(index + 1..)
+            .unwrap_or_default()
             .iter()
             .any(|other| other.href == entry.href)
         {
             add(&entry.href, &entry.bytes)?;
         }
     }
-    zip.archive
+    (zip.archive
         .finish()
-        .map_err(|error| Error::App(error.to_string().into()))
+        .map_err(|error| Error::App(weavon_core::shared::text_owned(error.to_string()))))
+    .map_err(Into::into)
 }
 
 fn default_template(version: EpubVersion, depth: usize) -> Result<Template> {
@@ -309,9 +315,9 @@ fn default_template(version: EpubVersion, depth: usize) -> Result<Template> {
     } else {
         "epub2"
     };
-    let source =
-        weavon_data::default_template(format).ok_or_else(|| Error::NoTemplate(format.into()))?;
-    Template::compile(
+    let source = weavon_data::default_template(format)
+        .ok_or_else(|| Error::NoTemplate(weavon_core::shared::text_from(format)))?;
+    (Template::compile(
         &weavon_data::concat2("default.", format),
         source,
         depth,
@@ -319,10 +325,11 @@ fn default_template(version: EpubVersion, depth: usize) -> Result<Template> {
             weavon_data::data_file(&weavon_data::concat2("templates/", name))
                 .and_then(|data| std::str::from_utf8(data).ok())
                 .map(str::to_owned)
-                .ok_or_else(|| Error::CouldNotFindDataFile(name.into()))
+                .ok_or_else(|| Error::CouldNotFindDataFile(weavon_core::shared::text_from(name)))
         },
     )
-    .map_err(|error| Error::Template(error.to_string().into()))
+    .map_err(|error| Error::Template(weavon_core::shared::text_owned(error.to_string()))))
+    .map_err(Into::into)
 }
 
 struct Pages<'a> {
@@ -353,7 +360,8 @@ impl Pages<'_> {
     }
 
     fn render(&self, fields: &TemplateContext) -> Result<String> {
-        self.template
+        (self
+            .template
             .render_limited(fields, self.page_limit, self.page_limit)
             .map(|mut page| {
                 if !self.custom_template && !page.ends_with('\n') {
@@ -361,7 +369,8 @@ impl Pages<'_> {
                 }
                 page
             })
-            .ok_or_else(|| crate::app_err("The EPUB page exceeds the size limit."))
+            .ok_or_else(|| crate::app_err("The EPUB page exceeds the size limit.")))
+        .map_err(Into::into)
     }
 }
 
@@ -467,7 +476,7 @@ impl PackageZip {
         let timestamp = Some(timestamp);
         archive
             .write_stored_with_time("mimetype", b"application/epub+zip", timestamp)
-            .map_err(|error| Error::App(error.to_string().into()))?;
+            .map_err(|error| Error::App(weavon_core::shared::text_owned(error.to_string())))?;
         Ok(Self {
             archive,
             timestamp,
@@ -480,9 +489,11 @@ impl PackageZip {
             .remaining
             .checked_sub(1)
             .ok_or_else(|| crate::app_err("The EPUB exceeds the archive entry limit."))?;
-        self.archive
+        (self
+            .archive
             .write_deflated_with_time(name, bytes, self.timestamp)
-            .map_err(|error| Error::App(error.to_string().into()))
+            .map_err(|error| Error::App(weavon_core::shared::text_owned(error.to_string()))))
+        .map_err(Into::into)
     }
 }
 
@@ -512,15 +523,20 @@ impl<'a> PackageDocument<'a> {
         if self.modern && props == "cover-image" {
             self.manifest.push_str(" properties=\"cover-image\"");
         }
-        let _ = write!(
-            self.manifest,
-            " id=\"{}\" href=\"{}\" media-type=\"{}\"",
-            escape_package(id),
-            escape_package(href),
-            escape_package(mime)
+        weavon_data::push_slices(
+            &mut self.manifest,
+            &[
+                " id=\"",
+                &escape_package(id),
+                "\" href=\"",
+                &escape_package(href),
+                "\" media-type=\"",
+                &escape_package(mime),
+                "\"",
+            ],
         );
         if self.modern && !props.is_empty() && props != "cover-image" {
-            let _ = write!(self.manifest, " properties=\"{props}\"");
+            weavon_data::push3(&mut self.manifest, " properties=\"", props, "\"");
         }
         self.manifest.push_str(" />\n");
     }
@@ -530,7 +546,10 @@ impl<'a> PackageDocument<'a> {
     }
 
     fn spine(&mut self, id: &str, linear: &str) {
-        let _ = writeln!(self.spine, "    <itemref idref=\"{id}\"{linear} />");
+        weavon_data::push_slices(
+            &mut self.spine,
+            &["    <itemref idref=\"", id, "\"", linear, " />\n"],
+        );
     }
 
     fn finish(self, direction: Option<&str>, cover: bool) -> String {
@@ -560,10 +579,34 @@ impl<'a> PackageDocument<'a> {
             ""
         };
         let title = escape_package(&self.metadata.title);
-        format!(
-            "{XML}<package version=\"{version}\" xmlns=\"{OPF}\"{language} unique-identifier=\"epub-id-1\"{prefix}>\n  <metadata xmlns:dc=\"{DC}\" xmlns:opf=\"{OPF}\">\n{}  </metadata>\n  <manifest>\n{}  </manifest>\n  <spine toc=\"ncx\"{direction}>\n{}  </spine>\n  <guide>\n    <reference type=\"toc\" title=\"{title}\" href=\"nav.xhtml\" />\n{cover}  </guide>\n</package>\n",
-            self.metadata.xml, self.manifest, self.spine
-        )
+        weavon_data::concat_slices(&[
+            XML,
+            "<package version=\"",
+            version,
+            "\" xmlns=\"",
+            OPF,
+            "\"",
+            &language,
+            " unique-identifier=\"epub-id-1\"",
+            prefix,
+            ">\n  <metadata xmlns:dc=\"",
+            DC,
+            "\" xmlns:opf=\"",
+            OPF,
+            "\">\n",
+            &self.metadata.xml,
+            "  </metadata>\n  <manifest>\n",
+            &self.manifest,
+            "  </manifest>\n  <spine toc=\"ncx\"",
+            direction,
+            ">\n",
+            &self.spine,
+            "  </spine>\n  <guide>\n    <reference type=\"toc\" title=\"",
+            &title,
+            "\" href=\"nav.xhtml\" />\n",
+            cover,
+            "  </guide>\n</package>\n",
+        ])
     }
 }
 
@@ -600,7 +643,10 @@ fn embed_markup(
             rest = tail;
             break;
         };
-        let (tag, after) = (&tail[..end], &tail[end + 1..]);
+        let (tag, after) = (
+            weavon_core::shared::str_to(tail, end),
+            weavon_core::shared::str_from(tail, end + 1),
+        );
         let name = tag
             .split_ascii_whitespace()
             .next()
@@ -612,16 +658,19 @@ fn embed_markup(
                 if index < start {
                     continue;
                 }
-                let key = tag[start..index]
+                let key = weavon_core::shared::str_range(tag, start, index)
                     .trim_end()
                     .strip_suffix('=')
                     .and_then(|s| s.split_ascii_whitespace().next_back());
-                let quote = tag.as_bytes()[index] as char;
-                let Some(end) = tag[index + 1..].find(quote).map(|end| index + end + 1) else {
+                let quote = tag.as_bytes().get(index).copied().unwrap_or(0) as char;
+                let Some(end) = weavon_core::shared::str_from(tag, index + 1)
+                    .find(quote)
+                    .map(|end| index + end + 1)
+                else {
                     break;
                 };
-                output.push_str(&tag[start..index + 1]);
-                let value = &tag[index + 1..end];
+                output.push_str(weavon_core::shared::str_range(tag, start, index + 1));
+                let value = weavon_core::shared::str_range(tag, index + 1, end);
                 if key == Some("src") || (name == "video" && key == Some("poster")) {
                     let url = value
                         .replace("&quot;", "\"")
@@ -657,7 +706,7 @@ fn embed_markup(
                 output.push(quote);
                 start = end + 1;
             }
-            output.push_str(&tag[start..]);
+            output.push_str(weavon_core::shared::str_from(tag, start));
         } else {
             output.push_str(tag);
         }

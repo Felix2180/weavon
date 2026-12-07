@@ -1,10 +1,11 @@
+use crate::CrateResult as Result;
 use weavon_ast::{Attr, Block, Inline, Meta, MetaValue, Pandoc, Text};
 use weavon_citeproc::case_transform::add_text_case;
 use weavon_citeproc::reference::{Date, DateParts, raw_date_edtf};
 use weavon_citeproc::types::TextCase;
 use weavon_core::shared::meta_context::meta_to_context;
 use weavon_core::shared::stringify_meta;
-use weavon_core::{Context, Extension, Result, WrapOption, WriterOptions};
+use weavon_core::{Context, Extension, WrapOption, WriterOptions};
 use weavon_layout::{Doc, braces, hang, literal, space};
 use weavon_templates::Val;
 
@@ -18,7 +19,7 @@ pub(crate) fn write(
 ) -> Result<Text> {
     let body = entries(doc, options, context, latex)?;
     let Some(template) = &options.template else {
-        return Ok(body.into());
+        return Ok(weavon_core::shared::text_owned(body));
     };
     // Pandoc gives the template only the variables, never the metadata.
     let mut fields = meta_to_context(
@@ -29,9 +30,10 @@ pub(crate) fn write(
         &mut |_| Ok(Doc::default()),
     )?;
     fields.insert("body", Val::text(body.strip_suffix('\n').unwrap_or(&body)));
-    context
+    (context
         .render_template(template, &fields, None)
-        .map(Into::into)
+        .map(Into::into))
+    .map_err(Into::into)
 }
 
 fn entries(
@@ -76,7 +78,13 @@ fn entries(
             template_budget: &mut template_budget,
         };
         let kind = writer.fields()?;
-        output.push_str(&format!("@{kind}{{{},\n", stringify_meta(id)));
+        output.push_str(&weavon_data::concat5(
+            "@",
+            kind,
+            "{",
+            &stringify_meta(id),
+            ",\n",
+        ));
         let count = writer.fields.len();
         for (index, field) in writer.fields.into_iter().enumerate() {
             let field = if index + 1 < count {
@@ -103,7 +111,7 @@ fn check_metadata(root: &MetaValue, limit: usize) -> Result<()> {
     let mut stack = vec![(Node::Meta(root), 0)];
     while let Some((node, depth)) = stack.pop() {
         if depth > limit {
-            return Err(depth_error());
+            return Err(crate::BoxError::from(depth_error()));
         }
         let next = depth + 1;
         match node {
@@ -233,9 +241,6 @@ impl EntryWriter<'_> {
         let genre = self.text("genre");
         let lang = self.text("language");
         let bib_kind = match kind.as_str() {
-            "article-journal" | "article-magazine" | "article-newspaper" => "article",
-            "book" => "book",
-            "pamphlet" => "booklet",
             "chapter"
                 if self.map.contains_key("editor") && self.map.contains_key("container-title") =>
             {
@@ -243,24 +248,22 @@ impl EntryWriter<'_> {
             }
             "chapter" | "entry-encyclopedia" if !self.latex || kind == "chapter" => "inbook",
             "entry-encyclopedia" => "inreference",
-            "paper-conference" => "inproceedings",
             "thesis" if genre == "mathesis" => "mastersthesis",
             "thesis" => "phdthesis",
             "report" if self.latex => "report",
             "report" => "techreport",
-            "manuscript" => "unpublished",
-            "webpage" if self.latex => "online",
-            "dataset" if self.latex => "dataset",
-            "software" if self.latex => "software",
-            "patent" if self.latex => "patent",
-            "legal_case" if self.latex => "jurisdiction",
-            "legislation" if self.latex => "legislation",
-            "graphic" if self.latex => "artwork",
-            "motion_picture" if self.latex => "movie",
-            "song" if self.latex => "music",
-            "personal_communication" if self.latex => "letter",
-            "review" if self.latex => "review",
-            _ => "misc",
+            other => match weavon_data::cold::lookup(weavon_data::cold::BIBTEX_WRITE_KIND, other) {
+                Some(mapped)
+                    if self.latex
+                        || matches!(
+                            mapped,
+                            "article" | "book" | "booklet" | "inproceedings" | "unpublished"
+                        ) =>
+                {
+                    mapped
+                }
+                _ => "misc",
+            },
         };
         for (key, target) in [
             ("author", "author"),
@@ -379,8 +382,11 @@ impl EntryWriter<'_> {
     }
 
     fn push_field(&mut self, key: &str, contents: Doc) {
-        self.fields
-            .push(hang(4, literal(format!("  {key} = ")), braces(contents)));
+        self.fields.push(hang(
+            4,
+            literal(weavon_data::concat3("  ", key, " = ")),
+            braces(contents),
+        ));
     }
 
     fn render(&mut self, key: &str, inlines: &[Inline]) -> Result<()> {
@@ -428,10 +434,11 @@ impl EntryWriter<'_> {
                                 let mut text = if *year == 0 {
                                     "00".into()
                                 } else {
-                                    year.to_string()
+                                    weavon_data::i64_str(*year)
                                 };
                                 for part in rest.iter().take(2) {
-                                    text.push_str(&format!("-{part:02}"));
+                                    text.push('-');
+                                    weavon_data::push_i64_padded(&mut text, *part, 2);
                                 }
                                 text
                             }
@@ -457,7 +464,7 @@ impl EntryWriter<'_> {
                 .iter()
                 .map(|p| {
                     p.0.first()
-                        .map(|year| format!("{year:04}"))
+                        .map(|year| weavon_data::prefix_i64_padded("", *year, 4))
                         .unwrap_or_default()
                 })
                 .collect::<Vec<_>>();
@@ -537,7 +544,10 @@ fn protect_title(parts: &mut [Inline], first: &mut bool) {
 fn protected_attr() -> Attr {
     Attr::new(
         "",
-        vec!["nocase".into(), "bibtex-protected".into()],
+        vec![
+            weavon_core::shared::text_from("nocase"),
+            weavon_core::shared::text_from("bibtex-protected"),
+        ],
         Vec::new(),
     )
 }
@@ -567,7 +577,7 @@ fn render_names(value: &MetaValue) -> Vec<Inline> {
                 words(&if first.is_empty() {
                     last
                 } else {
-                    format!("{last}, {first}")
+                    weavon_data::concat3(&last, ", ", &first)
                 })
             }
         } else {
@@ -575,7 +585,11 @@ fn render_names(value: &MetaValue) -> Vec<Inline> {
         };
         if !parts.is_empty() {
             if !out.is_empty() {
-                out.extend([Inline::Space, Inline::Str("and".into()), Inline::Space]);
+                out.extend([
+                    Inline::Space,
+                    Inline::Str(weavon_core::shared::text_from("and")),
+                    Inline::Space,
+                ]);
             }
             out.extend(parts);
         }

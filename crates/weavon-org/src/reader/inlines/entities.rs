@@ -17,7 +17,7 @@ pub(super) fn get(name: &str) -> Option<&'static str> {
     ) {
         Some(val)
     } else if name.len() <= 32 {
-        weavon_core::shared::named_entity(&format!("{name};"))
+        weavon_core::shared::named_entity(&weavon_data::concat2(name, ";"))
     } else {
         None
     }

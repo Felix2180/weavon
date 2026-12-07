@@ -56,7 +56,7 @@ pub(super) fn convert(source: &str, depth: usize, variable: &mut Variable<'_>) -
     Ok(if aligned {
         environment("aligned", rows)
     } else {
-        format!("\\begin{{array}}{{r}}\n{}\n\\end{{array}}", join_rows(rows))
+        weavon_data::concat3("\\begin{array}{r}\n", &join_rows(rows), "\n\\end{array}")
     })
 }
 
@@ -79,7 +79,7 @@ impl<'a> Math<'a, '_> {
     }
     fn pop(&mut self) -> Option<char> {
         let c = self.peek()?;
-        self.rest = &self.rest[c.len_utf8()..];
+        self.rest = weavon_core::shared::str_from(self.rest, c.len_utf8());
         Some(c)
     }
     fn take(&mut self, s: &str) -> bool {
@@ -96,8 +96,8 @@ impl<'a> Math<'a, '_> {
     #[inline(never)]
     fn scan_dyn(&mut self, predicate: &dyn Fn(char) -> bool) -> &'a str {
         let end = self.rest.find(|c| !predicate(c)).unwrap_or(self.rest.len());
-        let word = &self.rest[..end];
-        self.rest = &self.rest[end..];
+        let word = weavon_core::shared::str_to(self.rest, end);
+        self.rest = weavon_core::shared::str_from(self.rest, end);
         word
     }
     fn rows(&mut self, depth: usize, end: char) -> Result<Vec<Vec<String>>> {
@@ -142,8 +142,8 @@ impl<'a> Math<'a, '_> {
                 && let Some(text) = left.tex.strip_prefix("\\text{")
                 && let Some(end) = text.find('}')
             {
-                let text = &text[..end];
-                let tail = &left.tex["\\text{".len() + end + 1..];
+                let text = weavon_core::shared::str_to(text, end);
+                let tail = weavon_core::shared::str_from(&left.tex, "\\text{".len() + end + 1);
                 let space_before = if spaced { " " } else { "" };
                 let space_after = if self.peek().is_some_and(char::is_whitespace) {
                     " "
@@ -163,7 +163,14 @@ impl<'a> Math<'a, '_> {
                     };
                     left.tex = weavon_data::concat4(before, text.trim(), after, tail);
                 } else {
-                    left.tex = format!("\\text{{{space_before}{text}{space_after}}}{tail}");
+                    left.tex = weavon_data::concat_slices(&[
+                        "\\text{",
+                        space_before,
+                        text,
+                        space_after,
+                        "}",
+                        tail,
+                    ]);
                 }
             }
             if c == '|' && spaced && self.peek().is_some_and(char::is_whitespace) {
@@ -174,7 +181,13 @@ impl<'a> Math<'a, '_> {
             if self.take("/") {
                 self.trim();
                 let right = self.attachment(depth, false)?;
-                left = Atom::ordinary(format!("\\frac{{{}}}{{{}}}", left.inner(), right.inner()));
+                left = Atom::ordinary(weavon_data::concat5(
+                    "\\frac{",
+                    left.inner(),
+                    "}{",
+                    right.inner(),
+                    "}",
+                ));
             } else {
                 self.rest = save;
             }
@@ -182,7 +195,7 @@ impl<'a> Math<'a, '_> {
                 && left.tex.ends_with('}')
                 && (!out.is_empty() || self.rest.trim_start().starts_with(|c| !ends.contains(&c)))
             {
-                left.tex = format!("{{{}}}", left.tex);
+                left.tex = weavon_data::concat3("{", &left.tex, "}");
             }
             if left.binary {
                 if !out.is_empty() && !out.ends_with(' ') {
@@ -229,7 +242,7 @@ impl<'a> Math<'a, '_> {
             if base.tex.starts_with("\\mathbb{")
                 || base.tex.starts_with('\\') && base.tex.contains('(') && base.tex.ends_with(')')
             {
-                base.tex = format!("{{{}}}", base.tex);
+                base.tex = weavon_data::concat3("{", &base.tex, "}");
             }
             if base.tex.is_empty() {
                 base.tex.push_str("{}");
@@ -238,10 +251,10 @@ impl<'a> Math<'a, '_> {
                 base.tex.push_str("\\limits");
             }
             if let Some(arg) = sub {
-                base.tex.push_str(&format!("_{{{arg}}}"));
+                base.tex.push_str(&weavon_data::concat3("_{", &arg, "}"));
             }
             if let Some(arg) = sup {
-                base.tex.push_str(&format!("^{{{arg}}}"));
+                base.tex.push_str(&weavon_data::concat3("^{", &arg, "}"));
             }
             base.group = None;
         }
@@ -268,7 +281,7 @@ impl<'a> Math<'a, '_> {
                 self.take(&closing.to_string());
                 let tex = match c {
                     '{' if inner.is_empty() => "\\left\\{ \\right\\}".into(),
-                    '{' => format!("\\left\\{{ {inner} \\right\\}}"),
+                    '{' => weavon_data::concat3("\\left\\{ ", &inner, " \\right\\}"),
                     '[' if inner.is_empty() => "\\lbrack\\rbrack".into(),
                     '[' => weavon_data::concat3("\\left\\lbrack ", &inner, " \\right\\rbrack"),
                     _ if inner.contains("\\frac") || inner.contains(['^', '_', '(']) => {
@@ -297,7 +310,7 @@ impl<'a> Math<'a, '_> {
                 if text.is_empty() {
                     String::new()
                 } else {
-                    format!("\\text{{{text}}}")
+                    weavon_data::concat3("\\text{", &text, "}")
                 }
             }
             '#' => {
@@ -336,11 +349,11 @@ impl<'a> Math<'a, '_> {
             '*' => "\\ast".into(),
             '0'..='9' if !script => {
                 let digits = self.scan(|c| c.is_ascii_digit() || c == '.');
-                format!("{c}{digits}")
+                weavon_data::concat2((c).encode_utf8(&mut [0; 4]), digits)
             }
             c if c.is_alphabetic() => {
                 let suffix = self.scan(|c| c.is_alphanumeric() || c == '.');
-                let name = format!("{c}{suffix}");
+                let name = weavon_data::concat2((c).encode_utf8(&mut [0; 4]), suffix);
                 if self.peek() == Some('(') && name.len() > 1 {
                     if is_operator(&name)
                         || matches!(
@@ -372,7 +385,7 @@ impl<'a> Math<'a, '_> {
                         && name.as_bytes()[0].is_ascii_uppercase()
                         && name.as_bytes()[0] == name.as_bytes()[1]
                     {
-                        format!("\\mathbb{{{c}}}")
+                        weavon_data::concat3("\\mathbb{", (c).encode_utf8(&mut [0; 4]), "}")
                     } else if let Some(symbol) =
                         symbols::lookup(&weavon_data::concat2("sym.", &name))
                     {
@@ -453,37 +466,18 @@ impl<'a> Math<'a, '_> {
         }
         let a = args.first().map_or("", String::as_str);
         let b = args.get(1).map_or("", String::as_str);
-        let style = match name {
-            "bold" => "mathbf",
-            "bb" => "mathbb",
-            "cal" => "mathcal",
-            "upright" | "serif" => "mathrm",
-            "italic" => "mathit",
-            "sans" => "mathsf",
-            "frak" => "mathfrak",
-            "mono" => "mathtt",
-            "hat" => "hat",
-            "tilde" => "tilde",
-            "macron" | "overline" => "overline",
-            "underline" => "underline",
-            "dot" => "dot",
-            "dot.double" | "diaer" => "ddot",
-            "acute" => "acute",
-            "grave" => "grave",
-            "breve" => "breve",
-            "caron" => "check",
-            _ => "",
-        };
+        let style =
+            weavon_data::cold::lookup(weavon_data::cold::TYPST_MATH_STYLE, name).unwrap_or("");
         let tex = if !style.is_empty() {
-            format!("\\{style}{{{a}}}")
+            weavon_data::concat5("\\", style, "{", a, "}")
         } else {
             match name {
                 "text" => args.last().cloned().unwrap_or_default(),
-                "sqrt" => format!("\\sqrt{{{a}}}"),
-                "root" => format!("\\sqrt[{a}]{{{b}}}"),
-                "frac" => format!("\\frac{{{a}}}{{{b}}}"),
-                "binom" => format!("\\binom{{{a}}}{{{b}}}"),
-                "round" => format!("\\left\\lfloor {{{a}}} \\right\\rceil"),
+                "sqrt" => weavon_data::concat3("\\sqrt{", a, "}"),
+                "root" => weavon_data::concat5("\\sqrt[", a, "]{", b, "}"),
+                "frac" => weavon_data::concat5("\\frac{", a, "}{", b, "}"),
+                "binom" => weavon_data::concat5("\\binom{", a, "}{", b, "}"),
+                "round" => weavon_data::concat3("\\left\\lfloor {", a, "} \\right\\rceil"),
                 "floor" | "ceil" | "norm" | "abs" => {
                     let (l, r) = match name {
                         "floor" => ("\\lfloor", "\\rfloor"),
@@ -494,26 +488,31 @@ impl<'a> Math<'a, '_> {
                     if name == "abs" && !a.is_empty() {
                         weavon_data::concat3("|", a, "|")
                     } else {
-                        format!(
-                            "\\left{l} {} \\right{r}",
-                            if a.is_empty() { "{}" } else { a }
-                        )
+                        weavon_data::concat_slices(&[
+                            "\\left",
+                            l,
+                            " ",
+                            if a.is_empty() { "{}" } else { a },
+                            " \\right",
+                            r,
+                        ])
                     }
                 }
                 "limits" => weavon_data::concat2(a, "\\limits"),
                 "scripts" => a.into(),
-                "op" => format!(
-                    "\\operatorname{{{}}}{}",
+                "op" => weavon_data::concat4(
+                    "\\operatorname{",
                     a.trim_start_matches("\\text{").trim_end_matches('}'),
+                    "}",
                     if named.iter().any(|(k, _)| k == "limits") {
                         "\\limits"
                     } else {
                         ""
-                    }
+                    },
                 ),
-                "arrow" => format!("\\overset{{\\rightarrow}}{{{a}}}"),
-                "overbrace" => format!("\\overset{{{b}}}{{\\overbrace{{{a}}}}}"),
-                "underbrace" => format!("\\underset{{{b}}}{{\\underbrace{{{a}}}}}"),
+                "arrow" => weavon_data::concat3("\\overset{\\rightarrow}{", a, "}"),
+                "overbrace" => weavon_data::concat5("\\overset{", b, "}{\\overbrace{", a, "}}"),
+                "underbrace" => weavon_data::concat5("\\underset{", b, "}{\\underbrace{", a, "}}"),
                 "accent" => {
                     let accent = match b {
                         "´" => "acute",
@@ -521,7 +520,7 @@ impl<'a> Math<'a, '_> {
                         "~" | "\\sim" => "tilde",
                         _ => "hat",
                     };
-                    format!("\\{accent}{{{a}}}")
+                    weavon_data::concat5("\\", accent, "{", a, "}")
                 }
                 "lr" => {
                     let body = args.join(",");
@@ -541,19 +540,21 @@ impl<'a> Math<'a, '_> {
                     let mut right = String::new();
                     for (key, mark, dest) in [("bl", '_', &mut left), ("br", '_', &mut right)] {
                         if let Some((_, v)) = named.iter().find(|(k, _)| k == key) {
-                            dest.push_str(&format!("{mark}{{{v}}}"));
+                            dest.push_str(&weavon_data::concat4(
+                                (mark).encode_utf8(&mut [0; 4]),
+                                "{",
+                                v,
+                                "}",
+                            ));
                         }
                     }
                     if let Some((_, v)) = named.iter().find(|(k, _)| k == "tl") {
-                        left.push_str(&format!("^{{{v}}}"));
+                        left.push_str(&weavon_data::concat3("^{", v, "}"));
                     }
                     if let Some((_, v)) = named.iter().find(|(k, _)| k == "tr") {
-                        right.push_str(&format!("^{{{v}}}"));
+                        right.push_str(&weavon_data::concat3("^{", v, "}"));
                     }
-                    format!(
-                        "{}{left}{a}{right}",
-                        if left.is_empty() { "" } else { "{}" }
-                    )
+                    weavon_data::concat4(if left.is_empty() { "" } else { "{}" }, &left, a, &right)
                 }
                 "mat" => {
                     rows.push(args);
@@ -595,43 +596,19 @@ fn join_rows(rows: Vec<Vec<String>>) -> String {
 }
 
 fn environment(name: &str, rows: Vec<Vec<String>>) -> String {
-    format!("\\begin{{{name}}}\n{}\n\\end{{{name}}}", join_rows(rows))
+    weavon_data::concat_slices(&[
+        "\\begin{",
+        name,
+        "}\n",
+        &join_rows(rows),
+        "\n\\end{",
+        name,
+        "}",
+    ])
 }
 
 fn is_operator(name: &str) -> bool {
-    matches!(
-        name,
-        "sin"
-            | "cos"
-            | "tan"
-            | "sinh"
-            | "cosh"
-            | "tanh"
-            | "arcsin"
-            | "arccos"
-            | "arctan"
-            | "sec"
-            | "csc"
-            | "cot"
-            | "coth"
-            | "det"
-            | "dim"
-            | "exp"
-            | "ker"
-            | "log"
-            | "ln"
-            | "lg"
-            | "lim"
-            | "liminf"
-            | "limsup"
-            | "min"
-            | "max"
-            | "inf"
-            | "sup"
-            | "arg"
-            | "deg"
-            | "gcd"
-    )
+    weavon_data::cold::contains_line(weavon_data::cold::TYPST_MATH_OPS, name)
 }
 
 fn is_operator_with_limits(tex: &str) -> bool {

@@ -1,8 +1,9 @@
+use crate::CrateResult as Result;
 use weavon_ast::{
     Attr, Block, Inline, ListAttributes, ListNumberDelim as Delim, ListNumberStyle as Style,
 };
+use weavon_core::Extension;
 use weavon_core::shared::{auto_identifier, stringify};
-use weavon_core::{Extension, Result};
 
 use super::directives::field_line;
 use super::{Line, Parser, TargetDef, attr, key};
@@ -33,7 +34,9 @@ pub(super) fn indented<'a>(
         }
         end += 1;
     }
-    let body = input[start..last]
+    let body = input
+        .get(start..last)
+        .unwrap_or_default()
         .iter()
         .map(|line| line.cut(indent))
         .collect();
@@ -268,7 +271,7 @@ impl Parser<'_> {
                 } else {
                     weavon_ast::Text::default()
                 };
-                let target = TargetDef::Url(format!("#{auto}"));
+                let target = TargetDef::Url(crate::concat_slices(&["#", &auto]));
                 self.targets.insert(key(title.text), target.clone());
                 self.targets.insert(key(&stringify(&label)), target);
                 let id = targets.pop().unwrap_or(auto);
@@ -297,7 +300,10 @@ impl Parser<'_> {
                     .get(i + 1)
                     .filter(|l| !l.blank() && l.indent() > 0)
                     .map_or(i + 1, |_| indented(input, i + 1, 1).1);
-                let url = format!("{url}{}", joined(&input[i + 1..end]));
+                let url = crate::concat_slices(&[
+                    url,
+                    &(joined(input.get(i + 1..end).unwrap_or_default())),
+                ]);
                 self.anonymous.push_back(super::directives::target(&url));
                 i = end;
                 continue;
@@ -306,7 +312,7 @@ impl Parser<'_> {
             {
                 let start = i;
                 i = end;
-                let content = &input[start..i];
+                let content = input.get(start..i).unwrap_or_default();
                 let margin = usize::from(
                     content
                         .iter()
@@ -317,7 +323,10 @@ impl Parser<'_> {
                     .map(|l| l.text.get(1 + margin..).unwrap_or_default())
                     .collect::<Vec<_>>()
                     .join("\n");
-                Block::code_block(attr("", &["haskell", "literate"]), body.into())
+                Block::code_block(
+                    attr("", &["haskell", "literate"]),
+                    weavon_core::shared::text_owned(body),
+                )
             } else if text == "|" || text.starts_with("| ") {
                 let mut rows = Vec::new();
                 while let Some(&row) = input.get(i) {
@@ -328,11 +337,10 @@ impl Parser<'_> {
                     else {
                         break;
                     };
-                    let content = format!(
-                        "{}{}",
-                        "\u{a0}".repeat(content.len() - content.trim_start_matches(' ').len()),
-                        content.trim_start_matches(' ')
-                    );
+                    let content = crate::concat_slices(&[
+                        &("\u{a0}".repeat(content.len() - content.trim_start_matches(' ').len())),
+                        content.trim_start_matches(' '),
+                    ]);
                     let mut inlines = self.inlines(&content, &row.pos());
                     i += 1;
                     while let Some(&next) = input.get(i).filter(|l| !l.blank() && l.indent() > 0) {
@@ -383,7 +391,13 @@ impl Parser<'_> {
                         if !description.is_empty() {
                             body.insert(0, line.with(description));
                         }
-                        (vec![Inline::code(Attr::default(), name.into())], body)
+                        (
+                            vec![Inline::code(
+                                Attr::default(),
+                                weavon_core::shared::text_from(name),
+                            )],
+                            body,
+                        )
                     } else {
                         (self.inlines(line.text, &line.pos()), body)
                     };
@@ -394,7 +408,7 @@ impl Parser<'_> {
             } else {
                 let start = i;
                 i = paragraph_end(input, start);
-                let mut para = joined(&input[start..i]);
+                let mut para = joined(input.get(start..i).unwrap_or_default());
                 let mut literal = None;
                 if para.trim_end().ends_with("::") {
                     let end = para.trim_end().len();
@@ -413,7 +427,7 @@ impl Parser<'_> {
                             while input.get(end).is_some_and(|l| l.text.starts_with(c)) {
                                 end += 1;
                             }
-                            literal = Some(joined(&input[start..end]));
+                            literal = Some(joined(input.get(start..end).unwrap_or_default()));
                             i = end;
                         }
                     }
@@ -435,7 +449,7 @@ impl Parser<'_> {
                     });
                     let from = offsets[start];
                     self.paragraph(
-                        &source[from..],
+                        weavon_core::shared::str_from(source, from),
                         offsets[i] - from - 1,
                         &line.pos(),
                         |close| {
@@ -459,10 +473,13 @@ impl Parser<'_> {
                     Block::code_block(
                         Attr::new(
                             "",
-                            self.highlight.iter().map(|s| s.as_str().into()).collect(),
+                            self.highlight
+                                .iter()
+                                .map(|s| weavon_core::shared::text_from(s.as_str()))
+                                .collect(),
                             Vec::new(),
                         ),
-                        code.into(),
+                        weavon_core::shared::text_owned(code),
                     )
                 } else {
                     Block::Para(inlines)
@@ -511,7 +528,9 @@ impl Parser<'_> {
                 body.push(line.with(""));
             }
             body.extend(
-                input[i + 1..end]
+                input
+                    .get(i + 1..end)
+                    .unwrap_or_default()
                     .iter()
                     .map(|l| l.cut(l.indent_capped(strip))),
             );
@@ -615,7 +634,9 @@ fn bird_track_end(input: &[Line<'_>], start: usize, run_end: &mut usize) -> Opti
         return None;
     }
     *run_end = start
-        + input[start..]
+        + input
+            .get(start..)
+            .unwrap_or_default()
             .iter()
             .take_while(|line| line.text.starts_with('>'))
             .count();

@@ -1,11 +1,12 @@
 use std::collections::HashMap;
 use std::io::ErrorKind;
 
+use crate::CrateResult as Result;
 use weavon_archive::media::{
     decode_data_uri, extension_for_mime, image_size_and_mime, mime_from_extension,
 };
 use weavon_core::error::io_error;
-use weavon_core::{Context, Error, LogMessage, MediaItem, Result};
+use weavon_core::{Context, Error, LogMessage, MediaItem};
 use weavon_templates::Val;
 
 use crate::path;
@@ -41,14 +42,18 @@ impl Resources {
                 self.add_media(source, item)?;
                 weavon_data::concat2("../", self.media.last().map_or("", |file| &file.href))
             }
-            Err(error @ (Error::ResourceNotFound(_) | Error::Http { .. })) => {
-                let reason = match error {
-                    Error::Http { url, message } => format!("PandocHttpError {url:?} {message:?}"),
-                    _ => format!("PandocResourceNotFound {source:?}"),
+            Err(error) if matches!(*error.0, Error::ResourceNotFound(_) | Error::Http { .. }) => {
+                let reason = match *error.0 {
+                    Error::Http { url, message } => {
+                        let mut out = weavon_data::wrap_debug_str("PandocHttpError ", &url, " ");
+                        weavon_data::push_debug_str(&mut out, &message);
+                        out
+                    }
+                    _ => weavon_data::prefix_debug_str("PandocResourceNotFound ", source),
                 };
                 context.report(LogMessage::CouldNotFetchResource(
-                    source.into(),
-                    reason.into(),
+                    weavon_core::shared::text_from(source),
+                    weavon_core::shared::text_owned(reason),
                 ));
                 weavon_data::concat2("../", source)
             }
@@ -68,8 +73,14 @@ impl Resources {
         });
         let n = self.media.len();
         let (id, href) = match extension {
-            Some(ext) => (format!("file{n}_{ext}"), format!("media/file{n}.{ext}")),
-            None => (format!("file{n}"), format!("media/file{n}")),
+            Some(ext) => (
+                weavon_data::concat4("file", &weavon_data::usize_str(n), "_", ext),
+                weavon_data::concat4("media/file", &weavon_data::usize_str(n), ".", ext),
+            ),
+            None => (
+                weavon_data::prefix_u64("file", (n) as u64),
+                weavon_data::prefix_u64("media/file", (n) as u64),
+            ),
         };
         self.media.push(Resource {
             id,
@@ -96,8 +107,8 @@ pub(super) fn fetch(source: &str, context: &mut Context) -> Result<MediaItem> {
         return Ok(item.clone());
     }
     let (contents, mime) = if source.starts_with("data:") {
-        let (mime, contents) =
-            decode_data_uri(source, limit).ok_or_else(|| Error::ResourceNotFound(source.into()))?;
+        let (mime, contents) = decode_data_uri(source, limit)
+            .ok_or_else(|| Error::ResourceNotFound(weavon_core::shared::text_from(source)))?;
         (contents, Some(mime))
     } else if source.starts_with("http://")
         || source.starts_with("https://")
@@ -136,16 +147,20 @@ pub(super) fn fetch(source: &str, context: &mut Context) -> Result<MediaItem> {
         .or_else(|| mime_from_extension(source).map(str::to_owned))
         .unwrap_or_else(|| "application/octet-stream".into());
     Ok(MediaItem {
-        mime_type: mime_type.into(),
+        mime_type: weavon_core::shared::text_owned(mime_type),
         contents,
     })
 }
 
 fn check_size(source: &str, size: usize, limit: u64) -> Result<()> {
     if size as u64 > limit {
-        return Err(Error::App(
-            weavon_data::concat3("The resource '", source, "' exceeds the size limit.").into(),
-        ));
+        return Err(crate::BoxError::from(Error::App(
+            weavon_core::shared::text_owned(weavon_data::concat3(
+                "The resource '",
+                source,
+                "' exceeds the size limit.",
+            )),
+        )));
     }
     Ok(())
 }
@@ -165,12 +180,16 @@ fn local(source: &str, context: &mut Context) -> Result<Vec<u8>> {
         match context.host().read_file_limited(&full, limit) {
             Ok(bytes) => return Ok(bytes),
             Err(error) if error.kind() == ErrorKind::FileTooLarge => {
-                return Err(Error::App(error.to_string().into()));
+                return Err(crate::BoxError::from(Error::App(
+                    weavon_core::shared::text_owned(error.to_string()),
+                )));
             }
             Err(_) => {}
         }
     }
-    Err(Error::ResourceNotFound(source.into()))
+    Err(crate::BoxError::from(Error::ResourceNotFound(
+        weavon_core::shared::text_from(source),
+    )))
 }
 
 pub(super) fn value_text(value: &Val) -> Option<String> {
@@ -223,7 +242,9 @@ pub(super) fn styles(
             match from_data {
                 Some(Ok(bytes)) => bytes,
                 Some(Err(error)) if error.kind() == ErrorKind::FileTooLarge => {
-                    return Err(Error::App(error.to_string().into()));
+                    return Err(crate::BoxError::from(Error::App(
+                        weavon_core::shared::text_owned(error.to_string()),
+                    )));
                 }
                 _ => {
                     let css = if context.compat_mode().is_native() {
@@ -238,7 +259,7 @@ pub(super) fn styles(
             stylesheet(&source, context)?
         };
         resources.charge(bytes.len())?;
-        let id = format!("stylesheet{}", index + 1);
+        let id = weavon_data::prefix_u64("stylesheet", (index + 1) as u64);
         out.push(Resource {
             href: weavon_data::concat3("styles/", &id, ".css"),
             id,
@@ -254,22 +275,29 @@ pub(super) fn styles(
 /// when the command line names the file.
 fn stylesheet(source: &str, context: &mut Context) -> Result<Vec<u8>> {
     if context.host().is_sandboxed() {
-        return Err(Error::ResourceNotFound(source.into()));
+        return Err(crate::BoxError::from(Error::ResourceNotFound(
+            weavon_core::shared::text_from(source),
+        )));
     }
     let limit = usize::try_from(context.limits.max_resource_size).unwrap_or(usize::MAX);
-    context
+    (context
         .host()
         .read_file_limited(source, limit)
         .map_err(|error| match error.kind() {
-            ErrorKind::FileTooLarge => Error::App(error.to_string().into()),
+            ErrorKind::FileTooLarge => {
+                Error::App(weavon_core::shared::text_owned(error.to_string()))
+            }
             _ => io_error(source, "openBinaryFile", &error),
-        })
+        }))
+    .map_err(Into::into)
 }
 
 pub(super) fn font(source: &str, context: &mut Context) -> Result<Resource> {
     let name = path::basename(source);
     if path::resolve("", name).as_deref() != Some(name) {
-        return Err(Error::ResourceNotFound(source.into()));
+        return Err(crate::BoxError::from(Error::ResourceNotFound(
+            weavon_core::shared::text_from(source),
+        )));
     }
     let item = fetch(source, context)?;
     let id = file_id(name);

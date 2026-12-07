@@ -3,11 +3,12 @@ mod table;
 
 use std::cell::RefCell;
 
+use crate::CrateResult as Result;
 use weavon_ast::*;
 use weavon_core::Term;
 use weavon_core::shared::{meta_context::meta_to_context, stringify, stringify_meta};
 use weavon_core::{
-    CaptionPosition, Context, Error, Extension, HighlightMethod, LogMessage, Result, WrapOption,
+    CaptionPosition, Context, Error, Extension, HighlightMethod, LogMessage, WrapOption,
     WriterOptions,
 };
 use weavon_layout::{Doc, after_break, blankline, cr, empty, hang, hcat, literal, nest, space};
@@ -68,8 +69,8 @@ pub(super) fn write(
         &doc.meta,
         &options.variables,
         depth,
-        &mut |blocks| writer.borrow_mut().blocks(blocks, depth),
-        &mut |inlines| writer.borrow_mut().inlines(inlines, depth),
+        &mut |blocks| (writer.borrow_mut().blocks(blocks, depth)).map_err(Into::into),
+        &mut |inlines| (writer.borrow_mut().inlines(inlines, depth)).map_err(Into::into),
     )?;
     let writer = writer.into_inner();
     let lang = match vars.get("lang") {
@@ -144,7 +145,10 @@ pub(super) fn write(
             default("csl-hanging-indent", Val::text("1.5em"));
         }
         if let Some(spacing) = writer.csl.get("entry-spacing") {
-            default("csl-entry-spacing", Val::text(format!("{spacing}em")));
+            default(
+                "csl-entry-spacing",
+                Val::text(weavon_data::concat2(spacing, "em")),
+            );
         }
     }
     if let Some((style, _)) = writer.highlight {
@@ -170,7 +174,7 @@ pub(super) fn write(
         default("nocite-ids", Val::List(ids));
     }
     vars.insert("body", Val::Simple(body));
-    context.render_template(template, &vars, width)
+    (context.render_template(template, &vars, width)).map_err(Into::into)
 }
 
 /// Where an inline is in its list.
@@ -244,7 +248,7 @@ impl Renderer<'_> {
                         .take_while(|i| matches!(i, Inline::Space))
                         .count();
                     docs.push(literal("~".repeat(leading)));
-                    docs.push(self.inlines(&line[leading..], depth)?);
+                    docs.push(self.inlines(line.get(leading..).unwrap_or_default(), depth)?);
                 }
                 hcat(docs)
             }
@@ -268,7 +272,13 @@ impl Renderer<'_> {
                             ""
                         };
                         surround(
-                            format!("#heading(level: {level}{outlined}{numbered})["),
+                            weavon_data::concat5(
+                                "#heading(level: ",
+                                &weavon_data::i64_str(level),
+                                outlined,
+                                numbered,
+                                ")[",
+                            ),
                             title,
                             "]",
                         )
@@ -311,14 +321,17 @@ impl Renderer<'_> {
                         _ => "1",
                     };
                     let pattern = match attr.delim {
-                        ListNumberDelim::TwoParens => format!("({number})"),
-                        ListNumberDelim::OneParen => format!("{number})"),
-                        _ => format!("{number}."),
+                        ListNumberDelim::TwoParens => weavon_data::concat3("(", number, ")"),
+                        ListNumberDelim::OneParen => weavon_data::concat2(number, ")"),
+                        _ => weavon_data::concat2(number, "."),
                     };
                     surround(
-                        format!(
-                            "#block[\n#set enum(numbering: \"{pattern}\", start: {})\n",
-                            attr.start
+                        weavon_data::concat5(
+                            "#block[\n#set enum(numbering: \"",
+                            &pattern,
+                            "\", start: ",
+                            &weavon_data::i64_str(attr.start),
+                            ")\n",
                         ),
                         body,
                         "\n]",
@@ -400,14 +413,11 @@ impl Renderer<'_> {
                     "\n"
                 };
                 surround(
-                    format!(
-                        "{head}{}",
-                        if settings.is_empty() {
-                            settings
-                        } else {
-                            weavon_data::concat2(&settings, "\n")
-                        }
-                    ),
+                    if settings.is_empty() {
+                        head
+                    } else {
+                        weavon_data::concat3(&head, &settings, "\n")
+                    },
                     body,
                     if tail.is_empty() {
                         weavon_data::concat2(separator, "]")
@@ -511,7 +521,7 @@ impl Renderer<'_> {
         let smart = self.options.extensions.contains(Extension::Smart);
         let mut mark = |name, body: &[Inline]| -> Result<Doc> {
             Ok(surround(
-                format!("#{name}["),
+                weavon_data::concat3("#", name, "["),
                 self.inlines(body, depth)?,
                 "]",
             ))
@@ -560,7 +570,7 @@ impl Renderer<'_> {
                 Err(error) => {
                     self.context.report(LogMessage::CouldNotConvertTexMath(
                         tex.clone(),
-                        error.detail(tex).into(),
+                        weavon_core::shared::text_owned(error.detail(tex)),
                     ));
                     let marker = if *kind == MathType::DisplayMath {
                         "$$"
@@ -740,9 +750,9 @@ fn fragment_has_line(block: &Block) -> bool {
 
 fn check_depth(depth: usize) -> Result<()> {
     if depth == 0 {
-        Err(Error::App(
-            "The Typst document is nested too deeply.".into(),
-        ))
+        Err(crate::BoxError::from(Error::App(
+            weavon_core::shared::text_from("The Typst document is nested too deeply."),
+        )))
     } else {
         Ok(())
     }
@@ -795,8 +805,9 @@ fn quoted(text: &str) -> String {
 
 fn markup(text: &str, smart: bool, line_start: bool) -> Doc {
     let end_number = text.bytes().take_while(u8::is_ascii_digit).count();
-    let starts_list_number =
-        end_number > 0 && (text[end_number..].starts_with(". ") || &text[end_number..] == ".");
+    let starts_list_number = end_number > 0
+        && (weavon_core::shared::str_from(text, end_number).starts_with(". ")
+            || weavon_core::shared::str_from(text, end_number) == ".");
     let mut out = String::new();
     let mut previous = None;
     for c in text.chars() {
@@ -884,18 +895,20 @@ fn dimension(text: &str, dpi: i64) -> Option<String> {
     let end = text
         .find(|c: char| c.is_ascii_alphabetic() || c == '%')
         .unwrap_or(text.len());
-    let value: f64 = text[..end].trim().parse().ok()?;
+    let value: f64 = weavon_core::shared::str_to(text, end).trim().parse().ok()?;
     if !value.is_finite() {
         return None;
     }
-    Some(match &text[end..] {
-        "pt" | "mm" | "cm" | "in" | "em" => format!("{value}{}", &text[end..]),
+    Some(match weavon_core::shared::str_from(text, end) {
+        "pt" | "mm" | "cm" | "in" | "em" => {
+            format!("{value}{}", weavon_core::shared::str_from(text, end))
+        }
         "%" => format!("{value:?}%"),
-        "px" | "" if dpi > 0 => format!(
-            "{}in",
+        "px" | "" if dpi > 0 => weavon_data::concat2(
             format!("{:.5}", value / dpi as f64)
                 .trim_end_matches('0')
-                .trim_end_matches('.')
+                .trim_end_matches('.'),
+            "in",
         ),
         _ => return None,
     })

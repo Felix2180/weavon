@@ -1,7 +1,5 @@
-use std::fmt::Write as _;
-
+use crate::CrateResult as Result;
 use weavon_ast::{Attr, Block, Inline, MetaValue, Pandoc};
-use weavon_core::Result;
 use weavon_layout::{Doc, hcat, literal, vcat};
 
 use super::{Write, container, meta_items, tagged};
@@ -18,7 +16,8 @@ pub(super) fn xml_id(id: &str) -> String {
         if valid {
             output.push(ch);
         } else {
-            let _ = write!(output, "U{:04X}", u32::from(ch));
+            output.push('U');
+            weavon_data::push_hex(&mut output, u64::from(u32::from(ch)), 4, true);
         }
     }
     output
@@ -55,23 +54,7 @@ fn items(value: &mut Val) -> &mut [Val] {
 }
 
 fn credit_name(slug: &str) -> &'static str {
-    match slug {
-        "conceptualization" => "Conceptualization",
-        "data-curation" => "Data curation",
-        "formal-analysis" => "Formal analysis",
-        "funding-acquisition" => "Funding acquisition",
-        "investigation" => "Investigation",
-        "methodology" => "Methodology",
-        "project-administration" => "Project administration",
-        "resources" => "Resources",
-        "software" => "Software",
-        "supervision" => "Supervision",
-        "validation" => "Validation",
-        "visualization" => "Visualization",
-        "writing-original-draft" => "Writing – original draft",
-        "writing-review-editing" => "Writing – review &amp; editing",
-        _ => "",
-    }
+    weavon_data::cold::lookup(weavon_data::cold::JATS_CREDIT, slug).unwrap_or("")
 }
 
 pub(super) fn date_parts(value: &MetaValue) -> Option<Vec<String>> {

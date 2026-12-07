@@ -193,7 +193,7 @@ pub(crate) fn get_authors(x: &Output) -> Output {
     let mut pending = vec![x];
     while let Some(x) = pending.pop() {
         match x {
-            Output::Tagged(Tag::Names { .. }, _) => return x.clone(),
+            Output::Tagged(Tag::Names(_), _) => return x.clone(),
             Output::Tagged(_, inner) | Output::InNote(inner) => pending.push(inner),
             Output::Formatted(_, parts) | Output::Linked(_, parts) => {
                 pending.extend(parts.iter().rev());
@@ -223,7 +223,10 @@ pub(crate) fn move_suffix_inside_display(
         },
         Output::Formatted(f, ys) if f.display.is_some() => {
             let mut f = f.clone();
-            f.suffix = Some(format!("{}{suffix}", f.suffix.as_deref().unwrap_or("")));
+            f.suffix = Some(weavon_data::concat2(
+                f.suffix.as_deref().unwrap_or(""),
+                suffix,
+            ));
             Some(Output::Formatted(f, ys.clone()))
         }
         Output::Formatted(f, ys) => move_suffix_inside_display(ys, suffix, depth)?
@@ -376,7 +379,7 @@ pub(crate) fn citation_label(reference: &Reference<Vec<Inline>>) -> String {
     };
     let date_part = match reference.variables.get(&reference::Variable::new("issued")) {
         Some(Val::Date(date)) => match date.parts.first().and_then(|p| p.0.first()) {
-            Some(year) => format!("{:02}", year.rem_euclid(100)),
+            Some(year) => weavon_data::prefix_i64_padded("", year.rem_euclid(100), 2),
             None => String::new(),
         },
         _ => String::new(),

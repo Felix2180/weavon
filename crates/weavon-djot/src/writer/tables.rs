@@ -1,5 +1,5 @@
+use crate::CrateResult as Result;
 use weavon_ast::{Alignment, Block, Cell, Inline, Row, Table};
-use weavon_core::Result;
 use weavon_layout::{self as layout, Doc};
 
 use crate::size_error;
@@ -58,7 +58,7 @@ impl<'a> Render<'a> {
         });
         let rows = rendered.len().saturating_add(usize::from(separator));
         if min_row.saturating_mul(rows) > self.budget {
-            return Err(size_error());
+            return Err(crate::BoxError::from(size_error()));
         }
         let pipe = |row: &[String]| {
             let mut out = String::from("|");
@@ -195,7 +195,10 @@ fn rectangular_rows<'a>(rows: &[&'a Row], columns: usize) -> Vec<Vec<Option<&'a 
                 let next = column.saturating_add(width).min(columns);
                 let height = usize::try_from(cell.row_span.max(1)).unwrap_or(usize::MAX);
                 cells[column] = Some(cell);
-                occupied_until[column..next].fill(index.saturating_add(height));
+                occupied_until
+                    .get_mut(column..next)
+                    .unwrap_or_default()
+                    .fill(index.saturating_add(height));
                 column = next;
             }
             cells

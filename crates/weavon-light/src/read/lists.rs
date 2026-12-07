@@ -1,5 +1,5 @@
+use crate::CrateResult as Result;
 use weavon_ast::{Attr, Block, Inline, ListAttributes, ListNumberDelim, ListNumberStyle};
-use weavon_core::Result;
 
 use super::{
     State, close_quote, collect_delimited, expand_tabs, joined, paragraph_ends, t2t_comment,
@@ -61,7 +61,9 @@ impl State<'_> {
                 }
                 i += 1;
             }
-            let text = lines[begin..i]
+            let text = lines
+                .get(begin..i)
+                .unwrap_or_default()
                 .iter()
                 .map(|s| s.trim())
                 .collect::<Vec<_>>()
@@ -111,13 +113,15 @@ impl State<'_> {
                 }
             }
             let mut text = if format == Format::T2t {
-                lines[begin..i]
+                lines
+                    .get(begin..i)
+                    .unwrap_or_default()
                     .iter()
                     .filter_map(|line| line.get(margin..))
                     .collect::<Vec<_>>()
                     .join("\n")
             } else {
-                joined(definition.trim(), &lines[begin..i])
+                joined(definition.trim(), lines.get(begin..i).unwrap_or_default())
             };
             if definition.trim().is_empty() && format == Format::Textile && text.ends_with("=:") {
                 text.truncate(text.len() - 2);
@@ -292,7 +296,10 @@ impl State<'_> {
                 if let Some(frame) = frames.last_mut() {
                     frame.current.push(Block::code_block(
                         Attr::default(),
-                        expand_tabs(code.trim_matches('\n'), self.inline.options.tab_stop).into(),
+                        weavon_core::shared::text_owned(expand_tabs(
+                            code.trim_matches('\n'),
+                            self.inline.options.tab_stop,
+                        )),
                     ));
                 }
                 i = end;
@@ -435,13 +442,17 @@ pub(super) fn list_marker(format: Format, line: &str) -> Option<ListMarker<'_>> 
             return None;
         }
         let indent = trim.bytes().take_while(|&c| c == marker).count();
-        let (start, tail) =
-            if marker == b'#' && trim[indent..].starts_with(|c: char| c.is_ascii_digit()) {
-                let (start, tail) = trim[indent..].split_once(' ')?;
-                (start.parse().ok()?, tail)
-            } else {
-                (1, trim[indent..].strip_prefix(" ")?)
-            };
+        let (start, tail) = if marker == b'#'
+            && weavon_core::shared::str_from(trim, indent).starts_with(|c: char| c.is_ascii_digit())
+        {
+            let (start, tail) = weavon_core::shared::str_from(trim, indent).split_once(' ')?;
+            (weavon_data::parse_i64(start)?, tail)
+        } else {
+            (
+                1,
+                weavon_core::shared::str_from(trim, indent).strip_prefix(" ")?,
+            )
+        };
         return Some(ListMarker {
             indent,
             ordered: marker == b'#',
@@ -472,14 +483,17 @@ pub(super) fn list_marker(format: Format, line: &str) -> Option<ListMarker<'_>> 
     let (number, body) = if format == Format::T2t {
         ("1", trim.strip_prefix("+ ")?)
     } else if format == Format::Haddock && trim.starts_with('(') {
-        trim[1..].split_once(") ")?
+        weavon_core::shared::str_from(trim, 1).split_once(") ")?
     } else {
         trim.split_once(". ")?
     };
     let (start, style) = if format == Format::Muse {
         muse_list_number(number)?
     } else {
-        (number.parse().ok()?, ListNumberStyle::DefaultStyle)
+        (
+            weavon_data::parse_i64(number)?,
+            ListNumberStyle::DefaultStyle,
+        )
     };
     Some(ListMarker {
         indent,
@@ -493,7 +507,7 @@ pub(super) fn list_marker(format: Format, line: &str) -> Option<ListMarker<'_>> 
 fn muse_list_number(text: &str) -> Option<(i64, ListNumberStyle)> {
     use ListNumberStyle::{Decimal, LowerAlpha, LowerRoman, UpperAlpha, UpperRoman};
 
-    if let Ok(value) = text.parse::<i64>() {
+    if let Some(value) = weavon_data::parse_i64(text) {
         return Some((value, Decimal));
     }
     let upper = text.starts_with(|ch: char| ch.is_ascii_uppercase());

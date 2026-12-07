@@ -1,5 +1,5 @@
+use crate::CrateResult as Result;
 use weavon_ast::{Alignment, Block, Cell, ColSpec, ColWidth, Row, Table, TableBody, TableHead};
-use weavon_core::Result;
 
 use super::Parser;
 use super::directives::Affiliated;
@@ -265,9 +265,18 @@ fn cookie(cell: &str) -> Option<(Alignment, Option<usize>)> {
     }
     let value = cell.strip_prefix('<')?.strip_suffix('>')?;
     let (align, tail) = match value.as_bytes().first() {
-        Some(b'l') => (Alignment::AlignLeft, &value[1..]),
-        Some(b'c') => (Alignment::AlignCenter, &value[1..]),
-        Some(b'r') => (Alignment::AlignRight, &value[1..]),
+        Some(b'l') => (
+            Alignment::AlignLeft,
+            weavon_core::shared::str_from(value, 1),
+        ),
+        Some(b'c') => (
+            Alignment::AlignCenter,
+            weavon_core::shared::str_from(value, 1),
+        ),
+        Some(b'r') => (
+            Alignment::AlignRight,
+            weavon_core::shared::str_from(value, 1),
+        ),
         _ => (Alignment::AlignDefault, value),
     };
     if tail.is_empty() {
@@ -288,7 +297,11 @@ pub(super) fn grid_table_len(lines: &[&str]) -> Option<usize> {
         .iter()
         .take_while(|line| line.starts_with(['+', '|']))
         .count();
-    let last = lines[..run].iter().rposition(|line| grid_border(line))?;
+    let last = lines
+        .get(..run)
+        .unwrap_or_default()
+        .iter()
+        .rposition(|line| grid_border(line))?;
     (last > 0).then_some(last + 1)
 }
 

@@ -1,7 +1,8 @@
 use std::borrow::Cow;
 
+use crate::CrateResult as Result;
 use weavon_ast::Attr;
-use weavon_core::{Error, HighlightMethod, Result, WriterOptions};
+use weavon_core::{Error, HighlightMethod, WriterOptions};
 use weavon_highlight::{HighlightedCode, Registry, Style};
 
 pub(super) fn registry(options: &WriterOptions) -> Result<Cow<'static, Registry>> {
@@ -38,11 +39,12 @@ pub(super) fn theme(options: &WriterOptions) -> Result<Style> {
         let text = std::str::from_utf8(&file.bytes).map_err(|error| {
             Error::App(weavon_highlight::utf8_message(&file.bytes, &error).into())
         })?;
-        Style::from_json(text).map_err(|e| Error::App(e.into()))
+        (Style::from_json(text).map_err(|e| Error::App(e.into()))).map_err(Into::into)
     } else {
         let name = options.highlight_style.as_deref().unwrap_or("pygments");
-        Style::builtin(name)
-            .ok_or_else(|| crate::app_err_fmt(format_args!("Unknown highlight style {name}.")))
+        (Style::builtin(name)
+            .ok_or_else(|| crate::app_err_fmt(format_args!("Unknown highlight style {name}."))))
+        .map_err(Into::into)
     }
 }
 
@@ -88,7 +90,7 @@ pub(super) fn html(code: &str) -> Vec<weavon_highlight::SourceLine> {
                 State::Attribute if text.starts_with('=') => (Operator, 1, State::Attribute),
                 State::Attribute if text.starts_with(['"', '\'']) => {
                     let quote = if text.starts_with('"') { '"' } else { '\'' };
-                    match text[1..].find(quote) {
+                    match weavon_core::shared::str_from(text, 1).find(quote) {
                         Some(end) => (String, end + 2, State::Attribute),
                         None => (String, text.len(), State::String(quote)),
                     }
@@ -117,7 +119,7 @@ pub(super) fn html(code: &str) -> Vec<weavon_highlight::SourceLine> {
 
 fn word_end(text: &str) -> usize {
     let start = text.len() - text.trim_start_matches(char::is_whitespace).len();
-    let rest = &text[start..];
+    let rest = weavon_core::shared::str_from(text, start);
     let len = rest
         .find(|c: char| c.is_whitespace() || matches!(c, '>' | '/' | '=' | '"' | '\''))
         .unwrap_or(rest.len());

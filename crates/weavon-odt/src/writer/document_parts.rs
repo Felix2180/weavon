@@ -1,13 +1,13 @@
 use std::collections::HashSet;
-use std::fmt::Write;
 use weavon_ast::SortCold as _;
 
+use crate::CrateResult as Result;
 use weavon_archive::xml::{self, XmlElement, XmlNode};
 use weavon_ast::{Meta, MetaValue};
 use weavon_citeproc::{Lang, parse_lang};
 use weavon_core::shared::civil_date;
 use weavon_core::shared::stringify;
-use weavon_core::{Context, Error, LogMessage, Result, WriterOptions};
+use weavon_core::{Context, Error, LogMessage, WriterOptions};
 use weavon_highlight::{Style, TokenType};
 
 use super::package::{MIME, parse_xml};
@@ -22,13 +22,24 @@ const GRDDL: &str = "http://www.w3.org/2003/g/data-view#";
 
 /// Writes `meta.xml` with one line for each element, as Pandoc does.
 pub(super) fn meta_xml(meta: &Meta, stamp: i64) -> String {
-    let mut out = format!(
-        "{XML}<office:document-meta xmlns:office=\"{OFFICE}\" xmlns:xlink=\"{XLINK}\" xmlns:dc=\"{}\" xmlns:meta=\"{}\" xmlns:ooo=\"{OOO}\" xmlns:grddl=\"{GRDDL}\" office:version=\"1.3\">\n  <office:meta>\n",
+    let mut out = weavon_data::concat_slices(&[
+        XML,
+        "<office:document-meta xmlns:office=\"",
+        OFFICE,
+        "\" xmlns:xlink=\"",
+        XLINK,
+        "\" xmlns:dc=\"",
         ns::DC,
-        ns::META
-    );
+        "\" xmlns:meta=\"",
+        ns::META,
+        "\" xmlns:ooo=\"",
+        OOO,
+        "\" xmlns:grddl=\"",
+        GRDDL,
+        "\" office:version=\"1.3\">\n  <office:meta>\n",
+    ]);
     for element in metadata(meta, stamp) {
-        let _ = writeln!(out, "    {element}");
+        weavon_data::push3(&mut out, "    ", &element, "\n");
     }
     out.push_str("  </office:meta>\n</office:document-meta>");
     out
@@ -139,7 +150,7 @@ pub(super) fn flat_document(content: XmlElement, styles: &XmlElement, meta: XmlE
 
     let mut out = weavon_data::concat3(show::DECLARATION, "<", &root);
     for (name, value) in &attributes {
-        let _ = write!(out, " {name}=\"");
+        weavon_data::push3(&mut out, " ", name, "=\"");
         show::escape(&mut out, value);
         out.push('"');
     }
@@ -147,7 +158,7 @@ pub(super) fn flat_document(content: XmlElement, styles: &XmlElement, meta: XmlE
     for element in sections.into_iter().chain(rest).flatten() {
         show::element(&mut out, &element);
     }
-    let _ = write!(out, "</{root}>");
+    weavon_data::push3(&mut out, "</", &root, ">");
     out
 }
 
@@ -163,7 +174,9 @@ pub(super) fn document_language(meta: &Meta, context: &mut Context) -> Option<La
     match parse_lang(&value) {
         Ok(lang) => Some(lang),
         Err(_) => {
-            context.report(LogMessage::InvalidLang(value.into()));
+            context.report(LogMessage::InvalidLang(weavon_core::shared::text_owned(
+                value,
+            )));
             None
         }
     }
@@ -198,8 +211,8 @@ pub(super) fn styles_xml(
         .map(String::from_utf8)
         .transpose()
         .map_err(|error| Error::Xml {
-            file: "'styles.xml'".into(),
-            message: error.to_string().into(),
+            file: weavon_core::shared::text_from("'styles.xml'"),
+            message: weavon_core::shared::text_owned(error.to_string()),
         })?;
     let additions = extra_styles(options);
     if let Some(reference) = reference {
@@ -228,9 +241,12 @@ pub(super) fn styles_xml(
             for definition in additions {
                 let definition = definition.replacen(
                     "<style:style",
-                    &format!(
-                        "<style:style xmlns:style=\"{STYLE}\" xmlns:fo=\"{}\"",
-                        ns::FO
+                    &weavon_data::concat5(
+                        "<style:style xmlns:style=\"",
+                        STYLE,
+                        "\" xmlns:fo=\"",
+                        ns::FO,
+                        "\"",
                     ),
                     1,
                 );
@@ -254,37 +270,13 @@ pub(super) fn styles_xml(
     Ok(out)
 }
 
-fn native_paragraph(name: &str) -> &'static str {
-    let idx = match name {
-        "Title" => 0,
-        "Subtitle" => 1,
-        "Quotations" => 2,
-        "Preformatted_20_Text" => 3,
-        "Table_20_Heading" => 4,
-        "Table_20_Contents" => 5,
-        "Footnote" | "Caption" | "TableCaption" => 6,
-        "Horizontal_20_Line" => 7,
-        _ => return "",
-    };
-    weavon_data::cold::get(weavon_data::cold::ODT_NATIVE_PARA)
-        .lines()
-        .nth(idx)
-        .unwrap_or("")
-}
-
 fn default_styles(lang: Option<&Lang>, native: bool) -> String {
-    let mut out = format!(
-        "{XML}<office:document-styles xmlns:office=\"{OFFICE}\" xmlns:style=\"{STYLE}\" xmlns:text=\"{}\" xmlns:fo=\"{}\" xmlns:svg=\"{}\" office:version=\"1.3\"><office:font-face-decls><style:font-face style:name=\"Courier New\" svg:font-family=\"'Courier New'\" style:font-pitch=\"fixed\" /></office:font-face-decls><office:styles>",
-        ns::TEXT,
-        ns::FO,
-        ns::SVG
-    );
     let language = lang.map_or_else(String::new, |lang| attribute("fo:language", &lang.language));
+    let mut default_block = String::new();
     if native || lang.is_some() {
         let country = lang.map_or_else(String::new, |lang| {
             attribute("fo:country", lang.region.as_deref().unwrap_or(""))
         });
-        let locale = weavon_data::concat2(&language, &country);
         let (paragraph, typography) = if native {
             (
                 r#"<style:paragraph-properties fo:line-height="128%" fo:margin-bottom="0.16in" />"#,
@@ -293,125 +285,27 @@ fn default_styles(lang: Option<&Lang>, native: bool) -> String {
         } else {
             ("", "")
         };
-        let _ = write!(
-            out,
-            "<style:default-style style:family=\"paragraph\">{paragraph}<style:text-properties{locale}{typography} /></style:default-style>"
+        weavon_data::push_slices(
+            &mut default_block,
+            &[
+                "<style:default-style style:family=\"paragraph\">",
+                paragraph,
+                "<style:text-properties",
+                &language,
+                &country,
+                typography,
+                " /></style:default-style>",
+            ],
         );
     }
-    for (name, props) in [
-        ("Emphasis", "fo:font-style=\"italic\""),
-        ("Strong_20_Emphasis", "fo:font-weight=\"bold\""),
-        ("Strikeout", "style:text-line-through-style=\"solid\""),
-        ("Superscript", "style:text-position=\"super 58%\""),
-        ("Subscript", "style:text-position=\"sub 58%\""),
-        ("Source_20_Text", "style:font-name=\"Courier New\""),
-        ("Definition", ""),
-        (
-            "Internet_20_link",
-            "fo:color=\"#000080\" style:text-underline-style=\"solid\"",
-        ),
-        ("Numbering_20_Symbols", ""),
-    ] {
-        let lang = if name == "Source_20_Text" {
-            language.as_str()
-        } else {
-            ""
-        };
-        let _ = write!(
-            out,
-            "<style:style style:name=\"{name}\" style:family=\"text\"><style:text-properties {props}{lang}/></style:style>"
-        );
-    }
-    for name in [
-        "Standard",
-        "Text_20_body",
-        "First_20_paragraph",
-        "Title",
-        "Subtitle",
-        "Author",
-        "Date",
-        "Abstract",
-        "Footnote",
-        "Quotations",
-        "Preformatted_20_Text",
-        "Horizontal_20_Line",
-        "Definition_20_Term",
-        "Definition_20_Definition",
-        "Definition_20_Term_20_Tight",
-        "Definition_20_Definition_20_Tight",
-        "Table_20_Contents",
-        "Table_20_Heading",
-        "List_20_Number",
-        "List_20_Number_20_Tight",
-        "List_20_Bullet",
-        "List_20_Bullet_20_Tight",
-        "Figure",
-        "FigureWithCaption",
-        "Caption",
-        "FigureCaption",
-        "TableCaption",
-        "Contents_20_Heading",
-    ] {
-        let parent = if name == "FigureCaption" {
-            " style:parent-style-name=\"Caption\""
-        } else {
-            ""
-        };
-        let _ = write!(
-            out,
-            "<style:style style:name=\"{name}\" style:family=\"paragraph\"{parent}>"
-        );
-        out.push_str(if native {
-            native_paragraph(name)
-        } else {
-            match name {
-                "Quotations" => "<style:paragraph-properties fo:margin-left=\"0.25in\" />",
-                "Table_20_Heading" | "Title" => "<style:text-properties fo:font-weight=\"bold\" />",
-                "Preformatted_20_Text" => {
-                    "<style:text-properties style:font-name=\"Courier New\" />"
-                }
-                "Horizontal_20_Line" => {
-                    "<style:paragraph-properties fo:border-bottom=\"0.5pt solid #000000\" />"
-                }
-                _ => "",
-            }
-        });
-        out.push_str("</style:style>");
-    }
-    out.push_str("<style:style style:name=\"Formula\" style:family=\"graphic\" />");
-    for level in 1..=10 {
-        let properties = if native {
-            let points = [24, 19, 16, 14, 13, 12, 12, 12, 12, 12][level - 1];
-            format!(
-                r##"<style:paragraph-properties fo:keep-with-next="always" fo:margin-top="0.23in" fo:margin-bottom="0.07in" /><style:text-properties fo:font-weight="bold" fo:font-size="{points}pt" fo:color="#17344a" />"##
-            )
-        } else {
-            r#"<style:text-properties fo:font-weight="bold" />"#.to_owned()
-        };
-        let _ = write!(
-            out,
-            "<style:style style:name=\"Heading_20_{level}\" style:family=\"paragraph\" style:default-outline-level=\"{level}\">{properties}</style:style><style:style style:name=\"Contents_20_{level}\" style:family=\"paragraph\" />"
-        );
-    }
-    for (name, kind, attrs) in [
-        (
-            "Numbering_20_1",
-            "number",
-            "style:num-format=\"1\" style:num-suffix=\".\"",
-        ),
-        ("List_20_1", "bullet", "text:bullet-char=\"•\""),
-    ] {
-        let _ = write!(out, "<text:list-style style:name=\"{name}\">");
-        for level in 1..=10 {
-            let indent = level * 5;
-            let _ = write!(
-                out,
-                "<text:list-level-style-{kind} text:level=\"{level}\" {attrs}><style:list-level-properties text:space-before=\"{indent}mm\" text:min-label-width=\"5mm\" /></text:list-level-style-{kind}>"
-            );
-        }
-        out.push_str("</text:list-style>");
-    }
-    out
+    let template = weavon_data::cold::get(if native {
+        weavon_data::cold::ODT_STYLES_NATIVE
+    } else {
+        weavon_data::cold::ODT_STYLES_COMPAT
+    });
+    template
+        .replace("{{DEFAULT}}", &default_block)
+        .replace("{{LANG}}", &language)
 }
 
 /// Returns the styles that Pandoc adds to `styles.xml`: one text style for
@@ -430,10 +324,15 @@ fn extra_styles(options: &WriterOptions) -> Vec<String> {
             let style = palette.token_styles.get(&kind).copied().unwrap_or_default();
             let mut props = String::new();
             if let Some(color) = style.color.or(palette.default_color) {
-                let _ = write!(props, " fo:color=\"{color}\"");
+                weavon_data::push3(&mut props, " fo:color=\"", &color.to_string(), "\"");
             }
             if let Some(color) = style.background {
-                let _ = write!(props, " fo:background-color=\"{color}\"");
+                weavon_data::push3(
+                    &mut props,
+                    " fo:background-color=\"",
+                    &color.to_string(),
+                    "\"",
+                );
             }
             if style.italic {
                 props.push_str(" fo:font-style=\"italic\"");
@@ -479,20 +378,16 @@ pub(super) fn timestamp(context: &mut Context) -> i64 {
 
 fn iso_time(unix_seconds: i64) -> String {
     let (year, month, day) = civil_date(unix_seconds.div_euclid(86_400));
-    let seconds = unix_seconds.rem_euclid(86_400);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        seconds / 3600,
-        seconds / 60 % 60,
-        seconds % 60
-    )
+    let seconds = unix_seconds.rem_euclid(86_400) as u64;
+    weavon_data::iso_datetime(year, month, day, seconds)
 }
 
 /// Returns the child elements of `office:meta`.
 fn metadata(meta: &Meta, timestamp: i64) -> Vec<String> {
-    let mut out = vec![format!(
-        "<meta:generator>Pandoc/{}</meta:generator>",
-        weavon_core::PANDOC_VERSION
+    let mut out = vec![weavon_data::concat3(
+        "<meta:generator>Pandoc/",
+        weavon_core::PANDOC_VERSION,
+        "</meta:generator>",
     )];
     for (field, tag) in [
         ("title", "dc:title"),
@@ -522,7 +417,15 @@ fn metadata(meta: &Meta, timestamp: i64) -> Vec<String> {
             })
             .unwrap_or_default();
         if field != "lang" || !value.is_empty() {
-            out.push(format!("<{tag}>{}</{tag}>", escaped(&value)));
+            out.push(weavon_data::concat_slices(&[
+                "<",
+                tag,
+                ">",
+                &escaped(&value),
+                "</",
+                tag,
+                ">",
+            ]));
         }
     }
     let date = iso_time(timestamp);
@@ -540,10 +443,12 @@ fn metadata(meta: &Meta, timestamp: i64) -> Vec<String> {
             continue;
         }
         if let Some(value) = meta_text(value) {
-            out.push(format!(
-                "<meta:user-defined meta:name=\"{}\" meta:value-type=\"string\">{}</meta:user-defined>",
-                escaped(name),
-                escaped(&value)
+            out.push(weavon_data::concat5(
+                "<meta:user-defined meta:name=\"",
+                &escaped(name),
+                "\" meta:value-type=\"string\">",
+                &escaped(&value),
+                "</meta:user-defined>",
             ));
         }
     }

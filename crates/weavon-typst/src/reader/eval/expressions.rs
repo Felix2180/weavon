@@ -5,8 +5,8 @@ use super::super::parser::{Arg, Expr, Kind};
 use super::super::{Block, Result, limit_error, parser};
 use super::builtins::builtin;
 use super::{
-    Args, Bindings, Control, EvalResult, EvaluationScope, Evaluator, Function, Interrupt, Rule,
-    Scope, Selector, Value, evaluate_file,
+    Args, Bindings, Control, EvalErr, EvalResult, EvaluationScope, Evaluator, Function, Interrupt,
+    Rule, Scope, Selector, Value, evaluate_file,
 };
 
 impl<'a> Evaluator<'a, '_> {
@@ -29,7 +29,10 @@ impl<'a> Evaluator<'a, '_> {
                         _ if builtin(name) => Value::Builtin((*name).into()),
                         _ => {
                             return Err(self
-                                .fail(pos, &format!("Identifier {name:?} not found"))
+                                .fail(
+                                    pos,
+                                    &weavon_data::wrap_debug_str("Identifier ", name, " not found"),
+                                )
                                 .into());
                         }
                     }
@@ -69,14 +72,26 @@ impl<'a> Evaluator<'a, '_> {
                     (_, value) => value,
                 }
             }
-            Kind::Break => return Err(Interrupt::Control(Control::Break, Value::None, pos)),
-            Kind::Continue => return Err(Interrupt::Control(Control::Continue, Value::None, pos)),
+            Kind::Break => {
+                return Err(EvalErr::boxed(Interrupt::Control(
+                    Control::Break,
+                    Value::None,
+                    pos,
+                )));
+            }
+            Kind::Continue => {
+                return Err(EvalErr::boxed(Interrupt::Control(
+                    Control::Continue,
+                    Value::None,
+                    pos,
+                )));
+            }
             Kind::Return(expr) => {
-                return Err(if let Some(expr) = expr {
+                return Err(EvalErr::boxed(if let Some(expr) = expr {
                     Interrupt::ReturnValue(self.eval(expr, depth)?, pos)
                 } else {
                     Interrupt::Control(Control::Return, Value::None, pos)
-                });
+                }));
             }
             Kind::Set(rule, condition) => self.eval_set(rule, condition.as_deref(), depth, pos)?,
             Kind::Show(Some(selector), transform) => {
@@ -161,7 +176,7 @@ impl<'a> Evaluator<'a, '_> {
                 break;
             }
         }
-        self.new_content(out, pos).map_err(Interrupt::from)
+        self.new_content(out, pos).map_err(EvalErr::from)
     }
 
     fn eval_set(
@@ -224,7 +239,7 @@ impl<'a> Evaluator<'a, '_> {
                     break;
                 }
             }
-            self.new_content(out, pos).map_err(Interrupt::from)
+            self.new_content(out, pos).map_err(EvalErr::from)
         })();
         self.scopes.pop();
         result
@@ -320,19 +335,25 @@ impl<'a> Evaluator<'a, '_> {
                 let end = text
                     .find(|c: char| !c.is_digit(radix))
                     .unwrap_or(text.len());
-                let number = u64::from_str_radix(&text[..end], radix)
+                let number = u64::from_str_radix(weavon_core::shared::str_to(text, end), radix)
                     .map_err(|_| self.fail(pos, "Invalid Typst integer."))?;
-                return Ok(Value::Number(number as f64, &text[end..]));
+                return Ok(Value::Number(
+                    number as f64,
+                    weavon_core::shared::str_from(text, end),
+                ));
             }
         }
         let end = text
             .find(|c: char| c.is_ascii_alphabetic() || c == '%')
             .unwrap_or(text.len());
-        let number = text[..end].parse().unwrap_or(0.);
+        let number = weavon_core::shared::str_to(text, end).parse().unwrap_or(0.);
         if end == text.len() && text.contains('.') {
             Ok(Value::Float(number))
         } else {
-            Ok(Value::Number(number, &text[end..]))
+            Ok(Value::Number(
+                number,
+                weavon_core::shared::str_from(text, end),
+            ))
         }
     }
 
@@ -347,10 +368,12 @@ impl<'a> Evaluator<'a, '_> {
         for &key in fields {
             self.step(pos, depth)?;
             value = match value {
-                Value::Dict(dict) => dict
-                    .get(key)
-                    .cloned()
-                    .ok_or_else(|| self.fail(pos, &format!("Field {key:?} not found")))?,
+                Value::Dict(dict) => dict.get(key).cloned().ok_or_else(|| {
+                    self.fail(
+                        pos,
+                        &weavon_data::wrap_debug_str("Field ", key, " not found"),
+                    )
+                })?,
                 Value::Builtin(module) if module == "sys" && key == "inputs" => {
                     self.work(self.options.typst_inputs.len(), pos)?;
                     let mut items = Scope::new();
@@ -377,7 +400,14 @@ impl<'a> Evaluator<'a, '_> {
                     _ => Value::Content(content),
                 },
                 _ if matches!(key, "height" | "width") => Value::Number(0., "pt"),
-                _ => return Err(self.fail(pos, &format!("Field {key:?} not found")).into()),
+                _ => {
+                    return Err(self
+                        .fail(
+                            pos,
+                            &weavon_data::wrap_debug_str("Field ", key, " not found"),
+                        )
+                        .into());
+                }
             };
         }
         Ok(value)
@@ -440,11 +470,13 @@ impl<'a> Evaluator<'a, '_> {
         for expr in exprs {
             match self.eval(expr, depth) {
                 Ok(next) => result = self.join(result, next, depth, pos)?,
-                Err(Interrupt::Control(control, value, at)) => {
-                    let value = self.join(result, value, depth, pos)?;
-                    return Err(Interrupt::Control(control, value, at));
-                }
-                Err(interrupt) => return Err(interrupt),
+                Err(err) => match *err.0 {
+                    Interrupt::Control(control, value, at) => {
+                        let value = self.join(result, value, depth, pos)?;
+                        return Err(EvalErr::boxed(Interrupt::Control(control, value, at)));
+                    }
+                    other => return Err(EvalErr::boxed(other)),
+                },
             }
         }
         Ok(result)
@@ -458,14 +490,21 @@ impl<'a> Evaluator<'a, '_> {
         pos: usize,
     ) -> EvalResult<'a, bool> {
         let (value, keep_going) = match self.eval(body, depth) {
-            Ok(value) | Err(Interrupt::Control(Control::Continue, value, _)) => (value, true),
-            Err(Interrupt::Control(Control::Break, value, _)) => (value, false),
-            Err(Interrupt::Control(Control::Return, value, at)) => {
-                out.append(self.content(value, depth, pos)?);
-                let value = self.new_content(std::mem::take(out), pos)?;
-                return Err(Interrupt::Control(Control::Return, value, at));
-            }
-            Err(interrupt) => return Err(interrupt),
+            Ok(value) => (value, true),
+            Err(err) => match *err.0 {
+                Interrupt::Control(Control::Continue, value, _) => (value, true),
+                Interrupt::Control(Control::Break, value, _) => (value, false),
+                Interrupt::Control(Control::Return, value, at) => {
+                    out.append(self.content(value, depth, pos)?);
+                    let value = self.new_content(std::mem::take(out), pos)?;
+                    return Err(EvalErr::boxed(Interrupt::Control(
+                        Control::Return,
+                        value,
+                        at,
+                    )));
+                }
+                other => return Err(EvalErr::boxed(other)),
+            },
         };
         out.append(self.content(value, depth, pos)?);
         Ok(keep_going)
@@ -478,21 +517,25 @@ impl<'a> Evaluator<'a, '_> {
             || path.split('/').any(|part| part == "..")
             || path.starts_with('/')
         {
-            return Err(self.fail(
+            return Err(crate::BoxError::from(self.fail(
                 pos,
                 "The Typst include path is outside the permitted scope.",
-            ));
+            )));
         }
         let path = if let Some((directory, _)) = self.path.rsplit_once('/') {
-            format!("{directory}/{path}")
+            weavon_data::concat3(directory, "/", path)
         } else {
             path.to_owned()
         };
         if self.budget.active.contains(&path) {
-            return Err(self.fail(pos, "The Typst include is recursive."));
+            return Err(crate::BoxError::from(
+                self.fail(pos, "The Typst include is recursive."),
+            ));
         }
         if self.context.host().is_sandboxed() {
-            return Err(weavon_core::Error::ResourceNotFound(path.into()));
+            return Err(crate::BoxError::from(weavon_core::Error::ResourceNotFound(
+                weavon_core::shared::text_owned(path),
+            )));
         }
         let max = usize::try_from(self.context.limits.max_input_size)
             .unwrap_or(usize::MAX)
@@ -604,9 +647,10 @@ impl<'a> Evaluator<'a, '_> {
         if let Kind::Name(name) = pattern.kind
             && let Some(scope) = self.scopes.iter_mut().rev().find(|s| s.get(name).is_some())
         {
-            return scope
+            return (scope
                 .insert(name, value, &mut self.budget.fuel)
-                .ok_or_else(|| limit_error(pattern.pos, self.source));
+                .ok_or_else(|| limit_error(pattern.pos, self.source)))
+            .map_err(Into::into);
         }
         self.bind(pattern, value)
     }
@@ -670,14 +714,15 @@ impl<'a> Evaluator<'a, '_> {
                 })();
                 self.scopes = saved;
                 match result {
-                    Err(
+                    Ok(value) => Ok(value),
+                    Err(err) => match *err.0 {
                         Interrupt::Control(Control::Return, value, _)
-                        | Interrupt::ReturnValue(value, _),
-                    ) => Ok(value),
-                    Err(Interrupt::Control(_, _, pos)) => Err(self
-                        .fail(pos, "Unexpected Typst loop control statement.")
-                        .into()),
-                    result => result,
+                        | Interrupt::ReturnValue(value, _) => Ok(value),
+                        Interrupt::Control(_, _, pos) => Err(self
+                            .fail(pos, "Unexpected Typst loop control statement.")
+                            .into()),
+                        other => Err(EvalErr::boxed(other)),
+                    },
                 }
             }
             _ => Err(self.fail(pos, "Expected a Typst function.").into()),

@@ -66,7 +66,7 @@ impl Flow {
             Some(Item::Block(Block::Div(b))) => &mut b.0,
             _ => return false,
         };
-        attr.id = id.into();
+        attr.id = weavon_core::shared::text_from(id);
         self.shape.weight = self.shape.weight.saturating_add(id.len());
         true
     }
@@ -250,26 +250,25 @@ fn block_shape(block: &Block) -> Shape {
         ),
         Block::Table(table) => {
             let mut shape = blocks(&table.caption.long);
-            for row in table
-                .head
-                .rows
-                .iter()
-                .chain(
-                    table
-                        .bodies
-                        .iter()
-                        .flat_map(|body| body.head.iter().chain(&body.body)),
-                )
-                .chain(&table.foot.rows)
-            {
-                shape.add(Shape::default().enclose(0, attr_weight(&row.attr).saturating_add(32)));
-                for cell in &row.cells {
+            let mut push_rows = |rows: &[Row]| {
+                for row in rows {
                     shape.add(
-                        blocks(&cell.content)
-                            .enclose(0, attr_weight(&cell.attr).saturating_add(32)),
+                        Shape::default().enclose(0, attr_weight(&row.attr).saturating_add(32)),
                     );
+                    for cell in &row.cells {
+                        shape.add(
+                            blocks(&cell.content)
+                                .enclose(0, attr_weight(&cell.attr).saturating_add(32)),
+                        );
+                    }
                 }
+            };
+            push_rows(&table.head.rows);
+            for body in &table.bodies {
+                push_rows(&body.head);
+                push_rows(&body.body);
             }
+            push_rows(&table.foot.rows);
             (
                 shape,
                 attr_weight(&table.attr).saturating_add(table.col_specs.len().saturating_mul(32)),
@@ -303,7 +302,9 @@ pub(super) fn inline_text(text: &str) -> Flow {
             && c != '\u{2001}'
         {
             if start < end {
-                out.push(Item::Inline(Inline::Str(text[start..end].into())));
+                out.push(Item::Inline(Inline::Str(weavon_core::shared::text_from(
+                    weavon_core::shared::str_range(text, start, end),
+                ))));
             }
             if !space {
                 out.push(Item::Inline(Inline::Space));
@@ -315,7 +316,9 @@ pub(super) fn inline_text(text: &str) -> Flow {
         }
     }
     if start < text.len() {
-        out.push(Item::Inline(Inline::Str(text[start..].into())));
+        out.push(Item::Inline(Inline::Str(weavon_core::shared::text_from(
+            weavon_core::shared::str_from(text, start),
+        ))));
     }
     out
 }
@@ -445,7 +448,10 @@ pub(super) fn style(name: &str, xs: Vec<Inline>) -> Inline {
         "sub" => Inline::Subscript(xs),
         "super" => Inline::Superscript(xs),
         "smallcaps" => Inline::SmallCaps(xs),
-        "highlight" => Inline::span(Attr::new("", vec!["mark".into()], vec![]), xs),
+        "highlight" => Inline::span(
+            Attr::new("", vec![weavon_core::shared::text_from("mark")], vec![]),
+            xs,
+        ),
         "linebreak" => Inline::LineBreak,
         _ => Inline::span(Attr::default(), xs),
     }
@@ -455,7 +461,7 @@ pub(super) fn raw(lang: &str, text: &str, block: bool) -> Item {
     let classes = if lang.is_empty() {
         vec![]
     } else {
-        vec![lang.into()]
+        vec![weavon_core::shared::text_from(lang)]
     };
     let attr = Attr::new("", classes, vec![]);
     if block {
@@ -474,29 +480,38 @@ pub(super) fn raw(lang: &str, text: &str, block: bool) -> Item {
             .map(|line| line.get(margin..).unwrap_or(""))
             .collect::<Vec<_>>()
             .join("\n");
-        Item::Block(Block::code_block(attr, text.into()))
+        Item::Block(Block::code_block(
+            attr,
+            weavon_core::shared::text_owned(text),
+        ))
     } else {
-        Item::Inline(Inline::code(attr, text.into()))
+        Item::Inline(Inline::code(attr, weavon_core::shared::text_from(text)))
     }
 }
 
 pub(super) fn citation(id: &str, mode: CitationMode, _supplement: Vec<Inline>) -> Inline {
     Inline::cite(
         vec![Citation {
-            id: id.into(),
+            id: weavon_core::shared::text_from(id),
             prefix: vec![],
             suffix: vec![],
             mode,
             note_num: 0,
             hash: 0,
         }],
-        vec![Inline::Str(weavon_data::concat3("[", id, "]").into())],
+        vec![Inline::Str(weavon_core::shared::text_owned(
+            weavon_data::concat3("[", id, "]"),
+        ))],
     )
 }
 
 pub(super) fn reference(id: &str, supplement: Vec<Inline>) -> Inline {
     Inline::link(
-        Attr::new("", vec!["typst-ref".into()], vec![]),
+        Attr::new(
+            "",
+            vec![weavon_core::shared::text_from("typst-ref")],
+            vec![],
+        ),
         supplement,
         Target::new(weavon_data::concat2("#", id), ""),
     )
@@ -529,7 +544,9 @@ pub(super) fn remove_east_asian_breaks(flow: &mut Flow) {
 impl<'a> Evaluator<'a, '_> {
     pub(super) fn content(&mut self, value: Value<'a>, depth: usize, pos: usize) -> Result<Flow> {
         if depth == 0 {
-            return Err(self.fail(pos, "The Typst content is nested too deeply."));
+            return Err(crate::BoxError::from(
+                self.fail(pos, "The Typst content is nested too deeply."),
+            ));
         }
         Ok(match value {
             Value::None | Value::Bool(_) | Value::Function(_) => Flow::new(),
@@ -551,9 +568,15 @@ impl<'a> Evaluator<'a, '_> {
                 vec![],
             ))]),
             Value::Builtin(name) if name.starts_with("sym.") || name.starts_with("emoji.") => {
-                let symbol = symbols::lookup(&name)
-                    .ok_or_else(|| self.fail(pos, &format!("Symbol {name:?} not found")))?;
-                Flow::from([Item::Inline(Inline::Str(symbol.into()))])
+                let symbol = symbols::lookup(&name).ok_or_else(|| {
+                    self.fail(
+                        pos,
+                        &weavon_data::wrap_debug_str("Symbol ", &name, " not found"),
+                    )
+                })?;
+                Flow::from([Item::Inline(Inline::Str(weavon_core::shared::text_from(
+                    symbol,
+                )))])
             }
             _ => Flow::new(),
         })
@@ -581,14 +604,18 @@ impl<'a> Evaluator<'a, '_> {
                 }
                 _ => continue,
             };
-            self.meta.0.insert(key.to_string().into(), value);
+            self.meta
+                .0
+                .insert(weavon_core::shared::text_owned(key.to_string()), value);
         }
         Ok(())
     }
 
     fn element(&mut self, element: &Element<'a>, depth: usize, pos: usize) -> Result<Flow> {
         if depth == 0 {
-            return Err(self.fail(pos, "The Typst content is nested too deeply."));
+            return Err(crate::BoxError::from(
+                self.fail(pos, "The Typst content is nested too deeply."),
+            ));
         }
         let depth = depth - 1;
         let name = element.name.as_str();
@@ -634,8 +661,11 @@ impl<'a> Evaluator<'a, '_> {
             "pagebreak" => block(Block::div(
                 Attr::new(
                     "",
-                    vec!["page-break".into()],
-                    vec![("wrapper".into(), "1".into())],
+                    vec![weavon_core::shared::text_from("page-break")],
+                    vec![(
+                        weavon_core::shared::text_from("wrapper"),
+                        weavon_core::shared::text_from("1"),
+                    )],
                 ),
                 vec![Block::HorizontalRule],
             )),
@@ -651,9 +681,10 @@ impl<'a> Evaluator<'a, '_> {
             "title" => {
                 if !element.pos.is_empty() {
                     let title = inlines(self.content(body(), depth, pos)?, true);
-                    self.meta
-                        .0
-                        .insert("title".into(), MetaValue::MetaInlines(title));
+                    self.meta.0.insert(
+                        weavon_core::shared::text_from("title"),
+                        MetaValue::MetaInlines(title),
+                    );
                 }
                 Flow::new()
             }
@@ -679,7 +710,7 @@ impl<'a> Evaluator<'a, '_> {
                 if element.pos.len() <= 1 {
                     inline(Inline::link(
                         Attr::default(),
-                        vec![Inline::Str(url.into())],
+                        vec![Inline::Str(weavon_core::shared::text_owned(url))],
                         target,
                     ))
                 } else {
@@ -722,15 +753,19 @@ impl<'a> Evaluator<'a, '_> {
                     Value::Array(paths) => {
                         let mut out = Vec::with_capacity(paths.len());
                         for path in paths.iter() {
-                            out.push(MetaValue::MetaString(weavon_ast::Text::from(
+                            out.push(MetaValue::MetaString(weavon_core::shared::text_owned(
                                 self.text(path, pos)?,
                             )));
                         }
                         MetaValue::MetaList(out)
                     }
-                    path => MetaValue::MetaString(weavon_ast::Text::from(self.text(&path, pos)?)),
+                    path => MetaValue::MetaString(weavon_core::shared::text_owned(
+                        self.text(&path, pos)?,
+                    )),
                 };
-                self.meta.0.insert("bibliography".into(), value);
+                self.meta
+                    .0
+                    .insert(weavon_core::shared::text_from("bibliography"), value);
                 let title = setting("title");
                 let title = title
                     .unwrap_or_else(|| Value::Text(self.context.term(Term::References).into()));
@@ -758,7 +793,7 @@ impl<'a> Evaluator<'a, '_> {
                 if block_quote {
                     let mut blocks = finish(text);
                     if let Some(author) = author {
-                        let mut text = vec![Inline::Str("—\u{a0}".into())];
+                        let mut text = vec![Inline::Str(weavon_core::shared::text_from("—\u{a0}"))];
                         text.extend(inlines(self.content(author, depth, pos)?, true));
                         blocks.push(Block::Para(normalize(text, true)));
                     }
@@ -778,14 +813,17 @@ impl<'a> Evaluator<'a, '_> {
                         } else {
                             format!("{size:?}{unit}")
                         };
-                        attrs.push((key.into(), value.into()));
+                        attrs.push((
+                            weavon_core::shared::text_from(key),
+                            weavon_core::shared::text_owned(value),
+                        ));
                     }
                 }
                 let mut path = self.text(&first(), pos)?;
                 if !path.starts_with('/')
                     && let Some((directory, _)) = self.path.rsplit_once('/')
                 {
-                    path = format!("{directory}/{path}");
+                    path = weavon_data::concat3(directory, "/", &path);
                 }
                 inline(Inline::image(
                     Attr::new("", vec![], attrs),
@@ -814,12 +852,12 @@ impl<'a> Evaluator<'a, '_> {
             }
             "box" | "align" | "rotate" => {
                 let attr = match name {
-                    "box" => Attr::new("", vec!["box".into()], vec![]),
+                    "box" => Attr::new("", vec![weavon_core::shared::text_from("box")], vec![]),
                     "align" => Attr::new(
                         "",
                         vec![],
                         vec![(
-                            "align".into(),
+                            weavon_core::shared::text_from("align"),
                             weavon_ast::Text::from(self.text(&first(), pos)?),
                         )],
                     ),
@@ -831,11 +869,16 @@ impl<'a> Evaluator<'a, '_> {
                         };
                         let attrs = angle
                             .map(|angle| {
-                                ("angle".into(), weavon_ast::json::show_double(angle).into())
+                                (
+                                    weavon_core::shared::text_from("angle"),
+                                    weavon_core::shared::text_owned(weavon_ast::json::show_double(
+                                        angle,
+                                    )),
+                                )
                             })
                             .into_iter()
                             .collect();
-                        Attr::new("", vec!["rotate".into()], attrs)
+                        Attr::new("", vec![weavon_core::shared::text_from("rotate")], attrs)
                     }
                 };
                 let value = if name == "rotate" {
@@ -868,14 +911,14 @@ impl<'a> Evaluator<'a, '_> {
                 let attr = if name == "columns" {
                     Attr::new(
                         "",
-                        vec!["columns-flow".into()],
+                        vec![weavon_core::shared::text_from("columns-flow")],
                         vec![(
-                            "count".into(),
+                            weavon_core::shared::text_from("count"),
                             weavon_ast::Text::from(self.text(&first(), pos)?),
                         )],
                     )
                 } else {
-                    Attr::new("", vec![name.into()], vec![])
+                    Attr::new("", vec![weavon_core::shared::text_from(name)], vec![])
                 };
                 block(Block::div(attr, finish(self.content(body(), depth, pos)?)))
             }
@@ -1020,7 +1063,9 @@ impl<'a> Evaluator<'a, '_> {
             .saturating_add(foot.len());
         let extra_columns = count.saturating_sub(real_cells);
         if real_cells > 0 && extra_columns > limit {
-            return Err(self.fail(pos, "The Typst table exceeds the cell limit."));
+            return Err(crate::BoxError::from(
+                self.fail(pos, "The Typst table exceeds the cell limit."),
+            ));
         }
         self.spend(
             extra_columns.saturating_mul(std::mem::size_of::<ColSpec>()),
@@ -1064,21 +1109,21 @@ impl<'a> Evaluator<'a, '_> {
             depth,
             pos,
         )?;
-        if head
-            .iter()
-            .chain(&body)
-            .chain(&foot)
-            .flat_map(|row| &row.cells)
-            .all(|cell| matches!(cell.content.as_slice(), [] | [Block::Para(_)]))
-        {
-            for cell in head
-                .iter_mut()
-                .chain(&mut body)
-                .chain(&mut foot)
-                .flat_map(|row| &mut row.cells)
-            {
-                if let [Block::Para(xs)] = cell.content.as_mut_slice() {
-                    cell.content = vec![Block::Plain(std::mem::take(xs))];
+        let all_plain = [&head, &body, &foot].iter().all(|sec| {
+            sec.iter().all(|row| {
+                row.cells
+                    .iter()
+                    .all(|cell| matches!(cell.content.as_slice(), [] | [Block::Para(_)]))
+            })
+        });
+        if all_plain {
+            for sec in [&mut head, &mut body, &mut foot] {
+                for row in sec.iter_mut() {
+                    for cell in &mut row.cells {
+                        if let [Block::Para(xs)] = cell.content.as_mut_slice() {
+                            cell.content = vec![Block::Plain(std::mem::take(xs))];
+                        }
+                    }
                 }
             }
         }
@@ -1171,10 +1216,10 @@ impl<'a> Evaluator<'a, '_> {
                 } = *cell;
                 let too_large = || self.fail(origin, "The Typst table exceeds the cell limit.");
                 if width > cols || x.is_some_and(|x| x > cols - width) {
-                    return Err(self.fail(
+                    return Err(crate::BoxError::from(self.fail(
                         origin,
                         "The Typst cell column and span exceed the table width.",
-                    ));
+                    )));
                 }
                 let last_row = max_rows.checked_sub(height).ok_or_else(too_large)?;
                 let y = y
@@ -1185,7 +1230,7 @@ impl<'a> Evaluator<'a, '_> {
                     })
                     .transpose()?;
                 if y.is_some_and(|row| row > last_row) {
-                    return Err(too_large());
+                    return Err(crate::BoxError::from(too_large()));
                 }
                 let limit = (last_row + 1) * cols;
                 let (start, end, step) = match (x, y) {
@@ -1207,7 +1252,12 @@ impl<'a> Evaluator<'a, '_> {
                     for row in row..(row + height).min(slots.len() / cols) {
                         let offset = row * cols + column;
                         self.work(width.div_ceil(16), origin)?;
-                        if slots[offset..offset + width].iter().any(|&slot| slot != 0) {
+                        if slots
+                            .get(offset..offset + width)
+                            .unwrap_or_default()
+                            .iter()
+                            .any(|&slot| slot != 0)
+                        {
                             free = false;
                             break;
                         }
@@ -1219,14 +1269,21 @@ impl<'a> Evaluator<'a, '_> {
                 }
                 let Some((slot, bottom)) = location else {
                     return Err(if y.is_some() {
-                        self.fail(origin, "The requested Typst cell position is occupied.")
+                        crate::BoxError::from(
+                            self.fail(origin, "The requested Typst cell position is occupied."),
+                        )
                     } else {
-                        self.fail(origin, "The Typst table exceeds the cell limit.")
+                        crate::BoxError::from(
+                            self.fail(origin, "The Typst table exceeds the cell limit."),
+                        )
                     });
                 };
                 slots.resize(slots.len().max((bottom / cols + 1) * cols), 0);
                 for offset in (slot..=bottom).step_by(cols) {
-                    slots[offset..offset + width].fill(COVERED);
+                    slots
+                        .get_mut(offset..offset + width)
+                        .unwrap_or_default()
+                        .fill(COVERED);
                 }
                 slots[slot] = index + 1;
                 if coordinates == 0 {

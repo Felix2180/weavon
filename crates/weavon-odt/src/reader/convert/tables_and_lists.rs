@@ -1,9 +1,10 @@
+use crate::CrateResult as Result;
 use weavon_archive::xml::XmlElement;
 use weavon_ast::{
     Alignment, Attr, Block, Caption, Cell, ColSpec, ColWidth, ListAttributes, ListNumberDelim,
     ListNumberStyle, Row, Table, TableBody, TableFoot, TableHead,
 };
-use weavon_core::{Error, Result};
+use weavon_core::Error;
 
 use super::{Converter, RawBlock, is_ignored_container, merge_raw_blocks};
 use crate::ns::{TABLE, TEXT, XML, is_el};
@@ -261,7 +262,9 @@ impl<'a, 'b> Converter<'a, 'b> {
                     Cell::default()
                 };
                 let wanted = usize::try_from(cell.col_span).unwrap_or(usize::MAX);
-                let free = occupied_until[column..]
+                let free = occupied_until
+                    .get(column..)
+                    .unwrap_or_default()
                     .iter()
                     .take(wanted)
                     .take_while(|&&end| end <= index)
@@ -270,7 +273,10 @@ impl<'a, 'b> Converter<'a, 'b> {
                 cell.row_span = cell.row_span.clamp(1, rows_left);
                 cell.col_span = i64::try_from(free).unwrap_or(i64::MAX);
                 let end = column + free;
-                occupied_until[column..end].fill(index + cell.row_span as usize);
+                occupied_until
+                    .get_mut(column..end)
+                    .unwrap_or_default()
+                    .fill(index + cell.row_span as usize);
                 row.cells.push(cell);
                 column = end;
             }
@@ -288,13 +294,14 @@ impl<'a, 'b> Converter<'a, 'b> {
         let row_repeat = usize::try_from(table_count(row_el, "number-rows-repeated").max(1))
             .unwrap_or(usize::MAX);
         if row_repeat > self.context.limits.max_table_cells {
-            return Err(Error::Parse(
-                format!(
-                    "ODT table row repeat {row_repeat} exceeds limit of {}",
-                    self.context.limits.max_table_cells
-                )
-                .into(),
-            ));
+            return Err(crate::BoxError::from(Error::Parse(
+                weavon_core::shared::text_owned(weavon_data::concat4(
+                    "ODT table row repeat ",
+                    &weavon_data::usize_str(row_repeat),
+                    " exceeds limit of ",
+                    &weavon_data::usize_str(self.context.limits.max_table_cells),
+                )),
+            )));
         }
 
         let (row, row_cols) = self.with_repeat(row_repeat, |converter| {

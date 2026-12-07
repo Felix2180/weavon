@@ -1,8 +1,9 @@
 use std::path::Path;
 use weavon_ast::SortCold as _;
 
+use crate::CrateResult as Result;
 use weavon_ast::{Attr, Block, Caption, Inline, ListAttributes, ListNumberStyle, MathType};
-use weavon_core::{Error, Result, shared};
+use weavon_core::{Error, shared};
 
 use super::{State, attrs, include_key};
 
@@ -63,7 +64,7 @@ impl State<'_> {
         attributes: attrs::Attributes<'_>,
         output: &mut Vec<Block>,
     ) -> Result<()> {
-        let text = lines[*i].trim_end();
+        let text = lines.get(*i).copied().unwrap_or("").trim_end();
         if let Some((target, "")) = attrs::macro_args(text, "include::") {
             *i += 1;
             let Some((path, content)) = self.include(target, path)? else {
@@ -83,8 +84,11 @@ impl State<'_> {
             output.push(Block::div(
                 Attr::new(
                     "",
-                    vec!["included".into()],
-                    vec![("path".into(), path.to_string_lossy().as_ref().into())],
+                    vec![weavon_core::shared::text_from("included")],
+                    vec![(
+                        weavon_core::shared::text_from("path"),
+                        weavon_core::shared::text_from(path.to_string_lossy().as_ref()),
+                    )],
                 ),
                 result?,
             ));
@@ -187,8 +191,8 @@ impl State<'_> {
                 let (offset, remaining) = if let Sections::Include(content) = sections {
                     let start: usize = content.split_inclusive('\n').take(*i).map(str::len).sum();
                     (
-                        content[..start].chars().count(),
-                        content[start..].to_owned(),
+                        weavon_core::shared::str_to(content, start).chars().count(),
+                        weavon_core::shared::str_from(content, start).to_owned(),
                     )
                 } else {
                     let offset = self.header_chars
@@ -198,17 +202,22 @@ impl State<'_> {
                             .sum::<usize>();
                     (
                         offset,
-                        weavon_data::concat2(&(lines[*i..].join("\n")), "\n\n"),
+                        weavon_data::concat2(
+                            &(lines.get(*i..).unwrap_or_default().join("\n")),
+                            "\n\n",
+                        ),
                     )
                 };
-                return Err(Error::Parse(
-                    format!(
-                        "Unexpected {} at {} char {offset}",
-                        shared::show_string(&remaining),
-                        shared::show_string(self.source_name),
-                    )
-                    .into(),
-                ));
+                return Err(crate::BoxError::from(Error::Parse(
+                    weavon_core::shared::text_owned(weavon_data::concat_slices(&[
+                        "Unexpected ",
+                        &shared::show_string(&remaining),
+                        " at ",
+                        &shared::show_string(self.source_name),
+                        " char ",
+                        &weavon_data::usize_str(offset),
+                    ])),
+                )));
             }
             let title = self.inlines(heading, depth)?;
             let discrete = attributes.style() == "discrete";
@@ -226,7 +235,8 @@ impl State<'_> {
                 self.sections.len()
             };
             if let Some(anchor) = attributes.anchor {
-                attributes.attr.id = anchor.split(',').next().unwrap_or(anchor).into();
+                attributes.attr.id =
+                    weavon_core::shared::text_from(anchor.split(',').next().unwrap_or(anchor));
             }
             let prefix = self.attributes.get("idprefix").map_or("_", String::as_str);
             let separator = self
@@ -236,19 +246,22 @@ impl State<'_> {
             let generated = attributes.attr.id.is_empty() && !discrete;
             let base = if generated {
                 let title = shared::stringify(&title).to_lowercase();
-                format!(
-                    "{prefix}{}",
-                    title
+                weavon_data::concat2(
+                    prefix,
+                    &(title
                         .split(|ch: char| ch.is_whitespace() || matches!(ch, '.' | '-'))
                         .filter(|part| !part.is_empty())
                         .collect::<Vec<_>>()
-                        .join(separator)
+                        .join(separator)),
                 )
             } else {
                 attributes.attr.id.to_string()
             };
             // Record this heading without changing headings from HTML passthrough.
-            attributes.attr.id = format!("\0{}", self.headings.len()).into();
+            attributes.attr.id = weavon_core::shared::text_owned(weavon_data::prefix_u64(
+                "\0",
+                (self.headings.len()) as u64,
+            ));
             self.headings
                 .push((level, base, generated, separator.into()));
             output.push(Block::header(level as i64, attributes.finish(), title));
@@ -296,23 +309,26 @@ impl State<'_> {
             let (_, lines) = take_fence(lines, i, marker);
             let mut attr = Attr::default();
             if !language.is_empty() {
-                attr.classes.push(language.into());
+                attr.classes.push(weavon_core::shared::text_from(language));
             }
             output.push(Block::code_block(attr, lines.join("\n").into()));
             return Ok(());
         }
         if text == "<<<" {
-            attributes.attr.classes.push("page-break".into());
+            attributes
+                .attr
+                .classes
+                .push(weavon_core::shared::text_from("page-break"));
             if !attributes.options.is_empty() {
                 attributes.attr.attributes.push((
-                    "options".into(),
+                    weavon_core::shared::text_from("options"),
                     std::mem::take(&mut attributes.options).join(",").into(),
                 ));
             }
-            attributes
-                .attr
-                .attributes
-                .push(("wrapper".into(), "1".into()));
+            attributes.attr.attributes.push((
+                weavon_core::shared::text_from("wrapper"),
+                weavon_core::shared::text_from("1"),
+            ));
             output.push(Block::div(attributes.finish(), vec![Block::HorizontalRule]));
             *i += 1;
             return Ok(());
@@ -340,7 +356,8 @@ impl State<'_> {
                 output.push(self.styled(attributes, "", vec![block], depth)?);
             } else {
                 if let Some(anchor) = attributes.anchor.take() {
-                    attributes.attr.id = anchor.split(',').next().unwrap_or(anchor).into();
+                    attributes.attr.id =
+                        weavon_core::shared::text_from(anchor.split(',').next().unwrap_or(anchor));
                 }
                 output.extend(self.with_title(attributes, vec![block], depth)?);
             }
@@ -373,7 +390,7 @@ impl State<'_> {
                 }
                 *i += 1;
             }
-            let slice = &lines[start..*i];
+            let slice = lines.get(start..*i).unwrap_or_default();
             let content = if indented {
                 let indent = slice
                     .iter()
@@ -382,7 +399,7 @@ impl State<'_> {
                     .unwrap_or(0);
                 slice
                     .iter()
-                    .map(|line| &line[indent..])
+                    .map(|line| weavon_core::shared::str_from(line, indent))
                     .collect::<Vec<_>>()
                     .join("\n")
             } else {
@@ -414,7 +431,9 @@ impl State<'_> {
         {
             *i += 1;
         }
-        let value = lines[start..*i]
+        let value = lines
+            .get(start..*i)
+            .unwrap_or_default()
             .iter()
             .filter(|line| !is_comment(line))
             .copied()
@@ -498,7 +517,13 @@ impl State<'_> {
         if attr.is_empty() && title.is_none() {
             return Ok(blocks);
         }
-        attr.attributes.insert(0, ("wrapper".into(), "1".into()));
+        attr.attributes.insert(
+            0,
+            (
+                weavon_core::shared::text_from("wrapper"),
+                weavon_core::shared::text_from("1"),
+            ),
+        );
         Ok(vec![Block::div(
             attr,
             self.add_title(title, blocks, depth)?,
@@ -515,7 +540,7 @@ impl State<'_> {
             blocks.insert(
                 0,
                 Block::div(
-                    Attr::new("", vec!["title".into()], vec![]),
+                    Attr::new("", vec![weavon_core::shared::text_from("title")], vec![]),
                     vec![Block::Para(self.inlines(title, depth + 1)?)],
                 ),
             );
@@ -578,7 +603,8 @@ impl State<'_> {
         if let Some(style) = attributes.position.first().filter(|value| {
             !value.is_empty() && !matches!(value.as_str(), "source" | "listing" | "literal")
         }) {
-            attr.classes.insert(0, style.as_str().into());
+            attr.classes
+                .insert(0, weavon_core::shared::text_from(style.as_str()));
         }
         if listing {
             if attributes.option("linenums") && attributes.style() != "source" {
@@ -593,11 +619,14 @@ impl State<'_> {
                 .get(1)
                 .filter(|language| !language.is_empty())
             {
-                attr.classes.insert(0, language.as_str().into());
+                attr.classes
+                    .insert(0, weavon_core::shared::text_from(language.as_str()));
             }
             if !attributes.options.is_empty() {
-                attr.attributes
-                    .push(("options".into(), attributes.options.join(",").into()));
+                attr.attributes.push((
+                    weavon_core::shared::text_from("options"),
+                    attributes.options.join(",").into(),
+                ));
             }
             attr.attributes.retain(|(key, _)| key != "start");
             content = callouts(&content);
@@ -776,7 +805,11 @@ impl State<'_> {
             ListKind::Bullet => Block::BulletList(items),
             ListKind::Ordered => Block::ordered_list(options, items),
             ListKind::Callout => Block::div(
-                Attr::new("", vec!["callout-list".into()], vec![]),
+                Attr::new(
+                    "",
+                    vec![weavon_core::shared::text_from("callout-list")],
+                    vec![],
+                ),
                 vec![Block::ordered_list(options, items)],
             ),
         })
@@ -873,7 +906,9 @@ impl State<'_> {
                     while lines.get(next).is_some_and(|line| !interrupt(line, false)) {
                         next += 1;
                     }
-                    let paragraph = lines[start..next]
+                    let paragraph = lines
+                        .get(start..next)
+                        .unwrap_or_default()
                         .iter()
                         .filter(|line| !is_comment(line.trim_start()))
                         .copied()
@@ -904,7 +939,9 @@ fn heading(line: &str) -> Option<(usize, &str)> {
         return None;
     }
     let count = line.bytes().take_while(|byte| byte == first).count();
-    let title = line[count..].strip_prefix(' ')?.trim();
+    let title = weavon_core::shared::str_from(line, count)
+        .strip_prefix(' ')?
+        .trim();
     (!title.is_empty()).then_some((count - 1, title))
 }
 
@@ -963,8 +1000,10 @@ fn fence(line: &str) -> Option<Fence> {
         return Some(Fence::Open);
     }
     if matches!(first, '|' | ':' | ',' | '!')
-        && line[1..].starts_with("===")
-        && line[1..].bytes().all(|ch| ch == b'=')
+        && weavon_core::shared::str_from(line, 1).starts_with("===")
+        && weavon_core::shared::str_from(line, 1)
+            .bytes()
+            .all(|ch| ch == b'=')
     {
         return Some(Fence::Table);
     }
@@ -986,12 +1025,14 @@ fn fence(line: &str) -> Option<Fence> {
 fn take_fence<'a, 'b>(lines: &'a [&'b str], i: &mut usize, fence: &str) -> (usize, &'a [&'b str]) {
     let position = *i;
     let start = position + 1;
-    let end = lines[start..]
+    let end = lines
+        .get(start..)
+        .unwrap_or_default()
         .iter()
         .position(|line| line.trim_end() == fence)
         .map_or(lines.len(), |end| end + start);
     *i = (end + 1).min(lines.len());
-    (position, &lines[start..end])
+    (position, lines.get(start..end).unwrap_or_default())
 }
 
 fn horizontal(line: &str) -> bool {
@@ -1055,8 +1096,8 @@ fn marker(line: &str) -> Option<Marker<'_>> {
     let indent = line.len() - line.trim_start().len();
     let line = line.trim_start();
     let split = line.find([' ', '\t'])?;
-    let tag = &line[..split];
-    let text = line[split..].trim_start();
+    let tag = weavon_core::shared::str_to(line, split);
+    let text = weavon_core::shared::str_from(line, split).trim_start();
     let (kind, level, start) = match tag.as_bytes().first()? {
         b'*' if tag.bytes().all(|ch| ch == b'*') => (ListKind::Bullet, tag.len(), 1),
         b'-' if tag == "-" => (ListKind::Bullet, 1, 1),
@@ -1065,7 +1106,10 @@ fn marker(line: &str) -> Option<Marker<'_>> {
         b'<' => (
             ListKind::Callout,
             1,
-            tag[1..].strip_suffix('>')?.parse().ok()?,
+            weavon_core::shared::str_from(tag, 1)
+                .strip_suffix('>')?
+                .parse()
+                .ok()?,
         ),
         b'0'..=b'9' => (ListKind::Ordered, 1, tag.strip_suffix('.')?.parse().ok()?),
         _ => return None,
@@ -1099,7 +1143,7 @@ fn callouts(text: &str) -> String {
     while let Some((prefix, rest)) = tail.split_once('<') {
         result.push_str(prefix);
         if let Some(end) = rest.as_bytes().iter().take(4).position(|ch| *ch == b'>') {
-            let value = &rest[..end];
+            let value = weavon_core::shared::str_to(rest, end);
             let number = if value == "." {
                 Some(next)
             } else {
@@ -1110,7 +1154,7 @@ fn callouts(text: &str) -> String {
                     result.push(mark);
                 }
                 next = number + 1;
-                tail = &rest[end + 1..];
+                tail = weavon_core::shared::str_from(rest, end + 1);
                 continue;
             }
         }
@@ -1137,7 +1181,12 @@ fn attributes_for_wrapper(attr: Option<Attr>) -> attrs::Attributes<'static> {
 
 fn code_fence(line: &str) -> Option<(&str, &str)> {
     let count = line.bytes().take_while(|ch| *ch == b'`').count();
-    (count >= 3).then(|| (&line[..count], line[count..].trim()))
+    (count >= 3).then(|| {
+        (
+            weavon_core::shared::str_to(line, count),
+            weavon_core::shared::str_from(line, count).trim(),
+        )
+    })
 }
 
 fn is_comment(line: &str) -> bool {

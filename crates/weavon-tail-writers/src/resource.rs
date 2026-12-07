@@ -1,12 +1,13 @@
+use crate::CrateResult as Result;
 use weavon_archive::media::{decode_data_uri, decode_percent_bytes};
-use weavon_core::{Context, Error, Result};
+use weavon_core::{Context, Error};
 
 pub(super) fn fetch(source: &str, context: &mut Context) -> Result<Vec<u8>> {
     let limit = context.limits.max_resource_size;
-    let missing = || Error::ResourceNotFound(source.into());
+    let missing = || Error::ResourceNotFound(weavon_core::shared::text_from(source));
     let bytes = if let Some(item) = context.media.get(source) {
         if item.contents.len() as u64 > limit {
-            return Err(oversize(source));
+            return Err(crate::BoxError::from(oversize(source)));
         }
         item.contents.clone()
     } else if source.starts_with("data:") {
@@ -44,7 +45,7 @@ pub(super) fn fetch(source: &str, context: &mut Context) -> Result<Vec<u8>> {
             let full = if dir.is_empty() || dir == "." {
                 path.to_owned()
             } else {
-                format!("{dir}/{path}")
+                weavon_data::concat3(&dir, "/", path)
             };
             match context
                 .host()
@@ -55,7 +56,7 @@ pub(super) fn fetch(source: &str, context: &mut Context) -> Result<Vec<u8>> {
                     break;
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::FileTooLarge => {
-                    return Err(oversize(source));
+                    return Err(crate::BoxError::from(oversize(source)));
                 }
                 Err(_) => {}
             }
@@ -63,7 +64,7 @@ pub(super) fn fetch(source: &str, context: &mut Context) -> Result<Vec<u8>> {
         bytes.ok_or_else(missing)?
     };
     if bytes.len() as u64 > limit {
-        return Err(oversize(source));
+        return Err(crate::BoxError::from(oversize(source)));
     }
     Ok(bytes)
 }

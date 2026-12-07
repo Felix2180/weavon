@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 
+use crate::CrateResult as Result;
 use weavon_archive::xml::{escape_xml_attr, escape_xml_text_quot};
 use weavon_ast::*;
-use weavon_core::{Context, Result, WriterOptions};
+use weavon_core::{Context, WriterOptions};
 
 type Attributes<'a> = Vec<(&'a str, String)>;
 
@@ -92,7 +93,9 @@ fn attributes<'a>(attr: &'a Attr, properties: Attributes<'a>) -> Attributes<'a> 
 impl<'a> XmlWriter<'a> {
     fn check(&self, bytes: usize) -> Result<()> {
         if self.output.len().saturating_add(bytes) as u64 > self.limit {
-            return Err(crate::app_err("The XML output exceeds the size limit."));
+            return Err(crate::BoxError::from(crate::app_err(
+                "The XML output exceeds the size limit.",
+            )));
         }
         Ok(())
     }
@@ -209,7 +212,10 @@ impl<'a> XmlWriter<'a> {
             self.stack.pop();
             return self.leaf(name, attrs, "");
         }
-        self.stack[start + 1..].reverse();
+        self.stack
+            .get_mut(start + 1..)
+            .unwrap_or_default()
+            .reverse();
         self.level += 1;
         self.open(name, attrs)
     }
@@ -479,7 +485,7 @@ impl<'a> XmlWriter<'a> {
             }
             i += count;
         }
-        self.stack[start..].reverse();
+        self.stack.get_mut(start..).unwrap_or_default().reverse();
     }
 
     fn inline(&mut self, inline: &'a Inline) -> Result<()> {

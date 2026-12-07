@@ -39,7 +39,11 @@ pub fn add_text_case(
     let transform = match case {
         TextCase::PreserveCase => {
             return Ok(vec![Inline::span(
-                Attr::new("", vec!["nocase".into()], Vec::new()),
+                Attr::new(
+                    "",
+                    vec![weavon_core::shared::text_from("nocase")],
+                    Vec::new(),
+                ),
                 inlines,
             )]);
         }
@@ -236,7 +240,7 @@ fn split_up(text: &str) -> Vec<&str> {
         match first {
             Some(f) if same(f, c) => {}
             Some(_) => {
-                runs.push(&text[start..at]);
+                runs.push(weavon_core::shared::str_range(text, start, at));
                 start = at;
                 first = Some(c);
             }
@@ -244,7 +248,7 @@ fn split_up(text: &str) -> Vec<&str> {
         }
     }
     if start < text.len() {
-        runs.push(&text[start..]);
+        runs.push(weavon_core::shared::str_from(text, start));
     }
     runs
 }

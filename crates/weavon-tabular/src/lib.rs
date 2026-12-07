@@ -80,7 +80,9 @@ pub fn read_table(input: &str, options: CsvOptions, limits: &Limits) -> Result<O
             .quote
             .is_some_and(|quote| !quote.is_ascii() || quote == b'\n' || quote == options.delimiter)
     {
-        return Err(Error::App("invalid delimited text options".into()));
+        return Err(Error::App(weavon_core::shared::text_from(
+            "invalid delimited text options",
+        )));
     }
     let mut scanner = Scanner {
         input,
@@ -96,7 +98,11 @@ pub fn read_table(input: &str, options: CsvOptions, limits: &Limits) -> Result<O
     while let Some(mut row) = scanner.record(width)? {
         padding = padding
             .checked_sub(width - row.cells.len())
-            .ok_or_else(|| Error::App("the table exceeds the padding cell limit".into()))?;
+            .ok_or_else(|| {
+                Error::App(weavon_core::shared::text_from(
+                    "the table exceeds the padding cell limit",
+                ))
+            })?;
         row.cells.resize_with(width, Cell::default);
         body.body.push(row);
     }
@@ -143,7 +149,9 @@ where
             !quote.is_ascii() || matches!(quote, b'\n' | b'\r') || quote == options.delimiter
         })
     {
-        return Err(Error::App("invalid delimited text options".into()));
+        return Err(Error::App(weavon_core::shared::text_from(
+            "invalid delimited text options",
+        )));
     }
     let mut scanner = StreamScanner {
         input,
@@ -171,7 +179,7 @@ impl<'a> StreamScanner<'a> {
     }
 
     fn rest(&self) -> &'a str {
-        &self.input[self.pos..]
+        weavon_core::shared::str_from(self.input, self.pos)
     }
 
     fn at_line_end(&self) -> bool {
@@ -234,7 +242,7 @@ impl<'a> StreamScanner<'a> {
             }
             self.pos += 1;
         }
-        Cow::Borrowed(&self.input[start..self.pos])
+        Cow::Borrowed(weavon_core::shared::str_range(self.input, start, self.pos))
     }
 
     fn quoted(&mut self, quote: u8) -> Result<Cow<'a, str>> {
@@ -256,10 +264,13 @@ impl<'a> StreamScanner<'a> {
             let end = self.pos - 1;
             if self.byte() != Some(quote) {
                 let text = if let Some(mut text) = decoded {
-                    push_normalized_field(&mut text, &self.input[segment..end]);
+                    push_normalized_field(
+                        &mut text,
+                        weavon_core::shared::str_range(self.input, segment, end),
+                    );
                     Cow::Owned(text)
                 } else {
-                    let raw = &self.input[start..end];
+                    let raw = weavon_core::shared::str_range(self.input, start, end);
                     if raw.as_bytes().contains(&b'\r') {
                         let mut clean = String::with_capacity(raw.len());
                         push_normalized_field(&mut clean, raw);
@@ -284,7 +295,10 @@ impl<'a> StreamScanner<'a> {
                 return Ok(text);
             }
             let text = decoded.get_or_insert_with(String::new);
-            push_normalized_field(text, &self.input[segment..end]);
+            push_normalized_field(
+                text,
+                weavon_core::shared::str_range(self.input, segment, end),
+            );
             text.push(char::from(quote));
             self.pos += 1;
             segment = self.pos;
@@ -320,7 +334,9 @@ fn push_normalized_field(out: &mut String, mut text: &str) {
 }
 
 fn input_limit() -> Error {
-    Error::App("the table exceeds the input size limit".into())
+    Error::App(weavon_core::shared::text_from(
+        "the table exceeds the input size limit",
+    ))
 }
 
 struct Scanner<'a> {
@@ -335,7 +351,7 @@ impl<'a> Scanner<'a> {
     }
 
     fn rest(&self) -> &'a str {
-        &self.input[self.pos..]
+        weavon_core::shared::str_from(self.input, self.pos)
     }
 
     fn record(&mut self, width: usize) -> Result<Option<Row>> {
@@ -385,7 +401,7 @@ impl<'a> Scanner<'a> {
         {
             self.pos += 1;
         }
-        keep.then(|| Cow::Borrowed(&self.input[start..self.pos]))
+        keep.then(|| Cow::Borrowed(weavon_core::shared::str_range(self.input, start, self.pos)))
     }
 
     fn quoted(&mut self, quote: u8, first: bool, keep: bool) -> Result<Option<Cow<'a, str>>> {
@@ -407,10 +423,12 @@ impl<'a> Scanner<'a> {
             let end = self.pos - 1;
             if self.byte() != Some(quote) {
                 let text = if let Some(mut text) = decoded {
-                    text.push_str(&self.input[segment..end]);
+                    text.push_str(weavon_core::shared::str_range(self.input, segment, end));
                     Some(Cow::Owned(text))
                 } else {
-                    keep.then(|| Cow::Borrowed(&self.input[start..end]))
+                    keep.then(|| {
+                        Cow::Borrowed(weavon_core::shared::str_range(self.input, start, end))
+                    })
                 };
                 if self.byte() != Some(self.options.delimiter) {
                     if first && start == end {
@@ -429,7 +447,7 @@ impl<'a> Scanner<'a> {
             }
             if keep {
                 let text = decoded.get_or_insert_with(String::new);
-                text.push_str(&self.input[segment..end]);
+                text.push_str(weavon_core::shared::str_range(self.input, segment, end));
                 text.push(char::from(quote));
             }
             self.pos += 1;
@@ -447,7 +465,7 @@ impl<'a> Scanner<'a> {
     }
 
     fn error(&self, expected: Option<&str>, quoted_eof: bool) -> Error {
-        let before = &self.input[..self.pos];
+        let before = weavon_core::shared::str_to(self.input, self.pos);
         let line = before.bytes().filter(|&byte| byte == b'\n').count() + 1;
         let line = line + usize::from(quoted_eof);
         let column = before
@@ -512,7 +530,9 @@ fn cell(text: &str) -> Cell {
                 if space {
                     parts.push(Inline::Space);
                 } else if pos > start {
-                    parts.push(Inline::Str(line[start..pos].into()));
+                    parts.push(Inline::Str(weavon_core::shared::text_from(
+                        weavon_core::shared::str_range(line, start, pos),
+                    )));
                 }
                 start = pos;
                 space = horizontal;
@@ -521,7 +541,9 @@ fn cell(text: &str) -> Cell {
         if space {
             parts.push(Inline::Space);
         } else if start < line.len() {
-            parts.push(Inline::Str(line[start..].into()));
+            parts.push(Inline::Str(weavon_core::shared::text_from(
+                weavon_core::shared::str_from(line, start),
+            )));
         }
         if lines.peek().is_some() {
             parts.push(Inline::LineBreak);

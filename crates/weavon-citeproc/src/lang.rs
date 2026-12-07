@@ -84,11 +84,13 @@ pub fn parse_lang(text: &str) -> Result<Lang, String> {
     };
     let Some(language) = cursor.language() else {
         let unexpected = match tokens.first() {
-            Some(token) if !token.is_empty() => format!("unexpected {token}"),
+            Some(token) if !token.is_empty() => weavon_data::concat2("unexpected ", token),
             _ => "unexpected end of input".to_owned(),
         };
-        return Err(format!(
-            "\"lang\" (line 1, column 1):\n{unexpected}\nexpecting language"
+        return Err(weavon_data::concat3(
+            "\"lang\" (line 1, column 1):\n",
+            &unexpected,
+            "\nexpecting language",
         ));
     };
     let script = cursor.take(|t| is_alphas(t, 4)).map(title_case);

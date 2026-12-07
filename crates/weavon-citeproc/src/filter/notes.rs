@@ -125,7 +125,10 @@ fn remove_final_period(mut inlines: Vec<Inline>) -> Vec<Inline> {
                     .get(..text.len().saturating_sub(quote.len_utf8()))
                     .unwrap_or("");
                 if let Some(stripped) = without.strip_suffix('.') {
-                    *text = weavon_core::shared::text_owned(format!("{stripped}{quote}"));
+                    *text = weavon_core::shared::text_owned(weavon_data::concat2(
+                        stripped,
+                        (quote).encode_utf8(&mut [0; 4]),
+                    ));
                 }
             }
             // An empty text stays (oracle: `Str ""` before the closing

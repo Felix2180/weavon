@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
-use weavon_core::{Error, Limits, Result};
+use crate::CrateResult as Result;
+use weavon_core::{Error, Limits};
 
 use crate::{EndOfInput, Locations, charge, depth_error, diagnostic};
 
@@ -108,7 +109,9 @@ pub(crate) fn parse(
 
 impl Parser<'_> {
     fn peek(&self) -> Option<char> {
-        self.text[self.offset..].chars().next()
+        weavon_core::shared::str_from(self.text, self.offset)
+            .chars()
+            .next()
     }
 
     fn pop(&mut self) -> Option<char> {
@@ -118,7 +121,7 @@ impl Parser<'_> {
     }
 
     fn comment(&mut self) {
-        let rest = &self.text[self.offset..];
+        let rest = weavon_core::shared::str_from(self.text, self.offset);
         self.offset += rest.find('\n').unwrap_or(rest.len());
     }
 
@@ -157,7 +160,7 @@ impl Parser<'_> {
         if self.eat(c) {
             Ok(())
         } else {
-            Err(self.error(None))
+            Err(crate::BoxError::from(self.error(None)))
         }
     }
 
@@ -170,9 +173,13 @@ impl Parser<'_> {
             self.pop();
         }
         if self.offset == start {
-            return Err(self.error(None));
+            return Err(crate::BoxError::from(self.error(None)));
         }
-        Ok(&self.text[start..self.offset])
+        Ok(weavon_core::shared::str_range(
+            self.text,
+            start,
+            self.offset,
+        ))
     }
 
     fn identifier(&mut self) -> Result<&str> {
@@ -271,7 +278,7 @@ impl Parser<'_> {
         let mut out = String::new();
         loop {
             let Some(c) = self.peek() else {
-                return Err(self.error(None));
+                return Err(crate::BoxError::from(self.error(None)));
             };
             if c == end && depth == 0 {
                 self.pop();
@@ -286,7 +293,7 @@ impl Parser<'_> {
                 '{' => {
                     depth += 1;
                     if depth > self.max_depth {
-                        return Err(depth_error());
+                        return Err(crate::BoxError::from(depth_error()));
                     }
                 }
                 '}' if depth > 0 => depth -= 1,
@@ -360,7 +367,7 @@ fn inherit(entries: &mut [Entry], latex: bool, max_depth: usize, budget: &mut u6
                 if let Some((fields, height)) = &completed[parent] {
                     current.height = current.height.max(height + 1);
                     if current.height > max_depth {
-                        return Err(depth_error());
+                        return Err(crate::BoxError::from(depth_error()));
                     }
                     current.parents.next();
                     for (key, value) in fields {
@@ -400,13 +407,15 @@ fn inherit(entries: &mut [Entry], latex: bool, max_depth: usize, budget: &mut u6
                     }
                 } else {
                     if active[parent] {
-                        return Err(Error::App(
-                            "the bibliography has an inheritance cycle".into(),
-                        ));
+                        return Err(crate::BoxError::from(Error::App(
+                            weavon_core::shared::text_from(
+                                "the bibliography has an inheritance cycle",
+                            ),
+                        )));
                     }
                     active[parent] = true;
                     if path.len() >= max_depth {
-                        return Err(depth_error());
+                        return Err(crate::BoxError::from(depth_error()));
                     }
                     path.push(frame(parent, budget)?);
                 }

@@ -1,6 +1,7 @@
+use crate::CrateResult as Result;
 use weavon_ast::{Attr, Block, Caption, Inline, ListAttributes, ListNumberDelim, ListNumberStyle};
+use weavon_core::Extension;
 use weavon_core::shared::auto_identifier;
-use weavon_core::{Extension, Result};
 use weavon_layout::{Doc, hang, literal, nest, prefixed, real_length, vcat};
 
 use super::Writer;
@@ -102,7 +103,7 @@ impl Writer<'_> {
                     let name = if attr.id.is_empty() {
                         Doc::default()
                     } else {
-                        literal(format!("   :name: {}", attr.id))
+                        literal(crate::concat_slices(&["   :name: ", &attr.id]))
                     };
                     return Ok(directive.above(name));
                 }
@@ -117,7 +118,7 @@ impl Writer<'_> {
                 let under = literal(mark.to_string().repeat(real_length(&title.render(None))));
                 let heading = title.above(under);
                 if !attr.id.is_empty() && attr.id != auto_identifier(ils, self.options.extensions) {
-                    literal(format!(".. _{}:", attr.id)).above_blank(heading)
+                    literal(crate::concat_slices(&[".. _", &attr.id, ":"])).above_blank(heading)
                 } else {
                     heading
                 }
@@ -138,7 +139,8 @@ impl Writer<'_> {
                     } else {
                         format.as_str()
                     };
-                    literal(format!(".. raw:: {format}")).above_blank(nest(3, literal(body)))
+                    literal(crate::concat_slices(&[".. raw:: ", format]))
+                        .above_blank(nest(3, literal(body)))
                 }
             }
             Block::BulletList(items) => self.list(items, depth, |_| "-".into())?,
@@ -192,11 +194,11 @@ impl Writer<'_> {
             return prefixed("> ", literal(body));
         }
         let header = if let Some(lang) = code_language(attr) {
-            let header = literal(format!(".. code:: {lang}"));
+            let header = literal(crate::concat_slices(&[".. code:: ", lang]));
             if attr.has_class("numberLines") {
                 let option = attr.get("startFrom").map_or_else(
                     || "   :number-lines:".into(),
-                    |n| format!("   :number-lines: {n}"),
+                    |n| crate::concat_slices(&["   :number-lines: ", n]),
                 );
                 header.above(literal(option))
             } else {
@@ -263,7 +265,7 @@ impl Writer<'_> {
             {
                 content = body;
             }
-            literal(format!(".. {kind}::"))
+            literal(crate::concat_slices(&[".. ", kind, "::"]))
         } else {
             let classes = attr
                 .classes
@@ -275,11 +277,11 @@ impl Writer<'_> {
             if classes.is_empty() {
                 literal(".. container::")
             } else {
-                literal(format!(".. container:: {classes}"))
+                literal(crate::concat_slices(&[".. container:: ", &classes]))
             }
         };
         if !attr.id.is_empty() {
-            header = header.above(literal(format!("   :name: {}", attr.id)));
+            header = header.above(literal(crate::concat_slices(&["   :name: ", &attr.id])));
         }
         Ok(header.above_blank(nest(3, self.indented_blocks(content, depth)?)))
     }
@@ -304,7 +306,8 @@ impl Writer<'_> {
                 None
             };
             let opts = image_options(a, Some(attr), title, None);
-            let head = literal(format!(".. figure:: {}", target.url)).above(vcat(opts));
+            let head =
+                literal(crate::concat_slices(&[".. figure:: ", &target.url])).above(vcat(opts));
             return Ok(head.above_blank(nest(3, self.blocks(&caption.long, depth)?)));
         }
         let body = self.blocks(blocks, depth)?;
@@ -386,8 +389,8 @@ fn number_marker(attrs: &ListAttributes, index: usize) -> String {
         _ => n.to_string(),
     };
     match attrs.delim {
-        ListNumberDelim::OneParen => format!("{number})"),
-        ListNumberDelim::TwoParens => format!("({number})"),
-        _ => format!("{number}."),
+        ListNumberDelim::OneParen => crate::concat_slices(&[&number, ")"]),
+        ListNumberDelim::TwoParens => crate::concat_slices(&["(", &number, ")"]),
+        _ => crate::concat_slices(&[&number, "."]),
     }
 }

@@ -1,6 +1,7 @@
+use crate::CrateResult as Result;
 use weavon_ast::SortCold as _;
 use weavon_ast::{Block, ColWidth, Row, Table};
-use weavon_core::{Error, Result};
+use weavon_core::Error;
 use weavon_layout::{Doc, hang, literal, nest, real_length, vcat};
 
 use super::Writer;
@@ -67,10 +68,13 @@ impl Writer<'_> {
                     .map(|n| n.to_string())
                     .collect::<Vec<_>>()
                     .join(" ");
-                header = header.above(literal(format!("   :widths: {widths}")));
+                header = header.above(literal(crate::concat_slices(&["   :widths: ", &widths])));
             }
             if layout.head > 0 {
-                header = header.above(literal(format!("   :header-rows: {}", layout.head)));
+                header = header.above(literal(crate::concat_slices(&[
+                    "   :header-rows: ",
+                    &crate::usize_str(layout.head),
+                ])));
             }
             return Ok(header.above_blank(nest(3, layout.list())));
         }
@@ -97,9 +101,11 @@ impl Writer<'_> {
         let count = rows.len();
         let cols = table.col_specs.len();
         if cols.saturating_mul(count.max(1)) > self.context.limits.max_table_cells {
-            return Err(Error::Parse(
-                "The reStructuredText document exceeds the table cell limit.".into(),
-            ));
+            return Err(crate::BoxError::from(Error::Parse(
+                weavon_core::shared::text_from(
+                    "The reStructuredText document exceeds the table cell limit.",
+                ),
+            )));
         }
         let mut slots = vec![vec![None; cols]; count];
         let mut widths = vec![1; cols];
@@ -130,8 +136,10 @@ impl Writer<'_> {
                     .iter()
                     .any(|b| !matches!(b, Block::Para(_) | Block::Plain(_)));
                 widths[col] = widths[col].max(doc.offset());
-                for slot in &mut slots[r..bottom] {
-                    slot[col..end].fill(Some(cells.len()));
+                for slot in slots.get_mut(r..bottom).unwrap_or_default() {
+                    slot.get_mut(col..end)
+                        .unwrap_or_default()
+                        .fill(Some(cells.len()));
                 }
                 cells.push(RenderedCell {
                     doc,
@@ -150,11 +158,15 @@ impl Writer<'_> {
             let needed = min_width
                 .saturating_sub(span.saturating_sub(1) * 3)
                 .div_ceil(span);
-            for w in &mut min_widths[cell.start..cell.end] {
+            for w in min_widths.get_mut(cell.start..cell.end).unwrap_or_default() {
                 *w = (*w).max(needed);
             }
-            let available =
-                widths[cell.start..cell.end].iter().sum::<usize>() + span.saturating_sub(1);
+            let available = widths
+                .get(cell.start..cell.end)
+                .unwrap_or_default()
+                .iter()
+                .sum::<usize>()
+                + span.saturating_sub(1);
             if available < cell.doc.offset() {
                 widths[cell.end - 1] += cell.doc.offset() - available;
             }
@@ -260,7 +272,15 @@ impl Layout {
             while c < row.len() {
                 let cell = row[c].and_then(|i| self.cells.get(i));
                 let end = cell.map_or(c + 1, |cell| cell.end);
-                let width = self.widths[c..end].iter().sum::<usize>() + end - c - 1;
+                let width = self
+                    .widths
+                    .get(c..end)
+                    .unwrap_or_default()
+                    .iter()
+                    .sum::<usize>()
+                    + end
+                    - c
+                    - 1;
                 let doc = cell.map(|cell| cell.doc.render(None)).unwrap_or_default();
                 spans.push((width, end > c + 1));
                 parts.push((
@@ -316,8 +336,13 @@ impl Layout {
             .cells
             .iter()
             .map(|c| {
-                let width =
-                    self.widths[c.start..c.end].iter().sum::<usize>() + (c.end - c.start - 1) * 3;
+                let width = self
+                    .widths
+                    .get(c.start..c.end)
+                    .unwrap_or_default()
+                    .iter()
+                    .sum::<usize>()
+                    + (c.end - c.start - 1) * 3;
                 c.doc
                     .render(Some(width))
                     .split('\n')
@@ -328,8 +353,12 @@ impl Layout {
             .collect();
         let mut heights = vec![1; count];
         for (cell, lines) in self.cells.iter().zip(&contents) {
-            let previously =
-                heights[cell.row..cell.bottom].iter().sum::<usize>() + (cell.bottom - cell.row - 1);
+            let previously = heights
+                .get(cell.row..cell.bottom)
+                .unwrap_or_default()
+                .iter()
+                .sum::<usize>()
+                + (cell.bottom - cell.row - 1);
             if previously < lines.len() {
                 heights[cell.bottom - 1] += lines.len() - previously;
             }
@@ -343,7 +372,13 @@ impl Layout {
                 while i < cols {
                     let index = self.slots[row][i];
                     let end = index.map_or(i + 1, |id| self.cells[id].end);
-                    let width = self.widths[i..end].iter().sum::<usize>() + (end - i - 1) * 3;
+                    let width = self
+                        .widths
+                        .get(i..end)
+                        .unwrap_or_default()
+                        .iter()
+                        .sum::<usize>()
+                        + (end - i - 1) * 3;
                     let value = index.and_then(|id| contents[id].next()).unwrap_or_default();
                     line.push(' ');
                     line.push_str(&value);
@@ -403,7 +438,13 @@ impl Layout {
             } else {
                 '+'
             });
-            let width = self.widths[col..end].iter().sum::<usize>() + (end - col - 1) * 3;
+            let width = self
+                .widths
+                .get(col..end)
+                .unwrap_or_default()
+                .iter()
+                .sum::<usize>()
+                + (end - col - 1) * 3;
             if let Some(id) = span {
                 let value = contents[id].next().unwrap_or_default();
                 line.push(' ');

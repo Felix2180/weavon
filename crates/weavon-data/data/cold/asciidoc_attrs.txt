@@ -1,0 +1,22 @@
+blank	
+empty	
+sp	 
+nbsp	 
+zwsp	​
+apos	'
+lsquo	‘
+rsquo	’
+ldquo	“
+rdquo	”
+plus	+
+vbar	|
+amp	&
+lt	<
+gt	>
+mdash	 — 
+ndash	–
+asterisk	*
+backtick	`
+backslash	\
+startsb	[
+endsb	]

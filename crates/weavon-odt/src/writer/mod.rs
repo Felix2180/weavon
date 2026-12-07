@@ -47,9 +47,13 @@ enum Format {
 
 pub(crate) fn writer(format: &str) -> Option<Writer> {
     match format {
-        "opendocument" => Some(Writer::Text(Arc::new(TemplateWriter(write_opendocument)))),
+        "opendocument" => Some(Writer::Text(Arc::new(TemplateWriter::from_fn(
+            write_opendocument,
+        )))),
         "odt" => Some(Writer::Binary(Arc::new(OdtWriter))),
-        "fodt" => Some(Writer::Text(Arc::new(TemplateWriter(package::write_fodt)))),
+        "fodt" => Some(Writer::Text(Arc::new(TemplateWriter::from_fn(
+            |doc, options, context| package::write_fodt(doc, options, context).map_err(Into::into),
+        )))),
         _ => None,
     }
 }
@@ -66,14 +70,14 @@ fn write_opendocument(
         Format::Fragment,
         Resources::default(),
     )
-    .map(|(content, _)| content.into())
+    .map(|(content, _)| weavon_core::shared::text_owned(content))
 }
 
 struct OdtWriter;
 
 impl BinaryWriter for OdtWriter {
     fn write(&self, doc: &Pandoc, opts: &WriterOptions, ctx: &mut Context) -> Result<Vec<u8>> {
-        package::write_odt(doc, opts, ctx)
+        (package::write_odt(doc, opts, ctx)).map_err(Into::into)
     }
 
     fn renders_template(&self) -> bool {
@@ -179,13 +183,13 @@ fn render(
                     let mut renderer = cell.borrow_mut();
                     let mut title = Vec::new();
                     renderer.title_inlines(blocks, &mut title, 0)?;
-                    return renderer.inlines(&title, 0);
+                    return (renderer.inlines(&title, 0)).map_err(Into::into);
                 }
                 let abstract_blocks = matches!(abstract_value, Some(MetaValue::MetaBlocks(value)) if std::ptr::eq(value.as_slice(), blocks));
                 let style = abstract_blocks.then_some("Abstract");
                 cell.borrow_mut().blocks(blocks, style, 0, !abstract_blocks)
             },
-            &mut |inlines| cell.borrow_mut().inlines(inlines, 0),
+            &mut |inlines| (cell.borrow_mut().inlines(inlines, 0)).map_err(Into::into),
         )?;
         if !options.variables.0.contains_key("abstract")
             && matches!(
@@ -224,14 +228,17 @@ fn render(
         let template = if let Some(template) = &options.template {
             template.clone()
         } else {
-            let source = weavon_data::default_template("opendocument")
-                .ok_or_else(|| Error::App("The OpenDocument template is missing.".into()))?;
-            Template::compile("default.opendocument", source, depth, &mut |path| {
-                Err(Error::App(
-                    format!("The OpenDocument template partial {path} is missing.").into(),
+            let source = weavon_data::default_template("opendocument").ok_or_else(|| {
+                Error::App(weavon_core::shared::text_from(
+                    "The OpenDocument template is missing.",
                 ))
+            })?;
+            Template::compile("default.opendocument", source, depth, &mut |path| {
+                Err(Error::App(weavon_core::shared::text_owned(format!(
+                    "The OpenDocument template partial {path} is missing."
+                ))))
             })
-            .map_err(|error| Error::App(error.to_string().into()))?
+            .map_err(|error| Error::App(weavon_core::shared::text_owned(error.to_string())))?
         };
         renderer
             .context
@@ -298,7 +305,10 @@ impl Renderer<'_> {
                 Block::DefinitionList(items) => {
                     for (term, definitions) in items {
                         out.extend_from_slice(term);
-                        out.extend([Inline::Str(":".into()), Inline::Space]);
+                        out.extend([
+                            Inline::Str(weavon_core::shared::text_from(":")),
+                            Inline::Space,
+                        ]);
                         for definition in definitions {
                             self.title_inlines(definition, out, depth + 1)?;
                         }
@@ -340,9 +350,9 @@ impl Renderer<'_> {
 
     fn check_depth(&self, depth: usize) -> Result<()> {
         if depth >= self.context.limits.max_nesting_depth {
-            return Err(Error::App(
-                "The OpenDocument content is nested too deeply.".into(),
-            ));
+            return Err(Error::App(weavon_core::shared::text_from(
+                "The OpenDocument content is nested too deeply.",
+            )));
         }
         Ok(())
     }
@@ -484,7 +494,8 @@ impl Renderer<'_> {
                         }
                         Ok(vcat(entries))
                     } else {
-                        renderer.blocks(blocks, inner_style, depth + 1, custom.is_none())
+                        (renderer.blocks(blocks, inner_style, depth + 1, custom.is_none()))
+                            .map_err(Into::into)
                     }
                 });
                 self.direction = previous;
@@ -789,8 +800,9 @@ impl Renderer<'_> {
                 }))
             }
             Some(Err(message)) => {
-                self.context
-                    .report(LogMessage::CouldNotHighlight(message.into()));
+                self.context.report(LogMessage::CouldNotHighlight(
+                    weavon_core::shared::text_owned(message),
+                ));
                 plain_code(code, tab_stop)
             }
             None => plain_code(code, tab_stop),

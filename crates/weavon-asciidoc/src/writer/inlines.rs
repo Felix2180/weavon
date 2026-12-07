@@ -24,9 +24,9 @@ impl Renderer<'_> {
         {
             out = out.above(chomp(self.inlines(&inlines[..index], false, in_table)));
             out = out.above_blank(self.inlines(&inlines[index..=index], false, in_table));
-            inlines = &inlines[index + 1..];
+            inlines = inlines.get(index + 1..).unwrap_or_default();
             while matches!(inlines.first(), Some(Inline::Space | Inline::SoftBreak)) {
-                inlines = &inlines[1..];
+                inlines = inlines.get(1..).unwrap_or_default();
             }
         }
         out.above(self.inlines(inlines, false, in_table))
@@ -215,7 +215,11 @@ impl Renderer<'_> {
         let prefix = if figure { "image::" } else { "image:" };
         let mut options = Vec::new();
         if !target.title.is_empty() {
-            options.push(format!("title=\"{}\"", target.title.replace('"', "&quot;")));
+            options.push(weavon_data::concat3(
+                "title=\"",
+                &(target.title.replace('"', "&quot;")),
+                "\"",
+            ));
         }
         for key in ["width", "height"] {
             if let Some(value) = attr
@@ -233,7 +237,7 @@ impl Renderer<'_> {
         };
         literal(weavon_data::concat3(prefix, &(target.url), "["))
             + alt
-            + literal(format!("{options}]"))
+            + literal(weavon_data::concat2(&options, "]"))
     }
 }
 
@@ -260,7 +264,11 @@ fn dimension(key: &str, value: &str, dpi: i64) -> Option<String> {
         "em" => number * (16.5 / 96.0) * dpi as f64,
         _ => return None,
     };
-    Some(format!("{key}={}", pixels as i64))
+    Some(weavon_data::concat3(
+        key,
+        "=",
+        &weavon_data::i64_str(pixels as i64),
+    ))
 }
 
 fn joins_markup(inline: &Inline, before: bool) -> bool {

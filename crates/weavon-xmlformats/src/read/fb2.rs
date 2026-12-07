@@ -1,6 +1,7 @@
+use crate::CrateResult as Result;
 use weavon_archive::media::{base64_decode_lenient, media_key};
 use weavon_ast::{Attr, Block, Inline, MetaValue, Target};
-use weavon_core::{LogMessage, MediaItem, Result};
+use weavon_core::{LogMessage, MediaItem};
 
 use super::metadata::name_parts;
 use super::{Element, Node, Read, attr, class, id, limit_error, name, words};
@@ -29,7 +30,7 @@ impl<'a> Read<'a, '_> {
             }
             "section" => {
                 let mut a = id(el);
-                a.classes.push("section".into());
+                a.classes.push(weavon_core::shared::text_from("section"));
                 Block::div(a, self.blocks(&el.children, level + 1, depth)?)
             }
             "title" => Block::header(
@@ -57,7 +58,10 @@ impl<'a> Read<'a, '_> {
             "image" => Block::Para(vec![image(el, true)]),
             "binary" | "table" => return Ok(()),
             _ => {
-                self.context.report(LogMessage::IgnoredElement(tag.into()));
+                self.context
+                    .report(LogMessage::IgnoredElement(weavon_core::shared::text_from(
+                        tag,
+                    )));
                 return Ok(());
             }
         };
@@ -94,7 +98,9 @@ impl<'a> Read<'a, '_> {
                     keywords
                         .all_text()
                         .split(',')
-                        .map(|word| MetaValue::MetaString(word.trim().into()))
+                        .map(|word| {
+                            MetaValue::MetaString(weavon_core::shared::text_from(word.trim()))
+                        })
                         .collect(),
                 ),
             );
@@ -105,7 +111,9 @@ impl<'a> Read<'a, '_> {
         {
             self.meta.insert(
                 "cover-image",
-                MetaValue::MetaString(attr(image, "href").trim_start_matches('#').into()),
+                MetaValue::MetaString(weavon_core::shared::text_from(
+                    attr(image, "href").trim_start_matches('#'),
+                )),
             );
         }
         Ok(())
@@ -129,7 +137,7 @@ impl<'a> Read<'a, '_> {
                 staged.push((
                     media_key(id, Some(mime), &bytes),
                     MediaItem {
-                        mime_type: mime.into(),
+                        mime_type: weavon_core::shared::text_from(mime),
                         contents: bytes,
                     },
                 ));
@@ -144,7 +152,9 @@ impl<'a> Read<'a, '_> {
 
 pub(super) fn image(el: &Element, block: bool) -> Inline {
     let href = attr(el, "href");
-    let alt = el.attr_local("alt").map(|text| Inline::Str(text.into()));
+    let alt = el
+        .attr_local("alt")
+        .map(|text| Inline::Str(weavon_core::shared::text_from(text)));
     let (attributes, title) = if block {
         (id(el), attr(el, "title"))
     } else {

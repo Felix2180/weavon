@@ -48,7 +48,7 @@ impl<'a> Eval<'a, '_> {
                 },
                 depth,
             )?;
-            if editor == translator && term != Output::Null {
+            if editor == translator && !term.is_null() {
                 names.retain(|name| *name != "editor" && *name != "translator");
                 names.insert(0, "editortranslator");
             }
@@ -81,17 +81,17 @@ impl<'a> Eval<'a, '_> {
             self.substitute_names_form = None;
             let found = found?;
             return Ok(match found {
-                Some(found @ Output::Tagged(Tag::Names { .. }, _)) => {
+                Some(found @ Output::Tagged(Tag::Names(_), _)) => {
                     output::formatted(formatting, vec![found])
                 }
                 found => output::formatted(
                     formatting,
                     vec![Output::Tagged(
-                        Tag::Names {
+                        Tag::Names(Box::new(crate::output::TagNames {
                             variable: String::new(),
-                            format: Box::new(names_format),
+                            format: names_format,
                             names: Vec::new(),
-                        },
+                        })),
                         Box::new(found.unwrap_or(Output::Null)),
                     )],
                 ),
@@ -117,7 +117,7 @@ impl<'a> Eval<'a, '_> {
             }
         }
         Ok(if name_format.form == Some(NameForm::Count) {
-            Output::Literal(output::from_text(&count.to_string()))
+            Output::Literal(output::from_text(&weavon_data::usize_str(count)))
         } else {
             output::formatted(
                 Formatting {
@@ -141,7 +141,7 @@ impl<'a> Eval<'a, '_> {
             let found = self
                 .element(element, depth)?
                 .into_iter()
-                .find(|x| *x != Output::Null);
+                .find(|x| !x.is_null());
             if found.is_some() {
                 return Ok(found);
             }
@@ -164,8 +164,10 @@ impl<'a> Eval<'a, '_> {
             None => return Ok((Output::Null, 0)),
             Some(Val::Names(names)) => names,
             Some(_) => {
-                self.warnings
-                    .push(format!("ignoring non-name value for variable {variable}"));
+                self.warnings.push(weavon_data::concat2(
+                    "ignoring non-name value for variable ",
+                    variable,
+                ));
                 return Ok((Output::Null, 0));
             }
         };
@@ -275,7 +277,7 @@ impl<'a> Eval<'a, '_> {
             " "
         };
         let and_delimiter = and_term
-            .map(|term| format!("{and_pre_space}{term}{and_post_space}"))
+            .map(|term| weavon_data::concat3(and_pre_space, &term, and_post_space))
             .unwrap_or_default();
         let et_al_pre_space = if suffix_ends_space { "" } else { " " };
         let before_et_al = match name_format
@@ -298,7 +300,7 @@ impl<'a> Eval<'a, '_> {
         };
         let et_al = match &names_format.et_al {
             Some((term, f)) => {
-                let prefix = format!("{before_et_al}{}", f.prefix.as_deref().unwrap_or(""));
+                let prefix = weavon_data::concat2(&before_et_al, f.prefix.as_deref().unwrap_or(""));
                 let f = Formatting {
                     prefix: Some(remove_double_spaces(prefix)),
                     ..f.clone()
@@ -357,7 +359,7 @@ impl<'a> Eval<'a, '_> {
                 name
             } else if index == count {
                 shown += 1;
-                with_prefix(format!("{before_last}{and_delimiter}"), name)
+                with_prefix(weavon_data::concat2(before_last, &and_delimiter), name)
             } else {
                 shown += 1;
                 with_prefix(delimiter.clone(), name)
@@ -373,11 +375,11 @@ impl<'a> Eval<'a, '_> {
         }
         Ok((
             Output::Tagged(
-                Tag::Names {
+                Tag::Names(Box::new(crate::output::TagNames {
                     variable: variable.to_owned(),
-                    format: Box::new(names_format.clone()),
+                    format: names_format.clone(),
                     names: names.clone(),
-                },
+                })),
                 Box::new(output::formatted(Formatting::default(), parts)),
             ),
             shown,
@@ -574,7 +576,7 @@ impl<'a> Eval<'a, '_> {
 /// `<+>` of `getDisplayName`: two name parts with a space between them,
 /// except after an apostrophe, a hyphen, an en dash or a no-break space.
 fn join_space(byzantine: bool, mut x: Output, y: Output) -> Output {
-    if y == Output::Null {
+    if y.is_null() {
         return x;
     }
     if matches!(x, Output::Linked(..)) {
@@ -693,7 +695,7 @@ pub(crate) fn initialize_name(
         match chars.next() {
             Some('-') => match chars.next() {
                 Some(c) if is_upper(c) && use_hyphen => {
-                    format!("-{}", to_upper(turkish, c.encode_utf8(&mut [0; 4])))
+                    weavon_data::concat2("-", &(to_upper(turkish, c.encode_utf8(&mut [0; 4]))))
                 }
                 Some(c) if is_upper(c) => to_upper(turkish, c.encode_utf8(&mut [0; 4])),
                 _ => String::new(),
@@ -708,7 +710,10 @@ pub(crate) fn initialize_name(
                             && !tail.as_str().is_empty()
                             && tail.as_str().chars().all(is_lower) =>
                     {
-                        format!("{c}{}", to_lower(turkish, d.encode_utf8(&mut [0; 4])))
+                        weavon_data::concat2(
+                            (c).encode_utf8(&mut [0; 4]),
+                            &(to_lower(turkish, d.encode_utf8(&mut [0; 4]))),
+                        )
                     }
                     _ => c.to_string(),
                 }
