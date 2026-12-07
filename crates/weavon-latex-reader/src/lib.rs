@@ -1789,4 +1789,62 @@ mod tests {
             )])])]
         );
     }
+
+    #[test]
+    fn longtable_preserves_caption_label_and_endhead() {
+        let simple = convert(
+            "\\begin{longtable}{ll}\n\\caption{LT}\\\\\nc & d \\\\\n\\end{longtable}\n",
+            "latex",
+        )
+        .expect("simple longtable");
+        let [Block::Table(table)] = simple.blocks.as_slice() else {
+            panic!("expected table: {:?}", simple.blocks);
+        };
+        assert_eq!(
+            table.caption.long,
+            vec![Block::Plain(vec![Inline::Str("LT".into())])]
+        );
+        assert!(table.head.rows.is_empty());
+        assert_eq!(table.bodies[0].body.len(), 1);
+
+        let endhead_only = convert(
+            "\\begin{longtable}{ll}\nH1 & H2 \\\\\n\\endhead\nA & B \\\\\n\\end{longtable}\n",
+            "latex",
+        )
+        .expect("endhead longtable");
+        let [Block::Table(table)] = endhead_only.blocks.as_slice() else {
+            panic!("expected table: {:?}", endhead_only.blocks);
+        };
+        assert_eq!(table.head.rows.len(), 1);
+        assert_eq!(table.bodies[0].body.len(), 1);
+
+        let full = convert(
+            "\\begin{longtable}[]{@{}ll@{}}\n\
+             \\caption{Title}\\label{tbl:x}\\tabularnewline\n\
+             \\toprule\\noalign{}\n\
+             A & B \\\\\n\
+             \\midrule\\noalign{}\n\
+             \\endfirsthead\n\
+             \\toprule\\noalign{}\n\
+             A & B \\\\\n\
+             \\midrule\\noalign{}\n\
+             \\endhead\n\
+             \\bottomrule\\noalign{}\n\
+             \\endlastfoot\n\
+             1 & 2 \\\\\n\
+             \\end{longtable}\n",
+            "latex",
+        )
+        .expect("full longtable");
+        let [Block::Table(table)] = full.blocks.as_slice() else {
+            panic!("expected table: {:?}", full.blocks);
+        };
+        assert_eq!(table.attr.id.as_str(), "tbl:x");
+        assert_eq!(
+            table.caption.long,
+            vec![Block::Plain(vec![Inline::Str("Title".into())])]
+        );
+        assert_eq!(table.head.rows.len(), 1);
+        assert_eq!(table.bodies[0].body.len(), 1);
+    }
 }
