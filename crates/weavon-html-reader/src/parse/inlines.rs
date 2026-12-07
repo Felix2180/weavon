@@ -203,14 +203,16 @@ impl<'a> Parser<'a> {
             {
                 self.checkbox(attr_range, out)
             }
-            "style" if self.next_close("style").is_none() => Err(Stop::Fail),
-            "math" if self.next_close("math").is_none() => Err(Stop::Fail),
             "style" | "math" => {
-                let end = if name == "math" {
-                    self.element_end("math")
+                let close = if name == "math" {
+                    self.next_close("math")
                 } else {
-                    self.raw_element_end("style")
+                    self.next_close("style")
                 };
+                let Some(close) = close else {
+                    return Err(Stop::Fail);
+                };
+                let end = close + 1;
                 if name == "math"
                     && let Some(math) = self
                         .math(attr_range, end)
@@ -388,24 +390,68 @@ impl<'a> Parser<'a> {
     fn link(&mut self, attr_range: AttrRange, out: &mut Inlines) -> Parse<()> {
         let clean = self.clean_attrs(attr_range);
         let start = self.pos;
-        let is_note_reference = attribute(&clean, "role") == Some("doc-noteref")
+        let mut role = None;
+        let mut epub_type = None;
+        let mut type_attr = None;
+        let mut href = None;
+        let mut title = None;
+        let mut name_attr = None;
+        let mut has_other_attrs = false;
+        for &(k, v) in clean.as_slice() {
+            match k {
+                "role" => {
+                    role = Some(v);
+                    has_other_attrs = true;
+                }
+                "epub:type" => {
+                    epub_type = Some(v);
+                    has_other_attrs = true;
+                }
+                "type" => {
+                    type_attr = Some(v);
+                    has_other_attrs = true;
+                }
+                "href" => href = Some(v),
+                "title" => title = Some(v),
+                "name" => name_attr = Some(v),
+                _ => has_other_attrs = true,
+            }
+        }
+        let is_note_reference = role == Some("doc-noteref")
             || (self.has(Extension::EpubHtmlExts)
-                && (attribute(&clean, "epub:type") == Some("noteref")
-                    || attribute(&clean, "type") == Some("noteref")));
-        let note_id = attribute(&clean, "href").and_then(|href| href.strip_prefix('#'));
+                && (epub_type == Some("noteref") || type_attr == Some("noteref")));
+        let note_id = href.and_then(|h| h.strip_prefix('#'));
         if let (true, Some(id)) = (is_note_reference, note_id) {
             self.pos = self.element_end("a");
             use std::fmt::Write as _;
             let mut reference = Text::default();
             let _ = write!(reference, "{id}\u{0}{start}");
             self.note_refs += 1;
+            if let Some(cnt) = self.note_ref_counts.get_mut(id) {
+                *cnt = cnt.saturating_add(1);
+            } else {
+                self.note_ref_counts.insert(Text::new(id), 1);
+            }
             out.push(Inline::raw_inline(Format::new(NOTE_REF_FORMAT), reference));
             return Ok(());
         }
-        if attribute(&clean, "role") == Some("doc-backlink") {
+        if role == Some("doc-backlink") {
             self.pos = self.element_end("a");
             return Ok(());
         }
+        let build_attr = || {
+            let mut attr = if has_other_attrs {
+                to_attr_excluding(&clean, &["name", "title", "href"])
+            } else {
+                Attr::default()
+            };
+            if attr.id.is_empty()
+                && let Some(n) = name_attr
+            {
+                attr.id = weavon_ast::Text::new(n);
+            }
+            attr
+        };
         if self.depth < self.max_depth
             && let Some(&t1) = self.tokens.tokens.get(self.pos + 1)
             && t1.kind() == CompactKind::Text
@@ -421,18 +467,12 @@ impl<'a> Parser<'a> {
             if let Some((left, items, right)) =
                 plain_words_trimmed_edges(text, self.mode, self.extensions)
             {
-                let mut attr = to_attr_excluding(&clean, &["name", "title", "href"]);
-                if attr.id.is_empty() {
-                    attr.id = weavon_ast::Text::new(attribute(&clean, "name").unwrap_or_default());
-                }
+                let attr = build_attr();
                 if let Some(left) = left {
                     out.push(left);
                 }
-                if let Some(href) = attribute(&clean, "href") {
-                    let target = Target::new(
-                        self.url(href),
-                        attribute(&clean, "title").unwrap_or_default(),
-                    );
+                if let Some(href) = href {
+                    let target = Target::new(self.url(href), title.unwrap_or_default());
                     out.push(Inline::link(attr, items, target));
                 } else {
                     out.push(Inline::span(attr, items));
@@ -449,18 +489,12 @@ impl<'a> Parser<'a> {
             self.recycle_inlines(content);
             return Err(Stop::Fail);
         }
-        let mut attr = to_attr_excluding(&clean, &["name", "title", "href"]);
-        if attr.id.is_empty() {
-            attr.id = weavon_ast::Text::new(attribute(&clean, "name").unwrap_or_default());
-        }
-        let Some(href) = attribute(&clean, "href") else {
+        let attr = build_attr();
+        let Some(href) = href else {
             self.push_wrapped(content, out, |content| Inline::span(attr, content));
             return Ok(());
         };
-        let target = Target::new(
-            self.url(href),
-            attribute(&clean, "title").unwrap_or_default(),
-        );
+        let target = Target::new(self.url(href), title.unwrap_or_default());
         self.push_wrapped(content, out, |content| Inline::link(attr, content, target));
         Ok(())
     }
@@ -559,11 +593,46 @@ impl<'a> Parser<'a> {
     fn span(&mut self, attr_range: AttrRange, out: &mut Inlines) -> Parse<()> {
         let clean = self.clean_attrs(attr_range);
         let attr = to_attr(&clean);
-        let content = self.inlines_in("span")?;
         let small_caps = attr.classes.iter().any(|class| class == "smallcaps")
             || attribute(&clean, "style")
                 .and_then(|style| style_property(style, "font-variant"))
                 .is_some_and(|value| value.eq_ignore_ascii_case("small-caps"));
+        if self.depth < self.max_depth
+            && let Some(&t1) = self.tokens.tokens.get(self.pos + 1)
+            && t1.kind() == CompactKind::Text
+            && let Some(&t2) = self.tokens.tokens.get(self.pos + 2)
+            && t2.kind() == CompactKind::Close
+            && self.tokens.resolve(self.input, t2.text) == "span"
+        {
+            let text = self.tokens.resolve(self.input, t1.text);
+            if let Some((left, mut items, right)) =
+                plain_words_trimmed_edges(text, self.mode, self.extensions)
+            {
+                self.step()?;
+                self.furthest_failure = self.furthest_failure.max(self.pos + 1);
+                self.ended_at_eof = false;
+                self.pos += 3;
+                if let Some(l) = left {
+                    if items.is_empty() {
+                        items.push(l);
+                    } else {
+                        items.insert(0, l);
+                        if let Some(r) = right {
+                            items.push(r);
+                        }
+                    }
+                } else if let Some(r) = right {
+                    items.push(r);
+                }
+                out.push(if small_caps {
+                    Inline::SmallCaps(items)
+                } else {
+                    Inline::span(attr, items)
+                });
+                return Ok(());
+            }
+        }
+        let content = self.inlines_in("span")?;
         let exact = self.finish_inlines(content);
         out.push(if small_caps {
             Inline::SmallCaps(exact)

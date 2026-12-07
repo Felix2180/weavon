@@ -23,7 +23,7 @@ pub trait SyntaxLookup {
 pub use crate::regex::RegexHooks;
 use crate::syntax::{
     Context, ContextName, ContextSwitch, FirstCharIndex, KeywordGroup, KeywordList, Matcher, Re,
-    Rule, Syntax,
+    Rule, SecondFilter, Syntax,
 };
 use crate::token::{SourceLine, Token, TokenType};
 
@@ -167,7 +167,7 @@ pub struct SliceSessionCore<'s> {
     including: Vec<&'s Context>,
     dead_ends: regex::DeadEnds,
     range_memo: AddressMap<char, (usize, Option<usize>)>,
-    stop_masks: Vec<(*const Context, Option<u128>)>,
+    stop_masks: Vec<(*const Context, Option<(u128, usize)>)>,
 }
 
 impl<'s> SliceSessionCore<'s> {
@@ -380,6 +380,10 @@ fn plain_keyword_delims(rule: &Rule) -> Option<u128> {
     attr.delims.ascii_only()
 }
 
+fn rule_has_include(rule: &Rule) -> bool {
+    matches!(rule.matcher, Matcher::IncludeRules(_)) || rule.children.iter().any(rule_has_include)
+}
+
 /// The index of `rules` by the next character, or `None` for a context
 /// whose number of rules is not in [`INDEXED_RULES`].
 fn rule_index(
@@ -413,16 +417,37 @@ fn rule_index(
         }
         start = end;
     }
+    let mut second_filter = vec![SecondFilter::ANY; rules.len()];
     let mut index = Box::new(FirstCharIndex {
         ascii: [0; 128],
         other: 0,
         static_mask: 0,
         deferred_rules: 0,
+        first_non_space_mask: 0,
+        second_filter_mask: 0,
+        plain_leaf_mask: 0,
+        has_includes: false,
+        second_filter: Box::new([]),
         kw_groups: kw_groups.into_boxed_slice(),
         kw_group_of,
     });
     for (i, rule) in rules.iter().enumerate() {
         let bit = 1u64 << i;
+        if rule.first_non_space {
+            index.first_non_space_mask |= bit;
+        }
+        if !rule.dynamic
+            && !rule.lookahead
+            && rule.children.is_empty()
+            && rule.context_switch.is_empty()
+            && rule.column.is_none()
+            && !rule.first_non_space
+        {
+            index.plain_leaf_mask |= bit;
+        }
+        if rule_has_include(rule) {
+            index.has_includes = true;
+        }
         let is_deferred = match &rule.matcher {
             Matcher::IncludeRules(_) => {
                 rule.column.is_none()
@@ -446,7 +471,11 @@ fn rule_index(
         if is_deferred {
             index.deferred_rules |= bit;
         }
-        let ascii_mask = rule_ascii_mask(rule, compile);
+        let (ascii_mask, second) = rule_prefix_masks(rule, compile);
+        second_filter[i] = second;
+        if second != SecondFilter::ANY {
+            index.second_filter_mask |= bit;
+        }
         if !is_deferred {
             index.static_mask |= ascii_mask;
         }
@@ -466,79 +495,663 @@ fn rule_index(
             index.other |= bit;
         }
     }
+    index.second_filter = second_filter.into_boxed_slice();
     Some(index)
 }
 
 const ASCII_DIGITS_MASK: u128 = 0x03ffu128 << b'0';
+const ASCII_OCT_DIGITS_MASK: u128 = 0x00ffu128 << b'0';
 const ASCII_SPACES_MASK: u128 =
     (1u128 << 9) | (1u128 << 10) | (1u128 << 11) | (1u128 << 12) | (1u128 << 13) | (1u128 << 32);
+const ASCII_HSPACE_MASK: u128 = (1u128 << 9) | (1u128 << 32);
 const ASCII_IDENT_MASK: u128 =
     (0x03ff_ffffu128 << b'A') | (0x03ff_ffffu128 << b'a') | (1u128 << b'_');
+const ASCII_WORD_MASK: u128 = ASCII_IDENT_MASK | ASCII_DIGITS_MASK;
+/// ASCII letters whose Unicode case-folding includes non-ASCII code points
+/// (`k`/`K` <-> U+212A Kelvin sign, `s`/`S` <-> U+017F long s).
+const ASCII_WIDE_FOLD_MASK: u128 =
+    (1u128 << b'k') | (1u128 << b'K') | (1u128 << b's') | (1u128 << b'S');
+const CSTRING_ESC_MASK: u128 = (1u128 << b'x')
+    | (1u128 << b'X')
+    | (1u128 << b'0')
+    | (1u128 << b'a')
+    | (1u128 << b'b')
+    | (1u128 << b'e')
+    | (1u128 << b'f')
+    | (1u128 << b'n')
+    | (1u128 << b'r')
+    | (1u128 << b't')
+    | (1u128 << b'v')
+    | (1u128 << b'"')
+    | (1u128 << b'\'')
+    | (1u128 << b'?')
+    | (1u128 << b'\\');
 
-/// 128-bit mask of ASCII bytes that `rule` may start with, computed in O(1)
-/// instead of probing all 128 bytes individually.
-fn rule_ascii_mask(
+#[inline(always)]
+fn fold_ascii_mask(m: u128) -> u128 {
+    let upper = (m >> b'A') & 0x03ff_ffff;
+    let lower = (m >> b'a') & 0x03ff_ffff;
+    m | (upper << b'a') | (lower << b'A')
+}
+
+#[derive(Clone, Copy)]
+struct Prefix2 {
+    min_len: u8,
+    nullable: bool,
+    len1_possible: bool,
+    b0_ascii: u128,
+    b0_wide: bool,
+    b1_ascii: u128,
+    b1_wide: bool,
+}
+
+impl Prefix2 {
+    const EPS: Self = Self {
+        min_len: 0,
+        nullable: true,
+        len1_possible: false,
+        b0_ascii: 0,
+        b0_wide: false,
+        b1_ascii: 0,
+        b1_wide: false,
+    };
+
+    #[inline(always)]
+    fn single(ascii: u128, wide: bool) -> Self {
+        Self {
+            min_len: 1,
+            nullable: false,
+            len1_possible: true,
+            b0_ascii: ascii,
+            b0_wide: wide,
+            b1_ascii: 0,
+            b1_wide: false,
+        }
+    }
+
+    #[inline(always)]
+    fn alt(self, other: Self) -> Self {
+        Self {
+            min_len: self.min_len.min(other.min_len),
+            nullable: self.nullable || other.nullable,
+            len1_possible: self.len1_possible || other.len1_possible,
+            b0_ascii: self.b0_ascii | other.b0_ascii,
+            b0_wide: self.b0_wide || other.b0_wide,
+            b1_ascii: self.b1_ascii | other.b1_ascii,
+            b1_wide: self.b1_wide || other.b1_wide,
+        }
+    }
+
+    #[inline(always)]
+    fn concat(self, other: Self) -> Self {
+        let mut b0_ascii = self.b0_ascii;
+        let mut b0_wide = self.b0_wide;
+        let mut b1_ascii = self.b1_ascii;
+        let mut b1_wide = self.b1_wide;
+        if self.nullable {
+            b0_ascii |= other.b0_ascii;
+            b0_wide |= other.b0_wide;
+            b1_ascii |= other.b1_ascii;
+            b1_wide |= other.b1_wide;
+        }
+        if self.len1_possible {
+            if self.b0_wide {
+                b1_ascii = u128::MAX;
+                b1_wide = true;
+            } else {
+                b1_ascii |= other.b0_ascii;
+                b1_wide |= other.b0_wide;
+            }
+        }
+        Self {
+            min_len: self.min_len.saturating_add(other.min_len).min(2),
+            nullable: self.nullable && other.nullable,
+            len1_possible: (self.nullable && other.len1_possible)
+                || (self.len1_possible && other.nullable),
+            b0_ascii,
+            b0_wide,
+            b1_ascii,
+            b1_wide,
+        }
+    }
+}
+
+struct StaticRegexParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+    case_sensitive: bool,
+    depth: usize,
+}
+
+impl<'a> StaticRegexParser<'a> {
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn next(&mut self) -> Option<u8> {
+        let b = *self.bytes.get(self.pos)?;
+        self.pos += 1;
+        Some(b)
+    }
+
+    fn literal(&self, b: u8) -> Prefix2 {
+        let mut m = 1u128 << b;
+        let mut wide = false;
+        if !self.case_sensitive {
+            m = fold_ascii_mask(m);
+            if (m & ASCII_WIDE_FOLD_MASK) != 0 {
+                wide = true;
+            }
+        }
+        Prefix2::single(m, wide)
+    }
+
+    fn parse_alts(&mut self) -> Option<Prefix2> {
+        let mut acc = self.parse_seq()?;
+        while self.peek() == Some(b'|') {
+            self.pos += 1;
+            acc = acc.alt(self.parse_seq()?);
+        }
+        Some(acc)
+    }
+
+    fn parse_seq(&mut self) -> Option<Prefix2> {
+        let mut acc = Prefix2::EPS;
+        while let Some(b) = self.peek() {
+            if b == b'|' || b == b')' {
+                break;
+            }
+            acc = acc.concat(self.parse_part()?);
+        }
+        Some(acc)
+    }
+
+    fn parse_part(&mut self) -> Option<Prefix2> {
+        let (atom, is_anchor) = self.parse_atom()?;
+        if is_anchor {
+            if matches!(self.peek(), Some(b'*' | b'+' | b'?' | b'{')) {
+                return None;
+            }
+            return Some(atom);
+        }
+        self.parse_quantifier(atom)
+    }
+
+    fn parse_quantifier(&mut self, atom: Prefix2) -> Option<Prefix2> {
+        let Some(b) = self.peek() else {
+            return Some(atom);
+        };
+        let out = match b {
+            b'*' => {
+                self.pos += 1;
+                Prefix2::EPS.alt(atom).alt(atom.concat(atom))
+            }
+            b'+' => {
+                self.pos += 1;
+                atom.alt(atom.concat(atom))
+            }
+            b'?' => {
+                self.pos += 1;
+                Prefix2::EPS.alt(atom)
+            }
+            b'{' => {
+                let save = self.pos;
+                if let Some((min, max)) = self.parse_brace_bounds() {
+                    if min > 64 || max.is_some_and(|m| m > 64) {
+                        return None;
+                    }
+                    match (min, max) {
+                        (0, Some(0)) => Prefix2::EPS,
+                        (0, Some(1)) => Prefix2::EPS.alt(atom),
+                        (0, _) => Prefix2::EPS.alt(atom).alt(atom.concat(atom)),
+                        (1, Some(1)) => atom,
+                        (1, _) => atom.alt(atom.concat(atom)),
+                        (_, _) => atom.concat(atom),
+                    }
+                } else {
+                    self.pos = save;
+                    return Some(atom);
+                }
+            }
+            _ => return Some(atom),
+        };
+        if matches!(self.peek(), Some(b'?' | b'+')) {
+            self.pos += 1;
+        }
+        Some(out)
+    }
+
+    fn parse_brace_bounds(&mut self) -> Option<(usize, Option<usize>)> {
+        if self.next() != Some(b'{') {
+            return None;
+        }
+        let min = self.parse_digits();
+        let max = if self.peek() == Some(b',') {
+            self.pos += 1;
+            self.parse_digits()
+        } else {
+            min
+        };
+        if self.next() != Some(b'}') {
+            return None;
+        }
+        match (min, max) {
+            (None, None) => None,
+            (Some(m), None) => Some((m, None)),
+            (None, Some(n)) => Some((0, Some(n))),
+            (Some(m), Some(n)) if m <= n => Some((m, Some(n))),
+            _ => None,
+        }
+    }
+
+    fn parse_digits(&mut self) -> Option<usize> {
+        let start = self.pos;
+        let mut val = 0usize;
+        while let Some(b) = self.peek() {
+            if !b.is_ascii_digit() {
+                break;
+            }
+            self.pos += 1;
+            val = val.saturating_mul(10).saturating_add(usize::from(b - b'0'));
+        }
+        (self.pos > start).then_some(val)
+    }
+
+    fn parse_atom(&mut self) -> Option<(Prefix2, bool)> {
+        let b = self.next()?;
+        match b {
+            b'(' => {
+                if self.depth >= 12 {
+                    return None;
+                }
+                self.depth += 1;
+                let res = self.parse_group();
+                self.depth -= 1;
+                res.map(|p| (p, false))
+            }
+            b'[' => self.parse_char_class().map(|p| (p, false)),
+            b'.' => Some((Prefix2::single(u128::MAX, true), false)),
+            b'^' | b'$' => Some((Prefix2::EPS, true)),
+            b'%' => {
+                if self.peek().is_some_and(|d| d.is_ascii_digit()) {
+                    None
+                } else {
+                    Some((self.literal(b'%'), false))
+                }
+            }
+            b'\\' => self.parse_escape(),
+            b'{' => {
+                let save = self.pos;
+                self.pos -= 1;
+                if self.parse_brace_bounds().is_some() {
+                    return None;
+                }
+                self.pos = save;
+                Some((self.literal(b'{'), false))
+            }
+            b'*' | b'+' | b'?' | b'|' | b')' => None,
+            _ => Some((self.literal(b), false)),
+        }
+    }
+
+    fn parse_group(&mut self) -> Option<Prefix2> {
+        let is_look = if self.peek() == Some(b'?') {
+            self.pos += 1;
+            match self.next()? {
+                b':' | b'>' => false,
+                b'=' | b'!' => true,
+                b'<' => match self.next()? {
+                    b'=' | b'!' => true,
+                    _ => return None,
+                },
+                _ => return None,
+            }
+        } else {
+            false
+        };
+        let inner = self.parse_alts()?;
+        if self.next() != Some(b')') {
+            return None;
+        }
+        Some(if is_look { Prefix2::EPS } else { inner })
+    }
+
+    fn parse_escape(&mut self) -> Option<(Prefix2, bool)> {
+        let c = self.next()?;
+        match c {
+            b'b' | b'B' | b'A' | b'G' => Some((Prefix2::EPS, true)),
+            b'd' => Some((Prefix2::single(ASCII_DIGITS_MASK, true), false)),
+            b'D' => Some((Prefix2::single(!ASCII_DIGITS_MASK, true), false)),
+            b'w' => Some((Prefix2::single(ASCII_WORD_MASK, true), false)),
+            b'W' => Some((Prefix2::single(!ASCII_WORD_MASK, true), false)),
+            b's' => Some((Prefix2::single(ASCII_SPACES_MASK, true), false)),
+            b'S' => Some((Prefix2::single(!ASCII_SPACES_MASK, true), false)),
+            b'h' => Some((Prefix2::single(ASCII_HSPACE_MASK, true), false)),
+            b'H' => Some((Prefix2::single(!ASCII_HSPACE_MASK, true), false)),
+            b'\\' => Some((self.literal(b'\\'), false)),
+            b'a' => Some((self.literal(0x07), false)),
+            b'f' => Some((self.literal(0x0c), false)),
+            b'n' => Some((self.literal(0x0a), false)),
+            b'r' => Some((self.literal(0x0d), false)),
+            b't' => Some((self.literal(0x09), false)),
+            b'v' => Some((self.literal(0x0b), false)),
+            _ if (!c.is_ascii_alphanumeric() && c >= 0x20) || (9..=13).contains(&c) => {
+                Some((self.literal(c), false))
+            }
+            _ => None,
+        }
+    }
+
+    fn parse_class_char(&mut self) -> Option<u8> {
+        let b = self.peek()?;
+        if b == b']' {
+            return None;
+        }
+        if b == b'\\' {
+            self.pos += 1;
+            let c = self.next()?;
+            return match c {
+                b'\\' => Some(b'\\'),
+                b'a' => Some(0x07),
+                b'b' => Some(0x08),
+                b'f' => Some(0x0c),
+                b'n' => Some(0x0a),
+                b'r' => Some(0x0d),
+                b't' => Some(0x09),
+                b'v' => Some(0x0b),
+                _ if (!c.is_ascii_alphanumeric() && c >= 0x20) || (9..=13).contains(&c) => Some(c),
+                _ => None,
+            };
+        }
+        self.pos += 1;
+        Some(b)
+    }
+
+    fn parse_char_class(&mut self) -> Option<Prefix2> {
+        let negated = self.peek() == Some(b'^');
+        if negated {
+            self.pos += 1;
+        }
+        let mut ascii = 0u128;
+        let mut wide = false;
+        let mut first_item = true;
+        loop {
+            let b = self.peek()?;
+            if b == b']' && !first_item {
+                self.pos += 1;
+                break;
+            }
+            first_item = false;
+            if b == b'[' && self.bytes.get(self.pos + 1) == Some(&b':') {
+                return None;
+            }
+            if b == b'\\'
+                && let Some(&next) = self.bytes.get(self.pos + 1)
+            {
+                match next {
+                    b'd' => {
+                        self.pos += 2;
+                        ascii |= ASCII_DIGITS_MASK;
+                        wide = true;
+                        continue;
+                    }
+                    b'D' => {
+                        self.pos += 2;
+                        ascii |= !ASCII_DIGITS_MASK;
+                        wide = true;
+                        continue;
+                    }
+                    b'w' => {
+                        self.pos += 2;
+                        ascii |= ASCII_WORD_MASK;
+                        wide = true;
+                        continue;
+                    }
+                    b'W' => {
+                        self.pos += 2;
+                        ascii |= !ASCII_WORD_MASK;
+                        wide = true;
+                        continue;
+                    }
+                    b's' => {
+                        self.pos += 2;
+                        ascii |= ASCII_SPACES_MASK;
+                        wide = true;
+                        continue;
+                    }
+                    b'S' => {
+                        self.pos += 2;
+                        ascii |= !ASCII_SPACES_MASK;
+                        wide = true;
+                        continue;
+                    }
+                    b'h' => {
+                        self.pos += 2;
+                        ascii |= ASCII_HSPACE_MASK;
+                        wide = true;
+                        continue;
+                    }
+                    b'H' => {
+                        self.pos += 2;
+                        ascii |= !ASCII_HSPACE_MASK;
+                        wide = true;
+                        continue;
+                    }
+                    b'Q' | b'p' | b'P' => return None,
+                    _ => {}
+                }
+            }
+            let c = if b == b']' {
+                self.pos += 1;
+                b']'
+            } else {
+                self.parse_class_char()?
+            };
+            if self.peek() == Some(b'-') && self.bytes.get(self.pos + 1).is_some_and(|&x| x != b']')
+            {
+                self.pos += 1;
+                let d = self.parse_class_char()?;
+                if c > d {
+                    return None;
+                }
+                for x in c..=d {
+                    ascii |= 1u128 << x;
+                }
+            } else {
+                ascii |= 1u128 << c;
+            }
+        }
+        if !self.case_sensitive {
+            ascii = fold_ascii_mask(ascii);
+            if !negated && (ascii & ASCII_WIDE_FOLD_MASK) != 0 {
+                wide = true;
+            }
+        }
+        if negated {
+            ascii = !ascii;
+            wide = true;
+        }
+        Some(Prefix2::single(ascii, wide))
+    }
+}
+
+/// Conservative first- and second-byte masks computed directly from `source`
+/// without compiling the regex AST. Returns `None` for non-ASCII or complex
+/// syntax so the caller falls back to full compilation.
+fn static_regex_prefix(source: &str, case_sensitive: bool) -> Option<(u128, SecondFilter)> {
+    if !source.is_ascii() {
+        return None;
+    }
+    let mut parser = StaticRegexParser {
+        bytes: source.as_bytes(),
+        pos: 0,
+        case_sensitive,
+        depth: 0,
+    };
+    let p = parser.parse_alts()?;
+    if parser.pos != parser.bytes.len() {
+        return None;
+    }
+    if p.nullable {
+        return Some((u128::MAX, SecondFilter::ANY));
+    }
+    let second = if p.min_len >= 2 && !p.b0_wide {
+        SecondFilter {
+            ascii: p.b1_ascii,
+            allow_other: p.b1_wide,
+        }
+    } else {
+        SecondFilter::ANY
+    };
+    Some((p.b0_ascii, second))
+}
+
+/// 128-bit mask of ASCII bytes that `rule` may start with, plus a conservative
+/// second-byte filter, computed without eagerly compiling simple `RegExpr`s.
+fn rule_prefix_masks(
     rule: &Rule,
     compile: fn(&str, bool, bool) -> Result<regex::Compiled, String>,
-) -> u128 {
+) -> (u128, SecondFilter) {
     match &rule.matcher {
-        Matcher::DetectChar(d) | Matcher::Detect2Chars(d, _) => {
-            if rule.dynamic && d.is_ascii_digit() {
+        Matcher::DetectChar(d) => {
+            let first = if rule.dynamic && d.is_ascii_digit() {
                 u128::MAX
             } else if d.is_ascii() {
                 1u128 << (*d as u8)
             } else {
                 0
+            };
+            (first, SecondFilter::ANY)
+        }
+        Matcher::Detect2Chars(d, e) => {
+            if rule.dynamic && (d.is_ascii_digit() || e.is_ascii_digit()) {
+                let first = if d.is_ascii_digit() {
+                    u128::MAX
+                } else if d.is_ascii() {
+                    1u128 << (*d as u8)
+                } else {
+                    0
+                };
+                (first, SecondFilter::ANY)
+            } else if d.is_ascii() {
+                let second = if e.is_ascii() {
+                    SecondFilter {
+                        ascii: 1u128 << (*e as u8),
+                        allow_other: false,
+                    }
+                } else {
+                    SecondFilter::ANY
+                };
+                (1u128 << (*d as u8), second)
+            } else {
+                (0, SecondFilter::ANY)
             }
         }
-        Matcher::AnyChar(set) => set.ascii_mask(),
+        Matcher::AnyChar(set) => (set.ascii_mask(), SecondFilter::ANY),
         Matcher::StringDetect(s) => {
             if rule.dynamic || !rule.case_sensitive {
-                u128::MAX
+                (u128::MAX, SecondFilter::ANY)
             } else {
-                match s.as_bytes().first() {
-                    Some(&b) if b < 128 => 1u128 << b,
-                    _ => 0,
+                let sb = s.as_bytes();
+                match sb.first() {
+                    Some(&b0) if b0 < 128 => {
+                        let second = match sb.get(1) {
+                            Some(&b1) if b1 < 128 => SecondFilter {
+                                ascii: 1u128 << b1,
+                                allow_other: false,
+                            },
+                            _ => SecondFilter::ANY,
+                        };
+                        (1u128 << b0, second)
+                    }
+                    _ => (0, SecondFilter::ANY),
                 }
             }
         }
         Matcher::WordDetect(s) => {
             if !rule.case_sensitive {
-                u128::MAX
+                (u128::MAX, SecondFilter::ANY)
             } else {
-                match s.as_bytes().first() {
-                    Some(&b) if b < 128 => 1u128 << b,
-                    _ => 0,
+                let sb = s.as_bytes();
+                match sb.first() {
+                    Some(&b0) if b0 < 128 => {
+                        let second = match sb.get(1) {
+                            Some(&b1) if b1 < 128 => SecondFilter {
+                                ascii: 1u128 << b1,
+                                allow_other: false,
+                            },
+                            _ => SecondFilter::ANY,
+                        };
+                        (1u128 << b0, second)
+                    }
+                    _ => (0, SecondFilter::ANY),
                 }
             }
         }
         Matcher::RegExpr(re) => {
             if rule.dynamic {
-                u128::MAX
+                (u128::MAX, SecondFilter::ANY)
+            } else if let Some(prefix) = static_regex_prefix(&re.source, re.case_sensitive) {
+                prefix
             } else {
                 match re.compiled_with(compile) {
-                    Ok(compiled) => compiled.ascii_start_mask(),
-                    Err(_) => u128::MAX,
+                    Ok(compiled) => {
+                        let second =
+                            compiled
+                                .second
+                                .map_or(SecondFilter::ANY, |(ascii, allow_other)| SecondFilter {
+                                    ascii,
+                                    allow_other,
+                                });
+                        (compiled.ascii_start_mask(), second)
+                    }
+                    Err(_) => (u128::MAX, SecondFilter::ANY),
                 }
             }
         }
-        Matcher::Keyword(attr, KeywordList::Resolved(words)) => {
-            !attr.delims.ascii_mask() & words.first_ascii_mask()
-        }
-        Matcher::Int | Matcher::HlCOct | Matcher::HlCHex => ASCII_DIGITS_MASK,
-        Matcher::Float => ASCII_DIGITS_MASK | (1u128 << b'.'),
-        Matcher::HlCStringChar => 1u128 << b'\\',
-        Matcher::HlCChar => 1u128 << b'\'',
-        Matcher::DetectSpaces => ASCII_SPACES_MASK,
-        Matcher::DetectIdentifier => ASCII_IDENT_MASK,
+        Matcher::Keyword(attr, KeywordList::Resolved(words)) => (
+            !attr.delims.ascii_mask() & words.first_ascii_mask(),
+            SecondFilter::ANY,
+        ),
+        Matcher::Int => (ASCII_DIGITS_MASK, SecondFilter::ANY),
+        Matcher::HlCOct => (
+            1u128 << b'0',
+            SecondFilter {
+                ascii: ASCII_OCT_DIGITS_MASK,
+                allow_other: false,
+            },
+        ),
+        Matcher::HlCHex => (
+            1u128 << b'0',
+            SecondFilter {
+                ascii: (1u128 << b'x') | (1u128 << b'X'),
+                allow_other: false,
+            },
+        ),
+        Matcher::Float => (
+            ASCII_DIGITS_MASK | (1u128 << b'.'),
+            SecondFilter {
+                ascii: ASCII_DIGITS_MASK | (1u128 << b'.'),
+                allow_other: false,
+            },
+        ),
+        Matcher::HlCStringChar => (
+            1u128 << b'\\',
+            SecondFilter {
+                ascii: CSTRING_ESC_MASK,
+                allow_other: false,
+            },
+        ),
+        Matcher::HlCChar => (1u128 << b'\'', SecondFilter::ANY),
+        Matcher::DetectSpaces => (ASCII_SPACES_MASK, SecondFilter::ANY),
+        Matcher::DetectIdentifier => (ASCII_IDENT_MASK, SecondFilter::ANY),
         Matcher::LineContinue(d) | Matcher::RangeDetect(d, _) => {
-            if d.is_ascii() {
-                1u128 << (*d as u8)
-            } else {
-                0
-            }
+            let first = if d.is_ascii() { 1u128 << (*d as u8) } else { 0 };
+            (first, SecondFilter::ANY)
         }
-        Matcher::Keyword(_, KeywordList::Unresolved(_)) | Matcher::IncludeRules(_) => u128::MAX,
+        Matcher::Keyword(_, KeywordList::Unresolved(_)) | Matcher::IncludeRules(_) => {
+            (u128::MAX, SecondFilter::ANY)
+        }
     }
 }
 
@@ -622,7 +1235,17 @@ fn join_pieces(pieces: &[Piece], mut emit: impl FnMut(TokenType, &[Piece])) {
 
 /// The ranges of one match in the input. Rule attempts share the captures.
 #[derive(Clone, Default)]
-struct Captures<'l>(Option<Rc<CaptureSet<'l>>>);
+enum Captures<'l> {
+    #[default]
+    Empty,
+    Single {
+        line: &'l str,
+        group: u8,
+        start: usize,
+        end: usize,
+    },
+    Many(Rc<CaptureSet<'l>>),
+}
 
 struct CaptureSet<'l> {
     line: &'l str,
@@ -631,18 +1254,31 @@ struct CaptureSet<'l> {
 }
 
 impl Captures<'_> {
+    #[inline]
     fn get(&self, n: usize) -> Option<&str> {
-        let set = self.0.as_deref()?;
-        let (_, range) = set.groups.iter().find(|(group, _)| *group == n)?;
-        Some(set.line.get(range.clone()).unwrap_or(""))
+        match self {
+            Self::Empty => None,
+            Self::Single {
+                line,
+                group,
+                start,
+                end,
+            } => (usize::from(*group) == n).then(|| line.get(*start..*end).unwrap_or("")),
+            Self::Many(set) => {
+                let (_, range) = set.groups.iter().find(|(group, _)| *group == n)?;
+                Some(set.line.get(range.clone()).unwrap_or(""))
+            }
+        }
     }
 
+    #[inline(always)]
     fn is_empty(&self) -> bool {
-        self.0.is_none()
+        matches!(self, Self::Empty)
     }
 
+    #[inline(always)]
     fn clear(&mut self) {
-        self.0 = None;
+        *self = Self::Empty;
     }
 }
 
@@ -862,7 +1498,7 @@ pub struct Tokenizer<'s, 'l> {
     /// and its result in the current line.
     range_memo: AddressMap<char, (usize, Option<usize>)>,
     /// Cached capture-independent stop masks across frames and code blocks.
-    stop_masks: Vec<(*const Context, Option<u128>)>,
+    stop_masks: Vec<(*const Context, Option<(u128, usize)>)>,
     /// For keyword rules: the byte position in the current line, the
     /// delimiters (ASCII only) and the byte length of the word there.
     word_end: Option<(usize, u128, usize)>,
@@ -1014,7 +1650,9 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
         self.cursor = Cursor::new(line.is_empty());
         self.line_continuation = false;
         self.first_nonspace = line.bytes().position(|b| !is_space_byte(b));
-        self.range_memo.clear();
+        if !self.range_memo.is_empty() {
+            self.range_memo.clear();
+        }
         self.word_end = None;
         self.dead_ends.clear();
         self.regex_budget = self.regex_steps_per_byte.saturating_mul(line.len() + 1);
@@ -1330,20 +1968,22 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
         let no_captures = self.stack.last().is_none_or(|f| f.captures.is_empty());
         if self.max_depth >= 4
             && no_captures
-            && let Some(&(_, mask)) = self.stop_masks.iter().find(|&&(k, _)| k == key)
+            && let Some(&(_, entry)) = self.stop_masks.iter().find(|&&(k, _)| k == key)
         {
+            let mask = entry.map(|(m, _)| m);
             if let Some(top) = self.stack.last_mut() {
                 top.stop_mask = Some(mask);
             }
             return mask;
         }
         let mut used_capture = false;
-        let mask = self.stop_mask_for(context, 0, &mut 0, &mut used_capture);
+        let mut rule_budget = 0usize;
+        let mask = self.stop_mask_for(context, 0, &mut rule_budget, &mut used_capture);
         if let Some(top) = self.stack.last_mut() {
             top.stop_mask = Some(mask);
         }
         if !used_capture && self.max_depth >= 4 && self.stop_masks.len() < 32 {
-            self.stop_masks.push((key, mask));
+            self.stop_masks.push((key, mask.map(|m| (m, rule_budget))));
         }
         mask
     }
@@ -1390,7 +2030,36 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
                 }
                 Matcher::IncludeRules(target) => {
                     let sub = self.target(target)?;
-                    mask |= self.stop_mask_for(sub, depth + 1, rule_budget, used_capture)?;
+                    let sub_key = std::ptr::from_ref(sub);
+                    if self.max_depth >= 4
+                        && let Some(&(_, Some((sub_mask, sub_rules)))) =
+                            self.stop_masks.iter().find(|&&(k, _)| k == sub_key)
+                    {
+                        *rule_budget += sub_rules;
+                        if *rule_budget > MAX_RULE_ATTEMPTS {
+                            return None;
+                        }
+                        mask |= sub_mask;
+                        continue;
+                    }
+                    let mut sub_budget = 0usize;
+                    let mut sub_used_cap = false;
+                    let sub_mask =
+                        self.stop_mask_for(sub, depth + 1, &mut sub_budget, &mut sub_used_cap)?;
+                    *rule_budget += sub_budget;
+                    if *rule_budget > MAX_RULE_ATTEMPTS {
+                        return None;
+                    }
+                    if sub_used_cap {
+                        *used_capture = true;
+                    } else if self.max_depth >= 4
+                        && self.stop_masks.len() < 32
+                        && !self.stop_masks.iter().any(|&(k, _)| k == sub_key)
+                    {
+                        self.stop_masks
+                            .push((sub_key, Some((sub_mask, sub_budget))));
+                    }
+                    mask |= sub_mask;
                 }
                 _ => return None,
             }
@@ -1407,7 +2076,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
             .index
             .0
             .get_or_init(|| rule_index(&context.rules, self.hooks.compile));
-        let Some(index) = index else {
+        let Some(index) = index.as_deref() else {
             for rule in &context.rules {
                 if let Some(result) = self.try_rule(rule)? {
                     return Ok(Some(result));
@@ -1415,7 +2084,16 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
             }
             return Ok(None);
         };
-        let next_byte = self.line.as_bytes().get(self.cursor.byte_pos).copied();
+        self.try_rules_indexed(context, index)
+    }
+
+    fn try_rules_indexed(
+        &mut self,
+        context: &'s Context,
+        index: &'s FirstCharIndex,
+    ) -> Attempt<Option<Piece>> {
+        let bytes = self.line.as_bytes();
+        let next_byte = bytes.get(self.cursor.byte_pos).copied();
         let mut candidates = match next_byte {
             None => 0,
             Some(b) if b < 128 => index.ascii[usize::from(b)],
@@ -1423,6 +2101,10 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
         };
         let limit = MAX_RULE_DEPTH.min(self.max_depth);
         if self.rule_depth < limit {
+            if self.first_nonspace != Some(self.cursor.char_column) {
+                candidates &= !index.first_non_space_mask;
+            }
+            let next_byte2 = next_byte.and_then(|_| bytes.get(self.cursor.byte_pos + 1).copied());
             let mut next = 0;
             while candidates != 0 {
                 let i = candidates.trailing_zeros() as usize;
@@ -1494,6 +2176,11 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
                     next = end_rule;
                     continue;
                 }
+                if (index.second_filter_mask >> i) & 1 != 0
+                    && !index.second_filter[i].allows(next_byte2)
+                {
+                    continue;
+                }
                 let skipped = i - next;
                 if skipped > 0 {
                     self.charge(skipped);
@@ -1504,39 +2191,162 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
                 }
                 next = i + 1;
                 let rule = &context.rules[i];
-                if let Matcher::IncludeRules(target) = &rule.matcher
-                    && rule.column.is_none()
-                    && !rule.first_non_space
-                    && rule.children.is_empty()
-                    && !rule.lookahead
-                    && rule.context_switch.is_empty()
-                {
-                    self.attempts += 1;
-                    self.charge(1);
-                    if self.attempts > MAX_RULE_ATTEMPTS {
-                        return Err(err_too_many_attempts());
+                if (index.plain_leaf_mask >> i) & 1 != 0 {
+                    match &rule.matcher {
+                        Matcher::IncludeRules(target) => {
+                            self.attempts += 1;
+                            self.charge(1);
+                            if self.attempts > MAX_RULE_ATTEMPTS {
+                                return Err(err_too_many_attempts());
+                            }
+                            if self.including.is_empty()
+                                && !rule.include_attribute
+                                && self.rule_depth + 1 < limit
+                                && let Some(sub) = self.target(target)
+                            {
+                                let sub_index = sub
+                                    .index
+                                    .0
+                                    .get_or_init(|| rule_index(&sub.rules, self.hooks.compile));
+                                if let Some(sub_index) = sub_index.as_deref() {
+                                    if let Some(b) = next_byte
+                                        && b < 128
+                                        && sub_index.ascii[usize::from(b)] == 0
+                                        && self.attempts.saturating_add(sub.rules.len())
+                                            <= MAX_RULE_ATTEMPTS
+                                    {
+                                        self.charge(sub.rules.len());
+                                        self.attempts += sub.rules.len();
+                                        continue;
+                                    }
+                                    if !sub_index.has_includes {
+                                        self.rule_depth += 1;
+                                        let res = self.try_rules_indexed(sub, sub_index);
+                                        self.rule_depth -= 1;
+                                        if let Some(token) = res? {
+                                            if !self.captures.is_empty() {
+                                                self.captures.clear();
+                                            }
+                                            return Ok(Some(token));
+                                        }
+                                        continue;
+                                    }
+                                }
+                            }
+                            self.rule_depth += 1;
+                            let include_attr = rule.include_attribute.then_some(rule.attribute);
+                            let res = self.include_rules(include_attr, target);
+                            self.rule_depth -= 1;
+                            if let Some(result) = res? {
+                                return Ok(Some(result));
+                            }
+                            continue;
+                        }
+                        Matcher::AnyChar(_) | Matcher::DetectChar(_)
+                            if next_byte.is_some_and(|b| b < 128) =>
+                        {
+                            self.attempts += 1;
+                            self.charge(1);
+                            if self.attempts > MAX_RULE_ATTEMPTS {
+                                return Err(err_too_many_attempts());
+                            }
+                            if !self.captures.is_empty() {
+                                self.captures.clear();
+                            }
+                            let span = self.take_ascii(1);
+                            return Ok(Some(span.map(|(s, e)| (rule.attribute, s, e))));
+                        }
+                        Matcher::Detect2Chars(d, e)
+                            if next_byte.is_some_and(|b| b < 128)
+                                && d.is_ascii()
+                                && e.is_ascii() =>
+                        {
+                            self.attempts += 1;
+                            self.charge(1);
+                            if self.attempts > MAX_RULE_ATTEMPTS {
+                                return Err(err_too_many_attempts());
+                            }
+                            if !self.captures.is_empty() {
+                                self.captures.clear();
+                            }
+                            let span = self.take_ascii(2);
+                            return Ok(Some(span.map(|(s, e)| (rule.attribute, s, e))));
+                        }
+                        Matcher::StringDetect(s) if rule.case_sensitive => {
+                            self.attempts += 1;
+                            self.charge(1);
+                            if self.attempts > MAX_RULE_ATTEMPTS {
+                                return Err(err_too_many_attempts());
+                            }
+                            if self.rest().starts_with(s.as_str()) {
+                                if !self.captures.is_empty() {
+                                    self.captures.clear();
+                                }
+                                let span = if s.is_ascii() {
+                                    self.take_ascii(s.len())
+                                } else {
+                                    self.take_bytes(s.len())
+                                };
+                                return Ok(Some(span.and_then(|(st, en)| {
+                                    (st != en).then_some((rule.attribute, st, en))
+                                })));
+                            }
+                            continue;
+                        }
+                        Matcher::RegExpr(re)
+                            if !re.source.starts_with("\\b") && self.regex_budget > 0 =>
+                        {
+                            #[cfg(any(test, feature = "test-hooks"))]
+                            let can_fast = self.compare_engines.is_none();
+                            #[cfg(not(any(test, feature = "test-hooks")))]
+                            let can_fast = true;
+                            if can_fast
+                                && let Some(compiled) = re.compiled_get()
+                                && let Some(fast) = compiled.fast.as_ref()
+                                && fast.is_direct()
+                            {
+                                self.attempts += 1;
+                                self.charge(1);
+                                if self.attempts > MAX_RULE_ATTEMPTS {
+                                    return Err(err_too_many_attempts());
+                                }
+                                let rest = self.rest();
+                                if !compiled.prefix_allows(rest) {
+                                    continue;
+                                }
+                                let budget = self.regex_budget;
+                                if let Some(res) = fast.run_direct_no_captures(rest, budget) {
+                                    let (found, steps) = match res {
+                                        Ok(pair) => pair,
+                                        Err(bail) => (None, bail.steps.min(budget)),
+                                    };
+                                    self.regex_budget = self.regex_budget.saturating_sub(steps);
+                                    #[cfg(any(test, feature = "test-hooks"))]
+                                    {
+                                        self.regex_steps += steps;
+                                        let e = self
+                                            .regex_profile
+                                            .entry(re.source.as_str())
+                                            .or_insert((0, 0));
+                                        e.0 += steps;
+                                        e.1 += 1;
+                                    }
+                                    self.charge(steps);
+                                    if let Some(len) = found {
+                                        if !self.captures.is_empty() {
+                                            self.captures.clear();
+                                        }
+                                        let span = self.take_bytes(len);
+                                        return Ok(Some(span.and_then(|(st, en)| {
+                                            (st != en).then_some((rule.attribute, st, en))
+                                        })));
+                                    }
+                                    continue;
+                                }
+                            }
+                        }
+                        _ => {}
                     }
-                    if let Some(b) = next_byte
-                        && b < 128
-                        && self.including.is_empty()
-                        && self.rule_depth + 1 < limit
-                        && let Some(sub) = self.target(target)
-                        && self.attempts.saturating_add(sub.rules.len()) <= MAX_RULE_ATTEMPTS
-                        && let Some(sub_index) = sub.index.0.get().and_then(|o| o.as_deref())
-                        && sub_index.ascii[usize::from(b)] == 0
-                    {
-                        self.charge(sub.rules.len());
-                        self.attempts += sub.rules.len();
-                        continue;
-                    }
-                    self.rule_depth += 1;
-                    let include_attr = rule.include_attribute.then_some(rule.attribute);
-                    let res = self.include_rules(include_attr, target);
-                    self.rule_depth -= 1;
-                    if let Some(result) = res? {
-                        return Ok(Some(result));
-                    }
-                    continue;
                 }
                 if let Some(result) = self.try_rule_with(rule, true)? {
                     return Ok(Some(result));
@@ -1629,6 +2439,12 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
                     return Ok(None);
                 }
                 Matcher::RegExpr(re) if !rule.dynamic => {
+                    if re.source.starts_with("\\b")
+                        && let Some(d) = self.next_char()
+                        && regex::is_word_char(self.cursor.prev_char) == regex::is_word_char(d)
+                    {
+                        return Ok(None);
+                    }
                     if let Ok(compiled) = re.compiled_with(self.hooks.compile) {
                         if !compiled.prefix_allows(self.rest()) {
                             return Ok(None);

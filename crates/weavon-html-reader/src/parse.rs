@@ -395,12 +395,19 @@ pub(crate) struct Parser<'a> {
     pub(crate) has_main_div: bool,
     /// The messages, each with the index of the token that it is about.
     pub(crate) logs: Vec<(usize, LogMessage)>,
-    /// The notes of the document: the identifier, the content, and the
-    /// indexes in `heading_ends` of the headings that the content holds.
-    pub(crate) notes: Vec<(Text, Vec<Block>, std::ops::Range<usize>)>,
+    /// The notes of the document: the identifier, the content, the indexes in
+    /// `heading_ends` of the headings that the content holds, and whether any
+    /// note reference was parsed inside the note.
+    pub(crate) notes: Vec<(Text, Vec<Block>, std::ops::Range<usize>, bool)>,
     /// The note references that the parse made, with the ones of failed
     /// attempts. With none, no inline of the result is a note reference.
     pub(crate) note_refs: usize,
+    /// Conservative upper-bound reference count per note id (may overcount if
+    /// a speculative rule rolled back, never undercounts).
+    pub(crate) note_ref_counts:
+        std::collections::HashMap<Text, u32, std::hash::BuildHasherDefault<crate::FxHasher>>,
+    /// Top-level block indices produced by `document()` that may contain note references.
+    pub(crate) note_ref_blocks: Vec<usize>,
     /// The metadata of the `head` element, in source order.
     pub(crate) meta: Vec<(Text, MetaValue)>,
     meta_index: std::collections::HashMap<Text, usize>,
@@ -480,6 +487,8 @@ impl<'a> Parser<'a> {
             logs: Vec::new(),
             notes: Vec::new(),
             note_refs: 0,
+            note_ref_counts: std::collections::HashMap::default(),
+            note_ref_blocks: Vec::new(),
             meta: Vec::new(),
             meta_index: std::collections::HashMap::new(),
             base: None,
@@ -550,6 +559,22 @@ impl<'a> Parser<'a> {
     #[inline]
     pub(crate) fn clean_attrs(&self, range: AttrRange) -> CleanAttrs<'a> {
         clean_compact_attributes(self.input, self.tokens, self.tokens.raw_attrs(range))
+    }
+
+    #[inline]
+    pub(crate) fn has_epub_type_raw(&self, range: AttrRange) -> bool {
+        if range.is_empty() {
+            return false;
+        }
+        for a in self.tokens.raw_attrs(range) {
+            if matches!(
+                self.tokens.resolve(self.input, a.key),
+                "epub:type" | "data-epub:type"
+            ) {
+                return true;
+            }
+        }
+        false
     }
 
     #[inline]
@@ -810,6 +835,72 @@ impl<'a> Parser<'a> {
 
     pub(crate) fn advance(&mut self) {
         self.pos += 1;
+    }
+
+    /// Fast path for simple `<td>`/`<th>` attributes: either empty or a single
+    /// `style="text-align: left|right|center;"` / `align="left|right|center"`.
+    #[inline]
+    pub(crate) fn simple_cell_alignment(&self, range: AttrRange) -> Option<weavon_ast::Alignment> {
+        let raw = self.tokens.raw_attrs(range);
+        match raw {
+            [] => Some(weavon_ast::Alignment::AlignDefault),
+            [a] => {
+                let key = self.tokens.resolve(self.input, a.key);
+                let val = self.tokens.resolve(self.input, a.value);
+                match (key, val) {
+                    ("style", "text-align: left;") | ("align", "left") => {
+                        Some(weavon_ast::Alignment::AlignLeft)
+                    }
+                    ("style", "text-align: right;") | ("align", "right") => {
+                        Some(weavon_ast::Alignment::AlignRight)
+                    }
+                    ("style", "text-align: center;") | ("align", "center") => {
+                        Some(weavon_ast::Alignment::AlignCenter)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Fast path for simple `<td>text</td>` / `<th>text</th>` or empty cells
+    /// (`<td></td>`), avoiding `blocks_in`/`plain_or_raw` overhead.
+    #[inline]
+    pub(crate) fn try_plain_cell_content(&mut self) -> Parse<Option<Vec<Block>>> {
+        if self.spans.is_some() || self.depth >= self.max_depth {
+            return Ok(None);
+        }
+        let Some(&t1) = self.tokens.tokens.get(self.pos + 1) else {
+            return Ok(None);
+        };
+        if t1.kind() == CompactKind::Close
+            && matches!(self.tokens.resolve(self.input, t1.text), "td" | "th")
+        {
+            self.ended_at_eof = false;
+            self.pos += 2;
+            return Ok(Some(Vec::new()));
+        }
+        if t1.kind() == CompactKind::Text
+            && let Some(&t2) = self.tokens.tokens.get(self.pos + 2)
+            && t2.kind() == CompactKind::Close
+            && matches!(self.tokens.resolve(self.input, t2.text), "td" | "th")
+        {
+            let text = self.tokens.resolve(self.input, t1.text);
+            if let Some((_, items, _)) = plain_words_trimmed_edges(text, self.mode, self.extensions)
+            {
+                self.step()?;
+                self.furthest_failure = self.furthest_failure.max(self.pos + 1);
+                self.ended_at_eof = false;
+                self.pos += 3;
+                return Ok(Some(if items.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![Block::Plain(items)]
+                }));
+            }
+        }
+        Ok(None)
     }
 }
 

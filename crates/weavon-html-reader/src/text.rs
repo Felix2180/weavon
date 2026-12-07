@@ -290,7 +290,12 @@ pub(crate) fn plain_words_trimmed_edges(
     if i == tlen {
         return Some((left_edge, vec![first_word], right_edge));
     }
-    let mut out = Vec::with_capacity((tlen / 2).max(4));
+    let cap = if tlen <= 24 {
+        tlen.max(4)
+    } else {
+        tlen / 2 + 4
+    };
+    let mut out = Vec::with_capacity(cap);
     out.push(first_word);
     // Emit separator after first word, then loop over remaining words.
     loop {

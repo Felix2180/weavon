@@ -14,6 +14,7 @@ use weavon_layout::{FastLine, Sink};
 /// - bit 1 (2): `0xE2` (leading byte of U+21A9 presentation selector hook)
 /// - bit 2 (4): ` ` (breakable space when `--wrap=auto`)
 /// - bit 3 (8): `< 0x20` or `>= 0x7F` (non-printable ASCII or non-ASCII)
+/// - bit 4 (16): `"`, `'` (needs HTML attribute/code escaping)
 pub const TEXT_FLAGS: [u8; 256] = {
     let mut table = [0u8; 256];
     let mut b = 0usize;
@@ -31,11 +32,21 @@ pub const TEXT_FLAGS: [u8; 256] = {
         if b < 0x20 || b >= 0x7F {
             flags |= 8;
         }
+        if b == b'"' as usize || b == b'\'' as usize {
+            flags |= 16;
+        }
         table[b] = flags;
         b += 1;
     }
     table
 };
+
+/// Mask for plain HTML text checks (bits 0..=3; quotes do not need text escaping).
+const TEXT_ONLY_MASK: u8 = 0x0F;
+/// Mask for plain HTML attribute/code checks (bits 0, 3, 4; spaces allowed).
+const CODE_ESCAPE_MASK: u8 = 1 | 8 | 16;
+/// Mask for plain unbreakable attribute values (no escapes, spaces, or non-ASCII).
+const ATTR_VAL_MASK: u8 = 1 | 4 | 8 | 16;
 
 /// Returns the OR of [`TEXT_FLAGS`] across all bytes in `text`.
 #[inline]
@@ -66,9 +77,7 @@ pub struct FastInlineConfig {
 
 #[inline]
 fn is_plain_attr_val(s: &str) -> bool {
-    s.bytes().all(|b| {
-        (0x20..=0x7e).contains(&b) && !matches!(b, b'&' | b'<' | b'>' | b'"' | b'\'' | b' ')
-    })
+    (text_flags(s) & ATTR_VAL_MASK) == 0
 }
 
 /// Returns `true` when `inlines` is a flat run of plain printable-ASCII `Str`,
@@ -76,11 +85,15 @@ fn is_plain_attr_val(s: &str) -> bool {
 /// nested dispatch.
 #[inline]
 fn is_plain_ascii_slice(inlines: &[Inline], wraps: bool) -> bool {
+    let mask = if wraps {
+        TEXT_ONLY_MASK
+    } else {
+        TEXT_ONLY_MASK & !4
+    };
     for inline in inlines {
         match inline {
             Inline::Str(text) => {
-                let flags = text_flags(text);
-                if flags != 0 && !(flags == 4 && !wraps) {
+                if (text_flags(text) & mask) != 0 {
                     return false;
                 }
             }
@@ -92,16 +105,25 @@ fn is_plain_ascii_slice(inlines: &[Inline], wraps: bool) -> bool {
     true
 }
 
-/// Writes a plain printable-ASCII slice previously validated by
-/// `is_plain_ascii_slice` onto `fast`, returning `false` on line overflow.
+/// Writes a flat run of plain printable-ASCII `Str`, `Space`, and (when `wraps`)
+/// `SoftBreak` onto `fast` in a single pass, returning `false` if any inline is
+/// non-plain or overflows the line (caller rolls back to checkpoint).
 #[inline]
-fn write_plain_slice_on(fast: &mut FastLine<'_>, inlines: &[Inline], wraps: bool) -> bool {
+fn write_plain_slice_checked(fast: &mut FastLine<'_>, inlines: &[Inline], wraps: bool) -> bool {
+    let mask = if wraps {
+        TEXT_ONLY_MASK
+    } else {
+        TEXT_ONLY_MASK & !4
+    };
     let len = inlines.len();
     let mut j = 0;
     while j < len {
         match &inlines[j] {
             Inline::Str(text) => {
                 if !text.is_empty() {
+                    if (text_flags(text) & mask) != 0 {
+                        return false;
+                    }
                     let followed = wraps
                         && matches!(inlines.get(j + 1), Some(Inline::Space | Inline::SoftBreak));
                     let ok = if followed {
@@ -199,7 +221,7 @@ pub fn write_text_fast(out: &mut Sink, text: &str, wraps: bool) -> bool {
     if text.is_empty() {
         return true;
     }
-    let flags = text_flags(text);
+    let flags = text_flags(text) & TEXT_ONLY_MASK;
     if flags == 0 || (flags == 4 && !wraps) {
         out.text_sized(text, text.len());
         return true;
@@ -264,7 +286,7 @@ fn step_without_fast_line<'a>(
                     *i += 1;
                     continue;
                 }
-                let flags = text_flags(text);
+                let flags = text_flags(text) & TEXT_ONLY_MASK;
                 if flags != 0 && !(flags == 4 && !wraps) {
                     InlineStep::Escape(text.as_str())
                 } else {
@@ -297,7 +319,7 @@ fn step_without_fast_line<'a>(
                 if can_nest
                     && b.0.is_empty()
                     && !b.1.is_empty()
-                    && (text_flags(&b.1) & !4) == 0 =>
+                    && (text_flags(&b.1) & (TEXT_ONLY_MASK & !4)) == 0 =>
             {
                 InlineStep::CodeOverflow(b.1.as_str())
             }
@@ -352,6 +374,19 @@ pub fn fast_plain_inlines_loop<'a>(
     i: &mut usize,
     cfg: FastInlineConfig,
 ) -> Option<&'a str> {
+    fast_plain_inlines_loop_with_close(out, inlines, i, cfg, None).0
+}
+
+/// Runs the hot inline fast loop over `inlines[*i..]`, optionally emitting
+/// `close_tag` directly on the active `FastLine` when all inlines finish.
+/// Returns `(u21a9_hook_text, closed_in_fast_line)`.
+fn fast_plain_inlines_loop_with_close<'a>(
+    out: &mut Sink,
+    inlines: &'a [Inline],
+    i: &mut usize,
+    cfg: FastInlineConfig,
+    close_tag: Option<&str>,
+) -> (Option<&'a str>, bool) {
     let len = inlines.len();
     let wraps = cfg.wraps;
     let can_nest = cfg.can_nest;
@@ -359,11 +394,22 @@ pub fn fast_plain_inlines_loop<'a>(
     let in_link = cfg.in_link;
     let in_cite = cfg.in_cite;
     let plain_fragment_ok = cfg.plain_fragment_ok;
+    let text_mask = if wraps {
+        TEXT_ONLY_MASK
+    } else {
+        TEXT_ONLY_MASK & !4
+    };
+    let mut closed = false;
 
     while *i < len {
         let step = if let Some(mut fast) = out.try_fast_line() {
             loop {
                 if *i >= len {
+                    if let Some(tag) = close_tag
+                        && fast.write_word_no_space(tag)
+                    {
+                        closed = true;
+                    }
                     break InlineStep::Done;
                 }
                 match &inlines[*i] {
@@ -372,8 +418,7 @@ pub fn fast_plain_inlines_loop<'a>(
                             *i += 1;
                             continue;
                         }
-                        let flags = text_flags(text);
-                        if flags != 0 && !(flags == 4 && !wraps) {
+                        if (text_flags(text) & text_mask) != 0 {
                             break InlineStep::Escape(text.as_str());
                         }
                         let followed_by_space = wraps
@@ -415,7 +460,7 @@ pub fn fast_plain_inlines_loop<'a>(
                     | Inline::Strikeout(inner)
                     | Inline::Superscript(inner)
                     | Inline::Subscript(inner)
-                        if can_nest && is_plain_ascii_slice(inner, wraps) =>
+                        if can_nest =>
                     {
                         let (open, close) = match &inlines[*i] {
                             Inline::Emph(_) => ("<em>", "</em>"),
@@ -427,11 +472,14 @@ pub fn fast_plain_inlines_loop<'a>(
                         };
                         let cp = fast.checkpoint();
                         if !fast.write_word_no_space(open)
-                            || !write_plain_slice_on(&mut fast, inner, wraps)
+                            || !write_plain_slice_checked(&mut fast, inner, wraps)
                             || !fast.write_word_no_space(close)
                         {
                             fast.rollback(cp);
-                            break InlineStep::WrapOverflow(open, close, inner);
+                            if is_plain_ascii_slice(inner, wraps) {
+                                break InlineStep::WrapOverflow(open, close, inner);
+                            }
+                            break InlineStep::Done;
                         }
                         *i += 1;
                         continue;
@@ -440,7 +488,7 @@ pub fn fast_plain_inlines_loop<'a>(
                         if can_nest
                             && b.0.is_empty()
                             && !b.1.is_empty()
-                            && (text_flags(&b.1) & !4) == 0 =>
+                            && (text_flags(&b.1) & (TEXT_ONLY_MASK & !4)) == 0 =>
                     {
                         let code = b.1.as_str();
                         if !fast.write_parts_no_space(&["<code>", code, "</code>"], 13 + code.len())
@@ -462,8 +510,7 @@ pub fn fast_plain_inlines_loop<'a>(
                             && (!b.2.url.starts_with('#') || plain_fragment_ok)
                             && is_plain_attr_val(&b.2.url)
                             && is_plain_attr_val(&b.2.title)
-                            && b.0.classes.first().is_none_or(|c| is_plain_attr_val(c))
-                            && is_plain_ascii_slice(&b.1, wraps) =>
+                            && b.0.classes.first().is_none_or(|c| is_plain_attr_val(c)) =>
                     {
                         let cp = fast.checkpoint();
                         let class =
@@ -524,21 +571,20 @@ pub fn fast_plain_inlines_loop<'a>(
                             }
                         };
                         if !open_ok
-                            || !write_plain_slice_on(&mut fast, &b.1, wraps)
+                            || !write_plain_slice_checked(&mut fast, &b.1, wraps)
                             || !fast.write_word_no_space("</a>")
                         {
                             fast.rollback(cp);
-                            break InlineStep::LinkOverflow(url, class, title, &b.1);
+                            if is_plain_ascii_slice(&b.1, wraps) {
+                                break InlineStep::LinkOverflow(url, class, title, &b.1);
+                            }
+                            break InlineStep::Done;
                         }
                         *i += 1;
                         continue;
                     }
                     Inline::Cite(b)
-                        if can_nest
-                            && html5
-                            && b.0.len() == 1
-                            && is_plain_attr_val(&b.0[0].id)
-                            && is_plain_ascii_slice(&b.1, wraps) =>
+                        if can_nest && html5 && b.0.len() == 1 && is_plain_attr_val(&b.0[0].id) =>
                     {
                         let cp = fast.checkpoint();
                         let id = b.0[0].id.as_str();
@@ -546,11 +592,14 @@ pub fn fast_plain_inlines_loop<'a>(
                             && fast.write_word_space("class=\"citation\"")
                             && fast
                                 .write_parts_no_space(&["data-cites=\"", id, "\">"], 14 + id.len())
-                            && write_plain_slice_on(&mut fast, &b.1, wraps)
+                            && write_plain_slice_checked(&mut fast, &b.1, wraps)
                             && fast.write_word_no_space("</span>");
                         if !ok {
                             fast.rollback(cp);
-                            break InlineStep::CiteOverflow(id, &b.1);
+                            if is_plain_ascii_slice(&b.1, wraps) {
+                                break InlineStep::CiteOverflow(id, &b.1);
+                            }
+                            break InlineStep::Done;
                         }
                         *i += 1;
                         continue;
@@ -562,10 +611,10 @@ pub fn fast_plain_inlines_loop<'a>(
             step_without_fast_line(inlines, i, cfg)
         };
         match step {
-            InlineStep::Done => return None,
+            InlineStep::Done => return (None, closed),
             InlineStep::Escape(text) => {
                 if !write_text_fast(out, text, wraps) {
-                    return Some(text);
+                    return (Some(text), false);
                 }
                 *i += 1;
             }
@@ -583,8 +632,11 @@ pub fn fast_plain_inlines_loop<'a>(
             InlineStep::WrapOverflow(open, close, inner) => {
                 out.text_sized(open, open.len());
                 let mut j = 0;
-                fast_plain_inlines_loop(out, inner, &mut j, cfg);
-                out.text_sized(close, close.len());
+                let (_, inner_closed) =
+                    fast_plain_inlines_loop_with_close(out, inner, &mut j, cfg, Some(close));
+                if !inner_closed {
+                    out.text_sized(close, close.len());
+                }
                 *i += 1;
             }
             InlineStep::CodeOverflow(code) => {
@@ -610,8 +662,11 @@ pub fn fast_plain_inlines_loop<'a>(
                     ),
                 }
                 let mut j = 0;
-                fast_plain_inlines_loop(out, inner, &mut j, cfg);
-                out.text_sized("</a>", 4);
+                let (_, inner_closed) =
+                    fast_plain_inlines_loop_with_close(out, inner, &mut j, cfg, Some("</a>"));
+                if !inner_closed {
+                    out.text_sized("</a>", 4);
+                }
                 *i += 1;
             }
             InlineStep::CiteOverflow(id, inner) => {
@@ -622,13 +677,16 @@ pub fn fast_plain_inlines_loop<'a>(
                     "\">",
                 );
                 let mut j = 0;
-                fast_plain_inlines_loop(out, inner, &mut j, cfg);
-                out.text_sized("</span>", 7);
+                let (_, inner_closed) =
+                    fast_plain_inlines_loop_with_close(out, inner, &mut j, cfg, Some("</span>"));
+                if !inner_closed {
+                    out.text_sized("</span>", 7);
+                }
                 *i += 1;
             }
         }
     }
-    None
+    (None, closed)
 }
 
 #[inline]
@@ -661,7 +719,7 @@ fn is_fast_renderable_slice(inlines: &[Inline], cfg: FastInlineConfig) -> bool {
                 if cfg.can_nest
                     && b.0.is_empty()
                     && !b.1.is_empty()
-                    && (text_flags(&b.1) & !4) == 0 => {}
+                    && (text_flags(&b.1) & (TEXT_ONLY_MASK & !4)) == 0 => {}
             Inline::Link(b)
                 if cfg.can_nest
                     && !cfg.in_link
@@ -688,6 +746,222 @@ fn is_fast_renderable_slice(inlines: &[Inline], cfg: FastInlineConfig) -> bool {
     true
 }
 
+/// Appends a single-line plain ASCII inline slice (plain `Str`, `Space`,
+/// `SoftBreak`, simple `Code`/`Emph`/`Strong`) onto `buf`, enforcing
+/// `line_len <= limit` when `wraps` is true and rejecting task markers.
+#[inline]
+fn append_single_line_inlines(
+    buf: &mut String,
+    inlines: &[Inline],
+    line_start: usize,
+    wraps: bool,
+    limit: usize,
+    reject_task: bool,
+) -> bool {
+    if inlines.is_empty() {
+        return false;
+    }
+    if reject_task
+        && let Some(Inline::Str(first)) = inlines.first()
+        && matches!(first.as_str(), "\u{2610}" | "\u{2612}")
+    {
+        return false;
+    }
+    let mask = if wraps {
+        TEXT_ONLY_MASK
+    } else {
+        TEXT_ONLY_MASK & !4
+    };
+    let mut prev_space = true;
+    for inline in inlines {
+        match inline {
+            Inline::Str(text) => {
+                if text.is_empty() {
+                    continue;
+                }
+                if (text_flags(text) & mask) != 0 {
+                    return false;
+                }
+                buf.push_str(text);
+                prev_space = false;
+            }
+            Inline::Space => {
+                if wraps && prev_space {
+                    return false;
+                }
+                buf.push(' ');
+                prev_space = true;
+            }
+            Inline::SoftBreak if wraps => {
+                if prev_space {
+                    return false;
+                }
+                buf.push(' ');
+                prev_space = true;
+            }
+            Inline::Code(b)
+                if b.0.is_empty()
+                    && !b.1.is_empty()
+                    && (text_flags(&b.1) & (TEXT_ONLY_MASK & !4)) == 0 =>
+            {
+                buf.push_str("<code>");
+                buf.push_str(&b.1);
+                buf.push_str("</code>");
+                prev_space = false;
+            }
+            Inline::Emph(inner) | Inline::Strong(inner) => {
+                let (open, close) = match inline {
+                    Inline::Emph(_) => ("<em>", "</em>"),
+                    _ => ("<strong>", "</strong>"),
+                };
+                buf.push_str(open);
+                for sub in inner {
+                    match sub {
+                        Inline::Str(text) if !text.is_empty() => {
+                            if (text_flags(text) & mask) != 0 {
+                                return false;
+                            }
+                            buf.push_str(text);
+                            prev_space = false;
+                        }
+                        Inline::Space if !wraps || !prev_space => {
+                            buf.push(' ');
+                            prev_space = true;
+                        }
+                        Inline::SoftBreak if wraps && !prev_space => {
+                            buf.push(' ');
+                            prev_space = true;
+                        }
+                        _ => return false,
+                    }
+                }
+                buf.push_str(close);
+                prev_space = false;
+            }
+            _ => return false,
+        }
+        if wraps && buf.len() - line_start > limit {
+            return false;
+        }
+    }
+    !(wraps && prev_space)
+}
+
+/// Attempts to render an entire simple `<ul>` or `<ol>` (with optional 1-level
+/// nested `<ul>`) directly into `buf` in a single pass and emit it via one
+/// `Sink::text_ascii_multiline` call. Returns `true` if handled, or `false`
+/// leaving `out` untouched.
+#[allow(clippy::too_many_arguments)]
+pub fn try_render_simple_list_fast(
+    out: &mut Sink,
+    buf: &mut String,
+    open_tag: &str,
+    close_tag: &str,
+    items: &[Vec<Block>],
+    wraps: bool,
+    limit: usize,
+    allow_nested: bool,
+) -> bool {
+    if items.is_empty() {
+        return false;
+    }
+    if wraps && open_tag.len() > limit {
+        return false;
+    }
+    buf.clear();
+    buf.push_str(open_tag);
+    buf.push('\n');
+    for item in items {
+        match item.as_slice() {
+            [Block::Plain(inlines)] => {
+                let line_start = buf.len();
+                buf.push_str("<li>");
+                if !append_single_line_inlines(buf, inlines, line_start, wraps, limit, true) {
+                    return false;
+                }
+                buf.push_str("</li>");
+                if wraps && buf.len() - line_start > limit {
+                    return false;
+                }
+                buf.push('\n');
+            }
+            [Block::Plain(inlines), Block::BulletList(sub)] if allow_nested && !sub.is_empty() => {
+                let line_start = buf.len();
+                buf.push_str("<li>");
+                if !append_single_line_inlines(buf, inlines, line_start, wraps, limit, true) {
+                    return false;
+                }
+                buf.push_str("\n<ul>\n");
+                for s in sub {
+                    let [Block::Plain(si)] = s.as_slice() else {
+                        return false;
+                    };
+                    let sub_start = buf.len();
+                    buf.push_str("<li>");
+                    if !append_single_line_inlines(buf, si, sub_start, wraps, limit, true) {
+                        return false;
+                    }
+                    buf.push_str("</li>");
+                    if wraps && buf.len() - sub_start > limit {
+                        return false;
+                    }
+                    buf.push('\n');
+                }
+                buf.push_str("</ul></li>\n");
+            }
+            _ => return false,
+        }
+    }
+    buf.push_str(close_tag);
+    out.text_ascii_multiline(buf, close_tag.len());
+    true
+}
+
+/// Attempts to render an entire simple `<dl>` (plain single-line `<dt>` and
+/// single-`Plain` `<dd>` items) in one pass into `buf` via `text_ascii_multiline`.
+pub fn try_render_simple_deflist_fast(
+    out: &mut Sink,
+    buf: &mut String,
+    items: &[(Vec<Inline>, Vec<Vec<Block>>)],
+    wraps: bool,
+    limit: usize,
+) -> bool {
+    if items.is_empty() {
+        return false;
+    }
+    buf.clear();
+    buf.push_str("<dl>\n");
+    for (term, definitions) in items {
+        if definitions.is_empty() {
+            return false;
+        }
+        let dt_start = buf.len();
+        buf.push_str("<dt>");
+        if !append_single_line_inlines(buf, term, dt_start, wraps, limit, false) {
+            return false;
+        }
+        buf.push_str("</dt>");
+        if wraps && buf.len() - dt_start > limit {
+            return false;
+        }
+        buf.push('\n');
+        for def in definitions {
+            let [Block::Plain(inlines)] = def.as_slice() else {
+                return false;
+            };
+            buf.push_str("<dd>\n");
+            let dd_start = buf.len();
+            if !append_single_line_inlines(buf, inlines, dd_start, wraps, limit, false) {
+                return false;
+            }
+            buf.push_str("\n</dd>\n");
+        }
+    }
+    buf.push_str("</dl>");
+    out.text_ascii_multiline(buf, 5);
+    true
+}
+
 /// Renders a contiguous prefix of plain list items (`<li>...</li>`),
 /// including 1-level nested plain `<ul>` lists when `allow_nested` is true,
 /// directly in `weavon-html-core` (`"s"`). Returns the index of the first
@@ -705,8 +979,11 @@ pub fn try_render_plain_list_items_fast(
                 out.cr();
                 out.text_sized("<li>", 4);
                 let mut i = 0;
-                fast_plain_inlines_loop(out, inlines, &mut i, cfg);
-                out.text_sized("</li>", 5);
+                let (_, closed) =
+                    fast_plain_inlines_loop_with_close(out, inlines, &mut i, cfg, Some("</li>"));
+                if !closed {
+                    out.text_sized("</li>", 5);
+                }
                 idx += 1;
             }
             [Block::Plain(inlines), Block::BulletList(sub)]
@@ -729,8 +1006,16 @@ pub fn try_render_plain_list_items_fast(
                         out.cr();
                         out.text_sized("<li>", 4);
                         let mut j = 0;
-                        fast_plain_inlines_loop(out, si, &mut j, cfg);
-                        out.text_sized("</li>", 5);
+                        let (_, closed) = fast_plain_inlines_loop_with_close(
+                            out,
+                            si,
+                            &mut j,
+                            cfg,
+                            Some("</li>"),
+                        );
+                        if !closed {
+                            out.text_sized("</li>", 5);
+                        }
                     }
                 }
                 out.cr();
@@ -777,14 +1062,14 @@ pub fn render_simple_header_fast(
     inlines: &[Inline],
     cfg: FastInlineConfig,
 ) -> Option<(&'static str, usize)> {
-    let tag = match level {
-        1 => "h1",
-        2 => "h2",
-        3 => "h3",
-        4 => "h4",
-        5 => "h5",
-        6 => "h6",
-        _ => "h1",
+    let (tag, close_tag) = match level {
+        1 => ("h1", "</h1>"),
+        2 => ("h2", "</h2>"),
+        3 => ("h3", "</h3>"),
+        4 => ("h4", "</h4>"),
+        5 => ("h5", "</h5>"),
+        6 => ("h6", "</h6>"),
+        _ => ("h1", "</h1>"),
     };
     if id.is_empty() {
         write_open_empty(out, tag);
@@ -792,8 +1077,12 @@ pub fn render_simple_header_fast(
         write_tag_attrs_str(out, tag, &[("id", id)], "\">");
     }
     let mut i = 0;
-    if fast_plain_inlines_loop(out, inlines, &mut i, cfg).is_none() && i >= inlines.len() {
-        write_close(out, tag);
+    let (hook, closed) =
+        fast_plain_inlines_loop_with_close(out, inlines, &mut i, cfg, Some(close_tag));
+    if hook.is_none() && i >= inlines.len() {
+        if !closed {
+            out.text_sized(close_tag, 5);
+        }
         return None;
     }
     Some((tag, i))
@@ -811,8 +1100,12 @@ pub fn render_simple_para_fast(
 ) -> Option<usize> {
     out.text_sized("<p>", 3);
     let mut i = 0;
-    if fast_plain_inlines_loop(out, inlines, &mut i, cfg).is_none() && i >= inlines.len() {
-        out.text_sized("</p>", 4);
+    let (hook, closed) =
+        fast_plain_inlines_loop_with_close(out, inlines, &mut i, cfg, Some("</p>"));
+    if hook.is_none() && i >= inlines.len() {
+        if !closed {
+            out.text_sized("</p>", 4);
+        }
         return None;
     }
     Some(i)
@@ -823,6 +1116,27 @@ pub fn write_note_ref_html5_fast(out: &mut Sink, number: usize) {
     let mut num_buf = [0u8; 32];
     let num = fmt_prefixed_usize(&mut num_buf, b"", number);
     let nlen = num.len();
+    if let Some(mut fast) = out.try_fast_line() {
+        let cp = fast.checkpoint();
+        let ok = fast.write_word_space("<a")
+            && fast.write_parts_no_space(&["href=\"#fn", num, "\""], 10 + nlen)
+            && {
+                fast.push_space();
+                fast.write_word_space("class=\"footnote-ref\"")
+            }
+            && fast.write_parts_no_space(&["id=\"fnref", num, "\""], 10 + nlen)
+            && {
+                fast.push_space();
+                fast.write_parts_no_space(
+                    &["role=\"doc-noteref\"><sup>", num, "</sup></a>"],
+                    34 + nlen,
+                )
+            };
+        if ok {
+            return;
+        }
+        fast.rollback(cp);
+    }
     out.text_sized("<a", 2);
     out.space();
     out.text_parts_sized(&["href=\"#fn", num, "\""], 10 + nlen, 10 + nlen);
@@ -863,29 +1177,95 @@ pub fn write_footnote_li_html5_fast(out: &mut Sink, number: usize, recorded: &we
 }
 
 /// Renders a simple single-`Para` HTML5 footnote (`<p>...<a class="footnote-back">...</a></p>`)
-/// directly in `weavon-html-core` (`"s"`). Returns `true` if handled.
-pub fn try_render_simple_note_content_fast(
+/// directly in `weavon-html-core` (`"s"`) with zero pre-scanning.
+///
+/// Returns `Ok(())` if fully rendered, `Err(Some(next_idx))` if `<p>` was
+/// emitted and the caller must finish `&inlines[next_idx..]`, write the
+/// backlink, and close `</p>`, or `Err(None)` if untouched (not a single `Para`).
+pub fn render_simple_note_content_fast(
     out: &mut Sink,
     blocks: &[Block],
     number: usize,
     cfg: FastInlineConfig,
-) -> bool {
+) -> Result<(), Option<usize>> {
     let [Block::Para(inlines)] = blocks else {
-        return false;
+        return Err(None);
     };
-    if !is_fast_renderable_slice(inlines, cfg) {
-        return false;
-    }
     out.text_sized("<p>", 3);
     let mut i = 0;
-    fast_plain_inlines_loop(out, inlines, &mut i, cfg);
-    write_note_backlink_html5_fast(out, number);
-    out.text_sized("</p>", 4);
-    true
+    if fast_plain_inlines_loop(out, inlines, &mut i, cfg).is_none() && i >= inlines.len() {
+        write_note_backlink_html5_fast(out, number);
+        out.text_sized("</p>", 4);
+        return Ok(());
+    }
+    Err(Some(i))
 }
 
-/// Writes a simple unhighlighted `<pre[ class="..."]><code>...</code></pre>` block in `"s"`.
-pub fn write_plain_code_block_fast(out: &mut Sink, class: Option<&str>, code: &str) {
+/// Writes a simple unhighlighted `<pre[ class="..."]><code>...</code></pre>` block in `"s"`,
+/// reusing `code_buf` to avoid intermediate escaping allocations.
+pub fn write_plain_code_block_fast(
+    out: &mut Sink,
+    code_buf: &mut String,
+    class: Option<&str>,
+    code: &str,
+    wraps: bool,
+    limit: usize,
+) {
+    let open_ok = match class {
+        Some(c) => is_plain_attr_val(c) && (!wraps || 20 + c.len() <= limit),
+        None => !wraps || 11 <= limit,
+    };
+    if open_ok && !code.is_empty() {
+        code_buf.clear();
+        code_buf.reserve(code.len() + 48);
+        match class {
+            Some(c) => {
+                code_buf.push_str("<pre class=\"");
+                code_buf.push_str(c);
+                code_buf.push_str("\"><code>");
+            }
+            None => code_buf.push_str("<pre><code>"),
+        }
+        let mut all_ascii = true;
+        let mut last_nl = 0usize;
+        let bytes = code.as_bytes();
+        let mut start = 0usize;
+        for (idx, &b) in bytes.iter().enumerate() {
+            let f = TEXT_FLAGS[usize::from(b)];
+            if (f & CODE_ESCAPE_MASK) == 0 {
+                continue;
+            }
+            match b {
+                b'\n' => {
+                    code_buf.push_str(&code[start..=idx]);
+                    last_nl = code_buf.len();
+                    start = idx + 1;
+                }
+                b'&' | b'<' | b'>' | b'"' | b'\'' => {
+                    let esc = match b {
+                        b'&' => "&amp;",
+                        b'<' => "&lt;",
+                        b'>' => "&gt;",
+                        b'"' => "&quot;",
+                        _ => "&#39;",
+                    };
+                    code_buf.push_str(&code[start..idx]);
+                    code_buf.push_str(esc);
+                    start = idx + 1;
+                }
+                _ => {
+                    all_ascii = false;
+                }
+            }
+        }
+        code_buf.push_str(&code[start..]);
+        code_buf.push_str("</code></pre>");
+        if all_ascii {
+            let last_line_len = code_buf.len() - last_nl;
+            out.text_ascii_multiline(code_buf, last_line_len);
+            return;
+        }
+    }
     match class {
         Some(class) => write_tag_attrs_str(out, "pre", &[("class", class)], "\">"),
         None => out.text_sized("<pre>", 5),
@@ -926,6 +1306,7 @@ pub fn write_highlighted_block_html5_fast<'s>(
         Cow::Owned(format!("{id}-"))
     };
     code_buf.clear();
+    code_buf.reserve(code.len().saturating_mul(4) + 128);
     code_buf.push_str("<code class=\"sourceCode ");
     for b in syntax.short_name().bytes() {
         let lc = b.to_ascii_lowercase();
@@ -966,6 +1347,7 @@ pub fn write_highlighted_block_html5_fast<'s>(
     };
     write_tag_attrs_str(out, "pre", &[("class", pre_class.as_ref())], "\">");
     const CLOSE: &str = "</pre></div>";
+    code_buf.push_str(CLOSE);
     match code_buf.split_once('\n') {
         Some((first, rest)) => {
             out.text_sized(first, CLOSE.len());
@@ -975,13 +1357,9 @@ pub fn write_highlighted_block_html5_fast<'s>(
             } else {
                 out.text(rest);
             }
-            out.text_sized(CLOSE, CLOSE.len());
         }
         None => {
-            if !code_buf.is_empty() {
-                out.text_sized(code_buf, 0);
-            }
-            out.text_sized(CLOSE, CLOSE.len());
+            out.text_sized(code_buf, CLOSE.len());
         }
     }
     Ok(())
@@ -1017,6 +1395,37 @@ pub fn write_tag_attrs_str(out: &mut Sink, name: &str, attrs: &[(&str, &str)], c
         }
         return;
     };
+    if let Some(mut fast) = out.try_fast_line() {
+        let cp = fast.checkpoint();
+        let mut ok = (text_flags(name) & 8) == 0
+            && (text_flags(close_suffix) & 8) == 0
+            && fast.write_parts_no_space(&["<", name], 1 + name.len());
+        if ok {
+            for &(key, value) in init {
+                if (text_flags(key) & 8) != 0 || (text_flags(value) & CODE_ESCAPE_MASK) != 0 {
+                    ok = false;
+                    break;
+                }
+                fast.push_space();
+                if !fast
+                    .write_parts_no_space(&[key, "=\"", value, "\""], key.len() + value.len() + 3)
+                {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok && (text_flags(last.0) & 8) == 0 && (text_flags(last.1) & CODE_ESCAPE_MASK) == 0 {
+                fast.push_space();
+                if fast.write_parts_no_space(
+                    &[last.0, "=\"", last.1, close_suffix],
+                    last.0.len() + last.1.len() + 2 + close_suffix.len(),
+                ) {
+                    return;
+                }
+            }
+        }
+        fast.rollback(cp);
+    }
     write_tag_open_prefix(out, name);
     for (key, value) in init {
         out.space();
@@ -1097,14 +1506,8 @@ fn write_tag_open_prefix(out: &mut Sink, name: &str) {
 
 #[inline]
 fn write_attr_token(out: &mut Sink, key: &str, value: &str, suffix: &str) {
-    let kb = key.as_bytes();
-    let vb = value.as_bytes();
-    if kb.iter().all(|&b| (0x20..=0x7e).contains(&b))
-        && vb
-            .iter()
-            .all(|&b| (0x20..=0x7e).contains(&b) && !matches!(b, b'&' | b'<' | b'>' | b'"' | b'\''))
-    {
-        let total = kb.len() + 2 + vb.len() + suffix.len();
+    if (text_flags(key) & 8) == 0 && (text_flags(value) & CODE_ESCAPE_MASK) == 0 {
+        let total = key.len() + 2 + value.len() + suffix.len();
         out.text_parts_sized(&[key, "=\"", value, suffix], total, total);
         return;
     }
@@ -1220,7 +1623,11 @@ pub fn try_render_plain_cell_fast(
     wraps: bool,
     limit: usize,
 ) -> bool {
-    let mask = if wraps { !0u8 } else { !4u8 };
+    let mask = if wraps {
+        TEXT_ONLY_MASK
+    } else {
+        TEXT_ONLY_MASK & !4
+    };
     if let [Inline::Str(text)] = inlines
         && (text_flags(text) & mask) == 0
         && open_full.len() + text.len() + 5 <= limit
@@ -1393,122 +1800,37 @@ pub fn try_render_raw_row_fast(
     true
 }
 
-fn is_plain_grid_row(
-    row: &Row,
-    columns: usize,
+fn append_simple_grid_rows(
+    buf: &mut String,
+    rows: &[Row],
     col_specs: &[ColSpec],
     row_heads: usize,
     html5: bool,
     wraps: bool,
     limit: usize,
 ) -> bool {
-    if !row.attr.is_empty() || row.cells.len() != columns {
-        return false;
-    }
-    let mask = if wraps { !0u8 } else { !4u8 };
+    let columns = col_specs.len();
+    let mask = if wraps {
+        TEXT_ONLY_MASK
+    } else {
+        TEXT_ONLY_MASK & !4
+    };
     let max_buf = limit.min(256);
-    for (column, cell) in row.cells.iter().enumerate() {
-        if !cell.attr.is_empty() || cell.row_span > 1 || cell.col_span > 1 {
-            return false;
-        }
-        let [Block::Plain(inlines)] = cell.content.as_slice() else {
-            return false;
-        };
-        if inlines.is_empty() {
-            return false;
-        }
-        let is_th = column < row_heads;
-        let align = match cell.align {
-            Alignment::AlignDefault => col_specs
-                .get(column)
-                .map_or(Alignment::AlignDefault, |spec| spec.align),
-            other => other,
-        };
-        let open_len = cell_open_tag(is_th, html5, align).len();
-        if let [Inline::Str(text)] = inlines.as_slice() {
-            if (text_flags(text) & mask) != 0 || open_len + text.len() + 5 > limit {
-                return false;
-            }
-        } else {
-            let mut total = open_len + 5;
-            if total >= max_buf {
-                return false;
-            }
-            let mut prev_space = true;
-            for inline in inlines {
-                match inline {
-                    Inline::Str(text) if !text.is_empty() => {
-                        total += text.len();
-                        if total > max_buf || (text_flags(text) & mask) != 0 {
-                            return false;
-                        }
-                        prev_space = false;
-                    }
-                    Inline::Space if !wraps || !prev_space => {
-                        total += 1;
-                        if total > max_buf {
-                            return false;
-                        }
-                        prev_space = true;
-                    }
-                    Inline::SoftBreak if wraps && !prev_space => {
-                        total += 1;
-                        if total > max_buf {
-                            return false;
-                        }
-                        prev_space = true;
-                    }
-                    _ => return false,
-                }
-            }
-            if wraps && prev_space {
-                return false;
-            }
-        }
-    }
-    true
-}
-
-#[inline]
-fn emit_plain_cell_unchecked(
-    out: &mut Sink,
-    buf: &mut String,
-    open_full: &str,
-    close_tag: &str,
-    inlines: &[Inline],
-) {
-    if let [Inline::Str(text)] = inlines {
-        let total = open_full.len() + text.len() + close_tag.len();
-        out.text_parts_sized(&[open_full, text.as_str(), close_tag], total, total);
-        return;
-    }
-    buf.clear();
-    buf.push_str(open_full);
-    for inline in inlines {
-        match inline {
-            Inline::Str(text) => buf.push_str(text),
-            Inline::Space | Inline::SoftBreak => buf.push(' '),
-            _ => {}
-        }
-    }
-    buf.push_str(close_tag);
-    out.text_sized(buf, buf.len());
-}
-
-fn emit_plain_grid_rows(
-    out: &mut Sink,
-    buf: &mut String,
-    rows: &[Row],
-    col_specs: &[ColSpec],
-    row_heads: usize,
-    html5: bool,
-) {
     for row in rows {
-        out.cr();
-        out.text_sized("<tr>", 4);
-        out.newline();
+        if !row.attr.is_empty() || row.cells.len() != columns {
+            return false;
+        }
+        buf.push_str("<tr>\n");
         for (column, cell) in row.cells.iter().enumerate() {
-            out.cr();
+            if !cell.attr.is_empty() || cell.row_span > 1 || cell.col_span > 1 {
+                return false;
+            }
+            let [Block::Plain(inlines)] = cell.content.as_slice() else {
+                return false;
+            };
+            if inlines.is_empty() {
+                return false;
+            }
             let is_th = column < row_heads;
             let align = match cell.align {
                 Alignment::AlignDefault => col_specs
@@ -1518,18 +1840,53 @@ fn emit_plain_grid_rows(
             };
             let open_full = cell_open_tag(is_th, html5, align);
             let close_tag = if is_th { "</th>" } else { "</td>" };
-            if let [Block::Plain(inlines)] = cell.content.as_slice() {
-                emit_plain_cell_unchecked(out, buf, open_full, close_tag, inlines);
+            let cell_start = buf.len();
+            buf.push_str(open_full);
+            if let [Inline::Str(text)] = inlines.as_slice() {
+                if (text_flags(text) & mask) != 0 || open_full.len() + text.len() + 5 > limit {
+                    return false;
+                }
+                buf.push_str(text);
+            } else {
+                let mut prev_space = true;
+                for inline in inlines {
+                    match inline {
+                        Inline::Str(text) if !text.is_empty() => {
+                            if (text_flags(text) & mask) != 0 {
+                                return false;
+                            }
+                            buf.push_str(text);
+                            prev_space = false;
+                        }
+                        Inline::Space if !wraps || !prev_space => {
+                            buf.push(' ');
+                            prev_space = true;
+                        }
+                        Inline::SoftBreak if wraps && !prev_space => {
+                            buf.push(' ');
+                            prev_space = true;
+                        }
+                        _ => return false,
+                    }
+                    if buf.len() - cell_start + 5 > max_buf {
+                        return false;
+                    }
+                }
+                if wraps && prev_space {
+                    return false;
+                }
             }
+            buf.push_str(close_tag);
+            buf.push('\n');
         }
-        out.cr();
-        out.text_sized("</tr>", 5);
+        buf.push_str("</tr>\n");
     }
+    true
 }
 
 /// Attempts to render an entire simple pipe/grid table (no table/caption/section
 /// attributes, no explicit column widths, single body, no foot, plain ASCII cells)
-/// directly in `weavon-html-core` (`"s"`).
+/// directly in `weavon-html-core` (`"s"`) in a single pass via `text_ascii_multiline`.
 #[allow(clippy::too_many_arguments)]
 pub fn try_render_simple_table_fast(
     out: &mut Sink,
@@ -1564,37 +1921,32 @@ pub fn try_render_simple_table_fast(
         return false;
     }
     let col_specs = &table.col_specs;
-    for row in &table.head.rows {
-        if !is_plain_grid_row(row, columns, col_specs, usize::MAX, html5, wraps, limit) {
-            return false;
-        }
-    }
-    for row in &body.body {
-        if !is_plain_grid_row(row, columns, col_specs, 0, html5, wraps, limit) {
-            return false;
-        }
-    }
-    out.text_sized("<table>", 7);
-    out.newline();
+    buf.clear();
+    buf.reserve(total_rows.saturating_mul(columns.saturating_mul(40) + 16) + 64);
+    buf.push_str("<table>\n");
     if !table.head.rows.is_empty() {
-        out.cr();
-        out.text_sized("<thead>", 7);
-        out.newline();
-        emit_plain_grid_rows(out, buf, &table.head.rows, col_specs, usize::MAX, html5);
-        out.cr();
-        out.text_sized("</thead>", 8);
-        out.newline();
+        buf.push_str("<thead>\n");
+        if !append_simple_grid_rows(
+            buf,
+            &table.head.rows,
+            col_specs,
+            usize::MAX,
+            html5,
+            wraps,
+            limit,
+        ) {
+            return false;
+        }
+        buf.push_str("</thead>\n");
     }
-    out.cr();
-    out.text_sized("<tbody>", 7);
-    out.newline();
-    if !body.body.is_empty() {
-        emit_plain_grid_rows(out, buf, &body.body, col_specs, 0, html5);
+    buf.push_str("<tbody>\n");
+    if !body.body.is_empty()
+        && !append_simple_grid_rows(buf, &body.body, col_specs, 0, html5, wraps, limit)
+    {
+        return false;
     }
-    out.cr();
-    out.text_sized("</tbody>", 8);
-    out.newline();
-    out.text_sized("</table>", 8);
+    buf.push_str("</tbody>\n</table>");
+    out.text_ascii_multiline(buf, 8);
     true
 }
 
@@ -1840,16 +2192,24 @@ fn token_span_open(kind: TokenType) -> &'static str {
     }
 }
 
+#[inline]
 fn escape_html(out: &mut String, text: &str, all_printable_ascii: &mut bool) {
+    if (text_flags(text) & CODE_ESCAPE_MASK) == 0 {
+        out.push_str(text);
+        return;
+    }
+    let bytes = text.as_bytes();
     let mut start = 0;
-    for (index, byte) in text.bytes().enumerate() {
+    for (index, &byte) in bytes.iter().enumerate() {
+        if (TEXT_FLAGS[usize::from(byte)] & CODE_ESCAPE_MASK) == 0 {
+            continue;
+        }
         let escaped = match byte {
             b'&' => "&amp;",
             b'<' => "&lt;",
             b'>' => "&gt;",
             b'"' => "&quot;",
             b'\'' => "&#39;",
-            0x20..=0x7e => continue,
             _ => {
                 *all_printable_ascii = false;
                 continue;

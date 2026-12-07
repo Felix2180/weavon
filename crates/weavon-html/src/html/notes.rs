@@ -301,13 +301,22 @@ impl Html<'_> {
                 in_cite: self.in_cite,
                 plain_fragment_ok: true,
             };
-            if weavon_html_core::try_render_simple_note_content_fast(
+            match weavon_html_core::render_simple_note_content_fast(
                 &mut self.out,
                 blocks,
                 number,
                 cfg,
             ) {
-                return Ok(());
+                Ok(()) => return Ok(()),
+                Err(Some(next_i)) => {
+                    if let [Block::Para(inlines)] = blocks {
+                        self.inlines_from(inlines, next_i, depth)?;
+                    }
+                    weavon_html_core::write_note_backlink_html5_fast(&mut self.out, number);
+                    self.out.text_sized("</p>", 4);
+                    return Ok(());
+                }
+                Err(None) => {}
             }
         }
         match blocks.split_last() {

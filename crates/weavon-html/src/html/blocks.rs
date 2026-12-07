@@ -135,7 +135,22 @@ impl Html<'_> {
                 .first()
                 .map(Text::as_str)
                 .filter(|c| !c.is_empty());
-            weavon_html_core::write_plain_code_block_fast(&mut self.out, class, &code);
+            let wraps = self.wraps();
+            let limit = if wraps {
+                usize::try_from(self.options.columns).unwrap_or(72)
+            } else {
+                usize::MAX
+            };
+            let mut code_buf = std::mem::take(&mut self.code_buf);
+            weavon_html_core::write_plain_code_block_fast(
+                &mut self.out,
+                &mut code_buf,
+                class,
+                &code,
+                wraps,
+                limit,
+            );
+            self.code_buf = code_buf;
             return Ok(());
         } else {
             let mut attrs = self.attrs(attr);
@@ -296,6 +311,32 @@ impl Html<'_> {
         extra: Attrs,
     ) -> Result<()> {
         let no_dl_class = !(self.incremental && !self.revealjs()) && extra.is_empty();
+        let no_item_class = !(self.incremental && self.revealjs());
+        if no_dl_class
+            && no_item_class
+            && self.slides.is_none()
+            && !self.obfuscating
+            && depth + 3 < self.max_depth
+        {
+            let wraps = self.wraps();
+            let limit = if wraps {
+                usize::try_from(self.options.columns).unwrap_or(72)
+            } else {
+                usize::MAX
+            };
+            let mut buf = std::mem::take(&mut self.math_buf);
+            let handled = weavon_html_core::try_render_simple_deflist_fast(
+                &mut self.out,
+                &mut buf,
+                items,
+                wraps,
+                limit,
+            );
+            self.math_buf = buf;
+            if handled {
+                return Ok(());
+            }
+        }
         if no_dl_class {
             self.out.text_sized("<dl>", 4);
         } else {
@@ -304,7 +345,6 @@ impl Html<'_> {
             self.open("dl", &attrs);
         }
         self.out.newline();
-        let no_item_class = !(self.incremental && self.revealjs());
         for (term, definitions) in items {
             self.out.cr();
             if no_item_class {
@@ -713,6 +753,34 @@ impl Html<'_> {
 
     #[inline(never)]
     fn bullet_list(&mut self, items: &[Vec<Block>], depth: usize, extra: Attrs) -> Result<()> {
+        if extra.is_empty()
+            && !self.incremental
+            && self.slides.is_none()
+            && !self.obfuscating
+            && depth + 5 < self.max_depth
+        {
+            let wraps = self.wraps();
+            let limit = if wraps {
+                usize::try_from(self.options.columns).unwrap_or(72)
+            } else {
+                usize::MAX
+            };
+            let mut buf = std::mem::take(&mut self.math_buf);
+            let handled = weavon_html_core::try_render_simple_list_fast(
+                &mut self.out,
+                &mut buf,
+                "<ul>",
+                "</ul>",
+                items,
+                wraps,
+                limit,
+                true,
+            );
+            self.math_buf = buf;
+            if handled {
+                return Ok(());
+            }
+        }
         let tasks = items.iter().all(|item| task_marker(item).is_some());
         let mut attrs = self.list_class();
         if tasks {
@@ -787,6 +855,44 @@ impl Html<'_> {
                 ListNumberStyle::LowerAlpha => Some(("a", "list-style-type: lower-alpha")),
                 ListNumberStyle::UpperAlpha => Some(("A", "list-style-type: upper-alpha")),
             };
+            if !self.incremental
+                && self.slides.is_none()
+                && !self.obfuscating
+                && depth + 5 < self.max_depth
+            {
+                let open_tag = match style {
+                    None => Some("<ol>"),
+                    Some(("1", _)) if self.html5() => Some("<ol type=\"1\">"),
+                    Some(("a", _)) if self.html5() => Some("<ol type=\"a\">"),
+                    Some(("A", _)) if self.html5() => Some("<ol type=\"A\">"),
+                    Some(("i", _)) if self.html5() => Some("<ol type=\"i\">"),
+                    Some(("I", _)) if self.html5() => Some("<ol type=\"I\">"),
+                    _ => None,
+                };
+                if let Some(open_tag) = open_tag {
+                    let wraps = self.wraps();
+                    let limit = if wraps {
+                        usize::try_from(self.options.columns).unwrap_or(72)
+                    } else {
+                        usize::MAX
+                    };
+                    let mut buf = std::mem::take(&mut self.math_buf);
+                    let handled = weavon_html_core::try_render_simple_list_fast(
+                        &mut self.out,
+                        &mut buf,
+                        open_tag,
+                        "</ol>",
+                        items,
+                        wraps,
+                        limit,
+                        true,
+                    );
+                    self.math_buf = buf;
+                    if handled {
+                        return Ok(());
+                    }
+                }
+            }
             match style {
                 None => self.open_empty("ol"),
                 Some((letter, _)) if self.html5() => self.open_str("ol", &[("type", letter)]),

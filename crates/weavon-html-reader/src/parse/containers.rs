@@ -233,72 +233,124 @@ impl<'a> Parser<'a> {
                 return Ok(items);
             }
             self.skip_to_definition_part();
-            let mut term = self.take_inlines();
+            let mut term_exact: Option<Vec<Inline>> = None;
+            let mut term: Option<Inlines> = None;
             let mut terms = 0usize;
             while self.at_open("dt") {
                 if let Err(stop) = self.step() {
-                    self.recycle_inlines(term);
+                    if let Some(t) = term {
+                        self.recycle_inlines(t);
+                    }
                     return Err(stop);
                 }
                 if self.definition_part_failed(visited) {
-                    self.recycle_inlines(term);
+                    if let Some(t) = term {
+                        self.recycle_inlines(t);
+                    }
                     return Err(Stop::Fail);
                 }
-                let mut part = match self.inlines_in("dt") {
-                    Ok(part) => part,
-                    Err(stop) => {
-                        self.recycle_inlines(term);
-                        return Err(stop);
+                if terms == 0 {
+                    term_exact = Some(self.inlines_in_trimmed_exact("dt")?);
+                } else {
+                    let t =
+                        term.get_or_insert_with(|| Inlines(term_exact.take().unwrap_or_default()));
+                    let mut part = match self.inlines_in("dt") {
+                        Ok(part) => part,
+                        Err(stop) => {
+                            if let Some(t) = term {
+                                self.recycle_inlines(t);
+                            }
+                            return Err(stop);
+                        }
+                    };
+                    while matches!(part.0.last(), Some(Inline::Space | Inline::SoftBreak)) {
+                        part.0.pop();
                     }
-                };
-                while matches!(part.0.last(), Some(Inline::Space | Inline::SoftBreak)) {
-                    part.0.pop();
+                    let lead = part
+                        .0
+                        .iter()
+                        .take_while(|inline| matches!(inline, Inline::Space | Inline::SoftBreak))
+                        .count();
+                    if lead > 0 {
+                        part.0.drain(..lead);
+                    }
+                    t.0.push(Inline::LineBreak);
+                    t.append_from(&mut part);
+                    self.recycle_inlines(part);
                 }
-                let lead = part
-                    .0
-                    .iter()
-                    .take_while(|inline| matches!(inline, Inline::Space | Inline::SoftBreak))
-                    .count();
-                if lead > 0 {
-                    part.0.drain(..lead);
-                }
-                if terms > 0 {
-                    term.0.push(Inline::LineBreak);
-                }
-                term.append_from(&mut part);
-                self.recycle_inlines(part);
                 terms += 1;
                 self.skip_to_definition_part();
             }
             if terms == 0 {
-                self.recycle_inlines(term);
                 return Err(Stop::Fail);
             }
             let mut definitions = Vec::new();
             while self.at_open("dd") {
                 if let Err(stop) = self.step() {
-                    self.recycle_inlines(term);
+                    if let Some(t) = term {
+                        self.recycle_inlines(t);
+                    }
                     return Err(stop);
                 }
                 if self.definition_part_failed(visited) {
-                    self.recycle_inlines(term);
+                    if let Some(t) = term {
+                        self.recycle_inlines(t);
+                    }
                     return Err(Stop::Fail);
                 }
-                let content = match self.blocks_in("dd") {
-                    Ok(content) => content,
-                    Err(stop) => {
-                        self.recycle_inlines(term);
+                let fast_dd = if self.spans.is_none()
+                    && self.depth < self.max_depth
+                    && let Some(&t1) = self.tokens.tokens.get(self.pos + 1)
+                    && t1.kind() == CompactKind::Text
+                    && let Some(&t2) = self.tokens.tokens.get(self.pos + 2)
+                    && t2.kind() == CompactKind::Close
+                    && self.tokens.resolve(self.input, t2.text) == "dd"
+                {
+                    let text = self.tokens.resolve(self.input, t1.text);
+                    plain_words_trimmed_edges(text, self.mode, self.extensions)
+                        .map(|(_, items, _)| items)
+                } else {
+                    None
+                };
+                if let Some(items) = fast_dd {
+                    if let Err(stop) = self.step() {
+                        if let Some(t) = term {
+                            self.recycle_inlines(t);
+                        }
                         return Err(stop);
                     }
-                };
-                definitions.push(fix_plains(content, true));
+                    self.furthest_failure = self.furthest_failure.max(self.pos + 1);
+                    self.ended_at_eof = false;
+                    self.pos += 3;
+                    definitions.push(if items.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![Block::Plain(items)]
+                    });
+                } else {
+                    let content = match self.blocks_in("dd") {
+                        Ok(content) => content,
+                        Err(stop) => {
+                            if let Some(t) = term {
+                                self.recycle_inlines(t);
+                            }
+                            return Err(stop);
+                        }
+                    };
+                    definitions.push(fix_plains(content, true));
+                }
                 self.skip_to_definition_part();
             }
             if definitions.is_empty() {
-                self.recycle_inlines(term);
+                if let Some(t) = term {
+                    self.recycle_inlines(t);
+                }
                 return Err(Stop::Fail);
             }
-            let exact_term = self.finish_inlines(term);
+            let exact_term = match term {
+                Some(t) => self.finish_inlines(t),
+                None => term_exact.unwrap_or_default(),
+            };
             items.push((exact_term, definitions));
         }
     }
@@ -322,6 +374,25 @@ impl<'a> Parser<'a> {
     /// Moves to the next `dt` or `dd` open tag or to the `dl` close tag.
     fn skip_to_definition_part(&mut self) {
         if self.next_definition_part.is_empty() {
+            let tokens = &self.tokens.tokens;
+            let scan_end = self.pos.saturating_add(16).min(tokens.len());
+            for (offset, tok) in tokens[self.pos..scan_end].iter().enumerate() {
+                let is_part = match tok.kind() {
+                    CompactKind::Open => {
+                        matches!(self.tokens.resolve(self.input, tok.text), "dt" | "dd")
+                    }
+                    CompactKind::Close => self.tokens.resolve(self.input, tok.text) == "dl",
+                    _ => false,
+                };
+                if is_part {
+                    self.pos += offset;
+                    return;
+                }
+            }
+            if scan_end == tokens.len() {
+                self.pos = tokens.len();
+                return;
+            }
             self.next_definition_part = next_definition_parts(self.input, self.tokens);
         }
         if let Some(&next) = self.next_definition_part.get(self.pos) {

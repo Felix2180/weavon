@@ -249,6 +249,19 @@ impl Html<'_> {
                 && base_depth + open_len + 3 < self.max_depth
             {
                 self.render_flat_para_fast(inlines, base_depth + open_len + 1)?;
+            } else if fast_ok
+                && let Block::BlockQuote(inner) = block
+                && let [Block::Para(inlines)] = inner.as_slice()
+                && inlines
+                    .first()
+                    .is_some_and(|x| matches!(x, Inline::Str(s) if !s.is_empty()))
+                && base_depth + open_len + 5 < self.max_depth
+            {
+                self.out.text_sized("<blockquote>", 12);
+                self.out.newline();
+                self.render_flat_para_fast(inlines, base_depth + open_len + 2)?;
+                self.out.newline();
+                self.out.text_sized("</blockquote>", 13);
             } else {
                 self.block_with(block, base_depth + open_len, Vec::new())?;
             }

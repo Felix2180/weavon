@@ -134,7 +134,7 @@ pub struct CellBudget {
 impl CellBudget {
     /// Adds `cost` to the used cells. Returns false, and changes nothing,
     /// when the sum is above the maximum.
-    fn take(&mut self, cost: usize) -> bool {
+    pub fn take(&mut self, cost: usize) -> bool {
         match self.used.checked_add(cost) {
             Some(total) if total <= self.max => {
                 self.used = total;

@@ -340,11 +340,118 @@ impl Direct {
     }
 }
 
+/// Direct flat matcher for common single-capture string-opener shapes like
+/// `[uUrR]?("""|''')` and `("""|''')`, avoiding recursive `Run::node` frames.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DirectCaptureAlt2 {
+    prefix: Option<Pred>,
+    group: usize,
+    lit1: Box<[u8]>,
+    lit2: Box<[u8]>,
+}
+
+impl DirectCaptureAlt2 {
+    fn ascii_lit(node: &Node) -> Option<Box<[u8]>> {
+        match node {
+            Node::Lit(bytes) if !bytes.is_empty() && bytes.iter().all(|&b| b < 128) => {
+                Some(bytes.clone())
+            }
+            Node::Char(pred)
+                if pred.ascii.count_ones() == 1
+                    && pred.other.as_ref().is_none_or(|p| !may_be_wide(p)) =>
+            {
+                let b = pred.ascii.trailing_zeros() as u8;
+                Some(Box::from([b]))
+            }
+            _ => None,
+        }
+    }
+
+    fn from_node(node: &Node) -> Option<Self> {
+        let (prefix, cap_node) = match node {
+            Node::Capture(..) => (None, node),
+            Node::Seq(items) => match items.as_ref() {
+                [Node::Alt(alts), cap @ Node::Capture(..)] => match alts.as_ref() {
+                    [Node::Char(p), Node::Null] => (Some(p.clone()), cap),
+                    _ => return None,
+                },
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let Node::Capture(group, inner) = cap_node else {
+            return None;
+        };
+        if *group >= GROUPS {
+            return None;
+        }
+        let Node::Alt(alts) = inner.as_ref() else {
+            return None;
+        };
+        let [a, b] = alts.as_ref() else {
+            return None;
+        };
+        let lit1 = Self::ascii_lit(a)?;
+        let lit2 = Self::ascii_lit(b)?;
+        if let Some(p) = &prefix
+            && ((p.ascii >> lit1[0]) & 1 != 0 || (p.ascii >> lit2[0]) & 1 != 0)
+        {
+            return None;
+        }
+        Some(Self {
+            prefix,
+            group: *group,
+            lit1,
+            lit2,
+        })
+    }
+
+    #[inline]
+    fn run(
+        &self,
+        input: &str,
+        slots: &mut Slots,
+        max_steps: usize,
+    ) -> Result<(Option<usize>, usize), Bail> {
+        let mut start = 0usize;
+        let mut steps = 0usize;
+        if let Some(prefix) = &self.prefix {
+            if max_steps == 0 {
+                return Err(Bail {
+                    steps: 0,
+                    budget_exhausted: true,
+                });
+            }
+            steps = 1;
+            if let Some(p1) = Direct::scan_one(prefix, input, 0) {
+                start = p1;
+            }
+        }
+        let tail = input.as_bytes().get(start..).unwrap_or(&[]);
+        for lit in [&*self.lit1, &*self.lit2] {
+            let need = steps + lit.len();
+            if need > max_steps {
+                return Err(Bail {
+                    steps: max_steps,
+                    budget_exhausted: true,
+                });
+            }
+            if tail.starts_with(lit) {
+                slots[self.group] = Some((start, lit.len()));
+                return Ok((Some(start + lit.len()), need.max(1)));
+            }
+            steps += 1;
+        }
+        Ok((None, steps.max(1)))
+    }
+}
+
 /// A pattern in the form of the backtracking matcher.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Fast {
     root: Node,
     direct: Option<Direct>,
+    direct_capture: Option<DirectCaptureAlt2>,
     /// True when the pattern has a capture group.
     captures: bool,
 }
@@ -357,9 +464,13 @@ impl Fast {
         let mut captures = false;
         let root = build(re, &mut captures)?;
         let direct = (!captures).then(|| Direct::from_node(&root)).flatten();
+        let direct_capture = captures
+            .then(|| DirectCaptureAlt2::from_node(&root))
+            .flatten();
         Some(Fast {
             root,
             direct,
+            direct_capture,
             captures,
         })
     }
@@ -367,6 +478,20 @@ impl Fast {
     #[inline(always)]
     pub fn has_captures(&self) -> bool {
         self.captures
+    }
+
+    #[inline(always)]
+    pub fn is_direct(&self) -> bool {
+        self.direct.is_some()
+    }
+
+    #[inline(always)]
+    pub fn run_direct_no_captures(
+        &self,
+        input: &str,
+        max_steps: usize,
+    ) -> Option<Result<(Option<usize>, usize), Bail>> {
+        self.direct.as_ref().map(|d| d.run(input, max_steps))
     }
 
     /// Matches at byte 0 of `input` when `self.captures` is false, avoiding
@@ -408,6 +533,9 @@ impl Fast {
     ) -> Result<(Option<usize>, usize), Bail> {
         if let Some(direct) = &self.direct {
             return direct.run(input, max_steps);
+        }
+        if let Some(dc) = &self.direct_capture {
+            return dc.run(input, slots, max_steps);
         }
         let mut run = Run {
             input,

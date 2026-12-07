@@ -3,9 +3,14 @@ use super::*;
 impl<'a> Parser<'a> {
     /// Reads blocks to the end of the input.
     pub(crate) fn document(&mut self) -> Parse<Vec<Block>> {
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity((self.tokens.tokens.len() / 16).clamp(8, 4096));
         while !self.at_end() {
+            let before_len = out.len();
+            let before_refs = self.note_refs;
             self.block(&mut out)?;
+            if self.note_refs != before_refs {
+                self.note_ref_blocks.extend(before_len..out.len());
+            }
         }
         Ok(fix_plains(out, false))
     }
@@ -65,7 +70,10 @@ impl<'a> Parser<'a> {
         attr_range: AttrRange,
         out: &mut Vec<Block>,
     ) -> Parse<()> {
-        if self.has(Extension::EpubHtmlExts) && (is_block_name(name) || is_either_name(name)) {
+        if self.has(Extension::EpubHtmlExts)
+            && self.has_epub_type_raw(attr_range)
+            && (is_block_name(name) || is_either_name(name))
+        {
             let clean = self.clean_attrs(attr_range);
             let kinds = attribute(&clean, "epub:type").unwrap_or_default();
             let rule: Option<BlockRule<Self>> = match kinds {
@@ -321,16 +329,27 @@ impl<'a> Parser<'a> {
         let Some(CompactTokenView::Open(name, attr_range)) = self.peek() else {
             return Err(Stop::Fail);
         };
-        let level = name
-            .strip_prefix('h')
-            .and_then(|digits| digits.parse::<i64>().ok())
-            .ok_or(Stop::Fail)?;
-        let clean = self.clean_attrs(attr_range);
-        let mut attr = to_attr(&clean);
-        // A heading does not take its `epub:type` values as classes.
-        let types =
-            attribute(&clean, "epub:type").map_or(0, |types| types.split_whitespace().count());
-        attr.classes.truncate(attr.classes.len() - types);
+        let level = match name.as_bytes() {
+            [b'h', d @ b'1'..=b'6'] => i64::from(d - b'0'),
+            _ => return Err(Stop::Fail),
+        };
+        let attr = match self.tokens.raw_attrs(attr_range) {
+            [] => Attr::default(),
+            [a] if self.tokens.resolve(self.input, a.key) == "id" => Attr::new(
+                self.tokens.resolve(self.input, a.value),
+                Vec::new(),
+                Vec::new(),
+            ),
+            _ => {
+                let clean = self.clean_attrs(attr_range);
+                let mut attr = to_attr(&clean);
+                // A heading does not take its `epub:type` values as classes.
+                let types = attribute(&clean, "epub:type")
+                    .map_or(0, |types| types.split_whitespace().count());
+                attr.classes.truncate(attr.classes.len() - types);
+                attr
+            }
+        };
         let exact = self.inlines_in_trimmed_exact(name)?;
         let closed = matches!(
             self.view_at(self.pos.wrapping_sub(1)),
@@ -381,9 +400,11 @@ impl<'a> Parser<'a> {
         };
         let id = Text::new(attribute(&self.clean_attrs(attr_range), "id").unwrap_or_default());
         let first = self.heading_ends.len();
+        let refs_before = self.note_refs;
         let content = self.blocks_in(name)?;
         let headings = first..self.heading_ends.len();
-        self.notes.push((id, content, headings));
+        let has_refs = self.note_refs > refs_before;
+        self.notes.push((id, content, headings, has_refs));
         Ok(())
     }
 
@@ -462,10 +483,12 @@ impl<'a> Parser<'a> {
                             attribute(&parser.clean_attrs(attr_range), "id").unwrap_or_default(),
                         );
                         let first = parser.heading_ends.len();
+                        let refs_before = parser.note_refs;
                         let content = parser.blocks_in("li")?;
                         if !id.is_empty() {
                             let headings = first..parser.heading_ends.len();
-                            parser.notes.push((id, content, headings));
+                            let has_refs = parser.note_refs > refs_before;
+                            parser.notes.push((id, content, headings, has_refs));
                         }
                         after_item = true;
                     }

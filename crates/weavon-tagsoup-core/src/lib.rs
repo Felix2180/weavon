@@ -356,11 +356,13 @@ enum TagState {
     SelfClosing,
 }
 
-/// A zero-copy-first text accumulator.
+/// A zero-copy-first text accumulator that appends directly into the lexer's
+/// arena whenever non-contiguous slices or decoded entities are pushed.
 enum TextBuf {
     Empty,
     Slice(usize, usize),
-    Owned(String),
+    /// Contiguous range `[start..arena.len()]` at the tail of `arena`.
+    Arena(usize),
 }
 
 impl TextBuf {
@@ -370,7 +372,7 @@ impl TextBuf {
     }
 
     #[inline]
-    fn push_range(&mut self, input: &str, range: std::ops::Range<usize>) {
+    fn push_range(&mut self, input: &str, arena: &mut String, range: std::ops::Range<usize>) {
         if range.is_empty() {
             return;
         }
@@ -380,71 +382,82 @@ impl TextBuf {
             Self::Slice(start, end) => {
                 let first = input.get(*start..*end).unwrap_or("");
                 let next = input.get(range).unwrap_or("");
-                let mut owned = String::with_capacity(first.len() + next.len());
-                owned.push_str(first);
-                owned.push_str(next);
-                *self = Self::Owned(owned);
+                let arena_start = arena.len();
+                arena.reserve(first.len() + next.len());
+                arena.push_str(first);
+                arena.push_str(next);
+                *self = Self::Arena(arena_start);
             }
-            Self::Owned(owned) => {
+            Self::Arena(_) => {
                 if let Some(next) = input.get(range) {
-                    owned.push_str(next);
+                    arena.push_str(next);
                 }
             }
         }
     }
 
-    fn push_str(&mut self, input: &str, text: &str) {
+    #[inline]
+    fn push_str(&mut self, input: &str, arena: &mut String, text: &str) {
         if text.is_empty() {
             return;
         }
         match self {
-            Self::Empty => *self = Self::Owned(text.to_owned()),
+            Self::Empty => {
+                let arena_start = arena.len();
+                arena.push_str(text);
+                *self = Self::Arena(arena_start);
+            }
             Self::Slice(start, end) => {
                 let first = input.get(*start..*end).unwrap_or("");
-                let mut owned = String::with_capacity(first.len() + text.len());
-                owned.push_str(first);
-                owned.push_str(text);
-                *self = Self::Owned(owned);
+                let arena_start = arena.len();
+                arena.reserve(first.len() + text.len());
+                arena.push_str(first);
+                arena.push_str(text);
+                *self = Self::Arena(arena_start);
             }
-            Self::Owned(owned) => owned.push_str(text),
+            Self::Arena(_) => arena.push_str(text),
         }
     }
 
-    fn push_char(&mut self, input: &str, c: char) {
+    #[inline]
+    fn push_char(&mut self, input: &str, arena: &mut String, c: char) {
         match self {
-            Self::Empty => *self = Self::Owned(String::from(c)),
+            Self::Empty => {
+                let arena_start = arena.len();
+                arena.push(c);
+                *self = Self::Arena(arena_start);
+            }
             Self::Slice(start, end) => {
                 let first = input.get(*start..*end).unwrap_or("");
-                let mut owned = String::with_capacity(first.len() + c.len_utf8());
-                owned.push_str(first);
-                owned.push(c);
-                *self = Self::Owned(owned);
+                let arena_start = arena.len();
+                arena.reserve(first.len() + c.len_utf8());
+                arena.push_str(first);
+                arena.push(c);
+                *self = Self::Arena(arena_start);
             }
-            Self::Owned(owned) => owned.push(c),
+            Self::Arena(_) => arena.push(c),
         }
     }
 
     #[inline]
-    fn push_char_ref(&mut self, input: &str, char_ref: CharRef) {
+    fn push_char_ref(&mut self, input: &str, arena: &mut String, char_ref: CharRef) {
         match char_ref {
-            CharRef::Verbatim(start, end) => self.push_range(input, start..end),
-            CharRef::Static(text) => self.push_str(input, text),
-            CharRef::Char(c) => self.push_char(input, c),
+            CharRef::Verbatim(start, end) => self.push_range(input, arena, start..end),
+            CharRef::Static(text) => self.push_str(input, arena, text),
+            CharRef::Char(c) => self.push_char(input, arena, c),
         }
     }
 
     #[inline]
-    fn take_span(&mut self, arena: &mut String, wide_spans: &mut Vec<(usize, usize)>) -> TextSpan {
+    fn take_span(&mut self, arena: &str, wide_spans: &mut Vec<(usize, usize)>) -> TextSpan {
         match std::mem::replace(self, Self::Empty) {
             Self::Empty => TextSpan::EMPTY,
             Self::Slice(start, end) => encode_span(start, end - start, false, wide_spans),
-            Self::Owned(owned) => {
-                if owned.is_empty() {
+            Self::Arena(start) => {
+                let len = arena.len() - start;
+                if len == 0 {
                     return TextSpan::EMPTY;
                 }
-                let start = arena.len();
-                let len = owned.len();
-                arena.push_str(&owned);
                 encode_span(start, len, true, wide_spans)
             }
         }
@@ -470,6 +483,8 @@ enum TagEnd {
 
 /// ASCII byte classification flags for fast table-driven scanning.
 const FLAG_WHITE: u8 = 1 << 0;
+/// Byte allowed in fast-path canonical attribute keys (`a..=z`, `0..=9`, `-`, `_`).
+const FLAG_ATTR_KEY_FAST: u8 = 1 << 1;
 const FLAG_NAME_END: u8 = 1 << 2;
 const FLAG_ATT_NAME_END: u8 = 1 << 3;
 const FLAG_UNQUOTED_END: u8 = 1 << 4;
@@ -603,7 +618,7 @@ const BYTE_FLAGS: [u8; 256] = {
     table[b'?' as usize] |= FLAG_XML_Q;
     let mut b = b'0';
     while b <= b'9' {
-        table[b as usize] |= FLAG_ENTITY_CHAR;
+        table[b as usize] |= FLAG_ENTITY_CHAR | FLAG_ATTR_KEY_FAST;
         b += 1;
     }
     let mut b = b'A';
@@ -613,12 +628,12 @@ const BYTE_FLAGS: [u8; 256] = {
     }
     let mut b = b'a';
     while b <= b'z' {
-        table[b as usize] |= FLAG_ENTITY_CHAR;
+        table[b as usize] |= FLAG_ENTITY_CHAR | FLAG_ATTR_KEY_FAST;
         b += 1;
     }
     table[b':' as usize] |= FLAG_ENTITY_CHAR | FLAG_NON_CANONICAL;
-    table[b'-' as usize] |= FLAG_ENTITY_CHAR;
-    table[b'_' as usize] |= FLAG_ENTITY_CHAR;
+    table[b'-' as usize] |= FLAG_ENTITY_CHAR | FLAG_ATTR_KEY_FAST;
+    table[b'_' as usize] |= FLAG_ENTITY_CHAR | FLAG_ATTR_KEY_FAST;
     let mut b = 0x80usize;
     while b < 256 {
         table[b] |= FLAG_NON_CANONICAL;
@@ -648,8 +663,8 @@ struct CompactLexer<'a> {
 pub fn tokenize_compact(input: &str) -> (CompactTokens, bool) {
     // Conservative capacity estimates avoid a full pre-pass over `input` and
     // prevent adversarial over-reservation on inputs like `<=======...`.
-    let token_cap = (input.len() / 16).clamp(16, 1 << 20);
-    let attr_cap = (input.len() / 32).clamp(8, 1 << 19);
+    let token_cap = (input.len() / 12).clamp(16, 1 << 20);
+    let attr_cap = (input.len() / 24).clamp(8, 1 << 19);
     let mut lexer = CompactLexer {
         input,
         byte: 0,
@@ -800,7 +815,7 @@ impl<'a> CompactLexer<'a> {
         if self.text.is_empty() {
             self.text_start = start;
         }
-        self.text.push_range(self.input, range);
+        self.text.push_range(self.input, &mut self.arena, range);
     }
 
     #[inline]
@@ -808,7 +823,8 @@ impl<'a> CompactLexer<'a> {
         if self.text.is_empty() {
             self.text_start = start;
         }
-        self.text.push_char_ref(self.input, char_ref);
+        self.text
+            .push_char_ref(self.input, &mut self.arena, char_ref);
     }
 
     #[inline]
@@ -817,7 +833,7 @@ impl<'a> CompactLexer<'a> {
             return;
         }
         let start = self.text_start;
-        let text = self.text.take_span(&mut self.arena, &mut self.wide_spans);
+        let text = self.text.take_span(&self.arena, &mut self.wide_spans);
         self.tokens.push(CompactToken::new(
             CompactKind::Text,
             text,
@@ -887,7 +903,7 @@ impl<'a> CompactLexer<'a> {
             self.text = TextBuf::Slice(mark, end);
             return;
         }
-        self.text.push_range(self.input, mark..end);
+        self.text.push_range(self.input, &mut self.arena, mark..end);
     }
 
     /// The input after `<`.
@@ -1072,6 +1088,8 @@ impl<'a> CompactLexer<'a> {
 
     /// The comment states of upstream, after `<!--`.
     fn comment(&mut self, mark: usize) {
+        // Flush any buffered text before writing comment content into `self.arena`.
+        self.flush_text();
         #[derive(Clone, Copy)]
         enum State {
             Start,
@@ -1091,7 +1109,7 @@ impl<'a> CompactLexer<'a> {
             if matches!(state, State::Comment) && self.head_byte() != b'-' {
                 let start = self.byte;
                 self.scan_until_byte(b'-');
-                text.push_range(self.input, start..self.byte);
+                text.push_range(self.input, &mut self.arena, start..self.byte);
                 continue;
             }
             let c_start = self.byte;
@@ -1102,27 +1120,27 @@ impl<'a> CompactLexer<'a> {
                 (State::Start, '-') => State::StartDash,
                 (State::Start | State::StartDash, '>') => break,
                 (State::Start, _) => {
-                    text.push_range(self.input, c_start..c_end);
+                    text.push_range(self.input, &mut self.arena, c_start..c_end);
                     State::Comment
                 }
                 (State::StartDash | State::EndDash, '-') => State::End,
                 (State::StartDash | State::EndDash, _) => {
-                    text.push_range(self.input, (c_start - 1)..c_end);
+                    text.push_range(self.input, &mut self.arena, (c_start - 1)..c_end);
                     State::Comment
                 }
                 (State::Comment, '-') => State::EndDash,
                 (State::Comment, _) => {
-                    text.push_range(self.input, c_start..c_end);
+                    text.push_range(self.input, &mut self.arena, c_start..c_end);
                     State::Comment
                 }
                 (State::End | State::EndBang | State::EndSpace, '>') => break,
                 (State::End, '-') => {
-                    text.push_char(self.input, '-');
+                    text.push_char(self.input, &mut self.arena, '-');
                     State::End
                 }
                 (State::End, '!') => State::EndBang,
                 (State::End, _) => {
-                    text.push_range(self.input, (c_start - 2)..c_end);
+                    text.push_range(self.input, &mut self.arena, (c_start - 2)..c_end);
                     if is_white(c) {
                         State::EndSpace
                     } else {
@@ -1130,17 +1148,17 @@ impl<'a> CompactLexer<'a> {
                     }
                 }
                 (State::EndBang, '-') => {
-                    text.push_str(self.input, "--!");
+                    text.push_str(self.input, &mut self.arena, "--!");
                     State::EndDash
                 }
                 (State::EndBang, _) => {
-                    text.push_str(self.input, "--!");
-                    text.push_range(self.input, c_start..c_end);
+                    text.push_str(self.input, &mut self.arena, "--!");
+                    text.push_range(self.input, &mut self.arena, c_start..c_end);
                     State::Comment
                 }
                 (State::EndSpace, '-') => State::EndDash,
                 (State::EndSpace, _) => {
-                    text.push_range(self.input, c_start..c_end);
+                    text.push_range(self.input, &mut self.arena, c_start..c_end);
                     if is_white(c) {
                         State::EndSpace
                     } else {
@@ -1149,7 +1167,7 @@ impl<'a> CompactLexer<'a> {
                 }
             };
         }
-        let content = text.take_span(&mut self.arena, &mut self.wide_spans);
+        let content = text.take_span(&self.arena, &mut self.wide_spans);
         self.push_token(CompactKind::Comment, content, AttrRange::default(), mark);
     }
 
@@ -1244,13 +1262,10 @@ impl<'a> CompactLexer<'a> {
                     break;
                 }
                 let key_start = p;
-                while p < bytes.len() {
-                    let b = bytes[p];
-                    if b.is_ascii_lowercase() || b == b'-' || b == b'_' || b.is_ascii_digit() {
-                        p += 1;
-                    } else {
-                        break;
-                    }
+                while p < bytes.len()
+                    && (BYTE_FLAGS[usize::from(bytes[p])] & FLAG_ATTR_KEY_FAST) != 0
+                {
+                    p += 1;
                 }
                 if p == key_start
                     || p + 1 >= bytes.len()
@@ -1301,6 +1316,8 @@ impl<'a> CompactLexer<'a> {
             self.attrs.truncate(attr_start);
             self.byte = saved_byte;
         }
+        // Flush any buffered text before attribute values may write into `self.arena`.
+        self.flush_text();
         let att_name_mask = if xml {
             FLAG_ATT_NAME_END | FLAG_XML_Q
         } else {
@@ -1318,7 +1335,7 @@ impl<'a> CompactLexer<'a> {
                          has_val: &mut bool,
                          open_name: &mut bool,
                          attrs: &mut Vec<CompactAttr>,
-                         arena: &mut String,
+                         arena: &String,
                          wide_spans: &mut Vec<(usize, usize)>| {
             if *has_val {
                 let val_span = cur_val.take_span(arena, wide_spans);
@@ -1546,7 +1563,7 @@ impl<'a> CompactLexer<'a> {
                 TagState::AttValueQuoted(quote) if b != quote as u8 && b != b'&' => {
                     let start = self.byte;
                     self.scan_until_two(quote as u8, b'&');
-                    cur_val.push_range(self.input, start..self.byte);
+                    cur_val.push_range(self.input, &mut self.arena, start..self.byte);
                 }
                 TagState::AttValueQuoted(quote) => {
                     let amp_start = self.byte;
@@ -1557,21 +1574,21 @@ impl<'a> CompactLexer<'a> {
                             &mut has_val,
                             &mut open_name,
                             &mut self.attrs,
-                            &mut self.arena,
+                            &self.arena,
                             &mut self.wide_spans,
                         );
                         state = TagState::AfterAttValueQuoted;
                     } else if b == b'&' {
                         let decoded = self.char_ref(Some(quote), amp_start);
-                        cur_val.push_char_ref(self.input, decoded);
+                        cur_val.push_char_ref(self.input, &mut self.arena, decoded);
                     } else {
-                        cur_val.push_range(self.input, amp_start..self.byte);
+                        cur_val.push_range(self.input, &mut self.arena, amp_start..self.byte);
                     }
                 }
                 TagState::AttValueUnquoted if !is_unquoted_end_byte(b, xml) => {
                     let start = self.byte;
                     self.scan_until_mask(unquoted_mask);
-                    cur_val.push_range(self.input, start..self.byte);
+                    cur_val.push_range(self.input, &mut self.arena, start..self.byte);
                 }
                 TagState::AttValueUnquoted => {
                     let amp_start = self.byte;
@@ -1583,7 +1600,7 @@ impl<'a> CompactLexer<'a> {
                                 &mut has_val,
                                 &mut open_name,
                                 &mut self.attrs,
-                                &mut self.arena,
+                                &self.arena,
                                 &mut self.wide_spans,
                             );
                             state = TagState::BeforeAttName;
@@ -1594,7 +1611,7 @@ impl<'a> CompactLexer<'a> {
                                 &mut has_val,
                                 &mut open_name,
                                 &mut self.attrs,
-                                &mut self.arena,
+                                &self.arena,
                                 &mut self.wide_spans,
                             );
                             break TagEnd::Plain;
@@ -1605,17 +1622,17 @@ impl<'a> CompactLexer<'a> {
                                 &mut has_val,
                                 &mut open_name,
                                 &mut self.attrs,
-                                &mut self.arena,
+                                &self.arena,
                                 &mut self.wide_spans,
                             );
                             state = TagState::XmlClose;
                         }
                         b'&' => {
                             let decoded = self.char_ref(None, amp_start);
-                            cur_val.push_char_ref(self.input, decoded);
+                            cur_val.push_char_ref(self.input, &mut self.arena, decoded);
                         }
                         _ => {
-                            cur_val.push_range(self.input, amp_start..self.byte);
+                            cur_val.push_range(self.input, &mut self.arena, amp_start..self.byte);
                         }
                     }
                 }
@@ -1652,7 +1669,7 @@ impl<'a> CompactLexer<'a> {
             &mut has_val,
             &mut open_name,
             &mut self.attrs,
-            &mut self.arena,
+            &self.arena,
             &mut self.wide_spans,
         );
         if is_close {
@@ -1774,6 +1791,15 @@ impl<'a> CompactLexer<'a> {
             self.byte += 1;
         }
         let name = self.input.get(name_start..self.byte).unwrap_or("");
+        match name {
+            "quot;" => return CharRef::Static("\""),
+            "amp;" => return CharRef::Static("&"),
+            "lt;" => return CharRef::Static("<"),
+            "gt;" => return CharRef::Static(">"),
+            "apos;" => return CharRef::Static("'"),
+            "nbsp;" => return CharRef::Static("\u{a0}"),
+            _ => {}
+        }
         match named_entity(name) {
             Some(text) => CharRef::Static(text),
             None => CharRef::Verbatim(amp_start, self.byte),

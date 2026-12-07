@@ -190,15 +190,33 @@ impl Compiled {
         Some(self.search_after_prefix_with(input, max_steps, dead_ends, base, fallback))
     }
 
-    /// Runs the compiled matcher after the caller has already verified [`Compiled::prefix_allows`].
-    pub fn search_after_prefix_with(
+    /// Runs prefix filter + fast engine + cold fallback matcher, avoiding
+    /// capture-vector allocations for 0- or 1-capture matches.
+    pub fn search_fast(
         &self,
         input: &str,
         max_steps: usize,
         dead_ends: &mut DeadEnds,
         base: usize,
         fallback: MatchBudgetedFn,
-    ) -> (Option<RegexMatch>, usize) {
+    ) -> Option<(FastMatch, usize)> {
+        if !self.prefix_allows(input) {
+            return None;
+        }
+        Some(self.search_after_prefix_fast(input, max_steps, dead_ends, base, fallback))
+    }
+
+    /// Runs the compiled matcher after the caller has already verified
+    /// [`Compiled::prefix_allows`], avoiding capture-vector allocations for
+    /// 0- or 1-capture matches.
+    pub fn search_after_prefix_fast(
+        &self,
+        input: &str,
+        max_steps: usize,
+        dead_ends: &mut DeadEnds,
+        base: usize,
+        fallback: MatchBudgetedFn,
+    ) -> (FastMatch, usize) {
         let mut fast_steps = 0;
         let compiled_key = std::ptr::from_ref(self) as usize;
         if let Some(fast) = &self.fast
@@ -207,16 +225,16 @@ impl Compiled {
             if !fast.has_captures() {
                 match fast.run_no_captures(input, max_steps) {
                     Ok((found, steps)) => {
-                        let found = found.map(|len| RegexMatch {
-                            len,
-                            captures: Vec::new(),
-                        });
-                        return (found, steps);
+                        let m = match found {
+                            Some(len) => FastMatch::NoCaptures(len),
+                            None => FastMatch::None,
+                        };
+                        return (m, steps);
                     }
                     Err(bail) => {
                         fast_steps = bail.steps;
                         if bail.budget_exhausted || fast_steps >= max_steps {
-                            return (None, fast_steps.min(max_steps));
+                            return (FastMatch::None, fast_steps.min(max_steps));
                         }
                         if self.probe {
                             dead_ends.1.insert(compiled_key);
@@ -226,20 +244,40 @@ impl Compiled {
             } else {
                 let mut slots = [None; fast::GROUPS];
                 match fast.run(input, &mut slots, max_steps) {
-                    Ok((found, steps)) => {
-                        let found = found.map(|len| RegexMatch {
-                            len,
-                            captures: (0..)
-                                .zip(slots)
-                                .filter_map(|(group, slot)| Some((group, slot?)))
-                                .collect(),
-                        });
-                        return (found, steps);
+                    Ok((Some(len), steps)) => {
+                        let mut first: Option<(u8, (usize, usize))> = None;
+                        let mut count = 0usize;
+                        for (g, slot) in slots.iter().enumerate() {
+                            if let Some(pair) = *slot {
+                                count += 1;
+                                if count == 1 {
+                                    first = Some((g as u8, pair));
+                                }
+                            }
+                        }
+                        let m = match (count, first) {
+                            (0, _) => FastMatch::NoCaptures(len),
+                            (1, Some((group, (off, cap_len)))) => FastMatch::SingleCapture {
+                                len,
+                                group,
+                                off,
+                                cap_len,
+                            },
+                            _ => FastMatch::Many(RegexMatch {
+                                len,
+                                captures: (0..)
+                                    .zip(slots)
+                                    .filter_map(|(group, slot)| Some((group, slot?)))
+                                    .collect(),
+                            }),
+                        };
+                        return (m, steps);
                     }
+                    Ok((None, steps)) => return (FastMatch::None, steps),
                     Err(bail) => {
                         fast_steps = bail.steps;
                         if bail.budget_exhausted || fast_steps >= max_steps {
-                            return (None, fast_steps.min(max_steps));
+                            return (FastMatch::None, fast_steps.min(max_steps));
                         }
                         if self.probe {
                             dead_ends.1.insert(compiled_key);
@@ -266,7 +304,81 @@ impl Compiled {
         } else {
             fallback_steps
         };
-        (found, total_steps)
+        (FastMatch::from_option(found), total_steps)
+    }
+
+    /// Runs the compiled matcher after the caller has already verified [`Compiled::prefix_allows`].
+    pub fn search_after_prefix_with(
+        &self,
+        input: &str,
+        max_steps: usize,
+        dead_ends: &mut DeadEnds,
+        base: usize,
+        fallback: MatchBudgetedFn,
+    ) -> (Option<RegexMatch>, usize) {
+        let (m, steps) = self.search_after_prefix_fast(input, max_steps, dead_ends, base, fallback);
+        (m.into_option(), steps)
+    }
+}
+
+/// Allocation-free match result for 0- and 1-capture fast regex matches.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FastMatch {
+    /// No match.
+    None,
+    /// Matched `len` bytes with no capture groups.
+    NoCaptures(usize),
+    /// Matched `len` bytes with a single capture group.
+    SingleCapture {
+        len: usize,
+        group: u8,
+        off: usize,
+        cap_len: usize,
+    },
+    /// Matched with multiple (or large-index) capture groups.
+    Many(RegexMatch),
+}
+
+impl FastMatch {
+    pub fn from_option(m: Option<RegexMatch>) -> Self {
+        match m {
+            None => Self::None,
+            Some(rm) if rm.captures.is_empty() => Self::NoCaptures(rm.len),
+            Some(rm) if rm.captures.len() == 1 => {
+                let (g, (off, cap_len)) = rm.captures[0];
+                if let Ok(group) = u8::try_from(g) {
+                    Self::SingleCapture {
+                        len: rm.len,
+                        group,
+                        off,
+                        cap_len,
+                    }
+                } else {
+                    Self::Many(rm)
+                }
+            }
+            Some(rm) => Self::Many(rm),
+        }
+    }
+
+    pub fn into_option(self) -> Option<RegexMatch> {
+        match self {
+            Self::None => None,
+            Self::NoCaptures(len) => Some(RegexMatch {
+                len,
+                captures: Vec::new(),
+            }),
+            Self::SingleCapture {
+                len,
+                group,
+                off,
+                cap_len,
+            } => Some(RegexMatch {
+                len,
+                captures: vec![(usize::from(group), (off, cap_len))],
+            }),
+            Self::Many(rm) => Some(rm),
+        }
     }
 }
 
@@ -340,8 +452,13 @@ pub struct DeadEnds(pub HashSet<(usize, usize)>, pub HashSet<usize>);
 
 impl DeadEnds {
     /// Forgets all dead ends, for a new line.
+    #[inline]
     pub fn clear(&mut self) {
-        self.0.clear();
-        self.1.clear();
+        if !self.0.is_empty() {
+            self.0.clear();
+        }
+        if !self.1.is_empty() {
+            self.1.clear();
+        }
     }
 }

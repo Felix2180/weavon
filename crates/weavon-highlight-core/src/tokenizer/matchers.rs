@@ -197,15 +197,16 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
             let Some(sub) = self.dynamic_pattern(re, &compiled.expression)? else {
                 return Ok(None);
             };
-            (self.hooks.match_budgeted)(
+            let (m, steps) = (self.hooks.match_budgeted)(
                 &sub.groups,
                 &sub.re,
                 rest,
                 plain(&mut regex::DeadEnds::default()),
-            )
+            );
+            (regex::FastMatch::from_option(m), steps)
         } else {
             let result = if precompiled.is_some() {
-                compiled.search_after_prefix_with(
+                compiled.search_after_prefix_fast(
                     rest,
                     budget,
                     &mut self.dead_ends,
@@ -213,7 +214,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
                     self.hooks.match_budgeted,
                 )
             } else {
-                let Some(result) = compiled.search_with(
+                let Some(result) = compiled.search_fast(
                     rest,
                     budget,
                     &mut self.dead_ends,
@@ -235,7 +236,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
                 *calls += 1;
                 // The set search can stop at the budget where the ordered
                 // search ends below it.
-                if set.0 != result.0 && set.1 < budget {
+                if set.0 != result.0.clone().into_option() && set.1 < budget {
                     *diffs += 1;
                     eprintln!("engines differ: {} on {rest:?}", re.source);
                 }
@@ -254,22 +255,39 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
             e.1 += 1;
         }
         self.charge(steps);
-        let Some(found) = found else {
-            return Ok(None);
+        let match_len = match found {
+            regex::FastMatch::None => return Ok(None),
+            regex::FastMatch::NoCaptures(len) => len,
+            regex::FastMatch::SingleCapture {
+                len,
+                group,
+                off,
+                cap_len,
+            } => {
+                let base = self.cursor.byte_pos;
+                self.captures = Captures::Single {
+                    line: self.line,
+                    group,
+                    start: base + off,
+                    end: base + off + cap_len,
+                };
+                len
+            }
+            regex::FastMatch::Many(rm) => {
+                let base = self.cursor.byte_pos;
+                let groups = rm
+                    .captures
+                    .iter()
+                    .map(|(k, (off, len))| (*k, base + off..base + off + len))
+                    .collect();
+                self.captures = Captures::Many(Rc::new(CaptureSet {
+                    line: self.line,
+                    groups,
+                }));
+                rm.len
+            }
         };
-        if !found.captures.is_empty() {
-            let base = self.cursor.byte_pos;
-            let groups = found
-                .captures
-                .iter()
-                .map(|(k, (off, len))| (*k, base + off..base + off + len))
-                .collect();
-            self.captures = Captures(Some(Rc::new(CaptureSet {
-                line: self.line,
-                groups,
-            })));
-        }
-        Ok(self.take_bytes(found.len))
+        Ok(self.take_bytes(match_len))
     }
 
     /// `subDynamic` of `re` with the captures of the top frame. The frame

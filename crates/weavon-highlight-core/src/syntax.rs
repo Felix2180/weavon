@@ -391,6 +391,12 @@ impl Re {
             .get_or_init(|| compile(&self.source, self.case_sensitive, self.minimal).map(Arc::new))
     }
 
+    /// Returns the already-compiled pattern if initialized and valid.
+    #[inline(always)]
+    pub fn compiled_get(&self) -> Option<&regex::Compiled> {
+        self.compiled.get()?.as_ref().ok().map(Arc::as_ref)
+    }
+
     /// Returns whether this pattern uses minimal (lazy) matching.
     #[inline]
     pub fn minimal(&self) -> bool {
@@ -578,6 +584,35 @@ impl KeywordGroup {
     }
 }
 
+/// Conservative second-byte filter for an indexed rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SecondFilter {
+    /// Bitmask of ASCII second bytes that may match (`u128::MAX` = unrestricted).
+    pub ascii: u128,
+    /// True when a 1-byte input (no second byte) or non-ASCII second byte may match.
+    pub allow_other: bool,
+}
+
+impl SecondFilter {
+    /// Unrestricted filter accepting any second byte or end-of-line.
+    pub const ANY: Self = Self {
+        ascii: u128::MAX,
+        allow_other: true,
+    };
+
+    /// Tests whether `second_byte` (the byte at `pos + 1`, if any) passes.
+    #[inline(always)]
+    pub fn allows(self, second_byte: Option<u8>) -> bool {
+        if self.ascii == u128::MAX && self.allow_other {
+            return true;
+        }
+        match second_byte {
+            Some(b) if b < 128 => (self.ascii >> b) & 1 != 0,
+            _ => self.allow_other,
+        }
+    }
+}
+
 /// Bit `i` of a mask is set when rule `i` can match before the character.
 pub struct FirstCharIndex {
     pub ascii: [u64; 128],
@@ -588,6 +623,17 @@ pub struct FirstCharIndex {
     /// Rule indices resolved dynamically by `stop_mask_for` (plain `IncludeRules`
     /// and case-sensitive dynamic `StringDetect("%N")`).
     pub deferred_rules: u64,
+    /// Bit `i` is set when rule `i` has `first_non_space == true`.
+    pub first_non_space_mask: u64,
+    /// Bit `i` is set when `second_filter[i]` is more restrictive than `SecondFilter::ANY`.
+    pub second_filter_mask: u64,
+    /// Bit `i` is set when rule `i` is a plain leaf rule (non-dynamic, no lookahead,
+    /// no children, no context switch, no column/first_non_space constraint).
+    pub plain_leaf_mask: u64,
+    /// True when any rule (or child rule) in the context is `IncludeRules`.
+    pub has_includes: bool,
+    /// Per-rule conservative second-byte filter (`len == rules.len()`).
+    pub second_filter: Box<[SecondFilter]>,
     /// Merged lookup tables for consecutive plain keyword rules.
     pub kw_groups: Box<[KeywordGroup]>,
     /// For rule index `i < 64`, the index in `kw_groups` or `u8::MAX`.

@@ -170,7 +170,15 @@ fn read_document(
     let mut missing_notes = Vec::new();
     // Without a note reference, the walks of `resolve_notes` change nothing.
     if parser.note_refs > 0 {
-        resolve_notes(&mut blocks, notes, &position, &mut missing_notes);
+        resolve_notes_fast(
+            &mut blocks,
+            notes,
+            &parser.note_ref_counts,
+            &parser.note_ref_blocks,
+            parser.note_refs,
+            &position,
+            &mut missing_notes,
+        );
     }
     logs.sort_cold_by_key(|(index, _)| *index);
     let messages = logs
@@ -197,9 +205,253 @@ fn read_document(
     ))
 }
 
-use weavon_html_reader_cold::post::{
-    canonicalize_compact, heading_owners, main_content, resolve_notes,
-};
+use weavon_html_reader_cold::post::{canonicalize_compact, heading_owners, main_content};
+
+/// Fast hot-crate note resolver compiled at `opt-level = "s"`. Uses `FxHasher`,
+/// skips walking notes that contain no nested note references, moves single-use
+/// notes instead of deep-cloning them, and stops walking once all references
+/// have been resolved.
+fn resolve_notes_fast(
+    blocks: &mut [Block],
+    notes: Vec<(Text, Vec<Block>, std::ops::Range<usize>, bool)>,
+    ref_counts: &std::collections::HashMap<Text, u32, std::hash::BuildHasherDefault<FxHasher>>,
+    note_ref_blocks: &[usize],
+    total_refs: usize,
+    position: &dyn Fn(usize) -> SourcePos,
+    missing: &mut Vec<(usize, LogMessage)>,
+) {
+    let mut table: std::collections::HashMap<
+        Text,
+        (Vec<Block>, bool),
+        std::hash::BuildHasherDefault<FxHasher>,
+    > = std::collections::HashMap::with_capacity_and_hasher(notes.len(), Default::default());
+    for (id, mut content, _, has_refs) in notes {
+        if has_refs {
+            // A note is not read a second time, so a reference inside a note is empty.
+            weavon_ast::walk::walk_inlines_mut(&mut content, |inline| {
+                if matches!(inline, Inline::RawInline(b) if b.0.0 == parse::NOTE_REF_FORMAT) {
+                    *inline = Inline::Note(Vec::new());
+                }
+            });
+        }
+        let single_use = ref_counts.get(id.as_str()).copied().unwrap_or(0) <= 1;
+        // The last note with an identifier wins.
+        table.insert(id, (content, single_use));
+    }
+    let mut remaining = total_refs;
+    for &idx in note_ref_blocks {
+        if remaining == 0 {
+            break;
+        }
+        if let Some(block) = blocks.get_mut(idx) {
+            replace_note_refs_in_blocks(
+                std::slice::from_mut(block),
+                &mut table,
+                &mut remaining,
+                position,
+                missing,
+            );
+        }
+    }
+}
+
+fn replace_note_refs_in_blocks(
+    blocks: &mut [Block],
+    table: &mut std::collections::HashMap<
+        Text,
+        (Vec<Block>, bool),
+        std::hash::BuildHasherDefault<FxHasher>,
+    >,
+    remaining: &mut usize,
+    position: &dyn Fn(usize) -> SourcePos,
+    missing: &mut Vec<(usize, LogMessage)>,
+) {
+    for block in blocks {
+        if *remaining == 0 {
+            return;
+        }
+        match block {
+            Block::Plain(inlines) | Block::Para(inlines) => {
+                replace_note_refs_in_inlines(inlines, table, remaining, position, missing);
+            }
+            Block::LineBlock(lines) => {
+                for line in lines {
+                    replace_note_refs_in_inlines(line, table, remaining, position, missing);
+                }
+            }
+            Block::Header(b) => {
+                replace_note_refs_in_inlines(&mut b.2, table, remaining, position, missing);
+            }
+            Block::BlockQuote(inner) => {
+                replace_note_refs_in_blocks(inner, table, remaining, position, missing);
+            }
+            Block::Div(b) => {
+                replace_note_refs_in_blocks(&mut b.1, table, remaining, position, missing);
+            }
+            Block::BulletList(items) => {
+                for item in items {
+                    replace_note_refs_in_blocks(item, table, remaining, position, missing);
+                }
+            }
+            Block::OrderedList(b) => {
+                for item in &mut b.1 {
+                    replace_note_refs_in_blocks(item, table, remaining, position, missing);
+                }
+            }
+            Block::DefinitionList(items) => {
+                for (term, defs) in items {
+                    replace_note_refs_in_inlines(term, table, remaining, position, missing);
+                    for def in defs {
+                        replace_note_refs_in_blocks(def, table, remaining, position, missing);
+                    }
+                }
+            }
+            Block::Table(t) => {
+                if let Some(short) = &mut t.caption.short {
+                    replace_note_refs_in_inlines(short, table, remaining, position, missing);
+                }
+                replace_note_refs_in_blocks(
+                    &mut t.caption.long,
+                    table,
+                    remaining,
+                    position,
+                    missing,
+                );
+                for row in &mut t.head.rows {
+                    for cell in &mut row.cells {
+                        replace_note_refs_in_blocks(
+                            &mut cell.content,
+                            table,
+                            remaining,
+                            position,
+                            missing,
+                        );
+                    }
+                }
+                for body in &mut t.bodies {
+                    for row in body.head.iter_mut().chain(body.body.iter_mut()) {
+                        for cell in &mut row.cells {
+                            replace_note_refs_in_blocks(
+                                &mut cell.content,
+                                table,
+                                remaining,
+                                position,
+                                missing,
+                            );
+                        }
+                    }
+                }
+                for row in &mut t.foot.rows {
+                    for cell in &mut row.cells {
+                        replace_note_refs_in_blocks(
+                            &mut cell.content,
+                            table,
+                            remaining,
+                            position,
+                            missing,
+                        );
+                    }
+                }
+            }
+            Block::Figure(b) => {
+                if let Some(short) = &mut b.1.short {
+                    replace_note_refs_in_inlines(short, table, remaining, position, missing);
+                }
+                replace_note_refs_in_blocks(&mut b.1.long, table, remaining, position, missing);
+                replace_note_refs_in_blocks(&mut b.2, table, remaining, position, missing);
+            }
+            Block::CodeBlock(..) | Block::RawBlock(..) | Block::HorizontalRule => {}
+        }
+    }
+}
+
+fn replace_note_refs_in_inlines(
+    inlines: &mut [Inline],
+    table: &mut std::collections::HashMap<
+        Text,
+        (Vec<Block>, bool),
+        std::hash::BuildHasherDefault<FxHasher>,
+    >,
+    remaining: &mut usize,
+    position: &dyn Fn(usize) -> SourcePos,
+    missing: &mut Vec<(usize, LogMessage)>,
+) {
+    for inline in inlines {
+        if *remaining == 0 {
+            return;
+        }
+        match inline {
+            Inline::Str(_)
+            | Inline::Space
+            | Inline::SoftBreak
+            | Inline::LineBreak
+            | Inline::Code(_)
+            | Inline::Math(..) => {}
+            Inline::RawInline(b) if b.0.0 == parse::NOTE_REF_FORMAT => {
+                *remaining -= 1;
+                let reference = &b.1;
+                let (id, index) = reference
+                    .split_once('\u{0}')
+                    .unwrap_or((reference.as_str(), ""));
+                let content = match table.get_mut(id) {
+                    Some((blocks, single_use)) if *single_use => std::mem::take(blocks),
+                    Some((blocks, _)) => blocks.clone(),
+                    None => {
+                        let index = index.parse::<usize>().unwrap_or(0);
+                        missing.push((
+                            index,
+                            LogMessage::ReferenceNotFound(
+                                weavon_ast::Text::new(id),
+                                position(index),
+                            ),
+                        ));
+                        Vec::new()
+                    }
+                };
+                *inline = Inline::Note(content);
+            }
+            Inline::RawInline(_) => {}
+            Inline::Emph(inner)
+            | Inline::Underline(inner)
+            | Inline::Strong(inner)
+            | Inline::Strikeout(inner)
+            | Inline::Superscript(inner)
+            | Inline::Subscript(inner)
+            | Inline::SmallCaps(inner)
+            | Inline::Quoted(_, inner) => {
+                replace_note_refs_in_inlines(inner, table, remaining, position, missing);
+            }
+            Inline::Span(b) => {
+                replace_note_refs_in_inlines(&mut b.1, table, remaining, position, missing);
+            }
+            Inline::Link(b) | Inline::Image(b) => {
+                replace_note_refs_in_inlines(&mut b.1, table, remaining, position, missing);
+            }
+            Inline::Cite(b) => {
+                for c in &mut b.0 {
+                    replace_note_refs_in_inlines(
+                        &mut c.prefix,
+                        table,
+                        remaining,
+                        position,
+                        missing,
+                    );
+                    replace_note_refs_in_inlines(
+                        &mut c.suffix,
+                        table,
+                        remaining,
+                        position,
+                        missing,
+                    );
+                }
+                replace_note_refs_in_inlines(&mut b.1, table, remaining, position, missing);
+            }
+            Inline::Note(inner) => {
+                replace_note_refs_in_blocks(inner, table, remaining, position, missing);
+            }
+        }
+    }
+}
 
 /// Calls `f` for each block of `blocks`, children first, in the order of
 /// `walk_blocks_mut`. It does not read the inlines: before `resolve_notes`
@@ -262,7 +514,7 @@ fn walk_blocks_only(blocks: &mut [Block], f: &mut impl FnMut(&mut Block)) {
 use weavon_html_reader_cold::post::OWNER_STEPS;
 
 #[derive(Default)]
-struct FxHasher(u64);
+pub(crate) struct FxHasher(u64);
 
 impl std::hash::Hasher for FxHasher {
     #[inline(always)]
@@ -516,7 +768,7 @@ fn ascii_auto_identifier_into(
 #[allow(clippy::too_many_arguments)]
 fn identify_headings(
     blocks: &mut Vec<Block>,
-    notes: &mut [(Text, Vec<Block>, std::ops::Range<usize>)],
+    notes: &mut [(Text, Vec<Block>, std::ops::Range<usize>, bool)],
     options: &ReaderOptions,
     ends: &[usize],
     has_nested_headings: bool,
@@ -528,9 +780,9 @@ fn identify_headings(
         return;
     }
     let automatic = options.extensions.contains(Extension::AutoIdentifiers);
-    // Fast single-pass path when there are no notes: headings are already in
-    // source order and children are visited before enclosing divs.
-    if notes.is_empty() {
+    // Fast single-pass path when no note holds any heading: document headings
+    // are already in source order and children are visited before enclosing divs.
+    if notes.iter().all(|(_, _, headings, _)| headings.is_empty()) {
         let mut ids = FastIdentifierSet::with_capacity(ends.len());
         let mut heading_idx = 0usize;
         let mut scratch = String::with_capacity(64);
@@ -589,7 +841,7 @@ fn identify_headings(
     }
     let owner = heading_owners(
         ends.len(),
-        notes.iter().map(|(_, _, headings)| headings.clone()),
+        notes.iter().map(|(_, _, headings, _)| headings.clone()),
     );
     let mut order: Vec<Vec<usize>> = vec![Vec::new(); notes.len() + 1];
     for (heading, container) in owner.iter().enumerate() {
@@ -600,7 +852,7 @@ fn identify_headings(
     // The explicit identifier or the base of an automatic identifier of each heading.
     let mut found: Vec<HeadingId> = (0..ends.len()).map(|_| HeadingId::None).collect();
     let mut containers: Vec<&mut Vec<Block>> = vec![blocks];
-    containers.extend(notes.iter_mut().map(|(_, content, _)| content));
+    containers.extend(notes.iter_mut().map(|(_, content, _, _)| content));
     for (container, list) in containers.iter_mut().zip(&order) {
         let mut list = list.iter();
         walk_blocks_only(container, &mut |block: &mut Block| {
