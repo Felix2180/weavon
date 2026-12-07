@@ -28,383 +28,44 @@ impl TemplateFile {
     }
 }
 
-const STARTER_YAML: &str = "\
-# Weavon project settings.
-#
-# Weavon reads this file when it converts a file in this folder or in a
-# subfolder. An option on the command line wins over a value here.
-# Run weavon --print-config to see each setting and where it comes from.
-
-metadata:
-  lang: en
-
-# Pick a profile with --profile NAME.
-profiles:
-  # A complete web page.
-  #   weavon notes.md --profile web -o notes.html
-  web:
-    to: html
-    standalone: true
-
-  # A PDF from the built-in engine, so TeX is not necessary.
-  #   weavon notes.md --profile pdf -o notes.pdf
-  pdf:
-    to: pdf
-    pdf-engine: embedded
-
-  # Clean Markdown for language models and retrieval.
-  #   weavon page.html --profile llm -o page.md
-  llm:
-    to: llm-markdown
-    standalone: false
-    clean: true
-";
-
 pub(super) fn starter() -> &'static str {
-    STARTER_YAML
+    crate::cold_text::local(crate::cold_text::LOCAL_INIT_STARTER)
 }
-
-const PAPER_FILES: &[TemplateFile] = &[
-    TemplateFile {
-        path: "weavon.yaml",
-        contents: "\
-title: \"Deterministic Single-Binary Document Pipelines\"
-author: [\"A. Researcher\", \"B. Engineer\"]
-from: markdown+x_crossref
-chapters: [paper.md]
-bibliography: refs.bib
-citeproc: true
-number-sections: true
-targets:
-  pdf:
-    preset: article
-    standard: \"a-2u,ua-1\"
-  html: {}
-",
-    },
-    TemplateFile {
-        path: "paper.md",
-        contents: "\
----
-abstract: |
-  We describe a deterministic document pipeline that compiles Markdown,
-  math, cross-references and citations into archival PDF and HTML.
----
-
-# Introduction {#sec:intro}
-
-Reproducible publishing benefits from compact, self-contained toolchains
-[@vance2021]. As detailed in @sec:method, throughput scales linearly with
-document size.
-
-# Methodology {#sec:method}
-
-Let $n$ denote input blocks and $t$ denote render time. The effective rate
-satisfies @eq:rate:
-
-$$R = \\frac{n}{t} \\times 10^3$$ {#eq:rate}
-
-Prior studies confirm that single-binary pipelines reduce setup drift
-[@lee2025].
-
-# References {.unnumbered}
-
-::: {#refs}
-:::
-",
-    },
-    TemplateFile {
-        path: "refs.bib",
-        contents: "\
-@book{vance2021,
-  author = {Vance, Clara},
-  title = {Structured Document Compilers},
-  publisher = {Harbor Technical Press},
-  year = {2021}
-}
-
-@article{lee2025,
-  author = {Lee, Morgan},
-  title = {Reproducible Single-Binary Publishing},
-  journal = {Journal of Document Engineering},
-  year = {2025},
-  volume = {12},
-  pages = {1--14}
-}
-",
-    },
-];
-
-const RESUME_FILES: &[TemplateFile] = &[
-    TemplateFile {
-        path: "weavon.yaml",
-        contents: "\
-title: \"Jordan Taylor\"
-from: markdown
-chapters: [resume.md]
-targets:
-  pdf:
-    preset: resume
-  html: {}
-",
-    },
-    TemplateFile {
-        path: "resume.md",
-        contents: "\
-San Francisco, CA | jordan@example.com | github.com/jtaylor
-
-## Summary
-
-Systems engineer focused on fast Rust compilers, document tooling and
-reliable developer infrastructure.
-
-## Experience
-
-**Senior Systems Engineer — Northwind Labs** *(2023–Present)*
-
-- Designed a zero-dependency PDF layout engine cutting build times by 8x.
-- Led multi-target publishing pipelines producing PDF, EPUB and HTML.
-
-**Software Engineer — Harbor Data** *(2020–2023)*
-
-- Built incremental static documentation builds for 400+ engineering docs.
-- Reduced CI artifact sizes by 45% through size-focused profiling.
-
-## Education
-
-**B.S. Computer Science** — State University *(2016–2020)*
-
-## Skills
-
-Rust, TypeScript, WebAssembly, PDF/UA, Typography, Distributed Systems
-",
-    },
-];
-
-const BOOK_FILES: &[TemplateFile] = &[
-    TemplateFile {
-        path: "weavon.yaml",
-        contents: "\
-title: \"Field Guide to Modern Documentation\"
-author: [\"Ada Writer\", \"Sam Editor\"]
-from: markdown+x_include+x_crossref+x_diagrams
-chapters:
-  - ch01.md
-  - ch02.md
-targets: [pdf, epub, docx, html]
-search: true
-number-sections: true
-",
-    },
-    TemplateFile {
-        path: "ch01.md",
-        contents: "\
-# Foundations {#sec:foundations}
-
-Modern technical books compile once from plain source into print and web
-formats. See @sec:metrics for benchmark methodology and @tbl:metrics for
-live build measurements.
-
-```mermaid
-flowchart LR
-  Source[Markdown + Data] --> Build[Weavon Build]
-  Build --> Outputs[PDF + EPUB + DOCX + HTML]
-```
-
-Cross-chapter references stay synchronized across every generated target.
-",
-    },
-    TemplateFile {
-        path: "ch02.md",
-        contents: "\
-# Benchmarks and Metrics {#sec:metrics}
-
-Building on @sec:foundations, this chapter pulls live tabular data directly
-from CSV so figures never drift from source measurements.
-
-::: {#tbl:metrics .include file=\"data/metrics.csv\" caption=\"Multi-target build timings\"}
-:::
-
-All targets listed in @tbl:metrics are produced in a single parallel pass.
-",
-    },
-    TemplateFile {
-        path: "data/metrics.csv",
-        contents: "\
-Target,Format,BuildMs,Status
-Print,PDF 1.7,18,Ready
-Reader,EPUB 3,12,Ready
-Office,DOCX,14,Ready
-Web,HTML5,9,Ready
-",
-    },
-];
-
-const SLIDES_FILES: &[TemplateFile] = &[
-    TemplateFile {
-        path: "weavon.yaml",
-        contents: "\
-title: \"Quarterly Architecture Review\"
-author: \"Engineering Team\"
-from: markdown+x_diagrams
-chapters: [slides.md]
-targets:
-  pdf:
-    preset: slides
-  html:
-    css: \"div.notes { display: none; }\"
-",
-    },
-    TemplateFile {
-        path: "slides.md",
-        contents: "\
-## Agenda
-
-Platform milestones, pipeline throughput and next-quarter roadmap.
-
-::: {.notes}
-Welcome everyone. Keep this intro slide to one minute.
-:::
-
-## Pipeline Overview
-
-::: {.columns}
-::: {.column width=\"50%\"}
-- Unified AST for all readers
-- Embedded PDF with zero TeX setup
-- Parallel multi-target builds
-:::
-::: {.column width=\"50%\"}
-```mermaid
-flowchart TD
-  In[Sources] --> AST[Unified AST]
-  AST --> Out[PDF / HTML]
-```
-:::
-:::
-
-## Scaling Model
-
-Throughput scales with worker threads $p$:
-
-$$T(p) = T_s + \\frac{T_p}{p}$$
-
-::: {.notes}
-Highlight shared BatchCache reuse across worker threads.
-:::
-",
-    },
-];
-
-const INVOICE_FILES: &[TemplateFile] = &[
-    TemplateFile {
-        path: "weavon.yaml",
-        contents: "\
-title: \"Invoice #2026-042\"
-from: markdown+x_include
-chapters: [invoice.md]
-targets:
-  pdf:
-    preset: letter
-  html: {}
-",
-    },
-    TemplateFile {
-        path: "invoice.md",
-        contents: "\
-**From:** Northwind Studio LLC, 100 Harbor Way\\
-**Bill To:** Acme Publishing Corp, 42 Market St\\
-**Invoice Date:** 2026-12-01 | **Due Date:** 2026-12-31
-
-## Line Items
-
-::: {.include file=\"items.csv\" caption=\"Services Rendered (Tax 0%)\"}
-:::
-
-Please remit payment via ACH within 30 days referencing Invoice #2026-042.
-",
-    },
-    TemplateFile {
-        path: "items.csv",
-        contents: "\
-Item,Hours,Rate,Amount
-Architecture Design,12,$150,$1800
-Rust Implementation,24,$150,$3600
-Documentation and QA,6,$125,$750
-Total Due,42,-,$6150
-",
-    },
-];
-
-const REPORT_FILES: &[TemplateFile] = &[
-    TemplateFile {
-        path: "weavon.yaml",
-        contents: "\
-title: \"Annual Systems Reliability Report\"
-author: \"Platform Reliability Group\"
-from: markdown+x_alerts+x_crossref
-chapters: [report.md]
-number-sections: true
-targets:
-  pdf:
-    preset: report
-    standard: \"a-2u,ua-1\"
-  html: {}
-",
-    },
-    TemplateFile {
-        path: "report.md",
-        contents: "\
-# Executive Summary {#sec:summary}
-
-Core document services maintained 99.98% availability across all regions.
-Key service level objectives appear in @tbl:slo.
-
-> [!NOTE]
-> All metrics reflect production traffic measured over the full calendar year.
-
-# Service Level Objectives {#sec:slo}
-
-| Service | Target | Observed | Status |
-| ---- | ---- | ---- | ---- |
-| Conversion API | 99.90% | 99.98% | Met |
-| Embedded PDF | 99.90% | 99.96% | Met |
-| Batch Builder | 99.50% | 99.91% | Met |
-
-: Annual SLO attainment {#tbl:slo}
-
-# Recommendations {#sec:next}
-
-1. Expand automated archival PDF/A-2u checks in continuous integration.
-2. Enable shared `BatchCache` warming for multi-target book pipelines.
-",
-    },
-];
 
 fn template_needs_trust(name: &str) -> bool {
     matches!(name, "paper" | "book" | "slides" | "invoice")
 }
 
-fn template_files(name: &str) -> Result<(&'static str, &'static [TemplateFile])> {
+fn template_files(name: &str) -> Result<(&'static str, Vec<TemplateFile>)> {
+    use crate::cold_text as ct;
     let lower = name.trim().to_ascii_lowercase();
-    match lower.as_str() {
-        "paper" => Ok(("paper", PAPER_FILES)),
-        "resume" => Ok(("resume", RESUME_FILES)),
-        "book" => Ok(("book", BOOK_FILES)),
-        "slides" => Ok(("slides", SLIDES_FILES)),
-        "invoice" => Ok(("invoice", INVOICE_FILES)),
-        "report" => Ok(("report", REPORT_FILES)),
+    let (canonical, chunk) = match lower.as_str() {
+        "paper" => ("paper", ct::LOCAL_INIT_PAPER),
+        "resume" => ("resume", ct::LOCAL_INIT_RESUME),
+        "book" => ("book", ct::LOCAL_INIT_BOOK),
+        "slides" => ("slides", ct::LOCAL_INIT_SLIDES),
+        "invoice" => ("invoice", ct::LOCAL_INIT_INVOICE),
+        "report" => ("report", ct::LOCAL_INIT_REPORT),
         _ => {
-            let mut msg = format!(
-                "weavon init: unknown template '{name}'. Available templates: {}.",
-                TEMPLATE_NAMES.join(", ")
+            let mut msg = weavon_data::concat5(
+                "weavon init: unknown template '",
+                name,
+                "'. Available templates: ",
+                &TEMPLATE_NAMES.join(", "),
+                ".",
             );
             if let Some(near) = did_you_mean(&lower, TEMPLATE_NAMES.iter().copied()) {
-                msg.push_str(&weavon_data::concat3("\nDid you mean '", near, "'?"));
+                weavon_data::push3(&mut msg, "\nDid you mean '", near, "'?");
             }
-            Err(Error::Option(msg.into()))
+            return Err(Error::Option(msg.into()));
         }
-    }
+    };
+    let files = ct::local(chunk)
+        .split('\u{1e}')
+        .filter_map(|entry| entry.split_once('\u{1f}'))
+        .map(|(path, contents)| TemplateFile { path, contents })
+        .collect();
+    Ok((canonical, files))
 }
 
 #[inline(never)]
@@ -432,7 +93,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     if let Some(template_name) = template {
         let (canonical, files) = template_files(&template_name)?;
         let base = dir.unwrap_or_else(|| PathBuf::from("."));
-        write_template_files(&base, files, force)?;
+        write_template_files(&base, &files, force)?;
         let listed: Vec<String> = files.iter().map(|f| display_path(&base, f.path)).collect();
         let build_cmd = if template_needs_trust(canonical) {
             "weavon build --trust-config"
@@ -468,10 +129,10 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         format!(
             "Created {shown} with the profiles web, pdf and llm.\n\
              \n\
-             Try these next\n  \
-             weavon notes.md --profile web -o notes.html\n  \
-             weavon build .\n  \
-             weavon doctor\n"
+             Try these next\n\
+             \x20\x20weavon notes.md --profile web -o notes.html\n\
+             \x20\x20weavon build .\n\
+             \x20\x20weavon doctor\n"
         )
         .as_bytes(),
     )?;
@@ -811,7 +472,7 @@ mod tests {
             let dir =
                 std::env::temp_dir().join(format!("weavon-init-tpl-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
-            write_template_files(&dir, files, false).unwrap();
+            write_template_files(&dir, &files, false).unwrap();
             let cfg_path = dir.join("weavon.yaml");
             let cfg =
                 weavon::config::load_project_config(&cfg_path.to_string_lossy(), None, &mut host)
@@ -823,9 +484,9 @@ mod tests {
             );
             assert!(cfg.is_multi_target(), "{name}");
             // Refuses overwrite without --force.
-            assert!(write_template_files(&dir, files, false).is_err());
+            assert!(write_template_files(&dir, &files, false).is_err());
             // Succeeds with --force.
-            assert!(write_template_files(&dir, files, true).is_ok());
+            assert!(write_template_files(&dir, &files, true).is_ok());
             let _ = std::fs::remove_dir_all(&dir);
         }
         assert!(template_files("unknown").is_err());
@@ -839,15 +500,16 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
 
         // Dangling symlink at second file must fail preflight before creating weavon.yaml.
+        let (_, book_files) = template_files("book").unwrap();
         std::os::unix::fs::symlink(dir.join("missing-target"), dir.join("ch01.md")).unwrap();
-        let err = write_template_files(&dir, BOOK_FILES, false).unwrap_err();
+        let err = write_template_files(&dir, &book_files, false).unwrap_err();
         assert!(err.to_string().contains("symlink"), "{err}");
         assert!(
             !dir.join("weavon.yaml").exists(),
             "failed preflight must not leave partial weavon.yaml"
         );
         // Even --force refuses symlinked descendants.
-        assert!(write_template_files(&dir, BOOK_FILES, true).is_err());
+        assert!(write_template_files(&dir, &book_files, true).is_err());
         std::fs::remove_file(dir.join("ch01.md")).unwrap();
 
         // Symlinked descendant directory (`data -> outside`) must also be rejected.
@@ -855,7 +517,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&outside);
         std::fs::create_dir_all(&outside).unwrap();
         std::os::unix::fs::symlink(&outside, dir.join("data")).unwrap();
-        let err = write_template_files(&dir, BOOK_FILES, true).unwrap_err();
+        let err = write_template_files(&dir, &book_files, true).unwrap_err();
         assert!(err.to_string().contains("symlink"), "{err}");
         assert!(!dir.join("weavon.yaml").exists());
         assert!(!outside.join("metrics.csv").exists());
@@ -875,11 +537,11 @@ mod tests {
         let files = &[
             TemplateFile {
                 path: "sub/first.txt",
-                contents: STARTER_YAML,
+                contents: starter(),
             },
             TemplateFile {
                 path: "sub",
-                contents: STARTER_YAML,
+                contents: starter(),
             },
         ];
         assert!(write_template_files(&dir, files, false).is_err());

@@ -14,7 +14,7 @@
 //! cannot stop it. Two inputs with one output path stop the batch before
 //! any conversion starts.
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -3630,7 +3630,7 @@ struct ManifestEntry {
 
 #[derive(Debug, Default)]
 struct GeneratedManifest {
-    entries: BTreeMap<String, ManifestEntry>,
+    entries: HashMap<String, ManifestEntry>,
 }
 
 fn manifest_lookup_key(stored_path: &str) -> String {
@@ -3668,15 +3668,15 @@ fn load_generated_manifest(output_root: &Path) -> Option<GeneratedManifest> {
         // Fail closed when a manifest path exists but cannot be trusted or read,
         // so builds do not fall back to overwriting files by HTML generator tag.
         return Some(GeneratedManifest {
-            entries: BTreeMap::new(),
+            entries: HashMap::new(),
         });
     }
     let Ok(text) = std::fs::read_to_string(&manifest_path) else {
         return Some(GeneratedManifest {
-            entries: BTreeMap::new(),
+            entries: HashMap::new(),
         });
     };
-    let mut entries = BTreeMap::new();
+    let mut entries = HashMap::new();
     for line in text.lines() {
         if let Some((hash, raw_path)) = line.split_once('\t')
             && hash.len() == 64
@@ -3732,8 +3732,11 @@ fn record_generated_outputs(
             entries.insert(key, ManifestEntry { path: stored, hash });
         }
     }
+    let mut sorted: Vec<(&str, &ManifestEntry)> =
+        entries.iter().map(|(k, v)| (k.as_str(), v)).collect();
+    sorted.sort_cold_by_key(|&(k, _)| k);
     let mut body = String::new();
-    for entry in entries.values() {
+    for (_, entry) in sorted {
         let _ = writeln!(body, "{}\t{}", entry.hash, entry.path);
     }
     if body.len() <= (1 << 20) {

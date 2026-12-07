@@ -108,12 +108,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         .local_addr()
         .map_err(|error| crate::app_err_fmt(format_args!("weavon preview: {error}")))?;
     let url = format!("http://{local_addr}/");
-    super::document::note(&weavon_data::concat4(
-        "weavon preview: ",
-        &input,
-        " at ",
-        &url,
-    ));
+    super::document::note(&format!("weavon preview: {input} at {url}"));
     if open {
         let opener = if cfg!(target_os = "macos") {
             "open"
@@ -222,60 +217,9 @@ const MAX_ASSET_BYTES: u64 = 64 << 20;
 const MAX_CONTENT_BYTES: usize = 64 << 20;
 
 #[cfg(feature = "server")]
-const DEFAULT_CONTENT_CSS: &str = "\
-:root{color-scheme:light dark;--bg:#ffffff;--fg:#1f2937;--muted:#6b7280;--border:#e5e7eb;--code-bg:#f8fafc;--accent:#2563eb}\
-@media(prefers-color-scheme:dark){:root{--bg:#0f172a;--fg:#e2e8f0;--muted:#94a3b8;--border:#1e293b;--code-bg:#1e293b;--accent:#60a5fa}}\
-*{box-sizing:border-box}\
-body{margin:0 auto;max-width:74ch;padding:2rem 1.5rem 4rem;background:var(--bg);color:var(--fg);font:16px/1.68 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;text-rendering:optimizeLegibility}\
-h1,h2,h3,h4,h5,h6{line-height:1.25;margin:1.6em 0 .6em;font-weight:650}\
-h1{font-size:2rem;margin-top:0;padding-bottom:.35rem;border-bottom:1px solid var(--border)}\
-h2{font-size:1.45rem}\
-h3{font-size:1.2rem}\
-p,ul,ol,blockquote,pre,table,figure{margin:0 0 1rem}\
-a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}\
-img,svg{max-width:100%;height:auto}\
-code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.9em;background:var(--code-bg);padding:.12em .35em;border-radius:4px}\
-pre{background:var(--code-bg);border:1px solid var(--border);border-radius:6px;padding:.9rem 1rem;overflow-x:auto}\
-pre code{background:transparent;padding:0}\
-blockquote{border-left:4px solid var(--border);padding:.1rem 0 .1rem 1rem;color:var(--muted)}\
-table{border-collapse:collapse;width:100%;font-size:.94rem}\
-th,td{border:1px solid var(--border);padding:.45rem .65rem;text-align:left}\
-th{background:var(--code-bg);font-weight:600}\
-hr{border:0;border-top:1px solid var(--border);margin:1.75rem 0}\
-";
-
-#[cfg(feature = "server")]
-const PREVIEW_SHELL_TEMPLATE: &str = "\
-<!DOCTYPE html><html><head><meta charset=\"utf-8\">\
-<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-<title>Weavon preview</title>\
-<style>\
-html,body{margin:0;height:100%;background:#f8fafc;color:#1e293b;font:12px/1.4 system-ui,-apple-system,sans-serif}\
-#wv-toolbar{height:32px;padding:0 12px;display:flex;align-items:center;gap:10px;background:#f8fafc;border-bottom:1px solid #e2e8f0;color:#475569;box-sizing:border-box}\
-#wv-sync-toggle{border:1px solid #cbd5e1;background:#fff;color:#334155;border-radius:4px;padding:2px 8px;font:inherit;cursor:pointer}\
-#wv-sync-toggle:hover{background:#f1f5f9}\
-iframe{display:block;border:0;width:100%;height:__HEIGHT__;background:#fff}\
-</style></head>\
-<body>__TOOLBAR____FRAME__<script>const F='__FMT__';__SCRIPT__</script></body></html>";
-
-/// Single live-reload client: connects via WebSocket and falls back to
-/// EventSource ONLY if WebSocket fails to connect (never subscribing to both
-/// channels simultaneously, and deduplicating reload versions).
-#[cfg(feature = "server")]
-const PREVIEW_SCRIPT: &str = "\
-(()=>{const f=document.getElementById('preview-frame'),u=F=='pdf'?'/document.pdf':'/content',tb=document.getElementById('wv-sync-toggle'),st=document.getElementById('wv-line-status');\
-let syncOn=true,suppressUntil=0,scrollTimer=null,lastSent='',lastVersion=-1;\
-if(tb)tb.addEventListener('click',()=>{syncOn=!syncOn;tb.textContent=syncOn?'Sync: ON':'Sync: OFF';tb.setAttribute('aria-pressed',String(syncOn))});\
-const setLine=l=>{if(st)st.textContent='Line '+l};\
-const sendCursor=(line,endLine,jump)=>{if(!syncOn&&!jump)return;if(!jump&&Date.now()<suppressUntil)return;const key=line+':'+endLine+':'+(jump?1:0);if(!jump&&key===lastSent)return;lastSent=key;setLine(line);fetch('/cursor',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({line:line,endLine:endLine,source:'preview',jump:Boolean(jump)})}).catch(()=>{})};\
-const scrollToLine=line=>{if(!syncOn||!line)return;suppressUntil=Date.now()+400;setLine(line);try{const doc=f.contentDocument,win=f.contentWindow;if(doc&&win){const els=Array.from(doc.querySelectorAll('[data-source-line]'));let best=null;for(const el of els){const s=parseInt(el.getAttribute('data-source-line'),10),e=parseInt(el.getAttribute('data-source-line-end')||s,10);if(s<=line&&line<=e){best={el,s,e};break}if(s<=line)best={el,s,e}}if(best){const span=Math.max(1,best.e-best.s),ratio=Math.max(0,Math.min(1,(line-best.s)/span)),rect=best.el.getBoundingClientRect(),top=rect.top+win.scrollY+ratio*rect.height;win.scrollTo({top:Math.max(0,top),behavior:'smooth'});return}}}catch(_){}fetch('/sourcemap').then(r=>r.ok?r.json():null).then(sm=>{if(!sm||!sm.blocks)return;let m=null;for(const b of sm.blocks){if(b.startLine<=line&&line<=b.endLine){m=b;break}if(b.startLine<=line)m=b}if(m&&m.id&&!m.id.startsWith('wv-block-'))setLine(line+' (#'+m.id+')')}).catch(()=>{})};\
-const bindFrame=()=>{if(F==='pdf')return;try{const doc=f.contentDocument,win=f.contentWindow;if(!doc||!win)return;const els=Array.from(doc.querySelectorAll('[data-source-line]'));if(!els.length)return;const visible=new Set();const reportVisible=()=>{if(Date.now()<suppressUntil)return;let minL=Infinity,maxL=0;const pool=visible.size?Array.from(visible):els;for(const el of pool){const r=el.getBoundingClientRect();if(r.bottom>0&&r.top<win.innerHeight){const s=parseInt(el.getAttribute('data-source-line'),10),e=parseInt(el.getAttribute('data-source-line-end')||s,10);if(s<minL)minL=s;if(e>maxL)maxL=e}}if(minL!==Infinity)sendCursor(minL,Math.max(minL,maxL),false)};if(typeof IntersectionObserver!=='undefined'){const io=new IntersectionObserver(entries=>{for(const en of entries){if(en.isIntersecting)visible.add(en.target);else visible.delete(en.target)}reportVisible()},{root:null,threshold:0.05});for(const el of els)io.observe(el)}win.addEventListener('scroll',()=>{if(Date.now()<suppressUntil)return;if(scrollTimer)clearTimeout(scrollTimer);scrollTimer=setTimeout(reportVisible,80)},{passive:true});doc.addEventListener('click',e=>{if(!e.altKey&&!e.metaKey)return;const t=e.target&&e.target.closest?e.target.closest('[data-source-line]'):null;if(!t)return;e.preventDefault();const s=parseInt(t.getAttribute('data-source-line'),10),end=parseInt(t.getAttribute('data-source-line-end')||s,10);if(s>=1)sendCursor(s,Math.max(s,end),true)})}catch(_){}};\
-f.addEventListener('load',bindFrame);\
-const handleMsg=d=>{if(d.type==='reload'){if(typeof d.version==='number'&&d.version===lastVersion)return;if(typeof d.version==='number')lastVersion=d.version;f.src=u+'?v='+d.version}else if(d.type==='scroll')scrollToLine(d.line)};\
-let sseStarted=false;\
-const startSse=()=>{if(sseStarted||typeof EventSource==='undefined')return;sseStarted=true;const es=new EventSource('/events');es.addEventListener('reload',e=>{try{handleMsg(JSON.parse(e.data))}catch(_){}});es.addEventListener('scroll',e=>{try{handleMsg(JSON.parse(e.data))}catch(_){}})};\
-const startWs=()=>{if(typeof WebSocket==='undefined'){startSse();return}let opened=false;const ws=new WebSocket('ws://'+location.host+'/ws');ws.onopen=()=>{opened=true};ws.onmessage=e=>{try{handleMsg(JSON.parse(e.data))}catch(_){}};ws.onerror=()=>{if(!opened){ws.close();startSse()}};ws.onclose=()=>{if(opened)setTimeout(startWs,500);else startSse()}};\
-startWs()})();";
+fn default_content_css() -> &'static str {
+    crate::cold_text::local(crate::cold_text::LOCAL_PREVIEW_CSS)
+}
 
 #[cfg(feature = "server")]
 fn shell_html(format: weavon_server::PreviewFormat) -> String {
@@ -300,12 +244,15 @@ fn shell_html(format: weavon_server::PreviewFormat) -> String {
             "100%",
         ),
     };
-    PREVIEW_SHELL_TEMPLATE
+    crate::cold_text::local(crate::cold_text::LOCAL_PREVIEW_SHELL)
         .replace("__HEIGHT__", height)
         .replace("__TOOLBAR__", toolbar)
         .replace("__FRAME__", frame)
         .replace("__FMT__", fmt)
-        .replace("__SCRIPT__", PREVIEW_SCRIPT)
+        .replace(
+            "__SCRIPT__",
+            crate::cold_text::local(crate::cold_text::LOCAL_PREVIEW_SCRIPT),
+        )
 }
 
 #[cfg(feature = "server")]
@@ -410,8 +357,9 @@ fn is_local_request(headers: &[(String, String)]) -> bool {
 }
 
 #[cfg(feature = "server")]
+#[inline(never)]
 fn write_http_response(
-    out: &mut impl std::io::Write,
+    out: &mut dyn std::io::Write,
     status: u16,
     headers: &[(&str, &str)],
     body: &[u8],
@@ -492,9 +440,12 @@ fn proxy_content(client: &mut std::net::TcpStream, req: &ParsedHead, state: &Pro
     };
     let _ = upstream.set_read_timeout(Some(Duration::from_secs(15)));
     let _ = upstream.set_write_timeout(Some(Duration::from_secs(10)));
-    let upstream_req = format!(
-        "GET {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
-        req.target, state.backend_addr
+    let upstream_req = weavon_data::concat5(
+        "GET ",
+        &req.target,
+        " HTTP/1.1\r\nHost: ",
+        &state.backend_addr.to_string(),
+        "\r\nConnection: close\r\n\r\n",
     );
     if upstream.write_all(upstream_req.as_bytes()).is_err() {
         let _ = write_http_response(client, 502, &[], b"preview backend write failed");
@@ -551,24 +502,28 @@ fn proxy_content(client: &mut std::net::TcpStream, req: &ParsedHead, state: &Pro
 
 #[cfg(feature = "server")]
 fn inject_content_css(html: &str) -> String {
+    let css = default_content_css();
     let trimmed = html.trim_start();
     if trimmed.starts_with("<!DOCTYPE")
         || trimmed.starts_with("<!doctype")
         || trimmed.starts_with("<html")
     {
         if let Some(pos) = html.find("</head>") {
-            let mut out = String::with_capacity(html.len() + DEFAULT_CONTENT_CSS.len() + 20);
-            out.push_str(&html[..pos]);
-            out.push_str("<style>");
-            out.push_str(DEFAULT_CONTENT_CSS);
-            out.push_str("</style>");
-            out.push_str(&html[pos..]);
+            let mut out = String::with_capacity(html.len() + css.len() + 20);
+            weavon_data::push_slices(
+                &mut out,
+                &[&html[..pos], "<style>", css, "</style>", &html[pos..]],
+            );
             return out;
         }
         return html.to_owned();
     }
-    format!(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>{DEFAULT_CONTENT_CSS}</style></head><body>{html}</body></html>"
+    weavon_data::concat5(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>",
+        css,
+        "</style></head><body>",
+        html,
+        "</body></html>",
     )
 }
 
@@ -591,8 +546,16 @@ fn proxy_passthrough(
     };
     let _ = upstream.set_write_timeout(Some(CLIENT_WRITE_TIMEOUT));
 
-    let mut head = format!("{} {} {}\r\n", req.method, req.target, req.version);
-    head.push_str(&format!("Host: {backend_addr}\r\n"));
+    let mut head = weavon_data::concat_slices(&[
+        &req.method,
+        " ",
+        &req.target,
+        " ",
+        &req.version,
+        "\r\nHost: ",
+        &backend_addr.to_string(),
+        "\r\n",
+    ]);
     let mut is_upgrade = false;
     let mut content_length: usize = 0;
     for (k, v) in &req.headers {

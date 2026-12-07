@@ -133,43 +133,87 @@ struct Table {
 }
 
 fn table() -> &'static Table {
-    static TABLE: OnceLock<Table> = OnceLock::new();
+    static TABLE: OnceLock<Box<Table>> = OnceLock::new();
     TABLE.get_or_init(|| Table::load().unwrap_or_default())
 }
 
 impl Table {
-    fn load() -> Option<Self> {
+    #[inline(never)]
+    fn load() -> Option<Box<Self>> {
         let mut bytes = Vec::new();
         flate2::read::ZlibDecoder::new(BLOB)
             .read_to_end(&mut bytes)
             .ok()?;
         let mut input = bytes.as_slice();
-        let len = read_len(&mut input)?;
+        let len = read_usize(&mut input)?;
         let (text, rest) = input.split_at_checked(len)?;
         let text = std::str::from_utf8(text).ok()?.to_owned();
         input = rest;
-        let symbols = read_rows(&mut input, |[a, b, c, d, kind, e, f, g, h, i, j, k, l]| {
-            Some((
-                span([a, b, c, d]),
-                class(kind)?,
-                span([e, f, g, h]),
-                span([i, j, k, l]),
-            ))
-        })?;
-        let chars = read_rows(&mut input, |[a, b, c, d, kind]| {
-            Some((character([a, b, c, d])?, class(kind)?))
-        })?;
-        let variant_chars = read_rows(&mut input, |[a, b, c, d, e, f, g, h]| {
-            Some((character([a, b, c, d])?, character([e, f, g, h])?))
-        })?;
-        let pair =
-            |[a, b, c, d, e, f, g, h]: [u8; 8]| Some((span([a, b, c, d]), span([e, f, g, h])));
-        let variants = read_rows(&mut input, pair)?;
-        let negations = read_rows(&mut input, pair)?;
-        let accents = read_rows(&mut input, |row| Some(span(row)))?;
-        let delimiters = read_rows(&mut input, |row| Some(span(row)))?;
-        let sized = read_rows(&mut input, |row| Some(span(row)))?;
-        let unprintable_count = read_len(&mut input)?;
+
+        let sym_count = read_usize(&mut input)?;
+        let (sym_flags, rest) = input.split_at_checked(sym_count)?;
+        input = rest;
+        let sym_names = read_spans_col(&mut input)?;
+        let sym_mathml = read_spans_col(&mut input)?;
+        let sym_inline_diff = read_spans_col(&mut input)?;
+        if sym_names.len() != sym_count || sym_mathml.len() != sym_count {
+            return None;
+        }
+        let mut symbols = Vec::with_capacity(sym_count);
+        let mut diff_i = 0usize;
+        for i in 0..sym_count {
+            let flag = sym_flags[i];
+            let cls = class(flag & 0x7F)?;
+            let mathml = sym_mathml[i];
+            let inline = if flag & 0x80 != 0 {
+                mathml
+            } else {
+                let sp = *sym_inline_diff.get(diff_i)?;
+                diff_i += 1;
+                sp
+            };
+            symbols.push((sym_names[i], cls, mathml, inline));
+        }
+        if diff_i != sym_inline_diff.len() {
+            return None;
+        }
+
+        let char_count = read_usize(&mut input)?;
+        let mut char_codes = Vec::with_capacity(char_count);
+        let mut prev_c = 0u32;
+        for _ in 0..char_count {
+            prev_c = prev_c.checked_add(read_varint(&mut input)?)?;
+            char_codes.push(char::from_u32(prev_c)?);
+        }
+        let (char_classes, rest) = input.split_at_checked(char_count)?;
+        input = rest;
+        let mut chars = Vec::with_capacity(char_count);
+        for (c, &tag) in char_codes.into_iter().zip(char_classes) {
+            chars.push((c, class(tag)?));
+        }
+
+        let vc_count = read_usize(&mut input)?;
+        let mut vc_a = Vec::with_capacity(vc_count);
+        let mut prev_a = 0i64;
+        for _ in 0..vc_count {
+            prev_a = prev_a.checked_add(read_zigzag(&mut input)?)?;
+            vc_a.push(char::from_u32(u32::try_from(prev_a).ok()?)?);
+        }
+        let mut variant_chars = Vec::with_capacity(vc_count);
+        let mut prev_b = 0i64;
+        for plain in vc_a {
+            prev_b = prev_b.checked_add(read_zigzag(&mut input)?)?;
+            let styled = char::from_u32(u32::try_from(prev_b).ok()?)?;
+            variant_chars.push((plain, styled));
+        }
+
+        let variants = read_span_pairs_col(&mut input)?;
+        let negations = read_span_pairs_col(&mut input)?;
+        let accents = read_spans_col(&mut input)?;
+        let delimiters = read_spans_col(&mut input)?;
+        let sized = read_spans_col(&mut input)?;
+
+        let unprintable_count = read_usize(&mut input)?;
         let mut unprintable = Vec::with_capacity(unprintable_count);
         let mut prev = 0u32;
         for _ in 0..unprintable_count {
@@ -180,17 +224,15 @@ impl Table {
             unprintable.push((start, end));
             prev = end;
         }
-        let extra_len = read_len(&mut input)?;
-        let (extra_bytes, rest) = input.split_at_checked(extra_len)?;
-        let extra_text = std::str::from_utf8(extra_bytes).ok()?.to_owned();
-        input = rest;
-        let typst = read_rows(&mut input, pair)?;
-        let eqn = read_rows(&mut input, pair)?;
-        let starmath = read_rows(&mut input, pair)?;
+
+        let mut extra_text = String::new();
+        let typst = read_nul_pairs(&mut input, &mut extra_text)?;
+        let eqn = read_nul_pairs(&mut input, &mut extra_text)?;
+        let starmath = read_nul_pairs(&mut input, &mut extra_text)?;
         if !input.is_empty() {
             return None;
         }
-        Some(Self {
+        Some(Box::new(Self {
             text,
             symbols,
             chars,
@@ -205,7 +247,7 @@ impl Table {
             typst,
             eqn,
             starmath,
-        })
+        }))
     }
 
     fn text(&self, (start, end): Span) -> &str {
@@ -240,10 +282,8 @@ impl Table {
     }
 }
 
-fn read_len(input: &mut &[u8]) -> Option<usize> {
-    let (len, rest) = input.split_first_chunk()?;
-    *input = rest;
-    Some(usize::from(u16::from_le_bytes(*len)))
+fn read_usize(input: &mut &[u8]) -> Option<usize> {
+    usize::try_from(read_varint(input)?).ok()
 }
 
 fn read_varint(input: &mut &[u8]) -> Option<u32> {
@@ -263,26 +303,58 @@ fn read_varint(input: &mut &[u8]) -> Option<u32> {
     }
 }
 
-fn read_rows<const N: usize, T>(
-    input: &mut &[u8],
-    decode: impl Fn([u8; N]) -> Option<T>,
-) -> Option<Vec<T>> {
-    let count = read_len(input)?;
-    let (rows, rest) = input.split_at_checked(count * N)?;
+fn read_zigzag(input: &mut &[u8]) -> Option<i64> {
+    let zz = u64::from(read_varint(input)?);
+    let mag = (zz >> 1) as i64;
+    Some(if zz & 1 == 0 { mag } else { -(mag + 1) })
+}
+
+fn read_spans_col(input: &mut &[u8]) -> Option<Vec<Span>> {
+    let count = read_usize(input)?;
+    let (lo, rest) = input.split_at_checked(count)?;
+    let (hi, rest) = rest.split_at_checked(count)?;
     *input = rest;
-    rows.as_chunks::<N>()
-        .0
-        .iter()
-        .map(|&row| decode(row))
-        .collect()
+    let mut out = Vec::with_capacity(count);
+    for (&l, &h) in lo.iter().zip(hi) {
+        let start = u16::from_le_bytes([l, h]);
+        let len = u16::try_from(read_varint(input)?).ok()?;
+        let end = start.checked_add(len)?;
+        out.push((start, end));
+    }
+    Some(out)
 }
 
-fn span([a, b, c, d]: [u8; 4]) -> Span {
-    (u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d]))
+fn read_span_pairs_col(input: &mut &[u8]) -> Option<Vec<(Span, Span)>> {
+    let firsts = read_spans_col(input)?;
+    let seconds = read_spans_col(input)?;
+    if firsts.len() != seconds.len() {
+        return None;
+    }
+    Some(firsts.into_iter().zip(seconds).collect())
 }
 
-fn character(bytes: [u8; 4]) -> Option<char> {
-    char::from_u32(u32::from_le_bytes(bytes))
+fn read_nul_str<'a>(input: &mut &'a [u8]) -> Option<&'a str> {
+    let pos = input.iter().position(|&b| b == 0)?;
+    let (head, tail) = input.split_at(pos);
+    *input = tail.get(1..)?;
+    std::str::from_utf8(head).ok()
+}
+
+fn read_nul_pairs(input: &mut &[u8], pool: &mut String) -> Option<Vec<(Span, Span)>> {
+    let count = read_usize(input)?;
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let k = read_nul_str(input)?;
+        let ks = u16::try_from(pool.len()).ok()?;
+        pool.push_str(k);
+        let ke = u16::try_from(pool.len()).ok()?;
+        let v = read_nul_str(input)?;
+        let vs = u16::try_from(pool.len()).ok()?;
+        pool.push_str(v);
+        let ve = u16::try_from(pool.len()).ok()?;
+        out.push(((ks, ke), (vs, ve)));
+    }
+    Some(out)
 }
 
 fn class(tag: u8) -> Option<Class> {

@@ -141,9 +141,9 @@ impl Subcommand {
     pub(crate) fn usage(self) -> &'static str {
         use crate::cold_text as ct;
         match self {
-            Subcommand::Build => USAGE_BATCH_TEXT,
-            Subcommand::Merge => USAGE_MERGE_TEXT,
-            Subcommand::Diff => USAGE_DIFF_TEXT,
+            Subcommand::Build => ct::local(ct::LOCAL_USAGE_BATCH),
+            Subcommand::Merge => ct::local(ct::LOCAL_USAGE_MERGE),
+            Subcommand::Diff => ct::local(ct::LOCAL_USAGE_DIFF),
             Subcommand::Init => ct::get(ct::USAGE_INIT),
             Subcommand::Setup => ct::get(ct::USAGE_SETUP),
             Subcommand::Chunk => ct::get(ct::USAGE_CHUNK),
@@ -163,97 +163,6 @@ impl Subcommand {
         }
     }
 }
-
-const USAGE_BATCH_TEXT: &str = "\
-Usage: weavon build [INPUTS...] [--output-dir DIR] [OPTIONS]
-       weavon build [--target all|pdf,epub,docx,html] [--output-dir DIR] [OPTIONS]
-
-Converts files, folders and glob patterns (*, ?, **) in parallel, or builds a
-multi-target book/project from weavon.yaml (`chapters` and `targets`). The
-output folder mirrors the input tree for file batches, or receives each target
-output (PDF, EPUB, DOCX, HTML + search.json) for multi-target projects.
-
-Options:
-      --output-dir DIR     The output folder (default: output-dir in weavon.yaml or dist).
-      --target TARGETS     Targets to build for a weavon.yaml project (all or comma list).
-      --config PATH        Use a specific weavon.yaml project file.
-      --trust-config       Trust paths, styles, templates and filters of weavon.yaml.
-  -f, --from FORMAT        The input format. The default comes from each
-                           file extension.
-  -t, --to FORMAT          The output format. The default is html.
-  -j, --jobs N             The number of threads. The default is the number
-                           of processors, up to 8.
-      --keep-going         Convert the other files after a failure.
-      --emit-llms-txt      Write llms.txt and llms-full.txt in DIR.
-      --optimize-assets    Deduplicate and optimize images into DIR/assets/.
-      --max-image-width N  Max width in pixels for image downscaling (default: 1600).
-      --profile NAME       Use a profile of weavon.yaml.
-      --clean-output       Remove previously planned output files before building.
-      --clean-markup       Clean markup for LLM and retrieval output (batch mode).
-      --clean              Legacy alias: --clean-output in book mode, --clean-markup in batch mode.
-      --main-content       Keep only the main article of HTML input.
-      --base-url URL       Resolve relative links and images against URL.
-      --cache-dir DIR      Persistent build cache folder (default: .weavon-cache).
-      --no-cache           Disable reading and writing the persistent build cache.
-  -s, --standalone         Write complete documents.
-      --verbose            Print cache hit/miss statistics and build details.
-  -h, --help               Show this text.
-";
-
-const USAGE_MERGE_TEXT: &str = "\
-Usage: weavon merge TEMPLATE --data DATA_FILE --output-dir DIR [OPTIONS]
-
-Generates one output document per row of DATA_FILE (CSV, TSV, JSON, YAML or
-XLSX) by rendering Mustache-style placeholders ({{field}}, {{customer.name}},
-{{#if ...}}...{{else}}...{{/if}}, {{#unless ...}}...{{/unless}},
-{{#each items}}...{{/each}}) in TEMPLATE and converting each row in parallel.
-
-Options:
-  -d, --data FILE          Dataset file (.csv, .tsv, .json, .yaml, .yml, .xlsx).
-      --data-format FMT    Override data format (csv, tsv, json, yaml, xlsx).
-      --sheet NAME         XLSX worksheet name or 1-based sheet index.
-      --range A1:Z99       XLSX cell range (for example A1:D50).
-      --output-dir DIR     Directory to write generated files into.
-      --filename PATTERN   Output filename template (default: row-{{@index}}.EXT).
-  -f, --from FORMAT        Input format of TEMPLATE (default: extension or sniff).
-  -t, --to FORMAT          Output format (default: inferred from filename or html).
-      --pdf-engine ENGINE  PDF engine for .pdf output (default: embedded).
-      --pdf-preset PRESET  Embedded PDF preset (article|report|book|letter|resume|slides).
-      --pdf-standard STD   Embedded PDF standard (none|a-2b|a-2u|ua-1).
-      --template PATH      Custom Pandoc/Weavon output layout template.
-      --css PATH           Stylesheet for HTML or embedded PDF output.
-  -s, --standalone         Write complete standalone documents.
-      --strict             Fail when a {{placeholder}} field is undefined.
-  -j, --jobs N             Worker threads (default: CPUs up to 8).
-      --keep-going         Continue rendering remaining rows after a row error.
-      --dry-run            Validate data, template and paths without writing files.
-      --sandbox            Disable external processes, network and filesystem reads.
-      --json               Write a machine-readable JSON summary to standard output.
-  -h, --help               Show this text.
-";
-
-const USAGE_DIFF_TEXT: &str = "\
-Usage: weavon diff OLD NEW [OPTIONS]
-
-Compares two documents block by block and word by word. The inputs can
-have any input format.
-
-Options:
-  -f, --from FORMAT       The input format of both documents.
-      --from-old FORMAT   The input format of OLD.
-      --from-new FORMAT   The input format of NEW.
-  -t, --to FORMAT         criticmarkup, html, markdown, docx, json or pdf.
-                          The default comes from the extension of -o, else
-                          criticmarkup. The built-in engine writes the PDF.
-      --author NAME       The author of each change.
-      --date ISO          The date of each change.
-      --no-word-level     Compare whole blocks only.
-      --stats             Write the counts of the changes to standard error.
-      --exit-code         Exit with status 1 when documents differ, 0 when identical.
-  -s, --standalone        Write a complete HTML page.
-  -o, --output FILE       Write to FILE instead of standard output.
-  -h, --help              Show this text.
-";
 
 /// Runs a subcommand with the arguments after its word and returns the
 /// exit code.

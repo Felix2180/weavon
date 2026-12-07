@@ -33,6 +33,8 @@ use crate::settings::Settings;
     clippy::too_many_arguments,
     reason = "native expansion takes document, inputs, options, settings, optional persistent cache state, and context"
 )]
+#[cold]
+#[inline(never)]
 pub(super) fn expand(
     doc: &mut Pandoc,
     inputs: &[String],
@@ -114,6 +116,8 @@ pub(super) fn expand(
 /// Aliases MediaBag SVG entries under their `--extract-media` rewritten paths
 /// so `weavon-latex` still finds and rasterizes diagram SVGs after
 /// `extract_media` rewrites image URLs in the AST.
+#[cold]
+#[inline(never)]
 pub(super) fn alias_extracted_latex_svgs(dir: &str, context: &mut Context) {
     let clean_dir = dir.trim_end_matches(is_separator);
     let aliases: Vec<(String, weavon::MediaItem)> = context
@@ -152,6 +156,8 @@ pub(super) fn alias_extracted_latex_svgs(dir: &str, context: &mut Context) {
 /// Writes companion diagram PNGs inserted into `context.media` by `weavon-latex`
 /// to disk (relative to `--extract-media` or the `-o` output directory) so
 /// emitted `\includegraphics{media/diagram-*.png}` paths do not dangle.
+#[cold]
+#[inline(never)]
 pub(super) fn write_latex_media_pngs(
     before_keys: &HashSet<String>,
     settings: &Settings,

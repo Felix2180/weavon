@@ -11,8 +11,9 @@ use crate::token::{SourceLine, TokenType};
 use crate::tokenizer::HighlightError;
 use crate::xml;
 
-/// The grouped streams of pre-compiled binary syntax definitions.
-static SYNTAX_BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/syntaxes.zlib"));
+/// The solid LZMA1 stream of compact binary syntax definitions, ordered with
+/// common languages first so early-stop prefix decoding stays sub-millisecond.
+static SYNTAX_BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/syntaxes.lzma"));
 
 type Span = (u16, u16);
 
@@ -23,15 +24,136 @@ struct BuiltinMeta {
     extensions: Span,
     /// An empty path identifies a clean-room definition.
     path: Span,
-    group: u16,
     start: u32,
-    len: u32,
+    len: u16,
 }
 
 include!(concat!(env!("OUT_DIR"), "/syntax-index.rs"));
 
+struct CReader<'a>(&'a [u8]);
+
+impl<'a> CReader<'a> {
+    fn u8(&mut self) -> Option<u8> {
+        let (&first, rest) = self.0.split_first()?;
+        self.0 = rest;
+        Some(first)
+    }
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        let (head, tail) = self.0.split_at_checked(n)?;
+        self.0 = tail;
+        Some(head)
+    }
+    fn varint(&mut self) -> Option<u64> {
+        let mut value = 0u64;
+        let mut shift = 0u32;
+        loop {
+            let b = self.u8()?;
+            if shift >= 64 {
+                return None;
+            }
+            value |= u64::from(b & 0x7f) << shift;
+            if b & 0x80 == 0 {
+                return Some(value);
+            }
+            shift += 7;
+        }
+    }
+    fn vu32(&mut self) -> Option<u32> {
+        u32::try_from(self.varint()?).ok()
+    }
+    fn usize(&mut self) -> Option<usize> {
+        usize::try_from(self.varint()?).ok()
+    }
+    fn nul_bytes(&mut self) -> Option<&'a [u8]> {
+        let pos = self.0.iter().position(|&b| b == 0)?;
+        let (head, tail) = self.0.split_at(pos);
+        self.0 = tail.get(1..)?;
+        Some(head)
+    }
+    fn resolve_ref(&mut self, table: &[&'a [u8]]) -> Option<&'a [u8]> {
+        let id = self.usize()?;
+        if id == 0 {
+            self.nul_bytes()
+        } else {
+            table.get(id - 1).copied()
+        }
+    }
+}
+
+struct BuiltinIndex {
+    text: Box<str>,
+    metas: Box<[BuiltinMeta]>,
+    by_name: Box<[u8]>,
+    by_short_name: Box<[u8]>,
+    hot_prefix: Box<[u8]>,
+}
+
+static BUILTIN_INDEX_CELL: OnceLock<Box<BuiltinIndex>> = OnceLock::new();
+
+#[inline(never)]
+fn load_builtin_index() -> Box<BuiltinIndex> {
+    let raw = lzma_decompress_prefix(SYNTAX_BLOB, HOT_PREFIX_LEN).unwrap_or_default();
+    let Some(mut index) = decode_builtin_index(raw.get(..INDEX_RAW_LEN).unwrap_or_default()) else {
+        return Box::new(BuiltinIndex {
+            text: Box::from(""),
+            metas: Box::from([]),
+            by_name: Box::from([]),
+            by_short_name: Box::from([]),
+            hot_prefix: Box::from([]),
+        });
+    };
+    index.hot_prefix = raw.into_boxed_slice();
+    Box::new(index)
+}
+
+fn decode_builtin_index(raw: &[u8]) -> Option<BuiltinIndex> {
+    let mut r = CReader(raw);
+    let text_len = r.vu32()? as usize;
+    let text = std::str::from_utf8(r.take(text_len)?).ok()?.into();
+    let mut metas = Vec::with_capacity(BUILTIN_COUNT);
+    for _ in 0..BUILTIN_COUNT {
+        let mut span = || -> Option<Span> {
+            let s = u16::try_from(r.vu32()?).ok()?;
+            let len = u16::try_from(r.vu32()?).ok()?;
+            Some((s, s.checked_add(len)?))
+        };
+        let name = span()?;
+        let short_name = span()?;
+        let extensions = span()?;
+        let path = span()?;
+        let start = r.vu32()?;
+        let len = u16::try_from(r.vu32()?).ok()?;
+        metas.push(BuiltinMeta {
+            name,
+            short_name,
+            extensions,
+            path,
+            start,
+            len,
+        });
+    }
+    let by_name = Box::from(r.take(BUILTIN_COUNT)?);
+    let by_short_name = Box::from(r.take(BUILTIN_COUNT)?);
+    Some(BuiltinIndex {
+        text,
+        metas: metas.into_boxed_slice(),
+        by_name,
+        by_short_name,
+        hot_prefix: Box::from([]),
+    })
+}
+
+fn builtin_index() -> &'static BuiltinIndex {
+    BUILTIN_INDEX_CELL.get_or_init(load_builtin_index)
+}
+
+fn builtins() -> &'static [BuiltinMeta] {
+    &builtin_index().metas
+}
+
 fn index_text((start, end): Span) -> &'static str {
-    INDEX_TEXT
+    builtin_index()
+        .text
         .get(usize::from(start)..usize::from(end))
         .unwrap_or_default()
 }
@@ -57,8 +179,8 @@ impl BuiltinMeta {
 /// Global lazy cache for unmodified built-in syntaxes in [`Registry::embedded`].
 /// Each slot is a single `OnceLock<Option<Box<Syntax>>>` (16 bytes in `.bss`),
 /// so startup and cold lookups incur zero upfront heap allocation.
-static EMBEDDED_SLOTS: [OnceLock<Option<Box<Syntax>>>; BUILTIN_INDEX.len()] =
-    [const { OnceLock::new() }; BUILTIN_INDEX.len()];
+static EMBEDDED_SLOTS: [OnceLock<Option<Box<Syntax>>>; BUILTIN_COUNT] =
+    [const { OnceLock::new() }; BUILTIN_COUNT];
 
 static EMBEDDED_REGISTRY: Registry = Registry {
     builtin: Some(BuiltinSlots::Static(&EMBEDDED_SLOTS)),
@@ -95,7 +217,7 @@ enum BuiltinSlots {
 impl BuiltinSlots {
     fn new_owned() -> Self {
         let slots: Vec<OnceLock<Option<Box<Syntax>>>> =
-            (0..BUILTIN_INDEX.len()).map(|_| OnceLock::new()).collect();
+            (0..BUILTIN_COUNT).map(|_| OnceLock::new()).collect();
         Self::Owned(Arc::from(slots))
     }
 
@@ -176,24 +298,448 @@ impl<'a> Inflight<'a> {
     }
 }
 
-fn parse_builtin(meta: &BuiltinMeta) -> Option<Syntax> {
-    use std::io::Read;
+/// Decompresses the first `limit` bytes of a clean-room LZMA1 (`lc=2, lp=0, pb=0`)
+/// stream written by `build.rs`. Stops as soon as `out.len() >= limit`.
+#[inline(never)]
+fn lzma_decompress_prefix(data: &[u8], limit: usize) -> Option<Vec<u8>> {
+    const LC: usize = 2;
+    const NUM_STATES: usize = 12;
+    const BIT_MODEL_BITS: u32 = 11;
+    const PROB_INIT: u16 = 1 << (BIT_MODEL_BITS - 1);
+    const MOVE_BITS: u32 = 5;
+    const MATCH_MIN_LEN: usize = 2;
+    const ALIGN_BITS: u32 = 4;
+    const END_POS_MODEL_INDEX: u32 = 14;
 
-    let group = usize::from(meta.group);
-    let end = *SYNTAX_ENDS.get(group)? as usize;
-    let start = group
-        .checked_sub(1)
-        .map_or(0, |prev| SYNTAX_ENDS[prev] as usize);
-    let stream = SYNTAX_BLOB.get(start..end)?;
-    let mut decoder = flate2::read::ZlibDecoder::new(stream);
-    // Read only the prefix needed for this definition.
-    std::io::copy(
-        &mut decoder.by_ref().take(u64::from(meta.start)),
-        &mut std::io::sink(),
-    )
-    .ok()?;
-    let mut bytes = vec![0; meta.len as usize];
-    decoder.read_exact(&mut bytes).ok()?;
+    let raw_len = u32::from_le_bytes(data.get(0..4)?.try_into().ok()?) as usize;
+    let target_len = limit.min(raw_len);
+    if target_len == 0 {
+        return Some(Vec::new());
+    }
+    let payload = data.get(4..)?;
+    let mut rpos = 0usize;
+    let mut code = 0u32;
+    for _ in 0..4 {
+        code = (code << 8) | u32::from(payload.get(rpos).copied().unwrap_or(0));
+        rpos += 1;
+    }
+    let range = 0xFFFF_FFFFu32;
+
+    struct Dec<'a> {
+        payload: &'a [u8],
+        rpos: usize,
+        range: u32,
+        code: u32,
+    }
+    impl Dec<'_> {
+        fn bit(&mut self, prob: &mut u16) -> u32 {
+            let p = u32::from(*prob);
+            let bound = (self.range >> BIT_MODEL_BITS) * p;
+            let bit = if self.code < bound {
+                self.range = bound;
+                *prob += ((1 << BIT_MODEL_BITS) - p) as u16 >> MOVE_BITS;
+                0
+            } else {
+                self.range -= bound;
+                self.code -= bound;
+                *prob -= (p >> MOVE_BITS) as u16;
+                1
+            };
+            if self.range < (1 << 24) {
+                self.range <<= 8;
+                self.code =
+                    (self.code << 8) | u32::from(self.payload.get(self.rpos).copied().unwrap_or(0));
+                self.rpos += 1;
+            }
+            bit
+        }
+
+        fn tree(&mut self, probs: &mut [u16], bits: u32) -> u32 {
+            let mut sym = 1usize;
+            for _ in 0..bits {
+                let b = self.bit(&mut probs[sym]) as usize;
+                sym = (sym << 1) | b;
+            }
+            (sym - (1 << bits)) as u32
+        }
+
+        fn rev_tree(&mut self, probs: &mut [u16], start: usize, bits: u32) -> u32 {
+            let mut m = 1usize;
+            let mut res = 0u32;
+            for i in 0..bits {
+                let b = self.bit(&mut probs[start + m]);
+                m = (m << 1) | (b as usize);
+                res |= b << i;
+            }
+            res
+        }
+
+        fn len(
+            &mut self,
+            choice: &mut [u16; 2],
+            low: &mut [u16; 8],
+            mid: &mut [u16; 8],
+            high: &mut [u16; 256],
+        ) -> usize {
+            let l = if self.bit(&mut choice[0]) == 0 {
+                self.tree(low, 3) as usize
+            } else if self.bit(&mut choice[1]) == 0 {
+                8 + self.tree(mid, 3) as usize
+            } else {
+                16 + self.tree(high, 8) as usize
+            };
+            l + MATCH_MIN_LEN
+        }
+    }
+
+    let mut dec = Dec {
+        payload,
+        rpos,
+        range,
+        code,
+    };
+
+    let mut is_match = [PROB_INIT; NUM_STATES];
+    let mut is_rep = [PROB_INIT; NUM_STATES];
+    let mut is_rep_g0 = [PROB_INIT; NUM_STATES];
+    let mut is_rep_g1 = [PROB_INIT; NUM_STATES];
+    let mut is_rep_g2 = [PROB_INIT; NUM_STATES];
+    let mut is_rep0_long = [PROB_INIT; NUM_STATES];
+    let mut pos_slot = [[PROB_INIT; 64]; 4];
+    let mut spec_pos = [PROB_INIT; 128 - 14 + 1];
+    let mut align = [PROB_INIT; 16];
+    let mut len_choice = [PROB_INIT; 2];
+    let mut len_low = [PROB_INIT; 8];
+    let mut len_mid = [PROB_INIT; 8];
+    let mut len_high = [PROB_INIT; 256];
+    let mut rep_len_choice = [PROB_INIT; 2];
+    let mut rep_len_low = [PROB_INIT; 8];
+    let mut rep_len_mid = [PROB_INIT; 8];
+    let mut rep_len_high = [PROB_INIT; 256];
+    let mut lit = vec![PROB_INIT; 0x300 << LC];
+
+    let mut state = 0usize;
+    let mut reps = [0usize; 4];
+    let mut out = Vec::with_capacity(target_len);
+
+    while out.len() < target_len {
+        if dec.bit(&mut is_match[state]) == 0 {
+            let prev_byte = out.last().copied().unwrap_or(0);
+            let lit_ctx = (usize::from(prev_byte) >> (8 - LC)) * 0x300;
+            let mut sym = 1usize;
+            if state >= 7 {
+                let mut match_byte = u32::from(*out.get(out.len().checked_sub(reps[0] + 1)?)?);
+                while sym < 0x100 {
+                    let match_bit = (match_byte >> 7) & 1;
+                    match_byte <<= 1;
+                    let bit = dec.bit(&mut lit[lit_ctx + ((1 + match_bit as usize) << 8) + sym]);
+                    sym = (sym << 1) | (bit as usize);
+                    if match_bit != bit {
+                        break;
+                    }
+                }
+            }
+            while sym < 0x100 {
+                let bit = dec.bit(&mut lit[lit_ctx + sym]);
+                sym = (sym << 1) | (bit as usize);
+            }
+            out.push(sym as u8);
+            state = match state {
+                0..=3 => 0,
+                4..=9 => state - 3,
+                _ => state - 6,
+            };
+        } else {
+            let len = if dec.bit(&mut is_rep[state]) != 0 {
+                if dec.bit(&mut is_rep_g0[state]) == 0 {
+                    if dec.bit(&mut is_rep0_long[state]) == 0 {
+                        let b = *out.get(out.len().checked_sub(reps[0] + 1)?)?;
+                        out.push(b);
+                        state = if state < 7 { 9 } else { 11 };
+                        continue;
+                    }
+                } else {
+                    let d = if dec.bit(&mut is_rep_g1[state]) == 0 {
+                        reps[1]
+                    } else if dec.bit(&mut is_rep_g2[state]) == 0 {
+                        let d = reps[2];
+                        reps[2] = reps[1];
+                        d
+                    } else {
+                        let d = reps[3];
+                        reps[3] = reps[2];
+                        reps[2] = reps[1];
+                        d
+                    };
+                    reps[1] = reps[0];
+                    reps[0] = d;
+                }
+                state = if state < 7 { 8 } else { 11 };
+                dec.len(
+                    &mut rep_len_choice,
+                    &mut rep_len_low,
+                    &mut rep_len_mid,
+                    &mut rep_len_high,
+                )
+            } else {
+                reps[3] = reps[2];
+                reps[2] = reps[1];
+                reps[1] = reps[0];
+                let l = dec.len(&mut len_choice, &mut len_low, &mut len_mid, &mut len_high);
+                state = if state < 7 { 7 } else { 10 };
+                let lts = (l - MATCH_MIN_LEN).min(3);
+                let slot = dec.tree(&mut pos_slot[lts], 6);
+                let dist = if slot < 4 {
+                    slot
+                } else {
+                    let footer = (slot >> 1) - 1;
+                    let base = (2 | (slot & 1)) << footer;
+                    if slot < END_POS_MODEL_INDEX {
+                        base + dec.rev_tree(&mut spec_pos, (base - slot) as usize, footer)
+                    } else {
+                        let mut direct = 0u32;
+                        for _ in 0..(footer - ALIGN_BITS) {
+                            dec.range >>= 1;
+                            dec.code = dec.code.wrapping_sub(dec.range);
+                            let t = 0u32.wrapping_sub(dec.code >> 31);
+                            dec.code = dec.code.wrapping_add(dec.range & t);
+                            direct = (direct << 1) | (1 - (t & 1));
+                            if dec.range < (1 << 24) {
+                                dec.range <<= 8;
+                                dec.code = (dec.code << 8)
+                                    | u32::from(dec.payload.get(dec.rpos).copied().unwrap_or(0));
+                                dec.rpos += 1;
+                            }
+                        }
+                        base + (direct << ALIGN_BITS) + dec.rev_tree(&mut align, 0, ALIGN_BITS)
+                    }
+                };
+                reps[0] = dist as usize;
+                l
+            };
+            let dist = reps[0] + 1;
+            if dist > out.len() {
+                return None;
+            }
+            let take = len.min(target_len - out.len());
+            for _ in 0..take {
+                let b = out[out.len() - dist];
+                out.push(b);
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Expands a compact syntax payload written by `build.rs` back into the
+/// varint-length-prefixed binary format consumed by [`clean::decode`].
+#[inline(never)]
+fn expand_syntax(compact: &[u8]) -> Option<Vec<u8>> {
+    fn put_varint(out: &mut Vec<u8>, mut value: u64) {
+        while value >= 0x80 {
+            out.push(((value as u8) & 0x7f) | 0x80);
+            value >>= 7;
+        }
+        out.push(value as u8);
+    }
+
+    fn put_bytes(out: &mut Vec<u8>, s: &[u8]) {
+        put_varint(out, s.len() as u64);
+        out.extend_from_slice(s);
+    }
+
+    fn expand_switch<'a>(r: &mut CReader<'a>, out: &mut Vec<u8>, ctxs: &[&'a [u8]]) -> Option<()> {
+        let tag = r.u8()?;
+        out.push(tag);
+        match tag {
+            0 => {}
+            1 => out.push(r.u8()?),
+            2 => put_bytes(out, r.resolve_ref(ctxs)?),
+            3 => {
+                out.push(r.u8()?);
+                put_bytes(out, r.resolve_ref(ctxs)?);
+            }
+            4 => {
+                let count = r.usize()?;
+                put_varint(out, count as u64);
+                for _ in 0..count {
+                    let st = r.u8()?;
+                    out.push(st);
+                    match st {
+                        0 => {}
+                        1 => put_bytes(out, r.resolve_ref(ctxs)?),
+                        2 => {
+                            put_bytes(out, r.nul_bytes()?);
+                            put_bytes(out, r.nul_bytes()?);
+                        }
+                        _ => return None,
+                    }
+                }
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+
+    fn expand_rule<'a>(
+        r: &mut CReader<'a>,
+        out: &mut Vec<u8>,
+        ctxs: &[&'a [u8]],
+        lists: &[&'a [u8]],
+    ) -> Option<()> {
+        let tag = r.u8()?;
+        out.push(tag);
+        if tag == 13 {
+            put_bytes(out, r.resolve_ref(ctxs)?);
+            return Some(());
+        }
+        match tag {
+            0 | 8 => put_varint(out, r.varint()?),
+            1 | 14 => {
+                put_varint(out, r.varint()?);
+                put_varint(out, r.varint()?);
+            }
+            2 | 3 | 4 | 5 | 19 => put_bytes(out, r.nul_bytes()?),
+            6 | 7 => put_bytes(out, r.resolve_ref(lists)?),
+            9..=12 | 15..=18 => {}
+            20 => {
+                let syn = r.nul_bytes()?;
+                put_bytes(out, syn);
+                let ctx = if syn.is_empty() {
+                    r.resolve_ref(ctxs)?
+                } else {
+                    r.nul_bytes()?
+                };
+                put_bytes(out, ctx);
+            }
+            _ => return None,
+        }
+        out.push(r.u8()?); // attribute
+        let flags = r.u8()?;
+        out.push(flags);
+        if flags & 16 != 0 {
+            put_varint(out, r.varint()?);
+        }
+        if flags & 128 != 0 {
+            put_bytes(out, r.nul_bytes()?);
+            put_bytes(out, r.nul_bytes()?);
+        }
+        expand_switch(r, out, ctxs)?;
+        if flags & 64 != 0 {
+            let count = r.usize()?;
+            put_varint(out, count as u64);
+            for _ in 0..count {
+                expand_rule(r, out, ctxs, lists)?;
+            }
+        }
+        Some(())
+    }
+
+    let mut r = CReader(compact);
+    let mut out = Vec::with_capacity(compact.len() + compact.len() / 2);
+
+    let hf = r.u8()?;
+    out.push(hf);
+    if hf & 1 != 0 {
+        for _ in 0..3 {
+            put_bytes(&mut out, r.nul_bytes()?);
+        }
+    }
+    put_bytes(&mut out, r.nul_bytes()?);
+    put_bytes(&mut out, r.nul_bytes()?);
+
+    let list_count = r.usize()?;
+    put_varint(&mut out, list_count as u64);
+    let mut list_names = Vec::with_capacity(list_count);
+    let mut joined = Vec::new();
+    let mut prev_word = Vec::new();
+    for _ in 0..list_count {
+        let name = r.nul_bytes()?;
+        list_names.push(name);
+        put_bytes(&mut out, name);
+        let kind = r.u8()?;
+        out.push(kind);
+        match kind {
+            0 => {
+                let word_count = r.usize()?;
+                joined.clear();
+                prev_word.clear();
+                for i in 0..word_count {
+                    let lcp = usize::from(r.u8()?);
+                    let suffix = r.nul_bytes()?;
+                    if lcp > prev_word.len() {
+                        return None;
+                    }
+                    prev_word.truncate(lcp);
+                    prev_word.extend_from_slice(suffix);
+                    if i > 0 {
+                        joined.push(0);
+                    }
+                    joined.extend_from_slice(&prev_word);
+                }
+                put_bytes(&mut out, &joined);
+            }
+            1 => {
+                let item_count = r.usize()?;
+                put_varint(&mut out, item_count as u64);
+                for _ in 0..item_count {
+                    let it = r.u8()?;
+                    out.push(it);
+                    match it {
+                        0 => put_bytes(&mut out, r.nul_bytes()?),
+                        1 => {
+                            put_bytes(&mut out, r.nul_bytes()?);
+                            put_bytes(&mut out, r.nul_bytes()?);
+                        }
+                        _ => return None,
+                    }
+                }
+            }
+            _ => return None,
+        }
+    }
+
+    let ctx_count = r.usize()?;
+    put_varint(&mut out, ctx_count as u64);
+    let mut ctx_names = Vec::with_capacity(ctx_count);
+    for _ in 0..ctx_count {
+        ctx_names.push(r.nul_bytes()?);
+    }
+
+    for &ctx_name in &ctx_names {
+        put_bytes(&mut out, ctx_name);
+        out.push(r.u8()?); // attribute
+        let cf = r.u8()?;
+        out.push(cf);
+        expand_switch(&mut r, &mut out, &ctx_names)?;
+        if cf & 4 != 0 {
+            expand_switch(&mut r, &mut out, &ctx_names)?;
+        }
+        if cf & 8 != 0 {
+            expand_switch(&mut r, &mut out, &ctx_names)?;
+        }
+        let rule_count = r.usize()?;
+        put_varint(&mut out, rule_count as u64);
+        for _ in 0..rule_count {
+            expand_rule(&mut r, &mut out, &ctx_names, &list_names)?;
+        }
+    }
+    if !r.0.is_empty() {
+        return None;
+    }
+    Some(out)
+}
+
+fn parse_builtin(meta: &BuiltinMeta) -> Option<Syntax> {
+    let start = INDEX_RAW_LEN.checked_add(meta.start as usize)?;
+    let end = start.checked_add(usize::from(meta.len))?;
+    let index = builtin_index();
+    let bytes = if let Some(cached) = index.hot_prefix.get(start..end) {
+        expand_syntax(cached)?
+    } else {
+        let prefix = lzma_decompress_prefix(SYNTAX_BLOB, end)?;
+        expand_syntax(prefix.get(start..end)?)?
+    };
     clean::decode(
         meta.name(),
         meta.short_name(),
@@ -205,7 +751,7 @@ fn parse_builtin(meta: &BuiltinMeta) -> Option<Syntax> {
 
 #[cfg(test)]
 pub(crate) fn clean_definitions() -> impl Iterator<Item = Syntax> {
-    BUILTIN_INDEX
+    builtins()
         .iter()
         .filter(|meta| meta.path().is_empty())
         .map(|meta| {
@@ -263,7 +809,7 @@ impl<'a> Iterator for MergedEntries<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         let builtin = (self.builtin_idx < self.builtin_len)
-            .then(|| BUILTIN_INDEX.get(self.builtin_idx))
+            .then(|| builtins().get(self.builtin_idx))
             .flatten();
         match (builtin, self.overlays.peek()) {
             (Some(b), Some(&(o_name, _))) => match b.name().cmp(o_name.as_str()) {
@@ -388,7 +934,7 @@ impl Registry {
         MergedEntries {
             builtin_idx: 0,
             builtin_len: if self.builtin.is_some() {
-                BUILTIN_INDEX.len()
+                BUILTIN_COUNT
             } else {
                 0
             },
@@ -410,7 +956,7 @@ impl Registry {
         if let Some(cached) = slot.get() {
             return cached.as_deref();
         }
-        let meta = BUILTIN_INDEX.get(idx)?;
+        let meta = builtins().get(idx)?;
         let resolved = parse_builtin(meta).map(|mut syntax| {
             let mut budget = syntax::MAX_RESOLVED_BYTES;
             let next_inflight = Inflight::Cons {
@@ -444,7 +990,7 @@ impl Registry {
             return lists.get(list).map(Vec::as_slice);
         }
         if self.builtin.is_some()
-            && let Ok(idx) = BUILTIN_INDEX.binary_search_by_key(&name, |m| m.name())
+            && let Ok(idx) = builtins().binary_search_by_key(&name, |m| m.name())
         {
             return self
                 .resolve_builtin_with_inflight(idx, inflight)?
@@ -631,9 +1177,12 @@ impl Registry {
                     owned.as_str()
                 }
             };
+            let index = builtin_index();
             if let Some(syntax) = self
-                .builtin_by_lower(BY_NAME, BuiltinMeta::name, lower)
-                .or_else(|| self.builtin_by_lower(BY_SHORT_NAME, BuiltinMeta::short_name, lower))
+                .builtin_by_lower(&index.by_name, BuiltinMeta::name, lower)
+                .or_else(|| {
+                    self.builtin_by_lower(&index.by_short_name, BuiltinMeta::short_name, lower)
+                })
             {
                 return Some(syntax);
             }
@@ -674,12 +1223,13 @@ impl Registry {
     /// lower-case keys.
     fn builtin_by_lower(
         &self,
-        table: &[u16],
+        table: &[u8],
         key: fn(&BuiltinMeta) -> &'static str,
         lower: &str,
     ) -> Option<&Syntax> {
-        let order = |i: &u16| {
-            BUILTIN_INDEX
+        let metas = builtins();
+        let order = |i: &u8| {
+            metas
                 .get(usize::from(*i))
                 .map_or(std::cmp::Ordering::Less, |meta| cmp_lower(key(meta), lower))
         };
@@ -825,7 +1375,7 @@ impl Registry {
             return entry.resolved(self);
         }
         if self.builtin.is_some()
-            && let Ok(idx) = BUILTIN_INDEX.binary_search_by_key(&name, |m| m.name())
+            && let Ok(idx) = builtins().binary_search_by_key(&name, |m| m.name())
         {
             return self.resolve_builtin(idx);
         }
@@ -963,7 +1513,7 @@ mod tests {
         let Some(slots) = registry.builtin.as_ref().map(BuiltinSlots::as_slice) else {
             return Vec::new();
         };
-        BUILTIN_INDEX
+        builtins()
             .iter()
             .zip(slots)
             .filter_map(|(meta, slot)| {
@@ -1076,17 +1626,14 @@ mod tests {
             .filter_map(|part| part.split_once('\n'))
         {
             let original = parse_definition(path, text).unwrap();
-            let meta = BUILTIN_INDEX
-                .iter()
-                .find(|meta| meta.path() == path)
-                .unwrap();
+            let meta = builtins().iter().find(|meta| meta.path() == path).unwrap();
             let compact = parse_builtin(meta).unwrap();
             assert!(original == compact, "{path}");
             count += 1;
         }
         assert_eq!(
             count,
-            BUILTIN_INDEX
+            builtins()
                 .iter()
                 .filter(|meta| !meta.path().is_empty())
                 .count()
@@ -1096,9 +1643,10 @@ mod tests {
     #[test]
     fn embedded_definitions_match_eager_resolution() {
         let registry = Registry::embedded();
-        assert!(BUILTIN_INDEX.windows(2).all(|w| w[0].name() < w[1].name()));
-        let mut parsed: Vec<_> = BUILTIN_INDEX.iter().filter_map(parse_builtin).collect();
-        assert_eq!(parsed.len(), BUILTIN_INDEX.len());
+        let all = builtins();
+        assert!(all.windows(2).all(|w| w[0].name() < w[1].name()));
+        let mut parsed: Vec<_> = all.iter().filter_map(parse_builtin).collect();
+        assert_eq!(parsed.len(), all.len());
         syntax::resolve_keywords(&mut parsed);
         for (lazy, eager) in registry.syntaxes().zip(&parsed) {
             assert!(
@@ -1107,7 +1655,7 @@ mod tests {
                 lazy.name()
             );
         }
-        for (meta, syntax) in BUILTIN_INDEX.iter().zip(&parsed) {
+        for (meta, syntax) in all.iter().zip(&parsed) {
             assert_eq!(meta.name(), syntax.name());
             assert_eq!(meta.short_name(), syntax.short_name());
             let expected_exts: Vec<&str> = syntax.extensions().iter().map(String::as_str).collect();
@@ -1136,7 +1684,7 @@ mod tests {
                 });
             }
         });
-        let haskell_idx = BUILTIN_INDEX
+        let haskell_idx = builtins()
             .binary_search_by_key(&"Haskell", |m| m.name())
             .unwrap();
         assert!(
@@ -1170,13 +1718,15 @@ mod tests {
     #[test]
     fn name_tables_match_the_scans() {
         let registry = Registry::index_embedded();
+        let index = builtin_index();
         let scan = |lang: &str, key: fn(&BuiltinMeta) -> &'static str| {
-            BUILTIN_INDEX
+            index
+                .metas
                 .iter()
                 .position(|meta| eq_ignore_case(key(meta), lang))
         };
         let mut langs: Vec<String> = Vec::new();
-        for meta in BUILTIN_INDEX {
+        for meta in index.metas.iter() {
             for name in [meta.name(), meta.short_name()] {
                 langs.push(name.to_owned());
                 langs.push(name.to_uppercase());
@@ -1189,15 +1739,15 @@ mod tests {
             let lower = lang.to_lowercase();
             for (table, key) in [
                 (
-                    BY_NAME,
+                    index.by_name.as_ref(),
                     BuiltinMeta::name as fn(&BuiltinMeta) -> &'static str,
                 ),
-                (BY_SHORT_NAME, BuiltinMeta::short_name),
+                (index.by_short_name.as_ref(), BuiltinMeta::short_name),
             ] {
                 let found = registry
                     .builtin_by_lower(table, key, &lower)
                     .map(|syntax| syntax.name.clone());
-                let expected = scan(lang, key).map(|i| BUILTIN_INDEX[i].name().to_owned());
+                let expected = scan(lang, key).map(|i| index.metas[i].name().to_owned());
                 assert_eq!(found, expected, "{lang:?}");
             }
         }

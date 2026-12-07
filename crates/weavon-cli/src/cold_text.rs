@@ -1,4 +1,8 @@
-//! Re-exports CLI cold static texts from `weavon_data::cold`.
+//! Re-exports CLI cold static texts from `weavon_data::cold` and local BWT-packed
+//! CLI help/template/preview texts decoded lazily via `weavon::decompress_bwt`.
+
+use std::sync::OnceLock;
+
 pub(crate) use weavon_data::cold::get;
 pub(crate) const BATCH_BOOK_HTML: usize = weavon_data::cold::CLI_BATCH_BOOK_HTML;
 pub(crate) const COMPLETIONS_BASH: usize = weavon_data::cold::CLI_COMPLETIONS_BASH;
@@ -30,3 +34,36 @@ pub(crate) const USAGE_PREVIEW: usize = weavon_data::cold::CLI_USAGE_PREVIEW;
 pub(crate) const USAGE_REDACT: usize = weavon_data::cold::CLI_USAGE_REDACT;
 pub(crate) const USAGE_SETUP: usize = weavon_data::cold::CLI_USAGE_SETUP;
 pub(crate) const USAGE_WATCH: usize = weavon_data::cold::CLI_USAGE_WATCH;
+
+pub(crate) const LOCAL_USAGE_BATCH: usize = 0;
+pub(crate) const LOCAL_USAGE_MERGE: usize = 1;
+pub(crate) const LOCAL_USAGE_DIFF: usize = 2;
+pub(crate) const LOCAL_NATIVE_HELP_START: usize = 3;
+pub(crate) const LOCAL_NATIVE_HELP_FOOTER: usize = 4;
+pub(crate) const LOCAL_NATIVE_OPTIONS_HELP: usize = 5;
+#[cfg(feature = "server")]
+pub(crate) const LOCAL_PREVIEW_CSS: usize = 6;
+#[cfg(feature = "server")]
+pub(crate) const LOCAL_PREVIEW_SHELL: usize = 7;
+#[cfg(feature = "server")]
+pub(crate) const LOCAL_PREVIEW_SCRIPT: usize = 8;
+pub(crate) const LOCAL_INIT_STARTER: usize = 9;
+pub(crate) const LOCAL_INIT_PAPER: usize = 10;
+pub(crate) const LOCAL_INIT_RESUME: usize = 11;
+pub(crate) const LOCAL_INIT_BOOK: usize = 12;
+pub(crate) const LOCAL_INIT_SLIDES: usize = 13;
+pub(crate) const LOCAL_INIT_INVOICE: usize = 14;
+pub(crate) const LOCAL_INIT_REPORT: usize = 15;
+
+static LOCAL_BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/cli_cold.bwt"));
+
+#[inline(never)]
+pub(crate) fn local(index: usize) -> &'static str {
+    static TEXT: OnceLock<String> = OnceLock::new();
+    let all = TEXT.get_or_init(|| {
+        weavon::decompress_bwt(LOCAL_BLOB)
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .unwrap_or_default()
+    });
+    all.split('\u{c}').nth(index).unwrap_or_default()
+}

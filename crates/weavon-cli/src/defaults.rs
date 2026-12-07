@@ -218,13 +218,12 @@ fn apply_file(
             // Each file of a chain adds a call, so the nesting limit keeps the
             // chain inside the stack. Pandoc has no limit.
             if !names.is_empty() && stack.len() >= context.loader.max_depth() {
-                return Err(Error::Some(
-                    format!(
-                        "Error: Defaults files are nested deeper than {} levels in '{file}'",
-                        context.loader.max_depth()
-                    )
-                    .into(),
-                ));
+                let mut msg = weavon_data::prefix_u64(
+                    "Error: Defaults files are nested deeper than ",
+                    context.loader.max_depth() as u64,
+                );
+                weavon_data::push3(&mut msg, " levels in '", &file, "'");
+                return Err(Error::Some(msg.into()));
             }
             for nested in names {
                 apply_file(
@@ -376,7 +375,9 @@ impl Source<'_> {
     /// index, for example `[1]: ...`, belongs to an item of the value.
     fn error(&self, key: &str, message: &str, mark: Mark) -> Error {
         let (item, message) = match message.split_once("]: ") {
-            Some((index, rest)) if index.starts_with('[') => (format!("{index}]"), rest),
+            Some((index, rest)) if index.starts_with('[') => {
+                (weavon_data::concat2(index, "]"), rest)
+            }
             _ => (String::new(), message),
         };
         let file = self.file;
@@ -428,8 +429,10 @@ impl FileContext<'_> {
                 "USERDATA" => out.push_str(&self.loader.user_data_dir(data_dir)),
                 _ => match self.loader.env_var(name) {
                     Some(value) => out.push_str(&value),
-                    None => self.loader.warn(&format!(
-                        "[WARNING] Undefined environment variable {name} in defaults file.\n"
+                    None => self.loader.warn(&weavon_data::concat3(
+                        "[WARNING] Undefined environment variable ",
+                        name,
+                        " in defaults file.\n",
                     )),
                 },
             }
@@ -506,9 +509,9 @@ fn text(node: &Node) -> std::result::Result<String, KeyError> {
     match node.resolve() {
         Value::String(text) => Ok(text.to_owned()),
         _ => Err((
-            format!(
-                "parsing Text failed, expected String, but encountered {}",
-                node.type_name()
+            weavon_data::concat2(
+                "parsing Text failed, expected String, but encountered ",
+                node.type_name(),
             ),
             node.mark(),
         )),
@@ -531,16 +534,17 @@ fn int(node: &Node) -> std::result::Result<i64, KeyError> {
         // integer text, and Pandoc accepts it as an integer.
         Value::Float(text) => text.parse().map_err(|_| {
             (
-                format!(
-                    "parsing Int failed, value is either floating or will cause over or underflow {text}"
+                weavon_data::concat2(
+                    "parsing Int failed, value is either floating or will cause over or underflow ",
+                    &text,
                 ),
                 node.mark(),
             )
         }),
         _ => Err((
-            format!(
-                "parsing Int failed, expected Number, but encountered {}",
-                node.type_name()
+            weavon_data::concat2(
+                "parsing Int failed, expected Number, but encountered ",
+                node.type_name(),
             ),
             node.mark(),
         )),
@@ -549,11 +553,10 @@ fn int(node: &Node) -> std::result::Result<i64, KeyError> {
 
 /// Adds the index of a list item to an error.
 fn at(index: usize, (message, mark): KeyError) -> KeyError {
-    if message.starts_with('[') {
-        (format!("[{index}]{message}"), mark)
-    } else {
-        (format!("[{index}]: {message}"), mark)
-    }
+    let sep = if message.starts_with('[') { "]" } else { "]: " };
+    let mut out = weavon_data::wrap_u64("[", index as u64, sep);
+    out.push_str(&message);
+    (out, mark)
 }
 
 /// Returns the items of a value that must be a list.
@@ -561,9 +564,9 @@ fn list(node: &Node) -> std::result::Result<&[Node], KeyError> {
     match &node.kind {
         Kind::Sequence(items) => Ok(items),
         _ => Err((
-            format!(
-                "parsing [] failed, expected Array, but encountered {}",
-                node.type_name()
+            weavon_data::concat2(
+                "parsing [] failed, expected Array, but encountered ",
+                node.type_name(),
             ),
             node.mark(),
         )),
@@ -791,19 +794,24 @@ fn decode(node: &Node, kind: ValueType) -> std::result::Result<Decoded, KeyError
             Value::String(name) if kind.accepts(name) => Decoded::Name(name.to_owned()),
             Value::String(name) => {
                 return Err((
-                    format!(
-                        "When parsing Text.Pandoc.App.Opt.{} expected a String with the tag of a constructor but got {name}.",
-                        kind.type_name()
+                    weavon_data::concat5(
+                        "When parsing Text.Pandoc.App.Opt.",
+                        kind.type_name(),
+                        " expected a String with the tag of a constructor but got ",
+                        name,
+                        ".",
                     ),
                     node.mark(),
                 ));
             }
             _ => {
                 return Err((
-                    format!(
-                        "When parsing Text.Pandoc.App.Opt.{} expected String but got {}.",
+                    weavon_data::concat5(
+                        "When parsing Text.Pandoc.App.Opt.",
                         kind.type_name(),
-                        node.type_name()
+                        " expected String but got ",
+                        node.type_name(),
+                        ".",
                     ),
                     node.mark(),
                 ));
@@ -844,9 +852,9 @@ fn filter(
 ) -> std::result::Result<Filter, KeyError> {
     let not_a_filter = || {
         (
-            format!(
-                "parsing Filter failed, expected String, but encountered {}",
-                node.type_name()
+            weavon_data::concat2(
+                "parsing Filter failed, expected String, but encountered ",
+                node.type_name(),
             ),
             node.mark(),
         )
@@ -1070,9 +1078,9 @@ fn set(
                     return Err(at(
                         index,
                         (
-                            format!(
-                                "parsing (a, b) failed, expected Array, but encountered {}",
-                                item.type_name()
+                            weavon_data::concat2(
+                                "parsing (a, b) failed, expected Array, but encountered ",
+                                item.type_name(),
                             ),
                             item.mark(),
                         ),
@@ -1082,9 +1090,10 @@ fn set(
                     return Err(at(
                         index,
                         (
-                            format!(
-                                "cannot unpack array of length {} into a tuple of length 2",
-                                pair.len()
+                            weavon_data::wrap_u64(
+                                "cannot unpack array of length ",
+                                pair.len() as u64,
+                                " into a tuple of length 2",
                             ),
                             item.mark(),
                         ),
@@ -1228,14 +1237,12 @@ fn set(
 /// Native mode also accepts `mathsvg` without a URL (ADR 31).
 fn html_math_method(v: &Node, native: bool) -> std::result::Result<HtmlMathMethod, KeyError> {
     let unknown = || {
+        let shown = match v.resolve() {
+            Value::String(name) => weavon_data::concat3("\"", name, "\""),
+            _ => json_text(v),
+        };
         (
-            format!(
-                "Unknown HTML math method {}",
-                match v.resolve() {
-                    Value::String(name) => weavon_data::concat3("\"", name, "\""),
-                    _ => json_text(v),
-                }
-            ),
+            weavon_data::concat2("Unknown HTML math method ", &shown),
             v.mark(),
         )
     };

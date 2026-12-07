@@ -253,10 +253,11 @@ pub fn completion_script(shell: Shell) -> String {
             for def in crate::opts::OPTIONS {
                 text.push_str("complete -c pandoc");
                 for c in def.short().chars() {
-                    text.push_str(&format!(" -s {c}"));
+                    text.push_str(" -s ");
+                    text.push(c);
                 }
                 for name in def.long_names() {
-                    text.push_str(&weavon_data::concat2(" -l ", name));
+                    weavon_data::push2(&mut text, " -l ", name);
                 }
                 if matches!(def.arg(), crate::opts::Arg::Required(_)) {
                     text.push_str(" -r");
@@ -268,11 +269,13 @@ pub fn completion_script(shell: Shell) -> String {
     }
 }
 
-const NATIVE_HELP_FOOTER: &str = "\
-Pandoc drop-in mode: invoke as 'pandoc' or pass '--compat=pandoc'.
-Run 'weavon --help-all' for all native and Pandoc conversion options,
-or 'weavon help COMMAND' (or 'weavon COMMAND --help') for command help.
-";
+fn push_cmd_line(text: &mut String, name: &str, summary: &str) {
+    weavon_data::push2(text, "    ", name);
+    for _ in name.len()..13 {
+        text.push(' ');
+    }
+    weavon_data::push2(text, summary, "\n");
+}
 
 fn push_grouped_commands(text: &mut String) {
     use crate::subcommands::Subcommand as S;
@@ -321,99 +324,42 @@ fn push_grouped_commands(text: &mut String) {
         ),
     ];
     for (heading, items) in groups {
-        text.push_str(&weavon_data::concat3("  ", heading, ":\n"));
+        weavon_data::push3(text, "  ", heading, ":\n");
         for (name, summary) in *items {
-            text.push_str(&format!("    {name:<13}{summary}\n"));
+            push_cmd_line(text, name, summary);
         }
     }
     text.push_str("  Servers:\n");
-    text.push_str(&format!("    {:<13}{}\n", S::Lsp.name(), S::Lsp.summary()));
+    push_cmd_line(text, S::Lsp.name(), S::Lsp.summary());
     if cfg!(feature = "server") {
         let (name, summary) = crate::subcommands::SERVER;
-        text.push_str(&format!("    {name:<13}{summary}\n"));
+        push_cmd_line(text, name, summary);
     }
     text.push('\n');
 }
 
-const NATIVE_HELP_START: &str = "\
-Weavon converts documents between formats and speaks Pandoc 3.14.
-
-Usage:
-  weavon [OPTIONS] [FILES]
-  weavon COMMAND [ARGS]
-  weavon help [COMMAND]
-
-Quick start:
-  weavon notes.md -o notes.html                  Convert Markdown to HTML
-  weavon notes.md -o notes.pdf                   Make a PDF (style with --css or -V pdf-css=...)
-  weavon build docs --output-dir site            Convert a folder or book in parallel
-  weavon diff old.docx new.docx -o redline.docx  Semantic diff with tracked changes
-  weavon setup --as-pandoc                       Use Weavon as a drop-in pandoc 3.14
-
-Commands:
-";
-
-const NATIVE_OPTIONS_HELP: &str = "\
-Native options:
-  --compat=native|pandoc|pandoc-3.14   Select native or Pandoc 3.14 mode (pandoc-3.13 alias)
-  --help-all                           Show all native and Pandoc options
-  --diagnostics=human|json|sarif       Format diagnostics as text, JSON, or SARIF
-  --filter-api=1.22|1.23               Pandoc JSON filter API version (default 1.23)
-  --loss-report[=human|json|sarif]     Report content dropped or degraded by conversion
-  --loss-report-file=PATH              Write the loss report to PATH
-  --clean, --clean-markup              Clean markup for LLM and retrieval output
-  --main-content                       Extract only the main article from HTML input
-  --base-url=URL                       Resolve relative links and images against URL
-  --profile=NAME                       Apply a profile from weavon.yaml
-  --config=PATH                        Use a specific weavon.yaml project file
-  --trust-config                       Trust paths, styles, templates, and filters in weavon.yaml
-  --print-config                       Show resolved settings and where each came from
-  --no-config                          Ignore weavon.yaml project files
-  --output-dir=DIR                     Convert multiple inputs in parallel into DIR
-  -j N, --jobs=N                       Worker thread count for batch conversion
-  --keep-going                         Continue converting other files after an error
-  --emit-llms-txt                      Write llms.txt and llms-full.txt in --output-dir
-  --include-root=DIR                   Confine x_include paths to DIR
-  --allow-include-outside              Allow x_include paths outside the project root
-  --preserve-yaml-types                Preserve plain YAML scalar text in metadata
-  --resolve-citations=MODE             Resolve DOI/arXiv/PMID/ISBN keys (off|lockfile|update)
-  --citations-lockfile=PATH            Path to the citation resolution lockfile
-  --diagram-cache=DIR                  Cache folder for rendered x_diagrams SVGs
-  --cache-dir=DIR                      Persistent incremental build cache directory
-  --no-cache                           Disable the persistent incremental build cache
-  --optimize-assets                    Deduplicate and downscale images during batch builds
-  --max-image-width=PX                 Max pixel width for --optimize-assets (default: 1600)
-  -c PATH, --css=PATH                  Stylesheet for HTML and embedded PDF output (repeatable)
-  -V pdf-css=PATH|CSS                  CSS stylesheet path or inline CSS rules for embedded PDF
-  --pdf-preset=PRESET                  Embedded PDF layout (article|report|book|letter|resume|slides)
-  --pdf-standard=STANDARD              PDF standard (none|a-2b|a-2u|ua-1; also pdfa-2b|pdfa-2u|pdfua-1)
-  --pdf-fallback=MODE                  External PDF fallback behavior (off|fragment|document)
-  --pdf-prepend=FILE                   Prepend PDF pages before output (repeatable)
-  --pdf-append=FILE                    Append PDF pages after output (repeatable)
-  --pdf-watermark=TEXT                 Stamp a diagonal watermark across PDF pages
-  --pdf-bates=SPEC                     Stamp sequential Bates numbers on PDF pages
-  --pdf-check[=STANDARD]               Check PDF/A-2u and PDF/UA-1 compliance (pdfa-2u|pdfa-2b|pdfua-1|a-2u|a-2b|ua-1|all)
-  --docx-live-fields                   Emit live Word REF/SEQ and Zotero citation fields
-  --math-svg                           Render TeX math to inline SVG in HTML output (or --math-method=svg)
-  --offline                            Disable outbound HTTP/HTTPS network access
-
-Pandoc options:
-";
-
 /// Returns the concise `weavon --help` front door (~44 lines).
 pub(crate) fn native_help() -> String {
-    let mut text = String::from(NATIVE_HELP_START);
+    let mut text = String::from(crate::cold_text::local(
+        crate::cold_text::LOCAL_NATIVE_HELP_START,
+    ));
     push_grouped_commands(&mut text);
-    text.push_str(NATIVE_HELP_FOOTER);
+    text.push_str(crate::cold_text::local(
+        crate::cold_text::LOCAL_NATIVE_HELP_FOOTER,
+    ));
     text
 }
 
 /// Returns `weavon --help-all`: quick start, grouped commands, all native
 /// options with descriptions, and the full Pandoc option table.
 pub(crate) fn native_help_all() -> String {
-    let mut text = String::from(NATIVE_HELP_START);
+    let mut text = String::from(crate::cold_text::local(
+        crate::cold_text::LOCAL_NATIVE_HELP_START,
+    ));
     push_grouped_commands(&mut text);
-    text.push_str(NATIVE_OPTIONS_HELP);
+    text.push_str(crate::cold_text::local(
+        crate::cold_text::LOCAL_NATIVE_OPTIONS_HELP,
+    ));
     let pandoc = crate::opts::help_text();
     text.push_str(pandoc.split_once('\n').map_or("", |(_, options)| options));
     text

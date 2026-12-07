@@ -59,7 +59,15 @@ fn write_error(path: &str, operation: &str, error: &std::io::Error) -> Error {
     if error.kind() == std::io::ErrorKind::IsADirectory
         || (cfg!(windows) && Path::new(path).is_dir())
     {
-        Error::Io(format!("{path}: {operation}: inappropriate type (Is a directory)").into())
+        Error::Io(
+            weavon_data::concat4(
+                path,
+                ": ",
+                operation,
+                ": inappropriate type (Is a directory)",
+            )
+            .into(),
+        )
     } else {
         io_error(path, operation, error)
     }
@@ -595,11 +603,15 @@ fn is_binary_format(name: &str) -> bool {
     )
 }
 
+#[cold]
+#[inline(never)]
 fn terminal_output_error(format: &str) -> Error {
     Error::App(
-        format!(
-            "Cannot write {format} output to terminal.\n\
-         Specify an output file using the -o option, or use '-o -' to force output to stdout."
+        weavon_data::concat3(
+            "Cannot write ",
+            format,
+            " output to terminal.\n\
+         Specify an output file using the -o option, or use '-o -' to force output to stdout.",
         )
         .into(),
     )
@@ -861,6 +873,8 @@ pub(crate) fn run_with(
 
 /// Makes the loss report of a conversion: the events of the reader and the
 /// document tree, then the events of the log and the diagnostics.
+#[cold]
+#[inline(never)]
 fn loss_report_of(loss: LossCapture, context: &Context) -> weavon::audit::LossReport {
     let LossCapture {
         source,
@@ -878,6 +892,8 @@ fn loss_report_of(loss: LossCapture, context: &Context) -> weavon::audit::LossRe
 
 /// Returns an error when the file of `--loss-report-file` is an input file
 /// or the output file, because the report would overwrite that file.
+#[cold]
+#[inline(never)]
 fn check_loss_report_file(report: &str, settings: &Settings, inputs: &[String]) -> Result<()> {
     let inputs = inputs
         .iter()
@@ -891,8 +907,12 @@ fn check_loss_report_file(report: &str, settings: &Settings, inputs: &[String]) 
     for (role, path) in inputs.chain(output) {
         if same_file(Path::new(report), Path::new(path)) {
             return Err(Error::Option(
-                format!(
-                    "--loss-report-file {report} is {role} file, so the report would overwrite it. Give the report another file name."
+                weavon_data::concat5(
+                    "--loss-report-file ",
+                    report,
+                    " is ",
+                    role,
+                    " file, so the report would overwrite it. Give the report another file name.",
                 )
                 .into(),
             ));
@@ -931,6 +951,8 @@ fn real_path(path: &Path) -> std::path::PathBuf {
 
 /// Writes the loss report to the file of `--loss-report-file`, else to
 /// standard error.
+#[cold]
+#[inline(never)]
 fn emit_loss_report(
     report: &weavon::audit::LossReport,
     format: weavon::DiagnosticFormat,
@@ -1066,12 +1088,15 @@ fn is_zip_path(path: &str) -> bool {
 /// Writes the files of the `chunkedhtml` archive `zip` into the new folder
 /// `dir`, as Pandoc does. An existing `dir` is an error, so no file is
 /// replaced. An entry with an absolute path or a `..` part is an error.
+#[cold]
+#[inline(never)]
 fn write_chunked_html_dir(dir: &str, zip: &[u8]) -> Result<()> {
     use weavon_archive::zip::{Archive, ArchiveLimits};
     create_parent_dirs(dir)?;
     std::fs::create_dir(dir).map_err(|error| io_error(dir, "createDirectory", &error))?;
-    let archive_error =
-        |error: weavon_archive::zip::ArchiveError| Error::Io(format!("{dir}: {error}").into());
+    let archive_error = |error: weavon_archive::zip::ArchiveError| {
+        Error::Io(weavon_data::concat3(dir, ": ", &error.to_string()).into())
+    };
     let mut archive = Archive::open(zip, ArchiveLimits::default()).map_err(archive_error)?;
     let names: Vec<String> = archive
         .entry_names()
@@ -1088,7 +1113,8 @@ fn write_chunked_html_dir(dir: &str, zip: &[u8]) -> Result<()> {
             && name.split('/').all(|part| !matches!(part, "" | "." | ".."));
         if !safe {
             return Err(Error::Io(
-                format!("{dir}: unsafe path in the chunkedhtml archive: {name}").into(),
+                weavon_data::concat3(dir, ": unsafe path in the chunkedhtml archive: ", &name)
+                    .into(),
             ));
         }
         let path = Path::new(dir).join(&name);
@@ -1644,31 +1670,7 @@ fn convert_with_cache(
         && inputs[0] != "-"
         && inputs[0].to_ascii_lowercase().ends_with(".pdf")
     {
-        let limit = usize::try_from(context.limits.max_input_size)
-            .unwrap_or(weavon_pdf::MAX_ASSEMBLY_BYTES)
-            .min(weavon_pdf::MAX_ASSEMBLY_BYTES);
-        let bytes = resources::read_pdf_file(&inputs[0], limit, "--pdf-check")?;
-        let report = standard.check(&bytes);
-        let report_text = if settings.native.diagnostics == Some(weavon::DiagnosticFormat::Json) {
-            report.format_json()
-        } else {
-            report.format_human()
-        };
-        if !report.passed {
-            for check in report.checks.iter().filter(|c| !c.passed) {
-                context.emit_diagnostic(weavon::Diagnostic::error(
-                    format!(
-                        "E_PDF_CHECK_{}",
-                        check.id.replace('.', "_").to_ascii_uppercase()
-                    ),
-                    format!("{}: {}", check.id, check.message),
-                ));
-            }
-            return Err(Error::Pdf(
-                format!("PDF compliance check ({}) failed.", report.standard_label).into(),
-            ));
-        }
-        return Ok(Converted::Bytes(report_text.into_bytes()));
+        return run_standalone_pdf_check(&inputs[0], standard, settings, context);
     }
     if mode.is_native() && settings.native.pdf_check.is_some() && !pdf_output {
         return Err(Error::Option(
@@ -1749,9 +1751,11 @@ fn convert_with_cache(
         if let Some(writer) = settings.to.as_deref().filter(|to| *to != "pdf") {
             let base = format_spec(writer)?.name;
             return Err(Error::App(
-                format!(
-                    "pdf-engine {} is not compatible with output format {base}",
-                    weavon_pdf::EMBEDDED_ENGINE
+                weavon_data::concat4(
+                    "pdf-engine ",
+                    weavon_pdf::EMBEDDED_ENGINE,
+                    " is not compatible with output format ",
+                    &base,
                 )
                 .into(),
             ));
@@ -1846,9 +1850,10 @@ fn convert_with_cache(
             {
                 text.text = text.text.replacen(
                     "<meta name=\"generator\" content=\"pandoc $pandoc-version$\" />",
-                    &format!(
-                        "<meta name=\"generator\" content=\"weavon {}\" />",
-                        weavon::WEAVON_VERSION
+                    &weavon_data::concat3(
+                        "<meta name=\"generator\" content=\"weavon ",
+                        weavon::WEAVON_VERSION,
+                        "\" />",
                     ),
                     1,
                 );
@@ -2488,6 +2493,8 @@ fn read_cached_document(
     Ok(parsed)
 }
 
+#[cold]
+#[inline(never)]
 fn apply_embedded_pdf_css(
     settings: &Settings,
     writer_options: &mut WriterOptions,
@@ -2506,7 +2513,11 @@ fn apply_embedded_pdf_css(
         if is_http_url(trimmed) || trimmed.contains("://") {
             context.emit_diagnostic(weavon::Diagnostic::warning(
                 "W_PDF_CSS_UNAVAILABLE",
-                format!("The embedded PDF engine cannot read remote style sheet {trimmed}."),
+                weavon_data::concat3(
+                    "The embedded PDF engine cannot read remote style sheet ",
+                    trimmed,
+                    ".",
+                ),
             ));
             continue;
         }
@@ -2551,8 +2562,10 @@ fn apply_embedded_pdf_css(
                     Err(_) => {
                         context.emit_diagnostic(weavon::Diagnostic::warning(
                             "W_PDF_CSS_UNAVAILABLE",
-                            format!(
-                                "The embedded PDF engine cannot read the style sheet {trimmed}."
+                            weavon_data::concat3(
+                                "The embedded PDF engine cannot read the style sheet ",
+                                trimmed,
+                                ".",
                             ),
                         ));
                     }
@@ -2680,6 +2693,51 @@ fn effective_pdf_check_standard(
     }
 }
 
+#[cold]
+#[inline(never)]
+fn emit_pdf_check_failure(
+    report: &crate::native::CliComplianceReport,
+    context: &mut Context,
+) -> Error {
+    for check in report.checks.iter().filter(|c| !c.passed) {
+        let code = weavon_data::concat2(
+            "E_PDF_CHECK_",
+            &check.id.replace('.', "_").to_ascii_uppercase(),
+        );
+        let msg = weavon_data::concat3(&check.id, ": ", &check.message);
+        context.emit_diagnostic(weavon::Diagnostic::error(code, msg));
+    }
+    Error::Pdf(
+        weavon_data::concat3("PDF compliance check (", report.standard_label, ") failed.").into(),
+    )
+}
+
+#[cold]
+#[inline(never)]
+fn run_standalone_pdf_check(
+    input: &str,
+    standard: crate::native::PdfCheckTarget,
+    settings: &Settings,
+    context: &mut Context,
+) -> Result<Converted> {
+    let limit = usize::try_from(context.limits.max_input_size)
+        .unwrap_or(weavon_pdf::MAX_ASSEMBLY_BYTES)
+        .min(weavon_pdf::MAX_ASSEMBLY_BYTES);
+    let bytes = resources::read_pdf_file(input, limit, "--pdf-check")?;
+    let report = standard.check(&bytes);
+    let report_text = if settings.native.diagnostics == Some(weavon::DiagnosticFormat::Json) {
+        report.format_json()
+    } else {
+        report.format_human()
+    };
+    if !report.passed {
+        return Err(emit_pdf_check_failure(&report, context));
+    }
+    Ok(Converted::Bytes(report_text.into_bytes()))
+}
+
+#[cold]
+#[inline(never)]
 fn run_pdf_compliance_gate(
     pdf_bytes: &[u8],
     standard: crate::native::PdfCheckTarget,
@@ -2688,18 +2746,7 @@ fn run_pdf_compliance_gate(
 ) -> Result<()> {
     let report = standard.check(pdf_bytes);
     if !report.passed {
-        for check in report.checks.iter().filter(|c| !c.passed) {
-            context.emit_diagnostic(weavon::Diagnostic::error(
-                format!(
-                    "E_PDF_CHECK_{}",
-                    check.id.replace('.', "_").to_ascii_uppercase()
-                ),
-                format!("{}: {}", check.id, check.message),
-            ));
-        }
-        return Err(Error::Pdf(
-            format!("PDF compliance check ({}) failed.", report.standard_label).into(),
-        ));
+        return Err(emit_pdf_check_failure(&report, context));
     }
     let machine_diagnostics = matches!(
         settings.native.diagnostics,

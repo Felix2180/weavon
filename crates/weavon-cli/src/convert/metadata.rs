@@ -197,6 +197,8 @@ pub(super) fn stays_in_metadata_directory(path: &str) -> bool {
 }
 
 /// Reads the metadata files. A later file replaces a key of an earlier file.
+#[cold]
+#[inline(never)]
 pub(super) fn read_metadata_files(
     settings: &Settings,
     data_dir: &str,
@@ -465,6 +467,8 @@ fn read_translation_file(path: &str, context: &mut Context) -> Option<BTreeMap<T
 /// and the Markdown reader of this program. Pandoc reads the style, the
 /// locales, the bibliographies and the abbreviations also with `--sandbox`,
 /// so the filter uses the host of the program for its duration.
+#[cold]
+#[inline(never)]
 pub(super) fn run_citeproc(
     doc: &mut Pandoc,
     settings: &Settings,

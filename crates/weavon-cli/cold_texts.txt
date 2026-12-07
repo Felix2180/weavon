@@ -1,0 +1,392 @@
+Usage: weavon build [INPUTS...] [--output-dir DIR] [OPTIONS]
+       weavon build [--target all|pdf,epub,docx,html] [--output-dir DIR] [OPTIONS]
+
+Converts files, folders and glob patterns (*, ?, **) in parallel, or builds a
+multi-target book/project from weavon.yaml (`chapters` and `targets`). The
+output folder mirrors the input tree for file batches, or receives each target
+output (PDF, EPUB, DOCX, HTML + search.json) for multi-target projects.
+
+Options:
+      --output-dir DIR     The output folder (default: output-dir in weavon.yaml or dist).
+      --target TARGETS     Targets to build for a weavon.yaml project (all or comma list).
+      --config PATH        Use a specific weavon.yaml project file.
+      --trust-config       Trust paths, styles, templates and filters of weavon.yaml.
+  -f, --from FORMAT        The input format. The default comes from each
+                           file extension.
+  -t, --to FORMAT          The output format. The default is html.
+  -j, --jobs N             The number of threads. The default is the number
+                           of processors, up to 8.
+      --keep-going         Convert the other files after a failure.
+      --emit-llms-txt      Write llms.txt and llms-full.txt in DIR.
+      --optimize-assets    Deduplicate and optimize images into DIR/assets/.
+      --max-image-width N  Max width in pixels for image downscaling (default: 1600).
+      --profile NAME       Use a profile of weavon.yaml.
+      --clean-output       Remove previously planned output files before building.
+      --clean-markup       Clean markup for LLM and retrieval output (batch mode).
+      --clean              Legacy alias: --clean-output in book mode, --clean-markup in batch mode.
+      --main-content       Keep only the main article of HTML input.
+      --base-url URL       Resolve relative links and images against URL.
+      --cache-dir DIR      Persistent build cache folder (default: .weavon-cache).
+      --no-cache           Disable reading and writing the persistent build cache.
+  -s, --standalone         Write complete documents.
+      --verbose            Print cache hit/miss statistics and build details.
+  -h, --help               Show this text.
+Usage: weavon merge TEMPLATE --data DATA_FILE --output-dir DIR [OPTIONS]
+
+Generates one output document per row of DATA_FILE (CSV, TSV, JSON, YAML or
+XLSX) by rendering Mustache-style placeholders ({{field}}, {{customer.name}},
+{{#if ...}}...{{else}}...{{/if}}, {{#unless ...}}...{{/unless}},
+{{#each items}}...{{/each}}) in TEMPLATE and converting each row in parallel.
+
+Options:
+  -d, --data FILE          Dataset file (.csv, .tsv, .json, .yaml, .yml, .xlsx).
+      --data-format FMT    Override data format (csv, tsv, json, yaml, xlsx).
+      --sheet NAME         XLSX worksheet name or 1-based sheet index.
+      --range A1:Z99       XLSX cell range (for example A1:D50).
+      --output-dir DIR     Directory to write generated files into.
+      --filename PATTERN   Output filename template (default: row-{{@index}}.EXT).
+  -f, --from FORMAT        Input format of TEMPLATE (default: extension or sniff).
+  -t, --to FORMAT          Output format (default: inferred from filename or html).
+      --pdf-engine ENGINE  PDF engine for .pdf output (default: embedded).
+      --pdf-preset PRESET  Embedded PDF preset (article|report|book|letter|resume|slides).
+      --pdf-standard STD   Embedded PDF standard (none|a-2b|a-2u|ua-1).
+      --template PATH      Custom Pandoc/Weavon output layout template.
+      --css PATH           Stylesheet for HTML or embedded PDF output.
+  -s, --standalone         Write complete standalone documents.
+      --strict             Fail when a {{placeholder}} field is undefined.
+  -j, --jobs N             Worker threads (default: CPUs up to 8).
+      --keep-going         Continue rendering remaining rows after a row error.
+      --dry-run            Validate data, template and paths without writing files.
+      --sandbox            Disable external processes, network and filesystem reads.
+      --json               Write a machine-readable JSON summary to standard output.
+  -h, --help               Show this text.
+Usage: weavon diff OLD NEW [OPTIONS]
+
+Compares two documents block by block and word by word. The inputs can
+have any input format.
+
+Options:
+  -f, --from FORMAT       The input format of both documents.
+      --from-old FORMAT   The input format of OLD.
+      --from-new FORMAT   The input format of NEW.
+  -t, --to FORMAT         criticmarkup, html, markdown, docx, json or pdf.
+                          The default comes from the extension of -o, else
+                          criticmarkup. The built-in engine writes the PDF.
+      --author NAME       The author of each change.
+      --date ISO          The date of each change.
+      --no-word-level     Compare whole blocks only.
+      --stats             Write the counts of the changes to standard error.
+      --exit-code         Exit with status 1 when documents differ, 0 when identical.
+  -s, --standalone        Write a complete HTML page.
+  -o, --output FILE       Write to FILE instead of standard output.
+  -h, --help              Show this text.
+Weavon converts documents between formats and speaks Pandoc 3.14.
+
+Usage:
+  weavon [OPTIONS] [FILES]
+  weavon COMMAND [ARGS]
+  weavon help [COMMAND]
+
+Quick start:
+  weavon notes.md -o notes.html                  Convert Markdown to HTML
+  weavon notes.md -o notes.pdf                   Make a PDF (style with --css or -V pdf-css=...)
+  weavon build docs --output-dir site            Convert a folder or book in parallel
+  weavon diff old.docx new.docx -o redline.docx  Semantic diff with tracked changes
+  weavon setup --as-pandoc                       Use Weavon as a drop-in pandoc 3.14
+
+Commands:
+Pandoc drop-in mode: invoke as 'pandoc' or pass '--compat=pandoc'.
+Run 'weavon --help-all' for all native and Pandoc conversion options,
+or 'weavon help COMMAND' (or 'weavon COMMAND --help') for command help.
+Native options:
+  --compat=native|pandoc|pandoc-3.14   Select native or Pandoc 3.14 mode (pandoc-3.13 alias)
+  --help-all                           Show all native and Pandoc options
+  --diagnostics=human|json|sarif       Format diagnostics as text, JSON, or SARIF
+  --filter-api=1.22|1.23               Pandoc JSON filter API version (default 1.23)
+  --loss-report[=human|json|sarif]     Report content dropped or degraded by conversion
+  --loss-report-file=PATH              Write the loss report to PATH
+  --clean, --clean-markup              Clean markup for LLM and retrieval output
+  --main-content                       Extract only the main article from HTML input
+  --base-url=URL                       Resolve relative links and images against URL
+  --profile=NAME                       Apply a profile from weavon.yaml
+  --config=PATH                        Use a specific weavon.yaml project file
+  --trust-config                       Trust paths, styles, templates, and filters in weavon.yaml
+  --print-config                       Show resolved settings and where each came from
+  --no-config                          Ignore weavon.yaml project files
+  --output-dir=DIR                     Convert multiple inputs in parallel into DIR
+  -j N, --jobs=N                       Worker thread count for batch conversion
+  --keep-going                         Continue converting other files after an error
+  --emit-llms-txt                      Write llms.txt and llms-full.txt in --output-dir
+  --include-root=DIR                   Confine x_include paths to DIR
+  --allow-include-outside              Allow x_include paths outside the project root
+  --preserve-yaml-types                Preserve plain YAML scalar text in metadata
+  --resolve-citations=MODE             Resolve DOI/arXiv/PMID/ISBN keys (off|lockfile|update)
+  --citations-lockfile=PATH            Path to the citation resolution lockfile
+  --diagram-cache=DIR                  Cache folder for rendered x_diagrams SVGs
+  --cache-dir=DIR                      Persistent incremental build cache directory
+  --no-cache                           Disable the persistent incremental build cache
+  --optimize-assets                    Deduplicate and downscale images during batch builds
+  --max-image-width=PX                 Max pixel width for --optimize-assets (default: 1600)
+  -c PATH, --css=PATH                  Stylesheet for HTML and embedded PDF output (repeatable)
+  -V pdf-css=PATH|CSS                  CSS stylesheet path or inline CSS rules for embedded PDF
+  --pdf-preset=PRESET                  Embedded PDF layout (article|report|book|letter|resume|slides)
+  --pdf-standard=STANDARD              PDF standard (none|a-2b|a-2u|ua-1; also pdfa-2b|pdfa-2u|pdfua-1)
+  --pdf-fallback=MODE                  External PDF fallback behavior (off|fragment|document)
+  --pdf-prepend=FILE                   Prepend PDF pages before output (repeatable)
+  --pdf-append=FILE                    Append PDF pages after output (repeatable)
+  --pdf-watermark=TEXT                 Stamp a diagonal watermark across PDF pages
+  --pdf-bates=SPEC                     Stamp sequential Bates numbers on PDF pages
+  --pdf-check[=STANDARD]               Check PDF/A-2u and PDF/UA-1 compliance (pdfa-2u|pdfa-2b|pdfua-1|a-2u|a-2b|ua-1|all)
+  --docx-live-fields                   Emit live Word REF/SEQ and Zotero citation fields
+  --math-svg                           Render TeX math to inline SVG in HTML output (or --math-method=svg)
+  --offline                            Disable outbound HTTP/HTTPS network access
+
+Pandoc options:
+:root{color-scheme:light dark;--bg:#ffffff;--fg:#1f2937;--muted:#6b7280;--border:#e5e7eb;--code-bg:#f8fafc;--accent:#2563eb}@media(prefers-color-scheme:dark){:root{--bg:#0f172a;--fg:#e2e8f0;--muted:#94a3b8;--border:#1e293b;--code-bg:#1e293b;--accent:#60a5fa}}*{box-sizing:border-box}body{margin:0 auto;max-width:74ch;padding:2rem 1.5rem 4rem;background:var(--bg);color:var(--fg);font:16px/1.68 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;text-rendering:optimizeLegibility}h1,h2,h3,h4,h5,h6{line-height:1.25;margin:1.6em 0 .6em;font-weight:650}h1{font-size:2rem;margin-top:0;padding-bottom:.35rem;border-bottom:1px solid var(--border)}h2{font-size:1.45rem}h3{font-size:1.2rem}p,ul,ol,blockquote,pre,table,figure{margin:0 0 1rem}a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}img,svg{max-width:100%;height:auto}code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.9em;background:var(--code-bg);padding:.12em .35em;border-radius:4px}pre{background:var(--code-bg);border:1px solid var(--border);border-radius:6px;padding:.9rem 1rem;overflow-x:auto}pre code{background:transparent;padding:0}blockquote{border-left:4px solid var(--border);padding:.1rem 0 .1rem 1rem;color:var(--muted)}table{border-collapse:collapse;width:100%;font-size:.94rem}th,td{border:1px solid var(--border);padding:.45rem .65rem;text-align:left}th{background:var(--code-bg);font-weight:600}hr{border:0;border-top:1px solid var(--border);margin:1.75rem 0}<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Weavon preview</title><style>html,body{margin:0;height:100%;background:#f8fafc;color:#1e293b;font:12px/1.4 system-ui,-apple-system,sans-serif}#wv-toolbar{height:32px;padding:0 12px;display:flex;align-items:center;gap:10px;background:#f8fafc;border-bottom:1px solid #e2e8f0;color:#475569;box-sizing:border-box}#wv-sync-toggle{border:1px solid #cbd5e1;background:#fff;color:#334155;border-radius:4px;padding:2px 8px;font:inherit;cursor:pointer}#wv-sync-toggle:hover{background:#f1f5f9}iframe{display:block;border:0;width:100%;height:__HEIGHT__;background:#fff}</style></head><body>__TOOLBAR____FRAME__<script>const F='__FMT__';__SCRIPT__</script></body></html>(()=>{const f=document.getElementById('preview-frame'),u=F=='pdf'?'/document.pdf':'/content',tb=document.getElementById('wv-sync-toggle'),st=document.getElementById('wv-line-status');let syncOn=true,suppressUntil=0,scrollTimer=null,lastSent='',lastVersion=-1;if(tb)tb.addEventListener('click',()=>{syncOn=!syncOn;tb.textContent=syncOn?'Sync: ON':'Sync: OFF';tb.setAttribute('aria-pressed',String(syncOn))});const setLine=l=>{if(st)st.textContent='Line '+l};const sendCursor=(line,endLine,jump)=>{if(!syncOn&&!jump)return;if(!jump&&Date.now()<suppressUntil)return;const key=line+':'+endLine+':'+(jump?1:0);if(!jump&&key===lastSent)return;lastSent=key;setLine(line);fetch('/cursor',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({line:line,endLine:endLine,source:'preview',jump:Boolean(jump)})}).catch(()=>{})};const scrollToLine=line=>{if(!syncOn||!line)return;suppressUntil=Date.now()+400;setLine(line);try{const doc=f.contentDocument,win=f.contentWindow;if(doc&&win){const els=Array.from(doc.querySelectorAll('[data-source-line]'));let best=null;for(const el of els){const s=parseInt(el.getAttribute('data-source-line'),10),e=parseInt(el.getAttribute('data-source-line-end')||s,10);if(s<=line&&line<=e){best={el,s,e};break}if(s<=line)best={el,s,e}}if(best){const span=Math.max(1,best.e-best.s),ratio=Math.max(0,Math.min(1,(line-best.s)/span)),rect=best.el.getBoundingClientRect(),top=rect.top+win.scrollY+ratio*rect.height;win.scrollTo({top:Math.max(0,top),behavior:'smooth'});return}}}catch(_){}fetch('/sourcemap').then(r=>r.ok?r.json():null).then(sm=>{if(!sm||!sm.blocks)return;let m=null;for(const b of sm.blocks){if(b.startLine<=line&&line<=b.endLine){m=b;break}if(b.startLine<=line)m=b}if(m&&m.id&&!m.id.startsWith('wv-block-'))setLine(line+' (#'+m.id+')')}).catch(()=>{})};const bindFrame=()=>{if(F==='pdf')return;try{const doc=f.contentDocument,win=f.contentWindow;if(!doc||!win)return;const els=Array.from(doc.querySelectorAll('[data-source-line]'));if(!els.length)return;const visible=new Set();const reportVisible=()=>{if(Date.now()<suppressUntil)return;let minL=Infinity,maxL=0;const pool=visible.size?Array.from(visible):els;for(const el of pool){const r=el.getBoundingClientRect();if(r.bottom>0&&r.top<win.innerHeight){const s=parseInt(el.getAttribute('data-source-line'),10),e=parseInt(el.getAttribute('data-source-line-end')||s,10);if(s<minL)minL=s;if(e>maxL)maxL=e}}if(minL!==Infinity)sendCursor(minL,Math.max(minL,maxL),false)};if(typeof IntersectionObserver!=='undefined'){const io=new IntersectionObserver(entries=>{for(const en of entries){if(en.isIntersecting)visible.add(en.target);else visible.delete(en.target)}reportVisible()},{root:null,threshold:0.05});for(const el of els)io.observe(el)}win.addEventListener('scroll',()=>{if(Date.now()<suppressUntil)return;if(scrollTimer)clearTimeout(scrollTimer);scrollTimer=setTimeout(reportVisible,80)},{passive:true});doc.addEventListener('click',e=>{if(!e.altKey&&!e.metaKey)return;const t=e.target&&e.target.closest?e.target.closest('[data-source-line]'):null;if(!t)return;e.preventDefault();const s=parseInt(t.getAttribute('data-source-line'),10),end=parseInt(t.getAttribute('data-source-line-end')||s,10);if(s>=1)sendCursor(s,Math.max(s,end),true)})}catch(_){}};f.addEventListener('load',bindFrame);const handleMsg=d=>{if(d.type==='reload'){if(typeof d.version==='number'&&d.version===lastVersion)return;if(typeof d.version==='number')lastVersion=d.version;f.src=u+'?v='+d.version}else if(d.type==='scroll')scrollToLine(d.line)};let sseStarted=false;const startSse=()=>{if(sseStarted||typeof EventSource==='undefined')return;sseStarted=true;const es=new EventSource('/events');es.addEventListener('reload',e=>{try{handleMsg(JSON.parse(e.data))}catch(_){}});es.addEventListener('scroll',e=>{try{handleMsg(JSON.parse(e.data))}catch(_){}})};const startWs=()=>{if(typeof WebSocket==='undefined'){startSse();return}let opened=false;const ws=new WebSocket('ws://'+location.host+'/ws');ws.onopen=()=>{opened=true};ws.onmessage=e=>{try{handleMsg(JSON.parse(e.data))}catch(_){}};ws.onerror=()=>{if(!opened){ws.close();startSse()}};ws.onclose=()=>{if(opened)setTimeout(startWs,500);else startSse()}};startWs()})();# Weavon project settings.
+#
+# Weavon reads this file when it converts a file in this folder or in a
+# subfolder. An option on the command line wins over a value here.
+# Run weavon --print-config to see each setting and where it comes from.
+
+metadata:
+  lang: en
+
+# Pick a profile with --profile NAME.
+profiles:
+  # A complete web page.
+  #   weavon notes.md --profile web -o notes.html
+  web:
+    to: html
+    standalone: true
+
+  # A PDF from the built-in engine, so TeX is not necessary.
+  #   weavon notes.md --profile pdf -o notes.pdf
+  pdf:
+    to: pdf
+    pdf-engine: embedded
+
+  # Clean Markdown for language models and retrieval.
+  #   weavon page.html --profile llm -o page.md
+  llm:
+    to: llm-markdown
+    standalone: false
+    clean: true
+weavon.yamltitle: "Deterministic Single-Binary Document Pipelines"
+author: ["A. Researcher", "B. Engineer"]
+from: markdown+x_crossref
+chapters: [paper.md]
+bibliography: refs.bib
+citeproc: true
+number-sections: true
+targets:
+  pdf:
+    preset: article
+    standard: "a-2u,ua-1"
+  html: {}
+paper.md---
+abstract: |
+  We describe a deterministic document pipeline that compiles Markdown,
+  math, cross-references and citations into archival PDF and HTML.
+---
+
+# Introduction {#sec:intro}
+
+Reproducible publishing benefits from compact, self-contained toolchains
+[@vance2021]. As detailed in @sec:method, throughput scales linearly with
+document size.
+
+# Methodology {#sec:method}
+
+Let $n$ denote input blocks and $t$ denote render time. The effective rate
+satisfies @eq:rate:
+
+$$R = \frac{n}{t} \times 10^3$$ {#eq:rate}
+
+Prior studies confirm that single-binary pipelines reduce setup drift
+[@lee2025].
+
+# References {.unnumbered}
+
+::: {#refs}
+:::
+refs.bib@book{vance2021,
+  author = {Vance, Clara},
+  title = {Structured Document Compilers},
+  publisher = {Harbor Technical Press},
+  year = {2021}
+}
+
+@article{lee2025,
+  author = {Lee, Morgan},
+  title = {Reproducible Single-Binary Publishing},
+  journal = {Journal of Document Engineering},
+  year = {2025},
+  volume = {12},
+  pages = {1--14}
+}
+weavon.yamltitle: "Jordan Taylor"
+from: markdown
+chapters: [resume.md]
+targets:
+  pdf:
+    preset: resume
+  html: {}
+resume.mdSan Francisco, CA | jordan@example.com | github.com/jtaylor
+
+## Summary
+
+Systems engineer focused on fast Rust compilers, document tooling and
+reliable developer infrastructure.
+
+## Experience
+
+**Senior Systems Engineer — Northwind Labs** *(2023–Present)*
+
+- Designed a zero-dependency PDF layout engine cutting build times by 8x.
+- Led multi-target publishing pipelines producing PDF, EPUB and HTML.
+
+**Software Engineer — Harbor Data** *(2020–2023)*
+
+- Built incremental static documentation builds for 400+ engineering docs.
+- Reduced CI artifact sizes by 45% through size-focused profiling.
+
+## Education
+
+**B.S. Computer Science** — State University *(2016–2020)*
+
+## Skills
+
+Rust, TypeScript, WebAssembly, PDF/UA, Typography, Distributed Systems
+weavon.yamltitle: "Field Guide to Modern Documentation"
+author: ["Ada Writer", "Sam Editor"]
+from: markdown+x_include+x_crossref+x_diagrams
+chapters:
+  - ch01.md
+  - ch02.md
+targets: [pdf, epub, docx, html]
+search: true
+number-sections: true
+ch01.md# Foundations {#sec:foundations}
+
+Modern technical books compile once from plain source into print and web
+formats. See @sec:metrics for benchmark methodology and @tbl:metrics for
+live build measurements.
+
+```mermaid
+flowchart LR
+  Source[Markdown + Data] --> Build[Weavon Build]
+  Build --> Outputs[PDF + EPUB + DOCX + HTML]
+```
+
+Cross-chapter references stay synchronized across every generated target.
+ch02.md# Benchmarks and Metrics {#sec:metrics}
+
+Building on @sec:foundations, this chapter pulls live tabular data directly
+from CSV so figures never drift from source measurements.
+
+::: {#tbl:metrics .include file="data/metrics.csv" caption="Multi-target build timings"}
+:::
+
+All targets listed in @tbl:metrics are produced in a single parallel pass.
+data/metrics.csvTarget,Format,BuildMs,Status
+Print,PDF 1.7,18,Ready
+Reader,EPUB 3,12,Ready
+Office,DOCX,14,Ready
+Web,HTML5,9,Ready
+weavon.yamltitle: "Quarterly Architecture Review"
+author: "Engineering Team"
+from: markdown+x_diagrams
+chapters: [slides.md]
+targets:
+  pdf:
+    preset: slides
+  html:
+    css: "div.notes { display: none; }"
+slides.md## Agenda
+
+Platform milestones, pipeline throughput and next-quarter roadmap.
+
+::: {.notes}
+Welcome everyone. Keep this intro slide to one minute.
+:::
+
+## Pipeline Overview
+
+::: {.columns}
+::: {.column width="50%"}
+- Unified AST for all readers
+- Embedded PDF with zero TeX setup
+- Parallel multi-target builds
+:::
+::: {.column width="50%"}
+```mermaid
+flowchart TD
+  In[Sources] --> AST[Unified AST]
+  AST --> Out[PDF / HTML]
+```
+:::
+:::
+
+## Scaling Model
+
+Throughput scales with worker threads $p$:
+
+$$T(p) = T_s + \frac{T_p}{p}$$
+
+::: {.notes}
+Highlight shared BatchCache reuse across worker threads.
+:::
+weavon.yamltitle: "Invoice #2026-042"
+from: markdown+x_include
+chapters: [invoice.md]
+targets:
+  pdf:
+    preset: letter
+  html: {}
+invoice.md**From:** Northwind Studio LLC, 100 Harbor Way\
+**Bill To:** Acme Publishing Corp, 42 Market St\
+**Invoice Date:** 2026-12-01 | **Due Date:** 2026-12-31
+
+## Line Items
+
+::: {.include file="items.csv" caption="Services Rendered (Tax 0%)"}
+:::
+
+Please remit payment via ACH within 30 days referencing Invoice #2026-042.
+items.csvItem,Hours,Rate,Amount
+Architecture Design,12,$150,$1800
+Rust Implementation,24,$150,$3600
+Documentation and QA,6,$125,$750
+Total Due,42,-,$6150
+weavon.yamltitle: "Annual Systems Reliability Report"
+author: "Platform Reliability Group"
+from: markdown+x_alerts+x_crossref
+chapters: [report.md]
+number-sections: true
+targets:
+  pdf:
+    preset: report
+    standard: "a-2u,ua-1"
+  html: {}
+report.md# Executive Summary {#sec:summary}
+
+Core document services maintained 99.98% availability across all regions.
+Key service level objectives appear in @tbl:slo.
+
+> [!NOTE]
+> All metrics reflect production traffic measured over the full calendar year.
+
+# Service Level Objectives {#sec:slo}
+
+| Service | Target | Observed | Status |
+| ---- | ---- | ---- | ---- |
+| Conversion API | 99.90% | 99.98% | Met |
+| Embedded PDF | 99.90% | 99.96% | Met |
+| Batch Builder | 99.50% | 99.91% | Met |
+
+: Annual SLO attainment {#tbl:slo}
+
+# Recommendations {#sec:next}
+
+1. Expand automated archival PDF/A-2u checks in continuous integration.
+2. Enable shared `BatchCache` warming for multi-target book pipelines.

@@ -15,6 +15,8 @@ use crate::settings::{Filter, Settings, VarJson, VarValue};
 /// Checks a highlighting style name or a theme file, returning the loaded
 /// theme bytes when `style` names a `.theme` file so writers reuse them
 /// without re-reading (allowing single-read sources such as `/dev/stdin`).
+#[cold]
+#[inline(never)]
 pub(super) fn load_highlight_theme(
     style: &str,
     read: impl FnOnce(&str) -> std::io::Result<Vec<u8>>,
@@ -64,6 +66,8 @@ fn read_theme(
 /// Outside `--sandbox`, also fetches referenced local images (and `data:` URIs)
 /// into `context.media` within `context.limits`, replacing missing local images
 /// with Pandoc's placeholder `Span` and warning.
+#[cold]
+#[inline(never)]
 pub(super) fn extract_media(
     dir: &str,
     doc: &mut Pandoc,
@@ -287,6 +291,8 @@ fn extension_for_mime(mime: &str) -> Option<&'static str> {
 }
 
 /// Reads the EPUB metadata before the template and input files.
+#[cold]
+#[inline(never)]
 pub(super) fn read_epub_metadata(path: &str, context: &mut Context) -> Result<String> {
     let bytes = context
         .host()
@@ -308,6 +314,8 @@ const SANDBOX_NAMED_FILES: &[SandboxNamedFiles] = &[
 ];
 
 /// Checks the named files that Pandoc reads only in sandbox mode, in read order.
+#[cold]
+#[inline(never)]
 pub(super) fn read_sandbox_named_files(settings: &Settings, context: &mut Context) -> Result<()> {
     if !settings.sandbox {
         return Ok(());
@@ -332,15 +340,18 @@ pub(super) fn read_sandbox_named_files(settings: &Settings, context: &mut Contex
 /// after the template. Pandoc does it for each output format, so a bad file
 /// is an error also when the writer does not highlight. Each file is read
 /// one time, so `/dev/stdin` and a pipe work; the writers get the bytes.
+#[cold]
+#[inline(never)]
 pub(super) fn read_syntax_definitions(
     settings: &Settings,
     context: &mut Context,
 ) -> Result<Vec<weavon::LoadedFile>> {
     if settings.syntax_definitions.len() > weavon_highlight::MAX_DEFINITION_FILES {
         return Err(Error::SyntaxMap(
-            format!(
-                "more than {} syntax definitions",
-                weavon_highlight::MAX_DEFINITION_FILES
+            weavon_data::wrap_u64(
+                "more than ",
+                weavon_highlight::MAX_DEFINITION_FILES as u64,
+                " syntax definitions",
             )
             .into(),
         ));
@@ -358,9 +369,10 @@ pub(super) fn read_syntax_definitions(
                     && remaining < weavon_highlight::MAX_DEFINITION_BYTES
                 {
                     Error::SyntaxMap(
-                        format!(
-                            "syntax definitions exceed {} bytes",
-                            weavon_highlight::MAX_TOTAL_DEFINITION_BYTES
+                        weavon_data::wrap_u64(
+                            "syntax definitions exceed ",
+                            weavon_highlight::MAX_TOTAL_DEFINITION_BYTES as u64,
+                            " bytes",
                         )
                         .into(),
                     )
@@ -416,6 +428,8 @@ pub fn print_highlight_style(
 
 /// Reads the custom abbreviations, one per line. Uses the default list if
 /// the user has no custom file.
+#[cold]
+#[inline(never)]
 pub(super) fn abbreviations(
     settings: &Settings,
     data_dir: &str,
@@ -802,7 +816,7 @@ fn read_regular_file_nofollow(path: &str, max_bytes: Option<usize>) -> std::io::
             Err(err) if err.raw_os_error() == Some(nix::errno::Errno::ELOOP as i32) => {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
-                    format!("{path}: symbolic links are not permitted"),
+                    weavon_data::concat2(path, ": symbolic links are not permitted"),
                 ));
             }
             Err(err) => return Err(err),
@@ -815,19 +829,19 @@ fn read_regular_file_nofollow(path: &str, max_bytes: Option<usize>) -> std::io::
         if lmeta.file_type().is_symlink() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
-                format!("{path}: symbolic links are not permitted"),
+                weavon_data::concat2(path, ": symbolic links are not permitted"),
             ));
         }
         if lmeta.is_dir() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::IsADirectory,
-                format!("{path}: is a directory"),
+                weavon_data::concat2(path, ": is a directory"),
             ));
         }
         if !lmeta.file_type().is_file() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
-                format!("{path}: not a regular file"),
+                weavon_data::concat2(path, ": not a regular file"),
             ));
         }
         std::fs::File::open(path)?
@@ -837,31 +851,31 @@ fn read_regular_file_nofollow(path: &str, max_bytes: Option<usize>) -> std::io::
     if meta.is_dir() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::IsADirectory,
-            format!("{path}: is a directory"),
+            weavon_data::concat2(path, ": is a directory"),
         ));
     }
     if !meta.is_file() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
-            format!("{path}: not a regular file"),
+            weavon_data::concat2(path, ": not a regular file"),
         ));
     }
     let mut bytes = Vec::new();
     match max_bytes {
         Some(max) => {
             if meta.len() > max as u64 {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::FileTooLarge,
-                    format!("{path}: file is larger than {max} bytes"),
-                ));
+                let mut msg = weavon_data::concat2(path, ": file is larger than ");
+                weavon_data::push_usize(&mut msg, max);
+                msg.push_str(" bytes");
+                return Err(std::io::Error::new(std::io::ErrorKind::FileTooLarge, msg));
             }
             let limit = u64::try_from(max).unwrap_or(u64::MAX).saturating_add(1);
             file.take(limit).read_to_end(&mut bytes)?;
             if bytes.len() > max {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::FileTooLarge,
-                    format!("{path}: file is larger than {max} bytes"),
-                ));
+                let mut msg = weavon_data::concat2(path, ": file is larger than ");
+                weavon_data::push_usize(&mut msg, max);
+                msg.push_str(" bytes");
+                return Err(std::io::Error::new(std::io::ErrorKind::FileTooLarge, msg));
             }
         }
         None => {
@@ -899,9 +913,9 @@ pub fn data_file(data_dir: &str, folder: &str, name: &str) -> String {
 /// give `r1//./inc.txt`, and `.` and `./inc.txt` give `./inc.txt`.
 fn join_resource(dir: &str, name: &str) -> String {
     let joined = if dir.is_empty() || dir.ends_with(is_separator) {
-        format!("{dir}{name}")
+        weavon_data::concat2(dir, name)
     } else {
-        format!("{dir}/{name}")
+        weavon_data::concat3(dir, "/", name)
     };
     match joined.strip_prefix("./") {
         Some(rest) => rest.trim_start_matches('/').to_owned(),
@@ -944,6 +958,8 @@ pub(super) fn find_resource(
 /// Reads an include file as Pandoc does: an absolute name directly, a
 /// relative name at the first of its resource candidates that is a regular
 /// file. Each read is reported as a loaded resource.
+#[cold]
+#[inline(never)]
 pub(super) fn read_include(
     path: &str,
     settings: &Settings,
