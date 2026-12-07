@@ -485,9 +485,11 @@ class StatusErrorMappingTest(unittest.TestCase):
             timer.join()
 
     def test_invalid_timeout_ms_rejected(self) -> None:
-        for bad in (-1, True, "5", 1.5):
-            with self.assertRaises(WeavonInvalidArgError):
+        for bad in (-1, True, "5", 1.5, 3_153_600_000_001):
+            with self.assertRaises(WeavonInvalidArgError) as ctx:
                 weavon.convert("# Hi", "html", "markdown", timeout_ms=bad)  # type: ignore[arg-type]
+            if bad == 3_153_600_000_001:
+                self.assertIn("3153600000000", str(ctx.exception))
 
     def test_chunk_preserves_unicode_line_separators(self) -> None:
         from weavon import _ffi

@@ -68,7 +68,7 @@ weavon.convert("*x*", "html", "markdown", mode=CompatMode.PANDOC_3_14)
 
 ### Time limits and cancellation
 
-Give `timeout_ms` to stop a long conversion. A conversion that passes the time limit raises `WeavonTimeoutError`. The value 0, which is the default, means no time limit.
+Give `timeout_ms` to stop a long conversion. A conversion that passes the time limit raises `WeavonTimeoutError`. The value 0, which is the default, means no time limit. The maximum supported value is `3_153_600_000_000` (100 years); larger values raise `WeavonInvalidArgError`.
 
 ```python
 from weavon import WeavonTimeoutError

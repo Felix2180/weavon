@@ -61,6 +61,10 @@ _BINARY_DIFF_FORMATS = frozenset({"docx", "pdf"})
 # The largest value of a ``size_t`` argument.
 _SIZE_MAX = 2 ** (8 * ctypes.sizeof(ctypes.c_size_t)) - 1
 
+# Maximum representable conversion timeout in milliseconds (100 years),
+# matching ``weavon-c`` (``MAX_TIMEOUT_MS``).
+_MAX_TIMEOUT_MS = 3_153_600_000_000
+
 
 _ERRORS = {
     _ERR_INVALID_ARG: WeavonInvalidArgError,
@@ -337,6 +341,19 @@ def _size(value: Any, name: str) -> int:
     return value
 
 
+def _timeout_ms(value: Any) -> int:
+    """Checks ``timeout_ms``: an ``int`` from 0 to ``_MAX_TIMEOUT_MS``."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise WeavonInvalidArgError(
+            f"timeout_ms must be int, not {type(value).__name__}.", _ERR_INVALID_ARG
+        )
+    if not 0 <= value <= _MAX_TIMEOUT_MS:
+        raise WeavonInvalidArgError(
+            f"timeout_ms must be from 0 to {_MAX_TIMEOUT_MS}, not {value}.", _ERR_INVALID_ARG
+        )
+    return value
+
+
 class WeavonClient:
     """One loaded ``libweavon_c`` library.
 
@@ -421,7 +438,7 @@ class WeavonClient:
         from_c = _c_string(from_format, "from_format")
         base_c = _c_string(base_url, "base_url")
         math_c = _c_string(math, "math")
-        timeout_val = _size(timeout_ms, "timeout_ms")
+        timeout_val = _timeout_ms(timeout_ms)
         mode_value = int(mode)
         c_token = None
         if cancel_token is not None:

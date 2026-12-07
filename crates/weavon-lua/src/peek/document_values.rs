@@ -370,11 +370,13 @@ impl Cx<'_> {
 
     /// Reads the metadata of a document: a table with string keys.
     pub(crate) fn meta(&self, value: &Value) -> Peek<Meta> {
+        let _scope = self.begin_conversion();
         retrieving("Meta", self.map(value, |item| self.meta_value(item, 1))).map(Meta)
     }
 
     /// Reads a `Pandoc` object.
     pub(crate) fn pandoc(&self, value: &Value) -> Peek<Pandoc> {
+        let _scope = self.begin_conversion();
         let read = || match self.object("Pandoc", value)? {
             Node::Pandoc(doc) => Ok(doc),
             _ => Err(mismatch("Pandoc", value)),

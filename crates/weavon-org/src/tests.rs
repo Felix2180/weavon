@@ -677,3 +677,43 @@ fn table_caption_footnote_numbers_before_table_cell_footnotes() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn footnote_ends_after_begin_end_block_followed_by_blank_line() -> Result<()> {
+    for (begin, body, end) in [
+        ("#+BEGIN_EXAMPLE", "ex", "#+END_EXAMPLE"),
+        ("#+BEGIN_SRC python", "x = 1", "#+END_SRC"),
+        ("#+BEGIN_QUOTE", "q", "#+END_QUOTE"),
+        ("#+BEGIN_CENTER", "c", "#+END_CENTER"),
+    ] {
+        let input =
+            format!("Text [fn:1]\n\n[fn:1] footnote\n\n{begin}\n{body}\n{end}\n\nafter para\n");
+        let doc = read(&input, &mut Context::pure())?;
+        assert_eq!(doc.blocks.len(), 2, "for {begin}: {:?}", doc.blocks);
+        assert!(
+            matches!(&doc.blocks[1], Block::Para(inlines) if stringify(inlines) == "after para"),
+            "after para should stay outside footnote for {begin}: {:?}",
+            doc.blocks
+        );
+        let Block::Para(first) = &doc.blocks[0] else {
+            return Err(weavon_core::Error::App("Expected first paragraph.".into()));
+        };
+        let Some(Inline::Note(note_blocks)) = first.last() else {
+            return Err(weavon_core::Error::App("Expected note inline.".into()));
+        };
+        assert_eq!(note_blocks.len(), 2, "for {begin}: {note_blocks:?}");
+    }
+
+    // Without a blank line after #+END_EXAMPLE, following text stays in the footnote.
+    let tight =
+        "Text [fn:1]\n\n[fn:1] footnote\n\n#+BEGIN_EXAMPLE\nex\n#+END_EXAMPLE\nstill note\n";
+    let doc = read(tight, &mut Context::pure())?;
+    assert_eq!(doc.blocks.len(), 1, "{:?}", doc.blocks);
+
+    // Multi-paragraph footnotes still span a single blank line and stop at two blank lines.
+    let multi = "Text [fn:1]\n\n[fn:1] p1\n\np2\n\n\nafter para\n";
+    let doc = read(multi, &mut Context::pure())?;
+    assert_eq!(doc.blocks.len(), 2, "{:?}", doc.blocks);
+    assert!(matches!(&doc.blocks[1], Block::Para(inlines) if stringify(inlines) == "after para"));
+    Ok(())
+}

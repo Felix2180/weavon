@@ -354,11 +354,12 @@ pub fn read_bytes(
     Ok(ReadDocument { document, text })
 }
 
-/// Decodes UTF-8 input. A byte order mark at the start is removed.
+/// Decodes UTF-8 input. A byte order mark at the start is removed, and
+/// `\r\n` and lone `\r` line endings are normalized to `\n`.
 fn decode(bytes: &[u8], name: &str) -> Result<String> {
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
     match std::str::from_utf8(bytes) {
-        Ok(text) => Ok(text.to_owned()),
+        Ok(text) => Ok(normalize_line_endings(text)),
         Err(error) => {
             let offset = error.valid_up_to();
             Err(Error::Utf8Decoding {
@@ -368,6 +369,25 @@ fn decode(bytes: &[u8], name: &str) -> Result<String> {
             })
         }
     }
+}
+
+fn normalize_line_endings(text: &str) -> String {
+    if !text.contains('\r') {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\r' {
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            out.push('\n');
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 #[cfg(all(test, feature = "format-office", feature = "format-markdown"))]
@@ -471,5 +491,50 @@ mod tests {
         );
         assert!(context.office_shadow.is_none());
         assert!(context.preserve_office_shadow());
+    }
+}
+
+#[cfg(all(test, feature = "format-markdown", feature = "format-html"))]
+mod crlf_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use weavon_ast::Block;
+
+    use super::*;
+
+    #[test]
+    fn convert_bytes_normalizes_crlf_and_cr_markdown_headings() {
+        let mut context = Context::pure();
+        let mut options = PipelineOptions::new(CompatMode::Native, "html");
+        options.from = Some("markdown".into());
+
+        for input in [
+            &b"# A\r\n\r\n## B\r\n"[..],
+            &b"\xEF\xBB\xBF# A\r\n\r\n## B\r\n"[..],
+            &b"# A\r\r## B\r"[..],
+        ] {
+            let result = convert_bytes(input, None, &options, &mut context).unwrap();
+            let html = String::from_utf8(result.output.into_bytes()).unwrap();
+            assert_eq!(html, "<h1 id=\"a\">A</h1>\n<h2 id=\"b\">B</h2>");
+        }
+    }
+
+    #[test]
+    fn read_bytes_normalizes_crlf_and_preserves_headings() {
+        let mut context = Context::pure();
+        let read = read_bytes(
+            b"# Title\r\n\r\n### Deep\r\n",
+            "doc.md",
+            Some("markdown"),
+            false,
+            false,
+            &mut context,
+        )
+        .unwrap();
+        assert_eq!(read.text.as_deref(), Some("# Title\n\n### Deep\n"));
+        assert!(matches!(
+            read.document.blocks.as_slice(),
+            [Block::Header(h1), Block::Header(h2)] if h1.0 == 1 && h2.0 == 3
+        ));
     }
 }

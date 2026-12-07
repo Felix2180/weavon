@@ -92,14 +92,24 @@ def suite_cli(paths: dict[str, Path | None], work_dir: Path, evidence_dir: Path)
     )
 
     ra = run_cmd([str(bin_path), "audit", str(sample), "-t", "plain"])
-    ev_audit = rec.save_text("audit.txt", ra.stdout + ra.stderr)
+    ra_never = run_cmd([str(bin_path), "audit", str(sample), "-t", "plain", "--fail-on=never"])
     combined_audit = ra.stdout + ra.stderr
-    ok = ra.returncode == 0 and "math-degraded" in combined_audit
+    combined_never = ra_never.stdout + ra_never.stderr
+    ev_audit = rec.save_text("audit.txt", combined_audit + "\n--- --fail-on=never ---\n" + combined_never)
+    ok = (
+        ra.returncode == 1
+        and "math-degraded" in combined_audit
+        and ra_never.returncode == 0
+        and "math-degraded" in combined_never
+    )
     rec.check(
         "audit-loss-report",
         ok,
-        f"exit={ra.returncode}, has_math_degraded={'math-degraded' in combined_audit}",
-        command="weavon audit sample.md -t plain",
+        (
+            f"default_exit={ra.returncode}, never_exit={ra_never.returncode}, "
+            f"has_math_degraded={'math-degraded' in combined_audit and 'math-degraded' in combined_never}"
+        ),
+        command="weavon audit sample.md -t plain && weavon audit sample.md -t plain --fail-on=never",
         evidence=[ev_audit],
     )
 

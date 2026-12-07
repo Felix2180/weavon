@@ -1819,6 +1819,8 @@ fn blocks_from<'a>(
     }
 }
 
+const FIGURE_BLOCKS_ATTR: &str = "weavon-figure-blocks";
+
 enum AltMode {
     Omit,
     Empty,
@@ -1830,6 +1832,7 @@ struct SimpleFigure<'a> {
     target: &'a Target,
     caption: &'a [Inline],
     alt: AltMode,
+    blocks_mode: Option<&'static str>,
 }
 
 /// Converts `inlines` to a plain `alt` string only when `words(&alt)` in the
@@ -1880,13 +1883,16 @@ fn simple_figure_v1_22<'a>(
     if caption.short.is_some() {
         return None;
     }
-    let cap_inlines: &'a [Inline] = match caption.long.as_slice() {
-        [] => &[],
-        [Block::Plain(inlines) | Block::Para(inlines)] if !inlines.is_empty() => inlines.as_slice(),
+    let (cap_inlines, cap_is_para): (&'a [Inline], bool) = match caption.long.as_slice() {
+        [] => (&[], false),
+        [Block::Plain(inlines)] if !inlines.is_empty() => (inlines.as_slice(), false),
+        [Block::Para(inlines)] if !inlines.is_empty() => (inlines.as_slice(), true),
         _ => return None,
     };
-    let [Block::Plain(inlines) | Block::Para(inlines)] = body else {
-        return None;
+    let (inlines, body_is_para) = match body {
+        [Block::Plain(inlines)] => (inlines, false),
+        [Block::Para(inlines)] => (inlines, true),
+        _ => return None,
     };
     let [Inline::Image(image)] = inlines.as_slice() else {
         return None;
@@ -1896,7 +1902,7 @@ fn simple_figure_v1_22<'a>(
         || img_attr
             .attributes
             .iter()
-            .any(|(k, _)| k == "alt" || k == "latex-placement")
+            .any(|(k, _)| k == "alt" || k == "latex-placement" || k == FIGURE_BLOCKS_ATTR)
     {
         return None;
     }
@@ -1908,11 +1914,18 @@ fn simple_figure_v1_22<'a>(
     } else {
         AltMode::Text(lossless_alt_text(description)?)
     };
+    let blocks_mode = match (cap_is_para, body_is_para) {
+        (false, false) => None,
+        (true, true) => Some("para,para"),
+        (true, false) => Some("para,plain"),
+        (false, true) => Some("plain,para"),
+    };
     Some(SimpleFigure {
         img_attr,
         target: &image.2,
         caption: cap_inlines,
         alt,
+        blocks_mode,
     })
 }
 
@@ -1958,16 +1971,26 @@ fn encode_figure_v1_22<'a>(
                 if !first_kv {
                     out.push(b',');
                 }
+                first_kv = false;
                 out.extend_from_slice(b"[\"alt\",\"\"]");
             }
             AltMode::Text(alt) => {
                 if !first_kv {
                     out.push(b',');
                 }
+                first_kv = false;
                 out.extend_from_slice(b"[\"alt\",");
                 write_string_bytes(out, alt);
                 out.push(b']');
             }
+        }
+        if let Some(blocks_mode) = simple.blocks_mode {
+            if !first_kv {
+                out.push(b',');
+            }
+            out.extend_from_slice(b"[\"weavon-figure-blocks\",\"");
+            out.extend_from_slice(blocks_mode.as_bytes());
+            out.extend_from_slice(b"\"]");
         }
         out.extend_from_slice(b"]],");
         stack.push(Task::Lit(b"]}]}"));

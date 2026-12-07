@@ -251,6 +251,17 @@ impl Scrubber<'_> {
     /// text for which `skip` gives `true`.
     fn hits_except(&mut self, text: &str, skip: impl Fn(usize, usize) -> bool) -> Vec<Hit> {
         let mut hits = self.plain_hits(text);
+        if let Some((normalized, starts, ends)) = normalize_obfuscated(text) {
+            for (start, end, category) in self.plain_hits(&normalized) {
+                if start < end
+                    && let (Some(&orig_start), Some(&orig_end)) =
+                        (starts.get(start), ends.get(end - 1))
+                    && !skip(orig_start, orig_end)
+                {
+                    hits.push((orig_start, orig_end, category));
+                }
+            }
+        }
         let mut decoded = text.to_owned();
         let mut origin: Vec<usize> = (0..=text.len()).collect();
         // Two rounds also decode a double-encoded value such as `%2540`.
@@ -263,7 +274,17 @@ impl Scrubber<'_> {
                 .map(|at| origin.get(at).copied().unwrap_or(0))
                 .collect();
             decoded = next;
-            let found = self.plain_hits(&decoded);
+            let mut found = self.plain_hits(&decoded);
+            if let Some((normalized, starts, ends)) = normalize_obfuscated(&decoded) {
+                for (start, end, category) in self.plain_hits(&normalized) {
+                    if start < end
+                        && let (Some(&orig_start), Some(&orig_end)) =
+                            (starts.get(start), ends.get(end - 1))
+                    {
+                        found.push((orig_start, orig_end, category));
+                    }
+                }
+            }
             hits.extend(
                 found
                     .into_iter()
@@ -1240,6 +1261,48 @@ fn percent_decoded(text: &str) -> Option<(String, Vec<usize>)> {
         }
     };
     (decoded.len() != text.len()).then_some((decoded, origin))
+}
+
+/// Maps fullwidth ASCII (`U+FF01..=U+FF5E`) to ASCII (`!`..=`~`) and strips
+/// zero-width obfuscation characters (`U+200B`, `U+200C`, `U+200D`, `U+FEFF`).
+/// Returns `None` when `text` contains none of those characters. The second
+/// and third vectors give, for each byte of the normalized string, the
+/// inclusive start and exclusive end byte offsets in `text`.
+fn normalize_obfuscated(text: &str) -> Option<(String, Vec<usize>, Vec<usize>)> {
+    let needs_norm = text.chars().any(|ch| {
+        matches!(
+            ch,
+            '\u{FF01}'..='\u{FF5E}' | '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}'
+        )
+    });
+    if !needs_norm {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut starts = Vec::with_capacity(text.len());
+    let mut ends = Vec::with_capacity(text.len());
+    for (idx, ch) in text.char_indices() {
+        let end = idx + ch.len_utf8();
+        match ch {
+            '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}' => {}
+            '\u{FF01}'..='\u{FF5E}' => {
+                if let Some(ascii) = char::from_u32(u32::from(ch) - 0xFEE0) {
+                    out.push(ascii);
+                    starts.push(idx);
+                    ends.push(end);
+                }
+            }
+            other => {
+                let before = out.len();
+                out.push(other);
+                for _ in before..out.len() {
+                    starts.push(idx);
+                    ends.push(end);
+                }
+            }
+        }
+    }
+    Some((out, starts, ends))
 }
 
 /// Returns the length of the user and the password of a URI such as
@@ -2828,10 +2891,22 @@ impl RedactionVerifier {
 
         let mut token_hits = Vec::new();
         self.redacted_tokens.matches(text, &mut token_hits);
+        if let Some((normalized, _, _)) = normalize_obfuscated(text) {
+            let mut normalized_hits = Vec::new();
+            self.redacted_tokens
+                .matches(&normalized, &mut normalized_hits);
+            token_hits.extend(normalized_hits);
+        }
         if let Some((decoded, _)) = percent_decoded(text) {
             let mut decoded_hits = Vec::new();
             self.redacted_tokens.matches(&decoded, &mut decoded_hits);
             token_hits.extend(decoded_hits);
+            if let Some((normalized, _, _)) = normalize_obfuscated(&decoded) {
+                let mut normalized_hits = Vec::new();
+                self.redacted_tokens
+                    .matches(&normalized, &mut normalized_hits);
+                token_hits.extend(normalized_hits);
+            }
         }
         if token_hits.iter().any(|&end| end != 0) && !reported_categories.contains(&"TERM") {
             leaks.push(RedactionLeak {
@@ -3912,6 +3987,53 @@ mod tests {
         verifier.scan_text("doc", expected_nfd_korean, &mut clean_leaks);
         verifier.scan_text("doc", expected_nfd_vietnamese, &mut clean_leaks);
         assert!(clean_leaks.is_empty(), "unexpected leak: {clean_leaks:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn fullwidth_and_zero_width_obfuscated_pii_are_redacted_and_verified() -> Result<()> {
+        let options = RedactOptions {
+            profile: RedactProfile::Pii,
+            ..typed()
+        };
+        assert_eq!(
+            engine(
+                "SSN １２３-４５-６７８９ and １２３－４５－６７８９.",
+                &options
+            )
+            .0,
+            "SSN [REDACTED:SSN] and [REDACTED:SSN]."
+        );
+        assert_eq!(
+            engine("Mail ｈｅｉｄｉ＠ｅｘａｍｐｌｅ．ｃｏｍ today.", &options).0,
+            "Mail [REDACTED:EMAIL] today."
+        );
+        assert_eq!(
+            engine(
+                "Split h\u{200B}e\u{200C}i\u{200D}di@\u{FEFF}example.com end.",
+                &options
+            )
+            .0,
+            "Split [REDACTED:EMAIL] end."
+        );
+        assert_eq!(
+            engine("Keep \u{200B}heidi@example.com\u{200B}!", &options).0,
+            "Keep \u{200B}[REDACTED:EMAIL]\u{200B}!"
+        );
+
+        let mut verifier = RedactionVerifier::new(&options, &[], &[])?;
+        for (sample, expected_cat) in [
+            ("１２３-４５-６７８９", "SSN"),
+            ("ｈｅｉｄｉ＠ｅｘａｍｐｌｅ．ｃｏｍ", "EMAIL"),
+            ("h\u{200B}eidi@example.com", "EMAIL"),
+        ] {
+            let mut leaks = Vec::new();
+            verifier.scan_text("doc", sample, &mut leaks);
+            assert!(
+                leaks.iter().any(|l| l.category == expected_cat),
+                "verifier failed to catch {expected_cat} in {sample:?}: {leaks:?}"
+            );
+        }
         Ok(())
     }
 }

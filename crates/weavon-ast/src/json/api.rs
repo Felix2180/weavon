@@ -194,20 +194,34 @@ fn upgrade_figure(block: &mut Block, budget: &mut Option<usize>) {
     let id = std::mem::take(&mut attr.id);
     let description = alt.map_or_else(|| caption.clone(), |alt| words(&alt));
     let placement = first(&attr, "latex-placement").map(|v| ("latex-placement".into(), v));
+    let (caption_is_para, body_is_para) = match first(&attr, "weavon-figure-blocks").as_deref() {
+        Some("para,para") => (true, true),
+        Some("para,plain") => (true, false),
+        Some("plain,para") => (false, true),
+        _ => (false, false),
+    };
     attr.attributes
-        .retain(|(k, _)| k != "alt" && k != "latex-placement");
+        .retain(|(k, _)| k != "alt" && k != "latex-placement" && k != "weavon-figure-blocks");
     let caption = Caption {
         short: None,
         long: if caption.is_empty() {
             Vec::new()
+        } else if caption_is_para {
+            vec![Block::Para(caption)]
         } else {
             vec![Block::Plain(caption)]
         },
     };
+    let body_inlines = vec![Inline::image(attr, description, target)];
+    let body = if body_is_para {
+        vec![Block::Para(body_inlines)]
+    } else {
+        vec![Block::Plain(body_inlines)]
+    };
     *block = Block::Figure(Box::new((
         Attr::new(id, Vec::new(), placement.into_iter().collect()),
         caption,
-        vec![Block::Plain(vec![Inline::image(attr, description, target)])],
+        body,
     )));
 }
 
@@ -775,5 +789,74 @@ mod tests {
                 Block::div(Attr::new("d", vec![], vec![]), vec![]),
             ]
         );
+    }
+
+    #[test]
+    fn to_json_v1_22_preserves_para_and_plain_in_simple_figures() {
+        let exact_repro = r#"{"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[{"t":"Figure","c":[["fig",[],[]],[null,[{"t":"Para","c":[{"t":"Str","c":"A"}]}]],[{"t":"Para","c":[{"t":"Image","c":[["",[],[]],[{"t":"Str","c":"A"}],["a.png",""]]}]}]]}]}"#;
+        let doc = super::super::from_json(exact_repro).unwrap_or_default();
+        let json_1_22 = to_json_v1_22(&doc);
+        assert!(!json_1_22.contains(r#""t":"Figure""#), "{json_1_22}");
+        let round_tripped = from_json_compat(&json_1_22, 64).unwrap_or_default();
+        assert_eq!(super::super::to_json(&round_tripped), exact_repro);
+
+        for (cap_para, body_para) in [(false, false), (true, false), (false, true), (true, true)] {
+            let cap_inlines = vec![Inline::Str("Cap".into())];
+            let body_inlines = vec![Inline::image(
+                Attr::default(),
+                vec![Inline::Str("Cap".into())],
+                Target::new("a.png", ""),
+            )];
+            let doc = Pandoc {
+                meta: Default::default(),
+                blocks: vec![Block::figure(
+                    Attr::new("f", vec![], vec![]),
+                    Caption {
+                        short: None,
+                        long: vec![if cap_para {
+                            Block::Para(cap_inlines)
+                        } else {
+                            Block::Plain(cap_inlines)
+                        }],
+                    },
+                    vec![if body_para {
+                        Block::Para(body_inlines)
+                    } else {
+                        Block::Plain(body_inlines)
+                    }],
+                )],
+            };
+            let json_1_22 = to_json_v1_22(&doc);
+            assert!(!json_1_22.contains(r#""t":"Figure""#), "{json_1_22}");
+            if !cap_para && !body_para {
+                assert!(
+                    !json_1_22.contains("weavon-figure-blocks"),
+                    "Plain/Plain figures must omit internal marker: {json_1_22}"
+                );
+            }
+            let round_tripped = from_json_compat(&json_1_22, 64).unwrap_or_default();
+            assert_eq!(round_tripped, doc);
+        }
+
+        // A user-supplied `weavon-figure-blocks` attribute takes the Div fallback.
+        let user_attr_doc = Pandoc {
+            meta: Default::default(),
+            blocks: vec![Block::figure(
+                Attr::new("u", vec![], vec![]),
+                Caption::default(),
+                vec![Block::Para(vec![Inline::image(
+                    Attr::new(
+                        "",
+                        vec![],
+                        vec![("weavon-figure-blocks".into(), "custom".into())],
+                    ),
+                    vec![],
+                    Target::new("a.png", ""),
+                )])],
+            )],
+        };
+        let json_1_22 = to_json_v1_22(&user_attr_doc);
+        assert!(json_1_22.contains(r#""t":"Div""#), "{json_1_22}");
+        assert!(json_1_22.contains(r#"["weavon-figure-blocks","custom"]"#));
     }
 }

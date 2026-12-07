@@ -12,31 +12,77 @@ pub const AST_NODE_LIMIT_MESSAGE: &str = "the Lua AST reached the node limit";
 /// The error when document tree conversion reaches the string byte limit.
 pub const AST_BYTE_LIMIT_MESSAGE: &str = "the Lua AST reached the string byte limit";
 
-/// Counts conversion work for one script. Each copy counts in full, even
-/// when multiple Lua references point to the same value.
+/// Cumulative node cap across a whole Lua script in full mode.
+const FULL_CUMULATIVE_NODES: usize = 25_000_000;
+/// Single-conversion node cap in full mode (bounds single-call DAG expansion).
+const FULL_CALL_NODES: usize = 1_500_000;
+/// Cumulative string-byte cap across a whole Lua script in full mode.
+const FULL_CUMULATIVE_BYTES: usize = 256 << 20;
+/// Single-conversion string-byte cap in full mode.
+const FULL_CALL_BYTES: usize = 64 << 20;
+
+/// Counts conversion work for one script, enforcing both a per-conversion cap
+/// (to stop single-return DAG/string bombs) and a cumulative cap across the
+/// entire script (large enough for multi-hook book-size filter passes). Each
+/// copy counts in full, even when multiple Lua references point to the same
+/// value.
 pub(crate) struct Budget {
-    nodes: Cell<usize>,
-    bytes: Cell<usize>,
+    total_nodes: Cell<usize>,
+    total_bytes: Cell<usize>,
+    call_nodes: Cell<usize>,
+    call_bytes: Cell<usize>,
+    max_call_nodes: usize,
+    max_call_bytes: usize,
+    depth: Cell<usize>,
     error: Cell<Option<&'static str>>,
 }
 
 impl Budget {
     pub(crate) fn new(mode: Mode, runtime: RuntimeLimits, limits: &Limits) -> Self {
-        let mut nodes = 1_000_000;
-        let mut bytes = 64 << 20;
-        if mode != Mode::Full {
+        let (total_nodes, total_bytes, max_call_nodes, max_call_bytes) = if mode == Mode::Full {
+            (
+                FULL_CUMULATIVE_NODES,
+                FULL_CUMULATIVE_BYTES,
+                FULL_CALL_NODES,
+                FULL_CALL_BYTES,
+            )
+        } else {
             let memory = runtime.max_memory.unwrap_or(usize::MAX);
-            bytes = bytes
+            let call_bytes = FULL_CALL_BYTES
                 .min(usize::try_from(limits.max_output_size).unwrap_or(usize::MAX))
                 .min(memory);
             // Each expanded node takes more space in Rust than in Lua.
-            nodes = 250_000.min(memory / 128);
-        }
+            let call_nodes = 250_000.min(memory / 128);
+            (
+                call_nodes.saturating_mul(10),
+                call_bytes.saturating_mul(10),
+                call_nodes,
+                call_bytes,
+            )
+        };
         Self {
-            nodes: Cell::new(nodes),
-            bytes: Cell::new(bytes),
+            total_nodes: Cell::new(total_nodes),
+            total_bytes: Cell::new(total_bytes),
+            call_nodes: Cell::new(max_call_nodes),
+            call_bytes: Cell::new(max_call_bytes),
+            max_call_nodes,
+            max_call_bytes,
+            depth: Cell::new(0),
             error: Cell::new(None),
         }
+    }
+
+    fn enter(&self) {
+        let depth = self.depth.get();
+        if depth == 0 {
+            self.call_nodes.set(self.max_call_nodes);
+            self.call_bytes.set(self.max_call_bytes);
+        }
+        self.depth.set(depth.saturating_add(1));
+    }
+
+    fn leave(&self) {
+        self.depth.set(self.depth.get().saturating_sub(1));
     }
 
     fn check(&self) -> Peek<()> {
@@ -48,20 +94,31 @@ impl Budget {
 
     fn charge(&self, nodes: usize, bytes: usize) -> Peek<()> {
         self.check()?;
-        match (
-            self.nodes.get().checked_sub(nodes),
-            self.bytes.get().checked_sub(bytes),
-        ) {
-            (Some(nodes), Some(bytes)) => {
-                self.nodes.set(nodes);
-                self.bytes.set(bytes);
+        let total = (
+            self.total_nodes.get().checked_sub(nodes),
+            self.total_bytes.get().checked_sub(bytes),
+        );
+        let call = if self.depth.get() > 0 {
+            (
+                self.call_nodes.get().checked_sub(nodes),
+                self.call_bytes.get().checked_sub(bytes),
+            )
+        } else {
+            (Some(self.call_nodes.get()), Some(self.call_bytes.get()))
+        };
+        match (total, call) {
+            ((Some(tn), Some(tb)), (Some(cn), Some(cb))) => {
+                self.total_nodes.set(tn);
+                self.total_bytes.set(tb);
+                self.call_nodes.set(cn);
+                self.call_bytes.set(cb);
                 Ok(())
             }
-            (None, _) => {
+            ((None, _), _) | (_, (None, _)) => {
                 self.error.set(Some(AST_NODE_LIMIT_MESSAGE));
                 self.check()
             }
-            (_, None) => {
+            ((Some(_), None), _) | (_, (Some(_), None)) => {
                 self.error.set(Some(AST_BYTE_LIMIT_MESSAGE));
                 self.check()
             }
@@ -271,7 +328,24 @@ impl Budget {
     }
 }
 
+pub(crate) struct ConversionScope<'a>(&'a mlua::Lua);
+
+impl Drop for ConversionScope<'_> {
+    fn drop(&mut self) {
+        if let Some(budget) = self.0.app_data_ref::<Budget>() {
+            budget.leave();
+        }
+    }
+}
+
 impl Cx<'_> {
+    pub(crate) fn begin_conversion(&self) -> ConversionScope<'_> {
+        if let Some(budget) = self.lua.app_data_ref::<Budget>() {
+            budget.enter();
+        }
+        ConversionScope(self.lua)
+    }
+
     pub(super) fn charge(&self, nodes: usize, bytes: usize) -> Peek<()> {
         self.lua
             .app_data_ref::<Budget>()

@@ -328,3 +328,29 @@ fn bibliography_entries_use_first_paragraph_style_once() {
     assert!(output.contains("text:style-name=\"First_20_paragraph\">First entry"));
     assert!(output.contains("text:style-name=\"Text_20_body\">Second entry"));
 }
+
+#[test]
+fn odt_strips_illegal_xml_1_0_control_characters() {
+    let doc = Pandoc {
+        blocks: vec![Block::Para(vec![Inline::Str(
+            "Page one.\x0cPage two.\x0bEnd\x01\x1b\u{fffe}\u{ffff}!".into(),
+        )])],
+        ..Pandoc::default()
+    };
+    let output = write_opendocument(&doc, &WriterOptions::default(), &mut Context::pure()).unwrap();
+    assert!(
+        output.contains("Page one.Page two.End!"),
+        "expected stripped text in ODT output: {output}"
+    );
+    assert!(
+        !output.chars().any(|ch| matches!(
+            ch,
+            '\0'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}'
+        )),
+        "ODT XML contained illegal XML 1.0 character: {output:?}"
+    );
+
+    let mut shown = String::new();
+    super::show::escape(&mut shown, "A\x0cB\x0bC\x01\x1b\u{fffe}\u{ffff}D\t\n\r");
+    assert_eq!(shown, "ABCD\t\n\r");
+}

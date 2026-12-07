@@ -304,6 +304,16 @@ impl Boundaries {
             {
                 break;
             }
+            if let Some(end) = self
+                .block_end(index)
+                .or_else(|| lookup_pos(&self.dynamic, index))
+            {
+                index = end + 1;
+                if lines.get(index).is_some_and(|line| line.trim().is_empty()) {
+                    break;
+                }
+                continue;
+            }
             index = self.opaque_end(index).unwrap_or(index) + 1;
         }
         index

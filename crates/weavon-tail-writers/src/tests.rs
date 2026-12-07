@@ -1028,3 +1028,32 @@ fn chunked_template_keeps_the_page_endings() {
         }
     }
 }
+
+#[test]
+fn icml_strips_illegal_xml_1_0_control_characters() {
+    let doc = Pandoc {
+        blocks: vec![Block::Para(vec![Inline::Str(
+            "Page one.\x0cPage two.\x0bEnd\x01\x1b\u{fffe}\u{ffff}!".into(),
+        )])],
+        ..Pandoc::default()
+    };
+    let bytes = write(
+        "icml",
+        &doc,
+        &WriterOptions::default(),
+        &mut Context::pure(),
+    )
+    .expect("render icml");
+    let xml = String::from_utf8(bytes).expect("UTF-8 ICML");
+    assert!(
+        xml.contains("<Content>Page one.Page two.End!</Content>"),
+        "expected stripped content in ICML: {xml}"
+    );
+    assert!(
+        !xml.chars().any(|ch| matches!(
+            ch,
+            '\0'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}'
+        )),
+        "ICML contained illegal XML 1.0 character: {xml:?}"
+    );
+}

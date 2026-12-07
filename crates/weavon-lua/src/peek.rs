@@ -531,6 +531,7 @@ impl Cx<'_> {
 
     /// Reads an `Inline` object.
     pub(crate) fn inline(&self, value: &Value) -> Peek<Inline> {
+        let _scope = self.begin_conversion();
         match self.object("Inline", value)? {
             Node::Inline(inline) => Ok(inline),
             _ => Err(mismatch("Inline", value)),
@@ -539,6 +540,7 @@ impl Cx<'_> {
 
     /// Reads a `Block` object.
     pub(crate) fn block(&self, value: &Value) -> Peek<Block> {
+        let _scope = self.begin_conversion();
         match self.object("Block", value)? {
             Node::Block(block) => Ok(block),
             _ => Err(mismatch("Block", value)),
@@ -600,6 +602,7 @@ impl Cx<'_> {
 
     /// Reads a value that can stand for a list of inlines.
     pub(crate) fn inlines_fuzzy(&self, value: &Value) -> Peek<Vec<Inline>> {
+        let _scope = self.begin_conversion();
         match value {
             Value::String(text) => self.text_to_inlines(&self.lua_text(text)?),
             Value::Table(_) => or_else(self.inline_metamethod(value).map(|x| vec![x]), || {
@@ -612,6 +615,7 @@ impl Cx<'_> {
 
     /// Reads a value that can stand for one block.
     pub(crate) fn block_fuzzy(&self, value: &Value) -> Peek<Block> {
+        let _scope = self.begin_conversion();
         let result = or_else(self.block(value), || self.block_metamethod(value));
         let result = or_else(result, || {
             self.charge(1, 0)?;
@@ -622,6 +626,7 @@ impl Cx<'_> {
 
     /// Reads a value that can stand for a list of blocks.
     pub(crate) fn blocks_fuzzy(&self, value: &Value) -> Peek<Vec<Block>> {
+        let _scope = self.begin_conversion();
         let result = self.block_metamethod(value).map(|x| vec![x]);
         let result = or_else(result, || self.list(value, |item| self.block_fuzzy(item)));
         let result = or_else(result, || self.block_fuzzy(value).map(|x| vec![x]));
@@ -635,6 +640,7 @@ impl Cx<'_> {
 
     /// Reads the list items of a bullet list or an ordered list.
     pub(crate) fn items_fuzzy(&self, value: &Value) -> Peek<Vec<Vec<Block>>> {
+        let _scope = self.begin_conversion();
         or_else(self.list(value, |item| self.blocks_fuzzy(item)), || {
             self.blocks_fuzzy(value).map(|x| vec![x])
         })

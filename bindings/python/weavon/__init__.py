@@ -36,7 +36,7 @@ from ._ffi import (
     WeavonUtf8Error,
     _CtypesCancelToken,
     _decode_text,
-    _size,
+    _timeout_ms,
     default_client,
 )
 from .ast import Attr, Block, Document, Inline, MetaValue, Node, Target, stringify, walk
@@ -577,7 +577,7 @@ def convert(
     fetch: Any = None,
 ) -> str:
     """Converts a document and returns the output text. See ``WeavonClient.convert``."""
-    _size(timeout_ms, "timeout_ms")
+    _timeout_ms(timeout_ms)
     if _native_mod is not None:
         effective = compat if compat is not None else int(mode)
         out = _native_mod.convert(
@@ -649,7 +649,7 @@ def convert_bytes(
     fetch: Any = None,
 ) -> bytes:
     """Converts a document and returns the output bytes. See ``WeavonClient.convert_bytes``."""
-    _size(timeout_ms, "timeout_ms")
+    _timeout_ms(timeout_ms)
     if _native_mod is not None:
         effective = compat if compat is not None else int(mode)
         return _native_mod.convert_bytes(

@@ -283,6 +283,47 @@ end
 }
 
 #[test]
+fn book_size_multi_hook_filter_passes_within_budget() {
+    let mut blocks = Vec::with_capacity(20_000);
+    for i in 0..20_000 {
+        blocks.push(Block::Para(vec![
+            Inline::Str("Paragraph".into()),
+            Inline::Space,
+            Inline::Str(i.to_string().into()),
+            Inline::Space,
+            Inline::Str("with".into()),
+            Inline::Space,
+            Inline::Str("short".into()),
+            Inline::Space,
+            Inline::Str("text.".into()),
+        ]));
+    }
+    let mut doc = Pandoc {
+        meta: Default::default(),
+        blocks,
+    };
+    let source = b"\
+function Str(s) return s end
+function Para(p) return p end
+function Inlines(i) return i end
+function Blocks(b) return b end
+";
+    let filter = LuaFilter {
+        path: "book.lua",
+        source,
+    };
+    let mut context = Context::pure();
+    apply_filter(
+        &mut doc,
+        &filter,
+        &FilterEnvironment::new("html"),
+        &mut context,
+    )
+    .expect("20,000-paragraph multi-hook filter should pass");
+    assert_eq!(doc.blocks.len(), 20_000);
+}
+
+#[test]
 fn nested_calls_of_walk_stop_at_a_fixed_number() {
     on_small_stack(|| {
         let source = b"local function dive(el, n) \

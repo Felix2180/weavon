@@ -198,7 +198,9 @@ typedef struct WeavonConvertOptions {
     int32_t clean;
     /* The base URL for relative links and images, or NULL. */
     const char *base_url;
-    /* Maximum conversion time in milliseconds, or 0 for no timeout. */
+    /* Maximum conversion time in milliseconds, or 0 for no timeout.
+     * Upper bound is 3,153,600,000,000 ms (100 years); larger values return
+     * WEAVON_ERR_INVALID_ARG. */
     uint64_t timeout_ms;
     /* Optional token from weavon_cancel_token_new, or NULL. */
     const WeavonCancelToken *cancel_token;

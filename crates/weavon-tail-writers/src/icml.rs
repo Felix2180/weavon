@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 
 use crate::CrateResult as Result;
-use weavon_archive::{media::image_size_and_mime, xml::escape_xml_attr};
+use weavon_archive::media::image_size_and_mime;
 use weavon_ast::{
     Alignment, Attr, Block, Inline, ListAttributes, ListNumberStyle, Pandoc, QuoteType,
     SortCold as _, Table,
@@ -152,8 +152,17 @@ fn heading_style(level: i64, attr: &Attr) -> String {
 }
 
 fn xml(text: &str) -> String {
-    let mut out = String::new();
-    escape_xml_attr(text, &mut out);
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\0'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}' => {}
+            _ => out.push(ch),
+        }
+    }
     out
 }
 
