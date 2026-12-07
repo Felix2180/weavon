@@ -25,8 +25,20 @@ Measured results are in [the benchmark tables](docs/BENCHMARKS.md#weavon-v030).
   examples are deferred LaTeX footnotes in tables and captions, CommonMark
   math comments, XLSX number formats and rich text, PPTX groups and SmartArt,
   and CSV syntax highlighting.
-- Support the TeX math commands `\less` and `\greater`. The embedded PDF
-  engine draws `\cdot` with a fallback glyph when the font has none.
+- Support the TeX math commands `\less`, `\greater`, and `\tag*{...}` (matching
+  Pandoc 3.14 in MathML, OMML, and HTML, and rendering unparenthesized equation
+  numbers in native DOCX). The embedded PDF engine draws `\cdot` with a fallback
+  glyph when the font has none.
+- Match Pandoc 3.14 across chained Markdown abbreviations (`vs. Mr. Jones`),
+  smart quotes after abbreviations (`C.E.O.'s`), trailing two-space hard line
+  breaks in tight list items, all 39 DocBook raw HTML block tags, pipe table
+  math/HTML preservation, and nested strikeout/subscript runs.
+- Match Pandoc 3.14 in RST nested emphasis (`*a **b** c*`), standalone LaTeX
+  `babel` `provide=*` across all 41 Babel-provided languages (including `ja`,
+  `zh`, `ko`, `ar`, `he`, `ru`, and `uk`), Haskell and JavaScript/TypeScript
+  syntax highlighting classes, Japanese DOCX `<w:t>` run splitting, AsciiDoc
+  table width rounding and example lists, Org headerless tables, and `man` /
+  MediaWiki raw-inline spacing.
 - Match Pandoc in the DOCX reader so that a heading and a leading metadata
   paragraph keep their edge spaces and line breaks, and an empty heading
   stays. An empty heading takes an identifier, so the identifiers of later
@@ -72,6 +84,16 @@ Measured results are in [the benchmark tables](docs/BENCHMARKS.md#weavon-v030).
 - Fix tables with code, lists, and row spans, the table of contents,
   numbering, abstracts, captions, landscape pages, paper sizes, SVG
   clipping, and Typst table cell placement.
+- Render colored syntax highlighting inside embedded PDF code blocks using the
+  active highlight style and custom `--syntax-definition` files (while
+  respecting `--no-highlight` and `monochrome` styles, PDF/A-2u color spaces,
+  and PDF/UA-1 tagging).
+- Harden SVG `<text>` and `<tspan>` rendering in embedded PDF with multi-span
+  horizontal positioning, `text-anchor` alignment, whitespace preservation, and
+  selectable Unicode text extraction.
+- Propagate PDF/UA `/O /Layout /WritingMode` (`/RlTb` and `/LrTb`) between the
+  embedded PDF writer and PDF reader so mixed RTL and LTR paragraphs keep exact
+  logical reading order regardless of CSS text alignment.
 - Read untagged and academic PDF files by their layout, with headings,
   columns, lists, tables, and footnotes.
 
@@ -96,6 +118,11 @@ Measured results are in [the benchmark tables](docs/BENCHMARKS.md#weavon-v030).
   hover, in each of these formats.
 - A `W005` or `W009` finding has the range of the link destination or the
   citation key, so the LSP quick fix replaces only that text.
+- Support `syntax-definitions` in `weavon.yaml` book configs, include syntax
+  highlighting CSS and responsive `.columns` / `.column` flexbox CSS in HTML
+  books, resolve cross-chapter `@sec:` and `#id` targets in multi-file and
+  book-project `weavon lint` runs, and format Markdown grid tables containing
+  code blocks cleanly in `weavon fmt` and `weavon fmt --check`.
 - In native mode, read the output of a JSON filter that uses
   `pandoc-api-version` 1.22 by removing `Null` blocks and converting
   implicit figures into `Figure` blocks. Pass `--filter-api=1.22` (or set
@@ -124,6 +151,14 @@ Measured results are in [the benchmark tables](docs/BENCHMARKS.md#weavon-v030).
   `WeavonTimeoutError` in both the `ctypes` and the PyO3 backends.
 - Add `ResultCode.CANCELLED` (5) and `ResultCode.TIMEOUT` (6) to the Node.js
   package, and export the AST types and builders as `weavon/ast`.
+- Expose the structured Pandoc warning log in WebAssembly and Node.js through
+  the additive `weavon_wasm_convert_with_log` / `convertWithLog` API (leaving
+  existing `convert()` output unchanged), and wire common Pandoc options
+  (`html_math_method`, `toc`, `number_sections`, `shift_heading_level_by`,
+  `wrap`, `metadata`, `variables`, `highlight_style`, and related writer flags)
+  into `weavon-wasm` and `bindings/node`.
+- Build Linux PyPI wheels against `manylinux_2_28` (for RHEL/Rocky/Alma 9 and
+  Amazon Linux 2023 compatibility) alongside a source distribution (`sdist`).
 - Publish prebuilt static Linux musl binaries (`x86_64-unknown-linux-musl`
   and `aarch64-unknown-linux-musl`) and prebuilt C ABI library archives.
 - Publish the workspace crates on crates.io, so `cargo install weavon-cli`
