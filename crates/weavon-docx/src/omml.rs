@@ -29,6 +29,94 @@ pub fn omml_to_tex(el: ElemRef<'_>, ns: &DocxNs, max_depth: usize) -> Text {
     Text::new(render_tokens(&tokens))
 }
 
+/// Converts the pre-validated body of a simple `<m:oMath>...</m:oMath>` containing
+/// only `<m:r>[<m:rPr><m:sty m:val="..." /></m:rPr>]<m:t>TEXT</m:t></m:r>` runs
+/// directly into a TeX string without building an XML DOM.
+pub(crate) fn omml_fast_runs_to_tex(body: &str) -> Text {
+    let bytes = body.as_bytes();
+    let len = bytes.len();
+    let mut p = 0usize;
+    let mut tokens: Vec<Tok> = Vec::with_capacity(8);
+    while p < len {
+        // Expect `<m:r>`
+        p += 5;
+        let mut sty: Option<&str> = None;
+        if bytes.get(p..p + 7) == Some(b"<m:rPr>") {
+            p += 7;
+            // Expect `<m:sty m:val="..."/>` or `<m:sty m:val="..." />`
+            p += 14; // `<m:sty m:val="`
+            let vs = p;
+            while p < len && bytes[p] != b'"' {
+                p += 1;
+            }
+            sty = Some(&body[vs..p]);
+            p += 1; // closing `"`
+            if bytes.get(p) == Some(&b' ') {
+                p += 1;
+            }
+            p += 2; // `/>`
+            p += 8; // `</m:rPr>`
+        }
+        // Expect `<m:t>` or `<m:t xml:space="preserve">`
+        if bytes.get(p..p + 5) == Some(b"<m:t>") {
+            p += 5;
+        } else {
+            p += 26; // `<m:t xml:space="preserve">`
+        }
+        let ts = p;
+        while p < len && bytes[p] != b'<' {
+            p += 1;
+        }
+        let text = &body[ts..p];
+        p += 12; // `</m:t></m:r>`
+        emit_math_run(text, false, sty, None, &mut tokens);
+    }
+    Text::new(render_tokens(&tokens))
+}
+
+fn emit_math_run(
+    text: &str,
+    is_nor: bool,
+    sty: Option<&str>,
+    scr: Option<&str>,
+    out: &mut Vec<Tok>,
+) {
+    if text.is_empty() {
+        return;
+    }
+    if is_nor {
+        out.push(Tok::Raw(format!("\\text{{{}}}", escape_tex_text(text))));
+        return;
+    }
+    if let Some(cmd) = math_style_command(scr, sty) {
+        if cmd == "\\mathrm" && is_known_func(text.trim()) {
+            out.push(Tok::Func(format!("\\{}", text.trim())));
+            return;
+        }
+        if cmd == "\\mathrm" && text.chars().all(|c| c.is_ascii_digit() || c == '.') {
+            out.push(Tok::Num(text.to_owned()));
+            return;
+        }
+        let trimmed = text.trim();
+        if cmd == "\\mathrm"
+            && trimmed.chars().count() == 1
+            && let Some(ch) = trimmed.chars().next()
+            && !ch.is_alphabetic()
+        {
+            tokenize_math_text(text, out);
+            return;
+        }
+        let inner = render_tokens(&tokenize_to_vec(text));
+        out.push(Tok::Raw(format!("{cmd}{{{inner}}}")));
+        return;
+    }
+    if sty == Some("p") && is_known_func(text.trim()) {
+        out.push(Tok::Func(format!("\\{}", text.trim())));
+        return;
+    }
+    tokenize_math_text(text, out);
+}
+
 #[derive(Debug, Clone)]
 enum Tok {
     /// Identifier / variable (italic).
@@ -161,43 +249,7 @@ impl<'a> OmmlCtx<'a> {
             .and_then(|p| self.ns.m_child(p, "scr"))
             .and_then(|s| self.ns.m_attr(s, "val"));
 
-        if is_nor {
-            out.push(Tok::Raw(format!("\\text{{{}}}", escape_tex_text(&text))));
-            return;
-        }
-
-        // Check for math styled alphabet (`scr` / `sty`).
-        if let Some(cmd) = math_style_command(scr, sty) {
-            // Plain (`p`) with a known math operator name -> \sin, \cos, etc.
-            if cmd == "\\mathrm" && is_known_func(text.trim()) {
-                out.push(Tok::Func(format!("\\{}", text.trim())));
-                return;
-            }
-            if cmd == "\\mathrm" && text.chars().all(|c| c.is_ascii_digit() || c == '.') {
-                out.push(Tok::Num(text));
-                return;
-            }
-            // Single plain operator or punctuation stays unstyled.
-            let trimmed = text.trim();
-            if cmd == "\\mathrm"
-                && trimmed.chars().count() == 1
-                && let Some(ch) = trimmed.chars().next()
-                && !ch.is_alphabetic()
-            {
-                tokenize_math_text(&text, out);
-                return;
-            }
-            let inner = render_tokens(&tokenize_to_vec(&text));
-            out.push(Tok::Raw(format!("{cmd}{{{inner}}}")));
-            return;
-        }
-
-        if sty == Some("p") && is_known_func(text.trim()) {
-            out.push(Tok::Func(format!("\\{}", text.trim())));
-            return;
-        }
-
-        tokenize_math_text(&text, out);
+        emit_math_run(&text, is_nor, sty, scr, out);
     }
 
     fn parse_frac(&self, el: ElemRef<'_>, depth: usize, out: &mut Vec<Tok>) {

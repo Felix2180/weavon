@@ -30,9 +30,9 @@ impl<T: encode::Encode + ?Sized> ToJson for T {}
 
 /// Writes a document as JSON, with the same bytes as `pandoc -t json` and no final newline.
 pub fn to_json(doc: &Pandoc) -> String {
-    // A top-level block gives about 230 to 430 bytes of JSON, so this
-    // capacity saves most of the copies of a growing buffer.
-    let mut out = Vec::with_capacity(doc.blocks.len().saturating_mul(256).max(64));
+    // A top-level block averages ~400-550 bytes of JSON, so pre-sizing at
+    // 512 bytes per block avoids multi-megabyte buffer reallocations.
+    let mut out = Vec::with_capacity(doc.blocks.len().saturating_mul(512).max(64));
     encode::Encode::encode(doc, &mut out);
     String::from_utf8(out).unwrap_or_default()
 }

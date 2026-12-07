@@ -270,9 +270,10 @@ impl Encode for ListAttributes {
 macro_rules! encode_enum {
     ($type:ident { $($variant:ident),+ $(,)? }) => {
         impl Encode for $type {
+            #[inline]
             fn encode(&self, out: &mut Vec<u8>) {
-                tag_only(out, match self {
-                    $($type::$variant => stringify!($variant),)+
+                out.extend_from_slice(match self {
+                    $($type::$variant => concat!("{\"t\":\"", stringify!($variant), "\"}").as_bytes(),)+
                 });
             }
         }
@@ -315,10 +316,15 @@ encode_enum!(Alignment {
 });
 
 impl Encode for ColWidth {
+    #[inline]
     fn encode(&self, out: &mut Vec<u8>) {
         match self {
-            ColWidth::ColWidth(width) => tag_with(out, "ColWidth", width),
-            ColWidth::ColWidthDefault => tag_only(out, "ColWidthDefault"),
+            ColWidth::ColWidth(width) => {
+                out.extend_from_slice(b"{\"t\":\"ColWidth\",\"c\":");
+                width.encode(out);
+                out.push(b'}');
+            }
+            ColWidth::ColWidthDefault => out.extend_from_slice(b"{\"t\":\"ColWidthDefault\"}"),
         }
     }
 }
@@ -375,8 +381,10 @@ enum Task<'a> {
     Body(&'a TableBody),
     Foot(&'a TableFoot),
     Rows(&'a [Row]),
+    RowsFrom(&'a [Row], usize),
     Row(&'a Row),
     Cells(&'a [Cell]),
+    CellsFrom(&'a [Cell], usize),
     Cell(&'a Cell),
 }
 
@@ -660,12 +668,32 @@ fn step<'a>(task: Task<'a>, stack: &mut Vec<Task<'a>>, out: &mut Vec<u8>, flush_
         T::InlineLists(items) => push_list(stack, out, items, |item| T::Inlines(item)),
         T::Metas(items) => push_list(stack, out, items, T::Meta),
         T::Citations(items) => push_list(stack, out, items, T::Citation),
-        T::Rows(rows) => push_list(stack, out, rows, T::Row),
+        T::Rows(rows) => {
+            out.push(b'[');
+            let base = stack.len();
+            rows_from(rows, 0, stack, out, flush_limit, 0);
+            if stack.len() == base {
+                out.push(b']');
+            } else {
+                stack.insert(base, T::Lit(b"]"));
+            }
+        }
+        T::RowsFrom(rows, index) => rows_from(rows, index, stack, out, flush_limit, 0),
         T::Row(row) => {
             out.push(b'[');
             push_seq(stack, b"]", &[T::Attr(&row.attr), T::Cells(&row.cells)]);
         }
-        T::Cells(cells) => push_list(stack, out, cells, T::Cell),
+        T::Cells(cells) => {
+            out.push(b'[');
+            let base = stack.len();
+            cells_from(cells, 0, stack, out, flush_limit, 0);
+            if stack.len() == base {
+                out.push(b']');
+            } else {
+                stack.insert(base, T::Lit(b"]"));
+            }
+        }
+        T::CellsFrom(cells, index) => cells_from(cells, index, stack, out, flush_limit, 0),
         T::Cell(cell) => {
             if !attr_has_long_text(&cell.attr) {
                 out.push(b'[');
@@ -796,17 +824,8 @@ fn leaf_pair<'a>(
     text_then(stack, out, text, b"]}");
 }
 
-/// Appends `bytes` into the stack staging buffer `stage[n..]`.
-#[inline(always)]
-fn stage_push(stage: &mut [u8; 512], n: &mut usize, bytes: &[u8]) {
-    let end = *n + bytes.len();
-    stage[*n..end].copy_from_slice(bytes);
-    *n = end;
-}
-
 /// Fast-encodes simple leaf inlines (`Str`, `Space`, `SoftBreak`, `LineBreak`,
-/// and short empty-attr `Code`) starting at `offset` through a stack staging
-/// buffer to amortize `Vec` capacity checks and copies.
+/// and short empty-attr `Code`) starting at `offset` directly into `out`.
 ///
 /// Returns `None` when the entire slice was written, or `Some(offset)` at the
 /// first item that requires stack handling or flushing.
@@ -823,53 +842,15 @@ fn inlines_fast(
     if flush_limit == usize::MAX {
         out.reserve((len - offset).saturating_mul(24));
     }
-    let mut stage = [0u8; 512];
-    let mut n = 0usize;
     while offset < len {
-        // Worst-case staged item is 17 (prefix) + 48 (text) + 20 (suffix) = 85 bytes.
-        if n > 420 {
-            out.extend_from_slice(&stage[..n]);
-            n = 0;
-            if out.len() >= flush_limit {
-                return Some(offset);
-            }
-        }
         let sep = offset > 0;
         match &items[offset] {
             Inline::Str(text) if text.len() <= STRING_PART => {
-                let bytes = text.as_bytes();
-                if bytes.len() <= 48 && !super::swar::has_special(bytes) {
-                    if sep {
-                        stage_push(&mut stage, &mut n, b",{\"t\":\"Str\",\"c\":\"");
-                    } else {
-                        stage_push(&mut stage, &mut n, b"{\"t\":\"Str\",\"c\":\"");
-                    }
-                    stage_push(&mut stage, &mut n, bytes);
-                    match items.get(offset + 1) {
-                        Some(Inline::Space) => {
-                            stage_push(&mut stage, &mut n, b"\"},{\"t\":\"Space\"}");
-                            offset += 2;
-                        }
-                        Some(Inline::SoftBreak) => {
-                            stage_push(&mut stage, &mut n, b"\"},{\"t\":\"SoftBreak\"}");
-                            offset += 2;
-                        }
-                        _ => {
-                            stage_push(&mut stage, &mut n, b"\"}");
-                            offset += 1;
-                        }
-                    }
-                    continue;
-                }
-                if n > 0 {
-                    out.extend_from_slice(&stage[..n]);
-                    n = 0;
-                }
-                out.extend_from_slice(if sep {
-                    b",{\"t\":\"Str\",\"c\":\""
+                if sep {
+                    out.extend_from_slice(b",{\"t\":\"Str\",\"c\":\"");
                 } else {
-                    b"{\"t\":\"Str\",\"c\":\""
-                });
+                    out.extend_from_slice(b"{\"t\":\"Str\",\"c\":\"");
+                }
                 write_escaped_bytes(out, text);
                 match items.get(offset + 1) {
                     Some(Inline::Space) => {
@@ -885,81 +866,46 @@ fn inlines_fast(
                         offset += 1;
                     }
                 }
-                if out.len() >= flush_limit && offset < len {
-                    return Some(offset);
-                }
             }
             Inline::Space => {
                 if sep {
-                    stage_push(&mut stage, &mut n, b",{\"t\":\"Space\"}");
+                    out.extend_from_slice(b",{\"t\":\"Space\"}");
                 } else {
-                    stage_push(&mut stage, &mut n, b"{\"t\":\"Space\"}");
+                    out.extend_from_slice(b"{\"t\":\"Space\"}");
                 }
                 offset += 1;
             }
             Inline::SoftBreak => {
                 if sep {
-                    stage_push(&mut stage, &mut n, b",{\"t\":\"SoftBreak\"}");
+                    out.extend_from_slice(b",{\"t\":\"SoftBreak\"}");
                 } else {
-                    stage_push(&mut stage, &mut n, b"{\"t\":\"SoftBreak\"}");
+                    out.extend_from_slice(b"{\"t\":\"SoftBreak\"}");
                 }
                 offset += 1;
             }
             Inline::LineBreak => {
                 if sep {
-                    stage_push(&mut stage, &mut n, b",{\"t\":\"LineBreak\"}");
+                    out.extend_from_slice(b",{\"t\":\"LineBreak\"}");
                 } else {
-                    stage_push(&mut stage, &mut n, b"{\"t\":\"LineBreak\"}");
+                    out.extend_from_slice(b"{\"t\":\"LineBreak\"}");
                 }
                 offset += 1;
             }
             Inline::Code(b) if b.0.is_empty() && b.1.len() <= STRING_PART => {
-                let bytes = b.1.as_bytes();
-                if bytes.len() <= 40 && !super::swar::has_special(bytes) {
-                    if sep {
-                        stage_push(
-                            &mut stage,
-                            &mut n,
-                            b",{\"t\":\"Code\",\"c\":[[\"\",[],[]],\"",
-                        );
-                    } else {
-                        stage_push(
-                            &mut stage,
-                            &mut n,
-                            b"{\"t\":\"Code\",\"c\":[[\"\",[],[]],\"",
-                        );
-                    }
-                    stage_push(&mut stage, &mut n, bytes);
-                    stage_push(&mut stage, &mut n, b"\"]}");
-                    offset += 1;
-                    continue;
-                }
-                if n > 0 {
-                    out.extend_from_slice(&stage[..n]);
-                    n = 0;
-                }
-                out.extend_from_slice(if sep {
-                    b",{\"t\":\"Code\",\"c\":[[\"\",[],[]],\""
+                if sep {
+                    out.extend_from_slice(b",{\"t\":\"Code\",\"c\":[[\"\",[],[]],\"");
                 } else {
-                    b"{\"t\":\"Code\",\"c\":[[\"\",[],[]],\""
-                });
+                    out.extend_from_slice(b"{\"t\":\"Code\",\"c\":[[\"\",[],[]],\"");
+                }
                 write_escaped_bytes(out, &b.1);
                 out.extend_from_slice(b"\"]}");
                 offset += 1;
-                if out.len() >= flush_limit && offset < len {
-                    return Some(offset);
-                }
             }
-            _ => {
-                if n > 0 {
-                    out.extend_from_slice(&stage[..n]);
-                }
-                return Some(offset);
-            }
+            _ => return Some(offset),
         }
-    }
-    if n > 0 {
-        out.extend_from_slice(&stage[..n]);
+        if out.len() >= flush_limit && offset < len {
+            return Some(offset);
+        }
     }
     None
 }
@@ -1199,6 +1145,29 @@ fn inlines_from<'a>(
                     }
                     return;
                 }
+                Inline::Note(blocks) => {
+                    out.extend_from_slice(b"{\"t\":\"Note\",\"c\":[");
+                    let base = stack.len();
+                    blocks_from(blocks, 0, stack, out, flush_limit, depth + 1);
+                    if stack.len() == base {
+                        out.extend_from_slice(b"]}");
+                        offset += 1;
+                        if out.len() >= flush_limit && offset < items.len() {
+                            stack.push(Task::InlinesFrom(items, offset));
+                            return;
+                        }
+                        continue;
+                    }
+                    if offset + 1 < items.len() {
+                        stack.splice(
+                            base..base,
+                            [Task::InlinesFrom(items, offset + 1), Task::Lit(b"]}")],
+                        );
+                    } else {
+                        stack.insert(base, Task::Lit(b"]}"));
+                    }
+                    return;
+                }
                 _ => {}
             }
         }
@@ -1216,6 +1185,135 @@ fn inlines_from<'a>(
         offset += 1;
         if out.len() >= flush_limit && offset < items.len() {
             stack.push(Task::InlinesFrom(items, offset));
+            return;
+        }
+    }
+}
+
+fn cells_from<'a>(
+    cells: &'a [Cell],
+    index: usize,
+    stack: &mut Vec<Task<'a>>,
+    out: &mut Vec<u8>,
+    flush_limit: usize,
+    depth: usize,
+) {
+    for (offset, cell) in cells.iter().enumerate().skip(index) {
+        if offset > 0 {
+            out.push(b',');
+        }
+        if attr_has_long_text(&cell.attr) {
+            if offset + 1 < cells.len() {
+                stack.push(Task::CellsFrom(cells, offset + 1));
+            }
+            stack.push(Task::Cell(cell));
+            return;
+        }
+        if cell.attr.is_empty()
+            && cell.align == Alignment::AlignDefault
+            && cell.row_span == 1
+            && cell.col_span == 1
+        {
+            out.extend_from_slice(b"[[\"\",[],[]],{\"t\":\"AlignDefault\"},1,1,[");
+        } else {
+            out.push(b'[');
+            cell.attr.encode(out);
+            out.push(b',');
+            cell.align.encode(out);
+            out.push(b',');
+            cell.row_span.encode(out);
+            out.push(b',');
+            cell.col_span.encode(out);
+            out.extend_from_slice(b",[");
+        }
+        let base = stack.len();
+        if depth < DIRECT_DEPTH
+            && let [Block::Plain(inlines)] = cell.content.as_slice()
+        {
+            out.extend_from_slice(b"{\"t\":\"Plain\",\"c\":[");
+            inlines_from(inlines, 0, stack, out, flush_limit, depth + 1);
+            if stack.len() == base {
+                out.extend_from_slice(b"]}]]");
+                if out.len() >= flush_limit && offset + 1 < cells.len() {
+                    stack.push(Task::CellsFrom(cells, offset + 1));
+                    return;
+                }
+                continue;
+            }
+            if offset + 1 < cells.len() {
+                stack.splice(
+                    base..base,
+                    [Task::CellsFrom(cells, offset + 1), Task::Lit(b"]}]]")],
+                );
+            } else {
+                stack.insert(base, Task::Lit(b"]}]]"));
+            }
+            return;
+        }
+        blocks_from(&cell.content, 0, stack, out, flush_limit, depth + 1);
+        if stack.len() == base {
+            out.extend_from_slice(b"]]");
+            if out.len() >= flush_limit && offset + 1 < cells.len() {
+                stack.push(Task::CellsFrom(cells, offset + 1));
+                return;
+            }
+        } else {
+            if offset + 1 < cells.len() {
+                stack.splice(
+                    base..base,
+                    [Task::CellsFrom(cells, offset + 1), Task::Lit(b"]]")],
+                );
+            } else {
+                stack.insert(base, Task::Lit(b"]]"));
+            }
+            return;
+        }
+    }
+}
+
+fn rows_from<'a>(
+    rows: &'a [Row],
+    index: usize,
+    stack: &mut Vec<Task<'a>>,
+    out: &mut Vec<u8>,
+    flush_limit: usize,
+    depth: usize,
+) {
+    for (offset, row) in rows.iter().enumerate().skip(index) {
+        if offset > 0 {
+            out.push(b',');
+        }
+        if attr_has_long_text(&row.attr) {
+            if offset + 1 < rows.len() {
+                stack.push(Task::RowsFrom(rows, offset + 1));
+            }
+            stack.push(Task::Row(row));
+            return;
+        }
+        if row.attr.is_empty() {
+            out.extend_from_slice(b"[[\"\",[],[]],[");
+        } else {
+            out.push(b'[');
+            row.attr.encode(out);
+            out.extend_from_slice(b",[");
+        }
+        let base = stack.len();
+        cells_from(&row.cells, 0, stack, out, flush_limit, depth + 1);
+        if stack.len() == base {
+            out.extend_from_slice(b"]]");
+            if out.len() >= flush_limit && offset + 1 < rows.len() {
+                stack.push(Task::RowsFrom(rows, offset + 1));
+                return;
+            }
+        } else {
+            if offset + 1 < rows.len() {
+                stack.splice(
+                    base..base,
+                    [Task::RowsFrom(rows, offset + 1), Task::Lit(b"]]")],
+                );
+            } else {
+                stack.insert(base, Task::Lit(b"]]"));
+            }
             return;
         }
     }
@@ -1268,13 +1366,14 @@ fn blocks_from<'a>(
         let sep = offset > 0;
         match item {
             Block::Para(inlines) | Block::Plain(inlines) => {
-                let is_para = matches!(item, Block::Para(_));
-                out.extend_from_slice(match (sep, is_para) {
-                    (true, true) => b",{\"t\":\"Para\",\"c\":[",
-                    (false, true) => b"{\"t\":\"Para\",\"c\":[",
-                    (true, false) => b",{\"t\":\"Plain\",\"c\":[",
-                    (false, false) => b"{\"t\":\"Plain\",\"c\":[",
-                });
+                if sep {
+                    out.push(b',');
+                }
+                if matches!(item, Block::Para(_)) {
+                    out.extend_from_slice(b"{\"t\":\"Para\",\"c\":[");
+                } else {
+                    out.extend_from_slice(b"{\"t\":\"Plain\",\"c\":[");
+                }
                 if depth < DIRECT_DEPTH {
                     let base = stack.len();
                     inlines_from(inlines, 0, stack, out, flush_limit, depth + 1);
@@ -1312,11 +1411,11 @@ fn blocks_from<'a>(
                 continue;
             }
             Block::Header(b) if !attr_has_long_text(&b.1) => {
-                out.extend_from_slice(if sep {
-                    b",{\"t\":\"Header\",\"c\":["
+                if sep {
+                    out.extend_from_slice(b",{\"t\":\"Header\",\"c\":[");
                 } else {
-                    b"{\"t\":\"Header\",\"c\":["
-                });
+                    out.extend_from_slice(b"{\"t\":\"Header\",\"c\":[");
+                }
                 b.0.encode(out);
                 out.push(b',');
                 b.1.encode(out);
@@ -1358,11 +1457,11 @@ fn blocks_from<'a>(
                 continue;
             }
             Block::BulletList(list_items) if depth < DIRECT_DEPTH => {
-                out.extend_from_slice(if sep {
-                    b",{\"t\":\"BulletList\",\"c\":["
+                if sep {
+                    out.extend_from_slice(b",{\"t\":\"BulletList\",\"c\":[");
                 } else {
-                    b"{\"t\":\"BulletList\",\"c\":["
-                });
+                    out.extend_from_slice(b"{\"t\":\"BulletList\",\"c\":[");
+                }
                 let base = stack.len();
                 block_lists_from(list_items, 0, stack, out, flush_limit, depth + 1);
                 if stack.len() == base {
@@ -1384,11 +1483,11 @@ fn blocks_from<'a>(
                 return;
             }
             Block::OrderedList(b) if depth < DIRECT_DEPTH => {
-                out.extend_from_slice(if sep {
-                    b",{\"t\":\"OrderedList\",\"c\":["
+                if sep {
+                    out.extend_from_slice(b",{\"t\":\"OrderedList\",\"c\":[");
                 } else {
-                    b"{\"t\":\"OrderedList\",\"c\":["
-                });
+                    out.extend_from_slice(b"{\"t\":\"OrderedList\",\"c\":[");
+                }
                 b.0.encode(out);
                 out.extend_from_slice(b",[");
                 let base = stack.len();
@@ -1412,11 +1511,11 @@ fn blocks_from<'a>(
                 return;
             }
             Block::BlockQuote(inner) if depth < DIRECT_DEPTH => {
-                out.extend_from_slice(if sep {
-                    b",{\"t\":\"BlockQuote\",\"c\":["
+                if sep {
+                    out.extend_from_slice(b",{\"t\":\"BlockQuote\",\"c\":[");
                 } else {
-                    b"{\"t\":\"BlockQuote\",\"c\":["
-                });
+                    out.extend_from_slice(b"{\"t\":\"BlockQuote\",\"c\":[");
+                }
                 let base = stack.len();
                 blocks_from(inner, 0, stack, out, flush_limit, depth + 1);
                 if stack.len() == base {
@@ -1438,11 +1537,11 @@ fn blocks_from<'a>(
                 return;
             }
             Block::Div(b) if depth < DIRECT_DEPTH && !attr_has_long_text(&b.0) => {
-                out.extend_from_slice(if sep {
-                    b",{\"t\":\"Div\",\"c\":["
+                if sep {
+                    out.extend_from_slice(b",{\"t\":\"Div\",\"c\":[");
                 } else {
-                    b"{\"t\":\"Div\",\"c\":["
-                });
+                    out.extend_from_slice(b"{\"t\":\"Div\",\"c\":[");
+                }
                 b.0.encode(out);
                 out.extend_from_slice(b",[");
                 let base = stack.len();
@@ -1464,6 +1563,141 @@ fn blocks_from<'a>(
                     stack.insert(base, Task::Lit(b"]]}"));
                 }
                 return;
+            }
+            Block::CodeBlock(b) if b.1.len() <= STRING_PART && !attr_has_long_text(&b.0) => {
+                if sep {
+                    out.extend_from_slice(b",{\"t\":\"CodeBlock\",\"c\":[");
+                } else {
+                    out.extend_from_slice(b"{\"t\":\"CodeBlock\",\"c\":[");
+                }
+                b.0.encode(out);
+                out.push(b',');
+                write_string_bytes(out, &b.1);
+                out.extend_from_slice(b"]}");
+                if out.len() >= flush_limit && offset + 1 < items.len() {
+                    stack.push(Task::BlocksFrom(items, offset + 1));
+                    return;
+                }
+                continue;
+            }
+            Block::RawBlock(b) if b.0.0.len() <= STRING_PART && b.1.len() <= STRING_PART => {
+                if sep {
+                    out.extend_from_slice(b",{\"t\":\"RawBlock\",\"c\":[");
+                } else {
+                    out.extend_from_slice(b"{\"t\":\"RawBlock\",\"c\":[");
+                }
+                write_string_bytes(out, &b.0.0);
+                out.push(b',');
+                write_string_bytes(out, &b.1);
+                out.extend_from_slice(b"]}");
+                if out.len() >= flush_limit && offset + 1 < items.len() {
+                    stack.push(Task::BlocksFrom(items, offset + 1));
+                    return;
+                }
+                continue;
+            }
+            Block::HorizontalRule => {
+                if sep {
+                    out.extend_from_slice(b",{\"t\":\"HorizontalRule\"}");
+                } else {
+                    out.extend_from_slice(b"{\"t\":\"HorizontalRule\"}");
+                }
+                if out.len() >= flush_limit && offset + 1 < items.len() {
+                    stack.push(Task::BlocksFrom(items, offset + 1));
+                    return;
+                }
+                continue;
+            }
+            Block::Table(table)
+                if depth < DIRECT_DEPTH
+                    && !attr_has_long_text(&table.attr)
+                    && table.caption.short.is_none()
+                    && table.caption.long.is_empty()
+                    && !attr_has_long_text(&table.head.attr)
+                    && table.bodies.len() == 1
+                    && !attr_has_long_text(&table.bodies[0].attr)
+                    && table.bodies[0].head.is_empty()
+                    && !attr_has_long_text(&table.foot.attr)
+                    && table.foot.rows.is_empty() =>
+            {
+                let body = &table.bodies[0];
+                if sep {
+                    out.extend_from_slice(b",{\"t\":\"Table\",\"c\":[");
+                } else {
+                    out.extend_from_slice(b"{\"t\":\"Table\",\"c\":[");
+                }
+                table.attr.encode(out);
+                out.extend_from_slice(b",[null,[]],");
+                table.col_specs.encode(out);
+                out.extend_from_slice(b",[");
+                table.head.attr.encode(out);
+                out.extend_from_slice(b",[");
+                let base = stack.len();
+                rows_from(&table.head.rows, 0, stack, out, flush_limit, depth + 1);
+                if stack.len() != base {
+                    if offset + 1 < items.len() {
+                        stack.splice(
+                            base..base,
+                            [
+                                Task::BlocksFrom(items, offset + 1),
+                                Task::Lit(b"]}"),
+                                Task::Foot(&table.foot),
+                                Task::Lit(b","),
+                                Task::Bodies(&table.bodies),
+                                Task::Lit(b"]],"),
+                            ],
+                        );
+                    } else {
+                        stack.splice(
+                            base..base,
+                            [
+                                Task::Lit(b"]}"),
+                                Task::Foot(&table.foot),
+                                Task::Lit(b","),
+                                Task::Bodies(&table.bodies),
+                                Task::Lit(b"]],"),
+                            ],
+                        );
+                    }
+                    return;
+                }
+                out.extend_from_slice(b"]],[[");
+                body.attr.encode(out);
+                out.push(b',');
+                body.row_head_columns.encode(out);
+                out.extend_from_slice(b",[],[");
+                rows_from(&body.body, 0, stack, out, flush_limit, depth + 1);
+                if stack.len() != base {
+                    if offset + 1 < items.len() {
+                        stack.splice(
+                            base..base,
+                            [
+                                Task::BlocksFrom(items, offset + 1),
+                                Task::Lit(b"]}"),
+                                Task::Foot(&table.foot),
+                                Task::Lit(b"]]],"),
+                            ],
+                        );
+                    } else {
+                        stack.splice(
+                            base..base,
+                            [
+                                Task::Lit(b"]}"),
+                                Task::Foot(&table.foot),
+                                Task::Lit(b"]]],"),
+                            ],
+                        );
+                    }
+                    return;
+                }
+                out.extend_from_slice(b"]]],[");
+                table.foot.attr.encode(out);
+                out.extend_from_slice(b",[]]]}");
+                if out.len() >= flush_limit && offset + 1 < items.len() {
+                    stack.push(Task::BlocksFrom(items, offset + 1));
+                    return;
+                }
+                continue;
             }
             _ => {}
         }

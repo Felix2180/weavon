@@ -175,6 +175,7 @@ impl<'a, 'b> Converter<'a, 'b> {
             let mut display = if let Some(anchor) = parse_ref_instr(trimmed)
                 && !upper.starts_with("SEQ ")
             {
+                self.has_hash_links = true;
                 vec![RawInline::Link {
                     target: format!("#{anchor}").into(),
                     title: Text::default(),
@@ -209,6 +210,9 @@ impl<'a, 'b> Converter<'a, 'b> {
 
         if upper.starts_with("HYPERLINK ") {
             if let Some((target, title)) = parse_hyperlink_instr(trimmed) {
+                if target.starts_with('#') {
+                    self.has_hash_links = true;
+                }
                 let stripped = strip_hyperlink_underline(result);
                 return vec![RawInline::Link {
                     target,
@@ -222,6 +226,7 @@ impl<'a, 'b> Converter<'a, 'b> {
         if (upper.starts_with("PAGEREF ") || upper.starts_with("REF "))
             && let Some(anchor) = parse_ref_instr(trimmed)
         {
+            self.has_hash_links = true;
             let mut target = Text::default();
             target.push('#');
             target.push_str(&anchor);

@@ -28,18 +28,18 @@ use self::document::{
 use self::fields::is_caption_label;
 use self::formatting::{flatten_code_inlines, push_text_tokens, trim_para_edges_in_place};
 use self::parts::{
-    CommentsPart, NotesPart, PartRels, choose_alternate_content, is_vml_rule, load_comments_part,
-    load_notes_part, load_optional_part, load_optional_part_bytes, load_part_rels,
-    parse_relationships,
+    CommentsPart, NoteKind, NotesPart, PartRels, choose_alternate_content, is_vml_rule,
+    load_comments_part, load_notes_part, load_optional_part, load_optional_part_bytes,
+    load_part_rels, parse_relationships,
 };
 use self::runs::{RawInline, RunAtom, make_change_span, parse_change_info};
 use crate::ns::DocxNs;
 use crate::numbering::Numbering;
-use crate::omml::omml_to_tex;
+use crate::omml::{omml_fast_runs_to_tex, omml_to_tex};
 use crate::styles::{FastRunStyle, ParaProps, StyleNames, StyleSheet, heading_info};
 use crate::xml::{
-    CompactDoc, ElemRef, FastLink, FastPara, FastRun, FastTextKind, KnownTag, StreamError,
-    stream_docx_body,
+    CompactDoc, ElemRef, FastLink, FastPara, FastRun, FastTable, FastTableCell, FastTableRow,
+    FastTextKind, KnownTag, StreamError, stream_docx_body,
 };
 
 const DOC_ERROR: &str = "couldn't parse docx file: DocxError";
@@ -166,6 +166,9 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         references: BTreeMap::new(),
         loose_comments: native_features.then(Vec::new),
         has_anchors: false,
+        anchor_count: 0,
+        has_hash_links: false,
+        heading_bookmarks: Vec::new(),
         has_notes: false,
         has_tracked_changes: false,
         has_comments: false,
@@ -222,7 +225,8 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
          links,
          source,
          decoded,
-         (_main_ns, _page_width, conv, raw_items, streamed_blocks, list_counters, raw_xml)| {
+         (_main_ns, page_width, conv, raw_items, streamed_blocks, list_counters, raw_xml)| {
+            conv.page_width = *page_width;
             let handled = conv.try_fast_paragraph(
                 fp,
                 runs,
@@ -241,6 +245,32 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
                 raw.push(Some(Arc::<str>::from(&source[fp.raw_start..fp.raw_end])));
             }
             Ok(handled)
+        },
+        |ft,
+         grid_widths,
+         rows,
+         cells,
+         runs,
+         links,
+         source,
+         decoded,
+         (_main_ns, page_width, conv, raw_items, _, _, raw_xml)| {
+            if raw_xml.is_some() {
+                return Ok(false);
+            }
+            conv.page_width = *page_width;
+            conv.try_fast_table(
+                ft,
+                grid_widths,
+                rows,
+                cells,
+                runs,
+                links,
+                source,
+                decoded,
+                &doc_rels,
+                raw_items,
+            )
         },
         |child, (main_ns, page_width, conv, raw_items, _, _, raw_xml)| {
             conv.page_width = *page_width;
@@ -296,6 +326,9 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         loose_added = true;
     }
     let has_anchors = conv.has_anchors;
+    let anchor_count = conv.anchor_count;
+    let has_hash_links = conv.has_hash_links;
+    let heading_bookmarks = std::mem::take(&mut conv.heading_bookmarks);
     let has_notes = conv.has_notes;
     let has_tracked_changes = conv.has_tracked_changes;
     let has_comments = conv.has_comments;
@@ -325,13 +358,16 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
     if has_tracked_changes {
         join_change_spans(&mut blocks);
     }
-    if has_headings || has_notes || has_anchors {
+    if has_headings || has_notes || has_anchors || anchor_count > 0 || !heading_bookmarks.is_empty()
+    {
         apply_identifiers_and_bookmarks(
             &mut blocks,
             options,
-            has_anchors,
-            has_notes,
+            anchor_count,
+            has_hash_links,
             has_nested_headings,
+            &heading_bookmarks,
+            meta_blocks,
             native,
         );
     }
@@ -667,7 +703,7 @@ struct Converter<'a, 'b> {
     footnotes: &'a NotesPart,
     endnotes: &'a NotesPart,
     comments: &'a CommentsPart,
-    active_notes: [HashSet<Text>; 2],
+    active_notes: [Vec<Text>; 2],
     active_comments: HashSet<Text>,
     expanded_nodes_used: usize,
     max_expanded_nodes: usize,
@@ -690,6 +726,12 @@ struct Converter<'a, 'b> {
     loose_comments: Option<Vec<Inline>>,
     /// `true` if any non-`_GoBack` bookmark anchor span was emitted.
     has_anchors: bool,
+    /// Number of non-`_GoBack` anchor spans materialized into the AST.
+    anchor_count: usize,
+    /// `true` if any link with a `#...` fragment target was emitted.
+    has_hash_links: bool,
+    /// `(block_idx, bookmark_name)` pairs deferred from fast direct headings in compat mode.
+    heading_bookmarks: Vec<(usize, Text)>,
     /// `true` if any non-empty footnote or endnote was expanded.
     has_notes: bool,
     /// `true` if any tracked-change span (`insertion`/`deletion`/`paragraph-*`) was emitted.
@@ -845,6 +887,445 @@ impl<'a, 'b> Converter<'a, 'b> {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn render_fast_runs<'s>(
+        &mut self,
+        runs: &[FastRun],
+        links: &[FastLink],
+        source: &'s str,
+        decoded: &str,
+        doc_rels: &parts::RelsIndex,
+        keep_styles: bool,
+        allow_notes_and_bookmarks: bool,
+        defer_heading_bm: bool,
+        deferred_heading_bms: &mut Vec<&'s str>,
+    ) -> Result<Option<(Vec<Inline>, bool)>> {
+        let mut scratch = std::mem::take(&mut self.inline_scratch);
+        scratch.clear();
+        let mut has_non_ws = false;
+        let mut prev_is_fmt = false;
+        let mut bailed = false;
+
+        for (run_idx, &run) in runs.iter().enumerate() {
+            match run {
+                FastRun::Space => {
+                    if !matches!(scratch.last(), Some(Inline::Space | Inline::SoftBreak)) {
+                        scratch.push(Inline::Space);
+                    }
+                    prev_is_fmt = false;
+                }
+                FastRun::Text {
+                    kind,
+                    text_start,
+                    text_len_and_flags,
+                } => {
+                    let (text, is_ascii) =
+                        FastRun::resolve_text(text_start, text_len_and_flags, source, decoded);
+                    if !is_ascii && has_pua_char(text) {
+                        bailed = true;
+                        break;
+                    }
+                    if text.is_empty() {
+                        continue;
+                    }
+                    if kind == FastTextKind::Plain {
+                        has_non_ws |= push_text_tokens(text, &mut scratch, 0);
+                        prev_is_fmt = false;
+                    } else {
+                        if prev_is_fmt || has_edge_ws(text) {
+                            bailed = true;
+                            break;
+                        }
+                        let mut inner = Vec::with_capacity(3);
+                        push_text_tokens(text, &mut inner, 0);
+                        scratch.push(if kind == FastTextKind::Bold {
+                            Inline::Strong(inner)
+                        } else {
+                            Inline::Emph(inner)
+                        });
+                        has_non_ws = true;
+                        prev_is_fmt = true;
+                    }
+                }
+                FastRun::Styled {
+                    style_start,
+                    style_len,
+                    text_start,
+                    text_len_and_flags,
+                } => {
+                    let (text, is_ascii) =
+                        FastRun::resolve_text(text_start, text_len_and_flags, source, decoded);
+                    if !is_ascii && has_pua_char(text) {
+                        bailed = true;
+                        break;
+                    }
+                    if text.is_empty() {
+                        continue;
+                    }
+                    let sid = &source[style_start as usize..(style_start + style_len) as usize];
+                    match self.styles.classify_run_style_fast(sid, keep_styles, false) {
+                        FastRunStyle::PlainCode => {
+                            if matches!(scratch.last(), Some(Inline::Code(_))) {
+                                bailed = true;
+                                break;
+                            }
+                            scratch.push(Inline::code(Attr::default(), text.into()));
+                            has_non_ws = true;
+                            prev_is_fmt = false;
+                        }
+                        FastRunStyle::Plain => {
+                            has_non_ws |= push_text_tokens(text, &mut scratch, 0);
+                            prev_is_fmt = false;
+                        }
+                        FastRunStyle::Other => {
+                            bailed = true;
+                            break;
+                        }
+                    }
+                }
+                FastRun::Hyperlink(link_idx) => {
+                    let link = links[link_idx as usize];
+                    let (text, is_ascii) = FastRun::resolve_text(
+                        link.text_start,
+                        link.text_len_and_flags,
+                        source,
+                        decoded,
+                    );
+                    if text.is_empty() || (!is_ascii && has_pua_char(text)) || has_edge_ws(text) {
+                        bailed = true;
+                        break;
+                    }
+                    let rid_start = link.rid_start as usize;
+                    let rid = &source[rid_start..rid_start + link.rid_len as usize];
+                    let Some(rel) = doc_rels.get(rid) else {
+                        bailed = true;
+                        break;
+                    };
+                    if rel.target.is_empty() {
+                        bailed = true;
+                        break;
+                    }
+                    if rel.target.starts_with('#') {
+                        self.has_hash_links = true;
+                    }
+                    if link.style_len > 0 {
+                        let sid_start = link.style_start as usize;
+                        let sid = &source[sid_start..sid_start + link.style_len as usize];
+                        if self.styles.classify_run_style_fast(sid, keep_styles, true)
+                            != FastRunStyle::Plain
+                        {
+                            bailed = true;
+                            break;
+                        }
+                    }
+                    let mut inner = Vec::with_capacity(3);
+                    push_text_tokens(text, &mut inner, 0);
+                    let tip_start = link.tip_start as usize;
+                    let tip = &source[tip_start..tip_start + link.tip_len as usize];
+                    scratch.push(Inline::link(
+                        Attr::default(),
+                        inner,
+                        Target::new(rel.target, tip),
+                    ));
+                    has_non_ws = true;
+                    prev_is_fmt = false;
+                }
+                FastRun::LineBreak => {
+                    scratch.push(Inline::LineBreak);
+                    prev_is_fmt = false;
+                }
+                FastRun::OMath { start, end } => {
+                    let body = &source[start as usize..end as usize];
+                    let tex = omml_fast_runs_to_tex(body);
+                    scratch.push(Inline::Math(MathType::InlineMath, tex));
+                    has_non_ws = true;
+                    prev_is_fmt = false;
+                }
+                FastRun::Bookmark {
+                    name_start,
+                    name_len,
+                } if allow_notes_and_bookmarks => {
+                    let ns = name_start as usize;
+                    let name = &source[ns..ns + name_len as usize];
+                    if name.eq_ignore_ascii_case("_GoBack") {
+                        bailed = true;
+                        break;
+                    }
+                    let next_is_space = matches!(runs.get(run_idx + 1), Some(FastRun::Space));
+                    let prev_is_space =
+                        matches!(scratch.last(), Some(Inline::Space | Inline::SoftBreak));
+                    if defer_heading_bm && !prev_is_space && !next_is_space {
+                        deferred_heading_bms.push(name);
+                    } else {
+                        if prev_is_fmt {
+                            bailed = true;
+                            break;
+                        }
+                        self.has_anchors = true;
+                        self.anchor_count += 1;
+                        scratch.push(Inline::span(
+                            Attr::new(name, vec!["anchor".into()], vec![]),
+                            Vec::new(),
+                        ));
+                        has_non_ws = true;
+                        prev_is_fmt = false;
+                    }
+                }
+                FastRun::FootnoteRef { id_start, id_len } if allow_notes_and_bookmarks => {
+                    let ids = id_start as usize;
+                    let id = &source[ids..ids + id_len as usize];
+                    let note = self.expand_note(NoteKind::Footnote, id)?;
+                    scratch.push(note);
+                    has_non_ws = true;
+                    prev_is_fmt = false;
+                }
+                FastRun::EndnoteRef { id_start, id_len } if allow_notes_and_bookmarks => {
+                    let ids = id_start as usize;
+                    let id = &source[ids..ids + id_len as usize];
+                    let note = self.expand_note(NoteKind::Endnote, id)?;
+                    scratch.push(note);
+                    has_non_ws = true;
+                    prev_is_fmt = false;
+                }
+                FastRun::Bookmark { .. }
+                | FastRun::FootnoteRef { .. }
+                | FastRun::EndnoteRef { .. } => {
+                    bailed = true;
+                    break;
+                }
+            }
+        }
+
+        if bailed {
+            scratch.clear();
+            self.inline_scratch = scratch;
+            return Ok(None);
+        }
+        let exact = if scratch.is_empty() {
+            Vec::new()
+        } else {
+            let mut exact = Vec::with_capacity(scratch.len());
+            exact.append(&mut scratch);
+            exact
+        };
+        self.inline_scratch = scratch;
+        Ok(Some((exact, has_non_ws)))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_fast_table(
+        &mut self,
+        ft: &FastTable,
+        grid_widths: &[f64],
+        rows: &[FastTableRow],
+        cells: &[FastTableCell],
+        runs: &[FastRun],
+        links: &[FastLink],
+        source: &str,
+        decoded: &str,
+        doc_rels: &parts::RelsIndex,
+        out: &mut Vec<BodyItem>,
+    ) -> Result<bool> {
+        self.context.check_deadline()?;
+        if self.shadow.is_some()
+            || self.keep_styles()
+            || self.empty_paragraphs()
+            || self.context.limits.max_nesting_depth < 4
+            || rows.is_empty()
+            || grid_widths.len() >= self.context.limits.max_table_cells
+        {
+            return Ok(false);
+        }
+        let num_cols = (rows[0].cell_end - rows[0].cell_start) as usize;
+        if num_cols == 0 || (!grid_widths.is_empty() && num_cols > grid_widths.len()) {
+            return Ok(false);
+        }
+        let num_rows = rows.len();
+        let total_cells = num_rows.saturating_mul(num_cols);
+        if self.table_cells_used.saturating_add(total_cells) > self.context.limits.max_table_cells {
+            return Ok(false);
+        }
+
+        // Verify uniform row width and contiguous leading header rows.
+        let mut header_count = 0usize;
+        let mut saw_body_row = false;
+        for row in rows {
+            if (row.cell_end - row.cell_start) as usize != num_cols {
+                return Ok(false);
+            }
+            if row.is_header {
+                if saw_body_row {
+                    return Ok(false);
+                }
+                header_count += 1;
+            } else {
+                saw_body_row = true;
+            }
+        }
+        if header_count == 0 && ft.tbl_look_first_row {
+            header_count = 1;
+        }
+
+        // Validate every cell's paragraph style (caching the previous style slice
+        // since almost all cells share e.g. `"Compact"`).
+        let mut last_checked_style: Option<&str> = None;
+        let mut checked_empty_style = false;
+        for cell in cells {
+            let sid = (cell.style_len > 0).then(|| {
+                &source[cell.style_start as usize..(cell.style_start + cell.style_len) as usize]
+            });
+            if let Some(s) = sid {
+                if last_checked_style == Some(s) {
+                    continue;
+                }
+            } else if checked_empty_style {
+                continue;
+            }
+            let ok = self.styles.with_para_style(sid, |cached| match cached {
+                Some((p, names, _)) => {
+                    !p.drop_cap
+                        && p.num_pr.is_none()
+                        && p.indent_left.is_none()
+                        && !is_caption_style(names)
+                        && !is_source_code_style(names)
+                        && !names.is_blockquote()
+                        && !names.is_def_term()
+                        && !names.is_def_body()
+                        && !names.is_heading()
+                        && sid
+                            .or(p.style_id.as_deref())
+                            .is_none_or(|id| self.numbering.by_style_id(id).is_none())
+                }
+                None => sid.is_none(),
+            });
+            if !ok {
+                return Ok(false);
+            }
+            if let Some(s) = sid {
+                last_checked_style = Some(s);
+            } else {
+                checked_empty_style = true;
+            }
+        }
+
+        let saved_anchors = self.anchor_count;
+        let saved_has_anchors = self.has_anchors;
+        let saved_has_hash_links = self.has_hash_links;
+        let saved_has_notes = self.has_notes;
+        let saved_expanded_nodes = self.expanded_nodes_used;
+        let saved_expanded_bytes = self.expanded_text_bytes_used;
+
+        let mut head_rows = Vec::with_capacity(header_count);
+        let mut body_rows = Vec::with_capacity(num_rows - header_count);
+        let mut unused_bms = Vec::new();
+
+        for (r_idx, row) in rows.iter().enumerate() {
+            let mut out_cells = Vec::with_capacity(num_cols);
+            for cell in &cells[row.cell_start as usize..row.cell_end as usize] {
+                let cell_runs = &runs[cell.run_start as usize..cell.run_end as usize];
+                let Some((mut inlines, _)) = self.render_fast_runs(
+                    cell_runs,
+                    links,
+                    source,
+                    decoded,
+                    doc_rels,
+                    false,
+                    false,
+                    false,
+                    &mut unused_bms,
+                )?
+                else {
+                    self.anchor_count = saved_anchors;
+                    self.has_anchors = saved_has_anchors;
+                    self.has_hash_links = saved_has_hash_links;
+                    self.has_notes = saved_has_notes;
+                    self.expanded_nodes_used = saved_expanded_nodes;
+                    self.expanded_text_bytes_used = saved_expanded_bytes;
+                    return Ok(false);
+                };
+                trim_para_edges_in_place(&mut inlines);
+                let content = if inlines.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![Block::Plain(inlines)]
+                };
+                out_cells.push(weavon_ast::Cell {
+                    attr: Attr::default(),
+                    align: cell.align,
+                    row_span: 1,
+                    col_span: 1,
+                    content,
+                });
+            }
+            let ast_row = weavon_ast::Row {
+                attr: Attr::default(),
+                cells: out_cells,
+            };
+            if r_idx < header_count {
+                head_rows.push(ast_row);
+            } else {
+                body_rows.push(ast_row);
+            }
+        }
+
+        // Column alignments come from the first body row (if any), else AlignDefault.
+        let mut col_specs = Vec::with_capacity(num_cols);
+        let body_cells = if header_count < num_rows {
+            let r = rows[header_count];
+            Some(&cells[r.cell_start as usize..r.cell_end as usize])
+        } else {
+            None
+        };
+        if !grid_widths.is_empty() && ft.grid_widths_valid {
+            let columns = grid_widths.len();
+            let base = (self.page_width - 10.0 * ((columns.saturating_sub(1)) as f64)).max(1.0);
+            let total: f64 = grid_widths.iter().map(|&w| w / base).sum();
+            for (c_idx, &w) in grid_widths.iter().take(num_cols).enumerate() {
+                let mut f = w / base;
+                if total > 1.0 {
+                    f /= total;
+                }
+                let width = if f == 0.0 {
+                    weavon_ast::ColWidth::ColWidthDefault
+                } else {
+                    weavon_ast::ColWidth::ColWidth(f)
+                };
+                let align =
+                    body_cells.map_or(weavon_ast::Alignment::AlignDefault, |bc| bc[c_idx].align);
+                col_specs.push(weavon_ast::ColSpec { align, width });
+            }
+        } else {
+            for c_idx in 0..num_cols {
+                let align =
+                    body_cells.map_or(weavon_ast::Alignment::AlignDefault, |bc| bc[c_idx].align);
+                col_specs.push(weavon_ast::ColSpec {
+                    align,
+                    width: weavon_ast::ColWidth::ColWidthDefault,
+                });
+            }
+        }
+
+        self.table_cells_used += total_cells;
+        let table = Box::new(Table {
+            attr: Attr::default(),
+            caption: weavon_ast::Caption::default(),
+            col_specs,
+            head: weavon_ast::TableHead {
+                attr: Attr::default(),
+                rows: head_rows,
+            },
+            bodies: vec![weavon_ast::TableBody {
+                attr: Attr::default(),
+                row_head_columns: 0,
+                head: Vec::new(),
+                body: body_rows,
+            }],
+            foot: weavon_ast::TableFoot::default(),
+        });
+        out.push(BodyItem::Table(table, None));
+        Ok(true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn try_fast_paragraph(
         &mut self,
         fp: &FastPara,
@@ -937,6 +1418,28 @@ impl<'a, 'b> Converter<'a, 'b> {
             return Ok(false);
         };
 
+        let saved_anchors = self.anchor_count;
+        let saved_has_anchors = self.has_anchors;
+        let saved_has_hash_links = self.has_hash_links;
+        let saved_has_notes = self.has_notes;
+        let saved_expanded_nodes = self.expanded_nodes_used;
+        let saved_expanded_bytes = self.expanded_text_bytes_used;
+        let mut deferred_heading_bms: Vec<&str> = Vec::new();
+        let defer_heading_bm =
+            matches!(route, ParaRoute::DirectHeader(..)) && !self.context.compat_mode().is_native();
+
+        macro_rules! bail_fast {
+            () => {{
+                self.anchor_count = saved_anchors;
+                self.has_anchors = saved_has_anchors;
+                self.has_hash_links = saved_has_hash_links;
+                self.has_notes = saved_has_notes;
+                self.expanded_nodes_used = saved_expanded_nodes;
+                self.expanded_text_bytes_used = saved_expanded_bytes;
+                return Ok(false);
+            }};
+        }
+
         let mut has_non_ws = false;
         let mut inlines = if is_code_para {
             let mut code = Text::with_capacity(runs.len().saturating_mul(16));
@@ -944,7 +1447,11 @@ impl<'a, 'b> Converter<'a, 'b> {
                 match run {
                     FastRun::Space => code.push(' '),
                     FastRun::LineBreak => code.push('\n'),
-                    FastRun::Hyperlink(_) => return Ok(false),
+                    FastRun::Bookmark { .. } => {}
+                    FastRun::Hyperlink(_)
+                    | FastRun::FootnoteRef { .. }
+                    | FastRun::EndnoteRef { .. }
+                    | FastRun::OMath { .. } => bail_fast!(),
                     FastRun::Text {
                         text_start,
                         text_len_and_flags,
@@ -958,7 +1465,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                         let (text, is_ascii) =
                             FastRun::resolve_text(text_start, text_len_and_flags, source, decoded);
                         if !is_ascii && has_pua_char(text) {
-                            return Ok(false);
+                            bail_fast!();
                         }
                         code.push_str(text);
                     }
@@ -972,136 +1479,26 @@ impl<'a, 'b> Converter<'a, 'b> {
             }
         } else {
             let keep_styles = self.keep_styles();
-            let mut prev_is_fmt = false;
-            self.inline_scratch.clear();
-            for &run in runs {
-                match run {
-                    FastRun::Space => {
-                        if !matches!(
-                            self.inline_scratch.last(),
-                            Some(Inline::Space | Inline::SoftBreak)
-                        ) {
-                            self.inline_scratch.push(Inline::Space);
-                        }
-                        prev_is_fmt = false;
-                    }
-                    FastRun::Text {
-                        kind,
-                        text_start,
-                        text_len_and_flags,
-                    } => {
-                        let (text, is_ascii) =
-                            FastRun::resolve_text(text_start, text_len_and_flags, source, decoded);
-                        if !is_ascii && has_pua_char(text) {
-                            return Ok(false);
-                        }
-                        if text.is_empty() {
-                            continue;
-                        }
-                        if kind == FastTextKind::Plain {
-                            has_non_ws |= push_text_tokens(text, &mut self.inline_scratch, 0);
-                            prev_is_fmt = false;
-                        } else {
-                            if prev_is_fmt || has_edge_ws(text) {
-                                return Ok(false);
-                            }
-                            let mut inner = Vec::with_capacity(3);
-                            push_text_tokens(text, &mut inner, 0);
-                            self.inline_scratch.push(if kind == FastTextKind::Bold {
-                                Inline::Strong(inner)
-                            } else {
-                                Inline::Emph(inner)
-                            });
-                            has_non_ws = true;
-                            prev_is_fmt = true;
-                        }
-                    }
-                    FastRun::Styled {
-                        style_start,
-                        style_len,
-                        text_start,
-                        text_len_and_flags,
-                    } => {
-                        let (text, is_ascii) =
-                            FastRun::resolve_text(text_start, text_len_and_flags, source, decoded);
-                        if !is_ascii && has_pua_char(text) {
-                            return Ok(false);
-                        }
-                        if text.is_empty() {
-                            continue;
-                        }
-                        let sid = &source[style_start as usize..(style_start + style_len) as usize];
-                        match self.styles.classify_run_style_fast(sid, keep_styles, false) {
-                            FastRunStyle::PlainCode => {
-                                if matches!(self.inline_scratch.last(), Some(Inline::Code(_))) {
-                                    return Ok(false);
-                                }
-                                self.inline_scratch
-                                    .push(Inline::code(Attr::default(), text.into()));
-                                has_non_ws = true;
-                                prev_is_fmt = false;
-                            }
-                            FastRunStyle::Plain => {
-                                has_non_ws |= push_text_tokens(text, &mut self.inline_scratch, 0);
-                                prev_is_fmt = false;
-                            }
-                            FastRunStyle::Other => return Ok(false),
-                        }
-                    }
-                    FastRun::Hyperlink(link_idx) => {
-                        let link = links[link_idx as usize];
-                        let (text, is_ascii) = FastRun::resolve_text(
-                            link.text_start,
-                            link.text_len_and_flags,
-                            source,
-                            decoded,
-                        );
-                        if text.is_empty() || (!is_ascii && has_pua_char(text)) || has_edge_ws(text)
-                        {
-                            return Ok(false);
-                        }
-                        let rid_start = link.rid_start as usize;
-                        let rid = &source[rid_start..rid_start + link.rid_len as usize];
-                        let Some(rel) = doc_rels.get(rid) else {
-                            return Ok(false);
-                        };
-                        if rel.target.is_empty() {
-                            return Ok(false);
-                        }
-                        if link.style_len > 0 {
-                            let sid_start = link.style_start as usize;
-                            let sid = &source[sid_start..sid_start + link.style_len as usize];
-                            if self.styles.classify_run_style_fast(sid, keep_styles, true)
-                                != FastRunStyle::Plain
-                            {
-                                return Ok(false);
-                            }
-                        }
-                        let mut inner = Vec::with_capacity(3);
-                        push_text_tokens(text, &mut inner, 0);
-                        let tip_start = link.tip_start as usize;
-                        let tip = &source[tip_start..tip_start + link.tip_len as usize];
-                        self.inline_scratch.push(Inline::link(
-                            Attr::default(),
-                            inner,
-                            Target::new(rel.target, tip),
-                        ));
-                        has_non_ws = true;
-                        prev_is_fmt = false;
-                    }
-                    FastRun::LineBreak => {
-                        self.inline_scratch.push(Inline::LineBreak);
-                        prev_is_fmt = false;
-                    }
-                }
+            let Some((rendered, non_ws)) = self.render_fast_runs(
+                runs,
+                links,
+                source,
+                decoded,
+                doc_rels,
+                keep_styles,
+                true,
+                defer_heading_bm,
+                &mut deferred_heading_bms,
+            )?
+            else {
+                bail_fast!();
+            };
+            has_non_ws = non_ws;
+            if !deferred_heading_bms.is_empty() && !has_non_ws {
+                // Empty heading with bookmark: bail to general path so bookmark semantics match.
+                bail_fast!();
             }
-            if self.inline_scratch.is_empty() {
-                Vec::new()
-            } else {
-                let mut exact = Vec::with_capacity(self.inline_scratch.len());
-                exact.append(&mut self.inline_scratch);
-                exact
-            }
+            rendered
         };
 
         let (mut props, style_names) = match (route, has_non_ws, direct) {
@@ -1112,6 +1509,10 @@ impl<'a, 'b> Converter<'a, 'b> {
                 self.has_headings = true;
                 if !self.keep_heading_edges() {
                     trim_para_edges_in_place(&mut inlines);
+                }
+                let block_idx = blocks.len();
+                for name in deferred_heading_bms {
+                    self.heading_bookmarks.push((block_idx, Text::from(name)));
                 }
                 blocks.push(Block::header(
                     level,

@@ -8,7 +8,7 @@
 /// The byte 0x01 in each of the 8 bytes.
 const ONES: u64 = u64::from_ne_bytes([0x01; 8]);
 /// The byte 0x80 in each of the 8 bytes.
-const HIGHS: u64 = u64::from_ne_bytes([0x80; 8]);
+pub const HIGHS: u64 = u64::from_ne_bytes([0x80; 8]);
 
 /// Returns `true` for `"`, `\` and a control character below 0x20.
 #[inline]
@@ -25,9 +25,7 @@ pub fn special_bits(word: u64) -> u64 {
     let below_space = word.wrapping_sub(ONES * 0x20);
     let quote = word ^ (ONES * u64::from(b'"'));
     let backslash = word ^ (ONES * u64::from(b'\\'));
-    (below_space | quote.wrapping_sub(ONES) & !quote | backslash.wrapping_sub(ONES) & !backslash)
-        & !word
-        & HIGHS
+    (below_space | quote.wrapping_sub(ONES) | backslash.wrapping_sub(ONES)) & !word & HIGHS
 }
 
 /// Compares the first 8 bytes of `bytes` against an 8-byte literal using a
@@ -40,46 +38,104 @@ pub fn starts_with_8(bytes: &[u8], expected: &[u8; 8]) -> bool {
     u64::from_ne_bytes(*chunk) == u64::from_ne_bytes(*expected)
 }
 
-/// Compares the first 16 bytes of `bytes` against a 16-byte literal using two
-/// native-endian `u64` loads.
+/// Loads a native-endian `u64` from `bytes[offset..offset + 8]` with zero panics.
+#[inline(always)]
+fn load_u64<const N: usize>(bytes: &[u8; N], offset: usize) -> u64 {
+    u64::from_ne_bytes([
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+        bytes[offset + 4],
+        bytes[offset + 5],
+        bytes[offset + 6],
+        bytes[offset + 7],
+    ])
+}
+
+/// Loads a native-endian `u128` from `bytes[offset..offset + 16]`.
+#[inline(always)]
+fn load_u128<const N: usize>(bytes: &[u8; N], offset: usize) -> u128 {
+    u128::from_ne_bytes([
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+        bytes[offset + 4],
+        bytes[offset + 5],
+        bytes[offset + 6],
+        bytes[offset + 7],
+        bytes[offset + 8],
+        bytes[offset + 9],
+        bytes[offset + 10],
+        bytes[offset + 11],
+        bytes[offset + 12],
+        bytes[offset + 13],
+        bytes[offset + 14],
+        bytes[offset + 15],
+    ])
+}
+
+/// Compares the first 16 bytes of `bytes` against a 16-byte literal using a
+/// single native-endian `u128` load.
 #[inline(always)]
 pub fn starts_with_16(bytes: &[u8], expected: &[u8; 16]) -> bool {
     let Some((chunk, _)) = bytes.split_first_chunk::<16>() else {
         return false;
     };
-    let (a, b) = chunk.split_at(8);
-    let (ea, eb) = expected.split_at(8);
-    let a = [a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]];
-    let b = [b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]];
-    let ea = [ea[0], ea[1], ea[2], ea[3], ea[4], ea[5], ea[6], ea[7]];
-    let eb = [eb[0], eb[1], eb[2], eb[3], eb[4], eb[5], eb[6], eb[7]];
-    u64::from_ne_bytes(a) == u64::from_ne_bytes(ea)
-        && u64::from_ne_bytes(b) == u64::from_ne_bytes(eb)
+    u128::from_ne_bytes(*chunk) == u128::from_ne_bytes(*expected)
 }
 
-/// Compares the first 10 bytes of `bytes` against a 10-byte literal using an
-/// overlapping pair of `u64` + `u16` loads.
+/// Compares the first 14 bytes of `bytes` against a 14-byte literal using two
+/// overlapping `u64` loads.
+#[inline(always)]
+pub fn starts_with_14(bytes: &[u8], expected: &[u8; 14]) -> bool {
+    let Some((chunk, _)) = bytes.split_first_chunk::<14>() else {
+        return false;
+    };
+    load_u64(chunk, 0) == load_u64(expected, 0) && load_u64(chunk, 6) == load_u64(expected, 6)
+}
+
+/// Compares the first 13 bytes of `bytes` against a 13-byte literal using two
+/// overlapping `u64` loads.
+#[inline(always)]
+pub fn starts_with_13(bytes: &[u8], expected: &[u8; 13]) -> bool {
+    let Some((chunk, _)) = bytes.split_first_chunk::<13>() else {
+        return false;
+    };
+    load_u64(chunk, 0) == load_u64(expected, 0) && load_u64(chunk, 5) == load_u64(expected, 5)
+}
+
+/// Compares the first 17 bytes of `bytes` against a 17-byte literal using a
+/// `u128` load plus the final byte.
+#[inline(always)]
+pub fn starts_with_17(bytes: &[u8], expected: &[u8; 17]) -> bool {
+    let Some((chunk, _)) = bytes.split_first_chunk::<17>() else {
+        return false;
+    };
+    load_u128(chunk, 0) == load_u128(expected, 0) && chunk[16] == expected[16]
+}
+
+/// Compares the first 18 bytes of `bytes` against an 18-byte literal using a
+/// `u128` load plus a `u16` load.
+#[inline(always)]
+pub fn starts_with_18(bytes: &[u8], expected: &[u8; 18]) -> bool {
+    let Some((chunk, _)) = bytes.split_first_chunk::<18>() else {
+        return false;
+    };
+    load_u128(chunk, 0) == load_u128(expected, 0)
+        && u16::from_ne_bytes([chunk[16], chunk[17]])
+            == u16::from_ne_bytes([expected[16], expected[17]])
+}
+
+/// Compares the first 10 bytes of `bytes` against a 10-byte literal using two
+/// overlapping `u64` loads.
 #[inline(always)]
 pub fn starts_with_10(bytes: &[u8], expected: &[u8; 10]) -> bool {
     let Some((chunk, _)) = bytes.split_first_chunk::<10>() else {
         return false;
     };
-    let lo = [
-        chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
-    ];
-    let elo = [
-        expected[0],
-        expected[1],
-        expected[2],
-        expected[3],
-        expected[4],
-        expected[5],
-        expected[6],
-        expected[7],
-    ];
-    u64::from_ne_bytes(lo) == u64::from_ne_bytes(elo)
-        && u16::from_ne_bytes([chunk[8], chunk[9]])
-            == u16::from_ne_bytes([expected[8], expected[9]])
+    load_u64(chunk, 0) == load_u64(expected, 0) && load_u64(chunk, 2) == load_u64(expected, 2)
 }
 
 /// Compares the first 6 bytes of `bytes` against a 6-byte literal.
@@ -92,6 +148,15 @@ pub fn starts_with_6(bytes: &[u8], expected: &[u8; 6]) -> bool {
         == u32::from_ne_bytes([expected[0], expected[1], expected[2], expected[3]])
         && u16::from_ne_bytes([chunk[4], chunk[5]])
             == u16::from_ne_bytes([expected[4], expected[5]])
+}
+
+/// Compares the first 4 bytes of `bytes` against a 4-byte literal.
+#[inline(always)]
+pub fn starts_with_4(bytes: &[u8], expected: &[u8; 4]) -> bool {
+    let Some((chunk, _)) = bytes.split_first_chunk::<4>() else {
+        return false;
+    };
+    u32::from_ne_bytes(*chunk) == u32::from_ne_bytes(*expected)
 }
 
 /// Returns `true` if any byte in `bytes` is `"`, `\` or `< 0x20`.
@@ -220,6 +285,87 @@ fn find_special_rest(rest: &[u8], mut offset: usize) -> Option<usize> {
     None
 }
 
+/// Like [`find_special`], and also reports whether any byte in `bytes[from..idx]`
+/// is non-ASCII (`>= 0x80`), allowing callers to skip UTF-8 validation on ASCII strings.
+#[inline(always)]
+pub fn find_special_utf8(bytes: &[u8], from: usize) -> Option<(usize, bool)> {
+    let rest = bytes.get(from..)?;
+    if let Some((first, tail)) = rest.split_first_chunk::<8>() {
+        let word = u64::from_ne_bytes(*first);
+        let mask = special_bits(word);
+        if mask != 0 {
+            #[cfg(target_endian = "little")]
+            {
+                let rel = (mask.trailing_zeros() as usize) >> 3;
+                let before_mask = (1u64 << (rel << 3)) - 1;
+                let non_ascii = (word & before_mask & HIGHS) != 0;
+                return Some((from + rel, non_ascii));
+            }
+            #[cfg(not(target_endian = "little"))]
+            {
+                let mut non_ascii = false;
+                for (index, &byte) in first.iter().enumerate() {
+                    if is_special(byte) {
+                        return Some((from + index, non_ascii));
+                    }
+                    non_ascii |= byte >= 0x80;
+                }
+            }
+        }
+        return find_special_utf8_rest(tail, from + 8, word & HIGHS);
+    }
+    let mut non_ascii = false;
+    for (i, &byte) in rest.iter().enumerate() {
+        if is_special(byte) {
+            return Some((from + i, non_ascii));
+        }
+        non_ascii |= byte >= 0x80;
+    }
+    None
+}
+
+#[inline(never)]
+fn find_special_utf8_rest(
+    rest: &[u8],
+    mut offset: usize,
+    mut non_ascii: u64,
+) -> Option<(usize, bool)> {
+    let (chunks, remainder) = rest.as_chunks::<8>();
+    for chunk in chunks {
+        let word = u64::from_ne_bytes(*chunk);
+        let mask = special_bits(word);
+        if mask != 0 {
+            #[cfg(target_endian = "little")]
+            {
+                let rel = (mask.trailing_zeros() as usize) >> 3;
+                let before_mask = (1u64 << (rel << 3)) - 1;
+                non_ascii |= word & before_mask & HIGHS;
+                return Some((offset + rel, non_ascii != 0));
+            }
+            #[cfg(not(target_endian = "little"))]
+            {
+                let mut na = non_ascii != 0;
+                for (index, &byte) in chunk.iter().enumerate() {
+                    if is_special(byte) {
+                        return Some((offset + index, na));
+                    }
+                    na |= byte >= 0x80;
+                }
+            }
+        }
+        non_ascii |= word & HIGHS;
+        offset += 8;
+    }
+    let mut na = non_ascii != 0;
+    for (i, &byte) in remainder.iter().enumerate() {
+        if is_special(byte) {
+            return Some((offset + i, na));
+        }
+        na |= byte >= 0x80;
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,6 +424,29 @@ mod tests {
                             has_special(&bytes),
                             is_special(value),
                             "{len} {background} {pos} {value}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn find_special_utf8_matches_byte_scan() {
+        for background in [b'a', 0x80, 0xC3, 0x7F, b' '] {
+            for position in 0..19 {
+                for value in [0x00, 0x1F, 0x20, b'"', b'\\', b'x', 0x80, 0xFF] {
+                    let mut bytes = vec![background; 19];
+                    bytes[position] = value;
+                    for from in [0, 1, 7, 8, 9, 17, 18, 19] {
+                        let expected = slow(&bytes, from).map(|idx| {
+                            let non_ascii = bytes[from..idx].iter().any(|&b| b >= 0x80);
+                            (idx, non_ascii)
+                        });
+                        assert_eq!(
+                            find_special_utf8(&bytes, from),
+                            expected,
+                            "{background} {position} {value} {from}"
                         );
                     }
                 }

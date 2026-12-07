@@ -131,6 +131,9 @@ impl<'a, 'b> Converter<'a, 'b> {
                     if target.is_empty() {
                         out.extend(inner);
                     } else {
+                        if target.starts_with('#') {
+                            self.has_hash_links = true;
+                        }
                         out.push(RawInline::Link {
                             target,
                             title,
@@ -169,6 +172,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                             out.push(RawInline::FormatBarrier);
                         } else {
                             self.has_anchors = true;
+                            self.anchor_count += 1;
                             out.push(RawInline::Inline(Inline::span(
                                 Attr::new(name, vec!["anchor".into()], vec![]),
                                 Vec::new(),

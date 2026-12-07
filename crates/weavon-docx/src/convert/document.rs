@@ -193,18 +193,22 @@ impl DocxIdSet {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn apply_identifiers_and_bookmarks(
     blocks: &mut [Block],
     options: &ReaderOptions,
-    has_anchors: bool,
-    has_notes: bool,
+    anchor_count: usize,
+    has_hash_links: bool,
     has_nested_headings: bool,
+    heading_bookmarks: &[(usize, Text)],
+    meta_blocks: usize,
     native: bool,
 ) {
     // Pandoc's DOCX reader always assigns heading identifiers (oracle-verified:
     // even with `docx-auto_identifiers`, headings receive auto-generated IDs).
     let auto_ids = true;
-    let est_headings = if !has_notes && !has_nested_headings {
+    let has_anchors = anchor_count > 0;
+    let est_headings = if !has_nested_headings {
         blocks
             .iter()
             .filter(|b| matches!(b, Block::Header(_)))
@@ -215,16 +219,28 @@ pub(super) fn apply_identifiers_and_bookmarks(
     let mut id_set = DocxIdSet::with_capacity(est_headings);
     let mut retarget: HashMap<Text, Text> = HashMap::new();
 
-    assign_heading_ids(
+    let stripped_anchors = assign_heading_ids(
         blocks,
         options,
         auto_ids,
         has_anchors && !native,
-        has_notes,
+        has_hash_links,
         has_nested_headings,
         &mut id_set,
         &mut retarget,
     );
+
+    if has_hash_links && !native && !heading_bookmarks.is_empty() {
+        for (raw_idx, bm) in heading_bookmarks {
+            if *raw_idx >= meta_blocks
+                && let Some(Block::Header(b)) = blocks.get(*raw_idx - meta_blocks)
+                && !b.1.id.is_empty()
+                && *bm != b.1.id
+            {
+                retarget.insert(bm.clone(), b.1.id.clone());
+            }
+        }
+    }
 
     if native {
         if has_anchors {
@@ -232,14 +248,19 @@ pub(super) fn apply_identifiers_and_bookmarks(
         }
         return;
     }
-    if !has_anchors {
+
+    if !has_anchors || stripped_anchors == anchor_count {
+        if has_hash_links && !retarget.is_empty() {
+            retarget_links(blocks, &retarget);
+        }
         return;
     }
 
     // One walk collapses the anchors and collects the link fragments. A
     // retargeted link refers to the end of its retarget chain.
-    let fragments = collapse_adjacent_anchors(blocks, &mut retarget);
-    let referenced = if retarget.is_empty() {
+    let (fragments, remaining_anchors, collapsed_any) =
+        collapse_adjacent_anchors(blocks, &mut retarget, has_hash_links);
+    let referenced = if retarget.is_empty() || fragments.is_empty() {
         fragments
     } else {
         retarget_links(blocks, &retarget);
@@ -248,7 +269,15 @@ pub(super) fn apply_identifiers_and_bookmarks(
             .map(|frag| Text::from(retarget_chain_end(&retarget, frag)))
             .collect()
     };
-    prune_unreferenced_anchors(blocks, &referenced);
+    let pruned_any = if remaining_anchors > 0 {
+        prune_unreferenced_anchors(blocks, &referenced)
+    } else {
+        false
+    };
+    if collapsed_any || pruned_any {
+        // Only Pandoc 3.13 mode prunes anchors, and Pandoc keeps heading edges.
+        trim_all_block_edges(blocks, true);
+    }
 }
 
 /// Puts each comment end in the empty span before it when that span is a
@@ -422,13 +451,14 @@ fn assign_heading_ids(
     options: &ReaderOptions,
     auto_ids: bool,
     has_anchors: bool,
-    has_notes: bool,
+    record_retarget: bool,
     has_nested_headings: bool,
     id_set: &mut DocxIdSet,
     retarget: &mut HashMap<Text, Text>,
-) {
+) -> usize {
     let mut scratch = Text::default();
-    if !has_notes && !has_nested_headings {
+    let mut stripped = 0usize;
+    if !has_nested_headings {
         if !has_anchors && auto_ids {
             for block in blocks.iter_mut() {
                 if let Block::Header(b) = block {
@@ -443,7 +473,7 @@ fn assign_heading_ids(
                     }
                 }
             }
-            return;
+            return 0;
         }
         for block in blocks.iter_mut() {
             if matches!(block, Block::Header(_)) {
@@ -452,14 +482,16 @@ fn assign_heading_ids(
                     options,
                     auto_ids,
                     has_anchors,
+                    record_retarget,
                     false,
                     id_set,
                     retarget,
                     &mut scratch,
+                    &mut stripped,
                 );
             }
         }
-        return;
+        return stripped;
     }
     for block in blocks.iter_mut() {
         assign_heading_ids_block(
@@ -467,12 +499,15 @@ fn assign_heading_ids(
             options,
             auto_ids,
             has_anchors,
-            has_notes,
+            record_retarget,
+            true,
             id_set,
             retarget,
             &mut scratch,
+            &mut stripped,
         );
     }
+    stripped
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -481,29 +516,34 @@ fn assign_heading_ids_block(
     options: &ReaderOptions,
     auto_ids: bool,
     has_anchors: bool,
-    has_notes: bool,
+    record_retarget: bool,
+    walk_inlines: bool,
     id_set: &mut DocxIdSet,
     retarget: &mut HashMap<Text, Text>,
     scratch: &mut Text,
+    stripped: &mut usize,
 ) {
     match block {
         Block::Header(b) => {
             let (_, attr, inlines) = &mut **b;
-            if has_notes {
+            if walk_inlines {
                 assign_heading_ids_inlines(
                     inlines,
                     options,
                     auto_ids,
                     has_anchors,
+                    record_retarget,
                     id_set,
                     retarget,
                     scratch,
+                    stripped,
                 );
             }
             // Pandoc keeps the spaces that were next to the anchors.
             let mut found_anchors = Vec::new();
             if has_anchors {
                 strip_anchors_recursive(inlines, &mut found_anchors);
+                *stripped += found_anchors.len();
             }
 
             if auto_ids && attr.id.is_empty() {
@@ -521,7 +561,7 @@ fn assign_heading_ids_block(
                 attr.id = first.clone();
             }
 
-            if !attr.id.is_empty() {
+            if record_retarget && !attr.id.is_empty() {
                 for bm in found_anchors {
                     if bm != attr.id && !bm.eq_ignore_ascii_case("_GoBack") {
                         retarget.insert(bm, attr.id.clone());
@@ -530,29 +570,33 @@ fn assign_heading_ids_block(
             }
         }
         Block::Para(inls) | Block::Plain(inls) => {
-            if has_notes {
+            if walk_inlines {
                 assign_heading_ids_inlines(
                     inls,
                     options,
                     auto_ids,
                     has_anchors,
+                    record_retarget,
                     id_set,
                     retarget,
                     scratch,
+                    stripped,
                 );
             }
         }
         Block::LineBlock(lines) => {
-            if has_notes {
+            if walk_inlines {
                 for line in lines {
                     assign_heading_ids_inlines(
                         line,
                         options,
                         auto_ids,
                         has_anchors,
+                        record_retarget,
                         id_set,
                         retarget,
                         scratch,
+                        stripped,
                     );
                 }
             }
@@ -564,10 +608,12 @@ fn assign_heading_ids_block(
                     options,
                     auto_ids,
                     has_anchors,
-                    has_notes,
+                    record_retarget,
+                    walk_inlines,
                     id_set,
                     retarget,
                     scratch,
+                    stripped,
                 );
             }
         }
@@ -579,24 +625,28 @@ fn assign_heading_ids_block(
                     options,
                     auto_ids,
                     has_anchors,
-                    has_notes,
+                    record_retarget,
+                    walk_inlines,
                     id_set,
                     retarget,
                     scratch,
+                    stripped,
                 );
             }
         }
         Block::Figure(bx) => {
             let (_, cap, bs) = &mut **bx;
-            if has_notes && let Some(short) = &mut cap.short {
+            if walk_inlines && let Some(short) = &mut cap.short {
                 assign_heading_ids_inlines(
                     short,
                     options,
                     auto_ids,
                     has_anchors,
+                    record_retarget,
                     id_set,
                     retarget,
                     scratch,
+                    stripped,
                 );
             }
             for b in &mut cap.long {
@@ -605,10 +655,12 @@ fn assign_heading_ids_block(
                     options,
                     auto_ids,
                     has_anchors,
-                    has_notes,
+                    record_retarget,
+                    walk_inlines,
                     id_set,
                     retarget,
                     scratch,
+                    stripped,
                 );
             }
             for b in bs {
@@ -617,10 +669,12 @@ fn assign_heading_ids_block(
                     options,
                     auto_ids,
                     has_anchors,
-                    has_notes,
+                    record_retarget,
+                    walk_inlines,
                     id_set,
                     retarget,
                     scratch,
+                    stripped,
                 );
             }
         }
@@ -632,10 +686,12 @@ fn assign_heading_ids_block(
                         options,
                         auto_ids,
                         has_anchors,
-                        has_notes,
+                        record_retarget,
+                        walk_inlines,
                         id_set,
                         retarget,
                         scratch,
+                        stripped,
                     );
                 }
             }
@@ -649,25 +705,29 @@ fn assign_heading_ids_block(
                         options,
                         auto_ids,
                         has_anchors,
-                        has_notes,
+                        record_retarget,
+                        walk_inlines,
                         id_set,
                         retarget,
                         scratch,
+                        stripped,
                     );
                 }
             }
         }
         Block::DefinitionList(entries) => {
             for (term, defs) in entries {
-                if has_notes {
+                if walk_inlines {
                     assign_heading_ids_inlines(
                         term,
                         options,
                         auto_ids,
                         has_anchors,
+                        record_retarget,
                         id_set,
                         retarget,
                         scratch,
+                        stripped,
                     );
                 }
                 for def in defs {
@@ -677,25 +737,29 @@ fn assign_heading_ids_block(
                             options,
                             auto_ids,
                             has_anchors,
-                            has_notes,
+                            record_retarget,
+                            walk_inlines,
                             id_set,
                             retarget,
                             scratch,
+                            stripped,
                         );
                     }
                 }
             }
         }
         Block::Table(table) => {
-            if has_notes && let Some(short) = &mut table.caption.short {
+            if walk_inlines && let Some(short) = &mut table.caption.short {
                 assign_heading_ids_inlines(
                     short,
                     options,
                     auto_ids,
                     has_anchors,
+                    record_retarget,
                     id_set,
                     retarget,
                     scratch,
+                    stripped,
                 );
             }
             for b in &mut table.caption.long {
@@ -704,10 +768,12 @@ fn assign_heading_ids_block(
                     options,
                     auto_ids,
                     has_anchors,
-                    has_notes,
+                    record_retarget,
+                    walk_inlines,
                     id_set,
                     retarget,
                     scratch,
+                    stripped,
                 );
             }
             for row in &mut table.head.rows {
@@ -718,10 +784,12 @@ fn assign_heading_ids_block(
                             options,
                             auto_ids,
                             has_anchors,
-                            has_notes,
+                            record_retarget,
+                            walk_inlines,
                             id_set,
                             retarget,
                             scratch,
+                            stripped,
                         );
                     }
                 }
@@ -735,10 +803,12 @@ fn assign_heading_ids_block(
                                 options,
                                 auto_ids,
                                 has_anchors,
-                                has_notes,
+                                record_retarget,
+                                walk_inlines,
                                 id_set,
                                 retarget,
                                 scratch,
+                                stripped,
                             );
                         }
                     }
@@ -752,10 +822,12 @@ fn assign_heading_ids_block(
                             options,
                             auto_ids,
                             has_anchors,
-                            has_notes,
+                            record_retarget,
+                            walk_inlines,
                             id_set,
                             retarget,
                             scratch,
+                            stripped,
                         );
                     }
                 }
@@ -765,14 +837,17 @@ fn assign_heading_ids_block(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn assign_heading_ids_inlines(
     inlines: &mut [Inline],
     options: &ReaderOptions,
     auto_ids: bool,
     has_anchors: bool,
+    record_retarget: bool,
     id_set: &mut DocxIdSet,
     retarget: &mut HashMap<Text, Text>,
     scratch: &mut Text,
+    stripped: &mut usize,
 ) {
     for inl in inlines {
         match inl {
@@ -783,10 +858,12 @@ fn assign_heading_ids_inlines(
                         options,
                         auto_ids,
                         has_anchors,
+                        record_retarget,
                         true,
                         id_set,
                         retarget,
                         scratch,
+                        stripped,
                     );
                 }
             }
@@ -803,9 +880,11 @@ fn assign_heading_ids_inlines(
                     options,
                     auto_ids,
                     has_anchors,
+                    record_retarget,
                     id_set,
                     retarget,
                     scratch,
+                    stripped,
                 );
             }
             Inline::Link(b) | Inline::Image(b) => {
@@ -815,9 +894,11 @@ fn assign_heading_ids_inlines(
                     options,
                     auto_ids,
                     has_anchors,
+                    record_retarget,
                     id_set,
                     retarget,
                     scratch,
+                    stripped,
                 );
             }
             Inline::Span(b) => {
@@ -827,9 +908,11 @@ fn assign_heading_ids_inlines(
                     options,
                     auto_ids,
                     has_anchors,
+                    record_retarget,
                     id_set,
                     retarget,
                     scratch,
+                    stripped,
                 );
             }
             Inline::Cite(b) => {
@@ -840,18 +923,22 @@ fn assign_heading_ids_inlines(
                         options,
                         auto_ids,
                         has_anchors,
+                        record_retarget,
                         id_set,
                         retarget,
                         scratch,
+                        stripped,
                     );
                     assign_heading_ids_inlines(
                         &mut c.suffix,
                         options,
                         auto_ids,
                         has_anchors,
+                        record_retarget,
                         id_set,
                         retarget,
                         scratch,
+                        stripped,
                     );
                 }
                 assign_heading_ids_inlines(
@@ -859,9 +946,11 @@ fn assign_heading_ids_inlines(
                     options,
                     auto_ids,
                     has_anchors,
+                    record_retarget,
                     id_set,
                     retarget,
                     scratch,
+                    stripped,
                 );
             }
             Inline::Str(_)
@@ -1139,19 +1228,26 @@ fn strip_unused_anchors(inlines: &mut Vec<Inline>, keep: &HashSet<Text>, out: &m
 }
 
 /// Removes `_GoBack` anchors and each anchor right after another anchor,
-/// and returns the fragments of the internal links (`#fragment`).
+/// and returns `(fragments, remaining_anchors, removed_any)`.
 fn collapse_adjacent_anchors(
     blocks: &mut [Block],
     retarget: &mut HashMap<Text, Text>,
-) -> HashSet<Text> {
-    struct Collapser<'a>(&'a mut HashMap<Text, Text>, HashSet<Text>);
+    record_retarget: bool,
+) -> (HashSet<Text>, usize, bool) {
+    struct Collapser<'a> {
+        retarget: &'a mut HashMap<Text, Text>,
+        fragments: HashSet<Text>,
+        record_retarget: bool,
+        remaining_anchors: usize,
+        removed_any: bool,
+    }
     impl weavon_ast::walk::VisitorMut for Collapser<'_> {
         fn inline(&mut self, inline: &mut Inline) {
             if let Inline::Link(b) = inline
                 && let Some(frag) = b.2.url.strip_prefix('#')
-                && !self.1.contains(frag)
+                && !self.fragments.contains(frag)
             {
-                self.1.insert(Text::new(frag));
+                self.fragments.insert(Text::new(frag));
             }
         }
 
@@ -1160,15 +1256,18 @@ fn collapse_adjacent_anchors(
             inlines.retain(|inl| {
                 if let Some(id) = is_anchor_span(inl) {
                     if id.eq_ignore_ascii_case("_GoBack") {
+                        self.removed_any = true;
                         return false;
                     }
                     if let Some(keep) = &prev_anchor {
-                        if id != keep.as_str() {
-                            self.0.insert(Text::from(id), keep.clone());
+                        if self.record_retarget && id != keep.as_str() {
+                            self.retarget.insert(Text::from(id), keep.clone());
                         }
+                        self.removed_any = true;
                         return false;
                     }
                     prev_anchor = Some(Text::from(id));
+                    self.remaining_anchors += 1;
                     true
                 } else {
                     prev_anchor = None;
@@ -1177,11 +1276,21 @@ fn collapse_adjacent_anchors(
             });
         }
     }
-    let mut visitor = Collapser(retarget, HashSet::new());
+    let mut visitor = Collapser {
+        retarget,
+        fragments: HashSet::new(),
+        record_retarget,
+        remaining_anchors: 0,
+        removed_any: false,
+    };
     for block in blocks.iter_mut() {
         weavon_ast::walk::walk_mut(block, &mut visitor);
     }
-    visitor.1
+    (
+        visitor.fragments,
+        visitor.remaining_anchors,
+        visitor.removed_any,
+    )
 }
 
 /// Follows the retarget chain of `frag`, at most 17 steps.
@@ -1221,23 +1330,32 @@ fn retarget_links(blocks: &mut [Block], retarget: &HashMap<Text, Text>) {
     }
 }
 
-fn prune_unreferenced_anchors(blocks: &mut [Block], referenced: &HashSet<Text>) {
-    struct Pruner<'a>(&'a HashSet<Text>);
+fn prune_unreferenced_anchors(blocks: &mut [Block], referenced: &HashSet<Text>) -> bool {
+    struct Pruner<'a> {
+        referenced: &'a HashSet<Text>,
+        pruned_any: bool,
+    }
     impl weavon_ast::walk::VisitorMut for Pruner<'_> {
         fn inlines(&mut self, inlines: &mut Vec<Inline>) {
             inlines.retain(|inl| {
                 if let Some(id) = is_anchor_span(inl) {
-                    self.0.contains(id)
+                    let keep = self.referenced.contains(id);
+                    if !keep {
+                        self.pruned_any = true;
+                    }
+                    keep
                 } else {
                     true
                 }
             });
         }
     }
-    let mut pruner = Pruner(referenced);
+    let mut pruner = Pruner {
+        referenced,
+        pruned_any: false,
+    };
     for block in blocks.iter_mut() {
         weavon_ast::walk::walk_mut(block, &mut pruner);
     }
-    // Only Pandoc 3.13 mode prunes anchors, and Pandoc keeps heading edges.
-    trim_all_block_edges(blocks, true);
+    pruner.pruned_any
 }

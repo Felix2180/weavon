@@ -15,7 +15,10 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use super::decimal::{Decimal, small_int};
-use super::swar::{special_bits, starts_with_6, starts_with_8, starts_with_10, starts_with_16};
+use super::swar::{
+    is_special, special_bits, starts_with_6, starts_with_10, starts_with_13, starts_with_14,
+    starts_with_16, starts_with_17, starts_with_18,
+};
 use super::unescape::unescape;
 use crate::{
     API_VERSION, Alignment, Attr, Block, Caption, Cell, Citation, CitationMode, ColSpec, ColWidth,
@@ -33,16 +36,20 @@ const MAX_DEPTH: usize = 128;
 /// cannot diverge.
 const COMPACT_TAG_OPEN: &[u8; 6] = br#"{"t":""#;
 const COMPACT_TAG_CONTENT: &[u8; 6] = br#"","c":"#;
-const INLINE_SPACE: &[u8] = br#"{"t":"Space"}"#;
-const INLINE_SOFTBREAK: &[u8] = br#"{"t":"SoftBreak"}"#;
-const COMMA_INLINE_SPACE: &[u8] = br#",{"t":"Space"}"#;
-const COMMA_INLINE_SOFTBREAK: &[u8] = br#",{"t":"SoftBreak"}"#;
-const INLINE_STR_PREFIX: &[u8] = br#"{"t":"Str","c":"#;
+const INLINE_SPACE: &[u8; 13] = br#"{"t":"Space"}"#;
+const INLINE_SOFTBREAK: &[u8; 17] = br#"{"t":"SoftBreak"}"#;
+const COMMA_INLINE_SPACE: &[u8; 14] = br#",{"t":"Space"}"#;
+const COMMA_INLINE_SOFTBREAK: &[u8; 18] = br#",{"t":"SoftBreak"}"#;
 const INLINE_STR_QUOTE: &[u8; 16] = br#"{"t":"Str","c":""#;
 const CLOSE_STR_COMMA_SPACE: &[u8; 16] = br#""},{"t":"Space"}"#;
 const BLOCK_PARA: &[u8; 16] = br#"{"t":"Para","c":"#;
-const BLOCK_PLAIN_16: &[u8; 16] = br#"{"t":"Plain","c""#;
+const BLOCK_PLAIN: &[u8; 17] = br#"{"t":"Plain","c":"#;
 const EMPTY_ATTR_JSON: &[u8; 10] = br#"["",[],[]]"#;
+const ROW_FAST_OPEN: &[u8; 13] = br#"[["",[],[]],["#;
+const CELL_FAST_P1: &[u8; 16] = br#"[["",[],[]],{"t""#;
+const CELL_FAST_P2: &[u8; 16] = br#":"AlignDefault"}"#;
+const CELL_FAST_P3: &[u8; 6] = br#"},1,1,"#;
+const CELL_PLAIN_OPEN: &[u8; 18] = br#"[{"t":"Plain","c":"#;
 
 /// Returns the index of the first byte of `bytes` that ends the plain part
 /// of a string: `"`, `\\` or a control character, which the tape parser
@@ -111,7 +118,12 @@ impl<'a> Decoder<'a> {
     }
 
     /// Reads `byte` after optional white space.
+    #[inline(always)]
     fn byte(&mut self, byte: u8) -> Option<()> {
+        if self.bytes.get(self.pos) == Some(&byte) {
+            self.pos += 1;
+            return Some(());
+        }
         self.skip_space();
         if self.peek() == Some(byte) {
             self.pos += 1;
@@ -122,6 +134,7 @@ impl<'a> Decoder<'a> {
     }
 
     /// Reads the `[` or `{` of a new array or object.
+    #[inline(always)]
     fn open(&mut self, byte: u8) -> Option<()> {
         if self.depth >= self.limit {
             return None;
@@ -132,19 +145,31 @@ impl<'a> Decoder<'a> {
     }
 
     /// Reads the `]` or `}` of the last open array or object.
+    #[inline(always)]
     fn close(&mut self, byte: u8) -> Option<()> {
         self.byte(byte)?;
         self.depth -= 1;
         Some(())
     }
 
+    #[inline(always)]
     fn comma(&mut self) -> Option<()> {
         self.byte(b',')
     }
 
     /// Opens an array. Returns `false` for an empty array, which is then closed.
+    #[inline(always)]
     fn start(&mut self) -> Option<bool> {
         self.open(b'[')?;
+        match self.bytes.get(self.pos) {
+            Some(b']') => {
+                self.pos += 1;
+                self.depth -= 1;
+                return Some(false);
+            }
+            Some(&b) if b > b' ' => return Some(true),
+            _ => {}
+        }
         self.skip_space();
         if self.peek() == Some(b']') {
             self.pos += 1;
@@ -156,7 +181,20 @@ impl<'a> Decoder<'a> {
 
     /// Reads the text after an item of an array or an entry of an object:
     /// `true` for a comma, `false` for the end, which closes the container.
+    #[inline(always)]
     fn more(&mut self, close: u8) -> Option<bool> {
+        match self.bytes.get(self.pos) {
+            Some(b',') => {
+                self.pos += 1;
+                return Some(true);
+            }
+            Some(&byte) if byte == close => {
+                self.pos += 1;
+                self.depth -= 1;
+                return Some(false);
+            }
+            _ => {}
+        }
         self.skip_space();
         match self.peek() {
             Some(b',') => {
@@ -200,66 +238,81 @@ impl<'a> Decoder<'a> {
                 let tail = bytes.get(pos..)?;
                 if starts_with_16(tail, INLINE_STR_QUOTE) {
                     let start = pos + 16;
-                    let mut fast_done = false;
-                    #[cfg(target_endian = "little")]
-                    if let Some((first, _)) = bytes[start..].split_first_chunk::<8>() {
-                        let mask = special_bits(u64::from_ne_bytes(*first));
-                        if mask != 0 {
-                            let end = start + ((mask.trailing_zeros() as usize) >> 3);
-                            if bytes[end] == b'"' {
-                                let after = &bytes[end..];
-                                if starts_with_16(after, CLOSE_STR_COMMA_SPACE) {
-                                    let raw = text.get(start..end)?;
-                                    buffer.push(Inline::Str(Text::new(raw)));
-                                    buffer.push(Inline::Space);
-                                    pos = end + 16;
-                                    match bytes.get(pos) {
-                                        Some(b',') => {
-                                            pos += 1;
-                                            continue;
-                                        }
-                                        Some(b']') => {
-                                            self.pos = pos + 1;
-                                            self.depth -= 1;
-                                            break;
-                                        }
-                                        _ => {
-                                            self.pos = pos;
-                                            if !self.more(b']')? {
-                                                break;
-                                            }
-                                            pos = self.pos;
-                                            continue;
-                                        }
-                                    }
+                    let mut scan = start;
+                    let found_end = loop {
+                        if let Some((chunk, _)) = bytes[scan..].split_first_chunk::<8>() {
+                            let mask = special_bits(u64::from_ne_bytes(*chunk));
+                            if mask != 0 {
+                                #[cfg(target_endian = "little")]
+                                {
+                                    break Some(scan + ((mask.trailing_zeros() as usize) >> 3));
                                 }
-                                if after.get(1) == Some(&b'}') {
-                                    let raw = text.get(start..end)?;
-                                    buffer.push(Inline::Str(Text::new(raw)));
-                                    pos = end + 2;
-                                    if bytes[pos..].starts_with(COMMA_INLINE_SOFTBREAK) {
-                                        pos += COMMA_INLINE_SOFTBREAK.len();
-                                        buffer.push(Inline::SoftBreak);
+                                #[cfg(not(target_endian = "little"))]
+                                {
+                                    break chunk
+                                        .iter()
+                                        .position(|&b| is_special(b))
+                                        .map(|i| scan + i);
+                                }
+                            }
+                            scan += 8;
+                        } else {
+                            break bytes[scan..]
+                                .iter()
+                                .position(|&b| is_special(b))
+                                .map(|i| scan + i);
+                        }
+                    };
+                    let mut fast_done = false;
+                    if let Some(end) = found_end
+                        && bytes[end] == b'"'
+                    {
+                        let after = &bytes[end..];
+                        if starts_with_16(after, CLOSE_STR_COMMA_SPACE) {
+                            let raw = text.get(start..end)?;
+                            buffer.push(Inline::Str(Text::new(raw)));
+                            buffer.push(Inline::Space);
+                            pos = end + 16;
+                            match bytes.get(pos) {
+                                Some(b',') => {
+                                    pos += 1;
+                                    continue;
+                                }
+                                Some(b']') => {
+                                    self.pos = pos + 1;
+                                    self.depth -= 1;
+                                    break;
+                                }
+                                _ => {
+                                    self.pos = pos;
+                                    if !self.more(b']')? {
+                                        break;
                                     }
-                                    fast_done = true;
+                                    pos = self.pos;
+                                    continue;
                                 }
                             }
                         }
-                    }
-                    if !fast_done && let Some(rel) = string_stop(&tail[16..]) {
-                        let end = start + rel;
-                        if bytes.get(end) == Some(&b'"') && bytes.get(end + 1) == Some(&b'}') {
+                        if after.get(1) == Some(&b'}') {
                             let raw = text.get(start..end)?;
                             buffer.push(Inline::Str(Text::new(raw)));
                             pos = end + 2;
-                            if let Some(after) = bytes.get(pos..) {
-                                if after.starts_with(COMMA_INLINE_SPACE) {
-                                    pos += COMMA_INLINE_SPACE.len();
-                                    buffer.push(Inline::Space);
-                                } else if after.starts_with(COMMA_INLINE_SOFTBREAK) {
-                                    pos += COMMA_INLINE_SOFTBREAK.len();
-                                    buffer.push(Inline::SoftBreak);
+                            match bytes.get(pos) {
+                                Some(b']') => {
+                                    self.pos = pos + 1;
+                                    self.depth -= 1;
+                                    break;
                                 }
+                                Some(b',') => {
+                                    if starts_with_18(&bytes[pos..], COMMA_INLINE_SOFTBREAK) {
+                                        pos += 18;
+                                        buffer.push(Inline::SoftBreak);
+                                    } else {
+                                        pos += 1;
+                                        continue;
+                                    }
+                                }
+                                _ => {}
                             }
                             fast_done = true;
                         }
@@ -268,15 +321,21 @@ impl<'a> Decoder<'a> {
                         self.pos = pos;
                         self.inline(&mut buffer)?;
                         pos = self.pos;
+                        if let Some(after) = bytes.get(pos..) {
+                            if starts_with_14(after, COMMA_INLINE_SPACE) {
+                                pos += 14;
+                                buffer.push(Inline::Space);
+                            } else if starts_with_18(after, COMMA_INLINE_SOFTBREAK) {
+                                pos += 18;
+                                buffer.push(Inline::SoftBreak);
+                            }
+                        }
                     }
-                } else if tail.len() >= INLINE_SPACE.len()
-                    && starts_with_8(tail, br#"{"t":"Sp"#)
-                    && &tail[8..INLINE_SPACE.len()] == br#"ace"}"#
-                {
-                    pos += INLINE_SPACE.len();
+                } else if starts_with_13(tail, INLINE_SPACE) {
+                    pos += 13;
                     buffer.push(Inline::Space);
-                } else if tail.starts_with(INLINE_SOFTBREAK) {
-                    pos += INLINE_SOFTBREAK.len();
+                } else if starts_with_17(tail, INLINE_SOFTBREAK) {
+                    pos += 17;
                     buffer.push(Inline::SoftBreak);
                 } else {
                     self.pos = pos;
@@ -321,8 +380,7 @@ impl<'a> Decoder<'a> {
             if can_fast {
                 let tail = self.bytes.get(self.pos..)?;
                 let is_para = starts_with_16(tail, BLOCK_PARA);
-                if is_para || (starts_with_16(tail, BLOCK_PLAIN_16) && tail.get(16) == Some(&b':'))
-                {
+                if is_para || starts_with_17(tail, BLOCK_PLAIN) {
                     self.pos += if is_para { 16 } else { 17 };
                     self.depth += 1;
                     let inlines = self.inlines()?;
@@ -385,8 +443,24 @@ impl<'a> Decoder<'a> {
     }
 
     fn text(&mut self) -> Option<Text> {
-        self.byte(b'"')?;
+        if self.bytes.get(self.pos) == Some(&b'"') {
+            self.pos += 1;
+        } else {
+            self.byte(b'"')?;
+        }
         let start = self.pos;
+        #[cfg(target_endian = "little")]
+        if let Some((first, _)) = self.bytes[start..].split_first_chunk::<8>() {
+            let mask = special_bits(u64::from_ne_bytes(*first));
+            if mask != 0 {
+                let end = start + ((mask.trailing_zeros() as usize) >> 3);
+                if self.bytes[end] == b'"' {
+                    let raw = self.text.get(start..end)?;
+                    self.pos = end + 1;
+                    return Some(Text::new(raw));
+                }
+            }
+        }
         let mut escaped = false;
         loop {
             self.pos += string_stop(self.bytes.get(self.pos..)?)?;
@@ -663,17 +737,82 @@ impl<'a> Decoder<'a> {
     /// Reads an inline and puts it at the end of `out`. The value goes
     /// directly into `out`, because a return value of this size costs copies.
     fn inline(&mut self, out: &mut Vec<Inline>) -> Option<()> {
-        // Escaped `Str` falls through from `inlines()` and lands here.
         if self.depth < self.limit
-            && self
-                .bytes
-                .get(self.pos..)
-                .is_some_and(|tail| tail.starts_with(INLINE_STR_PREFIX))
+            && let Some(tail) = self.bytes.get(self.pos..)
+            && starts_with_6(tail, COMPACT_TAG_OPEN)
         {
-            self.pos += INLINE_STR_PREFIX.len();
-            self.depth += 1;
-            out.push(Inline::Str(self.text()?));
-            return self.end();
+            let rest = &tail[6..];
+            match rest.first().copied() {
+                Some(b'S') => {
+                    if starts_with_10(rest, br#"Span","c":"#) {
+                        self.pos += 16;
+                        self.depth += 1;
+                        let (attr, inlines) = self.attr_inlines()?;
+                        out.push(Inline::span(attr, inlines));
+                        return self.end();
+                    }
+                    if rest.len() >= 12
+                        && starts_with_6(rest, b"Strong")
+                        && starts_with_6(&rest[6..], COMPACT_TAG_CONTENT)
+                    {
+                        self.pos += 18;
+                        self.depth += 1;
+                        out.push(Inline::Strong(self.inlines()?));
+                        return self.end();
+                    }
+                    if rest.len() >= 9
+                        && &rest[..3] == b"Str"
+                        && starts_with_6(&rest[3..], COMPACT_TAG_CONTENT)
+                    {
+                        self.pos += 15;
+                        self.depth += 1;
+                        out.push(Inline::Str(self.text()?));
+                        return self.end();
+                    }
+                }
+                Some(b'E') if starts_with_10(rest, br#"Emph","c":"#) => {
+                    self.pos += 16;
+                    self.depth += 1;
+                    out.push(Inline::Emph(self.inlines()?));
+                    return self.end();
+                }
+                Some(b'C') if starts_with_10(rest, br#"Code","c":"#) => {
+                    self.pos += 16;
+                    self.depth += 1;
+                    let (attr, text) = self.attr_text()?;
+                    out.push(Inline::code(attr, text));
+                    return self.end();
+                }
+                Some(b'L') if starts_with_10(rest, br#"Link","c":"#) => {
+                    self.pos += 16;
+                    self.depth += 1;
+                    let (attr, inlines, target) = self.link()?;
+                    out.push(Inline::link(attr, inlines, target));
+                    return self.end();
+                }
+                Some(b'M') if starts_with_10(rest, br#"Math","c":"#) => {
+                    self.pos += 16;
+                    self.depth += 1;
+                    self.open(b'[')?;
+                    let kind = match self.bare()?.as_bytes() {
+                        b"DisplayMath" => MathType::DisplayMath,
+                        b"InlineMath" => MathType::InlineMath,
+                        _ => return None,
+                    };
+                    self.comma()?;
+                    let text = self.text()?;
+                    self.close(b']')?;
+                    out.push(Inline::Math(kind, text));
+                    return self.end();
+                }
+                Some(b'N') if starts_with_10(rest, br#"Note","c":"#) => {
+                    self.pos += 16;
+                    self.depth += 1;
+                    out.push(Inline::Note(self.blocks()?));
+                    return self.end();
+                }
+                _ => {}
+            }
         }
         let (name, content) = self.tag()?;
         if !content {
@@ -755,6 +894,36 @@ impl<'a> Decoder<'a> {
     /// Reads a record `Citation`: each of the six keys one time, in any order.
     fn citation(&mut self) -> Option<Citation> {
         self.open(b'{')?;
+        if let Some(tail) = self.bytes.get(self.pos..)
+            && starts_with_13(tail, br#""citationId":"#)
+        {
+            self.pos += 13;
+            let id = self.text()?;
+            self.word(br#","citationPrefix":"#)?;
+            let prefix = self.inlines()?;
+            self.word(br#","citationSuffix":"#)?;
+            let suffix = self.inlines()?;
+            self.word(br#","citationMode":"#)?;
+            let mode = match &*self.bare()? {
+                "AuthorInText" => CitationMode::AuthorInText,
+                "SuppressAuthor" => CitationMode::SuppressAuthor,
+                "NormalCitation" => CitationMode::NormalCitation,
+                _ => return None,
+            };
+            self.word(br#","citationNoteNum":"#)?;
+            let note_num = self.int()?;
+            self.word(br#","citationHash":"#)?;
+            let hash = self.int()?;
+            self.close(b'}')?;
+            return Some(Citation {
+                id,
+                prefix,
+                suffix,
+                mode,
+                note_num,
+                hash,
+            });
+        }
         let (mut id, mut prefix, mut suffix) = (None, None, None);
         let (mut mode, mut note_num, mut hash) = (None, None, None);
         loop {
@@ -792,6 +961,70 @@ impl<'a> Decoder<'a> {
 
     /// Reads a block and puts it at the end of `out`, as `inline` does.
     fn block(&mut self, out: &mut Vec<Block>) -> Option<()> {
+        if self.depth < self.limit
+            && let Some(tail) = self.bytes.get(self.pos..)
+            && starts_with_6(tail, COMPACT_TAG_OPEN)
+        {
+            let rest = &tail[6..];
+            match rest.first().copied() {
+                Some(b'H')
+                    if rest.len() >= 12
+                        && starts_with_6(rest, b"Header")
+                        && starts_with_6(&rest[6..], COMPACT_TAG_CONTENT) =>
+                {
+                    self.pos += 18;
+                    self.depth += 1;
+                    self.open(b'[')?;
+                    let level = self.int()?;
+                    self.comma()?;
+                    let attr = self.attr()?;
+                    self.comma()?;
+                    let inlines = self.inlines()?;
+                    self.close(b']')?;
+                    out.push(Block::header(level, attr, inlines));
+                    return self.end();
+                }
+                Some(b'B') if starts_with_16(rest, br#"BulletList","c":"#) => {
+                    self.pos += 22;
+                    self.depth += 1;
+                    out.push(Block::BulletList(self.list(Self::blocks)?));
+                    return self.end();
+                }
+                Some(b'D')
+                    if rest.len() >= 9
+                        && &rest[..3] == b"Div"
+                        && starts_with_6(&rest[3..], COMPACT_TAG_CONTENT) =>
+                {
+                    self.pos += 15;
+                    self.depth += 1;
+                    let (attr, blocks) = self.attr_blocks()?;
+                    out.push(Block::div(attr, blocks));
+                    return self.end();
+                }
+                Some(b'T')
+                    if rest.len() >= 11
+                        && &rest[..5] == b"Table"
+                        && starts_with_6(&rest[5..], COMPACT_TAG_CONTENT) =>
+                {
+                    self.pos += 17;
+                    self.depth += 1;
+                    out.push(Block::Table(self.table()?));
+                    return self.end();
+                }
+                Some(b'C')
+                    if rest.len() >= 15
+                        && starts_with_10(rest, br#"CodeBlock""#)
+                        && starts_with_6(&rest[9..], COMPACT_TAG_CONTENT) =>
+                {
+                    self.pos += 21;
+                    self.depth += 1;
+                    let (attr, text) = self.attr_text()?;
+                    out.push(Block::code_block(attr, text));
+                    return self.end();
+                }
+                _ => {}
+            }
+        }
         let (name, content) = self.tag()?;
         if !content {
             if name != "HorizontalRule" {
@@ -908,6 +1141,26 @@ impl<'a> Decoder<'a> {
     }
 
     fn alignment(&mut self) -> Option<Alignment> {
+        if self.depth < self.limit
+            && let Some(tail) = self.bytes.get(self.pos..)
+        {
+            if starts_with_16(tail, br#"{"t":"AlignDefau"#) && tail.get(16..20) == Some(b"lt\"}") {
+                self.pos += 20;
+                return Some(Alignment::AlignDefault);
+            }
+            if starts_with_17(tail, br#"{"t":"AlignLeft"}"#) {
+                self.pos += 17;
+                return Some(Alignment::AlignLeft);
+            }
+            if starts_with_18(tail, br#"{"t":"AlignRight"}"#) {
+                self.pos += 18;
+                return Some(Alignment::AlignRight);
+            }
+            if starts_with_16(tail, br#"{"t":"AlignCente"#) && tail.get(16..19) == Some(b"r\"}") {
+                self.pos += 19;
+                return Some(Alignment::AlignCenter);
+            }
+        }
         Some(match &*self.bare()? {
             "AlignLeft" => Alignment::AlignLeft,
             "AlignRight" => Alignment::AlignRight,
@@ -921,14 +1174,23 @@ impl<'a> Decoder<'a> {
         self.open(b'[')?;
         let align = self.alignment()?;
         self.comma()?;
-        let width = match self.tag()? {
-            (name, false) if name == "ColWidthDefault" => ColWidth::ColWidthDefault,
-            (name, true) if name == "ColWidth" => {
-                let width = self.double()?;
-                self.end()?;
-                ColWidth::ColWidth(width)
+        let width = if self.depth < self.limit
+            && let Some(tail) = self.bytes.get(self.pos..)
+            && starts_with_16(tail, br#"{"t":"ColWidthDe"#)
+            && tail.get(16..23) == Some(b"fault\"}")
+        {
+            self.pos += 23;
+            ColWidth::ColWidthDefault
+        } else {
+            match self.tag()? {
+                (name, false) if name == "ColWidthDefault" => ColWidth::ColWidthDefault,
+                (name, true) if name == "ColWidth" => {
+                    let width = self.double()?;
+                    self.end()?;
+                    ColWidth::ColWidth(width)
+                }
+                _ => return None,
             }
-            _ => return None,
         };
         self.close(b']')?;
         Some(ColSpec { align, width })
@@ -984,6 +1246,44 @@ impl<'a> Decoder<'a> {
     }
 
     fn row(&mut self) -> Option<Row> {
+        if self.depth + 3 <= self.limit
+            && self
+                .bytes
+                .get(self.pos..)
+                .is_some_and(|tail| starts_with_13(tail, ROW_FAST_OPEN))
+        {
+            self.pos += 13;
+            self.depth += 2;
+            let cells = if self.bytes.get(self.pos) == Some(&b']') {
+                self.pos += 1;
+                self.depth -= 1;
+                Vec::new()
+            } else {
+                let mut cells = Vec::with_capacity(4);
+                loop {
+                    cells.push(self.cell()?);
+                    match self.bytes.get(self.pos) {
+                        Some(b',') => self.pos += 1,
+                        Some(b']') => {
+                            self.pos += 1;
+                            self.depth -= 1;
+                            break;
+                        }
+                        _ => {
+                            if !self.more(b']')? {
+                                break;
+                            }
+                        }
+                    }
+                }
+                cells
+            };
+            self.close(b']')?;
+            return Some(Row {
+                attr: Attr::default(),
+                cells,
+            });
+        }
         self.open(b'[')?;
         let attr = self.attr()?;
         self.comma()?;
@@ -993,6 +1293,56 @@ impl<'a> Decoder<'a> {
     }
 
     fn cell(&mut self) -> Option<Cell> {
+        if self.depth + 3 <= self.limit
+            && let Some(tail) = self.bytes.get(self.pos..)
+            && starts_with_16(tail, CELL_FAST_P1)
+            && starts_with_16(&tail[16..], CELL_FAST_P2)
+            && starts_with_6(&tail[31..], CELL_FAST_P3)
+        {
+            self.pos += 37;
+            self.depth += 1;
+            if self.depth + 2 <= self.limit
+                && let Some(btail) = self.bytes.get(self.pos..)
+                && starts_with_18(btail, CELL_PLAIN_OPEN)
+            {
+                self.pos += 18;
+                self.depth += 2;
+                let inlines = self.inlines()?;
+                if self.bytes.get(self.pos..self.pos + 3) == Some(b"}]]") {
+                    self.pos += 3;
+                    self.depth -= 3;
+                    return Some(Cell {
+                        attr: Attr::default(),
+                        align: Alignment::AlignDefault,
+                        row_span: 1,
+                        col_span: 1,
+                        content: vec![Block::Plain(inlines)],
+                    });
+                }
+                self.end()?;
+                let mut content = vec![Block::Plain(inlines)];
+                while self.more(b']')? {
+                    self.block(&mut content)?;
+                }
+                self.close(b']')?;
+                return Some(Cell {
+                    attr: Attr::default(),
+                    align: Alignment::AlignDefault,
+                    row_span: 1,
+                    col_span: 1,
+                    content,
+                });
+            }
+            let content = self.blocks()?;
+            self.close(b']')?;
+            return Some(Cell {
+                attr: Attr::default(),
+                align: Alignment::AlignDefault,
+                row_span: 1,
+                col_span: 1,
+                content,
+            });
+        }
         self.open(b'[')?;
         let attr = self.attr()?;
         self.comma()?;
