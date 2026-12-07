@@ -27,8 +27,8 @@ Measured results are in [the benchmark tables](docs/BENCHMARKS.md#weavon-v030).
   and CSV syntax highlighting.
 - Support the TeX math commands `\less`, `\greater`, and `\tag*{...}` (matching
   Pandoc 3.14 in MathML, OMML, and HTML, and rendering unparenthesized equation
-  numbers in native DOCX). The embedded PDF engine draws `\cdot` with a fallback
-  glyph when the font has none.
+  numbers in `--docx-live-fields` labeled `#eq:` blocks). The embedded PDF engine
+  draws `\cdot` with a fallback glyph when the font has none.
 - Match Pandoc 3.14 across chained Markdown abbreviations (`vs. Mr. Jones`),
   smart quotes after abbreviations (`C.E.O.'s`), trailing two-space hard line
   breaks in tight list items, all 39 DocBook raw HTML block tags, pipe table
@@ -212,7 +212,7 @@ Measured results are in [the benchmark tables](docs/BENCHMARKS.md#weavon-v030).
   the DOCX reader. JSON input that is already canonical passes through with
   one validation pass.
 - Reduce the stripped macOS ARM64 `dist` binary from 9,256,784 bytes
-  (9.26 MB) in v0.2.0 to 8,927,168 bytes (8.93 MB), a 3.6% drop even after
+  (9.26 MB) in v0.2.0 to 8,995,752 bytes (9.00 MB), a 2.8% drop even after
   adding embedded PDF syntax highlighting, SVG text hardening, and WebAssembly
   log support.
 - Split hot code and cold code into 10 internal crates, so that the hot code

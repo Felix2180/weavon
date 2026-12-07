@@ -44,13 +44,13 @@ harness shows 0 regressions.
 
 | Build | Size |
 | --- | ---: |
-| Weavon v0.3.0, stripped macOS ARM64 `dist` binary | 8,927,168 B (8.93 MB, 8.51 MiB) |
+| Weavon v0.3.0, stripped macOS ARM64 `dist` binary | 8,995,752 B (9.00 MB, 8.58 MiB) |
 | Weavon v0.2.0, stripped macOS ARM64 `dist` binary | 9,256,784 B (9.26 MB, 8.83 MiB) |
-| Weavon v0.3.0, `weavon_wasm.wasm` core (`dist`) | 4,734,985 B (4.73 MB, 1.93 MB with gzip) |
-| Weavon v0.3.0, `weavon_wasm.wasm` with `--features pdf` (`dist-wasm`) | 5,961,058 B (5.96 MB, 2.57 MB with gzip) |
-| Weavon v0.3.0, `weavon_wasm.wasm` core (`dist-wasm`) | 4,457,616 B (4.46 MB, 1.84 MB with gzip) |
+| Weavon v0.3.0, `weavon_wasm.wasm` core (`dist`) | 4,740,697 B (4.74 MB, 1.94 MB with gzip) |
+| Weavon v0.3.0, `weavon_wasm.wasm` with `--features pdf` (`dist-wasm`) | 5,974,369 B (5.97 MB, 2.58 MB with gzip) |
+| Weavon v0.3.0, `weavon_wasm.wasm` core (`dist-wasm`) | 4,463,336 B (4.46 MB, 1.84 MB with gzip) |
 
-The v0.3.0 binary is 329,616 bytes (3.6%) smaller than the v0.2.0 binary.
+The v0.3.0 binary is 261,032 bytes (2.8%) smaller than the v0.2.0 binary.
 Three changes give most of the reduction.
 
 - Ten internal crates split hot code from cold code, so that each part
@@ -69,7 +69,7 @@ shared library archives for the `v0.3.0` GitHub Release assets.
 
 Measured on 2026-12-07 on Apple M1 (Darwin 27.0.0, arm64, 1m load 4.34 to 3.83,
 11 interleaved rounds after 2 warm-ups, median single-process RSS across 3
-`/usr/bin/time -l` runs) with the stripped v0.3.0 `dist` binary (8,927,168 B),
+`/usr/bin/time -l` runs) with the stripped v0.3.0 `dist` binary (8,995,752 B),
 Tectonic 0.17.0 with a warm TeX bundle cache, and Pandoc 3.14. Typst was not
 installed on this host.
 

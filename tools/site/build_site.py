@@ -1029,8 +1029,8 @@ def facts_json() -> dict:
             {"claim": "25 of 25 server parity groups are equal over HTTP and CGI. The full server matrix has 67,813 of 67,828 equal units, and the 15 other units are deliberate, as recorded for v0.2.0 against Pandoc 3.13.", "source": "PROGRESS.md"},
             {"claim": "468 of 468 Pandoc Lua API names match.", "source": "PROGRESS.md"},
             {"claim": f"On quiet Apple M1 medians across 11 workloads (1 MB inputs, 106 KB DOCX) on {D.WALL_METHOD['date']}, Weavon {D.WEAVON_VERSION} is {t['speed_span']} faster than Pandoc {D.PANDOC_VERSION}, uses {t['rss_min']} to {t['rss_max']} times lower peak RSS, and writes byte-identical output in all 11 cases.", "source": "docs/BENCHMARKS.md"},
-            {"claim": f"The stripped macOS ARM64 dist binary of Weavon {D.WEAVON_VERSION} is 8,927,168 bytes ({t['weavon_mb']}, {t['weavon_mib']}), 329,616 bytes (3.6%) smaller than v0.2.0, {t['size_ratio']} times smaller than Pandoc {D.PANDOC_VERSION} ({t['pandoc_mb']}), and links only /usr/lib/libSystem.B.dylib on macOS.", "source": "docs/BENCHMARKS.md"},
-            {"claim": f"On cold start (--version), Weavon {D.WEAVON_VERSION} takes {t['cold_weavon']} and 2.6 MiB RSS, and Pandoc {D.PANDOC_VERSION} takes {t['cold_pandoc']} and 36.7 MiB.", "source": "docs/BENCHMARKS.md"},
+            {"claim": f"The stripped macOS ARM64 dist binary of Weavon {D.WEAVON_VERSION} is {D.BINARY_BYTES['weavon']:,} bytes ({t['weavon_mb']}, {t['weavon_mib']}), {D.BINARY_BYTES['weavon-0.2.0'] - D.BINARY_BYTES['weavon']:,} bytes ({100 * (D.BINARY_BYTES['weavon-0.2.0'] - D.BINARY_BYTES['weavon']) / D.BINARY_BYTES['weavon-0.2.0']:.1f}%) smaller than v0.2.0, {t['size_ratio']} times smaller than Pandoc {D.PANDOC_VERSION} ({t['pandoc_mb']}), and links only /usr/lib/libSystem.B.dylib on macOS.", "source": "docs/BENCHMARKS.md"},
+            {"claim": f"On cold start (--version), Weavon {D.WEAVON_VERSION} takes {t['cold_weavon']} and {D.COLD_START['weavonRssMiB']:g} MiB RSS, and Pandoc {D.PANDOC_VERSION} takes {t['cold_pandoc']} and {D.COLD_START['pandocRssMiB']:g} MiB.", "source": "docs/BENCHMARKS.md"},
             {"claim": "In the 2026-12-04 run with Carta 0.0.16 and Pandoc 3.13, Weavon 0.2.0 is faster than Carta on 9 of 11 workloads, uses lower peak RSS on all 11 of 11, and matches Pandoc 3.13 byte for byte in all 11 cases. Default Carta matches 4 cases and is 1.2 to 3.0 ms faster on highlighted json-html and json-latex.", "source": "docs/BENCHMARKS.md"},
             {"claim": f"{t['crates_forbid']} of {t['crates']} workspace crates enforce #![forbid(unsafe_code)], and only weavon-c, weavon-lua, and weavon-wasm hold audited unsafe code at a boundary. {D.CRATES_PUBLISHED} crates are published on crates.io.", "source": "README.md"},
             {"claim": f"Weavon {D.WEAVON_VERSION} targets Pandoc {D.PANDOC_VERSION} in compat mode and keeps --compat=pandoc-3.13 as an alias. It adds CSS Paged Media and built-in PDF/A-2u and PDF/UA-1 structural compliance checks in the embedded PDF engine, live Word fields, Notion (-f notion), Confluence (-f confluence), and Google Docs (-f html) import, x_charts, weavon merge, weavon audit, cancellation in the bindings, crates.io packages, and static Linux musl binaries.", "source": "CHANGELOG.md"},
@@ -1847,8 +1847,10 @@ def benchmarks_body(data: dict) -> str:
     weavon_size = sizes["weavon"]
     wasm_core = data["wasm"][0]
     wasm_pdf = data["wasm"][1]
+    v02_delta = D.BINARY_BYTES["weavon-0.2.0"] - weavon_size["bytes"]
+    v02_delta_pct = 100.0 * v02_delta / D.BINARY_BYTES["weavon-0.2.0"]
     tiles = site_copy._tiles([
-        ("size", f'{weavon_size["bytes"] / 1e6:.2f} MB', f"Weavon {D.WEAVON_VERSION} stripped binary, 6.2% smaller than v0.2.0"),
+        ("size", f'{weavon_size["bytes"] / 1e6:.2f} MB', f"Weavon {D.WEAVON_VERSION} stripped binary, {v02_delta_pct:.1f}% smaller than v0.2.0"),
         ("package", f'{sizes["pandoc"]["bytes"] / 1e6:.2f} MB', f"Pandoc {D.PANDOC_VERSION} release binary"),
         ("globe", f'{wasm_core["gzipBytes"] / 2**20:.2f} MiB', "Core browser bundle, gzipped"),
         ("pdf", f'{wasm_pdf["gzipBytes"] / 2**20:.2f} MiB', "Browser bundle with PDF, gzipped"),
@@ -1878,7 +1880,7 @@ def benchmarks_body(data: dict) -> str:
     v02_v03_legend = '<ul class="legend"><li class="legend-weavon">Weavon 0.3.0</li><li>Weavon 0.2.0</li></ul>'
     return f"""<section id="v02-vs-v03" aria-labelledby="v02-vs-v03-title">
 <h2 id="v02-vs-v03-title">What changed from v0.2.0 to v0.3.0</h2>
-<p class="prose">Version 0.3.0 adds Pandoc 3.14 parity, CSS Paged Media PDF with colored code highlighting, mail merge, 1.22 filters, WASM warning logs, and Rust 1.88. It runs 1.10x to 2.71x faster than v0.2.0 in an 8.93 MB binary.</p>
+<p class="prose">Version 0.3.0 adds Pandoc 3.14 parity, CSS Paged Media PDF with colored code highlighting, mail merge, 1.22 filters, WASM warning logs, and Rust 1.88. It runs 1.10x to 2.71x faster than v0.2.0 in a {weavon_size["bytes"] / 1e6:.2f} MB binary.</p>
 <details class="fold" open><summary>Feature, fix, and platform changes from v0.2.0 to v0.3.0</summary>
 {table("bench-v02-v03-changes", "Side-by-side feature, parity, fix, and platform changes between Weavon v0.2.0 and v0.3.0.", [("Area", False), ("Weavon 0.2.0", False), ("Weavon 0.3.0", False)], v02_v03_change_rows)}
 </details>
@@ -1927,7 +1929,7 @@ def benchmarks_body(data: dict) -> str:
 <p class="prose small muted">The published v{release_version} release binaries range from {min(release_mb):.2f} MB to {max(release_mb):.2f} MB, with compressed downloads from {min(archive_mb):.2f} MB to {max(archive_mb):.2f} MB. The v{D.WEAVON_VERSION} archives replace them when the release CI publishes.</p>
 <details class="fold"><summary>Exact sizes</summary>
 {table("bench-size", "Size of the stripped ARM64 program.", [("Build", False), ("Bytes", True), ("MiB", True)], size_rows)}
-<p class="prose">The benchmarked stripped macOS ARM64 v{D.WEAVON_VERSION} binary is {fmt_int(weavon_size["bytes"])} bytes ({weavon_size["bytes"] / 1e6:.2f} MB, {weavon_size["mib"]:.2f} MiB). It is 329,616 bytes smaller than v0.2.0 and links only <code>/usr/lib/libSystem.B.dylib</code> on macOS.</p>
+<p class="prose">The benchmarked stripped macOS ARM64 v{D.WEAVON_VERSION} binary is {fmt_int(weavon_size["bytes"])} bytes ({weavon_size["bytes"] / 1e6:.2f} MB, {weavon_size["mib"]:.2f} MiB). It is {fmt_int(v02_delta)} bytes smaller than v0.2.0 and links only <code>/usr/lib/libSystem.B.dylib</code> on macOS.</p>
 {table("bench-platforms", f"Published v{release_version} release binary and archive sizes across all five supported targets.", [("Platform", False), ("Target", False), ("Stripped binary", True), ("Archive download", True)], platform_rows)}
 {table("bench-wasm", f"Weavon {D.WEAVON_VERSION} WebAssembly bundles (core Markdown and HTML, plus PDF).", [("Bundle", False), ("Raw bytes", True), ("gzip -9 bytes", True)], wasm_rows)}
 <p class="prose">With the pdf feature, the v{D.WEAVON_VERSION} WebAssembly bundle is {wasm_pdf["gzipBytes"] / 2**20:.2f} MiB gzipped. In Node.js v22.23.2, the v0.2.0 dist core bundle converted 100 KB Markdown to HTML in 9.62 ms.</p>

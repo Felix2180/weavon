@@ -371,7 +371,7 @@ embedded PDF engine, and `all-formats` adds all formats.
    later calls.
 
 With the `dist` profile, the module with the `pdf` feature is 5.80 MB, or
-2.53 MB with gzip. The `pdf` feature has the PDF writer and the PDF reader
+2.58 MB with gzip. The `pdf` feature has the PDF writer and the PDF reader
 (ADR 32).
 
 ## PDF reader
@@ -486,7 +486,7 @@ crate, and give each crate the level that fits its code.
 
 - The split saved about 710 KB of stripped binary size and kept the speed of
   the hot paths. Together with other size work, the stripped macOS ARM64
-  binary went from 9.26 MB in v0.2.0 to 8.68 MB.
+  binary went from 9.26 MB in v0.2.0 to 9.00 MB.
 - The workspace has 61 crates instead of 51, and a release publishes 10 more
   crates to crates.io.
 - A function can need to move between a parent crate and its split crate

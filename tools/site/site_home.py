@@ -246,6 +246,7 @@ def v03_section(facts: dict, cases: dict[str, dict]) -> str:
     """Clear human overview of Weavon, live v0.3.0, and the v0.2 to v0.3 jump."""
     v02_mb = D.BINARY_BYTES["weavon-0.2.0"] / 1e6
     v03_mb = D.BINARY_BYTES["weavon"] / 1e6
+    v02_pct = 100.0 * (D.BINARY_BYTES["weavon-0.2.0"] - D.BINARY_BYTES["weavon"]) / D.BINARY_BYTES["weavon-0.2.0"]
     md_v02 = D.V020_WALL_BY_SLUG["md-html"][0]
     md_v03 = cases["md-html"]["ms"]
     md_gain = md_v02 / md_v03
@@ -254,7 +255,7 @@ def v03_section(facts: dict, cases: dict[str, dict]) -> str:
         (f'{facts["units_pct"]}', f'{facts["units_pass"]} of {facts["units_total"]} Pandoc {D.PANDOC_VERSION} units, 0 regressions'),
         ("Rust 1.88", "Lowered MSRV, 7 release targets, crates.io, and C, Python, and Node.js updates"),
         (f'{facts["speed_min"]}x to {facts["speed_max"]}x', f"Faster than Pandoc {D.PANDOC_VERSION}, up to {md_gain:.2f}x faster than v0.2"),
-        (f"{v03_mb:.2f} MB", f"Stripped ARM64 binary, down 6.2% from {v02_mb:.2f} MB in v0.2"),
+        (f"{v03_mb:.2f} MB", f"Stripped ARM64 binary, down {v02_pct:.1f}% from {v02_mb:.2f} MB in v0.2"),
     ]
     deltas = "".join(
         f'<div class="v03-stat" style="--i:{i}"><dt>{escape(label)}</dt><dd class="num">{escape(val)}</dd></div>'

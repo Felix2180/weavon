@@ -288,7 +288,7 @@ Use the dedicated native readers for Notion and Confluence exports, and `-f html
 
 ### Notion exports with `-f notion`
 
-`-f notion` reads Markdown and HTML pages from Notion ZIP exports (including nested `Export-*.zip` archives, while skipping CSV database entries) as well as single exported `.md` and `.html` files. It strips trailing 32-character Notion UUID suffixes from paths, internal links, media references, and filename-derived titles (an existing heading inside a page can retain its UUID). It also converts `<aside>` callouts and `<details><summary>` toggles, preserves task lists, and deduplicates embedded media.
+`-f notion` reads Markdown and HTML pages from Notion ZIP exports (including nested `Export-*.zip` archives, importing CSV database entries as `<table class="notion-database">` tables) as well as single exported `.md` and `.html` files. It strips trailing 32-character Notion UUID suffixes from paths, internal links, media references, and filename-derived titles (an existing heading inside a page can retain its UUID). It also converts `<aside>` callouts and `<details><summary>` toggles, preserves task lists, and deduplicates embedded media.
 
 ```sh
 weavon -f notion notion-export.zip -o handbook.docx

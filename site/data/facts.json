@@ -51,11 +51,11 @@
       "source": "docs/BENCHMARKS.md"
     },
     {
-      "claim": "The stripped macOS ARM64 dist binary of Weavon 0.3.0 is 8,927,168 bytes (8.93 MB, 8.51 MiB), 329,616 bytes (3.6%) smaller than v0.2.0, 22.1 times smaller than Pandoc 3.14 (196.96 MB), and links only /usr/lib/libSystem.B.dylib on macOS.",
+      "claim": "The stripped macOS ARM64 dist binary of Weavon 0.3.0 is 8,995,752 bytes (9.00 MB, 8.58 MiB), 261,032 bytes (2.8%) smaller than v0.2.0, 21.9 times smaller than Pandoc 3.14 (196.96 MB), and links only /usr/lib/libSystem.B.dylib on macOS.",
       "source": "docs/BENCHMARKS.md"
     },
     {
-      "claim": "On cold start (--version), Weavon 0.3.0 takes 5.04 ms and 2.6 MiB RSS, and Pandoc 3.14 takes 34.28 ms and 36.7 MiB.",
+      "claim": "On cold start (--version), Weavon 0.3.0 takes 5.04 ms and 2.8 MiB RSS, and Pandoc 3.14 takes 34.28 ms and 36.8 MiB.",
       "source": "docs/BENCHMARKS.md"
     },
     {

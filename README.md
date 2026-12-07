@@ -8,7 +8,7 @@
   </a>
 </p>
 
-<p align="center">Drop-in Pandoc 3.14 in one 8.93 MB Rust binary, with a built-in PDF engine that needs no TeX.</p>
+<p align="center">Drop-in Pandoc 3.14 in one 9.00 MB Rust binary, with a built-in PDF engine that needs no TeX.</p>
 
 <p align="center"><a href="https://github.com/weavon/weavon/releases/tag/v0.3.0"><img alt="Release v0.3.0" src="https://img.shields.io/badge/release-v0.3.0-0b0b0b"></a> <a href="https://weavon.org/dashboard.html"><img alt="Pandoc 3.14 parity 99.93%" src="https://img.shields.io/badge/Pandoc%203.14%20parity-99.93%25-0b0b0b"></a> <a href="#license"><img alt="License MIT or Apache-2.0" src="https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-262626"></a></p>
 
@@ -43,11 +43,11 @@ detail.
 
 ## What changed in v0.3.0 (compared with v0.2.0)
 
-Version `v0.3.0` (released 2026-12-06) brings Pandoc 3.14 parity, major
+Version `v0.3.0` (released 2026-12-07) brings Pandoc 3.14 parity, major
 upgrades to PDF typesetting and layout-aware PDF reading, new publishing and
 mail-merge workflows, bidirectional `1.22` JSON filters, multilingual, CLI, and
 security fixes, and Rust 1.88 support, alongside faster conversions and a
-smaller single binary. The [changelog](CHANGELOG.md#030---2026-12-06) lists
+smaller single binary. The [changelog](CHANGELOG.md#030---2026-12-07) lists
 every item.
 
 | Area | Weavon v0.2.0 | Weavon v0.3.0 |
@@ -60,11 +60,11 @@ every item.
 | Command line, multilingual, and fixes | Single flat help list, basic script coverage | Grouped `weavon --help` with typo suggestions, `weavon build` `dist/` defaults, proxy and `--from DIR` font setup, CJK, RTL, Thai, Devanagari, and emoji ZWJ hardening, stricter `--sandbox` for Typst and Org includes, LSP, MCP, and RST crash fixes, and macOS APFS `ENOATTR` resilience |
 | Bindings, packages, and Rust version | 5 release targets, Rust 1.99, Python ctypes, Node.js WASM | 7 release targets with static Linux musl, Rust 1.88 MSRV, `cargo install weavon-cli` on crates.io, prebuilt C ABI archives with cancel and timeout (`weavon_convert_ex`), Python and Node.js timeouts, and `weavon/ast` |
 | Conversion speed vs Pandoc | 15.3x to 49.7x faster across 11 workloads | 24.0x to 119.0x faster across 11 workloads, and 1.10x to 2.71x faster than v0.2.0 |
-| Stripped ARM64 binary | 9.26 MB (9,256,784 B) | 8.93 MB (8,927,168 B), 3.6% smaller using 10 hot and cold split crates |
+| Stripped ARM64 binary | 9.26 MB (9,256,784 B) | 9.00 MB (8,995,752 B), 2.8% smaller using 10 hot and cold split crates |
 
 In addition to those features and fixes, `v0.3.0` speeds up every measured
-conversion path (cutting Markdown to HTML from 62.61 ms to 23.17 ms and DOCX to
-JSON from 54.65 ms to 22.76 ms) while shrinking the stripped binary by 576 KB.
+conversion path (cutting Markdown to HTML from 62.61 ms to 23.07 ms and DOCX to
+JSON from 54.65 ms to 22.19 ms) while shrinking the stripped binary by 261 KB.
 See the [native features guide](docs/NATIVE_FEATURES.md) for syntax and
 copy-paste examples.
 
@@ -353,11 +353,11 @@ uses 8.3x to 27.1x lower peak RSS, and writes byte-identical output in all 11
 cases under `--compat=pandoc-3.14`. On cold start (`--version`), Weavon takes
 5.04 ms and 2.8 MiB RSS against 34.28 ms and 36.8 MiB for Pandoc 3.14.
 
-The benchmarked stripped macOS ARM64 `dist` binary is 8,927,168 bytes
-(8.93 MB, 8.51 MiB). It is 329,616 bytes smaller than the 9,256,784 byte
+The benchmarked stripped macOS ARM64 `dist` binary is 8,995,752 bytes
+(9.00 MB, 8.58 MiB). It is 261,032 bytes smaller than the 9,256,784 byte
 v0.2.0 binary. On macOS it links only to `/usr/lib/libSystem.B.dylib`. The
-WebAssembly module with the `pdf` feature (`weavon_wasm.wasm`) is 5.96 MB,
-or 2.57 MB with gzip.
+WebAssembly module with the `pdf` feature (`weavon_wasm.wasm`) is 5.97 MB,
+or 2.58 MB with gzip.
 
 The embedded PDF engine also starts and finishes faster than the other
 engines that we measured. Each row gives the median wall time and the
@@ -370,7 +370,7 @@ largest RSS of one process.
 | Technical report (8 sections) | 54.83 ms / 14.4 MiB | 288.30 ms / 229.4 MiB | 1,485.97 ms / 252.7 MiB |
 
 These PDF rows come from the 2026-12-07 Apple M1 run with the stripped v0.3.0
-`dist` binary (8,927,168 bytes), Tectonic 0.17.0 with a warm TeX bundle cache,
+`dist` binary (8,995,752 bytes), Tectonic 0.17.0 with a warm TeX bundle cache,
 and Pandoc 3.14 (11 interleaved rounds after 2 warm-ups). Typst was not
 installed on the measurement host. The earlier 2026-12-05 five-engine table
 with Typst 0.15.1 is kept in
@@ -399,7 +399,8 @@ one.
   installs no Python or Node environment for them.
 - **Python and pypandoc.** Install with `pip install weavon`. The prebuilt
   wheels bundle `libweavon_c` for macOS, Windows, and Linux
-  (`manylinux_2_35`, which needs glibc 2.35 or newer). The `weavon.compat`
+  (`manylinux_2_28`, which needs glibc 2.28 or newer), alongside a source
+  distribution (`sdist`). The `weavon.compat`
   module provides pypandoc-style `convert_text`, `convert_file`,
   `get_pandoc_version`, `get_pandoc_formats`, and `get_pandoc_path`. Its
   `extra_args` accepts `-s` or `--standalone` (for HTML and binary outputs

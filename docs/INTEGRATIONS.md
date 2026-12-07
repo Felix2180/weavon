@@ -133,7 +133,7 @@ pypandoc.convert_file("report.md", "pdf", outputfile="report.pdf")
 
 `weavon.compat` provides `convert_text`, `convert_file`, `get_pandoc_version`, `get_pandoc_formats`, and `get_pandoc_path`, and writes output that matches Pandoc 3.14. A PDF comes from the built-in engine, so it needs no TeX. In `extra_args`, `weavon.compat` accepts `-s` or `--standalone` (for HTML and binary outputs such as DOCX), `--toc` (or `--table-of-contents`), `--mathml`, `--mathjax`, `--katex`, `--math-svg`, and `--pdf-engine=embedded`. CLI-only Pandoc flags such as `--citeproc`, templates, or custom Lua filters raise `CompatError` (a `RuntimeError` subclass). Run the `weavon` CLI for full Pandoc CLI flags, or use `weavon.parse`, `weavon.walk`, and `weavon.render` for in-process Python AST filters. The [Python README](../bindings/python/README.md) shows how to install the package.
 
-The prebuilt Linux wheels are `manylinux_2_35` wheels. They need glibc 2.35 or newer, for example Ubuntu 22.04 or Debian 12 and newer. On an older system, build the C library from source as the Python README shows.
+The prebuilt Linux wheels are `manylinux_2_28` wheels (needing glibc 2.28 or newer, such as Ubuntu 20.04, Debian 10, or RHEL 8 and newer), alongside a source distribution (`sdist`) for older or non-glibc systems. You can also build the C library from source as the Python README shows.
 
 Give `timeout_ms` to set a time limit for a conversion. A conversion that passes its time limit raises `WeavonTimeoutError`, and a cancelled conversion raises `WeavonCancelledError`.
 
@@ -158,7 +158,7 @@ The default WebAssembly npm build covers Markdown (including CommonMark and GFM)
 
 ## Terminal document viewers
 
-Terminal viewers such as `clview` need fast startup and predictable memory so opening a Markdown, Word DOCX, HTML, or LaTeX file feels instant in a pager. In the v0.3.0 measurements on Apple Silicon ARM64, the stripped `weavon` binary starts in 4.60 ms (2.6 MiB peak RSS) and converts a 106 KB DOCX file to Pandoc JSON in 22.76 ms (22.9 MiB peak RSS) or 1 MB of CommonMark to JSON in 17.89 ms (22.8 MiB peak RSS).
+Terminal viewers such as `clview` need fast startup and predictable memory so opening a Markdown, Word DOCX, HTML, or LaTeX file feels instant in a pager. In the v0.3.0 measurements on Apple Silicon ARM64, the stripped `weavon` binary starts in 5.04 ms (2.8 MiB peak RSS) and converts a 106 KB DOCX file to Pandoc JSON in 22.19 ms (15.2 MiB peak RSS) or 1 MB of CommonMark to JSON in 16.25 ms (23.6 MiB peak RSS).
 
 Pick the output representation that fits your terminal renderer.
 

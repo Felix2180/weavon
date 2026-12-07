@@ -115,7 +115,7 @@ WALL_METHOD = {
     "date": "2026-12-07",
     "machine": "Apple M1 (Darwin 27.0.0, arm64), with a 1-minute load average of 5.12 at the start and 4.09 at the end",
     "os": "macOS (arm64)",
-    "weavonBuild": "Weavon v0.3.0 stripped dist profile (8,927,168 bytes, 8.93 MB, 8.51 MiB, 329,616 bytes or 3.6% smaller than v0.2.0, linking only `/usr/lib/libSystem.B.dylib`) with opt-level z by default, fat LTO, one codegen unit, and panic abort (exit code 62 on internal error). The dist-lib profile keeps panic unwind for the C ABI, Python bindings, and source-built containers.",
+    "weavonBuild": "Weavon v0.3.0 stripped dist profile (8,995,752 bytes, 9.00 MB, 8.58 MiB, 261,032 bytes or 2.8% smaller than v0.2.0, linking only `/usr/lib/libSystem.B.dylib`) with opt-level z by default, fat LTO, one codegen unit, and panic abort (exit code 62 on internal error). The dist-lib profile keeps panic unwind for the C ABI, Python bindings, and source-built containers.",
     "pandoc": "pandoc 3.14, the official arm64 macOS release binary (196,964,448 bytes), run without GHCRTS",
     "runs": "Each of the 11 workloads has 21 timed Weavon runs and 7 interleaved Pandoc 3.14 runs after 2 warm-up runs. Peak RSS is the median of 3 `/usr/bin/time -l` runs.",
     "recheck": "All 11 workloads ran sequentially in one quiet session with 11 of 11 outputs verified byte-identical to Pandoc 3.14.",
@@ -180,10 +180,10 @@ V02_VS_V03_ROWS = [
     ("PDF reading and redaction", "Tagged PDF and basic tables, basic redaction", "Layout-aware academic multi-column PDF reader with PDF/UA `/WritingMode` RTL and LTR fidelity and `weavon redact --verify`"),
     ("Document workflows", "Batch build, watch, diff, chunk, MCP, LSP, HTML books", "Persistent `.weavon-cache`, `weavon merge` mail merge, live Word citation fields, CriticMarkup round-trips, Notion, Confluence, and Google Docs HTML import, `x_charts`, expanded Mermaid diagrams, `weavon audit` loss reports, book `syntax-definitions` and `.columns` CSS, cross-chapter `weavon lint`, grid-table code formatting in `weavon fmt`, and bidirectional preview scroll sync"),
     ("Filters and source spans", "Lua 5.4, JSON 1.23, sandboxed WebAssembly filters", "Bidirectional 1.22 JSON filter support (`--filter-api=1.22`) and exact source spans for lint and LSP"),
-    ("CLI, multilingual, and fixes", "Flat help output, baseline script handling", "Grouped `weavon --help` with typo hints, `weavon build` `dist/` defaults, proxy and `--from DIR` font setup, CJK, RTL, Thai, Devanagari, and emoji ZWJ hardening, `\tag*` math, 41-language LaTeX `babel`, chained abbreviations, stricter `--sandbox` for Typst and Org includes, LSP, MCP, and RST crash fixes, and macOS APFS `ENOATTR` resilience"),
+    ("CLI, multilingual, and fixes", "Flat help output, baseline script handling", "Grouped `weavon --help` with typo hints, `weavon build` `dist/` defaults, proxy and `--from DIR` font setup, CJK, RTL, Thai, Devanagari, and emoji ZWJ hardening, `\\tag*` math, 41-language LaTeX `babel`, chained abbreviations, stricter `--sandbox` for Typst and Org includes, LSP, MCP, and RST crash fixes, and macOS APFS `ENOATTR` resilience"),
     ("Bindings, releases, and Rust", "5 release targets, Rust 1.99, Python ctypes, Node.js WASM", "7 release targets with static Linux musl, Rust 1.88 MSRV, crates.io publishing, `manylinux_2_28` and `sdist` PyPI packages, C ABI cancel and timeouts, WASM `convertWithLog` and Pandoc options, Python and Node.js timeouts, and `weavon/ast`"),
     ("Speed vs Pandoc", "15.3x to 49.7x faster across 11 workloads", "24.0x to 119.0x faster across 11 workloads, and up to 2.71x faster than v0.2.0"),
-    ("Stripped ARM64 binary", "9.26 MB (9,256,784 B)", "8.93 MB (8,927,168 B), 3.6% smaller with 10 hot and cold split crates"),
+    ("Stripped ARM64 binary", "9.26 MB (9,256,784 B)", "9.00 MB (8,995,752 B), 2.8% smaller with 10 hot and cold split crates"),
 ]
 
 # Short feature highlights for v0.3.0 cards on the homepage and release summaries.
@@ -195,12 +195,12 @@ V03_HIGHLIGHTS = [
     ("layers", "Books, mail merge, charts, and audits", "Adds persistent incremental builds, book `syntax-definitions` and flexbox columns, cross-chapter `weavon lint`, `weavon fmt` grid-table code blocks, `weavon merge`, live Word citation fields, Notion and Confluence import, `x_charts`, `weavon audit`, and verified PDF redaction."),
     ("filter", "Legacy 1.22 filters, WASM logs, and Rust 1.88", "Adds bidirectional 1.22 JSON filters, WASM `convertWithLog` and Pandoc options, exact LSP and lint spans, `manylinux_2_28` PyPI wheels, Rust 1.88 support, crates.io installs, C, Python, and Node.js timeouts, and static musl binaries."),
     ("gauge", "Up to 2.71x faster than v0.2", "Markdown to HTML drops from 62.61 ms to 23.07 ms, and DOCX to JSON drops from 54.65 ms to 22.19 ms, reaching 24.0x to 119.0x faster than Pandoc 3.14."),
-    ("size", "Smaller 8.93 MB single binary", "Hot and cold crate splitting and compact tables shrink the stripped macOS ARM64 program by 330 KB from 9.26 MB while keeping all formats, syntax highlighting, and PDF engines built in."),
+    ("size", "Smaller 9.00 MB single binary", "Hot and cold crate splitting and compact tables shrink the stripped macOS ARM64 program by 261 KB from 9.26 MB while keeping all formats, syntax highlighting, and PDF engines built in."),
 ]
 
 # Tuple: (key, name, bytes). The first row is the current release.
 BINARY_SIZES = [
-    ("weavon", "Weavon v0.3.0 (dist, stripped ARM64)", 8927168),
+    ("weavon", "Weavon v0.3.0 (dist, stripped ARM64)", 8995752),
     ("weavon-0.2.0", "Weavon v0.2.0 (dist, stripped ARM64)", 9256784),
     ("weavon-0.1.0", "Weavon v0.1.0 (dist, stripped ARM64)", 9377520),
     ("carta", "Carta 0.0.16 (binary only)", 11523152),
@@ -231,13 +231,13 @@ PDF_ENGINES_METHOD = {
     "machine": "Apple M1, Darwin 27.0.0, arm64, 1-minute load average 4.34 to 3.83",
     "runs": "2 warm-up runs followed by 11 interleaved timed rounds per workload. Max single-process RSS is the median of 3 `/usr/bin/time -l` runs (largest individual process peak, not simultaneous parent plus child memory).",
     "inputs": "Short note (934 B Markdown, 1,216 B LaTeX) and 8-section technical report (13,043 B Markdown, 14,221 B LaTeX) with tables, syntax-highlighted code blocks, footnotes, and display math.",
-    "note": "Direct Tectonic runs compile native LaTeX source files while Weavon and Pandoc convert Markdown end to end. The stripped Weavon v0.3.0 `dist` binary (8,927,168 B) was measured alongside Homebrew Tectonic 0.17.0 with a warm TeX bundle cache and Pandoc 3.14. Typst was not installed on this host.",
+    "note": "Direct Tectonic runs compile native LaTeX source files while Weavon and Pandoc convert Markdown end to end. The stripped Weavon v0.3.0 `dist` binary (8,995,752 B) was measured alongside Homebrew Tectonic 0.17.0 with a warm TeX bundle cache and Pandoc 3.14. Typst was not installed on this host.",
     "command": "python3 tools/bench/pdf_engines.py --runs 11 --warmup 2",
 }
 
 # Tuple: (key, label, version, input_kind, binary_bytes, external_note).
 PDF_ENGINES_FOOTPRINT = [
-    ("weavon-embedded", "Weavon embedded PDF", "weavon 0.3.0", "markdown", 8927168, "0 external engines, 1 shared lib"),
+    ("weavon-embedded", "Weavon embedded PDF", "weavon 0.3.0", "markdown", 8995752, "0 external engines, 1 shared lib"),
     ("tectonic", "Tectonic native", "Tectonic 0.17.0", "latex", 19792672, "TeX bundle cache, 17 shared libs"),
     ("pandoc-tectonic", "Pandoc with Tectonic", "pandoc 3.14 + Tectonic 0.17.0", "markdown", 216757120, "1 external engine (tectonic) and TeX bundle, 19 shared libs"),
 ]
@@ -294,9 +294,9 @@ IN_PROCESS_ROWS = [
 
 # Weavon v0.3.0 WebAssembly builds (wasm32-unknown-unknown), measured on 2026-12-07.
 WASM_BUNDLES = [
-    ("Core (Markdown and HTML, dist)", 4734985, 1929970),
-    ("Core plus PDF (dist-wasm, --features pdf)", 5961058, 2571066),
-    ("Core (Markdown and HTML, dist-wasm)", 4457616, 1838643),
+    ("Core (Markdown and HTML, dist)", 4740697, 1936395),
+    ("Core plus PDF (dist-wasm, --features pdf)", 5974369, 2583284),
+    ("Core (Markdown and HTML, dist-wasm)", 4463336, 1843856),
 ]
 
 # Node.js conversion speed of the dist core bundle, measured for v0.2.0.
@@ -401,7 +401,7 @@ COMPETITOR_METHOD = {
     "metric": "Median wall time in milliseconds and peak RSS in MiB from /usr/bin/time -l.",
     "parity": "Each output is compared byte for byte with the output of Pandoc 3.13.",
     "binaries": "Stripped ARM64 binaries of Weavon 0.2.0 (9.26 MB, 8.83 MiB, 1 dynamic library), Weavon 0.1.0 (9.38 MB), Carta 0.0.16 (11.52 MB binary plus its required 4.85 MB syntax directory, 16.37 MB total), ferrodoc 1.0.1 (4.92 MB, narrower scope), and Pandoc 3.13 (195.35 MB release binary).",
-    "load": "Measured on a quiet Apple Silicon macOS machine on 2026-12-04. Weavon v0.3.0 and Pandoc 3.14 were measured separately on 2026-12-06.",
+    "load": "Measured on a quiet Apple Silicon macOS machine on 2026-12-04. Weavon v0.3.0 and Pandoc 3.14 were measured separately on 2026-12-07.",
 }
 
 # Cold start (`--version`) in the same 2026-12-04 run.
@@ -463,7 +463,7 @@ COMPETITOR_CASES = [
 ]
 
 COMPETITOR_NOTES = [
-    "All rows in this table come from the 2026-12-04 run of Weavon v0.2.0, Carta 0.0.16, ferrodoc 1.0.1, and Pandoc 3.13. Weavon v0.3.0 was measured against Pandoc 3.14 on 2026-12-06, in the wall time table below.",
+    "All rows in this table come from the 2026-12-04 run of Weavon v0.2.0, Carta 0.0.16, ferrodoc 1.0.1, and Pandoc 3.13. Weavon v0.3.0 was measured against Pandoc 3.14 on 2026-12-07, in the wall time table below.",
     "In this run, Weavon v0.2.0 ran 15.3x to 49.7x as fast as Pandoc 3.13 in median wall time and used 5.6x to 19.2x lower peak RSS while writing identical bytes in all 11 cases.",
     "Weavon v0.2.0 is faster than Carta 0.0.16 on 9 of 11 workloads and uses lower peak RSS than Carta on all 11 of 11 workloads (1.08x to 3.35x lower RSS).",
     "Carta 0.0.16 is 3.02 ms faster on highlighted JSON to HTML (10.93 vs 13.95 ms, though Carta skips MathML by default) and 1.20 ms faster on highlighted JSON to LaTeX (13.21 vs 14.41 ms) because weavon-highlight compiles with opt-level z to keep the single binary small.",

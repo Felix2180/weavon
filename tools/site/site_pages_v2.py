@@ -222,21 +222,21 @@ def build_v2_articles(helpers: dict) -> dict[str, dict]:
 
     docx_to_md = {
         "title": "Convert Word DOCX to Markdown fast in Rust with Weavon",
-        "description": f"Weavon reads a 106 KB Word DOCX file in 22.76 ms, 80.6x faster than Pandoc {P}, and writes Markdown with lossless round-trip, tracked changes, and Git diffs.",
+        "description": f"Weavon reads a 106 KB Word DOCX file in 22.19 ms, 60.2x faster than Pandoc {P}, and writes Markdown with lossless round-trip, tracked changes, and Git diffs.",
         "h1": "Convert Word DOCX to Markdown with a fast Rust reader",
         "crumb": "DOCX to Markdown",
         "graph": GRAPH_HOWTO,
         "art": "diff",
-        "answer": f"Weavon {V} reads a 106 KB Word DOCX file into the Pandoc document tree in 22.76 ms and 22.9 MiB RSS, 80.6 times faster than Pandoc {P}, and writes Markdown from that tree.",
+        "answer": f"Weavon {V} reads a 106 KB Word DOCX file into the Pandoc document tree in 22.19 ms and 15.2 MiB RSS, 60.2 times faster than Pandoc {P}, and writes Markdown from that tree.",
         "body": f"""<section id="speed" aria-labelledby="speed-title">
 <h2 id="speed-title">Fast DOCX parsing with low memory use</h2>
 {_tiles([
-    ("gauge", "22.76 ms", "106 KB DOCX to JSON median, Pandoc needs 1,833.91 ms"),
-    ("memory", "22.9 MiB", "Peak RSS, Pandoc needs 463.1 MiB"),
-    ("bolt", "80.6x", f"Faster than Pandoc {P} with identical bytes"),
+    ("gauge", "22.19 ms", "106 KB DOCX to JSON median, Pandoc needs 1,336.57 ms"),
+    ("memory", "15.2 MiB", "Peak RSS, Pandoc needs 360.3 MiB"),
+    ("bolt", "60.2x", f"Faster than Pandoc {P} with identical bytes"),
     ("diff", "Lossless", "Round-trip DOCX and PPTX preservation"),
 ])}
-<p class="prose">Weavon reads styles, tables, footnotes, comments, and embedded media directly from OOXML in pure Rust. The benchmark reads the file to Pandoc JSON with 20.2 times less peak memory than Pandoc {P}.</p>
+<p class="prose">Weavon reads styles, tables, footnotes, comments, and embedded media directly from OOXML in pure Rust. The benchmark reads the file to Pandoc JSON with 23.7 times less peak memory than Pandoc {P}.</p>
 </section>
 <section id="track-changes" aria-labelledby="track-changes-title">
 <h2 id="track-changes-title">Tracked changes, lossless round-trip, and Git diffs</h2>
@@ -277,10 +277,10 @@ def build_v2_articles(helpers: dict) -> dict[str, dict]:
             ],
         },
         "faqs": [
-            ("How fast is Weavon at reading DOCX files?", f"On the 106 KB DOCX to JSON benchmark on Apple M1, Weavon {V} takes 22.76 ms and 22.9 MiB peak RSS compared with 1,833.91 ms and 463.1 MiB for Pandoc {P}, 80.6 times faster."),
+            ("How fast is Weavon at reading DOCX files?", f"On the 106 KB DOCX to JSON benchmark on Apple M1, Weavon {V} takes 22.19 ms and 15.2 MiB peak RSS compared with 1,336.57 ms and 360.3 MiB for Pandoc {P}, 60.2 times faster."),
             ("Does Weavon support Word tracked changes?", "Yes. Pass `--track-changes=accept`, `--track-changes=reject`, or `--track-changes=all` when reading DOCX, or use `weavon diff` to generate new tracked changes."),
             ("Can Weavon diff Word files inside Git?", "Yes. Run `weavon git-setup` to configure Git textconv filters for DOCX, PPTX, and PDF files automatically."),
-            ("Does Weavon work with Python or Node for batch DOCX conversion?", "Yes. Install `pip install weavon` or `npm install weavon` to convert DOCX files in process with zero subprocesses."),
+            ("Does Weavon work with Python or Node for batch DOCX conversion?", "Yes. Install `pip install weavon` (or build the optional Node.js N-API native addon) to convert DOCX files in process with zero subprocesses."),
         ],
     }
 
