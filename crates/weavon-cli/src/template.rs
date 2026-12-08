@@ -168,7 +168,7 @@ fn scan_template_refs(source: &str, refs: &mut TemplateRefs) {
                 }
             }
         } else if bytes[next].is_ascii_alphabetic() || matches!(bytes[next], b' ' | b'\t') {
-            // Pandoc 3.14 permits white space inside the delimiters, as in
+            // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> permits white space inside the delimiters, as in
             // `$ pagetitle $`.
             let rest = &source[next..];
             let first = rest.trim_start_matches([' ', '\t']);
@@ -823,7 +823,7 @@ mod tests {
 
     const LIST: &str = "$for(x)$<$x$>$endfor$";
 
-    // Expected values: Pandoc 3.14 with `-t plain --template=t.tpl`.
+    // Expected values: <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> with `-t plain --template=t.tpl`.
     #[test]
     fn variable_options_add_or_replace_values() {
         let none = Includes::default();
@@ -1265,7 +1265,7 @@ mod tests {
                 pagetitle: false
             }
         );
-        // White space inside the delimiters, as Pandoc 3.14 permits.
+        // White space inside the delimiters, as <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> permits.
         for text in [
             "<title>$ pagetitle $</title>",
             "<title>${ pagetitle }</title>",

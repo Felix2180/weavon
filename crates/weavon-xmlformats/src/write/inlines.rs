@@ -160,7 +160,7 @@ impl Write<'_> {
             }
         };
         let content = if self.fb() && matches!(inline, Inline::SmallCaps(_)) {
-            // FB2 has no small capitals: Pandoc 3.14 writes the text in capitals.
+            // FB2 has no small capitals: <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> writes the text in capitals.
             let outer = std::mem::replace(&mut self.fb2_upper, true);
             let content = self.inlines(content);
             self.fb2_upper = outer;
@@ -470,7 +470,7 @@ impl Write<'_> {
         }
         if self.dialect == Dialect::Tei {
             let mut attrs = self.attr("url", &target.url) + &self.id(&a.id);
-            // Pandoc 3.14 writes each valid length in CSS form, for example
+            // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> writes each valid length in CSS form, for example
             // `50.0%` or `7px`, and drops an invalid length. Weavon also
             // drops an infinite length, which Pandoc writes as `Infinity`.
             for key in ["width", "height"] {

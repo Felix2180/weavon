@@ -13,7 +13,7 @@ use std::io::{IsTerminal, Write};
 use mlua::Lua;
 
 /// The banner of the standard Lua interpreter (`LUA_COPYRIGHT` of the
-/// Lua 5.4.8 sources), which Pandoc 3.14 writes at the start of a REPL.
+/// Lua 5.4.8 sources), which <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> writes at the start of a REPL.
 pub(crate) const BANNER: &str = "Lua 5.4.8  Copyright (C) 1994-2025 Lua.org, PUC-Rio\n";
 
 /// Bytes for standard output that wait until the Lua state closes.

@@ -656,7 +656,7 @@ fn reports_each_local_image_once_as_a_loaded_resource() {
     );
 }
 
-/// Pandoc 3.14 adds the `SourceCode` paragraph style that a reference lacks
+/// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> adds the `SourceCode` paragraph style that a reference lacks
 /// when highlighting is on, based on `Normal` and linked to the verbatim
 /// character style.
 #[test]
@@ -710,7 +710,7 @@ fn highlighting_adds_a_linked_source_code_style() {
     }
 }
 
-/// Pandoc 3.14 writes the section of its default reference document with
+/// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> writes the section of its default reference document with
 /// the indentation of the text nodes inside the footnote properties.
 #[test]
 fn the_default_section_keeps_the_reference_indentation() {
@@ -1068,7 +1068,7 @@ fn compat_image_pixels_follow_the_dpi_option() {
     }
 }
 
-/// Pandoc 3.14 takes the text width for images from the first `w:sectPr` of
+/// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> takes the text width for images from the first `w:sectPr` of
 /// the reference document, in document order: the page width less the left
 /// and right margins, divided by 20 and rounded down. Without all three
 /// integers, the width is 420 points. Table grids do not change.
@@ -1133,7 +1133,7 @@ fn compat_image_text_width_follows_the_first_section_of_the_reference() {
     }
 }
 
-/// Pandoc 3.14 sizes table columns for a text width of 7920 twips and
+/// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> sizes table columns for a text width of 7920 twips and
 /// truncates. When one width is 0 or missing, all columns get the same
 /// width, and the table width is `auto`.
 #[test]
@@ -1214,7 +1214,7 @@ fn compat_table_grid_matches_pandoc() {
     }
 }
 
-/// In a figure with `n` blocks, Pandoc 3.14 scales each image by `1 / n`: a
+/// In a figure with `n` blocks, <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> scales each image by `1 / n`: a
 /// missing width becomes `100 / n` percent. Pandoc writes the scaled length
 /// with 5 decimals (rounded half to even) and reads it again, and it rounds
 /// pixels half to even. The grid columns are `7920 / n` twips, rounded down.
@@ -1410,7 +1410,7 @@ fn yaml_toc_lof_lot_match_pandoc_3_14_truthiness_and_var_precedence() {
         ..Pandoc::default()
     };
 
-    // YAML `toc: true` + `-V toc=false` still emits TOC in Pandoc 3.14.
+    // YAML `toc: true` + `-V toc=false` still emits TOC in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
     let mut doc = base_doc();
     doc.meta.insert("toc", MetaValue::MetaBool(true));
     let mut opts = WriterOptions::default();
@@ -1426,7 +1426,7 @@ fn yaml_toc_lof_lot_match_pandoc_3_14_truthiness_and_var_precedence() {
     );
     assert!(xml.contains("Table of Contents"), "{xml}");
 
-    // Quoted `"false"` (both MetaString and MetaInlines) is truthy in Pandoc 3.14.
+    // Quoted `"false"` (both MetaString and MetaInlines) is truthy in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
     for (field, gallery) in [
         ("toc", "Table of Contents"),
         ("lof", "List of Figures"),
@@ -1661,7 +1661,7 @@ fn native_docx_emits_rtl_bidi_table_and_complex_script_styles() {
     assert!(styles.contains(r#"w:eastAsia="Calibri""#), "{styles}");
     assert!(styles.contains(r#"w:cs="Calibri""#), "{styles}");
 
-    // Compat mode must remain unchanged for Pandoc 3.14 parity.
+    // Compat mode must remain unchanged for <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> parity.
     let compat_bytes = super::DocxWriter
         .write(
             &doc,
@@ -1944,7 +1944,7 @@ fn native_round_trip_keeps_code_blocks_inside_blockquotes_and_list_items() {
         .unwrap();
     assert_eq!(round_tripped.blocks, doc.blocks);
 
-    // Compat mode continues to emit Pandoc 3.14's `SourceCode` style.
+    // Compat mode continues to emit <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->'s `SourceCode` style.
     let mut compat_ctx = Context::pure().with_compat(CompatMode::Pandoc3_14);
     let compat_bytes = super::DocxWriter
         .write(&doc, &WriterOptions::default(), &mut compat_ctx)
@@ -1966,7 +1966,7 @@ fn compat_docx_japanese_kana_run_splitting_matches_pandoc() {
     use weavon_ast::{Block, Inline, Meta, Pandoc};
     use weavon_core::CompatMode;
 
-    // Pandoc 3.14 only emits `w:hint="eastAsia"` for CJK Unified Ideographs /
+    // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> only emits `w:hint="eastAsia"` for CJK Unified Ideographs /
     // Fullwidth / Compatibility ranges, not Hiragana, Katakana, or CJK punctuation.
     let doc = Pandoc {
         meta: Meta::default(),

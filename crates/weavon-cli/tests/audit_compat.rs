@@ -34,7 +34,7 @@ fn audited_writers_match_pandoc() {
         let mut child = Command::new(env!("CARGO_BIN_EXE_weavon"))
             .args(["-f", "markdown"])
             .args(&args)
-            // ADR 28: the expected results are the results of Pandoc 3.14.
+            // ADR 28: the expected results are the results of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
             .env("WEAVON_COMPAT", "pandoc-3.14")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

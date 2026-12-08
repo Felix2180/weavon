@@ -1,5 +1,5 @@
 //! The `latex` reader: LaTeX text to the document tree, with the results of
-//! Pandoc 3.14.
+//! <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 //!
 //! The module `tokens` splits the input into TeX tokens. The module `parse`
 //! expands the macros of the input (`latex_macros`) and builds the tree with
@@ -505,7 +505,7 @@ mod tests {
         }
     }
 
-    /// Pandoc 3.14 stops with a parse error when a command that needs an
+    /// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> stops with a parse error when a command that needs an
     /// argument group, or a definition that needs a name, has another token.
     #[test]
     fn a_missing_argument_group_is_the_parse_error_of_pandoc() {
@@ -620,7 +620,7 @@ mod tests {
     }
 
     /// A declaration in a table cell ends at the end of the cell, as in
-    /// Pandoc 3.14. Before, it read the rest of the document into the cell.
+    /// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. Before, it read the rest of the document into the cell.
     #[test]
     fn a_declaration_ends_at_the_end_of_a_cell() {
         let tree = convert(
@@ -1492,7 +1492,7 @@ mod tests {
 
     #[test]
     fn compat_mode_preserves_pandoc_314_parity_for_bidi_and_extended_languages() {
-        // \foreignlanguage{chinese}{中文} emits plain text in Pandoc 3.14 compat mode.
+        // \foreignlanguage{chinese}{中文} emits plain text in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> compat mode.
         let fl = convert(r"\foreignlanguage{chinese}{中文}", "latex").expect("parse");
         assert_eq!(
             fl.blocks,
@@ -1510,7 +1510,7 @@ mod tests {
         );
 
         // Under +raw_tex in compat mode, \RL, \LR, \textarabic, and RTL/LTR
-        // stay unknown/raw just as Pandoc 3.14 produces.
+        // stay unknown/raw just as <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> produces.
         let raw_rl = convert(r"a \RL{مرحبا} b", "latex+raw_tex").expect("parse");
         assert_eq!(
             raw_rl.blocks,
@@ -1556,7 +1556,7 @@ mod tests {
             )]
         );
 
-        // Markdown raw_tex command_class keeps RL/LR/textarabic as Unknown for Pandoc 3.14.
+        // Markdown raw_tex command_class keeps RL/LR/textarabic as Unknown for <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
         assert_eq!(command_class("RL"), CommandClass::Unknown);
         assert_eq!(command_class("LR"), CommandClass::Unknown);
         assert_eq!(command_class("textarabic"), CommandClass::Unknown);
@@ -1848,7 +1848,7 @@ mod tests {
         assert_eq!(table.bodies[0].body.len(), 2);
 
         // Rows between `\endfirsthead` and `\endhead` are preserved in the body,
-        // matching Pandoc 3.14.
+        // matching <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
         let distinct = convert(
             "\\begin{longtable}{l} First\\\\\\endfirsthead Repeated\\\\\\endhead Body\\\\\\end{longtable}\n",
             "latex",

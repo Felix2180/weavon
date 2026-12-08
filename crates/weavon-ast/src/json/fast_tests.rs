@@ -13,7 +13,7 @@ fn tape(text: &str) -> Option<Pandoc> {
 
 #[test]
 fn reads_the_oracle_outputs_in_one_pass() {
-    // The outputs of Pandoc 3.14 for the JSON cases of the conformance suite.
+    // The outputs of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> for the JSON cases of the conformance suite.
     let files = [
         include_str!("../../../../conformance/expected/json/nodes.json"),
         include_str!("../../../../conformance/expected/json/roundtrip.json"),

@@ -81,7 +81,7 @@ fn small_constructors() {
 }
 
 /// Expected values from `pandoc.template` with the `uppercase` and
-/// `lowercase` pipes in Pandoc 3.14.
+/// `lowercase` pipes in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 #[test]
 fn map_text_keeps_stored_widths() {
     let upper = |d: &Doc| d.map_text(&|s| s.to_uppercase());
@@ -118,7 +118,7 @@ fn map_text_keeps_stored_widths() {
     );
 }
 
-/// Expected values from `pandoc.template` (`$x$|`) in Pandoc 3.14.
+/// Expected values from `pandoc.template` (`$x$|`) in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 #[test]
 fn remove_final_newline_drops_one_break() {
     let apply = |d: Doc| (remove_final_newline(d) + literal("|")).render(None);
@@ -204,7 +204,7 @@ fn nesting_empty_does_not_allocate_the_indent() {
     assert!(hang(usize::MAX, empty(), empty()).is_empty());
 }
 
-/// Expected values from `pandoc.layout` in Pandoc 3.14.
+/// Expected values from `pandoc.layout` in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 #[test]
 fn zero_width_blocks_align_at_the_requested_width() {
     for block in [lblock, cblock, rblock] {
@@ -221,7 +221,7 @@ fn zero_width_blocks_align_at_the_requested_width() {
     }
 }
 
-/// Expected values match `pandoc.layout` in Pandoc 3.14 for the same 10000
+/// Expected values match `pandoc.layout` in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> for the same 10000
 /// levels without overflowing the call stack.
 #[test]
 fn deep_nesting_uses_no_call_stack() {
@@ -347,7 +347,7 @@ fn negative_column_after_overflow_becomes_zero() {
     assert_eq!(queries, (0, 0, 1, 0));
 }
 
-/// Expected values from `pandoc.layout` in Pandoc 3.14.
+/// Expected values from `pandoc.layout` in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 #[test]
 fn before_non_blank_looks_at_blocks_and_fills() {
     let after = |d: Doc| (before_non_blank(literal("x")) + d).render(None);

@@ -10,7 +10,7 @@ use weavon_core::{CancelToken, Error};
 /// How much of the Lua standard library a script gets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
-    /// The libraries of Pandoc 3.14: `io`, `os`, `debug` and `package` with
+    /// The libraries of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->: `io`, `os`, `debug` and `package` with
     /// `package.loadlib`. A script has the access of the program itself, as
     /// in Pandoc, also when Pandoc runs with `--sandbox`. This mode is not a
     /// security boundary.

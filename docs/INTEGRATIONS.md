@@ -1,6 +1,6 @@
 # Integrations
 
-Weavon fits into the tools you already use. Each section below takes one step, and most of them work with no change to your scripts, because Weavon answers to the name `pandoc` and writes the same output as Pandoc 3.14.
+Weavon fits into the tools you already use. Each section below takes one step, and most of them work with no change to your scripts, because Weavon answers to the name `pandoc` and writes the same output as <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 
 ## GitHub Actions
 
@@ -104,7 +104,7 @@ Add the plugin from `plugins/weavon.nvim` with lazy.nvim. It adds `:WeavonConver
 
 ## Quarto, R Markdown and Make
 
-These tools run a program named `pandoc`. Weavon runs in Pandoc 3.14 mode when you start it with that name, so a link is all you need.
+These tools run a program named `pandoc`. Weavon runs in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> mode when you start it with that name, so a link is all you need.
 
 ```sh
 ln -s "$(command -v weavon)" ~/.local/bin/pandoc
@@ -131,7 +131,7 @@ pypandoc.convert_file("report.md", "docx", outputfile="report.docx")
 pypandoc.convert_file("report.md", "pdf", outputfile="report.pdf")
 ```
 
-`weavon.compat` provides `convert_text`, `convert_file`, `get_pandoc_version`, `get_pandoc_formats`, and `get_pandoc_path`, and writes output that matches Pandoc 3.14. A PDF comes from the built-in engine, so it needs no TeX. In `extra_args`, `weavon.compat` accepts `-s` or `--standalone` (for HTML and binary outputs such as DOCX), `--toc` (or `--table-of-contents`), `--mathml`, `--mathjax`, `--katex`, `--math-svg`, and `--pdf-engine=embedded`. CLI-only Pandoc flags such as `--citeproc`, templates, or custom Lua filters raise `CompatError` (a `RuntimeError` subclass). Run the `weavon` CLI for full Pandoc CLI flags, or use `weavon.parse`, `weavon.walk`, and `weavon.render` for in-process Python AST filters. The [Python README](../bindings/python/README.md) shows how to install the package.
+`weavon.compat` provides `convert_text`, `convert_file`, `get_pandoc_version`, `get_pandoc_formats`, and `get_pandoc_path`, and writes output that matches <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. A PDF comes from the built-in engine, so it needs no TeX. In `extra_args`, `weavon.compat` accepts `-s` or `--standalone` (for HTML and binary outputs such as DOCX), `--toc` (or `--table-of-contents`), `--mathml`, `--mathjax`, `--katex`, `--math-svg`, and `--pdf-engine=embedded`. CLI-only Pandoc flags such as `--citeproc`, templates, or custom Lua filters raise `CompatError` (a `RuntimeError` subclass). Run the `weavon` CLI for full Pandoc CLI flags, or use `weavon.parse`, `weavon.walk`, and `weavon.render` for in-process Python AST filters. The [Python README](../bindings/python/README.md) shows how to install the package.
 
 The prebuilt Linux wheels are `manylinux_2_28` wheels (needing glibc 2.28 or newer, such as Ubuntu 20.04, Debian 10, or RHEL 8 and newer), alongside a source distribution (`sdist`) for older or non-glibc systems. You can also build the C library from source as the Python README shows.
 
@@ -154,11 +154,11 @@ document.querySelector("main").innerHTML = html;
 document.title = meta.title;
 ```
 
-The default WebAssembly npm build covers Markdown (including CommonMark and GFM), HTML, JSON, plain text, and embedded PDF with no npm dependency and no subprocess. A Worker thread can terminate a WebAssembly job, while the optional native Node-API addon in `bindings/node/native` supplies all 56 input and 83 output formats and in-flight cancellation. The `weavon/vite` plugin loads the packaged `weavon_wasm.wasm` automatically, or reads the path in `WEAVON_WASM_PATH` or the `wasm` option. The same plugin object works in Rollup. The [Node.js README](../bindings/node/README.md) shows how to use Weavon directly in Node.js.
+The default WebAssembly npm build covers Markdown (including CommonMark and GFM), HTML, JSON, plain text, and embedded PDF with no npm dependency and no subprocess. A Worker thread can terminate a WebAssembly job, while the optional native Node-API addon in `bindings/node/native` supplies all <!-- fact:native_inputs -->56<!-- /fact --> input and <!-- fact:native_outputs -->83<!-- /fact --> output formats and in-flight cancellation. The `weavon/vite` plugin loads the packaged `weavon_wasm.wasm` automatically, or reads the path in `WEAVON_WASM_PATH` or the `wasm` option. The same plugin object works in Rollup. The [Node.js README](../bindings/node/README.md) shows how to use Weavon directly in Node.js.
 
 ## Terminal document viewers
 
-Terminal viewers such as `clview` need fast startup and predictable memory so opening a Markdown, Word DOCX, HTML, or LaTeX file feels instant in a pager. In the v0.3.0 measurements on Apple Silicon ARM64, the stripped `weavon` binary starts in 5.04 ms (2.8 MiB peak RSS) and converts a 106 KB DOCX file to Pandoc JSON in 22.19 ms (15.2 MiB peak RSS) or 1 MB of CommonMark to JSON in 16.25 ms (23.6 MiB peak RSS).
+Terminal viewers such as `clview` need fast startup and predictable memory so opening a Markdown, Word DOCX, HTML, or LaTeX file feels instant in a pager. In the <!-- fact:weavon_version_v -->v0.3.0<!-- /fact --> measurements on Apple Silicon ARM64, the stripped `weavon` binary starts in <!-- fact:cold_start_ms -->5.04 ms<!-- /fact --> (<!-- fact:cold_start_rss_mib -->2.8 MiB<!-- /fact --> peak RSS) and converts a <!-- fact:wall_input_docx -->106 KB<!-- /fact --> DOCX file to Pandoc JSON in <!-- fact:wall.docx-json.weavon_ms -->22.19 ms<!-- /fact --> (<!-- fact:wall.docx-json.weavon_rss_mib -->15.2 MiB<!-- /fact --> peak RSS) or <!-- fact:wall_input_text -->1 MB<!-- /fact --> of CommonMark to JSON in <!-- fact:wall.cm-json.weavon_ms -->16.25 ms<!-- /fact --> (<!-- fact:wall.cm-json.weavon_rss_mib -->23.6 MiB<!-- /fact --> peak RSS).
 
 Pick the output representation that fits your terminal renderer.
 

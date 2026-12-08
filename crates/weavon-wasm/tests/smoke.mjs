@@ -171,7 +171,7 @@ check("convert supports extended Pandoc options", () => {
 
 check("convert in compat mode matches Pandoc 3.14", () => {
   const html = weavon.convert({ input: "*hi* $x$", to: "html", compat: "pandoc-3.14" });
-  // Pandoc 3.14 wraps the line before the MathML element.
+  // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> wraps the line before the MathML element.
   assert.ok(html.startsWith('<p><em>hi</em>\n<math display="inline"'), html);
 });
 

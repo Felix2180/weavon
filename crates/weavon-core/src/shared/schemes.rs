@@ -1,4 +1,4 @@
-//! URI schemes accepted by Pandoc 3.14.
+//! URI schemes accepted by <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 //!
 //! The 268 schemes come from black-box autolink probes of Pandoc 3.13.
 //! Every scheme except `gemini` is also in the 267-scheme list of

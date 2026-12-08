@@ -317,7 +317,7 @@ impl Cx<'_> {
     }
 
     /// Reads the `bodies` argument of `pandoc.Table`: one table body, or
-    /// else a list of table bodies. Pandoc 3.14 gives "all choices failed"
+    /// else a list of table bodies. <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> gives "all choices failed"
     /// when neither form converts.
     pub(crate) fn stable_bodies(&self, value: &Value) -> Peek<Vec<STableBody>> {
         let one = self.stable_body_fuzzy(value).map(|body| vec![body]);

@@ -1,4 +1,4 @@
-//! Regression cases checked against Pandoc 3.14.
+//! Regression cases checked against <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 
 use weavon_ast::{
     Attr, Block, Caption, Cell, Citation, CitationMode, ColSpec, ColWidth, Format, Inline,
@@ -695,7 +695,7 @@ fn image_and_figure_labels_keep_the_first_marker_and_repeat_the_note() {
 fn image_label_note_repeats_have_depth_and_document_limits() {
     let image = |content| Inline::image(Attr::default(), content, Target::new("a.jpg", ""));
     let image_note = |body| image(vec![Inline::Note(vec![body])]);
-    // Pandoc 3.14 doubles the notes at each level of labels inside labels
+    // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> doubles the notes at each level of labels inside labels
     // (16 for 4 levels). The writer repeats a label up to 3 levels deep.
     for levels in [4, 40] {
         let labels = (0..levels).fold(vec![Inline::Note(vec![para("deep note")])], |inner, _| {
@@ -706,7 +706,7 @@ fn image_label_note_repeats_have_depth_and_document_limits() {
     }
 
     // A note is written after its label, so a label in a note is not inside
-    // the outer label: 5 levels give the 32 copies of Pandoc 3.14.
+    // the outer label: 5 levels give the 32 copies of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
     let nested = |levels| {
         (0..levels).fold(para("nested note"), |body, _| {
             Block::Para(vec![image_note(body)])

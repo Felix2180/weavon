@@ -1284,7 +1284,7 @@ fn xlsx_native_reads_inline_strings_and_rich_text_runs() {
             plain(&["Big", "Data"]),
         ]
     );
-    // Pandoc 3.14 compat mode also reads inline strings and rich text runs.
+    // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> compat mode also reads inline strings and rich text runs.
     let doc = read("xlsx", &bytes, &mut Context::pure()).unwrap();
     assert_eq!(
         first_row(&doc),
@@ -1412,7 +1412,7 @@ fn pptx_native_reads_nested_group_shapes() {
             para("after"),
         ]
     );
-    // Pandoc 3.14 compat mode also reads group shapes.
+    // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> compat mode also reads group shapes.
     let doc = read("pptx", &bytes, &mut Context::pure()).unwrap();
     assert_eq!(
         doc.blocks,
@@ -1980,7 +1980,7 @@ fn pptx_native_reads_math_shapes_and_tables() {
         cells.contains(&vec![Block::Plain(vec![x_squared])]),
         "{cells:?}"
     );
-    // Pandoc 3.14 compat mode also reads mc:AlternateContent shapes and tables.
+    // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> compat mode also reads mc:AlternateContent shapes and tables.
     let compat = read("pptx", &bytes, &mut Context::pure()).unwrap();
     assert_eq!(compat.blocks.len(), 6, "{:?}", compat.blocks);
 }
@@ -2034,7 +2034,7 @@ fn pptx_native_keeps_run_formatting_links_and_lists() {
     let bytes = write(&doc, &WriterOptions::default(), &mut native()).unwrap();
     let read_back = read("pptx", &bytes, &mut native()).unwrap();
     assert_eq!(read_back.blocks[1..], doc.blocks[1..]);
-    // Pandoc 3.14 compat mode also preserves run formatting, links, and lists.
+    // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> compat mode also preserves run formatting, links, and lists.
     let compat = read("pptx", &bytes, &mut Context::pure()).unwrap();
     assert_eq!(compat.blocks[1..], doc.blocks[1..]);
 }
@@ -2082,7 +2082,7 @@ fn pptx_native_reads_slide_jump_links_breaks_and_fallbacks() {
 }
 
 /// Regression: native mode read a boolean cell as `1.0` or `0.0` and an
-/// integral number as `10.0`. Compat mode keeps the Pandoc 3.14 text.
+/// integral number as `10.0`. Compat mode keeps the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> text.
 #[test]
 fn xlsx_native_reads_booleans_and_integral_numbers() {
     let cells = concat!(
@@ -2110,7 +2110,7 @@ fn xlsx_native_reads_booleans_and_integral_numbers() {
 fn pptx_accepts_undeclared_a14_math_wrapper_in_table_cell() {
     use weavon_ast::MathType;
 
-    // Matches Pandoc 3.14's slide XML output for `# A\n\n| H |\n|---|\n| $x$ |\n`:
+    // Matches <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->'s slide XML output for `# A\n\n| H |\n|---|\n| $x$ |\n`:
     // `<a14:m>` is emitted inside the table cell without `xmlns:a14` on `<p:sld>`.
     let slide = concat!(
         r#"<?xml version="1.0" encoding="UTF-8"?>"#,

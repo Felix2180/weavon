@@ -192,7 +192,7 @@ pub enum Unit {
 }
 
 impl Dimension {
-    /// Parses a length as Pandoc 3.14 does: digits, an optional fraction
+    /// Parses a length as <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> does: digits, an optional fraction
     /// (`.` and digits), optional spaces and a unit: `px`, `cm`, `mm`, `in`,
     /// `inch`, `pt`, `pc`, `em` or `%`. A number without a unit is in pixels.
     /// A number too large for an `f64` gives an infinite length, as in
@@ -241,7 +241,7 @@ impl Dimension {
     }
 
     /// Parses a length as [`Dimension::parse`] does, but a number too large
-    /// for a finite `f64` is no length. Pandoc 3.14 writes `Infinity` for
+    /// for a finite `f64` is no length. <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> writes `Infinity` for
     /// it, which is not a valid length in an XML length attribute.
     pub fn parse_finite(text: &str) -> Option<Dimension> {
         Dimension::parse(text).filter(|dimension| match dimension {
@@ -318,7 +318,7 @@ pub fn show_fixed(value: f64) -> String {
 }
 
 /// Returns `true` when HTML5 permits the attribute name without a `data-`
-/// prefix, as in Pandoc 3.14: a name of the HTML5 attribute list, or a name
+/// prefix, as in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->: a name of the HTML5 attribute list, or a name
 /// that starts with `data-` or `aria-` or that contains a `:`.
 pub fn is_html5_attribute(key: &str) -> bool {
     key.starts_with("data-")
@@ -333,7 +333,7 @@ mod tests {
 
     #[test]
     fn single_spaces_break_and_space_runs_stay() {
-        // Pandoc 3.14 with --columns=5: "aaa   bbbZ" does not break; " lead" and "trail " break.
+        // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> with --columns=5: "aaa   bbbZ" does not break; " lead" and "trail " break.
         assert_eq!(words("aaa   bbb").render(Some(5)), "aaa   bbb");
         assert_eq!(words("trail x").render(Some(5)), "trail\nx");
         assert_eq!(words("a\nb").render(None), "a\nb");

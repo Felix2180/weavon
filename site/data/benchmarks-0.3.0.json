@@ -121,8 +121,8 @@
   "v02VsV03": {
     "binarySize": {
       "v020Bytes": 9256784,
-      "v030Bytes": 8995752,
-      "deltaBytes": 261032
+      "v030Bytes": 8979200,
+      "deltaBytes": 277584
     },
     "rows": [
       {
@@ -297,9 +297,9 @@
   "binarySize": [
     {
       "key": "weavon",
-      "name": "Weavon v0.3.0 (dist, stripped ARM64)",
-      "bytes": 8995752,
-      "mib": 8.58
+      "name": "Weavon v0.3.0 (macOS ARM64 release binary)",
+      "bytes": 8979200,
+      "mib": 8.56
     },
     {
       "key": "weavon-0.2.0",

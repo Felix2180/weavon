@@ -867,7 +867,7 @@ fn filter(
                     .find(|(k, _)| k.as_str() == Some(name))
                     .map(|(_, v)| v)
             };
-            // A map without `type` is an error in Pandoc 3.14.
+            // A map without `type` is an error in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
             let Some(kind) = field("type")
                 .filter(|kind| kind.is_string())
                 .and_then(|kind| kind.as_str())
@@ -1361,7 +1361,7 @@ mod tests {
         );
     }
 
-    // Pandoc 3.14 puts the mark of an empty value after the `:` that ends
+    // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> puts the mark of an empty value after the `:` that ends
     // the key, also when the quoted key holds a `:` or an escape.
     #[test]
     fn the_mark_of_an_empty_value_follows_a_quoted_key() {

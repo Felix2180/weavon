@@ -7,7 +7,7 @@ We welcome bug reports, format fixes, performance work, documentation improvemen
 Weavon is dual-licensed under `MIT OR Apache-2.0`, while Pandoc is licensed under `GPL-2.0-or-later`. Because Weavon is an independent Rust implementation, no Pandoc code and no copyleft data may enter this repository.
 
 - No person and no agent reads, translates, or copies Pandoc's Haskell source code, Pandoc test files, or copyleft data files to write Weavon code or tests. Local black-box runners (`tools/pandoc-testsuite/`, `crates/weavon-data/tests/check_csl.py`, and ignored crate parity tests under `WEAVON_PANDOC_SRC`) read a local Pandoc `test/` directory at run time to run those files as black-box inputs against Weavon and the oracle, and copy no text from those files into the repository.
-- Verify behaviour as a black box against the Pandoc 3.14 binary, the Pandoc manual, documented interfaces, and format specifications.
+- Verify behaviour as a black box against the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> binary, the Pandoc manual, documented interfaces, and format specifications.
 - Permissively licensed companion libraries (such as `pandoc-types`, `doclayout`, `doctemplates`, `commonmark-hs`, `citeproc`, `skylighting-core`, `tagsoup`, and `hslua`) may be studied and ported under the reuse rules below.
 - The `weavon` binary never invokes Pandoc. Only `crates/weavon-harness`, `tools/`, and test suites run the Pandoc oracle (`$WEAVON_ORACLE_PANDOC`).
 - Maintainers run `python3 -I tools/measure/licence_scan.py scan` before merging to check new code and data against the local hash index. Because that hash index lives outside the repository on maintainer machines, external contributors can skip the licence scan locally and maintainers will run it during review.
@@ -32,7 +32,7 @@ Keep pull requests small, focused, and easy to review.
 
 - State the concrete problem in the PR description and link any relevant issue or row in [`ISSUES.md`](ISSUES.md).
 - Include a regression test that fails before your fix and passes after it.
-- Keep compatibility mode and native mode separate. Never change `--compat=pandoc-3.14` (or `pandoc` symlink) output without black-box verification against the Pandoc 3.14 oracle. `--compat=pandoc-3.13` is an alias of `--compat=pandoc-3.14`. Native-only extensions use the `x_` prefix and stay off in compat mode.
+- Keep compatibility mode and native mode separate. Never change `--compat=pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact -->` (or `pandoc` symlink) output without black-box verification against the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> oracle. `--compat=pandoc-3.13` is an alias of `--compat=pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact -->`. Native-only extensions use the `x_` prefix and stay off in compat mode.
 - Run the formatting, test, lint, and documentation checks on every crate you touch before opening or updating a PR.
 
 ```sh
@@ -46,7 +46,7 @@ For workspace-wide verification, run `scripts/gate.sh` from the repository root.
 
 ## Engineering standards
 
-- **No `unsafe` code.** The workspace enforces `#![forbid(unsafe_code)]` across 58 of 61 crates. The only audited exceptions override the lint to `deny` at foreign-function and ABI boundaries in `weavon-lua` (ADRs 11 and 19), `crates/weavon-c/src/lib.rs` (ADR 29), and `crates/weavon-wasm/src/abi.rs` (ADR 29). Every exception carries a `SAFETY` comment.
+- **No `unsafe` code.** The workspace enforces `#![forbid(unsafe_code)]` across <!-- fact:crates_forbid_unsafe_of -->58 of 61<!-- /fact --> crates. The only audited exceptions override the lint to `deny` at foreign-function and ABI boundaries in `weavon-lua` (ADRs 11 and 19), `crates/weavon-c/src/lib.rs` (ADR 29), and `crates/weavon-wasm/src/abi.rs` (ADR 29). Every exception carries a `SAFETY` comment.
 - **Treat all input as untrusted.** Reachable input paths have no `unwrap()`, `expect()`, `panic!()`, `todo!()`, or `unimplemented!()`. Enforce `context.limits` (`max_nesting_depth`, `max_input_size`, `max_table_cells`, and the archive limits), the LaTeX macro expansion limit, the filter step limits, and the Lua sandbox caps (ADR 30).
 - **Use `Context` and `Host` for system access.** Readers and writers never call `std::fs`, `std::env`, `std::time`, or `std::process` directly. This keeps `--sandbox`, `weavon-c`, `weavon-server`, and WebAssembly builds working from one codebase.
 - **Document public items.** Every public type, function, and module needs rustdoc comments. Clippy and rustdoc run with `-D warnings`.
@@ -54,7 +54,7 @@ For workspace-wide verification, run `scripts/gate.sh` from the repository root.
 ## Quality bar and merge gate
 
 1. **No regressions.** `spec/baseline.json` lists every conformance unit that passes on `main`. No baseline unit may regress.
-2. **Measured progress.** Compatibility fixes raise passing unit counts across the conformance harness and measurement suites (`tools/measure/measure.py`). Remaining differences from Pandoc 3.14 go into [`ISSUES.md`](ISSUES.md).
+2. **Measured progress.** Compatibility fixes raise passing unit counts across the conformance harness and measurement suites (`tools/measure/measure.py`). Remaining differences from <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> go into [`ISSUES.md`](ISSUES.md).
 3. **Tests that catch real defects.** Add unit tests and black-box conformance cases covering edge cases from the Pandoc manual and format specifications. For major subsystems, run mutation tests (`cargo mutants`) and coverage (`cargo llvm-cov`).
 4. **No panics on hostile input.** Parsers and archive readers must handle malformed and adversarial input without panicking and keep fuzz targets under `crates/CRATE/fuzz/`.
 5. **Code review and severity levels.** Major changes receive independent review. Critical, high, and medium findings are fixed before merge, and low findings are tracked in [`ISSUES.md`](ISSUES.md).
@@ -72,7 +72,7 @@ The harness and measurement tools read these optional environment variables.
 
 | Variable | Content |
 | --- | --- |
-| `WEAVON_ORACLE_PANDOC` | The pinned Pandoc 3.14 binary used as the black-box test oracle |
+| `WEAVON_ORACLE_PANDOC` | The pinned <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> binary used as the black-box test oracle |
 | `WEAVON_PANDOC_SRC` | A local Pandoc source tree. `tools/pandoc-testsuite/` discovers and runs command, golden, and reader cases from `test/`, `crates/weavon-data/tests/check_csl.py` replays citation commands from `test/command/*.md` under `--upstream` and `--upstream-locales`, `crates/weavon-html/tools/classes.py` and `tools/measure/suites/defaults.py` read `MANUAL.txt` for candidate names, and ignored crate parity tests run fixtures from `test/` and `data/default.csl` against Weavon and the oracle. None of them copies Pandoc text into tracked files. |
 | `WEAVON_CORPUS` | Directory for the downloaded real-document corpus |
 | `WEAVON_ENV` | Directory for runs, indexes, and temporary files (defaults to `../env`, a folder next to the clone) |
@@ -134,7 +134,7 @@ scripts/fuzz.sh crates/YOUR_CRATE TARGET 900
 
 ## Conformance cases
 
-The case format is documented in [`../conformance/README.md`](../conformance/README.md). Group related cases in one TOML file, drawing edge cases from the Pandoc manual and black-box oracle runs. When the oracle's output surprises you, keep the case anyway because the oracle defines `--compat=pandoc-3.14` behaviour.
+The case format is documented in [`../conformance/README.md`](../conformance/README.md). Group related cases in one TOML file, drawing edge cases from the Pandoc manual and black-box oracle runs. When the oracle's output surprises you, keep the case anyway because the oracle defines `--compat=pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact -->` behaviour.
 
 ## Fuzz targets
 
@@ -151,8 +151,9 @@ Only maintainers make a release. A tag `vX.Y.Z` on `main` starts three workflows
    - `plugins/vscode/package.json`
 2. Set the same version in the files that no job checks. These are `CITATION.cff`, the `WEAVON_VERSION` default in `Dockerfile`, and the `version` default in `action.yml`.
 3. Move the `[Unreleased]` entries of `CHANGELOG.md` under a heading for the new version, and add the link reference for it.
-4. Run `scripts/gate.sh`, then push the tag.
-5. When the GitHub Release exists, run `python3 packaging/update_manifests.py vX.Y.Z SHA256SUMS.txt` with the checksum file of the release. The script updates `packaging/homebrew/weavon.rb` and `packaging/scoop/weavon.json`. Update `packaging/winget/` and `packaging/homebrew-core/weavon.rb` by hand, because the script does not change them.
+4. Run `python3 -B tools/site/build_site.py` to refresh the generated site files, then run `python3 -B tools/site/build_site.py --check` to confirm every manifest, document, and site page agrees with the new version and facts.
+5. Run `scripts/gate.sh`, then push the tag.
+6. When the GitHub Release exists, run `python3 packaging/update_manifests.py vX.Y.Z SHA256SUMS.txt` with the checksum file of the release. The script updates `packaging/homebrew/weavon.rb` and `packaging/scoop/weavon.json`. Update `packaging/winget/` and `packaging/homebrew-core/weavon.rb` by hand, because the script does not change them.
 
 ## Commits
 

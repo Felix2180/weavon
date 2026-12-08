@@ -824,7 +824,7 @@ fn compat_mode_rejects_the_embedded_pdf_engine_with_the_pandoc_error() {
     assert!(native.stdout.contains("--pdf-preset"));
 }
 
-/// The error of Pandoc 3.14 for PDF input.
+/// The error of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> for PDF input.
 const PANDOC_PDF_INPUT: &str =
     "Unknown input format 'pdf'\nPandoc can convert to PDF, but not from PDF.\n";
 
@@ -886,7 +886,7 @@ fn native_mode_reads_pdf_input_and_compat_mode_rejects_it() {
     let native_list = work.run(&["--list-input-formats"], "");
     assert!(native_list.stdout.lines().any(|line| line == "pdf"));
 
-    // Compat mode keeps the Pandoc 3.14 error for each way to name PDF input.
+    // Compat mode keeps the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> error for each way to name PDF input.
     for args in [
         &["paper.pdf", "-t", "markdown"][..],
         &["-f", "pdf", "paper.pdf"],
@@ -1943,7 +1943,7 @@ fn native_docx_and_pdf_flags_work_and_compat_mode_rejects_them() {
 
     let work = Work::new("docx-pdf-flags");
 
-    // 1. Compat mode (--compat=pandoc-3.14, WEAVON_COMPAT=pandoc-3.14, argv[0]="pandoc")
+    // 1. Compat mode (--compat=pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact -->, WEAVON_COMPAT=pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact -->, argv[0]="pandoc")
     //    must reject all 4 flags with Pandoc's exact unknown-option error (exit code 6).
     for option in [
         "--docx-live-fields",
@@ -2519,7 +2519,7 @@ series:
     assert_eq!(plain.code, 0, "{}", plain.stderr);
     assert!(!plain.stdout.contains("<svg"), "{}", plain.stdout);
 
-    // 5. Pandoc 3.14 compat mode rejects `+x_charts` with exit code 23 and leaves blocks untouched.
+    // 5. <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> compat mode rejects `+x_charts` with exit code 23 and leaves blocks untouched.
     for run in compat_runs(&work, &["-f", "markdown+x_charts"], "x") {
         assert_eq!(run.code, 23);
         assert_eq!(
@@ -2620,7 +2620,7 @@ targets:
 }
 
 /// Regression: `-t chunkedhtml -o DIR` wrote the ZIP archive to the file
-/// `DIR`. Pandoc 3.14 makes the folder `DIR` with the files, and writes a
+/// `DIR`. <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> makes the folder `DIR` with the files, and writes a
 /// ZIP archive only for an output path with the extension `.zip`.
 #[test]
 fn chunkedhtml_output_without_zip_extension_is_a_folder() {

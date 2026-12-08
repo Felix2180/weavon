@@ -13,6 +13,140 @@
   "updated": "2026-12-07",
   "ideas": "https://github.com/weavon/weavon/discussions/new?category=ideas",
   "issues": "https://github.com/weavon/weavon/issues",
+  "values": {
+    "weavonVersion": {
+      "value": "0.3.0",
+      "source": "Cargo.toml"
+    },
+    "releaseDate": {
+      "value": "2026-12-07",
+      "source": "CHANGELOG.md"
+    },
+    "pandocVersion": {
+      "value": "3.14",
+      "source": "spec/inventory/oracle.json"
+    },
+    "msrv": {
+      "value": "1.88",
+      "source": "Cargo.toml"
+    },
+    "rustToolchain": {
+      "value": "1.99.1",
+      "source": "rust-toolchain.toml"
+    },
+    "crates": {
+      "value": 61,
+      "source": "Cargo.toml"
+    },
+    "cratesPublished": {
+      "value": 60,
+      "source": "Cargo.toml"
+    },
+    "cratesForbidUnsafe": {
+      "value": 58,
+      "source": "Cargo.toml"
+    },
+    "releaseTargets": {
+      "value": 7,
+      "source": ".github/workflows/release.yml"
+    },
+    "conformancePassing": {
+      "value": 66073,
+      "source": "spec/capabilities.json"
+    },
+    "conformanceTotal": {
+      "value": 66119,
+      "source": "spec/capabilities.json"
+    },
+    "conformanceDeliberate": {
+      "value": 46,
+      "source": "spec/capabilities.json"
+    },
+    "inputFormats": {
+      "value": 52,
+      "source": "spec/inventory/input-formats.json"
+    },
+    "outputFormats": {
+      "value": 77,
+      "source": "spec/inventory/output-formats.json"
+    },
+    "nativeInputFormats": {
+      "value": 56,
+      "source": "crates/weavon/src/formats.rs"
+    },
+    "nativeOutputFormats": {
+      "value": 83,
+      "source": "crates/weavon/src/formats.rs"
+    },
+    "extensions": {
+      "value": 90,
+      "source": "spec/inventory/extensions.json"
+    },
+    "options": {
+      "value": 109,
+      "source": "spec/inventory/options.json"
+    },
+    "highlightLanguages": {
+      "value": 194,
+      "source": "spec/inventory/highlight-languages.json"
+    },
+    "translatedLanguageTags": {
+      "value": 107,
+      "source": "crates/weavon-data/data/terms.tsv"
+    },
+    "luaEqual": {
+      "value": 468,
+      "source": "crates/weavon-lua/MODULES.md"
+    },
+    "luaTotal": {
+      "value": 468,
+      "source": "crates/weavon-lua/MODULES.md"
+    },
+    "corpusPassing": {
+      "value": 690,
+      "source": "spec/corpus.json"
+    },
+    "corpusTotal": {
+      "value": 690,
+      "source": "spec/corpus.json"
+    },
+    "pandocTestSuitePassing": {
+      "value": 2214,
+      "source": "spec/pandoc-testsuite.json"
+    },
+    "pandocTestSuiteTotal": {
+      "value": 2217,
+      "source": "spec/pandoc-testsuite.json"
+    },
+    "serverMatrixEqual": {
+      "value": 67813,
+      "source": "spec/server-summary.json"
+    },
+    "serverMatrixTotal": {
+      "value": 67828,
+      "source": "spec/server-summary.json"
+    },
+    "serverParityGroups": {
+      "value": 25,
+      "source": "spec/server-summary.json"
+    },
+    "serverContractCases": {
+      "value": 120,
+      "source": "spec/server-summary.json"
+    },
+    "binaryBytes": {
+      "value": 8979200,
+      "source": "benchmarks/results/0.3.0-release-assets.json"
+    },
+    "speedupRange": {
+      "value": "24.0x to 119.0x",
+      "source": "benchmarks/results/0.3.0-wall-macos-arm64.json"
+    },
+    "rssReductionRange": {
+      "value": "8.3x to 27.1x",
+      "source": "benchmarks/results/0.3.0-wall-macos-arm64.json"
+    }
+  },
   "facts": [
     {
       "claim": "66,073 of 66,119 conformance units give the same output, warnings, and exit code as Pandoc 3.14 (99.93%), and 65,958 of them are byte-identical.",
@@ -31,7 +165,7 @@
       "source": "spec/capabilities.json"
     },
     {
-      "claim": "2,228 of 2,231 tests of the Pandoc 3.13 test suite pass, as recorded for v0.2.0. The 3 failures are the GPL shell completion scripts.",
+      "claim": "2,214 of 2,217 tests of the Pandoc 3.14 test suite pass, as recorded for v0.2.0. The 3 failures are the GPL shell completion scripts.",
       "source": "spec/pandoc-testsuite.json"
     },
     {
@@ -51,7 +185,7 @@
       "source": "docs/BENCHMARKS.md"
     },
     {
-      "claim": "The stripped macOS ARM64 dist binary of Weavon 0.3.0 is 8,995,752 bytes (9.00 MB, 8.58 MiB), 261,032 bytes (2.8%) smaller than v0.2.0, 21.9 times smaller than Pandoc 3.14 (196.96 MB), and links only /usr/lib/libSystem.B.dylib on macOS.",
+      "claim": "The stripped macOS ARM64 dist binary of Weavon 0.3.0 is 8,979,200 bytes (8.98 MB, 8.56 MiB), 277,584 bytes (3.0%) smaller than v0.2.0, 21.9 times smaller than Pandoc 3.14 (196.96 MB), and links only /usr/lib/libSystem.B.dylib on macOS.",
       "source": "docs/BENCHMARKS.md"
     },
     {

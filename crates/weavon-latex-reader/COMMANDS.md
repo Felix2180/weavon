@@ -2,7 +2,7 @@
 
 Made by `tools/latex_diff.py table` from the probe results. Do not edit.
 The order is the estimated frequency in real documents. A state
-counts the probe contexts that give the bytes of Pandoc 3.14:
+counts the probe contexts that give the bytes of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->:
 equal (all), not started (not all, and no string of src/parse.rs
 names it), partial (some), different (none).
 

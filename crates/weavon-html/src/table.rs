@@ -840,7 +840,7 @@ pub(crate) mod steps {
 mod tests {
     use super::*;
 
-    /// Pandoc 3.14 writes an aligned cell with these styles as
+    /// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> writes an aligned cell with these styles as
     /// `style="text-align: right;"` (no declaration), `"text-align: right; a: b;"`
     /// and `"text-align: right; \u{a0}a: \u{a0}b\u{a0};"`.
     #[test]
@@ -855,7 +855,7 @@ mod tests {
         );
     }
 
-    /// Pandoc 3.14 replaces an own `align` pair of an aligned HTML4 cell, and
+    /// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> replaces an own `align` pair of an aligned HTML4 cell, and
     /// keeps it as `data-align` in HTML5.
     #[test]
     fn an_aligned_cell_with_an_align_pair() {
@@ -911,7 +911,7 @@ mod tests {
 
     #[test]
     fn cuts_spans_and_fills_free_positions() {
-        // Pandoc 3.14 writes this body as "r" (rowspan 3), "y" (colspan 2),
+        // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> writes this body as "r" (rowspan 3), "y" (colspan 2),
         // two empty cells, then "z" and "w"; the third cell of the last row is dropped.
         let rows = vec![
             row(vec![cell(3, 1), cell(1, 5)]),

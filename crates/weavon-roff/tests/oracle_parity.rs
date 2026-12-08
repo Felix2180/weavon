@@ -1,4 +1,4 @@
-//! Compare roff conversions with Pandoc 3.14 and the recorded baseline.
+//! Compare roff conversions with <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> and the recorded baseline.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::fs;
@@ -385,7 +385,7 @@ with open(sys.argv[1], 'rb') as handle:
         );
         let mut ctx = Context::pure();
         let actual = read("mdoc", input, "", &mut ctx);
-        // Pandoc 3.14 exits with an internal parser error for these final sections.
+        // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> exits with an internal parser error for these final sections.
         if matches!(
             id,
             "synopsis-pump" | "synopsis-valve" | "synopsis-filter" | "synopsis-gauge"

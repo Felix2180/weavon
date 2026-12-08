@@ -1,4 +1,4 @@
-//! Compares Org conversions with Pandoc 3.14.
+//! Compares Org conversions with <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 
 use std::env;
 use std::fs;

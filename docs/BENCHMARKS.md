@@ -5,52 +5,52 @@ can also compare two programs, for example a branch and `main`. Gate 6 of
 `docs/CONTRIBUTING.md` uses this comparison, and the gate requires that the
 benchmarks of the changed paths are not more than 5% slower than `main`.
 
-## Weavon v0.3.0
+## <!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact -->
 
-The v0.3.0 release comparison uses a quiet Apple Silicon ARM64 system with
-macOS. The 10 text and JSON workloads use 1 MB inputs, and `docx-json` uses
-a 106 KB compressed DOCX file. Each cell gives the median wall time in
+The <!-- fact:weavon_version_v -->v0.3.0<!-- /fact --> release comparison uses a quiet Apple Silicon ARM64 system with
+macOS. The 10 text and JSON workloads use <!-- fact:wall_input_text -->1 MB<!-- /fact --> inputs, and `docx-json` uses
+a <!-- fact:wall_input_docx -->106 KB<!-- /fact --> compressed DOCX file. Each cell gives the median wall time in
 milliseconds and the peak resident set size (RSS) in mebibytes. `-nohl`
 disables syntax highlighting. `N/A` indicates that the comparison has no
 result.
 
-| Workload | Input | Weavon v0.3.0 | Weavon v0.2.0 | Pandoc 3.14 | Speedup vs Pandoc |
+| Workload | Input | <!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact --> | <!-- facts:history-start -->Weavon v0.2.0<!-- facts:history-end --> | <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> | Speedup vs Pandoc |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `cm-json` | 1 MB | 16.25 / 23.6 | 28.51 / 27.1 | 1,005.89 / 238.0 | 61.9x |
-| `html-json` | 1 MB | 10.81 / 19.7 | 19.53 / 20.0 | 741.71 / 351.1 | 68.6x |
-| `json-json` | 1 MB | 4.98 / 5.1 | 7.87 / 9.3 | 119.32 / 138.2 | 24.0x |
-| `json-html` | 1 MB | 8.39 / 9.4 | 13.95 / 11.1 | 242.75 / 141.8 | 28.9x |
-| `json-html-nohl` | 1 MB | 6.21 / 8.7 | 9.52 / 10.2 | 192.17 / 144.2 | 30.9x |
-| `json-latex` | 1 MB | 8.53 / 9.0 | 14.41 / 10.7 | 207.33 / 141.4 | 24.3x |
-| `json-latex-nohl` | 1 MB | 6.77 / 8.3 | 9.89 / 9.9 | 181.72 / 144.7 | 26.8x |
-| `md-html` | 1 MB | 23.07 / 32.3 | 62.61 / 29.3 | 2,643.17 / 291.1 | 114.6x |
-| `md-html-nohl` | 1 MB | 20.37 / 31.3 | 44.82 / 28.2 | 2,423.74 / 259.4 | 119.0x |
-| `latex-json` | 1 MB | 23.59 / 19.7 | 26.06 / 27.3 | 823.11 / 180.4 | 34.9x |
-| `docx-json` | 106 KB | 22.19 / 15.2 | 54.65 / 35.9 | 1,336.57 / 360.3 | 60.2x |
+| `cm-json` | <!-- fact:wall_input_text -->1 MB<!-- /fact --> | <!-- fact:wall.cm-json.weavon_ms_num -->16.25<!-- /fact --> / <!-- fact:wall.cm-json.weavon_rss_num -->23.6<!-- /fact --> | <!-- fact:wall.cm-json.v02_ms_num -->28.51<!-- /fact --> / <!-- fact:wall.cm-json.v02_rss_num -->27.1<!-- /fact --> | <!-- fact:wall.cm-json.pandoc_ms_num -->1,005.89<!-- /fact --> / <!-- fact:wall.cm-json.pandoc_rss_num -->238.0<!-- /fact --> | <!-- fact:wall.cm-json.speedup_x -->61.9x<!-- /fact --> |
+| `html-json` | <!-- fact:wall_input_text -->1 MB<!-- /fact --> | <!-- fact:wall.html-json.weavon_ms_num -->10.81<!-- /fact --> / <!-- fact:wall.html-json.weavon_rss_num -->19.7<!-- /fact --> | <!-- fact:wall.html-json.v02_ms_num -->19.53<!-- /fact --> / <!-- fact:wall.html-json.v02_rss_num -->20.0<!-- /fact --> | <!-- fact:wall.html-json.pandoc_ms_num -->741.71<!-- /fact --> / <!-- fact:wall.html-json.pandoc_rss_num -->351.1<!-- /fact --> | <!-- fact:wall.html-json.speedup_x -->68.6x<!-- /fact --> |
+| `json-json` | <!-- fact:wall_input_text -->1 MB<!-- /fact --> | <!-- fact:wall.json-json.weavon_ms_num -->4.98<!-- /fact --> / <!-- fact:wall.json-json.weavon_rss_num -->5.1<!-- /fact --> | <!-- fact:wall.json-json.v02_ms_num -->7.87<!-- /fact --> / <!-- fact:wall.json-json.v02_rss_num -->9.3<!-- /fact --> | <!-- fact:wall.json-json.pandoc_ms_num -->119.32<!-- /fact --> / <!-- fact:wall.json-json.pandoc_rss_num -->138.2<!-- /fact --> | <!-- fact:wall.json-json.speedup_x -->24.0x<!-- /fact --> |
+| `json-html` | <!-- fact:wall_input_text -->1 MB<!-- /fact --> | <!-- fact:wall.json-html.weavon_ms_num -->8.39<!-- /fact --> / <!-- fact:wall.json-html.weavon_rss_num -->9.4<!-- /fact --> | <!-- fact:wall.json-html.v02_ms_num -->13.95<!-- /fact --> / <!-- fact:wall.json-html.v02_rss_num -->11.1<!-- /fact --> | <!-- fact:wall.json-html.pandoc_ms_num -->242.75<!-- /fact --> / <!-- fact:wall.json-html.pandoc_rss_num -->141.8<!-- /fact --> | <!-- fact:wall.json-html.speedup_x -->28.9x<!-- /fact --> |
+| `json-html-nohl` | <!-- fact:wall_input_text -->1 MB<!-- /fact --> | <!-- fact:wall.json-html-plain.weavon_ms_num -->6.21<!-- /fact --> / <!-- fact:wall.json-html-plain.weavon_rss_num -->8.7<!-- /fact --> | <!-- fact:wall.json-html-plain.v02_ms_num -->9.52<!-- /fact --> / <!-- fact:wall.json-html-plain.v02_rss_num -->10.2<!-- /fact --> | <!-- fact:wall.json-html-plain.pandoc_ms_num -->192.17<!-- /fact --> / <!-- fact:wall.json-html-plain.pandoc_rss_num -->144.2<!-- /fact --> | <!-- fact:wall.json-html-plain.speedup_x -->30.9x<!-- /fact --> |
+| `json-latex` | <!-- fact:wall_input_text -->1 MB<!-- /fact --> | <!-- fact:wall.json-latex.weavon_ms_num -->8.53<!-- /fact --> / <!-- fact:wall.json-latex.weavon_rss_num -->9.0<!-- /fact --> | <!-- fact:wall.json-latex.v02_ms_num -->14.41<!-- /fact --> / <!-- fact:wall.json-latex.v02_rss_num -->10.7<!-- /fact --> | <!-- fact:wall.json-latex.pandoc_ms_num -->207.33<!-- /fact --> / <!-- fact:wall.json-latex.pandoc_rss_num -->141.4<!-- /fact --> | <!-- fact:wall.json-latex.speedup_x -->24.3x<!-- /fact --> |
+| `json-latex-nohl` | <!-- fact:wall_input_text -->1 MB<!-- /fact --> | <!-- fact:wall.json-latex-plain.weavon_ms_num -->6.77<!-- /fact --> / <!-- fact:wall.json-latex-plain.weavon_rss_num -->8.3<!-- /fact --> | <!-- fact:wall.json-latex-plain.v02_ms_num -->9.89<!-- /fact --> / <!-- fact:wall.json-latex-plain.v02_rss_num -->9.9<!-- /fact --> | <!-- fact:wall.json-latex-plain.pandoc_ms_num -->181.72<!-- /fact --> / <!-- fact:wall.json-latex-plain.pandoc_rss_num -->144.7<!-- /fact --> | <!-- fact:wall.json-latex-plain.speedup_x -->26.8x<!-- /fact --> |
+| `md-html` | <!-- fact:wall_input_text -->1 MB<!-- /fact --> | <!-- fact:wall.md-html.weavon_ms_num -->23.07<!-- /fact --> / <!-- fact:wall.md-html.weavon_rss_num -->32.3<!-- /fact --> | <!-- fact:wall.md-html.v02_ms_num -->62.61<!-- /fact --> / <!-- fact:wall.md-html.v02_rss_num -->29.3<!-- /fact --> | <!-- fact:wall.md-html.pandoc_ms_num -->2,643.17<!-- /fact --> / <!-- fact:wall.md-html.pandoc_rss_num -->291.1<!-- /fact --> | <!-- fact:wall.md-html.speedup_x -->114.6x<!-- /fact --> |
+| `md-html-nohl` | <!-- fact:wall_input_text -->1 MB<!-- /fact --> | <!-- fact:wall.md-html-plain.weavon_ms_num -->20.37<!-- /fact --> / <!-- fact:wall.md-html-plain.weavon_rss_num -->31.3<!-- /fact --> | <!-- fact:wall.md-html-plain.v02_ms_num -->44.82<!-- /fact --> / <!-- fact:wall.md-html-plain.v02_rss_num -->28.2<!-- /fact --> | <!-- fact:wall.md-html-plain.pandoc_ms_num -->2,423.74<!-- /fact --> / <!-- fact:wall.md-html-plain.pandoc_rss_num -->259.4<!-- /fact --> | <!-- fact:wall.md-html-plain.speedup_x -->119.0x<!-- /fact --> |
+| `latex-json` | <!-- fact:wall_input_text -->1 MB<!-- /fact --> | <!-- fact:wall.latex-json.weavon_ms_num -->23.59<!-- /fact --> / <!-- fact:wall.latex-json.weavon_rss_num -->19.7<!-- /fact --> | <!-- fact:wall.latex-json.v02_ms_num -->26.06<!-- /fact --> / <!-- fact:wall.latex-json.v02_rss_num -->27.3<!-- /fact --> | <!-- fact:wall.latex-json.pandoc_ms_num -->823.11<!-- /fact --> / <!-- fact:wall.latex-json.pandoc_rss_num -->180.4<!-- /fact --> | <!-- fact:wall.latex-json.speedup_x -->34.9x<!-- /fact --> |
+| `docx-json` | <!-- fact:wall_input_docx -->106 KB<!-- /fact --> | <!-- fact:wall.docx-json.weavon_ms_num -->22.19<!-- /fact --> / <!-- fact:wall.docx-json.weavon_rss_num -->15.2<!-- /fact --> | <!-- fact:wall.docx-json.v02_ms_num -->54.65<!-- /fact --> / <!-- fact:wall.docx-json.v02_rss_num -->35.9<!-- /fact --> | <!-- fact:wall.docx-json.pandoc_ms_num -->1,336.57<!-- /fact --> / <!-- fact:wall.docx-json.pandoc_rss_num -->360.3<!-- /fact --> | <!-- fact:wall.docx-json.speedup_x -->60.2x<!-- /fact --> |
 
-Weavon v0.3.0 runs 24.0x to 119.0x as fast as Pandoc 3.14 on these 11 workloads
-and uses 8.3x to 27.1x lower peak RSS, with 11 of 11 outputs byte-identical to
-Pandoc 3.14 under `--compat=pandoc-3.14`. Measured on 2026-12-07 on Apple M1
+<!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact --> runs <!-- fact:speed_range -->24.0x to 119.0x<!-- /fact --> as fast as <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> on these <!-- fact:wall_count -->11<!-- /fact --> workloads
+and uses <!-- fact:rss_range -->8.3x to 27.1x<!-- /fact --> lower peak RSS, with <!-- fact:wall_of -->11 of 11<!-- /fact --> outputs byte-identical to
+<!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> under `--compat=pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact -->`. Measured on <!-- fact:release_date -->2026-12-07<!-- /fact --> on Apple M1
 (Darwin 27.0.0, arm64, 1m load 5.12 to 4.09, 21 timed Weavon runs and 7
-interleaved Pandoc 3.14 runs after 2 warm-ups). Cold start (`--version`) takes
-5.04 ms and 2.8 MiB RSS for Weavon against 34.28 ms and 36.8 MiB for Pandoc 3.14.
+interleaved <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> runs after 2 warm-ups). Cold start (`--version`) takes
+<!-- fact:cold_start_ms -->5.04 ms<!-- /fact --> and <!-- fact:cold_start_rss_mib -->2.8 MiB<!-- /fact --> RSS for Weavon against <!-- fact:pandoc_cold_start_ms -->34.28 ms<!-- /fact --> and <!-- fact:pandoc_cold_start_rss_mib -->36.8 MiB<!-- /fact --> for <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 
-The v0.3.0 speed work changed the hot paths of the Markdown, CommonMark,
+The <!-- fact:weavon_version_v -->v0.3.0<!-- /fact --> speed work changed the hot paths of the Markdown, CommonMark,
 HTML, and LaTeX readers and writers, the Pandoc JSON codec, the syntax
 highlighter, and the DOCX reader. After these changes, the conformance
 harness shows 0 regressions.
 
-### Binary size of v0.3.0
+### Binary size of <!-- fact:weavon_version_v -->v0.3.0<!-- /fact -->
 
 | Build | Size |
 | --- | ---: |
-| Weavon v0.3.0, stripped macOS ARM64 `dist` binary | 8,995,752 B (9.00 MB, 8.58 MiB) |
-| Weavon v0.2.0, stripped macOS ARM64 `dist` binary | 9,256,784 B (9.26 MB, 8.83 MiB) |
-| Weavon v0.3.0, `weavon_wasm.wasm` core (`dist`) | 4,740,697 B (4.74 MB, 1.94 MB with gzip) |
-| Weavon v0.3.0, `weavon_wasm.wasm` with `--features pdf` (`dist-wasm`) | 5,974,369 B (5.97 MB, 2.58 MB with gzip) |
-| Weavon v0.3.0, `weavon_wasm.wasm` core (`dist-wasm`) | 4,463,336 B (4.46 MB, 1.84 MB with gzip) |
+| <!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact -->, shipped macOS ARM64 `dist` binary | <!-- fact:binary_size_b -->8,979,200 B<!-- /fact --> (<!-- fact:binary_size_mb -->8.98 MB<!-- /fact -->, <!-- fact:binary_size_mib -->8.56 MiB<!-- /fact -->) |
+| <!-- facts:history-start -->Weavon v0.2.0, stripped macOS ARM64 `dist` binary | 9,256,784 B (9.26 MB, 8.83 MiB)<!-- facts:history-end --> |
+| <!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact -->, `weavon_wasm.wasm` core (`dist`) | <!-- fact:wasm.core_dist.raw_b -->4,740,697 B<!-- /fact --> (<!-- fact:wasm.core_dist.raw_mb -->4.74 MB<!-- /fact -->, <!-- fact:wasm.core_dist.gzip_mb -->1.94 MB<!-- /fact --> with gzip) |
+| <!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact -->, `weavon_wasm.wasm` with `--features pdf` (`dist-wasm`) | <!-- fact:wasm.pdf_dist_wasm.raw_b -->5,974,369 B<!-- /fact --> (<!-- fact:wasm.pdf_dist_wasm.raw_mb -->5.97 MB<!-- /fact -->, <!-- fact:wasm.pdf_dist_wasm.gzip_mb -->2.58 MB<!-- /fact --> with gzip) |
+| <!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact -->, `weavon_wasm.wasm` core (`dist-wasm`) | <!-- fact:wasm.core_dist_wasm.raw_b -->4,463,336 B<!-- /fact --> (<!-- fact:wasm.core_dist_wasm.raw_mb -->4.46 MB<!-- /fact -->, <!-- fact:wasm.core_dist_wasm.gzip_mb -->1.84 MB<!-- /fact --> with gzip) |
 
-The v0.3.0 binary is 261,032 bytes (2.8%) smaller than the v0.2.0 binary.
+The <!-- fact:weavon_version_v -->v0.3.0<!-- /fact --> binary is <!-- fact:binary_delta_bytes -->277,584 bytes<!-- /fact --> (<!-- fact:binary_delta_pct -->3.0%<!-- /fact -->) smaller than the <!-- facts:history-start -->v0.2.0<!-- facts:history-end --> binary.
 Three changes give most of the reduction.
 
 - Ten internal crates split hot code from cold code, so that each part
@@ -62,41 +62,44 @@ Three changes give most of the reduction.
 - Linux release builds discard unused unwind data, and Windows release
   builds use smaller linker settings.
 
-The release workflow builds binaries for all seven targets alongside five C ABI
-shared library archives for the `v0.3.0` GitHub Release assets.
+The release workflow builds binaries for all <!-- fact:release_targets -->7<!-- /fact --> targets alongside five C ABI
+shared library archives for the `<!-- fact:weavon_version_v -->v0.3.0<!-- /fact -->` GitHub Release assets.
 
-#### Published v0.3.0 release binaries across platforms
+#### Published <!-- fact:weavon_version_v -->v0.3.0<!-- /fact --> release binaries across platforms
 
-Measured directly from the published `v0.3.0` GitHub Release archives.
+Measured directly from the published `<!-- fact:weavon_version_v -->v0.3.0<!-- /fact -->` GitHub Release archives.
 
 | Platform | Target | Binary | Binary size | Archive | Archive size |
 | --- | --- | --- | ---: | --- | ---: |
-| macOS ARM64 | `aarch64-apple-darwin` | `weavon` | 8,979,200 B (8.98 MB, 8.56 MiB) | `.tar.gz` | 6,019,291 B (6.02 MB) |
-| macOS x86_64 | `x86_64-apple-darwin` | `weavon` | 11,821,952 B (11.82 MB, 11.27 MiB) | `.tar.gz` | 6,622,458 B (6.62 MB) |
-| Linux ARM64 (glibc) | `aarch64-unknown-linux-gnu` | `weavon` | 9,195,640 B (9.20 MB, 8.77 MiB) | `.tar.gz` | 6,088,961 B (6.09 MB) |
-| Linux ARM64 (static musl) | `aarch64-unknown-linux-musl` | `weavon` | 9,076,176 B (9.08 MB, 8.66 MiB) | `.tar.gz` | 6,159,088 B (6.16 MB) |
-| Linux x86_64 (glibc) | `x86_64-unknown-linux-gnu` | `weavon` | 11,938,760 B (11.94 MB, 11.39 MiB) | `.tar.gz` | 6,517,499 B (6.52 MB) |
-| Linux x86_64 (static musl) | `x86_64-unknown-linux-musl` | `weavon` | 11,821,032 B (11.82 MB, 11.27 MiB) | `.tar.gz` | 6,586,763 B (6.59 MB) |
-| Windows x86_64 | `x86_64-pc-windows-msvc` | `weavon.exe` | 12,153,856 B (12.15 MB, 11.59 MiB) | `.zip` | 6,715,637 B (6.72 MB) |
+| macOS ARM64 | `aarch64-apple-darwin` | `weavon` | <!-- fact:release_asset.aarch64-apple-darwin.binary_b -->8,979,200 B<!-- /fact --> (<!-- fact:release_asset.aarch64-apple-darwin.binary_mb -->8.98 MB<!-- /fact -->, <!-- fact:release_asset.aarch64-apple-darwin.binary_mib -->8.56 MiB<!-- /fact -->) | `.tar.gz` | <!-- fact:release_asset.aarch64-apple-darwin.archive_b -->6,019,291 B<!-- /fact --> (<!-- fact:release_asset.aarch64-apple-darwin.archive_mb -->6.02 MB<!-- /fact -->) |
+| macOS x86_64 | `x86_64-apple-darwin` | `weavon` | <!-- fact:release_asset.x86_64-apple-darwin.binary_b -->11,821,952 B<!-- /fact --> (<!-- fact:release_asset.x86_64-apple-darwin.binary_mb -->11.82 MB<!-- /fact -->, <!-- fact:release_asset.x86_64-apple-darwin.binary_mib -->11.27 MiB<!-- /fact -->) | `.tar.gz` | <!-- fact:release_asset.x86_64-apple-darwin.archive_b -->6,622,458 B<!-- /fact --> (<!-- fact:release_asset.x86_64-apple-darwin.archive_mb -->6.62 MB<!-- /fact -->) |
+| Linux ARM64 (glibc) | `aarch64-unknown-linux-gnu` | `weavon` | <!-- fact:release_asset.aarch64-unknown-linux-gnu.binary_b -->9,195,640 B<!-- /fact --> (<!-- fact:release_asset.aarch64-unknown-linux-gnu.binary_mb -->9.20 MB<!-- /fact -->, <!-- fact:release_asset.aarch64-unknown-linux-gnu.binary_mib -->8.77 MiB<!-- /fact -->) | `.tar.gz` | <!-- fact:release_asset.aarch64-unknown-linux-gnu.archive_b -->6,088,961 B<!-- /fact --> (<!-- fact:release_asset.aarch64-unknown-linux-gnu.archive_mb -->6.09 MB<!-- /fact -->) |
+| Linux ARM64 (static musl) | `aarch64-unknown-linux-musl` | `weavon` | <!-- fact:release_asset.aarch64-unknown-linux-musl.binary_b -->9,076,176 B<!-- /fact --> (<!-- fact:release_asset.aarch64-unknown-linux-musl.binary_mb -->9.08 MB<!-- /fact -->, <!-- fact:release_asset.aarch64-unknown-linux-musl.binary_mib -->8.66 MiB<!-- /fact -->) | `.tar.gz` | <!-- fact:release_asset.aarch64-unknown-linux-musl.archive_b -->6,159,088 B<!-- /fact --> (<!-- fact:release_asset.aarch64-unknown-linux-musl.archive_mb -->6.16 MB<!-- /fact -->) |
+| Linux x86_64 (glibc) | `x86_64-unknown-linux-gnu` | `weavon` | <!-- fact:release_asset.x86_64-unknown-linux-gnu.binary_b -->11,938,760 B<!-- /fact --> (<!-- fact:release_asset.x86_64-unknown-linux-gnu.binary_mb -->11.94 MB<!-- /fact -->, <!-- fact:release_asset.x86_64-unknown-linux-gnu.binary_mib -->11.39 MiB<!-- /fact -->) | `.tar.gz` | <!-- fact:release_asset.x86_64-unknown-linux-gnu.archive_b -->6,517,499 B<!-- /fact --> (<!-- fact:release_asset.x86_64-unknown-linux-gnu.archive_mb -->6.52 MB<!-- /fact -->) |
+| Linux x86_64 (static musl) | `x86_64-unknown-linux-musl` | `weavon` | <!-- fact:release_asset.x86_64-unknown-linux-musl.binary_b -->11,821,032 B<!-- /fact --> (<!-- fact:release_asset.x86_64-unknown-linux-musl.binary_mb -->11.82 MB<!-- /fact -->, <!-- fact:release_asset.x86_64-unknown-linux-musl.binary_mib -->11.27 MiB<!-- /fact -->) | `.tar.gz` | <!-- fact:release_asset.x86_64-unknown-linux-musl.archive_b -->6,586,763 B<!-- /fact --> (<!-- fact:release_asset.x86_64-unknown-linux-musl.archive_mb -->6.59 MB<!-- /fact -->) |
+| Windows x86_64 | `x86_64-pc-windows-msvc` | `weavon.exe` | <!-- fact:release_asset.x86_64-pc-windows-msvc.binary_b -->12,153,856 B<!-- /fact --> (<!-- fact:release_asset.x86_64-pc-windows-msvc.binary_mb -->12.15 MB<!-- /fact -->, <!-- fact:release_asset.x86_64-pc-windows-msvc.binary_mib -->11.59 MiB<!-- /fact -->) | `.zip` | <!-- fact:release_asset.x86_64-pc-windows-msvc.archive_b -->6,715,637 B<!-- /fact --> (<!-- fact:release_asset.x86_64-pc-windows-msvc.archive_mb -->6.72 MB<!-- /fact -->) |
 
 ### Embedded PDF engine
 
-Measured on 2026-12-07 on Apple M1 (Darwin 27.0.0, arm64, 1m load 4.34 to 3.83,
+Measured on <!-- fact:release_date -->2026-12-07<!-- /fact --> on Apple M1 (Darwin 27.0.0, arm64, 1m load 4.34 to 3.83,
 11 interleaved rounds after 2 warm-ups, median single-process RSS across 3
-`/usr/bin/time -l` runs) with the stripped v0.3.0 `dist` binary (8,995,752 B),
-Tectonic 0.17.0 with a warm TeX bundle cache, and Pandoc 3.14. Typst was not
+`/usr/bin/time -l` runs) with the stripped <!-- fact:weavon_version_v -->v0.3.0<!-- /fact --> `dist` binary (<!-- facts:history-start -->8,995,752 B<!-- facts:history-end -->),
+Tectonic 0.17.0 with a warm TeX bundle cache, and <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. Typst was not
 installed on this host.
 
-| Workload | Weavon v0.3.0 (`embedded`) | Tectonic 0.17.0 | Pandoc 3.14 with Tectonic |
+| Workload | <!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact --> (`embedded`) | Tectonic 0.17.0 | <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> with Tectonic |
 | --- | ---: | ---: | ---: |
+<!-- facts:history-start -->
 | Cold start (`--version`) | 9.78 ms / 2.8 MiB | 20.25 ms / 8.5 MiB | 57.82 ms / 36.7 MiB |
 | Short note (1 page) | 37.07 ms / 12.7 MiB (31,144 B) | 257.45 ms / 228.1 MiB (27,164 B) | 1,387.37 ms / 252.5 MiB (28,301 B) |
 | Technical report (8 sections) | 54.83 ms / 14.4 MiB (134,560 B, 10p) | 288.30 ms / 229.4 MiB (64,485 B, 9p) | 1,485.97 ms / 252.7 MiB (71,407 B, 10p) |
+<!-- facts:history-end -->
 
 The earlier five-engine comparison that also included Typst 0.15.1 is in
 [Embedded PDF vs Typst and Tectonic](#embedded-pdf-vs-typst-and-tectonic)
-(measured on 2026-12-05 with pre-v0.3.0 build `b8fc1f9` and Pandoc 3.13).
+(<!-- facts:history-start -->measured on 2026-12-05 with pre-v0.3.0 build `b8fc1f9` and Pandoc 3.13<!-- facts:history-end -->).
 
+<!-- facts:history-start -->
 ## Weavon v0.2.0
 
 The 2026-12-04 release comparison uses a quiet Apple Silicon ARM64 system
@@ -513,11 +516,13 @@ python3 tools/bench/report.py benchmarks/results/0.1.0-*.json
 `BENCH` is a folder outside the repository. The exit code of `run.py` is 1,
 because `--expect-equal` finds the deliberate differences above.
 
+<!-- facts:history-end -->
+
 ## Files
 
 | Path | Purpose |
 | --- | --- |
-| `tools/bench/suite.py` | Runs the full benchmark suite (12 Weavon vs Pandoc 3.14 workloads, 5-engine PDF comparison, 7-target release asset sizes, and WASM bundle sizes and speed) and writes one schema-v2 JSON result file. |
+| `tools/bench/suite.py` | Runs the full benchmark suite (12 Weavon vs <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> workloads, 5-engine PDF comparison, <!-- fact:release_targets -->7<!-- /fact -->-target release asset sizes, and WASM bundle sizes and speed) and writes one schema-v2 JSON result file. |
 | `tools/bench/verify_results.py` | Validates schema-v2 result files: required fields, sample-to-median and spread arithmetic, and repository input SHA-256 digests. |
 | `tools/bench/run.py` | Runs the benchmarks, writes the raw data, compares two programs. |
 | `tools/bench/make_inputs.py` | Writes the files in `benchmarks/inputs/`. |
@@ -891,8 +896,8 @@ with these top-level keys:
 | `machine` | `os`, `os_family`, `arch`, `platform`, `cpu_model`, `core_count`, `memory_bytes`, `python`, `load_avg_start`, and `load_avg_end`. |
 | `tools` | Exact `version`, `binary_bytes`, `sha256`, and `shared_libs` for each benchmarked binary (`weavon`, `pandoc`, `typst`, `tectonic`, `node`). |
 | `settings` | Selected `suites`, run and warm-up counts, `interleaved: true`, `timeout_seconds`, and invoking `command`. |
-| `workloads` | Ordered list covering `cold-start`, the 11 conversion workloads (`cm-json` through `docx-json`), the 3 five-engine PDF workloads (`pdf-cold-start`, `pdf-short-note`, `pdf-tech-report`), and the 3 WASM speed workloads (`wasm-instantiate`, `wasm-md-html`, `wasm-cm-html`). |
-| `release_assets` | Release `tag`, `checksums_sha256`, and all 7 release targets with `archive_bytes`, `archive_sha256`, `binary_bytes`, and `binary_sha256`. |
+| `workloads` | Ordered list covering `cold-start`, the <!-- fact:wall_count -->11<!-- /fact --> conversion workloads (`cm-json` through `docx-json`), the 3 five-engine PDF workloads (`pdf-cold-start`, `pdf-short-note`, `pdf-tech-report`), and the 3 WASM speed workloads (`wasm-instantiate`, `wasm-md-html`, `wasm-cm-html`). |
+| `release_assets` | Release `tag`, `checksums_sha256`, and all <!-- fact:release_targets -->7<!-- /fact --> release targets with `archive_bytes`, `archive_sha256`, `binary_bytes`, and `binary_sha256`. |
 | `wasm_bundles` | Raw bytes, `gzip -9` bytes, and `sha256` for `core-dist`, `pdf-dist-wasm`, and `core-dist-wasm`. |
 
 Each `workloads[]` entry carries `id`, `suite`, `label`, `interleaved`, primary
@@ -911,7 +916,7 @@ SHA-256 against the repository.
 
 ### Suite inputs
 
-The 1 MB and 106 KB suite conversion inputs (`benchmarks/inputs/suite-1m.*` and
+The <!-- fact:wall_input_text -->1 MB<!-- /fact --> and <!-- fact:wall_input_docx -->106 KB<!-- /fact --> suite conversion inputs (`benchmarks/inputs/suite-1m.*` and
 `benchmarks/inputs/suite-106k.docx`) are one synthetic document with repeated
 parts (`Part 1: the pump station` through `Part N`), not a mixed real-world
 corpus. They are deterministic with no random seed and are regenerated by

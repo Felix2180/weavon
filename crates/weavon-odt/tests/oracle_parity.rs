@@ -1,4 +1,4 @@
-//! Compares ODT output with the Pandoc 3.14 executable when both use the
+//! Compares ODT output with the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> executable when both use the
 //! same project-owned reference document.
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]

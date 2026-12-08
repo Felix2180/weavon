@@ -192,7 +192,7 @@ impl Writer<'_> {
                         let mut content = String::new();
                         for block in blocks {
                             let text = self.block(block, depth + 1)?;
-                            // Pandoc 3.14 writes a blank line before a rule in a list.
+                            // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> writes a blank line before a rule in a list.
                             if matches!(block, Block::HorizontalRule) {
                                 content.push('\n');
                             }
@@ -246,7 +246,7 @@ impl Writer<'_> {
     }
 
     /// Returns the number of newlines before the `))` of a DokuWiki note, as
-    /// in Pandoc 3.14. Pandoc joins the blocks of the note with a newline
+    /// in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. Pandoc joins the blocks of the note with a newline
     /// and keeps the newline at the end of the last block: a paragraph ends
     /// with a newline outside a list, a table or a code block also in a
     /// list. A block that gives no text adds its newlines to those before it.

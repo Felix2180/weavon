@@ -429,7 +429,7 @@ fn t2t_date_macros_use_the_host_clock() -> weavon_core::Result<()> {
 }
 
 /// Regression: native mode put `title: R&D` in the OPML head as it is, which
-/// is not well-formed XML. Compat mode keeps the Pandoc 3.14 output.
+/// is not well-formed XML. Compat mode keeps the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> output.
 #[test]
 fn opml_native_escapes_the_metadata_of_the_head() {
     let mut meta = Meta::default();
