@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import json
+import os
 import re
 import subprocess
 import sys
@@ -202,9 +203,16 @@ PERMITTED_HISTORY: tuple[HistoryRule, ...] = (
     HistoryRule(
         ("weavon_version", "pandoc_version", "msrv", "release_targets",
          "conformance_units", "speed_vs_pandoc", "rss_vs_pandoc", "binary_size", "cold_start"),
+        "site/feed.xml",
+        r"__FEED_OLD_ENTRY__",
+        "Historical release entry in Atom feed (site/feed.xml).",
+    ),
+    HistoryRule(
+        ("weavon_version", "pandoc_version", "msrv", "release_targets",
+         "conformance_units", "speed_vs_pandoc", "rss_vs_pandoc", "binary_size", "cold_start"),
         "site/*",
-        r"2026-12-04|2026-11-30|2026-12-05|release 0\.1\.0|v0\.2\.0|v0\.2 vs v0\.3|Weavon 0\.2\.0|Weavon 0\.1\.0|Carta 0\.0\.16|ferrodoc 1\.0\.1|Pandoc 3\.13|Pandoc 3\.11|Pandoc 3\.10|pre-v0\.3\.0|smaller than v0\.2|faster than v0\.2|from 9\.26 MB|id=\"release-0\.2\.0\"|site-2026-12-04|v0\.20|bench-v02-v03|bench-size|bench-competitors|compare-chart|svg-cov-title|svg-eff-desc",
-        "Explicitly labelled historical comparison (v0.2 vs v0.3, 2026-12-04 Carta/ferrodoc run, 2026-11-30 v0.1.0 CPU baseline, 2026-12-05 Typst run, or v0.2.0 Atom feed entry).",
+        r"2026-12-04|2026-11-30|2026-12-05|release 0\.1\.0|v0\.2 vs v0\.3|Carta 0\.0\.16|ferrodoc|pre-v0\.3\.0|smaller than (?:v0\.2|Weavon 0\.2\.0)|faster than (?:v0\.2|Weavon 0\.2\.0)|from 9\.26 MB|site-2026-12-04|bench-v02-v03|bench-size|bench-competitors|compare-chart|svg-cov-title|svg-eff-desc|3 of 6 measured",
+        "Explicitly labelled historical comparison (v0.2 vs v0.3, 2026-12-04 Carta/ferrodoc run, 2026-11-30 v0.1.0 CPU baseline, or 2026-12-05 Typst run).",
     ),
     HistoryRule(
         ("weavon_version", "pandoc_version", "msrv", "release_targets",
@@ -317,19 +325,30 @@ def _is_text_candidate(rel: str) -> bool:
 
 
 def list_tracked_files(root: Path) -> list[str]:
-    """Lists tracked text candidate files via git ls-files, falling back to rglob for temp copies."""
+    """Lists tracked and non-ignored text candidate files, falling back to os.walk for temp copies."""
     if (root / ".git").exists():
-        out = subprocess.check_output(["git", "-C", str(root), "ls-files"], text=True)
+        out = subprocess.check_output(
+            ["git", "-C", str(root), "ls-files", "--cached", "--others", "--exclude-standard"],
+            text=True,
+        )
         files = out.splitlines()
     else:
-        files = [
-            str(p.relative_to(root)).replace("\\", "/")
-            for p in root.rglob("*")
-            if p.is_file()
-            and ".git" not in p.parts
-            and "__pycache__" not in p.parts
-            and not p.name.startswith("._")
-        ]
+        files = []
+        skip_top = {".git", "__pycache__", "target"}
+        for dirpath, dirnames, filenames in os.walk(root):
+            rel_dir = Path(dirpath).relative_to(root).as_posix()
+            rel_prefix = "" if rel_dir == "." else f"{rel_dir}/"
+            dirnames[:] = [
+                d
+                for d in dirnames
+                if d not in skip_top
+                and not d.startswith("._")
+                and not f"{rel_prefix}{d}/".startswith(SKIP_PREFIXES)
+            ]
+            for name in filenames:
+                if name.startswith("._"):
+                    continue
+                files.append(f"{rel_prefix}{name}")
     return sorted(rel for rel in files if _is_text_candidate(rel) and (root / rel).is_file())
 
 
@@ -734,6 +753,8 @@ def _scan_text_patterns(root: Path, repo: dict) -> list[Finding]:
         lines = text.splitlines()
         in_old_changelog = False
         in_hist_benchmarks = False
+        in_old_feed_entry = False
+        feed_entries_seen = 0
         for line_no, line in enumerate(lines, start=1):
             if rel == "CHANGELOG.md":
                 hm = re.match(r"^## \[([^\]]+)\]", line)
@@ -744,12 +765,18 @@ def _scan_text_patterns(root: Path, repo: dict) -> list[Finding]:
                     in_hist_benchmarks = True
                 elif re.match(r"^## ", line):
                     in_hist_benchmarks = False
+            if rel == "site/feed.xml":
+                if "<entry>" in line:
+                    feed_entries_seen += 1
+                    in_old_feed_entry = feed_entries_seen > 1
 
             extra_marker = ""
             if in_old_changelog:
                 extra_marker = "__CHANGELOG_OLD_SECTION__"
             elif in_hist_benchmarks:
                 extra_marker = "__BENCHMARKS_HISTORICAL__"
+            elif in_old_feed_entry:
+                extra_marker = "__FEED_OLD_ENTRY__"
 
             lower = line.lower()
 

@@ -233,6 +233,8 @@ def load_repo_facts(root: Path = ROOT) -> dict:
         has_override = False
         if src_dir.is_dir():
             for rs in src_dir.rglob("*.rs"):
+                if rs.name.startswith("._"):
+                    continue
                 if re.search(r"#!?\[(?:allow|deny)\(unsafe_code\)\]", rs.read_text(encoding="utf-8", errors="ignore")):
                     has_override = True
                     break
@@ -313,6 +315,7 @@ def load_repo_facts(root: Path = ROOT) -> dict:
     rust_defs = sum(
         len(re.findall(r"^\s*pub\(crate\)\s+fn\s+(\w+)\s*\(\)", path.read_text(encoding="utf-8"), re.M))
         for path in (root / "crates/weavon-highlight/clean_defs").glob("*.rs")
+        if not path.name.startswith("._")
     )
     replay_lines = (root / "crates/weavon-highlight/data/replay.txt").read_text(encoding="utf-8").splitlines()
     replay_cases = sum(1 for line in replay_lines if line.startswith(("m ", "s ")))
