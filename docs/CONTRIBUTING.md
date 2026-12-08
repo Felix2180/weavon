@@ -73,9 +73,12 @@ The harness and measurement tools read these optional environment variables.
 | Variable | Content |
 | --- | --- |
 | `WEAVON_ORACLE_PANDOC` | The pinned Pandoc 3.14 binary used as the black-box test oracle |
-| `WEAVON_PANDOC_SRC` | A local Pandoc 3.13 source tree for running its external test suite |
+| `WEAVON_PANDOC_SRC` | A local Pandoc source tree. Only `tools/pandoc-testsuite/` reads it, to run the external test suite. The recorded run used the 3.13 tag. |
 | `WEAVON_CORPUS` | Directory for the downloaded real-document corpus |
-| `WEAVON_ENV` | Directory for runs, indexes, and temporary files (defaults to `../env`) |
+| `WEAVON_ENV` | Directory for runs, indexes, and temporary files (defaults to `../env`, a folder next to the clone) |
+| `WEAVON_RUNS` | Directory for the run records of `tools/measure/` (defaults to a folder in `WEAVON_ENV`) |
+| `WEAVON_CACHE` | Directory for cached oracle results of the measurement suites |
+| `WEAVON_ENV_FILE` | A shell file that `init.sh` reads first, for example to set `CARGO_HOME`. Without it, `init.sh` reads `.local/env.sh` when that file exists. |
 
 Set `GHCRTS="-M3g"` to cap the oracle heap. When Pandoc exits with `Heap exhausted` (exit code 251), the oracle hit its own limit and the result is not a Weavon failure. Run heavy or adversarial inputs through `tools/measure/bin/limit-run`. On a machine with limited memory, set `CARGO_BUILD_JOBS=2` and `RUST_TEST_THREADS=3`.
 
@@ -136,6 +139,20 @@ The case format is documented in [`../conformance/README.md`](../conformance/REA
 ## Fuzz targets
 
 Each crate keeps its fuzz targets in `crates/CRATE/fuzz/`. Follow the layout of `crates/weavon-ast/fuzz/` and add small starter inputs in `fuzz/seeds/TARGET/`. Because fuzz crates are not workspace members, add each new fuzz crate to the `exclude` list in the root `Cargo.toml`.
+
+## Releases
+
+Only maintainers make a release. A tag `vX.Y.Z` on `main` starts three workflows. `release.yml` builds the archives and the GitHub Release, `publish.yml` publishes the crates and the Python, Node.js, and VS Code packages, and `docker.yml` builds the container image.
+
+1. Set the new version in the manifests. The `verify-version` job of `release.yml` and `publish.yml` stops when one of them is different from the tag.
+   - `Cargo.toml` (`[workspace.package]` and each `weavon-*` line in `[workspace.dependencies]`)
+   - `bindings/python/pyproject.toml` and `bindings/python/native/Cargo.toml`
+   - `bindings/node/package.json` and `bindings/node/native/Cargo.toml`
+   - `plugins/vscode/package.json`
+2. Set the same version in the files that no job checks. These are `CITATION.cff`, the `WEAVON_VERSION` default in `Dockerfile`, and the `version` default in `action.yml`.
+3. Move the `[Unreleased]` entries of `CHANGELOG.md` under a heading for the new version, and add the link reference for it.
+4. Run `scripts/gate.sh`, then push the tag.
+5. When the GitHub Release exists, run `python3 packaging/update_manifests.py vX.Y.Z SHA256SUMS.txt` with the checksum file of the release. The script updates `packaging/homebrew/weavon.rb` and `packaging/scoop/weavon.json`. Update `packaging/winget/` and `packaging/homebrew-core/weavon.rb` by hand, because the script does not change them.
 
 ## Commits
 
