@@ -646,7 +646,14 @@ impl Parser<'_> {
                 continue;
             }
             if let Some((key, value)) = directive(line) {
-                output.extend(self.keyword(line, key, value, depth, index + 1)?);
+                let blocks = self.keyword(line, key, value, depth, index + 1)?;
+                if key.eq_ignore_ascii_case("include")
+                    && !blocks.is_empty()
+                    && let Some((ref mut tightness, _)) = tightness
+                {
+                    tightness.separate();
+                }
+                output.extend(blocks);
                 index += 1;
                 continue;
             }

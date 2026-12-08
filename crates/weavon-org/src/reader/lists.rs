@@ -428,6 +428,13 @@ impl ItemTightness {
         self.trailing_para_end = matches!(blocks.last(), Some(Block::Para(_))).then_some(end);
     }
 
+    /// Records that the next blocks do not follow the last paragraph directly.
+    /// In Pandoc this is so for the blocks of an included file, also when they
+    /// start with a list.
+    pub(super) fn separate(&mut self) {
+        self.loose |= self.trailing_para_end.take().is_some();
+    }
+
     pub(super) fn plain_before_lists(&self, blocks: &mut [Block]) {
         for &index in &self.paras_before_list {
             if let Some(block) = blocks.get_mut(index) {

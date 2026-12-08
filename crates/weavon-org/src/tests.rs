@@ -1798,3 +1798,27 @@ fn a_comment_after_a_results_keyword_is_not_a_result() -> Result<()> {
         ),
     ])
 }
+
+#[test]
+fn text_before_an_included_list_stays_a_paragraph() -> Result<()> {
+    for input in [
+        "- a\n  #+include: \"l.org\"",
+        "- o\n  #+begin_quote\n  a\n  #+include: \"l.org\"\n  #+end_quote",
+    ] {
+        let mut host = PureHost::default();
+        host.files.insert("l.org".into(), b"- m\n".to_vec());
+        let doc = read(input, &mut Context::new(Box::new(host)))?;
+        let [Block::BulletList(items)] = doc.blocks.as_slice() else {
+            return Err(Error::App(format!("{input:?}: {:?}", doc.blocks).into()));
+        };
+        let blocks = match items[0].as_slice() {
+            [_, Block::BlockQuote(quoted)] => quoted,
+            blocks => blocks,
+        };
+        assert!(
+            matches!(blocks, [Block::Para(_), Block::BulletList(_)]),
+            "{input:?}: {blocks:?}"
+        );
+    }
+    Ok(())
+}
