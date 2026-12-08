@@ -85,7 +85,7 @@ fn version() {
     let version = oracle(&["--version"], b"");
     assert_eq!(
         String::from_utf8_lossy(&version).lines().next(),
-        Some("pandoc 3.14")
+        Some(format!("pandoc {}", weavon_core::PANDOC_VERSION).as_str())
     );
 }
 

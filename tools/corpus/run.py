@@ -62,8 +62,8 @@ def environment(home, ghcrts=None):
         "LC_ALL": "en_US.UTF-8",
         "TZ": "UTC",
         "SOURCE_DATE_EPOCH": SOURCE_DATE_EPOCH,
-        # ADR 28: Weavon runs in Pandoc 3.13 compat mode. Pandoc ignores the variable.
-        "WEAVON_COMPAT": "pandoc-3.13",
+        # ADR 28: Weavon runs in Pandoc compat mode. Pandoc ignores the variable.
+        "WEAVON_COMPAT": "pandoc",
     }
     if ghcrts:
         env["GHCRTS"] = ghcrts
@@ -413,7 +413,7 @@ def lost_units(baseline, units, targets, only):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--pandoc", type=Path, required=True, help="the program to test")
-    parser.add_argument("--oracle", type=Path, required=True, help="Pandoc 3.13")
+    parser.add_argument("--oracle", type=Path, required=True, help="the declared Pandoc oracle (spec/inventory/oracle.json)")
     parser.add_argument("--out", type=Path, help="write the report to this JSON file")
     parser.add_argument("--manifest", type=Path, default=corpuslib.MANIFEST)
     parser.add_argument("--corpus", type=Path, default=os.environ.get("WEAVON_CORPUS"),
