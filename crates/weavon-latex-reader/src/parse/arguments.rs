@@ -67,7 +67,7 @@ impl<'a, 'c> ColdRef<'_, 'a, 'c> {
                     .take(MAX_OPTION_TOKENS)
                     .any(|tok| tok.kind() == Kind::Other(')'))
                 {
-                    return Ok(());
+                    return self.ends_inside("unexpected ()");
                 }
                 while tokens.next_if(blank).is_some() {}
             }
@@ -103,6 +103,9 @@ impl<'a, 'c> ColdRef<'_, 'a, 'c> {
                         _ => false,
                     });
                 if !closed {
+                    if grammar.options == ArgumentOptions::MultiCitation {
+                        return self.ends_inside("unexpected end of input");
+                    }
                     return Ok(());
                 }
                 if grammar.spaces_only {
@@ -162,6 +165,55 @@ impl<'a, 'c> ColdRef<'_, 'a, 'c> {
         }
         if self.expands(tok) || (matches!(tok.kind(), Kind::Par) && !grammar.spaces_only) {
             return Ok(());
+        }
+        if let Some((call, origin)) = &self.expansion_call {
+            return Err(self.macro_not_found(call, *origin, false));
+        }
+        let tok_text = self.tok_first_text(tok);
+        let mut shown = match tok.kind() {
+            Kind::Newline | Kind::Par => Text::from("\n"),
+            Kind::Comment => tok_text.trim_end_matches('\n').into(),
+            _ => weavon_ast::Text::new(tok_text),
+        };
+        if tok.kind() == Kind::Word
+            && let Some(space) = tokens.next().filter(|next| next.kind() == Kind::Space)
+        {
+            shown.push_str(self.tok_text(space));
+        }
+        Err(self.error_at(tok, &format!("unexpected {shown}")))
+    }
+
+    /// Checks that a subsequent required `{...}` group argument follows.
+    pub(super) fn require_group_arg(&self, spaces_only: bool, allow_gap: bool) -> R<()> {
+        if self.in_preamble {
+            return Ok(());
+        }
+        let mut tokens = self.scan().peekable();
+        if allow_gap {
+            let blank = |tok: &&Tok| {
+                matches!(tok.kind(), Kind::Space)
+                    || (!spaces_only && matches!(tok.kind(), Kind::Newline | Kind::Comment))
+            };
+            while tokens.next_if(blank).is_some() {}
+        }
+        let Some(tok) = tokens.next() else {
+            if let Some((call, origin)) = &self.expansion_call {
+                return Err(self.macro_not_found(call, *origin, false));
+            }
+            return self.ends_inside("unexpected ()");
+        };
+        if tok.kind() == Kind::Open || self.expands(tok) {
+            return Ok(());
+        }
+        if tok.kind() == Kind::Par && allow_gap && !spaces_only {
+            if !self.tok_text(tok).contains("\n\n") && tokens.next().is_none() {
+                return self.ends_inside("unexpected ()");
+            }
+            if let Some((call, origin)) = &self.expansion_call {
+                return Err(self.macro_not_found(call, *origin, true));
+            }
+            let (line, _) = self.tok_position(tok);
+            return self.stop_at(line + 2, 1, "unexpected ()");
         }
         if let Some((call, origin)) = &self.expansion_call {
             return Err(self.macro_not_found(call, *origin, false));
@@ -296,7 +348,7 @@ fn argument_grammar(name: &str) -> Option<ArgumentGrammar> {
         | "graphicspath" | "addtocounter" => no_options,
         "vref" | "nocite" | "usepackage" | "footnote" | "footnotetext" | "documentclass"
         | "title" | "author" | "thanks" | "bibliography" | "addbibresource" | "input"
-        | "include" | "textcolor" | "colorbox" | "SI" | "SIrange" | "SIlist" | "si" | "num"
+        | "include" | "textcolor" | "colorbox" | "SI" | "SIrange" | "SIlist" | "num"
         | "numlist" | "numrange" | "qty" | "ang" | "parbox" | "footcite" | "part" | "chapter"
         | "section" | "subsection" | "subsubsection" | "paragraph" | "subparagraph" => group,
         _ if multi_citation_mode(name).is_some() => ArgumentGrammar {

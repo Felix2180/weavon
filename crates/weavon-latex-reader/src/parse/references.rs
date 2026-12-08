@@ -24,18 +24,24 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             "hyperlink" | "hypertarget" | "hyperref" => {
                 let target = if name == "hyperref" {
                     if let Some(label) = self.bracket_tokens() {
+                        self.require_link_text()?;
                         format!("#{}", self.tokens_text(&label))
                     } else {
                         let url = self.argument_text()?;
+                        self.as_ref().require_group_arg(true, true)?;
                         self.argument_tokens();
+                        self.as_ref().require_group_arg(true, true)?;
                         self.argument_tokens();
+                        self.require_text_argument()?;
                         url.into_string()
                     }
                 } else {
                     let label = self.argument_text()?;
                     if name == "hyperlink" {
+                        self.require_text_argument()?;
                         format!("#{label}")
                     } else {
+                        self.require_link_text()?;
                         label.into_string()
                     }
                 };
@@ -239,7 +245,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             Ok(Some(_)) => self.bracket_inlines(),
             _ => Ok(None),
         };
-        let keys = self.argument_text_with(true, |tok| tok.kind() != Kind::Comment)?;
+        let keys = self.citation_keys_text()?;
         let rest = self.stop_record();
         let mut raw = Text::with_capacity(source.len() + rest.len());
         raw.push_str(source);
@@ -287,7 +293,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 Some(first) => (Some(first), self.bracket_inlines()?),
                 None => (None, None),
             };
-            let keys = self.argument_text()?;
+            let keys = self.citation_keys_text()?;
             citations.extend(key_group(CitationMode::NormalCitation, options, &keys));
         }
         if let Some(first) = citations.first_mut() {
@@ -329,6 +335,48 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             out.push(cite);
         }
         Ok(())
+    }
+
+    /// Reads a `{keys}` citation argument after macro expansion, rejecting
+    /// unexpanded control sequences and special TeX tokens as Pandoc does.
+    pub(super) fn citation_keys_text(&mut self) -> R<Text> {
+        self.skip_spaces();
+        if !self.peek_raw().is_some_and(|tok| tok.kind() == Kind::Open) {
+            return Ok(self.argument_source_text());
+        }
+        self.bump();
+        let mut text = Text::default();
+        let mut rounds = Rounds::default();
+        while let Some(kind) = self.peek_kind()? {
+            self.round(&mut rounds)?;
+            match kind {
+                Kind::Close => {
+                    self.bump();
+                    return Ok(text);
+                }
+                Kind::Word
+                | Kind::Symbol(_)
+                | Kind::Open
+                | Kind::Tilde
+                | Kind::Dollar
+                | Kind::Param(_)
+                | Kind::Sup => {
+                    if let Some(tok) = self.peek_raw() {
+                        let shown = self.tok_first_text(tok);
+                        return Err(self.error_at(tok, &format!("unexpected {shown}")));
+                    }
+                }
+                _ => {
+                    if let Some(tok) = self.bump()
+                        && tok.kind() != Kind::Comment
+                    {
+                        text.push_str(self.tok_text(&tok));
+                    }
+                }
+            }
+        }
+        self.ends_inside("unexpected ()")?;
+        Ok(text)
     }
 
     /// The inlines of a `(...)` argument of `\cites`.
@@ -413,9 +461,9 @@ pub(super) fn key_group(
         _ => (Vec::new(), Vec::new()),
     };
     let keys: Vec<Text> = keys
-        .split(',')
-        .map(|key| Text::new(key.trim()))
+        .split(|c: char| c == ',' || c.is_whitespace())
         .filter(|key| !key.is_empty())
+        .map(Text::new)
         .collect();
     let count = keys.len();
     keys.into_iter()

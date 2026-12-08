@@ -234,6 +234,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 }
             }
             "textup" | "textmd" | "textnormal" => {
+                self.require_text_argument()?;
                 let class = match name {
                     "textup" => "upright",
                     "textmd" => "medium",
@@ -326,6 +327,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         match name {
             "textcolor" | "colorbox" => {
                 let attr = self.color_attributes(name)?;
+                self.require_link_text()?;
                 out.push(Inline::span(attr, self.argument_inlines_untrimmed()?));
             }
             name if acronym_form(name).is_some() => {
@@ -510,7 +512,14 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 }
                 None => self.ends_inside("unexpected ()")?,
             },
-            "lstinline" | "mintinline" => {}
+            "lstinline" | "mintinline" => {
+                if !self
+                    .peek_raw()
+                    .is_some_and(|tok| matches!(tok.kind(), Kind::InlineCode(_)))
+                {
+                    self.malformed_inline_listing(name)?;
+                }
+            }
             "hskip" | "vskip" | "kern" => self.skip_dimension(name, source, out)?,
             "include" if self.field.is_some() => self.include_file(depth, false)?,
             "today" if self.field.is_some() => self.unknown_inline(source, out)?,
@@ -545,6 +554,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             }
             "texorpdfstring" => {
                 let content = self.argument_inlines()?;
+                self.require_text_argument()?;
                 self.argument_tokens();
                 out.append(Inlines(content));
             }
@@ -620,9 +630,132 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         Ok(())
     }
 
+    fn malformed_inline_listing(&mut self, name: &str) -> R<()> {
+        let mut had_option = false;
+        self.skip_word_spaces();
+        if name == "mintinline" {
+            let mut saw_newline = false;
+            if self
+                .peek_raw()
+                .is_some_and(|tok| matches!(tok.kind(), Kind::Newline | Kind::Par))
+            {
+                self.bump();
+                self.skip_word_spaces();
+                saw_newline = true;
+            }
+            if self
+                .peek_raw()
+                .is_some_and(|tok| tok.kind() == Kind::Other('['))
+            {
+                self.bump();
+                let mut closed = false;
+                while let Some(tok) = self.bump() {
+                    if tok.kind() == Kind::Other(']') {
+                        closed = true;
+                        break;
+                    }
+                    if matches!(tok.kind(), Kind::Newline | Kind::Par) {
+                        break;
+                    }
+                }
+                if !closed {
+                    return self.ends_inside("unexpected end of input");
+                }
+                had_option = true;
+                self.skip_word_spaces();
+            } else if saw_newline {
+                return match self.peek_raw() {
+                    None => self.ends_inside("unexpected ()"),
+                    Some(tok) => {
+                        let shown = self.tok_first_text(tok);
+                        Err(self.error_at(tok, &format!("unexpected {shown}")))
+                    }
+                };
+            }
+        } else if self
+            .peek_raw()
+            .is_some_and(|tok| tok.kind() == Kind::Other('['))
+        {
+            self.bump();
+            let mut closed = false;
+            while let Some(tok) = self.bump() {
+                if tok.kind() == Kind::Other(']') {
+                    closed = true;
+                    break;
+                }
+                if matches!(tok.kind(), Kind::Newline | Kind::Par) {
+                    break;
+                }
+            }
+            if !closed {
+                return self.ends_inside("unexpected end of input");
+            }
+            had_option = true;
+            self.skip_word_spaces();
+        }
+        if had_option {
+            match self.peek_raw() {
+                Some(tok) if tok.kind() == Kind::Newline => {
+                    self.bump();
+                    self.skip_word_spaces();
+                }
+                Some(tok) if tok.kind() == Kind::Par => {
+                    self.bump();
+                    self.skip_word_spaces();
+                    return match self.peek_raw() {
+                        None => self.ends_inside("unexpected ()"),
+                        Some(next) => Err(self.error_at(next, "unexpected ()")),
+                    };
+                }
+                None => return self.ends_inside("unexpected ()"),
+                _ => {}
+            }
+        }
+        if name == "mintinline" {
+            match self.peek_raw() {
+                Some(tok) if tok.kind() == Kind::Open => {
+                    self.bump();
+                    if !self.skip_until_close_or_end() {
+                        return self.ends_inside("unexpected end of input");
+                    }
+                }
+                Some(tok) => {
+                    let shown = match tok.kind() {
+                        Kind::Newline | Kind::Par => "\n",
+                        _ => self.tok_first_text(tok),
+                    };
+                    return Err(self.error_at(tok, &format!("unexpected {shown}")));
+                }
+                None => return self.ends_inside("unexpected ()"),
+            }
+        }
+        match self.peek_raw() {
+            None => self.ends_inside(if had_option {
+                "unexpected ()"
+            } else {
+                "unexpected end of input"
+            }),
+            Some(tok) if matches!(tok.kind(), Kind::Newline | Kind::Par) => {
+                Err(self.error_at(tok, "unexpected \n"))
+            }
+            Some(tok) if tok.kind() == Kind::Space => Err(self.error_at(tok, "unexpected  ")),
+            Some(tok) => {
+                let first = self.tok_first_text(tok);
+                if first.chars().next().is_some_and(char::is_alphanumeric) {
+                    Err(self.error_at(tok, &format!("unexpected {first}")))
+                } else {
+                    self.ends_inside("unexpected end of input")
+                }
+            }
+        }
+    }
+
     /// `\char65` drops the command and its decimal code, as Pandoc does.
     /// A code with letters after it (`\char65x`) stays text.
     pub(super) fn skip_dimension(&mut self, name: &str, source: &str, out: &mut Inlines) -> R<()> {
+        if name == "kern" && !self.has_tex_length_ahead(0, true) {
+            return self.unknown_inline(source, out);
+        }
         self.start_record();
         let result: R<()> = (|| {
             if name == "kern" {

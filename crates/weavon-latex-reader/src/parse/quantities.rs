@@ -48,7 +48,49 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         }
         let mut unit = Inlines::default();
         if has_unit {
-            if let Some(tokens) = self.argument_tokens() {
+            if name == "si" || name == "unit" {
+                self.skip_spaces();
+                match self.peek_raw().map(|tok| tok.kind()) {
+                    None | Some(Kind::Par) => {
+                        self.ends_inside("unexpected ()")?;
+                    }
+                    Some(Kind::Open) => {
+                        if let Some(tokens) = self.argument_tokens() {
+                            let expanded = self.expand_tokens(tokens)?;
+                            append_measurement_unit(
+                                &mut unit, &expanded, per_symbol, self.input, &self.pool,
+                            );
+                        }
+                    }
+                    Some(_) => {
+                        let mut tokens = Vec::new();
+                        let mut nesting = 0usize;
+                        while let Some(&tok) = self.peek_raw() {
+                            match tok.kind() {
+                                Kind::Open => nesting += 1,
+                                Kind::Close if nesting == 0 => break,
+                                Kind::Close => nesting -= 1,
+                                _ => {}
+                            }
+                            if let Some(tok) = self.bump() {
+                                tokens.push(tok);
+                            }
+                        }
+                        while tokens.last().is_some_and(|tok| {
+                            matches!(
+                                tok.kind(),
+                                Kind::Space | Kind::Newline | Kind::Par | Kind::Comment
+                            )
+                        }) {
+                            tokens.pop();
+                        }
+                        let expanded = self.expand_tokens(tokens)?;
+                        append_measurement_unit(
+                            &mut unit, &expanded, per_symbol, self.input, &self.pool,
+                        );
+                    }
+                }
+            } else if let Some(tokens) = self.argument_tokens() {
                 let expanded = self.expand_tokens(tokens)?;
                 append_measurement_unit(&mut unit, &expanded, per_symbol, self.input, &self.pool);
             } else {
@@ -84,6 +126,89 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn has_tex_length_ahead(&self, skip: usize, allow_options: bool) -> bool {
+        let mut tokens = self.scan().skip(skip).peekable();
+        if allow_options {
+            let mut look = tokens.clone();
+            let mut gap = 0usize;
+            while look.peek().is_some_and(|tok| {
+                matches!(tok.kind(), Kind::Space | Kind::Newline | Kind::Comment)
+            }) {
+                look.next();
+                gap += 1;
+            }
+            if look
+                .peek()
+                .is_some_and(|tok| tok.kind() == Kind::Other('['))
+            {
+                for _ in 0..gap {
+                    tokens.next();
+                }
+                while tokens
+                    .next_if(|tok| tok.kind() == Kind::Other('['))
+                    .is_some()
+                {
+                    let mut nesting = 0usize;
+                    let closed = tokens.by_ref().any(|tok| match tok.kind() {
+                        Kind::Open => {
+                            nesting += 1;
+                            false
+                        }
+                        Kind::Close => {
+                            nesting = nesting.saturating_sub(1);
+                            false
+                        }
+                        Kind::Other(']') => nesting == 0,
+                        _ => false,
+                    });
+                    if !closed {
+                        return false;
+                    }
+                    while tokens
+                        .peek()
+                        .is_some_and(|tok| matches!(tok.kind(), Kind::Space))
+                    {
+                        tokens.next();
+                    }
+                }
+            }
+        }
+        while tokens
+            .peek()
+            .is_some_and(|tok| matches!(tok.kind(), Kind::Space | Kind::Newline | Kind::Comment))
+        {
+            tokens.next();
+        }
+        if tokens
+            .peek()
+            .is_some_and(|tok| matches!(tok.kind(), Kind::Other('+' | '-')))
+        {
+            tokens.next();
+        }
+        let is_digits = |tok: &&Tok| {
+            tok.kind() == Kind::Letters
+                && self.tok_first_text(tok).bytes().all(|b| b.is_ascii_digit())
+        };
+        let integer = tokens.next_if(is_digits).is_some();
+        let decimal = tokens
+            .next_if(|tok| tok.kind() == Kind::Other('.'))
+            .is_some();
+        if integer || decimal {
+            let _ = tokens.next_if(is_digits);
+        }
+        while tokens.next_if(|tok| tok.kind() == Kind::Space).is_some() {}
+        let Some(tok) = tokens.next() else {
+            return false;
+        };
+        let tok_text = self.tok_first_text(tok);
+        let unit = tok_text.trim_start_matches(|c: char| c.is_ascii_digit());
+        !(!integer && unit == tok_text)
+            && matches!(
+                unit,
+                "pt" | "pc" | "in" | "bp" | "cm" | "mm" | "dd" | "cc" | "sp" | "em" | "ex" | "mu"
+            )
     }
 
     pub(super) fn tex_length(&mut self) -> R<()> {
@@ -234,7 +359,11 @@ fn append_measurement_unit(
         let mut tokens = tokens.iter().peekable();
         while let Some(token) = tokens.next() {
             match token.kind() {
-                Kind::Other('.') | Kind::Space | Kind::Tilde => out.push_str(NBSP),
+                Kind::Other('.') | Kind::Space | Kind::Newline | Kind::Par | Kind::Tilde => {
+                    if !matches!(out.0.last(), Some(Inline::Str(s)) if s.ends_with(NBSP)) {
+                        out.push_str(NBSP);
+                    }
+                }
                 Kind::Sup | Kind::Sub => {
                     let raw = unit_power(&mut tokens, input, pool);
                     let mut value = Text::with_capacity(raw.len());

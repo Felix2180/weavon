@@ -56,9 +56,56 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 Ok(true)
             }
             "hypertarget" => {
+                // Only take the block path when the body is a `{...}` group or missing;
+                // an unbraced body like `\hypertarget{a} b` stays an inline Span.
+                let has_block_body = {
+                    let mut look = self.scan().skip(1).peekable();
+                    if look
+                        .peek()
+                        .is_some_and(|tok| tok.kind() == Kind::Other('*'))
+                    {
+                        look.next();
+                    }
+                    while look.peek().is_some_and(|tok| {
+                        matches!(tok.kind(), Kind::Space | Kind::Newline | Kind::Comment)
+                    }) {
+                        look.next();
+                    }
+                    if look.peek().is_some_and(|tok| tok.kind() == Kind::Open) {
+                        look.next();
+                        let mut depth = 1usize;
+                        for tok in look.by_ref() {
+                            match tok.kind() {
+                                Kind::Open => depth += 1,
+                                Kind::Close => {
+                                    depth -= 1;
+                                    if depth == 0 {
+                                        break;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        while look.peek().is_some_and(|tok| {
+                            matches!(
+                                tok.kind(),
+                                Kind::Space | Kind::Newline | Kind::Comment | Kind::Par
+                            )
+                        }) {
+                            look.next();
+                        }
+                        look.peek().is_none_or(|tok| tok.kind() == Kind::Open)
+                    } else {
+                        true
+                    }
+                };
+                if !has_block_body {
+                    return Ok(false);
+                }
                 self.bump();
                 self.star();
                 let label = self.argument_text()?;
+                self.require_link_text()?;
                 let body = self.argument_blocks()?;
                 if matches!(body.as_slice(), [Block::Header(b)] if b.1.id == label) {
                     blocks.extend(body);
@@ -149,6 +196,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 self.star();
                 self.skip_options()?;
                 self.argument_tokens();
+                self.as_ref().require_group_arg(false, true)?;
                 blocks.extend(self.argument_blocks()?);
                 Ok(true)
             }
@@ -164,6 +212,21 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 Ok(true)
             }
             "hskip" | "kern" if self.raw_tex() && self.field.is_none() => {
+                if name == "kern" && !self.has_tex_length_ahead(1, true) {
+                    self.start_record();
+                    let mut consumed = Vec::new();
+                    self.unknown_command_tokens(&mut consumed);
+                    let raw = self.stop_record();
+                    if matches!(
+                        self.peek_raw().map(|tok| tok.kind()),
+                        None | Some(Kind::Par | Kind::Newline)
+                    ) {
+                        blocks.push(Block::raw_block(Format::new("latex"), raw));
+                        return Ok(true);
+                    }
+                    self.unread(consumed);
+                    return Ok(false);
+                }
                 let source = self
                     .bump()
                     .map(|token| self.tok_text_cow(&token))
@@ -263,8 +326,26 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 self.argument_tokens();
                 Ok(true)
             }
+            "addtocounter" => {
+                self.start_record();
+                self.bump();
+                self.skip_word_spaces();
+                self.star();
+                self.argument_tokens();
+                let check = self.as_ref().require_group_arg(true, false);
+                if let Err(err) = check {
+                    let _ = self.stop_record();
+                    return Err(err);
+                }
+                self.argument_tokens();
+                let raw = self.stop_record();
+                if self.raw_tex() && !self.in_preamble {
+                    blocks.push(Block::raw_block(Format::new("latex"), raw));
+                }
+                Ok(true)
+            }
             "maketitle" | "bibliographystyle" | "usepackage" | "listoffigures" | "listoftables"
-            | "addtocounter" | "include" => {
+            | "include" => {
                 let raw = self.unknown_command_raw()?;
                 if self.raw_tex() && (!self.in_preamble || name == "maketitle") {
                     blocks.push(Block::raw_block(Format::new("latex"), raw));

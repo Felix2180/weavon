@@ -159,7 +159,9 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             "newenvironment" | "renewenvironment" | "provideenvironment" => {
                 let name = self.argument_source_text();
                 let (parameters, default) = self.parameter_specification();
+                self.require_text_argument()?;
                 let begin = self.argument_tokens().unwrap_or_default();
+                self.require_text_argument()?;
                 let end = self.argument_tokens().unwrap_or_default();
                 if self.field.is_some() {
                     return Ok(());
