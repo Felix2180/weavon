@@ -3540,6 +3540,7 @@ fn convert_one(
         ))),
         process_exits: false,
         loss_report: None,
+        diagnostics: None,
         persistent_cache: persistent_cache.cloned(),
         build_dep_hash: build_dep_hash.map(str::to_owned),
     };

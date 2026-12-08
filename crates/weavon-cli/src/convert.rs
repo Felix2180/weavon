@@ -670,6 +670,9 @@ pub(crate) struct RunHooks<'a> {
     /// Gets the loss report of `--loss-report` (`weavon audit`). The run
     /// then writes no report.
     pub loss_report: Option<&'a mut Option<weavon::audit::LossReport>>,
+    /// Collects all structured diagnostics emitted during conversion (used by
+    /// `weavon check`).
+    pub diagnostics: Option<&'a mut Vec<weavon::Diagnostic>>,
     /// Optional content-addressed persistent build cache (used by `weavon build`).
     pub persistent_cache: Option<std::sync::Arc<weavon::cache::PersistentCache>>,
     /// Optional composite SHA-256 hash of build-level dependencies (config, CSS,
@@ -712,6 +715,7 @@ pub(crate) fn run_with(
         host,
         process_exits,
         loss_report,
+        diagnostics,
         persistent_cache,
         build_dep_hash,
     } = hooks;
@@ -835,6 +839,9 @@ pub(crate) fn run_with(
             None => emit_loss_report(&report, format, &settings.native)?,
         }
     }
+    if let Some(slot) = diagnostics {
+        slot.extend(context.diagnostics().iter().cloned());
+    }
     match result {
         Ok(Converted::Streamed) => Ok(()),
         Ok(converted @ (Converted::Bytes(_) | Converted::ChunkedHtml(_))) => {
@@ -851,6 +858,23 @@ pub(crate) fn run_with(
                     &context,
                     finalized.as_ref().err(),
                 );
+            } else if context.state.verbosity >= Verbosity::Warning {
+                // Missing glyphs in the embedded PDF engine must never be
+                // silent, even in Pandoc-compat mode.
+                let missing: Vec<_> = context
+                    .diagnostics()
+                    .iter()
+                    .filter(|d| d.code == "W_PDF_GLYPH_MISSING")
+                    .cloned()
+                    .collect();
+                if !missing.is_empty() {
+                    let text = weavon::render_human(
+                        &missing,
+                        context.source_map(),
+                        std::io::stderr().is_terminal(),
+                    );
+                    let _ = std::io::stderr().write_all(text.as_bytes());
+                }
             }
             finalized?;
             if let Some(slot) = output {
