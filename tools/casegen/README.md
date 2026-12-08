@@ -2,7 +2,7 @@
 
 `casegen.py` makes conformance cases for Weavon from a seed. The same seed
 always gives the same cases, byte for byte. Each case is one run of
-`pandoc ARGS` with an input file. Compare Weavon with the Pandoc 3.13 oracle
+`pandoc ARGS` with an input file. Compare Weavon with the Pandoc 3.14 oracle
 on each case: the exit code, the standard output and the standard error must
 be equal.
 
@@ -42,7 +42,7 @@ Options:
 | `--out PATH` | A new or empty folder, or a file name that ends in `.tar`. |
 | `--families LIST` | A comma-separated subset of `ext-matrix`, `json-roundtrip`, `options-cli`. Default: all. |
 | `--extensions PATH` | The extension inventory. Default: `spec/inventory/extensions.json`. |
-| `--oracle PATH` | Pandoc 3.13, for `json-roundtrip`. Default: `$WEAVON_ORACLE_PANDOC`. |
+| `--oracle PATH` | Pandoc 3.14, for `json-roundtrip`. Default: `$WEAVON_ORACLE_PANDOC`. |
 | `--limit-run PATH` | Run each oracle call as `limit-run 3000 60 ORACLE ...`. |
 
 ## Case files

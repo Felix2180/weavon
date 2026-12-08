@@ -279,8 +279,8 @@ def fill(text: str) -> str:
     tokens = facts_tokens()
     blocks = {
         "<!--bars-->": lambda: bars_html(D.WALL_ROWS),
-        "<!--compare-->": lambda: compare_chart("compare-chart"),
-        "<!--compare-short-->": lambda: compare_chart("compare-chart", SHORT_CASES),
+        "<!--compare-->": lambda: f'<!-- facts:history-start -->{compare_chart("compare-chart")}<!-- facts:history-end -->',
+        "<!--compare-short-->": lambda: f'<!-- facts:history-start -->{compare_chart("compare-chart", SHORT_CASES)}<!-- facts:history-end -->',
         "<!--svg-efficiency-->": efficiency_plot_svg,
         "<!--svg-coverage-->": binary_coverage_svg,
         "<!--svg-speedup-->": workload_speedup_svg,

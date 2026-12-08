@@ -64,6 +64,8 @@ def _build_minimal_repo_copy(dst_root: Path) -> None:
         "docs/INTEGRATIONS.md",
         "docs/CONTRIBUTING.md",
         "docs/ISSUES.md",
+        "docs/ADR.md",
+        "tools/bench/corpus_throughput.py",
         ".github/workflows/release.yml",
         ".github/workflows/ci.yml",
         ".github/workflows/pages.yml",
@@ -564,6 +566,81 @@ class TestSingleSourceFacts(unittest.TestCase):
             self.assertTrue(stale, msg=stale)
         finally:
             feed_path.write_text(orig_feed, encoding="utf-8")
+
+    def test_item4_block_history_rejects_current_claims_in_formerly_exempt_places(self) -> None:
+        """Item 4: current claims planted on benchmarks.html:125, ISSUES.md, CONTRIBUTING.md after 'alias:', ADR.md, and tools/ must fail."""
+        claim = "Weavon 0.2.0 is the current release, compatible with Pandoc 3.13."
+
+        # 1. Appended to line 125 of site/benchmarks.html (outside the compare-chart history block)
+        bench_path = self.tmp_root / "site/benchmarks.html"
+        orig_bench = bench_path.read_text(encoding="utf-8")
+        try:
+            blines = orig_bench.splitlines()
+            self.assertIn("<!-- facts:history-end -->", blines[124])
+            blines[124] = blines[124] + f" <p>{claim}</p>"
+            bench_path.write_text("\n".join(blines) + "\n", encoding="utf-8")
+            _, findings = check_facts.check_repo(self.tmp_root)
+            stale = [f for f in findings if f.status == "stale" and f.path == "site/benchmarks.html" and f.line == 125]
+            facts_hit = {f.fact for f in stale}
+            self.assertIn("weavon_version", facts_hit, msg=stale)
+            self.assertIn("pandoc_version", facts_hit, msg=stale)
+        finally:
+            bench_path.write_text(orig_bench, encoding="utf-8")
+
+        # 2. docs/ISSUES.md (open section, outside ## Closed rows)
+        issues_path = self.tmp_root / "docs/ISSUES.md"
+        orig_issues = issues_path.read_text(encoding="utf-8")
+        try:
+            issues_path.write_text(
+                orig_issues.replace("## Open divergences", f"## Open divergences\n\n{claim}", 1),
+                encoding="utf-8",
+            )
+            _, findings = check_facts.check_repo(self.tmp_root)
+            stale = [f for f in findings if f.status == "stale" and f.path == "docs/ISSUES.md"]
+            facts_hit = {f.fact for f in stale}
+            self.assertIn("weavon_version", facts_hit, msg=stale)
+            self.assertIn("pandoc_version", facts_hit, msg=stale)
+        finally:
+            issues_path.write_text(orig_issues, encoding="utf-8")
+
+        # 3. docs/CONTRIBUTING.md after "Use the alias:" (word 'alias' must not exempt a line)
+        contrib_path = self.tmp_root / "docs/CONTRIBUTING.md"
+        orig_contrib = contrib_path.read_text(encoding="utf-8")
+        try:
+            contrib_path.write_text(orig_contrib + f"\nUse the alias: {claim}\n", encoding="utf-8")
+            _, findings = check_facts.check_repo(self.tmp_root)
+            stale = [f for f in findings if f.status == "stale" and f.path == "docs/CONTRIBUTING.md"]
+            facts_hit = {f.fact for f in stale}
+            self.assertIn("weavon_version", facts_hit, msg=stale)
+            self.assertIn("pandoc_version", facts_hit, msg=stale)
+        finally:
+            contrib_path.write_text(orig_contrib, encoding="utf-8")
+
+        # 4. A file in tools/ (tools/* is no longer exempt as a whole)
+        tool_path = self.tmp_root / "tools/bench/corpus_throughput.py"
+        orig_tool = tool_path.read_text(encoding="utf-8")
+        try:
+            tool_path.write_text(orig_tool + f"\n# {claim}\n", encoding="utf-8")
+            _, findings = check_facts.check_repo(self.tmp_root)
+            stale = [f for f in findings if f.status == "stale" and f.path == "tools/bench/corpus_throughput.py"]
+            facts_hit = {f.fact for f in stale}
+            self.assertIn("weavon_version", facts_hit, msg=stale)
+            self.assertIn("pandoc_version", facts_hit, msg=stale)
+        finally:
+            tool_path.write_text(orig_tool, encoding="utf-8")
+
+        # 5. docs/ADR.md under ADR 37 (no longer whole-file exempt)
+        adr_path = self.tmp_root / "docs/ADR.md"
+        orig_adr = adr_path.read_text(encoding="utf-8")
+        try:
+            adr_path.write_text(orig_adr + f"\n{claim}\n", encoding="utf-8")
+            _, findings = check_facts.check_repo(self.tmp_root)
+            stale = [f for f in findings if f.status == "stale" and f.path == "docs/ADR.md"]
+            facts_hit = {f.fact for f in stale}
+            self.assertIn("weavon_version", facts_hit, msg=stale)
+            self.assertIn("pandoc_version", facts_hit, msg=stale)
+        finally:
+            adr_path.write_text(orig_adr, encoding="utf-8")
 
     def test_ci_pages_and_gate_wire_site_and_facts_checks(self) -> None:
         """PR 45 defect 4: PR CI, Pages trigger paths, and gate.sh cover generator inputs and outputs."""
