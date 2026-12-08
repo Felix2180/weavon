@@ -153,6 +153,7 @@ fn failure_reason(result: &UnitResult<'_>) -> String {
 }
 
 pub(super) fn run(session: Session) -> Result<bool, String> {
+    session.require_declared_oracle()?;
     let weavon = session.weavon()?;
     let results = run_units(&session, &weavon);
     let config = &session.config;
@@ -239,26 +240,31 @@ pub(super) fn run(session: Session) -> Result<bool, String> {
         }),
     )?;
 
-    if let Some(matrix_path) = &config.matrix {
-        if !config.whole_suite() {
+    // The matrix is built before the baseline check, so that an error in it
+    // stops the run before a file changes. It is written after the check.
+    let matrix = match &config.matrix {
+        Some(_) if !config.whole_suite() => {
             return Err("--matrix needs the whole suite. Remove the filter.".to_owned());
         }
-        let facts: Vec<UnitFact> = results
-            .iter()
-            .filter(|r| !matches!(r.outcome, RunOutcome::Skipped))
-            .map(|r| UnitFact {
-                kind: r.unit.kind.clone(),
-                from: r.unit.from.clone(),
-                to: r.unit.to.clone(),
-                covers: r.unit.covers.clone(),
-                pass: r.outcome.passes(),
-            })
-            .collect();
-        write_json(
-            matrix_path,
-            &matrix::build(&config.root.join("spec"), &facts)?,
-        )?;
-    }
+        Some(matrix_path) => {
+            let facts: Vec<UnitFact> = results
+                .iter()
+                .filter(|r| !matches!(r.outcome, RunOutcome::Skipped))
+                .map(|r| UnitFact {
+                    kind: r.unit.kind.clone(),
+                    from: r.unit.from.clone(),
+                    to: r.unit.to.clone(),
+                    covers: r.unit.covers.clone(),
+                    pass: r.outcome.passes(),
+                })
+                .collect();
+            Some((
+                matrix_path,
+                matrix::build(&config.root.join("spec"), &facts)?,
+            ))
+        }
+        None => None,
+    };
 
     let mut ok = true;
     if let Some(baseline_path) = &config.baseline {
@@ -310,6 +316,12 @@ pub(super) fn run(session: Session) -> Result<bool, String> {
             );
         }
     }
+    // A regression leaves the matrix file unchanged, as it leaves the baseline.
+    if let Some((matrix_path, matrix)) = matrix
+        && ok
+    {
+        write_json(matrix_path, &matrix)?;
+    }
     Ok(ok)
 }
 
@@ -323,6 +335,7 @@ fn print_block(title: &str, bytes: &[u8]) {
 }
 
 pub(super) fn show(session: Session) -> Result<bool, String> {
+    session.require_declared_oracle()?;
     let weavon = session.weavon()?;
     let results = run_units(&session, &weavon);
     let Some(result) = results.first() else {
@@ -398,6 +411,7 @@ pub fn check_baseline(
     config.weavon = Some(weavon.to_path_buf());
     config.timeout = timeout;
     let session = Session::open(config)?;
+    session.require_declared_oracle()?;
     let program = session.weavon()?;
     let results = run_units(&session, &program);
 
