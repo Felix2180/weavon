@@ -288,23 +288,14 @@ impl Html<'_> {
         }
         self.open("div", &div);
         self.open("pre", &block.pre);
-        // Wrapping counts the closing tags. The highlighted code does not
-        // contribute to the width of the opening tag.
+        // Wrapping counts the closing tags and any closing container tag that
+        // follows on the same line (such as `</td>`). The highlighted code
+        // does not contribute to the width of the opening tag.
         const CLOSE: &str = "</pre></div>";
-        match block.code.split_once('\n') {
-            Some((first, rest)) => {
-                self.out.text_sized(first, CLOSE.len());
-                self.out.newline();
-                self.out.text(rest);
-                self.out.text_sized(CLOSE, CLOSE.len());
-            }
-            None => {
-                if !block.code.is_empty() {
-                    self.out.text_sized(&block.code, 0);
-                }
-                self.out.text_sized(CLOSE, CLOSE.len());
-            }
+        if !block.code.is_empty() {
+            self.out.text_sized(&block.code, 0);
         }
+        self.out.text_sized(CLOSE, CLOSE.len());
         Ok(true)
     }
 
@@ -607,5 +598,57 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.exit_code(), 67);
+    }
+
+    #[test]
+    fn multiline_highlighted_code_in_table_cell_keeps_closing_td_in_wrap_lookahead() {
+        use weavon_ast::{
+            Alignment, Attr, Cell, ColSpec, ColWidth, Row, Table, TableBody, TableHead,
+        };
+
+        let cell_code = Block::code_block(
+            Attr::new(
+                "",
+                vec!["python".into()],
+                vec![("title".into(), "a \"q\" \\b".into())],
+            ),
+            "line1\nline2".into(),
+        );
+        let table = Block::Table(Box::new(Table {
+            col_specs: vec![ColSpec {
+                align: Alignment::AlignDefault,
+                width: ColWidth::ColWidthDefault,
+            }],
+            head: TableHead::default(),
+            bodies: vec![TableBody {
+                body: vec![Row {
+                    attr: Attr::default(),
+                    cells: vec![Cell {
+                        attr: Attr::default(),
+                        align: Alignment::AlignCenter,
+                        row_span: 1,
+                        col_span: 1,
+                        content: vec![cell_code],
+                    }],
+                }],
+                ..TableBody::default()
+            }],
+            ..Table::default()
+        }));
+        let mut options = WriterOptions::default();
+        options.columns = 72;
+        options.wrap_text = WrapOption::WrapAuto;
+        options.highlight_style = Some("pygments".into());
+        let html = write(
+            &doc(vec![table]),
+            &options,
+            &mut Context::pure(),
+            Version::Html5,
+        )
+        .expect("render table");
+        assert!(
+            html.contains("title=\"a &quot;q&quot; \\b\"><pre\nclass=\"sourceCode python\">"),
+            "expected <pre> to wrap before class attribute when </td> pushes line past 72 columns: {html}"
+        );
     }
 }
