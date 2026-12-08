@@ -166,15 +166,28 @@ impl Parser<'_> {
                     }
                     continue;
                 }
-                if indent <= item.indent {
-                    let Some((count, emits_block)) = self.owned_block(
-                        lines.get(position..).unwrap_or_default(),
-                        offset + position,
-                        boundaries,
-                        threshold,
-                    ) else {
-                        break;
-                    };
+                let outdented = |line: &str| {
+                    line.len() - line.trim_start_matches([' ', '\t']).len() <= item.indent
+                };
+                let rest = lines.get(position..).unwrap_or_default();
+                let owned = if indent <= item.indent {
+                    self.owned_block(rest, offset + position, boundaries, threshold)
+                } else if position
+                    .checked_sub(1)
+                    .and_then(|previous| lines.get(previous))
+                    .is_some_and(|previous| !Affiliated::default().read(previous))
+                {
+                    // A keyword inside the item takes along a block that starts
+                    // left of the item's text. Checking only the first keyword of
+                    // a run keeps the time linear.
+                    self.owned_block(rest, offset + position, boundaries, 0)
+                        .filter(|&(count, _)| {
+                            count > 1 && rest.get(count - 1).is_some_and(|line| outdented(line))
+                        })
+                } else {
+                    None
+                };
+                if let Some((count, emits_block)) = owned {
                     if emits_block {
                         keep_gap(&mut child, &mut blank, &mut pending_blank);
                     } else {
@@ -183,7 +196,11 @@ impl Parser<'_> {
                     }
                     // The keywords and the first line of the block move to the
                     // start of the item's lines. Their columns are kept aside.
-                    for &line in lines.get(position..position + count).unwrap_or_default() {
+                    for &line in rest.get(..count).unwrap_or_default() {
+                        if indent > item.indent && !outdented(line) {
+                            child.push(weavon_core::shared::str_from(line, item.indent + 1));
+                            continue;
+                        }
                         let column = self.column(line);
                         let text = line.trim_start_matches([' ', '\t']);
                         self.moved_columns.insert(text.as_ptr().addr(), column);
@@ -196,6 +213,9 @@ impl Parser<'_> {
                     }
                     position += 1;
                     continue;
+                }
+                if indent <= item.indent {
+                    break;
                 }
                 keep_gap(&mut child, &mut blank, &mut pending_blank);
                 child.push(weavon_core::shared::str_from(line, item.indent + 1));

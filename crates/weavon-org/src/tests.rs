@@ -1188,6 +1188,15 @@ fn two_blank_lines_after_item_content_keep_the_item_open() -> Result<()> {
             "- a\n  - b\n    - c\n\n\n  #+begin_quote\n  q\n  #+end_quote",
             "L[Pl a, L[Pl b, L[Pl c], Q]]",
         ),
+        // An indented keyword takes its block into the item.
+        (
+            "- a\n  b\n\n\n  #+name: n\n#+begin_comment\nz\n#+end_comment",
+            "L[Pl a b]",
+        ),
+        (
+            "- a\n  #+name: n\n#+begin_quote\nz\n#+end_quote\n- d",
+            "L[P a, Q][P d]",
+        ),
     ] {
         let doc = read(input, &mut Context::pure())?;
         assert_eq!(shape(&doc.blocks), expected, "{input:?}");
