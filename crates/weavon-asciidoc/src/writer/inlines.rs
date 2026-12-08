@@ -73,18 +73,7 @@ impl Renderer<'_> {
                 let mark = if adjacent { "**" } else { "*" };
                 formatted(mark, body, mark)
             }
-            // Asciidoctor cannot open a constrained `*` right after `_`, so
-            // emphasis around strong is written with strong outside.
-            Inline::Emph(body) => match body.as_slice() {
-                [Inline::Strong(inner)] => {
-                    let mark = if adjacent { "**" } else { "*" };
-                    format(mark, formatted("_", inner, "_"), mark)
-                }
-                _ => {
-                    let mark = if adjacent { "__" } else { "_" };
-                    formatted(mark, body, mark)
-                }
-            },
+            Inline::Emph(body) => self.emph(body, adjacent, in_link, in_table),
             Inline::Strikeout(body) => formatted("[line-through]#", body, "#"),
             Inline::Underline(body) => formatted("[.underline]#", body, "#"),
             Inline::Superscript(body) | Inline::Subscript(body) => {
@@ -190,6 +179,24 @@ impl Renderer<'_> {
                         mark,
                     )
                 }
+            }
+        }
+    }
+
+    /// Writes emphasis around strong as strong around emphasis, because
+    /// Asciidoctor cannot open a constrained `*` right after `_`. The new
+    /// emphasis is written the same way, so the swap repeats at every level.
+    fn emph(&self, body: &[Inline], adjacent: bool, in_link: bool, in_table: bool) -> Doc {
+        let native = self.options.native_features;
+        match body {
+            [Inline::Strong(inner)] => {
+                let mark = if adjacent { "**" } else { "*" };
+                let inner = self.emph(inner, false, in_link, in_table);
+                delimit(mark, inner, mark, native)
+            }
+            _ => {
+                let mark = if adjacent { "__" } else { "_" };
+                delimit(mark, self.inlines(body, in_link, in_table), mark, native)
             }
         }
     }
