@@ -3,6 +3,7 @@
 --
 -- The chunk gets one argument: the table of Rust functions of the prelude.
 local native = ...
+local pandoc_error = native.pandoc_error
 local json = pandoc.json
 local function default_options(array)
   local options = {}
@@ -97,7 +98,7 @@ local choices = {
 }
 
 local function parse_error(message)
-  error('Cannot process info option: OptError (PandocOptionError ' .. json.encode(message) .. ')', 0)
+  error(pandoc_error('Cannot process info option: OptError (PandocOptionError ' .. json.encode(message) .. ')'), 0)
 end
 
 local function add(values, value)
@@ -109,18 +110,25 @@ local function pair(text, missing)
   return key or text, value or missing
 end
 
+local json_array_mt = { __name = 'HsLua JSON array' }
 local cli = {}
-cli.default_options = default_options(function(items) return items end)
+cli.default_options = default_options(function(items) return setmetatable(items, json_array_mt) end)
 
 function cli.parse_options(args)
-  if type(args) ~= 'table' then error('table expected, got ' .. type(args), 0) end
+  if type(args) ~= 'table' then error(pandoc_error('table expected, got ' .. type(args)), 0) end
   local options = default_options(pandoc.List)
   local inputs = pandoc.List()
   local index, positional = 1, false
   while index <= #args do
     local arg = args[index]
     if type(arg) == 'number' then arg = tostring(arg) end
-    if type(arg) ~= 'string' then error('string expected, got ' .. type(arg), 0) end
+    if type(arg) ~= 'string' then
+      error('string expected, got ' .. type(arg)
+        .. '\n\twhile retrieving index ' .. index
+        .. '\n\twhile retrieving list'
+        .. '\n\twhile retrieving function argument args'
+        .. '\n\twhile retrieving arguments for function parse_options', 0)
+    end
     if positional or arg == '-' or arg:sub(1, 1) ~= '-' then
       add(inputs, arg)
     elseif arg == '--' then
@@ -147,9 +155,9 @@ function cli.parse_options(args)
         return args[index]
       end
       if flag == 'help' or flag == 'h' then
-        error('Cannot process info option: Help', 0)
+        error(pandoc_error('Cannot process info option: Help'), 0)
       elseif flag == 'version' or flag == 'v' then
-        error('Cannot process info option: Version', 0)
+        error(pandoc_error('Cannot process info option: Version'), 0)
       elseif flag == 'quiet' or flag == 'verbose' then
         options.verbosity = flag == 'quiet' and 'ERROR' or 'INFO'
       elseif flag == 'filter' or flag == 'lua-filter' then
