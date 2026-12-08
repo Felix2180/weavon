@@ -22,13 +22,7 @@ pub(crate) struct LuaError(pub(crate) mlua::LuaString);
 
 impl UserData for LuaError {
     fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
-        fields.add_meta_field("__name", "PandocError");
-        fields.add_meta_field_with("__tostring", |lua| {
-            let native: mlua::Table = lua.named_registry_value(crate::module::NATIVE)?;
-            let call = crate::push::get_value(&native, "call")?;
-            lua.load("local c=... return function(s) local _,v=c('error_tostring',s) return v end")
-                .call::<Value>(call)
-        });
+        typed_fields(fields, "PandocError", &[]);
     }
 }
 
@@ -74,7 +68,9 @@ pub(crate) fn call(host: &Host, call: &Call) -> Peek<Vec<Value>> {
             }
             Ok(vec![push::list_of(lua, "List", values)?])
         }
-        "set" => Err(PeekError::throw("Cannot set unknown property.".into())),
+        "set" => Err(PeekError::string_error(
+            "Cannot set unknown property.".into(),
+        )),
         operation => {
             let value = call.argument(0);
             let Value::UserData(data) = &value else {

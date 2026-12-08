@@ -13,7 +13,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use weavon_font::{Face, FontLimits, GlyphSet, subset_truetype};
+use weavon_font::{Face, FontLimits, GlyphSet, subset};
 
 /// The Windows Glyph List 4 (WGL4) character ranges.
 const WGL4: &[(u32, u32)] = &[
@@ -171,7 +171,7 @@ fn run() -> Result<(), String> {
                 used.entry_or_default(g).push(c);
             }
         }
-        let subset = subset_truetype(&face, &used).map_err(|e| format!("{input}: {e}"))?;
+        let subset = subset(&face, &used).map_err(|e| format!("{input}: {e}"))?;
         std::fs::write(out.join(output), &subset.bytes).map_err(|e| format!("{output}: {e}"))?;
         println!(
             "{output}: {} glyphs, {} bytes (source {} bytes)",
