@@ -105,6 +105,41 @@ class RepoHygieneTests(unittest.TestCase):
         self.assertTrue(any("docs/GUIDE.md:3:" in f for f in findings), findings)
         self.assertTrue(any("crates/weavon-demo/src/lib.rs:1:" in f for f in findings), findings)
 
+    def test_other_tool_versions_3_13_pass(self) -> None:
+        root = make_clean_repo(self.tmp)
+        (root / ".github").mkdir()
+        (root / ".github/bench.yml").write_text(
+            '      - uses: actions/setup-python@v5\n        with:\n          python-version: "3.13"\n',
+            encoding="utf-8",
+        )
+        (root / "docs/result.json").write_text(
+            '{\n  "pandoc": "3.14",\n  "python": "3.13.18",\n  "tool": "pandoc"\n}\n',
+            encoding="utf-8",
+        )
+        (root / "docs/GUIDE.md").write_text(
+            "# Guide\n\nThe Pandoc 3.14 oracle runs under Python < 3.13 and Node.js 3.13.\n\n"
+            "Upgrade libfoo to 3.13 first.\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(hygiene.check_pandoc_version(root), [])
+
+    def test_planted_true_pandoc_3_13_references_fail(self) -> None:
+        root = make_clean_repo(self.tmp)
+        (root / "docs/GUIDE.md").write_text(
+            "# Guide\n\n"
+            "Targets Pandoc 3.13.\n"
+            "Run `env/oracle/pandoc-3.13-arm64/bin/pandoc` as the oracle.\n"
+            "Python 3.13 runs Pandoc 3.13 here.\n",
+            encoding="utf-8",
+        )
+        (root / "crates/weavon-demo/src/lib.rs").write_text(
+            "//! Matches the output that Pandoc\n//! 3.13 gave for this input.\npub fn ok() {}\n",
+            encoding="utf-8",
+        )
+        findings = hygiene.check_pandoc_version(root)
+        for where in ("docs/GUIDE.md:3:", "docs/GUIDE.md:4:", "docs/GUIDE.md:5:", "crates/weavon-demo/src/lib.rs:2:"):
+            self.assertTrue(any(where in f for f in findings), (where, findings))
+
     def test_planted_old_name_fails_outside_history(self) -> None:
         root = make_clean_repo(self.tmp)
         (root / "docs/GUIDE.md").write_text(
@@ -122,6 +157,20 @@ class RepoHygieneTests(unittest.TestCase):
         )
         findings = hygiene.check_local_paths(root)
         self.assertTrue(any("docs/GUIDE.md:3:" in f for f in findings), findings)
+
+    def test_users_prefix_literal_passes_and_real_user_path_fails(self) -> None:
+        root = make_clean_repo(self.tmp)
+        (root / "tools").mkdir()
+        (root / "tools/verify.py").write_text(
+            'def leaked(arg):\n    return "/Users/" in arg or \'/Users/\' in arg\n',
+            encoding="utf-8",
+        )
+        (root / "tools/test_verify.py").write_text(
+            'PLANTED = "/Users/NAME/weavon"\nLEAK = "/Users/alice/weavon"\n',
+            encoding="utf-8",
+        )
+        findings = hygiene.check_local_paths(root)
+        self.assertEqual(findings, ["tools/test_verify.py:2: local machine path '/Users/'"], findings)
 
     def test_planted_missing_doc_path_fails(self) -> None:
         root = make_clean_repo(self.tmp)

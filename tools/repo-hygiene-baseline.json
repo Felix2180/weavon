@@ -15,7 +15,7 @@
         "owner": "fix/pandoc-3.14-proof"
       },
       "bindings/": {
-        "count": 9,
+        "count": 8,
         "owner": "fix/pandoc-3.14-proof"
       },
       "conformance/": {
@@ -23,7 +23,7 @@
         "owner": "fix/pandoc-3.14-proof"
       },
       "crates/": {
-        "count": 135,
+        "count": 134,
         "owner": "fix/pandoc-3.14-proof"
       },
       "docs/CITATIONS.md": {

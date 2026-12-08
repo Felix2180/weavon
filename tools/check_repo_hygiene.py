@@ -86,7 +86,8 @@ OLD_NAME_CHECKER_FILES = SELF_CHECK_FILES | {
 
 PANDOC_313_RE = re.compile(r"\b3\.13\b")
 OLD_NAME_RE = re.compile(r"randoc|\bvertir\b", re.IGNORECASE)
-LOCAL_PATH_RE = re.compile(r"env/env\.sh|env/research|/Volumes/|/Users/(?!NAME/)")
+# `/Users/` followed by a quote is a bare prefix literal that a tool uses to find such paths, not a path.
+LOCAL_PATH_RE = re.compile(r"env/env\.sh|env/research|/Volumes/|/Users/(?!NAME/|[\"'])")
 HISTORY_MARKER = "<!-- history -->"
 DEFAULT_BASELINE_REL = "tools/repo-hygiene-baseline.json"
 
@@ -94,7 +95,28 @@ CHANGELOG_HISTORY_HEADING_RE = re.compile(r"^##\s+\[?v?0\.[12]\.\d+")
 BENCHMARKS_HISTORY_HEADING_RE = re.compile(
     r"^##\s+(?:Weavon v0\.[12]\.\d+|Size and speed of v0\.[12]\.\d+|First 0\.[12]\.\d+ measurement|Release 0\.[12]\.\d+)"
 )
-PYTHON_VERSION_RE = re.compile(r"Python\s*::\s*3\.13")
+# A `3.13` is about Pandoc only when the word Pandoc is on its line or an adjacent line
+# (`Pandoc 3.13`, `pandoc-3.13`, an oracle path, a comment that wraps after "Pandoc").
+PANDOC_WORD_RE = re.compile(r"pandoc", re.IGNORECASE)
+# A `3.13` directly after the name of a different tool is the version of that tool, for example
+# `Python :: 3.13`, `python-version: "3.13"` or `"python": "3.13.18"`.
+OTHER_TOOL_VERSION_RE = re.compile(
+    r"\b(?:python|py|node(?:\.?js)?|npm|lua(?:jit)?|ruby|perl|php|java|go|rustc?|cargo|ghc|cabal|"
+    r"gcc|clang|llvm|typst|tectonic|texlive|macos|ios|ubuntu|debian|fedora|alpine|unicode|katex|mathjax)"
+    r"(?:[-_ ]?version)?[\s\"':=<>~^v-]*$",
+    re.IGNORECASE,
+)
+
+
+def is_pandoc_313_reference(lines: list[str], idx: int) -> bool:
+    """Return True when line `idx` holds a `3.13` that refers to Pandoc."""
+    line = lines[idx]
+    window = "\n".join(lines[max(0, idx - 1) : idx + 2])
+    if not PANDOC_WORD_RE.search(window):
+        return False
+    return any(
+        not OTHER_TOOL_VERSION_RE.search(line[: match.start()]) for match in PANDOC_313_RE.finditer(line)
+    )
 
 REPO_TOP_DIRS = {
     "crates",
@@ -248,10 +270,7 @@ def check_pandoc_version(root: Path) -> list[str]:
                 if not stripped.startswith("//!"):
                     continue
 
-            if not PANDOC_313_RE.search(line):
-                continue
-
-            if PYTHON_VERSION_RE.search(line):
+            if not is_pandoc_313_reference(lines, idx):
                 continue
 
             if HISTORY_MARKER in line:
