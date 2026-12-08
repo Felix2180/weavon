@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: The release tag to build, for example v0.1.0
+        description: The release tag to build, for example v0.3.0
         required: true
 
 permissions:
@@ -40,7 +40,7 @@ jobs:
           set -euo pipefail
           tag="${INPUT_TAG:-$GITHUB_REF_NAME}"
           if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::the tag must look like v0.1.0, not '$tag'."
+            echo "::error::the tag must look like v0.3.0, not '$tag'."
             exit 1
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"

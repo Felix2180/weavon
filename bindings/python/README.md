@@ -58,7 +58,7 @@ text = weavon.convert(page, "markdown", "html",
                       main_content=True, clean=True, base_url="https://example.com/")
 ```
 
-With no input format, Weavon finds the format from the input. `CompatMode.PANDOC_3_14` gives output that is byte-identical to Pandoc 3.14. `CompatMode.PANDOC_3_13` is an alias of `CompatMode.PANDOC_3_14`, so older code keeps working.
+With no input format, Weavon finds the format from the input. `CompatMode.PANDOC_3_14` gives output that is byte-identical to <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. `CompatMode.PANDOC_3_13` is an alias of `CompatMode.PANDOC_3_14`, so older code keeps working.
 
 ```python
 from weavon import CompatMode
@@ -153,7 +153,7 @@ html = pypandoc.convert_text("# Hello", "html", format="md")
 pypandoc.convert_file("report.md", "pdf", outputfile="report.pdf")
 ```
 
-`convert_text`, `convert_file`, `get_pandoc_formats`, `get_pandoc_path`, and `get_pandoc_version` take the same arguments as in pypandoc, and the output matches Pandoc 3.14. A PDF comes from the built-in engine, so it needs no TeX. `extra_args` accepts `-s`, `--standalone`, `--toc`, `--table-of-contents`, `--mathml`, `--mathjax`, `--katex`, `--math-svg`, and `--pdf-engine=embedded`. Any other CLI-only option raises `weavon.compat.CompatError`, which is a `RuntimeError` like the errors of pypandoc. When `convert_file` writes DOCX, PDF, or other packaged outputs, local images referenced from the input file are embedded from the input directory automatically.
+`convert_text`, `convert_file`, `get_pandoc_formats`, `get_pandoc_path`, and `get_pandoc_version` take the same arguments as in pypandoc, and the output matches <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. A PDF comes from the built-in engine, so it needs no TeX. `extra_args` accepts `-s`, `--standalone`, `--toc`, `--table-of-contents`, `--mathml`, `--mathjax`, `--katex`, `--math-svg`, and `--pdf-engine=embedded`. Any other CLI-only option raises `weavon.compat.CompatError`, which is a `RuntimeError` like the errors of pypandoc. When `convert_file` writes DOCX, PDF, or other packaged outputs, local images referenced from the input file are embedded from the input directory automatically.
 
 ## Errors
 

@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "measured_by": "unrecorded run, replace",
+  "recordedFor": "v0.2.0",
+  "oracle": "Pandoc 3.13",
+  "parityGroups": 25,
+  "parityGroupsEqual": 25,
+  "checks": 50,
+  "checksEqual": 50,
+  "contractCases": 120,
+  "contractCasesEqual": 120,
+  "matrixEqual": 67813,
+  "matrixTotal": 67828,
+  "deliberate": 15,
+  "deliberateGroups": [
+    {
+      "id": "I-JSON-01",
+      "units": 6,
+      "reason": "The oracle crashes in the Haskell library scientific on extreme JSON integer exponents."
+    },
+    {
+      "id": "I-SERVER-04",
+      "units": 8,
+      "reason": "The server nesting limit of Weavon stops input that Pandoc reads without a limit."
+    },
+    {
+      "id": "I-CLI-09",
+      "units": 1,
+      "reason": "The version text names Weavon."
+    }
+  ]
+}

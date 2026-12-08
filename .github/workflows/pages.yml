@@ -11,13 +11,34 @@ on:
     paths:
       - "site/**"
       - "crates/weavon-wasm/**"
+      - "crates/weavon-lua/MODULES.md"
+      - "crates/weavon/src/formats.rs"
+      - "crates/weavon-data/data/terms.tsv"
+      - "crates/weavon-highlight/data/**"
+      - "crates/weavon-highlight/clean_defs/**"
+      - "spec/inventory/**"
+      - "spec/capabilities.json"
+      - "spec/baseline.json"
+      - "spec/conformance-summary.json"
+      - "spec/server-summary.json"
+      - "spec/corpus.json"
+      - "spec/pandoc-testsuite.json"
+      - "spec/facts-allowlist.json"
+      - "benchmarks/results/0.3.0-*.json"
+      - "docs/SERVER.md"
+      - "docs/BENCHMARKS.md"
+      - "Cargo.toml"
+      - "rust-toolchain.toml"
+      - "CHANGELOG.md"
       - "tools/site/**"
+      - "tools/measure/test_facts.py"
       - "tools/measure/test_site_seo.py"
       - "assets/**"
       - "install.sh"
       - "install.ps1"
       - "README.md"
       - ".github/workflows/pages.yml"
+      - ".github/workflows/release.yml"
   schedule:
     - cron: "17 5 * * *"
   workflow_dispatch:
@@ -95,6 +116,11 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Verify live site matches deployed commit
+        run: python3 -B tools/site/verify_live_site.py --base-url https://weavon.org --site-dir site --attempts 6 --delay 10
 
   notify-indexnow:
     needs: deploy

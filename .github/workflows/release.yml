@@ -27,6 +27,8 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: python3 -B tools/verify_versions.py --tag "$TAG" --allow-prerelease
+      - name: Reject unrecorded benchmark or parity result files before release
+        run: python3 -B tools/site/build_site.py --check --require-recorded
 
   build:
     needs: [verify-version]

@@ -112,7 +112,7 @@ pub(crate) fn xml_limits(limits: &Limits) -> XmlLimits {
 }
 
 /// Well-known OOXML extension namespace prefixes that producers such as
-/// Pandoc 3.14 occasionally emit without a root `xmlns:*` declaration
+/// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> occasionally emit without a root `xmlns:*` declaration
 /// (for example `<a14:m>` math wrappers inside PPTX table cells).
 const OOXML_DEFAULT_NAMESPACES: &[(&str, &str)] = &[
     (

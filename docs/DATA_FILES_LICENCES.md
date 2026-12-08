@@ -1,7 +1,7 @@
 # Licences of the Pandoc data files
 
 The audit in this document used Pandoc 3.13. Nobody has repeated it for
-Pandoc 3.14, the current oracle.
+<!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->, the current oracle.
 
 This document examines the data files that Pandoc 3.13 uses for its output.
 For each file or group it gives the licence, whether Weavon can include it,
