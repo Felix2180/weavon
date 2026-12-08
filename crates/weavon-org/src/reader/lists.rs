@@ -251,6 +251,17 @@ impl Parser<'_> {
                 {
                     *last = Block::Plain(std::mem::take(text));
                 }
+                // Inside a bullet or ordered list item, text that a list
+                // follows directly is plain too.
+                if self.in_plain_item {
+                    for &index in &tightness.before_list {
+                        if let Some(block) = blocks.get_mut(index)
+                            && let Block::Para(text) = block
+                        {
+                            *block = Block::Plain(std::mem::take(text));
+                        }
+                    }
+                }
             } else {
                 let trailing_blank = blank == 1 || (blank == 0 && pending_blank);
                 loose |=
@@ -374,6 +385,9 @@ impl Parser<'_> {
 pub(super) struct ItemTightness {
     loose: bool,
     trailing_para_end: Option<usize>,
+    block_count: usize,
+    /// The positions of the paragraphs that a list follows directly.
+    before_list: Vec<usize>,
 }
 
 impl ItemTightness {
@@ -381,11 +395,14 @@ impl ItemTightness {
         let Some(first) = blocks.first() else {
             return;
         };
-        if let Some(para_end) = self.trailing_para_end
-            && (start > para_end || !is_list_block(first))
-        {
-            self.loose = true;
+        if let Some(para_end) = self.trailing_para_end {
+            if start > para_end || !is_list_block(first) {
+                self.loose = true;
+            } else {
+                self.before_list.push(self.block_count - 1);
+            }
         }
+        self.block_count += blocks.len();
         self.trailing_para_end = matches!(blocks.last(), Some(Block::Para(_))).then_some(end);
     }
 

@@ -1369,6 +1369,25 @@ fn definition_text_before_a_block_stays_a_paragraph() -> Result<()> {
         let doc = read(input, &mut Context::pure())?;
         assert_eq!(shape(&doc.blocks), expected, "{input:?}");
     }
+    // Inside a list item, text that a list follows directly is plain. A blank
+    // line or a comment before the list keeps the paragraph.
+    for (input, expected) in [
+        ("- o\n  - a :: b\n    - n\n  - d :: e", "[Pl B][Pl]"),
+        ("1. o\n   - a :: b\n     1. n", "[Pl B]"),
+        ("- o\n  - a :: b\n    - k :: v", "[Pl B]"),
+        ("- o\n  - a :: b\n    : x\n    t\n    - n", "[P B Pl B]"),
+        ("- o\n  - a :: b\n\n    - n\n  - d :: e", "[P B][Pl]"),
+        ("- o\n  - a :: b\n    # c\n    - n\n  - d :: e", "[P B][Pl]"),
+    ] {
+        let doc = read(input, &mut Context::pure())?;
+        let item = match doc.blocks.first() {
+            Some(Block::BulletList(items)) => items.first(),
+            Some(Block::OrderedList(list)) => list.1.first(),
+            _ => None,
+        };
+        let nested = item.and_then(|item| item.get(1..)).unwrap_or_default();
+        assert_eq!(shape(nested), expected, "{input:?}");
+    }
     Ok(())
 }
 
