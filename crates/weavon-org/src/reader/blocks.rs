@@ -325,14 +325,25 @@ impl Parser<'_> {
         self.source_blocks(lines, depth, depth == 0 && self.select_active, false)
     }
 
-    pub(super) fn blocks_from(
+    /// Reads the blocks of a list item from `lines[start..]` and adds the end
+    /// line of each paragraph at this level to `paragraph_ends`.
+    pub(super) fn item_blocks_from(
         &mut self,
         lines: &[&str],
         start: usize,
         boundaries: &Boundaries,
         depth: usize,
+        paragraph_ends: &mut Vec<usize>,
     ) -> Result<Vec<Block>> {
-        self.source_blocks_inner(lines, start, boundaries, depth, false, false)
+        self.source_blocks_inner(
+            lines,
+            start,
+            boundaries,
+            depth,
+            false,
+            false,
+            Some(paragraph_ends),
+        )
     }
 
     pub(super) fn source_blocks(
@@ -344,9 +355,13 @@ impl Parser<'_> {
     ) -> Result<Vec<Block>> {
         self.check_depth(depth)?;
         let boundaries = Boundaries::new(lines);
-        self.source_blocks_inner(lines, 0, &boundaries, depth, filter, final_plain)
+        self.source_blocks_inner(lines, 0, &boundaries, depth, filter, final_plain, None)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the list reader needs the paragraph ends of this level only"
+    )]
     fn source_blocks_inner(
         &mut self,
         lines: &[&str],
@@ -355,6 +370,7 @@ impl Parser<'_> {
         depth: usize,
         filter: bool,
         final_plain: bool,
+        mut paragraph_ends: Option<&mut Vec<usize>>,
     ) -> Result<Vec<Block>> {
         self.check_depth(depth)?;
         let mut output = Vec::new();
@@ -627,6 +643,9 @@ impl Parser<'_> {
             let paragraph = lines.get(start..index).unwrap_or_default().join("\n");
             let inlines = self.inlines(&paragraph, depth + 1)?;
             if !inlines.is_empty() {
+                if let Some(ends) = paragraph_ends.as_deref_mut() {
+                    ends.push(index);
+                }
                 output.push(if final_plain && index == lines.len() {
                     Block::Plain(inlines)
                 } else {

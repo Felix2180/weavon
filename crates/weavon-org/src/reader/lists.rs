@@ -3,7 +3,7 @@ use weavon_ast::{Block, Inline, ListAttributes, ListNumberDelim, ListNumberStyle
 use weavon_core::Extension;
 
 use super::Parser;
-use super::blocks::Boundaries;
+use super::blocks::{Boundaries, comment};
 
 #[derive(Clone, Copy)]
 pub(super) struct Marker<'a> {
@@ -145,7 +145,6 @@ impl Parser<'_> {
                 }
                 if blank > 0 {
                     child.push("");
-                    loose = true;
                     blank = 0;
                 }
                 child.push(weavon_core::shared::str_from(line, item.indent + 1));
@@ -157,7 +156,8 @@ impl Parser<'_> {
                 }
                 position += 1;
             }
-            let mut blocks = self.item_blocks(&child, depth + 1)?;
+            let mut paragraph_ends = Vec::new();
+            let mut blocks = self.item_blocks(&child, depth + 1, &mut paragraph_ends)?;
             if let Some(checkbox) = checkbox {
                 if let Some(Block::Para(text) | Block::Plain(text)) = blocks.first_mut() {
                     text.splice(
@@ -197,14 +197,9 @@ impl Parser<'_> {
                     }
                 }
             } else {
-                let is_list = |block: &Block| {
-                    matches!(
-                        block,
-                        Block::BulletList(_) | Block::OrderedList(_) | Block::DefinitionList(_)
-                    )
-                };
-                loose |= (blank == 1 && next_item && !blocks.last().is_some_and(is_list))
-                    || blocks.iter().skip(1).any(|block| !is_list(block));
+                loose |= paragraph_ends
+                    .iter()
+                    .any(|&end| paragraph_loosens_list(&child, end, blank > 0, next_item, fancy));
             }
             items.push(blocks);
             if blank == 2 {
@@ -246,24 +241,58 @@ impl Parser<'_> {
 }
 
 impl Parser<'_> {
-    /// Reads the blocks of a list item. The text on the line of the marker always
-    /// starts a paragraph.
-    fn item_blocks(&mut self, lines: &[&str], depth: usize) -> Result<Vec<Block>> {
+    /// Reads the blocks of a list item and adds the end line of each of its
+    /// paragraphs to `paragraph_ends`. The text on the line of the marker
+    /// always starts a paragraph.
+    fn item_blocks(
+        &mut self,
+        lines: &[&str],
+        depth: usize,
+        paragraph_ends: &mut Vec<usize>,
+    ) -> Result<Vec<Block>> {
         self.check_depth(depth)?;
-        if lines.first().is_none_or(|line| line.trim().is_empty()) {
-            return self.blocks(lines, depth);
-        }
         let boundaries = Boundaries::new(lines);
-        let end = self.paragraph_end(lines, &boundaries, 0);
-        let text = self.inlines(&lines.get(..end).unwrap_or_default().join("\n"), depth + 1)?;
         let mut blocks = Vec::new();
-        if !text.is_empty() {
-            blocks.push(Block::Para(text));
+        let mut end = 0;
+        if lines.first().is_some_and(|line| !line.trim().is_empty()) {
+            end = self.paragraph_end(lines, &boundaries, 0);
+            let text = self.inlines(&lines.get(..end).unwrap_or_default().join("\n"), depth + 1)?;
+            if !text.is_empty() {
+                blocks.push(Block::Para(text));
+                paragraph_ends.push(end);
+            }
         }
         if end < lines.len() {
-            blocks.extend(self.blocks_from(lines, end, &boundaries, depth)?);
+            blocks.extend(self.item_blocks_from(lines, end, &boundaries, depth, paragraph_ends)?);
         }
         Ok(blocks)
+    }
+}
+
+/// Tells whether a paragraph of a list item makes its list loose. The
+/// paragraph ends before `lines[end]`, where `lines` are the lines of the item.
+///
+/// A paragraph makes the list loose when blank or comment lines separate it
+/// from more content of the item, or from a next item of the same list, or
+/// when a block other than a list follows it directly. `trailing_blank` says
+/// whether blank lines follow the item, and `next_item` whether the list goes
+/// on after them.
+fn paragraph_loosens_list(
+    lines: &[&str],
+    end: usize,
+    trailing_blank: bool,
+    next_item: bool,
+    fancy: bool,
+) -> bool {
+    let rest = lines.get(end..).unwrap_or_default();
+    let gap = rest
+        .iter()
+        .take_while(|line| line.trim().is_empty() || comment(line))
+        .count();
+    match rest.get(gap) {
+        None => next_item && (gap > 0 || trailing_blank),
+        Some(_) if gap > 0 => true,
+        Some(line) => marker(line, fancy).is_none(),
     }
 }
 

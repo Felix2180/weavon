@@ -719,6 +719,50 @@ fn footnote_ends_after_begin_end_block_followed_by_blank_line() -> Result<()> {
 }
 
 #[test]
+fn list_stays_tight_when_content_follows_a_nested_list() -> Result<()> {
+    for (input, loose) in [
+        ("- a\n  - b\n  c\n- d", false),
+        ("- a\n  1. x\n  c\n- d", false),
+        ("- a\n  - x :: y\n  c\n- d", false),
+        ("- a\n  - b\n  c\nText", false),
+        ("- \n  : x\n  c\n- d", false),
+        ("- \n  : x\n\n  c\n- d", false),
+        ("- \n  -----\n\n- d", false),
+        ("- a\n  - b\n\n  -----\n- d", false),
+        ("- a\n  # x\n- d\n- e", true),
+        ("- a\n  -----\n- d", true),
+        ("- a\n  : x\n\n  c\n- d", true),
+        ("- a\n  #+begin_src\n  x\n  #+end_src\n  c\n- d", true),
+        (
+            "- a\n  - b\n  c\n  #+begin_src\n  x\n  #+end_src\n- d",
+            true,
+        ),
+        ("- a\n  - b\n  c\n\n  e\n- d", true),
+        ("- a\n  - b\n  c\n- d\n\n- e", true),
+        ("- a\n  - b\n\n  c\n\n- d", true),
+    ] {
+        let doc = read(input, &mut Context::pure())?;
+        let Some(Block::BulletList(items)) = doc.blocks.first() else {
+            return Err(Error::App(format!("Expected a list for {input:?}.").into()));
+        };
+        let paragraphs = items
+            .iter()
+            .flatten()
+            .filter(|block| matches!(block, Block::Para(_) | Block::Plain(_)))
+            .collect::<Vec<_>>();
+        assert!(!paragraphs.is_empty(), "{input:?}");
+        assert!(
+            paragraphs
+                .iter()
+                .all(|block| matches!(block, Block::Para(_)) == loose),
+            "{input:?}: {:?}",
+            doc.blocks
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn org_table_with_empty_header_row_omits_header_and_rule() -> weavon_core::Result<()> {
     use weavon_ast::{
         Alignment, Attr, Caption, Cell, ColSpec, ColWidth, Meta, Row, Table, TableBody, TableFoot,
