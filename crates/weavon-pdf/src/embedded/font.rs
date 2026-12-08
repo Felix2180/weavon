@@ -23,7 +23,7 @@ use crate::{PdfResult as Result, pdf_err};
 use weavon_data::fonts::{FONT_PACKS, FontPackSpec, arimo_bold, arimo_regular, cousine_regular};
 use weavon_font::{
     Collection, Direction, FaceData, FaceStyle, FontError, FontLimits, FontStack, GlyphId,
-    GlyphSet, mirror_bidi_char, needs_complex_shaper, normalize_nfc, shape, subset,
+    GlyphSet, mirror_bidi_char, needs_complex_shaper, normalize_nfc, shape,
 };
 
 use super::pdf::{Num, text_string};
@@ -271,6 +271,9 @@ pub(super) struct Fonts {
     complex: Vec<&'static str>,
     /// The number of resource names after `F6`.
     extra_names: usize,
+    /// The faces after the core faces, to make the set again without a
+    /// face.
+    extras: Vec<(Role, Arc<FaceData>)>,
 }
 
 fn core_faces() -> Result<&'static [Arc<FaceData>; 3]> {
@@ -396,6 +399,7 @@ impl Fonts {
     /// Makes the font set from the core faces and extra faces.
     pub(super) fn with_extras(extras: Vec<(Role, Arc<FaceData>)>) -> Result<Self> {
         let core = core_faces()?;
+        let all_extras = extras.clone();
         let mut faces: Vec<Face> = core
             .iter()
             .enumerate()
@@ -475,7 +479,20 @@ impl Fonts {
             missing: Vec::new(),
             complex: Vec::new(),
             extra_names: 0,
+            extras: all_extras,
         })
+    }
+
+    /// Makes the font set again, without glyph use and without the face
+    /// `face`. The text then uses the next face of each fallback chain.
+    pub(super) fn without(&self, face: &Arc<FaceData>) -> Result<Self> {
+        Self::with_extras(
+            self.extras
+                .iter()
+                .filter(|(_, data)| !Arc::ptr_eq(data, face))
+                .cloned()
+                .collect(),
+        )
     }
 
     /// Returns the font resource of a face in a style, and makes it on
@@ -1753,44 +1770,9 @@ fn read_faces(
             }
             continue;
         }
-        if let Some(face) = usable_face(context, &name, face, quiet) {
-            out.push((role, face));
-        } else if role == Role::Main {
-            break;
-        }
+        out.push((role, Arc::new(face)));
     }
     Ok(out)
-}
-
-/// Returns the face when the PDF can embed it. A subset of a CID-keyed CFF
-/// font has new CIDs, so its charset does not matter. A whole CID-keyed CFF
-/// font needs a charset that gives one CID for each glyph, as the PDF
-/// selects its glyphs by CID. So a CID-keyed CFF font without such a charset
-/// that also cannot be subset gives `W_PDF_FONT_CID_KEYED` and does not load.
-fn usable_face(
-    context: &mut Context,
-    path: &str,
-    face: FaceData,
-    quiet: bool,
-) -> Option<Arc<FaceData>> {
-    if face.is_cid_keyed_cff()
-        && face.face().cid_map().is_none()
-        && subset(&face.face(), &GlyphSet::new()).is_err()
-    {
-        if !quiet {
-            context.emit_diagnostic(
-                Diagnostic::warning(
-                    "W_PDF_FONT_CID_KEYED",
-                    format!(
-                        "The font file {path} has CID-keyed CFF outlines with a charset that the embedded PDF engine cannot map. It uses the other fonts."
-                    ),
-                )
-                .with_help("Use a TrueType font, a name-keyed OpenType CFF font or a CID-keyed font with a valid charset."),
-            );
-        }
-        return None;
-    }
-    Some(Arc::new(face))
 }
 
 #[cfg(test)]
@@ -1881,49 +1863,6 @@ mod tests {
         assert!(!again.contains("BDC"), "{again}");
     }
 
-    /// Returns a font file with one glyph and a `CFF ` table whose Top
-    /// DICT is `top`.
-    fn cff_font(top: &[u8]) -> Vec<u8> {
-        let be =
-            |values: &[u16]| -> Vec<u8> { values.iter().flat_map(|v| v.to_be_bytes()).collect() };
-        let mut cff = vec![1, 0, 4, 1];
-        cff.extend([0, 1, 1, 1, 2, b'A']);
-        cff.extend([0, 1, 1, 1, 1 + u8::try_from(top.len()).unwrap()]);
-        cff.extend(top);
-        cff.extend([0, 0, 0, 0]);
-        let mut head = vec![0u8; 54];
-        head[12..16].copy_from_slice(&0x5F0F_3CF5u32.to_be_bytes());
-        head[18..20].copy_from_slice(&1000u16.to_be_bytes());
-        let mut hhea = vec![0u8; 36];
-        hhea[34..36].copy_from_slice(&1u16.to_be_bytes());
-        let mut maxp = be(&[0, 0x5000, 1]);
-        maxp.extend([0, 0]);
-        let tables: [(&[u8; 4], Vec<u8>); 5] = [
-            (b"CFF ", cff),
-            (b"head", head),
-            (b"hhea", hhea),
-            (b"hmtx", be(&[500, 0])),
-            (b"maxp", maxp),
-        ];
-        let mut out = b"OTTO".to_vec();
-        out.extend(be(&[5, 64, 2, 16]));
-        let mut offset = 12 + 16 * tables.len();
-        let mut body = Vec::new();
-        for (tag, data) in &tables {
-            out.extend(*tag);
-            out.extend([0; 4]);
-            out.extend(u32::try_from(offset).unwrap().to_be_bytes());
-            out.extend(u32::try_from(data.len()).unwrap().to_be_bytes());
-            body.extend(data);
-            while body.len() % 4 != 0 {
-                body.push(0);
-            }
-            offset = 12 + 16 * tables.len() + body.len();
-        }
-        out.extend(body);
-        out
-    }
-
     /// Only the file of the selected `mainfont` gives the bold face of
     /// `mainfont`: the bold face of a later collection is not paired.
     #[test]
@@ -1944,44 +1883,6 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(fonts.stacks[1].1, [4, 3, 1, 0]);
-    }
-
-    #[test]
-    fn a_cid_keyed_cff_font_that_cannot_be_subset_does_not_load() {
-        // `ROS` (Adobe, Identity, 0) after a real number, then CharStrings.
-        let cid = cff_font(&[139, 139, 139, 12, 30, 30, 0x1A, 0x2F, 12, 31, 139, 17]);
-        let face = FaceData::new(cid, &FontLimits::default()).unwrap();
-        assert!(face.is_cff() && face.is_cid_keyed_cff());
-        let mut context = Context::pure();
-        assert!(usable_face(&mut context, "cid.otf", face, false).is_none());
-        let codes: Vec<&str> = context
-            .diagnostics()
-            .iter()
-            .map(|d| d.code.as_str())
-            .collect();
-        assert_eq!(codes, ["W_PDF_FONT_CID_KEYED"]);
-
-        let named = cff_font(&[30, 0x1A, 0x2F, 12, 31, 139, 17]);
-        let face = FaceData::new(named, &FontLimits::default()).unwrap();
-        assert!(face.is_cff() && !face.is_cid_keyed_cff());
-        let mut context = Context::pure();
-        assert!(usable_face(&mut context, "named.otf", face, false).is_some());
-        assert!(context.diagnostics().is_empty());
-    }
-
-    #[test]
-    fn a_cid_keyed_cff_font_with_a_duplicate_cid_loads_as_a_subset() {
-        let mut font =
-            include_bytes!("../../../weavon-font/tests/fonts/weavon-test-cjk.otf").to_vec();
-        // The charset (format 0) of the test font is at byte 2460. Give
-        // glyph 2 the CID of glyph 1.
-        assert_eq!(font[2460..2465], [0, 0, 1, 0, 0x0D]);
-        font[2464] = 1;
-        let face = FaceData::new(font, &FontLimits::default()).unwrap();
-        assert!(face.is_cid_keyed_cff() && face.face().cid_map().is_none());
-        let mut context = Context::pure();
-        assert!(usable_face(&mut context, "cjk.otf", face, false).is_some());
-        assert!(context.diagnostics().is_empty());
     }
 
     #[test]

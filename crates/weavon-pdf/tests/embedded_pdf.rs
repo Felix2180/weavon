@@ -3005,8 +3005,8 @@ fn each_kind_of_cff_font_embeds_as_a_cff_subset() {
 }
 
 #[test]
-fn a_damaged_cff_font_embeds_whole_with_the_cause() {
-    // An unknown major version of the `CFF ` table: the face loads, but
+fn a_damaged_cff_font_gives_the_cause_and_the_text_uses_the_core_font() {
+    // An unknown major version of the `CFF ` table: the face parses, but
     // the subsetter refuses the table.
     let tables = usize::from(u16::from_be_bytes([TEST_SERIF[4], TEST_SERIF[5]]));
     let at = (0..tables)
@@ -3018,12 +3018,17 @@ fn a_damaged_cff_font_embeds_whole_with_the_cause() {
     bytes[at] = 9;
     let (pdf, context) = pdf_with_font("mainfont", &bytes, "A quick brown fox.");
     check_structure(&pdf);
-    assert_eq!(codes(&context), ["W_PDF_FONT_NOT_SUBSET"]);
-    assert!(context.diagnostics()[0].message.contains(
-        "cannot be subset (table 'CFF ' is not valid: the table has an unknown major version)"
-    ));
+    assert_eq!(codes(&context), ["W_PDF_FONT_DAMAGED"]);
+    assert!(
+        context.diagnostics()[0].message.contains(
+            "cannot embed the font WeavonTestSerif-Regular (table 'CFF ' is not valid: the table has an unknown major version)"
+        ),
+        "{}",
+        context.diagnostics()[0].message
+    );
     let body = text(&pdf);
-    assert!(body.contains("/Subtype /OpenType") && !body.contains("/CIDFontType0C"));
+    assert!(!body.contains("/FontFile3") && body.contains("/FontFile2"));
+    assert_eq!(extracted_text(&pdf), "A quick brown fox.");
 }
 
 #[test]

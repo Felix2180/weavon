@@ -16,6 +16,7 @@
 //! file has the sRGB output intent and the `pdfaid` XMP properties.
 
 use std::fmt::{self, Write as _};
+use std::sync::Arc;
 use weavon_ast::SortCold as _;
 
 use weavon_core::shared::{civil_date, sha256_parts};
@@ -23,7 +24,9 @@ use weavon_core::{Context, Diagnostic};
 
 use crate::{PdfResult as Result, pdf_err};
 use weavon_data::fonts::srgb_v2_icc;
-use weavon_font::{CidSystemInfo, GidMap, GlyphId, SubsetFormat, subset, to_unicode_cmap};
+use weavon_font::{
+    CidSystemInfo, FaceData, FontError, GidMap, GlyphId, SubsetFormat, subset, to_unicode_cmap,
+};
 
 use super::DocInfo;
 use super::font::{Face, Fonts};
@@ -1101,12 +1104,42 @@ fn write_fonts(file: &mut PdfFile, fonts: &Fonts, context: &mut Context) -> Resu
     Ok(WrittenFonts { entries, maps })
 }
 
+/// Returns the first used CFF face that the PDF cannot embed, with the
+/// cause: the subsetter refuses its glyphs, or the face is too large to
+/// subset and is CID-keyed without one CID for each glyph. The writer then
+/// lays out the document again without the face, so the text uses the next
+/// face of its fallback chain. A CFF face that this function accepts embeds
+/// as a subset, or whole with `W_PDF_FONT_NOT_SUBSET` when it is too
+/// large.
+pub(super) fn unusable_face(fonts: &Fonts) -> Option<(Arc<FaceData>, FontError)> {
+    fonts
+        .faces
+        .iter()
+        .filter(|face| face.data.is_cff() && !face.used.is_empty())
+        .find_map(|face| {
+            let data = face.data.face();
+            match subset(&data, &face.used) {
+                Err(FontError::Overflow(_)) if whole_cff_maps(&data) => None,
+                Err(error) => Some((Arc::clone(&face.data), error)),
+                Ok(_) => None,
+            }
+        })
+}
+
+/// Returns `true` when the content stream can select each glyph of a
+/// whole CFF face: by glyph ID for a name-keyed face, by CID for a
+/// CID-keyed face with one CID for each glyph.
+fn whole_cff_maps(data: &weavon_font::Face<'_>) -> bool {
+    !data.is_cid_keyed_cff() || data.cid_map().is_some()
+}
+
 /// Writes the font program and the `/ToUnicode` CMap of a face. A face
-/// embeds as a subset. A face that cannot be subset (a damaged font)
-/// embeds whole; for a CFF face, the warning `W_PDF_FONT_NOT_SUBSET` gives
-/// the cause. A face of a collection embeds as a standalone font. The
-/// glyphs of a whole CID-keyed CFF face go into the PDF by CID, from the
-/// charset of the font.
+/// embeds as a subset. [`unusable_face`] accepted each CFF face, so its
+/// subset fails only when it is too large for the CFF format: the face then
+/// embeds whole with the warning `W_PDF_FONT_NOT_SUBSET`. A face of a
+/// collection embeds as a standalone font. The glyphs of a whole CID-keyed
+/// CFF face go into the PDF by CID, from the charset of the font. A
+/// TrueType face that cannot be subset embeds whole.
 fn embed_face(file: &mut PdfFile, face: &Face, context: &mut Context) -> Result<FaceObjects> {
     let data = face.data.face();
     let standalone = || -> Result<Vec<u8>> {
@@ -1149,7 +1182,7 @@ fn embed_face(file: &mut PdfFile, face: &Face, context: &mut Context) -> Result<
             subset.widths,
             subset.to_unicode_cmap,
         ),
-        Err(error) if cff => {
+        Err(error @ FontError::Overflow(_)) if cff && whole_cff_maps(&data) => {
             context.emit_diagnostic(
                 Diagnostic::warning(
                     "W_PDF_FONT_NOT_SUBSET",
@@ -1158,7 +1191,7 @@ fn embed_face(file: &mut PdfFile, face: &Face, context: &mut Context) -> Result<
                         face.data.postscript_name().unwrap_or("without a name")
                     ),
                 )
-                .with_help("Check the font file, or use a different font."),
+                .with_help("Use a font with fewer or simpler glyphs to make the PDF smaller."),
             );
             match data.cid_map() {
                 // The content stream selects the glyphs of a CID-keyed face by CID.
@@ -1178,6 +1211,13 @@ fn embed_face(file: &mut PdfFile, face: &Face, context: &mut Context) -> Result<
                     (Program::OpenType, standalone()?, None, widths, cmap)
                 }
             }
+        }
+        // `unusable_face` removed each such face before the writer started.
+        Err(error) if cff => {
+            return Err(pdf_err(format!(
+                "the font {} cannot be subset ({error})",
+                face.data.postscript_name().unwrap_or("without a name")
+            )));
         }
         Err(_) => {
             let (widths, cmap) = coded(&|glyph| glyph.0);
