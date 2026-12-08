@@ -130,7 +130,7 @@ jobs:
             bin="target/$TARGET/dist/weavon.exe"
           fi
           py_bin="python3"
-          command -v "$py_bin" >/dev/null 2>&1 || py_bin="python"
+          "$py_bin" --version >/dev/null 2>&1 || py_bin="python"
           "$py_bin" -B scripts/gate.py --check binary-size --binary "$bin" --target "$TARGET"
           if [[ "$TARGET" == *-apple-darwin ]]; then
             [[ "$(otool -l "$bin")" == *LC_DYLD_CHAINED_FIXUPS* ]] \

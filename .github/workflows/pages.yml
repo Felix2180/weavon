@@ -17,6 +17,7 @@ on:
       - "install.sh"
       - "install.ps1"
       - "README.md"
+      - "scripts/gate.py"
       - ".github/workflows/pages.yml"
   schedule:
     - cron: "17 5 * * *"
