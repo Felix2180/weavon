@@ -1,0 +1,2224 @@
+//! Comprehensive CJK (Chinese, Japanese, Korean) layout, typography, portrait
+//! merged-column table, Latin byte-invariance, and bounded-time tests for the
+//! embedded PDF engine.
+
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::io::Read as _;
+use std::path::Path;
+use std::time::Instant;
+
+use flate2::read::ZlibDecoder;
+use weavon_ast::{
+    Alignment, Attr, Block, Caption, Cell, ColSpec, ColWidth, Format, Inline, MathType, Meta,
+    MetaValue, Pandoc, Row, Table, TableBody, TableFoot, TableHead,
+};
+use weavon_core::{CompatMode, Context, PureHost, ReaderOptions};
+use weavon_font::{LineBreakStrictness, is_no_line_end, is_no_line_start};
+use weavon_pdf::{
+    ComplianceStandard, EmbeddedPdfOptions, check_pdf_compliance, read_pdf, write_embedded_pdf,
+};
+
+// ---------------------------------------------------------------------------
+// Synthetic TrueType CJK test font generator (deterministic, runs on all OSes)
+// ---------------------------------------------------------------------------
+
+fn is_open_punct(c: char) -> bool {
+    matches!(
+        c,
+        '（' | '［'
+            | '｛'
+            | '｟'
+            | '「'
+            | '『'
+            | '【'
+            | '〔'
+            | '〖'
+            | '〘'
+            | '〚'
+            | '〈'
+            | '《'
+            | '〝'
+            | '“'
+            | '‘'
+    )
+}
+
+fn is_close_or_stop_punct(c: char) -> bool {
+    matches!(
+        c,
+        '）' | '］'
+            | '｝'
+            | '｠'
+            | '」'
+            | '』'
+            | '】'
+            | '〕'
+            | '〗'
+            | '〙'
+            | '〛'
+            | '〉'
+            | '》'
+            | '〟'
+            | '〞'
+            | '”'
+            | '’'
+            | '。'
+            | '．'
+            | '，'
+            | '、'
+            | '：'
+            | '；'
+            | '！'
+            | '？'
+    )
+}
+
+fn is_tc_centered_punct(c: char) -> bool {
+    matches!(c, '。' | '，' | '、' | '：' | '；')
+}
+
+fn is_middle_dot(c: char) -> bool {
+    matches!(c, '・' | '·' | '‧')
+}
+
+/// Builds a valid, subsettable TrueType font covering every non-ASCII character
+/// in `chars` with realistic 1000-UPEM fullwidth `hmtx`/`glyf` bounding boxes:
+/// - Opening fullwidth brackets: ink in right half `[500..920]`
+/// - Closing/stop/comma marks: ink in left half `[60..460]` (or centered
+///   `[360..640]` when `centered_tc` is `true`)
+/// - Middle dots: centered `[380..620]`
+/// - Ideographs, kana, Hangul: full square `[50..950]`
+fn build_synthetic_cjk_ttf(chars: &str, centered_tc: bool) -> Vec<u8> {
+    let mut uniq: Vec<char> = chars.chars().filter(|c| !c.is_ascii()).collect();
+    uniq.sort_unstable();
+    uniq.dedup();
+    let n = u16::try_from(1 + uniq.len()).unwrap_or(1);
+
+    let make_rect = |x0: i16, y0: i16, x1: i16, y1: i16| -> Vec<u8> {
+        let pts = [(x0, y0), (x0, y1), (x1, y1), (x1, y0)];
+        let mut g = Vec::new();
+        g.extend(1i16.to_be_bytes());
+        for v in [x0, y0, x1, y1] {
+            g.extend(v.to_be_bytes());
+        }
+        g.extend(3u16.to_be_bytes());
+        g.extend(0u16.to_be_bytes());
+        g.extend([1u8; 4]);
+        let mut px = 0i16;
+        for &(x, _) in &pts {
+            g.extend((x - px).to_be_bytes());
+            px = x;
+        }
+        let mut py = 0i16;
+        for &(_, y) in &pts {
+            g.extend((y - py).to_be_bytes());
+            py = y;
+        }
+        g
+    };
+
+    let mut glyf = Vec::new();
+    let mut loca = Vec::new();
+    let mut hmtx = Vec::new();
+    let mut push_glyph = |adv: u16, x0: i16, y0: i16, x1: i16, y1: i16| {
+        loca.extend(u32::try_from(glyf.len()).unwrap_or(0).to_be_bytes());
+        glyf.extend(make_rect(x0, y0, x1, y1));
+        while !glyf.len().is_multiple_of(4) {
+            glyf.push(0);
+        }
+        hmtx.extend(adv.to_be_bytes());
+        hmtx.extend(x0.to_be_bytes());
+    };
+    push_glyph(500, 50, 0, 450, 700); // GID 0: .notdef
+    for &c in &uniq {
+        let (x0, x1) = if is_open_punct(c) {
+            (500, 920)
+        } else if centered_tc && is_tc_centered_punct(c) {
+            (360, 640)
+        } else if is_close_or_stop_punct(c) {
+            (60, 460)
+        } else if is_middle_dot(c) {
+            (380, 620)
+        } else {
+            (50, 950)
+        };
+        push_glyph(1000, x0, 0, x1, 800);
+    }
+    loca.extend(u32::try_from(glyf.len()).unwrap_or(0).to_be_bytes());
+
+    let mut sub = Vec::new();
+    sub.extend(12u16.to_be_bytes());
+    sub.extend(0u16.to_be_bytes());
+    let sub_len = u32::try_from(16 + uniq.len() * 12).unwrap_or(16);
+    sub.extend(sub_len.to_be_bytes());
+    sub.extend(0u32.to_be_bytes());
+    sub.extend(u32::try_from(uniq.len()).unwrap_or(0).to_be_bytes());
+    for (i, &c) in uniq.iter().enumerate() {
+        let cp = u32::from(c);
+        sub.extend(cp.to_be_bytes());
+        sub.extend(cp.to_be_bytes());
+        sub.extend(u32::try_from(i + 1).unwrap_or(1).to_be_bytes());
+    }
+    let mut cmap = Vec::new();
+    for v in [0u16, 1, 3, 10] {
+        cmap.extend(v.to_be_bytes());
+    }
+    cmap.extend(12u32.to_be_bytes());
+    cmap.extend(sub);
+
+    let mut head = vec![0u8; 54];
+    head[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    head[12..16].copy_from_slice(&0x5F0F_3CF5u32.to_be_bytes());
+    head[18..20].copy_from_slice(&1000u16.to_be_bytes());
+    head[36..38].copy_from_slice(&0i16.to_be_bytes());
+    head[38..40].copy_from_slice(&(-120i16).to_be_bytes());
+    head[40..42].copy_from_slice(&1000i16.to_be_bytes());
+    head[42..44].copy_from_slice(&880i16.to_be_bytes());
+    head[50..52].copy_from_slice(&1u16.to_be_bytes());
+
+    let mut hhea = vec![0u8; 36];
+    hhea[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    hhea[4..6].copy_from_slice(&880i16.to_be_bytes());
+    hhea[6..8].copy_from_slice(&(-120i16).to_be_bytes());
+    hhea[34..36].copy_from_slice(&n.to_be_bytes());
+
+    let mut maxp = vec![0u8; 32];
+    maxp[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    maxp[4..6].copy_from_slice(&n.to_be_bytes());
+
+    let mut os2 = vec![0u8; 96];
+    os2[0..2].copy_from_slice(&4u16.to_be_bytes());
+    os2[4..6].copy_from_slice(&400u16.to_be_bytes());
+    os2[68..70].copy_from_slice(&880i16.to_be_bytes());
+    os2[70..72].copy_from_slice(&(-120i16).to_be_bytes());
+    os2[74..76].copy_from_slice(&880u16.to_be_bytes());
+    os2[76..78].copy_from_slice(&120u16.to_be_bytes());
+
+    let mut post = vec![0u8; 32];
+    post[0..4].copy_from_slice(&0x0003_0000u32.to_be_bytes());
+
+    // Minimal valid `name` table (family + PostScript name for PDF/A compliance).
+    let ps_name = if centered_tc {
+        "SyntheticCJKTC"
+    } else {
+        "SyntheticCJK"
+    };
+    let utf16_name: Vec<u8> = ps_name
+        .encode_utf16()
+        .flat_map(|u| u.to_be_bytes())
+        .collect();
+    let mut name_tbl = Vec::new();
+    let rec_count = 3u16; // nameIDs 1, 4, 6
+    let str_offset = 6 + rec_count * 12;
+    for v in [0u16, rec_count, str_offset] {
+        name_tbl.extend(v.to_be_bytes());
+    }
+    let name_len = u16::try_from(utf16_name.len()).unwrap_or(0);
+    for id in [1u16, 4, 6] {
+        for v in [3u16, 1, 0x0409, id, name_len, 0] {
+            name_tbl.extend(v.to_be_bytes());
+        }
+    }
+    name_tbl.extend(utf16_name);
+
+    let mut tables: Vec<([u8; 4], Vec<u8>)> = vec![
+        (*b"OS/2", os2),
+        (*b"cmap", cmap),
+        (*b"glyf", glyf),
+        (*b"head", head),
+        (*b"hhea", hhea),
+        (*b"hmtx", hmtx),
+        (*b"loca", loca),
+        (*b"maxp", maxp),
+        (*b"name", name_tbl),
+        (*b"post", post),
+    ];
+    tables.sort_by_key(|(tag, _)| *tag);
+    let num_tables = u16::try_from(tables.len()).unwrap_or(0);
+    let mut out = Vec::new();
+    out.extend(0x0001_0000u32.to_be_bytes());
+    out.extend(num_tables.to_be_bytes());
+    out.extend(128u16.to_be_bytes());
+    out.extend(3u16.to_be_bytes());
+    out.extend((num_tables * 16).saturating_sub(128).to_be_bytes());
+    let mut offset = 12usize + tables.len() * 16;
+    let mut body = Vec::new();
+    for (tag, data) in tables {
+        let len = u32::try_from(data.len()).unwrap_or(0);
+        let mut sum = 0u32;
+        for chunk in data.chunks(4) {
+            let mut b = [0u8; 4];
+            b[..chunk.len()].copy_from_slice(chunk);
+            sum = sum.wrapping_add(u32::from_be_bytes(b));
+        }
+        out.extend(tag);
+        out.extend(sum.to_be_bytes());
+        out.extend(u32::try_from(offset).unwrap_or(0).to_be_bytes());
+        out.extend(len.to_be_bytes());
+        body.extend(&data);
+        while !body.len().is_multiple_of(4) {
+            body.push(0);
+        }
+        offset = 12 + usize::from(num_tables) * 16 + body.len();
+    }
+    out.extend(body);
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Real PDF content-stream geometry inspector (glyph positions, widths, grids)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+struct PlacedGlyph {
+    text: String,
+    x: f64,
+    y: f64,
+    width_pt: f64,
+    font_size: f64,
+    tz: f64,
+}
+
+#[derive(Clone, Debug)]
+struct VisualLine {
+    y: f64,
+    glyphs: Vec<PlacedGlyph>,
+}
+
+impl VisualLine {
+    fn text(&self) -> String {
+        self.glyphs.iter().map(|g| g.text.as_str()).collect()
+    }
+
+    fn left_x(&self) -> f64 {
+        self.glyphs
+            .iter()
+            .map(|g| g.x)
+            .fold(f64::INFINITY, f64::min)
+    }
+}
+
+#[derive(Clone, Debug)]
+struct GridRect {
+    x: f64,
+    w: f64,
+}
+
+#[derive(Default)]
+struct FontMetricsMap {
+    to_unicode: BTreeMap<u16, String>,
+    widths_1000: BTreeMap<u16, f64>,
+    default_width_1000: f64,
+}
+
+fn inflate_pdf_objects(pdf: &[u8]) -> BTreeMap<usize, String> {
+    let mut objects = BTreeMap::new();
+    let mut pos = 0usize;
+    while pos < pdf.len() {
+        let Some(obj_rel) = find_bytes(&pdf[pos..], b" 0 obj\n") else {
+            break;
+        };
+        let obj_tag_pos = pos + obj_rel;
+        let mut id_start = obj_tag_pos;
+        while id_start > pos && pdf[id_start - 1].is_ascii_digit() {
+            id_start -= 1;
+        }
+        let id = std::str::from_utf8(&pdf[id_start..obj_tag_pos])
+            .ok()
+            .and_then(|s| s.parse::<usize>().ok());
+        let body_start = obj_tag_pos + 7;
+        let Some(end_rel) = find_bytes(&pdf[body_start..], b"\nendobj\n") else {
+            break;
+        };
+        let body_end = body_start + end_rel;
+        let body = &pdf[body_start..body_end];
+        if let Some(id) = id {
+            let decoded = if let Some(stream_rel) = find_bytes(body, b"stream\n")
+                && let Some(endstream_rel) = find_bytes(body, b"\nendstream")
+                && endstream_rel >= stream_rel + 7
+            {
+                let dict = &body[..stream_rel];
+                let raw = &body[stream_rel + 7..endstream_rel];
+                if find_bytes(dict, b"/FlateDecode").is_some()
+                    && find_bytes(dict, b"/Subtype /Image").is_none()
+                    && find_bytes(dict, b"/FontFile").is_none()
+                    && find_bytes(dict, b"/Length1").is_none()
+                {
+                    let mut out = Vec::new();
+                    let mut dec = ZlibDecoder::new(raw);
+                    if dec.read_to_end(&mut out).is_ok() {
+                        format!(
+                            "{}stream\n{}\nendstream",
+                            String::from_utf8_lossy(dict),
+                            String::from_utf8_lossy(&out)
+                        )
+                    } else {
+                        String::from_utf8_lossy(body).into_owned()
+                    }
+                } else {
+                    String::from_utf8_lossy(body).into_owned()
+                }
+            } else {
+                String::from_utf8_lossy(body).into_owned()
+            };
+            objects.insert(id, decoded);
+        }
+        pos = body_end + 8;
+    }
+    objects
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn parse_cid_widths(cid_dict: &str) -> (BTreeMap<u16, f64>, f64) {
+    let mut map = BTreeMap::new();
+    let default_w = cid_dict
+        .find("/DW ")
+        .and_then(|at| cid_dict[at + 4..].split_whitespace().next())
+        .and_then(|t| t.parse::<f64>().ok())
+        .unwrap_or(1000.0);
+    let Some(w_start) = cid_dict.find("/W [") else {
+        return (map, default_w);
+    };
+    let rest = &cid_dict[w_start + 4..];
+    // Find matching closing `]` of outer `/W [ ... ]`.
+    let mut depth = 1usize;
+    let mut end_idx = rest.len();
+    for (i, b) in rest.bytes().enumerate() {
+        match b {
+            b'[' => depth += 1,
+            b']' => {
+                depth -= 1;
+                if depth == 0 {
+                    end_idx = i;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let inner = &rest[..end_idx];
+    let bytes = inner.as_bytes();
+    let mut i = 0usize;
+    let skip_ws = |idx: &mut usize| {
+        while *idx < bytes.len() && bytes[*idx].is_ascii_whitespace() {
+            *idx += 1;
+        }
+    };
+    let read_tok = |idx: &mut usize| -> Option<&str> {
+        skip_ws(idx);
+        let s = *idx;
+        while *idx < bytes.len()
+            && !bytes[*idx].is_ascii_whitespace()
+            && bytes[*idx] != b'['
+            && bytes[*idx] != b']'
+        {
+            *idx += 1;
+        }
+        if *idx > s {
+            std::str::from_utf8(&bytes[s..*idx]).ok()
+        } else {
+            None
+        }
+    };
+    while i < bytes.len() {
+        skip_ws(&mut i);
+        let Some(first_tok) = read_tok(&mut i) else {
+            break;
+        };
+        let Ok(first_cid) = first_tok.parse::<u16>() else {
+            break;
+        };
+        skip_ws(&mut i);
+        if i < bytes.len() && bytes[i] == b'[' {
+            i += 1;
+            let mut cid = first_cid;
+            while i < bytes.len() {
+                skip_ws(&mut i);
+                if i < bytes.len() && bytes[i] == b']' {
+                    i += 1;
+                    break;
+                }
+                let Some(w_tok) = read_tok(&mut i) else {
+                    break;
+                };
+                if let Ok(w) = w_tok.parse::<f64>() {
+                    map.insert(cid, w);
+                }
+                cid = cid.saturating_add(1);
+            }
+        } else if let Some(last_tok) = read_tok(&mut i)
+            && let Some(w_tok) = read_tok(&mut i)
+            && let (Ok(last_cid), Ok(w)) = (last_tok.parse::<u16>(), w_tok.parse::<f64>())
+        {
+            for cid in first_cid..=last_cid {
+                map.insert(cid, w);
+            }
+        }
+    }
+    (map, default_w)
+}
+
+fn parse_tounicode_cmap(cmap: &str) -> BTreeMap<u16, String> {
+    let mut map = BTreeMap::new();
+    for line in cmap.lines() {
+        let parts: Vec<&str> = line
+            .split(['<', '>'])
+            .filter(|p| !p.trim().is_empty())
+            .collect();
+        if let [glyph, unicode] = parts[..]
+            && glyph.len() == 4
+            && let Ok(gid) = u16::from_str_radix(glyph, 16)
+        {
+            let units: Vec<u16> = unicode
+                .as_bytes()
+                .chunks(4)
+                .filter_map(|chunk| u16::from_str_radix(std::str::from_utf8(chunk).ok()?, 16).ok())
+                .collect();
+            map.insert(gid, String::from_utf16_lossy(&units));
+        }
+    }
+    map
+}
+
+fn build_font_maps(objects: &BTreeMap<usize, String>) -> BTreeMap<String, FontMetricsMap> {
+    let mut out = BTreeMap::new();
+    for body in objects.values() {
+        let Some(font_pos) = body.find("/Font <<") else {
+            continue;
+        };
+        let rest = &body[font_pos + 8..];
+        let end = rest.find(">>").unwrap_or(rest.len());
+        let toks: Vec<&str> = rest[..end].split_whitespace().collect();
+        for chunk in toks.chunks(4) {
+            let [name, id_str, _, _] = chunk else {
+                continue;
+            };
+            let Ok(font_obj_id) = id_str.parse::<usize>() else {
+                continue;
+            };
+            let Some(font_dict) = objects.get(&font_obj_id) else {
+                continue;
+            };
+            let mut fm = FontMetricsMap {
+                default_width_1000: 1000.0,
+                ..FontMetricsMap::default()
+            };
+            if let Some(at) = font_dict.find("/ToUnicode ")
+                && let Some(cid_str) = font_dict[at + 11..].split_whitespace().next()
+                && let Ok(cmap_id) = cid_str.parse::<usize>()
+                && let Some(cmap_body) = objects.get(&cmap_id)
+            {
+                fm.to_unicode = parse_tounicode_cmap(cmap_body);
+            }
+            if let Some(at) = font_dict.find("/DescendantFonts [")
+                && let Some(desc_str) = font_dict[at + 18..].split_whitespace().next()
+                && let Ok(desc_id) = desc_str.parse::<usize>()
+                && let Some(desc_body) = objects.get(&desc_id)
+            {
+                let (w, dw) = parse_cid_widths(desc_body);
+                fm.widths_1000 = w;
+                fm.default_width_1000 = dw;
+            }
+            out.insert((*name).to_owned(), fm);
+        }
+    }
+    out
+}
+
+fn page_content_streams(objects: &BTreeMap<usize, String>) -> Vec<String> {
+    let mut streams = Vec::new();
+    for body in objects.values() {
+        if !body.contains("/Type /Page ") && !body.contains("/Type /Page\n") {
+            continue;
+        }
+        if let Some(at) = body.find("/Contents ")
+            && let Some(cid_str) = body[at + 10..].split_whitespace().next()
+            && let Ok(cid) = cid_str.parse::<usize>()
+            && let Some(stream_obj) = objects.get(&cid)
+            && let Some(s) = stream_obj.find("stream\n")
+            && let Some(e) = stream_obj.rfind("\nendstream")
+            && e >= s + 7
+        {
+            streams.push(stream_obj[s + 7..e].to_owned());
+        }
+    }
+    streams
+}
+
+/// Parses every placed glyph and stroked grid rectangle on one page stream.
+fn inspect_page_stream(
+    stream: &str,
+    fonts: &BTreeMap<String, FontMetricsMap>,
+) -> (Vec<PlacedGlyph>, Vec<GridRect>) {
+    let mut glyphs = Vec::new();
+    let mut rects = Vec::new();
+
+    let mut in_text = false;
+    let mut in_artifact = false;
+    let mut artifact_depth = 0usize;
+    let mut cur_font = String::new();
+    let mut cur_size = 10.0f64;
+    let mut cur_tz = 100.0f64;
+    let mut cur_x = 0.0f64;
+    let mut cur_y = 0.0f64;
+
+    for raw_line in stream.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with("/Artifact") && (line.contains("BMC") || line.contains("BDC")) {
+            in_artifact = true;
+            artifact_depth += 1;
+        } else if line.contains("BMC") || line.contains("BDC") {
+            if in_artifact {
+                artifact_depth += 1;
+            }
+        } else if line == "EMC" && in_artifact {
+            artifact_depth = artifact_depth.saturating_sub(1);
+            if artifact_depth == 0 {
+                in_artifact = false;
+            }
+        }
+
+        // Capture stroked rectangles: `x y w h re S`
+        if line.ends_with(" re S") {
+            let nums: Vec<f64> = line
+                .split_whitespace()
+                .filter_map(|t| t.parse::<f64>().ok())
+                .collect();
+            if nums.len() >= 4 {
+                let n = nums.len();
+                rects.push(GridRect {
+                    x: nums[n - 4],
+                    w: nums[n - 2],
+                });
+            }
+        }
+
+        // Parse text blocks (skip headers/footers marked `/Artifact`).
+        if in_artifact {
+            continue;
+        }
+
+        // Tokenize line preserving `[...]` arrays and `<...>` hex strings.
+        let mut rest = line;
+        while !rest.is_empty() {
+            rest = rest.trim_start();
+            if !in_text {
+                if let Some(bt_pos) = rest.find("BT")
+                    && (bt_pos == 0 || rest.as_bytes()[bt_pos - 1].is_ascii_whitespace())
+                    && rest
+                        .as_bytes()
+                        .get(bt_pos + 2)
+                        .is_none_or(u8::is_ascii_whitespace)
+                {
+                    in_text = true;
+                    cur_x = 0.0;
+                    cur_y = 0.0;
+                    cur_tz = 100.0;
+                    rest = &rest[bt_pos + 2..];
+                    continue;
+                }
+                break;
+            }
+            if rest.starts_with("ET") && rest.as_bytes().get(2).is_none_or(u8::is_ascii_whitespace)
+            {
+                in_text = false;
+                rest = &rest[2..];
+                continue;
+            }
+
+            // Look for `/F... <size> Tf`
+            if rest.starts_with("/F") {
+                let toks: Vec<&str> = rest.split_whitespace().take(3).collect();
+                if toks.len() == 3
+                    && toks[2] == "Tf"
+                    && let Ok(sz) = toks[1].parse::<f64>()
+                {
+                    cur_font = toks[0].to_owned();
+                    cur_size = sz;
+                    if let Some(p) = rest.find(" Tf") {
+                        rest = &rest[p + 3..];
+                        continue;
+                    }
+                }
+            }
+
+            // Look for `[ ... ] TJ`
+            if rest.starts_with('[')
+                && let Some(close) = rest.find("] TJ")
+            {
+                let inner = &rest[1..close];
+                emit_tj_array(
+                    inner,
+                    &cur_font,
+                    cur_size,
+                    cur_tz,
+                    &mut cur_x,
+                    cur_y,
+                    fonts,
+                    &mut glyphs,
+                );
+                rest = &rest[close + 4..];
+                continue;
+            }
+
+            // Look for `<hex> Tj`
+            if rest.starts_with('<')
+                && let Some(close) = rest.find("> Tj")
+            {
+                let hex = &rest[1..close];
+                emit_hex_run(
+                    hex,
+                    &cur_font,
+                    cur_size,
+                    cur_tz,
+                    &mut cur_x,
+                    cur_y,
+                    fonts,
+                    &mut glyphs,
+                );
+                rest = &rest[close + 4..];
+                continue;
+            }
+
+            // Parse numeric prefix operators: `Tz`, `Td`, `Tm`, `rg`, `Tr`
+            let mut toks = rest.split_whitespace();
+            let Some(t0) = toks.next() else { break };
+            if let Ok(v0) = t0.parse::<f64>() {
+                let t1 = toks.next();
+                if t1 == Some("Tz") {
+                    cur_tz = v0;
+                    if let Some(p) = rest.find(" Tz") {
+                        rest = &rest[p + 3..];
+                        continue;
+                    }
+                }
+                if let Some(t1_s) = t1
+                    && let Ok(v1) = t1_s.parse::<f64>()
+                {
+                    let t2 = toks.next();
+                    if t2 == Some("Td") {
+                        cur_x += v0;
+                        cur_y += v1;
+                        if let Some(p) = rest.find(" Td") {
+                            rest = &rest[p + 3..];
+                            continue;
+                        }
+                    }
+                    if let Some(t2_s) = t2
+                        && let Some(t3_s) = toks.next()
+                        && let Some(t4_s) = toks.next()
+                        && let Some(t5_s) = toks.next()
+                        && toks.next() == Some("Tm")
+                        && let (Ok(tx), Ok(ty)) = (t4_s.parse::<f64>(), t5_s.parse::<f64>())
+                    {
+                        let _ = (t2_s, t3_s);
+                        cur_x = tx;
+                        cur_y = ty;
+                        if let Some(p) = rest.find(" Tm") {
+                            rest = &rest[p + 3..];
+                            continue;
+                        }
+                    }
+                }
+            }
+            // Advance past one token.
+            rest = rest.get(t0.len()..).unwrap_or("");
+        }
+    }
+
+    (glyphs, rects)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "PDF TJ array decoder updates text cursor and records placed glyphs"
+)]
+fn emit_tj_array(
+    inner: &str,
+    font_name: &str,
+    font_size: f64,
+    tz: f64,
+    cur_x: &mut f64,
+    cur_y: f64,
+    fonts: &BTreeMap<String, FontMetricsMap>,
+    out: &mut Vec<PlacedGlyph>,
+) {
+    let bytes = inner.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        if bytes[i] == b'<' {
+            let start = i + 1;
+            while i < bytes.len() && bytes[i] != b'>' {
+                i += 1;
+            }
+            let hex = &inner[start..i];
+            emit_hex_run(hex, font_name, font_size, tz, cur_x, cur_y, fonts, out);
+            if i < bytes.len() {
+                i += 1;
+            }
+        } else {
+            let start = i;
+            while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'<' {
+                i += 1;
+            }
+            if let Ok(adj) = inner[start..i].parse::<f64>() {
+                // PDF spec §9.4.4: TJ adjustment shifts left by adj / 1000 * font_size * tz/100.
+                *cur_x -= (adj / 1000.0) * font_size * (tz / 100.0);
+            }
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "PDF hex glyph run decoder updates text cursor and records placed glyphs"
+)]
+fn emit_hex_run(
+    hex: &str,
+    font_name: &str,
+    font_size: f64,
+    tz: f64,
+    cur_x: &mut f64,
+    cur_y: f64,
+    fonts: &BTreeMap<String, FontMetricsMap>,
+    out: &mut Vec<PlacedGlyph>,
+) {
+    let fm = fonts.get(font_name);
+    for chunk in hex.as_bytes().chunks(4) {
+        if chunk.len() < 4 {
+            break;
+        }
+        let Ok(hex_str) = std::str::from_utf8(chunk) else {
+            continue;
+        };
+        let Ok(gid) = u16::from_str_radix(hex_str, 16) else {
+            continue;
+        };
+        let w_1000 = fm
+            .and_then(|m| m.widths_1000.get(&gid).copied())
+            .unwrap_or_else(|| fm.map_or(1000.0, |m| m.default_width_1000));
+        let adv = (w_1000 / 1000.0) * font_size * (tz / 100.0);
+        let text = fm
+            .and_then(|m| m.to_unicode.get(&gid).cloned())
+            .unwrap_or_default();
+        if !text.is_empty() {
+            out.push(PlacedGlyph {
+                text,
+                x: *cur_x,
+                y: cur_y,
+                width_pt: adv,
+                font_size,
+                tz,
+            });
+        }
+        *cur_x += adv;
+    }
+}
+
+fn group_visual_lines(glyphs: &[PlacedGlyph]) -> Vec<VisualLine> {
+    let mut lines: Vec<VisualLine> = Vec::new();
+    for g in glyphs {
+        if let Some(line) = lines.iter_mut().find(|l| (l.y - g.y).abs() < 0.8) {
+            line.glyphs.push(g.clone());
+        } else {
+            lines.push(VisualLine {
+                y: g.y,
+                glyphs: vec![g.clone()],
+            });
+        }
+    }
+    lines.sort_by(|a, b| b.y.total_cmp(&a.y));
+    for line in &mut lines {
+        line.glyphs.sort_by(|a, b| a.x.total_cmp(&b.x));
+    }
+    lines
+}
+
+fn inspect_pdf_pages(pdf: &[u8]) -> Vec<(Vec<VisualLine>, Vec<GridRect>)> {
+    let objects = inflate_pdf_objects(pdf);
+    let fonts = build_font_maps(&objects);
+    let streams = page_content_streams(&objects);
+    streams
+        .iter()
+        .map(|s| {
+            let (glyphs, rects) = inspect_page_stream(s, &fonts);
+            (group_visual_lines(&glyphs), rects)
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// AST construction helpers
+// ---------------------------------------------------------------------------
+
+fn words(s: &str) -> Vec<Inline> {
+    let mut out = Vec::new();
+    for (i, w) in s.split(' ').enumerate() {
+        if i > 0 {
+            out.push(Inline::Space);
+        }
+        if !w.is_empty() {
+            out.push(Inline::Str(w.into()));
+        }
+    }
+    out
+}
+
+fn html_inline(raw: &str) -> Inline {
+    Inline::RawInline(Box::new((Format("html".into()), raw.into())))
+}
+
+fn render_with_synth_font(
+    doc: &Pandoc,
+    corpus: &str,
+    centered_tc: bool,
+    extra_css: Option<&str>,
+) -> (Vec<u8>, Context) {
+    let mut host = PureHost::default();
+    host.files.insert(
+        "/fonts/synth_cjk.ttf".into(),
+        build_synthetic_cjk_ttf(corpus, centered_tc),
+    );
+    let mut d = doc.clone();
+    d.meta.0.insert(
+        "CJKmainfont".into(),
+        MetaValue::MetaString("/fonts/synth_cjk.ttf".into()),
+    );
+    let mut ctx = Context::new(Box::new(host)).with_compat(CompatMode::Native);
+    ctx.set_source_date_epoch(Some(1_700_000_000));
+    let opts = EmbeddedPdfOptions {
+        font_size_pt: 10.0,
+        margin_pt: 72.0,
+        css: extra_css.map(str::to_owned),
+        ..EmbeddedPdfOptions::default()
+    };
+    let pdf = write_embedded_pdf(&d, &opts, &mut ctx).unwrap();
+    (pdf, ctx)
+}
+
+fn find_system_font(candidates: &[&str]) -> Option<Vec<u8>> {
+    candidates.iter().find_map(|path| std::fs::read(path).ok())
+}
+
+fn maybe_dump_pdf(name: &str, pdf: &[u8]) {
+    let dir = std::env::var("WEAVON_CJK_DUMP_DIR").unwrap_or_default();
+    if !dir.is_empty() {
+        let p = Path::new(&dir);
+        let _ = std::fs::create_dir_all(p);
+        let _ = std::fs::write(p.join(name), pdf);
+    }
+}
+
+fn assert_no_kinsoku_violations(pages: &[(Vec<VisualLine>, Vec<GridRect>)], doc_name: &str) {
+    for (p_idx, (lines, _)) in pages.iter().enumerate() {
+        for line in lines {
+            let trimmed: String = line.text().trim().to_owned();
+            if trimmed.chars().count() < 2 {
+                continue;
+            }
+            if let Some(first) = trimmed.chars().next() {
+                assert!(
+                    !is_no_line_start(first, LineBreakStrictness::Normal),
+                    "{doc_name} page {}: forbidden line-start character {first:?} on line {:?}",
+                    p_idx + 1,
+                    trimmed
+                );
+            }
+            if let Some(last) = trimmed.chars().next_back() {
+                assert!(
+                    !is_no_line_end(last),
+                    "{doc_name} page {}: forbidden line-end character {last:?} on line {:?}",
+                    p_idx + 1,
+                    trimmed
+                );
+            }
+        }
+    }
+}
+
+fn mk_cell(text: &str, col_span: i64, row_span: i64, align: Alignment) -> Cell {
+    Cell {
+        attr: Attr::default(),
+        align,
+        row_span,
+        col_span,
+        content: vec![Block::Plain(words(text))],
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Gap 1: Justified CJK prose uses Knuth-Plass CJK glue, exact measure, Tz=100
+// ---------------------------------------------------------------------------
+
+#[test]
+fn gap1_justified_spaceless_chinese_pdf_hits_exact_measure_without_glyph_distortion() {
+    let para_text = "现代中文排版引擎在处理没有空格的连续汉字段落时，应当通过汉字之间的可伸缩弹性间距实现平稳均匀的两端对齐，避免回退到贪心断行或通过横向拉伸方块字形来勉强凑满行宽。与此同时，动态规划断行算法能够纵览整段文字的松紧分布，确保相邻行之间字距变化柔和自然，并在标点压缩与禁则约束共同作用下呈现接近专业书籍的版面质感。";
+    let mut meta = Meta::default();
+    meta.0
+        .insert("lang".into(), MetaValue::MetaString("zh-CN".into()));
+    meta.0
+        .insert("fontsize".into(), MetaValue::MetaString("10pt".into()));
+    meta.0.insert(
+        "geometry".into(),
+        MetaValue::MetaString("margin=72pt".into()),
+    );
+    let document = Pandoc {
+        meta,
+        blocks: vec![Block::Para(vec![Inline::Str(para_text.into())])],
+    };
+    let (pdf, ctx) = render_with_synth_font(
+        &document,
+        para_text,
+        false,
+        Some("body { text-align: justify; }"),
+    );
+    assert!(
+        ctx.diagnostics().is_empty(),
+        "unexpected diagnostics: {:?}",
+        ctx.diagnostics()
+    );
+
+    let pages = inspect_pdf_pages(&pdf);
+    assert_eq!(pages.len(), 1);
+    let lines = &pages[0].0;
+    assert!(lines.len() >= 3, "expected >=3 lines, got {}", lines.len());
+
+    // Default Letter width 612pt - 2 * 72pt = 468pt -> content box [72.0, 540.0].
+    let left_margin = 72.0;
+    let right_margin = 540.0;
+    for (idx, line) in lines[..lines.len() - 1].iter().enumerate() {
+        assert!(
+            (line.left_x() - left_margin).abs() < 0.5,
+            "line {idx} left edge {:.2} != {left_margin}: {:?}",
+            line.left_x(),
+            line.text()
+        );
+        // Rightmost glyph ink edge must reach the right margin within 0.5pt
+        // (trimmed fullwidth stop/comma has ink ending at x + 0.5*font_size).
+        let last = line.glyphs.last().unwrap();
+        let last_ch = last.text.chars().next().unwrap_or(' ');
+        let right_edge = if is_close_or_stop_punct(last_ch) {
+            last.x + last.width_pt * 0.5
+        } else {
+            last.x + last.width_pt
+        };
+        assert!(
+            (right_edge - right_margin).abs() < 0.6,
+            "line {idx} right edge {right_edge:.2} != {right_margin} (greedy fallback?): {:?}",
+            line.text()
+        );
+        for g in &line.glyphs {
+            assert!(
+                (g.tz - 100.0).abs() < 0.01,
+                "line {idx} distorted CJK glyph {:?} with Tz={}",
+                g.text,
+                g.tz
+            );
+        }
+    }
+    assert_no_kinsoku_violations(&pages, "gap1");
+    let report = check_pdf_compliance(&pdf, ComplianceStandard::PdfA2u);
+    assert!(report.passed, "PDF/A-2u failed: {report:?}");
+    let ua = check_pdf_compliance(&pdf, ComplianceStandard::PdfUa1);
+    assert!(ua.passed, "PDF/UA-1 failed: {ua:?}");
+}
+
+// ---------------------------------------------------------------------------
+// Gap 2: Automatic CJK-Latin & CJK-digit spacing in rendered PDF coordinates
+// ---------------------------------------------------------------------------
+
+#[test]
+fn gap2_pdf_autospace_measures_quarter_em_and_respects_spaces_punct_footnotes_and_hangul() {
+    let corpus =
+        "使用Rust开发2026年系统。使用 Rust 开发 2026 年。中文，Rust。注释点한국어PDF를2026년에粗体";
+    let mut meta = Meta::default();
+    meta.0
+        .insert("lang".into(), MetaValue::MetaString("zh-CN".into()));
+    meta.0
+        .insert("fontsize".into(), MetaValue::MetaString("10pt".into()));
+    let document = Pandoc {
+        meta,
+        blocks: vec![
+            // Line 1: auto-spaced CJK <-> Latin & digits (including cross-inline bold)
+            Block::Para(vec![
+                Inline::Str("使用Rust开发2026年系统。".into()),
+                Inline::Strong(vec![Inline::Str("粗体".into())]),
+                Inline::Str("API".into()),
+            ]),
+            // Line 2: explicit source space (must not double-space)
+            Block::Para(words("使用 Rust 开发 2026 年。")),
+            // Line 3: CJK + footnote superscript (no autospace before marker)
+            Block::Para(vec![
+                Inline::Str("注释点".into()),
+                Inline::Note(vec![Block::Para(vec![Inline::Str("注脚内容。".into())])]),
+            ]),
+            // Line 4: Korean Hangul + Latin/digits (NO autospace per KLReq / CSS Text 4)
+            Block::Para(vec![Inline::Str("한국어PDF를2026년에".into())]),
+        ],
+    };
+    let (pdf, _) =
+        render_with_synth_font(&document, corpus, false, Some("body { text-align: left; }"));
+    let pages = inspect_pdf_pages(&pdf);
+    let lines = &pages[0].0;
+
+    // Helper: find gap `next.x - (prev.x + prev.width_pt)` between consecutive glyphs.
+    let gap_between = |line: &VisualLine, a: &str, b: &str| -> f64 {
+        for pair in line.glyphs.windows(2) {
+            if pair[0].text == a && pair[1].text == b {
+                return pair[1].x - (pair[0].x + pair[0].width_pt);
+            }
+        }
+        panic!("pair ({a:?}, {b:?}) not found in line {:?}", line.text());
+    };
+
+    // 1. Line with `使用Rust开发2026年系统。粗体API`:
+    let l_auto = lines
+        .iter()
+        .find(|l| l.text().contains("使用Rust"))
+        .expect("autospace line");
+    let g_cjk_latin = gap_between(l_auto, "用", "R");
+    let g_latin_cjk = gap_between(l_auto, "t", "开");
+    let g_cjk_digit = gap_between(l_auto, "发", "2");
+    let g_digit_cjk = gap_between(l_auto, "6", "年");
+    let g_cross_inline = gap_between(l_auto, "体", "A");
+    for (label, g) in [
+        ("用->R", g_cjk_latin),
+        ("t->开", g_latin_cjk),
+        ("发->2", g_cjk_digit),
+        ("6->年", g_digit_cjk),
+        ("**粗体**->API", g_cross_inline),
+    ] {
+        assert!(
+            (g - 2.5).abs() < 0.3,
+            "expected ~2.5pt (0.25em) autospace for {label}, got {g:.3}pt"
+        );
+    }
+
+    // 2. Line with explicit spaces `使用 Rust 开发 2026 年。`: gap is ONE space (~2.78pt), NOT space + 2.5pt (~5.3pt).
+    let l_spaced = lines
+        .iter()
+        .find(|l| l.text().contains("使用 Rust"))
+        .expect("spaced line");
+    let idx_yong = l_spaced.glyphs.iter().position(|g| g.text == "用").unwrap();
+    let idx_r = l_spaced.glyphs.iter().position(|g| g.text == "R").unwrap();
+    let explicit_gap = l_spaced.glyphs[idx_r].x
+        - (l_spaced.glyphs[idx_yong].x + l_spaced.glyphs[idx_yong].width_pt);
+    assert!(
+        explicit_gap > 2.0 && explicit_gap < 4.0,
+        "explicit source space must not double-add autospace: got {explicit_gap:.3}pt"
+    );
+
+    // 3. Footnote superscript marker after `点`: zero autospace gap (superscript sits higher in y).
+    let l_note = lines
+        .iter()
+        .find(|l| l.text().contains("注释点"))
+        .expect("footnote line");
+    let dian = l_note.glyphs.iter().find(|g| g.text == "点").expect("点");
+    let sup_one = lines
+        .iter()
+        .flat_map(|l| l.glyphs.iter())
+        .find(|g| g.text == "1" && g.y > dian.y + 1.0 && g.y < dian.y + 8.0)
+        .expect("superscript footnote marker 1");
+    let g_note = sup_one.x - (dian.x + dian.width_pt);
+    assert!(
+        g_note.abs() < 0.35,
+        "superscript footnote marker must have 0pt autospace, got {g_note:.3}pt"
+    );
+
+    // 4. Korean Hangul `한국어PDF를2026년에`: zero autospace at every boundary.
+    let l_ko = lines
+        .iter()
+        .find(|l| l.text().contains("한국어PDF"))
+        .expect("Korean line");
+    for (a, b) in [("어", "P"), ("F", "를"), ("를", "2"), ("6", "년")] {
+        let g = gap_between(l_ko, a, b);
+        assert!(
+            g.abs() < 0.3,
+            "Hangul boundary ({a}->{b}) must have 0pt autospace per KLReq, got {g:.3}pt"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Gap 3: Fullwidth punctuation compression, line-edge trimming & TC centering
+// ---------------------------------------------------------------------------
+
+#[test]
+fn gap3_pdf_punctuation_compression_and_line_edge_trimming_measured_from_glyphs() {
+    let text = "中文（「测试」），随后进入「引用」与『嵌套』的连续段落。中文中文中文中文中文中文中文。「新起行」结束。";
+    let p2 = "「段首引号」与正常文字。";
+    let corpus = format!("{text}{p2}");
+    let mut meta = Meta::default();
+    meta.0
+        .insert("lang".into(), MetaValue::MetaString("zh-CN".into()));
+    meta.0
+        .insert("fontsize".into(), MetaValue::MetaString("10pt".into()));
+    let document = Pandoc {
+        meta,
+        blocks: vec![
+            Block::Para(vec![Inline::Str(text.into())]),
+            Block::Para(vec![Inline::Str(p2.into())]),
+        ],
+    };
+    let (pdf, _) = render_with_synth_font(
+        &document,
+        &corpus,
+        false,
+        Some("body { text-align: left; }"),
+    );
+    let pages = inspect_pdf_pages(&pdf);
+    let lines = &pages[0].0;
+
+    let l0 = &lines[0];
+    // Measure origin-to-origin advance between adjacent compressed punctuation:
+    // `（` -> `「`, `」` -> `）`, `）` -> `，` must be ~5.0pt (0.5em), NOT 10.0pt!
+    for (a, b) in [("（", "「"), ("」", "）"), ("）", "，")] {
+        let pair = l0
+            .glyphs
+            .windows(2)
+            .find(|w| w[0].text == a && w[1].text == b)
+            .unwrap_or_else(|| panic!("pair ({a}, {b}) not found in {:?}", l0.text()));
+        let dx = pair[1].x - pair[0].x;
+        assert!(
+            (dx - 5.0).abs() < 0.3,
+            "adjacent punctuation ({a}{b}) must compress to ~5.0pt origin step, got {dx:.3}pt"
+        );
+    }
+
+    // Paragraph-start `「` under default `text-spacing-trim: normal` trims -5.0pt
+    // so its ink (which begins at +5.0pt inside the 10pt em box) sits flush at 72.0pt!
+    let l_quote = lines
+        .iter()
+        .find(|l| l.text().starts_with("「段首"))
+        .expect("para-start quote line");
+    let q0 = &l_quote.glyphs[0];
+    assert_eq!(q0.text, "「");
+    assert!(
+        (q0.x - 67.0).abs() < 0.3,
+        "trimmed line-start 「 origin should sit at 72.0 - 5.0 = 67.0pt (ink flush at 72pt), got {:.3}pt",
+        q0.x
+    );
+    let q1 = &l_quote.glyphs[1];
+    assert!(
+        (q1.x - 77.0).abs() < 0.3,
+        "char after trimmed line-start 「 should sit at 72.0 + 5.0 = 77.0pt, got {:.3}pt",
+        q1.x
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Gaps 4 & 5: Knuth-Plass CJK table cells & wide portrait merged-column tables
+// ---------------------------------------------------------------------------
+
+#[test]
+fn gap4_and_gap5_portrait_wide_merged_tables_and_knuth_plass_cjk_cells_have_zero_overflow() {
+    let corpus = "区域维度第一季度第二季度第三季度合计华东大区华南大区华北大区西南大区\
+                  营收百万增速百分比毛利率说明备注中文Rust2026年（「优化」），\
+                  表格单元格内部同样采用最优动态规划断行并自动处理中西文混排间距与标点挤压。\
+                  跨列分组一跨列分组二跨列分组三跨列分组四年度总览指标名称";
+
+    // Table A: Dense 10-column Simplified Chinese financial report table with
+    // 2-level merged headers (`col_span = 3`, `row_span = 2`) in portrait mode.
+    let head_row_1 = Row {
+        attr: Attr::default(),
+        cells: vec![
+            mk_cell("区域", 1, 2, Alignment::AlignLeft),
+            mk_cell("第一季度", 3, 1, Alignment::AlignCenter),
+            mk_cell("第二季度", 3, 1, Alignment::AlignCenter),
+            mk_cell("第三季度", 2, 1, Alignment::AlignCenter),
+            mk_cell("合计", 1, 2, Alignment::AlignRight),
+        ],
+    };
+    let head_row_2 = Row {
+        attr: Attr::default(),
+        cells: vec![
+            mk_cell("营收", 1, 1, Alignment::AlignRight),
+            mk_cell("增速", 1, 1, Alignment::AlignRight),
+            mk_cell("毛利", 1, 1, Alignment::AlignRight),
+            mk_cell("营收", 1, 1, Alignment::AlignRight),
+            mk_cell("增速", 1, 1, Alignment::AlignRight),
+            mk_cell("毛利", 1, 1, Alignment::AlignRight),
+            mk_cell("营收", 1, 1, Alignment::AlignRight),
+            mk_cell("增速", 1, 1, Alignment::AlignRight),
+        ],
+    };
+    let body_rows = vec![
+        Row {
+            attr: Attr::default(),
+            cells: vec![
+                mk_cell("华东大区", 1, 1, Alignment::AlignLeft),
+                mk_cell("128.4", 1, 1, Alignment::AlignRight),
+                mk_cell("18.2%", 1, 1, Alignment::AlignRight),
+                mk_cell("64.5%", 1, 1, Alignment::AlignRight),
+                mk_cell("142.6", 1, 1, Alignment::AlignRight),
+                mk_cell("21.0%", 1, 1, Alignment::AlignRight),
+                mk_cell("65.8%", 1, 1, Alignment::AlignRight),
+                mk_cell("156.9", 1, 1, Alignment::AlignRight),
+                mk_cell("22.4%", 1, 1, Alignment::AlignRight),
+                mk_cell("427.9", 1, 1, Alignment::AlignRight),
+            ],
+        },
+        Row {
+            attr: Attr::default(),
+            cells: vec![
+                mk_cell("说明备注", 2, 1, Alignment::AlignLeft),
+                Cell {
+                    attr: Attr::new(
+                        "",
+                        vec![],
+                        vec![("style".into(), "text-align: justify".into())],
+                    ),
+                    align: Alignment::AlignDefault,
+                    row_span: 1,
+                    col_span: 8,
+                    content: vec![Block::Plain(vec![Inline::Str(
+                        "中文Rust2026年（「优化」），表格单元格内部同样采用最优动态规划断行并自动处理中西文混排间距与标点挤压。"
+                            .into(),
+                    )])],
+                },
+            ],
+        },
+    ];
+    let table_10 = Block::Table(Box::new(Table {
+        attr: Attr::default(),
+        caption: Caption::default(),
+        col_specs: vec![
+            ColSpec {
+                align: Alignment::AlignDefault,
+                width: ColWidth::ColWidthDefault,
+            };
+            10
+        ],
+        head: TableHead {
+            attr: Attr::default(),
+            rows: vec![head_row_1, head_row_2],
+        },
+        bodies: vec![TableBody {
+            body: body_rows,
+            ..TableBody::default()
+        }],
+        foot: TableFoot::default(),
+    }));
+
+    // Table B: Ultra-wide 16-column merged portrait table (banner + four 4-col groups).
+    let banner = Row {
+        attr: Attr::default(),
+        cells: vec![mk_cell("年度总览", 16, 1, Alignment::AlignCenter)],
+    };
+    let groups = Row {
+        attr: Attr::default(),
+        cells: vec![
+            mk_cell("跨列分组一", 4, 1, Alignment::AlignCenter),
+            mk_cell("跨列分组二", 4, 1, Alignment::AlignCenter),
+            mk_cell("跨列分组三", 4, 1, Alignment::AlignCenter),
+            mk_cell("跨列分组四", 4, 1, Alignment::AlignCenter),
+        ],
+    };
+    let data_16 = Row {
+        attr: Attr::default(),
+        cells: (1..=16)
+            .map(|i| mk_cell(&format!("C{i:02}:98.5"), 1, 1, Alignment::AlignRight))
+            .collect(),
+    };
+    let table_16 = Block::Table(Box::new(Table {
+        attr: Attr::default(),
+        caption: Caption::default(),
+        col_specs: vec![
+            ColSpec {
+                align: Alignment::AlignDefault,
+                width: ColWidth::ColWidthDefault,
+            };
+            16
+        ],
+        head: TableHead {
+            attr: Attr::default(),
+            rows: vec![banner, groups],
+        },
+        bodies: vec![TableBody {
+            body: vec![data_16],
+            ..TableBody::default()
+        }],
+        foot: TableFoot::default(),
+    }));
+
+    let mut meta = Meta::default();
+    meta.0
+        .insert("lang".into(), MetaValue::MetaString("zh-CN".into()));
+    meta.0
+        .insert("fontsize".into(), MetaValue::MetaString("10pt".into()));
+    meta.0.insert(
+        "geometry".into(),
+        MetaValue::MetaString("margin=72pt".into()),
+    );
+
+    // Render Table A alone first: must fit in portrait with ZERO overflow warning!
+    let doc_a = Pandoc {
+        meta: meta.clone(),
+        blocks: vec![table_10],
+    };
+    let (pdf_a, ctx_a) = render_with_synth_font(&doc_a, corpus, false, None);
+    assert!(
+        !ctx_a
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == "W_PDF_TABLE_OVERFLOW"),
+        "10-col merged portrait table should fit cleanly without W_PDF_TABLE_OVERFLOW: {:?}",
+        ctx_a.diagnostics()
+    );
+    let pages_a = inspect_pdf_pages(&pdf_a);
+    // Every glyph stays strictly inside portrait content box [72.0, 540.0]!
+    for (lines, rects) in &pages_a {
+        assert!(!rects.is_empty(), "expected table grid rectangles");
+        for r in rects {
+            assert!(
+                r.x >= 71.5 && r.x + r.w <= 540.5,
+                "table grid overflowed portrait margins: {r:?}"
+            );
+        }
+        for line in lines {
+            for g in &line.glyphs {
+                assert!(
+                    g.x >= 71.0 && g.x + g.width_pt <= 541.5,
+                    "table glyph {:?} overflowed portrait margins at x={:.2}, w={:.2}",
+                    g.text,
+                    g.x,
+                    g.width_pt
+                );
+            }
+        }
+        // Verify CJK autospace inside the merged table cell (`文` -> `R`).
+        if let Some(cell_line) = lines.iter().find(|l| l.text().contains("中文Rust")) {
+            let pair = cell_line
+                .glyphs
+                .windows(2)
+                .find(|w| w[0].text == "文" && w[1].text == "R")
+                .expect("文->R inside table cell");
+            let gap = pair[1].x - (pair[0].x + pair[0].width_pt);
+            let expected = pair[0].font_size * 0.25;
+            assert!(
+                (gap - expected).abs() < 0.35,
+                "table cell CJK-Latin autospace expected ~{expected:.2}pt, got {gap:.2}pt"
+            );
+        }
+    }
+    assert_no_kinsoku_violations(&pages_a, "table_10");
+
+    // Render Table B (16-col merged banner + 4-col groups) in portrait:
+    // must band-split cleanly with ZERO overflow and ALL 16 columns preserved!
+    let doc_b = Pandoc {
+        meta,
+        blocks: vec![table_16],
+    };
+    let (pdf_b, _) = render_with_synth_font(&doc_b, corpus, false, None);
+    let pages_b = inspect_pdf_pages(&pdf_b);
+    let mut all_text = String::new();
+    for (lines, rects) in &pages_b {
+        for r in rects {
+            assert!(
+                r.x >= 71.5 && r.x + r.w <= 540.5,
+                "16-col table band rect overflowed portrait margins: {r:?}"
+            );
+        }
+        for line in lines {
+            all_text.push_str(&line.text());
+            all_text.push('\n');
+            for g in &line.glyphs {
+                assert!(
+                    g.x >= 71.0 && g.x + g.width_pt <= 541.5,
+                    "16-col table glyph {:?} overflowed portrait margins at x={:.2}, w={:.2}",
+                    g.text,
+                    g.x,
+                    g.width_pt
+                );
+            }
+        }
+    }
+    for i in 1..=16 {
+        let needle = format!("C{i:02}:98.5");
+        assert!(
+            all_text.contains(&needle),
+            "16-col merged table dropped column {needle}"
+        );
+    }
+    for grp in ["跨列分组一", "跨列分组二", "跨列分组三", "跨列分组四"] {
+        assert!(
+            all_text.contains(grp),
+            "16-col merged table dropped merged group header {grp}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Beyond-the-list: <ruby>, text-emphasis, text-indent (ic/em), CSS controls
+// ---------------------------------------------------------------------------
+
+#[test]
+fn beyond_list_ruby_emphasis_marks_and_text_indent_ic_render_correctly() {
+    let corpus =
+        "日本語漢字かんじ重要語句重点强调首行缩进两字宽测试段落，确保后续各行对齐版心左边界。";
+    let mut meta = Meta::default();
+    meta.0
+        .insert("lang".into(), MetaValue::MetaString("ja-JP".into()));
+    meta.0
+        .insert("fontsize".into(), MetaValue::MetaString("10pt".into()));
+    meta.0.insert(
+        "geometry".into(),
+        MetaValue::MetaString("margin=72pt".into()),
+    );
+    let document = Pandoc {
+        meta,
+        blocks: vec![
+            Block::Para(vec![
+                Inline::Str("日本語の".into()),
+                html_inline("<ruby>"),
+                Inline::Str("漢字".into()),
+                html_inline("<rp>"),
+                Inline::Str("(".into()),
+                html_inline("</rp>"),
+                html_inline("<rt>"),
+                Inline::Str("かんじ".into()),
+                html_inline("</rt>"),
+                html_inline("<rp>"),
+                Inline::Str(")".into()),
+                html_inline("</rp>"),
+                html_inline("</ruby>"),
+                Inline::Str("と".into()),
+                Inline::span(
+                    Attr::new(
+                        "",
+                        vec![],
+                        vec![("style".into(), "text-emphasis: filled sesame".into())],
+                    ),
+                    vec![Inline::Str("重要語句".into())],
+                ),
+                Inline::Str("。".into()),
+            ]),
+            Block::Para(vec![Inline::Str(
+                "首行缩进两字宽测试段落，确保后续各行对齐版心左边界。首行缩进两字宽测试段落，确保后续各行对齐版心左边界。首行缩进两字宽测试段落，确保后续各行对齐版心左边界。".into(),
+            )]),
+        ],
+    };
+    let (pdf, _) =
+        render_with_synth_font(&document, corpus, false, Some("p { text-indent: 2ic; }"));
+    let pages = inspect_pdf_pages(&pdf);
+    let lines = &pages[0].0;
+
+    // 1. Ruby annotation `かんじ` appears ABOVE base `漢字`, and `<rp>` parens are suppressed.
+    let ruby_line = lines
+        .iter()
+        .find(|l| l.text().contains("かんじ"))
+        .expect("ruby annotation line");
+    let base_line = lines
+        .iter()
+        .find(|l| l.text().contains("漢字"))
+        .expect("ruby base line");
+    assert!(
+        ruby_line.y > base_line.y + 4.0,
+        "ruby <rt> y ({:.2}) must sit above base y ({:.2})",
+        ruby_line.y,
+        base_line.y
+    );
+    assert!(
+        !base_line.text().contains('(') && !base_line.text().contains(')'),
+        "ruby <rp> fallback parentheses must be suppressed: {:?}",
+        base_line.text()
+    );
+
+    // 2. Emphasis marks (`filled sesame`) emit vector drawing commands (filled paths).
+    let objects = inflate_pdf_objects(&pdf);
+    let streams = page_content_streams(&objects);
+    assert!(
+        streams[0].contains(" m ") && streams[0].contains(" f Q\n"),
+        "expected vector path commands for text-emphasis: filled sesame"
+    );
+
+    // 3. `text-indent: 2ic` indents line 0 by ~20pt (72 + 20 = 92pt), while line 1 starts at 72pt.
+    let indent_l0 = lines
+        .iter()
+        .find(|l| l.text().starts_with("首行缩进"))
+        .expect("indented first line");
+    assert!(
+        (indent_l0.left_x() - 92.0).abs() < 0.6,
+        "text-indent: 2ic line 0 should start at 92.0pt, got {:.2}pt",
+        indent_l0.left_x()
+    );
+    let indent_l0_idx = lines
+        .iter()
+        .position(|l| l.text().starts_with("首行缩进"))
+        .unwrap();
+    let indent_l1 = &lines[indent_l0_idx + 1];
+    assert!(
+        (indent_l1.left_x() - 72.0).abs() < 0.6,
+        "wrapped line after text-indent must return to 72.0pt, got {:.2}pt",
+        indent_l1.left_x()
+    );
+
+    // 4. Compliance holds with ruby and vector emphasis marks.
+    assert!(check_pdf_compliance(&pdf, ComplianceStandard::PdfA2u).passed);
+    assert!(check_pdf_compliance(&pdf, ComplianceStandard::PdfUa1).passed);
+}
+
+// ---------------------------------------------------------------------------
+// Gap 6: Four original complex real-world documents (zh-CN, zh-TW, ja-JP, ko-KR)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn gap6_complex_cjk_documents_zh_cn_zh_tw_ja_jp_ko_kr_real_and_synthetic() {
+    // 1. Simplified Chinese business report with dense merged-column financial table
+    let sc_doc = Pandoc {
+        meta: Meta(BTreeMap::from([
+            ("title".into(), MetaValue::MetaString("2026年度云原生文档平台经营分析报告".into())),
+            ("lang".into(), MetaValue::MetaString("zh-CN".into())),
+            ("fontsize".into(), MetaValue::MetaString("10pt".into())),
+        ])),
+        blocks: vec![
+            Block::header(1, Attr::default(), vec![Inline::Str("一、季度经营综述".into())]),
+            Block::Para(vec![
+                Inline::Str("2026年第一季度，核心SaaS产品在亚太与欧洲市场实现稳健增长，年度经常性收入（ARR）达到".into()),
+                Inline::Strong(vec![Inline::Str("4.28亿元".into())]),
+                Inline::Str("，同比增长23.6%。通过将排版内核升级至Weavon0.3.0与Rust原生字体管线，PDF生成延迟由142ms降至18ms，复杂中文财务报表无需切换横向纸张即可在A4竖版版心中完整呈现。".into()),
+            ]),
+            Block::header(2, Attr::default(), vec![Inline::Str("1.1 分区域多维财务指标（竖版跨列表格）".into())]),
+            Block::Table(Box::new(Table {
+                attr: Attr::default(),
+                caption: Caption::default(),
+                col_specs: vec![ColSpec { align: Alignment::AlignDefault, width: ColWidth::ColWidthDefault }; 10],
+                head: TableHead {
+                    attr: Attr::default(),
+                    rows: vec![
+                        Row {
+                            attr: Attr::default(),
+                            cells: vec![
+                                mk_cell("区域", 1, 2, Alignment::AlignLeft),
+                                mk_cell("2025年实绩", 3, 1, Alignment::AlignCenter),
+                                mk_cell("2026年Q1实绩", 3, 1, Alignment::AlignCenter),
+                                mk_cell("同比变动", 2, 1, Alignment::AlignCenter),
+                                mk_cell("评级", 1, 2, Alignment::AlignCenter),
+                            ],
+                        },
+                        Row {
+                            attr: Attr::default(),
+                            cells: vec![
+                                mk_cell("营收", 1, 1, Alignment::AlignRight),
+                                mk_cell("毛利", 1, 1, Alignment::AlignRight),
+                                mk_cell("留存", 1, 1, Alignment::AlignRight),
+                                mk_cell("营收", 1, 1, Alignment::AlignRight),
+                                mk_cell("毛利", 1, 1, Alignment::AlignRight),
+                                mk_cell("留存", 1, 1, Alignment::AlignRight),
+                                mk_cell("增速", 1, 1, Alignment::AlignRight),
+                                mk_cell("基点", 1, 1, Alignment::AlignRight),
+                            ],
+                        },
+                    ],
+                },
+                bodies: vec![TableBody {
+                    body: vec![
+                        Row {
+                            attr: Attr::default(),
+                            cells: vec![
+                                mk_cell("华东区", 1, 1, Alignment::AlignLeft),
+                                mk_cell("112.4", 1, 1, Alignment::AlignRight),
+                                mk_cell("64.2%", 1, 1, Alignment::AlignRight),
+                                mk_cell("114%", 1, 1, Alignment::AlignRight),
+                                mk_cell("138.9", 1, 1, Alignment::AlignRight),
+                                mk_cell("66.1%", 1, 1, Alignment::AlignRight),
+                                mk_cell("118%", 1, 1, Alignment::AlignRight),
+                                mk_cell("+23.6%", 1, 1, Alignment::AlignRight),
+                                mk_cell("+190", 1, 1, Alignment::AlignRight),
+                                mk_cell("A+", 1, 1, Alignment::AlignCenter),
+                            ],
+                        },
+                        Row {
+                            attr: Attr::default(),
+                            cells: vec![
+                                mk_cell("华南区", 1, 1, Alignment::AlignLeft),
+                                mk_cell("89.5", 1, 1, Alignment::AlignRight),
+                                mk_cell("61.8%", 1, 1, Alignment::AlignRight),
+                                mk_cell("109%", 1, 1, Alignment::AlignRight),
+                                mk_cell("108.3", 1, 1, Alignment::AlignRight),
+                                mk_cell("63.4%", 1, 1, Alignment::AlignRight),
+                                mk_cell("112%", 1, 1, Alignment::AlignRight),
+                                mk_cell("+21.0%", 1, 1, Alignment::AlignRight),
+                                mk_cell("+160", 1, 1, Alignment::AlignRight),
+                                mk_cell("A", 1, 1, Alignment::AlignCenter),
+                            ],
+                        },
+                        Row {
+                            attr: Attr::default(),
+                            cells: vec![
+                                mk_cell("附注", 2, 1, Alignment::AlignLeft),
+                                mk_cell("统计口径涵盖Enterprise与Team版本订阅收入（单位：百万元），汇率按2026年3月31日中间价折算。", 8, 1, Alignment::AlignLeft),
+                            ],
+                        },
+                    ],
+                    ..TableBody::default()
+                }],
+                foot: TableFoot::default(),
+            })),
+        ],
+    };
+
+    // 2. Traditional Chinese academic paper with mixed English, citations, footnotes, math
+    let tc_doc = Pandoc {
+        meta: Meta(BTreeMap::from([
+            ("title".into(), MetaValue::MetaString("多語系動態規劃斷行與微排版演算法研究".into())),
+            ("lang".into(), MetaValue::MetaString("zh-TW".into())),
+            ("fontsize".into(), MetaValue::MetaString("10pt".into())),
+        ])),
+        blocks: vec![
+            Block::header(1, Attr::default(), vec![Inline::Str("一、緒論與研究動機".into())]),
+            Block::Para(vec![
+                Inline::Str("在現代學術出版流程中，繁體中文論文經常同時包含長英文術語如internationalization、microtypographic與electroencephalography，以及行內數學公式".into()),
+                Inline::Math(MathType::InlineMath, "D(i, j) = (l + b)^2 + p^2".into()),
+                Inline::Str("與參考文獻引用（參見Knuth與Plass於1981年之經典論文）".into()),
+                Inline::Note(vec![Block::Para(vec![Inline::Str("註解一：Knuth–Plass演算法透過動態規劃最小化整段壞度平方和，避免貪心斷行造成局部疏密失衡。".into())])]),
+                Inline::Str("。為兼顧中文居中標點視覺平衡與西文連字斷詞，本文提出分層彈性膠水模型。".into()),
+            ]),
+            Block::Para(vec![Inline::Math(
+                MathType::DisplayMath,
+                "\\Delta_{\\text{line}} = \\sum_{k=1}^{m} \\left(w_k + g_k(r)\\right) - W_{\\text{measure}}".into(),
+            )]),
+            Block::Para(vec![
+                Inline::Str("實驗結果顯示，針對".into()),
+                Inline::span(
+                    Attr::new("", vec![], vec![("style".into(), "text-emphasis: filled dot".into())]),
+                    vec![Inline::Str("關鍵指標".into())],
+                ),
+                Inline::Str("之行寬誤差收斂於0.1pt以內，且無任何行首禁則違規。".into()),
+            ]),
+        ],
+    };
+
+    // 3. Japanese punctuation-pressure, ruby, emphasis marks, and nested brackets
+    let ja_doc = Pandoc {
+        meta: Meta(BTreeMap::from([
+            ("title".into(), MetaValue::MetaString("日本語組版における約物詰処理と禁則検証".into())),
+            ("lang".into(), MetaValue::MetaString("ja-JP".into())),
+            ("fontsize".into(), MetaValue::MetaString("10pt".into())),
+        ])),
+        blocks: vec![
+            Block::header(1, Attr::default(), vec![Inline::Str("1. 連続約物・ルビ・圏点の総合試験".into())]),
+            Block::Para(vec![
+                Inline::Str("「日本語の組版では、（『連続する括弧類』）、読点・句点の圧縮処理が不可欠である。」と専門書は述べる。さらに——二倍ダーシや……二倍三点リーダーは行末で絶対に分割してはならず、".into()),
+                html_inline("<ruby>"),
+                Inline::Str("禁則処理".into()),
+                html_inline("<rp>"),
+                Inline::Str("（".into()),
+                html_inline("</rp>"),
+                html_inline("<rt>"),
+                Inline::Str("きんそくしょり".into()),
+                html_inline("</rt>"),
+                html_inline("<rp>"),
+                Inline::Str("）".into()),
+                html_inline("</rp>"),
+                html_inline("</ruby>"),
+                Inline::Str("および".into()),
+                Inline::span(
+                    Attr::new("", vec![], vec![("style".into(), "text-emphasis: filled sesame".into())]),
+                    vec![Inline::Str("圏点強調".into())],
+                ),
+                Inline::Str("はJLReq仕様に準拠する。小書き仮名「っゃゅょァィゥェォ」や踊り字「々」も各々適切に配置され、Rust2026年版エンジンとの混植間隔も0.25emに保たれる。".into()),
+            ]),
+            Block::Para(vec![Inline::Str(
+                "（「『第一節』」）、（「『第二節』」）、「引用甲」「引用乙」の連続箇所では、半角圧縮によって生まれた余白が均等割付の第一優先伸縮幅として機能する。".into(),
+            )]),
+        ],
+    };
+
+    // 4. Korean technical brief (Hangul + attached particles + word-break: keep-all)
+    let ko_doc = Pandoc {
+        meta: Meta(BTreeMap::from([
+            ("title".into(), MetaValue::MetaString("한글 조판 및 혼합 스크립트 기술 보고서".into())),
+            ("lang".into(), MetaValue::MetaString("ko-KR".into())),
+            ("fontsize".into(), MetaValue::MetaString("10pt".into())),
+        ])),
+        blocks: vec![
+            Block::header(1, Attr::default(), vec![Inline::Str("1. 한글 어절 유지 및 조사 결합 규칙".into())]),
+            Block::Para(vec![Inline::Str(
+                "Weavon은 2026년에 공개된 고성능 문서 변환 엔진으로, PDF를 생성할 때 한글과 영문 또는 숫자 사이에 불필요한 공백을 삽입하지 않습니다. 이는 KLReq 및 CSS Text Level 4 권고안에 정확히 부합하며, 어절 사이 공백을 우선 조절하여 균일한 양쪽 정렬을 유지합니다.".into(),
+            )]),
+            Block::Para(vec![Inline::Str(
+                "특히 「따옴표」와 （괄호） 주변의 행두·행말 금칙 규칙을 준수하여, 어색한 줄바꿈 없이 가독성 높은 기술 문서를 출력합니다.".into(),
+            )]),
+        ],
+    };
+
+    // 5. Ultra-wide 16-column merged portrait table (banner + four 4-column groups)
+    let wide_doc = Pandoc {
+        meta: Meta(BTreeMap::from([
+            (
+                "title".into(),
+                MetaValue::MetaString("2026年度十六列竖版跨列财务明细表".into()),
+            ),
+            ("lang".into(), MetaValue::MetaString("zh-CN".into())),
+            ("fontsize".into(), MetaValue::MetaString("10pt".into())),
+        ])),
+        blocks: vec![
+            Block::header(
+                1,
+                Attr::default(),
+                vec![Inline::Str("一、竖版十六列跨列分带报表验证".into())],
+            ),
+            Block::Para(vec![Inline::Str(
+                "本节验证超过单页宽度的十六列跨列表格在竖版页面中自动按跨列分组安全分带、重复总标题并完整保留全部列数据。".into(),
+            )]),
+            Block::Table(Box::new(Table {
+                attr: Attr::default(),
+                caption: Caption::default(),
+                col_specs: vec![
+                    ColSpec {
+                        align: Alignment::AlignDefault,
+                        width: ColWidth::ColWidthDefault,
+                    };
+                    16
+                ],
+                head: TableHead {
+                    attr: Attr::default(),
+                    rows: vec![
+                        Row {
+                            attr: Attr::default(),
+                            cells: vec![mk_cell(
+                                "2026财年全集团分季度分区域业绩总表（单位：百万元）",
+                                16,
+                                1,
+                                Alignment::AlignCenter,
+                            )],
+                        },
+                        Row {
+                            attr: Attr::default(),
+                            cells: vec![
+                                mk_cell("第一季度（Q1）", 4, 1, Alignment::AlignCenter),
+                                mk_cell("第二季度（Q2）", 4, 1, Alignment::AlignCenter),
+                                mk_cell("第三季度（Q3）", 4, 1, Alignment::AlignCenter),
+                                mk_cell("第四季度（Q4）", 4, 1, Alignment::AlignCenter),
+                            ],
+                        },
+                        Row {
+                            attr: Attr::default(),
+                            cells: [
+                                "华东", "华南", "华北", "西南", "华东", "华南", "华北", "西南",
+                                "华东", "华南", "华北", "西南", "华东", "华南", "华北", "西南",
+                            ]
+                            .into_iter()
+                            .map(|lbl| mk_cell(lbl, 1, 1, Alignment::AlignRight))
+                            .collect(),
+                        },
+                    ],
+                },
+                bodies: vec![TableBody {
+                    body: vec![
+                        Row {
+                            attr: Attr::default(),
+                            cells: (1..=16)
+                                .map(|i| {
+                                    mk_cell(
+                                        &format!("{:.1}", 100.0 + f64::from(i) * 4.5),
+                                        1,
+                                        1,
+                                        Alignment::AlignRight,
+                                    )
+                                })
+                                .collect(),
+                        },
+                        Row {
+                            attr: Attr::default(),
+                            cells: (1..=16)
+                                .map(|i| {
+                                    mk_cell(
+                                        &format!("+{:.1}%", 12.0 + f64::from(i) * 0.6),
+                                        1,
+                                        1,
+                                        Alignment::AlignRight,
+                                    )
+                                })
+                                .collect(),
+                        },
+                    ],
+                    ..TableBody::default()
+                }],
+                foot: TableFoot::default(),
+            })),
+        ],
+    };
+
+    // Run each document with a real system font if present, otherwise synthetic TTF.
+    let cases: [(&str, &Pandoc, &[&str], bool, Option<&str>); 5] = [
+        (
+            "zh_cn_business_report.pdf",
+            &sc_doc,
+            &[
+                "/System/Library/Fonts/Supplemental/Songti.ttc",
+                "/System/Library/Fonts/STHeiti Medium.ttc",
+                "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
+            ],
+            false,
+            Some("body { text-align: justify; }"),
+        ),
+        (
+            "zh_tw_academic_paper.pdf",
+            &tc_doc,
+            &[
+                "/System/Library/Fonts/Supplemental/Songti.ttc",
+                "/System/Library/Fonts/STHeiti Medium.ttc",
+            ],
+            true,
+            Some("body { text-align: justify; }"),
+        ),
+        (
+            "ja_jp_punctuation_pressure.pdf",
+            &ja_doc,
+            &[
+                "/System/Library/Fonts/ヒラギノ明朝 ProN.ttc",
+                "/System/Library/Fonts/Hiragino Sans GB.ttc",
+                "/System/Library/Fonts/STHeiti Medium.ttc",
+            ],
+            false,
+            Some("body { text-align: justify; } p { text-indent: 1em; }"),
+        ),
+        (
+            "ko_kr_technical_brief.pdf",
+            &ko_doc,
+            &[
+                "/System/Library/Fonts/Supplemental/AppleMyungjo.ttf",
+                "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+            ],
+            false,
+            Some("body { text-align: justify; word-break: keep-all; }"),
+        ),
+        (
+            "portrait_wide_merged_table.pdf",
+            &wide_doc,
+            &[
+                "/System/Library/Fonts/Supplemental/Songti.ttc",
+                "/System/Library/Fonts/STHeiti Medium.ttc",
+            ],
+            false,
+            Some("body { text-align: justify; }"),
+        ),
+    ];
+
+    for (filename, document, font_candidates, centered_tc, css) in cases {
+        let mut host = PureHost::default();
+        let mut d = document.clone();
+        let using_real_font = if let Some(bytes) = find_system_font(font_candidates) {
+            host.files.insert("/fonts/cjk_real.ttc".into(), bytes);
+            d.meta.0.insert(
+                "CJKmainfont".into(),
+                MetaValue::MetaString("/fonts/cjk_real.ttc".into()),
+            );
+            true
+        } else {
+            // Collect all text in doc for synthetic fallback on minimal CI hosts.
+            let all_txt = format!("{document:?}");
+            host.files.insert(
+                "/fonts/cjk_synth.ttf".into(),
+                build_synthetic_cjk_ttf(&all_txt, centered_tc),
+            );
+            d.meta.0.insert(
+                "CJKmainfont".into(),
+                MetaValue::MetaString("/fonts/cjk_synth.ttf".into()),
+            );
+            false
+        };
+        let mut ctx = Context::new(Box::new(host)).with_compat(CompatMode::Native);
+        ctx.set_source_date_epoch(Some(1_700_000_000));
+        let opts = EmbeddedPdfOptions {
+            font_size_pt: 10.0,
+            margin_pt: 72.0,
+            css: css.map(str::to_owned),
+            ..EmbeddedPdfOptions::default()
+        };
+        let pdf = write_embedded_pdf(&d, &opts, &mut ctx).unwrap();
+        maybe_dump_pdf(filename, &pdf);
+
+        // Verify valid readable PDF, zero missing-glyph warnings, zero kinsoku violations, zero margin overflow!
+        let missing = ctx
+            .diagnostics()
+            .iter()
+            .filter(|diag| diag.code == "W_PDF_MISSING_GLYPHS")
+            .count();
+        assert_eq!(
+            missing,
+            0,
+            "{filename} (real_font={using_real_font}) had missing glyphs: {:?}",
+            ctx.diagnostics()
+        );
+        let parsed = read_pdf(&pdf, &ReaderOptions::default(), &mut Context::pure()).unwrap();
+        assert!(!parsed.blocks.is_empty(), "{filename} extracted empty");
+
+        let pages = inspect_pdf_pages(&pdf);
+        assert!(!pages.is_empty());
+        assert_no_kinsoku_violations(&pages, filename);
+        for (p_idx, (lines, rects)) in pages.iter().enumerate() {
+            for r in rects {
+                assert!(
+                    r.x >= 70.0 && r.x + r.w <= 542.0,
+                    "{filename} page {} grid rect overflow: {r:?}",
+                    p_idx + 1
+                );
+            }
+            for line in lines {
+                for g in &line.glyphs {
+                    assert!(
+                        g.x >= 60.0 && g.x + g.width_pt <= 550.0,
+                        "{filename} page {} glyph {:?} out of bounds: x={:.2}, w={:.2}",
+                        p_idx + 1,
+                        g.text,
+                        g.x,
+                        g.width_pt
+                    );
+                }
+            }
+        }
+        // PDF/A-2u and PDF/UA-1 compliance (skip FontNotSubset CFF check if macOS Hiragino CFF was loaded)
+        let is_cff_unsubset = ctx
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == "W_PDF_FONT_NOT_SUBSET");
+        if !is_cff_unsubset {
+            let a2u = check_pdf_compliance(&pdf, ComplianceStandard::PdfA2u);
+            assert!(a2u.passed, "{filename} PDF/A-2u failed: {a2u:?}");
+            let ua1 = check_pdf_compliance(&pdf, ComplianceStandard::PdfUa1);
+            assert!(ua1.passed, "{filename} PDF/UA-1 failed: {ua1:?}");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Non-CJK Latin byte-for-byte invariance & 100,000-CJK-char bounded timing
+// ---------------------------------------------------------------------------
+
+#[test]
+fn non_cjk_latin_documents_are_byte_identical_and_100k_cjk_is_bounded() {
+    let make_ctx = || {
+        let mut ctx = Context::new(Box::new(PureHost::default())).with_compat(CompatMode::Native);
+        ctx.set_source_date_epoch(Some(1_700_000_000));
+        ctx
+    };
+
+    let prose = Pandoc {
+        meta: Meta::default(),
+        blocks: vec![
+            Block::header(1, Attr::default(), words("Typographic Baseline")),
+            Block::Para(words(
+                "\u{201C}Typography exists to honor content,\u{201D} wrote Robert Bringhurst in his celebrated guide to the elements of typographic style and proportion across printed pages. Optimal internationalization algorithms prevent extraordinarily loose justification rivers across narrow columns.",
+            )),
+            Block::Para(words(
+                "In olden times when wishing still helped one, there lived a king whose daughters were all beautiful, and the youngest was so extraordinary that the sun itself wondered whenever it shone upon her face.",
+            )),
+        ],
+    };
+    let academic = Pandoc {
+        meta: Meta::default(),
+        blocks: vec![
+            Block::header(1, Attr::default(), words("Academic Methods")),
+            Block::Para(vec![
+                Inline::Str("Consider".into()),
+                Inline::Space,
+                Inline::Math(MathType::InlineMath, "E = mc^2".into()),
+                Inline::Space,
+                Inline::Str("and".into()),
+                Inline::Space,
+                Inline::Code(Box::new((Attr::default(), "cargo test".into()))),
+                Inline::Note(vec![Block::Para(words(
+                    "A standard footnote for verification.",
+                ))]),
+                Inline::Str(".".into()),
+            ]),
+            Block::Para(vec![Inline::Math(
+                MathType::DisplayMath,
+                "\\int_0^1 x^2\\,dx = \\frac{1}{3}".into(),
+            )]),
+            Block::BlockQuote(vec![Block::Para(words(
+                "Quoted prose with em-dash\u{2014}and ellipsis\u{2026}to verify punctuation invariance.",
+            ))]),
+            Block::BulletList(vec![
+                vec![Block::Plain(words(
+                    "First item with hyphenation-ready international terminology.",
+                ))],
+                vec![Block::Plain(words(
+                    "Second item with simple numbers 12345 and ASCII symbols (a, b).",
+                ))],
+            ]),
+        ],
+    };
+    let mut two_col_meta = Meta::default();
+    two_col_meta
+        .0
+        .insert("columns".into(), MetaValue::MetaString("2".into()));
+    let two_col = Pandoc {
+        meta: two_col_meta,
+        blocks: vec![
+            Block::header(1, Attr::default(), words("Quarterly Dispatch")),
+            Block::Para(words(
+                "Multi-column layout verifies that hyphenation, optical margin protrusion, horizontal glyph expansion, and line breaking remain byte-for-byte identical for Latin prose across narrow column measures.",
+            )),
+            Block::Para(words(
+                "Repeated verification guarantees zero silent regressions in existing Latin-script documents whenever CJK typesetting capabilities expand.",
+            )),
+        ],
+    };
+    let mk_latin_cell = |s: &str| Cell {
+        content: vec![Block::Plain(words(s))],
+        ..Cell::default()
+    };
+    let with_table = Pandoc {
+        meta: Meta::default(),
+        blocks: vec![
+            Block::header(1, Attr::default(), words("Financial Summary")),
+            Block::Para(words("Quarterly performance overview in portrait layout.")),
+            Block::Table(Box::new(Table {
+                attr: Attr::default(),
+                caption: Caption::default(),
+                col_specs: vec![
+                    ColSpec {
+                        align: Alignment::AlignLeft,
+                        width: ColWidth::ColWidthDefault,
+                    },
+                    ColSpec {
+                        align: Alignment::AlignRight,
+                        width: ColWidth::ColWidthDefault,
+                    },
+                    ColSpec {
+                        align: Alignment::AlignRight,
+                        width: ColWidth::ColWidthDefault,
+                    },
+                ],
+                head: TableHead {
+                    attr: Attr::default(),
+                    rows: vec![Row {
+                        attr: Attr::default(),
+                        cells: vec![
+                            mk_latin_cell("Metric"),
+                            mk_latin_cell("Q1"),
+                            mk_latin_cell("Q2"),
+                        ],
+                    }],
+                },
+                bodies: vec![TableBody {
+                    body: vec![
+                        Row {
+                            attr: Attr::default(),
+                            cells: vec![
+                                mk_latin_cell("Revenue"),
+                                mk_latin_cell("120.5"),
+                                mk_latin_cell("138.2"),
+                            ],
+                        },
+                        Row {
+                            attr: Attr::default(),
+                            cells: vec![
+                                mk_latin_cell("Margin"),
+                                mk_latin_cell("24.1%"),
+                                mk_latin_cell("26.4%"),
+                            ],
+                        },
+                    ],
+                    ..TableBody::default()
+                }],
+                foot: TableFoot::default(),
+            })),
+        ],
+    };
+
+    let baseline_dir = std::env::var("WEAVON_LATIN_BASELINE_DIR").unwrap_or_default();
+    for (name, doc) in [
+        ("latin_prose", prose),
+        ("latin_academic", academic),
+        ("latin_two_col", two_col),
+        ("latin_table", with_table),
+    ] {
+        let pdf1 =
+            write_embedded_pdf(&doc, &EmbeddedPdfOptions::default(), &mut make_ctx()).unwrap();
+        let pdf2 =
+            write_embedded_pdf(&doc, &EmbeddedPdfOptions::default(), &mut make_ctx()).unwrap();
+        assert_eq!(pdf1, pdf2, "{name} must be byte-deterministic");
+        if !baseline_dir.is_empty() {
+            let base_path = Path::new(&baseline_dir).join(format!("{name}.pdf"));
+            let baseline = std::fs::read(&base_path)
+                .unwrap_or_else(|e| panic!("failed reading {}: {e}", base_path.display()));
+            assert_eq!(
+                pdf1.len(),
+                baseline.len(),
+                "{name} byte length changed: after={} vs baseline={}",
+                pdf1.len(),
+                baseline.len()
+            );
+            assert_eq!(
+                pdf1, baseline,
+                "{name} bytes changed from pre-CJK baseline!"
+            );
+            eprintln!("LATIN BYTE-IDENTICAL: {name} ({} bytes)", pdf1.len());
+        }
+    }
+
+    // 100,000-CJK-character paragraph bounded-time check.
+    let unit =
+        "中文排版系统测试一段非常长的段落用于测量性能边界和线性时间保证，确保没有任何二次方退化。";
+    let mut big = String::with_capacity(100_000 * 3 + 256);
+    while big.chars().count() < 100_000 {
+        big.push_str(unit);
+    }
+    let big_100k: String = big.chars().take(100_000).collect();
+    assert_eq!(big_100k.chars().count(), 100_000);
+
+    let mut meta = Meta::default();
+    meta.0
+        .insert("lang".into(), MetaValue::MetaString("zh-CN".into()));
+    let mut host = PureHost::default();
+    if let Some(bytes) = find_system_font(&["/System/Library/Fonts/STHeiti Medium.ttc"]) {
+        host.files.insert("/fonts/heiti.ttc".into(), bytes);
+        meta.0.insert(
+            "CJKmainfont".into(),
+            MetaValue::MetaString("/fonts/heiti.ttc".into()),
+        );
+    } else {
+        host.files.insert(
+            "/fonts/synth.ttf".into(),
+            build_synthetic_cjk_ttf(unit, false),
+        );
+        meta.0.insert(
+            "CJKmainfont".into(),
+            MetaValue::MetaString("/fonts/synth.ttf".into()),
+        );
+    }
+    let cjk_doc = Pandoc {
+        meta,
+        blocks: vec![Block::Para(vec![Inline::Str(big_100k.into())])],
+    };
+    let mut ctx = Context::new(Box::new(host)).with_compat(CompatMode::Native);
+    ctx.set_source_date_epoch(Some(1_700_000_000));
+    let mut opts = EmbeddedPdfOptions::default();
+    opts.max_pages = 500;
+    let t0 = Instant::now();
+    let pdf = write_embedded_pdf(&cjk_doc, &opts, &mut ctx).unwrap();
+    let elapsed = t0.elapsed();
+    eprintln!(
+        "AFTER 100k CJK: {:.3}s ({} bytes, diags={:?})",
+        elapsed.as_secs_f64(),
+        pdf.len(),
+        ctx.diagnostics()
+            .iter()
+            .map(|d| &d.code)
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        elapsed.as_secs_f64() < 30.0,
+        "100,000-CJK-character paragraph took too long: {:.3}s",
+        elapsed.as_secs_f64()
+    );
+}

@@ -360,7 +360,14 @@ fn measure_cjk_subparagraph_bounds(
                 }
             }
         }
-        return (natural, max_run.max(cur_run));
+        let mut minimum = max_run.max(cur_run);
+        // Keep short CJK labels (<= 3.2 em, e.g. 2–3 character row/column
+        // headers like "华东区") unbroken whenever the table has room, instead
+        // of starving them to a 1-character minimum against spanned prose rows.
+        if natural > 0.0 && natural <= config.base_size * 3.2 {
+            minimum = minimum.max(natural);
+        }
+        return (natural, minimum);
     }
     let lines = super::layout::wrap(pieces, f64::INFINITY, ts);
     let natural = lines.iter().map(|line| line.width).fold(0.0, f64::max);
