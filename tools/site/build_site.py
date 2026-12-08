@@ -2,9 +2,11 @@
 """Build the static Weavon website in `site/` from one source.
 
 Usage:
-    python3 tools/site/build_site.py            write the generated files
-    python3 tools/site/build_site.py --check    exit 1 when a file differs
-    python3 tools/site/build_site.py --png      render site/assets/og-card.png
+    python3 tools/site/build_site.py                  write the generated files
+    python3 tools/site/build_site.py --check          exit 1 when a generated file or repo fact is stale
+    python3 tools/site/build_site.py --check-facts    check repository facts only
+    python3 tools/site/build_site.py --list-facts     list every place that states each fact
+    python3 tools/site/build_site.py --png            render site/assets/og-card.png
 
 The script writes each HTML page, CNAME, data files, crawler files, and SVG
 assets of the site. `styles.css` and the `*.js` files are hand-written. The
@@ -28,6 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import brand  # noqa: E402
+import check_facts  # noqa: E402
 import icons  # noqa: E402
 import site_copy  # noqa: E402
 import site_data as D  # noqa: E402
@@ -2683,9 +2686,20 @@ def render_pngs() -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--check", action="store_true", help="exit 1 when a generated file differs from site/")
+    parser.add_argument("--check", action="store_true", help="exit 1 when a generated file differs or a repo fact is stale")
+    parser.add_argument("--check-facts", action="store_true", help="check all tracked repository files against authoritative fact sources")
+    parser.add_argument("--list-facts", action="store_true", help="list every place that states each fact")
+    parser.add_argument("--fact", help="filter --list-facts output to one fact name")
+    parser.add_argument("--root", type=Path, default=ROOT, help="repository root for --check-facts or --list-facts")
     parser.add_argument("--png", action="store_true", help="render site/assets/og-card.png with headless Chrome")
     args = parser.parse_args()
+    if args.list_facts or args.check_facts:
+        cli_args = ["--root", str(args.root)]
+        if args.list_facts:
+            cli_args.append("--list")
+        if args.fact:
+            cli_args += ["--fact", args.fact]
+        return check_facts.main(cli_args)
     stale = []
     targets = [(SITE, relative, content) for relative, content in outputs().items()]
     targets += [(ASSETS, relative, content) for relative, content in repo_outputs().items()]
@@ -2702,6 +2716,10 @@ def main() -> int:
     if stale:
         print("These files differ from the generator. Run tools/site/build_site.py:", *stale, sep="\n  ")
         return 1
+    if args.check:
+        rc = check_facts.main(["--root", str(args.root)])
+        if rc != 0:
+            return rc
     if args.png:
         render_pngs()
     return 0
