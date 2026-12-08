@@ -65,6 +65,17 @@ impl<'a> Render<'a> {
         for row in rows {
             rendered.push(self.row(row, &mut widths, depth + 1)?);
         }
+        if rendered.is_empty() {
+            let body = block_attr(&table.attr).above(layout::literal("|--|"));
+            if table.caption.long.is_empty() {
+                return Ok(body);
+            }
+            return Ok(body.above_blank(layout::hang(
+                2,
+                layout::literal("^ "),
+                layout::chomp(self.blocks(&table.caption.long, depth + 1)?),
+            )));
+        }
         let separator = head > 0 || aligns.iter().any(|align| *align != Alignment::AlignDefault);
         let min_row = widths.iter().fold(2usize, |total, &width| {
             total.saturating_add(width.saturating_add(3))
@@ -74,21 +85,34 @@ impl<'a> Render<'a> {
             return Err(crate::BoxError::from(size_error()));
         }
         let pipe = |row: &[String]| {
-            let mut out = String::from("|");
-            for (index, (width, alignment)) in widths.iter().zip(&aligns).enumerate() {
-                let value = row.get(index).map_or("", String::as_str);
-                let pad = width.saturating_sub(layout::literal(value).offset());
-                let left = match alignment {
-                    Alignment::AlignRight => pad,
-                    Alignment::AlignCenter => pad / 2,
-                    _ => 0,
-                };
-                out.push_str(&" ".repeat(left + 1));
-                out.push_str(value);
-                out.push_str(&" ".repeat(pad - left + 1));
-                out.push('|');
+            let cell_lines: Vec<Vec<&str>> = (0..widths.len())
+                .map(|index| {
+                    row.get(index)
+                        .map_or("", String::as_str)
+                        .split('\n')
+                        .collect()
+                })
+                .collect();
+            let height = cell_lines.iter().map(Vec::len).max().unwrap_or(1).max(1);
+            let mut sub_rows = Vec::with_capacity(height);
+            for line_index in 0..height {
+                let mut out = String::from("|");
+                for (index, (width, alignment)) in widths.iter().zip(&aligns).enumerate() {
+                    let value = cell_lines[index].get(line_index).copied().unwrap_or("");
+                    let pad = width.saturating_sub(layout::literal(value).offset());
+                    let left = match alignment {
+                        Alignment::AlignRight => pad,
+                        Alignment::AlignCenter => pad / 2,
+                        _ => 0,
+                    };
+                    out.push_str(&" ".repeat(left + 1));
+                    out.push_str(value);
+                    out.push_str(&" ".repeat(pad - left + 1));
+                    out.push('|');
+                }
+                sub_rows.push(layout::literal(out));
             }
-            layout::literal(out)
+            layout::vcat(sub_rows)
         };
         let mut lines = Vec::new();
         for index in 0..=rendered.len() {
@@ -176,7 +200,7 @@ impl<'a> Render<'a> {
             };
             *width = (*width).max(doc.offset());
             let text = doc.render_limited(self.budget).ok_or_else(size_error)?;
-            rendered.push(text.replace('\n', " "));
+            rendered.push(text);
         }
         Ok(rendered)
     }

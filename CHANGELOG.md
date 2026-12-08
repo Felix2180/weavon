@@ -12,28 +12,41 @@ This file records each notable change to Weavon. The version numbers follow
 - Package self-contained third-party `NOTICE.md` files in all split and ported
   crates.
 
-### Pandoc 3.14 compatibility
+### <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> compatibility
 
-- Match Pandoc 3.14 in TeX math scripts and symbols. Unbraced superscripts
+- Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in TeX math scripts and symbols. Unbraced superscripts
   and subscripts now consume one token (`x^23` sets `2` as the exponent), and
   `upgreek` letters, `\fint`, and amsmath spacing aliases such as `\thinspace`,
   `\medspace`, `\thickspace`, `\negthinspace`, `\negmedspace`, and
   `\negthickspace` now convert in MathML, OMML, and HTML (`#29`, `#36`).
-- Match Pandoc 3.14 in the HTML and LaTeX writers. The HTML writer now adds the
+- Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the HTML and LaTeX writers. The HTML writer now adds the
   `U+FE0E` text presentation selector after `↔` (`#35`), and the LaTeX writer
   separates a literal hyphen from a following dash so `\---` writes `-\/--`
   (`#31`).
-- Match Pandoc 3.14 in the Markdown reader. Raw TeX commands validate Beamer
+- Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the Markdown reader. Raw TeX commands validate Beamer
   overlay syntax before consuming `<...>` (`#30`), unindented code fences after
   a nested list item stay in the outer item when not preceded by a blank line
   (`#32`), smart quotes track the innermost open quote type and accept quotes
   after `|| ` (`#33`, `#34`), and a lone trailing backslash line after a list
   item emits `LineBreak` without an extra `SoftBreak` (`#41`).
-- Match Pandoc 3.14 syntax highlighting in `bash`, `sh`, `haskell`, and `lua`.
+- Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> syntax highlighting in `bash`, `sh`, `haskell`, and `lua`.
   Shell bracket expressions handle hyphens and option names keep punctuation
   such as colons (`#37`, `#38`), Haskell matches known function names ahead of
   type signatures (`#39`), and Lua highlights bare library methods after `:`
   (`#40`).
+- Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in Lua filter error handling, tracebacks, metadata cycles,
+  and system calls (`#60`). `pandoc` module errors raise `PandocError` userdata,
+  C closures preserve caller frames across tail calls and nested `walk` calls,
+  `pandoc.system.command` and `with_temporary_directory` OS failures exit with
+  code 1 outside `pcall`, POSIX symlink and NUL-byte errors match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->,
+  environment-less `xdg` and temporary directory helpers resolve user defaults,
+  pre-1970 file timestamps preserve negative Unix seconds, cyclic metadata
+  tables report stack overflow errors, and deep changed-object chains surface
+  inner errors.
+- Share copy-on-write AST subtrees across Lua filter walks, account shared Rust
+  AST memory against `RuntimeLimits::max_memory`, and interrupt long Lua and
+  LPeg C loops (`string.*`, `table.*`, `lpeg`, and `re`) on deadlines,
+  cancellation tokens, and instruction limits (`#60`).
 
 ### Embedded PDF
 
@@ -42,42 +55,51 @@ This file records each notable change to Weavon. The version numbers follow
   of Windows, macOS and Linux, chooses the face of the document's language
   from a CJK collection such as Noto Sans CJK, and keeps an installed font
   pack first. `--sandbox` and `WEAVON_NO_SYSTEM_FONTS=1` disable the search.
-- Match Simplified and Traditional Chinese separately, choose the Regular
-  weight in a collection that also holds lighter or heavier faces, and prefer
-  a subsettable TrueType system font over a CFF collection that embeds whole.
-  Font names are normalized to NFC, so decomposed macOS names match.
+- Match Simplified and Traditional Chinese separately, and choose the Regular
+  weight in a collection that also holds lighter or heavier faces. Font names
+  are normalized to NFC, so decomposed macOS names match.
+- Embed fonts with CFF outlines as subsets: OpenType CFF, CID-keyed CFF (such
+  as Noto Sans CJK and Hiragino), CFF2 variable fonts at their default
+  instance, and faces of `.otc` collections. A short Chinese, Japanese or
+  Korean document with Noto Sans CJK or Hiragino gives a PDF of 16 to 22 KB
+  instead of 5 to 18 MB. A CID-keyed font with a charset that gives two
+  glyphs one CID now also loads.
+- A CFF font that the subsetter refuses no longer goes into the PDF. The
+  warning `W_PDF_FONT_DAMAGED` names the font and the cause, and the text
+  uses the next font. Only a valid font that is too large for the CFF format
+  embeds whole, with `W_PDF_FONT_NOT_SUBSET`.
 
 ## [0.3.0] - 2026-12-07
 
-This release moves compatibility mode to Pandoc 3.14, adds major embedded PDF,
+This release moves compatibility mode to <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->, adds major embedded PDF,
 PDF reading, document workflow, and legacy filter features, hardens
 multilingual, CLI, and security behavior, lowers the minimum Rust version to
-1.88, and finishes with faster conversions and a smaller single binary.
+<!-- fact:msrv -->1.88<!-- /fact -->, and finishes with faster conversions and a smaller single binary.
 Measured results are in [the benchmark tables](docs/BENCHMARKS.md#weavon-v030).
 
-### Pandoc 3.14 compatibility
+### <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> compatibility
 
-- Target Pandoc 3.14 in compatibility mode. `pandoc --version` prints
-  `pandoc 3.14`, and `PANDOC_VERSION` is 3.14. `--compat=pandoc-3.13` stays
-  as an alias of `--compat=pandoc-3.14`, so v0.2.0 scripts keep working.
-- Match 66,073 of 66,119 non-skipped baseline units of Pandoc 3.14
-  (99.93%). Of these, 65,958 units are byte-identical. The other 46 units
+- Target <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in compatibility mode. `pandoc --version` prints
+  `pandoc <!-- fact:pandoc_version_num -->3.14<!-- /fact -->`, and `PANDOC_VERSION` is <!-- fact:pandoc_version_num -->3.14<!-- /fact -->. `--compat=pandoc-3.13` stays
+  as an alias of `--compat=pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact -->`, so <!-- facts:history-start -->v0.2.0<!-- facts:history-end --> scripts keep working.
+- Match <!-- fact:conformance_of -->66,073 of 66,119<!-- /fact --> non-skipped baseline units of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->
+  (<!-- fact:conformance_pct -->99.93%<!-- /fact -->). Of these, <!-- fact:conformance_byte_identical -->65,958<!-- /fact --> units are byte-identical. The other <!-- fact:conformance_deliberate -->46<!-- /fact --> units
   differ on purpose, and the conformance harness shows 0 regressions.
 - Support the `PANDOC_DATA_DIRS` lookup order for templates, filters,
   defaults, metadata, reference documents, and CSL styles.
-- Follow the Pandoc 3.14 changes in readers, writers, and highlighting. Some
+- Follow the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> changes in readers, writers, and highlighting. Some
   examples are deferred LaTeX footnotes in tables and captions, CommonMark
   math comments, XLSX number formats and rich text, PPTX groups and SmartArt,
   and CSV syntax highlighting.
 - Support the TeX math commands `\less`, `\greater`, and `\tag*{...}` (matching
-  Pandoc 3.14 in MathML, OMML, and HTML, and rendering unparenthesized equation
+  <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in MathML, OMML, and HTML, and rendering unparenthesized equation
   numbers in `--docx-live-fields` labeled `#eq:` blocks). The embedded PDF engine
   draws `\cdot` with a fallback glyph when the font has none.
-- Match Pandoc 3.14 across chained Markdown abbreviations (`vs. Mr. Jones`),
+- Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> across chained Markdown abbreviations (`vs. Mr. Jones`),
   smart quotes after abbreviations (`C.E.O.'s`), trailing two-space hard line
   breaks in tight list items, all 39 DocBook raw HTML block tags, pipe table
   math/HTML preservation, and nested strikeout/subscript runs.
-- Match Pandoc 3.14 in RST nested emphasis (`*a **b** c*`), standalone LaTeX
+- Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in RST nested emphasis (`*a **b** c*`), standalone LaTeX
   `babel` `provide=*` across all 41 Babel-provided languages (including `ja`,
   `zh`, `ko`, `ar`, `he`, `ru`, and `uk`), Haskell and JavaScript/TypeScript
   syntax highlighting classes, Japanese DOCX `<w:t>` run splitting, AsciiDoc
@@ -208,8 +230,8 @@ Measured results are in [the benchmark tables](docs/BENCHMARKS.md#weavon-v030).
 - Publish the workspace crates on crates.io, so `cargo install weavon-cli`
   works. Source installs skip Zopfli compression unless `WEAVON_ZOPFLI=1` is
   set, so they build fast.
-- Lower the minimum supported Rust version (MSRV) from 1.99 to 1.88 across
-  all 61 workspace crates, WebAssembly, and Python and Node.js native
+- Lower the minimum supported Rust version (MSRV) from 1.99 to <!-- fact:msrv -->1.88<!-- /fact --> across
+  all <!-- fact:crates -->61<!-- /fact --> workspace crates, WebAssembly, and Python and Node.js native
   bindings.
 
 ### Command line
@@ -259,8 +281,8 @@ Measured results are in [the benchmark tables](docs/BENCHMARKS.md#weavon-v030).
   readers and writers, the Pandoc JSON codec, the syntax highlighter, and
   the DOCX reader. JSON input that is already canonical passes through with
   one validation pass.
-- Reduce the stripped macOS ARM64 `dist` binary from 9,256,784 bytes
-  (9.26 MB) in v0.2.0 to 8,995,752 bytes (9.00 MB), a 2.8% drop even after
+- Reduce the shipped macOS ARM64 `dist` binary from <!-- facts:history-start -->9,256,784 bytes
+  (9.26 MB) in v0.2.0<!-- facts:history-end --> to <!-- fact:binary_size_bytes -->8,979,200 bytes<!-- /fact --> (<!-- fact:binary_size_mb -->8.98 MB<!-- /fact -->), a <!-- fact:binary_delta_pct -->3.0%<!-- /fact --> drop even after
   adding embedded PDF syntax highlighting, SVG text hardening, and WebAssembly
   log support.
 - Split hot code and cold code into 10 internal crates, so that the hot code

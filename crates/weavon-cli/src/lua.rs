@@ -142,6 +142,28 @@ fn environment(
     environment
 }
 
+/// Default wall-clock limit applied to each Lua script invocation in native
+/// `--sandbox` mode when the caller did not set an outer deadline.
+#[cfg(feature = "lua")]
+const SANDBOX_LUA_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+#[cfg(feature = "lua")]
+fn with_sandbox_deadline<T>(
+    sandboxed: bool,
+    context: &mut Context,
+    body: impl FnOnce(&mut Context) -> T,
+) -> T {
+    let applied = sandboxed && context.deadline().is_none();
+    if applied {
+        context.set_deadline(Some(std::time::Instant::now() + SANDBOX_LUA_TIMEOUT));
+    }
+    let result = body(context);
+    if applied {
+        context.set_deadline(None);
+    }
+    result
+}
+
 /// Runs the Lua filter `path` on the document. `format` is the output
 /// format without extensions, the value of `FORMAT`.
 #[cfg(feature = "lua")]
@@ -158,8 +180,11 @@ pub fn run(
     crate::filter::report_progress(context, LogMessage::RunningFilter(label.as_str().into()));
     let started = std::time::Instant::now();
     let environment = environment(format, settings, data_dir, options, context);
+    let sandboxed = environment.mode == weavon_lua::Mode::Sandboxed;
     let _api = crate::filter::scope_lua_api_version(settings.native.effective_filter_api());
-    weavon_lua::apply_filter_files(doc, &[label.as_str()], &environment, context)?;
+    with_sandbox_deadline(sandboxed, context, |context| {
+        weavon_lua::apply_filter_files(doc, &[label.as_str()], &environment, context)
+    })?;
     let milliseconds = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     crate::filter::report_progress(
         context,
@@ -203,6 +228,7 @@ fn max_script_bytes(context: &Context) -> usize {
 pub struct CustomScript {
     script: Box<weavon_lua::CustomScript>,
     filter_api: crate::native::FilterApiVersion,
+    sandboxed: bool,
 }
 
 /// The kind of a custom reader or writer script.
@@ -226,11 +252,16 @@ pub fn load_custom(
         source: &source,
     };
     let environment = environment("", settings, data_dir, options, context);
+    let sandboxed = environment.mode == weavon_lua::Mode::Sandboxed;
     let filter_api = settings.native.effective_filter_api();
     let _api = crate::filter::scope_lua_api_version(filter_api);
-    weavon_lua::CustomScript::load(&script, environment, context).map(|script| CustomScript {
+    with_sandbox_deadline(sandboxed, context, |context| {
+        weavon_lua::CustomScript::load(&script, environment, context)
+    })
+    .map(|script| CustomScript {
         script: Box::new(script),
         filter_api,
+        sandboxed,
     })
 }
 
@@ -258,10 +289,13 @@ impl CustomScript {
     /// The text of the global `Template`, or `None` without it.
     pub fn template(&mut self, context: &mut Context) -> Result<Option<String>> {
         let _api = crate::filter::scope_lua_api_version(self.filter_api);
-        Ok(self
-            .script
-            .template(context)?
-            .map(weavon::ast::Text::into_string))
+        let sandboxed = self.sandboxed;
+        with_sandbox_deadline(sandboxed, context, |context| {
+            Ok(self
+                .script
+                .template(context)?
+                .map(weavon::ast::Text::into_string))
+        })
     }
 
     /// Reads text sources with `Reader`.
@@ -273,7 +307,10 @@ impl CustomScript {
         context: &mut Context,
     ) -> Result<Pandoc> {
         let _api = crate::filter::scope_lua_api_version(self.filter_api);
-        self.script.read_text(sources, options, extensions, context)
+        let sandboxed = self.sandboxed;
+        with_sandbox_deadline(sandboxed, context, |context| {
+            self.script.read_text(sources, options, extensions, context)
+        })
     }
 
     /// Reads the bytes of one input with `ByteStringReader`.
@@ -285,7 +322,10 @@ impl CustomScript {
         context: &mut Context,
     ) -> Result<Pandoc> {
         let _api = crate::filter::scope_lua_api_version(self.filter_api);
-        self.script.read_binary(bytes, options, extensions, context)
+        let sandboxed = self.sandboxed;
+        with_sandbox_deadline(sandboxed, context, |context| {
+            self.script.read_binary(bytes, options, extensions, context)
+        })
     }
 
     /// Writes the document with `Writer` or `ByteStringWriter`.
@@ -298,7 +338,10 @@ impl CustomScript {
         context: &mut Context,
     ) -> Result<Output> {
         let _api = crate::filter::scope_lua_api_version(self.filter_api);
-        self.script.write(kind, doc, options, extensions, context)
+        let sandboxed = self.sandboxed;
+        with_sandbox_deadline(sandboxed, context, |context| {
+            self.script.write(kind, doc, options, extensions, context)
+        })
     }
 }
 
@@ -491,7 +534,7 @@ mod tests {
         );
     }
 
-    /// Pandoc 3.14 for `--request-header` with `A:1 B:2 A:3 user-agent:x`:
+    /// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> for `--request-header` with `A:1 B:2 A:3 user-agent:x`:
     /// `A=1;B=2;user-agent=x;User-Agent=pandoc/3.14`.
     #[test]
     fn the_first_value_of_each_exact_name_stays() {

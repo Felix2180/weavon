@@ -455,7 +455,7 @@ pub fn apply(settings: &mut Settings, action: &Action, env: &mut dyn Environment
         Opt::TabStop => s.tab_stop = positive(opt, arg)?,
         Opt::PdfEngine => {
             // Native mode also accepts the built-in engine. Compat mode
-            // gives the error of Pandoc 3.14 for it.
+            // gives the error of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> for it.
             let embedded = s.native.mode.is_native() && arg == weavon_pdf::EMBEDDED_ENGINE;
             if !embedded {
                 weavon_pdf::validate_pdf_engine(arg).map_err(|err| {

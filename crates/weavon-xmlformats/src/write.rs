@@ -358,9 +358,7 @@ impl Write<'_> {
                 {
                     return self.math(MathType::DisplayMath, value);
                 }
-                if matches!(block, Block::Plain(_))
-                    && (self.fb() || self.dialect.docbook() && self.raw_table)
-                {
+                if matches!(block, Block::Plain(_)) && (self.fb() || self.dialect.docbook()) {
                     self.inlines(inlines)?
                 } else {
                     self.paragraph(inlines)?
@@ -396,7 +394,7 @@ impl Write<'_> {
                     return Ok(container(
                         kind,
                         &self.id(&a.id),
-                        vcat([title, self.blocks(rest, level + 1)?]),
+                        vcat([title, self.docbook_child_blocks(rest, level + 1)?]),
                     ));
                 }
                 if (docbook || self.dialect == Dialect::Tei)
@@ -405,11 +403,13 @@ impl Write<'_> {
                 {
                     return self.paragraph_with_id(inlines, &a.id);
                 }
-                if docbook && !a.id.is_empty() {
-                    vcat([
-                        empty_tag("anchor", &self.id(&a.id)),
-                        self.blocks(children, level)?,
-                    ])
+                if docbook {
+                    let anchor = if a.id.is_empty() {
+                        Doc::default()
+                    } else {
+                        empty_tag("anchor", &self.id(&a.id))
+                    };
+                    vcat([anchor, self.docbook_child_blocks(children, level)?])
                 } else if jats && a.id == "refs" {
                     self.jats_references(children, level)?
                 } else if jats && (!a.id.is_empty() || a.get("lang").is_some()) {
@@ -430,6 +430,8 @@ impl Write<'_> {
                 };
                 let contents = if self.dialect == Dialect::ArticleAuthoring {
                     self.wrapper_paragraphs(blocks, level)?
+                } else if docbook {
+                    self.docbook_child_blocks(blocks, level)?
                 } else {
                     self.blocks(blocks, level)?
                 };
@@ -454,10 +456,22 @@ impl Write<'_> {
                 "milestone",
                 " unit=\"undefined\" type=\"separator\" rend=\"line\"",
             ),
+            Block::LineBlock(lines) if self.fb() => {
+                let mut verses = Vec::with_capacity(lines.len());
+                for line in lines {
+                    verses.push(compact_tag("v", "", self.inlines(line)?));
+                }
+                compact_tag("poem", "", compact_tag("stanza", "", hcat(verses)))
+            }
             Block::LineBlock(lines) => {
                 let mut joined = Vec::new();
                 for (index, line) in lines.iter().enumerate() {
-                    if index > 0 {
+                    if index > 0
+                        && (self.dialect == Dialect::Tei
+                            || !matches!(joined.last(), Some(Inline::LineBreak))
+                                && !(self.dialect.jats()
+                                    && matches!(line.first(), Some(Inline::LineBreak))))
+                    {
                         joined.push(Inline::LineBreak);
                     }
                     joined.extend_from_slice(line);
@@ -523,7 +537,17 @@ impl Write<'_> {
         }
         let tag = match self.dialect {
             Dialect::Fb2 => {
-                let title = compact_tag("p", "", self.inlines(title)?);
+                let mut parts: Vec<&[Inline]> = title
+                    .split(|item| matches!(item, Inline::LineBreak))
+                    .collect();
+                if parts.len() > 1 && parts.last().is_some_and(|part| part.is_empty()) {
+                    parts.pop();
+                }
+                let mut paras = Vec::with_capacity(parts.len());
+                for part in parts {
+                    paras.push(compact_tag("p", "", self.inlines(part)?));
+                }
+                let title = hcat(paras);
                 let body = self.blocks(children, nesting + 1)?;
                 return Ok(tagged("section", &attrs, tagged("title", "", title) + body));
             }
@@ -736,7 +760,11 @@ impl Write<'_> {
             } else {
                 "•".into()
             };
-            let mut content = self.blocks(blocks, level)?;
+            let mut content = if db {
+                self.docbook_child_blocks(blocks, level)?
+            } else {
+                self.blocks(blocks, level)?
+            };
             if jats
                 && (a.start != 1
                     || !matches!(
@@ -754,6 +782,19 @@ impl Write<'_> {
             result.push(container(item_tag, &item_attr, content));
         }
         Ok(container(tag, &attributes, vcat(result)))
+    }
+
+    /// Renders the direct children of a DocBook list item, definition or
+    /// `Div`. Pandoc writes a `Plain` child there as a `<para>`.
+    fn docbook_child_blocks(&mut self, blocks: &[Block], level: usize) -> Result<Doc> {
+        let mut item_docs = Vec::with_capacity(blocks.len());
+        for block in blocks {
+            item_docs.push(match block {
+                Block::Plain(lines) => self.paragraph(lines)?,
+                other => self.block(other, level)?,
+            });
+        }
+        Ok(vcat(item_docs))
     }
 
     fn definitions(
@@ -787,6 +828,8 @@ impl Write<'_> {
                     Ok(hcat(items))
                 } else if self.dialect.jats() {
                     self.wrapper_paragraphs(blocks, level)
+                } else if self.dialect.docbook() {
+                    (self.docbook_child_blocks(blocks, level)).map_err(Into::into)
                 } else {
                     (self.blocks(blocks, level)).map_err(Into::into)
                 };

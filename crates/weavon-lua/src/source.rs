@@ -129,10 +129,14 @@ pub(crate) fn call(call: &Call) -> Peek<Value> {
         "name" => source.name,
         "text" => source.text,
         _ if call.name == "get" => return Ok(Value::Nil),
-        _ => return Err(PeekError::throw("Cannot set unknown property.".into())),
+        _ => {
+            return Err(PeekError::string_error(
+                "Cannot set unknown property.".into(),
+            ));
+        }
     };
     if call.name == "set" {
-        return Err(PeekError::throw(format!(
+        return Err(PeekError::string_error(format!(
             "'{}' is a read-only property.",
             name
         )));

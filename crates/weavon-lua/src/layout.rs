@@ -31,6 +31,7 @@ pub(crate) struct LuaDoc {
     doc: Doc,
     live: LiveBytes,
     bytes: usize,
+    _alloc: Option<crate::tree::AstAlloc>,
 }
 
 impl Drop for LuaDoc {
@@ -55,16 +56,85 @@ fn size_error() -> PeekError {
     PeekError::throw("layout document exceeded size limit".into())
 }
 
-pub(crate) fn userdata(lua: &Lua, doc: Doc) -> Peek<Value> {
-    let live = match lua.app_data_ref::<LiveBytes>() {
+fn validate_doc_arg(value: &Value) -> Peek<()> {
+    if let Value::UserData(ud) = value
+        && ud.is::<LuaDoc>()
+    {
+        Ok(())
+    } else if matches!(
+        value,
+        Value::String(_) | Value::Integer(_) | Value::Number(_)
+    ) {
+        Ok(())
+    } else {
+        Err(mismatch("Doc", value))
+    }
+}
+
+fn doc_heap_bytes(doc: &Doc) -> usize {
+    let est = doc.estimated_size();
+    est.saturating_add(est / 2)
+}
+
+fn peek_doc_bytes(value: &Value) -> usize {
+    if let Value::UserData(ud) = value
+        && let Ok(doc) = ud.borrow::<LuaDoc>()
+    {
+        return doc.bytes;
+    }
+    if let Value::String(s) = value {
+        return s.as_bytes().len().saturating_mul(2).saturating_add(64);
+    }
+    64
+}
+
+fn live_bytes(lua: &Lua) -> LiveBytes {
+    match lua.app_data_ref::<LiveBytes>() {
         Some(live) => live.clone(),
         None => {
             let live = LiveBytes::default();
             lua.set_app_data(live.clone());
             live
         }
+    }
+}
+
+fn check_doc_budget(lua: &Lua, extra: usize) -> Peek<()> {
+    crate::runtime::charge_host_work(lua, (extra / 4).max(1) as u64)?;
+    let live = live_bytes(lua);
+    if extra > live.limit {
+        return Err(size_error());
+    }
+    let total = || live.used.get().saturating_add(extra);
+    if total() > live.limit {
+        lua.gc_collect()?;
+        lua.gc_collect()?;
+    }
+    if total() > live.limit {
+        return Err(size_error());
+    }
+    crate::tree::check_can_alloc_lua(lua, extra).map_err(|err| match err {
+        mlua::Error::MemoryError(msg) => PeekError::string_error(msg),
+        other => other.into(),
+    })
+}
+
+fn render_limit(lua: &Lua) -> usize {
+    let live_limit = live_bytes(lua).limit;
+    let Some(mut rem) = crate::tree::remaining_memory(lua) else {
+        return live_limit;
     };
-    let bytes = doc.estimated_size();
+    if rem < (1 << 20) {
+        let _ = lua.gc_collect();
+        let _ = lua.gc_collect();
+        rem = crate::tree::remaining_memory(lua).unwrap_or(live_limit);
+    }
+    live_limit.min(rem)
+}
+
+pub(crate) fn userdata(lua: &Lua, doc: Doc) -> Peek<Value> {
+    let live = live_bytes(lua);
+    let bytes = doc_heap_bytes(&doc);
     if bytes > live.limit {
         return Err(size_error());
     }
@@ -78,11 +148,16 @@ pub(crate) fn userdata(lua: &Lua, doc: Doc) -> Peek<Value> {
     if total > live.limit {
         return Err(size_error());
     }
+    let alloc = crate::tree::alloc_lua(lua, bytes).map_err(|err| match err {
+        mlua::Error::MemoryError(msg) => PeekError::string_error(msg),
+        other => other.into(),
+    })?;
     live.used.set(total);
     Ok(Value::UserData(lua.create_userdata(LuaDoc {
         doc,
         live,
         bytes,
+        _alloc: alloc,
     })?))
 }
 
@@ -169,12 +244,14 @@ fn render(call: &Call, value: &Value) -> Peek<Value> {
             }
         })?
         .unwrap_or(false);
+    let limit = render_limit(call.cx.lua);
     let text = if ansi {
-        doc.render_ansi_limited(width, LIMIT)
+        doc.render_ansi_limited(width, limit)
     } else {
-        doc.render_limited_width(width, LIMIT)
+        doc.render_limited_width(width, limit)
     }
     .ok_or_else(size_error)?;
+    crate::runtime::charge_host_work(call.cx.lua, (text.len() as u64).saturating_mul(4).max(1))?;
     Ok(push::text(call.cx.lua, &text)?)
 }
 
@@ -190,11 +267,33 @@ fn equal(a: &Value, b: &Value) -> bool {
 
 fn concat(call: &Call) -> Peek<Doc> {
     let cx = call.cx;
+    // Estimate total bytes BEFORE cloning any Doc so doubling loops cannot spike
+    // past the combined Lua + host memory limit.
+    let est_bytes = Cell::new(0usize);
+    let est_count = Cell::new(0usize);
+    let sep_arg = call.argument(1);
+    let sep_est = if crate::peek::is_none_or_nil(&sep_arg) {
+        0
+    } else {
+        peek_doc_bytes(&sep_arg)
+    };
+    call.required(0, "docs", |v| {
+        cx.list(v, |item| {
+            let next = est_bytes.get().saturating_add(peek_doc_bytes(item));
+            est_bytes.set(next);
+            est_count.set(est_count.get().saturating_add(1));
+            Ok(())
+        })
+    })?;
+    let sep_total = est_count.get().saturating_sub(1).saturating_mul(sep_est);
+    let planned = est_bytes.get().saturating_add(sep_total);
+    check_doc_budget(cx.lua, planned)?;
+
     let bytes = Cell::new(0usize);
     let docs = call.required(0, "docs", |v| {
         cx.list(v, |v| {
             let doc = read(cx, v)?;
-            let total = bytes.get().saturating_add(doc.estimated_size());
+            let total = bytes.get().saturating_add(doc_heap_bytes(&doc));
             if total > LIMIT {
                 return Err(size_error());
             }
@@ -208,10 +307,12 @@ fn concat(call: &Call) -> Peek<Doc> {
     let separators = docs
         .len()
         .saturating_sub(1)
-        .saturating_mul(sep.estimated_size());
-    if bytes.get().saturating_add(separators) > LIMIT {
+        .saturating_mul(doc_heap_bytes(&sep));
+    let final_bytes = bytes.get().saturating_add(separators);
+    if final_bytes > LIMIT {
         return Err(size_error());
     }
+    check_doc_budget(cx.lua, final_bytes)?;
     Ok(layout::hcat(docs.into_iter().enumerate().flat_map(
         |(index, doc)| {
             [(index > 0).then(|| sep.clone()), Some(doc)]
@@ -226,16 +327,33 @@ pub(crate) fn call(call: &Call) -> Peek<Value> {
     let text = |index, name| call.text(index, name);
     let doc = match call.name {
         "get" => return Ok(Value::Nil),
-        "set" => return Err(PeekError::throw("Cannot set unknown property.".into())),
+        "set" => {
+            return Err(PeekError::string_error(
+                "Cannot set unknown property.".into(),
+            ));
+        }
         "__eq" => return Ok(Value::Boolean(equal(&call.argument(0), &call.argument(1)))),
-        "literal" => layout::literal(text(0, "text")?),
-        "after_break" => layout::after_break(&text(0, "text")?),
+        "literal" => {
+            let s = text(0, "text")?;
+            check_doc_budget(cx.lua, s.len().saturating_mul(2).saturating_add(64))?;
+            layout::literal(s)
+        }
+        "after_break" => {
+            let s = text(0, "text")?;
+            check_doc_budget(cx.lua, s.len().saturating_mul(2).saturating_add(64))?;
+            layout::after_break(&s)
+        }
         "blanklines" => layout::blanklines(magnitude(call, 0, "n")?),
         "concat" => concat(call)?,
         "render" => return render(call, &call.argument(0)),
         "real_length" => return Ok(Value::Integer(layout::real_length(&text(0, "str")?) as i64)),
         op @ ("__concat" | "__add" | "__div" | "__idiv") => {
             let operands = Call { name: "", ..*call };
+            operands.required(0, "a", validate_doc_arg)?;
+            operands.required(1, "b", validate_doc_arg)?;
+            let extra =
+                peek_doc_bytes(&call.argument(0)).saturating_add(peek_doc_bytes(&call.argument(1)));
+            check_doc_budget(cx.lua, extra)?;
             let a = operands.required(0, "a", |v| read(cx, v))?;
             let b = operands.required(1, "b", |v| read(cx, v))?;
             match op {
@@ -252,8 +370,117 @@ pub(crate) fn call(call: &Call) -> Peek<Value> {
                 _ => "doc",
             };
             if name == "vfill" {
-                return userdata(cx.lua, layout::vfill(&text(0, parameter)?));
+                let s = text(0, parameter)?;
+                check_doc_budget(cx.lua, s.len().saturating_mul(2).saturating_add(64))?;
+                return userdata(cx.lua, layout::vfill(&s));
             }
+            let arg0 = call.argument(0);
+            // Borrow LuaDoc in place for read-only and block-rendering operations
+            // so we never deep-clone just to inspect or render.
+            if matches!(
+                name,
+                "cblock"
+                    | "lblock"
+                    | "rblock"
+                    | "height"
+                    | "is_empty"
+                    | "min_offset"
+                    | "offset"
+                    | "tostring"
+                    | "update_column"
+            ) {
+                let borrow = if let Value::UserData(ref value) = arg0 {
+                    value.borrow::<LuaDoc>().ok()
+                } else {
+                    None
+                };
+                let owned;
+                let doc = if let Some(ref doc) = borrow {
+                    &doc.doc
+                } else {
+                    owned = call.required(0, parameter, |v| read(cx, v))?;
+                    &owned
+                };
+                match name {
+                    "cblock" | "lblock" | "rblock" => {
+                        let width = magnitude(call, 1, "width")?;
+                        let limit = render_limit(cx.lua);
+                        let built = match name {
+                            "cblock" => layout::cblock_limited(width, doc, limit),
+                            "lblock" => layout::lblock_limited(width, doc, limit),
+                            _ => layout::rblock_limited(width, doc, limit),
+                        }
+                        .ok_or_else(size_error)?;
+                        crate::runtime::charge_host_work(
+                            cx.lua,
+                            (built.estimated_size() as u64).max(1),
+                        )?;
+                        return userdata(cx.lua, built);
+                    }
+                    "height" => {
+                        let limit = render_limit(cx.lua);
+                        let text = doc.render_limited(limit).ok_or_else(size_error)?;
+                        crate::runtime::charge_host_work(
+                            cx.lua,
+                            (text.len() as u64).saturating_mul(4).max(1),
+                        )?;
+                        return Ok(Value::Integer(
+                            text.bytes().filter(|&b| b == b'\n').count() as i64 + 1,
+                        ));
+                    }
+                    "is_empty" => return Ok(Value::Boolean(doc.is_empty())),
+                    "min_offset" => return Ok(Value::Integer(doc.min_offset() as i64)),
+                    "offset" => return Ok(Value::Integer(doc.offset() as i64)),
+                    "tostring" => {
+                        let limit = render_limit(cx.lua);
+                        let text = doc.render_limited(limit).ok_or_else(size_error)?;
+                        crate::runtime::charge_host_work(
+                            cx.lua,
+                            (text.len() as u64).saturating_mul(4).max(1),
+                        )?;
+                        return Ok(push::text(cx.lua, &text)?);
+                    }
+                    "update_column" => {
+                        let column = call.integral(1, "i")?;
+                        let limit = render_limit(cx.lua);
+                        if column < 0
+                            && let Some(text) = doc.render_limited(limit)
+                            && !text.contains('\n')
+                            && *doc == layout::literal(text)
+                        {
+                            return Ok(Value::Integer(column.saturating_add(doc.offset() as i64)));
+                        }
+                        return Ok(Value::Integer(
+                            doc.update_column(bounded_number(column)) as i64
+                        ));
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            call.required(0, parameter, validate_doc_arg)?;
+            let mut extra = peek_doc_bytes(&arg0);
+            match name {
+                "nest" => {
+                    let ind = magnitude(call, 1, "ind")?;
+                    extra = extra.saturating_add(ind);
+                }
+                "hang" => {
+                    let ind = magnitude(call, 1, "ind")?;
+                    extra = extra
+                        .saturating_add(ind)
+                        .saturating_add(peek_doc_bytes(&call.argument(2)));
+                }
+                "inside" => {
+                    extra = extra
+                        .saturating_add(peek_doc_bytes(&call.argument(1)))
+                        .saturating_add(peek_doc_bytes(&call.argument(2)));
+                }
+                "prefixed" => {
+                    extra = extra.saturating_add(peek_doc_bytes(&call.argument(1)));
+                }
+                _ => {}
+            }
+            check_doc_budget(cx.lua, extra)?;
             let doc = call.required(0, parameter, |v| read(cx, v))?;
             match name {
                 "before_non_blank" => layout::before_non_blank(doc),
@@ -268,15 +495,6 @@ pub(crate) fn call(call: &Call) -> Peek<Value> {
                 "parens" => layout::parens(doc),
                 "quotes" => layout::quotes(doc),
                 "double_quotes" => layout::double_quotes(doc),
-                "cblock" | "lblock" | "rblock" => {
-                    let width = magnitude(call, 1, "width")?;
-                    match name {
-                        "cblock" => layout::cblock_limited(width, &doc, LIMIT),
-                        "lblock" => layout::lblock_limited(width, &doc, LIMIT),
-                        _ => layout::rblock_limited(width, &doc, LIMIT),
-                    }
-                    .ok_or_else(size_error)?
-                }
                 "chomp" => layout::chomp(doc),
                 "flush" => layout::flush(doc),
                 "hang" => layout::hang(
@@ -284,43 +502,15 @@ pub(crate) fn call(call: &Call) -> Peek<Value> {
                     call.required(2, "start", |v| read(cx, v))?,
                     doc,
                 ),
-                "height" => {
-                    let text = doc.render_limited(LIMIT).ok_or_else(size_error)?;
-                    return Ok(Value::Integer(
-                        text.bytes().filter(|&b| b == b'\n').count() as i64 + 1,
-                    ));
-                }
                 "inside" => layout::inside(
                     call.required(1, "start", |v| read(cx, v))?,
                     call.required(2, "end", |v| read(cx, v))?,
                     doc,
                 ),
-                "is_empty" => return Ok(Value::Boolean(doc.is_empty())),
-                "min_offset" => return Ok(Value::Integer(doc.min_offset() as i64)),
-                "offset" => return Ok(Value::Integer(doc.offset() as i64)),
                 "nest" => layout::nest(magnitude(call, 1, "ind")?, doc),
                 "nestle" => layout::nestle(doc),
                 "nowrap" => layout::nowrap(doc),
                 "prefixed" => layout::prefixed(&text(1, "prefix")?, doc),
-                "tostring" => {
-                    return Ok(push::text(
-                        cx.lua,
-                        &doc.render_limited(LIMIT).ok_or_else(size_error)?,
-                    )?);
-                }
-                "update_column" => {
-                    let column = call.integral(1, "i")?;
-                    if column < 0
-                        && let Some(text) = doc.render_limited(LIMIT)
-                        && !text.contains('\n')
-                        && doc == layout::literal(text)
-                    {
-                        return Ok(Value::Integer(column.saturating_add(doc.offset() as i64)));
-                    }
-                    return Ok(Value::Integer(
-                        doc.update_column(bounded_number(column)) as i64
-                    ));
-                }
                 _ => {
                     return Err(PeekError::throw(format!("unknown layout function: {name}")));
                 }
@@ -372,7 +562,7 @@ mod tests {
             for i = 1, 10 do
                 local ok, doc = pcall(layout.nest, layout.literal('x'), 2 ^ 16)
                 if not ok then
-                    assert(doc:find('layout document exceeded size limit', 1, true))
+                    assert(tostring(doc):find('layout document exceeded size limit', 1, true))
                     assert(i > 1)
                     return
                 end

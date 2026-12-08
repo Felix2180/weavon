@@ -41,7 +41,7 @@ Keep internal implementation details out of the map. Name only user entry points
 
 ## Features
 
-- [CLI conversion and workflows](./cli-conversion-and-workflows.md) covers Markdown conversion, Pandoc 3.14 drop-in mode, lint, format, audit, chunk, extract, redact, project init and build, and CSV merge.
+- [CLI conversion and workflows](./cli-conversion-and-workflows.md) covers Markdown conversion, <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> drop-in mode, lint, format, audit, chunk, extract, redact, project init and build, and CSV merge.
 - [Embedded PDF and DOCX](./embedded-pdf-and-docx.md) covers built-in PDF 1.7 presets, PDF/A-2u, PDF/UA-1, watermarks, Bates numbers, compliance checks, DOCX roundtrips, and semantic redline diffs.
 - [HTTP server and live preview](./http-server-and-preview.md) covers `weavon server` (`/healthz`, `/metrics`, `/v1/*`, Pandoc compat `/`) and `weavon preview` (`/content`, `/sourcemap`, `/sync`, `/cursor`, live reload, PDF `/document.pdf`).
 - [MCP and LSP servers](./mcp-and-lsp-servers.md) covers `weavon mcp` over stdio and authenticated Streamable HTTP plus `weavon lsp` diagnostics, document symbols, and clean shutdown.

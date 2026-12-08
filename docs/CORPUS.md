@@ -2,7 +2,7 @@
 
 The corpus is a set of real documents with open licences. It shows how Weavon
 works on real input, which small conformance cases do not show. A tool
-converts each document with Pandoc 3.14 (the oracle) and with Weavon, and
+converts each document with <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> (the oracle) and with Weavon, and
 compares the results.
 
 The documents are not in the repository. `tools/corpus/manifest.toml` lists

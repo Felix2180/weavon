@@ -815,7 +815,7 @@ mod tests {
             );
         }
 
-        // Compat mode preserves Pandoc 3.14 behavior: zh/zh-CN/zh-TW do not
+        // Compat mode preserves <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> behavior: zh/zh-CN/zh-TW do not
         // fall back to zh-Hans/zh-Hant and emit the missing-translations log.
         for tag in ["zh", "zh-CN", "zh-TW"] {
             let mut compat = Context::pure().with_compat(weavon::CompatMode::Pandoc3_14);

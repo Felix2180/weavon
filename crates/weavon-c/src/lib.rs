@@ -57,7 +57,7 @@ pub const WEAVON_ERR_TIMEOUT: i32 = 6;
 
 /// The Weavon behaviour, with the native extensions and steps.
 pub const WEAVON_MODE_NATIVE: i32 = 0;
-/// Output compatible with Pandoc 3.14.
+/// Output compatible with <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 pub const WEAVON_MODE_COMPAT_PANDOC_3_14: i32 = 1;
 /// Backward-compatible alias for [`WEAVON_MODE_COMPAT_PANDOC_3_14`].
 pub const WEAVON_MODE_COMPAT_PANDOC_3_13: i32 = 1;
@@ -1382,7 +1382,7 @@ mod tests {
         );
         assert!(html.contains("<svg"), "{html}");
 
-        // Compat mode with Pandoc 3.14 constant + plain math + standalone.
+        // Compat mode with <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> constant + plain math + standalone.
         let mut compat_opts = weavon_convert_options_default();
         compat_opts.mode = WEAVON_MODE_COMPAT_PANDOC_3_14;
         compat_opts.standalone = 1;

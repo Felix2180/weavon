@@ -195,14 +195,14 @@ impl Render<'_> {
                 && matches!(mark.as_str(), "☐" | "☒")
             {
                 prefix.push_str(if mark == "☐" { "[ ]" } else { "[X]" });
-                if text.len() > 1 {
-                    prefix.push(' ');
-                }
                 let start = if matches!(text.get(1), Some(Inline::Space)) {
                     2
                 } else {
                     1
                 };
+                if text.len() > start {
+                    prefix.push(' ');
+                }
                 let tail = self.inlines(text.get(start..).unwrap_or_default(), depth + 1)?;
                 let sep = if matches!(item.first(), Some(Block::Para(_))) {
                     blankline()

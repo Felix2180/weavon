@@ -6,9 +6,9 @@ Weavon converts a document in three steps, as Pandoc does.
 2. Filters and transformations change the tree.
 3. A **writer** renders the tree in the output format.
 
-## Workspace crates (61)
+## Workspace crates (<!-- fact:crates -->61<!-- /fact -->)
 
-The workspace members are in [`Cargo.toml`](../Cargo.toml). Each crate link opens its manifest and dependency list. All crates except `weavon-harness` are published on crates.io (60 of 61).
+The workspace members are in [`Cargo.toml`](../Cargo.toml). Each crate link opens its manifest and dependency list. All crates except `weavon-harness` are published on crates.io (<!-- fact:crates_published_of -->60 of 61<!-- /fact -->).
 
 ### Core and library
 
@@ -122,7 +122,7 @@ request body (`{"old": "...", "new": "...", "to": "html"}`) and returns the
 diff output directly. Each `/v1/` error has a JSON body `{"error":"..."}`. Each conversion job has a
 `CancelToken`. The connection worker cancels it when the request deadline
 passes, and a server stop cancels all jobs. `pandoc-server`, the CGI
-programs, and `--compat=pandoc-3.14` serve only the Pandoc routes.
+programs, and `--compat=pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact -->` serve only the Pandoc routes.
 
 ## Embedded PDF engine
 
@@ -163,9 +163,9 @@ ADRs 28 through 34 in [`ADR.md`](ADR.md) define the seven areas that extend
 the conversion pipeline beyond Pandoc compatibility. Most of this architecture
 shipped across `v0.1.0` through `v0.3.0`; remaining items are noted below.
 
-- **Dual conversion modes (ADR 28, shipped).** `--compat=pandoc-3.14` (alias
+- **Dual conversion modes (ADR 28, shipped).** `--compat=pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact -->` (alias
   `--compat=pandoc-3.13`) and `pandoc` symlink invocations preserve strict
-  Pandoc 3.14 compatibility, while default native mode delivers DOCX styles,
+  <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> compatibility, while default native mode delivers DOCX styles,
   comments, tracked changes, merged table cells, PPTX writing, and source spans
   across readers.
 - **Typed AST and native filters (ADR 29, shipped).** Rust, Python, Node, and
@@ -280,7 +280,11 @@ file map and its environment map. The `--sandbox` host of the program reads
 only the files that the command line names. For the embedded PDF engine,
 these include the font files of `-V` and `-M` values of `mainfont`,
 `monofont`, `CJKmainfont` and `pdf-font`, but never a font path in the
-metadata of the document. ADR 18 lists the methods.
+metadata of the document. In native `--sandbox` mode, Lua filters and custom
+scripts run with a 500-million work-step budget (VM instructions, C loops, and
+host calls; exit code 83), a 256 MiB combined Lua and host memory limit (exit
+code 83), and a 30-second wall-clock deadline per invocation (exit code 4).
+ADR 18 lists the methods.
 
 `weavon-core` has three more hosts in `crates/weavon-core/src/context/`.
 
@@ -380,8 +384,8 @@ embedded PDF engine, and `all-formats` adds all formats.
    export, and copies the result out. After a trap, the instance refuses
    later calls.
 
-With the `dist` profile, the module with the `pdf` feature is 5.80 MB, or
-2.58 MB with gzip. The `pdf` feature has the PDF writer and the PDF reader
+With the `dist` profile, the module with the `pdf` feature is <!-- fact:wasm.pdf_dist_wasm.raw_mb -->5.97 MB<!-- /fact -->, or
+<!-- fact:wasm.pdf_dist_wasm.gzip_mb -->2.58 MB<!-- /fact --> with gzip. The `pdf` feature has the PDF writer and the PDF reader
 (ADR 32).
 
 ## PDF reader

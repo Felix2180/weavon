@@ -1177,7 +1177,7 @@ mod tests {
 
     #[test]
     fn tag_star_matches_pandoc_across_renderers() -> Result<(), MathError> {
-        // Pandoc 3.14 treats both `\tag{...}` and `\tag*{...}` as ignored whitespace
+        // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> treats both `\tag{...}` and `\tag*{...}` as ignored whitespace
         // in MathML, OMML, and inline HTML output.
         for expr in [
             r"a = b \tag{1}",
@@ -1205,7 +1205,7 @@ mod tests {
         }
 
         // Nested braces inside `\tag*`, `\tag`, and `\label` stop at the first `}`
-        // and fail like Pandoc 3.14 / texmath.
+        // and fail like <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> / texmath.
         for bad in [
             r"a = b \tag*{\text{foo}}",
             r"a = b \tag{\text{foo}}",
@@ -1237,7 +1237,7 @@ mod tests {
         );
         assert!(to_mathml(MathType::InlineMath, r"\text{$\tag*{1} x$}", DEFAULT_DEPTH).is_err());
 
-        // Whitespace between `*` and `{`, or missing `{`, is rejected like Pandoc 3.14.
+        // Whitespace between `*` and `{`, or missing `{`, is rejected like <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
         assert!(to_mathml(MathType::DisplayMath, r"a = b \tag* {1}", DEFAULT_DEPTH).is_err());
         assert!(to_mathml(MathType::DisplayMath, r"a = b \tag*1", DEFAULT_DEPTH).is_err());
         Ok(())
