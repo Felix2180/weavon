@@ -46,8 +46,13 @@ def _build_minimal_repo_copy(dst_root: Path) -> None:
         "AGENTS.md",
         "spec/capabilities.json",
         "spec/baseline.json",
+        "spec/conformance-summary.json",
+        "spec/server-summary.json",
         "spec/corpus.json",
         "spec/pandoc-testsuite.json",
+        "benchmarks/results/0.3.0-wall-macos-arm64.json",
+        "benchmarks/results/0.3.0-wasm.json",
+        "benchmarks/results/0.3.0-release-assets.json",
         "spec/inventory/oracle.json",
         "spec/inventory/input-formats.json",
         "spec/inventory/output-formats.json",
@@ -338,18 +343,22 @@ class TestSingleSourceFacts(unittest.TestCase):
         self.assertEqual(proc.returncode, 1)
         self.assertIn("SERVER.md", proc.stderr)
 
-        # When docs/SERVER.md and deliberate groups agree on 67,812 (16 deliberate),
+        # When docs/SERVER.md and spec/server-summary.json agree on 67,812 (16 deliberate),
         # both latest_json() and facts_json() publish 67,812 from that one source.
         self._mutate_file(
             "docs/SERVER.md",
             lambda text: text.replace("the other 15 units", "the other 16 units", 1),
         )
-        expanded_groups = [
-            *D.SERVER_DELIBERATE_GROUPS,
-            {"id": "I-TEST-01", "units": 1, "reason": "Synthetic test delta."},
-        ]
+
+        def expand_server_summary(text: str) -> str:
+            doc = json.loads(text)
+            doc["matrixEqual"] = 67812
+            doc["deliberate"] = 16
+            doc["deliberateGroups"].append({"id": "I-TEST-01", "units": 1, "reason": "Synthetic test delta."})
+            return json.dumps(doc, indent=2) + "\n"
+
+        self._mutate_file("spec/server-summary.json", expand_server_summary)
         with (
-            mock.patch.object(D, "SERVER_DELIBERATE_GROUPS", expanded_groups),
             mock.patch.object(build_site, "ROOT", self.tmp_root),
             mock.patch.object(build_site, "_ACTIVE_REPO", None),
         ):
@@ -360,6 +369,25 @@ class TestSingleSourceFacts(unittest.TestCase):
         self.assertEqual(facts["values"]["serverMatrixEqual"]["value"], 67812)
         srv_claims = [entry["claim"] for entry in facts["facts"] if entry["source"] == "docs/SERVER.md"]
         self.assertTrue(any("67,812 of 67,828" in claim for claim in srv_claims), msg=srv_claims)
+
+    def test_missing_result_file_fails_facts_check(self) -> None:
+        """Item 6: deleting any required result file makes load_repo_facts and CLI check fail."""
+        target = self.tmp_root / "benchmarks/results/0.3.0-wall-macos-arm64.json"
+        saved = target.read_text(encoding="utf-8")
+        self.addCleanup(lambda: target.write_text(saved, encoding="utf-8"))
+        target.unlink()
+        with self.assertRaisesRegex(ValueError, "missing required result file"):
+            D.load_repo_facts(self.tmp_root)
+        proc = self._run_cli("--check-facts", "--root", str(self.tmp_root))
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("missing required result file", proc.stderr)
+
+    def test_list_facts_prints_unrecorded_run_state(self) -> None:
+        """Item 6: --list-facts must visibly print 'unrecorded run, replace' for unrecorded facts."""
+        proc = self._run_cli("--list-facts")
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        self.assertIn('measured_by="unrecorded run, replace"', proc.stdout)
+        self.assertIn("UNRECORDED_RUN_FACTS (unrecorded run, replace):", proc.stdout)
 
     def test_ci_pages_and_gate_wire_site_and_facts_checks(self) -> None:
         """PR 45 defect 4: PR CI, Pages trigger paths, and gate.sh cover generator inputs and outputs."""

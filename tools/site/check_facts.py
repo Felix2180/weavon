@@ -128,6 +128,12 @@ PERMITTED_HISTORY: tuple[HistoryRule, ...] = (
         r"compared with v0\.2\.0|Weavon v0\.2\.0|than v0\.2\.0|9,256,784 byte|v0\.2\.0 binary|Pandoc 3\.13 \(65,891|5 release targets, Rust 1\.99",
         "Explicit v0.2.0 vs v0.3.0 comparison in README.md.",
     ),
+    HistoryRule(
+        ("pandoc_version",),
+        "spec/server-summary.json",
+        r'"oracle":\s*"Pandoc 3\.13"',
+        "Server matrix receipt explicitly records recordedFor=v0.2.0 against Pandoc 3.13.",
+    ),
     # Recorded v0.2.0 Pandoc 3.13 test suite and server matrix results.
     HistoryRule(
         ("weavon_version", "pandoc_version"),
@@ -486,7 +492,7 @@ def _check_structured(root: Path, repo: dict) -> list[Finding]:
         in_current = False
         slug_to_wall = {
             slug: (w_ms, p_ms, w_rss, p_rss)
-            for slug, (_, w_ms, p_ms, w_rss, p_rss) in zip(D.WALL_SLUGS, D.WALL_ROWS)
+            for slug, (_, w_ms, p_ms, w_rss, p_rss) in zip(repo["wallSlugs"], repo["wallRows"])
         }
         # Map docs/BENCHMARKS.md slug aliases (-nohl vs -plain)
         alias_to_slug = {
@@ -494,7 +500,7 @@ def _check_structured(root: Path, repo: dict) -> list[Finding]:
             "json-latex-nohl": "json-latex-plain",
             "md-html-nohl": "md-html-plain",
         }
-        rel_by_target = {target: (b_bytes, a_bytes) for _, target, _, b_bytes, _, a_bytes in D.RELEASE_BINARY_SIZES}
+        rel_by_target = {target: (b_bytes, a_bytes) for _, target, _, b_bytes, _, a_bytes in repo["releaseBinarySizes"]}
         for line_no, line in enumerate(bench_lines, start=1):
             if line.startswith(f"## Weavon {tag}"):
                 in_current = True
@@ -605,23 +611,28 @@ def _scan_text_patterns(root: Path, repo: dict) -> list[Finding]:
     srv_grp_eq, srv_grp_tot = srv["parityGroupsEqual"], srv["parityGroups"]
     srv_cnt_eq, srv_cnt_tot = srv["contractCasesEqual"], srv["contractCases"]
 
-    speeds = [p / w for _, w, p, _, _ in D.WALL_ROWS]
-    rss_ratios = [p_r / w_r for _, _, _, w_r, p_r in D.WALL_ROWS]
+    wall_rows = repo["wallRows"]
+    cold_start = repo["coldStart"]
+    binary_bytes = repo["binaryBytes"]
+    rel_bin_sizes = repo["releaseBinarySizes"]
+
+    speeds = [p / w for _, w, p, _, _ in wall_rows]
+    rss_ratios = [p_r / w_r for _, _, _, w_r, p_r in wall_rows]
     speed_min, speed_max = f"{min(speeds):.1f}", f"{max(speeds):.1f}"
     rss_min, rss_max = f"{min(rss_ratios):.1f}", f"{max(rss_ratios):.1f}"
-    wall_by_name = {name: (w, p, wr, pr) for name, w, p, wr, pr in D.WALL_ROWS}
+    wall_by_name = {name: (w, p, wr, pr) for name, w, p, wr, pr in wall_rows}
     docx_w, docx_p, docx_wr, docx_pr = wall_by_name["DOCX (106 KB) to JSON"]
     latex_w = wall_by_name["LaTeX to JSON"][0]
-    weavon_bytes = D.BINARY_BYTES["weavon"]
+    weavon_bytes = binary_bytes["weavon"]
     weavon_mb = f"{weavon_bytes / 1e6:.2f}"
     weavon_mib = f"{weavon_bytes / 2**20:.2f}"
-    pandoc_bytes = D.BINARY_BYTES["pandoc"]
+    pandoc_bytes = binary_bytes["pandoc"]
     pandoc_mb = f"{pandoc_bytes / 1e6:.2f}"
     size_ratio = f"{pandoc_bytes / weavon_bytes:.1f}"
-    cold_w_ms = f"{D.COLD_START['weavonMs']:.2f}"
-    cold_p_ms = f"{D.COLD_START['pandocMs']:.2f}"
-    rel_bins_mb = [row[3] / 1e6 for row in D.RELEASE_BINARY_SIZES]
-    rel_arch_mb = [row[5] / 1e6 for row in D.RELEASE_BINARY_SIZES]
+    cold_w_ms = f"{cold_start['weavonMs']:.2f}"
+    cold_p_ms = f"{cold_start['pandocMs']:.2f}"
+    rel_bins_mb = [row[3] / 1e6 for row in rel_bin_sizes]
+    rel_arch_mb = [row[5] / 1e6 for row in rel_bin_sizes]
     rel_bin_range = f"{min(rel_bins_mb):.2f} MB to {max(rel_bins_mb):.2f} MB"
     rel_arch_range = f"{min(rel_arch_mb):.2f} MB to {max(rel_arch_mb):.2f} MB"
 
@@ -1043,33 +1054,35 @@ def check_repo(root: Path = ROOT) -> tuple[dict, list[Finding]]:
     return repo, findings
 
 
-def _canonical_fact_meta(repo: dict) -> dict[str, tuple[str, str]]:
-    speeds = [p / w for _, w, p, _, _ in D.WALL_ROWS]
-    rss_ratios = [p_r / w_r for _, _, _, w_r, p_r in D.WALL_ROWS]
-    weavon_b = D.BINARY_BYTES["weavon"]
+def _canonical_fact_meta(repo: dict) -> dict[str, tuple[str, str, str]]:
+    wall_rows = repo["wallRows"]
+    speeds = [p / w for _, w, p, _, _ in wall_rows]
+    rss_ratios = [p_r / w_r for _, _, _, w_r, p_r in wall_rows]
+    weavon_b = repo["binaryBytes"]["weavon"]
     conf = repo["conformance"]
     srv = repo["server"]
+    mb = repo["measuredBy"]
     return {
-        "weavon_version": (repo["weavonVersion"], "Cargo.toml"),
-        "install_urls": (f"v{repo['weavonVersion']}", "Cargo.toml"),
-        "release_date": (repo["releaseDate"], "CHANGELOG.md"),
-        "pandoc_version": (f"Pandoc {repo['pandocVersion']}", "spec/inventory/oracle.json"),
-        "msrv": (repo["msrv"], "Cargo.toml"),
-        "rust_toolchain": (repo["rustToolchain"], "rust-toolchain.toml"),
-        "crates": (f"{repo['crates']} ({repo['cratesPublished']} published, {repo['cratesForbidUnsafe']} forbid unsafe)", "Cargo.toml"),
-        "release_targets": (str(repo["releaseTargetCount"]), ".github/workflows/release.yml"),
-        "conformance_units": (f"{conf['passing']:,} of {conf['total']:,} ({100 * conf['passing'] / conf['total']:.2f}%)", "spec/capabilities.json"),
-        "format_counts": (f"{repo['inputFormats']['nativeTotal']} in / {repo['outputFormats']['nativeTotal']} out native ({repo['inputFormats']['total']}/{repo['outputFormats']['total']} compat)", "spec/capabilities.json"),
-        "highlight_languages": (str(repo["highlightLanguages"]), "spec/inventory/highlight-languages.json"),
-        "translated_tags": (str(repo["translatedLanguageTags"]), "crates/weavon-data/data/terms.tsv"),
-        "lua_names": (f"{repo['lua']['equal']} of {repo['lua']['total']}", "crates/weavon-lua/MODULES.md"),
-        "corpus": (f"{repo['corpus']['passing']} of {repo['corpus']['total']} ({repo['corpus']['documents']} documents)", "spec/corpus.json"),
-        "pandoc_testsuite": (f"{repo['pandocTestSuite']['passing']:,} of {repo['pandocTestSuite']['total']:,}", "spec/pandoc-testsuite.json"),
-        "server_matrix": (f"{srv['matrixEqual']:,} of {srv['matrixTotal']:,} ({srv['parityGroupsEqual']}/{srv['parityGroups']} groups)", "docs/SERVER.md"),
-        "speed_vs_pandoc": (f"{min(speeds):.1f}x to {max(speeds):.1f}x", "tools/site/site_data.py"),
-        "rss_vs_pandoc": (f"{min(rss_ratios):.1f}x to {max(rss_ratios):.1f}x", "tools/site/site_data.py"),
-        "cold_start": (f"{D.COLD_START['weavonMs']:.2f} ms", "tools/site/site_data.py"),
-        "binary_size": (f"{weavon_b:,} B ({weavon_b / 1e6:.2f} MB)", "tools/site/site_data.py"),
+        "weavon_version": (repo["weavonVersion"], "Cargo.toml", ""),
+        "install_urls": (f"v{repo['weavonVersion']}", "Cargo.toml", ""),
+        "release_date": (repo["releaseDate"], "CHANGELOG.md", ""),
+        "pandoc_version": (f"Pandoc {repo['pandocVersion']}", "spec/inventory/oracle.json", ""),
+        "msrv": (repo["msrv"], "Cargo.toml", ""),
+        "rust_toolchain": (repo["rustToolchain"], "rust-toolchain.toml", ""),
+        "crates": (f"{repo['crates']} ({repo['cratesPublished']} published, {repo['cratesForbidUnsafe']} forbid unsafe)", "Cargo.toml", ""),
+        "release_targets": (str(repo["releaseTargetCount"]), ".github/workflows/release.yml", ""),
+        "conformance_units": (f"{conf['passing']:,} of {conf['total']:,} ({100 * conf['passing'] / conf['total']:.2f}%)", "spec/capabilities.json", mb["conformance_summary"]),
+        "format_counts": (f"{repo['inputFormats']['nativeTotal']} in / {repo['outputFormats']['nativeTotal']} out native ({repo['inputFormats']['total']}/{repo['outputFormats']['total']} compat)", "spec/capabilities.json", ""),
+        "highlight_languages": (str(repo["highlightLanguages"]), "spec/inventory/highlight-languages.json", ""),
+        "translated_tags": (str(repo["translatedLanguageTags"]), "crates/weavon-data/data/terms.tsv", ""),
+        "lua_names": (f"{repo['lua']['equal']} of {repo['lua']['total']}", "crates/weavon-lua/MODULES.md", ""),
+        "corpus": (f"{repo['corpus']['passing']} of {repo['corpus']['total']} ({repo['corpus']['documents']} documents)", "spec/corpus.json", ""),
+        "pandoc_testsuite": (f"{repo['pandocTestSuite']['passing']:,} of {repo['pandocTestSuite']['total']:,}", "spec/pandoc-testsuite.json", ""),
+        "server_matrix": (f"{srv['matrixEqual']:,} of {srv['matrixTotal']:,} ({srv['parityGroupsEqual']}/{srv['parityGroups']} groups)", D.RESULT_FILES["server_summary"], mb["server_summary"]),
+        "speed_vs_pandoc": (f"{min(speeds):.1f}x to {max(speeds):.1f}x", D.RESULT_FILES["wall"], mb["wall"]),
+        "rss_vs_pandoc": (f"{min(rss_ratios):.1f}x to {max(rss_ratios):.1f}x", D.RESULT_FILES["wall"], mb["wall"]),
+        "cold_start": (f"{repo['coldStart']['weavonMs']:.2f} ms", D.RESULT_FILES["wall"], mb["wall"]),
+        "binary_size": (f"{weavon_b:,} B ({weavon_b / 1e6:.2f} MB)", D.RESULT_FILES["wall"], mb["wall"]),
     }
 
 
@@ -1083,6 +1096,7 @@ def format_list_report(repo: dict, findings: list[Finding], fact_filter: str | N
 
     meta = _canonical_fact_meta(repo)
     lines: list[str] = []
+    unrecorded_facts: list[str] = []
     total_ok = total_hist = total_stale = 0
     for fact in sorted(by_fact):
         items = by_fact[fact]
@@ -1092,16 +1106,21 @@ def format_list_report(repo: dict, findings: list[Finding], fact_filter: str | N
         total_ok += len(ok)
         total_hist += len(hist)
         total_stale += len(stale)
-        expected, source = meta.get(fact, (items[0].expected, items[0].source))
+        expected, source, measured_by = meta.get(fact, (items[0].expected, items[0].source, ""))
         files_count = len({x.path for x in items})
+        mb_suffix = f' measured_by="{measured_by}"' if measured_by else ""
+        if measured_by == D.UNRECORDED_RUN_STATE:
+            unrecorded_facts.append(fact)
         lines.append(
-            f"fact {fact}: current={expected} source={source} "
+            f"fact {fact}: current={expected} source={source}{mb_suffix} "
             f"places={len(items)} ({files_count} files) ok={len(ok)} history={len(hist)} stale={len(stale)}"
         )
         for item in sorted(items, key=lambda x: (x.path, x.line)):
             tag = item.status.upper()
             extra = f" ({item.reason})" if item.reason else ""
             lines.append(f"  [{tag}] {item.path}:{item.line} value={item.found!r}{extra}")
+    if unrecorded_facts:
+        lines.append(f"UNRECORDED_RUN_FACTS ({D.UNRECORDED_RUN_STATE}): {', '.join(unrecorded_facts)}")
     lines.append(f"TOTAL: ok={total_ok} history={total_hist} stale={total_stale}")
     return "\n".join(lines)
 

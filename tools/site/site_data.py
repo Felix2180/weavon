@@ -44,22 +44,17 @@ ISSUES_URL = f"{REPO_URL}/issues"
 SITE_COMMIT = "97ca2ee"
 SITE_DATE = "2026-12-07"
 
-# Curated details that have no separate JSON receipt in `spec/`:
-# byte-identical / skipped conformance breakdown, server deliberate group
-# descriptions, and the 50 server check count (see `docs/ISSUES.md`).
-CONFORMANCE_BYTE_IDENTICAL = 65958
-CONFORMANCE_SKIPPED = 420
-CONFORMANCE_REGRESSIONS = 0
-CONFORMANCE_NOTE = "Each of the 46 deliberate units has a GPL data part or an oracle crash."
-
-SERVER_CHECKS = 50
-SERVER_DELIBERATE_GROUPS = [
-    {"id": "I-JSON-01", "units": 6, "reason": "The oracle crashes in the Haskell library scientific on extreme JSON integer exponents."},
-    {"id": "I-SERVER-04", "units": 8, "reason": "The server nesting limit of Weavon stops input that Pandoc reads without a limit."},
-    {"id": "I-CLI-09", "units": 1, "reason": "The version text names Weavon."},
-]
-
 DYNAMIC_LIBS_MACOS = ("/usr/lib/libSystem.B.dylib",)
+
+UNRECORDED_RUN_STATE = "unrecorded run, replace"
+
+RESULT_FILES = {
+    "wall": "benchmarks/results/0.3.0-wall-macos-arm64.json",
+    "wasm": "benchmarks/results/0.3.0-wasm.json",
+    "release_assets": "benchmarks/results/0.3.0-release-assets.json",
+    "conformance_summary": "spec/conformance-summary.json",
+    "server_summary": "spec/server-summary.json",
+}
 
 _LUA_VALID_STATES = frozenset({"equal", "different", "absent"})
 _LUA_SUMMARY_RE = re.compile(
@@ -162,8 +157,29 @@ def parse_lua_modules(path: Path) -> dict[str, int]:
     return {"equal": equal, "total": total}
 
 
-def parse_server_record(path: Path) -> dict:
-    """Reads and validates the recorded server parity figures from `docs/SERVER.md`."""
+def load_result_json(path: Path, label: str) -> dict:
+    """Loads a required JSON result file and validates its `measured_by` field."""
+    if not path.is_file():
+        raise ValueError(f"missing required result file for {label}: {path}")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"{label} ({path}) must be a JSON object")
+    measured_by = data.get("measured_by")
+    if not isinstance(measured_by, str) or not measured_by.strip():
+        raise ValueError(f"{label} ({path}) is missing a non-empty 'measured_by' field")
+    return data
+
+
+def parse_server_record(path: Path, summary_path: Path | None = None) -> dict:
+    """Reads and validates the recorded server parity figures from `docs/SERVER.md` and `spec/server-summary.json`."""
+    summary_file = summary_path if summary_path is not None else path.parents[1] / RESULT_FILES["server_summary"]
+    summary = load_result_json(summary_file, "server_summary")
+    deliberate_groups = summary.get("deliberateGroups")
+    if not isinstance(deliberate_groups, list) or not deliberate_groups:
+        raise ValueError(f"{summary_file}: missing non-empty deliberateGroups list")
+    server_checks = int(summary["checks"])
+    server_checks_equal = int(summary["checksEqual"])
+
     text = path.read_text(encoding="utf-8")
     match = _SERVER_LINE_RE.search(text)
     if not match:
@@ -189,25 +205,39 @@ def parse_server_record(path: Path) -> dict:
             f"{path}: server deliberate unit count {deliberate} ({matrix_total} - {matrix_equal}) "
             f"disagrees with stated deliberate count {stated_deliberate}"
         )
-    grouped = sum(group["units"] for group in SERVER_DELIBERATE_GROUPS)
+    grouped = sum(int(group["units"]) for group in deliberate_groups)
     if deliberate != grouped:
         raise ValueError(
             f"{path}: server deliberate unit count {deliberate} ({matrix_total} - {matrix_equal}) "
             f"disagrees with documented deliberate groups total {grouped}"
+        )
+    if (
+        int(summary["matrixEqual"]) != matrix_equal
+        or int(summary["matrixTotal"]) != matrix_total
+        or int(summary["parityGroupsEqual"]) != groups_equal
+        or int(summary["parityGroups"]) != groups_total
+        or int(summary["contractCasesEqual"]) != contracts_equal
+        or int(summary["contractCases"]) != contracts_total
+        or int(summary["deliberate"]) != deliberate
+    ):
+        raise ValueError(
+            f"{path}: docs/SERVER.md figures ({matrix_equal}/{matrix_total}, {groups_equal}/{groups_total} groups, "
+            f"{contracts_equal}/{contracts_total} contracts, {deliberate} deliberate) disagree with {summary_file}"
         )
     return {
         "recordedFor": recorded_for,
         "oracle": oracle,
         "parityGroups": groups_total,
         "parityGroupsEqual": groups_equal,
-        "checks": SERVER_CHECKS,
-        "checksEqual": SERVER_CHECKS,
+        "checks": server_checks,
+        "checksEqual": server_checks_equal,
         "contractCases": contracts_total,
         "contractCasesEqual": contracts_equal,
         "matrixEqual": matrix_equal,
         "matrixTotal": matrix_total,
         "deliberate": deliberate,
-        "deliberateGroups": [dict(group) for group in SERVER_DELIBERATE_GROUPS],
+        "deliberateGroups": [dict(group) for group in deliberate_groups],
+        "measured_by": summary["measured_by"],
     }
 
 
@@ -328,7 +358,54 @@ def load_repo_facts(root: Path = ROOT) -> dict:
     replay_cases = sum(1 for line in replay_lines if line.startswith(("m ", "s ")))
 
     lua = parse_lua_modules(root / "crates/weavon-lua/MODULES.md")
-    server = parse_server_record(root / "docs/SERVER.md")
+    server = parse_server_record(root / "docs/SERVER.md", root / RESULT_FILES["server_summary"])
+
+    conf_summary = load_result_json(root / RESULT_FILES["conformance_summary"], "conformance_summary")
+    byte_identical = int(units.get("byte_identical", conf_summary["byteIdentical"]))
+    skipped_units = int(units.get("skipped", conf_summary["skipped"]))
+    conf_regressions = int(conf_summary["regressions"])
+    conf_note = str(conf_summary["note"])
+
+    wall_doc = load_result_json(root / RESULT_FILES["wall"], "wall_benchmarks")
+    wall_rows_raw = wall_doc.get("wallRows")
+    if not isinstance(wall_rows_raw, list) or not wall_rows_raw:
+        raise ValueError(f"{root / RESULT_FILES['wall']}: missing non-empty wallRows list")
+    wall_rows = [
+        (str(r["name"]), float(r["weavonMs"]), float(r["pandocMs"]), float(r["weavonRssMiB"]), float(r["pandocRssMiB"]))
+        for r in wall_rows_raw
+    ]
+    wall_slugs = [str(r["slug"]) for r in wall_rows_raw]
+    wall_method = dict(wall_doc["method"])
+    cold_start = dict(wall_doc["coldStart"])
+    binary_sizes_raw = wall_doc.get("binarySizes")
+    if not isinstance(binary_sizes_raw, list) or not binary_sizes_raw:
+        raise ValueError(f"{root / RESULT_FILES['wall']}: missing non-empty binarySizes list")
+    binary_sizes = [(str(r["key"]), str(r["name"]), int(r["bytes"])) for r in binary_sizes_raw]
+
+    wasm_doc = load_result_json(root / RESULT_FILES["wasm"], "wasm_benchmarks")
+    wasm_bundles = [(str(r["name"]), int(r["rawBytes"]), int(r["gzipBytes"])) for r in wasm_doc["bundles"]]
+    wasm_speed = dict(wasm_doc["speed"])
+
+    release_assets_doc = load_result_json(root / RESULT_FILES["release_assets"], "release_assets")
+    release_assets_raw = release_assets_doc.get("assets")
+    if not isinstance(release_assets_raw, list) or not release_assets_raw:
+        raise ValueError(f"{root / RESULT_FILES['release_assets']}: missing non-empty assets list")
+    release_binary_version = str(release_assets_doc["version"])
+    release_binary_sizes = [
+        (
+            str(r["platform"]),
+            str(r["target"]),
+            str(r["binary"]),
+            int(r["binaryBytes"]),
+            str(r["archiveExt"]),
+            int(r["archiveBytes"]),
+        )
+        for r in release_assets_raw
+    ]
+    for r in release_assets_raw:
+        sha = str(r.get("archiveSha256", ""))
+        if not re.fullmatch(r"[0-9a-f]{64}", sha):
+            raise ValueError(f"{root / RESULT_FILES['release_assets']}: invalid archiveSha256 for {r.get('archive')!r}")
 
     corpus_data = json.loads((root / "spec/corpus.json").read_text(encoding="utf-8"))
     corpus = {
@@ -367,11 +444,11 @@ def load_repo_facts(root: Path = ROOT) -> dict:
         "conformance": {
             "passing": passing_units,
             "total": total_units,
-            "byteIdentical": CONFORMANCE_BYTE_IDENTICAL,
-            "skipped": CONFORMANCE_SKIPPED,
+            "byteIdentical": byte_identical,
+            "skipped": skipped_units,
             "deliberate": total_units - passing_units,
-            "regressions": CONFORMANCE_REGRESSIONS,
-            "note": CONFORMANCE_NOTE,
+            "regressions": conf_regressions,
+            "note": conf_note,
         },
         "inputFormats": {
             "passing": int(caps["summary"]["input_formats"]["passing"]),
@@ -405,6 +482,29 @@ def load_repo_facts(root: Path = ROOT) -> dict:
         "server": server,
         "corpus": corpus,
         "pandocTestSuite": suite,
+        "wallMethod": wall_method,
+        "wallRows": wall_rows,
+        "wallSlugs": wall_slugs,
+        "coldStart": cold_start,
+        "binarySizes": binary_sizes,
+        "binaryBytes": {key: size for key, _, size in binary_sizes},
+        "wasmBundles": wasm_bundles,
+        "wasmSpeed": wasm_speed,
+        "releaseBinaryVersion": release_binary_version,
+        "releaseBinarySizes": release_binary_sizes,
+        "releaseAssets": release_assets_raw,
+        "headlineTarget": str(release_assets_doc.get("headlineTarget", "aarch64-apple-darwin")),
+        "measuredBy": {
+            "wall": wall_doc["measured_by"],
+            "wasm": wasm_doc["measured_by"],
+            "release_assets": release_assets_doc["measured_by"],
+            "conformance_summary": (
+                str(caps.get("generated_by", "weavon-harness"))
+                if "byte_identical" in units and "skipped" in units
+                else conf_summary["measured_by"]
+            ),
+            "server_summary": server["measured_by"],
+        },
     }
 
 
@@ -442,16 +542,23 @@ CRATES_FORBID_UNSAFE = _REPO["cratesForbidUnsafe"]
 CRATES_UNSAFE_BOUNDARY = _REPO["cratesUnsafeBoundary"]
 RELEASE_TARGETS = _REPO["releaseTargetCount"]
 
-# Cold start (`--version`) in the v0.3.0 run on 2026-12-07 (21 runs each).
-COLD_START = {
-    "date": "2026-12-07",
-    "weavonVersion": "0.3.0",
-    "pandocVersion": "3.14",
-    "weavonMs": 5.04,
-    "weavonRssMiB": 2.8,
-    "pandocMs": 34.28,
-    "pandocRssMiB": 36.8,
-}
+# Result-file-backed v0.3.0 measurements (loaded from `benchmarks/results/` and `spec/`).
+COLD_START = _REPO["coldStart"]
+WALL_METHOD = _REPO["wallMethod"]
+WALL_ROWS = _REPO["wallRows"]
+WALL_SLUGS = _REPO["wallSlugs"]
+BINARY_SIZES = _REPO["binarySizes"]
+BINARY_BYTES = _REPO["binaryBytes"]
+RELEASE_BINARY_VERSION = _REPO["releaseBinaryVersion"]
+RELEASE_BINARY_SIZES = _REPO["releaseBinarySizes"]
+WASM_BUNDLES = _REPO["wasmBundles"]
+WASM_SPEED = _REPO["wasmSpeed"]
+CONFORMANCE_BYTE_IDENTICAL = CONFORMANCE["byteIdentical"]
+CONFORMANCE_SKIPPED = CONFORMANCE["skipped"]
+CONFORMANCE_REGRESSIONS = CONFORMANCE["regressions"]
+CONFORMANCE_NOTE = CONFORMANCE["note"]
+SERVER_CHECKS = SERVER["checks"]
+SERVER_DELIBERATE_GROUPS = SERVER["deliberateGroups"]
 
 # The differences that a user can see (README "Differences from Pandoc").
 DIFFERENCES = [
@@ -467,36 +574,6 @@ DIFFERENCES = [
     ("Native Office round trips", "Same-format conversion can preserve unchanged package parts. Edited content can require regeneration. Cross-format conversion can lose Office-specific features.", "Check the output after a conversion that changes the document."),
     ("Embedded PDF and PDF input", "The embedded engine supports a subset of LaTeX. The PDF reader needs an external OCR (optical character recognition) command for scanned pages.", "Use `lualatex` for unsupported LaTeX or `weavon extract --ocr CMD` for scans."),
 ]
-
-# Quiet Apple M1 medians for v0.3.0 against Pandoc 3.14 (1 MB inputs, 106 KB DOCX).
-WALL_METHOD = {
-    "date": "2026-12-07",
-    "machine": "Apple M1 (Darwin 27.0.0, arm64), with a 1-minute load average of 5.12 at the start and 4.09 at the end",
-    "os": "macOS (arm64)",
-    "weavonBuild": "Weavon v0.3.0 stripped dist profile (8,995,752 bytes, 9.00 MB, 8.58 MiB, 261,032 bytes or 2.8% smaller than v0.2.0, linking only `/usr/lib/libSystem.B.dylib`) with opt-level z by default, fat LTO, one codegen unit, and panic abort (exit code 62 on internal error). The dist-lib profile keeps panic unwind for the C ABI, Python bindings, and source-built containers.",
-    "pandoc": "pandoc 3.14, the official arm64 macOS release binary (196,964,448 bytes), run without GHCRTS",
-    "runs": "Each of the 11 workloads has 21 timed Weavon runs and 7 interleaved Pandoc 3.14 runs after 2 warm-up runs. Peak RSS is the median of 3 `/usr/bin/time -l` runs.",
-    "recheck": "All 11 workloads ran sequentially in one quiet session with 11 of 11 outputs verified byte-identical to Pandoc 3.14.",
-    "binaryLocation": "Each stripped binary ran locally with identical staged inputs.",
-    "output": "The `--compat=pandoc-3.14` output is byte-equal to Pandoc 3.14 in all 11 conversion cases.",
-}
-
-# Verified v0.3.0 quiet 11-workload medians: (name, weavon_ms, pandoc_ms, weavon_rss_mib, pandoc_rss_mib).
-WALL_ROWS = [
-    ("CommonMark to JSON", 16.25, 1005.89, 23.6, 238.0),
-    ("HTML to JSON", 10.81, 741.71, 19.7, 351.1),
-    ("JSON to JSON", 4.98, 119.32, 5.1, 138.2),
-    ("JSON to HTML", 8.39, 242.75, 9.4, 141.8),
-    ("JSON to HTML, no highlighting", 6.21, 192.17, 8.7, 144.2),
-    ("JSON to LaTeX", 8.53, 207.33, 9.0, 141.4),
-    ("JSON to LaTeX, no highlighting", 6.77, 181.72, 8.3, 144.7),
-    ("Markdown to HTML", 23.07, 2643.17, 32.3, 291.1),
-    ("Markdown to HTML, no highlighting", 20.37, 2423.74, 31.3, 259.4),
-    ("LaTeX to JSON", 23.59, 823.11, 19.7, 180.4),
-    ("DOCX (106 KB) to JSON", 22.19, 1336.57, 15.2, 360.3),
-]
-# The workload key of each `WALL_ROWS` entry, in the same order.
-WALL_SLUGS = ["cm-json", "html-json", "json-json", "json-html", "json-html-plain", "json-latex", "json-latex-plain", "md-html", "md-html-plain", "latex-json", "docx-json"]
 
 # Paired v0.2.0 medians from the 2026-12-04 quiet Apple Silicon run (ms, peak RSS MiB).
 # Paired with WALL_ROWS (v0.3.0) so post-dist updates only touch WALL_ROWS and BINARY_SIZES.
@@ -555,32 +632,6 @@ V03_HIGHLIGHTS = [
     ("check", "CLI ergonomics, multilingual, and fixes", "Adds grouped `weavon --help` with typo suggestions, `weavon build` `dist/` defaults, proxy and offline `--from DIR` font setup, CJK, Korean, Arabic, Hebrew, Thai, Devanagari, and emoji ZWJ hardening, stricter `--sandbox` include checks, and community fixes for WebP, PPTX, SVG gradients, Excel, LSP, MCP, RST, and APFS."),
     ("gauge", "Up to 2.71x faster than v0.2", "Markdown to HTML drops from 62.61 ms to 23.07 ms, and DOCX to JSON drops from 54.65 ms to 22.19 ms, reaching 24.0x to 119.0x faster than Pandoc 3.14."),
     ("size", "Smaller 9.00 MB single binary", "Hot and cold crate splitting and compact tables shrink the stripped macOS ARM64 program by 261 KB from 9.26 MB while keeping all formats, syntax highlighting, and PDF engines built in."),
-]
-
-# Tuple: (key, name, bytes). The first row is the current release.
-BINARY_SIZES = [
-    ("weavon", "Weavon v0.3.0 (dist, stripped ARM64)", 8995752),
-    ("weavon-0.2.0", "Weavon v0.2.0 (dist, stripped ARM64)", 9256784),
-    ("weavon-0.1.0", "Weavon v0.1.0 (dist, stripped ARM64)", 9377520),
-    ("carta", "Carta 0.0.16 (binary only)", 11523152),
-    ("carta-full", "Carta 0.0.16 (binary plus syntax directory)", 16372808),
-    ("ferrodoc", "ferrodoc 1.0.1 (narrower scope)", 4915952),
-    ("pandoc", "Pandoc 3.14 release binary", 196964448),
-    ("pandoc-3.13", "Pandoc 3.13 release binary", 195352064),
-]
-BINARY_BYTES = {key: size for key, _, size in BINARY_SIZES}
-
-# The v0.3.0 GitHub Release binaries (measured directly from the published v0.3.0 release archives).
-# Tuple: (platform, target, binary_name, binary_bytes, archive_ext, archive_bytes).
-RELEASE_BINARY_VERSION = "0.3.0"
-RELEASE_BINARY_SIZES = [
-    ("macOS ARM64", "aarch64-apple-darwin", "weavon", 8979200, ".tar.gz", 6019291),
-    ("macOS x86_64", "x86_64-apple-darwin", "weavon", 11821952, ".tar.gz", 6622458),
-    ("Linux ARM64 (glibc)", "aarch64-unknown-linux-gnu", "weavon", 9195640, ".tar.gz", 6088961),
-    ("Linux ARM64 (static musl)", "aarch64-unknown-linux-musl", "weavon", 9076176, ".tar.gz", 6159088),
-    ("Linux x86_64 (glibc)", "x86_64-unknown-linux-gnu", "weavon", 11938760, ".tar.gz", 6517499),
-    ("Linux x86_64 (static musl)", "x86_64-unknown-linux-musl", "weavon", 11821032, ".tar.gz", 6586763),
-    ("Windows x86_64", "x86_64-pc-windows-msvc", "weavon.exe", 12153856, ".zip", 6715637),
 ]
 
 # The v0.3.0 PDF engine run (`tools/bench/pdf_engines.py --runs 11 --warmup 2`).
@@ -651,25 +702,6 @@ IN_PROCESS_ROWS = [
     ("JSON to HTML", 13.2, 22.2),
     ("JSON to LaTeX", 11.7, 20.6),
 ]
-
-# Weavon v0.3.0 WebAssembly builds (wasm32-unknown-unknown), measured on 2026-12-07.
-WASM_BUNDLES = [
-    ("Core (Markdown and HTML, dist)", 4740697, 1936395),
-    ("Core plus PDF (dist-wasm, --features pdf)", 5974369, 2583284),
-    ("Core (Markdown and HTML, dist-wasm)", 4463336, 1843856),
-]
-
-# Node.js conversion speed of the shipped v0.3.0 npm WebAssembly package.
-WASM_SPEED = {
-    "release": "v0.3.0",
-    "markdownToHtmlMinMs": 9.91,
-    "markdownToHtmlMedianMs": 10.29,
-    "commonmarkToHtmlMinMs": 5.06,
-    "commonmarkToHtmlMedianMs": 5.16,
-    "instantiateMs": 18.8,
-    "inputKb": 100,
-    "runtime": "Node.js v22.23.2",
-}
 
 # docs/BENCHMARKS.md, "Release 0.1.0". CPU time (user plus system time).
 RELEASE_METHOD = {

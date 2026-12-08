@@ -120,31 +120,31 @@
     },
     "serverMatrixEqual": {
       "value": 67813,
-      "source": "docs/SERVER.md"
+      "source": "spec/server-summary.json"
     },
     "serverMatrixTotal": {
       "value": 67828,
-      "source": "docs/SERVER.md"
+      "source": "spec/server-summary.json"
     },
     "serverParityGroups": {
       "value": 25,
-      "source": "docs/SERVER.md"
+      "source": "spec/server-summary.json"
     },
     "serverContractCases": {
       "value": 120,
-      "source": "docs/SERVER.md"
+      "source": "spec/server-summary.json"
     },
     "binaryBytes": {
       "value": 8995752,
-      "source": "tools/site/site_data.py"
+      "source": "benchmarks/results/0.3.0-wall-macos-arm64.json"
     },
     "speedupRange": {
       "value": "24.0x to 119.0x",
-      "source": "tools/site/site_data.py"
+      "source": "benchmarks/results/0.3.0-wall-macos-arm64.json"
     },
     "rssReductionRange": {
       "value": "8.3x to 27.1x",
-      "source": "tools/site/site_data.py"
+      "source": "benchmarks/results/0.3.0-wall-macos-arm64.json"
     }
   },
   "facts": [
