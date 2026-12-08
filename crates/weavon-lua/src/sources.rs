@@ -332,9 +332,9 @@ fn sha256_gives_the_standard_test_vectors() {
 fn check_copy(folder: &str, hashes: &[(&str, &str)]) {
     let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(folder);
     for (name, expected) in hashes {
-        let mut data = std::fs::read(folder.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let data = std::fs::read(folder.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
         #[cfg(windows)]
-        {
+        let data = {
             // Git on Windows with `core.autocrlf=true` checks out LF text files as CRLF.
             let mut normalized = Vec::with_capacity(data.len());
             let mut i = 0;
@@ -347,8 +347,8 @@ fn check_copy(folder: &str, hashes: &[(&str, &str)]) {
                     i += 1;
                 }
             }
-            data = normalized;
-        }
+            normalized
+        };
         assert_eq!(&sha256_hex(&data), expected, "{name} differs from upstream");
     }
     let mut names: Vec<String> = std::fs::read_dir(folder)

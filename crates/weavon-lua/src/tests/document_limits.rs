@@ -501,7 +501,10 @@ fn eval_or_error(runtime: &LuaRuntime, code: &str) -> String {
 #[test]
 fn make_sections_of_flat_headings_stops_at_the_depth_limit() {
     on_small_stack(|| {
-        let runtime = module_state(TEST_LIMITS);
+        let runtime = module_state(RuntimeLimits {
+            max_memory: Some(128 << 20),
+            ..TEST_LIMITS
+        });
         for count in [10_000, 100_000] {
             let code = format!(
                 "local b = {{}} for i = 1, {count} do b[i] = pandoc.Header(i, 'x') end \
