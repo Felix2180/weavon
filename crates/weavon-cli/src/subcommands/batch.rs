@@ -1506,16 +1506,23 @@ fn is_html_target(format: &str) -> bool {
     matches!(format, "html" | "html5" | "html4")
 }
 
-#[cfg(unix)]
-type FileIdentity = (u64, u64);
-
-#[cfg(not(unix))]
-type FileIdentity = ();
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileIdentity {
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(not(unix))]
+    _never: std::convert::Infallible,
+}
 
 #[cfg(unix)]
 fn file_identity(path: &Path) -> Option<FileIdentity> {
     use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+    std::fs::metadata(path).ok().map(|m| FileIdentity {
+        dev: m.dev(),
+        ino: m.ino(),
+    })
 }
 
 #[cfg(not(unix))]
