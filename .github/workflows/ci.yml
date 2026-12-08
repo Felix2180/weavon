@@ -24,6 +24,10 @@ jobs:
           python-version: "3.12"
       - name: Install the Rust toolchain from rust-toolchain.toml
         run: rustup show
+      - name: Install open CJK fonts for embedded PDF tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
       - name: Run the merge gate checks
         run: scripts/gate.sh
       - name: Build and test the C ABI with its static library
@@ -122,6 +126,11 @@ jobs:
       - name: Install the Rust toolchain from rust-toolchain.toml
         run: rustup show
       - uses: Swatinem/rust-cache@401aff9a7a08acb9d27b64936a90db81024cff97 # v2.8.2
+      - name: Install open CJK fonts for embedded PDF tests
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
       - name: Run the merge gate checks
         if: runner.os != 'Windows'
         run: scripts/gate.sh
