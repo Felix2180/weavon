@@ -1251,9 +1251,20 @@ and the [local licence](../third_party/licences/typst-codex.txt).
   - `seac` accented glyphs become one outline.
   - Each charstring states the `hmtx` advance, so the font program and the
     `/W` array of the PDF agree (PDF/A).
-  The PDF embeds the table as `/FontFile3 /Subtype /CIDFontType0C`. A font
-  that the subsetter cannot read embeds whole, with the warning and its
-  cause.
+  - A font in an OpenType file without a `FontMatrix` has the scale
+    1/unitsPerEm, but a bare CFF table without one has 1/1000. So the
+    output Top DICT states [1/unitsPerEm 0 0 1/unitsPerEm 0 0] when
+    unitsPerEm is not 1000, and each Font DICT then states its own matrix,
+    as the two matrices multiply.
+  The PDF embeds the table as `/FontFile3 /Subtype /CIDFontType0C`. Each
+  used CFF face has one of three states:
+  - The subset is correct: the PDF embeds the subset.
+  - The subset is too large for the CFF format, and the face is valid: the
+    PDF embeds the whole face, with `W_PDF_FONT_NOT_SUBSET`.
+  - The subsetter refuses the used glyphs: the writer gives
+    `W_PDF_FONT_DAMAGED` with the font and the cause, removes the face and
+    lays out the document again, so the text uses the next face of its
+    fallback chain. A damaged font never goes into the PDF.
 - **Why.** The own code is the smallest option that covers `CFF2`, and it
   gives CFF output, which every PDF reader reads. The `subsetter` option
   for `CFF2` adds 17 times more bytes and changes the outline format.

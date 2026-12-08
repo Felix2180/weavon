@@ -570,7 +570,7 @@ fn a_font_without_a_font_matrix_keeps_its_units_per_em() {
     let f = face(&font);
     let sub = subset(&f, &GlyphSet::from([(GlyphId(1), vec!['x'])])).unwrap();
     let scale = subset_scale(&sub.bytes);
-    assert!((scale - 1.0 / 2048.0).abs() < 1e-12, "{scale}");
+    assert!((scale * 2048.0 - 1.0).abs() < 1e-8, "{scale}");
 
     // A CID-keyed font (the test font) with other units per em.
     let mut cjk = CJK.to_vec();
@@ -579,7 +579,7 @@ fn a_font_without_a_font_matrix_keeps_its_units_per_em() {
     let f = face(&cjk);
     let sub = subset(&f, &used(&f, "中")).unwrap();
     let scale = subset_scale(&sub.bytes);
-    assert!((scale - 1.0 / 1083.0).abs() < 1e-12, "{scale}");
+    assert!((scale * 1083.0 - 1.0).abs() < 1e-8, "{scale}");
 
     // 1000 units per em: the output has the source matrices.
     let f = face(CJK);
@@ -607,7 +607,8 @@ fn a_real_number_round_trips() {
         super::parse::encode_real(&mut out, v);
         out.push(17);
         let entries = super::parse::dict(&out, CFF_KIND, &[]).unwrap();
-        assert_eq!(entries[0].operands[0].value(), v, "{out:?}");
+        let read = entries[0].operands[0].value();
+        assert!((read - v).abs() <= v.abs() * 1e-8, "{v}: {read} {out:?}");
     }
 }
 

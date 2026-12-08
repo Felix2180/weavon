@@ -183,26 +183,30 @@ fn parse_real(data: &[u8]) -> Option<(f64, usize)> {
     None
 }
 
-/// Appends the DICT encoding of a finite real number.
+/// Appends the DICT encoding of a finite real number, as a decimal
+/// number with at most 9 significant digits and no exponent. CoreGraphics
+/// does not read the embedded font when a real number has the exponent
+/// form of `{:e}` with 16 digits.
 pub(super) fn encode_real(out: &mut Vec<u8>, v: f64) {
-    let mut nibbles = Vec::new();
-    let text = format!("{v:e}");
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '0'..='9' => nibbles.push(c as u8 - b'0'),
-            '.' => nibbles.push(0xA),
-            '-' => nibbles.push(0xE),
-            'e' if chars.peek() == Some(&'-') => {
-                chars.next();
-                nibbles.push(0xC);
-            }
-            // `{:e}` writes an exponent for each number; 0 needs none.
-            'e' if text.ends_with("e0") => break,
-            'e' => nibbles.push(0xB),
-            _ => {}
-        }
+    const DIGITS: i32 = 9;
+    let magnitude = if v == 0.0 {
+        0
+    } else {
+        v.abs().log10().floor() as i32
+    };
+    let decimals = usize::try_from(DIGITS - 1 - magnitude).unwrap_or(0);
+    let mut text = format!("{v:.decimals$}");
+    if text.contains('.') {
+        text = text.trim_end_matches('0').trim_end_matches('.').to_owned();
     }
+    let mut nibbles: Vec<u8> = text
+        .bytes()
+        .map(|c| match c {
+            b'.' => 0xA,
+            b'-' => 0xE,
+            digit => digit - b'0',
+        })
+        .collect();
     nibbles.push(0xF);
     if nibbles.len() % 2 == 1 {
         nibbles.push(0xF);
