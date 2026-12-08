@@ -208,8 +208,8 @@ fn a_subset_of_a_collection_face_equals_the_subset_of_the_single_font() {
     let used: GlyphSet = [(GlyphId(1), vec!['a']), (GlyphId(3), vec!['c'])]
         .into_iter()
         .collect();
-    let from_collection = subset_truetype(&face, &used).expect("subset");
-    let from_single = subset_truetype(&single, &used).expect("subset");
+    let from_collection = subset(&face, &used).expect("subset");
+    let from_single = subset(&single, &used).expect("subset");
     assert_eq!(from_collection.bytes, from_single.bytes);
     assert_eq!(from_collection.gid_map, from_single.gid_map);
     assert_eq!(from_collection.to_unicode_cmap, from_single.to_unicode_cmap);

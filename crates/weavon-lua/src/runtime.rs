@@ -1,6 +1,6 @@
 //! The Lua state of Weavon and its two modes.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -37,17 +37,23 @@ pub enum Mode {
 /// The resource limits of a Lua state.
 ///
 /// Pandoc has no such limits. A limit of `None` means "no limit". The
-/// memory limit counts the memory of the Lua state. It does not count the
-/// copies of document values that Rust holds for the objects of a script.
+/// memory limit counts the Lua heap together with host allocations caused by
+/// the script (shared Rust AST nodes, mediabag entries, layout documents, and
+/// LPeg capture buffers). In `--sandbox` mode on the command line, scripts
+/// run with 500 million work steps (VM instructions, C loops, and host calls;
+/// exit code 83), 256 MiB of combined Lua and host memory (exit code 83), and
+/// a 30-second wall-clock deadline (exit code 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RuntimeLimits {
-    /// The largest number of Lua VM instructions that the state can run.
+    /// The largest number of Lua VM instructions and instrumented C loop
+    /// steps that the state can run.
     ///
-    /// The count has a resolution of 1000 instructions. One call of a C
-    /// function, for example a pattern match of `string.find`, is one
-    /// instruction, however long it runs.
+    /// Lua VM instructions are checked every 1000 instructions, and long C
+    /// loops in `string.*`, `table.*`, `lpeg`, and `re` are polled every 1024
+    /// iterations against the same budget, deadline, and cancel token.
     pub max_instructions: Option<u64>,
-    /// The largest number of bytes that the state can allocate.
+    /// The largest number of bytes that the state (Lua heap plus shared Rust
+    /// AST nodes) can allocate.
     pub max_memory: Option<usize>,
 }
 
@@ -87,26 +93,147 @@ pub const DEADLINE_MESSAGE: &str = "The conversion deadline passed.";
 /// The message of the error that stops a script after a cancellation.
 pub const CANCELLED_MESSAGE: &str = "The conversion was cancelled.";
 
-/// What stops a running script from outside the state.
-#[derive(Debug, Clone)]
-struct Interrupt {
-    deadline: Option<Instant>,
-    cancel: Option<CancelToken>,
+/// Shared preemption, instruction-budget, and fatal-error control block for
+/// one Lua state.
+///
+/// Stored both in `lua.app_data` (for Rust hooks, `LuaRuntime::set_interrupt`,
+/// and fatal OS errors) and in Lua's registry via `crate::bridge::install_control`
+/// so instrumented C loops in Lua (`lstrlib.c`, `ltablib.c`) and LPeg (`lpvm.c`,
+/// `lpcap.c`) poll the exact same state across the main thread and coroutines.
+pub(crate) struct VmControl {
+    deadline: Cell<Option<Instant>>,
+    cancel: RefCell<Option<CancelToken>>,
+    remaining_instructions: Cell<Option<u64>>,
+    stopped: Cell<Option<&'static str>>,
+    fatal: RefCell<Option<String>>,
+    max_memory: Cell<Option<usize>>,
+    host_used: RefCell<Option<Rc<Cell<usize>>>>,
+    #[cfg(test)]
+    steps_charged: Cell<u64>,
 }
 
-impl Interrupt {
-    /// Returns the message of the stop, if the script must stop now.
-    fn message(&self) -> Option<&'static str> {
-        if self.cancel.as_ref().is_some_and(CancelToken::is_cancelled) {
-            Some(CANCELLED_MESSAGE)
-        } else if self
+impl VmControl {
+    fn new() -> Self {
+        Self {
+            deadline: Cell::new(None),
+            cancel: RefCell::new(None),
+            remaining_instructions: Cell::new(None),
+            stopped: Cell::new(None),
+            fatal: RefCell::new(None),
+            max_memory: Cell::new(None),
+            host_used: RefCell::new(None),
+            #[cfg(test)]
+            steps_charged: Cell::new(0),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn steps_charged(&self) -> u64 {
+        self.steps_charged.get()
+    }
+
+    fn set_memory(&self, limit: Option<usize>, host_used: Rc<Cell<usize>>) {
+        self.max_memory.set(limit);
+        *self.host_used.borrow_mut() = Some(host_used);
+    }
+
+    /// Returns `true` when `lua_used + host_used + extra_bytes` fits inside
+    /// `max_memory` (or when no memory limit is set).
+    pub(crate) fn check_alloc(&self, lua_used: usize, extra_bytes: usize) -> bool {
+        let Some(limit) = self.max_memory.get() else {
+            return true;
+        };
+        let host = self
+            .host_used
+            .try_borrow()
+            .ok()
+            .and_then(|slot| slot.as_ref().map(|c| c.get()))
+            .unwrap_or(0);
+        lua_used.saturating_add(host).saturating_add(extra_bytes) <= limit
+    }
+
+    fn set_max_instructions(&self, budget: Option<u64>) {
+        self.remaining_instructions.set(budget);
+    }
+
+    fn set_interrupt(&self, deadline: Option<Instant>, cancel: Option<CancelToken>) {
+        self.deadline.set(deadline);
+        *self.cancel.borrow_mut() = cancel;
+    }
+
+    /// Charges `steps` against any instruction budget and checks fatal error,
+    /// cancellation, and deadline. Returns `Some(message)` when execution must stop.
+    pub(crate) fn tick(&self, steps: u64) -> Option<String> {
+        if let Ok(fatal) = self.fatal.try_borrow()
+            && let Some(msg) = fatal.as_ref()
+        {
+            return Some(msg.clone());
+        }
+        if let Some(msg) = self.stopped.get() {
+            return Some(msg.to_string());
+        }
+        if let Ok(cancel) = self.cancel.try_borrow()
+            && cancel.as_ref().is_some_and(CancelToken::is_cancelled)
+        {
+            self.stopped.set(Some(CANCELLED_MESSAGE));
+            return Some(CANCELLED_MESSAGE.to_string());
+        }
+        if self
             .deadline
+            .get()
             .is_some_and(|deadline| Instant::now() >= deadline)
         {
-            Some(DEADLINE_MESSAGE)
-        } else {
-            None
+            self.stopped.set(Some(DEADLINE_MESSAGE));
+            return Some(DEADLINE_MESSAGE.to_string());
         }
+        if let Some(left) = self.remaining_instructions.get() {
+            #[cfg(test)]
+            self.steps_charged
+                .set(self.steps_charged.get().saturating_add(steps));
+            let next = left.saturating_sub(steps);
+            self.remaining_instructions.set(Some(next));
+            if next == 0 {
+                self.stopped.set(Some(INSTRUCTION_LIMIT_MESSAGE));
+                return Some(INSTRUCTION_LIMIT_MESSAGE.to_string());
+            }
+        }
+        None
+    }
+
+    /// Returns `true` once a terminal stop (instruction budget, deadline,
+    /// cancellation, or fatal OS error) has been recorded.
+    pub(crate) fn is_stopped(&self) -> bool {
+        if self.stopped.get().is_some() {
+            return true;
+        }
+        self.fatal.try_borrow().is_ok_and(|fatal| fatal.is_some())
+    }
+
+    fn has_fatal(&self) -> bool {
+        self.fatal.try_borrow().is_ok_and(|fatal| fatal.is_some())
+    }
+
+    /// Returns any already-recorded stop or fatal message.
+    pub(crate) fn stopped_message(&self) -> Option<String> {
+        if let Ok(fatal) = self.fatal.try_borrow()
+            && let Some(msg) = fatal.as_ref()
+        {
+            return Some(msg.clone());
+        }
+        self.stopped.get().map(str::to_string)
+    }
+
+    fn record_fatal(&self, message: String) -> bool {
+        let mut slot = self.fatal.borrow_mut();
+        if slot.is_some() {
+            return false;
+        }
+        *slot = Some(message);
+        true
+    }
+
+    fn take_fatal(&self) -> Option<String> {
+        self.fatal.borrow_mut().take()
     }
 }
 
@@ -162,6 +289,7 @@ fn use_environment_locale() {
 pub struct LuaRuntime {
     lua: Lua,
     mode: Mode,
+    control: Rc<VmControl>,
     /// `true` when the state has the hook that counts instructions and
     /// checks the interrupt.
     hooked: Cell<bool>,
@@ -205,44 +333,51 @@ impl LuaRuntime {
                 .map_err(|e| to_error(&e))?;
             lua.set_app_data(NoFinalizers);
         }
+        let control = Rc::new(VmControl::new());
+        let ast_memory = crate::tree::AstMemory::new(limits.max_memory);
+        control.set_memory(limits.max_memory, ast_memory.used_rc());
+        lua.set_app_data(ast_memory);
+        lua.set_app_data(Rc::clone(&control));
+        crate::bridge::install_control(&lua, Rc::clone(&control)).map_err(|e| to_error(&e))?;
         lua.set_app_data(limits);
         crate::lpeg::install(&lua, mode).map_err(|e| to_error(&e))?;
         if let Some(bytes) = limits.max_memory {
             lua.set_memory_limit(bytes).map_err(|e| to_error(&e))?;
         }
-        if let Some(budget) = limits.max_instructions {
-            set_instruction_limit(&lua, Some(budget)).map_err(|e| to_error(&e))?;
+        control.set_max_instructions(limits.max_instructions);
+        if limits.max_instructions.is_some() {
+            set_instruction_hook(&lua, Rc::clone(&control)).map_err(|e| to_error(&e))?;
         }
         Ok(LuaRuntime {
             lua,
             mode,
+            control,
             hooked: Cell::new(limits.max_instructions.is_some()),
         })
     }
 
     /// Stops each running script of the state when `deadline` passes or
-    /// when `cancel` is cancelled, also inside an endless loop. The state
-    /// checks both each 1000 VM instructions. The error has the message
-    /// [`DEADLINE_MESSAGE`] or [`CANCELLED_MESSAGE`]. `None` and `None`
-    /// remove the check.
+    /// when `cancel` is cancelled, including inside endless Lua loops and
+    /// long C calls (`string.find`, `string.gsub`, `string.rep`, `table.concat`,
+    /// `table.sort`, `table.move`, `lpeg`, and `re`). Lua VM instructions are
+    /// checked every 1000 instructions and C loops every 1024 iterations. The
+    /// error has the message [`DEADLINE_MESSAGE`] or [`CANCELLED_MESSAGE`].
+    /// `None` and `None` remove the check.
     ///
-    /// The check runs between VM instructions only. One C call, such as a
-    /// `string.find` pattern with much backtracking, is one instruction, so
-    /// the check cannot stop it in the middle. After the check stops a
-    /// script, each next instruction of the state fails. So do not use the
-    /// state again after a stop.
+    /// After the check stops a script, each next instruction of the state
+    /// fails. So do not use the state again after a stop.
     pub fn set_interrupt(
         &self,
         deadline: Option<Instant>,
         cancel: Option<CancelToken>,
     ) -> Result<(), Error> {
-        if deadline.is_none() && cancel.is_none() {
-            self.lua.remove_app_data::<Interrupt>();
+        let active = deadline.is_some() || cancel.is_some();
+        self.control.set_interrupt(deadline, cancel);
+        if !active {
             return Ok(());
         }
-        self.lua.set_app_data(Interrupt { deadline, cancel });
         if !self.hooked.get() {
-            set_instruction_limit(&self.lua, None).map_err(|e| to_error(&e))?;
+            set_instruction_hook(&self.lua, Rc::clone(&self.control)).map_err(|e| to_error(&e))?;
             self.hooked.set(true);
         }
         Ok(())
@@ -304,45 +439,68 @@ fn full_state() -> Lua {
     unsafe { Lua::unsafe_new_with(StdLib::ALL, LuaOptions::default()) }
 }
 
-/// Stops the state after `budget` VM instructions (`None`: no budget), or
-/// at the interrupt of [`LuaRuntime::set_interrupt`].
+/// Stops the state when `control` reports an exhausted instruction budget,
+/// passed deadline, cancellation, or fatal error.
 ///
-/// A hook that returns an error one time is not sufficient: `pcall` catches
-/// the error, and the loop continues until the next hook call. So when the
-/// script must stop, the callback gives the current thread a hook that
-/// fails at each instruction. A thread that was created earlier still has
-/// the counting hook, which does the same within `HOOK_INTERVAL`
-/// instructions.
-fn set_instruction_limit(lua: &Lua, budget: Option<u64>) -> mlua::Result<()> {
-    let remaining = Rc::new(Cell::new(budget));
+/// Once `control` records a stop, `weavon_is_stopped(L)` causes `luaG_errormsg`,
+/// `luaF_close`, `finishpcall`, and `lcorolib.c` to unwind directly to the host
+/// without invoking `xpcall` message handlers, `__close` metamethods, or letting
+/// `pcall`/`coroutine.resume` swallow the stop. Neither this hook nor
+/// `weavon_poll_interrupt` ever calls `lua_sethook` on the running thread.
+fn set_instruction_hook(lua: &Lua, control: Rc<VmControl>) -> mlua::Result<()> {
     lua.set_global_hook(
         HookTriggers::new().every_nth_instruction(HOOK_INTERVAL),
-        move |lua, _debug| {
-            let interrupted = lua
-                .app_data_ref::<Interrupt>()
-                .and_then(|interrupt| interrupt.message());
-            if let Some(message) = interrupted {
-                return stop(lua, message);
-            }
-            if let Some(left) = remaining.get() {
-                let left = left.saturating_sub(u64::from(HOOK_INTERVAL));
-                remaining.set(Some(left));
-                if left == 0 {
-                    return stop(lua, INSTRUCTION_LIMIT_MESSAGE);
-                }
+        move |_lua, _debug| {
+            if let Some(message) = control.tick(u64::from(HOOK_INTERVAL)) {
+                return Err(mlua::Error::runtime(message));
             }
             Ok(VmState::Continue)
         },
     )
 }
 
-/// Makes each next instruction of the current thread fail with `message`.
-fn stop(lua: &Lua, message: &'static str) -> mlua::Result<VmState> {
-    lua.current_thread().set_hook(
-        HookTriggers::new().every_nth_instruction(1),
-        move |_lua, _debug| Err(mlua::Error::runtime(message)),
-    )?;
-    Err(mlua::Error::runtime(message))
+/// Checks whether `lua` has already recorded a terminal stop or fatal error.
+pub(crate) fn check_stopped(lua: &Lua) -> crate::peek::Peek<()> {
+    if let Some(control) = lua.app_data_ref::<Rc<VmControl>>()
+        && let Some(msg) = control.stopped_message()
+    {
+        return if control.has_fatal() {
+            Err(crate::peek::PeekError::fatal(msg))
+        } else {
+            Err(crate::peek::PeekError::throw(msg))
+        };
+    }
+    Ok(())
+}
+
+/// Charges `steps` of host-side work against `VmControl` and checks fatal
+/// errors, cancellation, deadline, and instruction budget.
+pub(crate) fn charge_host_work(lua: &Lua, steps: u64) -> crate::peek::Peek<()> {
+    if let Some(control) = lua.app_data_ref::<Rc<VmControl>>()
+        && let Some(msg) = control.tick(steps)
+    {
+        return if control.has_fatal() {
+            Err(crate::peek::PeekError::fatal(msg))
+        } else {
+            Err(crate::peek::PeekError::throw(msg))
+        };
+    }
+    Ok(())
+}
+
+/// Records a fatal error on `lua` so that Lua code cannot catch or continue
+/// past a `pcall`, `xpcall`, `<close>`, or coroutine boundary.
+pub(crate) fn trigger_fatal(lua: &Lua, message: String) -> crate::peek::PeekError {
+    if let Some(control) = lua.app_data_ref::<Rc<VmControl>>() {
+        control.record_fatal(message.clone());
+    }
+    crate::peek::PeekError::fatal(message)
+}
+
+/// Takes any fatal error recorded on `lua`.
+pub(crate) fn take_fatal(lua: &Lua) -> Option<String> {
+    lua.app_data_ref::<Rc<VmControl>>()
+        .and_then(|control| control.take_fatal())
 }
 
 /// Returns the message of a Lua error as the Lua interpreter gives it,

@@ -85,6 +85,8 @@ the repository; the behaviour was found with the oracle.
 | Syntax highlighting engine | `skylighting-core` 0.15, `skylighting-format-blaze-html` 0.1.2.2, `skylighting-format-latex` 0.1 | BSD-3-Clause | Port | `crates/weavon-highlight/src/`, `crates/weavon-highlight-core/src/` | ADR 20 |
 | 63 permissive KDE syntax XML files (62 language definitions plus the shared Alerts helper) | `skylighting-core` 0.15 `xml/` (from KDE syntax-highlighting) | MIT, BSD-3-Clause, NCSA, WTFPL (per file) | Data | `crates/weavon-highlight/data/syntax-definitions.txt` | ADR 20 |
 | Skip offset for regular expression rules | KSyntaxHighlighting 6.8.0 (`src/lib/abstracthighlighter.cpp`, `src/lib/rule.cpp`) | MIT (SPDX header of both files) | Studied, not used | none | ADR 20 |
+| CFF and `CFF2` subsetting (`subsetter` 0.2.6, `allsorts` 0.17.0, `skrifa` 0.42.1, `write-fonts` 0.48.1) | crates.io releases | MIT OR Apache-2.0 (`LICENSE-MIT` and `LICENSE-APACHE` of each release, except `allsorts`); Apache-2.0 (`LICENSE` of `allsorts` 0.17.0) | Studied, not used: own code is smaller (binary sizes in ADR 38) | `crates/weavon-font/src/cff/` (own code) | ADR 38 |
+| Test fonts for the CFF subsetter: renamed subsets of Noto Sans CJK SC, Noto Sans CJK SC VF and STIX Two Text | `notofonts/noto-cjk`, `stipub/stixfonts` | OFL-1.1 | Data, tests only | `conformance/fixtures/fonts/` | ADR 38 |
 | Document labels and LaTeX language aliases | Linguistic knowledge, standard captions, and Babel and Polyglossia documentation | MIT OR Apache-2.0 | Weavon-written data | [`terms.tsv`](../crates/weavon-data/data/terms.tsv), [`babel_aliases.tsv`](../crates/weavon-data/data/babel_aliases.tsv) | ADR 24 |
 | Original Rust syntax definitions (132 Rust definitions, covering all 194 Pandoc 3.14 highlight languages alongside the 62 KDE language definitions and shared Alerts helper) | Public language references and black-box Pandoc output | MIT OR Apache-2.0 | Rules in a Rust definition language. No KDE or skylighting XML file was read. | [`crates/weavon-highlight/clean_defs/`](../crates/weavon-highlight/clean_defs/) | ADR 25 |
 | HTTP/1.1 transport, framing, and CGI mode | `std::net` and black-box Pandoc output | MIT OR Apache-2.0 | Weavon-written HTTP and CGI layer with no external HTTP library | [`weavon-server`](../crates/weavon-server/) | ADR 26 |
@@ -112,6 +114,7 @@ The versions below come from [`Cargo.lock`](../Cargo.lock).
 | `toml` | 1.2.1+spec-1.1.0 | MIT OR Apache-2.0 | Test tool and tests | `weavon-harness`. Tests in `weavon-commonmark`, `weavon-html-reader`, `weavon-latex`, `weavon-markdown`, `weavon-markdown-writer`, and `weavon-native`. |
 | `cc` | 1.11.1 | MIT OR Apache-2.0 | Build | `weavon-lua` builds Lua 5.4.8 and LPeg 1.1.0. |
 | `compact_str` | 0.10.0 | MIT | Run time | `weavon-ast`, `weavon-ast-core` (`Text` small-string storage; ADR 35) |
+| `ttf-parser` | 0.25.1 | MIT OR Apache-2.0 | Tests | `weavon-font` (independent outline reader for the CFF subset tests; ADR 38) |
 
 ## Candidates to study
 

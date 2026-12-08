@@ -14,34 +14,59 @@ use std::marker::PhantomData;
 
 use crate::peek::{Cx, LuaText, Peek, PeekError, depth_message, mismatch};
 use crate::properties::set_property;
+use crate::tree::{
+    SAttr, SAttributeList, SBlock, SCaption, SCell, SCitation, SInline, SPandoc, SRow, STableBody,
+    STableFoot, STableHead, SVersion, Stats,
+};
 use crate::walk::check_node;
 
 use mlua::{AnyUserData, Lua, Table, UserData, UserDataFields, Value};
-use weavon_ast::{
-    Attr, Block, Caption, Cell, Citation, Inline, ListAttributes, Pandoc, Row, TableBody,
-    TableFoot, TableHead, Text,
-};
+use weavon_ast::{Block, ListAttributes, Text};
 
-/// The Rust value behind one userdata value.
+/// The Rust value behind one userdata value (reference-counted CoW).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Node {
-    Inline(Inline),
-    Block(Block),
-    Pandoc(Pandoc),
-    Attr(Attr),
-    AttributeList(Vec<(Text, Text)>),
-    Citation(Citation),
+    Inline(SInline),
+    Block(SBlock),
+    Pandoc(SPandoc),
+    Attr(SAttr),
+    AttributeList(SAttributeList),
+    Citation(SCitation),
     ListAttributes(ListAttributes),
-    Cell(Cell),
-    Row(Row),
-    TableHead(TableHead),
-    TableFoot(TableFoot),
-    TableBody(TableBody),
-    Caption(Caption),
-    Version(Vec<i64>),
+    Cell(SCell),
+    Row(SRow),
+    TableHead(STableHead),
+    TableFoot(STableFoot),
+    TableBody(STableBody),
+    Caption(SCaption),
+    Version(SVersion),
 }
 
 impl Node {
+    /// Returns the cached structural stats of this node in `O(1)`.
+    pub(crate) fn stats(&self) -> Stats {
+        match self {
+            Node::Inline(inline) => inline.stats(),
+            Node::Block(block) => block.stats(),
+            Node::Pandoc(doc) => doc.stats(),
+            Node::Attr(attr) => attr.stats(),
+            Node::AttributeList(pairs) => pairs.stats(),
+            Node::Citation(citation) => citation.stats(),
+            Node::ListAttributes(_) => Stats {
+                child_height: 0,
+                expanded_nodes: 1,
+                expanded_bytes: 0,
+            },
+            Node::Cell(cell) => cell.stats(),
+            Node::Row(row) => row.stats(),
+            Node::TableHead(head) => head.stats(),
+            Node::TableFoot(foot) => foot.stats(),
+            Node::TableBody(body) => body.stats(),
+            Node::Caption(caption) => caption.stats(),
+            Node::Version(parts) => parts.stats(),
+        }
+    }
+
     /// Returns the type name that `pandoc.utils.type` and the error
     /// messages show.
     pub(crate) fn type_name(&self) -> &'static str {
@@ -69,7 +94,7 @@ impl Node {
 /// the type name in `__name`, as in Pandoc: Lua shows that name in its
 /// messages, for example `attempt to call a Inline value`.
 pub(crate) struct Object<K> {
-    pub(crate) node: Box<Node>,
+    pub(crate) node: Node,
     kind: PhantomData<K>,
 }
 
@@ -135,7 +160,7 @@ macro_rules! kinds {
 
 fn create_object<K: Kind>(lua: &Lua, node: Node) -> mlua::Result<Value> {
     lua.create_userdata(Object::<K> {
-        node: Box::new(node),
+        node,
         kind: PhantomData,
     })
     .map(Value::UserData)
@@ -261,22 +286,22 @@ pub(crate) fn attribute_list_pairs(value: &Value) -> Option<Vec<(Text, Text)>> {
         return None;
     };
     let object = userdata.borrow::<Object<AttributeListKind>>().ok()?;
-    match object.node.as_ref() {
-        Node::AttributeList(pairs) => Some(pairs.clone()),
+    match &object.node {
+        Node::AttributeList(pairs) => Some(pairs.get().to_vec()),
         _ => None,
     }
 }
 
 /// Replaces the key-value pairs of an `AttributeList` object.
 #[inline(never)]
-pub(crate) fn set_attribute_list(value: &Value, pairs: Vec<(Text, Text)>) -> bool {
+pub(crate) fn set_attribute_list(value: &Value, pairs: SAttributeList) -> bool {
     let Value::UserData(userdata) = value else {
         return false;
     };
     let Ok(mut object) = userdata.borrow_mut::<Object<AttributeListKind>>() else {
         return false;
     };
-    *object.node = Node::AttributeList(pairs);
+    object.node = Node::AttributeList(pairs);
     true
 }
 
@@ -297,32 +322,6 @@ pub(crate) fn ensure_cache(lua: &Lua, userdata: &AnyUserData) -> mlua::Result<Ta
     let table = lua.create_table()?;
     userdata.set_user_value(table.clone())?;
     Ok(table)
-}
-
-/// Returns the constructor name of an inline, which is its `tag`.
-pub(crate) fn inline_tag(inline: &Inline) -> &'static str {
-    match inline {
-        Inline::Str(_) => "Str",
-        Inline::Emph(_) => "Emph",
-        Inline::Underline(_) => "Underline",
-        Inline::Strong(_) => "Strong",
-        Inline::Strikeout(_) => "Strikeout",
-        Inline::Superscript(_) => "Superscript",
-        Inline::Subscript(_) => "Subscript",
-        Inline::SmallCaps(_) => "SmallCaps",
-        Inline::Quoted(..) => "Quoted",
-        Inline::Cite(..) => "Cite",
-        Inline::Code(..) => "Code",
-        Inline::Space => "Space",
-        Inline::SoftBreak => "SoftBreak",
-        Inline::LineBreak => "LineBreak",
-        Inline::Math(..) => "Math",
-        Inline::RawInline(..) => "RawInline",
-        Inline::Link(..) => "Link",
-        Inline::Image(..) => "Image",
-        Inline::Note(_) => "Note",
-        Inline::Span(..) => "Span",
-    }
 }
 
 /// Returns the constructor name of a block, which is its `tag`.
@@ -357,6 +356,20 @@ impl Cx<'_> {
         let Value::UserData(userdata) = value else {
             return base();
         };
+        if type_name == "Version" {
+            if let Some(cache) = cache_of(userdata) {
+                let mut parts = Vec::new();
+                for index in 1.. {
+                    let item = crate::push::raw_get_index(&cache, index)?;
+                    if item.is_nil() {
+                        break;
+                    }
+                    parts.push(self.integral(&item)?);
+                }
+                return Ok(Node::Version(SVersion::new_lua(self.lua, parts)?));
+            }
+            return base();
+        }
         let Some(cache) = cache_of(userdata).filter(|cache| !cache.is_empty()) else {
             return base();
         };
@@ -373,15 +386,17 @@ impl Cx<'_> {
                 .and_then(|list| {
                     list.binary_search_by_key(&address, |&(a, _)| a)
                         .ok()
-                        .and_then(|i| list.get(i).map(|(_, n)| n))
+                        .and_then(|i| list.get(i).map(|(_, result)| result))
                 })
-                .map(|node| self.clone_node(node))
-                .transpose()?;
+                .map(|result| match result {
+                    Ok(node) => self.clone_node(node),
+                    Err(error) => Err(error.clone()),
+                });
             (done, converted.is_none())
         };
         drop(active);
         if let Some(done) = done {
-            return Ok(done);
+            return done;
         }
         let node = base()?;
         if outermost {
@@ -393,16 +408,18 @@ impl Cx<'_> {
             let _conversion = ConversionCache::install(self.lua);
             for value in &order {
                 if let Some(type_name) = node_type_name(value) {
-                    // The error, if any, comes again from the outer conversion.
+                    // Errors are cached per inner object in `converted` so an outer
+                    // chain deeper than MAX_ACTIVE_OBJECTS still surfaces the exact
+                    // inner error without triggering the recursion bound (I-LUA-21).
                     let _ = self.object(type_name, value);
                     self.check_budget()?;
                 }
             }
             return self.apply_cache(node, address, &cache);
         }
-        let node = self.apply_cache(node, address, &cache)?;
-        store_converted(self.lua, address, node.clone());
-        Ok(node)
+        let result = self.apply_cache(node, address, &cache);
+        store_converted(self.lua, address, result.clone());
+        result
     }
 
     fn apply_cache(&self, mut node: Node, address: usize, cache: &Table) -> Peek<Node> {
@@ -489,10 +506,12 @@ const CONVERTERS: [&str; 2] = ["__toinline", "__toblock"];
 /// conversions read now, outermost first. It finds an object that contains
 /// itself. `converted` holds the result of each inner object while the
 /// outermost conversion runs.
+type ConvertedEntries = Vec<(usize, Peek<Node>)>;
+
 #[derive(Default)]
 pub(crate) struct ActiveObjects {
     addresses: RefCell<Vec<usize>>,
-    converted: RefCell<Option<Vec<(usize, Node)>>>,
+    converted: RefCell<Option<ConvertedEntries>>,
 }
 
 #[inline(never)]
@@ -501,23 +520,23 @@ fn active_objects(lua: &Lua) -> Option<mlua::AppDataRef<'_, ActiveObjects>> {
 }
 
 #[inline(never)]
-fn store_converted(lua: &Lua, address: usize, node: Node) {
+fn store_converted(lua: &Lua, address: usize, result: Peek<Node>) {
     if let Some(active) = active_objects(lua)
         && let Some(list) = active.converted.borrow_mut().as_mut()
     {
         match list.binary_search_by_key(&address, |&(a, _)| a) {
             Ok(i) => {
                 if let Some(slot) = list.get_mut(i) {
-                    slot.1 = node;
+                    slot.1 = result;
                 }
             }
-            Err(i) => list.insert(i, (address, node)),
+            Err(i) => list.insert(i, (address, result)),
         }
     }
 }
 
 #[inline(never)]
-fn set_converted(lua: &Lua, value: Option<Vec<(usize, Node)>>) {
+fn set_converted(lua: &Lua, value: Option<ConvertedEntries>) {
     if let Some(active) = active_objects(lua) {
         *active.converted.borrow_mut() = value;
     }

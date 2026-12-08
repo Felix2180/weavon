@@ -109,6 +109,11 @@ pub(crate) fn writers_table(lua: &Lua, lookup: WriterLookup) -> mlua::Result<Tab
 pub(crate) fn read(call: &Call, lookup: ReaderLookup, context: &mut Context) -> Peek<Value> {
     let cx = call.cx;
     let markup = markup(call, context.limits.max_input_size)?;
+    let input_bytes: u64 = markup.iter().map(|chunk| chunk.len() as u64).sum();
+    crate::runtime::charge_host_work(
+        cx.lua,
+        100_000u64.saturating_add(input_bytes.saturating_mul(16)),
+    )?;
     let format = call
         .optional(1, "formatspec", |value| flavored(cx, value))?
         .map_or_else(|| from_spec(DEFAULT_FORMAT), Ok)?;
@@ -156,13 +161,30 @@ pub(crate) fn read(call: &Call, lookup: ReaderLookup, context: &mut Context) -> 
     if native {
         context.set_preserve_office_shadow(preserve_shadow);
     }
-    Ok(push::pandoc(cx.lua, &doc?)?)
+    let doc = doc?;
+    let pushed = push::pandoc(cx.lua, &doc)?;
+    if let Some(stats) = crate::object::with_node(&pushed, crate::object::Node::stats) {
+        crate::runtime::charge_host_work(
+            cx.lua,
+            (stats.expanded_nodes as u64)
+                .saturating_mul(1_024)
+                .saturating_add((stats.expanded_bytes as u64).saturating_mul(16)),
+        )?;
+    }
+    Ok(pushed)
 }
 
 /// `pandoc.write (doc[, format[, writer_options]])`.
 pub(crate) fn write(call: &Call, lookup: WriterLookup, context: &mut Context) -> Peek<Value> {
     let cx = call.cx;
-    let doc = call.pandoc(0, "doc")?;
+    let sdoc = call.spandoc(0, "doc")?;
+    let stats = sdoc.stats();
+    crate::runtime::charge_host_work(
+        cx.lua,
+        100_000u64
+            .saturating_add((stats.expanded_nodes as u64).saturating_mul(1_024))
+            .saturating_add((stats.expanded_bytes as u64).saturating_mul(16)),
+    )?;
     let format = call
         .optional(1, "formatspec", |value| flavored(cx, value))?
         .map_or_else(|| from_spec(DEFAULT_FORMAT), Ok)?;
@@ -175,6 +197,7 @@ pub(crate) fn write(call: &Call, lookup: WriterLookup, context: &mut Context) ->
     let Some(writer) = lookup(&format.name) else {
         return Err(thrown(&Error::UnknownWriter(format.name)));
     };
+    let doc = sdoc.to_ast();
     let bytes = match writer {
         Writer::Text(writer) => writer
             .write(&doc, &options, context)
@@ -182,6 +205,7 @@ pub(crate) fn write(call: &Call, lookup: WriterLookup, context: &mut Context) ->
         Writer::Binary(writer) => writer.write(&doc, &options, context),
     }
     .map_err(|error| thrown(&error))?;
+    crate::runtime::charge_host_work(cx.lua, (bytes.len() as u64).saturating_mul(16))?;
     Ok(Value::String(cx.lua.create_string(bytes)?))
 }
 

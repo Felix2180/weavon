@@ -314,15 +314,22 @@ pub(crate) fn call(call: &Call) -> Peek<Value> {
                 false
             }
         };
+        let map_unknown = |error: PeekError| {
+            if error.text() == "Cannot set unknown property." {
+                PeekError::string_error(error.text())
+            } else {
+                error
+            }
+        };
         if let Ok(mut reader) = data.borrow_mut::<LuaReaderOptions>() {
             let LuaReaderOptions(options, supplied) = &mut *reader;
             if !update_extensions(&mut options.extensions, supplied) {
-                set_reader(cx, options, &key, &value)?;
+                set_reader(cx, options, &key, &value).map_err(map_unknown)?;
             }
         } else if let Ok(mut writer) = data.borrow_mut::<LuaWriterOptions>() {
             let LuaWriterOptions(options, supplied) = &mut *writer;
             if !update_extensions(&mut options.extensions, supplied) {
-                set_writer(cx, options, &key, &value)?;
+                set_writer(cx, options, &key, &value).map_err(map_unknown)?;
             }
         } else {
             return Err(PeekError::throw(
@@ -375,7 +382,7 @@ pub(crate) fn call(call: &Call) -> Peek<Value> {
             crate::push::raw_set_value(&cache, key.as_str(), value.clone())?;
             Ok(value)
         }
-        "tostring" if read_only.is_some() => Err(PeekError::throw(
+        "tostring" if read_only.is_some() => Err(PeekError::string_error(
             "ReaderOptions expected, got ReaderOptions (read-only)\n\twhile retrieving function argument opts\n\twhile retrieving arguments for function ".into(),
         )),
         "tostring" => {

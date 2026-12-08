@@ -1,11 +1,11 @@
 use std::cell::Cell;
 
-use weavon_ast::{Attr, Block, Caption, Cell as TableCell, Citation, Inline, MetaValue, Row, Text};
 use weavon_core::Limits;
 
 use super::{Cx, Peek, PeekError};
 use crate::object::Node;
 use crate::runtime::{Mode, RuntimeLimits};
+use crate::tree::{ListStats, Stats};
 
 /// The error when document tree conversion reaches the node limit.
 pub const AST_NODE_LIMIT_MESSAGE: &str = "the Lua AST reached the node limit";
@@ -22,10 +22,9 @@ const FULL_CUMULATIVE_BYTES: usize = 256 << 20;
 const FULL_CALL_BYTES: usize = 64 << 20;
 
 /// Counts conversion work for one script, enforcing both a per-conversion cap
-/// (to stop single-return DAG/string bombs) and a cumulative cap across the
-/// entire script (large enough for multi-hook book-size filter passes). Each
-/// copy counts in full, even when multiple Lua references point to the same
-/// value.
+/// (to stop single-return DAG/string bombs via cached [`Stats`]) and a
+/// cumulative cap across the entire script (large enough for multi-hook
+/// book-size filter passes).
 pub(crate) struct Budget {
     total_nodes: Cell<usize>,
     total_bytes: Cell<usize>,
@@ -125,206 +124,20 @@ impl Budget {
         }
     }
 
-    fn texts<'a>(&self, texts: impl IntoIterator<Item = &'a Text>) -> Peek<()> {
-        texts
-            .into_iter()
-            .try_for_each(|text| self.charge(1, text.len()))
-    }
-
-    fn attributes(&self, pairs: &[(Text, Text)]) -> Peek<()> {
-        self.texts(pairs.iter().flat_map(|(key, value)| [key, value]))
-    }
-
-    fn attr(&self, attr: &Attr) -> Peek<()> {
-        self.texts(std::iter::once(&attr.id).chain(&attr.classes))?;
-        self.attributes(&attr.attributes)
-    }
-
-    fn caption(&self, caption: &Caption) -> Peek<()> {
-        if let Some(short) = &caption.short {
-            self.inlines(short)?;
+    /// Checks a node's logical expanded size in `O(1)` against the per-call cap
+    /// so DAG bombs (`e = Emph{e, e}`) and repeated-string bombs fail immediately
+    /// without traversing shared subtrees.
+    fn check_expanded(&self, expanded_nodes: usize, expanded_bytes: usize) -> Peek<()> {
+        self.check()?;
+        if expanded_nodes > self.max_call_nodes {
+            self.error.set(Some(AST_NODE_LIMIT_MESSAGE));
+            return self.check();
         }
-        self.blocks(&caption.long)
-    }
-
-    fn citation(&self, citation: &Citation) -> Peek<()> {
-        self.texts([&citation.id])?;
-        self.inlines(&citation.prefix)?;
-        self.inlines(&citation.suffix)
-    }
-
-    fn inlines(&self, inlines: &[Inline]) -> Peek<()> {
-        self.charge(inlines.len(), 0)?;
-        for inline in inlines {
-            match inline {
-                Inline::Str(text) | Inline::Math(_, text) => self.texts([text])?,
-                Inline::Code(b) => {
-                    self.attr(&b.0)?;
-                    self.texts([&b.1])?;
-                }
-                Inline::RawInline(b) => self.texts([&b.0.0, &b.1])?,
-                Inline::Link(b) | Inline::Image(b) => {
-                    self.attr(&b.0)?;
-                    self.inlines(&b.1)?;
-                    self.texts([&b.2.url, &b.2.title])?;
-                }
-                Inline::Span(b) => {
-                    self.attr(&b.0)?;
-                    self.inlines(&b.1)?;
-                }
-                Inline::Cite(b) => {
-                    for citation in &b.0 {
-                        self.citation(citation)?;
-                    }
-                    self.inlines(&b.1)?;
-                }
-                Inline::Note(blocks) => self.blocks(blocks)?,
-                Inline::Emph(items)
-                | Inline::Underline(items)
-                | Inline::Strong(items)
-                | Inline::Strikeout(items)
-                | Inline::Superscript(items)
-                | Inline::Subscript(items)
-                | Inline::SmallCaps(items)
-                | Inline::Quoted(_, items) => self.inlines(items)?,
-                Inline::Space | Inline::SoftBreak | Inline::LineBreak => {}
-            }
+        if expanded_bytes > self.max_call_bytes {
+            self.error.set(Some(AST_BYTE_LIMIT_MESSAGE));
+            return self.check();
         }
         Ok(())
-    }
-
-    fn block_lists(&self, lists: &[Vec<Block>]) -> Peek<()> {
-        self.charge(lists.len(), 0)?;
-        lists.iter().try_for_each(|blocks| self.blocks(blocks))
-    }
-
-    fn blocks(&self, blocks: &[Block]) -> Peek<()> {
-        self.charge(blocks.len(), 0)?;
-        for block in blocks {
-            match block {
-                Block::Plain(items) | Block::Para(items) => self.inlines(items)?,
-                Block::LineBlock(lines) => {
-                    self.charge(lines.len(), 0)?;
-                    for line in lines {
-                        self.inlines(line)?;
-                    }
-                }
-                Block::CodeBlock(b) => {
-                    self.attr(&b.0)?;
-                    self.texts([&b.1])?;
-                }
-                Block::RawBlock(b) => self.texts([&b.0.0, &b.1])?,
-                Block::BlockQuote(blocks) => self.blocks(blocks)?,
-                Block::OrderedList(b) => self.block_lists(&b.1)?,
-                Block::BulletList(items) => self.block_lists(items)?,
-                Block::DefinitionList(items) => {
-                    self.charge(items.len(), 0)?;
-                    for (term, definitions) in items {
-                        self.inlines(term)?;
-                        self.block_lists(definitions)?;
-                    }
-                }
-                Block::Header(b) => {
-                    self.attr(&b.1)?;
-                    self.inlines(&b.2)?;
-                }
-                Block::HorizontalRule => {}
-                Block::Table(table) => {
-                    self.attr(&table.attr)?;
-                    self.caption(&table.caption)?;
-                    self.charge(table.col_specs.len(), 0)?;
-                    self.attr(&table.head.attr)?;
-                    self.rows(&table.head.rows)?;
-                    for body in &table.bodies {
-                        self.attr(&body.attr)?;
-                        self.rows(&body.head)?;
-                        self.rows(&body.body)?;
-                    }
-                    self.attr(&table.foot.attr)?;
-                    self.rows(&table.foot.rows)?;
-                }
-                Block::Figure(b) => {
-                    self.attr(&b.0)?;
-                    self.caption(&b.1)?;
-                    self.blocks(&b.2)?;
-                }
-                Block::Div(b) => {
-                    self.attr(&b.0)?;
-                    self.blocks(&b.1)?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn rows(&self, rows: &[Row]) -> Peek<()> {
-        self.charge(rows.len(), 0)?;
-        for row in rows {
-            self.attr(&row.attr)?;
-            self.cells(&row.cells)?;
-        }
-        Ok(())
-    }
-
-    fn cells(&self, cells: &[TableCell]) -> Peek<()> {
-        self.charge(cells.len(), 0)?;
-        for cell in cells {
-            self.attr(&cell.attr)?;
-            self.blocks(&cell.content)?;
-        }
-        Ok(())
-    }
-
-    fn meta(&self, value: &MetaValue) -> Peek<()> {
-        self.charge(1, 0)?;
-        match value {
-            MetaValue::MetaMap(map) => self.meta_map(map),
-            MetaValue::MetaList(list) => list.iter().try_for_each(|value| self.meta(value)),
-            MetaValue::MetaBool(_) => Ok(()),
-            MetaValue::MetaString(text) => self.texts([text]),
-            MetaValue::MetaInlines(items) => self.inlines(items),
-            MetaValue::MetaBlocks(blocks) => self.blocks(blocks),
-        }
-    }
-
-    fn meta_map(&self, map: &std::collections::BTreeMap<Text, MetaValue>) -> Peek<()> {
-        for (key, value) in map {
-            self.texts([key])?;
-            self.meta(value)?;
-        }
-        Ok(())
-    }
-
-    fn node(&self, node: &Node) -> Peek<()> {
-        match node {
-            Node::Inline(inline) => self.inlines(std::slice::from_ref(inline)),
-            Node::Block(block) => self.blocks(std::slice::from_ref(block)),
-            Node::Pandoc(doc) => {
-                self.meta_map(&doc.meta.0)?;
-                self.blocks(&doc.blocks)
-            }
-            Node::Attr(attr) => self.attr(attr),
-            Node::AttributeList(pairs) => self.attributes(pairs),
-            Node::Citation(citation) => self.citation(citation),
-            Node::Cell(cell) => self.cells(std::slice::from_ref(cell)),
-            Node::Row(row) => self.rows(std::slice::from_ref(row)),
-            Node::TableHead(head) => {
-                self.attr(&head.attr)?;
-                self.rows(&head.rows)
-            }
-            Node::TableFoot(foot) => {
-                self.attr(&foot.attr)?;
-                self.rows(&foot.rows)
-            }
-            Node::TableBody(body) => {
-                self.attr(&body.attr)?;
-                self.rows(&body.head)?;
-                self.rows(&body.body)
-            }
-            Node::Caption(caption) => self.caption(caption),
-            Node::ListAttributes(_) => self.charge(1, 0),
-            Node::Version(parts) => self.charge(parts.len(), 0),
-        }
     }
 }
 
@@ -352,13 +165,29 @@ impl Cx<'_> {
             .map_or(Ok(()), |budget| budget.charge(nodes, bytes))
     }
 
+    pub(crate) fn check_stats(&self, stats: Stats) -> Peek<()> {
+        if let Some(budget) = self.lua.app_data_ref::<Budget>() {
+            budget.check_expanded(stats.expanded_nodes, stats.expanded_bytes)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_list_stats(&self, stats: ListStats) -> Peek<()> {
+        if let Some(budget) = self.lua.app_data_ref::<Budget>() {
+            budget.check_expanded(stats.expanded_nodes, stats.expanded_bytes)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn check_budget(&self) -> Peek<()> {
         self.charge(0, 0)
     }
 
     pub(crate) fn clone_node(&self, node: &Node) -> Peek<Node> {
         if let Some(budget) = self.lua.app_data_ref::<Budget>() {
-            budget.node(node)?;
+            let stats = node.stats();
+            budget.check_expanded(stats.expanded_nodes, stats.expanded_bytes)?;
+            budget.charge(1, 0)?;
         }
         Ok(node.clone())
     }
