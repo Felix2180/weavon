@@ -40,6 +40,10 @@ jobs:
         with:
           # The pins are PINNED_TOOLS in scripts/gate.py.
           tool: cargo-deny@0.22.1,cargo-audit@0.23.0
+      - name: Install open CJK fonts for embedded PDF tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
       - name: Install LuaJIT for the Neovim plugin tests
         run: |
           sudo apt-get update
@@ -71,6 +75,11 @@ jobs:
       - name: Install the Rust toolchain from rust-toolchain.toml
         run: rustup show
       - uses: Swatinem/rust-cache@401aff9a7a08acb9d27b64936a90db81024cff97 # v2.8.2
+      - name: Install open CJK fonts for embedded PDF tests
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
       # The gate selects the checks of this operating system (scripts/gate.py --list).
       - name: Run the unified platform gate
         env:

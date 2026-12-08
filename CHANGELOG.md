@@ -80,6 +80,28 @@ This file records each notable change to Weavon. The version numbers follow
   warning `W_PDF_FONT_DAMAGED` names the font and the cause, and the text
   uses the next font. Only a valid font that is too large for the CFF format
   embeds whole, with `W_PDF_FONT_NOT_SUBSET`.
+- Typeset Chinese, Japanese, and Korean paragraphs and table cells with
+  Knuth-Plass line breaking using stretchable and shrinkable inter-character
+  spacing (`kanjiskip`) without horizontal glyph distortion.
+- Add automatic quarter-em spacing between CJK ideographs or kana and Latin
+  letters or digits (`text-autospace`, enabled by default and skipping Korean
+  Hangul particles, superscript footnote markers, punctuation, explicit source
+  spaces, and line edges).
+- Compress adjacent fullwidth punctuation pairs and trim opening and closing
+  punctuation at line starts and line ends (`text-spacing-trim`), using the
+  freed width as first-priority justification space, and preserve balanced
+  centering for Traditional Chinese punctuation glyphs.
+- Enforce CLReq, JLReq, and KLReq kinsoku line-start, line-end, and
+  indivisible-sequence rules (`——`, `……`, `！？`), with CSS and `-V` controls
+  for `text-autospace`, `text-spacing-trim`, `line-break` (`loose`, `normal`,
+  `strict`), `word-break` (`normal`, `keep-all`), `text-indent` (including
+  `ic`), `text-emphasis` (`dot`, `circle`, `double-circle`, `triangle`,
+  `sesame`, `filled`/`open`, `over`/`under`), and HTML `<ruby>`/`<rb>`/`<rt>`/`<rp>`
+  annotations.
+- Distribute `col_span` widths across spanned columns in tables, adapt cell
+  padding and readable table font size for wide portrait tables, and split
+  wider merged-column tables across span-safe horizontal bands without
+  overflow or dropped cells.
 
 ### Deprecated
 

@@ -14,6 +14,7 @@
 //! claims PDF/A-2u: it has a structure tree, marked content, the document
 //! language, the sRGB output intent and XMP metadata.
 
+mod cjk;
 mod css;
 pub(crate) mod font;
 mod hyphen;
@@ -386,6 +387,73 @@ impl EmbeddedPdfOptions {
         );
         out
     }
+}
+
+/// Resolves the localized heading for the endnotes section from the active
+/// translation table or `weavon-data`'s Pandoc term tables (`terms.tsv`).
+///
+/// English documents without a custom override return `None` so the default
+/// `"Notes"` heading stays byte-identical.
+fn translated_notes_title(lang: &str, context: &mut Context) -> Option<String> {
+    let trimmed = lang.trim();
+    let is_english = trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("en")
+        || trimmed
+            .get(..3)
+            .is_some_and(|p| p.eq_ignore_ascii_case("en-") || p.eq_ignore_ascii_case("en_"));
+    if let Some(table) = context.translations_loaded()
+        && let Some(val) = table.get("Note")
+        && !val.is_empty()
+        && !(is_english && val.as_str() == "Note")
+    {
+        return Some(val.as_str().to_owned());
+    }
+    if is_english {
+        return None;
+    }
+    let norm = trimmed.replace('_', "-");
+    let parts: Vec<&str> = norm.split('-').filter(|s| !s.is_empty()).collect();
+    let base = *parts.first()?;
+    let script = parts
+        .iter()
+        .skip(1)
+        .find(|s| s.len() == 4 && s.bytes().all(|b| b.is_ascii_alphabetic()))
+        .copied();
+    let region = parts
+        .iter()
+        .skip(1)
+        .find(|s| {
+            (s.len() == 2 && s.bytes().all(|b| b.is_ascii_alphabetic()))
+                || (s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .copied();
+    let mut candidates: Vec<String> = Vec::with_capacity(4);
+    candidates.push(norm.clone());
+    if let Some(sc) = script {
+        candidates.push(format!("{base}-{sc}"));
+    } else if base.eq_ignore_ascii_case("zh") {
+        let likely = match region {
+            Some(r)
+                if r.eq_ignore_ascii_case("TW")
+                    || r.eq_ignore_ascii_case("HK")
+                    || r.eq_ignore_ascii_case("MO") =>
+            {
+                "zh-Hant"
+            }
+            _ => "zh-Hans",
+        };
+        candidates.push(likely.to_owned());
+    }
+    candidates.push(base.to_owned());
+    for tag in candidates {
+        if let Some(table) = weavon_data::terms::term_table(&tag)
+            && let Some(&(_, value)) = table.iter().find(|&&(k, _)| k == "Note")
+            && !value.is_empty()
+        {
+            return Some(value.to_owned());
+        }
+    }
+    None
 }
 
 /// The document data for the title block and the PDF metadata.
@@ -1160,6 +1228,7 @@ fn render(
     settings.macros = preamble.macros.clone();
     settings.preamble = preamble.source.clone();
     settings.lang = hyphen::HyphenLang::from_bcp47(&info.lang);
+    settings.notes_title = translated_notes_title(&info.lang, context);
     settings.dir = flag("dir")
         .as_deref()
         .and_then(css::parse_direction)
@@ -1213,6 +1282,40 @@ fn render(
     {
         settings.expansion = expansion;
     }
+    if let Some(autospace) = sheet.para.text_autospace.or(sheet.body.text_autospace) {
+        settings.text_autospace = autospace;
+    }
+    if let Some(autospace) = flag("text-autospace").and_then(|v| cjk::TextAutospace::parse(&v)) {
+        settings.text_autospace = autospace;
+    }
+    if let Some(trim) = sheet
+        .para
+        .text_spacing_trim
+        .or(sheet.body.text_spacing_trim)
+    {
+        settings.text_spacing_trim = trim;
+    }
+    if let Some(trim) = flag("text-spacing-trim").and_then(|v| cjk::TextSpacingTrim::parse(&v)) {
+        settings.text_spacing_trim = trim;
+    }
+    if let Some(lb) = sheet.para.line_break.or(sheet.body.line_break) {
+        settings.line_break = lb;
+    }
+    if let Some(lb) = flag("line-break").and_then(|v| cjk::parse_line_break(&v)) {
+        settings.line_break = lb;
+    }
+    if let Some(wb) = sheet.para.word_break.or(sheet.body.word_break) {
+        settings.word_break = wb;
+    }
+    if let Some(wb) = flag("word-break").and_then(|v| cjk::parse_word_break(&v)) {
+        settings.word_break = wb;
+    }
+    if let Some(indent) = sheet.para.text_indent.or(sheet.body.text_indent) {
+        settings.text_indent = indent.resolve(options.font_size_pt);
+    }
+    if let Some(em) = sheet.para.text_emphasis.or(sheet.body.text_emphasis) {
+        settings.text_emphasis = em;
+    }
     if let Some(color) = sheet.body.color {
         settings.color = color;
     }
@@ -1260,6 +1363,15 @@ fn render(
         running(&options.footer_right),
     ];
 
+    // Native mode orders the optional font packs and may find an installed
+    // system font for the document's CJK language. Compat mode uses the core
+    // faces only, so it never scans.
+    let cjk = context
+        .compat_mode()
+        .is_native()
+        .then(|| font::document_cjk_lang(doc, &info.lang))
+        .flatten();
+
     let mut explicit = Vec::new();
     for name in EMBEDDED_FONT_FIELDS {
         let role = match name {
@@ -1267,8 +1379,12 @@ fn render(
             "monofont" => Role::Mono,
             _ => Role::Fallback,
         };
+        let inherit_cjk_lang = name == "CJKmainfont";
         for value in lookup(name) {
-            if let Some(file) = font_file(&value) {
+            if let Some(mut file) = font_file(&value) {
+                if inherit_cjk_lang && file.index.is_none() && file.lang.is_none() {
+                    file.lang = cjk;
+                }
                 explicit.push((role, file));
             } else if value.contains('/') || value.contains('\\') || value.starts_with('.') {
                 explicit.push((
@@ -1276,12 +1392,15 @@ fn render(
                     FontFile {
                         path: value,
                         index: None,
-                        lang: None,
+                        lang: if inherit_cjk_lang { cjk } else { None },
                     },
                 ));
             } else if font::is_bundled_core_family(role, &value) {
                 // Already bundled as the engine's core font for this role (works under --sandbox).
-            } else if let Some(resolved) = font::resolve_system_font_family(context, &value) {
+            } else if let Some(mut resolved) = font::resolve_system_font_family(context, &value) {
+                if inherit_cjk_lang && resolved.index.is_none() && resolved.lang.is_none() {
+                    resolved.lang = cjk;
+                }
                 explicit.push((role, resolved));
             } else if native {
                 let help = if context.host().is_sandboxed() {
@@ -1398,14 +1517,6 @@ fn render(
         effective_info.title = None;
     }
 
-    // Native mode orders the optional font packs and may find an installed
-    // system font for the document's CJK language. Compat mode uses the core
-    // faces only, so it never scans.
-    let cjk = context
-        .compat_mode()
-        .is_native()
-        .then(|| font::document_cjk_lang(doc, &info.lang))
-        .flatten();
     let mut fonts = Fonts::load(context, &explicit, cjk)?;
 
     // A CFF face that the PDF cannot embed leaves the font set, and the
@@ -1905,8 +2016,15 @@ fn settings(
         dir: None,
         hyphens: hyphen::Hyphens::Auto,
         lang: Some(hyphen::HyphenLang::EnUs),
+        notes_title: None,
         protrusion: true,
         expansion: true,
+        text_autospace: cjk::TextAutospace::Normal,
+        text_spacing_trim: cjk::TextSpacingTrim::Normal,
+        line_break: weavon_font::LineBreakStrictness::Normal,
+        word_break: weavon_font::WordBreak::Normal,
+        text_indent: 0.0,
+        text_emphasis: None,
         sheet: css::Sheet::default(),
         table_of_contents: options.table_of_contents,
         toc_depth: options.toc_depth.clamp(1, 6),

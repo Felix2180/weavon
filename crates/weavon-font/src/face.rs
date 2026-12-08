@@ -881,6 +881,33 @@ impl<'a> Face<'a> {
         }
     }
 
+    /// Returns the serif vs sans-serif classification from the `OS/2` table
+    /// (`sFamilyClass` and `PANOSE` Latin Text serif style), or `None` when
+    /// neither field specifies a serif or sans-serif class.
+    ///
+    /// Returns `Some(true)` for serif faces and `Some(false)` for sans-serif
+    /// faces.
+    pub fn os2_is_serif(&self) -> Option<bool> {
+        let os2 = self.opt_table(self.idx.os2);
+        if let Some(sfc) = u16_at(os2, 30) {
+            match sfc >> 8 {
+                1..=5 | 7 => return Some(true),
+                8 => return Some(false),
+                _ => {}
+            }
+        }
+        if let (Some(&family_type), Some(&serif_style)) = (os2.get(32), os2.get(33))
+            && family_type == 2
+        {
+            match serif_style {
+                2..=10 => return Some(true),
+                11..=15 => return Some(false),
+                _ => {}
+            }
+        }
+        None
+    }
+
     /// Returns the face as a standalone TrueType or OpenType font.
     ///
     /// A single font comes back as its own bytes. A face of a collection
@@ -1210,6 +1237,47 @@ impl<'a> Face<'a> {
             4 * usize::from(nhm) + 2 * usize::from(g.0 - nhm)
         };
         i16_at(hmtx, pos).unwrap_or(0)
+    }
+
+    /// Returns `true` when the face contains either a `GPOS` or `kern` table.
+    pub fn has_kerning(&self) -> bool {
+        self.idx.gpos.is_some() || self.idx.kern.is_some()
+    }
+
+    /// Returns `(x_placement, x_advance)` in font units from OpenType `GPOS`
+    /// `halt` (alternate half-widths), falling back to `palt` (proportional
+    /// alternate widths), when the face defines either feature for `g`.
+    pub fn punct_halfwidth_adjust(&self, g: GlyphId) -> Option<(i16, i16)> {
+        let gpos = self.opt_table(self.idx.gpos);
+        if gpos.is_empty() {
+            return None;
+        }
+        let halt = otl::feature_lookups(gpos, *b"halt");
+        if !halt.is_empty()
+            && let Some(v) = otl::single_pos(gpos, &halt, g.0)
+        {
+            return Some(v);
+        }
+        let palt = otl::feature_lookups(gpos, *b"palt");
+        if !palt.is_empty() {
+            return otl::single_pos(gpos, &palt, g.0);
+        }
+        None
+    }
+
+    /// Returns the horizontal x-advance adjustment in font units from the
+    /// OpenType `GPOS` `chws` (contextual half-width spacing) feature for pair
+    /// `(a, b)`, when the face defines `chws` for that pair.
+    pub fn chws_adjust(&self, a: GlyphId, b: GlyphId) -> Option<i16> {
+        let gpos = self.opt_table(self.idx.gpos);
+        if gpos.is_empty() {
+            return None;
+        }
+        let lookups = otl::feature_lookups(gpos, *b"chws");
+        if lookups.is_empty() {
+            return None;
+        }
+        otl::pair_adjust(gpos, &lookups, a.0, b.0)
     }
 
     /// Returns the horizontal kerning between two glyphs in font units.

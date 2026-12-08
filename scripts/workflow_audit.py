@@ -59,6 +59,8 @@ NON_CHECK_STEPS: dict[tuple[str, str, str], str] = {
     (BENCH, "benchmark", "Run full benchmark suite"): "build: writes the result file that the bench-results gate step verifies",
     (CI, "check", "Install the Rust toolchain from rust-toolchain.toml and wasm32 target"): _RUST + " and the wasm32 target",
     (CI, "check", "Install LuaJIT for the Neovim plugin tests"): "setup: installs LuaJIT for the neovim-plugin check",
+    (CI, "check", "Install open CJK fonts for embedded PDF tests"): "setup: installs Noto CJK fonts for the rust-tests check",
+    (CI, "platform", "Install open CJK fonts for embedded PDF tests"): "setup: installs Noto CJK fonts for the rust-tests check on Linux",
     (CI, "platform", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
     (CI, "dist-check", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
     (CI, "bindings", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
