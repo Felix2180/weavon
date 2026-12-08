@@ -1822,3 +1822,37 @@ fn text_before_an_included_list_stays_a_paragraph() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_math_environment_in_a_paragraph_keeps_the_indentation_of_its_lines() -> Result<()> {
+    assert_pandoc_blocks(&[
+        (
+            "1. a\n   \\begin{equation}\n   y\n   \\end{equation}",
+            "[ OrderedList ( 1 , DefaultStyle , DefaultDelim ) [ [ Plain [ Str \"a\" , SoftBreak , RawInline (Format \"latex\") \"\\\\begin{equation}\\n  y\\n  \\\\end{equation}\" ] ] ] ]",
+        ),
+        (
+            "1. a\n   \\begin{equation}\n   y\n   \\end{equation}\n   c",
+            "[ OrderedList ( 1 , DefaultStyle , DefaultDelim ) [ [ Plain [ Str \"a\" , SoftBreak , RawInline (Format \"latex\") \"\\\\begin{equation}\\n  y\\n  \\\\end{equation}\" , SoftBreak , Str \"c\" ] ] ] ]",
+        ),
+        (
+            "1. a\n   \\begin{equation}\n   y\n   \\end{equation}\n- e :: f",
+            "[ OrderedList ( 1 , DefaultStyle , DefaultDelim ) [ [ Plain [ Str \"a\" , SoftBreak , RawInline (Format \"latex\") \"\\\\begin{equation}\\n  y\\n  \\\\end{equation}\" ] ] ] , DefinitionList [ ( [ Str \"e\" ] , [ [ Plain [ Str \"f\" ] ] ] ) ] ]",
+        ),
+        (
+            "- a\n  \\begin{equation}\n      y\n  \\end{equation}",
+            "[ BulletList [ [ Plain [ Str \"a\" , SoftBreak , RawInline (Format \"latex\") \"\\\\begin{equation}\\n     y\\n \\\\end{equation}\" ] ] ] ]",
+        ),
+        (
+            "a\n  \\begin{equation}\n  y\n  \\end{equation}",
+            "[ Para [ Str \"a\" , SoftBreak , RawInline (Format \"latex\") \"\\\\begin{equation}\\n  y\\n  \\\\end{equation}\" ] ]",
+        ),
+        (
+            "#+begin_quote\na\n  \\begin{equation}\n    y\n  \\end{equation}\n#+end_quote",
+            "[ BlockQuote [ Para [ Str \"a\" , SoftBreak , RawInline (Format \"latex\") \"\\\\begin{equation}\\n    y\\n  \\\\end{equation}\" ] ] ]",
+        ),
+        (
+            "- a\n  \\begin{equation}\n y\n  \\end{equation}",
+            "[ BulletList [ [ Plain [ Str \"a\" , SoftBreak , RawInline (Format \"latex\") \"\\\\begin{equation}\\ny\\n \\\\end{equation}\" ] ] ] ]",
+        ),
+    ])
+}
