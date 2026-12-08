@@ -1238,6 +1238,7 @@ def scan_unbound_quantities(
     masked_text: str,
     allowlist: dict[tuple[str, str], AllowlistEntry],
     used_allowlist: set[tuple[str, str]],
+    checked_patterns: dict[tuple[str, int], list[re.Pattern[str]]] | None = None,
 ) -> list[Finding]:
     """Pass 2: finds every quantity outside bound spans and history blocks."""
     findings: list[Finding] = []
@@ -1294,6 +1295,11 @@ def scan_unbound_quantities(
             if not _QTY_PREFILTER_RE.search(scan_str):
                 continue
         cleaned = normalize_for_quantity_scan(scan_str)
+        if checked_patterns:
+            pats = checked_patterns.get((rel, ln))
+            if pats:
+                for pat in pats:
+                    cleaned = pat.sub("«FACT»", cleaned)
         if not _QTY_PREFILTER_RE.search(cleaned):
             continue
         if _GH_THIRD_PARTY_PIN_RE.search(cleaned) or _APACHE_V2_RE.search(cleaned):
@@ -1321,9 +1327,115 @@ def scan_unbound_quantities(
 # =============================================================================
 
 
-def _check_structured_manifests(root: Path, repo: dict) -> list[Finding]:
+# Files whose Pandoc version strings cannot use Markdown `<!-- fact:... -->`
+# spans (manifests, package descriptors, issue templates, code/test/skill files,
+# and fenced shell comments) and are verified live against `oracle.json`.
+_STRUCTURED_PANDOC_FILES: tuple[str, ...] = (
+    ".claude/skills/verify/scripts/suites_cli.py",
+    ".github/ISSUE_TEMPLATE/difference.yml",
+    "CITATION.cff",
+    "Dockerfile",
+    "bindings/node/core.d.ts",
+    "bindings/node/index.d.ts",
+    "bindings/node/package.json",
+    "bindings/node/tests/test_node.mjs",
+    "bindings/python/pyproject.toml",
+    "bindings/python/tests/test_compat.py",
+    "bindings/python/weavon/__init__.py",
+    "bindings/python/weavon/_ffi.py",
+    "bindings/python/weavon/compat.py",
+    "crates/weavon-c/include/weavon.h",
+    "crates/weavon-cli/Cargo.toml",
+    "crates/weavon-wasm/js/weavon.d.ts",
+    "crates/weavon/Cargo.toml",
+    "docs/CORPUS.md",
+    "docs/SERVER.md",
+    "packaging/homebrew-core/weavon.rb",
+    "packaging/homebrew/weavon.rb",
+    "packaging/scoop/weavon.json",
+    "packaging/winget/Weavon.Weavon.locale.en-US.yaml",
+    "plugins/vscode/package.json",
+    "scripts/gen_inventory.py",
+    "site/playground.js",
+    "tools/ast/sources.py",
+    "tools/bench/corpus_throughput.py",
+    "tools/bench/make_inputs.py",
+    "tools/casegen/casegen.py",
+    "tools/corpus/run.py",
+    "tools/errors/errors.py",
+    "tools/measure/test_ecosystem.py",
+    "tools/measure/test_site_seo.py",
+    "tools/measure/tests/test_suite_lua.py",
+)
+_STRUCTURED_PANDOC_RE = re.compile(r"(?<![A-Za-z0-9_.-])(?i:pandoc)([\s-]+)v?(\d+\.\d+(?:\.\d+)?)\b")
+
+
+def _present_fact_patterns(repo: dict) -> list[tuple[str, re.Pattern[str]]]:
+    """Regexes matching the present value of tracked facts that must not hide in not-a-fact/pending allowlist entries."""
+    pver = re.escape(repo["pandocVersion"])
+    return [
+        ("pandoc_version", re.compile(rf"(?<![A-Za-z0-9_.-])(?i:pandoc)[\s-]+v?{pver}\b")),
+    ]
+
+
+def _check_allowlist_present_values(
+    root: Path,
+    repo: dict,
+    allowlist: dict[tuple[str, str], AllowlistEntry],
+    checked_patterns: dict[tuple[str, int], list[re.Pattern[str]]],
+) -> list[Finding]:
+    """Rejects any `not-a-fact` or `pending` allowlist entry whose unbound text holds a present fact value."""
+    findings: list[Finding] = []
+    patterns = _present_fact_patterns(repo)
+    checked_by_rel: dict[str, dict[int, list[re.Pattern[str]]]] = {}
+    for (rel, ln), pats in checked_patterns.items():
+        checked_by_rel.setdefault(rel, {})[ln] = pats
+    file_lines_cache: dict[str, list[str]] = {}
+
+    for entry in sorted(allowlist.values(), key=lambda e: (e.path, e.text)):
+        if entry.entry_class not in ("not-a-fact", "pending"):
+            continue
+        # Mask already-bound spans and tokens already verified live by _check_structured_manifests on this line
+        unbound_text = _BOUND_SPAN_RE.sub("«FACT»", entry.text)
+        cleaned = normalize_for_quantity_scan(unbound_text)
+        rel_checked = checked_by_rel.get(entry.path)
+        if rel_checked:
+            lines = file_lines_cache.get(entry.path)
+            if lines is None:
+                p = root / entry.path
+                lines = p.read_text(encoding="utf-8").splitlines() if p.is_file() else []
+                file_lines_cache[entry.path] = lines
+            for ln, pats in rel_checked.items():
+                if 1 <= ln <= len(lines) and lines[ln - 1].strip() == entry.text:
+                    for pat in pats:
+                        cleaned = pat.sub("«FACT»", cleaned)
+        for group, rx in patterns:
+            m = rx.search(cleaned)
+            if m:
+                findings.append(
+                    Finding(
+                        fact="allowlist_present_fact",
+                        path=entry.path,
+                        line=0,
+                        status="stale",
+                        found=f"{entry.entry_class} allowlist entry holds present {group} value {m.group(0)!r}: {entry.text[:90]}",
+                        expected=(
+                            "bind value with <!-- fact:KEY -->...<!-- /fact -->, verify it in "
+                            "_check_structured_manifests, or classify as record/history with a reason"
+                        ),
+                    )
+                )
+                break
+    return findings
+
+
+def _check_structured_manifests(
+    root: Path,
+    repo: dict,
+) -> tuple[list[Finding], dict[tuple[str, int], list[re.Pattern[str]]]]:
     """Checks structured manifests, packaging files, installers, and generated JSON data."""
     findings: list[Finding] = []
+    checked_patterns: dict[tuple[str, int], list[re.Pattern[str]]] = {}
     ver = repo["weavonVersion"]
     pandoc_ver = repo["pandocVersion"]
     msrv = repo["msrv"]
@@ -1334,6 +1446,9 @@ def _check_structured_manifests(root: Path, repo: dict) -> list[Finding]:
         findings.append(
             Finding(fact=fact, path=rel, line=line, status=status, found=found, expected=expected, kind="manifest")
         )
+
+    def mark_checked(rel: str, line: int, pat: re.Pattern[str]) -> None:
+        checked_patterns.setdefault((rel, line), []).append(pat)
 
     # 1. Cargo.toml & rust-toolchain.toml
     cargo = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
@@ -1452,7 +1567,33 @@ def _check_structured_manifests(root: Path, repo: dict) -> list[Finding]:
             if am:
                 check_val("weavon_version", "README.md", ln, am.group(1), vtag)
 
-    return findings
+    # 8. Structured Pandoc version references across manifests, packaging, templates, bindings, and tools
+    for rel in _STRUCTURED_PANDOC_FILES:
+        p = root / rel
+        if not p.is_file():
+            continue
+        is_md = rel.endswith(".md")
+        in_fence = False
+        for ln, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+            if is_md:
+                if line.strip().startswith("```"):
+                    in_fence = not in_fence
+                    continue
+                if not in_fence:
+                    continue
+            unbound_line = _BOUND_SPAN_RE.sub("«FACT»", line)
+            matched_current = False
+            for m in _STRUCTURED_PANDOC_RE.finditer(unbound_line):
+                sep, found_ver = m.group(1), m.group(2)
+                # Preserve explicit backward-compatible `pandoc-3.13` alias and multi-oracle `("pandoc 3.13", ...)`
+                if found_ver == "3.13" and ("-" in sep or "3.13" in line and ("alias" in line.lower() or "3.14" in line or "pandoc-3.13" in line)):
+                    continue
+                check_val("pandoc_version", rel, ln, found_ver, pandoc_ver)
+                matched_current = True
+            if matched_current:
+                mark_checked(rel, ln, re.compile(rf"(?<![A-Za-z0-9_.-])(?i:pandoc)[\s-]+v?{re.escape(pandoc_ver)}\b"))
+
+    return findings, checked_patterns
 
 
 def _generated_site_paths() -> set[str]:
@@ -1588,10 +1729,12 @@ def check_repo(
 
     gen_paths, gen_findings = _check_generated_site(root, repo)
     findings.extend(gen_findings)
-    findings.extend(_check_structured_manifests(root, repo))
+    manifest_findings, checked_patterns = _check_structured_manifests(root, repo)
+    findings.extend(manifest_findings)
 
     allowlist, allowlist_errors = load_allowlist(root)
     findings.extend(allowlist_errors)
+    findings.extend(_check_allowlist_present_values(root, repo, allowlist, checked_patterns))
     used_allowlist: set[tuple[str, str]] = set()
 
     current_version = repo["weavonVersion"]
@@ -1623,7 +1766,9 @@ def check_repo(
             masked = _mask_ranges(masked, hist_ranges_after, sentinel=" ")
 
         # Pass 2: unbound quantities
-        findings.extend(scan_unbound_quantities(rel, raw_text, masked, allowlist, used_allowlist))
+        findings.extend(
+            scan_unbound_quantities(rel, raw_text, masked, allowlist, used_allowlist, checked_patterns)
+        )
 
     # Every allowlist entry that matched 0 lines fails the check.
     # Also fail any class='pending' entry whose branch is already merged into main.

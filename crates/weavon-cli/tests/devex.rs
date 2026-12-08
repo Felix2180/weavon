@@ -895,7 +895,7 @@ fn native_cli_ux_overhaul_preserves_pandoc_compat() {
     assert_eq!(build_default.code, 0, "{}", build_default.stderr);
     assert!(work.path("dist/notes.html").is_file());
 
-    // 6. Native standalone HTML emits `weavon <ver>` generator; compat keeps `pandoc 3.14`.
+    // 6. Native standalone HTML emits `weavon <ver>` generator; compat keeps `pandoc <!-- fact:pandoc_version_num -->3.14<!-- /fact -->`.
     let native_html = run(&work, &["-s", "notes.md"], |_| {});
     assert_eq!(native_html.code, 0, "{}", native_html.stderr);
     assert!(
@@ -963,7 +963,7 @@ fn native_cli_ux_overhaul_preserves_pandoc_compat() {
         pc_explicit.stdout
     );
 
-    // 9. `setup --help` references Pandoc 3.14, and standardized subcommand help pages include Options & -h, --help.
+    // 9. `setup --help` references <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->, and standardized subcommand help pages include Options & -h, --help.
     let setup_help = run(&work, &["setup", "--help"], |_| {});
     assert!(setup_help.stdout.contains("Pandoc 3.14 mode"));
     assert!(!setup_help.stdout.contains("Pandoc 3.13"));

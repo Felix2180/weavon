@@ -7,50 +7,8 @@
       "reason": "workflow or verification timeout constant (3 seconds)"
     },
     {
-      "path": ".claude/skills/verify/features/README.md",
-      "text": "- [CLI conversion and workflows](./cli-conversion-and-workflows.md) covers Markdown conversion, Pandoc 3.14 drop-in mode, lint, format, audit, chunk, extract, redact, project init and build, and CSV merge.",
-      "class": "not-a-fact",
-      "reason": "verification skill script constant or timeout"
-    },
-    {
-      "path": ".claude/skills/verify/features/cli-conversion-and-workflows.md",
-      "text": "- **Pandoc drop-in mode.** Symlinking the binary as `pandoc` and running `pandoc --version` prints `pandoc 3.14` on line 1, and converting `*compat*` writes `<p><em>compat</em></p>`.",
-      "class": "not-a-fact",
-      "reason": "verification skill script constant or timeout"
-    },
-    {
-      "path": ".claude/skills/verify/features/cli-conversion-and-workflows.md",
-      "text": "- Invoke the binary through a `pandoc` symlink or pass `--compat=pandoc-3.14`.",
-      "class": "not-a-fact",
-      "reason": "CLI/API compat mode string constant (--compat=pandoc-3.14) in bindings, tool, or test"
-    },
-    {
-      "path": ".claude/skills/verify/features/cli-conversion-and-workflows.md",
-      "text": "- `cli-compat` speaks Pandoc 3.14 when invoked through a `pandoc` symlink or `--compat=pandoc-3.14`.",
-      "class": "not-a-fact",
-      "reason": "verification skill script constant or timeout"
-    },
-    {
-      "path": ".claude/skills/verify/features/cli-conversion-and-workflows.md",
-      "text": "Weavon's command line converts documents between formats, runs as a drop-in `pandoc` 3.14 executable, checks and formats Markdown, extracts and chunks text for retrieval, redacts PII, builds multi-target projects, and merges CSV datasets into documents.",
-      "class": "not-a-fact",
-      "reason": "verification skill script constant or timeout"
-    },
-    {
       "path": ".claude/skills/verify/features/embedded-pdf-and-docx.md",
       "text": "- **Verify DOCX tracked changes.** Inspect `word/document.xml` inside `redline.docx` for both `<w:ins` and `<w:del` containing the old (`99.93%`) and new (`99.99%`) values.",
-      "class": "not-a-fact",
-      "reason": "verification skill script constant or timeout"
-    },
-    {
-      "path": ".claude/skills/verify/features/embedded-pdf-and-docx.md",
-      "text": "- **Verify compat PDF boundary.** Running `PATH=/usr/bin:/bin weavon --compat=pandoc-3.14 sample.md -o compat.pdf` exits with code 47, names `pdflatex` on stderr, and creates no output file.",
-      "class": "not-a-fact",
-      "reason": "CLI/API compat mode string constant (--compat=pandoc-3.14) in bindings, tool, or test"
-    },
-    {
-      "path": ".claude/skills/verify/features/embedded-pdf-and-docx.md",
-      "text": "- `pdf-compat-boundary` keeps Pandoc 3.14 compat mode looking for `pdflatex` (exit code 47 when absent) rather than silently switching to the embedded engine.",
       "class": "not-a-fact",
       "reason": "verification skill script constant or timeout"
     },
@@ -59,12 +17,6 @@
       "text": "- `weavon preview` polls file modification times every 100 ms. Wait briefly after writing the seed file before modifying it so mtime and size changes register reliably on filesystems with coarse timestamps.",
       "class": "not-a-fact",
       "reason": "verification skill script constant or timeout"
-    },
-    {
-      "path": ".claude/skills/verify/scripts/suites_cli.py",
-      "text": "[str(bin_path), \"--compat=pandoc-3.14\", str(sample), \"-o\", str(pdf_compat)],",
-      "class": "not-a-fact",
-      "reason": "CLI/API compat mode string constant (--compat=pandoc-3.14) in bindings, tool, or test"
     },
     {
       "path": ".claude/skills/verify/scripts/suites_cli.py",
@@ -77,18 +29,6 @@
       "text": "and \"99.99%\" in doc_xml",
       "class": "not-a-fact",
       "reason": "verification skill script constant or timeout"
-    },
-    {
-      "path": ".claude/skills/verify/scripts/suites_cli.py",
-      "text": "and pv.stdout.startswith(\"pandoc 3.14\\n\")",
-      "class": "not-a-fact",
-      "reason": "verification skill script constant or timeout"
-    },
-    {
-      "path": ".claude/skills/verify/scripts/suites_cli.py",
-      "text": "command=\"PATH=/usr/bin:/bin weavon --compat=pandoc-3.14 sample.md -o compat.pdf\",",
-      "class": "not-a-fact",
-      "reason": "CLI/API compat mode string constant (--compat=pandoc-3.14) in bindings, tool, or test"
     },
     {
       "path": ".claude/skills/verify/scripts/suites_cli.py",
@@ -125,24 +65,6 @@
       "text": "| Parity | 99.93% |",
       "class": "not-a-fact",
       "reason": "verification skill script constant or timeout"
-    },
-    {
-      "path": ".github/ISSUE_TEMPLATE/difference.yml",
-      "text": "description: Report a command that gives a different result in Weavon and Pandoc 3.14.",
-      "class": "not-a-fact",
-      "reason": "non-fact quantity example or specification constant"
-    },
-    {
-      "path": ".github/ISSUE_TEMPLATE/difference.yml",
-      "text": "label: Pandoc 3.14 output",
-      "class": "not-a-fact",
-      "reason": "non-fact quantity example or specification constant"
-    },
-    {
-      "path": ".github/ISSUE_TEMPLATE/difference.yml",
-      "text": "name: Difference from Pandoc 3.14",
-      "class": "not-a-fact",
-      "reason": "non-fact quantity example or specification constant"
     },
     {
       "path": ".github/workflows/docker.yml",
@@ -217,12 +139,6 @@
       "reason": "backward-compatible --compat=pandoc-3.13 CLI/API alias string or test"
     },
     {
-      "path": "CITATION.cff",
-      "text": "abstract: A single-binary Rust document converter and publishing tool compatible with Pandoc 3.14, with a built-in PDF engine, layout-aware PDF reader, Lua 5.4 filters, citeproc, and WebAssembly support.",
-      "class": "not-a-fact",
-      "reason": "installer, container, or package manifest value (checked by structured manifest check)"
-    },
-    {
       "path": "CODE_OF_CONDUCT.md",
       "text": "version 2.1, available at",
       "class": "not-a-fact",
@@ -272,19 +188,7 @@
     },
     {
       "path": "Dockerfile",
-      "text": "# weavon in Pandoc 3.14 mode.",
-      "class": "not-a-fact",
-      "reason": "installer, container, or package manifest value (checked by structured manifest check)"
-    },
-    {
-      "path": "Dockerfile",
       "text": "ARG WEAVON_VERSION=v0.3.0",
-      "class": "not-a-fact",
-      "reason": "installer, container, or package manifest value (checked by structured manifest check)"
-    },
-    {
-      "path": "Dockerfile",
-      "text": "org.opencontainers.image.description=\"Convert documents between formats. The pandoc command runs Weavon in Pandoc 3.14 mode.\" \\",
       "class": "not-a-fact",
       "reason": "installer, container, or package manifest value (checked by structured manifest check)"
     },
@@ -440,9 +344,9 @@
     },
     {
       "path": "bindings/node/README.md",
-      "text": "`sniffFormat` returns `null` when no file signature matches, including plain text and Markdown, and `convert` defaults to `markdown` in that case. `compat: \"pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact -->\"` gives output that is byte-identical to <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. `\"pandoc-3.13\"` is an alias of `\"pandoc-3.14\"`, so older code keeps working.",
+      "text": "`sniffFormat` returns `null` when no file signature matches, including plain text and Markdown, and `convert` defaults to `markdown` in that case. `compat: \"pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact -->\"` gives output that is byte-identical to <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. `\"pandoc-3.13\"` is an alias of `\"pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact -->\"`, so older code keeps working.",
       "class": "not-a-fact",
-      "reason": "backward-compatible --compat=pandoc-3.13 CLI/API alias string or test"
+      "reason": "non-fact quantity (pandoc-3.13) on line whose Pandoc 3.14 span is bound or structurally checked"
     },
     {
       "path": "bindings/node/core.d.ts",
@@ -511,12 +415,6 @@
       "reason": "binding or editor plugin API example, limit, or dependency version"
     },
     {
-      "path": "bindings/node/package.json",
-      "text": "\"description\": \"Pandoc 3.14 compatible Markdown, HTML, and PDF converter in Rust and WebAssembly for Node.js, Vite, and browsers. Export PDF without TeX, diff, chunk for RAG, and run typed AST filters with zero dependencies.\",",
-      "class": "not-a-fact",
-      "reason": "binding or editor plugin API example, limit, or dependency version"
-    },
-    {
       "path": "bindings/node/tests/test_native.mjs",
       "text": "// Oversized string exceeding the 32 MiB byte budget.",
       "class": "not-a-fact",
@@ -548,12 +446,6 @@
     },
     {
       "path": "bindings/node/tests/test_node.mjs",
-      "text": "compat: \"pandoc-3.14\",",
-      "class": "not-a-fact",
-      "reason": "CLI/API compat mode string constant (--compat=pandoc-3.14) in bindings, tool, or test"
-    },
-    {
-      "path": "bindings/node/tests/test_node.mjs",
       "text": "for (const options of [{ to: \"html\", compat: \"pandoc-3.13\" }, { from: \"pdf\", to: \"html\", compat: \"pandoc-3.13\" }]) {",
       "class": "not-a-fact",
       "reason": "backward-compatible --compat=pandoc-3.13 CLI/API alias string or test"
@@ -567,12 +459,6 @@
     {
       "path": "bindings/python/pyproject.toml",
       "text": "description = \"Pandoc 3.14 compatible document converter in Rust for Python. Convert 129 formats, diff Word DOCX files, export PDF without TeX, chunk for RAG, and run typed AST filters in process.\"",
-      "class": "not-a-fact",
-      "reason": "binding or editor plugin API example, limit, or dependency version"
-    },
-    {
-      "path": "bindings/python/tests/test_compat.py",
-      "text": "self.assertIn(\"pandoc 3.14\", html)",
       "class": "not-a-fact",
       "reason": "binding or editor plugin API example, limit, or dependency version"
     },
@@ -608,69 +494,15 @@
     },
     {
       "path": "bindings/python/weavon/__init__.py",
-      "text": "f\"unknown mode {compat_arg}. The modes are 0 (native) and 1 (Pandoc 3.14).\", 1",
-      "class": "not-a-fact",
-      "reason": "binding or editor plugin API example, limit, or dependency version"
-    },
-    {
-      "path": "bindings/python/weavon/__init__.py",
       "text": "if compat_arg in (\"pandoc\", \"pandoc-3.14\", \"pandoc-3.13\"):",
       "class": "not-a-fact",
       "reason": "backward-compatible --compat=pandoc-3.13 CLI/API alias string or test"
-    },
-    {
-      "path": "bindings/python/weavon/__init__.py",
-      "text": "raise WeavonInvalidArgError('compat must be \"native\", \"pandoc\", or \"pandoc-3.14\".', 1)",
-      "class": "not-a-fact",
-      "reason": "CLI/API compat mode string constant (--compat=pandoc-3.14) in bindings, tool, or test"
-    },
-    {
-      "path": "bindings/python/weavon/_ffi.py",
-      "text": "\"\"\"Alias for the default Pandoc compatibility mode (Pandoc 3.14).\"\"\"",
-      "class": "not-a-fact",
-      "reason": "binding or editor plugin API example, limit, or dependency version"
-    },
-    {
-      "path": "bindings/python/weavon/_ffi.py",
-      "text": "\"\"\"Output that is byte-identical to Pandoc 3.14.\"\"\"",
-      "class": "not-a-fact",
-      "reason": "binding or editor plugin API example, limit, or dependency version"
     },
     {
       "path": "bindings/python/weavon/_ffi.py",
       "text": "# copy uses ``len``, so binary output with 0 bytes stays whole.",
       "class": "not-a-fact",
       "reason": "binding or editor plugin API example, limit, or dependency version"
-    },
-    {
-      "path": "bindings/python/weavon/compat.py",
-      "text": "\"\"\"Returns ``(input_formats, output_formats)`` supported in Pandoc 3.14 compatibility mode.\"\"\"",
-      "class": "not-a-fact",
-      "reason": "binding or editor plugin API example, limit, or dependency version"
-    },
-    {
-      "path": "bindings/python/weavon/compat.py",
-      "text": "# PDF and SVG math are native Weavon features; all other conversions match Pandoc 3.14.",
-      "class": "not-a-fact",
-      "reason": "binding or editor plugin API example, limit, or dependency version"
-    },
-    {
-      "path": "bindings/python/weavon/compat.py",
-      "text": "The functions write output that matches Pandoc 3.14. A PDF comes from the",
-      "class": "not-a-fact",
-      "reason": "binding or editor plugin API example, limit, or dependency version"
-    },
-    {
-      "path": "bindings/python/weavon/compat.py",
-      "text": "list(_native_mod.list_input_formats(\"pandoc-3.14\")),",
-      "class": "not-a-fact",
-      "reason": "CLI/API compat mode string constant (--compat=pandoc-3.14) in bindings, tool, or test"
-    },
-    {
-      "path": "bindings/python/weavon/compat.py",
-      "text": "list(_native_mod.list_output_formats(\"pandoc-3.14\")),",
-      "class": "not-a-fact",
-      "reason": "CLI/API compat mode string constant (--compat=pandoc-3.14) in bindings, tool, or test"
     },
     {
       "path": "crates/weavon-archive/src/image.rs",
@@ -797,12 +629,6 @@
     },
     {
       "path": "crates/weavon-asciidoc/tests/sup_sub_spaces.rs",
-      "text": "//! Spaces in superscript and subscript: plain in Pandoc 3.14 mode, U+00A0",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-asciidoc/tests/sup_sub_spaces.rs",
       "text": "/// Pandoc 3.13 output with `--wrap=none`, the same for all three dialects.",
       "class": "pending",
       "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
@@ -817,21 +643,9 @@
     },
     {
       "path": "crates/weavon-asciidoc/tests/support/mod.rs",
-      "text": "//! Helpers for tests that compare AsciiDoc output with Pandoc 3.14. Each",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-asciidoc/tests/support/mod.rs",
       "text": "//! expected string in those tests was produced by running the Pandoc 3.14",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-asciidoc/tests/table_cell_alignment.rs",
-      "text": "//! alignment, as in Pandoc 3.14.",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
+      "class": "record",
+      "reason": "recorded past run, probe, or generated output provenance against Pandoc 3.14"
     },
     {
       "path": "crates/weavon-ast-core/NOTICE.md",
@@ -1230,12 +1044,6 @@
     },
     {
       "path": "crates/weavon-c/include/weavon.h",
-      "text": "*       output format (WEAVON_ERR_CONVERT), as in Pandoc 3.14.",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-c/include/weavon.h",
       "text": "* - A larger aligned size from a newer header (up to 4096 bytes): reads only",
       "class": "not-a-fact",
       "reason": "source code, header, or tool constant, limit, or example"
@@ -1263,18 +1071,6 @@
       "text": "* uses the restricted limits of the server. An input larger than 64 MiB",
       "class": "not-a-fact",
       "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-c/include/weavon.h",
-      "text": "/* Output compatible with Pandoc 3.14. */",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-c/src/lib.rs",
-      "text": "// Compat mode with Pandoc 3.14 constant + plain math + standalone.",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
     },
     {
       "path": "crates/weavon-c/src/lib.rs",
@@ -1493,12 +1289,6 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-cli/src/cli.rs",
-      "text": "// gives the error of Pandoc 3.14 for it.",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
-    },
-    {
       "path": "crates/weavon-cli/src/cli/tests.rs",
       "text": "// Each value is the result of `--shift-heading-level-by` in Pandoc 3.13.",
       "class": "pending",
@@ -1546,12 +1336,6 @@
     },
     {
       "path": "crates/weavon-cli/src/convert/clipper.rs",
-      "text": "//! SSRF and size limits. Compat mode (`--compat=pandoc-3.14` and",
-      "class": "not-a-fact",
-      "reason": "CLI/API compat mode string constant (--compat=pandoc-3.14) in bindings, tool, or test"
-    },
-    {
-      "path": "crates/weavon-cli/src/convert/clipper.rs",
       "text": "/// Maximum response size per clipped image (16 MiB).",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -1580,12 +1364,6 @@
       "class": "pending",
       "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
       "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-cli/src/convert/metadata.rs",
-      "text": "// Compat mode preserves Pandoc 3.14 behavior: zh/zh-CN/zh-TW do not",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
     },
     {
       "path": "crates/weavon-cli/src/convert/metadata.rs",
@@ -1748,9 +1526,9 @@
     },
     {
       "path": "crates/weavon-cli/src/lua.rs",
-      "text": "/// Pandoc 3.14 for `--request-header` with `A:1 B:2 A:3 user-agent:x`:",
+      "text": "/// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> for `--request-header` with `A:1 B:2 A:3 user-agent:x`:",
       "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
+      "reason": "non-fact quantity (1 B) on line whose Pandoc 3.14 span is bound or structurally checked"
     },
     {
       "path": "crates/weavon-cli/src/native.rs",
@@ -1814,12 +1592,6 @@
       "text": "// when the marker straddles the 64 KiB streaming chunk boundary) is accepted.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-cli/src/subcommands/setup.rs",
-      "text": "//! selects Pandoc 3.14 mode from its name. `--as-pandoc` makes the `pandoc`",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
     },
     {
       "path": "crates/weavon-cli/src/subcommands/setup.rs",
@@ -1906,18 +1678,6 @@
       "text": "// 7. Doctor reports 194 highlighting languages (excluding internal helper).",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-cli/tests/devex.rs",
-      "text": "// 6. Native standalone HTML emits `weavon <ver>` generator; compat keeps `pandoc 3.14`.",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-cli/tests/devex.rs",
-      "text": "// 9. `setup --help` references Pandoc 3.14, and standardized subcommand help pages include Options & -h, --help.",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
     },
     {
       "path": "crates/weavon-cli/tests/importers_and_assets.rs",
@@ -2050,23 +1810,11 @@
       "branch": "fix/pandoc-3.14-proof"
     },
     {
-      "path": "crates/weavon-cli/tests/pandoc_3_14_compat.rs",
-      "text": "//! Integration tests for Pandoc 3.14 compatibility features.",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
-    },
-    {
       "path": "crates/weavon-cli/tests/pdf.rs",
       "text": "// ADR 28: the expected results are the results of Pandoc 3.13.",
       "class": "pending",
       "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
       "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-cli/tests/pdf_assembly_and_redact.rs",
-      "text": "//! - Pandoc 3.14 compat-mode rejection of all new native flags",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
     },
     {
       "path": "crates/weavon-cli/tests/pdf_assembly_and_redact.rs",
@@ -2173,12 +1921,6 @@
       "reason": "Rust code comment describing single item or test/algorithm property (Two HTML targets)"
     },
     {
-      "path": "crates/weavon-cli/tests/wave5_books.rs",
-      "text": "//! - Pandoc 3.14 compat isolation for `build`, `init`, and `x_include`",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
-    },
-    {
       "path": "crates/weavon-cli/tests/writer_capabilities.rs",
       "text": "// ADR 28: the expected results are the results of Pandoc 3.13.",
       "class": "pending",
@@ -2216,12 +1958,6 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-commonmark/src/blocks/leaves.rs",
-      "text": "/// No-op in Pandoc 3.14: EOF terminates blocks directly without adding a",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
-    },
-    {
       "path": "crates/weavon-commonmark/src/case_tests.rs",
       "text": "/// Pandoc 3.13 gives a table with 201 body rows and then one paragraph for this input:",
       "class": "pending",
@@ -2251,27 +1987,9 @@
     },
     {
       "path": "crates/weavon-core/src/compat.rs",
-      "text": "//! The conversion mode: strict Pandoc 3.14 compatibility or native Weavon",
+      "text": "/// Returns the mode for a `--compat` value: `pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact -->`, `pandoc-3.13`",
       "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-core/src/compat.rs",
-      "text": "/// Byte-identical output and messages with Pandoc 3.14. A library caller",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-core/src/compat.rs",
-      "text": "/// Returns the canonical `--compat` value: `pandoc-3.14` or `native`.",
-      "class": "not-a-fact",
-      "reason": "CLI/API compat mode string constant (--compat=pandoc-3.14) in bindings, tool, or test"
-    },
-    {
-      "path": "crates/weavon-core/src/compat.rs",
-      "text": "/// Returns the mode for a `--compat` value: `pandoc-3.14`, `pandoc-3.13`",
-      "class": "not-a-fact",
-      "reason": "backward-compatible --compat=pandoc-3.13 CLI/API alias string or test"
+      "reason": "non-fact quantity (pandoc-3.13) on line whose Pandoc 3.14 span is bound or structurally checked"
     },
     {
       "path": "crates/weavon-core/src/context.rs",
@@ -2400,8 +2118,8 @@
     {
       "path": "crates/weavon-core/src/extensions_data.rs",
       "text": "// Generated by scripts/gen_inventory.py from Pandoc 3.14. Do not edit.",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
+      "class": "record",
+      "reason": "recorded past run, probe, or generated output provenance against Pandoc 3.14"
     },
     {
       "path": "crates/weavon-core/src/logging.rs",
@@ -2771,18 +2489,6 @@
       "branch": "fix/pandoc-3.14-proof"
     },
     {
-      "path": "crates/weavon-docx/src/convert/document.rs",
-      "text": "/// `keep_heading_edges` is true (Pandoc 3.14 mode).",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-docx/src/convert/document.rs",
-      "text": "/// the metadata. With `keep_heading_edges` (Pandoc 3.14 mode), their edge",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
-    },
-    {
       "path": "crates/weavon-docx/src/convert/fields.rs",
       "text": "/// The suffix of a citation item as Pandoc 3.13 makes it: a comma, the",
       "class": "pending",
@@ -2952,12 +2658,6 @@
       "branch": "fix/pandoc-3.14-proof"
     },
     {
-      "path": "crates/weavon-docx/src/writer/inlines.rs",
-      "text": "// Matches Pandoc 3.14's East Asian font-hint ranges so Hiragana, Katakana,",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
-    },
-    {
       "path": "crates/weavon-docx/src/writer/media.rs",
       "text": "/// Other units keep 5 decimals.",
       "class": "not-a-fact",
@@ -3038,36 +2738,6 @@
       "text": "// 0.2% / 3 has the scientific form 6.666666666666667e-2%, so Pandoc",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-docx/src/writer/tests.rs",
-      "text": "// Compat mode continues to emit Pandoc 3.14's `SourceCode` style.",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-docx/src/writer/tests.rs",
-      "text": "// Compat mode must remain unchanged for Pandoc 3.14 parity.",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-docx/src/writer/tests.rs",
-      "text": "// Pandoc 3.14 only emits `w:hint=\"eastAsia\"` for CJK Unified Ideographs /",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-docx/src/writer/tests.rs",
-      "text": "// Quoted `\"false\"` (both MetaString and MetaInlines) is truthy in Pandoc 3.14.",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-docx/src/writer/tests.rs",
-      "text": "// YAML `toc: true` + `-V toc=false` still emits TOC in Pandoc 3.14.",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
     },
     {
       "path": "crates/weavon-docx/src/writer/tests.rs",
@@ -3305,22 +2975,15 @@
     },
     {
       "path": "crates/weavon-harness/src/tests.rs",
-      "text": "// 2. Filtered record of only `s/g` with version B (pandoc 3.14).",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-harness/src/tests.rs",
       "text": "// `record` also applies to its `--version` call, which took at most 0.15 s in 200 runs",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
       "path": "crates/weavon-harness/src/tests.rs",
-      "text": "// did not) and be relabeled `pandoc 3.14`, while untouched `s/f` MUST keep `pandoc 3.13`.",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
+      "text": "// did not) and be relabeled `pandoc <!-- fact:pandoc_version_num -->3.14<!-- /fact -->`, while untouched `s/f` MUST keep `pandoc 3.13`.",
+      "class": "not-a-fact",
+      "reason": "non-fact quantity (pandoc 3.13) on line whose Pandoc 3.14 span is bound or structurally checked"
     },
     {
       "path": "crates/weavon-highlight-core/src/syntax.rs",
@@ -4026,27 +3689,9 @@
     },
     {
       "path": "crates/weavon-latex-reader/src/lib.rs",
-      "text": "// Markdown raw_tex command_class keeps RL/LR/textarabic as Unknown for Pandoc 3.14.",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-latex-reader/src/lib.rs",
-      "text": "// \\foreignlanguage{chinese}{中文} emits plain text in Pandoc 3.14 compat mode.",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-latex-reader/src/lib.rs",
       "text": "// never the 25 * 64 KiB ignored tails after \\endinput.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-latex-reader/src/lib.rs",
-      "text": "// stay unknown/raw just as Pandoc 3.14 produces.",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
     },
     {
       "path": "crates/weavon-latex-reader/src/lib.rs",
@@ -4074,12 +3719,6 @@
       "text": "/// Runs `test` on a thread with a 2 MB stack, as a library user has.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-latex-reader/src/parse/definitions.rs",
-      "text": "/// Macros handled directly by the Pandoc 3.14 LaTeX reader whose template",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
     },
     {
       "path": "crates/weavon-latex-reader/src/raw.rs",
@@ -4112,12 +3751,6 @@
       "text": "// `formatted` always ends with \"\\n\\\\end{Shaded}\" (12 bytes).",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-latex/src/lang.rs",
-      "text": "/// Reports whether Pandoc 3.14 loads this Babel language via `provide=*`",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
     },
     {
       "path": "crates/weavon-latex/src/lib.rs",
@@ -4818,24 +4451,6 @@
     },
     {
       "path": "crates/weavon-math/src/lib.rs",
-      "text": "// Pandoc 3.14 treats both `\\tag{...}` and `\\tag*{...}` as ignored whitespace",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-math/src/lib.rs",
-      "text": "// Whitespace between `*` and `{`, or missing `{`, is rejected like Pandoc 3.14.",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-math/src/lib.rs",
-      "text": "// and fail like Pandoc 3.14 / texmath.",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-math/src/lib.rs",
       "text": "// levels. Pandoc 3.13 converts 200 nested groups. `math_torture` checks that",
       "class": "pending",
       "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
@@ -5210,12 +4825,6 @@
       "branch": "fix/pandoc-3.14-proof"
     },
     {
-      "path": "crates/weavon-office/src/package.rs",
-      "text": "/// Pandoc 3.14 occasionally emit without a root `xmlns:*` declaration",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
-    },
-    {
       "path": "crates/weavon-office/src/pptx/reader/rich.rs",
       "text": "//! Compat mode keeps the flat text of Pandoc 3.13 (see `paragraph_text` in",
       "class": "pending",
@@ -5245,46 +4854,10 @@
     },
     {
       "path": "crates/weavon-office/src/tests.rs",
-      "text": "// Matches Pandoc 3.14's slide XML output for `# A\\n\\n| H |\\n|---|\\n| $x$ |\\n`:",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-office/src/tests.rs",
-      "text": "// Pandoc 3.14 compat mode also preserves run formatting, links, and lists.",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-office/src/tests.rs",
-      "text": "// Pandoc 3.14 compat mode also reads group shapes.",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-office/src/tests.rs",
-      "text": "// Pandoc 3.14 compat mode also reads inline strings and rich text runs.",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-office/src/tests.rs",
-      "text": "// Pandoc 3.14 compat mode also reads mc:AlternateContent shapes and tables.",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-office/src/tests.rs",
       "text": "/// integral number as `10.0`. Compat mode keeps the Pandoc 3.13 text.",
       "class": "pending",
       "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
       "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-office/tests/oracle_parity.rs",
-      "text": "//! Differential checks against an external Pandoc 3.14 installation.",
-      "class": "not-a-fact",
-      "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
     },
     {
       "path": "crates/weavon-org/src/oracle_cases.rs",
@@ -6292,12 +5865,6 @@
       "branch": "fix/pandoc-3.14-proof"
     },
     {
-      "path": "crates/weavon/Cargo.toml",
-      "text": "description = \"Fast Rust document converter compatible with Pandoc 3.14 across Markdown, HTML, LaTeX, DOCX, EPUB, Typst, and embedded PDF\"",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
       "path": "crates/weavon/src/cache/persistent.rs",
       "text": "/// Largest decompressed payload accepted from a cache file (64 MiB), guarding",
       "class": "not-a-fact",
@@ -6765,12 +6332,6 @@
     },
     {
       "path": "docs/CORPUS.md",
-      "text": "#   WEAVON_ORACLE_PANDOC  the Pandoc 3.14 program",
-      "class": "not-a-fact",
-      "reason": "documentation example, parser/resource limit, or specification note"
-    },
-    {
-      "path": "docs/CORPUS.md",
       "text": "# 2. Check the tool: the oracle against itself must give 100% equal results.",
       "class": "not-a-fact",
       "reason": "documentation example, parser/resource limit, or specification note"
@@ -7054,12 +6615,6 @@
     },
     {
       "path": "docs/DATA_FILES_LICENCES.md",
-      "text": "Pandoc 3.14, the current oracle.",
-      "class": "not-a-fact",
-      "reason": "third-party licence attribution or upstream provenance record"
-    },
-    {
-      "path": "docs/DATA_FILES_LICENCES.md",
       "text": "The audit in this document used Pandoc 3.13. Nobody has repeated it for",
       "class": "record",
       "reason": "third-party licence attribution or upstream provenance record"
@@ -7325,12 +6880,6 @@
     },
     {
       "path": "docs/ISSUES.md",
-      "text": "| I-ASCIIDOC-02 | In native mode, the AsciiDoc writers write each space in a superscript or subscript as U+00A0, so `x<sup>a b</sup>` becomes `x^a<U+00A0>b^`. Compat mode writes a plain space, as Pandoc 3.14 does. | Asciidoctor does not see `^a b^` or `~a b~` as markup when the content has a plain space, but it does when the space is U+00A0. Test: `crates/weavon-asciidoc/tests/sup_sub_spaces.rs`. |",
-      "class": "not-a-fact",
-      "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
-    },
-    {
-      "path": "docs/ISSUES.md",
       "text": "| I-CITE-02 | CSL styles | A macro that calls itself (`<macro name=\"m\"><text macro=\"m\"/></macro>` used in a layout): the oracle did not end in 60 seconds (`pandoc lua` probe, 50 s of CPU time). Weavon parses the style; the search for `year-suffix` visits each macro once. A chain of macros deeper than `max_nesting_depth` gives `CiteprocParseError: macros are nested deeper than N levels (a Weavon limit)`, where the oracle parses the style. | Open. Deliberate, as D-002. Unit 3 (evaluation) must stop a macro cycle with a depth error. |",
       "class": "not-a-fact",
       "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
@@ -7404,12 +6953,6 @@
     {
       "path": "docs/ISSUES.md",
       "text": "| I-DOCX-03 | DOCX reader (`weavon-docx`) | All 105 of 105 Pandoc `readers/docx` testsuite cases pass. One `.docx` corpus document (`tika-testword-numbered-list-docx`, 10 of 11 pass) keeps minor differences on a `mark` span containing a line break and `lowerGreek` list continuation/reset. | Partial. All 105 Pandoc DOCX reader testsuite cases pass. |",
-      "class": "not-a-fact",
-      "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
-    },
-    {
-      "path": "docs/ISSUES.md",
-      "text": "| I-DOCX-04 | DOCX reader (`weavon-docx`) | Two differences from Pandoc 3.14 in compat mode. (1) A `w:hyperlink` with an `r:id` that the relationships part does not have: Pandoc keeps a link with an empty target, and Weavon keeps only the link text. (2) With `--track-changes=reject`, a paragraph that ends with a bookmark between two removed insertions: Pandoc keeps the space before the bookmark, and Weavon removes it. | Open. |",
       "class": "not-a-fact",
       "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
     },
@@ -7535,12 +7078,6 @@
     },
     {
       "path": "docs/ISSUES.md",
-      "text": "| I-ROFF-01 | Pandoc 3.14 exits with an internal parser error when a final SYNOPSIS section ends at end of file in four cases (`synopsis-pump`, `synopsis-valve`, `synopsis-filter`, and `synopsis-gauge`). Weavon returns a document. The oracle test adds a following section to compare the parsed content. | Deliberate. |",
-      "class": "not-a-fact",
-      "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
-    },
-    {
-      "path": "docs/ISSUES.md",
       "text": "| I-SERVER-02 | Server protocol and program names | Weavon starts the server as `weavon server`, `weavon-server`, or `pandoc-server`. The names `pandoc-server.cgi` and `weavon-server.cgi` serve one Common Gateway Interface (CGI) request. All 25 fixable parity clusters give byte-identical results over HTTP and over CGI (50 of 50 checks, `3bbbf17`), and 120 of 120 contract oracle cases pass. | Partial. The native server supports HTTP/1.1 persistent keep-alive connections with bounded idle, worker, and lifetime caps, and accepts HTTP/1.0 requests while closing the connection after the response even with `Connection: keep-alive`. Native mode (`weavon server`) listens on `127.0.0.1` by default (use `--host 0.0.0.0` to bind all interfaces), while compat mode (`pandoc-server`) listens on `0.0.0.0` to match Pandoc. Neither mode has built-in TLS. Body limits are 16 MiB for requests and 32 MiB for responses. Header and chunk framing limits are 64 KiB each, with up to 128 headers and 128 trailer fields. |",
       "class": "not-a-fact",
       "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
@@ -7560,12 +7097,6 @@
     {
       "path": "docs/ISSUES.md",
       "text": "| I-TPL-03 | Templates | Template compilation fails with `CompileError::TooDeep` (\"the template is nested too deeply\") when directives (`if`, `elseif`, `for`, `$^$`, partials) nest more deeply than `max_nesting_depth`. Pandoc has no limit. Each `$^$` takes the rest of the template as its body, so 128 lines `$^$$x$` one after another also give `TooDeep`, where the oracle renders them; a loop in place of the recursion in `pNested` is a larger change of the parser. The check comes before each deeper call. Compilation needs about 10 KB of stack for each level in a debug build, so the default limit 128 runs on a 2 MB thread (tests `default_depth_fits_a_small_stack` and `excess_depth_gives_too_deep_on_a_small_stack`). | Open. Intended limit against stack overflow. |",
-      "class": "not-a-fact",
-      "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
-    },
-    {
-      "path": "docs/ISSUES.md",
-      "text": "| I-TYPST-01 | Typst reader | Some Typst functions and import bindings can return an error. File access uses the conversion host and accepts relative paths within the source tree. Evaluator limits and diagnostic text can differ from Pandoc 3.14. | Open. |",
       "class": "not-a-fact",
       "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
     },
@@ -8170,18 +7701,6 @@
     },
     {
       "path": "docs/SERVER.md",
-      "text": "# Strict Pandoc 3.14 compat mode over CGI",
-      "class": "not-a-fact",
-      "reason": "documentation example, parser/resource limit, or specification note"
-    },
-    {
-      "path": "docs/SERVER.md",
-      "text": "# Strict Pandoc 3.14 compat mode over HTTP",
-      "class": "not-a-fact",
-      "reason": "documentation example, parser/resource limit, or specification note"
-    },
-    {
-      "path": "docs/SERVER.md",
       "text": "- **Supervisor fail-fast (`--profile dist`).** The prebuilt `dist` CLI binary and the published `ghcr.io/weavon/weavon` container image are compiled with `panic = \"abort\"` (saving about 2.2 MB, giving an <!-- fact:binary_size_mb -->8.98 MB<!-- /fact --> shipped macOS ARM64 binary at <!-- fact:binary_size_bytes -->8,979,200 bytes<!-- /fact -->). On an unexpected internal error, the panic hook prints a diagnostic and exits with code 62. Run the `dist` binary or `ghcr.io/weavon/weavon` with `--restart` or behind a process supervisor such as `systemd` or Kubernetes so any fatal internal error restarts a fresh worker immediately.",
       "class": "not-a-fact",
       "reason": "documentation example, parser/resource limit, or specification note"
@@ -8248,31 +7767,7 @@
     },
     {
       "path": "packaging/homebrew-core/weavon.rb",
-      "text": "Weavon runs in Pandoc 3.14 mode when you start it with the name pandoc.",
-      "class": "not-a-fact",
-      "reason": "installer, container, or package manifest value (checked by structured manifest check)"
-    },
-    {
-      "path": "packaging/homebrew-core/weavon.rb",
-      "text": "desc \"Convert documents between formats, compatible with Pandoc 3.14\"",
-      "class": "not-a-fact",
-      "reason": "installer, container, or package manifest value (checked by structured manifest check)"
-    },
-    {
-      "path": "packaging/homebrew-core/weavon.rb",
       "text": "url \"https://github.com/weavon/weavon/archive/refs/tags/v0.3.0.tar.gz\"",
-      "class": "not-a-fact",
-      "reason": "installer, container, or package manifest value (checked by structured manifest check)"
-    },
-    {
-      "path": "packaging/homebrew/weavon.rb",
-      "text": "Weavon runs in Pandoc 3.14 mode when you start it with the name pandoc.",
-      "class": "not-a-fact",
-      "reason": "installer, container, or package manifest value (checked by structured manifest check)"
-    },
-    {
-      "path": "packaging/homebrew/weavon.rb",
-      "text": "desc \"Convert documents between formats, compatible with Pandoc 3.14\"",
       "class": "not-a-fact",
       "reason": "installer, container, or package manifest value (checked by structured manifest check)"
     },
@@ -8297,12 +7792,6 @@
     {
       "path": "packaging/homebrew/weavon.rb",
       "text": "url \"https://github.com/weavon/weavon/releases/download/v0.3.0/weavon-v0.3.0-x86_64-unknown-linux-gnu.tar.gz\"",
-      "class": "not-a-fact",
-      "reason": "installer, container, or package manifest value (checked by structured manifest check)"
-    },
-    {
-      "path": "packaging/scoop/weavon.json",
-      "text": "\"description\": \"Convert documents between formats, compatible with Pandoc 3.14\",",
       "class": "not-a-fact",
       "reason": "installer, container, or package manifest value (checked by structured manifest check)"
     },
@@ -8350,19 +7839,7 @@
     },
     {
       "path": "packaging/winget/Weavon.Weavon.locale.en-US.yaml",
-      "text": "Description: Weavon is a single-binary document converter and publishing tool written in Rust that works as a drop-in replacement for Pandoc 3.14 and includes a built-in PDF engine, layout-aware PDF reader, Lua 5.4 filters, citeproc, RAG chunking, semantic diff, and CI linting.",
-      "class": "not-a-fact",
-      "reason": "installer, container, or package manifest value (checked by structured manifest check)"
-    },
-    {
-      "path": "packaging/winget/Weavon.Weavon.locale.en-US.yaml",
       "text": "ReleaseNotesUrl: https://github.com/weavon/weavon/releases/tag/v0.3.0",
-      "class": "not-a-fact",
-      "reason": "installer, container, or package manifest value (checked by structured manifest check)"
-    },
-    {
-      "path": "packaging/winget/Weavon.Weavon.locale.en-US.yaml",
-      "text": "ShortDescription: Single-binary Rust document converter compatible with Pandoc 3.14, with a built-in PDF engine.",
       "class": "not-a-fact",
       "reason": "installer, container, or package manifest value (checked by structured manifest check)"
     },
@@ -8385,28 +7862,10 @@
       "reason": "VS Code VSIX filename example or site SEO test assertion"
     },
     {
-      "path": "plugins/vscode/package.json",
-      "text": "\"description\": \"Pandoc 3.14 compatible document converter in Rust. Convert, lint, format, diff Word DOCX files, and export PDF without TeX.\",",
-      "class": "not-a-fact",
-      "reason": "binding or editor plugin API example, limit, or dependency version"
-    },
-    {
       "path": "plugins/weavon.nvim/README.md",
       "text": "This plugin brings Weavon into Neovim. You can convert the buffer to more than 10 formats, write a PDF with no TeX installed, see lint findings as native diagnostics, format Markdown, and write a redline of two versions of a document.",
       "class": "not-a-fact",
       "reason": "binding or editor plugin API example, limit, or dependency version"
-    },
-    {
-      "path": "scripts/gen_inventory.py",
-      "text": "\"// Generated by scripts/gen_inventory.py from Pandoc 3.14. Do not edit.\",",
-      "class": "not-a-fact",
-      "reason": "repository gate or fuzz script limit/timeout"
-    },
-    {
-      "path": "scripts/gen_inventory.py",
-      "text": "sys.exit(\"gen_inventory: set WEAVON_ORACLE_PANDOC to the Pandoc 3.14 binary\")",
-      "class": "not-a-fact",
-      "reason": "repository gate or fuzz script limit/timeout"
     },
     {
       "path": "site/bench.js",
@@ -8427,32 +7886,8 @@
       "reason": "static site JavaScript UI constant or layout value"
     },
     {
-      "path": "site/playground.js",
-      "text": "const COMPAT_HINT_DEFAULT = \"Pandoc 3.14 compat disables native options such as PDF 1.7 output and PDF input. Uncheck it to run the embedded PDF engine in WebAssembly.\";",
-      "class": "not-a-fact",
-      "reason": "static site JavaScript UI constant or layout value"
-    },
-    {
-      "path": "site/playground.js",
-      "text": "request.compat = \"pandoc-3.14\";",
-      "class": "not-a-fact",
-      "reason": "CLI/API compat mode string constant (--compat=pandoc-3.14) in bindings, tool, or test"
-    },
-    {
       "path": "tools/ast/sources.py",
       "text": "if saved[\"oracle\"] not in (\"pandoc 3.13\", \"pandoc 3.14\"):",
-      "class": "not-a-fact",
-      "reason": "repository tool script constant, timeout, limit, or test fixture"
-    },
-    {
-      "path": "tools/bench/corpus_throughput.py",
-      "text": "parser.add_argument(\"--oracle\", required=True, help=\"Pandoc 3.14 executable\")",
-      "class": "not-a-fact",
-      "reason": "repository tool script constant, timeout, limit, or test fixture"
-    },
-    {
-      "path": "tools/bench/make_inputs.py",
-      "text": "parser.add_argument(\"--oracle\", required=True, help=\"path of Pandoc 3.14\")",
       "class": "not-a-fact",
       "reason": "repository tool script constant, timeout, limit, or test fixture"
     },
@@ -8584,18 +8019,6 @@
     },
     {
       "path": "tools/casegen/README.md",
-      "text": "`pandoc ARGS` with an input file. Compare Weavon with the Pandoc 3.14 oracle",
-      "class": "not-a-fact",
-      "reason": "repository tool script constant, timeout, limit, or test fixture"
-    },
-    {
-      "path": "tools/casegen/README.md",
-      "text": "| `--oracle PATH` | Pandoc 3.14, for `json-roundtrip`. Default: `$WEAVON_ORACLE_PANDOC`. |",
-      "class": "not-a-fact",
-      "reason": "repository tool script constant, timeout, limit, or test fixture"
-    },
-    {
-      "path": "tools/casegen/README.md",
       "text": "| `ext-matrix` | A synthesized document in `markdown`, `commonmark`, `commonmark_x`, `gfm`, `html`, `latex`, `rst` or `org`; 0 to 3 extension toggles that the reader supports; one text writer, sometimes with 1 or 2 writer extension toggles; 0 to 4 options from a safe list (`--wrap`, `--columns`, `--toc`, `-s`, `--number-sections`, `--shift-heading-level-by`, `--top-level-division`, `--markdown-headings`, `--reference-links`, `--tab-stop`, `--preserve-tabs`, `--ascii`, `--id-prefix`, `--section-divs`, `--eol` and others). |",
       "class": "not-a-fact",
       "reason": "repository tool script constant, timeout, limit, or test fixture"
@@ -8607,12 +8030,6 @@
       "reason": "repository tool script comment, docstring, or test fixture (three writers)"
     },
     {
-      "path": "tools/casegen/casegen.py",
-      "text": "help=\"Pandoc 3.14 for json-roundtrip (default: $WEAVON_ORACLE_PANDOC)\")",
-      "class": "not-a-fact",
-      "reason": "repository tool script constant, timeout, limit, or test fixture"
-    },
-    {
       "path": "tools/commonmark-cases/own_cases.py",
       "text": "(\"r3-bang-width\", \"commonmark_x\", \"![{width=50%}](a.png)\\n\"),",
       "class": "not-a-fact",
@@ -8621,18 +8038,6 @@
     {
       "path": "tools/commonmark-spec/run.py",
       "text": "# run used 22 GB and filled the swap space of the machine.",
-      "class": "not-a-fact",
-      "reason": "repository tool script constant, timeout, limit, or test fixture"
-    },
-    {
-      "path": "tools/corpus/run.py",
-      "text": "\"WEAVON_COMPAT\": \"pandoc-3.14\",",
-      "class": "not-a-fact",
-      "reason": "CLI/API compat mode string constant (--compat=pandoc-3.14) in bindings, tool, or test"
-    },
-    {
-      "path": "tools/corpus/run.py",
-      "text": "# ADR 28: Weavon runs in Pandoc 3.14 compat mode. Pandoc ignores the variable.",
       "class": "not-a-fact",
       "reason": "repository tool script constant, timeout, limit, or test fixture"
     },
@@ -8651,12 +8056,6 @@
     {
       "path": "tools/corpus/run.py",
       "text": "help=\"exit with status 1 when a unit does not pass\")",
-      "class": "not-a-fact",
-      "reason": "repository tool script constant, timeout, limit, or test fixture"
-    },
-    {
-      "path": "tools/corpus/run.py",
-      "text": "parser.add_argument(\"--oracle\", type=Path, required=True, help=\"Pandoc 3.14\")",
       "class": "not-a-fact",
       "reason": "repository tool script constant, timeout, limit, or test fixture"
     },
@@ -8749,12 +8148,6 @@
       "text": "\"\"\"Compare ten Lua writers on the pinned set of 400 document trees.\"\"\"",
       "class": "not-a-fact",
       "reason": "repository tool script comment, docstring, or test fixture (ten Lua writers)"
-    },
-    {
-      "path": "tools/errors/errors.py",
-      "text": "\"\"\"Compare exit code probes and conversion logs with Pandoc 3.14.\"\"\"",
-      "class": "not-a-fact",
-      "reason": "repository tool script constant, timeout, limit, or test fixture"
     },
     {
       "path": "tools/extension-caps/probes.py",
@@ -9018,18 +8411,6 @@
     },
     {
       "path": "tools/measure/test_ecosystem.py",
-      "text": "pandoc) echo 'pandoc 3.14' ;;",
-      "class": "not-a-fact",
-      "reason": "site or measurement test assertion or fixture"
-    },
-    {
-      "path": "tools/measure/test_ecosystem.py",
-      "text": "self.assertIn(\"pandoc 3.14\", result.stdout)",
-      "class": "not-a-fact",
-      "reason": "site or measurement test assertion or fixture"
-    },
-    {
-      "path": "tools/measure/test_ecosystem.py",
       "text": "self.assertNotIn(\"v0.3.0\", formula)",
       "class": "not-a-fact",
       "reason": "site or measurement test assertion or fixture"
@@ -9084,21 +8465,9 @@
     },
     {
       "path": "tools/measure/test_site_seo.py",
-      "text": "\"benchmarks.html\": \"Weavon benchmarks against Pandoc 3.14, Carta, and ferrodoc\",",
-      "class": "not-a-fact",
-      "reason": "site or measurement test assertion or fixture"
-    },
-    {
-      "path": "tools/measure/test_site_seo.py",
       "text": "\"code --install-extension weavon-0.3.0.vsix\",",
       "class": "not-a-fact",
       "reason": "VS Code VSIX filename example or site SEO test assertion"
-    },
-    {
-      "path": "tools/measure/test_site_seo.py",
-      "text": "\"dashboard.html\": \"Weavon compatibility report for Pandoc 3.14\",",
-      "class": "not-a-fact",
-      "reason": "site or measurement test assertion or fixture"
     },
     {
       "path": "tools/measure/test_site_seo.py",
@@ -9108,21 +8477,9 @@
     },
     {
       "path": "tools/measure/test_site_seo.py",
-      "text": "\"index.html\": \"Weavon, Pandoc 3.14 compatible document converter in Rust\",",
-      "class": "not-a-fact",
-      "reason": "site or measurement test assertion or fixture"
-    },
-    {
-      "path": "tools/measure/test_site_seo.py",
       "text": "\"install.html\": (\"SHA-256\", \"Rust 1.88 or later\"),",
       "class": "not-a-fact",
       "reason": "site SEO unit test assertion (Rust 1.88)"
-    },
-    {
-      "path": "tools/measure/test_site_seo.py",
-      "text": "\"pandoc-rust.html\": \"Pandoc in Rust, fast and Pandoc 3.14 compatible\",",
-      "class": "not-a-fact",
-      "reason": "site or measurement test assertion or fixture"
     },
     {
       "path": "tools/measure/test_site_seo.py",
@@ -9145,12 +8502,6 @@
     {
       "path": "tools/measure/test_site_seo.py",
       "text": "self.assertIn(\"119.0x faster\", og_svg)",
-      "class": "not-a-fact",
-      "reason": "site or measurement test assertion or fixture"
-    },
-    {
-      "path": "tools/measure/test_site_seo.py",
-      "text": "self.assertIn(\"Pandoc 3.14\", raw)",
       "class": "not-a-fact",
       "reason": "site or measurement test assertion or fixture"
     },
@@ -9187,12 +8538,6 @@
     {
       "path": "tools/measure/tests/test_measure_parsers.py",
       "text": "with self.assertRaisesRegex(measure.ToolError, \"the classes hold 6 units, but the report has 7\"):",
-      "class": "not-a-fact",
-      "reason": "site or measurement test assertion or fixture"
-    },
-    {
-      "path": "tools/measure/tests/test_suite_lua.py",
-      "text": "@unittest.skipUnless(os.environ.get(\"WEAVON_ORACLE_PANDOC\"), \"Pandoc 3.14 is required\")",
       "class": "not-a-fact",
       "reason": "site or measurement test assertion or fixture"
     },
@@ -9770,8 +9115,8 @@
     {
       "path": "tools/site/site_data.py",
       "text": "`dist` Weavon v0.3.0 binary against Pandoc 3.14,",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
+      "class": "record",
+      "reason": "recorded past run, probe, or generated output provenance against Pandoc 3.14"
     },
     {
       "path": "tools/site/site_data.py",
@@ -9818,14 +9163,14 @@
     {
       "path": "tools/site/site_home.py",
       "text": "# The Pandoc 3.14 HTML output of SAMPLE_MD. The preview shows it before the WebAssembly module loads.",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
+      "class": "record",
+      "reason": "recorded past run, probe, or generated output provenance against Pandoc 3.14"
     },
     {
       "path": "tools/site/site_home.py",
       "text": "# The tools in the primary release race, in lane order (same-session v0.3.0 vs Pandoc 3.14 run).",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
+      "class": "record",
+      "reason": "recorded past run, probe, or generated output provenance against Pandoc 3.14"
     },
     {
       "path": "tools/site/site_home.py",

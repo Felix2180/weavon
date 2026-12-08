@@ -857,6 +857,30 @@ class TestSingleSourceFacts(unittest.TestCase):
             ),
         )
 
+    def test_allowlist_rejects_present_fact_value_in_not_a_fact_or_pending(self) -> None:
+        """A not-a-fact or pending allowlist entry holding the present value of a fact fails check_repo."""
+        al_path = self.tmp_root / "spec/facts-allowlist.json"
+        readme = self.tmp_root / "README.md"
+        orig_al = al_path.read_text(encoding="utf-8")
+        orig_rm = readme.read_text(encoding="utf-8")
+        planted = "Weavon targets Pandoc 3.14 in compat mode."
+        try:
+            readme.write_text(orig_rm.rstrip("\n") + "\n\n" + planted + "\n", encoding="utf-8")
+            for cls in ("not-a-fact", "pending"):
+                with self.subTest(entry_class=cls):
+                    doc = json.loads(orig_al)
+                    entry = {"path": "README.md", "text": planted, "class": cls, "reason": "planted test"}
+                    if cls == "pending":
+                        entry["branch"] = "fix/pandoc-3.14-proof"
+                    doc["entries"].append(entry)
+                    al_path.write_text(json.dumps(doc), encoding="utf-8")
+                    _, findings = check_facts.check_repo(self.tmp_root)
+                    bad = [f for f in findings if f.status == "stale" and f.fact == "allowlist_present_fact"]
+                    self.assertTrue(bad, msg=f"expected allowlist_present_fact failure for class={cls}")
+        finally:
+            al_path.write_text(orig_al, encoding="utf-8")
+            readme.write_text(orig_rm, encoding="utf-8")
+
     # -------------------------------------------------------------------------
     # PR 45 inventory & generator defect tests
     # -------------------------------------------------------------------------

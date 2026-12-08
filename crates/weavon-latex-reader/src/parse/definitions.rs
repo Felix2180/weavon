@@ -1,6 +1,6 @@
 use super::*;
 
-/// Macros handled directly by the Pandoc 3.14 LaTeX reader whose template
+/// Macros handled directly by the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> LaTeX reader whose template
 /// definitions must not be expanded.
 pub(super) fn is_ignored_macro_def(name: &str) -> bool {
     matches!(
