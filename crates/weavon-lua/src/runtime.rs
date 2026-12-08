@@ -108,6 +108,8 @@ pub(crate) struct VmControl {
     fatal: RefCell<Option<String>>,
     max_memory: Cell<Option<usize>>,
     host_used: RefCell<Option<Rc<Cell<usize>>>>,
+    #[cfg(test)]
+    steps_charged: Cell<u64>,
 }
 
 impl VmControl {
@@ -120,7 +122,14 @@ impl VmControl {
             fatal: RefCell::new(None),
             max_memory: Cell::new(None),
             host_used: RefCell::new(None),
+            #[cfg(test)]
+            steps_charged: Cell::new(0),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn steps_charged(&self) -> u64 {
+        self.steps_charged.get()
     }
 
     fn set_memory(&self, limit: Option<usize>, host_used: Rc<Cell<usize>>) {
@@ -178,6 +187,9 @@ impl VmControl {
             return Some(DEADLINE_MESSAGE.to_string());
         }
         if let Some(left) = self.remaining_instructions.get() {
+            #[cfg(test)]
+            self.steps_charged
+                .set(self.steps_charged.get().saturating_add(steps));
             let next = left.saturating_sub(steps);
             self.remaining_instructions.set(Some(next));
             if next == 0 {

@@ -874,43 +874,108 @@ fn deep_tree_walk_shares_subtrees_and_stays_linear() {
         "mutating 1 of 40 chains allocated {path_delta} bytes vs {before_walk} total tree bytes"
     );
 
-    // 2. Timing linearity across 10x depth (same 10,000 logical nodes:
-    //    1,000 chains x depth 10 vs 100 chains x depth 100).
-    for (name, shallow, deep, source) in [
+    // 2. Deterministic work-count and allocation linearity across 10x depth
+    //    (same 10,000 nested elements: 1,000 chains x depth 10 vs 100 chains x depth 100).
+    for (name, shallow, deep, filter_code, expected_shallow, expected_deep) in [
         (
             "Inline return e",
             nested_inlines_doc(1_000, 10),
             nested_inlines_doc(100, 100),
-            b"function Inline(e) return e end" as &[u8],
+            "calls = 0; return { Inline = function(e) calls = calls + 1; return e end }",
+            11_000i64,
+            10_100i64,
         ),
         (
             "Block return b",
             nested_blocks_doc(1_000, 10),
             nested_blocks_doc(100, 100),
-            b"function Block(b) return b end" as &[u8],
+            "calls = 0; return { Block = function(b) calls = calls + 1; return b end }",
+            11_000i64,
+            10_100i64,
         ),
     ] {
-        let best = |template: &Pandoc| {
-            (0..3)
-                .map(|_| {
-                    let mut d = template.clone();
-                    let start = std::time::Instant::now();
-                    filter_error(&mut d, source).unwrap();
-                    let elapsed = start.elapsed();
-                    assert_eq!(d, *template, "{name}");
-                    elapsed
-                })
-                .min()
+        let measure = |template: &Pandoc| {
+            let rt = module_state(TEST_LIMITS);
+            let lua = rt.lua();
+            let cx = crate::peek::Cx {
+                lua,
+                max_depth: 128,
+            };
+            let mut sdoc = crate::tree::SPandoc::from_ast(lua, template).unwrap();
+            let filter_val: Value = lua.load(filter_code).eval().unwrap();
+            let filter = crate::walk::Filter::peek(&filter_val).unwrap();
+            let alloc_before = lua
+                .app_data_ref::<crate::tree::AstMemory>()
                 .unwrap()
+                .total_allocated_bytes();
+            let steps_before = lua
+                .app_data_ref::<std::rc::Rc<crate::runtime::VmControl>>()
+                .unwrap()
+                .steps_charged();
+            crate::walk::apply_fully(&cx, &filter, &mut sdoc).unwrap();
+            let alloc_delta = lua
+                .app_data_ref::<crate::tree::AstMemory>()
+                .unwrap()
+                .total_allocated_bytes()
+                - alloc_before;
+            let steps_delta = lua
+                .app_data_ref::<std::rc::Rc<crate::runtime::VmControl>>()
+                .unwrap()
+                .steps_charged()
+                - steps_before;
+            let calls: i64 = lua.globals().get("calls").unwrap();
+            assert_eq!(sdoc.to_ast(), *template, "{name}");
+            (alloc_delta, steps_delta, calls)
         };
-        let t_shallow = best(&shallow);
-        let t_deep = best(&deep);
-        let ratio = t_deep.as_secs_f64() / t_shallow.as_secs_f64().max(1e-6);
+        let (alloc_shallow, steps_shallow, calls_shallow) = measure(&shallow);
+        let (alloc_deep, steps_deep, calls_deep) = measure(&deep);
+        assert_eq!(
+            alloc_shallow, 0,
+            "{name} shallow walk allocated {alloc_shallow}"
+        );
+        assert_eq!(alloc_deep, 0, "{name} deep walk allocated {alloc_deep}");
+        assert_eq!(calls_shallow, expected_shallow, "{name} shallow callbacks");
+        assert_eq!(calls_deep, expected_deep, "{name} deep callbacks");
+        assert!(steps_shallow > 0, "{name} counted no VM steps");
+        let ratio = steps_deep as f64 / steps_shallow as f64;
         assert!(
-            ratio < 3.5,
-            "{name}: depth 100 ({t_deep:?}) vs depth 10 ({t_shallow:?}), ratio {ratio:.2}"
+            ratio <= 1.25,
+            "{name}: depth 100 ({steps_deep} steps) vs depth 10 ({steps_shallow} steps), ratio {ratio:.2}"
         );
     }
+
+    // 3. Deterministic path-copy scaling: mutating one leaf at depth 100
+    //    allocates linearly in depth (not O(d^2) or O(N)).
+    let measure_leaf_mutation = |template: &Pandoc| {
+        let rt = module_state(TEST_LIMITS);
+        let lua = rt.lua();
+        let cx = crate::peek::Cx {
+            lua,
+            max_depth: 128,
+        };
+        let mut sdoc = crate::tree::SPandoc::from_ast(lua, template).unwrap();
+        let filter_val: Value = lua
+            .load("local done = false; return { Str = function(s) if not done then done = true; s.text = 'changed'; return s end end }")
+            .eval()
+            .unwrap();
+        let filter = crate::walk::Filter::peek(&filter_val).unwrap();
+        let alloc_before = lua
+            .app_data_ref::<crate::tree::AstMemory>()
+            .unwrap()
+            .total_allocated_bytes();
+        crate::walk::apply_fully(&cx, &filter, &mut sdoc).unwrap();
+        lua.app_data_ref::<crate::tree::AstMemory>()
+            .unwrap()
+            .total_allocated_bytes()
+            - alloc_before
+    };
+    let mut_shallow = measure_leaf_mutation(&nested_inlines_doc(1_000, 10));
+    let mut_deep = measure_leaf_mutation(&nested_inlines_doc(100, 100));
+    assert!(mut_shallow > 0, "expected non-zero path copy at depth 10");
+    assert!(
+        mut_deep <= mut_shallow * 15,
+        "depth-100 leaf mutation allocated {mut_deep} bytes vs depth-10 {mut_shallow} bytes (expected <= 15x)"
+    );
 }
 
 /// Verifies I-LUA-07: Rust AST nodes created from Lua count against
