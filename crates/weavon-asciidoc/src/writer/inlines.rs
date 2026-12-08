@@ -101,9 +101,7 @@ impl Renderer<'_> {
                     let body = non_breaking(&body.render(None));
                     literal(weavon_data::concat3(mark, &body, mark))
                 } else {
-                    let (body, trailing) = chomp_trailing(body);
-                    let body = body.render(None);
-                    literal(weavon_data::concat3(mark, &body, mark)) + after(trailing)
+                    delimit(mark, body, mark, false)
                 }
             }
             Inline::SmallCaps(body) => formatted("[smallcaps]#", body, "#"),
@@ -303,15 +301,12 @@ fn delimit(open: &str, body: Doc, close: &str, break_inside: bool) -> Doc {
     if break_inside && trailing == Trailing::Break {
         return hcat([literal(open), body, cr(), literal(close)]);
     }
-    hcat([literal(open), body, literal(close), after(trailing)])
-}
-
-fn after(trailing: Trailing) -> Doc {
-    match trailing {
+    let after = match trailing {
         Trailing::Nothing => empty(),
         Trailing::Space => space(),
         Trailing::Break => cr(),
-    }
+    };
+    hcat([literal(open), body, literal(close), after])
 }
 
 /// Replaces spaces with U+00A0, except the space of a ` +` hard break,
