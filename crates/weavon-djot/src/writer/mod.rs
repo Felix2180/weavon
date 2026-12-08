@@ -1,3 +1,4 @@
+mod captions;
 mod tables;
 
 use weavon_ast::{
@@ -18,6 +19,16 @@ pub(crate) fn write(
     options: &WriterOptions,
     context: &mut Context,
 ) -> Result<String> {
+    let limit = context.limits.max_nesting_depth;
+    if captions::any_to_flatten(&doc.blocks, limit) {
+        let mut doc = doc.clone();
+        captions::flatten(&mut doc.blocks, limit);
+        return write_doc(&doc, options, context);
+    }
+    write_doc(doc, options, context)
+}
+
+fn write_doc(doc: &Pandoc, options: &WriterOptions, context: &mut Context) -> Result<String> {
     let mut render = Render::new(options, context);
     let body = render.blocks(&doc.blocks, 0)?;
     let mut notes = Vec::new();
@@ -62,7 +73,8 @@ pub(crate) fn write(
         return Err(size_error());
     }
     let mut text = doc.render(width);
-    if !text.is_empty() {
+    // A trailing hard line break already ends its line.
+    if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
     }
     if text.len() > render.budget {
@@ -168,6 +180,7 @@ impl<'a> Render<'a> {
                 self.heading(*level, attr, nodes, next)?
             }
             Block::HorizontalRule => layout::literal("* * * *"),
+            Block::BlockQuote(blocks) if blocks.is_empty() => layout::literal(">"),
             Block::BlockQuote(blocks) => layout::prefixed("> ", self.blocks(blocks, next)?),
             Block::BulletList(items) => self.list(items, None, next)?,
             Block::OrderedList(b) => {
@@ -294,13 +307,24 @@ impl<'a> Render<'a> {
         let tight = items
             .iter()
             .all(|item| !item.iter().any(|block| matches!(block, Block::Para(_))));
+        // Pandoc writes a bare marker for an item without blocks, and, when
+        // the list is tight, for an item whose blocks write nothing and have
+        // the shape `bare_item` accepts. Otherwise the marker keeps its space.
+        let remaining_depth = self.limit.saturating_sub(depth);
+        let bare_when_blank = is_tight_list(items, remaining_depth);
         for (i, item) in items.iter().enumerate() {
             let mark = attrs.map_or_else(
                 || bullet.to_string(),
                 |attr| number_marker(attr, attr.start.saturating_add(i as i64)),
             );
-            let start = weavon_data::concat2(&mark, " ");
             let contents = self.blocks(item, depth)?;
+            if item.is_empty()
+                || bare_when_blank && contents.is_empty() && bare_item(item, remaining_depth)
+            {
+                rendered.push(layout::literal(mark));
+                continue;
+            }
+            let start = weavon_data::concat2(&mark, " ");
             rendered.push(layout::hang(start.len(), layout::literal(start), contents));
         }
         Ok(if tight {
@@ -589,6 +613,48 @@ fn code_inline(text: &str) -> Doc {
         ""
     };
     layout::literal(weavon_data::concat5(&fence, pad, text, pad, &fence))
+}
+
+/// Whether Pandoc treats `items` as a tight list: each item is empty, starts
+/// with plain text, or is a lone nested tight list.
+fn is_tight_list(items: &[Vec<Block>], remaining_depth: usize) -> bool {
+    items.iter().all(|item| match item.as_slice() {
+        [] | [Block::Plain(_), ..] => true,
+        [Block::BulletList(inner)] => {
+            remaining_depth > 0 && is_tight_list(inner, remaining_depth - 1)
+        }
+        [Block::OrderedList(b)] => remaining_depth > 0 && is_tight_list(&b.1, remaining_depth - 1),
+        _ => false,
+    })
+}
+
+/// Whether a list item whose blocks write nothing gets a bare marker: it is a
+/// lone list, or plain text followed by blocks other than block quotes
+/// (including block quotes inside wrapper divs).
+fn bare_item(item: &[Block], remaining_depth: usize) -> bool {
+    match item {
+        [Block::BulletList(_) | Block::OrderedList(..)] => true,
+        [Block::Plain(_), rest @ ..] => !rest
+            .iter()
+            .any(|block| unwraps_to_blockquote(block, remaining_depth)),
+        _ => false,
+    }
+}
+
+fn unwraps_to_blockquote(mut block: &Block, mut remaining_depth: usize) -> bool {
+    loop {
+        match block {
+            Block::BlockQuote(_) => return true,
+            Block::Div(b) if b.0.get("wrapper") == Some("1") && b.1.len() == 1 => {
+                if remaining_depth == 0 {
+                    return false;
+                }
+                remaining_depth -= 1;
+                block = &b.1[0];
+            }
+            _ => return false,
+        }
+    }
 }
 
 fn code_block(text: &str, info: &str) -> Doc {
