@@ -8,7 +8,7 @@
   </a>
 </p>
 
-<p align="center">Drop-in Pandoc 3.14 in one 9.00 MB Rust binary, with a built-in PDF engine that needs no TeX.</p>
+<p align="center">Drop-in Pandoc 3.14 in one 8.98 MB Rust binary, with a built-in PDF engine that needs no TeX.</p>
 
 <p align="center"><a href="https://github.com/weavon/weavon/releases/tag/v0.3.0"><img alt="Release v0.3.0" src="https://img.shields.io/badge/release-v0.3.0-0b0b0b"></a> <a href="https://weavon.org/dashboard.html"><img alt="Pandoc 3.14 parity 99.93%" src="https://img.shields.io/badge/Pandoc%203.14%20parity-99.93%25-0b0b0b"></a> <a href="#license"><img alt="License MIT or Apache-2.0" src="https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-262626"></a></p>
 
@@ -60,11 +60,11 @@ every item.
 | Command line, multilingual, and fixes | Single flat help list, basic script coverage | Grouped `weavon --help` with typo suggestions, `weavon build` `dist/` defaults, proxy and `--from DIR` font setup, CJK, RTL, Thai, Devanagari, and emoji ZWJ hardening, stricter `--sandbox` for Typst and Org includes, LSP, MCP, and RST crash fixes, and macOS APFS `ENOATTR` resilience |
 | Bindings, packages, and Rust version | 5 release targets, Rust 1.99, Python ctypes, Node.js WASM | 7 release targets with static Linux musl, Rust 1.88 MSRV, `cargo install weavon-cli` on crates.io, prebuilt C ABI archives with cancel and timeout (`weavon_convert_ex`), Python and Node.js timeouts, and `weavon/ast` |
 | Conversion speed vs Pandoc | 15.3x to 49.7x faster across 11 workloads | 24.0x to 119.0x faster across 11 workloads, and 1.10x to 2.71x faster than v0.2.0 |
-| Stripped ARM64 binary | 9.26 MB (9,256,784 B) | 9.00 MB (8,995,752 B), 2.8% smaller using 10 hot and cold split crates |
+| Stripped ARM64 binary | 9.26 MB (9,256,784 B) | 8.98 MB (8,979,200 B), 3.0% smaller using 10 hot and cold split crates |
 
 In addition to those features and fixes, `v0.3.0` speeds up every measured
 conversion path (cutting Markdown to HTML from 62.61 ms to 23.07 ms and DOCX to
-JSON from 54.65 ms to 22.19 ms) while shrinking the stripped binary by 261 KB.
+JSON from 54.65 ms to 22.19 ms) while shrinking the shipped macOS ARM64 binary by 278 KB.
 See the [native features guide](docs/NATIVE_FEATURES.md) for syntax and
 copy-paste examples.
 

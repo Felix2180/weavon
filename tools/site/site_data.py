@@ -402,6 +402,16 @@ def load_repo_facts(root: Path = ROOT) -> dict:
         )
         for r in release_assets_raw
     ]
+    headline_target = str(release_assets_doc.get("headlineTarget", "aarch64-apple-darwin"))
+    headline_entry = next((r for r in release_assets_raw if r.get("target") == headline_target), None)
+    if headline_entry is None:
+        raise ValueError(f"{root / RESULT_FILES['release_assets']}: headlineTarget {headline_target!r} not found in assets")
+    headline_binary_bytes = int(headline_entry["binaryBytes"])
+    benchmarked_binary_bytes = next((size for key, _, size in binary_sizes if key == "weavon"), headline_binary_bytes)
+    binary_sizes = [
+        (key, f"Weavon v{release_binary_version} (macOS ARM64 release binary)" if key == "weavon" else name, headline_binary_bytes if key == "weavon" else size)
+        for key, name, size in binary_sizes
+    ]
     for r in release_assets_raw:
         sha = str(r.get("archiveSha256", ""))
         if not re.fullmatch(r"[0-9a-f]{64}", sha):
@@ -488,12 +498,14 @@ def load_repo_facts(root: Path = ROOT) -> dict:
         "coldStart": cold_start,
         "binarySizes": binary_sizes,
         "binaryBytes": {key: size for key, _, size in binary_sizes},
+        "headlineBinaryBytes": headline_binary_bytes,
+        "benchmarkedBinaryBytes": benchmarked_binary_bytes,
         "wasmBundles": wasm_bundles,
         "wasmSpeed": wasm_speed,
         "releaseBinaryVersion": release_binary_version,
         "releaseBinarySizes": release_binary_sizes,
         "releaseAssets": release_assets_raw,
-        "headlineTarget": str(release_assets_doc.get("headlineTarget", "aarch64-apple-darwin")),
+        "headlineTarget": headline_target,
         "measuredBy": {
             "wall": wall_doc["measured_by"],
             "wasm": wasm_doc["measured_by"],
@@ -549,6 +561,8 @@ WALL_ROWS = _REPO["wallRows"]
 WALL_SLUGS = _REPO["wallSlugs"]
 BINARY_SIZES = _REPO["binarySizes"]
 BINARY_BYTES = _REPO["binaryBytes"]
+HEADLINE_BINARY_BYTES = _REPO["headlineBinaryBytes"]
+BENCHMARKED_BINARY_BYTES = _REPO["benchmarkedBinaryBytes"]
 RELEASE_BINARY_VERSION = _REPO["releaseBinaryVersion"]
 RELEASE_BINARY_SIZES = _REPO["releaseBinarySizes"]
 WASM_BUNDLES = _REPO["wasmBundles"]
@@ -618,7 +632,12 @@ V02_VS_V03_ROWS = [
     ("CLI, multilingual, and fixes", "Flat help output, baseline script handling", "Grouped `weavon --help` with typo hints, `weavon build` `dist/` defaults, proxy and `--from DIR` font setup, CJK, RTL, Thai, Devanagari, and emoji ZWJ hardening, `\\tag*` math, 41-language LaTeX `babel`, chained abbreviations, stricter `--sandbox` for Typst and Org includes, LSP, MCP, and RST crash fixes, lossless WebP, PPTX SVG cache, PDF gradient fixes, and macOS APFS `ENOATTR` resilience"),
     ("Bindings, releases, and Rust", "5 release targets, Rust 1.99, Python ctypes, Node.js WASM", "7 release targets with static Linux musl, Rust 1.88 MSRV, crates.io publishing, `manylinux_2_28` and `sdist` PyPI packages, C ABI cancel and timeouts, WASM `convertWithLog` and Pandoc options, Python and Node.js timeouts, and `weavon/ast`"),
     ("Speed vs Pandoc", "15.3x to 49.7x faster across 11 workloads", "24.0x to 119.0x faster across 11 workloads, and up to 2.71x faster than v0.2.0"),
-    ("Stripped ARM64 binary", "9.26 MB (9,256,784 B)", "9.00 MB (8,995,752 B), 2.8% smaller with 10 hot and cold split crates"),
+    (
+        "Stripped ARM64 binary",
+        "9.26 MB (9,256,784 B)",
+        f"{HEADLINE_BINARY_BYTES / 1e6:.2f} MB ({HEADLINE_BINARY_BYTES:,} B), "
+        f"{100 * (BINARY_BYTES['weavon-0.2.0'] - HEADLINE_BINARY_BYTES) / BINARY_BYTES['weavon-0.2.0']:.1f}% smaller with 10 hot and cold split crates",
+    ),
 ]
 
 # Short feature highlights for v0.3.0 cards on the homepage and release summaries.
@@ -631,7 +650,11 @@ V03_HIGHLIGHTS = [
     ("filter", "Legacy 1.22 filters, WASM logs, and Rust 1.88", "Adds bidirectional 1.22 JSON filters, WASM `convertWithLog` and Pandoc options, exact LSP and lint spans, `manylinux_2_28` PyPI wheels, Rust 1.88 support, crates.io installs, C, Python, and Node.js timeouts, and static musl binaries."),
     ("check", "CLI ergonomics, multilingual, and fixes", "Adds grouped `weavon --help` with typo suggestions, `weavon build` `dist/` defaults, proxy and offline `--from DIR` font setup, CJK, Korean, Arabic, Hebrew, Thai, Devanagari, and emoji ZWJ hardening, stricter `--sandbox` include checks, and community fixes for WebP, PPTX, SVG gradients, Excel, LSP, MCP, RST, and APFS."),
     ("gauge", "Up to 2.71x faster than v0.2", "Markdown to HTML drops from 62.61 ms to 23.07 ms, and DOCX to JSON drops from 54.65 ms to 22.19 ms, reaching 24.0x to 119.0x faster than Pandoc 3.14."),
-    ("size", "Smaller 9.00 MB single binary", "Hot and cold crate splitting and compact tables shrink the stripped macOS ARM64 program by 261 KB from 9.26 MB while keeping all formats, syntax highlighting, and PDF engines built in."),
+    (
+        "size",
+        f"Smaller {HEADLINE_BINARY_BYTES / 1e6:.2f} MB single binary",
+        f"Hot and cold crate splitting and compact tables shrink the shipped macOS ARM64 binary by {(BINARY_BYTES['weavon-0.2.0'] - HEADLINE_BINARY_BYTES) / 1000:.0f} KB from 9.26 MB while keeping all formats, syntax highlighting, and PDF engines built in.",
+    ),
 ]
 
 # The v0.3.0 PDF engine run (`tools/bench/pdf_engines.py --runs 11 --warmup 2`).

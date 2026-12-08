@@ -135,8 +135,8 @@
       "source": "spec/server-summary.json"
     },
     "binaryBytes": {
-      "value": 8995752,
-      "source": "benchmarks/results/0.3.0-wall-macos-arm64.json"
+      "value": 8979200,
+      "source": "benchmarks/results/0.3.0-release-assets.json"
     },
     "speedupRange": {
       "value": "24.0x to 119.0x",
@@ -185,7 +185,7 @@
       "source": "docs/BENCHMARKS.md"
     },
     {
-      "claim": "The stripped macOS ARM64 dist binary of Weavon 0.3.0 is 8,995,752 bytes (9.00 MB, 8.58 MiB), 261,032 bytes (2.8%) smaller than v0.2.0, 21.9 times smaller than Pandoc 3.14 (196.96 MB), and links only /usr/lib/libSystem.B.dylib on macOS.",
+      "claim": "The stripped macOS ARM64 dist binary of Weavon 0.3.0 is 8,979,200 bytes (8.98 MB, 8.56 MiB), 277,584 bytes (3.0%) smaller than v0.2.0, 21.9 times smaller than Pandoc 3.14 (196.96 MB), and links only /usr/lib/libSystem.B.dylib on macOS.",
       "source": "docs/BENCHMARKS.md"
     },
     {

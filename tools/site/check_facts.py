@@ -623,9 +623,11 @@ def _scan_text_patterns(root: Path, repo: dict) -> list[Finding]:
     wall_by_name = {name: (w, p, wr, pr) for name, w, p, wr, pr in wall_rows}
     docx_w, docx_p, docx_wr, docx_pr = wall_by_name["DOCX (106 KB) to JSON"]
     latex_w = wall_by_name["LaTeX to JSON"][0]
-    weavon_bytes = binary_bytes["weavon"]
+    weavon_bytes = repo["headlineBinaryBytes"]
+    bench_bytes = repo["benchmarkedBinaryBytes"]
     weavon_mb = f"{weavon_bytes / 1e6:.2f}"
     weavon_mib = f"{weavon_bytes / 2**20:.2f}"
+    bench_mb = f"{bench_bytes / 1e6:.2f}"
     pandoc_bytes = binary_bytes["pandoc"]
     pandoc_mb = f"{pandoc_bytes / 1e6:.2f}"
     size_ratio = f"{pandoc_bytes / weavon_bytes:.1f}"
@@ -1007,7 +1009,21 @@ def _scan_text_patterns(root: Path, repo: dict) -> list[Finding]:
                     found = m.group(1)
                     if found in ("4.92", "11.52", "16.37"):
                         continue
-                    record("binary_size", rel, line_no, line, f"{found} MB", f"{weavon_mb} MB", "tools/site/site_data.py", found == weavon_mb, extra_marker)
+                    is_local_bench = (
+                        found == bench_mb
+                        and ("benchmarked" in lower or "dist binary" in lower or "dist profile" in lower or rel in {"docs/BENCHMARKS.md", "CHANGELOG.md"})
+                    )
+                    record(
+                        "binary_size",
+                        rel,
+                        line_no,
+                        line,
+                        f"{found} MB",
+                        f"{weavon_mb} MB",
+                        D.RESULT_FILES["release_assets"],
+                        found == weavon_mb or is_local_bench,
+                        extra_marker,
+                    )
                 for m in rx_size_ratio.finditer(line):
                     found = m.group(1)
                     record("binary_size", rel, line_no, line, f"{found}x", f"{size_ratio}x", "tools/site/site_data.py", found == size_ratio, extra_marker)
@@ -1082,7 +1098,7 @@ def _canonical_fact_meta(repo: dict) -> dict[str, tuple[str, str, str]]:
         "speed_vs_pandoc": (f"{min(speeds):.1f}x to {max(speeds):.1f}x", D.RESULT_FILES["wall"], mb["wall"]),
         "rss_vs_pandoc": (f"{min(rss_ratios):.1f}x to {max(rss_ratios):.1f}x", D.RESULT_FILES["wall"], mb["wall"]),
         "cold_start": (f"{repo['coldStart']['weavonMs']:.2f} ms", D.RESULT_FILES["wall"], mb["wall"]),
-        "binary_size": (f"{weavon_b:,} B ({weavon_b / 1e6:.2f} MB)", D.RESULT_FILES["wall"], mb["wall"]),
+        "binary_size": (f"{repo['headlineBinaryBytes']:,} B ({repo['headlineBinaryBytes'] / 1e6:.2f} MB)", D.RESULT_FILES["release_assets"], mb["release_assets"]),
     }
 
 

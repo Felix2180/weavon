@@ -389,6 +389,57 @@ class TestSingleSourceFacts(unittest.TestCase):
         self.assertIn('measured_by="unrecorded run, replace"', proc.stdout)
         self.assertIn("UNRECORDED_RUN_FACTS (unrecorded run, replace):", proc.stdout)
 
+    def test_record_release_assets_script_and_headline_size(self) -> None:
+        """Item 5: release asset script computes binary sizes and SHA-256; headline sizes match release row."""
+        import hashlib
+        import io
+        import tarfile
+        import zipfile
+
+        sys.path.insert(0, str(ROOT / "tools/release"))
+        import record_release_assets  # noqa: E402
+
+        record_release_assets.validate_record(ROOT / "benchmarks/results/0.3.0-release-assets.json")
+
+        with tempfile.TemporaryDirectory(prefix="weavon-rel-assets-") as td:
+            adir = Path(td)
+            expected_sizes: dict[str, int] = {}
+            expected_shas: dict[str, str] = {}
+            for idx, (target, _, bin_name, ext) in enumerate(record_release_assets.TARGET_META):
+                payload = b"W" * (1000 + idx * 17)
+                expected_sizes[target] = len(payload)
+                archive = adir / f"weavon-v9.9.9-{target}{ext}"
+                if ext == ".tar.gz":
+                    with tarfile.open(archive, "w:gz") as tf:
+                        info = tarfile.TarInfo(name=f"weavon-v9.9.9-{target}/{bin_name}")
+                        info.size = len(payload)
+                        tf.addfile(info, io.BytesIO(payload))
+                else:
+                    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                        zf.writestr(f"weavon-v9.9.9-{target}/{bin_name}", payload)
+                expected_shas[target] = hashlib.sha256(archive.read_bytes()).hexdigest()
+
+            out_json = adir / "out.json"
+            rc = record_release_assets.main(["--dir", str(adir), "--version", "9.9.9", "--out", str(out_json)])
+            self.assertEqual(rc, 0)
+            doc = record_release_assets.validate_record(out_json)
+            self.assertEqual(doc["version"], "9.9.9")
+            for asset in doc["assets"]:
+                self.assertEqual(asset["binaryBytes"], expected_sizes[asset["target"]])
+                self.assertEqual(asset["archiveSha256"], expected_shas[asset["target"]])
+
+        # Headline binary size across README, og-card, manifest, and facts.json comes from the release row.
+        release_doc = json.loads((ROOT / "benchmarks/results/0.3.0-release-assets.json").read_text(encoding="utf-8"))
+        headline_bytes = next(a["binaryBytes"] for a in release_doc["assets"] if a["target"] == "aarch64-apple-darwin")
+        headline_mb = f"{headline_bytes / 1e6:.2f} MB"
+        self.assertEqual(headline_bytes, 8979200)
+        self.assertEqual(headline_mb, "8.98 MB")
+        self.assertIn(headline_mb, (ROOT / "README.md").read_text(encoding="utf-8").splitlines()[10])
+        self.assertIn(headline_mb, (ROOT / "site/assets/og-card.svg").read_text(encoding="utf-8"))
+        self.assertIn(headline_mb, (ROOT / "site/manifest.webmanifest").read_text(encoding="utf-8"))
+        facts_doc = json.loads((ROOT / "site/data/facts.json").read_text(encoding="utf-8"))
+        self.assertEqual(facts_doc["values"]["binaryBytes"]["value"], headline_bytes)
+
     def test_ci_pages_and_gate_wire_site_and_facts_checks(self) -> None:
         """PR 45 defect 4: PR CI, Pages trigger paths, and gate.sh cover generator inputs and outputs."""
         gate = (ROOT / "scripts/gate.sh").read_text(encoding="utf-8")

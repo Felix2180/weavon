@@ -1439,7 +1439,7 @@ class SiteSeoTests(unittest.TestCase):
             self.assertEqual(payload["tools"][-1]["v"], pandoc)
         og_svg = (SITE / "assets/og-card.svg").read_text(encoding="utf-8")
         self.assertIn(f"Weavon {version}", og_svg)
-        self.assertIn("9.00 MB", og_svg)
+        self.assertIn(f'{bench["releaseBinaries"][0]["binaryBytes"] / 1e6:.2f} MB', og_svg)
         self.assertIn("119.0x faster", og_svg)
 
     def test_generator_output_is_in_sync(self) -> None:
