@@ -353,8 +353,17 @@ mod tests {
             assert_eq!(row.split('\t').count(), 9, "{row}");
         }
         let mut expected_count = 0usize;
-        for [tag, name, form, single, multiple, gender, gender_form, matching, source] in
-            rows::<9>(raw_terms)
+        for [
+            tag,
+            name,
+            form,
+            single,
+            multiple,
+            gender,
+            gender_form,
+            matching,
+            source,
+        ] in rows::<9>(raw_terms)
         {
             expected_count += 1;
             assert!(locale_tags().contains(&tag), "{tag}");

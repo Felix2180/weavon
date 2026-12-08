@@ -952,9 +952,7 @@ fn run_fails_when_a_stored_result_names_another_oracle_version() {
     cases::save_expected(&expected_dir, "s/f", &stored).unwrap();
 
     let check = ["--baseline", baseline.to_str().unwrap()];
-    let error = run(fixture.session("run", &check, &oracle, &oracle))
-        .err()
-        .expect("run must fail");
+    let error = run(fixture.session("run", &check, &oracle, &oracle)).expect_err("run must fail");
     assert!(
         error.contains("conformance/expected/s/f.json (pandoc 3.13)")
             && error.contains("other than the declared fake 1"),
@@ -962,8 +960,7 @@ fn run_fails_when_a_stored_result_names_another_oracle_version() {
     );
     assert!(show(fixture.session("show", &["s/f/a#read"], &oracle, &oracle)).is_err());
     let error = check_baseline(&fixture.root, &oracle, Duration::from_secs(20))
-        .err()
-        .expect("the conformance test must fail");
+        .expect_err("the conformance test must fail");
     assert!(error.contains("pandoc 3.13"), "{error}");
 
     // A record with the declared oracle makes the file current again.
@@ -997,7 +994,7 @@ fn record_runs_only_the_declared_oracle_binary() {
             } else {
                 verify_oracle(session)
             };
-            let error = outcome.err().expect("an undeclared oracle must be refused");
+            let error = outcome.expect_err("an undeclared oracle must be refused");
             assert!(
                 error.contains("spec/inventory/oracle.json declares fake 1")
                     && error.contains("--register-oracle"),
@@ -1035,8 +1032,7 @@ fn record_refuses_weavon_as_the_oracle() {
     );
     for extra in [&[][..], &["--register-oracle"][..]] {
         let error = record(fixture.open("record", extra, &weavon, &weavon))
-            .err()
-            .expect("Weavon must be refused as the oracle");
+            .expect_err("Weavon must be refused as the oracle");
         assert!(error.contains("is Weavon, not Pandoc"), "{error}");
     }
     let declared = super::oracle::DeclaredOracle::load(&fixture.root).unwrap();
