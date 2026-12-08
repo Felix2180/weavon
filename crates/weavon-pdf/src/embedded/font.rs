@@ -259,6 +259,8 @@ pub(super) struct Extent {
     pub(super) descent: f64,
 }
 
+type BoxMetricsCache = HashMap<(u8, char), Option<(f64, f64, Option<f64>)>>;
+
 /// The faces, the fallback chains and the glyph use of one document.
 pub(super) struct Fonts {
     pub(super) faces: Vec<Face>,
@@ -267,7 +269,7 @@ pub(super) struct Fonts {
     pub(super) variants: Vec<Variant>,
     by_variant: Vec<((usize, bool, bool), usize)>,
     widths: [HashMap<String, f64>; 8],
-    box_metrics: HashMap<(u8, char), Option<(f64, f64, Option<f64>)>>,
+    box_metrics: BoxMetricsCache,
     missing: Vec<char>,
     complex: Vec<&'static str>,
     /// The number of resource names after `F6`.

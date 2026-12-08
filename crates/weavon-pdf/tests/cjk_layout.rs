@@ -1856,7 +1856,8 @@ fn gap6_complex_cjk_documents_zh_cn_zh_tw_ja_jp_ko_kr_real_and_synthetic() {
     };
 
     // Run each document with a real system font if present, otherwise synthetic TTF.
-    let cases: [(&str, &Pandoc, &[&str], bool, Option<&str>); 5] = [
+    type ComplexCase<'a> = (&'a str, &'a Pandoc, &'a [&'a str], bool, Option<&'a str>);
+    let cases: [ComplexCase<'_>; 5] = [
         (
             "zh_cn_business_report.pdf",
             &sc_doc,
@@ -2202,8 +2203,10 @@ fn non_cjk_latin_documents_are_byte_identical_and_100k_cjk_is_bounded() {
     };
     let mut ctx = Context::new(Box::new(host)).with_compat(CompatMode::Native);
     ctx.set_source_date_epoch(Some(1_700_000_000));
-    let mut opts = EmbeddedPdfOptions::default();
-    opts.max_pages = 500;
+    let opts = EmbeddedPdfOptions {
+        max_pages: 500,
+        ..EmbeddedPdfOptions::default()
+    };
     let t0 = Instant::now();
     let pdf = write_embedded_pdf(&cjk_doc, &opts, &mut ctx).unwrap();
     let elapsed = t0.elapsed();

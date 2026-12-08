@@ -2636,11 +2636,12 @@ fn apply_emphasis_shorthand(slot: &mut Option<Option<EmphasisStyle>>, value: &st
     let mut style_tokens = Vec::new();
     let mut color = None;
     for tok in trimmed.split_whitespace() {
-        if color.is_none() && parse_emphasis_style(tok).is_none() {
-            if let Some(col) = parse_color(tok) {
-                color = Some(col);
-                continue;
-            }
+        if color.is_none()
+            && parse_emphasis_style(tok).is_none()
+            && let Some(col) = parse_color(tok)
+        {
+            color = Some(col);
+            continue;
         }
         style_tokens.push(tok);
     }

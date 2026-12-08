@@ -1343,10 +1343,6 @@ fn mono_edge_class(c: char) -> CjkClass {
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "boundary transition connects previous box, next box, pending whitespace, and config"
-)]
 fn emit_cjk_transition(
     items: &mut Vec<KpItem>,
     prev_side: Option<BoundarySide>,

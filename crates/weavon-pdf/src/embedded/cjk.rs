@@ -996,9 +996,9 @@ fn draw_circle_mark(
             Num(stroke_w)
         );
     }
-    let _ = write!(
+    let _ = writeln!(
         out,
-        "{} {} m {} {} {} {} {} {} c {} {} {} {} {} {} c {} {} {} {} {} {} c {} {} {} {} {} {} c {} Q\n",
+        "{} {} m {} {} {} {} {} {} c {} {} {} {} {} {} c {} {} {} {} {} {} c {} {} {} {} {} {} c {} Q",
         Num(cx + rad),
         Num(cy),
         Num(cx + rad),
@@ -1054,9 +1054,9 @@ fn draw_triangle_mark(
             Num(stroke_w)
         );
     }
-    let _ = write!(
+    let _ = writeln!(
         out,
-        "{} {} m {} {} l {} {} l h {} Q\n",
+        "{} {} m {} {} l {} {} l h {} Q",
         Num(cx),
         Num(top_y),
         Num(cx - half_w),
@@ -1092,9 +1092,9 @@ fn draw_sesame_mark(
             Num(stroke_w)
         );
     }
-    let _ = write!(
+    let _ = writeln!(
         out,
-        "{} {} m {} {} {} {} {} {} c {} {} {} {} {} {} c h {} Q\n",
+        "{} {} m {} {} {} {} {} {} c {} {} {} {} {} {} c h {} Q",
         Num(cx + dx * 0.6),
         Num(cy + dy),
         Num(cx - dx * 0.3),
