@@ -19,6 +19,7 @@ pub fn subcommand_hint(typed: &str) -> Option<&'static str> {
         .map(|cmd| cmd.name())
         .collect();
     names.push("help");
+    names.push("version");
     names.push("convert");
     if cfg!(feature = "server") {
         names.push("server");

@@ -817,6 +817,22 @@ fn subcommand_and_version_words_ignore_same_named_directories() {
             res.stderr
         );
     }
+
+    // `weavon help <word>` succeeds for every word that `weavon <word>` accepts, including `version`.
+    for word in words {
+        let res = work.run(&["help", word]);
+        assert_eq!(res.code, 0, "weavon help {word} failed: {}", res.stderr);
+        assert!(
+            !res.stdout.trim().is_empty(),
+            "weavon help {word} printed empty stdout"
+        );
+    }
+    let help_ver = work.run(&["help", "version"]);
+    assert!(
+        help_ver.stdout.contains("Usage: weavon version"),
+        "{}",
+        help_ver.stdout
+    );
 }
 
 #[test]

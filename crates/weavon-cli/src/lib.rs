@@ -623,6 +623,12 @@ fn run_help_subcommand(arguments: &[String]) -> Result<i32> {
         write_stdout(info::native_help().as_bytes())?;
         return Ok(0);
     }
+    if topic == "version" {
+        write_stdout(
+            b"Usage: weavon version\n\nPrints the Weavon version, features, and default user data directory.\nIf a regular file named 'version' exists in the current directory, weavon converts that file instead.\nUse 'weavon --version' to always print the version.\n",
+        )?;
+        return Ok(0);
+    }
     if topic == "convert" {
         write_stdout(CONVERT_HELP.as_bytes())?;
         return Ok(0);
