@@ -163,7 +163,6 @@ impl Parser<'_> {
                     if emits_block {
                         if blank > 0 || pending_blank {
                             child.push("");
-                            loose = true;
                             blank = 0;
                             pending_blank = false;
                         }
@@ -189,7 +188,6 @@ impl Parser<'_> {
                 }
                 if blank > 0 || pending_blank {
                     child.push("");
-                    loose = true;
                     blank = 0;
                     pending_blank = false;
                 }
@@ -205,7 +203,8 @@ impl Parser<'_> {
             let outer = (self.item_offset, self.item_parent);
             self.item_offset = marker_column + 1;
             self.item_parent = Some((marker_column, threshold));
-            let blocks = self.item_blocks(&child, depth + 1);
+            let mut tightness = ItemTightness::default();
+            let blocks = self.item_blocks(&child, depth + 1, &mut tightness);
             (self.item_offset, self.item_parent) = outer;
             if outer.1.is_none() {
                 self.moved_columns.clear();
@@ -250,15 +249,9 @@ impl Parser<'_> {
                     }
                 }
             } else {
-                let is_list = |block: &Block| {
-                    matches!(
-                        block,
-                        Block::BulletList(_) | Block::OrderedList(_) | Block::DefinitionList(_)
-                    )
-                };
                 let trailing_blank = blank == 1 || (blank == 0 && pending_blank);
-                loose |= (trailing_blank && next_item && !blocks.last().is_some_and(is_list))
-                    || blocks.iter().skip(1).any(|block| !is_list(block));
+                loose |=
+                    tightness.loosens_list(child.len(), trailing_blank, blank < 2 && next_item);
             }
             items.push(blocks);
             if blank == 2 {
@@ -336,27 +329,76 @@ impl Parser<'_> {
             .then(|| (count, !silent_greater_block(name, args, &affiliated)))
     }
 
-    /// Reads the blocks of a list item. The text on the line of the marker always
-    /// starts a paragraph.
-    fn item_blocks(&mut self, lines: &[&str], depth: usize) -> Result<Vec<Block>> {
+    /// Reads the blocks of a list item and records whether any paragraph at
+    /// this level makes the list loose. The text on the line of the marker
+    /// always starts a paragraph.
+    fn item_blocks(
+        &mut self,
+        lines: &[&str],
+        depth: usize,
+        tightness: &mut ItemTightness,
+    ) -> Result<Vec<Block>> {
         self.check_depth(depth)?;
         // Unlike `blocks`, this keeps the source columns of the item's lines
         // for the lists nested in it.
         let boundaries = Boundaries::new(lines);
-        if lines.first().is_none_or(|line| line.trim().is_empty()) {
-            return self.blocks_from(lines, 0, &boundaries, depth);
-        }
-        let end = self.paragraph_end(lines, &boundaries, 0);
-        let text = self.inlines(&lines.get(..end).unwrap_or_default().join("\n"), depth + 1)?;
         let mut blocks = Vec::new();
-        if !text.is_empty() {
-            blocks.push(Block::Para(text));
+        let mut end = 0;
+        if lines.first().is_some_and(|line| !line.trim().is_empty()) {
+            end = self.paragraph_end(lines, &boundaries, 0);
+            let text = self.inlines(&lines.get(..end).unwrap_or_default().join("\n"), depth + 1)?;
+            if !text.is_empty() {
+                blocks.push(Block::Para(text));
+                tightness.push_blocks(0, end, &blocks);
+            }
         }
         if end < lines.len() {
-            blocks.extend(self.blocks_from(lines, end, &boundaries, depth)?);
+            blocks.extend(self.item_blocks_from(lines, end, &boundaries, depth, tightness)?);
         }
         Ok(blocks)
     }
+}
+
+/// Tracks whether a paragraph at the current level of a list item makes its
+/// list loose.
+///
+/// A paragraph loosens the list when another emitted block follows it after a
+/// gap (blank line, comment, or silent block), when a non-list block follows it
+/// directly, or when it is the item's last emitted block and either trailing
+/// lines in the item or a single blank line separate it from a next item of the
+/// same list.
+#[derive(Default)]
+pub(super) struct ItemTightness {
+    loose: bool,
+    trailing_para_end: Option<usize>,
+}
+
+impl ItemTightness {
+    pub(super) fn push_blocks(&mut self, start: usize, end: usize, blocks: &[Block]) {
+        let Some(first) = blocks.first() else {
+            return;
+        };
+        if let Some(para_end) = self.trailing_para_end
+            && (start > para_end || !is_list_block(first))
+        {
+            self.loose = true;
+        }
+        self.trailing_para_end = matches!(blocks.last(), Some(Block::Para(_))).then_some(end);
+    }
+
+    fn loosens_list(&self, line_count: usize, trailing_blank: bool, next_item: bool) -> bool {
+        self.loose
+            || self
+                .trailing_para_end
+                .is_some_and(|end| next_item && (end < line_count || trailing_blank))
+    }
+}
+
+fn is_list_block(block: &Block) -> bool {
+    matches!(
+        block,
+        Block::BulletList(_) | Block::OrderedList(_) | Block::DefinitionList(_)
+    )
 }
 
 fn definition(text: &str) -> Option<(&str, &str)> {
