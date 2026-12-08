@@ -27,6 +27,13 @@ import tempfile
 from html import escape
 from pathlib import Path
 
+_MIN_PYTHON = tuple(int(p) for p in (Path(__file__).resolve().parents[2] / ".python-version").read_text(encoding="utf-8").strip().split("."))
+if sys.version_info < _MIN_PYTHON:
+    sys.exit(
+        f"Python {'.'.join(str(p) for p in _MIN_PYTHON)}+ is required (see .python-version); "
+        f"got {sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+    )
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import brand  # noqa: E402
@@ -1980,6 +1987,14 @@ def benchmarks_body(data: dict) -> str:
         [(r["name"], r["v020Ms"], r["v030Ms"], f'{r["speedupVsPandoc"]:.1f}× vs Pandoc') for r in data["v02VsV03"]["rows"]],
         compact=True,
     )
+    bench_cmd = (
+        'python3 tools/bench/make_inputs.py --oracle "$WEAVON_ORACLE_PANDOC" --out-dir BENCH/inputs\n'
+        "cp benchmarks/launch.toml BENCH/launch.toml\n"
+        "cargo build --profile dist -p weavon-cli\n"
+        "env -u GHCRTS python3 tools/bench/run.py --program target/dist/weavon \\\n"
+        '  --compare "$WEAVON_ORACLE_PANDOC" --expect-equal --runs 15 --max-runs 30 \\\n'
+        f"  --benchmarks BENCH/launch.toml --out benchmarks/results/{D.WEAVON_VERSION}-macos-arm64.json"
+    )
     return f"""<section id="wall-time" aria-labelledby="wall-time-title">
 <h2 id="wall-time-title">Wall time on 1 MB text and 106 KB DOCX</h2>
 <!--svg-speedup-->
@@ -2066,12 +2081,7 @@ def benchmarks_body(data: dict) -> str:
 </section>
 <section id="method" aria-labelledby="method-title">
 <h2 id="method-title">Run the benchmarks yourself</h2>
-{code_block(f'''python3 tools/bench/make_inputs.py --oracle "$WEAVON_ORACLE_PANDOC" --out-dir BENCH/inputs
-cp benchmarks/launch.toml BENCH/launch.toml
-cargo build --profile dist -p weavon-cli
-env -u GHCRTS python3 tools/bench/run.py --program target/dist/weavon \\
-  --compare "$WEAVON_ORACLE_PANDOC" --expect-equal --runs 15 --max-runs 30 \\
-  --benchmarks BENCH/launch.toml --out benchmarks/results/{D.WEAVON_VERSION}-macos-arm64.json''', "Benchmark commands")}
+{code_block(bench_cmd, "Benchmark commands")}
 <p class="prose small muted">Reproduce the PDF engine comparison with <code>python3 tools/bench/pdf_engines.py --runs 11 --warmup 2</code>.</p>
 <noscript><p class="noscript-note">Every chart and table on this page is static HTML. JavaScript adds the metric tabs and the theme switch.</p></noscript>
 </section>"""

@@ -20,9 +20,17 @@ import os
 import re
 import subprocess
 import sys
-import tomllib
 from dataclasses import dataclass
 from pathlib import Path
+
+_MIN_PYTHON = tuple(int(p) for p in (Path(__file__).resolve().parents[2] / ".python-version").read_text(encoding="utf-8").strip().split("."))
+if sys.version_info < _MIN_PYTHON:
+    sys.exit(
+        f"Python {'.'.join(str(p) for p in _MIN_PYTHON)}+ is required (see .python-version); "
+        f"got {sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+    )
+
+import tomllib  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
