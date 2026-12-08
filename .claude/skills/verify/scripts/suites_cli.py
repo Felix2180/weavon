@@ -244,7 +244,7 @@ def suite_pdf(paths: dict[str, Path | None], work_dir: Path, evidence_dir: Path)
         str(bin_path),
         str(sample),
         "--pdf-preset=report",
-        "--pdf-standard=a-2u",
+        "--pdf-standard=pdfa-2u",
         "--pdf-check=pdfa-2u",
         "-o",
         str(pdf_a2u),
@@ -256,7 +256,7 @@ def suite_pdf(paths: dict[str, Path | None], work_dir: Path, evidence_dir: Path)
         "embedded-pdf-a2u-check",
         ok,
         f"exit={r2.returncode}, bytes={len(raw2)}, pass_reported={'PASS' in (r2.stdout + r2.stderr)}",
-        command="weavon sample.md --pdf-preset=report --pdf-standard=a-2u --pdf-check=pdfa-2u -o report-a2u.pdf",
+        command="weavon sample.md --pdf-preset=report --pdf-standard=pdfa-2u --pdf-check=pdfa-2u -o report-a2u.pdf",
         evidence=[ev2],
     )
 
@@ -266,7 +266,7 @@ def suite_pdf(paths: dict[str, Path | None], work_dir: Path, evidence_dir: Path)
         str(sample),
         "--pdf-watermark=DRAFT",
         "--pdf-bates=EX-0001",
-        "--pdf-standard=ua-1",
+        "--pdf-standard=pdfua-1",
         "--pdf-check=pdfua-1",
         "-o",
         str(pdf_ua1),

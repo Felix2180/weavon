@@ -610,8 +610,9 @@ class WritingTest(unittest.TestCase):
 
 
 DEPRECATED_FORM_PATTERNS = (
-    re.compile(r"--compat=pandoc-3\."),
-    re.compile(r"-AsPandoc\b"),
+    re.compile(r"""(?:--compat(?:\s*=|\s+)|WEAVON_COMPAT\s*=\s*)['"]?pandoc-3\."""),
+    re.compile(r"(?i)(?:^|[\s`\"'(])-AsPandoc(?:\b|:)"),
+    re.compile(r"""--pdf-(?:standard|check)(?:\s*=|\s+)['"]?(?:a-2[bu]|ua-1)\b"""),
 )
 HISTORY_EXEMPT_DOCS = {
     "CHANGELOG.md",
@@ -665,15 +666,27 @@ class CanonicalFormsTest(unittest.TestCase):
         self.assertEqual(hits, [], "Deprecated CLI/installer forms found:\n" + "\n".join(hits))
 
     def test_canonical_forms_checker_rejects_old_flags(self):
+        samples = [
+            "weavon --compat=pandoc-3.14 doc.md",
+            "weavon --compat pandoc-3.14 doc.md",
+            'weavon --compat "pandoc-3.13" doc.md',
+            "WEAVON_COMPAT=pandoc-3.14 weavon doc.md",
+            "install.ps1 -AsPandoc",
+            "install.ps1 -aspandoc",
+            "install.ps1 -AsPandoc:$true",
+            "weavon --pdf-standard=a-2u doc.md -o doc.pdf",
+            "weavon --pdf-standard ua-1 doc.md -o doc.pdf",
+            "weavon --pdf-check a-2b doc.md -o doc.pdf",
+        ]
         with tempfile.TemporaryDirectory() as tmp:
             temp_root = Path(tmp)
             (temp_root / "docs").mkdir()
             (temp_root / "docs" / "SAMPLE.md").write_text(
-                "Run weavon --compat=pandoc-3.14 or install.ps1 -AsPandoc.\n",
+                "\n".join(samples) + "\n",
                 encoding="utf-8",
             )
             hits = find_deprecated_form_hits(temp_root)
-            self.assertEqual(len(hits), 2, hits)
+            self.assertEqual(len(hits), len(samples), hits)
 
 
 if __name__ == "__main__":
