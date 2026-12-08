@@ -337,8 +337,12 @@ class TestSingleSourceFacts(unittest.TestCase):
         self.assertEqual(proc.returncode, 1)
         self.assertIn("SERVER.md", proc.stderr)
 
-        # When deliberate groups match the updated docs/SERVER.md figure (67,812),
+        # When docs/SERVER.md and deliberate groups agree on 67,812 (16 deliberate),
         # both latest_json() and facts_json() publish 67,812 from that one source.
+        self._mutate_file(
+            "docs/SERVER.md",
+            lambda text: text.replace("the other 15 units", "the other 16 units", 1),
+        )
         expanded_groups = [
             *D.SERVER_DELIBERATE_GROUPS,
             {"id": "I-TEST-01", "units": 1, "reason": "Synthetic test delta."},

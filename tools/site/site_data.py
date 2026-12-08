@@ -69,6 +69,7 @@ _LUA_SUMMARY_RE = re.compile(
 _SERVER_LINE_RE = re.compile(
     r"In the full server matrix recorded for (v\d+\.\d+\.\d+), "
     r"([\d,]+) of ([\d,]+) units match (Pandoc \d+\.\d+) \(([0-9.]+)%\), "
+    r"(?:and the other (\d+) units are deliberate differences.*?, )?"
     r"with (\d+) of (\d+) parity groups equal over both HTTP and CGI "
     r"and (\d+) of (\d+) contract cases passing\."
 )
@@ -172,16 +173,22 @@ def parse_server_record(path: Path) -> dict:
     matrix_total = int(match.group(3).replace(",", ""))
     oracle = match.group(4)
     stated_pct = match.group(5)
-    groups_equal = int(match.group(6))
-    groups_total = int(match.group(7))
-    contracts_equal = int(match.group(8))
-    contracts_total = int(match.group(9))
+    stated_deliberate = int(match.group(6)) if match.group(6) is not None else None
+    groups_equal = int(match.group(7))
+    groups_total = int(match.group(8))
+    contracts_equal = int(match.group(9))
+    contracts_total = int(match.group(10))
     if matrix_total <= 0 or matrix_equal > matrix_total:
         raise ValueError(f"{path}: invalid server matrix counts {matrix_equal} of {matrix_total}")
     expected_pct = f"{100 * matrix_equal / matrix_total:.2f}"
     if stated_pct != expected_pct:
         raise ValueError(f"{path}: server percentage {stated_pct}% disagrees with {matrix_equal}/{matrix_total} ({expected_pct}%)")
     deliberate = matrix_total - matrix_equal
+    if stated_deliberate is not None and stated_deliberate != deliberate:
+        raise ValueError(
+            f"{path}: server deliberate unit count {deliberate} ({matrix_total} - {matrix_equal}) "
+            f"disagrees with stated deliberate count {stated_deliberate}"
+        )
     grouped = sum(group["units"] for group in SERVER_DELIBERATE_GROUPS)
     if deliberate != grouped:
         raise ValueError(
