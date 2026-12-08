@@ -1732,6 +1732,8 @@ CHECKS: list[Check] = [
     Check("wasm-check", check_wasm, ("ci",), "WebAssembly wasm32 build and all-formats tests"),
     Check("docs-fmt", check_docs_fmt, ("local", "ci", "release"), "weavon fmt --check and AST round-trip on repo docs"),
     Check("ecosystem-tests", check_ecosystem_tests, ("local", "ci", "release", "publish"), "Installer and ecosystem integration tests"),
+    Check("wallclock-tests", cmd_check([PYTHON, "-B", "tools/wallclock_tests.py"]), ("local", "ci", "platform", "measure"), "No test outside the timing profile asserts on a wall-clock time"),
+    Check("timing-tests", cmd_check(["cargo", "test", "--workspace", "--locked", "--quiet", "--", "--test-threads=1"], env={"WEAVON_TIMING": "1"}), ("timing",), "Real time limits of the tests, one test at a time (run on a quiet machine)"),
     Check("tool-tests", check_tool_tests, ("local", "ci", "release", "publish", "measure"), "Python tool unit tests"),
     Check("dist-smoke", check_dist_smoke, ("dist",), "Stripped dist build and CLI smoke tests"),
     Check("binary-size", check_binary_size, ("dist", "release-build"), "Per-target binary size ledger gate"),

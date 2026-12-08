@@ -864,6 +864,23 @@ class CargoPlantedFaultTests(GateTestCase):
         reason = self.assertFails(self._run("c-abi-build", "pub fn f() -> u8 { \"no\" }\n", crate="weavon-c"))
         self.assertIn("weavon-c", reason)
 
+    @planted_fault("timing-tests")
+    def test_planted_fault_time_limit_fails_only_in_the_timing_profile(self) -> None:
+        lib_rs = (
+            "#[cfg(test)]\nmod tests {\n    #[test]\n    fn planted() {\n"
+            "        if std::env::var_os(\"WEAVON_TIMING\").is_some() {\n            panic!(\"over the time limit\");\n        }\n"
+            "    }\n}\n"
+        )
+        reason = self.assertFails(self._run("timing-tests", lib_rs))
+        self.assertIn("cargo test --workspace", reason)
+        with tempfile.TemporaryDirectory(prefix="weavon-timing-default-") as tmp:
+            root = Path(tmp)
+            _cargo_crate(root, "planted", lib_rs)
+            with mock.patch.dict(gate.os.environ, {"CARGO_TARGET_DIR": str(root / "target")}):
+                code, _ = gate.run_cmd(["cargo", "test", "--workspace", "--quiet"], gate.GateContext(root=root, profile="local"))
+        self.assertEqual(code, 0, "the default test run must not apply the time limit")
+
+
 class MockedCommandPlantedFaultTests(GateTestCase):
     """The decision code of each check runs; only the result of an external command is fixed."""
 
@@ -1131,6 +1148,30 @@ class RepositoryPlantedFaultTests(GateTestCase):
             )
             reason = self.assertFails(gate.CHECKS_BY_NAME["issues-tidy"].run(gate.GateContext(root=root, profile="ci", log_path=root / "log")))
         self.assertIn("issues_tidy.py --check", reason)
+
+    @planted_fault("wallclock-tests")
+    def test_planted_fault_new_wall_clock_assertion(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-wallclock-") as tmp:
+            root = Path(tmp)
+            (root / "tools").mkdir()
+            shutil.copy2(gate.ROOT / "tools/wallclock_tests.py", root / "tools/wallclock_tests.py")
+            src = root / "crates/planted/src"
+            src.mkdir(parents=True)
+            (src / "lib.rs").write_text(
+                "#[test]\nfn quick() {\n    let started = std::time::Instant::now();\n    work();\n"
+                "    assert!(started.elapsed() < std::time::Duration::from_secs(2));\n}\n",
+                encoding="utf-8",
+            )
+            check = gate.CHECKS_BY_NAME["wallclock-tests"]
+            reason = self.assertFails(check.run(gate.GateContext(root=root, profile="ci", log_path=root / "log")))
+            self.assertIn("wallclock_tests.py", reason)
+            (src / "lib.rs").write_text(
+                "#[test]\nfn quick() {\n    let started = std::time::Instant::now();\n    work();\n"
+                "    if std::env::var_os(\"WEAVON_TIMING\").is_some() {\n"
+                "        assert!(started.elapsed() < std::time::Duration::from_secs(2));\n    }\n}\n",
+                encoding="utf-8",
+            )
+            self.assertPasses(check.run(gate.GateContext(root=root, profile="ci", log_path=root / "log")))
 
     @planted_fault("site-seo")
     def test_planted_fault_failing_site_seo_suite(self) -> None:

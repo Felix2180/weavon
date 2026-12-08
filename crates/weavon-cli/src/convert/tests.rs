@@ -373,11 +373,13 @@ fn assert_grows_linearly(run: impl Fn(usize) -> std::time::Duration, small: usiz
     let fastest = |size: usize| (0..5).map(|_| run(size)).min().unwrap_or_default();
     let small_time = fastest(small).max(std::time::Duration::from_micros(50));
     let large_time = fastest(small * 4);
-    assert!(
-        large_time < small_time * 10,
-        "{small}: {small_time:?}, {}: {large_time:?}",
-        small * 4
-    );
+    if std::env::var_os("WEAVON_TIMING").is_some() {
+        assert!(
+            large_time < small_time * 10,
+            "{small}: {small_time:?}, {}: {large_time:?}",
+            small * 4
+        );
+    }
 }
 
 #[test]

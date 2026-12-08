@@ -1690,11 +1690,13 @@ mod tests {
         );
         let lines = break_paragraph(&huge_token, cfg, &mut ts);
         assert!(!lines.is_empty());
-        assert!(
-            t0.elapsed().as_secs_f64() < 2.0,
-            "oversized token took too long: {:?}",
-            t0.elapsed()
-        );
+        if std::env::var_os("WEAVON_TIMING").is_some() {
+            assert!(
+                t0.elapsed().as_secs_f64() < 2.0,
+                "oversized token took too long: {:?}",
+                t0.elapsed()
+            );
+        }
 
         // 2. Wide line with thousands of tiny 1-char space-separated tokens
         //    creates a large active set; the solver work budget must cap work
@@ -1722,11 +1724,13 @@ mod tests {
         );
         let fallback_lines = break_paragraph(&dense_active, wide_cfg, &mut ts);
         assert!(!fallback_lines.is_empty());
-        assert!(
-            t1.elapsed().as_secs_f64() < 2.0,
-            "pathological active-node paragraph took too long: {:?}",
-            t1.elapsed()
-        );
+        if std::env::var_os("WEAVON_TIMING").is_some() {
+            assert!(
+                t1.elapsed().as_secs_f64() < 2.0,
+                "pathological active-node paragraph took too long: {:?}",
+                t1.elapsed()
+            );
+        }
         Ok(())
     }
 

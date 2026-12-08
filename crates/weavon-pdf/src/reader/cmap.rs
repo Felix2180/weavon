@@ -834,7 +834,9 @@ mod tests {
         let cmap = parse_cmap(&data, &mut steps, MAX_CMAP_TEXT_PER_CMAP).unwrap();
         assert_eq!(steps.done(), MAX_CMAP_ENTRIES);
         assert_eq!(cmap.map.len(), 65_535);
-        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        if std::env::var_os("WEAVON_TIMING").is_some() {
+            assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        }
     }
 
     #[test]
