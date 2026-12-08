@@ -1272,6 +1272,7 @@ fn result_end(lines: &[&str], boundaries: &Boundaries, start: usize, fancy: bool
                 .iter()
                 .take_while(|line| {
                     !line.trim().is_empty()
+                        && !comment(line)
                         && directive(line).is_none()
                         && heading(line).is_none()
                         && marker(line, fancy).is_none()

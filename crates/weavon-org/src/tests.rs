@@ -1780,3 +1780,21 @@ fn an_included_definition_runs_on_into_the_next_line() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn a_comment_after_a_results_keyword_is_not_a_result() -> Result<()> {
+    assert_pandoc_blocks(&[
+        (
+            "#+begin_src c\ns\n#+end_src\n#+RESULTS:\n# c\n: r",
+            "[ CodeBlock ( \"\" , [ \"c\" ] , [] ) \"s\\n\" , CodeBlock ( \"\" , [] , [] ) \"r\\n\" ]",
+        ),
+        (
+            "#+begin_src c\ns\n#+end_src\n#+RESULTS:\nr\n# c\nu",
+            "[ CodeBlock ( \"\" , [ \"c\" ] , [] ) \"s\\n\" , Para [ Str \"u\" ] ]",
+        ),
+        (
+            "z[fn:1]\n\n[fn:1] #+begin_src c :exports both\n#+end_src\n#+RESULTS:\n#+title: T\n#+begin_src c :exports both\n#+end_src\n#+RESULTS:",
+            "[ Para [ Str \"z\" , Note [ CodeBlock ( \"\" , [ \"c\" ] , [ ( \"exports\" , \"both\" ) ] ) \"\" , CodeBlock ( \"\" , [ \"c\" ] , [ ( \"exports\" , \"both\" ) ] ) \"\" ] ] ]",
+        ),
+    ])
+}
