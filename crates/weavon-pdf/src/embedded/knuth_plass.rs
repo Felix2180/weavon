@@ -2624,34 +2624,87 @@ fn build_lines_cjk(
         let mut rem = target_w - scaled_natural_w;
 
         let mut adjusts = vec![0.0f64; entries.len()];
+        let mut force_ragged = false;
         let has_elastic = (rem > 0.0 && total_stretch > 1e-6)
             || (rem < 0.0 && total_shrink > 1e-6)
             || rem.abs() <= 1e-6;
+        let has_hangul = entries.iter().any(|(seg, _)| {
+            seg.text
+                .chars()
+                .any(|c| cjk::classify_char(c) == CjkClass::Hangul)
+        });
+        let has_word_space = entries.iter().any(|(_, g)| {
+            matches!(
+                g,
+                Some(CjkLineGlue {
+                    kind: GlueKind::WordSpace(_),
+                    ..
+                })
+            )
+        });
 
         if rem > 1e-6 && total_stretch > 1e-6 {
-            // Match xeCJK: spread positive justification slack evenly across
-            // all inter-character, autospace, word-space, and punctuation glues
-            // proportionally so single commas and stops (`，`, `。`, `、`) do
-            // not open wide holes while ideograph gaps stay unstretched.
-            distribute_glue_tier(&entries, &mut adjusts, &mut rem, true, |k| {
-                matches!(
-                    k,
-                    GlueKind::Cjk(
-                        CjkGlueKind::InterChar
-                            | CjkGlueKind::Autospace
-                            | CjkGlueKind::PunctOuter
-                            | CjkGlueKind::PunctCompressed
-                    ) | GlueKind::WordSpace(_)
-                )
-            });
-            // Overflow beyond r = 1.0: distribute proportionally across all stretchable glues.
-            if rem > 1e-6 {
-                let scale = rem / total_stretch;
-                for ((_, g), adj) in entries.iter().zip(&mut adjusts) {
-                    if let Some(g) = g
-                        && g.stretch > 0.0
-                    {
-                        *adj += g.stretch * scale;
+            if has_hangul {
+                // KLReq §2.6 + verified xeCJK/Word behavior for Korean:
+                // 1. Word spaces absorb justification slack first (up to 2x stretch).
+                // 2. Hangul syllables accept at most 0.03 em extra spacing.
+                // 3. Remaining slack goes to word spaces up to 4x stretch.
+                // 4. If an abnormally short line still exceeds those limits,
+                //    set that line flush-left rather than letter-spacing Hangul.
+                let syl_cap = 0.03 * config.base_size;
+                if has_word_space {
+                    distribute_scaled_tier(&entries, &mut adjusts, &mut rem, 2.0, |k| {
+                        matches!(
+                            k,
+                            GlueKind::WordSpace(_)
+                                | GlueKind::Cjk(
+                                    CjkGlueKind::PunctOuter | CjkGlueKind::PunctCompressed
+                                )
+                        )
+                    });
+                }
+                if rem > 1e-6 {
+                    distribute_capped_tier(&entries, &mut adjusts, &mut rem, syl_cap, |k| {
+                        matches!(
+                            k,
+                            GlueKind::Cjk(CjkGlueKind::InterChar | CjkGlueKind::Autospace)
+                        )
+                    });
+                }
+                if rem > 1e-6 && has_word_space {
+                    distribute_scaled_tier(&entries, &mut adjusts, &mut rem, 2.0, |k| {
+                        matches!(k, GlueKind::WordSpace(_))
+                    });
+                }
+                if rem > 0.5 {
+                    adjusts.fill(0.0);
+                    force_ragged = true;
+                }
+            } else {
+                // Match xeCJK: spread positive justification slack evenly across
+                // all inter-character, autospace, word-space, and punctuation glues
+                // proportionally so single commas and stops (`，`, `。`, `、`) do
+                // not open wide holes while ideograph gaps stay unstretched.
+                distribute_glue_tier(&entries, &mut adjusts, &mut rem, true, |k| {
+                    matches!(
+                        k,
+                        GlueKind::Cjk(
+                            CjkGlueKind::InterChar
+                                | CjkGlueKind::Autospace
+                                | CjkGlueKind::PunctOuter
+                                | CjkGlueKind::PunctCompressed
+                        ) | GlueKind::WordSpace(_)
+                    )
+                });
+                // Overflow beyond r = 1.0: distribute proportionally across all stretchable glues.
+                if rem > 1e-6 {
+                    let scale = rem / total_stretch;
+                    for ((_, g), adj) in entries.iter().zip(&mut adjusts) {
+                        if let Some(g) = g
+                            && g.stretch > 0.0
+                        {
+                            *adj += g.stretch * scale;
+                        }
                     }
                 }
             }
@@ -2693,12 +2746,12 @@ fn build_lines_cjk(
             push_cjk_seg(&mut line, seg, ts);
         }
 
-        line.justified = has_elastic;
+        line.justified = has_elastic && !force_ragged;
         line.has_cjk_spacing = true;
         line.left_protrusion = left_prot;
         line.indent = indent;
-        line.tz = tz;
-        line.width = if has_elastic {
+        line.tz = if force_ragged { 100.0 } else { tz };
+        line.width = if has_elastic && !force_ragged {
             target_w
         } else {
             scaled_natural_w
@@ -2792,6 +2845,74 @@ fn distribute_glue_tier(
             if w > 0.0 {
                 *adj += w * ratio;
             }
+        }
+    }
+    *rem -= take;
+}
+
+/// Distributes positive slack proportionally across matching glues up to
+/// `factor * g.stretch` per glue.
+fn distribute_scaled_tier(
+    entries: &[(Seg, Option<CjkLineGlue>)],
+    adjusts: &mut [f64],
+    rem: &mut f64,
+    factor: f64,
+    matches_kind: impl Fn(GlueKind) -> bool,
+) {
+    if *rem <= 1e-9 || factor <= 0.0 {
+        return;
+    }
+    let cap: f64 = entries
+        .iter()
+        .filter_map(|(_, g)| *g)
+        .filter(|g| matches_kind(g.kind))
+        .map(|g| g.stretch * factor)
+        .sum();
+    if cap <= 1e-9 {
+        return;
+    }
+    let take = (*rem).min(cap);
+    let ratio = take / cap;
+    for ((_, g), adj) in entries.iter().zip(adjusts.iter_mut()) {
+        if let Some(g) = g
+            && matches_kind(g.kind)
+            && g.stretch > 0.0
+        {
+            *adj += g.stretch * factor * ratio;
+        }
+    }
+    *rem -= take;
+}
+
+/// Distributes positive slack proportionally across matching glues, capping
+/// each glue's contribution at `max_per_glue`.
+fn distribute_capped_tier(
+    entries: &[(Seg, Option<CjkLineGlue>)],
+    adjusts: &mut [f64],
+    rem: &mut f64,
+    max_per_glue: f64,
+    matches_kind: impl Fn(GlueKind) -> bool,
+) {
+    if *rem <= 1e-9 || max_per_glue <= 0.0 {
+        return;
+    }
+    let cap: f64 = entries
+        .iter()
+        .filter_map(|(_, g)| *g)
+        .filter(|g| matches_kind(g.kind) && g.stretch > 0.0)
+        .map(|g| g.stretch.min(max_per_glue))
+        .sum();
+    if cap <= 1e-9 {
+        return;
+    }
+    let take = (*rem).min(cap);
+    let ratio = take / cap;
+    for ((_, g), adj) in entries.iter().zip(adjusts.iter_mut()) {
+        if let Some(g) = g
+            && matches_kind(g.kind)
+            && g.stretch > 0.0
+        {
+            *adj += g.stretch.min(max_per_glue) * ratio;
         }
     }
     *rem -= take;

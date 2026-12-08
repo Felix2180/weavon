@@ -3148,3 +3148,90 @@ fn item4_cjk_latin_runs_hyphenate_without_loose_han_lines_or_bare_digit_breaks()
         }
     }
 }
+
+#[test]
+fn item5_korean_justification_uses_word_spaces_and_caps_syllable_spacing() {
+    let ko_prose = "한국어 조판은 띄어쓰기를 기본으로 한다는 점에서 중국어나 일본어와 다르다. 한글 맞춤법 제2항은 문장의 각 단어는 띄어 씀을 원칙으로 한다고 규정하고 있다. 그러나 실제 출판 현장에서는 단어 단위 줄바꿈과 음절 단위 줄바꿈 중 어느 것을 택할지를 두고 의견이 갈린다.";
+    let ko_long = "주의: 이 문서는 가로쓰기를 전제로 한다. 아주 긴 단어: Electroencephalographically_Measured_Response_Without_Breaks_2024 는 판면 밖으로 나가면 안 된다.";
+    let ko_unbreakable = "주의: 이 문서는 가로쓰기를 전제로 한다. 아주 긴 단어: ";
+    let ko_tail = " 는 판면 밖으로 나가면 안 된다.";
+    let corpus = format!("{ko_prose}{ko_long}{ko_unbreakable}{ko_tail}");
+
+    let mut meta = Meta::default();
+    meta.0
+        .insert("lang".into(), MetaValue::MetaString("ko-KR".into()));
+    meta.0
+        .insert("fontsize".into(), MetaValue::MetaString("11pt".into()));
+    meta.0.insert(
+        "geometry".into(),
+        MetaValue::MetaString("margin=72pt".into()),
+    );
+    let mut unbreakable_para = words(ko_unbreakable);
+    // An unbreakable wide inline math box forces an abnormally short Korean line
+    // before it, exercising the KLReq §2.6 / xeCJK overflow fallback.
+    unbreakable_para.push(Inline::Math(
+        MathType::InlineMath,
+        "A + B + C + D + E + F + G + H + I + J + K + L + M + N + O + P".into(),
+    ));
+    unbreakable_para.extend(words(ko_tail));
+
+    let doc = Pandoc {
+        meta,
+        blocks: vec![
+            Block::Para(words(ko_prose)),
+            Block::Para(words(ko_long)),
+            Block::Para(unbreakable_para),
+        ],
+    };
+    let (pdf, _) =
+        render_with_synth_font(&doc, &corpus, false, Some("body { text-align: justify; }"));
+    let pages = inspect_pdf_pages(&pdf);
+    let lines = &pages[0].0;
+
+    let mut max_hangul_gap = 0.0f64;
+    let mut checked_pairs = 0usize;
+    for line in lines {
+        for g in &line.glyphs {
+            assert!(
+                g.x + g.width_pt <= 543.0,
+                "Korean line overflowed right margin ({:.2}pt): {:?}",
+                g.x + g.width_pt,
+                line.text()
+            );
+        }
+        // Check intra-word Hangul syllable pairs (adjacent glyphs whose source
+        // had no space between them, i.e., gap < 1.5pt OR in a known word).
+        for pair in line.glyphs.windows(2) {
+            let a = pair[0].text.chars().next().unwrap_or(' ');
+            let b = pair[1].text.chars().next().unwrap_or(' ');
+            if ('\u{AC00}'..='\u{D7AF}').contains(&a) && ('\u{AC00}'..='\u{D7AF}').contains(&b) {
+                let mut ab = String::new();
+                ab.push(a);
+                ab.push(b);
+                if corpus.contains(&ab) && !corpus.contains(&format!("{a} {b}")) {
+                    let gap = pair[1].x - (pair[0].x + pair[0].width_pt);
+                    max_hangul_gap = max_hangul_gap.max(gap);
+                    checked_pairs += 1;
+                    assert!(
+                        gap <= 0.40,
+                        "intra-word Hangul syllables {ab:?} letter-spaced by {gap:.2}pt (cap 0.33pt) on line {:?}",
+                        line.text()
+                    );
+                }
+            }
+        }
+    }
+    assert!(checked_pairs >= 20, "expected >=20 intra-word Hangul pairs");
+
+    // Normal justified Korean prose line 1 must still hit the 540pt right margin via word spaces.
+    let first_prose = lines
+        .iter()
+        .find(|l| l.text().contains("한국어") && l.text().contains("띄어쓰기"))
+        .expect("Korean prose line 1");
+    let last = first_prose.glyphs.last().unwrap();
+    let right_edge = last.x + last.width_pt;
+    assert!(
+        (right_edge - 540.0).abs() <= 1.0,
+        "justified Korean line 1 did not reach right margin: {right_edge:.2}pt (max_hangul_gap={max_hangul_gap:.2}pt)"
+    );
+}

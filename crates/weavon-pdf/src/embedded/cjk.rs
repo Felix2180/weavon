@@ -728,8 +728,8 @@ pub(super) fn pair_transition(
     {
         let (stretch, shrink) = if prev.class == CjkClass::Hangul && next.class == CjkClass::Hangul
         {
-            // Hangul uses word spaces first; smaller inter-syllable fallback elasticity.
-            (0.06 * em, 0.01 * em)
+            // Hangul uses word spaces first (KLReq §2.6); tight syllable cap.
+            (0.03 * em, 0.01 * em)
         } else {
             // xeCJK / LuaTeX-ja `kanjiskip`: ~0.10 em stretch, gentle 0.02 em shrink.
             (0.10 * em, 0.02 * em)
