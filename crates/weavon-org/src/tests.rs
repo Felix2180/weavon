@@ -816,6 +816,50 @@ fn table_line_after_a_nested_list_starts_a_paragraph() -> Result<()> {
 }
 
 #[test]
+fn footnote_referenced_in_list_keeps_table_after_definition_nested_list() -> Result<()> {
+    for (input, expected_id) in [
+        ("- a[fn:1]\n\n[fn:1] - k :: v\n\n  - b\n  | t |\n", ""),
+        (
+            "- a[fn:1]\n\n[fn:1] - k :: v\n\n  - b\n  #+name: x\n  | t |\n",
+            "x",
+        ),
+    ] {
+        let doc = read(input, &mut Context::pure())?;
+        let Some(Block::BulletList(items)) = doc.blocks.first() else {
+            return Err(Error::App(
+                format!("Expected bullet list for {input:?}").into(),
+            ));
+        };
+        let Some(Block::Plain(inlines) | Block::Para(inlines)) = items[0].first() else {
+            return Err(Error::App(
+                format!("Expected text in item for {input:?}").into(),
+            ));
+        };
+        let Some(Inline::Note(note)) = inlines
+            .iter()
+            .find(|inline| matches!(inline, Inline::Note(_)))
+        else {
+            return Err(Error::App(
+                format!("Expected footnote for {input:?}").into(),
+            ));
+        };
+        assert!(
+            matches!(
+                note.as_slice(),
+                [Block::DefinitionList(defs)]
+                    if matches!(
+                        defs[0].1[0].as_slice(),
+                        [_, Block::BulletList(_), Block::Table(table)]
+                            if table.attr.id == expected_id
+                    )
+            ),
+            "{input:?}: {note:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn org_table_with_empty_header_row_omits_header_and_rule() -> weavon_core::Result<()> {
     use weavon_ast::{
         Alignment, Attr, Caption, Cell, ColSpec, ColWidth, Meta, Row, Table, TableBody, TableFoot,

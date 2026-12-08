@@ -608,7 +608,7 @@ impl Parser<'_> {
                 output.push(block);
                 index += count;
                 if self.in_plain_item {
-                    index = self.after_nested_list(lines, index, &mut output, depth)?;
+                    index = self.after_nested_list(lines, index, boundaries, &mut output, depth)?;
                 }
                 continue;
             }
@@ -678,6 +678,7 @@ impl Parser<'_> {
         &mut self,
         lines: &[&str],
         mut index: usize,
+        boundaries: &Boundaries,
         output: &mut Vec<Block>,
         depth: usize,
     ) -> Result<usize> {
@@ -689,8 +690,7 @@ impl Parser<'_> {
         };
         let table_line = |line: &str| line.trim_start().starts_with('|');
         if table_line(line) {
-            let boundaries = Boundaries::new(lines);
-            let end = self.paragraph_end(lines, &boundaries, index);
+            let end = self.paragraph_end(lines, boundaries, index);
             let paragraph = lines.get(index..end).unwrap_or_default().join("\n");
             output.push(Block::Para(self.inlines(&paragraph, depth + 1)?));
             return Ok(end);
