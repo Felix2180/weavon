@@ -695,3 +695,46 @@ fn pandoc_read_keeps_the_outer_office_shadow() {
         &package
     ));
 }
+
+#[test]
+fn constructor_errors_and_table_bodies_are_those_of_pandoc_3_14() {
+    // Each expected text is the output of `pandoc lua` of Pandoc 3.14.
+    let error = |call: &str| {
+        system_probe(
+            Mode::Full,
+            &format!("select(2, pcall({call}))"),
+            &mut Context::pure(),
+        )
+    };
+    assert_eq!(
+        error("pandoc.Div, {}, 12"),
+        "Cannot get Attr from TypeNumber\n\twhile retrieving Attr\n\
+         \twhile retrieving function argument attr\n\
+         \twhile retrieving arguments for function Div"
+    );
+    assert_eq!(
+        error("pandoc.TableFoot, {5}"),
+        "Row or table expected, got number\n\twhile retrieving index 1\n\
+         \twhile retrieving list\n\twhile retrieving function argument rows\n\
+         \twhile retrieving arguments for function TableFoot"
+    );
+    assert_eq!(
+        error("pandoc.Table, {}, {}, pandoc.TableHead(), {5}, pandoc.TableFoot()"),
+        "all choices failed\n\twhile retrieving function argument bodies\n\
+         \twhile retrieving arguments for function Table"
+    );
+    // One table body is a choice before a list of table bodies.
+    let count = |bodies: &str| {
+        let code = format!(
+            "#pandoc.Table({{}}, {{}}, pandoc.TableHead(), {bodies}, pandoc.TableFoot()).bodies"
+        );
+        system_probe(Mode::Full, &code, &mut Context::pure())
+    };
+    let body = "{attr = {}, body = {}, head = {}, row_head_columns = 0}";
+    assert_eq!(count(body), "1");
+    assert_eq!(count(&format!("{{{body}, {body}}}")), "2");
+    assert_eq!(
+        count("{attr = {}, body = 7, head = {}, row_head_columns = 0}"),
+        "0"
+    );
+}
