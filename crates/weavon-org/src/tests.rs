@@ -1118,7 +1118,7 @@ fn two_blank_lines_split_into_tight_lists() -> Result<()> {
 #[test]
 fn two_blank_lines_after_item_content_keep_the_item_open() -> Result<()> {
     // Writes blocks as `L[...]` (list items), `P`/`Pl` (Para/Plain with their
-    // text), `C` (code), `Q` (quote) and `D` (definition list).
+    // text), `C` (code), `Q` (quote), `D` (definition list) and `T` (table).
     fn shape(blocks: &[Block]) -> String {
         let items = |items: &[Vec<Block>]| {
             items
@@ -1136,6 +1136,7 @@ fn two_blank_lines_after_item_content_keep_the_item_open() -> Result<()> {
                 Block::CodeBlock(..) => "C".to_owned(),
                 Block::BlockQuote(_) => "Q".to_owned(),
                 Block::DefinitionList(_) => "D".to_owned(),
+                Block::Table(_) => "T".to_owned(),
                 other => format!("{other:?}"),
             })
             .collect::<Vec<_>>()
@@ -1176,6 +1177,17 @@ fn two_blank_lines_after_item_content_keep_the_item_open() -> Result<()> {
         ("- a\n\n\n- d", "L[Pl a], L[Pl d]"),
         ("- a\n  b\n\n\nc", "L[Pl a b], P c"),
         ("- a\n  - b\n\n\nc", "L[Pl a, L[Pl b]], P c"),
+        // Two blank lines end a nested list, so a table or block that follows
+        // belongs to the item that holds that list.
+        ("- a\n  - b\n\n\n  | x |", "L[Pl a, L[Pl b], T]"),
+        (
+            "- a\n  - b\n\n\n  #+name: n\n  | x |",
+            "L[Pl a, L[Pl b], T]",
+        ),
+        (
+            "- a\n  - b\n    - c\n\n\n  #+begin_quote\n  q\n  #+end_quote",
+            "L[Pl a, L[Pl b, L[Pl c], Q]]",
+        ),
     ] {
         let doc = read(input, &mut Context::pure())?;
         assert_eq!(shape(&doc.blocks), expected, "{input:?}");

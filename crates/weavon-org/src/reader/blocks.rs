@@ -659,10 +659,10 @@ impl Parser<'_> {
                 continue;
             }
             if let Some(item) = marker(line, self.enabled(Extension::FancyLists)) {
-                let (block, count) = self.list(lines, index, boundaries, item, depth)?;
+                let (block, count, ended) = self.list(lines, index, boundaries, item, depth)?;
                 output.push(block);
                 index += count;
-                if self.in_plain_item {
+                if self.in_plain_item && !ended {
                     index = self.after_nested_list(lines, index, boundaries, &mut output, depth)?;
                 }
                 continue;
@@ -731,7 +731,7 @@ impl Parser<'_> {
     }
 
     /// Reads the first element after a list nested in a bullet or ordered list
-    /// item, where Pandoc does not start a table: a table line starts a
+    /// item that two blank lines did not end. There Pandoc does not start a table: a table line starts a
     /// paragraph, and the first affiliated keyword before a table stays a raw
     /// line. Returns the index to go on from.
     fn after_nested_list(

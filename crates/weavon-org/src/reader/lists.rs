@@ -68,9 +68,22 @@ impl Marker<'_> {
     }
 }
 
+/// Moves the blank lines before the next line of an item into `child`. Two
+/// blank lines stay two, so that a nested single-line item still ends there.
+fn keep_gap(child: &mut Vec<&str>, blank: &mut usize, pending_blank: &mut bool) {
+    let lines = if *blank > 0 {
+        (*blank).min(2)
+    } else {
+        usize::from(*pending_blank)
+    };
+    child.extend(std::iter::repeat_n("", lines));
+    (*blank, *pending_blank) = (0, false);
+}
+
 impl Parser<'_> {
     /// Reads the list that starts at `lines[start]` and returns it with its
-    /// number of lines. `boundaries` belong to `lines`.
+    /// number of lines and whether two blank lines ended it. `boundaries`
+    /// belong to `lines`.
     pub(super) fn list(
         &mut self,
         lines: &[&str],
@@ -78,7 +91,7 @@ impl Parser<'_> {
         boundaries: &Boundaries,
         first: Marker<'_>,
         depth: usize,
-    ) -> Result<(Block, usize)> {
+    ) -> Result<(Block, usize, bool)> {
         self.check_depth(depth + 1)?;
         let offset = start;
         let lines = lines.get(start..).unwrap_or_default();
@@ -90,6 +103,7 @@ impl Parser<'_> {
         let mut terms = Vec::new();
         let mut start = 1;
         let mut loose = false;
+        let mut ended = false;
         while let Some(item) = lines.get(position).and_then(|line| marker(line, fancy)) {
             if !first.same_list(item) || (definitions && definition(item.text).is_none()) {
                 break;
@@ -162,11 +176,7 @@ impl Parser<'_> {
                         break;
                     };
                     if emits_block {
-                        if blank > 0 || pending_blank {
-                            child.push("");
-                            blank = 0;
-                            pending_blank = false;
-                        }
+                        keep_gap(&mut child, &mut blank, &mut pending_blank);
                     } else {
                         pending_blank |= blank > 0;
                         blank = 0;
@@ -187,16 +197,7 @@ impl Parser<'_> {
                     position += 1;
                     continue;
                 }
-                // Two blank lines stay two, so that a nested single-line item
-                // still ends before them.
-                let blanks = if blank > 0 {
-                    blank.min(2)
-                } else {
-                    usize::from(pending_blank)
-                };
-                child.extend(std::iter::repeat_n("", blanks));
-                blank = 0;
-                pending_blank = false;
+                keep_gap(&mut child, &mut blank, &mut pending_blank);
                 child.push(weavon_core::shared::str_from(line, item.indent + 1));
                 // A block belongs to the item when its first line does. Its other
                 // lines keep their indentation.
@@ -237,7 +238,7 @@ impl Parser<'_> {
                 }
             }
             // Two blank lines after the marker line end the whole list.
-            let ended = blank >= 2 && child.len() == 1;
+            ended = blank >= 2 && child.len() == 1;
             let next_item = lines
                 .get(position)
                 .and_then(|line| marker(line, fancy))
@@ -299,6 +300,7 @@ impl Parser<'_> {
                 Block::BulletList(items)
             },
             position,
+            ended,
         ))
     }
 }
