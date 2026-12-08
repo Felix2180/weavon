@@ -180,6 +180,11 @@ impl<'a> Fetcher<'a> {
                 .map_or("http", |(scheme, _)| scheme);
             return self.http(&format!("{scheme}:{url}"), hint);
         }
+        if let Some(resolved) =
+            weavon_core::resolve_resource_url(self.context.state.source_url.as_deref(), url)
+        {
+            return self.http(&resolved, hint);
+        }
         self.local(url, hint)
     }
 

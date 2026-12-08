@@ -326,6 +326,589 @@ fn writer_keeps_marker_space_for_loose_list_and_wrapped_quote() {
 }
 
 #[test]
+fn writer_omits_trailing_space_on_empty_headings() {
+    let cases = [
+        (vec![Block::header(1, Attr::default(), vec![])], "#\n"),
+        (vec![Block::header(2, Attr::default(), vec![])], "##\n"),
+        (
+            vec![Block::header(1, Attr::default(), vec![plain("")])],
+            "#\n",
+        ),
+        (
+            vec![Block::header(1, Attr::default(), vec![plain("a")])],
+            "# a\n",
+        ),
+        (
+            vec![Block::header(1, Attr::new("hid", vec![], vec![]), vec![])],
+            "{#hid}\n#\n",
+        ),
+        (
+            vec![Block::BlockQuote(vec![Block::header(
+                1,
+                Attr::default(),
+                vec![],
+            )])],
+            "> #\n",
+        ),
+    ];
+    for (blocks, expected) in cases {
+        let doc = Pandoc {
+            blocks,
+            ..Pandoc::default()
+        };
+        assert_eq!(write(&doc, &mut Context::pure()).unwrap(), expected);
+    }
+}
+
+#[test]
+fn writer_matches_pandoc_list_tightness() {
+    let cases = [
+        // An item starting with a block quote, div, or loose nested list makes the list loose.
+        (
+            vec![Block::BulletList(vec![
+                vec![Block::BlockQuote(vec![Block::Plain(vec![plain("a")])])],
+                vec![Block::Plain(vec![plain("b")])],
+            ])],
+            "- a\n\n- b\n",
+        ),
+        (
+            vec![Block::BulletList(vec![
+                vec![Block::Div(Box::new((Attr::default(), vec![])))],
+                vec![Block::Plain(vec![plain("b")])],
+            ])],
+            "- :::\n  :::\n\n- b\n",
+        ),
+        (
+            vec![Block::BulletList(vec![
+                vec![Block::BulletList(vec![vec![Block::Para(vec![plain("a")])]])],
+                vec![Block::Plain(vec![plain("b")])],
+            ])],
+            "- - a\n\n- b\n",
+        ),
+        (
+            vec![Block::BulletList(vec![
+                vec![
+                    Block::BulletList(vec![vec![Block::Plain(vec![plain("a")])]]),
+                    Block::Plain(vec![plain("b")]),
+                ],
+                vec![Block::Plain(vec![plain("c")])],
+            ])],
+            "- - a\n\n  b\n\n- c\n",
+        ),
+        // Plain followed by Para, or a lone tight nested list, stays tight.
+        (
+            vec![Block::BulletList(vec![
+                vec![
+                    Block::Plain(vec![plain("a")]),
+                    Block::Para(vec![plain("b")]),
+                ],
+                vec![Block::Plain(vec![plain("c")])],
+            ])],
+            "- a\n\n  b\n- c\n",
+        ),
+        (
+            vec![Block::BulletList(vec![
+                vec![Block::BulletList(vec![vec![Block::Plain(vec![plain(
+                    "a",
+                )])]])],
+                vec![Block::Plain(vec![plain("b")])],
+            ])],
+            "- - a\n- b\n",
+        ),
+    ];
+    for (blocks, expected) in cases {
+        let doc = Pandoc {
+            blocks,
+            ..Pandoc::default()
+        };
+        assert_eq!(write(&doc, &mut Context::pure()).unwrap(), expected);
+    }
+}
+
+#[test]
+fn writer_isolates_div_fence_width_inside_quotes_and_lists() {
+    let div = |blocks| Block::Div(Box::new((Attr::default(), blocks)));
+    let cases = [
+        (
+            vec![div(vec![Block::BlockQuote(vec![div(vec![])])])],
+            ":::\n> :::\n> :::\n\n:::\n",
+        ),
+        (
+            vec![div(vec![Block::BulletList(vec![vec![div(vec![])]])])],
+            ":::\n- :::\n  :::\n\n:::\n",
+        ),
+        (
+            vec![div(vec![Block::BlockQuote(vec![div(vec![div(vec![])])])])],
+            ":::\n> ::::\n> :::\n> :::\n>\n> ::::\n\n:::\n",
+        ),
+        (
+            vec![div(vec![Block::DefinitionList(vec![(
+                vec![plain("t")],
+                vec![vec![div(vec![])]],
+            )])])],
+            ":::\n: t\n\n  :::\n  :::\n\n:::\n",
+        ),
+    ];
+    for (blocks, expected) in cases {
+        let doc = Pandoc {
+            blocks,
+            ..Pandoc::default()
+        };
+        assert_eq!(write(&doc, &mut Context::pure()).unwrap(), expected);
+    }
+}
+
+#[test]
+fn writer_unwraps_heading_divs_without_section_class() {
+    let cases = [
+        (
+            vec![Block::Div(Box::new((
+                Attr::default(),
+                vec![Block::header(2, Attr::default(), vec![])],
+            )))],
+            "##\n",
+        ),
+        (
+            vec![Block::Div(Box::new((
+                Attr::new("k", vec!["c".into()], vec![]),
+                vec![Block::header(2, Attr::default(), vec![])],
+            )))],
+            "{#k .c}\n##\n",
+        ),
+        (
+            vec![Block::Div(Box::new((
+                Attr::new("d", vec!["c".into()], vec![("k".into(), "v".into())]),
+                vec![Block::header(
+                    2,
+                    Attr::new("h", vec!["hc".into()], vec![]),
+                    vec![plain("t")],
+                )],
+            )))],
+            "{#d .hc .c k=\"v\"}\n## t\n",
+        ),
+        (
+            vec![Block::Div(Box::new((
+                Attr::default(),
+                vec![
+                    Block::header(1, Attr::default(), vec![plain("h1")]),
+                    Block::header(1, Attr::default(), vec![plain("h2")]),
+                ],
+            )))],
+            ":::\n# h1\n\n# h2\n\n:::\n",
+        ),
+    ];
+    for (blocks, expected) in cases {
+        let doc = Pandoc {
+            blocks,
+            ..Pandoc::default()
+        };
+        assert_eq!(write(&doc, &mut Context::pure()).unwrap(), expected);
+    }
+}
+
+#[test]
+fn writer_writes_raw_djot_blocks_verbatim() {
+    let raw = |fmt: &str, text: &str| {
+        Block::RawBlock(Box::new((weavon_ast::Format(fmt.into()), text.into())))
+    };
+    let cases = [
+        (vec![raw("djot", "*x*")], "*x*\n"),
+        (vec![raw("djot", "*x*\n\n")], "*x*\n"),
+        (vec![raw("djot", "a\nb\n")], "a\nb\n"),
+        (vec![raw("DJOT", "a")], "```=DJOT\na\n```\n"),
+        (vec![Block::BulletList(vec![vec![raw("djot", "")]])], "- \n"),
+    ];
+    for (blocks, expected) in cases {
+        let doc = Pandoc {
+            blocks,
+            ..Pandoc::default()
+        };
+        assert_eq!(write(&doc, &mut Context::pure()).unwrap(), expected);
+    }
+}
+
+#[test]
+fn writer_matches_pandoc_block_blank_lines_and_chomp() {
+    let div = |blocks| Block::Div(Box::new((Attr::default(), blocks)));
+    let figure = |blocks| {
+        Block::Figure(Box::new((
+            Attr::default(),
+            weavon_ast::Caption::default(),
+            blocks,
+        )))
+    };
+    let cases = [
+        (
+            vec![Block::BulletList(vec![vec![
+                Block::Plain(vec![]),
+                Block::Para(vec![plain("a")]),
+            ]])],
+            "- \n\n  a\n",
+        ),
+        (
+            vec![Block::BulletList(vec![vec![
+                Block::Plain(vec![]),
+                Block::BulletList(vec![vec![]]),
+            ]])],
+            "- \n\n  -\n",
+        ),
+        (
+            vec![div(vec![
+                Block::Plain(vec![]),
+                Block::Para(vec![plain("a")]),
+            ])],
+            ":::\n\na\n\n:::\n",
+        ),
+        (
+            vec![div(vec![Block::BlockQuote(vec![
+                Block::Plain(vec![]),
+                Block::BlockQuote(vec![Block::Para(vec![])]),
+            ])])],
+            ":::\n>\n:::\n",
+        ),
+        (
+            vec![figure(vec![Block::Para(vec![])])],
+            "::::\n\n{.caption}\n:::\n:::\n\n::::\n",
+        ),
+        (
+            vec![Block::BulletList(vec![vec![
+                Block::Plain(vec![plain("o")]),
+                Block::BulletList(vec![vec![Block::Para(vec![])]]),
+            ]])],
+            "- o\n\n  -\n",
+        ),
+        (
+            vec![Block::BulletList(vec![vec![
+                Block::Plain(vec![plain("o")]),
+                Block::BulletList(vec![vec![
+                    Block::BlockQuote(vec![Block::Para(vec![])]),
+                    Block::Plain(vec![]),
+                ]]),
+            ]])],
+            "- o\n\n  -\n",
+        ),
+        (
+            vec![Block::BulletList(vec![vec![
+                Block::Plain(vec![plain("o")]),
+                Block::BulletList(vec![vec![
+                    Block::Plain(vec![]),
+                    Block::BlockQuote(vec![Block::Para(vec![])]),
+                ]]),
+            ]])],
+            "- o\n\n  - \n",
+        ),
+        (
+            vec![Block::DefinitionList(vec![(
+                vec![plain("t")],
+                vec![vec![Block::BlockQuote(vec![Block::Para(vec![])])]],
+            )])],
+            ": t\n\n",
+        ),
+        (
+            vec![Block::DefinitionList(vec![(
+                vec![plain("t")],
+                vec![vec![Block::Para(vec![])]],
+            )])],
+            ": t\n",
+        ),
+    ];
+    for (blocks, expected) in cases {
+        let doc = Pandoc {
+            blocks,
+            ..Pandoc::default()
+        };
+        assert_eq!(write(&doc, &mut Context::pure()).unwrap(), expected);
+    }
+}
+
+#[test]
+fn writer_handles_spaces_and_soft_breaks_around_hard_line_breaks() {
+    let cases = [
+        (
+            vec![Block::Para(vec![
+                plain("p"),
+                Inline::Space,
+                Inline::LineBreak,
+            ])],
+            "p\\\n",
+        ),
+        (
+            vec![Block::Para(vec![
+                plain("p"),
+                Inline::Space,
+                Inline::Space,
+                Inline::LineBreak,
+            ])],
+            "p \\\n",
+        ),
+        (
+            vec![Block::Para(vec![
+                plain("p"),
+                Inline::LineBreak,
+                Inline::Space,
+            ])],
+            "p\\\n{}\n",
+        ),
+        (
+            vec![Block::Para(vec![
+                plain("p"),
+                Inline::LineBreak,
+                Inline::Space,
+                plain("a"),
+            ])],
+            "p\\\n{} a\n",
+        ),
+        (
+            vec![Block::Para(vec![
+                plain("p"),
+                Inline::LineBreak,
+                Inline::SoftBreak,
+                plain("a"),
+            ])],
+            "p\\\na\n",
+        ),
+        (
+            vec![Block::header(
+                1,
+                Attr::default(),
+                vec![plain("p"), Inline::LineBreak, Inline::Space],
+            )],
+            "# p\\\n{}\n",
+        ),
+        (
+            vec![Block::header(
+                1,
+                Attr::default(),
+                vec![plain("p"), Inline::LineBreak, Inline::SoftBreak],
+            )],
+            "# p\\\n",
+        ),
+    ];
+    for (blocks, expected) in cases {
+        let doc = Pandoc {
+            blocks,
+            ..Pandoc::default()
+        };
+        assert_eq!(write(&doc, &mut Context::pure()).unwrap(), expected);
+    }
+}
+
+#[test]
+fn writer_braces_inline_delimiters_around_spaces_breaks_and_empty() {
+    let cases = [
+        (vec![Block::Para(vec![Inline::Emph(vec![])])], "{__}\n"),
+        (vec![Block::Para(vec![Inline::Strong(vec![])])], "{**}\n"),
+        (
+            vec![Block::Para(vec![Inline::Emph(vec![
+                plain("p"),
+                Inline::LineBreak,
+            ])])],
+            "{_p\\\n_}\n",
+        ),
+        (
+            vec![Block::Para(vec![Inline::Strong(vec![
+                plain("p"),
+                Inline::LineBreak,
+            ])])],
+            "{*p\\\n*}\n",
+        ),
+        (
+            vec![Block::Para(vec![Inline::Superscript(vec![
+                plain("p"),
+                Inline::LineBreak,
+            ])])],
+            "{^p\\\n^}\n",
+        ),
+        (
+            vec![Block::Para(vec![Inline::Subscript(vec![
+                plain("p"),
+                Inline::LineBreak,
+            ])])],
+            "{~p\\\n~}\n",
+        ),
+        (
+            vec![Block::Para(vec![Inline::Quoted(
+                weavon_ast::QuoteType::DoubleQuote,
+                vec![plain("p"), Inline::LineBreak],
+            )])],
+            "{\"p\\\n\"}\n",
+        ),
+        (
+            vec![Block::Para(vec![Inline::Emph(vec![
+                Inline::Space,
+                plain("p"),
+            ])])],
+            "{_ p_}\n",
+        ),
+        (
+            vec![Block::Para(vec![Inline::Emph(vec![
+                Inline::LineBreak,
+                plain("p"),
+            ])])],
+            "_\\\np_\n",
+        ),
+    ];
+    for (blocks, expected) in cases {
+        let doc = Pandoc {
+            blocks,
+            ..Pandoc::default()
+        };
+        assert_eq!(write(&doc, &mut Context::pure()).unwrap(), expected);
+    }
+}
+
+#[test]
+fn writer_writes_empty_tables_like_pandoc() {
+    let table = |col_specs| {
+        Block::Table(Box::new(weavon_ast::Table {
+            col_specs,
+            ..Default::default()
+        }))
+    };
+    let cases = [
+        (vec![table(vec![])], "|--|\n"),
+        (vec![table(vec![Default::default()])], "|--|\n"),
+        (
+            vec![Block::BulletList(vec![vec![table(vec![])]])],
+            "- |--|\n",
+        ),
+    ];
+    for (blocks, expected) in cases {
+        let doc = Pandoc {
+            blocks,
+            ..Pandoc::default()
+        };
+        assert_eq!(write(&doc, &mut Context::pure()).unwrap(), expected);
+    }
+}
+
+#[test]
+fn writer_writes_raw_djot_inlines_and_blocks_verbatim() {
+    let raw_i = |fmt: &str, text: &str| {
+        Inline::RawInline(Box::new((weavon_ast::Format(fmt.into()), text.into())))
+    };
+    let raw_b = |fmt: &str, text: &str| {
+        Block::RawBlock(Box::new((weavon_ast::Format(fmt.into()), text.into())))
+    };
+    let cell = |nodes: Vec<Inline>| weavon_ast::Cell {
+        content: vec![Block::Plain(nodes)],
+        ..Default::default()
+    };
+    let table = |caption: Vec<Block>, cell_nodes: Vec<Inline>| {
+        Block::Table(Box::new(weavon_ast::Table {
+            caption: weavon_ast::Caption {
+                short: None,
+                long: caption,
+            },
+            col_specs: vec![Default::default()],
+            bodies: vec![weavon_ast::TableBody {
+                body: vec![weavon_ast::Row {
+                    cells: vec![cell(cell_nodes)],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }))
+    };
+    let cases = [
+        (vec![Block::Para(vec![raw_i("djot", "ri")])], "ri\n"),
+        (
+            vec![Block::Para(vec![
+                plain("a"),
+                raw_i("djot", "*r*"),
+                plain("b"),
+            ])],
+            "a*r*b\n",
+        ),
+        (
+            vec![Block::Para(vec![raw_i("djot", "a\nb\n"), plain("c")])],
+            "a\nb\nc\n",
+        ),
+        (
+            vec![Block::Para(vec![raw_i("DJOT", "ri")])],
+            "`ri`{=DJOT}\n",
+        ),
+        (
+            vec![Block::Para(vec![raw_i("html", "<b>")])],
+            "`<b>`{=html}\n",
+        ),
+        (
+            vec![Block::header(1, Attr::default(), vec![raw_i("djot", "ri")])],
+            "# ri\n",
+        ),
+        (
+            vec![Block::BlockQuote(vec![Block::Para(vec![raw_i(
+                "djot", "a\nb",
+            )])])],
+            "> a\n> b\n",
+        ),
+        (
+            vec![Block::BlockQuote(vec![raw_b("djot", "a\n\nb")])],
+            "> a\n>\n> b\n",
+        ),
+        (
+            vec![Block::BulletList(vec![vec![raw_b("djot", "a\nb")]])],
+            "- a\n  b\n",
+        ),
+        (
+            vec![table(
+                vec![raw_b("djot", "a\nb")],
+                vec![raw_i("djot", "*r*")],
+            )],
+            "| *r* |\n\n^ a\n  b\n",
+        ),
+        (
+            vec![table(
+                vec![Block::Para(vec![plain("x")]), raw_b("djot", "raw")],
+                vec![plain("b")],
+            )],
+            "| b |\n\n^ x\\\n  raw\n",
+        ),
+        (
+            vec![Block::Table(Box::new(weavon_ast::Table {
+                col_specs: vec![
+                    weavon_ast::ColSpec {
+                        align: weavon_ast::Alignment::AlignLeft,
+                        width: weavon_ast::ColWidth::ColWidthDefault,
+                    },
+                    weavon_ast::ColSpec {
+                        align: weavon_ast::Alignment::AlignRight,
+                        width: weavon_ast::ColWidth::ColWidthDefault,
+                    },
+                ],
+                head: weavon_ast::TableHead {
+                    rows: vec![weavon_ast::Row {
+                        cells: vec![cell(vec![plain("h1")]), cell(vec![plain("h2")])],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                bodies: vec![weavon_ast::TableBody {
+                    body: vec![weavon_ast::Row {
+                        cells: vec![
+                            cell(vec![raw_i("djot", "ab\nc")]),
+                            cell(vec![raw_i("djot", "x\nyz")]),
+                        ],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }))],
+            "| h1 | h2 |\n|:---|---:|\n| ab |  x |\n| c  | yz |\n",
+        ),
+    ];
+    for (blocks, expected) in cases {
+        let doc = Pandoc {
+            blocks,
+            ..Pandoc::default()
+        };
+        assert_eq!(write(&doc, &mut Context::pure()).unwrap(), expected);
+    }
+}
+
+#[test]
 fn writer_writes_table_captions_as_inline_text() {
     let text = |text: &str| Block::Plain(vec![plain(text)]);
     let table = |caption: Vec<Block>| {

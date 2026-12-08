@@ -29,7 +29,7 @@ use weavon::{
     ReaderOptions, Result, Source, Sources, follow_redirects,
 };
 
-use super::input::decode_owned;
+use super::input::decode_input;
 use crate::settings::Settings;
 
 /// Maximum number of unique images fetched per clipped article.
@@ -51,8 +51,13 @@ const IMAGE_TIME_BUDGET: Duration = Duration::from_secs(30);
 const MAX_JSON_LD_DEPTH: usize = 64;
 
 /// Returns `true` when `input` starts with an `http://` or `https://` scheme
-/// followed by a non-empty authority.
+/// followed by a non-empty authority and contains no whitespace or ASCII
+/// control characters (matching Pandoc's `isURI` check so filenames like
+/// `http://host/a b.md` fall through to local file handling).
 pub(crate) fn is_http_url(input: &str) -> bool {
+    if input.contains(|c: char| c.is_ascii_control() || c.is_whitespace()) {
+        return false;
+    }
     let rest = input
         .get(..7)
         .filter(|prefix| prefix.eq_ignore_ascii_case("http://"))
@@ -74,6 +79,8 @@ pub(crate) struct ClippedPage {
     pub final_url: String,
     /// Raw response body bytes.
     pub bytes: Vec<u8>,
+    /// Raw `Content-Type` header value, if any.
+    pub content_type: Option<String>,
     /// True when the response should go through the HTML readability clipper.
     pub is_html: bool,
     /// Detected input format name (for example `"html"`, `"markdown"`, `"json"`).
@@ -89,10 +96,23 @@ pub(crate) fn fetch_page(url: &str, context: &mut Context) -> Result<ClippedPage
         });
     }
     let headers = context.state.request_headers.clone();
-    let request = FetchRequest {
-        max_bytes: context.limits.max_input_size,
+    let max_bytes = context
+        .limits
+        .max_input_size
+        .min(super::input::MAX_HTTP_INPUT_BYTES);
+    let mut request = FetchRequest {
+        max_bytes,
+        timeout: None,
+        idle_timeout: Some(FetchRequest::NATIVE_IDLE_TIMEOUT),
         ..FetchRequest::new(url, &headers)
     };
+    if let Some(deadline) = context.deadline() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(Error::Timeout);
+        }
+        request.timeout = Some(remaining);
+    }
     context.report(LogMessage::Fetching(url.into()));
     let response = guarded_fetch(&request, url, None, context)?;
     if !response.is_success() {
@@ -124,6 +144,7 @@ pub(crate) fn fetch_page(url: &str, context: &mut Context) -> Result<ClippedPage
         original_url: url.to_owned(),
         final_url,
         bytes: response.body,
+        content_type: response.content_type.map(Text::into_string),
         is_html,
         format,
     })
@@ -138,7 +159,12 @@ pub(crate) fn clip_html_article(
     reader_options: &ReaderOptions,
     context: &mut Context,
 ) -> Result<Pandoc> {
-    let html = decode_owned(&page.final_url, page.bytes, context)?;
+    let html = decode_input(
+        &page.final_url,
+        page.bytes,
+        page.content_type.as_deref(),
+        context,
+    )?;
     let extracted = extract_html_metadata(&html);
     let sources = Sources(vec![Source {
         name: page.final_url.as_str().into(),
@@ -652,26 +678,11 @@ fn guarded_fetch(
     )
 }
 
-/// Returns `true` when `authority` names a literal loopback IP address
-/// (`127.0.0.0/8` or `::1`). Hostnames such as `localhost` are excluded so DNS
-/// resolution never receives a loopback allowance.
-fn is_literal_loopback_authority(authority: &str) -> bool {
-    let Some(host) = extract_host(authority) else {
-        return false;
-    };
-    host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
-}
-
 /// Returns the addresses that a fetch of `url` for the page at `page_url`
-/// can reach: public addresses, and loopback addresses only when `page_url`
-/// itself uses an explicit loopback authority and `url` matches it.
+/// can reach by delegating to the single shared [`weavon::effective_address_policy`].
 fn address_policy(url: &str, page_url: &str) -> AddressPolicy {
-    match (authority(url), authority(page_url)) {
-        (Some(url), Some(page)) if url == page && is_literal_loopback_authority(&page) => {
-            AddressPolicy::PublicOrLoopback
-        }
-        _ => AddressPolicy::Public,
-    }
+    let guard = weavon::NetworkGuard::for_mode(weavon::CompatMode::Native, &[page_url.to_owned()]);
+    weavon::effective_address_policy(&guard, AddressPolicy::Any, url)
 }
 
 /// The lowercase authority (`host[:port]`) of an `http` or `https` URL.
