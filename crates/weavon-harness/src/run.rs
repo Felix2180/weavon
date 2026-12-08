@@ -84,8 +84,10 @@ pub(crate) fn unix_only_reason(unit: &Unit) -> Option<&'static str> {
 
 pub(super) fn run_units<'a>(session: &'a Session, weavon: &Program) -> Vec<UnitResult<'a>> {
     let run = |worker, unit: &Unit| {
-        if cfg!(windows) && unix_only_reason(unit).is_some() {
-            return RunOutcome::Skipped;
+        if cfg!(windows)
+            && let Some(reason) = unix_only_reason(unit)
+        {
+            return RunOutcome::Skipped(format!("Unix only: {reason}"));
         }
         let Some(stdin) = session.stdin(unit) else {
             return RunOutcome::Skipped(session.skip_cause(unit));
@@ -520,7 +522,8 @@ fn baseline_regressions<'a, 'b>(
             let result = by_id.get(id.as_str()).copied();
             let skipped_unix_only = cfg!(windows)
                 && result.is_some_and(|r| {
-                    matches!(r.outcome, RunOutcome::Skipped) && unix_only_reason(r.unit).is_some()
+                    matches!(r.outcome, RunOutcome::Skipped(_))
+                        && unix_only_reason(r.unit).is_some()
                 });
             (selected(id, result.is_some())
                 && !skipped_unix_only
