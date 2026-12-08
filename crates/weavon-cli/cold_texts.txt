@@ -87,7 +87,7 @@ Usage:
   weavon help [COMMAND]
 
 Quick start:
-  weavon notes.md -o notes.html                  Convert Markdown to HTML
+  weavon notes.md -s -o notes.html               Convert Markdown to a complete HTML page
   weavon notes.md -o notes.pdf                   Make a PDF (style with --css or -V pdf-css=...)
   weavon build docs --output-dir site            Convert a folder or book in parallel
   weavon diff old.docx new.docx -o redline.docx  Semantic diff with tracked changes

@@ -1101,7 +1101,7 @@ cargo build --release -p weavon-cli</code></pre>
         "steps": [
             {"id": "step-install", "name": "Install Weavon", "text": f"On macOS or Linux, run `{INSTALL_SH}`. On Windows, run `{INSTALL_PS1}` in PowerShell.", "short": "Run on macOS or Linux, or select Windows above.", "code": INSTALL_SH},
             {"id": "step-check", "name": "Check the binary", "text": "Print the version.", "code": "weavon --version"},
-            {"id": "step-link", "name": "Use Weavon as pandoc", "text": f"Run the installer with `--as-pandoc`, or run `weavon setup --as-pandoc`. Under this name, Weavon behaves as Pandoc {P}.", "code": INSTALL_AS_PANDOC},
+            {"id": "step-link", "name": "Use Weavon as pandoc", "text": f"Run the installer with `--as-pandoc`, or run `weavon setup --as-pandoc`. Under this name, Weavon behaves as Pandoc {P} (including Pandoc's `pdflatex` default for PDF; run `weavon` for the built-in PDF engine without TeX).", "code": INSTALL_AS_PANDOC},
             {"id": "step-verify", "name": "Verify the pandoc link", "text": f"The first line is `pandoc {P}`, and the second line names Weavon.", "code": "pandoc --version"},
         ],
     },

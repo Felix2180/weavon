@@ -315,7 +315,7 @@ fn native_help_leads_with_the_quick_start_and_compat_help_is_unchanged() {
     assert!(quick < commands);
     assert!(native.stdout.lines().count() <= 45, "{}", native.stdout);
     for line in [
-        "  weavon notes.md -o notes.html",
+        "  weavon notes.md -s -o notes.html",
         "  weavon notes.md -o notes.pdf",
         "  weavon build docs --output-dir site",
         "  weavon setup --as-pandoc",

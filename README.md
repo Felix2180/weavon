@@ -14,7 +14,7 @@
 
 ```sh
 # Convert Markdown to HTML, Word, and PDF. The PDF needs no TeX installation.
-weavon notes.md -o notes.html
+weavon notes.md -s -o notes.html
 weavon notes.md -o notes.docx
 weavon notes.md -o notes.pdf
 ```
@@ -183,7 +183,10 @@ Windows, in the folder that `install.ps1` uses). Use `--dir PATH` to pick
 another folder. An unrelated `pandoc` program stays in place unless you add
 `--force`. `weavon setup --unlink` removes the link, but only when the link
 points to Weavon. Plain `weavon setup` prints the drop-in status and the
-commands for drop-in mode, font packs, and shell completions.
+commands for drop-in mode, font packs, and shell completions. Under the name
+`pandoc`, `pandoc notes.md -o notes.pdf` keeps Pandoc's `pdflatex` default and
+requires TeX; run `weavon notes.md -o notes.pdf` to use the built-in PDF engine
+without TeX.
 
 <details>
 <summary>Build from source and install shell completions</summary>
@@ -213,8 +216,8 @@ Weavon takes the same arguments as Pandoc, so the commands you already know
 work as they are.
 
 ```sh
-# Convert Markdown to HTML.
-weavon notes.md -o notes.html
+# Convert Markdown to a complete HTML page.
+weavon notes.md -s -o notes.html
 
 # Write a PDF with no TeX installation.
 weavon notes.md -o notes.pdf

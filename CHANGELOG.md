@@ -50,6 +50,10 @@ This file records each notable change to Weavon. The version numbers follow
 
 ### CLI and onboarding
 
+- Use `-s` in the README and `weavon --help` HTML quick-start examples so they
+  write a complete HTML page with `<meta charset="utf-8">`, and document in
+  `weavon setup --as-pandoc`, `README.md`, and the install page that `pandoc`
+  keeps Pandoc's `pdflatex` default while `weavon` uses the built-in PDF engine.
 - Add automatic shell `PATH` registration to `install.sh` (with
   `--no-modify-path` and `WEAVON_NO_MODIFY_PATH=1` opt-outs) and shorten the
   Windows PowerShell drop-in command to

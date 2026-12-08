@@ -866,6 +866,10 @@ fn link(program: &Path, dir: &Path, force: bool, path_var: &OsStr) -> Result<Str
         }
     }
     let _ = writeln!(out, "{}", path_note(dir, path_var));
+    let _ = writeln!(
+        out,
+        "PDF note: 'pandoc notes.md -o notes.pdf' keeps Pandoc's pdflatex default; run 'weavon notes.md -o notes.pdf' to use the built-in PDF engine with no TeX."
+    );
     Ok(out)
 }
 
@@ -1842,5 +1846,11 @@ mod tests {
 
         let note = path_note(&earlier, &path_only_brew);
         assert!(note.contains("brew unlink pandoc"), "{note}");
+
+        let linked = link(&this_prog, &earlier, false, &path_with_earlier).unwrap();
+        assert!(
+            linked.contains("weavon notes.md -o notes.pdf") && linked.contains("pdflatex"),
+            "{linked}"
+        );
     }
 }
