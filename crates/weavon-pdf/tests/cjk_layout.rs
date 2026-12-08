@@ -3554,3 +3554,39 @@ fn item11_cjk_emphasis_is_upright_and_bold_uses_real_bold_face() {
         }
     }
 }
+
+#[test]
+fn item13_endnotes_heading_uses_translated_term_from_terms_tsv() {
+    for (lang, expected, body) in [
+        ("ja-JP", "注記", "本文です。"),
+        ("zh-CN", "注", "正文内容。"),
+        ("zh-TW", "註", "正文內容。"),
+        ("ko-KR", "참고", "본문 내용입니다."),
+        ("en", "Notes", "Body text."),
+    ] {
+        let corpus = format!("{expected}{body}");
+        let mut meta = Meta::default();
+        meta.0
+            .insert("lang".into(), MetaValue::MetaString(lang.into()));
+        let doc = Pandoc {
+            meta,
+            blocks: vec![Block::Para(vec![
+                Inline::Str(body.into()),
+                Inline::Note(vec![Block::Para(vec![Inline::Str(body.into())])]),
+            ])],
+        };
+        let (pdf, _) = render_with_synth_font(&doc, &corpus, false, None);
+        let pages = inspect_pdf_pages(&pdf);
+        let lines: Vec<String> = pages[0].0.iter().map(VisualLine::text).collect();
+        assert!(
+            lines.iter().any(|t| t.trim() == expected),
+            "{lang}: expected notes heading {expected:?}, got lines: {lines:?}"
+        );
+        if lang != "en" {
+            assert!(
+                !lines.iter().any(|t| t.trim() == "Notes"),
+                "{lang}: English 'Notes' heading should not appear: {lines:?}"
+            );
+        }
+    }
+}
