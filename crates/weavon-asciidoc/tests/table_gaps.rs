@@ -11,7 +11,7 @@ use weavon_ast::{
 };
 use weavon_core::WrapOption;
 
-fn plain_cell(align: Alignment, row_span: i32, col_span: i32, words: &[&str]) -> Cell {
+fn plain_cell(align: Alignment, row_span: i64, col_span: i64, words: &[&str]) -> Cell {
     let mut inlines = Vec::new();
     for (idx, word) in words.iter().enumerate() {
         if idx > 0 {
