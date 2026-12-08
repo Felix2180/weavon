@@ -386,6 +386,10 @@ mod tests {
                         Err(Error::Parse(message)) => {
                             assert_eq!(message, "the document is nested too deeply", "{open}");
                         }
+                        // A conditional branch is an expansion, as in Pandoc.
+                        Err(Error::MacroLoop(name)) if open == "\\iftrue " => {
+                            assert_eq!(name, "iftrue");
+                        }
                         Err(other) => panic!("{open}: {other}"),
                     }
                 }
@@ -423,7 +427,10 @@ mod tests {
             for &(open, close) in NESTINGS {
                 let input = nested(open, close, limit);
                 assert!(
-                    matches!(convert(&input, "latex"), Ok(_) | Err(Error::Parse(_))),
+                    matches!(
+                        convert(&input, "latex"),
+                        Ok(_) | Err(Error::Parse(_) | Error::MacroLoop(_))
+                    ),
                     "{open}"
                 );
             }

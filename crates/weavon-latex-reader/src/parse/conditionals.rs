@@ -101,21 +101,19 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
     /// Replaces the conditional at the next token with the branch that
     /// `value` selects. Returns false, and consumes nothing, when the
     /// conditional has no `\fi`: Pandoc then reads its words as unknown.
-    /// The branch counts as an expansion: a conditional nested deeper than
-    /// `MAX_EXPANSION_DEPTH` stops with the depth error.
-    pub(super) fn conditional(&mut self, value: bool, depth: u32) -> R<bool> {
+    /// The branch counts as an expansion, as in Pandoc: a branch deeper than
+    /// `MAX_EXPANSION_DEPTH` stops with the loop error of NAME.
+    pub(super) fn conditional(&mut self, name: &str, value: bool, depth: u32) -> R<bool> {
         if self.pending.is_empty() {
-            return self.conditional_in_input(value);
+            return self.conditional_in_input(name, value, depth);
         }
         if !self.fi_in_pending() {
-            return Ok(false);
+            return self.conditional_into_input(name, value, depth);
         }
         let Some((else_at, fi_at)) = self.branches_ahead() else {
             return Ok(false);
         };
-        if depth + 1 > MAX_CONDITIONAL_DEPTH {
-            return Err(Stop::TooDeep);
-        }
+        self.check_branch_depth(name, depth)?;
         let origin = self.pending_origins.last().map(|&(_, pos)| pos);
         self.bump();
         let mut chosen = Vec::new();
@@ -146,10 +144,132 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         Ok(true)
     }
 
+    /// A conditional of an expansion whose `\fi` is in the input, as for a
+    /// macro with the body `\iftrue`. The rest of the expansion and the
+    /// input up to `\else` or `\fi` are the first branch. Returns false,
+    /// and consumes nothing, for a form that this rule does not read: a
+    /// conditional word in the rest of the expansion, or no `\fi`.
+    fn conditional_into_input(&mut self, name: &str, value: bool, depth: u32) -> R<bool> {
+        let rest = self.pending.len().saturating_sub(1);
+        let (input, pool) = (self.input, &self.pool);
+        if self.pending[..rest].iter().any(|tok| {
+            tok.word(input, pool)
+                .is_some_and(|word| word == "fi" || word == "else" || word.starts_with("if"))
+        }) {
+            return Ok(false);
+        }
+        let Some((else_at, fi_at)) = self.input_branches_after(self.raw_position()) else {
+            return Ok(false);
+        };
+        self.check_branch_depth(name, depth)?;
+        self.bump();
+        let mut after_fi = fi_at + 1;
+        while self
+            .tokens
+            .get(after_fi)
+            .is_some_and(|tok| tok.kind() == Kind::Space)
+        {
+            after_fi += 1;
+        }
+        let parent = self.branch_at(fi_at).map(|(start, _)| start);
+        let depth = depth + 1;
+        if value {
+            for tok in &mut self.pending[..rest] {
+                tok.depth = depth as u16;
+            }
+            self.profile_valid = 0;
+            let start = self.raw_position();
+            let stop = else_at.unwrap_or(fi_at);
+            if start < stop {
+                self.branches.insert(
+                    start,
+                    Branch {
+                        end: stop,
+                        depth,
+                        parent,
+                    },
+                );
+            }
+            self.skips.insert(stop, after_fi);
+            self.skip_word_spaces();
+        } else {
+            for _ in 0..rest {
+                self.bump();
+            }
+            match else_at {
+                Some(else_at) => {
+                    self.position = else_at + 1;
+                    if else_at + 1 < fi_at {
+                        self.branches.insert(
+                            else_at + 1,
+                            Branch {
+                                end: fi_at,
+                                depth,
+                                parent,
+                            },
+                        );
+                    }
+                    self.skips.insert(fi_at, after_fi);
+                }
+                None => self.position = after_fi,
+            }
+            self.skip_word_spaces();
+        }
+        Ok(true)
+    }
+
+    /// The first `\else` and the `\fi` in the input from `from` that close
+    /// a conditional which starts before `from`. A conditional of the input
+    /// in between is passed over with its own `\fi`.
+    fn input_branches_after(&self, from: usize) -> Option<(Option<usize>, usize)> {
+        let conditionals = self
+            .conditionals
+            .get_or_init(|| match_conditionals(&self.tokens, self.input, &self.pool));
+        let mut else_at = None;
+        let mut at = from;
+        let mut scanned = 0usize;
+        let found = loop {
+            while let Some(&to) = self.skips.get(&at) {
+                at = to;
+            }
+            let Some(tok) = self.tokens.get(at) else {
+                break None;
+            };
+            scanned += 1;
+            if matches!(
+                tok.kind(),
+                Kind::Verb { .. } | Kind::Verbatim | Kind::InlineCode(_)
+            ) {
+                break None;
+            }
+            if let Some((_, fi)) = conditionals.get(&at) {
+                at = fi.index + 1;
+                continue;
+            }
+            match tok.word(self.input, &self.pool) {
+                Some("fi") => break Some((else_at, at)),
+                Some("else") if else_at.is_none() => else_at = Some(at),
+                Some(word) if word.starts_with("if") => break None,
+                _ => {}
+            }
+            at += 1;
+        };
+        self.scanned.set(self.scanned.get() + scanned);
+        found
+    }
+
+    fn check_branch_depth(&mut self, name: &str, depth: u32) -> R<()> {
+        if depth + 1 > MAX_EXPANSION_DEPTH {
+            self.budget_spent.set(false);
+            return Err(Stop::Loop(weavon_ast::Text::new(name)));
+        }
+        Ok(())
+    }
+
     /// A conditional of the input itself: the branches stay in place, and a
     /// jump in `skips` passes over the branch that is not chosen. So nested
     /// conditionals copy no tokens.
-    fn conditional_in_input(&mut self, value: bool) -> R<bool> {
+    fn conditional_in_input(&mut self, name: &str, value: bool, depth: u32) -> R<bool> {
         let at = self.raw_position();
         let conditionals = self
             .conditionals
@@ -168,6 +288,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             }
             self.mark_conditional_break(fi_mark.index);
         }
+        self.check_branch_depth(name, depth)?;
         self.mark_conditional_break(at);
         if let Some(else_mark) = else_mark
             && else_mark.verb_tail.is_none()
@@ -175,12 +296,21 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             self.mark_conditional_break(else_mark.index);
         }
         self.bump();
+        let parent = self.branch_at(at).map(|(start, _)| start);
+        let mut branch = |start: usize, end: usize| {
+            if start < end {
+                let depth = depth + 1;
+                self.branches.insert(start, Branch { end, depth, parent });
+            }
+        };
         match (value, else_mark) {
             (true, _) => {
                 let stop_at = else_mark.unwrap_or(fi_mark);
+                branch(at + 1, stop_at.index);
                 self.skips.insert(stop_at.index, after_fi);
             }
             (false, Some(else_mark)) => {
+                branch(else_mark.index + 1, fi_mark.index);
                 self.position = else_mark.index + 1;
                 if let Some(tail_off) = else_mark.verb_tail {
                     self.push_verb_tail(else_mark.index, tail_off)?;

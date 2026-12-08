@@ -1707,6 +1707,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             return Err(self.block_in_argument());
         }
         self.check_argument(name, 1)?;
+        let depth = self.next_depth();
         if !self.finished
             && self.pending.is_empty()
             && self.skips.is_empty()
@@ -1735,7 +1736,6 @@ impl<'a, 'c> Parser<'a, 'c> {
             let origin = self.tok_origin(&tok);
             (self.cold.definition)(self, name, origin)?;
         } else {
-            let depth = u32::from(tok.depth);
             self.nested(|parser| {
                 if !known_words::is_maybe_known_word_for(name.as_bytes(), parser.native_features) {
                     return parser.unknown_inline(source, out);

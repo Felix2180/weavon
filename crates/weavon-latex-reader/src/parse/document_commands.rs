@@ -291,13 +291,15 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 Ok(true)
             }
             "subfile" => {
-                let depth = self.bump().map_or(0, |tok| u32::from(tok.depth));
+                let depth = self.next_depth();
+                self.bump();
                 self.skip_options()?;
                 self.include_file(depth, true)?;
                 Ok(true)
             }
             "include" if !self.raw_tex() => {
-                let depth = self.bump().map_or(0, |tok| u32::from(tok.depth));
+                let depth = self.next_depth();
+                self.bump();
                 self.star();
                 self.skip_options()?;
                 self.include_file(depth, false)?;
@@ -387,7 +389,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                     }
                     return Ok(true);
                 }
-                let depth = self.peek_raw().map_or(0, |tok| u32::from(tok.depth));
+                let depth = self.next_depth();
                 self.bump();
                 self.star();
                 self.skip_options()?;

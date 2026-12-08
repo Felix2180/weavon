@@ -30,8 +30,6 @@ use crate::tokens::{Kind, KindTag, MAX_SPAN_BYTES, SpanLimit, TextPool, Tok, tok
 /// The expansion depth at which Weavon stops a macro as a loop.
 /// The deepest macro expansion chain Pandoc 3.14 permits before reporting a loop.
 pub const MAX_EXPANSION_DEPTH: u32 = 20;
-/// The deepest conditional nesting inside expanded tokens.
-pub const MAX_CONDITIONAL_DEPTH: u32 = 100;
 /// The longest optional argument of `\cites` that the lookahead accepts.
 pub const MAX_OPTION_TOKENS: usize = 256;
 /// Macro expansion token budget per input token.
@@ -121,6 +119,16 @@ pub enum Until {
     Quote(QuoteType),
     /// At the `]` of an optional argument.
     Bracket,
+}
+
+/// The chosen branch of a conditional of the input: the tokens from its key
+/// up to `end`, at the expansion depth `depth`.
+#[derive(Clone, Copy, Debug)]
+pub struct Branch {
+    pub end: usize,
+    pub depth: u32,
+    /// The key of the branch that holds this branch.
+    pub parent: Option<usize>,
 }
 
 /// Position of a matching `\else` or `\fi` in the source token stream.
@@ -421,6 +429,9 @@ pub struct Parser<'a, 'c> {
     pub toggles: Scoped<bool>,
     pub conditionals: std::cell::OnceCell<HashMap<usize, (Option<CondMark>, CondMark)>>,
     pub skips: HashMap<usize, usize>,
+    /// The chosen branches of the conditionals of the input, by the index of
+    /// their first token. See [`Parser::next_depth`].
+    pub branches: std::collections::BTreeMap<usize, Branch>,
     pub quote_kinds: Vec<QuoteType>,
     pub titlecase_exclusions: HashSet<Text>,
     pub case_depth: usize,
@@ -535,6 +546,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             flags: Scoped::default(),
             toggles: Scoped::default(),
             skips: HashMap::new(),
+            branches: std::collections::BTreeMap::new(),
             conditionals: std::cell::OnceCell::new(),
         })
     }

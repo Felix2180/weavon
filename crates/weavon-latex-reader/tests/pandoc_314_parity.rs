@@ -859,4 +859,61 @@ mod tests {
             "Error at (line 2, column 1):\nunexpected Tok (line 2, column 1) (CtrlSeq \"m\") \"\\\\m\"\nexpecting end of input\n\\m\n^\n",
         );
     }
+
+    fn assert_exit(input: &str, expected: (i32, &str, &str)) {
+        let (code, stdout, stderr) = eval("latex", input, false, false, &[]);
+        assert_eq!(
+            (code, stdout.as_str(), stderr.as_str()),
+            expected,
+            "input: {input:?}"
+        );
+    }
+
+    /// Pandoc reads the chosen branch of a conditional as an expansion. A
+    /// branch and a macro body share one depth limit: the 21st expansion in
+    /// a chain stops with the loop error of the macro or the conditional.
+    #[test]
+    fn conditional_branches_share_the_expansion_depth_limit() {
+        let para_x = "[ Para [ Str \"x\" ] ]\n";
+        let nested = |open: &str, n: usize| format!("{}x{}\n", open.repeat(n), " \\fi".repeat(n));
+        let iftrue = |n: usize| nested("\\iftrue ", n);
+        let iffalse = |n: usize| nested("\\iffalse\\else ", n);
+        // A macro that expands to `\iftrue`: two expansions for each one.
+        let mixed = |n: usize| {
+            format!(
+                "\\def\\t{{\\iftrue}}{}x{}\n",
+                "\\t ".repeat(n),
+                " \\fi".repeat(n)
+            )
+        };
+        // The body of a macro: one expansion before the first conditional.
+        let in_body = |n: usize| {
+            format!(
+                "\\def\\b{{{}x{}}}\\b\n",
+                "\\iftrue ".repeat(n),
+                " \\fi".repeat(n)
+            )
+        };
+        let loop_of = |name: &str| format!("Loop encountered in expanding macro {name}\n");
+        assert_exit(&iftrue(20), (0, para_x, ""));
+        assert_exit(&iftrue(21), (91, "", &loop_of("iftrue")));
+        assert_exit(&iffalse(20), (0, para_x, ""));
+        assert_exit(&iffalse(21), (91, "", &loop_of("iffalse")));
+        assert_exit(&mixed(10), (0, para_x, ""));
+        assert_exit(&mixed(11), (91, "", &loop_of("t")));
+        assert_exit(&in_body(19), (0, para_x, ""));
+        assert_exit(&in_body(20), (91, "", &loop_of("iftrue")));
+        // The `\\fi` of a conditional from a macro body is in the input.
+        for (input, text) in [
+            ("\\def\\t{\\iffalse}\\t x\\fi y\n", "y"),
+            ("\\def\\t{\\iftrue}\\t x\\else z\\fi y\n", "xy"),
+            ("\\def\\t{\\iffalse}\\t x\\else z\\fi y\n", "zy"),
+        ] {
+            assert_exit(input, (0, &format!("[ Para [ Str \"{text}\" ] ]\n"), ""));
+        }
+        assert_exit(
+            &"\\iftrue a\\fi ".repeat(21),
+            (0, "[ Para [ Str \"aaaaaaaaaaaaaaaaaaaaa\" ] ]\n", ""),
+        );
+    }
 }

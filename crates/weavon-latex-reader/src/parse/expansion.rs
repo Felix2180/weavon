@@ -278,7 +278,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             if tok.frozen {
                 return Ok(());
             }
-            let depth = u32::from(tok.depth);
+            let depth = self.next_depth();
             let mut symbol_buf = [0u8; 4];
             let name_cow: std::borrow::Cow<'a, str>;
             let name_str: &str = match tok.kind() {
@@ -334,7 +334,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 _ => {}
             }
             if let Some(value) = self.condition_value(name_str, macros) {
-                if !self.conditional(value, depth)? {
+                if !self.conditional(name_str, value, depth)? {
                     return Ok(());
                 }
                 expanded_any = true;
@@ -871,7 +871,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         let Some(definition) = self.environments.get(&name).cloned() else {
             return Ok(false);
         };
-        let depth = self.peek_raw().map_or(0, |tok| u32::from(tok.depth));
+        let depth = self.next_depth();
         self.bump();
         self.argument_tokens();
         if !begin {
