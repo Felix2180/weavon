@@ -30,7 +30,9 @@ mod text;
 
 pub use collection::{Collection, FaceStyle};
 pub use error::{FontError, FontLimits};
-pub use face::{CidSystemInfo, Face, GlyphId, OutlineFormat, PathSink, Rect, VMetrics};
+pub use face::{
+    CidSystemInfo, CoverageSummary, Face, GlyphId, OutlineFormat, PathSink, Rect, VMetrics,
+};
 pub use facedata::FaceData;
 pub use fallback::{
     FallbackChain, FallbackEntry, FallbackTier, ScriptId, grapheme_clusters, is_cluster_visible,

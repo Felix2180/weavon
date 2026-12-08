@@ -17,6 +17,7 @@
 mod cjk;
 mod css;
 pub(crate) mod font;
+mod font_index;
 mod hyphen;
 mod image;
 mod image_decode;
@@ -1313,8 +1314,8 @@ fn render(
         .or_else(|| lookup("pdf-bates").into_iter().next())
         .map(|text| text.trim().to_owned())
         .filter(|text| !text.is_empty());
-    let bates = match bates_raw {
-        Some(raw) => Some(BatesSpec::parse(&raw).ok_or_else(|| {
+    let bates = match bates_raw.as_deref() {
+        Some(raw) => Some(BatesSpec::parse(raw).ok_or_else(|| {
             pdf_err(format!(
                 "Invalid pdf-bates specification '{raw}': expected a trailing integer such as CASE-000001."
             ))
@@ -1399,7 +1400,14 @@ fn render(
         effective_info.title = None;
     }
 
-    let fonts = Fonts::load(context, &explicit, cjk)?;
+    let doc_text = collect_document_text(
+        doc,
+        &effective_info,
+        &options,
+        watermark.as_deref(),
+        bates_raw.as_deref(),
+    );
+    let fonts = Fonts::load_for_text(context, &explicit, cjk, &doc_text)?;
 
     context.check_deadline()?;
     let mut rendered = layout::render(doc, &effective_info, &settings, fonts, context)?;
@@ -1537,6 +1545,72 @@ fn render(
         );
     }
     Ok(bytes)
+}
+
+/// Collects all visible text strings from the AST, document metadata, headers,
+/// footers, watermarks, and Bates stamps so the font loader can resolve
+/// multi-script system fallback faces on demand for uncovered grapheme clusters.
+fn collect_document_text(
+    doc: &Pandoc,
+    info: &DocInfo,
+    options: &EmbeddedPdfOptions,
+    watermark: Option<&str>,
+    bates: Option<&str>,
+) -> String {
+    use weavon_ast::walk::{Visitor, query};
+    struct Collector {
+        out: String,
+    }
+    impl Collector {
+        fn push(&mut self, text: &str) {
+            if !text.is_empty() {
+                if !self.out.is_empty() {
+                    self.out.push(' ');
+                }
+                self.out.push_str(text);
+            }
+        }
+    }
+    impl Visitor for Collector {
+        fn inline(&mut self, inline: &weavon_ast::Inline) {
+            match inline {
+                weavon_ast::Inline::Str(text) => self.push(text.as_str()),
+                weavon_ast::Inline::Code(content) => self.push(content.1.as_str()),
+                weavon_ast::Inline::Math(_, text) => self.push(text.as_str()),
+                _ => {}
+            }
+        }
+        fn block(&mut self, block: &Block) {
+            if let Block::CodeBlock(content) = block {
+                self.push(content.1.as_str());
+            }
+        }
+    }
+    let mut collector = Collector { out: String::new() };
+    for text in [
+        info.title.as_deref(),
+        info.subtitle.as_deref(),
+        info.date.as_deref(),
+        info.abstract_override.as_deref(),
+        info.abstract_title.as_deref(),
+        info.toc_title.as_deref(),
+        options.header_left.as_deref(),
+        options.header_right.as_deref(),
+        options.footer_left.as_deref(),
+        options.footer_right.as_deref(),
+        watermark,
+        bates,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        collector.push(text);
+    }
+    for author in &info.authors {
+        collector.push(author);
+    }
+    query(doc, &mut collector);
+    collector.out
 }
 
 /// Measures stamp text at size 1 using direction-aware BiDi shaping.
