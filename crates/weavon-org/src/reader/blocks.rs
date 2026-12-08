@@ -635,7 +635,13 @@ impl Parser<'_> {
                 continue;
             }
             if start < index {
-                if line.trim_start().starts_with("[[") && line.trim_end().ends_with("]]") {
+                if line.trim_start().starts_with("[[")
+                    && line.trim_end().ends_with("]]")
+                    && self.paragraph_end(lines, boundaries, index) == index + 1
+                    && (index + 1 < lines.len()
+                        || self.blank_or_end_after
+                        || self.item_parent.is_none())
+                {
                     let inlines = self.inlines(line.trim(), depth + 1)?;
                     if let [Inline::Image(_)] = inlines.as_slice() {
                         output.push(self.figure(inlines, &affiliated, depth)?);
@@ -869,7 +875,7 @@ impl Parser<'_> {
                 || note_definition(line).is_some()
                 || fixed(line).is_some()
                 || rule(line)
-                || boundaries.drawers[index].is_some()
+                || drawer(line).is_some()
                 || (!verbatim && latex_env(line).is_some_and(|env| !math_environment(env)))
             {
                 break;
@@ -1060,10 +1066,7 @@ impl Parser<'_> {
                 weavon_core::shared::str_from(line, leading.min(indent))
             })
             .collect();
-        self.item_offset += indent;
-        let blocks = self.blocks(&body, depth);
-        self.item_offset -= indent;
-        blocks
+        self.blocks(&body, depth)
     }
 
     fn greater(

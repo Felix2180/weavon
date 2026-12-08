@@ -1936,3 +1936,107 @@ fn a_latex_environment_line_ends_a_paragraph_also_without_its_end() -> Result<()
         ),
     ])
 }
+
+#[test]
+fn keywords_before_an_image_line_apply_only_when_the_image_is_the_whole_paragraph() -> Result<()> {
+    assert_pandoc_blocks(&[
+        (
+            "#+caption: c\n[[./i.png]]\nc",
+            "[ RawBlock (Format \"org\") \"#+caption: c\" , Para [ Image ( \"\" , [] , [] ) [] ( \"./i.png\" , \"\" ) , SoftBreak , Str \"c\" ] ]",
+        ),
+        (
+            "#+caption: c\n#+name: n\n[[./i.png]]\nc",
+            "[ RawBlock (Format \"org\") \"#+caption: c\" , RawBlock (Format \"org\") \"#+name: n\" , Para [ Image ( \"\" , [] , [] ) [] ( \"./i.png\" , \"\" ) , SoftBreak , Str \"c\" ] ]",
+        ),
+        (
+            "#+caption: c\n[[./i.png]]\n[[./j.png]]",
+            "[ RawBlock (Format \"org\") \"#+caption: c\" , Para [ Image ( \"\" , [] , [] ) [] ( \"./i.png\" , \"\" ) , SoftBreak , Image ( \"\" , [] , [] ) [] ( \"./j.png\" , \"\" ) ] ]",
+        ),
+        (
+            "#+caption: c\n[[./i.png]]\n\nc",
+            "[ Figure ( \"\" , [] , [] ) (Caption Nothing [ Plain [ Str \"c\" ] ]) [ Plain [ Image ( \"\" , [] , [] ) [] ( \"./i.png\" , \"\" ) ] ] , Para [ Str \"c\" ] ]",
+        ),
+        (
+            "#+caption: c\n[[./i.png]]\n- a",
+            "[ Figure ( \"\" , [] , [] ) (Caption Nothing [ Plain [ Str \"c\" ] ]) [ Plain [ Image ( \"\" , [] , [] ) [] ( \"./i.png\" , \"\" ) ] ] , BulletList [ [ Plain [ Str \"a\" ] ] ] ]",
+        ),
+        (
+            "- a\n  #+caption: c\n  [[./i.png]]\n  c",
+            "[ BulletList [ [ Para [ Str \"a\" ] , RawBlock (Format \"org\") \"#+caption: c\" , Para [ Image ( \"\" , [] , [] ) [] ( \"./i.png\" , \"\" ) , SoftBreak , Str \"c\" ] ] ] ]",
+        ),
+        (
+            "- a :: b\n\n  #+caption: c\n  [[./i.png]]\n  c",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ Para [ Str \"b\" ] , RawBlock (Format \"org\") \"#+caption: c\" , Para [ Image ( \"\" , [] , [] ) [] ( \"./i.png\" , \"\" ) , SoftBreak , Str \"c\" ] ] ] ) ] ]",
+        ),
+        (
+            "1. a\n   #+caption: c\n   [[./i.png]]\n- e :: f",
+            "[ OrderedList ( 1 , DefaultStyle , DefaultDelim ) [ [ Para [ Str \"a\" ] , RawBlock (Format \"org\") \"#+caption: c\" , Para [ Image ( \"\" , [] , [] ) [] ( \"./i.png\" , \"\" ) ] ] ] , DefinitionList [ ( [ Str \"e\" ] , [ [ Plain [ Str \"f\" ] ] ] ) ] ]",
+        ),
+    ])
+}
+
+#[test]
+fn a_captioned_image_needs_a_blank_line_or_the_end_after_it_in_its_block() -> Result<()> {
+    assert_pandoc_blocks(&[
+        (
+            "- a\n  #+caption: c\n  [[./i.png]]\n- e",
+            "[ BulletList [ [ Para [ Str \"a\" ] , RawBlock (Format \"org\") \"#+caption: c\" , Para [ Image ( \"\" , [] , [] ) [] ( \"./i.png\" , \"\" ) ] ] , [ Para [ Str \"e\" ] ] ] ]",
+        ),
+        (
+            "- a\n  #+caption: c\n  [[./i.png]]\nc",
+            "[ BulletList [ [ Para [ Str \"a\" ] , RawBlock (Format \"org\") \"#+caption: c\" , Para [ Image ( \"\" , [] , [] ) [] ( \"./i.png\" , \"\" ) ] ] ] , Para [ Str \"c\" ] ]",
+        ),
+        (
+            "- a\n  #+caption: c\n  [[./i.png]]\n\n- e",
+            "[ BulletList [ [ Para [ Str \"a\" ] , Figure ( \"\" , [] , [] ) (Caption Nothing [ Plain [ Str \"c\" ] ]) [ Plain [ Image ( \"\" , [] , [] ) [] ( \"./i.png\" , \"\" ) ] ] ] , [ Para [ Str \"e\" ] ] ] ]",
+        ),
+        (
+            "- a\n  #+caption: c\n  [[./i.png]]\n  - n\n- e",
+            "[ BulletList [ [ Para [ Str \"a\" ] , Figure ( \"\" , [] , [] ) (Caption Nothing [ Plain [ Str \"c\" ] ]) [ Plain [ Image ( \"\" , [] , [] ) [] ( \"./i.png\" , \"\" ) ] ] , BulletList [ [ Plain [ Str \"n\" ] ] ] ] , [ Para [ Str \"e\" ] ] ] ]",
+        ),
+        (
+            "- o\n  - a\n    #+caption: c\n    [[./i.png]]\n  - e",
+            "[ BulletList [ [ Plain [ Str \"o\" ] , BulletList [ [ Para [ Str \"a\" ] , RawBlock (Format \"org\") \"#+caption: c\" , Para [ Image ( \"\" , [] , [] ) [] ( \"./i.png\" , \"\" ) ] ] , [ Para [ Str \"e\" ] ] ] ] ] ]",
+        ),
+        (
+            "x\n- a\n  #+caption: c\n  [[./i.png]]\n- e",
+            "[ Para [ Str \"x\" ] , BulletList [ [ Para [ Str \"a\" ] , RawBlock (Format \"org\") \"#+caption: c\" , Para [ Image ( \"\" , [] , [] ) [] ( \"./i.png\" , \"\" ) ] ] , [ Para [ Str \"e\" ] ] ] ]",
+        ),
+        (
+            "#+caption: c\n[[./i.png]]\n- a",
+            "[ Figure ( \"\" , [] , [] ) (Caption Nothing [ Plain [ Str \"c\" ] ]) [ Plain [ Image ( \"\" , [] , [] ) [] ( \"./i.png\" , \"\" ) ] ] , BulletList [ [ Plain [ Str \"a\" ] ] ] ]",
+        ),
+    ])
+}
+
+#[test]
+fn a_drawer_line_ends_a_paragraph_also_without_its_end() -> Result<()> {
+    assert_pandoc_blocks(&[
+        ("a\n:d:", "[ Para [ Str \"a\" ] , Para [ Str \":d:\" ] ]"),
+        (
+            "a\n:end:",
+            "[ Para [ Str \"a\" ] , Para [ Str \":end:\" ] ]",
+        ),
+        (
+            "a\n:d:\nb",
+            "[ Para [ Str \"a\" ] , Para [ Str \":d:\" , SoftBreak , Str \"b\" ] ]",
+        ),
+        ("a\n :d:", "[ Para [ Str \"a\" ] , Para [ Str \":d:\" ] ]"),
+        (
+            "a\n:d: x",
+            "[ Para [ Str \"a\" , SoftBreak , Str \":d:\" , Space , Str \"x\" ] ]",
+        ),
+        (
+            "- a\n  :d:\n  b",
+            "[ BulletList [ [ Para [ Str \"a\" ] , Para [ Str \":d:\" , SoftBreak , Str \"b\" ] ] ] ]",
+        ),
+        (
+            "#+caption: c\n[[./i.png]]\n:d:",
+            "[ Figure ( \"\" , [] , [] ) (Caption Nothing [ Plain [ Str \"c\" ] ]) [ Plain [ Image ( \"\" , [] , [] ) [] ( \"./i.png\" , \"\" ) ] ] , Para [ Str \":d:\" ] ]",
+        ),
+        (
+            "z[fn:1]\n\n[fn:1] n\n#+caption: c\n[[./i.png]]\n[fn:2] m",
+            "[ Para [ Str \"z\" , Note [ Para [ Str \"n\" ] , Figure ( \"\" , [] , [] ) (Caption Nothing [ Plain [ Str \"c\" ] ]) [ Plain [ Image ( \"\" , [] , [] ) [] ( \"./i.png\" , \"\" ) ] ] ] ] ]",
+        ),
+    ])
+}
