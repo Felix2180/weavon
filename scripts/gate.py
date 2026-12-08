@@ -121,6 +121,7 @@ GATE_WORKFLOWS: dict[str, dict[str, bool]] = {
         "--profile msrv": True,
         "--profile bindings": True,
     },
+    ".github/workflows/benchmarks.yml": {"--check bench-results": True},
     ".github/workflows/release.yml": {"--profile release": True, "--profile release-build": True},
     ".github/workflows/publish.yml": {
         "--profile publish": True,
@@ -185,6 +186,7 @@ class GateContext:
     require_tools: bool = False
     require_licence_index: bool = False
     image: str | None = None
+    results: Path | None = None
     log_path: Path | None = None
 
     def skip_fails(self, name: str) -> bool:
@@ -1223,6 +1225,18 @@ def check_rust_clippy_changed(ctx: GateContext) -> Result:
     return PASSED if code == 0 else failed(f"exit code {code} of {' '.join(argv)[:200]}")
 
 
+def check_bench_results(ctx: GateContext) -> Result:
+    argv = [PYTHON, "-B", "tools/bench/verify_results.py"]
+    if ctx.results is not None:
+        results = ctx.results if ctx.results.is_absolute() else ctx.root / ctx.results
+        files = visible(results.glob("*.json")) if results.is_dir() else [results]
+        if not files:
+            return failed(f"no benchmark result file in {ctx.results}")
+        argv += [str(f) for f in files]
+    code, _ = run_cmd(argv, ctx)
+    return PASSED if code == 0 else failed(f"exit code {code} of tools/bench/verify_results.py")
+
+
 def _host_triple() -> str | None:
     if shutil.which("rustc") is None:
         return None
@@ -1844,6 +1858,7 @@ CHECKS: list[Check] = [
     Check("wasm-check", check_wasm, ("ci",), "WebAssembly wasm32 build and all-formats tests"),
     Check("docs-fmt", check_docs_fmt, ("local", "ci", "release"), "weavon fmt --check and AST round-trip on repo docs"),
     Check("ecosystem-tests", check_ecosystem_tests, ("local", "ci", "release", "publish"), "Installer and ecosystem integration tests"),
+    Check("bench-results", check_bench_results, ("local", "ci", "measure"), "Benchmark result files: fields, medians, inputs, and a measured commit in the history"),
     Check("wallclock-tests", cmd_check([PYTHON, "-B", "tools/wallclock_tests.py"]), ("local", "quick", "ci", "platform", "measure"), "No test outside the timing profile asserts on a wall-clock time"),
     Check("timing-tests", cmd_check(["cargo", "test", "--workspace", "--locked", "--quiet", "--", "--test-threads=1"], env={"WEAVON_TIMING": "1"}), ("timing",), "Real time limits of the tests, one test at a time (run on a quiet machine)"),
     Check("tool-tests", check_tool_tests, ("local", "ci", "release", "publish", "measure"), "Python tool unit tests"),
@@ -1896,6 +1911,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--target", help="target triple for binary-size")
     parser.add_argument("--require-tools", action="store_true", help="fail when a check is skipped (always on in CI and in the ci, release, publish and security profiles)")
     parser.add_argument("--image", help="container image NAME:TAG for container-image")
+    parser.add_argument("--results", type=Path, help="benchmark result file or folder for bench-results (default: benchmarks/results)")
     parser.add_argument("--require-licence-index", action="store_true", help="fail when local licence index is missing")
     args = parser.parse_args(argv)
 
@@ -1932,6 +1948,7 @@ def main(argv: list[str] | None = None) -> int:
         require_tools=args.require_tools,
         require_licence_index=args.require_licence_index,
         image=args.image,
+        results=args.results,
     )
     if os.name != "nt":
         folder, message = choose_temp_folder(Path(tempfile.gettempdir()))

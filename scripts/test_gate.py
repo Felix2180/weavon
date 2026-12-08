@@ -1211,6 +1211,25 @@ class RepositoryPlantedFaultTests(GateTestCase):
             )
             self.assertPasses(check.run(gate.GateContext(root=root, profile="ci", log_path=root / "log")))
 
+    @planted_fault("bench-results")
+    def test_planted_fault_benchmark_result_without_fields(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-bench-") as tmp:
+            root = Path(tmp)
+            (root / "tools/bench").mkdir(parents=True)
+            for name in ("verify_results.py", "suite.py"):
+                shutil.copy2(gate.ROOT / "tools/bench" / name, root / "tools/bench" / name)
+            (root / "benchmarks/results").mkdir(parents=True)
+            sys.path.insert(0, str(gate.ROOT / "tools/bench"))
+            import suite as bench_suite
+            result = {"schema_version": bench_suite.SCHEMA_VERSION, "kind": bench_suite.RESULT_KIND}
+            (root / "benchmarks/results/abc1234-linux-x86_64.json").write_text(json.dumps(result), encoding="utf-8")
+            check = gate.CHECKS_BY_NAME["bench-results"]
+            reason = self.assertFails(check.run(gate.GateContext(root=root, profile="ci", log_path=root / "log")))
+            self.assertIn("verify_results.py", reason)
+            (root / "out").mkdir()
+            reason = self.assertFails(check.run(gate.GateContext(root=root, profile="ci", log_path=root / "log", results=Path("out"))))
+            self.assertIn("no benchmark result file in out", reason)
+
     @planted_fault("site-seo")
     def test_planted_fault_failing_site_seo_suite(self) -> None:
         with tempfile.TemporaryDirectory(prefix="weavon-seo-") as tmp:

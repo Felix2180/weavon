@@ -46,8 +46,15 @@ RELEASE = ".github/workflows/release.yml"
 PUBLISH = ".github/workflows/publish.yml"
 PAGES = ".github/workflows/pages.yml"
 DOCKER = ".github/workflows/docker.yml"
+BENCH = ".github/workflows/benchmarks.yml"
 _RUST = "setup: installs the Rust toolchain of rust-toolchain.toml"
 NON_CHECK_STEPS: dict[tuple[str, str, str], str] = {
+    (BENCH, "benchmark", "Preserve LF line endings on Windows checkout"): "setup: sets core.autocrlf before the checkout",
+    (BENCH, "benchmark", "Install Rust toolchain and wasm32 target"): _RUST + " and the wasm32 target",
+    (BENCH, "benchmark", "Install Pandoc 3.14, Typst 0.15.1, and Tectonic 0.17.0 with SHA-256 checks"): "setup: installs the compared programs",
+    (BENCH, "benchmark", "Build stripped Weavon dist binary"): "build: the measured binary",
+    (BENCH, "benchmark", "Build WebAssembly bundles (core dist, core dist-wasm, pdf dist-wasm)"): "build: the measured WebAssembly bundles",
+    (BENCH, "benchmark", "Run full benchmark suite"): "build: writes the result file that the bench-results gate step verifies",
     (CI, "check", "Install the Rust toolchain from rust-toolchain.toml and wasm32 target"): _RUST + " and the wasm32 target",
     (CI, "check", "Install LuaJIT for the Neovim plugin tests"): "setup: installs LuaJIT for the neovim-plugin check",
     (CI, "platform", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
