@@ -1980,6 +1980,8 @@ def benchmarks_body(data: dict) -> str:
         [(r["name"], r["v020Ms"], r["v030Ms"], f'{r["speedupVsPandoc"]:.1f}× vs Pandoc') for r in data["v02VsV03"]["rows"]],
         compact=True,
     )
+    v02_speedups = [r["speedupVsV020"] for r in data["v02VsV03"]["rows"]]
+    v02_speed_span = f"{min(v02_speedups):.2f}x to {max(v02_speedups):.2f}x"
     bench_cmd = (
         'python3 tools/bench/make_inputs.py --oracle "$WEAVON_ORACLE_PANDOC" --out-dir BENCH/inputs\n'
         "cp benchmarks/launch.toml BENCH/launch.toml\n"
@@ -1999,7 +2001,7 @@ def benchmarks_body(data: dict) -> str:
 </section>
 <section id="v02-vs-v03" aria-labelledby="v02-vs-v03-title">
 <h2 id="v02-vs-v03-title">What changed from v0.2.0 to v0.3.0</h2>
-<p class="prose">Version 0.3.0 adds Pandoc 3.14 parity, CSS Paged Media PDF with colored code highlighting, mail merge, 1.22 filters, WASM warning logs, and Rust 1.88. It runs 1.10x to 2.71x faster than v0.2.0 in a {weavon_size["bytes"] / 1e6:.2f} MB binary.</p>
+<p class="prose">Version 0.3.0 adds Pandoc 3.14 parity, CSS Paged Media PDF with colored code highlighting, mail merge, 1.22 filters, WASM warning logs, and Rust 1.88. It runs {v02_speed_span} faster than v0.2.0 in a {weavon_size["bytes"] / 1e6:.2f} MB binary.</p>
 {v02_v03_delta}
 <details class="fold"><summary>Feature, fix, and platform changes</summary>
 {table("bench-v02-v03-changes", "Side-by-side feature, parity, fix, and platform changes between Weavon v0.2.0 and v0.3.0.", [("Area", False), ("Weavon 0.2.0", False), ("Weavon 0.3.0", False)], v02_v03_change_rows)}

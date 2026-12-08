@@ -284,10 +284,10 @@ def load_repo_facts(root: Path = ROOT) -> dict:
     toolchain = tomllib.loads((root / "rust-toolchain.toml").read_text(encoding="utf-8"))["toolchain"]["channel"]
 
     changelog_text = (root / "CHANGELOG.md").read_text(encoding="utf-8")
-    rel_match = re.search(rf"^## \[{re.escape(weavon_version)}\] - (\d{{4}}-\d{{2}}-\d{{2}})\s*$", changelog_text, re.M)
-    if not rel_match:
+    release_dates = dict(re.findall(r"^## \[(\d+\.\d+\.\d+)\] - (\d{4}-\d{2}-\d{2})\s*$", changelog_text, re.M))
+    if weavon_version not in release_dates:
         raise ValueError(f"{root / 'CHANGELOG.md'}: missing release heading for version {weavon_version}")
-    release_date = rel_match.group(1)
+    release_date = release_dates[weavon_version]
 
     oracle_data = json.loads((root / "spec/inventory/oracle.json").read_text(encoding="utf-8"))
     oracle_ver_raw = str(oracle_data.get("version", "")).strip()
@@ -441,6 +441,7 @@ def load_repo_facts(root: Path = ROOT) -> dict:
     return {
         "weavonVersion": weavon_version,
         "releaseDate": release_date,
+        "releaseDates": release_dates,
         "pandocVersion": pandoc_version,
         "msrv": msrv,
         "rustToolchain": toolchain,
@@ -620,6 +621,11 @@ V010_WALL_BY_SLUG = {
     "docx-json": (53.83, 32.8),
 }
 
+_WALL_SPEEDS = [p / w for _, w, p, _, _ in WALL_ROWS]
+_V02_SPEEDUPS = [V020_WALL_BY_SLUG[slug][0] / w for slug, (_, w, _, _, _) in zip(WALL_SLUGS, WALL_ROWS)]
+_MD_V03_MS = next(w for slug, (_, w, _, _, _) in zip(WALL_SLUGS, WALL_ROWS) if slug == "md-html")
+_DOCX_V03_MS = next(w for slug, (_, w, _, _, _) in zip(WALL_SLUGS, WALL_ROWS) if slug == "docx-json")
+
 # Release comparison between v0.2.0 and v0.3.0 in plain language.
 # Lead with substantial improvements, additions, and fixes; place speed and size at the end.
 # Tuple: (area, v0.2.0, v0.3.0).
@@ -631,7 +637,7 @@ V02_VS_V03_ROWS = [
     ("Filters and source spans", "Lua 5.4, JSON 1.23, sandboxed WebAssembly filters", "Bidirectional 1.22 JSON filter support (`--filter-api=1.22`) and exact source spans for lint and LSP"),
     ("CLI, multilingual, and fixes", "Flat help output, baseline script handling", "Grouped `weavon --help` with typo hints, `weavon build` `dist/` defaults, proxy and `--from DIR` font setup, CJK, RTL, Thai, Devanagari, and emoji ZWJ hardening, `\\tag*` math, 41-language LaTeX `babel`, chained abbreviations, stricter `--sandbox` for Typst and Org includes, LSP, MCP, and RST crash fixes, lossless WebP, PPTX SVG cache, PDF gradient fixes, and macOS APFS `ENOATTR` resilience"),
     ("Bindings, releases, and Rust", "5 release targets, Rust 1.99, Python ctypes, Node.js WASM", "7 release targets with static Linux musl, Rust 1.88 MSRV, crates.io publishing, `manylinux_2_28` and `sdist` PyPI packages, C ABI cancel and timeouts, WASM `convertWithLog` and Pandoc options, Python and Node.js timeouts, and `weavon/ast`"),
-    ("Speed vs Pandoc", "15.3x to 49.7x faster across 11 workloads", "24.0x to 119.0x faster across 11 workloads, and up to 2.71x faster than v0.2.0"),
+    ("Speed vs Pandoc", "15.3x to 49.7x faster across 11 workloads", f"{min(_WALL_SPEEDS):.1f}x to {max(_WALL_SPEEDS):.1f}x faster across 11 workloads, and up to {max(_V02_SPEEDUPS):.2f}x faster than v0.2.0"),
     (
         "Stripped ARM64 binary",
         "9.26 MB (9,256,784 B)",
@@ -649,7 +655,11 @@ V03_HIGHLIGHTS = [
     ("layers", "Books, mail merge, charts, and audits", "Adds persistent incremental builds, book `syntax-definitions` and flexbox columns, cross-chapter `weavon lint`, `weavon fmt` grid-table code blocks, `weavon merge`, live Word citation fields, CriticMarkup, Notion, Confluence, and Google Docs import, `x_charts`, expanded Mermaid diagrams, `weavon audit`, and verified PDF redaction."),
     ("filter", "Legacy 1.22 filters, WASM logs, and Rust 1.88", "Adds bidirectional 1.22 JSON filters, WASM `convertWithLog` and Pandoc options, exact LSP and lint spans, `manylinux_2_28` PyPI wheels, Rust 1.88 support, crates.io installs, C, Python, and Node.js timeouts, and static musl binaries."),
     ("check", "CLI ergonomics, multilingual, and fixes", "Adds grouped `weavon --help` with typo suggestions, `weavon build` `dist/` defaults, proxy and offline `--from DIR` font setup, CJK, Korean, Arabic, Hebrew, Thai, Devanagari, and emoji ZWJ hardening, stricter `--sandbox` include checks, and community fixes for WebP, PPTX, SVG gradients, Excel, LSP, MCP, RST, and APFS."),
-    ("gauge", "Up to 2.71x faster than v0.2", "Markdown to HTML drops from 62.61 ms to 23.07 ms, and DOCX to JSON drops from 54.65 ms to 22.19 ms, reaching 24.0x to 119.0x faster than Pandoc 3.14."),
+    (
+        "gauge",
+        f"Up to {max(_V02_SPEEDUPS):.2f}x faster than v0.2",
+        f"Markdown to HTML drops from {V020_WALL_BY_SLUG['md-html'][0]:.2f} ms to {_MD_V03_MS:.2f} ms, and DOCX to JSON drops from {V020_WALL_BY_SLUG['docx-json'][0]:.2f} ms to {_DOCX_V03_MS:.2f} ms, reaching {min(_WALL_SPEEDS):.1f}x to {max(_WALL_SPEEDS):.1f}x faster than Pandoc {PANDOC_VERSION}.",
+    ),
     (
         "size",
         f"Smaller {HEADLINE_BINARY_BYTES / 1e6:.2f} MB single binary",

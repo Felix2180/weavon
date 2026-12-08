@@ -120,7 +120,8 @@ PERMITTED_HISTORY: tuple[HistoryRule, ...] = (
     # Historical release sections in CHANGELOG.md (below the current release).
     HistoryRule(
         ("weavon_version", "pandoc_version", "msrv", "crates", "release_targets",
-         "conformance_units", "speed_vs_pandoc", "rss_vs_pandoc", "binary_size", "cold_start", "install_urls"),
+         "conformance_units", "speed_vs_pandoc", "rss_vs_pandoc", "binary_size", "cold_start",
+         "install_urls", "wall_workloads", "v02_vs_v03_speed", "binary_delta", "wasm_sizes", "wasm_speed"),
         "CHANGELOG.md",
         r"__CHANGELOG_OLD_SECTION__",
         "Historical release section in CHANGELOG.md.",
@@ -627,7 +628,7 @@ def _check_structured(root: Path, repo: dict) -> list[Finding]:
                         and wm.group(6) == f"{p_ms / w_ms:.1f}"
                     )
                     findings.append(
-                        Finding("speed_vs_pandoc", "docs/BENCHMARKS.md", line_no, got, exp, "tools/site/site_data.py", "ok" if ok else "stale")
+                        Finding("wall_workloads", "docs/BENCHMARKS.md", line_no, got, exp, D.RESULT_FILES["wall"], "ok" if ok else "stale")
                     )
             # Release binary rows: | macOS ARM64 | `aarch64-apple-darwin` | `weavon` | 8,979,200 B ... | `.tar.gz` | 6,019,291 B ... |
             rm = re.match(
@@ -645,7 +646,7 @@ def _check_structured(root: Path, repo: dict) -> list[Finding]:
                         line_no,
                         f"{got_b:,} B / {got_a:,} B",
                         f"{exp_b:,} B / {exp_a:,} B",
-                        "tools/site/site_data.py",
+                        D.RESULT_FILES["release_assets"],
                         "ok" if ok else "stale",
                     )
                 )
@@ -665,16 +666,23 @@ def _check_structured(root: Path, repo: dict) -> list[Finding]:
     feed_xml_path = root / "site/feed.xml"
     if feed_xml_path.is_file():
         feed_lines = feed_xml_path.read_text(encoding="utf-8").splitlines()
+        cur_entry_ver: str | None = None
         seen_entries = 0
         for ln, fline in enumerate(feed_lines, 1):
             if "<entry>" in fline:
                 seen_entries += 1
-            if seen_entries > 1:
-                break
+                cur_entry_ver = None
+            id_m = re.search(r"#release-(\d+\.\d+\.\d+)</id>", fline)
+            if id_m:
+                cur_entry_ver = id_m.group(1)
             dm = re.search(r"<updated>(\d{4}-\d{2}-\d{2})T", fline)
             if dm:
                 got = dm.group(1)
-                findings.append(Finding("release_date", "site/feed.xml", ln, got, rel_date, "CHANGELOG.md", "ok" if got == rel_date else "stale"))
+                if seen_entries == 0:
+                    findings.append(Finding("release_date", "site/feed.xml", ln, got, rel_date, "CHANGELOG.md", "ok" if got == rel_date else "stale"))
+                elif cur_entry_ver and cur_entry_ver in repo["releaseDates"]:
+                    exp_d = repo["releaseDates"][cur_entry_ver]
+                    findings.append(Finding("release_date", "site/feed.xml", ln, got, exp_d, "CHANGELOG.md", "ok" if got == exp_d else "stale"))
 
     latest_json_path = root / "site/data/latest.json"
     if latest_json_path.is_file():
@@ -755,6 +763,42 @@ def _scan_text_patterns(root: Path, repo: dict) -> list[Finding]:
     bench_mib = f"{bench_bytes / 2**20:.2f}"
     other_target_bytes = {row[3] for row in rel_bin_sizes if row[1] != repo["headlineTarget"]}
     other_target_mbs = {f"{b / 1e6:.2f}" for b in other_target_bytes} | {f"{row[5] / 1e6:.2f}" for row in rel_bin_sizes}
+    v02_bytes = binary_bytes["weavon-0.2.0"]
+    headline_delta_b = v02_bytes - weavon_bytes
+    bench_delta_b = v02_bytes - bench_bytes
+    headline_delta_kb_1 = f"{headline_delta_b / 1000:.1f}"
+    headline_delta_kb_0 = f"{headline_delta_b / 1000:.0f}"
+    bench_delta_kb_1 = f"{bench_delta_b / 1000:.1f}"
+    bench_delta_kb_0 = f"{bench_delta_b / 1000:.0f}"
+
+    slug_to_wall = {
+        slug: (w_ms, p_ms, w_rss, p_rss)
+        for slug, (_, w_ms, p_ms, w_rss, p_rss) in zip(repo["wallSlugs"], wall_rows)
+    }
+    alias_to_slug = {
+        "json-html-nohl": "json-html-plain",
+        "json-latex-nohl": "json-latex-plain",
+        "md-html-nohl": "md-html-plain",
+    }
+    v02_speedups = [D.V020_WALL_BY_SLUG[slug][0] / w_ms for slug, (_, w_ms, _, _, _) in zip(repo["wallSlugs"], wall_rows)]
+    v02_speed_min = f"{min(v02_speedups):.2f}"
+    v02_speed_max = f"{max(v02_speedups):.2f}"
+    md_v03_ms = f"{slug_to_wall['md-html'][0]:.2f}"
+    md_v02_ms = f"{D.V020_WALL_BY_SLUG['md-html'][0]:.2f}"
+    docx_v02_ms = f"{D.V020_WALL_BY_SLUG['docx-json'][0]:.2f}"
+    valid_wall_rss = {f"{w_rss:.1f}" for _, _, _, w_rss, _ in wall_rows} | {f"{p_rss:.1f}" for _, _, _, _, p_rss in wall_rows}
+    valid_wasm_mb = {f"{raw / 1e6:.2f}" for _, raw, _ in repo["wasmBundles"]} | {f"{gz / 1e6:.2f}" for _, _, gz in repo["wasmBundles"]}
+    valid_wasm_mib = {f"{raw / 2**20:.2f}" for _, raw, _ in repo["wasmBundles"]} | {f"{gz / 2**20:.2f}" for _, _, gz in repo["wasmBundles"]}
+    valid_wasm_bytes = {raw for _, raw, _ in repo["wasmBundles"]} | {gz for _, _, gz in repo["wasmBundles"]}
+    ws = repo["wasmSpeed"]
+    valid_wasm_ms = {
+        f"{ws['markdownToHtmlMinMs']:.2f}",
+        f"{ws['markdownToHtmlMedianMs']:.2f}",
+        f"{ws['commonmarkToHtmlMinMs']:.2f}",
+        f"{ws['commonmarkToHtmlMedianMs']:.2f}",
+        f"{ws['instantiateMs']:.1f}",
+        f"{ws['instantiateMs']:.2f}",
+    }
 
     def record(fact: str, rel: str, line_no: int, line: str, found: str, expected: str, source: str, ok: bool, extra_marker: str = "") -> None:
         if ok:
@@ -777,7 +821,7 @@ def _scan_text_patterns(root: Path, repo: dict) -> list[Finding]:
         r"|weavon-(\d+\.\d+\.\d+)\.vsix\b"
     )
     rx_rel_date = re.compile(
-        r"(?:(?:Weavon\s+`?v?0\.\d+\.\d+`?|Version\s+`?v?0\.\d+\.\d+`?)\s*\(released\s+(\d{4}-\d{2}-\d{2})\)"
+        r"(?:(?:Weavon|Version)\s+`?v?(0\.\d+\.\d+)`?\s*\(released\s+(\d{4}-\d{2}-\d{2})\)"
         r"|(?:release\s+date|released\s+on)\s*[:=]?\s*(\d{4}-\d{2}-\d{2}))",
         re.IGNORECASE,
     )
@@ -906,6 +950,37 @@ def _scan_text_patterns(root: Path, repo: dict) -> list[Finding]:
         r"binaries\s+\((\d+\.\d{2}\s*MB\s+to\s+\d+\.\d{2}\s*MB)\)",
         re.IGNORECASE,
     )
+    rx_wall_table_row = re.compile(
+        r"^\|\s*`([^`]+)`\s*\|\s*[^|]+\|\s*([\d,.]+)\s*/\s*([\d.]+)\s*\|\s*([\d,.]+)\s*/\s*([\d.]+)\s*\|\s*([\d,.]+)\s*/\s*([\d.]+)\s*\|\s*([\d.]+)x\s*\|"
+    )
+    rx_v02_speed = re.compile(
+        r"(?:(\d+\.\d+)x\s+to\s+|up\s+to\s+)(\d+\.\d+)x\s+faster\s+than\s+v0\.2(?:\.0)?\b",
+        re.IGNORECASE,
+    )
+    rx_md_drop = re.compile(
+        r"Markdown\s+to\s+HTML\s+(?:drops?\s+from|from)\s+(\d+\.\d{2})\s*ms\s+to\s+(\d+\.\d{2})\s*ms",
+        re.IGNORECASE,
+    )
+    rx_docx_drop = re.compile(
+        r"DOCX\s+to\s+JSON\s+(?:drops?\s+from|from)\s+(\d+\.\d{2})\s*ms\s+to\s+(\d+\.\d{2})\s*ms",
+        re.IGNORECASE,
+    )
+    rx_workload_rss = re.compile(
+        r"(?:json-latex(?:-nohl|-plain)?|md-html(?:-nohl|-plain)?|cm-json|html-json|json-json|json-html(?:-nohl|-plain)?|latex-json|docx-json|JSON\s+to\s+LaTeX|Markdown\s+to\s+HTML|CommonMark\s+to\s+JSON|LaTeX\s+to\s+JSON|DOCX\s+to\s+JSON)"
+        r"[^.\n]{0,40}?(\d+\.\d+)\s*MiB(?:\s+(?:peak\s+)?RSS)?",
+        re.IGNORECASE,
+    )
+    rx_binary_delta_kb = re.compile(
+        r"(?:(\d+(?:\.\d+)?)\s*KB\s+smaller|shrink(?:s|ing)\s+[^.\n]{0,50}?\bby\s+(\d+(?:\.\d+)?)\s*KB)",
+        re.IGNORECASE,
+    )
+    rx_binary_delta_bytes = re.compile(
+        r"\b(\d{1,3},\d{3})\s+bytes\s*(?:\(\d+\.\d+%\)\s*)?smaller\s+than\s+(?:the\s+[\d,]+\s+byte\s+)?v0\.2",
+        re.IGNORECASE,
+    )
+    rx_wasm_mb_mib = re.compile(r"\b(\d+\.\d{2})\s*(MB|MiB)\b")
+    rx_wasm_bytes = re.compile(r"\b(\d,\d{3},\d{3})\s*(?:bytes?\b|B\b)")
+    rx_wasm_ms = re.compile(r"(?:in\s+|median\s+|min\s+|instantiate[^0-9\n]{0,20}|\()(\d+\.\d{1,2})\s*ms\b", re.IGNORECASE)
     rx_release_bin_range_to = re.compile(
         r"release binaries across all (?:seven|7) targets range from\s+(\d+\.\d{2}\s*MB\s+to\s+\d+\.\d{2}\s*MB)",
         re.IGNORECASE,
@@ -973,11 +1048,16 @@ def _scan_text_patterns(root: Path, repo: dict) -> list[Finding]:
                     found = m.group(1) or m.group(2)
                     record("install_urls", rel, line_no, line, found, ver, "Cargo.toml", found == ver, extra_marker)
 
-            # 3. Release date in prose
+            # 3. Release dates in prose (current and historical versions from CHANGELOG.md)
             if "release" in lower:
                 for m in rx_rel_date.finditer(line):
-                    found = m.group(1) or m.group(2)
-                    record("release_date", rel, line_no, line, found, rel_date, "CHANGELOG.md", found == rel_date, extra_marker)
+                    if m.group(1) and m.group(2):
+                        ver_ref, found = m.group(1), m.group(2)
+                        exp_d = repo["releaseDates"].get(ver_ref, rel_date)
+                        record("release_date", rel, line_no, raw_line, found, exp_d, "CHANGELOG.md", found == exp_d, extra_marker)
+                    elif m.group(3):
+                        found = m.group(3)
+                        record("release_date", rel, line_no, raw_line, found, rel_date, "CHANGELOG.md", found == rel_date, extra_marker)
 
             # 4. Pandoc version
             if "Pandoc 3." in line:
@@ -1313,6 +1393,90 @@ def _scan_text_patterns(root: Path, repo: dict) -> list[Finding]:
                         found = " ".join(m.group(1).split())
                         record("binary_size", rel, line_no, line, found, rel_bin_range, D.RESULT_FILES["release_assets"], found == rel_bin_range, extra_marker)
 
+            # 18. Per-workload wall times, RSS memory, v0.2 vs v0.3 speedup, binary delta, WASM sizes & speed
+            if line.startswith("|") and "`" in line and "/" in line:
+                wm = rx_wall_table_row.match(line)
+                if wm:
+                    raw_slug = wm.group(1)
+                    slug = alias_to_slug.get(raw_slug, raw_slug)
+                    if slug in slug_to_wall and rel != "docs/BENCHMARKS.md":
+                        w_ms, p_ms, w_rss, p_rss = slug_to_wall[slug]
+                        v02_ms, v02_rss = D.V020_WALL_BY_SLUG[slug]
+                        got = f"{wm.group(2)} / {wm.group(3)} | {wm.group(4)} / {wm.group(5)} | {wm.group(6)} / {wm.group(7)} ({wm.group(8)}x)"
+                        exp = f"{w_ms:.2f} / {w_rss:.1f} | {v02_ms:.2f} / {v02_rss:.1f} | {p_ms:,.2f} / {p_rss:.1f} ({p_ms / w_ms:.1f}x)"
+                        ok = (
+                            wm.group(2).replace(",", "") == f"{w_ms:.2f}"
+                            and wm.group(3) == f"{w_rss:.1f}"
+                            and wm.group(4).replace(",", "") == f"{v02_ms:.2f}"
+                            and wm.group(5) == f"{v02_rss:.1f}"
+                            and wm.group(6).replace(",", "") == f"{p_ms:.2f}"
+                            and wm.group(7) == f"{p_rss:.1f}"
+                            and wm.group(8) == f"{p_ms / w_ms:.1f}"
+                        )
+                        record("wall_workloads", rel, line_no, raw_line, got, exp, D.RESULT_FILES["wall"], ok, extra_marker)
+
+            if "than v0.2" in lower and "faster" in lower:
+                for m in rx_v02_speed.finditer(line):
+                    lo, hi = m.group(1), m.group(2)
+                    if lo is not None:
+                        ok = (lo == v02_speed_min and hi == v02_speed_max)
+                        record("v02_vs_v03_speed", rel, line_no, raw_line, f"{lo}x to {hi}x", f"{v02_speed_min}x to {v02_speed_max}x", D.RESULT_FILES["wall"], ok, extra_marker)
+                    else:
+                        ok = (hi == v02_speed_max)
+                        record("v02_vs_v03_speed", rel, line_no, raw_line, f"up to {hi}x", f"up to {v02_speed_max}x", D.RESULT_FILES["wall"], ok, extra_marker)
+
+            if "ms" in lower and ("markdown to html" in lower or "docx to json" in lower):
+                for m in rx_md_drop.finditer(line):
+                    got = f"{m.group(1)} ms to {m.group(2)} ms"
+                    exp = f"{md_v02_ms} ms to {md_v03_ms} ms"
+                    record("wall_workloads", rel, line_no, raw_line, got, exp, D.RESULT_FILES["wall"], (m.group(1) == md_v02_ms and m.group(2) == md_v03_ms), extra_marker)
+                for m in rx_docx_drop.finditer(line):
+                    got = f"{m.group(1)} ms to {m.group(2)} ms"
+                    exp = f"{docx_v02_ms} ms to {docx_w:.2f} ms"
+                    record("wall_workloads", rel, line_no, raw_line, got, exp, D.RESULT_FILES["wall"], (m.group(1) == docx_v02_ms and m.group(2) == f"{docx_w:.2f}"), extra_marker)
+
+            if "mib" in lower and ("rss" in lower or "memory" in lower) and not any(k in lower for k in ("carta", "ferrodoc", "2026-12-04", "v0.2.0", "v0.1.0", "tectonic", "typst")):
+                for m in rx_workload_rss.finditer(line):
+                    found = m.group(1)
+                    record("wall_workloads", rel, line_no, raw_line, f"{found} MiB", f"one of {sorted(valid_wall_rss)} MiB", D.RESULT_FILES["wall"], found in valid_wall_rss, extra_marker)
+
+            if ("kb" in lower or "smaller" in lower) and not is_rs and "120.7" not in line and "v0.1.0" not in lower:
+                for m in rx_binary_delta_kb.finditer(line):
+                    found = m.group(1) or m.group(2)
+                    if "2.2" in found or float(found) < 50.0:
+                        continue
+                    is_local_bench = found in (bench_delta_kb_1, bench_delta_kb_0) and ("benchmarked" in lower or "dist" in lower or rel in {"docs/BENCHMARKS.md", "CHANGELOG.md"})
+                    ok = found in (headline_delta_kb_1, headline_delta_kb_0) or is_local_bench
+                    record("binary_delta", rel, line_no, raw_line, f"{found} KB", f"{headline_delta_kb_1} KB ({headline_delta_kb_0} KB)", D.RESULT_FILES["release_assets"], ok, extra_marker)
+                for m in rx_binary_delta_bytes.finditer(line):
+                    tok = m.group(1)
+                    val = parse_number(tok)
+                    is_local_bench = val == bench_delta_b and ("benchmarked" in lower or "dist" in lower or rel in {"docs/BENCHMARKS.md", "CHANGELOG.md", "README.md"})
+                    ok = val == headline_delta_b or is_local_bench
+                    record("binary_delta", rel, line_no, raw_line, f"{tok} bytes", f"{headline_delta_b:,} bytes", D.RESULT_FILES["release_assets"], ok, extra_marker)
+
+            if ("wasm" in lower or "webassembly" in lower) and not is_rs and not is_json:
+                if "mb" in lower or "mib" in lower:
+                    for m in rx_wasm_mb_mib.finditer(line):
+                        val, unit = m.group(1), m.group(2)
+                        if unit == "MB":
+                            if val in (weavon_mb, bench_mb, "9.26", "4.92", "11.52", "16.37", "196.96", "195.35", "1.29", "8.19") or val in other_target_mbs:
+                                continue
+                            record("wasm_sizes", rel, line_no, raw_line, f"{val} MB", f"one of {sorted(valid_wasm_mb)} MB", D.RESULT_FILES["wasm"], val in valid_wasm_mb, extra_marker)
+                        else:
+                            if val in (weavon_mib, bench_mib):
+                                continue
+                            record("wasm_sizes", rel, line_no, raw_line, f"{val} MiB", f"one of {sorted(valid_wasm_mib)} MiB", D.RESULT_FILES["wasm"], val in valid_wasm_mib, extra_marker)
+                if "bytes" in lower or " b" in lower:
+                    for m in rx_wasm_bytes.finditer(line):
+                        val = parse_number(m.group(1))
+                        if val is not None and 1_500_000 <= val <= 6_500_000:
+                            record("wasm_sizes", rel, line_no, raw_line, f"{m.group(1)} bytes", f"one of {sorted(valid_wasm_bytes)} bytes", D.RESULT_FILES["wasm"], val in valid_wasm_bytes, extra_marker)
+                if "ms" in lower and ("markdown" in lower or "commonmark" in lower or "instantiat" in lower):
+                    for m in rx_wasm_ms.finditer(line):
+                        found = m.group(1)
+                        record("wasm_speed", rel, line_no, raw_line, f"{found} ms", f"one of {sorted(valid_wasm_ms)} ms", D.RESULT_FILES["wasm"], found in valid_wasm_ms, extra_marker)
+
     # 9. Generated site JSON data files and feed.xml match authoritative sources
     facts_json_path = root / "site/data/facts.json"
     if facts_json_path.is_file():
@@ -1328,16 +1492,23 @@ def _scan_text_patterns(root: Path, repo: dict) -> list[Finding]:
     feed_xml_path = root / "site/feed.xml"
     if feed_xml_path.is_file():
         feed_lines = feed_xml_path.read_text(encoding="utf-8").splitlines()
+        cur_entry_ver: str | None = None
         seen_entries = 0
         for ln, fline in enumerate(feed_lines, 1):
             if "<entry>" in fline:
                 seen_entries += 1
-            if seen_entries > 1:
-                break
+                cur_entry_ver = None
+            id_m = re.search(r"#release-(\d+\.\d+\.\d+)</id>", fline)
+            if id_m:
+                cur_entry_ver = id_m.group(1)
             dm = re.search(r"<updated>(\d{4}-\d{2}-\d{2})T", fline)
             if dm:
                 got = dm.group(1)
-                findings.append(Finding("release_date", "site/feed.xml", ln, got, rel_date, "CHANGELOG.md", "ok" if got == rel_date else "stale"))
+                if seen_entries == 0:
+                    findings.append(Finding("release_date", "site/feed.xml", ln, got, rel_date, "CHANGELOG.md", "ok" if got == rel_date else "stale"))
+                elif cur_entry_ver and cur_entry_ver in repo["releaseDates"]:
+                    exp_d = repo["releaseDates"][cur_entry_ver]
+                    findings.append(Finding("release_date", "site/feed.xml", ln, got, exp_d, "CHANGELOG.md", "ok" if got == exp_d else "stale"))
 
     latest_json_path = root / "site/data/latest.json"
     if latest_json_path.is_file():
@@ -1388,9 +1559,14 @@ def _canonical_fact_meta(repo: dict) -> dict[str, tuple[str, str, str]]:
         "pandoc_testsuite": (f"{repo['pandocTestSuite']['passing']:,} of {repo['pandocTestSuite']['total']:,}", "spec/pandoc-testsuite.json", ""),
         "server_matrix": (f"{srv['matrixEqual']:,} of {srv['matrixTotal']:,} ({srv['parityGroupsEqual']}/{srv['parityGroups']} groups)", D.RESULT_FILES["server_summary"], mb["server_summary"]),
         "speed_vs_pandoc": (f"{min(speeds):.1f}x to {max(speeds):.1f}x", D.RESULT_FILES["wall"], mb["wall"]),
+        "wall_workloads": (f"{len(wall_rows)} workloads (md-html {wall_rows[7][1]:.2f} ms, json-latex-plain {wall_rows[6][3]:.1f} MiB)", D.RESULT_FILES["wall"], mb["wall"]),
+        "v02_vs_v03_speed": (f"{min(D.V020_WALL_BY_SLUG[s][0] / w for s, (_, w, _, _, _) in zip(repo['wallSlugs'], wall_rows)):.2f}x to {max(D.V020_WALL_BY_SLUG[s][0] / w for s, (_, w, _, _, _) in zip(repo['wallSlugs'], wall_rows)):.2f}x", D.RESULT_FILES["wall"], mb["wall"]),
         "rss_vs_pandoc": (f"{min(rss_ratios):.1f}x to {max(rss_ratios):.1f}x", D.RESULT_FILES["wall"], mb["wall"]),
         "cold_start": (f"{repo['coldStart']['weavonMs']:.2f} ms", D.RESULT_FILES["wall"], mb["wall"]),
         "binary_size": (f"{repo['headlineBinaryBytes']:,} B ({repo['headlineBinaryBytes'] / 1e6:.2f} MB)", D.RESULT_FILES["release_assets"], mb["release_assets"]),
+        "binary_delta": (f"{repo['binaryBytes']['weavon-0.2.0'] - repo['headlineBinaryBytes']:,} B ({(repo['binaryBytes']['weavon-0.2.0'] - repo['headlineBinaryBytes']) / 1000:.1f} KB)", D.RESULT_FILES["release_assets"], mb["release_assets"]),
+        "wasm_sizes": (f"{repo['wasmBundles'][1][2] / 2**20:.2f} MiB gzipped (pdf)", D.RESULT_FILES["wasm"], mb["wasm"]),
+        "wasm_speed": (f"{repo['wasmSpeed']['markdownToHtmlMinMs']:.2f} ms md / {repo['wasmSpeed']['commonmarkToHtmlMinMs']:.2f} ms cm", D.RESULT_FILES["wasm"], mb["wasm"]),
     }
 
 

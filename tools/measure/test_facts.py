@@ -496,6 +496,75 @@ class TestSingleSourceFacts(unittest.TestCase):
                 finally:
                     path.write_text(original, encoding="utf-8")
 
+    def test_item3_changing_only_wall_rows_rebuild_site_fails_readme_and_docs(self) -> None:
+        """Item 3 proof: changing only WALL_ROWS and rebuilding site/ fails on README.md and docs/BENCHMARKS.md."""
+        def mutate_wall(text: str) -> str:
+            doc = json.loads(text)
+            for row in doc["wallRows"]:
+                if row["slug"] == "md-html":
+                    row["weavonMs"] = 19.50
+                if row["slug"] == "json-latex-plain":
+                    row["weavonRssMiB"] = 7.9
+            return json.dumps(doc, indent=2) + "\n"
+
+        self._mutate_file("benchmarks/results/0.3.0-wall-macos-arm64.json", mutate_wall)
+        # Rebuild site JSON data files in tmp_root from the mutated WALL_ROWS, then run check_repo.
+        mutated_repo = D.load_repo_facts(self.tmp_root)
+        with (
+            mock.patch.object(build_site, "ROOT", self.tmp_root),
+            mock.patch.object(build_site, "_ACTIVE_REPO", mutated_repo),
+            mock.patch.object(D, "WALL_ROWS", mutated_repo["wallRows"]),
+            mock.patch.object(D, "WALL_SLUGS", mutated_repo["wallSlugs"]),
+        ):
+            rebuilt_facts = json.dumps(build_site.facts_json(mutated_repo), indent=2) + "\n"
+            rebuilt_latest = json.dumps(build_site.latest_json(mutated_repo), indent=2) + "\n"
+        self._mutate_file("site/data/facts.json", lambda _: rebuilt_facts)
+        self._mutate_file("site/data/latest.json", lambda _: rebuilt_latest)
+
+        _, findings = check_facts.check_repo(self.tmp_root)
+        stale = [f for f in findings if f.status == "stale"]
+        stale_paths = {f.path for f in stale}
+        self.assertIn("README.md", stale_paths, msg=stale)
+        self.assertIn("docs/BENCHMARKS.md", stale_paths, msg=stale)
+        readme_facts = {f.fact for f in stale if f.path == "README.md"}
+        self.assertIn("wall_workloads", readme_facts, msg=stale)
+        self.assertIn("v02_vs_v03_speed", readme_facts, msg=stale)
+
+    def test_item3_benchmark_times_v02_delta_rss_wasm_and_release_dates_fail(self) -> None:
+        """Item 3: planted stale benchmark times, v0.2 speedup, KB delta, RSS, WASM size/speed, and release dates must fail."""
+        cases = [
+            ("md_v03_time", "docs/INTEGRATIONS.md", "Markdown to HTML drops from 62.61 ms to 25.00 ms.", "wall_workloads"),
+            ("md_v02_time", "docs/INTEGRATIONS.md", "Markdown to HTML drops from 60.00 ms to 23.07 ms.", "wall_workloads"),
+            ("v02_speedup", "docs/INTEGRATIONS.md", "Weavon v0.3.0 is up to 2.50x faster than v0.2.", "v02_vs_v03_speed"),
+            ("kb_delta_261", "docs/INTEGRATIONS.md", "The shipped macOS ARM64 binary is 261 KB smaller than v0.2.", "binary_delta"),
+            ("workload_rss", "docs/INTEGRATIONS.md", "json-latex-plain uses 9.9 MiB peak RSS.", "wall_workloads"),
+            ("wasm_size_mib", "docs/INTEGRATIONS.md", "The WebAssembly bundle with PDF is 2.99 MiB gzipped.", "wasm_sizes"),
+            ("wasm_speed_ms", "docs/INTEGRATIONS.md", "The WebAssembly npm package converts 100 KB Markdown in 14.50 ms.", "wasm_speed"),
+            ("old_release_date", "docs/INTEGRATIONS.md", "Weavon v0.2.0 (released 2026-12-01).", "release_date"),
+        ]
+        for label, rel, planted, expected_fact in cases:
+            with self.subTest(case=label):
+                path = self.tmp_root / rel
+                original = path.read_text(encoding="utf-8")
+                try:
+                    path.write_text(original + "\n" + planted + "\n", encoding="utf-8")
+                    _, findings = check_facts.check_repo(self.tmp_root)
+                    stale = [f for f in findings if f.status == "stale" and f.path == rel and f.fact == expected_fact]
+                    self.assertTrue(stale, msg=f"{label}: expected stale {expected_fact}; got {[f for f in findings if f.status == 'stale']}")
+                finally:
+                    path.write_text(original, encoding="utf-8")
+
+        # Historical release date in site/feed.xml (#release-0.2.0) must also match CHANGELOG.md (2026-12-04).
+        feed_path = self.tmp_root / "site/feed.xml"
+        orig_feed = feed_path.read_text(encoding="utf-8")
+        try:
+            feed_path.write_text(orig_feed.replace("<updated>2026-12-04T00:00:00Z</updated>", "<updated>2026-12-01T00:00:00Z</updated>", 1), encoding="utf-8")
+            _, findings = check_facts.check_repo(self.tmp_root)
+            stale = [f for f in findings if f.status == "stale" and f.path == "site/feed.xml" and f.fact == "release_date"]
+            self.assertTrue(stale, msg=stale)
+        finally:
+            feed_path.write_text(orig_feed, encoding="utf-8")
+
     def test_ci_pages_and_gate_wire_site_and_facts_checks(self) -> None:
         """PR 45 defect 4: PR CI, Pages trigger paths, and gate.sh cover generator inputs and outputs."""
         gate = (ROOT / "scripts/gate.sh").read_text(encoding="utf-8")
