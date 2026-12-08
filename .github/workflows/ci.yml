@@ -24,6 +24,13 @@ jobs:
           python-version: "3.12"
       - name: Install the Rust toolchain from rust-toolchain.toml
         run: rustup show
+      - name: Check site generation and single-source repository facts
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          python3 -B tools/site/build_site.py --check
+          python3 -B -m unittest tools/measure/test_facts.py
+          python3 -B -m unittest tools/measure/test_site_seo.py
       - name: Run the merge gate checks
         run: scripts/gate.sh
       - name: Build and test the C ABI with its static library

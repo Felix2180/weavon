@@ -1410,7 +1410,7 @@ fn yaml_toc_lof_lot_match_pandoc_3_14_truthiness_and_var_precedence() {
         ..Pandoc::default()
     };
 
-    // YAML `toc: true` + `-V toc=false` still emits TOC in Pandoc 3.14.
+    // YAML `toc: true` + `-V toc=false` still emits TOC in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
     let mut doc = base_doc();
     doc.meta.insert("toc", MetaValue::MetaBool(true));
     let mut opts = WriterOptions::default();
@@ -1426,7 +1426,7 @@ fn yaml_toc_lof_lot_match_pandoc_3_14_truthiness_and_var_precedence() {
     );
     assert!(xml.contains("Table of Contents"), "{xml}");
 
-    // Quoted `"false"` (both MetaString and MetaInlines) is truthy in Pandoc 3.14.
+    // Quoted `"false"` (both MetaString and MetaInlines) is truthy in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
     for (field, gallery) in [
         ("toc", "Table of Contents"),
         ("lof", "List of Figures"),
@@ -1661,7 +1661,7 @@ fn native_docx_emits_rtl_bidi_table_and_complex_script_styles() {
     assert!(styles.contains(r#"w:eastAsia="Calibri""#), "{styles}");
     assert!(styles.contains(r#"w:cs="Calibri""#), "{styles}");
 
-    // Compat mode must remain unchanged for Pandoc 3.14 parity.
+    // Compat mode must remain unchanged for <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> parity.
     let compat_bytes = super::DocxWriter
         .write(
             &doc,
@@ -1944,7 +1944,7 @@ fn native_round_trip_keeps_code_blocks_inside_blockquotes_and_list_items() {
         .unwrap();
     assert_eq!(round_tripped.blocks, doc.blocks);
 
-    // Compat mode continues to emit Pandoc 3.14's `SourceCode` style.
+    // Compat mode continues to emit <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->'s `SourceCode` style.
     let mut compat_ctx = Context::pure().with_compat(CompatMode::Pandoc3_14);
     let compat_bytes = super::DocxWriter
         .write(&doc, &WriterOptions::default(), &mut compat_ctx)
@@ -1966,7 +1966,7 @@ fn compat_docx_japanese_kana_run_splitting_matches_pandoc() {
     use weavon_ast::{Block, Inline, Meta, Pandoc};
     use weavon_core::CompatMode;
 
-    // Pandoc 3.14 only emits `w:hint="eastAsia"` for CJK Unified Ideographs /
+    // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> only emits `w:hint="eastAsia"` for CJK Unified Ideographs /
     // Fullwidth / Compatibility ranges, not Hiragana, Katakana, or CJK punctuation.
     let doc = Pandoc {
         meta: Meta::default(),

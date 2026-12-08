@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
+# facts:history-start
 """Write the Markdown tables for the Weavon 0.1.0 benchmark results."""
+# facts:history-end
 
 import argparse
 import json

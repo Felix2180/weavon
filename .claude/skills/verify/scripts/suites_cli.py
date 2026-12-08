@@ -132,7 +132,7 @@ def suite_cli(paths: dict[str, Path | None], work_dir: Path, evidence_dir: Path)
 
     rext = run_cmd([str(bin_path), "extract", str(html_out), "--clean"])
     ev_ext = rec.save_text("extract.md", rext.stdout)
-    ok = rext.returncode == 0 and "Verification Sample" in rext.stdout and "99.93%" in rext.stdout
+    ok = rext.returncode == 0 and "Verification Sample" in rext.stdout and "98.50%" in rext.stdout
     rec.check(
         "extract-html",
         ok,
@@ -336,7 +336,7 @@ def suite_docx(paths: dict[str, Path | None], work_dir: Path, evidence_dir: Path
 
     rt = run_cmd([str(bin_path), str(v1_docx), "-t", "markdown"])
     ev_rt = rec.save_text("roundtrip.md", rt.stdout)
-    ok = rt.returncode == 0 and "Overview" in rt.stdout and "99.93%" in rt.stdout and "alice@example.com" in rt.stdout
+    ok = rt.returncode == 0 and "Overview" in rt.stdout and "98.50%" in rt.stdout and "alice@example.com" in rt.stdout
     rec.check(
         "docx-to-markdown-roundtrip",
         ok,
@@ -357,7 +357,7 @@ def suite_docx(paths: dict[str, Path | None], work_dir: Path, evidence_dir: Path
         and "<w:ins" in doc_xml
         and "<w:del" in doc_xml
         and "99.99%" in doc_xml
-        and "99.93%" in doc_xml
+        and "98.50%" in doc_xml
     )
     rec.check(
         "docx-semantic-redline",
@@ -369,11 +369,11 @@ def suite_docx(paths: dict[str, Path | None], work_dir: Path, evidence_dir: Path
 
     rcm = run_cmd([str(bin_path), "diff", str(v1_md), str(v2_md), "-t", "criticmarkup"])
     ev_cm = rec.save_text("diff.criticmarkup.md", rcm.stdout)
-    ok = rcm.returncode == 0 and "{~~99.93%~>99.99%~~}" in rcm.stdout
+    ok = rcm.returncode == 0 and "{~~98.50%~>99.99%~~}" in rcm.stdout
     rec.check(
         "criticmarkup-diff",
         ok,
-        f"exit={rcm.returncode}, has_substitution={'{~~99.93%~>99.99%~~}' in rcm.stdout}",
+        f"exit={rcm.returncode}, has_substitution={'{~~98.50%~>99.99%~~}' in rcm.stdout}",
         command="weavon diff v1.md v2.md -t criticmarkup",
         evidence=[ev_cm],
     )

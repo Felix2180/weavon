@@ -21,7 +21,7 @@ first.
 
 | Document | Purpose |
 | --- | --- |
-| [Architecture](ARCHITECTURE.md) | Conversion pipeline, all 61 workspace crates, shared interfaces, and reader and writer rules |
+| [Architecture](ARCHITECTURE.md) | Conversion pipeline, all <!-- fact:crates -->61<!-- /fact --> workspace crates, shared interfaces, and reader and writer rules |
 | [`ADR.md`](ADR.md) | Architecture decision records through ADR 37 |
 | [`ISSUES.md`](ISSUES.md) | Known divergences from Pandoc, deliberate safety limits, and open findings |
 
@@ -52,7 +52,7 @@ first.
 
 | Path | Content |
 | --- | --- |
-| [`Cargo.toml`](../Cargo.toml) | Workspace manifest for the [61 crates](ARCHITECTURE.md#workspace-crates-61) |
+| [`Cargo.toml`](../Cargo.toml) | Workspace manifest for the [<!-- fact:crates -->61<!-- /fact --> crates](ARCHITECTURE.md#workspace-crates-61) |
 | [`install.sh`](../install.sh), [`install.ps1`](../install.ps1) | One-line installers for macOS and Linux, and for Windows. They download a GitHub Release and check its SHA-256 checksum. |
 | [`init.sh`](../init.sh) | Installs the commit-msg hook, builds the workspace, and runs the tests and the baseline |
 | [`action.yml`](../action.yml) | The GitHub Action that installs `weavon` on a Linux, macOS, or Windows runner and can also put a `pandoc` command on the PATH that runs Weavon |
@@ -66,7 +66,7 @@ first.
 | --- | --- |
 | [`crates/`](../crates/) | Weavon library, format support, command-line program, and test harness. [Architecture](ARCHITECTURE.md) lists each crate by family. |
 | [`conformance/`](../conformance/README.md) | Differential test cases (`cases/`), oracle results (`expected/`), and test input files (`fixtures/`) |
-| [`spec/`](../spec/) | Pandoc 3.14 feature inventory and oracle SHA-256 (`inventory/`), the no-regression list `baseline.json`, `capabilities.json`, `corpus.json`, and the harness settings `normalizations.toml`, `unstable.json`, and `not-applicable.json`. `pandoc-testsuite.json`, `pandoc-testsuite-baseline.json`, and `commonmark-spec.json` are records of runs against Pandoc 3.13. |
+| [`spec/`](../spec/) | <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> feature inventory and oracle SHA-256 (`inventory/`), the no-regression list `baseline.json`, `capabilities.json`, `corpus.json`, and the harness settings `normalizations.toml`, `unstable.json`, and `not-applicable.json`. `pandoc-testsuite.json`, `pandoc-testsuite-baseline.json`, and `commonmark-spec.json` are records of runs against <!-- facts:history-start -->Pandoc 3.13<!-- facts:history-end -->. |
 | [`scripts/`](../scripts/) | `gate.sh`, `fuzz.sh`, `gen_inventory.py`, and the git `hooks/commit-msg` |
 | [`bindings/`](../bindings/) | The Python package (`python/`) and the Node.js package (`node/`) |
 | [`site/`](../site/) | The source and generated pages of [weavon.org](https://weavon.org/). `tools/site/build_site.py` writes the generated files. |
@@ -100,7 +100,7 @@ first.
 | `tools/measure/` | Measurement runner (`measure.py`), full verification gate (`gate.py`), copyleft shingle scanner (`licence_scan.py`), installer tests (`test_installers.py`), `bin/limit-run`, `metrics.toml`, `metrics.d/`, `suites/`, and tests |
 | `tools/casegen/` | Seeded deterministic differential case generator (`ext-matrix`, `json-roundtrip`, `options-cli`) |
 | `tools/pivot/` | 400-tree writer pivot set generator and writer compatibility runner |
-| `tools/readers/` | Reader compatibility suite across all 52 Pandoc input formats |
+| `tools/readers/` | Reader compatibility suite across all <!-- fact:compat_inputs -->52<!-- /fact --> Pandoc input formats |
 | `tools/errors/` | Exit code and conversion log verification suite |
 | `tools/ast/` | JSON and `native` AST round-trip verification suite |
 | `tools/custom-writers/` | Lua custom writer probe suite (10 probes for each of the 400 pivot trees) |
@@ -121,7 +121,7 @@ first.
 
 ### Commands
 
-Pandoc 3.14 is only the test oracle, which means the tests compare the output
+<!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> is only the test oracle, which means the tests compare the output
 of Weavon with the output of Pandoc. Weavon itself never calls Pandoc.
 
 ```sh

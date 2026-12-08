@@ -36,6 +36,8 @@ if ! python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)';
   exit 1
 fi
 
+step "site and repository facts"
+python3 -B tools/site/build_site.py --check
 step "format"
 cargo fmt --all -- --check
 step "lints"

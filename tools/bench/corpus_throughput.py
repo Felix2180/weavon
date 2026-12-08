@@ -94,7 +94,7 @@ def compare_outputs(program, reference):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--program", required=True, help="Weavon executable")
-    parser.add_argument("--oracle", required=True, help="Pandoc 3.13 executable")
+    parser.add_argument("--oracle", required=True, help="Pandoc 3.14 executable")
     parser.add_argument("--manifest", type=Path, default=corpuslib.MANIFEST)
     parser.add_argument("--corpus", type=Path, default=os.environ.get("WEAVON_CORPUS"))
     parser.add_argument("--jobs", type=int, help="parallel jobs, by default the number of performance cores")

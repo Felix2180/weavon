@@ -141,7 +141,7 @@ fn base_name(language: &str) -> Option<&'static str> {
     Some(name)
 }
 
-/// Reports whether Pandoc 3.14 loads this Babel language via `provide=*`
+/// Reports whether <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> loads this Babel language via `provide=*`
 /// (setting `babeloptions` to `provide=*` when it is the main document
 /// language and omitting it from `babel-otherlangs`).
 pub fn babel_needs_provide(babel_name: &str) -> bool {

@@ -2,9 +2,11 @@
 """Build the static Weavon website in `site/` from one source.
 
 Usage:
-    python3 tools/site/build_site.py            write the generated files
-    python3 tools/site/build_site.py --check    exit 1 when a file differs
-    python3 tools/site/build_site.py --png      render site/assets/og-card.png
+    python3 tools/site/build_site.py                  write the generated files
+    python3 tools/site/build_site.py --check          exit 1 when a generated file or repo fact is stale
+    python3 tools/site/build_site.py --check-facts    check repository facts only
+    python3 tools/site/build_site.py --list-facts     list every place that states each fact
+    python3 tools/site/build_site.py --png            render site/assets/og-card.png
 
 The script writes each HTML page, CNAME, data files, crawler files, and SVG
 assets of the site. `styles.css` and the `*.js` files are hand-written. The
@@ -28,6 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import brand  # noqa: E402
+import check_facts  # noqa: E402
 import icons  # noqa: E402
 import site_copy  # noqa: E402
 import site_data as D  # noqa: E402
@@ -129,10 +132,18 @@ def load_json(relative: str) -> dict:
 
 
 def lua_names() -> dict[str, int]:
-    """Counts the name rows of the generated Lua interface table."""
-    text = (ROOT / "crates/weavon-lua/MODULES.md").read_text(encoding="utf-8")
-    states = re.findall(r"^\| `[^`]+` \| (\w+) \|$", text, re.MULTILINE)
-    return {"equal": states.count("equal"), "total": len(states)}
+    """Strictly parses and counts the rows of `crates/weavon-lua/MODULES.md`."""
+    return D.parse_lua_modules(ROOT / "crates/weavon-lua/MODULES.md")
+
+
+_ACTIVE_REPO: dict | None = None
+
+
+def repo_facts() -> dict:
+    """Loads and validates all repository-sourced facts from `ROOT`."""
+    if _ACTIVE_REPO is not None:
+        return _ACTIVE_REPO
+    return D.load_repo_facts(ROOT)
 
 
 def fmt_int(value: int) -> str:
@@ -168,14 +179,24 @@ def competitor_counts() -> dict[str, int]:
     return counts
 
 
-def facts_tokens() -> dict[str, str]:
+def facts_tokens(repo: dict | None = None) -> dict[str, str]:
+    repo = repo or repo_facts()
     weavon_rss = [row[3] for row in D.WALL_ROWS]
     pandoc_rss = [row[4] for row in D.WALL_ROWS]
     rss_ratios = [row[4] / row[3] for row in D.WALL_ROWS]
     vals = speedups()
-    caps = capabilities_summary()
     comp = competitor_counts()
-    corpus = load_json("spec/corpus.json")["totals"]
+    conf = repo["conformance"]
+    srv = repo["server"]
+    lua = repo["lua"]
+    corpus = repo["corpus"]
+    suite = repo["pandocTestSuite"]
+    in_fmt = repo["inputFormats"]
+    out_fmt = repo["outputFormats"]
+    ext = repo["extensions"]
+    opt = repo["options"]
+    rel_bins = [row[3] / 1e6 for row in D.RELEASE_BINARY_SIZES]
+    rel_archs = [row[5] / 1e6 for row in D.RELEASE_BINARY_SIZES]
     return {
         "speed_span": speed_span(),
         "speed_min": f"{min(vals):.1f}",
@@ -184,25 +205,35 @@ def facts_tokens() -> dict[str, str]:
         "rss_max": f"{max(rss_ratios):.1f}",
         "rss_weavon": f"{min(weavon_rss):.1f} MiB to {max(weavon_rss):.1f} MiB",
         "rss_pandoc": f"{min(pandoc_rss):.1f} MiB to {max(pandoc_rss):.1f} MiB",
-        "units_pass": fmt_int(D.CONFORMANCE["passing"]),
-        "units_total": fmt_int(D.CONFORMANCE["total"]),
-        "units_pct": f"{100 * D.CONFORMANCE['passing'] / D.CONFORMANCE['total']:.2f}%",
-        "in_pass": str(caps["inputFormats"]["passing"]),
-        "in_total": str(caps["inputFormats"]["total"]),
-        "out_pass": str(caps["outputFormats"]["passing"]),
-        "out_total": str(caps["outputFormats"]["total"]),
-        "opt_pass": str(caps["options"]["passing"]),
-        "opt_total": str(caps["options"]["total"]),
-        "ext_pass": str(caps["extensions"]["passing"]),
-        "ext_total": str(caps["extensions"]["total"]),
-        "server_equal": fmt_int(D.SERVER["matrixEqual"]),
-        "server_total": fmt_int(D.SERVER["matrixTotal"]),
-        "server_pct": f"{100 * D.SERVER['matrixEqual'] / D.SERVER['matrixTotal']:.2f}%",
-        "server_deliberate": str(D.SERVER["deliberate"]),
-        "lua_equal": fmt_int(D.LUA["equal"]),
-        "lua_total": fmt_int(D.LUA["total"]),
-        "lua_pct": f"{100 * D.LUA['equal'] / D.LUA['total']:.0f}%",
-        "weavon_version": D.WEAVON_VERSION,
+        "units_pass": fmt_int(conf["passing"]),
+        "units_total": fmt_int(conf["total"]),
+        "units_pct": f"{100 * conf['passing'] / conf['total']:.2f}%",
+        "deliberate_units": str(conf["deliberate"]),
+        "in_pass": str(in_fmt["passing"]),
+        "in_total": str(in_fmt["total"]),
+        "native_in": str(in_fmt["nativeTotal"]),
+        "out_pass": str(out_fmt["passing"]),
+        "out_total": str(out_fmt["total"]),
+        "native_out": str(out_fmt["nativeTotal"]),
+        "opt_pass": str(opt["passing"]),
+        "opt_total": str(opt["total"]),
+        "ext_pass": str(ext["passing"]),
+        "ext_total": str(ext["total"]),
+        "server_equal": fmt_int(srv["matrixEqual"]),
+        "server_total": fmt_int(srv["matrixTotal"]),
+        "server_pct": f"{100 * srv['matrixEqual'] / srv['matrixTotal']:.2f}%",
+        "server_deliberate": str(srv["deliberate"]),
+        "server_groups": str(srv["parityGroups"]),
+        "server_groups_equal": str(srv["parityGroupsEqual"]),
+        "server_contracts": str(srv["contractCases"]),
+        "server_contracts_equal": str(srv["contractCasesEqual"]),
+        "server_recorded_for": srv["recordedFor"],
+        "server_oracle": srv["oracle"],
+        "lua_equal": fmt_int(lua["equal"]),
+        "lua_total": fmt_int(lua["total"]),
+        "lua_pct": f"{100 * lua['equal'] / lua['total']:.0f}%",
+        "weavon_version": repo["weavonVersion"],
+        "msrv": repo["msrv"],
         "cases": str(len(D.COMPETITOR_CASES)),
         "weavon_equal": str(comp["weavon_equal"]),
         "carta_equal": str(comp["carta_equal"]),
@@ -210,20 +241,34 @@ def facts_tokens() -> dict[str, str]:
         "carta_faster": str(comp["carta_faster"]),
         "ferrodoc_faster": str(comp["ferrodoc_faster"]),
         "ferrodoc_ran": str(comp["ferrodoc_ran"]),
-        "formats_total": str(caps["inputFormats"]["total"] + caps["outputFormats"]["total"]),
+        "formats_total": str(in_fmt["total"] + out_fmt["total"]),
         "weavon_mb": f"{D.BINARY_BYTES['weavon'] / 1e6:.2f} MB",
         "weavon_mib": f"{D.BINARY_BYTES['weavon'] / 2**20:.2f} MiB",
         "pandoc_mb": f"{D.BINARY_BYTES['pandoc'] / 1e6:.2f} MB",
+        "pandoc_mib": f"{D.BINARY_BYTES['pandoc'] / 2**20:.2f} MiB",
         "size_ratio": f"{D.BINARY_BYTES['pandoc'] / D.BINARY_BYTES['weavon']:.1f}",
-        "pandoc_version": D.PANDOC_VERSION,
+        "pandoc_version": repo["pandocVersion"],
         "cold_weavon": f"{D.COLD_START['weavonMs']:.2f} ms",
         "cold_pandoc": f"{D.COLD_START['pandocMs']:.2f} ms",
-        "crates": str(D.CRATES),
-        "crates_forbid": str(D.CRATES_FORBID_UNSAFE),
-        "byte_identical": fmt_int(D.CONFORMANCE["byteIdentical"]),
-        "corpus_pct": f"{100 * corpus['pass'] / corpus['units']:.0f}%",
-        "corpus_total": fmt_int(corpus["units"]),
-        "highlight_langs": str(D.HIGHLIGHT_LANGUAGES),
+        "crates": str(repo["crates"]),
+        "crates_forbid": str(repo["cratesForbidUnsafe"]),
+        "crates_published": str(repo["cratesPublished"]),
+        "byte_identical": fmt_int(conf["byteIdentical"]),
+        "corpus_pct": f"{100 * corpus['passing'] / corpus['total']:.0f}%",
+        "corpus_pass": fmt_int(corpus["passing"]),
+        "corpus_total": fmt_int(corpus["total"]),
+        "corpus_docs": str(corpus["documents"]),
+        "corpus_formats": str(corpus["formats"]),
+        "suite_pass": fmt_int(suite["passing"]),
+        "suite_total": fmt_int(suite["total"]),
+        "suite_fail": str(suite["failing"]),
+        "highlight_langs": str(repo["highlightLanguages"]),
+        "highlight_kde": str(repo["highlightKdeDefs"]),
+        "highlight_rust": str(repo["highlightRustDefs"]),
+        "highlight_replay": fmt_int(repo["highlightReplayCases"]),
+        "translated_tags": str(repo["translatedLanguageTags"]),
+        "release_bin_range": f"{min(rel_bins):.2f} MB to {max(rel_bins):.2f} MB",
+        "release_archive_range": f"{min(rel_archs):.2f} MB to {max(rel_archs):.2f} MB",
     }
 
 
@@ -234,8 +279,8 @@ def fill(text: str) -> str:
     tokens = facts_tokens()
     blocks = {
         "<!--bars-->": lambda: bars_html(D.WALL_ROWS),
-        "<!--compare-->": lambda: compare_chart("compare-chart"),
-        "<!--compare-short-->": lambda: compare_chart("compare-chart", SHORT_CASES),
+        "<!--compare-->": lambda: f'<!-- facts:history-start -->{compare_chart("compare-chart")}<!-- facts:history-end -->',
+        "<!--compare-short-->": lambda: f'<!-- facts:history-start -->{compare_chart("compare-chart", SHORT_CASES)}<!-- facts:history-end -->',
         "<!--svg-efficiency-->": efficiency_plot_svg,
         "<!--svg-coverage-->": binary_coverage_svg,
         "<!--svg-speedup-->": workload_speedup_svg,
@@ -535,10 +580,10 @@ def binary_coverage_svg() -> str:
         col = "var(--press)" if key == "weavon" else "var(--bar-rival)"
         if key == "weavon":
             marker = f'<circle cx="{px:.1f}" cy="{py:.1f}" r="8" fill="{col}" stroke="var(--paper)" stroke-width="2.5"/>'
-            sub = f"{mb:.2f} MB, 52 readers, 77 writers, {eq} of {total} exact"
+            sub = f"{mb:.2f} MB, {D._REPO['inputFormats']['total']} readers, {D._REPO['outputFormats']['total']} writers, {eq} of {total} exact"
         elif key == "pandoc":
             marker = f'<rect x="{px - 6.5:.1f}" y="{py - 6.5:.1f}" width="13" height="13" rx="3" fill="{col}" stroke="var(--paper)" stroke-width="2"/>'
-            sub = f"{mb:.1f} MB, 52 readers, 77 writers, reference"
+            sub = f"{mb:.1f} MB, {D._REPO['inputFormats']['total']} readers, {D._REPO['outputFormats']['total']} writers, reference"
         else:
             marker = f'<circle cx="{px:.1f}" cy="{py:.1f}" r="6.5" fill="{col}" stroke="var(--paper)" stroke-width="2"/>'
             extra = ", no LaTeX reader" if key == "ferrodoc" else ", +4.85 MB syntax dir"
@@ -604,7 +649,7 @@ def workload_speedup_svg(compact: bool = False) -> str:
         '<figure class="svg-card">'
         '<div class="svg-scroll">'
         f'<svg class="bench-svg" viewBox="0 0 {width} {height}" role="img" aria-labelledby="svg-spd-title svg-spd-desc">'
-        f'<title id="svg-spd-title">Weavon {D.WEAVON_VERSION} speedup over Pandoc {D.PANDOC_VERSION} across 11 workloads</title>'
+        f'<title id="svg-spd-title">Weavon {D.WEAVON_VERSION} speedup over Pandoc {D.PANDOC_VERSION} across {len(D.WALL_ROWS)} workloads</title>'
         f'<desc id="svg-spd-desc">Linear horizontal bar chart showing Weavon {D.WEAVON_VERSION} median wall-time speedup over Pandoc {D.PANDOC_VERSION} from {min(speedups()):.1f}x to {max(speedups()):.1f}x on Apple Silicon ARM64.</desc>'
         f'{"".join(grid)}'
         f'<line x1="{x0:.0f}" y1="{top_pad - 6:.0f}" x2="{x0:.0f}" y2="{y1:.0f}" class="svg-axis"/>'
@@ -813,17 +858,14 @@ def capabilities_summary() -> dict:
     }
 
 
-def latest_json() -> dict:
+def latest_json(repo: dict | None = None) -> dict:
+    repo = repo or repo_facts()
     caps = load_json("spec/capabilities.json")
     corpus = load_json("spec/corpus.json")
-    suite = load_json("spec/pandoc-testsuite.json")
-    units = caps["summary"]["units"]
-    if (units["passing"], units["total"]) != (D.CONFORMANCE["passing"], D.CONFORMANCE["total"]):
-        raise SystemExit("spec/capabilities.json units differ from site_data.CONFORMANCE")
-    if lua_names() != D.LUA:
-        raise SystemExit("crates/weavon-lua/MODULES.md differs from site_data.LUA")
-    if len(load_json("spec/inventory/highlight-languages.json")) != D.HIGHLIGHT_LANGUAGES:
-        raise SystemExit("spec/inventory/highlight-languages.json differs from site_data.HIGHLIGHT_LANGUAGES")
+    suite = repo["pandocTestSuite"]
+    lua = repo["lua"]
+    server = repo["server"]
+    conf = repo["conformance"]
     sections = {
         "inputFormats": entries(caps["input_formats"]),
         "outputFormats": entries(caps["output_formats"]),
@@ -833,11 +875,11 @@ def latest_json() -> dict:
     return {
         "$schema": "./dashboard.schema.json",
         "schema": 1,
-        "weavonVersion": D.WEAVON_VERSION,
-        "pandocVersion": D.PANDOC_VERSION,
+        "weavonVersion": repo["weavonVersion"],
+        "pandocVersion": repo["pandocVersion"],
         "siteCommit": D.SITE_COMMIT,
-        "measuredRelease": D.MEASURED_RELEASE,
-        "measuredDate": D.MEASURED_DATE,
+        "measuredRelease": f"v{repo['weavonVersion']}",
+        "measuredDate": repo["releaseDate"],
         "generatedDate": D.SITE_DATE,
         "sources": [
             "spec/capabilities.json",
@@ -849,25 +891,25 @@ def latest_json() -> dict:
             "spec/inventory/highlight-languages.json",
         ],
         "summary": {
-            "conformance": D.CONFORMANCE,
+            "conformance": conf,
             **{key: count(rows) for key, rows in sections.items()},
             "pandocTestSuite": {
-                "passing": suite["totals"]["pass"],
-                "failing": suite["totals"]["fail"],
-                "total": suite["totals"]["run"],
-                "recordedFor": "v0.2.0",
-                "oracle": "Pandoc 3.13",
-                "note": "The 3 failures are the shell completion tests, because the Pandoc scripts are GPL text.",
+                "passing": suite["passing"],
+                "failing": suite["failing"],
+                "total": suite["total"],
+                "recordedFor": suite["recordedFor"],
+                "oracle": suite["oracle"],
+                "note": f"The {suite['failing']} failures are the shell completion tests, because the Pandoc scripts are GPL text.",
             },
             "corpus": {
-                "passing": corpus["totals"]["pass"],
-                "total": corpus["totals"]["units"],
-                "documents": corpus["totals"]["units"] // len(corpus["by_target"]),
+                "passing": repo["corpus"]["passing"],
+                "total": repo["corpus"]["total"],
+                "documents": repo["corpus"]["documents"],
                 "formats": sorted(corpus["by_target"]),
             },
-            "server": D.SERVER,
-            "lua": D.LUA,
-            "highlightLanguages": D.HIGHLIGHT_LANGUAGES,
+            "server": server,
+            "lua": lua,
+            "highlightLanguages": repo["highlightLanguages"],
         },
         **sections,
     }
@@ -1019,16 +1061,21 @@ def benchmarks_json() -> dict:
     }
 
 
-def facts_json() -> dict:
-    t = facts_tokens()
+def facts_json(repo: dict | None = None) -> dict:
+    repo = repo or repo_facts()
+    t = facts_tokens(repo)
+    ver = repo["weavonVersion"]
+    pandoc_ver = repo["pandocVersion"]
+    srv = repo["server"]
+    suite = repo["pandocTestSuite"]
     return {
         "name": "Weavon",
-        "description": f"An independent document converter in Rust compatible with Pandoc {D.PANDOC_VERSION}.",
+        "description": f"An independent document converter in Rust compatible with Pandoc {pandoc_ver}.",
         "url": ORIGIN,
         "repository": REPO,
-        "version": D.WEAVON_VERSION,
-        "release": f"{RELEASES}/tag/v{D.WEAVON_VERSION}",
-        "compatibleWith": f"Pandoc {D.PANDOC_VERSION}",
+        "version": ver,
+        "release": f"{RELEASES}/tag/v{ver}",
+        "compatibleWith": f"Pandoc {pandoc_ver}",
         "language": "Rust",
         "license": "MIT OR Apache-2.0",
         "affiliation": "Independent project. Not affiliated with or endorsed by John MacFarlane or the Pandoc project.",
@@ -1036,26 +1083,61 @@ def facts_json() -> dict:
         "updated": D.SITE_DATE,
         "ideas": D.IDEAS_URL,
         "issues": D.ISSUES_URL,
+        "values": {
+            "weavonVersion": {"value": ver, "source": "Cargo.toml"},
+            "releaseDate": {"value": repo["releaseDate"], "source": "CHANGELOG.md"},
+            "pandocVersion": {"value": pandoc_ver, "source": "spec/inventory/oracle.json"},
+            "msrv": {"value": repo["msrv"], "source": "Cargo.toml"},
+            "rustToolchain": {"value": repo["rustToolchain"], "source": "rust-toolchain.toml"},
+            "crates": {"value": repo["crates"], "source": "Cargo.toml"},
+            "cratesPublished": {"value": repo["cratesPublished"], "source": "Cargo.toml"},
+            "cratesForbidUnsafe": {"value": repo["cratesForbidUnsafe"], "source": "Cargo.toml"},
+            "releaseTargets": {"value": repo["releaseTargetCount"], "source": ".github/workflows/release.yml"},
+            "conformancePassing": {"value": repo["conformance"]["passing"], "source": "spec/capabilities.json"},
+            "conformanceTotal": {"value": repo["conformance"]["total"], "source": "spec/capabilities.json"},
+            "conformanceDeliberate": {"value": repo["conformance"]["deliberate"], "source": "spec/capabilities.json"},
+            "inputFormats": {"value": repo["inputFormats"]["total"], "source": "spec/inventory/input-formats.json"},
+            "outputFormats": {"value": repo["outputFormats"]["total"], "source": "spec/inventory/output-formats.json"},
+            "nativeInputFormats": {"value": repo["inputFormats"]["nativeTotal"], "source": "crates/weavon/src/formats.rs"},
+            "nativeOutputFormats": {"value": repo["outputFormats"]["nativeTotal"], "source": "crates/weavon/src/formats.rs"},
+            "extensions": {"value": repo["extensions"]["total"], "source": "spec/inventory/extensions.json"},
+            "options": {"value": repo["options"]["total"], "source": "spec/inventory/options.json"},
+            "highlightLanguages": {"value": repo["highlightLanguages"], "source": "spec/inventory/highlight-languages.json"},
+            "translatedLanguageTags": {"value": repo["translatedLanguageTags"], "source": "crates/weavon-data/data/terms.tsv"},
+            "luaEqual": {"value": repo["lua"]["equal"], "source": "crates/weavon-lua/MODULES.md"},
+            "luaTotal": {"value": repo["lua"]["total"], "source": "crates/weavon-lua/MODULES.md"},
+            "corpusPassing": {"value": repo["corpus"]["passing"], "source": "spec/corpus.json"},
+            "corpusTotal": {"value": repo["corpus"]["total"], "source": "spec/corpus.json"},
+            "pandocTestSuitePassing": {"value": suite["passing"], "source": "spec/pandoc-testsuite.json"},
+            "pandocTestSuiteTotal": {"value": suite["total"], "source": "spec/pandoc-testsuite.json"},
+            "serverMatrixEqual": {"value": srv["matrixEqual"], "source": D.RESULT_FILES["server_summary"]},
+            "serverMatrixTotal": {"value": srv["matrixTotal"], "source": D.RESULT_FILES["server_summary"]},
+            "serverParityGroups": {"value": srv["parityGroups"], "source": D.RESULT_FILES["server_summary"]},
+            "serverContractCases": {"value": srv["contractCases"], "source": D.RESULT_FILES["server_summary"]},
+            "binaryBytes": {"value": repo["headlineBinaryBytes"], "source": D.RESULT_FILES["release_assets"]},
+            "speedupRange": {"value": f"{t['speed_min']}x to {t['speed_max']}x", "source": D.RESULT_FILES["wall"]},
+            "rssReductionRange": {"value": f"{t['rss_min']}x to {t['rss_max']}x", "source": D.RESULT_FILES["wall"]},
+        },
         "facts": [
-            {"claim": f"{t['units_pass']} of {t['units_total']} conformance units give the same output, warnings, and exit code as Pandoc {D.PANDOC_VERSION} ({t['units_pct']}), and {t['byte_identical']} of them are byte-identical.", "source": "spec/baseline.json"},
-            {"claim": "46 conformance units differ on purpose, and 0 units regress. Each deliberate unit has a GPL data part or an oracle crash.", "source": "README.md"},
+            {"claim": f"{t['units_pass']} of {t['units_total']} conformance units give the same output, warnings, and exit code as Pandoc {pandoc_ver} ({t['units_pct']}), and {t['byte_identical']} of them are byte-identical.", "source": "spec/baseline.json"},
+            {"claim": f"{t['deliberate_units']} conformance units differ on purpose, and {repo['conformance']['regressions']} units regress. Each deliberate unit has a GPL data part or an oracle crash.", "source": "README.md"},
             {"claim": f"{t['in_pass']} of {t['in_total']} input formats and {t['out_pass']} of {t['out_total']} output formats pass. No format fails.", "source": "spec/capabilities.json"},
             {"claim": f"{t['ext_pass']} of {t['ext_total']} extensions and {t['opt_pass']} of {t['opt_total']} options pass.", "source": "spec/capabilities.json"},
-            {"claim": "2,228 of 2,231 tests of the Pandoc 3.13 test suite pass, as recorded for v0.2.0. The 3 failures are the GPL shell completion scripts.", "source": "spec/pandoc-testsuite.json"},
-            {"claim": "690 of 690 real-document conversions (230 documents, 3 output formats) are equal.", "source": "spec/corpus.json"},
-            {"claim": "25 of 25 server parity groups are equal over HTTP and CGI. The full server matrix has 67,813 of 67,828 equal units, and the 15 other units are deliberate, as recorded for v0.2.0 against Pandoc 3.13.", "source": "docs/SERVER.md"},
-            {"claim": "468 of 468 Pandoc Lua API names match.", "source": "crates/weavon-lua/MODULES.md"},
-            {"claim": f"On quiet Apple M1 medians across 11 workloads (1 MB inputs, 106 KB DOCX) on {D.WALL_METHOD['date']}, Weavon {D.WEAVON_VERSION} is {t['speed_span']} faster than Pandoc {D.PANDOC_VERSION}, uses {t['rss_min']} to {t['rss_max']} times lower peak RSS, and writes byte-identical output in all 11 cases.", "source": "docs/BENCHMARKS.md"},
-            {"claim": f"The stripped macOS ARM64 dist binary of Weavon {D.WEAVON_VERSION} is {D.BINARY_BYTES['weavon']:,} bytes ({t['weavon_mb']}, {t['weavon_mib']}), {D.BINARY_BYTES['weavon-0.2.0'] - D.BINARY_BYTES['weavon']:,} bytes ({100 * (D.BINARY_BYTES['weavon-0.2.0'] - D.BINARY_BYTES['weavon']) / D.BINARY_BYTES['weavon-0.2.0']:.1f}%) smaller than v0.2.0, {t['size_ratio']} times smaller than Pandoc {D.PANDOC_VERSION} ({t['pandoc_mb']}), and links only /usr/lib/libSystem.B.dylib on macOS.", "source": "docs/BENCHMARKS.md"},
-            {"claim": f"On cold start (--version), Weavon {D.WEAVON_VERSION} takes {t['cold_weavon']} and {D.COLD_START['weavonRssMiB']:g} MiB RSS, and Pandoc {D.PANDOC_VERSION} takes {t['cold_pandoc']} and {D.COLD_START['pandocRssMiB']:g} MiB.", "source": "docs/BENCHMARKS.md"},
+            {"claim": f"{t['suite_pass']} of {t['suite_total']} tests of the {suite['oracle']} test suite pass, as recorded for {suite['recordedFor']}. The {t['suite_fail']} failures are the GPL shell completion scripts.", "source": "spec/pandoc-testsuite.json"},
+            {"claim": f"{t['corpus_pass']} of {t['corpus_total']} real-document conversions ({t['corpus_docs']} documents, {t['corpus_formats']} output formats) are equal.", "source": "spec/corpus.json"},
+            {"claim": f"{t['server_groups_equal']} of {t['server_groups']} server parity groups are equal over HTTP and CGI. The full server matrix has {t['server_equal']} of {t['server_total']} equal units, and the {t['server_deliberate']} other units are deliberate, as recorded for {srv['recordedFor']} against {srv['oracle']}.", "source": "docs/SERVER.md"},
+            {"claim": f"{t['lua_equal']} of {t['lua_total']} Pandoc Lua API names match.", "source": "crates/weavon-lua/MODULES.md"},
+            {"claim": f"On quiet Apple M1 medians across {len(D.WALL_ROWS)} workloads (1 MB inputs, 106 KB DOCX) on {D.WALL_METHOD['date']}, Weavon {ver} is {t['speed_span']} faster than Pandoc {pandoc_ver}, uses {t['rss_min']} to {t['rss_max']} times lower peak RSS, and writes byte-identical output in all {len(D.WALL_ROWS)} cases.", "source": "docs/BENCHMARKS.md"},
+            {"claim": f"The stripped macOS ARM64 dist binary of Weavon {ver} is {D.BINARY_BYTES['weavon']:,} bytes ({t['weavon_mb']}, {t['weavon_mib']}), {D.BINARY_BYTES['weavon-0.2.0'] - D.BINARY_BYTES['weavon']:,} bytes ({100 * (D.BINARY_BYTES['weavon-0.2.0'] - D.BINARY_BYTES['weavon']) / D.BINARY_BYTES['weavon-0.2.0']:.1f}%) smaller than v0.2.0, {t['size_ratio']} times smaller than Pandoc {pandoc_ver} ({t['pandoc_mb']}), and links only /usr/lib/libSystem.B.dylib on macOS.", "source": "docs/BENCHMARKS.md"},
+            {"claim": f"On cold start (--version), Weavon {ver} takes {t['cold_weavon']} and {D.COLD_START['weavonRssMiB']:g} MiB RSS, and Pandoc {pandoc_ver} takes {t['cold_pandoc']} and {D.COLD_START['pandocRssMiB']:g} MiB.", "source": "docs/BENCHMARKS.md"},
             {"claim": "In the 2026-12-04 run with Carta 0.0.16 and Pandoc 3.13, Weavon 0.2.0 is faster than Carta on 9 of 11 workloads, uses lower peak RSS on all 11 of 11, and matches Pandoc 3.13 byte for byte in all 11 cases. Default Carta matches 4 cases and is 1.2 to 3.0 ms faster on highlighted json-html and json-latex.", "source": "docs/BENCHMARKS.md"},
-            {"claim": f"{t['crates_forbid']} of {t['crates']} workspace crates enforce #![forbid(unsafe_code)], and only weavon-c, weavon-lua, and weavon-wasm hold audited unsafe code at a boundary. {D.CRATES_PUBLISHED} crates are published on crates.io.", "source": "README.md"},
-            {"claim": f"Weavon {D.WEAVON_VERSION} targets Pandoc {D.PANDOC_VERSION} in compat mode and keeps --compat=pandoc-3.13 as an alias. It adds CSS Paged Media and built-in PDF/A-2u and PDF/UA-1 structural compliance checks in the embedded PDF engine, live Word fields, Notion (-f notion), Confluence (-f confluence), and Google Docs (-f html) import, x_charts, weavon merge, weavon audit, cancellation in the bindings, crates.io packages, and static Linux musl binaries.", "source": "CHANGELOG.md"},
+            {"claim": f"{t['crates_forbid']} of {t['crates']} workspace crates enforce #![forbid(unsafe_code)], and only weavon-c, weavon-lua, and weavon-wasm hold audited unsafe code at a boundary. {t['crates_published']} crates are published on crates.io.", "source": "README.md"},
+            {"claim": f"Weavon {ver} targets Pandoc {pandoc_ver} in compat mode and keeps --compat=pandoc-3.13 as an alias. It adds CSS Paged Media and built-in PDF/A-2u and PDF/UA-1 structural compliance checks in the embedded PDF engine, live Word fields, Notion (-f notion), Confluence (-f confluence), and Google Docs (-f html) import, x_charts, weavon merge, weavon audit, cancellation in the bindings, crates.io packages, and static Linux musl binaries.", "source": "CHANGELOG.md"},
         ],
         "pages": [canonical(page) for page in PAGES],
         "data": {
             "compatibility": f"{ORIGIN}data/latest.json",
-            "benchmarks": f"{ORIGIN}data/benchmarks-{D.WEAVON_VERSION}.json",
+            "benchmarks": f"{ORIGIN}data/benchmarks-{ver}.json",
             "llms": f"{ORIGIN}llms.txt",
             "llmsFull": f"{ORIGIN}llms-full.txt",
             "sitemap": f"{ORIGIN}sitemap.xml",
@@ -1525,16 +1607,20 @@ def website() -> dict:
     }
 
 
-def software() -> dict:
+def software(repo: dict | None = None) -> dict:
+    repo = repo or repo_facts()
+    in_fmt = repo["inputFormats"]
+    out_fmt = repo["outputFormats"]
+    lua = repo["lua"]
     return {
         "@type": "SoftwareApplication",
         "@id": SOFTWARE_ID,
         "name": "Weavon",
         "url": ORIGIN,
-        "description": f"An independent document converter in Rust compatible with Pandoc {D.PANDOC_VERSION}. It reads 56 formats and writes 83 formats in native mode (52 and 77 in compat mode), and adds embedded PDF, MCP, LSP, and WASM filters.",
+        "description": f"An independent document converter in Rust compatible with Pandoc {repo['pandocVersion']}. It reads {in_fmt['nativeTotal']} formats and writes {out_fmt['nativeTotal']} formats in native mode ({in_fmt['total']} and {out_fmt['total']} in compat mode), and adds embedded PDF, MCP, LSP, and WASM filters.",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "macOS, Linux, Windows",
-        "softwareVersion": D.WEAVON_VERSION,
+        "softwareVersion": repo["weavonVersion"],
         "programmingLanguage": "Rust",
         "license": LICENSES,
         "downloadUrl": RELEASES,
@@ -1544,10 +1630,10 @@ def software() -> dict:
         "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
         "publisher": {"@id": ORG_ID},
         "featureList": [
-            f"Pandoc {D.PANDOC_VERSION} compatible command line (compat mode, with --compat=pandoc-3.13 as an alias)",
-            f"56 input formats and 83 output formats in native mode (52 and 77 in Pandoc {D.PANDOC_VERSION} compat mode)",
-            "194 built-in syntax highlighting languages",
-            "Lua 5.4 filters (468 of 468 APIs) and pure-Rust sandboxed WebAssembly filters",
+            f"Pandoc {repo['pandocVersion']} compatible command line (compat mode, with --compat=pandoc-3.13 as an alias)",
+            f"{in_fmt['nativeTotal']} input formats and {out_fmt['nativeTotal']} output formats in native mode ({in_fmt['total']} and {out_fmt['total']} in Pandoc {repo['pandocVersion']} compat mode)",
+            f"{repo['highlightLanguages']} built-in syntax highlighting languages",
+            f"Lua 5.4 filters ({lua['equal']} of {lua['total']} APIs) and pure-Rust sandboxed WebAssembly filters",
             "Embedded PDF 1.7, PDF/A-2u, and PDF/UA-1 engine with bundled Croscore fonts, presets, CSS Paged Media, and built-in structural compliance checks",
             "Lossless DOCX and PPTX round-trip and semantic tracked-changes diff",
             "Native MCP server (weavon mcp), LSP server (weavon lsp), and hot-reload preview",
@@ -1894,6 +1980,16 @@ def benchmarks_body(data: dict) -> str:
         [(r["name"], r["v020Ms"], r["v030Ms"], f'{r["speedupVsPandoc"]:.1f}× vs Pandoc') for r in data["v02VsV03"]["rows"]],
         compact=True,
     )
+    v02_speedups = [r["speedupVsV020"] for r in data["v02VsV03"]["rows"]]
+    v02_speed_span = f"{min(v02_speedups):.2f}x to {max(v02_speedups):.2f}x"
+    bench_cmd = (
+        'python3 tools/bench/make_inputs.py --oracle "$WEAVON_ORACLE_PANDOC" --out-dir BENCH/inputs\n'
+        "cp benchmarks/launch.toml BENCH/launch.toml\n"
+        "cargo build --profile dist -p weavon-cli\n"
+        "env -u GHCRTS python3 tools/bench/run.py --program target/dist/weavon \\\n"
+        '  --compare "$WEAVON_ORACLE_PANDOC" --expect-equal --runs 15 --max-runs 30 \\\n'
+        f"  --benchmarks BENCH/launch.toml --out benchmarks/results/{D.WEAVON_VERSION}-macos-arm64.json"
+    )
     return f"""<section id="wall-time" aria-labelledby="wall-time-title">
 <h2 id="wall-time-title">Wall time on 1 MB text and 106 KB DOCX</h2>
 <!--svg-speedup-->
@@ -1904,14 +2000,14 @@ def benchmarks_body(data: dict) -> str:
 </details>
 </section>
 <section id="v02-vs-v03" aria-labelledby="v02-vs-v03-title">
-<h2 id="v02-vs-v03-title">What changed from v0.2.0 to v0.3.0</h2>
-<p class="prose">Version 0.3.0 adds Pandoc 3.14 parity, CSS Paged Media PDF with colored code highlighting, mail merge, 1.22 filters, WASM warning logs, and Rust 1.88. It runs 1.10x to 2.71x faster than v0.2.0 in a {weavon_size["bytes"] / 1e6:.2f} MB binary.</p>
+<h2 id="v02-vs-v03-title">What changed from v0.2.0 to v{D.WEAVON_VERSION}</h2>
+<p class="prose">Version {D.WEAVON_VERSION} adds Pandoc {D.PANDOC_VERSION} parity, CSS Paged Media PDF with colored code highlighting, mail merge, 1.22 filters, WASM warning logs, and Rust {D.MSRV}. It runs {v02_speed_span} faster than v0.2.0 in a {weavon_size["bytes"] / 1e6:.2f} MB binary.</p>
 {v02_v03_delta}
 <details class="fold"><summary>Feature, fix, and platform changes</summary>
-{table("bench-v02-v03-changes", "Side-by-side feature, parity, fix, and platform changes between Weavon v0.2.0 and v0.3.0.", [("Area", False), ("Weavon 0.2.0", False), ("Weavon 0.3.0", False)], v02_v03_change_rows)}
+{table("bench-v02-v03-changes", f"Side-by-side feature, parity, fix, and platform changes between Weavon v0.2.0 and v{D.WEAVON_VERSION}.", [("Area", False), ("Weavon 0.2.0", False), (f"Weavon {D.WEAVON_VERSION}", False)], v02_v03_change_rows)}
 </details>
 <details class="fold"><summary>Every workload, with Pandoc {D.PANDOC_VERSION}</summary>
-{table("bench-v02-v03", "Weavon v0.2.0 against Weavon v0.3.0 and Pandoc 3.14 median wall times across 11 workloads.", [("Conversion", False), ("Weavon 0.2.0", True), ("Weavon 0.3.0", True), ("v0.3 vs v0.2", True), ("Pandoc 3.14", True), ("v0.3 vs Pandoc", True)], v02_v03_rows)}
+{table("bench-v02-v03", f"Weavon v0.2.0 against Weavon v{D.WEAVON_VERSION} and Pandoc {D.PANDOC_VERSION} median wall times across {len(D.WALL_ROWS)} workloads.", [("Conversion", False), ("Weavon 0.2.0", True), (f"Weavon {D.WEAVON_VERSION}", True), ("v0.3 vs v0.2", True), (f"Pandoc {D.PANDOC_VERSION}", True), ("v0.3 vs Pandoc", True)], v02_v03_rows)}
 </details>
 </section>
 <section id="compare" aria-labelledby="compare-title">
@@ -1926,7 +2022,7 @@ def benchmarks_body(data: dict) -> str:
 </section>
 <section id="corpus" aria-labelledby="corpus-title">
 <h2 id="corpus-title">Real-document corpus</h2>
-{table("bench-corpus", "The real-document corpus of 230 documents and 3 output formats, with 690 conversions in each pass.", [("Mode", False), ("Jobs", True), ("Program", False), ("CPU seconds", True), ("Elapsed wall seconds", True), ("Documents per second", True), ("Max peak MiB", True), ("Equal outputs", True)], corpus_rows)}
+{table("bench-corpus", f"The real-document corpus of {D.CORPUS['documents']} documents and {D.CORPUS['formats']} output formats, with {D.CORPUS['total']} conversions in each pass.", [("Mode", False), ("Jobs", True), ("Program", False), ("CPU seconds", True), ("Elapsed wall seconds", True), ("Documents per second", True), ("Max peak MiB", True), ("Equal outputs", True)], corpus_rows)}
 <details class="fold"><summary>How the corpus counts errors</summary>
 <p class="prose small muted">{escape(rel["corpusNote"])}</p>
 </details>
@@ -1943,11 +2039,11 @@ def benchmarks_body(data: dict) -> str:
 <div class="svg-charts is-wide">
 <!--svg-coverage-->
 </div>
-<p class="prose small muted">The published v{release_version} release binaries across all seven targets range from {min(release_mb):.2f} MB to {max(release_mb):.2f} MB, with compressed downloads from {min(archive_mb):.2f} MB to {max(archive_mb):.2f} MB.</p>
+<p class="prose small muted">The published v{release_version} release binaries across all {D.RELEASE_TARGETS} targets range from {min(release_mb):.2f} MB to {max(release_mb):.2f} MB, with compressed downloads from {min(archive_mb):.2f} MB to {max(archive_mb):.2f} MB.</p>
 <details class="fold"><summary>Exact sizes</summary>
 {table("bench-size", "Size of the stripped ARM64 program.", [("Build", False), ("Bytes", True), ("MiB", True)], size_rows)}
-<p class="prose">The benchmarked stripped macOS ARM64 v{D.WEAVON_VERSION} binary is {fmt_int(weavon_size["bytes"])} bytes ({weavon_size["bytes"] / 1e6:.2f} MB, {weavon_size["mib"]:.2f} MiB). It is {fmt_int(v02_delta)} bytes smaller than v0.2.0 and links only <code>/usr/lib/libSystem.B.dylib</code> on macOS.</p>
-{table("bench-platforms", f"Published v{release_version} release binary and archive sizes across all seven supported targets.", [("Platform", False), ("Target", False), ("Stripped binary", True), ("Archive download", True)], platform_rows)}
+<p class="prose">The published macOS ARM64 v{D.WEAVON_VERSION} release binary is {fmt_int(weavon_size["bytes"])} bytes ({weavon_size["bytes"] / 1e6:.2f} MB, {weavon_size["mib"]:.2f} MiB). It is {fmt_int(v02_delta)} bytes smaller than v0.2.0 and links only <code>/usr/lib/libSystem.B.dylib</code> on macOS.</p>
+{table("bench-platforms", f"Published v{release_version} release binary and archive sizes across all {D.RELEASE_TARGETS} supported targets.", [("Platform", False), ("Target", False), ("Stripped binary", True), ("Archive download", True)], platform_rows)}
 {table("bench-wasm", f"Weavon {D.WEAVON_VERSION} WebAssembly bundles (core Markdown and HTML, plus PDF).", [("Bundle", False), ("Raw bytes", True), ("gzip -9 bytes", True)], wasm_rows)}
 <p class="prose">With the pdf feature, the v{D.WEAVON_VERSION} WebAssembly bundle is {wasm_pdf["gzipBytes"] / 2**20:.2f} MiB gzipped. In {escape(D.WASM_SPEED["runtime"])}, the shipped {escape(D.WASM_SPEED["release"])} npm package converted 100 KB Markdown to HTML in {D.WASM_SPEED["markdownToHtmlMinMs"]:.2f} ms ({D.WASM_SPEED["commonmarkToHtmlMinMs"]:.2f} ms for CommonMark).</p>
 </details>
@@ -1980,12 +2076,7 @@ def benchmarks_body(data: dict) -> str:
 </section>
 <section id="method" aria-labelledby="method-title">
 <h2 id="method-title">Run the benchmarks yourself</h2>
-{code_block(f'''python3 tools/bench/make_inputs.py --oracle "$WEAVON_ORACLE_PANDOC" --out-dir BENCH/inputs
-cp benchmarks/launch.toml BENCH/launch.toml
-cargo build --profile dist -p weavon-cli
-env -u GHCRTS python3 tools/bench/run.py --program target/dist/weavon \\
-  --compare "$WEAVON_ORACLE_PANDOC" --expect-equal --runs 15 --max-runs 30 \\
-  --benchmarks BENCH/launch.toml --out benchmarks/results/{D.WEAVON_VERSION}-macos-arm64.json''', "Benchmark commands")}
+{code_block(bench_cmd, "Benchmark commands")}
 <p class="prose small muted">Reproduce the PDF engine comparison with <code>python3 tools/bench/pdf_engines.py --runs 11 --warmup 2</code>.</p>
 <noscript><p class="noscript-note">Every chart and table on this page is static HTML. JavaScript adds the metric tabs and the theme switch.</p></noscript>
 </section>"""
@@ -2407,6 +2498,7 @@ def sitemap_xml() -> str:
     return f'<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n{urls}</urlset>\n'
 
 
+# facts:history-start
 # Earlier feed entries. Their text stays as it was on the day of publication.
 FEED_HISTORY = f"""  <entry>
     <title>Weavon 0.2.0</title>
@@ -2425,6 +2517,7 @@ FEED_HISTORY = f"""  <entry>
     <summary>{escape("Weavon now lives at weavon.org with an embedded browser WebAssembly workbench, light and dark themes, 11-workload v0.2.0 benchmarks, and eight new comparison and protocol guides.")}</summary>
   </entry>
 """
+# facts:history-end
 
 
 def feed_xml() -> str:
@@ -2501,7 +2594,17 @@ def hosted_installer(name: str) -> bytes:
 
 
 def outputs() -> dict[str, str | bytes]:
-    latest = latest_json()
+    global _ACTIVE_REPO
+    repo = D.load_repo_facts(ROOT)
+    _ACTIVE_REPO = repo
+    try:
+        return _render_outputs(repo)
+    finally:
+        _ACTIVE_REPO = None
+
+
+def _render_outputs(repo: dict) -> dict[str, str | bytes]:
+    latest = latest_json(repo)
     bench = benchmarks_json()
     files: dict[str, str | bytes] = {
         "CNAME": "weavon.org\n",
@@ -2524,8 +2627,8 @@ def outputs() -> dict[str, str | bytes]:
     files.update(
         {
             "data/latest.json": dump(latest),
-            f"data/benchmarks-{D.WEAVON_VERSION}.json": dump(bench),
-            "data/facts.json": dump(facts_json()),
+            f"data/benchmarks-{repo['weavonVersion']}.json": dump(bench),
+            "data/facts.json": dump(facts_json(repo)),
             "data/dashboard.schema.json": dump(dashboard_schema()),
             "llms.txt": fill(site_copy.LLMS_TXT),
             "llms-full.txt": fill(site_copy.llms_full(latest, bench)),
@@ -2590,9 +2693,26 @@ def render_pngs() -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--check", action="store_true", help="exit 1 when a generated file differs from site/")
+    parser.add_argument("--check", action="store_true", help="exit 1 when a generated file differs or a repo fact is stale")
+    parser.add_argument("--check-facts", action="store_true", help="check all tracked repository files against authoritative fact sources")
+    parser.add_argument("--update-facts", action="store_true", help="rewrite all bound fact spans in tracked files from their sources")
+    parser.add_argument("--require-recorded", action="store_true", help="fail when any result file still has measured_by='unrecorded run, replace' (for release gate)")
+    parser.add_argument("--list-facts", action="store_true", help="list every place that states each fact")
+    parser.add_argument("--fact", help="filter --list-facts output to one fact name")
+    parser.add_argument("--root", type=Path, default=ROOT, help="repository root for --check-facts or --list-facts")
     parser.add_argument("--png", action="store_true", help="render site/assets/og-card.png with headless Chrome")
     args = parser.parse_args()
+    if args.update_facts:
+        return check_facts.main(["--root", str(args.root), "--rewrite"])
+    if args.list_facts or args.check_facts:
+        cli_args = ["--root", str(args.root)]
+        if args.list_facts:
+            cli_args.append("--list")
+        if args.fact:
+            cli_args += ["--fact", args.fact]
+        if args.require_recorded:
+            cli_args.append("--require-recorded")
+        return check_facts.main(cli_args)
     stale = []
     targets = [(SITE, relative, content) for relative, content in outputs().items()]
     targets += [(ASSETS, relative, content) for relative, content in repo_outputs().items()]
@@ -2609,6 +2729,17 @@ def main() -> int:
     if stale:
         print("These files differ from the generator. Run tools/site/build_site.py:", *stale, sep="\n  ")
         return 1
+    if args.check:
+        cli_args = ["--root", str(args.root)]
+        if args.require_recorded:
+            cli_args.append("--require-recorded")
+        rc = check_facts.main(cli_args)
+        if rc != 0:
+            return rc
+    elif args.require_recorded:
+        rc = check_facts.main(["--root", str(args.root), "--require-recorded"])
+        if rc != 0:
+            return rc
     if args.png:
         render_pngs()
     return 0

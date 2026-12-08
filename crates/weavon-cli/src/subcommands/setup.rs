@@ -1,7 +1,7 @@
 //! `weavon setup`: drop-in mode after any install method.
 //!
 //! Drop-in mode means that a program named `pandoc` runs Weavon, which then
-//! selects Pandoc 3.14 mode from its name. `--as-pandoc` makes the `pandoc`
+//! selects <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> mode from its name. `--as-pandoc` makes the `pandoc`
 //! link, `--unlink` removes it, and no option prints the status. The
 //! command never replaces or removes a `pandoc` that is another program,
 //! except that `--as-pandoc --force` replaces one.

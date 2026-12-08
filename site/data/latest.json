@@ -100,7 +100,8 @@
           "units": 1,
           "reason": "The version text names Weavon."
         }
-      ]
+      ],
+      "measured_by": "unrecorded run, replace"
     },
     "lua": {
       "equal": 468,
