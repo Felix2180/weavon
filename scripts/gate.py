@@ -1094,14 +1094,18 @@ def check_bindings_native(ctx: GateContext) -> str | None:
         stage = Path(tmp)
         shutil.copytree(root / "bindings/python/weavon", stage / "weavon")
         shutil.copy2(py_src, stage / "weavon" / py_dst)
+        (stage / "tests").mkdir()
+        staged_test = stage / "tests/test_native.py"
+        shutil.copy2(root / "bindings/python/tests/test_native.py", staged_test)
         env = {
             "PYTHONDONTWRITEBYTECODE": "1",
             "PYTHONPATH": str(stage),
             "WEAVON_EXPECT_BACKEND": "native",
         }
         code, _ = run_cmd(
-            [PYTHON, "-B", "-m", "unittest", "bindings/python/tests/test_native.py", "-v"],
+            [PYTHON, "-B", "-m", "unittest", str(staged_test), "-v"],
             ctx,
+            cwd=stage,
             env=env,
         )
         if code != 0:
@@ -1139,7 +1143,7 @@ def check_bindings_native(ctx: GateContext) -> str | None:
 CHECKS: list[Check] = [
     Check("workflow-gate-audit", check_workflow_gate_audit, ("local", "ci", "platform", "windows", "pages", "release", "publish", "measure"), "All workflows invoke the unified gate"),
     Check("rust-fmt", cmd_check(["cargo", "fmt", "--all", "--", "--check"]), ("local", "ci", "platform", "windows", "measure"), "Rust formatting"),
-    Check("licence-scan", check_licence_scan, ("local", "maintainer", "measure"), "Copyleft shingle scan"),
+    Check("licence-scan", check_licence_scan, ("local", "ci", "maintainer", "measure"), "Copyleft shingle scan"),
     Check("no-oracle-call", check_no_oracle_call, ("local", "ci", "windows", "release", "publish", "measure"), "No Pandoc oracle calls in library crates"),
     Check("msrv-metadata", check_msrv_metadata, ("local", "ci", "windows", "msrv", "release", "publish", "measure"), "Single-source MSRV metadata consistency"),
     Check("release-manifests", check_release_manifests, ("local", "ci", "release", "publish", "measure"), "Package manifest versions and internal workspace pins"),

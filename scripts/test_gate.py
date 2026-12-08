@@ -421,6 +421,61 @@ class SiteAssetsAndSizeLedgerTests(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 1)
 
+    def test_cargo_features_fails_on_missing_feature_or_server_lua_leak(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-feat-") as tmp:
+            root = Path(tmp)
+            manifest = root / "crates/weavon/Cargo.toml"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text('[package]\nname = "weavon"\n[features]\nformat-markdown = []\n', encoding="utf-8")
+            reason = gate.check_cargo_features(gate.GateContext(root=root, profile="ci"))
+            self.assertIsNotNone(reason)
+            self.assertIn("missing expected features", reason)
+
+        with mock.patch.object(
+            gate,
+            "run_cmd",
+            side_effect=[(0, "")] * (len(gate.EXPECTED_WEAVON_FEATURES) + 2)
+            + [(0, "weavon-cli v0.3.0\n└── weavon-lua v0.3.0\n")],
+        ):
+            reason = gate.check_cargo_features(gate.GateContext(root=gate.ROOT, profile="ci"))
+            self.assertIsNotNone(reason)
+            self.assertIn("weavon-lua", reason)
+
+    def test_docs_fmt_fails_on_unformatted_canonical_doc(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-docfmt-") as tmp:
+            root = Path(tmp)
+            (root / "SECURITY.md").write_text("# Security\n", encoding="utf-8")
+            fake_bin = root / "weavon"
+            fake_bin.write_bytes(b"")
+            with mock.patch.object(gate, "run_cmd", return_value=(1, "SECURITY.md needs formatting\n")):
+                reason = gate.check_docs_fmt(gate.GateContext(root=root, profile="ci", binary=fake_bin))
+                self.assertIsNotNone(reason)
+                self.assertIn("weavon fmt --check failed", reason)
+
+    def test_site_build_fails_on_stale_generated_file(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-site-stale-") as tmp:
+            root = Path(tmp)
+            script = root / "tools/site/build_site.py"
+            script.parent.mkdir(parents=True)
+            script.write_text("import sys\nprint('stale: site/index.html')\nsys.exit(1)\n", encoding="utf-8")
+            check = gate.CHECKS_BY_NAME["site-build"]
+            reason = check.run(gate.GateContext(root=root, profile="ci"))
+            self.assertIsNotNone(reason)
+            self.assertIn("exit code 1", reason)
+
+    def test_bindings_native_fails_when_build_fails(self) -> None:
+        with mock.patch.object(gate, "run_cmd", return_value=(101, "compile error\n")):
+            reason = gate.check_bindings_native(gate.GateContext(root=gate.ROOT, profile="bindings"))
+            self.assertIsNotNone(reason)
+            self.assertIn("PyO3 native build failed", reason)
+
+    def test_licence_scan_fails_when_index_missing_in_strict_profile(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-lic-") as tmp:
+            with mock.patch.dict(gate.os.environ, {"WEAVON_ENV": tmp}):
+                reason = gate.check_licence_scan(gate.GateContext(root=gate.ROOT, profile="maintainer"))
+                self.assertIsNotNone(reason)
+                self.assertIn("licence scan index missing", reason)
+
 
 if __name__ == "__main__":
     unittest.main()
