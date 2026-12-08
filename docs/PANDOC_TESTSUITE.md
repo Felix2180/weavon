@@ -127,9 +127,9 @@ The tool has three kinds of test:
 ## Results
 
 The numbers come from [`spec/pandoc-testsuite.json`](../spec/pandoc-testsuite.json),
-with the Pandoc 3.14 oracle (arm64) and the source tree in `$WEAVON_PANDOC_SRC`.
+with the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> oracle (arm64) and the source tree in `$WEAVON_PANDOC_SRC`.
 The oracle fails 14 tests of that tree, so in these tests the tree differs
-from the test suite of Pandoc 3.14.
+from the test suite of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 [`exclusions.json`](../tools/pandoc-testsuite/exclusions.json) lists them by
 identifier, and the run counts them as skipped.
 

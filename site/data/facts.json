@@ -111,11 +111,11 @@
       "source": "spec/corpus.json"
     },
     "pandocTestSuitePassing": {
-      "value": 2228,
+      "value": 2214,
       "source": "spec/pandoc-testsuite.json"
     },
     "pandocTestSuiteTotal": {
-      "value": 2231,
+      "value": 2217,
       "source": "spec/pandoc-testsuite.json"
     },
     "serverMatrixEqual": {
@@ -165,7 +165,7 @@
       "source": "spec/capabilities.json"
     },
     {
-      "claim": "2,228 of 2,231 tests of the Pandoc 3.13 test suite pass, as recorded for v0.2.0. The 3 failures are the GPL shell completion scripts.",
+      "claim": "2,214 of 2,217 tests of the Pandoc 3.14 test suite pass, as recorded for v0.2.0. The 3 failures are the GPL shell completion scripts.",
       "source": "spec/pandoc-testsuite.json"
     },
     {
