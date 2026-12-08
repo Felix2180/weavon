@@ -539,6 +539,110 @@ pub fn split_edges(doc: Doc) -> (Doc, Doc, Doc) {
     (leading, mid, trailing)
 }
 
+/// Returns `true` when `doc` contains a carriage return, explicit newline,
+/// blank-line node, or multi-line block.
+#[must_use]
+pub fn has_break(doc: &Doc) -> bool {
+    let mut stack = vec![doc];
+    while let Some(d) = stack.pop() {
+        steps::count(1);
+        match &d.0 {
+            Node::CarriageReturn | Node::NewLine | Node::BlankLines(_) => return true,
+            Node::Block(_, lines) if lines.len() > 1 => return true,
+            Node::Prefixed(_, inner)
+            | Node::BeforeNonBlank(_, inner)
+            | Node::Flush(_, inner)
+            | Node::Styled(_, inner)
+            | Node::Linked(_, inner) => stack.push(inner),
+            Node::Concat(items, _) => stack.extend(items),
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Replaces top-level `BlankLines` nodes (outside prefixes and blocks) with
+/// `replacement`.
+#[must_use]
+pub fn replace_top_blanklines(doc: Doc, replacement: &Doc) -> Doc {
+    let mut stack = vec![doc];
+    let mut out = Vec::new();
+    while let Some(current) = stack.pop() {
+        steps::count(1);
+        match current.into_node() {
+            Node::Empty => {}
+            Node::BlankLines(_) => {
+                if !replacement.is_empty() {
+                    out.push(replacement.clone());
+                }
+            }
+            Node::Concat(items, _) => stack.extend(items.into_iter().rev()),
+            other => out.push(Doc(other)),
+        }
+    }
+    match out.len() {
+        0 => empty(),
+        1 => out.pop().unwrap_or_default(),
+        _ => super::concat(out),
+    }
+}
+
+/// Replaces each breakable space that immediately precedes a contiguous run of
+/// text nodes satisfying `predicate` and followed by another breakable space
+/// with a non-breaking space literal.
+#[must_use]
+pub fn freeze_space_before(doc: Doc, mut predicate: impl FnMut(&str) -> bool) -> Doc {
+    let mut stack = vec![doc];
+    let mut items = Vec::new();
+    while let Some(current) = stack.pop() {
+        steps::count(1);
+        match current.into_node() {
+            Node::Empty => {}
+            Node::Concat(children, _) => stack.extend(children.into_iter().rev()),
+            other => items.push(Doc(other)),
+        }
+    }
+    let mut i = 0;
+    while i < items.len() {
+        if !matches!(items[i].0, Node::BreakingSpace) {
+            i += 1;
+            continue;
+        }
+        let start = i + 1;
+        let mut end = start;
+        while matches!(items.get(end).map(|d| &d.0), Some(Node::Text(..))) {
+            end += 1;
+        }
+        if end > start && matches!(items.get(end).map(|d| &d.0), Some(Node::BreakingSpace)) {
+            let matched = if end == start + 1 {
+                match &items[start].0 {
+                    Node::Text(_, text) => predicate(text.as_str()),
+                    _ => false,
+                }
+            } else {
+                let mut combined = String::new();
+                for item in &items[start..end] {
+                    if let Node::Text(_, text) = &item.0 {
+                        combined.push_str(text.as_str());
+                    }
+                }
+                predicate(&combined)
+            };
+            if matched {
+                items[i] = Doc(Node::Text(1, NodeText::Static(" ")));
+            }
+            i = end;
+        } else {
+            i = if end > start { end } else { i + 1 };
+        }
+    }
+    match items.len() {
+        0 => empty(),
+        1 => items.pop().unwrap_or_default(),
+        _ => super::concat(items),
+    }
+}
+
 /// Encloses `contents` between `start` and `end`.
 pub fn inside(start: Doc, end: Doc, contents: Doc) -> Doc {
     start + contents + end

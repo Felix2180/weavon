@@ -718,3 +718,41 @@ fn split_edges_peels_outer_spaces_and_breaks_in_linear_steps() {
     let rendered = nowrap(doc).render(None);
     assert!(rendered.starts_with(" *") && rendered.ends_with("* "));
 }
+
+#[test]
+fn break_and_space_helpers_work_and_scale_linearly() {
+    assert!(!has_break(&empty()));
+    assert!(!has_break(&(literal("a") + space() + literal("b"))));
+    assert!(has_break(&cr()));
+    assert!(has_break(&blankline()));
+    assert!(has_break(&literal("a\nb")));
+    assert!(has_break(&nest(2, cr())));
+
+    let mmd = literal("<div>")
+        + blankline()
+        + blankline()
+        + literal("</div>")
+        + cr()
+        + nest(2, literal("a") + blankline() + literal("b"));
+    let dot = cr() + literal(".") + cr();
+    let replaced = nest(2, replace_top_blanklines(mmd, &dot));
+    assert_eq!(
+        replaced.render(None),
+        "  <div>\n  .\n  .\n  </div>\n    a\n\n    b"
+    );
+
+    let frozen = freeze_space_before(
+        space() + space() + literal("10") + literal(".") + space() + literal("-") + space(),
+        |w| w == "10." || w == "-",
+    );
+    assert_eq!((literal("- ") + frozen).render(None), "-   10. -");
+    let no_freeze_end = freeze_space_before(space() + literal("-"), |w| w == "-");
+    assert_eq!(no_freeze_end.render(None), "-");
+
+    let big = hcat((0..10_000).map(|_| space() + literal("-") + space()));
+    let cost = steps::of(|| {
+        let out = freeze_space_before(big, |w| w == "-");
+        assert!(!out.is_empty());
+    });
+    assert!(cost < 200_000, "freeze_space_before took {cost} steps");
+}
