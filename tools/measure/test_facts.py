@@ -13,6 +13,7 @@ import hashlib
 import http.server
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -305,11 +306,7 @@ class TestSingleSourceFacts(unittest.TestCase):
     # -------------------------------------------------------------------------
 
     def test_point3_all_9_repro_24_verifier_and_20_novel_wordings_fail(self) -> None:
-        """Point 3: all 9 orchestrator repro inputs, all 24 verifier inputs, and 20 novel wordings must fail.
-
-        Scope note: numbers spelled out in words (for example 'fifty-five formats' or
-        'sixty-two crates') are explicitly out of scope for the numeric quantity scanner.
-        """
+        """Point 3: all 9 orchestrator repro inputs, all 24 verifier inputs, and 20 novel wordings must fail."""
         # Group A: All 9 inputs from the orchestrator reproduction
         repro_9 = [
             ("repro_1_bytes", "README.md", "The binary is 9,256,784 bytes."),
@@ -503,6 +500,60 @@ class TestSingleSourceFacts(unittest.TestCase):
             self.assertEqual(missed, [], msg=f"{len(missed)}/{len(cases)} generated cases missed: {missed[:10]}")
         finally:
             readme.write_text(original, encoding="utf-8")
+
+    def test_item3_allowlist_classes_release_gate_and_merged_branch(self) -> None:
+        """Allowlist classes are validated, release gate rejects pending, and merged pending branch fails normal check."""
+        # 1. Normal CLI check prints pending count
+        proc = self._run_cli("--check-facts", "--root", str(self.tmp_root))
+        self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
+        self.assertRegex(proc.stdout, r"pending=\d+")
+
+        # 2. Release gate (--require-recorded) fails on pending allowlist entries even when result files are recorded
+        proc_gate = self._run_cli("--check-facts", "--require-recorded", "--root", str(self.tmp_root))
+        self.assertEqual(proc_gate.returncode, 1)
+        self.assertIn("pending allowlist entries remain", proc_gate.stderr)
+
+        # 3. Missing/invalid class or pending without branch fails check_repo
+        al_path = self.tmp_root / "spec/facts-allowlist.json"
+        orig_al = al_path.read_text(encoding="utf-8")
+        try:
+            doc = json.loads(orig_al)
+            doc["entries"][0]["class"] = "bogus"
+            al_path.write_text(json.dumps(doc), encoding="utf-8")
+            _, findings = check_facts.check_repo(self.tmp_root)
+            self.assertTrue(any(f.status == "stale" and f.fact == "allowlist" for f in findings))
+
+            doc = json.loads(orig_al)
+            doc["entries"][0]["class"] = "pending"
+            doc["entries"][0].pop("branch", None)
+            al_path.write_text(json.dumps(doc), encoding="utf-8")
+            _, findings = check_facts.check_repo(self.tmp_root)
+            self.assertTrue(any(f.status == "stale" and "missing branch" in f.found for f in findings))
+        finally:
+            al_path.write_text(orig_al, encoding="utf-8")
+
+        # 4. Pending entry whose branch IS merged into main fails normal check (real git repo proof)
+        with tempfile.TemporaryDirectory(prefix="weavon-git-merge-") as td:
+            groot = Path(td)
+            env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+            subprocess.run(["git", "-C", str(groot), "init", "-b", "main"], check=True, capture_output=True)
+            (groot / "a.txt").write_text("base\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(groot), "add", "a.txt"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(groot), "commit", "-m", "base"], check=True, capture_output=True, env=env)
+            subprocess.run(["git", "-C", str(groot), "checkout", "-b", "fix/demo-merged"], check=True, capture_output=True)
+            (groot / "b.txt").write_text("branch\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(groot), "add", "b.txt"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(groot), "commit", "-m", "branch"], check=True, capture_output=True, env=env)
+            subprocess.run(["git", "-C", str(groot), "checkout", "main"], check=True, capture_output=True)
+            self.assertFalse(check_facts._is_branch_merged_into_main(groot, "fix/demo-merged"))
+            subprocess.run(["git", "-C", str(groot), "merge", "--no-ff", "fix/demo-merged", "-m", "merge"], check=True, capture_output=True, env=env)
+            self.assertTrue(check_facts._is_branch_merged_into_main(groot, "fix/demo-merged"))
+
+        # And check_repo fails normal check when a pending branch is marked merged
+        _, findings = check_facts.check_repo(self.tmp_root, merged_branches={"fix/pandoc-3.14-proof"})
+        merged_stale = [f for f in findings if f.status == "stale" and f.fact == "allowlist_pending"]
+        self.assertTrue(merged_stale, msg="expected allowlist_pending failure for merged branch")
+        self.assertIn("fix/pandoc-3.14-proof", merged_stale[0].found)
 
     # -------------------------------------------------------------------------
     # PR 45 inventory & generator defect tests

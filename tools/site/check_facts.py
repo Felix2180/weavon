@@ -69,11 +69,16 @@ class Finding:
     note: str = ""
 
 
+ALLOWLIST_CLASSES: tuple[str, ...] = ("record", "history", "not-a-fact", "pending")
+
+
 @dataclass(frozen=True)
 class AllowlistEntry:
     path: str
     text: str
     reason: str
+    entry_class: str = "not-a-fact"
+    branch: str = ""
 
 
 # =============================================================================
@@ -991,7 +996,9 @@ def load_allowlist(root: Path) -> tuple[dict[tuple[str, str], AllowlistEntry], l
         rel = str(item.get("path", "")).strip()
         text = str(item.get("text", "")).strip()
         reason = str(item.get("reason", "")).strip()
-        if not rel or not text or not reason:
+        entry_class = str(item.get("class", "")).strip()
+        branch = str(item.get("branch", "")).strip()
+        if not rel or not text or not reason or entry_class not in ALLOWLIST_CLASSES:
             errors.append(
                 Finding(
                     fact="allowlist",
@@ -999,7 +1006,31 @@ def load_allowlist(root: Path) -> tuple[dict[tuple[str, str], AllowlistEntry], l
                     line=idx + 1,
                     status="stale",
                     found=repr(item),
-                    expected="non-empty path, text, and reason",
+                    expected=f"non-empty path, text, reason, and class in {ALLOWLIST_CLASSES}",
+                )
+            )
+            continue
+        if entry_class == "pending" and not branch:
+            errors.append(
+                Finding(
+                    fact="allowlist",
+                    path=ALLOWLIST_REL,
+                    line=idx + 1,
+                    status="stale",
+                    found=f"pending entry missing branch for {rel}: {text[:80]!r}",
+                    expected="non-empty branch name for class='pending'",
+                )
+            )
+            continue
+        if entry_class != "pending" and branch:
+            errors.append(
+                Finding(
+                    fact="allowlist",
+                    path=ALLOWLIST_REL,
+                    line=idx + 1,
+                    status="stale",
+                    found=f"unexpected branch {branch!r} on class={entry_class!r} for {rel}",
+                    expected="omit branch unless class='pending'",
                 )
             )
             continue
@@ -1016,7 +1047,13 @@ def load_allowlist(root: Path) -> tuple[dict[tuple[str, str], AllowlistEntry], l
                 )
             )
             continue
-        entries[key] = AllowlistEntry(path=rel, text=text, reason=reason)
+        entries[key] = AllowlistEntry(
+            path=rel,
+            text=text,
+            reason=reason,
+            entry_class=entry_class,
+            branch=branch,
+        )
     return entries, errors
 
 
@@ -1449,7 +1486,45 @@ def _is_skipped(rel: str, gen_paths: set[str]) -> bool:
     return False
 
 
-def check_repo(root: Path = ROOT, *, rewrite: bool = False) -> tuple[dict, list[Finding]]:
+def _git_ref_exists(root: Path, ref: str) -> bool:
+    proc = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--verify", "--quiet", ref],
+        capture_output=True,
+        text=True,
+    )
+    return proc.returncode == 0
+
+
+def _is_branch_merged_into_main(root: Path, branch: str) -> bool:
+    """Returns True when `branch` resolves in git and is an ancestor of `main`."""
+    main_ref = None
+    for cand in ("refs/heads/main", "refs/remotes/origin/main"):
+        if _git_ref_exists(root, cand):
+            main_ref = cand
+            break
+    if main_ref is None:
+        return False
+    branch_ref = None
+    for cand in (f"refs/heads/{branch}", f"refs/remotes/origin/{branch}"):
+        if _git_ref_exists(root, cand):
+            branch_ref = cand
+            break
+    if branch_ref is None:
+        return False
+    proc = subprocess.run(
+        ["git", "-C", str(root), "merge-base", "--is-ancestor", branch_ref, main_ref],
+        capture_output=True,
+        text=True,
+    )
+    return proc.returncode == 0
+
+
+def check_repo(
+    root: Path = ROOT,
+    *,
+    rewrite: bool = False,
+    merged_branches: set[str] | None = None,
+) -> tuple[dict, list[Finding]]:
     """Runs Pass 1 (bound facts), Pass 2 (unbound quantities + allowlist), and structured checks."""
     repo = D.load_repo_facts(root)
     tokens = build_fact_tokens(repo)
@@ -1495,6 +1570,8 @@ def check_repo(root: Path = ROOT, *, rewrite: bool = False) -> tuple[dict, list[
         findings.extend(scan_unbound_quantities(rel, raw_text, masked, allowlist, used_allowlist))
 
     # Every allowlist entry that matched 0 lines fails the check.
+    # Also fail any class='pending' entry whose branch is already merged into main.
+    merged_cache: dict[str, bool] = {}
     for key, entry in sorted(allowlist.items()):
         if key not in used_allowlist:
             findings.append(
@@ -1507,6 +1584,24 @@ def check_repo(root: Path = ROOT, *, rewrite: bool = False) -> tuple[dict, list[
                     expected=f"remove unused allowlist entry from {ALLOWLIST_REL} (reason was: {entry.reason})",
                 )
             )
+        if entry.entry_class == "pending":
+            br = entry.branch
+            if br not in merged_cache:
+                merged_cache[br] = (
+                    (merged_branches is not None and br in merged_branches)
+                    or _is_branch_merged_into_main(root, br)
+                )
+            if merged_cache[br]:
+                findings.append(
+                    Finding(
+                        fact="allowlist_pending",
+                        path=entry.path,
+                        line=0,
+                        status="stale",
+                        found=f"pending entry for merged branch {br!r}: {entry.text[:100]}",
+                        expected=f"branch {br!r} is merged into main; update or bind this line and remove the pending entry from {ALLOWLIST_REL}",
+                    )
+                )
 
     return repo, findings
 
@@ -1612,14 +1707,30 @@ def main(argv: list[str] | None = None) -> int:
         print(f"check_facts: {len(stale)} finding(s) failed", file=sys.stderr)
         return 1
 
+    allowlist, _ = load_allowlist(args.root)
+    pending_entries = [e for e in allowlist.values() if e.entry_class == "pending"]
     if args.require_recorded:
+        gate_failed = False
         unrec = D.unrecorded_result_sources(repo)
         if unrec:
+            gate_failed = True
             print(f"check_facts: unrecorded result files remain ({D.UNRECORDED_RUN_STATE}):", file=sys.stderr)
             for key, rel in unrec:
                 print(f"  {key}: {rel}", file=sys.stderr)
+        if pending_entries:
+            gate_failed = True
+            by_branch: dict[str, int] = {}
+            for e in pending_entries:
+                by_branch[e.branch] = by_branch.get(e.branch, 0) + 1
+            br_desc = ", ".join(f"{b}={n}" for b, n in sorted(by_branch.items()))
+            print(
+                f"check_facts: release gate failed: {len(pending_entries)} pending allowlist entries remain ({br_desc})",
+                file=sys.stderr,
+            )
+        if gate_failed:
             return 1
 
+    print(f"check_facts: ok (pending={len(pending_entries)})")
     return 0
 
 

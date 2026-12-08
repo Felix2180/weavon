@@ -2710,18 +2710,9 @@ def main() -> int:
             cli_args.append("--list")
         if args.fact:
             cli_args += ["--fact", args.fact]
-        rc = check_facts.main(cli_args)
-        if rc != 0:
-            return rc
         if args.require_recorded:
-            repo_now = D.load_repo_facts(args.root)
-            unrecorded = D.unrecorded_result_sources(repo_now)
-            if unrecorded:
-                print("Release gate failed: unrecorded result files remain (measured_by='unrecorded run, replace'):", file=sys.stderr)
-                for key, rel in unrecorded:
-                    print(f"  {key}: {rel}", file=sys.stderr)
-                return 1
-        return 0
+            cli_args.append("--require-recorded")
+        return check_facts.main(cli_args)
     stale = []
     targets = [(SITE, relative, content) for relative, content in outputs().items()]
     targets += [(ASSETS, relative, content) for relative, content in repo_outputs().items()]
@@ -2739,17 +2730,16 @@ def main() -> int:
         print("These files differ from the generator. Run tools/site/build_site.py:", *stale, sep="\n  ")
         return 1
     if args.check:
-        rc = check_facts.main(["--root", str(args.root)])
+        cli_args = ["--root", str(args.root)]
+        if args.require_recorded:
+            cli_args.append("--require-recorded")
+        rc = check_facts.main(cli_args)
         if rc != 0:
             return rc
-    if args.require_recorded:
-        repo_now = D.load_repo_facts(args.root)
-        unrecorded = D.unrecorded_result_sources(repo_now)
-        if unrecorded:
-            print("Release gate failed: unrecorded result files remain (measured_by='unrecorded run, replace'):", file=sys.stderr)
-            for key, rel in unrecorded:
-                print(f"  {key}: {rel}", file=sys.stderr)
-            return 1
+    elif args.require_recorded:
+        rc = check_facts.main(["--root", str(args.root), "--require-recorded"])
+        if rc != 0:
+            return rc
     if args.png:
         render_pngs()
     return 0
