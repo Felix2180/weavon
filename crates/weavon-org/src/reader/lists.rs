@@ -8,7 +8,7 @@ use super::directives::Affiliated;
 
 #[derive(Clone, Copy)]
 pub(super) struct Marker<'a> {
-    indent: usize,
+    pub(super) indent: usize,
     ordering: Option<(ListNumberStyle, ListNumberDelim)>,
     text: &'a str,
 }

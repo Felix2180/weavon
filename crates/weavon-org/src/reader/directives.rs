@@ -4,7 +4,7 @@ use std::path::{Component, Path};
 
 use crate::CrateResult as Result;
 use weavon_ast::{Attr, Block, Format, Inline, MetaValue, Text};
-use weavon_core::{LogMessage, SourcePos};
+use weavon_core::{Extension, LogMessage, SourcePos};
 
 use super::blocks::{
     Boundaries, block_mark, comment, fixed, heading, heading_tags, note_definition,
@@ -246,7 +246,7 @@ impl Parser<'_> {
             if let Some((name, value)) = directive(line) {
                 self.global_keyword(&name.to_ascii_lowercase(), value);
             } else if let Some((label, first)) = note_definition(line) {
-                let end = boundaries.note_end(lines, index + 1);
+                let end = boundaries.note_end(lines, index, self.enabled(Extension::FancyLists));
                 let mut body = first.to_owned();
                 index += 1;
                 while index < end {

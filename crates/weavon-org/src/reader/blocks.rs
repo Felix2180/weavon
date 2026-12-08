@@ -293,23 +293,61 @@ impl Boundaries {
         })
     }
 
-    pub(super) fn note_end(&self, lines: &[&str], mut index: usize) -> usize {
+    /// Returns the index after the footnote definition that starts at
+    /// `lines[start]`. Two blank lines end a definition, unless a list or a grid
+    /// table before them takes them. A list takes all of them, but only two
+    /// after an item that is its marker line alone.
+    pub(super) fn note_end(&self, lines: &[&str], start: usize, fancy: bool) -> usize {
+        let blank_lines = |index| {
+            let rest = lines.get(index..).unwrap_or_default();
+            rest.iter()
+                .take_while(|line| line.trim().is_empty())
+                .count()
+        };
+        // The marker indent of the open list, and whether the last line is the
+        // marker line of one of its items.
+        let mut list = lines
+            .get(start)
+            .and_then(|line| note_definition(line))
+            .and_then(|(_, body)| marker(body, fancy))
+            .map(|item| (item.indent, true));
+        let mut index = start + 1;
         while let Some(line) = lines.get(index) {
-            if heading(line).is_some()
-                || note_definition(line).is_some()
-                || (line.trim().is_empty()
-                    && lines
-                        .get(index + 1)
-                        .is_some_and(|line| line.trim().is_empty()))
-            {
+            if heading(line).is_some() || note_definition(line).is_some() {
                 break;
+            }
+            let blank = blank_lines(index);
+            if blank > 0 {
+                if blank > 1 {
+                    match list {
+                        None => break,
+                        Some((_, true)) if blank > 2 => break,
+                        Some((_, true)) => list = None,
+                        Some((_, false)) => {}
+                    }
+                }
+                index += blank;
+                continue;
+            }
+            let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
+            list = match (marker(line, fancy), list) {
+                (Some(item), Some((base, _))) if item.indent > base => Some((base, false)),
+                (Some(item), _) => Some((item.indent, true)),
+                (None, Some((base, _))) if indent > base => Some((base, false)),
+                (None, _) => None,
+            };
+            if let Some(count) = grid_table_len(lines.get(index..).unwrap_or_default()) {
+                index += count;
+                index += blank_lines(index);
+                continue;
             }
             if let Some(end) = self
                 .block_end(index)
                 .or_else(|| lookup_pos(&self.dynamic, index))
             {
                 index = end + 1;
-                if lines.get(index).is_some_and(|line| line.trim().is_empty()) {
+                // Outside a list, one blank line after a block ends the definition.
+                if list.is_none() && blank_lines(index) > 0 {
                     break;
                 }
                 continue;
@@ -457,7 +495,7 @@ impl Parser<'_> {
                 continue;
             }
             if note_definition(line).is_some() {
-                let end = boundaries.note_end(lines, index + 1);
+                let end = boundaries.note_end(lines, index, self.enabled(Extension::FancyLists));
                 index += 1;
                 while index < end {
                     if let Some((key, value)) = directive(lines.get(index).copied().unwrap_or(""))
