@@ -3917,3 +3917,57 @@ fn item6_mutation_killers_prove_indivisible_pairs_emphasis_coords_and_kanjiskip_
         );
     }
 }
+
+#[test]
+fn item9_default_no_option_font_selection_for_all_four_cjk_languages() {
+    // Test exactly what a CLI user gets with NO font options (`CJKmainfont` /
+    // `mainfont` omitted) for `ja`, `zh-CN`, `zh-TW`, and `ko`.
+    let has_macos_hiragino = Path::new("/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc").exists()
+        || Path::new("/System/Library/Fonts/ヒラギノ明朝 ProN.ttc").exists();
+    let has_linux_noto = Path::new("/usr/share/fonts/opentype/noto").exists()
+        || Path::new("/usr/share/fonts/truetype/noto").exists();
+
+    for (lang, sample) in [
+        ("ja", "日本語の組版と改行処理を確認します。"),
+        ("zh-CN", "简体中文排版与两端对齐测试。"),
+        ("zh-TW", "繁體中文排版與標點壓縮測試。"),
+        ("ko", "한국어 조판과 띄어쓰기 검증입니다."),
+    ] {
+        let mut meta = Meta::default();
+        meta.0
+            .insert("lang".into(), MetaValue::MetaString(lang.into()));
+        let doc = Pandoc {
+            meta,
+            blocks: vec![Block::Para(vec![Inline::Str(sample.into())])],
+        };
+        let mut ctx = Context::new(Box::new(NativeHost)).with_compat(CompatMode::Native);
+        ctx.set_source_date_epoch(Some(1_700_000_000));
+        let pdf = write_embedded_pdf(&doc, &EmbeddedPdfOptions::default(), &mut ctx).unwrap();
+        let raw = String::from_utf8_lossy(&pdf);
+        let missing = ctx
+            .diagnostics()
+            .iter()
+            .filter(|d| d.code == "W_PDF_MISSING_GLYPHS")
+            .count();
+
+        if lang == "ja" && has_macos_hiragino {
+            assert_eq!(missing, 0, "ja default font had missing glyphs");
+            assert!(
+                raw.contains("HiraKakuProN") || raw.contains("HiraMinProN"),
+                "on macOS with Hiragino installed, `ja` default must select a Japanese Hiragino font, not Arial Unicode MS"
+            );
+            assert!(
+                !raw.contains("ArialUnicodeMS"),
+                "`ja` default must not fall back to ArialUnicodeMS when Hiragino is installed"
+            );
+        }
+        if has_macos_hiragino || has_linux_noto {
+            assert_eq!(
+                missing,
+                0,
+                "{lang}: default no-option font selection left missing glyphs: {:?}",
+                ctx.diagnostics()
+            );
+        }
+    }
+}
