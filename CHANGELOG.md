@@ -5,6 +5,13 @@ This file records each notable change to Weavon. The version numbers follow
 
 ## [Unreleased]
 
+### CLI and packaging
+
+- Print the current Pandoc compatibility version (`3.14`) in
+  `weavon setup --as-pandoc`.
+- Package self-contained third-party `NOTICE.md` files in all split and ported
+  crates.
+
 ### Pandoc 3.14 compatibility
 
 - Match Pandoc 3.14 in TeX math scripts and symbols. Unbraced superscripts
@@ -35,10 +42,19 @@ This file records each notable change to Weavon. The version numbers follow
   of Windows, macOS and Linux, chooses the face of the document's language
   from a CJK collection such as Noto Sans CJK, and keeps an installed font
   pack first. `--sandbox` and `WEAVON_NO_SYSTEM_FONTS=1` disable the search.
-- Match Simplified and Traditional Chinese separately, choose the Regular
-  weight in a collection that also holds lighter or heavier faces, and prefer
-  a subsettable TrueType system font over a CFF collection that embeds whole.
-  Font names are normalized to NFC, so decomposed macOS names match.
+- Match Simplified and Traditional Chinese separately, and choose the Regular
+  weight in a collection that also holds lighter or heavier faces. Font names
+  are normalized to NFC, so decomposed macOS names match.
+- Embed fonts with CFF outlines as subsets: OpenType CFF, CID-keyed CFF (such
+  as Noto Sans CJK and Hiragino), CFF2 variable fonts at their default
+  instance, and faces of `.otc` collections. A short Chinese, Japanese or
+  Korean document with Noto Sans CJK or Hiragino gives a PDF of 16 to 22 KB
+  instead of 5 to 18 MB. A CID-keyed font with a charset that gives two
+  glyphs one CID now also loads.
+- A CFF font that the subsetter refuses no longer goes into the PDF. The
+  warning `W_PDF_FONT_DAMAGED` names the font and the cause, and the text
+  uses the next font. Only a valid font that is too large for the CFF format
+  embeds whole, with `W_PDF_FONT_NOT_SUBSET`.
 - Typeset Chinese, Japanese, and Korean paragraphs and table cells with
   Knuth-Plass line breaking using stretchable and shrinkable inter-character
   spacing (`kanjiskip`) without horizontal glyph distortion.
@@ -510,7 +526,7 @@ behavior of Pandoc 3.13.
 
 ### Embedding, sandbox, and limits
 
-These features start Phase 3 of [`docs/VISION.md`](docs/VISION.md).
+These features start Phase 3 of docs/VISION.md.
 
 - The `weavon-c` crate provides a C ABI (`cdylib` and `staticlib`) with the
   header `include/weavon.h`. Its functions are `weavon_convert`,
@@ -538,7 +554,7 @@ These features start Phase 3 of [`docs/VISION.md`](docs/VISION.md).
 
 ### Embedded PDF engine and native server
 
-These features start Phase 4 of [`docs/VISION.md`](docs/VISION.md).
+These features start Phase 4 of docs/VISION.md.
 
 - An embedded PDF 1.7 engine in pure Rust is available as
   `--pdf-engine=embedded` in native mode. It writes the PDF directly from
@@ -573,7 +589,7 @@ These features start Phase 4 of [`docs/VISION.md`](docs/VISION.md).
 
 ### Images, accessible PDF, SVG math, and WebAssembly
 
-These features continue Phase 4 of [`docs/VISION.md`](docs/VISION.md).
+These features continue Phase 4 of docs/VISION.md.
 
 - The embedded PDF engine compresses its content streams with Flate. The
   compressed bytes depend only on the input, so `SOURCE_DATE_EPOCH` output
@@ -703,6 +719,7 @@ Some formats, options, and default data give different results from Pandoc
 3.13. The [README](README.md) lists the differences that users can see, and
 [`docs/ISSUES.md`](docs/ISSUES.md) lists all known differences.
 
+[Unreleased]: https://github.com/weavon/weavon/compare/v0.3.0...HEAD
 [0.3.0]: https://github.com/weavon/weavon/releases/tag/v0.3.0
 [0.2.0]: https://github.com/weavon/weavon/releases/tag/v0.2.0
 [0.1.0]: https://github.com/weavon/weavon/releases/tag/v0.1.0

@@ -274,7 +274,7 @@ We compare Weavon with Pandoc 3.14. The table gives the v0.3.0 results.
 | Real documents (230 open-license documents, 3 output formats) | 690 of 690 equal | [`spec/corpus.json`](spec/corpus.json) |
 | Pandoc 3.13 test suite (run outside this repository, recorded for v0.2.0) | 2,228 of 2,231 pass. The 3 failures are the shell completion tests, because Pandoc's scripts are GPL text. | [`spec/pandoc-testsuite.json`](spec/pandoc-testsuite.json) |
 | Server mode over HTTP and CGI (recorded for v0.2.0) | 67,813 of 67,828 units equal (99.98%). 15 units differ on purpose. 25 of 25 parity groups equal over both transports. | [`tools/server/`](tools/server/) |
-| Lua 5.4 API names | 468 of 468 equal (100%) | [`PROGRESS.md`](PROGRESS.md) |
+| Lua 5.4 API names | 468 of 468 equal (100%) | [`crates/weavon-lua/MODULES.md`](crates/weavon-lua/MODULES.md) |
 
 A unit is equal when its output, its warnings and its exit code are equal to
 those of Pandoc. **None of the remaining gaps in the table are unintended bugs.
@@ -292,11 +292,12 @@ rendering runs no TeX, no browser, and no external program, so it works with
 `curl` when network access is allowed (`--sandbox` and `--offline` disable
 remote fetches). These parts make local rendering possible.
 
-- **Fonts.** The engine embeds subsets of its bundled fonts. For Chinese,
-  Japanese, Korean, Arabic, or more math glyphs, install a font pack with
-  `weavon setup --fonts cjk`, `arabic`, `math`, or `all`. You can also give
-  your own font file, for example `-V mainfont=/fonts/Inter.ttf`. Font
-  collections (`.ttc` and `.otc`) and CID-keyed CFF fonts work too.
+- **Fonts.** The engine embeds a subset of each font that a document uses.
+  For Chinese, Japanese, Korean, Arabic, or more math glyphs, install a font
+  pack with `weavon setup --fonts cjk`, `arabic`, `math`, or `all`. You can
+  also give your own font file, for example `-V mainfont=/fonts/Inter.ttf`.
+  TrueType, OpenType CFF, CID-keyed CFF and CFF2 variable fonts and font
+  collections (`.ttc` and `.otc`) work.
 - **Line breaking and CJK typography.** The engine breaks paragraphs and table
   cells with the Knuth-Plass algorithm, which chooses line breaks for the whole
   block together. It supports hyphenation, microtypography, stretchable

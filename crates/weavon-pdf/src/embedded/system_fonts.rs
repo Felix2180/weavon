@@ -21,8 +21,8 @@ const MAX_DEPTH: usize = 3;
 const MAX_ENTRIES: usize = 8192;
 
 /// The number of candidate files that the search returns. Several slots let
-/// a subsettable TrueType font follow a CFF family of the same class, and
-/// still keep opposite-class fallbacks when a host has only one style.
+/// the next family stand in when a file does not load, and keep
+/// opposite-class fallbacks when a host has only one style.
 const MAX_CANDIDATES: usize = 8;
 
 /// A font file that the search found.

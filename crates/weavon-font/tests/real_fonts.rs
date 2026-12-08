@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use weavon_font::{
     Direction, Face, FaceData, FontError, FontLimits, FontStack, GlyphId, GlyphSet, OutlineFormat,
-    PathSink, line_break_opportunities, needs_complex_shaper, reorder_bidi, shape, subset_truetype,
+    PathSink, line_break_opportunities, needs_complex_shaper, reorder_bidi, shape, subset,
     to_unicode_cmap,
 };
 
@@ -97,7 +97,7 @@ fn glyph_set(face: &Face<'_>, text: &str) -> GlyphSet {
 fn round_trip(data: &[u8], text: &str) -> weavon_font::SubsetFont {
     let face = Face::parse(data, &LIMITS).expect("parse");
     let used = glyph_set(&face, text);
-    let subset = subset_truetype(&face, &used).expect("subset");
+    let subset = subset(&face, &used).expect("subset");
     let sub = Face::parse(&subset.bytes, &LIMITS).expect("parse subset");
     assert_eq!(usize::from(sub.num_glyphs()), subset.gid_map.len());
     assert_eq!(sub.family_name(), face.family_name());
@@ -263,7 +263,7 @@ fn source_fonts_parse_when_present() {
         );
         let used = GlyphSet::from([(g, vec!['∑'])]);
         assert_eq!(
-            subset_truetype(&face, &used).err(),
+            subset(&face, &used).err(),
             Some(FontError::UnsupportedOutline)
         );
         let data = FaceData::new(data, &LIMITS).expect("facedata");
@@ -312,7 +312,7 @@ fn arabic_shaping_uses_gsub_forms_and_lam_alef() {
     for g in &run.glyphs {
         used.insert(g.glyph, vec!['ب']);
     }
-    let subset = subset_truetype(&f, &used).expect("subset");
+    let subset = subset(&f, &used).expect("subset");
     Face::parse(&subset.bytes, &LIMITS).expect("reparse");
 }
 
@@ -553,7 +553,7 @@ fn exercise(data: &[u8]) {
         let _ = face.outline(g, &mut Counter::default());
     }
     let used = glyph_set(&face, "Aé Ω∑ אב ﬁ 01");
-    if let Ok(subset) = subset_truetype(&face, &used) {
+    if let Ok(subset) = subset(&face, &used) {
         let sub = Face::parse(&subset.bytes, &LIMITS).expect("a subset always parses");
         for g in 0..sub.num_glyphs() {
             let _ = sub.outline(GlyphId(g), &mut Counter::default());
@@ -616,7 +616,7 @@ fn system_truetype_collections_select_subset_and_extract_faces() {
         }
     }
     assert_eq!(used.len(), 9);
-    let subset = subset_truetype(&face, &used).unwrap();
+    let subset = subset(&face, &used).unwrap();
     let sub = Face::parse(&subset.bytes, &LIMITS).unwrap();
     assert!(sub.style().is_bold());
     let alone = face.standalone_sfnt().unwrap();
