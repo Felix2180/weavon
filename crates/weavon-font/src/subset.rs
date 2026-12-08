@@ -1,4 +1,7 @@
-//! The TrueType subsetter, the PDF `/ToUnicode` CMap and the PDF `/W` array.
+//! The font subsetter, the PDF `/ToUnicode` CMap and the PDF `/W` array.
+//!
+//! [`subset`] writes a TrueType subset of a font with `glyf` outlines, and
+//! a CID-keyed `CFF ` subset of a font with `CFF ` or `CFF2` outlines.
 
 use weavon_ast::sort::SortCold;
 
@@ -174,10 +177,25 @@ impl<'a> IntoIterator for &'a GidMap {
     }
 }
 
-/// A TrueType subset font and the PDF data that goes with it.
+/// The form of the font program of a [`SubsetFont`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubsetFormat {
+    /// A TrueType font file. A PDF embeds it as `/FontFile2` of a
+    /// `CIDFontType2` font with `/CIDToGIDMap /Identity`.
+    TrueType,
+    /// A bare CID-keyed `CFF ` table with the character collection
+    /// `Adobe-Identity-0`, where the CID of each glyph is its glyph ID. A
+    /// PDF embeds it as `/FontFile3` with `/Subtype /CIDFontType0C` of a
+    /// `CIDFontType0` font.
+    Cff,
+}
+
+/// A subset font and the PDF data that goes with it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SubsetFont {
-    /// The bytes of the subset font file.
+    /// The form of `bytes`.
+    pub format: SubsetFormat,
+    /// The bytes of the subset font program.
     pub bytes: Vec<u8>,
     /// The new glyph ID of each kept glyph, keyed by the old glyph ID. The
     /// new IDs are compact: 0 (`.notdef`), 1, 2 and so on.
@@ -636,46 +654,91 @@ pub fn to_unicode_cmap(entries: &[(u16, String)]) -> Vec<u8> {
     out.into_bytes()
 }
 
-/// Makes a TrueType subset of `face` with the glyphs of `used`.
+/// Makes a subset of `face` with the glyphs of `used`.
 ///
-/// The subset keeps `.notdef` and all components of kept composite glyphs,
-/// and numbers the kept glyphs 0, 1, 2 and so on in the order of their old
-/// IDs. It drops the hinting and layout tables and the glyph instructions,
-/// and writes `head`, `hhea`, `maxp`, `OS/2`, `hmtx`, `cmap` (formats 4 and
-/// 12), `loca`, `glyf`, `name` and `post` (version 3.0).
+/// The subset keeps `.notdef` and numbers the kept glyphs 0, 1, 2 and so
+/// on in the order of their old IDs.
+///
+/// A font with `glyf` outlines gives a TrueType font ([`SubsetFormat::TrueType`]).
+/// It also keeps all components of kept composite glyphs. It drops the
+/// hinting and layout tables and the glyph instructions, and writes
+/// `head`, `hhea`, `maxp`, `OS/2`, `hmtx`, `cmap` (formats 4 and 12),
+/// `loca`, `glyf`, `name` and `post` (version 3.0).
+///
+/// A font with `CFF ` or `CFF2` outlines, name-keyed or CID-keyed, gives a
+/// CID-keyed `CFF ` table ([`SubsetFormat::Cff`]). The subset has no
+/// subroutines: each kept charstring holds the subroutines that it calls.
+/// A `CFF2` font gives its default instance.
 ///
 /// # Errors
 ///
-/// Returns an error if the font has CFF outlines, if a used glyph is out of
-/// range, if a kept glyph is damaged, or if composite glyphs nest too deeply.
-pub fn subset_truetype(face: &Face<'_>, used: &GlyphSet) -> Result<SubsetFont, FontError> {
-    if face.outline_format() != OutlineFormat::TrueType || face.is_bitmap_only() {
-        return Err(FontError::UnsupportedOutline);
+/// Returns an error if the font has only bitmap glyphs, if a used glyph is
+/// out of range, if a kept glyph or a table that the subset needs is
+/// damaged, or if a glyph goes above a limit (composite depth, subroutine
+/// depth, charstring stack or size).
+pub fn subset(face: &Face<'_>, used: &GlyphSet) -> Result<SubsetFont, FontError> {
+    match face.outline_format() {
+        OutlineFormat::TrueType if !face.is_bitmap_only() => subset_glyf(face, used),
+        OutlineFormat::Cff => subset_cff(face, used),
+        _ => Err(FontError::UnsupportedOutline),
     }
-    let keep = closure(face, used)?;
-    let num = to_u16(keep.len(), tag::MAXP)?;
-    let (glyf, loca, long) = build_glyf(face, &keep)?;
+}
 
-    // Horizontal metrics. Trailing glyphs with the same advance share the
-    // last long metric.
-    let metrics: Vec<(u16, i16)> = keep
-        .iter()
-        .map(|&g| (face.advance(GlyphId(g)), face.lsb(GlyphId(g))))
-        .collect();
-    let last_adv = metrics.last().map_or(0, |m| m.0);
-    let mut nhm = metrics.len();
-    while nhm >= 2 && metrics.get(nhm - 2).is_some_and(|m| m.0 == last_adv) {
-        nhm -= 1;
-    }
-    let mut hmtx = Vec::new();
-    for (i, &(adv, lsb)) in metrics.iter().enumerate() {
-        if i < nhm {
-            put_u16(&mut hmtx, adv);
+/// Makes a CID-keyed `CFF ` subset.
+fn subset_cff(face: &Face<'_>, used: &GlyphSet) -> Result<SubsetFont, FontError> {
+    let mut keep = vec![0u16];
+    for g in used.keys() {
+        if g.0 >= face.num_glyphs() {
+            return Err(FontError::GlyphOutOfRange(g.0));
         }
-        hmtx.extend_from_slice(&lsb.to_be_bytes());
+        if g.0 != 0 {
+            keep.push(g.0);
+        }
     }
+    let bytes = crate::cff::subset(face, &keep)?;
+    let (_, texts) = unicode_texts(face, used, &keep);
+    Ok(finish(face, SubsetFormat::Cff, bytes, &keep, texts))
+}
 
-    // Character map: the characters that the font itself maps to a kept glyph.
+/// Returns the subset data that does not depend on the format: the glyph
+/// map, the widths and the `/ToUnicode` CMap.
+fn finish(
+    face: &Face<'_>,
+    format: SubsetFormat,
+    bytes: Vec<u8>,
+    keep: &[u16],
+    texts: Vec<(u16, String)>,
+) -> SubsetFont {
+    let gid_map = GidMap::from_sorted(
+        keep.iter()
+            .enumerate()
+            .map(|(new, &old)| (GlyphId(old), new as u16))
+            .collect(),
+    );
+    let widths = keep
+        .iter()
+        .zip(0u16..)
+        .map(|(&g, new)| (new, face.advance(GlyphId(g))))
+        .collect();
+    SubsetFont {
+        format,
+        bytes,
+        gid_map,
+        widths,
+        to_unicode_cmap: to_unicode_cmap(&texts),
+        units_per_em: face.units_per_em(),
+    }
+}
+
+/// The `cmap` entries (character, new glyph ID) of a subset.
+type CmapEntries = Vec<(u32, u16)>;
+/// The text of each new glyph ID, for the `/ToUnicode` CMap.
+type GlyphTexts = Vec<(u16, String)>;
+
+/// Returns the `cmap` entries (character, new glyph ID) that the font
+/// itself maps to a kept glyph, and the text of each new glyph ID, both
+/// sorted. `keep` is sorted.
+fn unicode_texts(face: &Face<'_>, used: &GlyphSet, keep: &[u16]) -> (CmapEntries, GlyphTexts) {
     let mut entries: Vec<(u32, u16)> = Vec::new();
     let mut texts: Vec<(u16, String)> = Vec::new();
     for (g, chars) in used {
@@ -703,6 +766,36 @@ pub fn subset_truetype(face: &Face<'_>, used: &GlyphSet) -> Result<SubsetFont, F
     entries.sort_cold();
     entries.dedup_by_key(|e| e.0);
     texts.sort_cold();
+    (entries, texts)
+}
+
+/// Makes a TrueType subset.
+fn subset_glyf(face: &Face<'_>, used: &GlyphSet) -> Result<SubsetFont, FontError> {
+    let keep = closure(face, used)?;
+    let num = to_u16(keep.len(), tag::MAXP)?;
+    let (glyf, loca, long) = build_glyf(face, &keep)?;
+
+    // Horizontal metrics. Trailing glyphs with the same advance share the
+    // last long metric.
+    let metrics: Vec<(u16, i16)> = keep
+        .iter()
+        .map(|&g| (face.advance(GlyphId(g)), face.lsb(GlyphId(g))))
+        .collect();
+    let last_adv = metrics.last().map_or(0, |m| m.0);
+    let mut nhm = metrics.len();
+    while nhm >= 2 && metrics.get(nhm - 2).is_some_and(|m| m.0 == last_adv) {
+        nhm -= 1;
+    }
+    let mut hmtx = Vec::new();
+    for (i, &(adv, lsb)) in metrics.iter().enumerate() {
+        if i < nhm {
+            put_u16(&mut hmtx, adv);
+        }
+        hmtx.extend_from_slice(&lsb.to_be_bytes());
+    }
+
+    // Character map: the characters that the font itself maps to a kept glyph.
+    let (entries, texts) = unicode_texts(face, used, &keep);
     let cmap = build_cmap(&entries)?;
 
     let head_src = face.table(face.idx.head);
@@ -761,22 +854,5 @@ pub fn subset_truetype(face: &Face<'_>, used: &GlyphSet) -> Result<SubsetFont, F
     tables.push((tag::POST, post));
 
     let bytes = build_sfnt(tables)?;
-    let gid_map = GidMap::from_sorted(
-        keep.iter()
-            .enumerate()
-            .map(|(new, &old)| (GlyphId(old), new as u16))
-            .collect(),
-    );
-    let widths = metrics
-        .iter()
-        .zip(0u16..)
-        .map(|(&(adv, _), gid)| (gid, adv))
-        .collect();
-    Ok(SubsetFont {
-        bytes,
-        gid_map,
-        widths,
-        to_unicode_cmap: to_unicode_cmap(&texts),
-        units_per_em: face.units_per_em(),
-    })
+    Ok(finish(face, SubsetFormat::TrueType, bytes, &keep, texts))
 }

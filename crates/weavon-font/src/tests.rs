@@ -417,7 +417,7 @@ fn subset_closes_composites_and_strips_instructions() {
     let data = main_font();
     let face = Face::parse(&data, &FontLimits::default()).expect("parse");
     let used = GlyphSet::from([(GlyphId(3), vec!['c'])]);
-    let subset = subset_truetype(&face, &used).expect("subset");
+    let subset = subset(&face, &used).expect("subset");
     let keys: Vec<u16> = subset.gid_map.keys().map(|g| g.0).collect();
     assert_eq!(keys, [0, 1, 2, 3]);
     let sub = Face::parse(&subset.bytes, &FontLimits::default()).expect("reparse");
@@ -438,12 +438,9 @@ fn subset_of_a_composite_cycle_does_not_hang() {
     let data = main_font();
     let face = Face::parse(&data, &FontLimits::default()).expect("parse");
     let used = GlyphSet::from([(GlyphId(4), vec![])]);
+    assert_eq!(subset(&face, &used), Err(FontError::CompositeTooDeep));
     assert_eq!(
-        subset_truetype(&face, &used),
-        Err(FontError::CompositeTooDeep)
-    );
-    assert_eq!(
-        subset_truetype(&face, &GlyphSet::from([(GlyphId(50), vec![])])),
+        subset(&face, &GlyphSet::from([(GlyphId(50), vec![])])),
         Err(FontError::GlyphOutOfRange(50))
     );
 }
@@ -467,16 +464,13 @@ fn subset_checks_the_composite_depth_on_each_path() {
     };
     let face = Face::parse(&data, &limits).expect("parse");
     let set = |ids: &[u16]| -> GlyphSet { ids.iter().map(|&g| (GlyphId(g), vec![])).collect() };
-    let shallow = subset_truetype(&face, &set(&[2, 3])).expect("depth 2 fits");
+    let shallow = subset(&face, &set(&[2, 3])).expect("depth 2 fits");
     assert_eq!(shallow.gid_map.len(), 4);
     assert_eq!(
-        subset_truetype(&face, &set(&[2, 3, 4])),
+        subset(&face, &set(&[2, 3, 4])),
         Err(FontError::CompositeTooDeep)
     );
-    assert_eq!(
-        subset_truetype(&face, &set(&[4])),
-        Err(FontError::CompositeTooDeep)
-    );
+    assert_eq!(subset(&face, &set(&[4])), Err(FontError::CompositeTooDeep));
 }
 
 #[test]
@@ -965,7 +959,7 @@ fn detects_bitmap_only_sbix_and_cbdt_fonts_and_rejects_subsetting() {
     let mut used = GlyphSet::new();
     used.insert(GlyphId(1), vec!['\u{1F469}']);
     assert_eq!(
-        subset_truetype(&sbix_face, &used).unwrap_err(),
+        subset(&sbix_face, &used).unwrap_err(),
         FontError::UnsupportedOutline
     );
 
@@ -994,7 +988,7 @@ fn detects_bitmap_only_sbix_and_cbdt_fonts_and_rejects_subsetting() {
     assert!(dummy_data.face().has_glyph_outline(GlyphId(0)));
     assert!(!dummy_data.face().has_glyph_outline(GlyphId(1)));
     assert_eq!(
-        subset_truetype(&dummy_data.face(), &used).unwrap_err(),
+        subset(&dummy_data.face(), &used).unwrap_err(),
         FontError::UnsupportedOutline
     );
 
@@ -1011,5 +1005,5 @@ fn detects_bitmap_only_sbix_and_cbdt_fonts_and_rejects_subsetting() {
     assert!(ebdt_data.has_vector_outlines());
     assert!(ebdt_data.face().has_bitmap_tables());
     assert!(ebdt_data.face().has_glyph_outline(GlyphId(1)));
-    assert!(subset_truetype(&ebdt_data.face(), &used).is_ok());
+    assert!(subset(&ebdt_data.face(), &used).is_ok());
 }
