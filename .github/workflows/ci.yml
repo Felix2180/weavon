@@ -32,6 +32,7 @@ jobs:
           cargo check --locked -p weavon --no-default-features --features format-markdown
           cargo check --locked -p weavon --no-default-features --features format-html
           cargo check --locked -p weavon --no-default-features --features reader-pdf
+          cargo test --locked -p weavon --features reader-pdf convert_bytes_handles_1000_random_and_truncated_inputs_per_binary_format
       - name: Lint the CLI without default features
         run: cargo clippy --locked -p weavon-cli --no-default-features -- -D warnings
       - name: Verify server-only CLI build does not pull in weavon-lua
