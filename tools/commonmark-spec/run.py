@@ -210,10 +210,14 @@ def file_hash(path):
 
 def main(argv=None):
     root = Path(__file__).resolve().parents[2]
+    tools_dir = str(root / "tools")
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    import paths as repo_paths
     env_dir = os.environ.get("WEAVON_ENV", str(root.parent / "env"))
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--spec-dir", default=str(Path(env_dir) / "commonmark-spec"))
-    parser.add_argument("--weavon", default=str(root / "target" / "debug" / "weavon"))
+    parser.add_argument("--weavon", default=str(repo_paths.cargo_binary("weavon", "debug", root=root)))
     parser.add_argument("--oracle", default=os.environ.get("WEAVON_ORACLE_PANDOC", "pandoc"))
     parser.add_argument("--output", default=str(root / "spec" / "commonmark-spec.json"))
     parser.add_argument("--timeout", type=float, default=20.0)

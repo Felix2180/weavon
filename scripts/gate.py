@@ -29,6 +29,9 @@ from pathlib import Path
 from typing import Callable
 
 ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT / "tools") not in sys.path:
+    sys.path.insert(0, str(ROOT / "tools"))
+import paths as repo_paths  # noqa: E402
 PYTHON = sys.executable
 
 ORACLE_REFERENCE = re.compile(
@@ -236,8 +239,7 @@ def note(ctx: GateContext, message: str) -> None:
 
 
 def target_dir(ctx: GateContext) -> Path:
-    env_dir = os.environ.get("CARGO_TARGET_DIR")
-    return Path(env_dir) if env_dir else ctx.root / "target"
+    return repo_paths.cargo_target_dir(root=ctx.root)
 
 
 def weavon_binary(ctx: GateContext) -> Path:
@@ -246,8 +248,7 @@ def weavon_binary(ctx: GateContext) -> Path:
     env_bin = os.environ.get("WEAVON_BIN")
     if env_bin:
         return Path(env_bin)
-    suffix = ".exe" if os.name == "nt" else ""
-    return target_dir(ctx) / "debug" / f"weavon{suffix}"
+    return repo_paths.cargo_binary("weavon", "debug", root=ctx.root)
 
 
 def ensure_weavon_binary(ctx: GateContext) -> tuple[Path | None, str | None]:
@@ -884,12 +885,10 @@ def check_wasm(ctx: GateContext) -> str | None:
 
 def check_rust_tests(ctx: GateContext) -> str | None:
     local_baseline = ctx.root / "target/harness/local-baseline.json"
-    tdir = target_dir(ctx)
-    suffix = ".exe" if os.name == "nt" else ""
-    harness_bin = tdir / "debug" / f"weavon-harness{suffix}"
+    harness_bin = repo_paths.cargo_binary("weavon-harness", "debug", root=ctx.root)
     if ctx.update_spec and not local_baseline.exists():
         code, _ = run_cmd(
-            ["cargo", "test", "--workspace", "--locked", "--quiet", "--", "--skip", "each_unit_of_the_baseline_passes"],
+            ["cargo", "test", "--workspace", "--locked", "--", "--skip", "each_unit_of_the_baseline_passes"],
             ctx,
         )
         if code != 0:
@@ -913,7 +912,7 @@ def check_rust_tests(ctx: GateContext) -> str | None:
         )
         return None if code == 0 else f"weavon-harness failed (exit {code})"
 
-    code, _ = run_cmd(["cargo", "test", "--workspace", "--locked", "--quiet", "--no-fail-fast"], ctx)
+    code, _ = run_cmd(["cargo", "test", "--workspace", "--locked", "--no-fail-fast"], ctx)
     if code != 0:
         return f"cargo test --workspace failed (exit {code})"
     if ctx.update_spec:
@@ -1061,8 +1060,7 @@ def check_dist_smoke(ctx: GateContext) -> str | None:
     if code != 0:
         return f"dist build failed (exit {code})"
 
-    suffix = ".exe" if os.name == "nt" else ""
-    binary = target_dir(ctx) / "dist" / f"weavon{suffix}"
+    binary = repo_paths.cargo_binary("weavon", "dist", root=ctx.root)
     if not binary.is_file():
         return f"dist binary missing at {binary}"
 
@@ -1091,8 +1089,7 @@ def check_dist_smoke(ctx: GateContext) -> str | None:
 
 
 def check_binary_size(ctx: GateContext) -> str | None:
-    suffix = ".exe" if os.name == "nt" else ""
-    binary = ctx.binary or (target_dir(ctx) / "dist" / f"weavon{suffix}")
+    binary = ctx.binary or repo_paths.cargo_binary("weavon", "dist", root=ctx.root)
     target = ctx.target or _host_triple()
     if not binary.is_file():
         return f"binary not found for size gate: {binary}"
@@ -1110,7 +1107,7 @@ def check_bindings_native(ctx: GateContext) -> str | None:
     code, _ = run_cmd(["cargo", "build", "--locked", "--manifest-path", str(py_manifest)], ctx)
     if code != 0:
         return f"PyO3 native build failed (exit {code})"
-    py_target = root / "bindings/python/native/target/debug"
+    py_target = cargo_target_dir(root=root / "bindings/python/native") / "debug"
     if sys.platform == "darwin":
         py_src, py_dst = py_target / "lib_native.dylib", "_native.so"
     elif sys.platform == "win32":
@@ -1146,7 +1143,7 @@ def check_bindings_native(ctx: GateContext) -> str | None:
     code, _ = run_cmd(["cargo", "build", "--locked", "--manifest-path", str(node_manifest)], ctx)
     if code != 0:
         return f"Node N-API native build failed (exit {code})"
-    node_target = root / "bindings/node/native/target/debug"
+    node_target = cargo_target_dir(root=root / "bindings/node/native") / "debug"
     if sys.platform == "darwin":
         node_src = node_target / "libweavon_napi.dylib"
     elif sys.platform == "win32":

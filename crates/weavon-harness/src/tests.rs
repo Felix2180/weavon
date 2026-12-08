@@ -1,9 +1,7 @@
 #[cfg(unix)]
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
-#[cfg(unix)]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 #[cfg(unix)]
@@ -79,6 +77,14 @@ fn the_default_weavon_is_the_debug_build_with_the_executable_suffix() {
     assert_eq!(
         super::default_weavon(root, Some(PathBuf::from("out")), ".exe"),
         Path::new("out").join("debug").join("weavon.exe")
+    );
+    assert_eq!(
+        super::default_weavon(root, Some(PathBuf::from("")), ""),
+        root.join("target").join("debug").join("weavon")
+    );
+    assert_eq!(
+        super::default_weavon(root, Some(PathBuf::from("")), ".exe"),
+        root.join("target").join("debug").join("weavon.exe")
     );
 }
 

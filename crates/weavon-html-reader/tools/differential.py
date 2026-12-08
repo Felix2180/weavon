@@ -31,6 +31,11 @@ import re
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "tools"))
+from paths import cargo_binary  # noqa: E402
 
 SEPARATOR = "\n%%%%\n"
 
@@ -338,7 +343,7 @@ def compare(cases, verbose):
     oracle = os.environ.get("WEAVON_ORACLE_PANDOC")
     if not oracle:
         sys.exit("set WEAVON_ORACLE_PANDOC")
-    batch = os.path.join(os.environ.get("CARGO_TARGET_DIR", "target"), "debug", "examples", "html_batch")
+    batch = str(cargo_binary("html_batch", "debug", example=True, root=ROOT))
     expected, actual = [], []
     with tempfile.TemporaryDirectory(prefix="html-reader-diff-") as folder:
         script = os.path.join(folder, "probe.lua")

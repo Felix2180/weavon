@@ -76,7 +76,11 @@ def weavon_program():
     env = os.environ.get("WEAVON_BIN")
     if env:
         return env
-    built = ROOT / "target" / "debug" / "weavon"
+    tools_dir = str(ROOT / "tools")
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    import paths as repo_paths
+    built = repo_paths.cargo_binary("weavon", "debug", root=ROOT)
     return str(built) if built.is_file() else None
 
 
