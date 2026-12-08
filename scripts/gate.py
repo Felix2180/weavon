@@ -1128,7 +1128,8 @@ def check_bindings_native(ctx: GateContext) -> str | None:
     code, _ = run_cmd(["cargo", "build", "--locked", "--manifest-path", str(py_manifest)], ctx)
     if code != 0:
         return f"PyO3 native build failed (exit {code})"
-    py_target = cargo_target_dir(root=root / "bindings/python/native") / "debug"
+    # The binding crates are their own workspaces. `run_cmd` starts cargo in the root.
+    py_target = repo_paths.cargo_target_dir(root=py_manifest.parent, cwd=root) / "debug"
     if sys.platform == "darwin":
         py_src, py_dst = py_target / "lib_native.dylib", "_native.so"
     elif sys.platform == "win32":
@@ -1164,7 +1165,7 @@ def check_bindings_native(ctx: GateContext) -> str | None:
     code, _ = run_cmd(["cargo", "build", "--locked", "--manifest-path", str(node_manifest)], ctx)
     if code != 0:
         return f"Node N-API native build failed (exit {code})"
-    node_target = cargo_target_dir(root=root / "bindings/node/native") / "debug"
+    node_target = repo_paths.cargo_target_dir(root=node_manifest.parent, cwd=root) / "debug"
     if sys.platform == "darwin":
         node_src = node_target / "libweavon_napi.dylib"
     elif sys.platform == "win32":

@@ -519,6 +519,22 @@ class SiteAssetsAndSizeLedgerTests(unittest.TestCase):
             self.assertIsNotNone(reason)
             self.assertIn("PyO3 native build failed", reason)
 
+    def test_bindings_native_looks_for_the_library_in_the_cargo_target_dir(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-bind-") as tmp:
+            for env_value, expected in (
+                ("", gate.ROOT / "bindings/python/native/target/debug"),
+                ("rel-target", gate.ROOT / "rel-target/debug"),
+                (tmp, Path(tmp) / "debug"),
+            ):
+                with self.subTest(CARGO_TARGET_DIR=env_value):
+                    with mock.patch.dict(gate.os.environ, {"CARGO_TARGET_DIR": env_value}), \
+                            mock.patch.object(gate, "run_cmd", return_value=(0, "")), \
+                            mock.patch.object(gate.Path, "is_file", return_value=False):
+                        reason = gate.check_bindings_native(gate.GateContext(root=gate.ROOT, profile="bindings"))
+                    self.assertIsNotNone(reason)
+                    self.assertIn("built PyO3 library missing at", reason)
+                    self.assertIn(str(expected), reason)
+
     def test_licence_scan_fails_when_index_missing_in_strict_profile(self) -> None:
         with tempfile.TemporaryDirectory(prefix="weavon-lic-") as tmp:
             with mock.patch.dict(gate.os.environ, {"WEAVON_ENV": tmp}):
