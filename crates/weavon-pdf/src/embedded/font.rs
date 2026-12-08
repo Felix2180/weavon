@@ -347,6 +347,10 @@ pub(super) struct Face {
     /// Optical font-size multiplier relative to the primary font (`1.0` for no
     /// adjustment).
     pub(super) scale: f64,
+    /// `true` when this face is a CJK/script fallback without a native italic
+    /// design and should remain upright rather than receiving synthetic slant
+    /// (matching xeCJK).
+    pub(super) no_synthetic_italic: bool,
 }
 
 /// A PDF font resource: a face with synthetic styles.
@@ -399,7 +403,7 @@ pub(super) struct Extent {
     pub(super) descent: f64,
 }
 
-type BoxMetricsCache = HashMap<(u8, char), Option<(f64, f64, Option<f64>)>>;
+type BoxMetricsCache = HashMap<(u8, char), Option<(f64, Option<(f64, f64)>, bool)>>;
 
 /// The faces, the fallback chains and the glyph use of one document.
 pub(super) struct Fonts {
@@ -679,6 +683,7 @@ impl Fonts {
                 bold: index == 1,
                 mono: index == 2,
                 scale: 1.0,
+                no_synthetic_italic: false,
             })
             .collect();
         let mut main = None;
@@ -704,6 +709,8 @@ impl Fonts {
             let name = data.postscript_name().unwrap_or("").to_ascii_lowercase();
             let fixed = data.face().metrics().is_fixed_pitch;
             let bold = data.face().style().is_bold() || name.contains("bold");
+            let no_synthetic_italic =
+                matches!(role, Role::Fallback | Role::FallbackBold) && !data.face().style().italic;
             faces.push(Face {
                 data,
                 used: GlyphSet::new(),
@@ -714,6 +721,7 @@ impl Fonts {
                 } else {
                     1.0
                 },
+                no_synthetic_italic,
             });
             let index = faces.len() - 1;
             let selects_main = role == Role::Main && main.is_none();
@@ -822,7 +830,7 @@ impl Fonts {
     /// Cousine with synthetic bold.
     fn variant(&mut self, face: usize, font: Font) -> usize {
         let bold = font.bold() && !self.faces.get(face).is_some_and(|f| f.bold);
-        let italic = font.italic();
+        let italic = font.italic() && !self.faces.get(face).is_some_and(|f| f.no_synthetic_italic);
         if let Some(&(_, known)) = self
             .by_variant
             .iter()
@@ -955,15 +963,16 @@ impl Fonts {
         self.stacks[font.family()].0.resolve_char(c).is_some()
     }
 
-    /// Returns `(advance_em, left_blank_em, right_blank_em)` for `c` in `font`
-    /// using the font's `hmtx` advance/lsb and (for TrueType) `glyf` bbox.
-    /// Cached per `(font_family, prefer_cjk, char)` for O(1) repeated lookups.
-    pub(super) fn char_box_metrics_with_cjk_pref(
+    /// Returns `(advance_em, gpos_halfwidth_trims, centered_hint)` for `c` in
+    /// `font`, querying OpenType `GPOS` `halt`/`palt` first and recording
+    /// whether the glyph is centered in its em-box (for Traditional Chinese
+    /// fullwidth stops/commas when `GPOS` is absent). Cached per `(font, c)`.
+    pub(super) fn char_punct_metrics_with_cjk_pref(
         &mut self,
         c: char,
         font: Font,
         prefer_cjk: bool,
-    ) -> Option<(f64, f64, Option<f64>)> {
+    ) -> Option<(f64, Option<(f64, f64)>, bool)> {
         let prefer = prefer_cjk && self.cjk_stacks.is_some();
         let key = ((font.family() as u8) | if prefer { 8 } else { 0 }, c);
         if let Some(&cached) = self.box_metrics.get(&key) {
@@ -976,32 +985,59 @@ impl Fonts {
             let data = face_entry.data.face();
             let upem = f64::from(data.units_per_em().max(1));
             let scale = face_entry.scale;
+            let raw_adv = f64::from(data.advance(gid)) / upem;
             let adv = if scale == 1.0 {
-                f64::from(data.advance(gid)) / upem
+                raw_adv
             } else {
-                (f64::from(data.advance(gid)) / upem) * scale
+                raw_adv * scale
             };
-            if let Some(rect) = data.bbox(gid) {
-                let left = (f64::from(rect.x_min) / upem).max(0.0);
-                let left = if scale == 1.0 { left } else { left * scale };
-                let x_max = if scale == 1.0 {
-                    f64::from(rect.x_max) / upem
+            let gpos_trims = data.punct_halfwidth_adjust(gid).map(|(xp, xa)| {
+                let left = (f64::from(-xp) / upem).max(0.0);
+                let right = (f64::from(xp.saturating_sub(xa)) / upem).max(0.0);
+                if scale == 1.0 {
+                    (left, right)
                 } else {
-                    (f64::from(rect.x_max) / upem) * scale
-                };
-                let right = (adv - x_max).max(0.0);
-                Some((adv, left, Some(right)))
+                    (left * scale, right * scale)
+                }
+            });
+            let centered_hint = if let Some(rect) = data.bbox(gid) {
+                let left = (f64::from(rect.x_min) / upem).max(0.0);
+                let right = (raw_adv - f64::from(rect.x_max) / upem).max(0.0);
+                left >= 0.22 * raw_adv && right >= 0.22 * raw_adv
             } else {
                 let left = (f64::from(data.lsb(gid)) / upem).max(0.0);
-                let left = if scale == 1.0 { left } else { left * scale };
-                Some((adv, left, None))
-            }
+                left >= 0.22 * raw_adv && left <= 0.38 * raw_adv
+            };
+            Some((adv, gpos_trims, centered_hint))
         });
         if self.box_metrics.len() >= 4096 {
             self.box_metrics.clear();
         }
         self.box_metrics.insert(key, computed);
         computed
+    }
+
+    /// Returns the OpenType `GPOS` `chws` advance adjustment in em for adjacent
+    /// punctuation characters `(a, b)` when both resolve in the same face and
+    /// that face defines `chws` for the pair.
+    pub(super) fn pair_chws_em(
+        &self,
+        a: char,
+        b: char,
+        font: Font,
+        prefer_cjk: bool,
+    ) -> Option<f64> {
+        let prefer = prefer_cjk && self.cjk_stacks.is_some();
+        let (stack, order) = self.stack_for(font, prefer);
+        let (sa, ga) = stack.resolve_char(a)?;
+        let (sb, gb) = stack.resolve_char(b)?;
+        if sa != sb {
+            return None;
+        }
+        let face_entry = self.faces.get(*order.get(sa)?)?;
+        let data = face_entry.data.face();
+        let adj = data.chws_adjust(ga, gb)?;
+        Some(f64::from(adj) / f64::from(data.units_per_em().max(1)))
     }
 
     /// Returns the width of a text at size 1, resolving shared CJK punctuation
@@ -1274,31 +1310,52 @@ impl Fonts {
                 Num((size * 0.03).max(0.1))
             );
         }
-        let skew = if font.italic() {
-            OBLIQUE * stretch
-        } else {
-            0.0
-        };
-        if skew != 0.0 || (stretch - 1.0).abs() > 1e-6 {
-            let _ = write!(
-                out,
-                "1 0 {} {} {} {} Tm ",
-                Num(skew),
-                Num(stretch),
-                Num(x),
-                Num(y)
-            );
-        } else {
-            let _ = write!(out, "{} {} Td ", Num(x), Num(y));
+        let any_italic = runs
+            .iter()
+            .any(|run| self.variants.get(run.variant).is_some_and(|v| v.italic));
+        let all_italic = runs
+            .iter()
+            .all(|run| self.variants.get(run.variant).is_some_and(|v| v.italic));
+        let mixed_italic = any_italic && !all_italic;
+        let initial_skew = if all_italic { OBLIQUE * stretch } else { 0.0 };
+        if !mixed_italic {
+            if initial_skew != 0.0 || (stretch - 1.0).abs() > 1e-6 {
+                let _ = write!(
+                    out,
+                    "1 0 {} {} {} {} Tm ",
+                    Num(initial_skew),
+                    Num(stretch),
+                    Num(x),
+                    Num(y)
+                );
+            } else {
+                let _ = write!(out, "{} {} Td ", Num(x), Num(y));
+            }
         }
         if let Some(actual) = actual_override {
             let _ = write!(out, "/Span << /ActualText {} >> BDC ", text_string(actual));
         }
         let mut mode = 0;
+        let mut cur_x = x;
         for run in &runs {
             let Some(variant) = self.variants.get(run.variant) else {
                 continue;
             };
+            if mixed_italic {
+                let run_skew = if variant.italic {
+                    OBLIQUE * stretch
+                } else {
+                    0.0
+                };
+                let _ = write!(
+                    out,
+                    "1 0 {} {} {} {} Tm ",
+                    Num(run_skew),
+                    Num(stretch),
+                    Num(cur_x),
+                    Num(y)
+                );
+            }
             let want = if variant.bold { 2 } else { 0 };
             if want != mode {
                 let _ = write!(out, "{want} Tr ");
@@ -1321,6 +1378,15 @@ impl Fonts {
             push_glyphs(out, &run.glyphs);
             if actual.is_some() {
                 out.push_str("EMC ");
+            }
+            if mixed_italic && let Some(face_entry) = self.faces.get(variant.face) {
+                let data = face_entry.data.face();
+                let upem = f64::from(data.units_per_em().max(1));
+                for &(gid, adjust) in &run.glyphs {
+                    let adv =
+                        f64::from(data.advance(GlyphId(gid))) / upem - f64::from(adjust) / 1000.0;
+                    cur_x += adv * size;
+                }
             }
         }
         if actual_override.is_some() {

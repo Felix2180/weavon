@@ -10073,6 +10073,25 @@ pub(super) fn grapheme_clusters(text: &str) -> Vec<&str> {
     out
 }
 
+fn is_numeric_token(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 32 {
+        return false;
+    }
+    let mut has_digit = false;
+    for c in trimmed.chars() {
+        if c.is_ascii_digit() {
+            has_digit = true;
+        } else if !matches!(
+            c,
+            '+' | '-' | '−' | '±' | '.' | ',' | '%' | '‰' | '$' | '€' | '£' | '¥' | '₩' | '°'
+        ) {
+            return false;
+        }
+    }
+    has_digit
+}
+
 fn push_char_broken_segs(
     segs: Vec<Seg>,
     line: &mut Line,
@@ -10083,6 +10102,15 @@ fn push_char_broken_segs(
     for mut seg in segs {
         if seg.boxed.is_some() {
             seg.width = seg.width.min(width.max(0.01));
+            if !line.segs.is_empty() && line.width + seg.width > width + 0.01 {
+                line.join_without_space = true;
+                lines.push(std::mem::take(line));
+            }
+            line.push(seg);
+            continue;
+        }
+        // Never break inside a numeric value (e.g. `0.871`, `+0.055`, `12,320`).
+        if is_numeric_token(&seg.text) {
             if !line.segs.is_empty() && line.width + seg.width > width + 0.01 {
                 line.join_without_space = true;
                 lines.push(std::mem::take(line));
@@ -10683,6 +10711,33 @@ fn shared_widths(
                         *w = m;
                     } else if *w > m {
                         *w -= (*w - m) * take_ratio;
+                    }
+                }
+            }
+        } else if min_req_total <= available + 0.5 {
+            // Explicit relative widths summing below 1.0 (e.g. Pandoc grid
+            // tables inside a narrow two-column layout) can leave columns
+            // narrower than their unbreakable numeric tokens even when the
+            // available width fits every column's minimum comfortably.
+            for (w, &m) in out.iter_mut().zip(&min_req) {
+                if *w < m {
+                    *w = m;
+                }
+            }
+            let new_total: f64 = out.iter().sum();
+            if new_total > available + 0.5 {
+                let excess = new_total - available;
+                let surplus: f64 = out
+                    .iter()
+                    .zip(&min_req)
+                    .map(|(w, m)| (w - m).max(0.0))
+                    .sum();
+                if surplus > 0.5 {
+                    let take_ratio = (excess / surplus).min(1.0);
+                    for (w, &m) in out.iter_mut().zip(&min_req) {
+                        if *w > m {
+                            *w -= (*w - m) * take_ratio;
+                        }
                     }
                 }
             }

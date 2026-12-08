@@ -1668,7 +1668,7 @@ fn emit_cjk_transition(
         *pending_soft = false;
         return;
     };
-    let trans = cjk::pair_transition(
+    let mut trans = cjk::pair_transition(
         prev,
         next_side,
         config.autospace,
@@ -1676,6 +1676,28 @@ fn emit_cjk_transition(
         config.line_break,
         config.word_break,
     );
+    // Honor OpenType `GPOS` `chws` pair adjustments when both glyphs are
+    // fullwidth punctuation and the active face defines `chws` for the pair.
+    if config.spacing_trim.enabled()
+        && prev.class.is_fullwidth_punct()
+        && next_side.class.is_fullwidth_punct()
+        && let Some(ref mut g) = trans.glue
+        && g.kind == CjkGlueKind::PunctCompressed
+        && let Some(chws_em) = ts.fonts_mut().pair_chws_em(
+            prev.ch,
+            next_side.ch,
+            super::font::Font::Regular,
+            cjk::is_shared_cjk_punct(prev.ch),
+        )
+        && chws_em < 0.0
+    {
+        let em = prev.size.max(next_side.size);
+        let desired_trim = (-chws_em * em).clamp(0.0, 0.50 * em);
+        let current_trim = (prev.trim + next_side.trim - g.width).max(0.0);
+        if (desired_trim - current_trim).abs() > 0.05 {
+            g.width = (prev.trim + next_side.trim - desired_trim).max(0.0);
+        }
+    }
     if !trans.breakable {
         if let Some(g) = trans.glue {
             items.push(KpItem::Penalty {
@@ -1852,6 +1874,56 @@ fn line_right_protrusion(
         return right_prot.min(max_right);
     }
     0.0
+}
+
+/// Returns `true` when the final line `items[start..end]` of a multi-line CJK
+/// paragraph contains only a single content character (ignoring punctuation and
+/// trailing superscript note markers such as `件。¹`).
+fn is_cjk_widow_last_line(items: &[KpItem], start: usize, end: usize, base_size: f64) -> bool {
+    let mut content_chars = 0usize;
+    let mut saw_cjk_or_punct = false;
+    for item in items.get(start..end).unwrap_or_default() {
+        let KpItem::Box { width, payload, .. } = item else {
+            continue;
+        };
+        match payload {
+            BoxPayload::Text { text, .. } => {
+                // Skip trailing tiny superscript footnote markers like `1` or `a`
+                // after a CJK sentence stop (`件。¹`).
+                if saw_cjk_or_punct
+                    && *width < base_size * 0.72
+                    && text.chars().all(|c| c.is_ascii_digit())
+                {
+                    continue;
+                }
+                for c in text.chars() {
+                    if c.is_whitespace() {
+                        continue;
+                    }
+                    let class = cjk::classify_char(c);
+                    if class.is_fullwidth_punct() || c.is_ascii_punctuation() {
+                        saw_cjk_or_punct = true;
+                        continue;
+                    }
+                    saw_cjk_or_punct = true;
+                    content_chars += 1;
+                    if content_chars >= 2 {
+                        return false;
+                    }
+                }
+            }
+            BoxPayload::Ruby(ruby) => {
+                content_chars += ruby.base.chars().count().max(1);
+                if content_chars >= 2 {
+                    return false;
+                }
+            }
+            BoxPayload::Image { .. } | BoxPayload::Math { .. } | BoxPayload::Checkbox(..) => {
+                return false;
+            }
+        }
+    }
+    content_chars == 1
 }
 
 /// Maps an adjustment ratio `r` to its Knuth–Plass fitness class (`0..=3`).
@@ -2057,6 +2129,16 @@ fn solve_dp(
                 let class = fitness_class(r);
                 if a.line_no > 0 && (i32::from(a.fitness) - i32::from(class)).abs() > 1 {
                     demerits += FITNESS_DEMERITS;
+                }
+                if has_cjk_items
+                    && is_final
+                    && a.line_no > 0
+                    && is_cjk_widow_last_line(items, start, b, config.base_size)
+                {
+                    // JLReq §3.9 / CLReq §3.4.3: strongly discourage leaving a
+                    // lone single CJK character (+ punctuation/note marker) on
+                    // the final line of a multi-line paragraph.
+                    demerits += 200_000.0;
                 }
                 let total = a.demerits + demerits;
                 let slot = &mut best[usize::from(class)];

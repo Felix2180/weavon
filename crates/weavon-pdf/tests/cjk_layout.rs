@@ -3235,3 +3235,322 @@ fn item5_korean_justification_uses_word_spaces_and_caps_syllable_spacing() {
         "justified Korean line 1 did not reach right margin: {right_edge:.2}pt (max_hangul_gap={max_hangul_gap:.2}pt)"
     );
 }
+
+#[test]
+fn item10_cjk_paragraph_avoids_single_character_widow_last_line() {
+    // Exact blockquote sentence from zhcn2 in a 2-column layout where naive
+    // breaking leaves `件。1` alone on the final line.
+    let quote = "好的公共空间不是被设计出来的，而是被使用出来的。设计师能做的，是为使用创造条件。";
+    let note_body = "引自扬·盖尔。";
+    let corpus = format!("{quote}{note_body}");
+
+    let mut meta = Meta::default();
+    meta.0
+        .insert("lang".into(), MetaValue::MetaString("zh-CN".into()));
+    meta.0
+        .insert("fontsize".into(), MetaValue::MetaString("11pt".into()));
+    meta.0.insert(
+        "geometry".into(),
+        MetaValue::MetaString("margin=72pt".into()),
+    );
+    meta.0
+        .insert("columns".into(), MetaValue::MetaString("2".into()));
+    let mut inlines = vec![Inline::Str(quote.into())];
+    inlines.push(Inline::Note(vec![Block::Para(vec![Inline::Str(
+        note_body.into(),
+    )])]));
+    let doc = Pandoc {
+        meta,
+        blocks: vec![Block::BlockQuote(vec![Block::Para(inlines)])],
+    };
+    let (pdf, _) =
+        render_with_synth_font(&doc, &corpus, false, Some("body { text-align: justify; }"));
+    let pages = inspect_pdf_pages(&pdf);
+    let quote_lines: Vec<String> = pages[0]
+        .0
+        .iter()
+        .map(VisualLine::text)
+        .filter(|t| t.contains('好') || t.contains('设') || t.contains('件'))
+        .collect();
+    assert!(
+        quote_lines.len() >= 2,
+        "expected multi-line blockquote, got: {quote_lines:?}"
+    );
+    let last_line = quote_lines.last().unwrap();
+    let content_chars = last_line
+        .chars()
+        .filter(|c| ('\u{4E00}'..='\u{9FFF}').contains(c))
+        .count();
+    assert!(
+        content_chars >= 2,
+        "CJK blockquote ended with a 1-character widow last line: {last_line:?} (all={quote_lines:?})"
+    );
+}
+
+#[test]
+fn item12_narrow_table_cells_do_not_break_numbers() {
+    let corpus = "モデル基準提案差分（二列結合）";
+    let mut meta = Meta::default();
+    meta.0
+        .insert("lang".into(), MetaValue::MetaString("ja-JP".into()));
+    meta.0
+        .insert("fontsize".into(), MetaValue::MetaString("11pt".into()));
+    meta.0.insert(
+        "geometry".into(),
+        MetaValue::MetaString("margin=72pt".into()),
+    );
+    meta.0
+        .insert("columns".into(), MetaValue::MetaString("2".into()));
+
+    let table = Table {
+        attr: Attr::default(),
+        caption: Caption::default(),
+        col_specs: vec![
+            ColSpec {
+                align: Alignment::AlignLeft,
+                width: ColWidth::ColWidth(0.125),
+            },
+            ColSpec {
+                align: Alignment::AlignLeft,
+                width: ColWidth::ColWidth(0.1389),
+            },
+            ColSpec {
+                align: Alignment::AlignLeft,
+                width: ColWidth::ColWidth(0.125),
+            },
+        ],
+        head: TableHead {
+            attr: Attr::default(),
+            rows: vec![Row {
+                attr: Attr::default(),
+                cells: vec![
+                    mk_cell("モデル", 1, 1, Alignment::AlignLeft),
+                    mk_cell("AUC", 1, 1, Alignment::AlignLeft),
+                    mk_cell("F1", 1, 1, Alignment::AlignLeft),
+                ],
+            }],
+        },
+        bodies: vec![TableBody {
+            body: vec![
+                Row {
+                    attr: Attr::default(),
+                    cells: vec![
+                        mk_cell("基準", 1, 1, Alignment::AlignLeft),
+                        mk_cell("0.871", 1, 1, Alignment::AlignLeft),
+                        mk_cell("0.802", 1, 1, Alignment::AlignLeft),
+                    ],
+                },
+                Row {
+                    attr: Attr::default(),
+                    cells: vec![
+                        mk_cell("提案", 1, 1, Alignment::AlignLeft),
+                        mk_cell("0.923", 1, 1, Alignment::AlignLeft),
+                        mk_cell("0.857", 1, 1, Alignment::AlignLeft),
+                    ],
+                },
+                Row {
+                    attr: Attr::default(),
+                    cells: vec![
+                        mk_cell("差分（二列結合）", 2, 1, Alignment::AlignLeft),
+                        mk_cell("+0.055", 1, 1, Alignment::AlignLeft),
+                    ],
+                },
+            ],
+            ..TableBody::default()
+        }],
+        foot: TableFoot::default(),
+    };
+
+    let doc = Pandoc {
+        meta,
+        blocks: vec![Block::Table(Box::new(table))],
+    };
+    let (pdf, _) = render_with_synth_font(&doc, corpus, false, None);
+    let pages = inspect_pdf_pages(&pdf);
+    let line_texts: Vec<String> = pages[0].0.iter().map(VisualLine::text).collect();
+    for num in ["0.871", "0.802", "0.923", "0.857", "+0.055"] {
+        assert!(
+            line_texts.iter().any(|t| t.contains(num)),
+            "numeric cell value {num:?} was split across lines: {line_texts:?}"
+        );
+    }
+}
+
+#[test]
+fn item7_bracket_compression_uses_gpos_and_em_box_across_default_fonts() {
+    // Regression for Item 7: nested brackets `（「（例）」` must step by 0.50 em
+    // (5.50 pt at 11 pt) per JLReq §3.1.4 regardless of centered glyph ink
+    // bounds (such as Arial Unicode MS where `（` ink spans 0.382..0.619 em).
+    let sample = "前（「（例）」後。";
+
+    let check_steps = |label: &str, pdf: &[u8], em: f64| {
+        let pages = inspect_pdf_pages(pdf);
+        let line = pages[0]
+            .0
+            .iter()
+            .find(|l| l.text().contains("例"))
+            .unwrap_or_else(|| panic!("{label}: line containing 例 not found"));
+        let xs: Vec<(char, f64)> = line
+            .glyphs
+            .iter()
+            .filter_map(|g| g.text.chars().next().map(|c| (c, g.x)))
+            .collect();
+        let seq: Vec<char> = xs.iter().map(|&(c, _)| c).collect();
+        let pos = seq
+            .windows(6)
+            .position(|w| w == ['（', '「', '（', '例', '）', '」'])
+            .unwrap_or_else(|| panic!("{label}: expected （「（例）」 in {seq:?}"));
+        let d0 = xs[pos + 1].1 - xs[pos].1; // （ -> 「
+        let d1 = xs[pos + 2].1 - xs[pos + 1].1; // 「 -> （
+        let d2 = xs[pos + 3].1 - xs[pos + 2].1; // （ -> 例
+        let d3 = xs[pos + 4].1 - xs[pos + 3].1; // 例 -> ）
+        let d4 = xs[pos + 5].1 - xs[pos + 4].1; // ） -> 」
+        for (pair, step, target) in [
+            ("（->「", d0, 0.5 * em),
+            ("「->（", d1, 0.5 * em),
+            ("（->例", d2, em),
+            ("例->）", d3, em),
+            ("）->」", d4, 0.5 * em),
+        ] {
+            assert!(
+                (step - target).abs() <= 0.25,
+                "{label}: {pair} step {step:.2}pt != {target:.2}pt (all steps: {d0:.2}, {d1:.2}, {d2:.2}, {d3:.2}, {d4:.2})"
+            );
+        }
+    };
+
+    // 1. Synthetic CJK font (no GPOS; centered ink in glyf, testing em-box fallback).
+    let mut meta = Meta::default();
+    meta.0
+        .insert("lang".into(), MetaValue::MetaString("ja-JP".into()));
+    meta.0
+        .insert("fontsize".into(), MetaValue::MetaString("10pt".into()));
+    let doc = Pandoc {
+        meta,
+        blocks: vec![Block::Para(vec![Inline::Str(sample.into())])],
+    };
+    let (pdf_synth, _) = render_with_synth_font(&doc, sample, false, None);
+    check_steps("synthetic_centered_ink", &pdf_synth, 10.0);
+
+    // 2. Real Arial Unicode MS if installed (previously gave 8.71, 9.43, 9.86 pt).
+    let arial_path = "/System/Library/Fonts/Supplemental/Arial Unicode.ttf";
+    if let Ok(bytes) = std::fs::read(arial_path) {
+        let mut host = PureHost::default();
+        host.files.insert("/fonts/arial_uni.ttf".into(), bytes);
+        let mut m = Meta::default();
+        m.0.insert("lang".into(), MetaValue::MetaString("ja-JP".into()));
+        m.0.insert("fontsize".into(), MetaValue::MetaString("11pt".into()));
+        m.0.insert(
+            "CJKmainfont".into(),
+            MetaValue::MetaString("/fonts/arial_uni.ttf".into()),
+        );
+        let d = Pandoc {
+            meta: m,
+            blocks: vec![Block::Para(vec![Inline::Str(sample.into())])],
+        };
+        let mut ctx = Context::new(Box::new(host)).with_compat(CompatMode::Native);
+        ctx.set_source_date_epoch(Some(1_700_000_000));
+        let pdf = write_embedded_pdf(&d, &EmbeddedPdfOptions::default(), &mut ctx).unwrap();
+        check_steps("ArialUnicodeMS", &pdf, 11.0);
+    }
+
+    // 3. Default CLI system font selection (no CJKmainfont option) for each CJK language.
+    for lang in ["ja", "zh-CN", "zh-TW", "ko"] {
+        let mut m = Meta::default();
+        m.0.insert("lang".into(), MetaValue::MetaString(lang.into()));
+        m.0.insert("fontsize".into(), MetaValue::MetaString("11pt".into()));
+        let d = Pandoc {
+            meta: m,
+            blocks: vec![Block::Para(vec![Inline::Str(sample.into())])],
+        };
+        let mut ctx = Context::new(Box::new(NativeHost)).with_compat(CompatMode::Native);
+        ctx.set_source_date_epoch(Some(1_700_000_000));
+        let pdf = write_embedded_pdf(&d, &EmbeddedPdfOptions::default(), &mut ctx).unwrap();
+        let missing = ctx
+            .diagnostics()
+            .iter()
+            .any(|diag| diag.code == "W_PDF_MISSING_GLYPHS");
+        if !missing {
+            check_steps(&format!("default_{lang}"), &pdf, 11.0);
+        }
+    }
+}
+
+#[test]
+fn item11_cjk_emphasis_is_upright_and_bold_uses_real_bold_face() {
+    // 1. CJK emphasis (`*横組み*`) must stay upright (no synthetic 12° slant,
+    //    no `-Oblique` CJK font name), matching xeCJK, while Latin `*italic*`
+    //    in the same document still uses synthetic oblique.
+    let corpus = "重要横組み";
+    let mut meta = Meta::default();
+    meta.0
+        .insert("lang".into(), MetaValue::MetaString("ja-JP".into()));
+    let doc = Pandoc {
+        meta,
+        blocks: vec![Block::Para(vec![
+            Inline::Strong(vec![Inline::Str("重要".into())]),
+            Inline::Emph(vec![Inline::Str("横組み".into())]),
+            Inline::Space,
+            Inline::Emph(vec![Inline::Str("Latin".into())]),
+        ])],
+    };
+    let (pdf, _) = render_with_synth_font(&doc, corpus, false, None);
+    let raw_latin1 = String::from_utf8_lossy(&pdf);
+    assert!(
+        raw_latin1.contains("Arimo-Regular-Oblique"),
+        "Latin emphasis should still emit Arimo-Regular-Oblique"
+    );
+    assert!(
+        !raw_latin1.contains("SyntheticCJK-Oblique"),
+        "CJK emphasis must not emit synthetic oblique font variant"
+    );
+
+    // Inspect decompressed streams: CJK font `/F7` must never appear under a
+    // skewed `1 0 0.2125` text matrix.
+    let streams = page_content_streams(&inflate_pdf_objects(&pdf));
+    for stream in &streams {
+        for line in stream.lines() {
+            if line.contains("/F7 ") {
+                assert!(
+                    !line.contains("0.2125") && !line.contains("0.21 "),
+                    "CJK glyph run received synthetic italic skew: {line}"
+                );
+            }
+        }
+    }
+
+    // 2. When the system has a real bold companion (macOS Hiragino Sans W3/W6
+    //    or Songti Regular/Bold), CJK strong uses the real bold face with zero
+    //    synthetic `2 Tr` stroke.
+    let mut ja_meta = Meta::default();
+    ja_meta
+        .0
+        .insert("lang".into(), MetaValue::MetaString("ja".into()));
+    let ja_doc = Pandoc {
+        meta: ja_meta,
+        blocks: vec![Block::Para(vec![
+            Inline::Strong(vec![Inline::Str("重要".into())]),
+            Inline::Emph(vec![Inline::Str("横組み".into())]),
+        ])],
+    };
+    let mut ctx = Context::new(Box::new(NativeHost)).with_compat(CompatMode::Native);
+    ctx.set_source_date_epoch(Some(1_700_000_000));
+    let ja_pdf = write_embedded_pdf(&ja_doc, &EmbeddedPdfOptions::default(), &mut ctx).unwrap();
+    let ja_raw = String::from_utf8_lossy(&ja_pdf);
+    assert!(
+        !ja_raw.contains("HiraKakuProN-W3-Oblique") && !ja_raw.contains("HiraMinProN-W3-Oblique"),
+        "real Japanese CJK font must not emit synthetic -Oblique variant"
+    );
+    if ja_raw.contains("HiraKakuProN-W3") {
+        assert!(
+            ja_raw.contains("HiraKakuProN-W6"),
+            "Hiragino Sans W3 must pair with real bold HiraKakuProN-W6"
+        );
+        for stream in page_content_streams(&inflate_pdf_objects(&ja_pdf)) {
+            assert!(
+                !stream.contains("2 Tr"),
+                "Hiragino Sans bold must use real W6 face, not synthetic 2 Tr"
+            );
+        }
+    }
+}
