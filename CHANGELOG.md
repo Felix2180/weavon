@@ -34,6 +34,19 @@ This file records each notable change to Weavon. The version numbers follow
   such as colons (`#37`, `#38`), Haskell matches known function names ahead of
   type signatures (`#39`), and Lua highlights bare library methods after `:`
   (`#40`).
+- Match Pandoc 3.14 in Lua filter error handling, tracebacks, metadata cycles,
+  and system calls (`#60`). `pandoc` module errors raise `PandocError` userdata,
+  C closures preserve caller frames across tail calls and nested `walk` calls,
+  `pandoc.system.command` and `with_temporary_directory` OS failures exit with
+  code 1 outside `pcall`, POSIX symlink and NUL-byte errors match Pandoc 3.14,
+  environment-less `xdg` and temporary directory helpers resolve user defaults,
+  pre-1970 file timestamps preserve negative Unix seconds, cyclic metadata
+  tables report stack overflow errors, and deep changed-object chains surface
+  inner errors.
+- Share copy-on-write AST subtrees across Lua filter walks, account shared Rust
+  AST memory against `RuntimeLimits::max_memory`, and interrupt long Lua and
+  LPeg C loops (`string.*`, `table.*`, `lpeg`, and `re`) on deadlines,
+  cancellation tokens, and instruction limits (`#60`).
 
 ### Embedded PDF
 

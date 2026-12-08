@@ -47,6 +47,7 @@ pub(crate) struct LuaTemplate {
     template: Template,
     live: LiveBytes,
     bytes: usize,
+    _alloc: Option<crate::tree::AstAlloc>,
 }
 
 impl Drop for LuaTemplate {
@@ -73,20 +74,19 @@ pub(crate) fn userdata(lua: &Lua, template: Template) -> mlua::Result<Value> {
             "compiled templates exceeded live size limit".into(),
         ));
     }
+    let alloc = crate::tree::alloc_lua(lua, bytes)?;
     live.used.set(total);
     Ok(Value::UserData(lua.create_userdata(LuaTemplate {
         template,
         live,
         bytes,
+        _alloc: alloc,
     })?))
 }
 
 impl UserData for LuaTemplate {
     fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
-        fields.add_meta_field_with("__tostring", |lua| {
-            lua.load("local f=string.format return function(s) return f('Template: %p', s) end")
-                .eval::<Value>()
-        });
+        crate::object::typed_fields(fields, "Template", &[]);
     }
 }
 
@@ -104,7 +104,7 @@ impl ContextBudget {
         self.nodes = self.nodes.saturating_add(nodes);
         self.bytes = self.bytes.saturating_add(bytes);
         if self.nodes > MAX_CONTEXT_NODES || self.bytes > MAX_CONTEXT_BYTES {
-            return Err(PeekError::throw(
+            return Err(PeekError::string_error(
                 "template context exceeded size limit".to_owned(),
             ));
         }
@@ -123,12 +123,46 @@ impl ContextBudget {
 pub(crate) fn call(call: &Call, name: &str) -> Peek<Value> {
     let cx = call.cx;
     match name {
+        "get" => Ok(Value::Nil),
+        "set" => Err(PeekError::string_error(
+            "Cannot set unknown property.".into(),
+        )),
+        "tostring" => {
+            let value = call.argument(0);
+            let Value::UserData(data) = value else {
+                return Err(mismatch("Template", &value));
+            };
+            if !data.is::<LuaTemplate>() {
+                return Err(mismatch("Template", &Value::UserData(data)));
+            }
+            Ok(push::text(
+                cx.lua,
+                &format!("Template: {:p}", data.to_pointer()),
+            )?)
+        }
         "apply" => {
             let template = call.required(0, "template", |v| extract_template(cx, v))?;
             let context = call.required(1, "context", |v| context(cx, v))?;
+            let mut out_cap = MAX_OUTPUT_BYTES;
+            let mut work_cap = MAX_RENDER_WORK_BYTES;
+            if let Some(mut rem) = crate::tree::remaining_memory(cx.lua) {
+                if rem < (1 << 20) {
+                    let _ = cx.lua.gc_collect();
+                    let _ = cx.lua.gc_collect();
+                    rem = crate::tree::remaining_memory(cx.lua).unwrap_or(out_cap);
+                }
+                out_cap = out_cap.min(rem);
+                work_cap = work_cap.min(rem.saturating_mul(2));
+            }
             let text = template
-                .render_limited(&context, MAX_RENDER_WORK_BYTES, MAX_OUTPUT_BYTES)
-                .ok_or_else(|| PeekError::throw("template render exceeded size limit".into()))?;
+                .render_limited(&context, work_cap, out_cap)
+                .ok_or_else(|| {
+                    PeekError::string_error("template render exceeded size limit".into())
+                })?;
+            crate::runtime::charge_host_work(
+                cx.lua,
+                1_000u64.saturating_add((text.len() as u64).saturating_mul(8)),
+            )?;
             doc_userdata(cx.lua, weavon_layout::literal(text))
         }
         "meta_to_context" => {
@@ -158,8 +192,12 @@ pub(crate) fn extract_template(cx: &Cx, value: &Value) -> Peek<Template> {
     {
         return Ok(tpl.template.clone());
     }
+    if !matches!(value, Value::String(_)) {
+        return Err(mismatch("Template", value));
+    }
     let source = cx.text(value)?;
-    compile(cx, &source, None, None)
+    compile(cx, &source, Some("templates/default.custom"), None)
+        .map_err(|error| PeekError::failure(error.text()))
 }
 
 pub(crate) fn file(call: &Call, host: &mut Context) -> Peek<Value> {
@@ -280,7 +318,7 @@ fn compile(
         .checked_sub(source.len())
         .ok_or_else(|| PeekError::throw(limit_error.into()))?;
     Template::compile(
-        path.unwrap_or("template"),
+        path.unwrap_or("templates/default"),
         source,
         cx.max_depth,
         &mut |partial| {
@@ -307,7 +345,7 @@ fn compile(
 /// The template context of a table: each string key with its value.
 pub(crate) fn context(cx: &Cx, value: &Value) -> Peek<TemplateContext> {
     let Value::Table(table) = value else {
-        return Err(mismatch("table", value));
+        return Err(mismatch("table", value).with_retrieving("Map"));
     };
     let mut budget = ContextBudget::new();
     let mut context = TemplateContext::new();
@@ -327,7 +365,7 @@ pub(crate) fn context(cx: &Cx, value: &Value) -> Peek<TemplateContext> {
 /// its text. `level` counts the tables around the value.
 fn template_value(cx: &Cx, value: &Value, level: usize, budget: &mut ContextBudget) -> Peek<Val> {
     if level > cx.max_depth {
-        return Err(PeekError::throw(depth_message(cx.max_depth)));
+        return Err(PeekError::string_error(depth_message(cx.max_depth)));
     }
     budget.charge(1, 0)?;
     Ok(match value {
@@ -418,6 +456,7 @@ mod tests {
     #[test]
     fn compiled_templates_share_a_live_budget_and_gc_releases_it() {
         let lua = Lua::new();
+        crate::module::install(&lua, 128).unwrap();
         let tpl = Template::compile("test", "a test", 16, &mut |_| {
             Err::<String, _>("no partials")
         })

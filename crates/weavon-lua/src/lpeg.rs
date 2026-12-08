@@ -4,9 +4,10 @@
 //! `re`, in `package.loaded`, and through a fifth entry of
 //! `package.searchers` that finds them again after a script removes them
 //! from `package.loaded`. LPeg has no file, network or process access, so
-//! restricted mode gets the two globals too. A match is one call of a C
-//! function, so the instruction limit does not stop a long match; the
-//! memory limit counts the stacks of LPeg, which are Lua userdata.
+//! restricted mode gets the two globals too. `build.rs` instruments the
+//! LPeg VM and capture loops in `$OUT_DIR` to poll deadlines, cancellation
+//! tokens, and the instruction budget, while the memory limit counts the
+//! stacks of LPeg, which are Lua userdata.
 
 use mlua::{Function, Lua, Table, Value};
 
