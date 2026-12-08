@@ -617,11 +617,9 @@ impl Fonts {
                     {
                         let bold_files =
                             system_fonts::discover_bold(context, cjk_lang, body_class, &file.path);
-                        if let Some(bold_face) = choose_system_bold_face(
-                            context,
-                            &bold_files,
-                            body_class,
-                        ) {
+                        if let Some(bold_face) =
+                            choose_system_bold_face(context, &bold_files, body_class)
+                        {
                             faces.push((Role::FallbackBold, bold_face));
                         }
                     }
@@ -927,7 +925,10 @@ impl Fonts {
         }
         let family = font.family();
         let (stack, order) = &self.stacks[family];
-        let mut chars: Vec<char> = run.chars().filter(|&c| super::cjk::is_unambiguous_cjk(c)).collect();
+        let mut chars: Vec<char> = run
+            .chars()
+            .filter(|&c| is_han_run_char(c))
+            .collect();
         chars.sort_unstable();
         chars.dedup();
         let mut default_pos: Option<usize> = None;
@@ -947,11 +948,18 @@ impl Fonts {
             return font;
         }
         let faces: Vec<weavon_font::Face<'_>> = stack.faces.iter().map(|f| f.face()).collect();
-        let mut best: Option<(usize, usize)> = None;
+        // A dedicated CJK face wins over a pan-Unicode face, such as Arial
+        // Unicode, that has the same number of characters.
+        let mut best: Option<(usize, (usize, bool))> = None;
         for (pos, face) in faces.iter().enumerate() {
             let count = chars.iter().filter(|&&c| face.glyph(c).is_some()).count();
-            if count > 0 && best.is_none_or(|(_, n)| count > n) {
-                best = Some((pos, count));
+            let dedicated = order
+                .get(pos)
+                .and_then(|&index| self.faces.get(index))
+                .is_some_and(|entry| !is_generic_unicode_fallback(&entry.data));
+            let rank = (count, dedicated);
+            if count > 0 && best.is_none_or(|(_, n)| rank > n) {
+                best = Some((pos, rank));
             }
         }
         let Some((best_pos, _)) = best else {
@@ -998,7 +1006,10 @@ impl Fonts {
             (stack, order)
         };
         let chain = moved(&self.stacks[family]);
-        let cjk_first = self.cjk_stacks.as_ref().map(|stacks| moved(&stacks[family]));
+        let cjk_first = self
+            .cjk_stacks
+            .as_ref()
+            .map(|stacks| moved(&stacks[family]));
         self.cjk_chains.push(CjkChain {
             family,
             face,
@@ -2127,6 +2138,15 @@ impl CjkLang {
 /// Hiragana decides first, then Hangul, then Han. Katakana alone does not
 /// select Japanese, because a Chinese document often quotes Japanese names
 /// in katakana.
+/// `true` for a character of a run of Chinese or Japanese text: a Han
+/// ideograph, a kana letter or a CJK punctuation mark. Hangul is not in the
+/// set, as a Korean face, and not the Chinese or Japanese face of the run,
+/// gives it.
+pub(super) fn is_han_run_char(c: char) -> bool {
+    super::cjk::is_unambiguous_cjk(c)
+        && super::cjk::classify_char(c) != super::cjk::CjkClass::Hangul
+}
+
 /// `true` when the language tag `tag` names Chinese, Japanese or Korean.
 pub(super) fn is_cjk_lang_tag(tag: &str) -> bool {
     CjkLang::from_tag(tag).is_some()

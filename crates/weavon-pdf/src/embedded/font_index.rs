@@ -1560,9 +1560,9 @@ fn take_str(cur: &mut &[u8]) -> Option<String> {
     std::str::from_utf8(raw).ok().map(str::to_owned)
 }
 
-/// Returns the distinct CJK characters of each run of CJK text in `text`,
-/// for runs with more than one such character. A letter of a different
-/// script, such as a Latin word, ends a run.
+/// Returns the distinct Chinese and Japanese characters of each run of CJK
+/// text in `text`, for runs with more than one such character. A letter of a
+/// script other than CJK, such as a Latin word, ends a run.
 fn cjk_runs(text: &str) -> Vec<String> {
     let mut runs: Vec<String> = Vec::new();
     let mut run: Vec<char> = Vec::new();
@@ -1575,11 +1575,11 @@ fn cjk_runs(text: &str) -> Vec<String> {
         run.clear();
     };
     for c in text.chars() {
-        if super::cjk::is_unambiguous_cjk(c) {
+        if super::font::is_han_run_char(c) {
             if is_cluster_visible(c) && !c.is_whitespace() {
                 run.push(c);
             }
-        } else if c.is_alphabetic() {
+        } else if c.is_alphabetic() && !super::cjk::is_unambiguous_cjk(c) {
             flush(&mut run);
         }
     }
@@ -1791,14 +1791,11 @@ pub(super) fn discover_for_uncovered_clusters(
     // fonts so far have no such face, so that the layout can keep one face
     // for the run (see `Fonts::cjk_run_font`). Then each cluster that no
     // face has gets the first indexed face that has it.
-    let units = runs
-        .iter()
-        .map(|run| (run.as_str(), ScriptId::Han))
-        .chain(
-            uncovered
-                .iter()
-                .map(|cluster| (cluster.as_str(), ScriptId::for_cluster(cluster))),
-        );
+    let units = runs.iter().map(|run| (run.as_str(), ScriptId::Han)).chain(
+        uncovered
+            .iter()
+            .map(|cluster| (cluster.as_str(), ScriptId::for_cluster(cluster))),
+    );
     for (unit, script) in units {
         if added_regular.len() >= MAX_EXTRA_FALLBACK_FACES {
             break;
