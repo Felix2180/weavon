@@ -904,8 +904,8 @@ pub(super) fn draw_emphasis_marks(
     let [r, g, b] = color;
     let tz_scale = tz / 100.0;
     let mark_y = match emphasis.position {
-        EmphasisPosition::Over => baseline + size * 1.05,
-        EmphasisPosition::Under => baseline - size * 0.34,
+        EmphasisPosition::Over => baseline + size * 0.99,
+        EmphasisPosition::Under => baseline - size * 0.28,
     };
     let radius = match emphasis.shape {
         EmphasisShape::Dot => size * 0.095,

@@ -1572,6 +1572,183 @@ fn beyond_list_ruby_emphasis_marks_and_text_indent_ic_render_correctly() {
     assert!(check_pdf_compliance(&pdf, ComplianceStandard::PdfUa1).passed);
 }
 
+#[test]
+fn fault1_no_extra_space_before_closing_marks_or_commas_on_justified_lines() {
+    let text = "「日本語の組版では、（『連続する括弧類』）、読点・句点の圧縮処理が不可欠である。」と専門書は述べる。さらに——二倍ダーシや……二倍三点リーダーは行末で絶対に分割してはならず、禁則処理および圏点強調はJLReq仕様に準拠する。小書き仮名「っゃゅょァィゥェォ」や踊り字「々」も各々適切に配置され、Rust2026年版エンジンとの混植間隔も0.25emに保たれる。";
+    let mut meta = Meta::default();
+    meta.0
+        .insert("lang".into(), MetaValue::MetaString("ja-JP".into()));
+    let document = Pandoc {
+        meta,
+        blocks: vec![Block::Para(vec![Inline::Str(text.into())])],
+    };
+
+    // Test with synthetic CJK TTF (deterministic on all OSes) and also with real
+    // Hiragino Mincho ProN when installed on macOS (tests GPOS kana kerning too).
+    let mut runs: Vec<(&str, Vec<u8>)> = Vec::new();
+    let (synth_pdf, _) = render_with_synth_font(
+        &document,
+        text,
+        false,
+        Some("body { text-align: justify; } p { text-indent: 1em; }"),
+    );
+    runs.push(("synthetic_cjk", synth_pdf));
+
+    if let Some(bytes) = find_system_font(&["/System/Library/Fonts/ヒラギノ明朝 ProN.ttc"]) {
+        let mut host = PureHost::default();
+        host.files.insert("/fonts/hira_mincho.ttc".into(), bytes);
+        let mut d = document.clone();
+        d.meta.0.insert(
+            "CJKmainfont".into(),
+            MetaValue::MetaString("/fonts/hira_mincho.ttc".into()),
+        );
+        let mut ctx = Context::new(Box::new(host)).with_compat(CompatMode::Native);
+        ctx.set_source_date_epoch(Some(1_700_000_000));
+        let opts = EmbeddedPdfOptions {
+            font_size_pt: 10.0,
+            margin_pt: 72.0,
+            css: Some("body { text-align: justify; } p { text-indent: 1em; }".into()),
+            ..EmbeddedPdfOptions::default()
+        };
+        let real_pdf = write_embedded_pdf(&d, &opts, &mut ctx).unwrap();
+        runs.push(("hiragino_mincho", real_pdf));
+    }
+
+    let closing_or_comma = |c: char| matches!(c, '、' | '。' | '，' | '）' | '」' | '』');
+    for (label, pdf) in runs {
+        let pages = inspect_pdf_pages(&pdf);
+        let lines = &pages[0].0;
+        assert!(lines.len() >= 3, "{label}: expected >= 3 lines");
+        let mut max_normal_excess = 0.0f64;
+        let mut max_pair_step = 0.0f64;
+        for (li, line) in lines.iter().enumerate() {
+            for pair in line.glyphs.windows(2) {
+                let Some(next_ch) = pair[1].text.chars().next() else {
+                    continue;
+                };
+                if !closing_or_comma(next_ch) {
+                    continue;
+                }
+                let Some(prev_ch) = pair[0].text.chars().next() else {
+                    continue;
+                };
+                let step = pair[1].x - pair[0].x;
+                let excess = step - pair[0].width_pt;
+                max_normal_excess = max_normal_excess.max(excess);
+                assert!(
+                    step <= pair[0].width_pt + 0.05,
+                    "{label} line {li}: extra space before {next_ch:?} after {prev_ch:?}: step={step:.3}pt > natural={:.3}pt (excess={excess:.3}pt) on {:?}",
+                    pair[0].width_pt,
+                    line.text()
+                );
+                if closing_or_comma(prev_ch) {
+                    max_pair_step = max_pair_step.max(step);
+                    let compressed_cap = pair[0].width_pt * 0.5 + 0.05;
+                    assert!(
+                        step <= compressed_cap,
+                        "{label} line {li}: stretched compressed pair {prev_ch:?}->{next_ch:?}: step={step:.3}pt > compressed={compressed_cap:.3}pt on {:?}",
+                        line.text()
+                    );
+                }
+            }
+        }
+        eprintln!(
+            "FAULT1 CHECK {label}: max_excess_before_punct={max_normal_excess:.3}pt max_close_pair_step={max_pair_step:.3}pt"
+        );
+    }
+}
+
+#[test]
+fn fault2_constant_line_pitch_across_ruby_and_emphasis_lines() {
+    let mut meta = Meta::default();
+    meta.0
+        .insert("lang".into(), MetaValue::MetaString("ja-JP".into()));
+    let document = Pandoc {
+        meta,
+        blocks: vec![Block::Para(vec![
+            Inline::Str("「日本語の組版では、（『連続する括弧類』）、読点・句点の圧縮処理が不可欠である。」と専門書は述べる。さらに——二倍ダーシや……二倍三点リーダーは行末で絶対に分割してはならず、".into()),
+            html_inline("<ruby>"),
+            Inline::Str("禁則処理".into()),
+            html_inline("<rp>"),
+            Inline::Str("（".into()),
+            html_inline("</rp>"),
+            html_inline("<rt>"),
+            Inline::Str("きんそくしょり".into()),
+            html_inline("</rt>"),
+            html_inline("<rp>"),
+            Inline::Str("）".into()),
+            html_inline("</rp>"),
+            html_inline("</ruby>"),
+            Inline::Str("および日本語組版における行送り維持と".into()),
+            Inline::span(
+                Attr::new(
+                    "",
+                    vec![],
+                    vec![("style".into(), "text-emphasis: filled sesame".into())],
+                ),
+                vec![Inline::Str("圏点強調".into())],
+            ),
+            Inline::Str("はJLReq仕様に準拠する。小書き仮名「っゃゅょァィゥェォ」や踊り字「々」も各々適切に配置され、Rust2026年版エンジンとの混植間隔も0.25emに保たれる。".into()),
+        ])],
+    };
+    let corpus = format!("{document:?}");
+    let (pdf, _) = render_with_synth_font(
+        &document,
+        &corpus,
+        false,
+        Some("body { text-align: justify; } p { text-indent: 1em; }"),
+    );
+    let pages = inspect_pdf_pages(&pdf);
+    let ruby_y = pages[0]
+        .0
+        .iter()
+        .find(|l| l.text().contains("きんそくしょり"))
+        .expect("ruby line")
+        .y;
+    let body_lines: Vec<&VisualLine> = pages[0]
+        .0
+        .iter()
+        .filter(|l| l.glyphs.iter().any(|g| g.font_size >= 9.0))
+        .collect();
+    assert!(
+        body_lines.len() >= 4,
+        "expected >= 4 body lines, got {}",
+        body_lines.len()
+    );
+    let ruby_base_idx = body_lines
+        .iter()
+        .position(|l| l.text().contains("禁則処理"))
+        .expect("ruby base body line");
+    let em_idx = body_lines
+        .iter()
+        .position(|l| l.text().contains("圏点強調"))
+        .expect("emphasis body line");
+    assert_ne!(
+        ruby_base_idx, em_idx,
+        "test fixture must place ruby (line {ruby_base_idx}) and emphasis (line {em_idx}) on separate lines"
+    );
+    assert!(
+        ruby_y > body_lines[ruby_base_idx].y + 4.0 && ruby_y < body_lines[ruby_base_idx - 1].y,
+        "ruby y={ruby_y:.2} must sit cleanly between line {} ({:.2}) and line {} ({:.2})",
+        ruby_base_idx,
+        body_lines[ruby_base_idx].y,
+        ruby_base_idx - 1,
+        body_lines[ruby_base_idx - 1].y
+    );
+    let pitches: Vec<f64> = body_lines.windows(2).map(|w| w[0].y - w[1].y).collect();
+    let min_p = pitches.iter().copied().fold(f64::INFINITY, f64::min);
+    let max_p = pitches.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    eprintln!(
+        "FAULT2 PITCHES: {pitches:?} (spread={:.3}pt)",
+        max_p - min_p
+    );
+    assert!(
+        (max_p - min_p) <= 0.1,
+        "baseline-to-baseline pitch varied by {:.3}pt (> 0.1pt) across ruby/emphasis lines: {pitches:?}",
+        max_p - min_p
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Gap 6: Four original complex real-world documents (zh-CN, zh-TW, ja-JP, ko-KR)
 // ---------------------------------------------------------------------------

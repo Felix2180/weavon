@@ -703,17 +703,28 @@ impl Line {
 
     /// Returns the extra vertical height above and below the normal line box
     /// needed for inline/display math, ruby annotations, and emphasis marks.
-    fn line_vertical_extra(&self, base: f64, ts: &Typeset) -> (f64, f64) {
+    ///
+    /// Per JLReq §3.3.1 & §3.3.9, ruby and emphasis marks occupy the existing
+    /// inter-line gap without altering baseline-to-baseline line pitch whenever
+    /// `lh` leaves enough clearance; extra room is added only when `lh` is too
+    /// tight to hold the annotation without touching an adjacent line.
+    fn line_vertical_extra(&self, base: f64, lh: f64, ts: &Typeset) -> (f64, f64) {
         let mut extra = self.math_extra(base);
+        let interline_gap = (lh - base * 0.98).max(0.0);
         for seg in &self.segs {
             if let Some(SegBox::Ruby(ruby)) = &seg.boxed {
-                extra.0 = extra.0.max(ruby.ruby_size * 1.15);
+                let need = ruby.ruby_size * 0.88;
+                extra.0 = extra.0.max((need - interline_gap).max(0.0));
             }
             if let Some(em) = ts.style(seg.style).emphasis {
                 let sz = ts.style(seg.style).font_size();
                 match em.position {
-                    EmphasisPosition::Over => extra.0 = extra.0.max(sz * 0.35),
-                    EmphasisPosition::Under => extra.1 = extra.1.max(sz * 0.35),
+                    EmphasisPosition::Over => {
+                        extra.0 = extra.0.max((sz * 0.28 - interline_gap).max(0.0));
+                    }
+                    EmphasisPosition::Under => {
+                        extra.1 = extra.1.max((sz * 0.34 - interline_gap).max(0.0));
+                    }
                 }
             }
         }
@@ -2569,7 +2580,7 @@ impl<'d> Layout<'d, '_> {
                 }
                 let style_id = layout.ts.intern(&acc.base_style)?;
                 let base_width = layout.ts.measure(&base, style_id);
-                let ruby_size = acc.base_style.font_size() * 0.5;
+                let ruby_size = (acc.base_style.font_size() * 0.45).max(4.0);
                 let ruby_width =
                     layout.ts.fonts.measure(&annotation, acc.base_style.font()) * ruby_size;
                 let width = base_width.max(ruby_width);
@@ -3773,7 +3784,7 @@ impl<'d> Layout<'d, '_> {
                 Some(SegBox::Ruby(ruby)) => {
                     let base_x = cursor + ((ruby.width - ruby.base_width) * 0.5).max(0.0);
                     let ruby_x = cursor + ((ruby.width - ruby.ruby_width) * 0.5).max(0.0);
-                    let ruby_y = y + size * 0.96;
+                    let ruby_y = y + size * 0.88;
                     self.show_text(
                         mark,
                         &ruby.base,
@@ -4096,7 +4107,7 @@ impl<'d> Layout<'d, '_> {
         base: f64,
         align: Align,
     ) -> Result<()> {
-        let (above, below) = line.line_vertical_extra(base, &self.ts);
+        let (above, below) = line.line_vertical_extra(base, lh, &self.ts);
         let (above, below) = (above.max(0.0), below.max(0.0));
         self.ensure(lh + above + below)?;
         let top = self.y - above;
@@ -4438,7 +4449,7 @@ impl<'d> Layout<'d, '_> {
         }
         let mut idx = 0;
         while let Some(cur_line) = lines.get(idx) {
-            let (above, below) = cur_line.line_vertical_extra(base, &self.ts);
+            let (above, below) = cur_line.line_vertical_extra(base, lh, &self.ts);
             let (above, below) = (above.max(0.0), below.max(0.0));
             let page_before = self.page;
             self.ensure(lh + above + below)?;
@@ -5348,7 +5359,7 @@ impl<'d> Layout<'d, '_> {
             let mut idx = 0;
             while let Some(cur_line) = lines.get(idx) {
                 let page_before = layout.page;
-                let (above, below) = cur_line.line_vertical_extra(size, &layout.ts);
+                let (above, below) = cur_line.line_vertical_extra(size, lh, &layout.ts);
                 let (above, below) = (above.max(0.0), below.max(0.0));
                 layout.ensure(lh + above + below)?;
                 if layout.page != page_before {
@@ -6973,7 +6984,7 @@ impl<'d> Layout<'d, '_> {
                 let h: f64 = lines
                     .iter()
                     .map(|line| {
-                        let (a, b) = line.line_vertical_extra(self.s.font_size, &self.ts);
+                        let (a, b) = line.line_vertical_extra(self.s.font_size, lh, &self.ts);
                         lh + a.max(0.0) + b.max(0.0)
                     })
                     .sum();
@@ -8628,7 +8639,7 @@ impl<'d> Layout<'d, '_> {
                 .iter()
                 .enumerate()
             {
-                let (above, below) = line.line_vertical_extra(size, &self.ts);
+                let (above, below) = line.line_vertical_extra(size, lh, &self.ts);
                 if let Some(slot) = line_above.get_mut(offset) {
                     *slot = slot.max(above.max(0.0));
                 }
