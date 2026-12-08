@@ -388,7 +388,9 @@ pub(super) struct Extent {
     pub(super) descent: f64,
 }
 
-type BoxMetricsCache = HashMap<(u8, char), Option<(f64, Option<(f64, f64)>, bool)>>;
+type PunctMetricsEntry = (f64, Option<(f64, f64)>, bool);
+type BoxMetricsCache = HashMap<(u8, char), Option<PunctMetricsEntry>>;
+type CharFastCache = HashMap<(u8, char), Option<(usize, u16, f64)>>;
 
 /// The faces, the fallback chains and the glyph use of one document.
 pub(super) struct Fonts {
@@ -405,7 +407,7 @@ pub(super) struct Fonts {
     by_variant: Vec<((usize, bool, bool), usize)>,
     widths: [HashMap<String, f64>; 8],
     box_metrics: BoxMetricsCache,
-    char_fast: HashMap<(u8, char), Option<(usize, u16, f64)>>,
+    char_fast: CharFastCache,
     missing: Vec<char>,
     complex: Vec<&'static str>,
     /// The number of resource names after `F6`.
@@ -828,7 +830,7 @@ impl Fonts {
         c: char,
         font: Font,
         prefer_cjk: bool,
-    ) -> Option<(f64, Option<(f64, f64)>, bool)> {
+    ) -> Option<PunctMetricsEntry> {
         let prefer = prefer_cjk && self.cjk_stacks.is_some();
         let key = ((font.family() as u8) | if prefer { 8 } else { 0 }, c);
         if let Some(&cached) = self.box_metrics.get(&key) {

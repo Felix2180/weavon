@@ -1307,7 +1307,7 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
                                 ts,
                             );
                             match kind {
-                                CjkRunBreak::Uax14NoHyphen => {
+                                CjkRunBreak::Uax14 => {
                                     items.push(KpItem::Penalty {
                                         width: 0.0,
                                         penalty: 30,
@@ -1577,7 +1577,7 @@ fn mono_edge_class(c: char) -> CjkClass {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CjkRunBreak {
-    Uax14NoHyphen,
+    Uax14,
     ExplicitHyphen,
     AutoHyphen,
     EmergencyHyphen,
@@ -1610,7 +1610,7 @@ fn cjk_latin_run_breaks(
     // 1. UAX #14 non-hyphen break opportunities (e.g. after `/`, `-`).
     for opp in weavon_font::line_break_opportunities(run) {
         if opp.offset > 0 && opp.offset < run.len() && !opp.mandatory {
-            out.push((opp.offset, CjkRunBreak::Uax14NoHyphen));
+            out.push((opp.offset, CjkRunBreak::Uax14));
         }
     }
 
@@ -1670,7 +1670,7 @@ fn cjk_latin_run_breaks(
             for w_idx in 0..seg_starts.len() {
                 let ws = seg_starts[w_idx];
                 let we = seg_starts.get(w_idx + 1).copied().unwrap_or(sub.len());
-                if ws > 0 && ws >= 2 && sub.len() - ws >= 2 {
+                if ws >= 2 && sub.len() - ws >= 2 {
                     out.push((sub_start + ws, CjkRunBreak::AutoHyphen));
                 }
                 if let Some(word) = sub.get(ws..we)
@@ -1688,10 +1688,10 @@ fn cjk_latin_run_breaks(
         let _ = bytes;
     }
 
-    // Sort by offset, keeping Uax14NoHyphen ahead of AutoHyphen on ties.
+    // Sort by offset, keeping Uax14 ahead of AutoHyphen on ties.
     out.sort_by_key(|&(off, kind)| {
         let rank = match kind {
-            CjkRunBreak::Uax14NoHyphen => 0u8,
+            CjkRunBreak::Uax14 => 0u8,
             CjkRunBreak::ExplicitHyphen => 1,
             CjkRunBreak::AutoHyphen => 2,
             CjkRunBreak::EmergencyHyphen => 3,
@@ -2085,7 +2085,7 @@ fn solve_dp(
         0.0
     };
     let allow_exp_stretch = !has_cjk_items && config.expansion && config.align == Align::Justify;
-    let allow_exp_shrink = config.expansion && config.align == Align::Justify;
+    let allow_exp_shrink = allow_exp_stretch;
     let ragged_slack_body = (3.0 * config.base_size).max(config.width * 0.25) + emergency_stretch;
 
     for b in 0..items.len() {
