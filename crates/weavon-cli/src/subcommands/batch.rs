@@ -810,7 +810,12 @@ fn run_multi_target_book(cli: &BookCli, config: ResolvedConfig, trusted: bool) -
         .iter()
         .flat_map(|p| std::iter::once(p.output_path.clone()).chain(p.search_path.clone()))
         .collect();
-    check_existing_outputs_safe(&approved_output_root, &planned_book_outputs, cli.force)?;
+    check_existing_outputs_safe(
+        &approved_output_root,
+        &input_paths,
+        &planned_book_outputs,
+        cli.force,
+    )?;
 
     if cli.clean {
         note(
@@ -3338,7 +3343,12 @@ fn run_conversion_batch_inner(
             planned_outputs.push(resolved);
         }
     }
-    check_existing_outputs_safe(&approved_output_root, &planned_outputs, force)?;
+    check_existing_outputs_safe(
+        &approved_output_root,
+        &protected_inputs,
+        &planned_outputs,
+        force,
+    )?;
     if clean_output {
         clean_planned_paths(&protected_inputs, &planned_outputs)?;
     }
@@ -3997,8 +4007,15 @@ fn is_generated_weavon_html(path: &Path) -> bool {
     text.contains("<meta name=\"generator\" content=\"weavon ") || text.contains("id=\"book-toc\"")
 }
 
+fn has_legacy_output_marker(output_root: &Path) -> bool {
+    let marker = output_root.join(OUTPUT_MARKER);
+    std::fs::symlink_metadata(&marker)
+        .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.is_file())
+}
+
 fn check_existing_outputs_safe(
     output_root: &Path,
+    protected_inputs: &[PathBuf],
     planned_outputs: &[PathBuf],
     force: bool,
 ) -> Result<()> {
@@ -4006,6 +4023,13 @@ fn check_existing_outputs_safe(
         return Ok(());
     }
     let manifest = load_generated_manifest(output_root);
+    let holds_source = protected_inputs.iter().any(|input| {
+        let resolved = resolve_real_path(input).unwrap_or_else(|_| input.clone());
+        resolved.starts_with(output_root)
+    });
+    let can_adopt_legacy =
+        manifest.is_none() && !holds_source && has_legacy_output_marker(output_root);
+    let mut adopted_existing = false;
     for path in planned_outputs {
         let meta = match std::fs::symlink_metadata(path) {
             Ok(meta) => meta,
@@ -4030,6 +4054,10 @@ fn check_existing_outputs_safe(
                 path.display()
             )));
         }
+        if can_adopt_legacy {
+            adopted_existing = true;
+            continue;
+        }
         let tracked = manifest.as_ref().is_some_and(|m| {
             let resolved = resolve_real_path(path).unwrap_or_else(|_| path.clone());
             let stored = manifest_stored_path(output_root, &resolved);
@@ -4044,6 +4072,13 @@ fn check_existing_outputs_safe(
                 path.display()
             )));
         }
+    }
+    if adopted_existing {
+        note(&format!(
+            "adopting existing weavon output folder '{}' and recording generated files in {}",
+            output_root.display(),
+            GENERATED_MANIFEST
+        ));
     }
     Ok(())
 }

@@ -831,3 +831,73 @@ fn unknown_compat_value_lists_pandoc_and_native_first() {
         res.stderr
     );
 }
+
+#[test]
+fn build_adopts_legacy_v030_output_folders_once_and_protects_handwritten_files() {
+    let work = Work::new("v030-upgrade");
+    work.write("docs/page.md", "# Updated\n");
+
+    // Simulate a v0.3.0 output folder: `.weavon-output` exists, `.weavon-generated` does not.
+    work.write("site/.weavon-output", "weavon-output\n");
+    work.write("site/page.html", "<h1 id=\"old\">Old</h1>\n");
+    work.write("site/manual.html", "<h1>Added by hand</h1>\n");
+
+    // 1. First build adopts `site/` with one notice, rebuilds page.html, leaves manual.html intact,
+    //    and writes `.weavon-generated`.
+    let first = work.run(&["build", "docs", "--output-dir", "site", "--no-cache"]);
+    assert_eq!(first.code, 0, "{}", first.stderr);
+    assert!(
+        first
+            .stderr
+            .contains("adopting existing weavon output folder"),
+        "{}",
+        first.stderr
+    );
+    assert!(work.0.join("site/.weavon-generated").is_file());
+    assert!(
+        fs::read_to_string(work.0.join("site/page.html"))
+            .unwrap()
+            .contains("Updated")
+    );
+    assert_eq!(
+        fs::read_to_string(work.0.join("site/manual.html")).unwrap(),
+        "<h1>Added by hand</h1>\n"
+    );
+
+    // 2. Second run succeeds with no adoption notice.
+    let second = work.run(&["build", "docs", "--output-dir", "site", "--no-cache"]);
+    assert_eq!(second.code, 0, "{}", second.stderr);
+    assert!(
+        !second
+            .stderr
+            .contains("adopting existing weavon output folder"),
+        "{}",
+        second.stderr
+    );
+
+    // 3. If a new source collides with the hand-added `site/manual.html`, build refuses.
+    work.write("docs/manual.md", "# Colliding\n");
+    let refused = work.run(&["build", "docs", "--output-dir", "site", "--no-cache"]);
+    assert_eq!(refused.code, 6, "{}", refused.stderr);
+    assert_eq!(
+        fs::read_to_string(work.0.join("site/manual.html")).unwrap(),
+        "<h1>Added by hand</h1>\n"
+    );
+
+    // 4. A folder with `.weavon-output` that ALSO holds a source file is never blindly adopted.
+    work.write("mixed/.weavon-output", "weavon-output\n");
+    work.write("mixed/docs/a.md", "# Source\n");
+    work.write("mixed/a.html", "<h1>Hand Written</h1>\n");
+    let mixed_refused = work.run_with(
+        &["build", "docs", "--output-dir", ".", "--no-cache"],
+        None,
+        |cmd| {
+            cmd.current_dir(work.0.join("mixed"));
+        },
+    );
+    assert_eq!(mixed_refused.code, 6, "{}", mixed_refused.stderr);
+    assert_eq!(
+        fs::read_to_string(work.0.join("mixed/a.html")).unwrap(),
+        "<h1>Hand Written</h1>\n"
+    );
+}

@@ -81,8 +81,15 @@ This file records each notable change to Weavon. The version numbers follow
 - Print the Weavon version for `weavon version` in native mode when no file
   named `version` exists in the working directory.
 - Skip rendered sibling outputs (such as `.html` and `.docx` next to `.md`)
-  when `weavon build .` walks a folder into a separate output directory, and
-  report real CLI options instead of `output-file` on batch output collisions.
+  when `weavon build .` walks a folder into a separate output directory, print
+  a stderr notice naming each skipped file, and report real CLI options instead
+  of `output-file` on batch output collisions.
+- Protect existing untracked files from being overwritten or deleted by
+  `weavon build` (and `--clean-output`) unless `--force` is passed. Generated
+  outputs are recorded by SHA-256 in `.weavon-generated`; output folders made
+  by v0.3.0 (marked with `.weavon-output` and holding no source files) are
+  adopted once with a notice and recorded in `.weavon-generated` on the first
+  build.
 
 ## [0.3.0] - 2026-12-07
 
