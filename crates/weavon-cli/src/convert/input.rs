@@ -12,7 +12,28 @@ use crate::lua::ScriptKind;
 use crate::settings::Settings;
 
 /// Returns the format for a file extension, as Pandoc guesses it.
+///
+/// For `http://` and `https://` URLs, strips any `?query` and `#fragment`
+/// before checking the extension, and treats a root URL (`http://host` or
+/// `http://host/`) as `html`.
 pub fn format_from_extension(path: &str) -> Option<&'static str> {
+    let path = if super::clipper::is_http_url(path) {
+        let without_frag = path.split('#').next().unwrap_or(path);
+        let without_query = without_frag.split('?').next().unwrap_or(without_frag);
+        let after_scheme = without_query.split_once("://").map_or("", |(_, rest)| rest);
+        match after_scheme.find('/') {
+            None => return Some("html"),
+            Some(slash) => {
+                let url_path = &after_scheme[slash..];
+                if url_path == "/" {
+                    return Some("html");
+                }
+                url_path
+            }
+        }
+    } else {
+        path
+    };
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
     let extension = name.rsplit_once('.')?.1.to_ascii_lowercase();
     if extension.len() == 1 && extension.bytes().all(|b| b.is_ascii_digit()) {
@@ -297,13 +318,149 @@ pub(crate) fn read_stdin_limited(max_bytes: u64) -> Result<Vec<u8>> {
     read_reader_limited(std::io::stdin(), max_bytes, "<stdin>")
 }
 
-/// Reads the input files. An empty list or `-` is standard input.
-/// `stdin_bytes` holds standard input when the caller read it before.
+/// One raw input read from a local file, standard input, or an HTTP(S) URL.
+#[derive(Debug)]
+pub(super) struct RawInput {
+    pub(super) name: String,
+    pub(super) bytes: Vec<u8>,
+    pub(super) content_type: Option<String>,
+}
+
+/// Default cap on a single HTTP(S) input body fetched from the command line
+/// (64 MiB) so an endless or oversized response cannot exhaust memory.
+pub(super) const MAX_HTTP_INPUT_BYTES: u64 = 64 << 20;
+
+/// Extracts the `charset` parameter value from an HTTP `Content-Type` header.
+///
+/// Compatibility mode keeps surrounding quotes verbatim (matching Pandoc 3.14,
+/// which rejects `charset="utf-8"` with exit 94 `Unsupported charset '"UTF-8"'`).
+/// Native mode strips surrounding double quotes.
+fn parse_charset(content_type: &str, strip_quotes: bool) -> Option<&str> {
+    for param in content_type.split(';').skip(1) {
+        let Some((key, value)) = param.split_once('=') else {
+            continue;
+        };
+        if key.trim().eq_ignore_ascii_case("charset") {
+            let value = value.trim();
+            let value = if strip_quotes {
+                value
+                    .strip_prefix('"')
+                    .and_then(|rest| rest.strip_suffix('"'))
+                    .unwrap_or(value)
+                    .trim()
+            } else {
+                value
+            };
+            if !value.is_empty() {
+                return Some(value);
+            }
+        }
+    }
+    None
+}
+
+/// Decodes a text input, honoring an explicit HTTP `Content-Type` `charset`
+/// parameter (`UTF-8` strict, `ISO-8859-1` Latin-1, any other -> exit 94)
+/// when present, and otherwise delegating to [`decode_owned`].
+pub(crate) fn decode_input(
+    name: &str,
+    bytes: Vec<u8>,
+    content_type: Option<&str>,
+    context: &mut Context,
+) -> Result<String> {
+    let strip_quotes = context.compat_mode().is_native();
+    let Some(charset) = content_type.and_then(|ct| parse_charset(ct, strip_quotes)) else {
+        return decode_owned(name, bytes, context);
+    };
+    let mut text = if charset.eq_ignore_ascii_case("utf-8") {
+        check_utf8(name, &bytes)?;
+        let mut text = String::from_utf8(bytes).map_err(|error| {
+            let utf8_err = error.utf8_error();
+            utf8_decoding_error(name, error.as_bytes(), utf8_err)
+        })?;
+        if text.starts_with('\u{feff}') {
+            text.drain(..'\u{feff}'.len_utf8());
+        }
+        text
+    } else if charset.eq_ignore_ascii_case("iso-8859-1") {
+        bytes.into_iter().map(char::from).collect()
+    } else {
+        return Err(Error::UnsupportedCharset(
+            format!("'{}'", charset.to_ascii_uppercase()).into(),
+        ));
+    };
+    if text.contains('\r') {
+        text.retain(|c| c != '\r');
+    }
+    Ok(text)
+}
+
+/// Fetches an HTTP or HTTPS input URL through `context.host().fetch`,
+/// applying `context.state.request_headers`, size limits, redirects, and
+/// deadline/timeout bounds.
+pub(super) fn fetch_input_url(
+    url: &str,
+    context: &mut Context,
+) -> Result<(Vec<u8>, Option<String>)> {
+    if url.contains(|c: char| c.is_ascii_control() || c.is_whitespace()) {
+        return Err(Error::Http {
+            url: url.into(),
+            message: "URL contains whitespace or control characters".into(),
+        });
+    }
+    context.report(LogMessage::Fetching(url.into()));
+    let wire_url = url.split('#').next().unwrap_or(url);
+    let mut headers = context.state.request_headers.clone();
+    if !headers
+        .iter()
+        .any(|(name, _)| name.trim().eq_ignore_ascii_case("user-agent"))
+        && !context.compat_mode().is_native()
+    {
+        headers.push((
+            "User-Agent".into(),
+            format!("pandoc/{}", weavon::PANDOC_VERSION).into(),
+        ));
+    }
+    let max_bytes = context.limits.max_input_size.min(MAX_HTTP_INPUT_BYTES);
+    let mut request = weavon::FetchRequest::new(wire_url, &headers);
+    request.max_bytes = max_bytes;
+    request.timeout = None;
+    request.idle_timeout = Some(if context.compat_mode().is_native() {
+        weavon::FetchRequest::NATIVE_IDLE_TIMEOUT
+    } else {
+        weavon::FetchRequest::DEFAULT_IDLE_TIMEOUT
+    });
+    if let Some(deadline) = context.deadline() {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(Error::Timeout);
+        }
+        request.timeout = Some(remaining);
+    }
+    let response = context.host().fetch(&request).map_err(|err| match err {
+        Error::Http { message, .. } => Error::Http {
+            url: url.into(),
+            message,
+        },
+        other => other,
+    })?;
+    if !response.is_success() {
+        return Err(Error::Http {
+            url: url.into(),
+            message: format!("HTTP status {}", response.status).into(),
+        });
+    }
+    Ok((response.body, response.content_type.map(Text::into_string)))
+}
+
+/// Reads the input files (local files, standard input, or HTTP(S) URLs).
+/// An empty list or `-` is standard input. `stdin_bytes` holds standard input
+/// when the caller read it before.
 pub(super) fn read_inputs(
     inputs: &[String],
     mut stdin_bytes: Option<Vec<u8>>,
     context: &mut Context,
-) -> Result<Vec<(String, Vec<u8>)>> {
+) -> Result<Vec<RawInput>> {
     let mut stdin_used = false;
     let mut out = Vec::new();
     let max_bytes = context.limits.max_input_size;
@@ -325,7 +482,18 @@ pub(super) fn read_inputs(
                 Some(bytes) => bytes,
                 None => read_stdin_limited(max_bytes)?,
             };
-            out.push((String::new(), bytes));
+            out.push(RawInput {
+                name: String::new(),
+                bytes,
+                content_type: None,
+            });
+        } else if super::clipper::is_http_url(&path) {
+            let (bytes, content_type) = fetch_input_url(&path, context)?;
+            out.push(RawInput {
+                name: path,
+                bytes,
+                content_type,
+            });
         } else {
             let mode = context.compat_mode();
             let bytes = context
@@ -334,7 +502,11 @@ pub(super) fn read_inputs(
                 .map_err(|error| {
                     crate::native::hints::io_error_for_mode(mode, &path, "withBinaryFile", &error)
                 })?;
-            out.push((path, bytes));
+            out.push(RawInput {
+                name: path,
+                bytes,
+                content_type: None,
+            });
         }
     }
     Ok(out)
@@ -602,7 +774,7 @@ impl InputReader {
         &mut self,
         format: &str,
         settings: &Settings,
-        raw: Vec<(String, Vec<u8>)>,
+        raw: Vec<RawInput>,
         options: &ReaderOptions,
         context: &mut Context,
     ) -> Result<Pandoc> {
@@ -629,8 +801,13 @@ impl InputReader {
                     usize::try_from(context.limits.max_resource_size).unwrap_or(usize::MAX);
                 let script_reader = matches!(reader, ReaderSource::Script(..));
                 let mut sources = Vec::new();
-                for (name, bytes) in raw {
-                    let mut text = decode_owned(&name, bytes, context)?;
+                for RawInput {
+                    name,
+                    bytes,
+                    content_type,
+                } in raw
+                {
+                    let mut text = decode_input(&name, bytes, content_type.as_deref(), context)?;
                     // A custom reader gets each text with a final line end and
                     // one more line end (oracle probes: `a` and `a\n` give
                     // `a\n\n`, an empty file gives `\n`).
@@ -694,11 +871,13 @@ impl InputReader {
                 // a later input wins, also without `--file-scope` (oracle: a
                 // `ByteStringReader` with `a.txt` and `b.txt`).
                 let mut combined = Pandoc::default();
-                for (_, bytes) in &raw {
+                for input in &raw {
                     let part = match reader {
-                        ReaderSource::Builtin(reader) => reader.read(bytes, options, context),
+                        ReaderSource::Builtin(reader) => {
+                            reader.read(&input.bytes, options, context)
+                        }
                         ReaderSource::Script(script, names) => {
-                            script.read_binary(bytes, options, names, context)
+                            script.read_binary(&input.bytes, options, names, context)
                         }
                     }?;
                     combined.meta.0.extend(part.meta.0);
@@ -735,5 +914,131 @@ mod limit_tests {
         ctx.limits.max_input_size = 16;
         let err = read_inputs(&["big.md".to_owned()], None, &mut ctx).unwrap_err();
         assert!(err.to_string().contains("16 bytes"), "{err}");
+    }
+
+    fn curl_is_available() -> bool {
+        std::process::Command::new("curl")
+            .arg("--version")
+            .output()
+            .is_ok_and(|output| output.status.success())
+    }
+
+    fn drain_http_request(stream: &mut std::net::TcpStream) {
+        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+        let mut buf = [0u8; 4096];
+        let mut received = Vec::new();
+        while !received.windows(4).any(|w| w == b"\r\n\r\n") {
+            match stream.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    received.extend_from_slice(&buf[..n]);
+                    if received.len() >= 16384 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fetch_input_url_rejects_oversized_http_body() {
+        if !curl_is_available() {
+            return;
+        }
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                drain_http_request(&mut stream);
+                let body = vec![b'a'; 4096];
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&body);
+            }
+        });
+
+        let mut ctx = Context::new(Box::new(weavon::ConfiguredNativeHost::new(
+            weavon::NetworkPolicy::Enabled,
+        )));
+        ctx.limits.max_input_size = 64;
+        let url = format!("http://127.0.0.1:{port}/big.md");
+        let err = fetch_input_url(&url, &mut ctx).unwrap_err();
+        assert_eq!(err.exit_code(), 61, "{err}");
+        assert!(err.to_string().contains("exceeds 64 bytes"), "{err}");
+        let _ = server.join();
+    }
+
+    #[test]
+    fn fetch_input_url_stops_endless_stream_at_limit() {
+        if !curl_is_available() {
+            return;
+        }
+        use std::io::Write;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_server = Arc::clone(&stop);
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                drain_http_request(&mut stream);
+                let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(2)));
+                let head =
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n";
+                if stream.write_all(head.as_bytes()).is_ok() {
+                    let chunk = [b'x'; 1024];
+                    for _ in 0..4096 {
+                        if stop_server.load(Ordering::Relaxed) || stream.write_all(&chunk).is_err()
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+
+        let mut ctx = Context::new(Box::new(weavon::ConfiguredNativeHost::new(
+            weavon::NetworkPolicy::Enabled,
+        )));
+        // Small memory limit so an endless stream stops immediately.
+        ctx.limits.max_input_size = 4096;
+        let url = format!("http://127.0.0.1:{port}/endless.txt");
+        let err = fetch_input_url(&url, &mut ctx).unwrap_err();
+        stop.store(true, Ordering::Relaxed);
+        assert_eq!(err.exit_code(), 61, "{err}");
+        assert!(err.to_string().contains("exceeds 4096 bytes"), "{err}");
+        let _ = server.join();
+    }
+
+    #[test]
+    fn public_address_policy_refuses_local_network_urls() {
+        use weavon::{AddressPolicy, ConfiguredNativeHost, FetchRequest, Host, NetworkPolicy};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut host = ConfiguredNativeHost::new(NetworkPolicy::Enabled);
+
+        for url in [
+            format!("http://127.0.0.1:{port}/secret"),
+            "http://10.0.0.1/secret".to_owned(),
+            "http://169.254.169.254/latest/meta-data/".to_owned(),
+            format!("http://[::1]:{port}/secret"),
+        ] {
+            let req = FetchRequest::new(&url, &[]).with_addresses(AddressPolicy::Public);
+            let err = host.fetch(&req).unwrap_err();
+            assert_eq!(err.exit_code(), 61, "{url}: {err}");
+        }
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "local listener must receive zero connections"
+        );
     }
 }

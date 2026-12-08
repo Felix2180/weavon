@@ -48,6 +48,7 @@ pub(crate) fn write(
         first_para: true,
         cells: ctx.limits.max_table_cells,
         limit: ctx.limits.max_nesting_depth,
+        wrap: true,
         ctx,
     };
     let mut out = String::new();
@@ -94,6 +95,8 @@ struct Renderer<'a, 'doc> {
     first_para: bool,
     cells: usize,
     limit: usize,
+    /// `false` while a pass renders text without line wrapping.
+    wrap: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -184,11 +187,28 @@ impl<'a, 'doc> Renderer<'a, 'doc> {
                 } else {
                     inline::Font::ROMAN
                 };
-                let text_layout = self.render_inlines(text, font, level, false)?;
                 if self.format == Format::Man {
+                    let text_layout = self.render_inlines_mode(
+                        text,
+                        font,
+                        level,
+                        false,
+                        false,
+                        true,
+                        inline::LineBreakMode::Normal,
+                    )?;
                     let request = if *n == 1 { ".SH" } else { ".SS" };
                     line(out, &weavon_data::concat3(request, " ", &text_layout));
                 } else {
+                    let text_layout = self.render_inlines_mode(
+                        text,
+                        font,
+                        level,
+                        false,
+                        false,
+                        false,
+                        inline::LineBreakMode::Drop,
+                    )?;
                     let request = if self.options.number_sections
                         && !attr.classes.iter().any(|c| c == "unnumbered")
                     {
@@ -288,7 +308,27 @@ impl<'a, 'doc> Renderer<'a, 'doc> {
                     } else {
                         inline::Font::ROMAN
                     };
-                    let term = self.render_inlines(term, font, level + 1, false)?;
+                    let term = if ms {
+                        self.render_inlines_mode(
+                            term,
+                            font,
+                            level + 1,
+                            false,
+                            false,
+                            true,
+                            inline::LineBreakMode::Space,
+                        )?
+                    } else {
+                        self.render_inlines_mode(
+                            term,
+                            font,
+                            level + 1,
+                            false,
+                            true,
+                            true,
+                            inline::LineBreakMode::Normal,
+                        )?
+                    };
                     if ms {
                         line(
                             out,
@@ -344,7 +384,15 @@ impl<'a, 'doc> Renderer<'a, 'doc> {
                     }
                     line(
                         out,
-                        &self.render_inlines(inlines, inline::Font::ROMAN, level + 1, false)?,
+                        &self.render_inlines_mode(
+                            inlines,
+                            inline::Font::ROMAN,
+                            level + 1,
+                            false,
+                            true,
+                            false,
+                            inline::LineBreakMode::Normal,
+                        )?,
                     );
                 }
             }
@@ -385,16 +433,18 @@ impl<'a, 'doc> Renderer<'a, 'doc> {
                                 "\"",
                             ),
                         );
-                        line(out, ".ce 1");
+                        let cap_lines = self.unwrapped_line_count(&caption.long, level + 1)?;
+                        let mut cap_out = String::new();
+                        self.blocks(&caption.long, &mut cap_out, Lead::Bare, level + 1)?;
+                        line(out, &weavon_data::prefix_u64(".ce ", cap_lines as u64));
+                        line(out, &cap_out);
+                        line(out, ".sp 1");
+                        self.first_para = true;
                     } else {
                         let alt =
                             self.render_inlines(label, inline::Font::ROMAN, level + 1, false)?;
                         line(out, &weavon_data::concat3("[IMAGE: ", &alt, "]"));
-                    }
-                    self.blocks(&caption.long, out, Lead::Bare, level + 1)?;
-                    if self.format == Format::Ms {
-                        line(out, ".sp 1");
-                        self.first_para = true;
+                        self.blocks(&caption.long, out, Lead::Bare, level + 1)?;
                     }
                 } else {
                     self.blocks(blocks, out, Lead::Bare, level + 1)?;
@@ -446,8 +496,29 @@ impl<'a, 'doc> Renderer<'a, 'doc> {
         }
     }
 
+    /// Returns the count of lines that `blocks` fill without line wrapping.
+    /// Pandoc gives this count to `.ce` for a figure caption. The pass keeps
+    /// no notes, messages or other state.
+    fn unwrapped_line_count(&mut self, blocks: &'doc [Block], level: usize) -> Result<usize> {
+        let (notes, first_para, cells) = (self.notes.len(), self.first_para, self.cells);
+        self.wrap = false;
+        self.ctx.hold_messages();
+        let mut text = String::new();
+        let result = self.blocks(blocks, &mut text, Lead::Bare, level);
+        self.ctx.release_messages();
+        self.wrap = true;
+        self.notes.truncate(notes);
+        (self.first_para, self.cells) = (first_para, cells);
+        result?;
+        Ok(text
+            .lines()
+            .count()
+            .saturating_add(usize::from(text.ends_with(".br\n")))
+            .max(1))
+    }
+
     fn width(&self) -> Option<usize> {
-        (self.options.wrap_text == WrapOption::WrapAuto)
+        (self.wrap && self.options.wrap_text == WrapOption::WrapAuto)
             .then(|| usize::try_from(self.options.columns).unwrap_or(0))
     }
 

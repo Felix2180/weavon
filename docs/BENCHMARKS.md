@@ -264,7 +264,7 @@ because `--expect-equal` finds the deliberate differences above.
 
 | Path | Purpose |
 | --- | --- |
-| `tools/bench/suite.py` | Runs the full benchmark suite (12 Weavon vs <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> workloads, 5-engine PDF comparison, 7-target release asset sizes, and WASM bundle sizes and speed) and writes one schema-v2 JSON result file. |
+| `tools/bench/suite.py` | Runs the full benchmark suite (12 Weavon vs <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> workloads, 5-engine PDF comparison, <!-- fact:release_targets -->7<!-- /fact -->-target release asset sizes, and WASM bundle sizes and speed) and writes one schema-v2 JSON result file. |
 | `tools/bench/verify_results.py` | Validates schema-v2 result files: required fields, sample-to-median and spread arithmetic, and repository input SHA-256 digests. |
 | `tools/bench/run.py` | Runs the benchmarks, writes the raw data, compares two programs. |
 | `tools/bench/make_inputs.py` | Writes the files in `benchmarks/inputs/`. |

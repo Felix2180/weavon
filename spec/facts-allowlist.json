@@ -68,63 +68,21 @@
     },
     {
       "path": ".github/workflows/benchmarks.yml",
-      "text": "            pandoc_url: https://github.com/jgm/pandoc/releases/download/3.14/pandoc-3.14-arm64-macOS.zip",
-      "class": "record",
-      "reason": "test fixture, oracle provenance, or result-file schema constant that names the current release"
-    },
-    {
-      "path": ".github/workflows/benchmarks.yml",
-      "text": "            pandoc_url: https://github.com/jgm/pandoc/releases/download/3.14/pandoc-3.14-linux-amd64.tar.gz",
-      "class": "record",
-      "reason": "test fixture, oracle provenance, or result-file schema constant that names the current release"
-    },
-    {
-      "path": ".github/workflows/benchmarks.yml",
-      "text": "            pandoc_url: https://github.com/jgm/pandoc/releases/download/3.14/pandoc-3.14-windows-x86_64.zip",
-      "class": "record",
-      "reason": "test fixture, oracle provenance, or result-file schema constant that names the current release"
-    },
-    {
-      "path": ".github/workflows/benchmarks.yml",
-      "text": "            typst_url: https://github.com/typst/typst/releases/download/v0.15.1/typst-aarch64-apple-darwin.tar.xz",
+      "text": "typst_url: https://github.com/typst/typst/releases/download/v0.15.1/typst-aarch64-apple-darwin.tar.xz",
       "class": "not-a-fact",
-      "reason": "benchmark suite code, schema check, workflow setting, or test fixture"
+      "reason": "pinned third-party Typst v0.15.1 benchmark tool download URL"
     },
     {
       "path": ".github/workflows/benchmarks.yml",
-      "text": "            typst_url: https://github.com/typst/typst/releases/download/v0.15.1/typst-x86_64-pc-windows-msvc.zip",
+      "text": "typst_url: https://github.com/typst/typst/releases/download/v0.15.1/typst-x86_64-pc-windows-msvc.zip",
       "class": "not-a-fact",
-      "reason": "benchmark suite code, schema check, workflow setting, or test fixture"
+      "reason": "pinned third-party Typst v0.15.1 benchmark tool download URL"
     },
     {
       "path": ".github/workflows/benchmarks.yml",
-      "text": "            typst_url: https://github.com/typst/typst/releases/download/v0.15.1/typst-x86_64-unknown-linux-musl.tar.xz",
+      "text": "typst_url: https://github.com/typst/typst/releases/download/v0.15.1/typst-x86_64-unknown-linux-musl.tar.xz",
       "class": "not-a-fact",
-      "reason": "benchmark suite code, schema check, workflow setting, or test fixture"
-    },
-    {
-      "path": ".github/workflows/benchmarks.yml",
-      "text": "          # 1. Pandoc 3.14",
-      "class": "record",
-      "reason": "test fixture, oracle provenance, or result-file schema constant that names the current release"
-    },
-    {
-      "path": ".github/workflows/benchmarks.yml",
-      "text": "          RELEASE_TAG: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.release_tag || 'v0.3.0' }}",
-      "class": "record",
-      "reason": "test fixture, oracle provenance, or result-file schema constant that names the current release"
-    },
-    {
-      "path": ".github/workflows/benchmarks.yml",
-      "text": "        default: \"v0.3.0\"",
-      "class": "record",
-      "reason": "test fixture, oracle provenance, or result-file schema constant that names the current release"
-    },
-    {
-      "path": ".github/workflows/benchmarks.yml",
-      "text": "      - name: Install Pandoc 3.14, Typst 0.15.1, and Tectonic 0.17.0 with SHA-256 checks",
-      "class": "record",
-      "reason": "test fixture, oracle provenance, or result-file schema constant that names the current release"
+      "reason": "pinned third-party Typst v0.15.1 benchmark tool download URL"
     },
     {
       "path": ".github/workflows/docker.yml",
@@ -152,18 +110,6 @@
     },
     {
       "path": "CHANGELOG.md",
-      "text": "  Korean document with Noto Sans CJK or Hiragino gives a PDF of 16 to 22 KB",
-      "class": "record",
-      "reason": "changelog record of a CFF font subsetting measurement (no committed result file)"
-    },
-    {
-      "path": "CHANGELOG.md",
-      "text": "  instead of 5 to 18 MB. A CID-keyed font with a charset that gives two",
-      "class": "record",
-      "reason": "changelog record of a CFF font subsetting measurement (no committed result file)"
-    },
-    {
-      "path": "CHANGELOG.md",
       "text": "- Detect short lossless `VP8L` WebP images under 30 bytes in `weavon-archive`",
       "class": "history",
       "reason": "documentation example, parser/resource limit, or specification note"
@@ -176,6 +122,12 @@
     },
     {
       "path": "CHANGELOG.md",
+      "text": "Korean document with Noto Sans CJK or Hiragino gives a PDF of 16 to 22 KB",
+      "class": "record",
+      "reason": "recorded CJK PDF subsetting size range in changelog entry"
+    },
+    {
+      "path": "CHANGELOG.md",
       "text": "`babel` `provide=*` across all 41 Babel-provided languages (including `ja`,",
       "class": "history",
       "reason": "documentation example, parser/resource limit, or specification note"
@@ -185,6 +137,12 @@
       "text": "`pandoc <!-- fact:pandoc_version_num -->3.14<!-- /fact -->`, and `PANDOC_VERSION` is <!-- fact:pandoc_version_num -->3.14<!-- /fact -->. `--compat=pandoc-3.13` stays",
       "class": "history",
       "reason": "backward-compatible --compat=pandoc-3.13 CLI/API alias string or test"
+    },
+    {
+      "path": "CHANGELOG.md",
+      "text": "instead of 5 to 18 MB. A CID-keyed font with a charset that gives two",
+      "class": "record",
+      "reason": "recorded CJK PDF subsetting size range in changelog entry"
     },
     {
       "path": "CODE_OF_CONDUCT.md",
@@ -626,24 +584,6 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-asciidoc/tests/closing_delimiter.rs",
-      "text": "//! Both modes put the delimiter before a trailing space, as Pandoc 3.14",
-      "class": "record",
-      "reason": "test fixture, oracle provenance, or result-file schema constant that names the current release"
-    },
-    {
-      "path": "crates/weavon-asciidoc/tests/markup_pairing.rs",
-      "text": "//! Pandoc mode pairs neighbours from left to right as Pandoc 3.14 does.",
-      "class": "record",
-      "reason": "test fixture, oracle provenance, or result-file schema constant that names the current release"
-    },
-    {
-      "path": "crates/weavon-asciidoc/tests/nested_strong_emph.rs",
-      "text": "//! Emphasis around strong nested more than one level deep. Pandoc 3.14",
-      "class": "record",
-      "reason": "test fixture, oracle provenance, or result-file schema constant that names the current release"
-    },
-    {
       "path": "crates/weavon-asciidoc/tests/oracle_parity.rs",
       "text": "//! Compares AsciiDoc conversions with Pandoc 3.13.",
       "class": "pending",
@@ -663,12 +603,6 @@
       "class": "pending",
       "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
       "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-asciidoc/tests/sup_sub_wrap.rs",
-      "text": "//! as in Pandoc 3.14. Native mode keeps it on one line, because its spaces",
-      "class": "record",
-      "reason": "test fixture, oracle provenance, or result-file schema constant that names the current release"
     },
     {
       "path": "crates/weavon-asciidoc/tests/support/mod.rs",
@@ -1437,6 +1371,18 @@
     },
     {
       "path": "crates/weavon-cli/src/convert/input.rs",
+      "text": "/// (64 MiB) so an endless or oversized response cannot exhaust memory.",
+      "class": "not-a-fact",
+      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-cli/src/convert/input.rs",
+      "text": "/// Compatibility mode keeps surrounding quotes verbatim (matching Pandoc 3.14,",
+      "class": "record",
+      "reason": "recorded Pandoc 3.14 oracle provenance or compatibility note in Rust comment"
+    },
+    {
+      "path": "crates/weavon-cli/src/convert/input.rs",
       "text": "/// Reads up to `max_bytes` from `reader`, reading at most `max_bytes + 1` bytes",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -1945,6 +1891,30 @@
       "branch": "fix/pandoc-3.14-proof"
     },
     {
+      "path": "crates/weavon-cli/tests/url_inputs.rs",
+      "text": "// 72 MiB of zeros compresses to ~72 KiB, exceeding the 64 MiB decoded cap.",
+      "class": "not-a-fact",
+      "reason": "site or measurement test assertion or fixture"
+    },
+    {
+      "path": "crates/weavon-cli/tests/url_inputs.rs",
+      "text": "// Advertises a 100 MB body (above the 64 MiB HTTP cap) without",
+      "class": "not-a-fact",
+      "reason": "site or measurement test assertion or fixture"
+    },
+    {
+      "path": "crates/weavon-cli/tests/url_inputs.rs",
+      "text": "// Body exceeding the 64 MiB HTTP cap stops with exit 61.",
+      "class": "not-a-fact",
+      "reason": "site or measurement test assertion or fixture"
+    },
+    {
+      "path": "crates/weavon-cli/tests/url_inputs.rs",
+      "text": "// Gzip bomb stops at 64 MiB decoded cap in compat, native -f, and native single-URL clipper.",
+      "class": "not-a-fact",
+      "reason": "site or measurement test assertion or fixture"
+    },
+    {
       "path": "crates/weavon-cli/tests/v03_brutal_pdf_stress.rs",
       "text": "//! End-to-end brutal stress tests for v0.3.0 embedded PDF, multilingual CJK/RTL/Math",
       "class": "history",
@@ -1959,6 +1929,12 @@
     },
     {
       "path": "crates/weavon-cli/tests/wave2b3.rs",
+      "text": "//    URL like Pandoc 3.14 and must NEVER invoke the native clipper.",
+      "class": "record",
+      "reason": "recorded Pandoc 3.14 oracle provenance or compatibility note in Rust comment"
+    },
+    {
+      "path": "crates/weavon-cli/tests/wave2b3.rs",
       "text": "// --list-extensions=gfm still must NOT show auto_identifiers (matches Pandoc 3.13).",
       "class": "pending",
       "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
@@ -1966,9 +1942,9 @@
     },
     {
       "path": "crates/weavon-cli/tests/wave2b3.rs",
-      "text": "// 2. Compat mode (--compat=pandoc-3.13 and argv[0] == \"pandoc\") must NEVER invoke native clipper.",
-      "class": "not-a-fact",
-      "reason": "backward-compatible --compat=pandoc-3.13 CLI/API alias string or test"
+      "text": "// 2. Compat mode (--compat=pandoc-3.14 and argv[0] == \"pandoc\") fetches the",
+      "class": "record",
+      "reason": "recorded Pandoc 3.14 oracle provenance or compatibility note in Rust comment"
     },
     {
       "path": "crates/weavon-cli/tests/wave2b3.rs",
@@ -1989,13 +1965,6 @@
       "text": "/// Minimal valid 1x1 red RGBA PNG image (67 bytes).",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-cli/tests/wave2b3.rs",
-      "text": "/// Oracle (Pandoc 3.13): white space inside the delimiters names the same",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
     },
     {
       "path": "crates/weavon-cli/tests/wave5_books.rs",
@@ -2076,9 +2045,15 @@
     },
     {
       "path": "crates/weavon-core/src/context.rs",
-      "text": "/// 300 seconds and 10 redirects.",
+      "text": "/// 300 seconds, a 30-second idle timeout, and 10 redirects.",
       "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (300 seconds)"
+      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-core/src/context.rs",
+      "text": "/// Default idle/no-data timeout matching Pandoc 3.14's 30-second response",
+      "class": "record",
+      "reason": "recorded Pandoc 3.14 oracle provenance or compatibility note in Rust comment"
     },
     {
       "path": "crates/weavon-core/src/context.rs",
@@ -2109,6 +2084,18 @@
       "text": "/// stops after `max_bytes + 1` bytes.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-core/src/context/net.rs",
+      "text": "// /slow sends 6 bytes over 1.8s (> 1s idle timeout) and must succeed!",
+      "class": "not-a-fact",
+      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-core/src/context/net.rs",
+      "text": "/// (compatibility mode, matching Pandoc 3.14).",
+      "class": "record",
+      "reason": "recorded Pandoc 3.14 oracle provenance or compatibility note in Rust comment"
     },
     {
       "path": "crates/weavon-core/src/context/net.rs",
@@ -2996,27 +2983,27 @@
     },
     {
       "path": "crates/weavon-font/src/cff/tests.rs",
-      "text": "    // 1000 units per em: the output has the source matrices.",
+      "text": "// 1000 units per em: the output has the source matrices.",
       "class": "not-a-fact",
-      "reason": "site or measurement test assertion or fixture"
+      "reason": "CFF font unit test byte length or font design units-per-em constant"
     },
     {
       "path": "crates/weavon-font/src/cff/tests.rs",
-      "text": "    // A name-keyed font with 2048 units per em and no FontMatrix.",
+      "text": "// A name-keyed font with 2048 units per em and no FontMatrix.",
       "class": "not-a-fact",
-      "reason": "site or measurement test assertion or fixture"
+      "reason": "CFF font unit test byte length or font design units-per-em constant"
     },
     {
       "path": "crates/weavon-font/src/cff/tests.rs",
-      "text": "    // Private DICT: `Subrs` at the end of the DICT (11 bytes: 5 + 1 and",
+      "text": "// Private DICT: `Subrs` at the end of the DICT (11 bytes: 5 + 1 and",
       "class": "not-a-fact",
-      "reason": "site or measurement test assertion or fixture"
+      "reason": "CFF font unit test byte length or font design units-per-em constant"
     },
     {
       "path": "crates/weavon-font/src/cff/tests.rs",
-      "text": "    // `rmoveto`, then a square of 500 units.",
+      "text": "// `rmoveto`, then a square of 500 units.",
       "class": "not-a-fact",
-      "reason": "site or measurement test assertion or fixture"
+      "reason": "CFF font unit test byte length or font design units-per-em constant"
     },
     {
       "path": "crates/weavon-font/src/collection.rs",
@@ -3058,13 +3045,13 @@
       "path": "crates/weavon-font/src/subset.rs",
       "text": "/// `head`, `hhea`, `maxp`, `OS/2`, `hmtx`, `cmap` (formats 4 and 12),",
       "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+      "reason": "OpenType cmap format numbers and post table version 3.0 specification"
     },
     {
       "path": "crates/weavon-font/src/subset.rs",
       "text": "/// `loca`, `glyf`, `name` and `post` (version 3.0).",
       "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+      "reason": "OpenType cmap format numbers and post table version 3.0 specification"
     },
     {
       "path": "crates/weavon-font/src/tests.rs",
@@ -4187,9 +4174,9 @@
     },
     {
       "path": "crates/weavon-lua/src/bridge.rs",
-      "text": "    // `weavon_user_home` writes at most `cap - 1` bytes plus a trailing NUL",
+      "text": "// `weavon_user_home` writes at most `cap - 1` bytes plus a trailing NUL",
       "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+      "reason": "C bridge buffer capacity comment (cap - 1 bytes)"
     },
     {
       "path": "crates/weavon-lua/src/convert.rs",
@@ -4281,7 +4268,7 @@
       "path": "crates/weavon-lua/src/runtime.rs",
       "text": "/// exit code 83), 256 MiB of combined Lua and host memory (exit code 83), and",
       "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+      "reason": "Lua sandbox combined memory limit constant (256 MiB)"
     },
     {
       "path": "crates/weavon-lua/src/runtime.rs",
@@ -4318,13 +4305,13 @@
       "path": "crates/weavon-lua/src/tree.rs",
       "text": "/// Heap bytes occupied by a `Text` (`CompactString`: inline up to 24 bytes,",
       "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+      "reason": "CompactString inline buffer threshold (24 bytes)"
     },
     {
       "path": "crates/weavon-lua/src/tree.rs",
       "text": "/// heap-allocated buffer plus header and allocator overhead above 24 bytes).",
       "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+      "reason": "CompactString inline buffer threshold (24 bytes)"
     },
     {
       "path": "crates/weavon-lua/src/vfs.rs",
@@ -4341,33 +4328,9 @@
     },
     {
       "path": "crates/weavon-lua/tests/replay.rs",
-      "text": "    // 7c: `pandoc.system.command` spawn failure matches Pandoc 3.14 fatal stderr.",
-      "class": "record",
-      "reason": "test fixture, oracle provenance, or result-file schema constant that names the current release"
-    },
-    {
-      "path": "crates/weavon-lua/tests/replay.rs",
       "text": "//! Replays the recorded results of Pandoc 3.13 for a set of Lua filters.",
       "class": "record",
       "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-lua/tests/replay.rs",
-      "text": "/// Exact Pandoc 3.14 compatibility cases: `xpcall` with `debug.traceback` has",
-      "class": "record",
-      "reason": "test fixture, oracle provenance, or result-file schema constant that names the current release"
-    },
-    {
-      "path": "crates/weavon-lua/tools/bench-walk.py",
-      "text": "            (\"weavon\", [weavon_bin, \"--compat=pandoc-3.14\", \"-f\", args.format, \"-t\", args.format]),",
-      "class": "record",
-      "reason": "test fixture, oracle provenance, or result-file schema constant that names the current release"
-    },
-    {
-      "path": "crates/weavon-lua/tools/bench-walk.py",
-      "text": "        help=\"Path to the Pandoc 3.14 binary.\",",
-      "class": "record",
-      "reason": "test fixture, oracle provenance, or result-file schema constant that names the current release"
     },
     {
       "path": "crates/weavon-lua/tools/convert-matrix.py",
@@ -6252,63 +6215,63 @@
     },
     {
       "path": "docs/ADR.md",
-      "text": "  (9,014,784 bytes).",
+      "text": "(9,014,784 bytes).",
       "class": "record",
-      "reason": "decision record measurement for CFF font subsetting (no committed result file)"
-    },
-    {
-      "path": "docs/ADR.md",
-      "text": "  `allsorts` adds 29 times more bytes, as it also brings its shaping and",
-      "class": "record",
-      "reason": "decision record measurement for CFF font subsetting (no committed result file)"
-    },
-    {
-      "path": "docs/ADR.md",
-      "text": "  for `CFF2` adds 17 times more bytes and changes the outline format.",
-      "class": "record",
-      "reason": "decision record measurement for CFF font subsetting (no committed result file)"
-    },
-    {
-      "path": "docs/ADR.md",
-      "text": "  or Korean document with Noto Sans CJK or Hiragino gave a PDF of 5 to 18 MB.",
-      "class": "record",
-      "reason": "decision record measurement for CFF font subsetting (no committed result file)"
-    },
-    {
-      "path": "docs/ADR.md",
-      "text": "  to 22 KB.",
-      "class": "record",
-      "reason": "decision record measurement for CFF font subsetting (no committed result file)"
-    },
-    {
-      "path": "docs/ADR.md",
-      "text": "  | Own code (`crates/weavon-font/src/cff/`) | +16,416 B | CFF, CID-keyed CFF, `CFF2` at its default instance |",
-      "class": "record",
-      "reason": "decision record measurement for CFF font subsetting (no committed result file)"
-    },
-    {
-      "path": "docs/ADR.md",
-      "text": "  | `allsorts` 0.17.0 | +476,160 B | CFF, CID-keyed CFF, `CFF2` to CFF |",
-      "class": "record",
-      "reason": "decision record measurement for CFF font subsetting (no committed result file)"
-    },
-    {
-      "path": "docs/ADR.md",
-      "text": "  | `subsetter` 0.2.6, feature `variable-fonts` | +279,312 B | `CFF2` becomes TrueType outlines through `skrifa` |",
-      "class": "record",
-      "reason": "decision record measurement for CFF font subsetting (no committed result file)"
-    },
-    {
-      "path": "docs/ADR.md",
-      "text": "  | `subsetter` 0.2.6, no features | +32,896 B | CFF and CID-keyed CFF; no `CFF2` |",
-      "class": "record",
-      "reason": "decision record measurement for CFF font subsetting (no committed result file)"
+      "reason": "ADR CFF font subsetter binary-size and PDF-size trade study record"
     },
     {
       "path": "docs/ADR.md",
       "text": "- **Status.** Accepted before v0.1.0 as decision D7. This record replaces the",
       "class": "history",
       "reason": "documentation example, parser/resource limit, or specification note"
+    },
+    {
+      "path": "docs/ADR.md",
+      "text": "`allsorts` adds 29 times more bytes, as it also brings its shaping and",
+      "class": "record",
+      "reason": "ADR CFF font subsetter binary-size and PDF-size trade study record"
+    },
+    {
+      "path": "docs/ADR.md",
+      "text": "for `CFF2` adds 17 times more bytes and changes the outline format.",
+      "class": "record",
+      "reason": "ADR CFF font subsetter binary-size and PDF-size trade study record"
+    },
+    {
+      "path": "docs/ADR.md",
+      "text": "or Korean document with Noto Sans CJK or Hiragino gave a PDF of 5 to 18 MB.",
+      "class": "record",
+      "reason": "ADR CFF font subsetter binary-size and PDF-size trade study record"
+    },
+    {
+      "path": "docs/ADR.md",
+      "text": "to 22 KB.",
+      "class": "record",
+      "reason": "ADR CFF font subsetter binary-size and PDF-size trade study record"
+    },
+    {
+      "path": "docs/ADR.md",
+      "text": "| Own code (`crates/weavon-font/src/cff/`) | +16,416 B | CFF, CID-keyed CFF, `CFF2` at its default instance |",
+      "class": "record",
+      "reason": "ADR CFF font subsetter binary-size and PDF-size trade study record"
+    },
+    {
+      "path": "docs/ADR.md",
+      "text": "| `allsorts` 0.17.0 | +476,160 B | CFF, CID-keyed CFF, `CFF2` to CFF |",
+      "class": "record",
+      "reason": "ADR CFF font subsetter binary-size and PDF-size trade study record"
+    },
+    {
+      "path": "docs/ADR.md",
+      "text": "| `subsetter` 0.2.6, feature `variable-fonts` | +279,312 B | `CFF2` becomes TrueType outlines through `skrifa` |",
+      "class": "record",
+      "reason": "ADR CFF font subsetter binary-size and PDF-size trade study record"
+    },
+    {
+      "path": "docs/ADR.md",
+      "text": "| `subsetter` 0.2.6, no features | +32,896 B | CFF and CID-keyed CFF; no `CFF2` |",
+      "class": "record",
+      "reason": "ADR CFF font subsetter binary-size and PDF-size trade study record"
     },
     {
       "path": "docs/ARCHITECTURE.md",
@@ -6356,7 +6319,7 @@
       "path": "docs/ARCHITECTURE.md",
       "text": "host calls; exit code 83), a 256 MiB combined Lua and host memory limit (exit",
       "class": "not-a-fact",
-      "reason": "documentation example, parser/resource limit, or specification note"
+      "reason": "Lua sandbox combined memory limit (256 MiB)"
     },
     {
       "path": "docs/ARCHITECTURE.md",
@@ -6584,7 +6547,7 @@
       "path": "docs/BENCHMARKS.md",
       "text": "| `workloads` | Ordered list covering `cold-start`, the <!-- fact:wall_count -->11<!-- /fact --> conversion workloads (`cm-json` through `docx-json`), the 3 five-engine PDF workloads (`pdf-cold-start`, `pdf-short-note`, `pdf-tech-report`), and the 3 WASM speed workloads (`wasm-instantiate`, `wasm-md-html`, `wasm-cm-html`). |",
       "class": "not-a-fact",
-      "reason": "result-file schema description"
+      "reason": "fixed benchmark schema PDF and WASM workload counts on line whose conversion workload count is bound"
     },
     {
       "path": "docs/CITATIONS.md",
@@ -8006,9 +7969,9 @@
     },
     {
       "path": "tools/bench/make_inputs.py",
-      "text": "    \"\"\"Write the licence-clean 1 MB / 106 KB suite inputs and PDF fixtures.\"\"\"",
+      "text": "\"\"\"Write the licence-clean 1 MB / 106 KB suite inputs and PDF fixtures.\"\"\"",
       "class": "not-a-fact",
-      "reason": "benchmark suite code, schema check, workflow setting, or test fixture"
+      "reason": "synthetic benchmark fixture target size label (1 MB / 106 KB)"
     },
     {
       "path": "tools/bench/make_slow.py",
@@ -8078,75 +8041,33 @@
     },
     {
       "path": "tools/bench/suite.py",
-      "text": "            weavon_argv = [str(weavon), \"--compat=pandoc-3.14\", *spec[\"args\"], inp_abs]",
-      "class": "record",
-      "reason": "test fixture, oracle provenance, or result-file schema constant that names the current release"
-    },
-    {
-      "path": "tools/bench/suite.py",
-      "text": "            weavon_display = [\"weavon\", \"--compat=pandoc-3.14\", *spec[\"args\"], inp_rel]",
-      "class": "record",
-      "reason": "test fixture, oracle provenance, or result-file schema constant that names the current release"
-    },
-    {
-      "path": "tools/bench/suite.py",
-      "text": "        \"label\": \"DOCX (106 KB) to JSON\",",
+      "text": "\"label\": \"DOCX (106 KB) to JSON\",",
       "class": "not-a-fact",
-      "reason": "benchmark suite code, schema check, workflow setting, or test fixture"
+      "reason": "benchmark workload label naming fixed synthetic input fixture size"
     },
     {
       "path": "tools/bench/suite.py",
-      "text": "        (\"wasm-cm-html\", \"WASM CommonMark to HTML (122 KB)\", \"cm_html\", \"commonmark\"),",
+      "text": "(\"wasm-cm-html\", \"WASM CommonMark to HTML (122 KB)\", \"cm_html\", \"commonmark\"),",
       "class": "not-a-fact",
-      "reason": "benchmark suite code, schema check, workflow setting, or test fixture"
+      "reason": "benchmark workload label naming fixed synthetic input fixture size"
     },
     {
       "path": "tools/bench/suite.py",
-      "text": "        (\"wasm-md-html\", \"WASM Markdown to HTML (122 KB)\", \"md_html\", \"markdown\"),",
+      "text": "(\"wasm-md-html\", \"WASM Markdown to HTML (122 KB)\", \"md_html\", \"markdown\"),",
       "class": "not-a-fact",
-      "reason": "benchmark suite code, schema check, workflow setting, or test fixture"
+      "reason": "benchmark workload label naming fixed synthetic input fixture size"
     },
     {
       "path": "tools/bench/suite.py",
-      "text": "    \"\"\"Inspect all 7 release target archives, verifying SHA-256 against SHA256SUMS.txt.\"\"\"",
-      "class": "record",
-      "reason": "test fixture, oracle provenance, or result-file schema constant that names the current release"
-    },
-    {
-      "path": "tools/bench/suite.py",
-      "text": "    \"\"\"Measure interleaved `--version` cold start for Weavon vs Pandoc 3.14.\"\"\"",
-      "class": "record",
-      "reason": "test fixture, oracle provenance, or result-file schema constant that names the current release"
-    },
-    {
-      "path": "tools/bench/suite.py",
-      "text": "    \"\"\"Run all 11 conversion workloads interleaved (Weavon --compat=pandoc-3.14 vs Pandoc 3.14).\"\"\"",
-      "class": "record",
-      "reason": "test fixture, oracle provenance, or result-file schema constant that names the current release"
-    },
-    {
-      "path": "tools/bench/suite.py",
-      "text": "    Linux `fork`/`posix_spawn` from a ~30 MiB Python interpreter inherits the",
+      "text": "Linux `fork`/`posix_spawn` from a ~30 MiB Python interpreter inherits the",
       "class": "not-a-fact",
-      "reason": "benchmark suite code, schema check, workflow setting, or test fixture"
+      "reason": "Linux fork/posix_spawn Python interpreter RSS technical explanation"
     },
     {
       "path": "tools/bench/suite.py",
-      "text": "    parser.add_argument(\"--pandoc\", help=\"path to upstream Pandoc 3.14 binary\")",
-      "class": "record",
-      "reason": "test fixture, oracle provenance, or result-file schema constant that names the current release"
-    },
-    {
-      "path": "tools/bench/suite.py",
-      "text": "    to ~30 MiB. Spawning via `/usr/bin/time` (a ~1.5 MiB C binary) removes that",
+      "text": "to ~30 MiB. Spawning via `/usr/bin/time` (a ~1.5 MiB C binary) removes that",
       "class": "not-a-fact",
-      "reason": "benchmark suite code, schema check, workflow setting, or test fixture"
-    },
-    {
-      "path": "tools/bench/suite.py",
-      "text": "# 11 conversion workloads from docs/BENCHMARKS.md (plus cold-start = 12 Weavon vs Pandoc workloads).",
-      "class": "not-a-fact",
-      "reason": "benchmark suite code, schema check, workflow setting, or test fixture"
+      "reason": "Linux fork/posix_spawn Python interpreter RSS technical explanation"
     },
     {
       "path": "tools/bench/test_pdf_engines.py",
@@ -8204,105 +8125,27 @@
     },
     {
       "path": "tools/bench/test_suite.py",
-      "text": "                    [str(weavon), \"--compat=pandoc-3.14\", \"-f\", \"markdown\", \"-t\", fmt],",
-      "class": "record",
-      "reason": "test fixture, oracle provenance, or result-file schema constant that names the current release"
-    },
-    {
-      "path": "tools/bench/test_suite.py",
-      "text": "                [str(weavon), \"--compat=pandoc-3.14\", \"-f\", \"markdown\", \"-t\", \"docx\"],",
-      "class": "record",
-      "reason": "test fixture, oracle provenance, or result-file schema constant that names the current release"
-    },
-    {
-      "path": "tools/bench/test_suite.py",
-      "text": "            \"archive_name\": f\"weavon-v0.3.0-{spec['target']}{spec['archive_ext']}\",",
-      "class": "record",
-      "reason": "test fixture, oracle provenance, or result-file schema constant that names the current release"
-    },
-    {
-      "path": "tools/bench/test_suite.py",
-      "text": "            \"pandoc\": {\"name\": \"pandoc\", \"version\": \"pandoc 3.14\", \"binary_bytes\": 196_964_448, \"sha256\": dummy_sha},",
-      "class": "record",
-      "reason": "test fixture, oracle provenance, or result-file schema constant that names the current release"
-    },
-    {
-      "path": "tools/bench/test_suite.py",
-      "text": "            \"tag\": \"v0.3.0\",",
-      "class": "record",
-      "reason": "test fixture, oracle provenance, or result-file schema constant that names the current release"
-    },
-    {
-      "path": "tools/bench/test_suite.py",
-      "text": "            \"version\": \"weavon 0.3.0\",",
-      "class": "record",
-      "reason": "test fixture, oracle provenance, or result-file schema constant that names the current release"
-    },
-    {
-      "path": "tools/bench/test_suite.py",
-      "text": "            \"weavon\": {\"name\": \"weavon\", \"version\": \"weavon 0.3.0\", \"binary_bytes\": 8_995_752, \"sha256\": dummy_sha},",
-      "class": "record",
-      "reason": "test fixture, oracle provenance, or result-file schema constant that names the current release"
-    },
-    {
-      "path": "tools/bench/test_suite.py",
-      "text": "            command=[\"weavon\", \"--compat=pandoc-3.14\", *spec[\"args\"], spec[\"input\"]],",
-      "class": "record",
-      "reason": "test fixture, oracle provenance, or result-file schema constant that names the current release"
-    },
-    {
-      "path": "tools/bench/test_suite.py",
-      "text": "            tag = \"v0.3.0\"",
-      "class": "record",
-      "reason": "test fixture, oracle provenance, or result-file schema constant that names the current release"
-    },
-    {
-      "path": "tools/bench/test_suite.py",
-      "text": "            version=\"pandoc 3.14\",",
-      "class": "record",
-      "reason": "test fixture, oracle provenance, or result-file schema constant that names the current release"
-    },
-    {
-      "path": "tools/bench/test_suite.py",
-      "text": "            version=\"weavon 0.3.0\",",
-      "class": "record",
-      "reason": "test fixture, oracle provenance, or result-file schema constant that names the current release"
-    },
-    {
-      "path": "tools/bench/test_suite.py",
-      "text": "            version=\"weavon-wasm 0.3.0 (node v22.14.0)\",",
+      "text": "# 3. All 3 PDF workloads x 5 engines",
       "class": "not-a-fact",
-      "reason": "benchmark suite code, schema check, workflow setting, or test fixture"
+      "reason": "synthetic benchmark suite unit test workload count or input size label"
     },
     {
       "path": "tools/bench/test_suite.py",
-      "text": "        (\"wasm-cm-html\", \"WASM CommonMark to HTML (122 KB)\", dict(wasm_inp)),",
+      "text": "(\"wasm-cm-html\", \"WASM CommonMark to HTML (122 KB)\", dict(wasm_inp)),",
       "class": "not-a-fact",
-      "reason": "benchmark suite code, schema check, workflow setting, or test fixture"
+      "reason": "synthetic benchmark suite unit test workload count or input size label"
     },
     {
       "path": "tools/bench/test_suite.py",
-      "text": "        (\"wasm-md-html\", \"WASM Markdown to HTML (122 KB)\", dict(wasm_inp)),",
+      "text": "(\"wasm-md-html\", \"WASM Markdown to HTML (122 KB)\", dict(wasm_inp)),",
       "class": "not-a-fact",
-      "reason": "benchmark suite code, schema check, workflow setting, or test fixture"
+      "reason": "synthetic benchmark suite unit test workload count or input size label"
     },
     {
       "path": "tools/bench/test_suite.py",
-      "text": "    # 2. All 11 conversion workloads",
+      "text": "version=\"weavon-wasm 0.3.0 (node v22.14.0)\",",
       "class": "not-a-fact",
-      "reason": "benchmark suite code, schema check, workflow setting, or test fixture"
-    },
-    {
-      "path": "tools/bench/test_suite.py",
-      "text": "    # 3. All 3 PDF workloads x 5 engines",
-      "class": "not-a-fact",
-      "reason": "benchmark suite code, schema check, workflow setting, or test fixture"
-    },
-    {
-      "path": "tools/bench/verify_results.py",
-      "text": "- expected workloads, 5 PDF engines, 7 release targets, or 3 WASM bundles are missing.",
-      "class": "record",
-      "reason": "test fixture, oracle provenance, or result-file schema constant that names the current release"
+      "reason": "synthetic benchmark suite unit test WASM/Node version fixture string"
     },
     {
       "path": "tools/casegen/README.md",

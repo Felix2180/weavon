@@ -675,3 +675,141 @@ fn man_preserves_spaces_across_empty_inlines_and_escapes_leading_space() {
         ".PP\nA"
     );
 }
+
+#[test]
+fn roff_writers_match_pandoc_on_block_edge_spaces_and_breaks() {
+    let run = |format: &str, blocks: Vec<Block>| {
+        let doc = Pandoc {
+            blocks,
+            ..Pandoc::default()
+        };
+        render(
+            format,
+            &doc,
+            &WriterOptions::default(),
+            &mut Context::pure(),
+        )
+        .unwrap()
+    };
+
+    assert_eq!(
+        run(
+            "man",
+            vec![Block::BulletList(vec![vec![Block::Plain(vec![
+                Inline::Space,
+                Inline::Str("x".into()),
+            ])]])],
+        ),
+        ".IP \\(bu 2\n\\ x"
+    );
+    assert_eq!(
+        run(
+            "man",
+            vec![Block::header(
+                1,
+                Attr::new("h", vec![], vec![]),
+                vec![Inline::LineBreak, Inline::Str("x".into())],
+            )],
+        ),
+        ".SH \n.PD 0\n.P\n.PD\nx"
+    );
+    assert_eq!(
+        run(
+            "man",
+            vec![Block::DefinitionList(vec![(
+                vec![Inline::Str("x".into()), Inline::Space],
+                vec![vec![Block::Plain(vec![Inline::Str("d".into())])]],
+            )])],
+        ),
+        ".TP\nx \nd"
+    );
+    assert_eq!(
+        run(
+            "man",
+            vec![Block::LineBlock(vec![
+                vec![Inline::Space, Inline::Str("x".into())],
+                vec![Inline::Str("b".into())],
+            ])],
+        ),
+        ".PP\n\\ x\n.PD 0\n.P\n.PD\nb"
+    );
+    assert_eq!(
+        run(
+            "ms",
+            vec![Block::header(
+                1,
+                Attr::new("h", vec![], vec![]),
+                vec![Inline::LineBreak, Inline::Str("x".into())],
+            )],
+        ),
+        ".SH 1\nx"
+    );
+    assert_eq!(
+        run(
+            "ms",
+            vec![Block::DefinitionList(vec![(
+                vec![Inline::Space, Inline::Str("x".into()), Inline::LineBreak],
+                vec![vec![Block::Plain(vec![Inline::Str("d".into())])]],
+            )])],
+        ),
+        ".IP \"\\f[B] x \\f[R]\" 3\nd\n.RS 3\n.RE"
+    );
+    assert_eq!(
+        run(
+            "ms",
+            vec![Block::figure(
+                Attr::default(),
+                weavon_ast::Caption {
+                    short: None,
+                    long: vec![Block::Plain(vec![
+                        Inline::LineBreak,
+                        Inline::Str("x".into()),
+                    ])],
+                },
+                vec![Block::Plain(vec![Inline::image(
+                    Attr::default(),
+                    vec![Inline::Str("alt".into())],
+                    weavon_ast::Target::new("a.png", ""),
+                )])],
+            )],
+        ),
+        "\\\" .IMAGE \"a.png\"\n.ce 2\n.br\nx\n.sp 1"
+    );
+}
+
+#[test]
+fn ms_figure_center_count_ignores_caption_wrapping() {
+    let figure = |caption: Vec<Inline>| Pandoc {
+        blocks: vec![Block::figure(
+            Attr::default(),
+            weavon_ast::Caption {
+                short: None,
+                long: vec![Block::Plain(caption)],
+            },
+            vec![Block::Plain(vec![Inline::image(
+                Attr::default(),
+                vec![],
+                weavon_ast::Target::new("a.png", ""),
+            )])],
+        )],
+        ..Pandoc::default()
+    };
+    let mut options = WriterOptions::default();
+    options.columns = 20;
+    let run = |doc: &Pandoc| render("ms", doc, &options, &mut Context::pure()).unwrap();
+    let mut words = Vec::new();
+    for word in ["aaaa", "bbbb", "cccc", "dddd", "eeee"] {
+        words.extend([Inline::Str(word.into()), Inline::Space]);
+    }
+    words.pop();
+    // The caption wraps to two lines, but `.ce` counts the unwrapped lines.
+    assert_eq!(
+        run(&figure(words.clone())),
+        "\\\" .IMAGE \"a.png\"\n.ce 1\naaaa bbbb cccc dddd\neeee\n.sp 1"
+    );
+    words.extend([Inline::LineBreak, Inline::Str("x".into())]);
+    assert_eq!(
+        run(&figure(words)),
+        "\\\" .IMAGE \"a.png\"\n.ce 3\naaaa bbbb cccc dddd\neeee\n.br\nx\n.sp 1"
+    );
+}

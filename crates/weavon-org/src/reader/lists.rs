@@ -3,7 +3,8 @@ use weavon_ast::{Block, Inline, ListAttributes, ListNumberDelim, ListNumberStyle
 use weavon_core::Extension;
 
 use super::Parser;
-use super::blocks::Boundaries;
+use super::blocks::{Boundaries, block_mark, silent_greater_block};
+use super::directives::Affiliated;
 
 #[derive(Clone, Copy)]
 pub(super) struct Marker<'a> {
@@ -119,8 +120,18 @@ impl Parser<'_> {
                 checkbox = Some(if mark == "[X]" { "☒" } else { "☐" });
                 body = text.trim_start();
             }
+            let marker_column = self.item_offset + item.indent;
+            // A `#+begin_` block after a nested list belongs to its last item when
+            // the block starts at or right of this column, even at or before the
+            // marker of that item.
+            let threshold = self
+                .item_parent
+                .map_or(marker_column + 1, |(parent, threshold)| {
+                    threshold.max(marker_column.saturating_sub(parent))
+                });
             let mut child = vec![body];
             let mut blank = 0;
+            let mut pending_blank = false;
             while let Some(&line) = lines.get(position) {
                 let bytes = line.as_bytes();
                 let indent = bytes
@@ -140,11 +151,44 @@ impl Parser<'_> {
                     continue;
                 }
                 if indent <= item.indent {
-                    break;
+                    let Some((count, emits_block)) = self.owned_block(
+                        lines.get(position..).unwrap_or_default(),
+                        offset + position,
+                        boundaries,
+                        threshold,
+                    ) else {
+                        break;
+                    };
+                    if emits_block {
+                        if blank > 0 || pending_blank {
+                            child.push("");
+                            blank = 0;
+                            pending_blank = false;
+                        }
+                    } else {
+                        pending_blank |= blank > 0;
+                        blank = 0;
+                    }
+                    // The keywords and the first line of the block move to the
+                    // start of the item's lines. Their columns are kept aside.
+                    for &line in lines.get(position..position + count).unwrap_or_default() {
+                        let column = self.column(line);
+                        let text = line.trim_start_matches([' ', '\t']);
+                        self.moved_columns.insert(text.as_ptr().addr(), column);
+                        child.push(text);
+                    }
+                    position += count - 1;
+                    if let Some(end) = boundaries.block_end(offset + position) {
+                        child.extend(&lines[position + 1..=end - offset]);
+                        position = end - offset;
+                    }
+                    position += 1;
+                    continue;
                 }
-                if blank > 0 {
+                if blank > 0 || pending_blank {
                     child.push("");
                     blank = 0;
+                    pending_blank = false;
                 }
                 child.push(weavon_core::shared::str_from(line, item.indent + 1));
                 // A block belongs to the item when its first line does. Its other
@@ -155,11 +199,16 @@ impl Parser<'_> {
                 }
                 position += 1;
             }
-            let outer = self.in_plain_item;
+            let outer = (self.item_offset, self.item_parent, self.in_plain_item);
+            self.item_offset = marker_column + 1;
+            self.item_parent = Some((marker_column, threshold));
             self.in_plain_item |= !definitions;
             let mut tightness = ItemTightness::default();
             let blocks = self.item_blocks(&child, depth + 1, &mut tightness);
-            self.in_plain_item = outer;
+            (self.item_offset, self.item_parent, self.in_plain_item) = outer;
+            if outer.1.is_none() {
+                self.moved_columns.clear();
+            }
             let mut blocks = blocks?;
             if let Some(checkbox) = checkbox {
                 if let Some(Block::Para(text) | Block::Plain(text)) = blocks.first_mut() {
@@ -173,7 +222,10 @@ impl Parser<'_> {
                 } else {
                     blocks.insert(
                         0,
-                        Block::Para(vec![Inline::Str(weavon_core::shared::text_from(checkbox))]),
+                        Block::Para(vec![
+                            Inline::Str(weavon_core::shared::text_from(checkbox)),
+                            Inline::Space,
+                        ]),
                     );
                 }
             }
@@ -185,7 +237,7 @@ impl Parser<'_> {
                 });
             if definitions {
                 let internal_blank = child.iter().skip(1).any(|line| line.is_empty());
-                let keep_last = blank > 0 && (next_item || internal_blank);
+                let keep_last = (blank > 0 || pending_blank) && (next_item || internal_blank);
                 if !keep_last
                     && let Some(last @ Block::Para(_)) = blocks.last_mut()
                     && let Block::Para(text) = last
@@ -200,7 +252,9 @@ impl Parser<'_> {
                     }
                 }
             } else {
-                loose |= tightness.loosens_list(child.len(), blank == 1, blank < 2 && next_item);
+                let trailing_blank = blank == 1 || (blank == 0 && pending_blank);
+                loose |=
+                    tightness.loosens_list(child.len(), trailing_blank, blank < 2 && next_item);
             }
             items.push(blocks);
             if blank == 2 {
@@ -242,6 +296,42 @@ impl Parser<'_> {
 }
 
 impl Parser<'_> {
+    /// Returns the source column of `line`, one of the lines of the list item
+    /// being read.
+    fn column(&self, line: &str) -> usize {
+        let text = line.trim_start_matches([' ', '\t']);
+        self.moved_columns
+            .get(&text.as_ptr().addr())
+            .copied()
+            .unwrap_or(self.item_offset + line.len() - text.len())
+    }
+
+    /// Returns the number of lines up to the `#+begin_` line and whether the
+    /// block produces output when `lines` start with a block, after any
+    /// affiliated keywords, that belongs to the list item before it. `index` is
+    /// the position of `lines[0]` in `boundaries`.
+    fn owned_block(
+        &self,
+        lines: &[&str],
+        index: usize,
+        boundaries: &Boundaries,
+        threshold: usize,
+    ) -> Option<(usize, bool)> {
+        let mut affiliated = Affiliated::default();
+        let mut count = 0;
+        while lines.get(count).is_some_and(|line| affiliated.read(line)) {
+            count += 1;
+        }
+        let (name, args) = block_mark(lines.get(count)?, "#+begin_")?;
+        boundaries.block_end(index + count)?;
+        count += 1;
+        lines
+            .get(..count)?
+            .iter()
+            .all(|line| self.column(line) >= threshold)
+            .then(|| (count, !silent_greater_block(name, args, &affiliated)))
+    }
+
     /// Reads the blocks of a list item and records whether any paragraph at
     /// this level makes the list loose. The text on the line of the marker
     /// always starts a paragraph.
@@ -252,6 +342,8 @@ impl Parser<'_> {
         tightness: &mut ItemTightness,
     ) -> Result<Vec<Block>> {
         self.check_depth(depth)?;
+        // Unlike `blocks`, this keeps the source columns of the item's lines
+        // for the lists nested in it.
         let boundaries = Boundaries::new(lines);
         let mut blocks = Vec::new();
         let mut end = 0;
