@@ -97,6 +97,40 @@ fn writer_alternates_bullet_markers_like_pandoc() {
 }
 
 #[test]
+fn writer_writes_raw_djot_as_is() {
+    let raw = |format: &str, text: &str| {
+        Block::RawBlock(Box::new((weavon_ast::Format(format.into()), text.into())))
+    };
+    let raw_inline =
+        |text: &str| Inline::RawInline(Box::new((weavon_ast::Format("djot".into()), text.into())));
+    let para = |text: &str| Block::Para(vec![plain(text)]);
+    let cases = [
+        (vec![raw("djot", "*s*")], "*s*\n"),
+        (
+            vec![para("a"), raw("djot", "x\n"), para("z")],
+            "a\n\nx\n\nz\n",
+        ),
+        (vec![para("a"), raw("djot", ""), para("z")], "a\n\nz\n"),
+        (
+            vec![Block::BlockQuote(vec![raw("djot", "x\ny")])],
+            "> x\n> y\n",
+        ),
+        (
+            vec![Block::Para(vec![plain("a"), raw_inline("*s*"), plain("z")])],
+            "a*s*z\n",
+        ),
+        (vec![raw("html", "x")], "```=html\nx\n```\n"),
+    ];
+    for (blocks, expected) in cases {
+        let doc = Pandoc {
+            blocks,
+            ..Pandoc::default()
+        };
+        assert_eq!(write(&doc, &mut Context::pure()).unwrap(), expected);
+    }
+}
+
+#[test]
 fn writer_always_writes_the_figure_caption_div() {
     let figure = |blocks| {
         Block::Figure(Box::new((

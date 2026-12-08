@@ -171,6 +171,10 @@ impl<'a> Render<'a> {
                 let (attr, content) = &**b;
                 block_attr(attr).above(code_block(content, ""))
             }
+            Block::RawBlock(b) if b.0.0 == "djot" => {
+                let content = &b.1;
+                layout::literal(content.strip_suffix('\n').unwrap_or(content))
+            }
             Block::RawBlock(b) => {
                 let (format, content) = &**b;
                 code_block(content, &weavon_data::concat2("=", &format.0))
@@ -415,6 +419,7 @@ impl<'a> Render<'a> {
                     "$$"
                 }) + code_inline(text)
             }
+            Inline::RawInline(b) if b.0.0 == "djot" => layout::literal(b.1.as_str()),
             Inline::RawInline(b) => {
                 let (format, text) = &**b;
                 code_inline(text) + layout::literal(weavon_data::concat3("{=", &format.0, "}"))
