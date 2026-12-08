@@ -344,7 +344,16 @@ impl Parser<'_> {
     ) -> Result<Vec<Block>> {
         self.check_depth(depth)?;
         let boundaries = Boundaries::new(lines);
-        self.source_blocks_inner(lines, 0, &boundaries, depth, filter, final_plain)
+        // Block bodies and included files are read on their own, outside of
+        // any list item.
+        let item = (
+            std::mem::take(&mut self.item_offset),
+            self.item_parent.take(),
+            std::mem::take(&mut self.moved_columns),
+        );
+        let blocks = self.source_blocks_inner(lines, 0, &boundaries, depth, filter, final_plain);
+        (self.item_offset, self.item_parent, self.moved_columns) = item;
+        blocks
     }
 
     fn source_blocks_inner(
@@ -1052,7 +1061,7 @@ fn results_marker(line: &str) -> bool {
         .is_some_and(|(key, value)| key.eq_ignore_ascii_case("results") && value.is_empty())
 }
 
-fn affiliated_lines(lines: &[&str]) -> usize {
+pub(super) fn affiliated_lines(lines: &[&str]) -> usize {
     let mut affiliated = Affiliated::default();
     lines
         .iter()

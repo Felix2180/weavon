@@ -3,7 +3,7 @@ use weavon_ast::{Block, Inline, ListAttributes, ListNumberDelim, ListNumberStyle
 use weavon_core::Extension;
 
 use super::Parser;
-use super::blocks::Boundaries;
+use super::blocks::{Boundaries, affiliated_lines, block_mark};
 
 #[derive(Clone, Copy)]
 pub(super) struct Marker<'a> {
@@ -120,6 +120,15 @@ impl Parser<'_> {
                 checkbox = Some(if mark == "[X]" { "☒" } else { "☐" });
                 body = text.trim_start();
             }
+            let marker_column = self.item_offset + item.indent;
+            // A `#+begin_` block after a nested list belongs to its last item when
+            // the block starts at or right of this column, even at or before the
+            // marker of that item.
+            let threshold = self
+                .item_parent
+                .map_or(marker_column + 1, |(parent, threshold)| {
+                    threshold.max(marker_column.saturating_sub(parent))
+                });
             let mut child = vec![body];
             let mut blank = 0;
             while let Some(&line) = lines.get(position) {
@@ -141,7 +150,34 @@ impl Parser<'_> {
                     continue;
                 }
                 if indent <= item.indent {
-                    break;
+                    let Some(count) = self.owned_block(
+                        lines.get(position..).unwrap_or_default(),
+                        offset + position,
+                        boundaries,
+                        threshold,
+                    ) else {
+                        break;
+                    };
+                    if blank > 0 {
+                        child.push("");
+                        loose = true;
+                        blank = 0;
+                    }
+                    // The keywords and the first line of the block move to the
+                    // start of the item's lines. Their columns are kept aside.
+                    for &line in lines.get(position..position + count).unwrap_or_default() {
+                        let column = self.column(line);
+                        let text = line.trim_start_matches([' ', '\t']);
+                        self.moved_columns.insert(text.as_ptr().addr(), column);
+                        child.push(text);
+                    }
+                    position += count - 1;
+                    if let Some(end) = boundaries.block_end(offset + position) {
+                        child.extend(&lines[position + 1..=end - offset]);
+                        position = end - offset;
+                    }
+                    position += 1;
+                    continue;
                 }
                 if blank > 0 {
                     child.push("");
@@ -157,7 +193,15 @@ impl Parser<'_> {
                 }
                 position += 1;
             }
-            let mut blocks = self.item_blocks(&child, depth + 1)?;
+            let outer = (self.item_offset, self.item_parent);
+            self.item_offset = marker_column + 1;
+            self.item_parent = Some((marker_column, threshold));
+            let blocks = self.item_blocks(&child, depth + 1);
+            (self.item_offset, self.item_parent) = outer;
+            if outer.1.is_none() {
+                self.moved_columns.clear();
+            }
+            let mut blocks = blocks?;
             if let Some(checkbox) = checkbox {
                 if let Some(Block::Para(text) | Block::Plain(text)) = blocks.first_mut() {
                     text.splice(
@@ -246,14 +290,46 @@ impl Parser<'_> {
 }
 
 impl Parser<'_> {
+    /// Returns the source column of `line`, one of the lines of the list item
+    /// being read.
+    fn column(&self, line: &str) -> usize {
+        let text = line.trim_start_matches([' ', '\t']);
+        self.moved_columns
+            .get(&text.as_ptr().addr())
+            .copied()
+            .unwrap_or(self.item_offset + line.len() - text.len())
+    }
+
+    /// Returns the number of lines up to the `#+begin_` line when `lines` start
+    /// with a block, after any affiliated keywords, that belongs to the list item
+    /// before it. `index` is the position of `lines[0]` in `boundaries`.
+    fn owned_block(
+        &self,
+        lines: &[&str],
+        index: usize,
+        boundaries: &Boundaries,
+        threshold: usize,
+    ) -> Option<usize> {
+        let count = affiliated_lines(lines) + 1;
+        block_mark(lines.get(count - 1)?, "#+begin_")?;
+        boundaries.block_end(index + count - 1)?;
+        lines
+            .get(..count)?
+            .iter()
+            .all(|line| self.column(line) >= threshold)
+            .then_some(count)
+    }
+
     /// Reads the blocks of a list item. The text on the line of the marker always
     /// starts a paragraph.
     fn item_blocks(&mut self, lines: &[&str], depth: usize) -> Result<Vec<Block>> {
         self.check_depth(depth)?;
-        if lines.first().is_none_or(|line| line.trim().is_empty()) {
-            return self.blocks(lines, depth);
-        }
+        // Unlike `blocks`, this keeps the source columns of the item's lines
+        // for the lists nested in it.
         let boundaries = Boundaries::new(lines);
+        if lines.first().is_none_or(|line| line.trim().is_empty()) {
+            return self.blocks_from(lines, 0, &boundaries, depth);
+        }
         let end = self.paragraph_end(lines, &boundaries, 0);
         let text = self.inlines(&lines.get(..end).unwrap_or_default().join("\n"), depth + 1)?;
         let mut blocks = Vec::new();

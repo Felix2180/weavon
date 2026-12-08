@@ -40,6 +40,16 @@ struct Parser<'a> {
     source: String,
     heading_shift: i64,
     select_active: bool,
+    /// The source column of the first column of the list item lines being read.
+    item_offset: usize,
+    /// The source column of the marker of the list item being read, and the
+    /// lowest source column at which a `#+begin_` block after its nested list
+    /// still belongs to that list.
+    item_parent: Option<(usize, usize)>,
+    /// The source column of each line that a list item took from a column at
+    /// or before its marker, by the address of its first character after the
+    /// indentation.
+    moved_columns: HashMap<usize, usize>,
 }
 
 #[derive(Clone)]
@@ -95,6 +105,9 @@ pub(super) fn read(
         source: String::new(),
         heading_shift: 0,
         select_active: false,
+        item_offset: 0,
+        item_parent: None,
+        moved_columns: HashMap::new(),
     };
     parser.charge(bytes)?;
     // Collect document-wide definitions before reading any inline references.

@@ -719,6 +719,91 @@ fn footnote_ends_after_begin_end_block_followed_by_blank_line() -> Result<()> {
 }
 
 #[test]
+fn block_after_a_nested_list_belongs_to_its_last_item() -> Result<()> {
+    // Returns the list depth of the first code block or quote, and the blocks
+    // of the item that holds it.
+    fn owner(blocks: &[Block], depth: usize) -> Option<(usize, &[Block])> {
+        for block in blocks {
+            if matches!(block, Block::CodeBlock(..) | Block::BlockQuote(_)) {
+                return Some((depth, blocks));
+            }
+            let items = match block {
+                Block::BulletList(items) => items,
+                Block::OrderedList(list) => &list.1,
+                _ => continue,
+            };
+            if let Some(found) = items.iter().find_map(|item| owner(item, depth + 1)) {
+                return Some(found);
+            }
+        }
+        None
+    }
+    let src = "#+begin_src\n{0}x\n{0}#+end_src";
+    let block = |indent: &str| format!("{indent}{}", src.replace("{0}", indent));
+    for (input, depth, first) in [
+        (format!("- a\n  - b\n{}\n- d", block("  ")), 2, "b"),
+        (format!("- a\n  - b\n\n{}\n- d", block("  ")), 2, "b"),
+        (format!("- a\n  - b\n{}\n- d", block("   ")), 2, "b"),
+        (format!("- a\n  - b\n{}\n- d", block(" ")), 1, "a"),
+        (format!("- a\n  - b\n    - c\n{}", block("   ")), 3, "c"),
+        (format!("- a\n  - b\n    - c\n{}", block(" ")), 1, "a"),
+        (format!("- a\n  - b\n      - c\n{}", block("  ")), 2, "b"),
+        (format!("1. a\n   - b\n{}\n2. d", block("   ")), 2, "b"),
+        (format!("1. a\n   - b\n{}\n2. d", block("  ")), 1, "a"),
+        (
+            format!("- a\n  - b\n  #+name: n\n{}\n- d", block("  ")),
+            2,
+            "b",
+        ),
+        (
+            "- a\n  1. b\n  #+begin_quote\n  q\n  #+end_quote\n- d".into(),
+            2,
+            "b",
+        ),
+        ("- a\n  - b\n  : x\n- d".into(), 1, "a"),
+        (
+            "- a\n  - b\n  c\n  #+begin_src\n  x\n  #+end_src".into(),
+            1,
+            "a",
+        ),
+    ] {
+        let doc = read(&input, &mut Context::pure())?;
+        let Some((found, item)) = owner(&doc.blocks, 0) else {
+            return Err(Error::App(format!("No block in {input:?}.").into()));
+        };
+        assert_eq!(found, depth, "{input:?}: {:?}", doc.blocks);
+        assert!(
+            matches!(item.first(), Some(Block::Para(text) | Block::Plain(text)) if stringify(text) == first),
+            "{input:?}: {:?}",
+            doc.blocks
+        );
+        if depth > 1 {
+            // The block makes the nested list loose.
+            assert!(
+                matches!(item.first(), Some(Block::Para(_))),
+                "{input:?}: {:?}",
+                doc.blocks
+            );
+        }
+    }
+    let doc = read(
+        "- a\n  - b\n  #+begin_src\n  x\n  #+end_src\n  - e\n- d",
+        &mut Context::pure(),
+    )?;
+    assert!(
+        matches!(
+            doc.blocks.as_slice(),
+            [Block::BulletList(items)]
+                if matches!(items[0].as_slice(), [_, Block::BulletList(nested)]
+                    if nested.len() == 2 && matches!(nested[0].as_slice(), [_, Block::CodeBlock(..)]))
+        ),
+        "{:?}",
+        doc.blocks
+    );
+    Ok(())
+}
+
+#[test]
 fn org_table_with_empty_header_row_omits_header_and_rule() -> weavon_core::Result<()> {
     use weavon_ast::{
         Alignment, Attr, Caption, Cell, ColSpec, ColWidth, Meta, Row, Table, TableBody, TableFoot,
