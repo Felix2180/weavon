@@ -113,13 +113,10 @@ impl W<'_> {
                     literal(format!("{key}:")) + space() + joined(items, "; ")
                 }
                 Val::Simple(doc) if !doc.is_empty() => {
-                    let entry = literal(format!("{key}:")) + space() + nest(2, chomp(doc.clone()));
                     // A blank line would end the title block.
-                    let mut rendered = self.render_alone(entry).into_string();
-                    while rendered.contains("\n\n") {
-                        rendered = rendered.replace("\n\n", "\n  .\n");
-                    }
-                    literal(rendered)
+                    let dot = cr() + literal(".") + cr();
+                    let body = weavon_layout::replace_top_blanklines(chomp(doc.clone()), &dot);
+                    literal(format!("{key}:")) + space() + nest(2, body)
                 }
                 _ => continue,
             };
@@ -586,7 +583,7 @@ fn yaml_scalar(value: &Val) -> Doc {
         Val::Bool(b) => literal(b.to_string()),
         Val::Simple(doc) => {
             let text = doc.render(None);
-            if text.contains('\n') {
+            if text.contains('\n') || weavon_layout::has_break(doc) {
                 literal("|") + cr() + chomp(doc.clone())
             } else if needs_quotes_doc(doc, &text) {
                 double_quotes(doc.map_text(&|part| part.replace('\\', "\\\\").replace('"', "\\\"")))

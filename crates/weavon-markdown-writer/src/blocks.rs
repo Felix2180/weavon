@@ -14,8 +14,8 @@ use weavon_ast::{
 };
 use weavon_core::{Extension, LogMessage, Result};
 use weavon_layout::{
-    Doc, blankline, blanklines, chomp, cr, empty, hang, literal, nest, nowrap, prefixed,
-    real_length, space, vcat,
+    Doc, blankline, blanklines, chomp, cr, empty, hang, literal, nest, nowrap, prefixed, space,
+    vcat,
 };
 
 use crate::inlines::{alt_inlines, attr_text, is_haskell_space, longest_run};
@@ -156,7 +156,14 @@ impl W<'_> {
     ) -> Result<Doc> {
         Ok(match (block, self.block_spacing(previous, block, next)) {
             (_, BlockSpacing::ListSeparator) => {
-                literal(self.separator_comment()) + blankline() + self.block(block)?
+                let sep = if self.has(Extension::XMdxSafe) {
+                    "{/* */}"
+                } else if self.has(Extension::RawHtml) {
+                    "<!-- -->"
+                } else {
+                    "&nbsp;"
+                };
+                literal(sep) + blankline() + self.block(block)?
             }
             (Block::Plain(inlines), BlockSpacing::BlankAfterPlain) => {
                 self.inlines(inlines)? + blankline()
@@ -195,6 +202,8 @@ impl W<'_> {
                         && (self.list_level == 0
                             || self.round_trip && matches!(next, Block::Plain(_))
                             || matches!(next, Block::DefinitionList(_))
+                                && (self.has(Extension::DefinitionLists)
+                                    || self.variant == Variant::Markua)
                             || matches!(next, Block::Div(..)) && self.has(Extension::FencedDivs))
                 }) =>
             {
@@ -356,10 +365,10 @@ impl W<'_> {
                 || self.variant == Variant::Markdown && format.starts_with("markdown")
                 || self.variant == Variant::Commonmark
                     && matches!(format, "commonmark" | "gfm" | "commonmark_x"));
-        let html = !self.plain() && matches!(format, "html" | "html4" | "html5");
-        let tex = !self.plain() && matches!(format, "latex" | "tex");
+        let html = matches!(format, "html" | "html4" | "html5");
+        let tex = matches!(format, "latex" | "tex");
         if self.variant == Variant::Commonmark {
-            if html && self.has(Extension::RawHtml) {
+            if html && self.dialect != crate::Dialect::Llm {
                 let text = mark_blank_lines(text);
                 return Some(RawBody::Trimmed(literal(text.trim_end_matches('\n'))));
             }
@@ -385,31 +394,17 @@ impl W<'_> {
 
     fn header(&mut self, level: i64, attr: &Attr, inlines: &[Inline]) -> Result<Doc> {
         let has_lb = self.variant == Variant::Commonmark && has_line_break(inlines);
-        if has_lb && (1..=2).contains(&level) {
-            self.in_heading = true;
-            self.heading_has_breaks = true;
-            let text = self.inline_list(inlines, false);
-            self.heading_has_breaks = false;
-            self.in_heading = false;
-            let text = chomp(nowrap(text?)).render(None);
-            let width = text.lines().map(real_length).max().unwrap_or(1).max(1);
-            let mark = if level == 1 { "=" } else { "-" };
-            return Ok(literal(text) + cr() + literal(mark.repeat(width)) + blankline());
-        }
         let gutenberg = self.plain() && self.has(Extension::Gutenberg);
         self.in_heading = true;
         self.heading_has_breaks = has_lb;
         let upper = self.upper;
         self.upper = upper || gutenberg && level == 1;
-        let contents = self.inline_list(inlines, true);
+        let raw_contents = self.inline_list(inlines, true);
         self.upper = upper;
         self.heading_has_breaks = false;
         self.in_heading = false;
-        let contents = if has_lb {
-            chomp(nowrap(contents?))
-        } else {
-            nowrap(contents?)
-        };
+        let raw_contents = raw_contents?;
+        let contents = nowrap(raw_contents.clone());
         if gutenberg && level == 1 {
             return Ok(blanklines(3) + contents + blanklines(2));
         }
@@ -422,13 +417,13 @@ impl W<'_> {
             {
                 self.messages.push(LogMessage::AtxHeadingInLhs(
                     level,
-                    Text::from(contents.render(None).trim()),
+                    Text::from(raw_contents.render(None).trim_matches(' ')),
                 ));
             }
             return Ok(contents + blankline());
         }
         if self.variant == Variant::Markua {
-            if self.opts.setext_headers && (1..=2).contains(&level) {
+            if (self.opts.setext_headers || has_lb) && (1..=2).contains(&level) {
                 let suffix = self.markua_attrs(attr, "", "").unwrap_or_default();
                 let mark = if level == 1 { "=" } else { "-" };
                 let width = contents.offset();
@@ -463,7 +458,7 @@ impl W<'_> {
         } else {
             String::new()
         };
-        if self.opts.setext_headers && (1..=2).contains(&level) {
+        if (self.opts.setext_headers || has_lb) && (1..=2).contains(&level) {
             let mark = if level == 1 { "=" } else { "-" };
             let width = contents.offset();
             return Ok(contents
@@ -476,7 +471,7 @@ impl W<'_> {
             // Literate Haskell does not allow `#` in column 1.
             self.messages.push(LogMessage::AtxHeadingInLhs(
                 level,
-                Text::from(contents.render(None).trim()),
+                Text::from(raw_contents.render(None).trim_matches(' ')),
             ));
             return Ok(contents + blankline());
         }
@@ -511,9 +506,6 @@ impl W<'_> {
     }
 
     fn div(&mut self, attr: &Attr, blocks: &[Block], caption: Option<&[Block]>) -> Result<Doc> {
-        if self.plain() {
-            return Ok(self.div_contents(blocks, caption)? + blankline());
-        }
         if self.variant == Variant::Markua {
             let inner = self.div_contents(blocks, caption)?;
             return Ok(Self::markua_div_wrap(attr, inner));
@@ -531,8 +523,7 @@ impl W<'_> {
             let (code, text) = &**b;
             return Ok(self.code_block(code, text));
         }
-        if !self.plain()
-            && self.variant != Variant::Markua
+        if self.variant != Variant::Markua
             && self.has(Extension::Alerts)
             && let Some(kind) = attr.classes.first().and_then(|c| alert_kind(c))
             && let [Block::Div(b), rest @ ..] = blocks
@@ -623,6 +614,38 @@ impl W<'_> {
             _ => None,
         };
         if self.plain() {
+            if self.has(Extension::ImplicitFigures)
+                && let Some((image_attr, _, target)) = image
+                && attr.is_empty()
+                && image_attr.is_empty()
+            {
+                let caption_doc =
+                    self.image_label(|w| Ok(w.caption_lines(&caption.long, (false, true))?.doc))?;
+                let inner = if caption_doc.render(None) == target.url.as_str() {
+                    empty()
+                } else {
+                    caption_doc
+                };
+                if self.opts.reference_links {
+                    self.add_reference(
+                        &inner.render(None),
+                        false,
+                        target,
+                        image_attr,
+                        Attr::default(),
+                    );
+                }
+                return Ok(literal("[") + inner + literal("]") + blankline());
+            }
+            if self.has(Extension::RawHtml) {
+                return Ok(self.html_blocks(std::slice::from_ref(figure))? + blankline());
+            }
+            if self.has(Extension::FencedDivs) || self.has(Extension::NativeDivs) {
+                let mut attr = attr.clone();
+                attr.classes.insert(0, "figure".into());
+                let caption = (!caption.long.is_empty()).then_some(caption.long.as_slice());
+                return self.div(&attr, blocks, caption);
+            }
             if !self.has(Extension::ImplicitFigures) {
                 // The content and the caption make one list of blocks: a
                 // final plain block of the content is a paragraph only at
@@ -632,17 +655,19 @@ impl W<'_> {
                     && matches!(blocks.last(), Some(Block::Plain(_)))
                     && !matches!(caption.long.first(), None | Some(Block::RawBlock(..)));
                 let gap = if promote { blankline() } else { empty() };
-                return Ok(content + gap + self.block_list(&caption.long)? + blankline());
+                let out = content + gap + self.block_list(&caption.long)?;
+                return Ok(if out.is_empty() {
+                    empty()
+                } else {
+                    out + blankline()
+                });
             }
-            // A single image without attributes gives its caption in brackets.
-            if let Some((image_attr, _, _)) = image
-                && attr.is_empty()
-                && image_attr.is_empty()
-            {
-                let caption_doc = self.caption_lines(&caption.long, (false, true))?.doc;
-                return Ok(literal("[") + caption_doc + literal("]") + blankline());
-            }
-            return Ok(self.block_list(blocks)? + blankline());
+            let out = self.block_list(blocks)?;
+            return Ok(if out.is_empty() {
+                empty()
+            } else {
+                out + blankline()
+            });
         }
         // Without link attributes the figure identifier and the image
         // attributes have no Markdown form.
@@ -667,7 +692,7 @@ impl W<'_> {
             if !alt.is_empty() && alt_text != self.caption_text(&caption.long)? {
                 new_attr
                     .attributes
-                    .push((Text::from("alt"), alt_text.clone()));
+                    .insert(0, (Text::from("alt"), alt_text.clone()));
             }
             if !new_attr.is_empty() && !self.link_attributes() && self.has(Extension::RawHtml) {
                 // The alternative text needs an attribute: Pandoc writes the
@@ -696,15 +721,15 @@ impl W<'_> {
         }
         let mut out = self.block_list(blocks)?;
         if !self.has(Extension::ImplicitFigures) && !caption.long.is_empty() {
-            if self.variant == Variant::Markua {
-                out += self.block_list(&caption.long)?;
-            } else {
-                out = out.above_blank(self.block_list(&caption.long)?);
-            }
+            out = out.above_blank(self.block_list(&caption.long)?);
         }
         if self.variant == Variant::Markua {
             return Ok(Self::markua_div_wrap(attr, out + blankline()));
         }
-        Ok(out + blankline())
+        Ok(if out.is_empty() {
+            empty()
+        } else {
+            out + blankline()
+        })
     }
 }

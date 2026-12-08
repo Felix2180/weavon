@@ -5,6 +5,7 @@ pub(super) fn grid_span_lines(
     l: &Layout<'_>,
     docs: &[Doc],
     line_columns: usize,
+    no_wrap: bool,
     header_rule: bool,
     output_limit: usize,
 ) -> Result<Vec<Text>> {
@@ -31,8 +32,8 @@ pub(super) fn grid_span_lines(
     }
     for (placed, doc) in l.cells.iter().zip(docs) {
         if placed.cols == 1 {
-            let width = if relative {
-                cell_width(doc, Some(1))
+            let width = if relative && !no_wrap {
+                doc.min_offset().max(1)
             } else {
                 doc.offset().max(1)
             };
@@ -43,7 +44,12 @@ pub(super) fn grid_span_lines(
         if placed.cols > 1 {
             let span = placed.col..placed.col + placed.cols;
             let width = if relative {
-                room(g.widths[span.clone()].iter().sum())
+                let min_w = if no_wrap {
+                    doc.offset().max(1)
+                } else {
+                    doc.min_offset().max(1)
+                };
+                room(g.widths[span.clone()].iter().sum()).max(min_w)
             } else {
                 doc.offset().max(1)
             };
@@ -54,10 +60,10 @@ pub(super) fn grid_span_lines(
             }
         }
     }
-    if !relative {
+    if !relative && !no_wrap {
         widths = fit_grid_widths(&widths, line_columns);
         for (placed, doc) in l.cells.iter().zip(docs) {
-            let width = cell_width(doc, Some(1));
+            let width = doc.min_offset().max(1);
             let share = width / placed.cols + width % placed.cols;
             for slot in &mut widths[placed.col..placed.col + placed.cols] {
                 *slot = (*slot).max(share);
@@ -86,20 +92,39 @@ pub(super) fn grid_span_lines(
     for (p, text) in l.cells.iter().zip(&texts) {
         heights[p.row] = heights[p.row].max(text.len());
     }
-    // The top line of a table without a head has a `+` where some row
-    // has a cell edge. Part `k` between two `+` takes the alignment of
-    // column `k`.
+    // Both the alignment line of a headless table (top border) and the
+    // header separator (`===`) have a `+` wherever any row has a cell edge,
+    // and each cell marks `:` on its own start/end column according to the
+    // column alignment of its starting column.
     let top_edge: Vec<bool> = (0..columns)
         .map(|c| c > 0 && (0..rows).any(|r| !l.same(r, c - 1, c)))
         .collect();
-    // The number of edges in `top_edge[..=c]`, the part of column `c`.
-    let parts: Vec<usize> = top_edge
-        .iter()
-        .scan(0, |count, edge| {
-            *count += usize::from(*edge);
-            Some(*count)
-        })
-        .collect();
+    let mut align_left = vec![false; columns];
+    let mut align_right = vec![false; columns];
+    let mut mark_align = |start: usize, end: usize| match g
+        .aligns
+        .get(start)
+        .copied()
+        .unwrap_or(Alignment::AlignDefault)
+    {
+        Alignment::AlignLeft => align_left[start] = true,
+        Alignment::AlignRight => align_right[end] = true,
+        Alignment::AlignCenter => {
+            align_left[start] = true;
+            align_right[end] = true;
+        }
+        Alignment::AlignDefault => {}
+    };
+    for p in &l.cells {
+        mark_align(p.col, p.col + p.cols - 1);
+    }
+    for row in &l.owner {
+        for (c, slot) in row.iter().enumerate() {
+            if slot.is_none() {
+                mark_align(c, c);
+            }
+        }
+    }
     let mut tops = Vec::with_capacity(rows);
     let mut y = 0;
     for height in &heights {
@@ -129,10 +154,10 @@ pub(super) fn grid_span_lines(
                         if filled { '+' } else { '|' }
                     } else {
                         let before = owner(c - 1);
-                        let edge = match (aligns, above) {
-                            (true, _) if fill == '=' => true,
-                            (true, None) => top_edge[c],
-                            _ => vertical(above, c) || vertical(below, c),
+                        let edge = if aligns {
+                            top_edge[c]
+                        } else {
+                            vertical(above, c) || vertical(below, c)
                         };
                         match (before, shown) {
                             (Some(_), Some(_)) => '|',
@@ -153,27 +178,11 @@ pub(super) fn grid_span_lines(
                     }
                     None => {
                         out.push(if fill == ' ' { '|' } else { junction(true) });
-                        let (column, starts, ends) = if aligns && above.is_none() {
-                            let part = parts[c];
-                            let ends = top_edge.get(c + 1).is_none_or(|e| *e);
-                            (part, c == 0 || top_edge[c], ends)
-                        } else {
-                            (c, true, true)
-                        };
-                        let align = g
-                            .aligns
-                            .get(column)
-                            .copied()
-                            .unwrap_or(Alignment::AlignDefault);
-                        let (left, right) = match (aligns, align) {
-                            (true, Alignment::AlignLeft) => (':', fill),
-                            (true, Alignment::AlignRight) => (fill, ':'),
-                            (true, Alignment::AlignCenter) => (':', ':'),
-                            _ => (fill, fill),
-                        };
-                        out.push(if starts { left } else { fill });
+                        let left = if aligns && align_left[c] { ':' } else { fill };
+                        let right = if aligns && align_right[c] { ':' } else { fill };
+                        out.push(left);
                         out.extend(std::iter::repeat_n(fill, widths[c]));
-                        out.push(if ends { right } else { fill });
+                        out.push(right);
                         c += 1;
                     }
                 }
@@ -233,11 +242,14 @@ impl W<'_> {
         for placed in &l.cells {
             docs.push(self.cell_doc(placed.cell)?);
         }
+        let no_wrap = matches!(self.opts.wrap_text, weavon_core::WrapOption::WrapNone)
+            || self.has(Extension::HardLineBreaks);
         grid_span_lines(
             g,
             l,
             &docs,
             crate::run_length(self.opts.columns),
+            no_wrap,
             true,
             usize::MAX,
         )
@@ -249,8 +261,10 @@ impl W<'_> {
         }
         let docs = self.cell_docs(g)?;
         let columns = g.aligns.len();
+        let no_wrap = matches!(self.opts.wrap_text, weavon_core::WrapOption::WrapNone)
+            || self.has(Extension::HardLineBreaks);
         let relative =
-            Self::relative_widths(g, &docs, self.opts.columns, 3, 0).map(|mut widths| {
+            Self::relative_widths(g, &docs, self.opts.columns, 3, 0, no_wrap).map(|mut widths| {
                 // The columns without a width share the room of the others.
                 let (defaults, explicit): (Vec<usize>, Vec<usize>) =
                     (0..widths.len()).partition(|&i| g.widths.get(i).is_some_and(|w| *w == 0.0));
@@ -259,6 +273,16 @@ impl W<'_> {
                 }
                 let natural =
                     Self::natural_widths(&docs.0, &docs.1, columns, |doc| doc.offset().max(1));
+                if no_wrap {
+                    for &index in &defaults {
+                        if let (Some(width), Some(&nat)) =
+                            (widths.get_mut(index), natural.get(index))
+                        {
+                            *width = (*width).max(nat);
+                        }
+                    }
+                    return widths;
+                }
                 let used: usize = explicit.iter().filter_map(|&i| widths.get(i)).sum();
                 let room = crate::run_length(self.opts.columns)
                     .saturating_sub(3 * columns + 1)
@@ -277,9 +301,12 @@ impl W<'_> {
         let widths = relative.unwrap_or_else(|| {
             let natural =
                 Self::natural_widths(&docs.0, &docs.1, columns, |doc| doc.offset().max(1));
+            if no_wrap {
+                return natural;
+            }
             let mut widths = fit_grid_widths(&natural, crate::run_length(self.opts.columns));
             let minimum =
-                Self::natural_widths(&docs.0, &docs.1, columns, |doc| cell_width(doc, Some(1)));
+                Self::natural_widths(&docs.0, &docs.1, columns, |doc| doc.min_offset().max(1));
             for (width, minimum) in widths.iter_mut().zip(minimum) {
                 *width = (*width).max(minimum).max(1);
             }
@@ -339,6 +366,7 @@ impl W<'_> {
         for (index, row) in body.iter().enumerate() {
             let foot_end = g.foot_start.is_some() && index + 1 == body.len();
             if g.foot_start == Some(index)
+                && (index > 0 || g.head.is_none())
                 && let Some(last) = lines.last_mut()
             {
                 *last = border('=', false);

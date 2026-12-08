@@ -18,14 +18,14 @@ pub(super) fn list_kind(block: &Block) -> Option<ListKind> {
 }
 
 /// Returns `true` when every list item is empty, starts with `Plain`, or
-/// starts with a tight nested bullet/ordered list (iteratively, stack-safe).
+/// consists solely of a tight nested bullet/ordered list (iteratively, stack-safe).
 fn is_tight_list(items: &[Vec<Block>]) -> bool {
     let mut stack: Vec<&[Block]> = items.iter().map(Vec::as_slice).collect();
     while let Some(item) = stack.pop() {
-        match item.first() {
-            None | Some(Block::Plain(_)) => {}
-            Some(Block::BulletList(sub)) => stack.extend(sub.iter().map(Vec::as_slice)),
-            Some(Block::OrderedList(b)) => stack.extend(b.1.iter().map(Vec::as_slice)),
+        match item {
+            [] | [Block::Plain(_), ..] => {}
+            [Block::BulletList(sub)] => stack.extend(sub.iter().map(Vec::as_slice)),
+            [Block::OrderedList(b)] => stack.extend(b.1.iter().map(Vec::as_slice)),
             _ => return false,
         }
     }
@@ -84,7 +84,7 @@ fn to_alpha(number: i64) -> Text {
 
 impl W<'_> {
     fn task_marker<'b>(&self, item: &'b [Block]) -> Option<(&'static str, &'b [Inline], bool)> {
-        if !self.has(Extension::TaskLists) || self.plain() {
+        if !self.has(Extension::TaskLists) {
             return None;
         }
         let (inlines, para) = match item.first()? {
@@ -93,8 +93,20 @@ impl W<'_> {
             _ => return None,
         };
         let box_text = match inlines.first()? {
-            Inline::Str(s) if s == "\u{2610}" || s == "\u{274F}" => "[ ]",
-            Inline::Str(s) if s == "\u{2612}" || s == "\u{2713}" => "[x]",
+            Inline::Str(s) if s == "\u{2610}" || s == "\u{274F}" => {
+                if self.plain() {
+                    ""
+                } else {
+                    "[ ]"
+                }
+            }
+            Inline::Str(s) if s == "\u{2612}" || s == "\u{2713}" => {
+                if self.plain() {
+                    ""
+                } else {
+                    "[x]"
+                }
+            }
             _ => return None,
         };
         if !matches!(inlines.get(1), Some(Inline::Space) | None) {
@@ -181,7 +193,7 @@ impl W<'_> {
             };
             let full = format!("{marker}{}", " ".repeat(pad));
             let width = if !markua && self.has(Extension::FourSpaceRule) {
-                tab.max(length + 1)
+                tab
             } else {
                 full.chars().count()
             };
@@ -226,9 +238,7 @@ impl W<'_> {
         items: &[(Vec<Inline>, Vec<Vec<Block>>)],
     ) -> Result<Doc> {
         let mut out = empty();
-        let fallback = !self.plain()
-            && self.variant != Variant::Markua
-            && !self.has(Extension::DefinitionLists);
+        let fallback = self.variant != Variant::Markua && !self.has(Extension::DefinitionLists);
         for (term, definitions) in items {
             let term_inlines = self.inlines(term)?;
             if fallback {
@@ -240,7 +250,7 @@ impl W<'_> {
                 };
                 let mut defs = empty();
                 for definition in definitions {
-                    defs = defs.above_blank(self.block_list(definition)?);
+                    defs = defs.above_blank(self.definition_fallback_blocks(definition)?);
                 }
                 out += term_doc + literal("  ") + cr() + defs + blankline();
                 continue;
@@ -296,5 +306,26 @@ impl W<'_> {
         }
         self.leave();
         Ok(out)
+    }
+
+    /// Renders the blocks of one fallback definition (`-definition_lists`),
+    /// joining each block with a blank line while keeping `list_level` raised.
+    fn definition_fallback_blocks(&mut self, blocks: &[Block]) -> Result<Doc> {
+        self.enter()?;
+        self.list_level += 1;
+        let mut out = empty();
+        let mut result = Ok(());
+        for block in blocks {
+            match self.block(block) {
+                Ok(rendered) => out = out.above_blank(rendered),
+                Err(error) => {
+                    result = Err(error);
+                    break;
+                }
+            }
+        }
+        self.list_level -= 1;
+        self.leave();
+        result.map(|()| out)
     }
 }

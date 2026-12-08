@@ -39,11 +39,13 @@ fn is_critic_mark(a: Option<char>, b: Option<char>, opener: bool) -> bool {
     }
 }
 
-fn unsmart(c: char) -> Option<&'static str> {
+fn unsmart(c: char, old_dashes: bool) -> Option<&'static str> {
     Some(match c {
         '‘' | '’' => "'",
         '“' | '”' => "\"",
+        '—' if old_dashes => "--",
         '—' => "---",
+        '–' if old_dashes => "-",
         '–' => "--",
         '…' => "...",
         _ => return None,
@@ -73,11 +75,12 @@ impl W<'_> {
     /// Escapes the text of a `Str` element.
     pub(crate) fn escape_text(&self, text: &str) -> Text {
         let smart = self.has(Extension::Smart);
+        let old_dashes = self.has(Extension::OldDashes);
         if self.plain() {
             let text = if smart {
                 let mut out = Text::with_capacity(text.len());
                 for c in text.chars() {
-                    match unsmart(c) {
+                    match unsmart(c, old_dashes) {
                         Some(punctuation) => out.push_str(punctuation),
                         None => out.push(c),
                     }
@@ -220,7 +223,7 @@ impl W<'_> {
                     single_open = false;
                     out.push(c);
                 }
-                _ => match smart.then(|| unsmart(c)).flatten() {
+                _ => match smart.then(|| unsmart(c, old_dashes)).flatten() {
                     Some(punctuation) => out.push_str(punctuation),
                     None => out.push(c),
                 },
@@ -264,7 +267,7 @@ impl W<'_> {
         if raw == "-" || raw == "+" {
             return format!("\\{raw}").into();
         }
-        if alone && raw == "%" && self.has(Extension::PandocTitleBlock) {
+        if raw == "%" && self.has(Extension::PandocTitleBlock) {
             return format!("\\{escaped}").into();
         }
         if alone
@@ -337,15 +340,17 @@ pub(crate) fn ordered_marker(text: &str) -> Option<Text> {
     })
 }
 
-/// Returns `true` when `text` is an example list marker `(@label)`.
+/// Returns `true` when `text` is an example list marker `(@label)`, `@.`, or `@)`.
 fn is_example_marker(text: &str) -> bool {
-    text.strip_prefix("(@")
-        .and_then(|r| r.strip_suffix(')'))
-        .is_some_and(|label| {
-            label
-                .chars()
-                .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
-        })
+    matches!(text, "@." | "@)")
+        || text
+            .strip_prefix("(@")
+            .and_then(|r| r.strip_suffix(')'))
+            .is_some_and(|label| {
+                label
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+            })
 }
 
 /// Returns `true` when this escaped text starts a list item or a block

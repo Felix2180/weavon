@@ -186,6 +186,31 @@ fn is_separator(inline: Option<&Inline>) -> bool {
     )
 }
 
+/// Returns `true` when `inlines` contains a `Note` at any inline depth.
+fn contains_note(inlines: &[Inline]) -> bool {
+    let mut stack: Vec<&[Inline]> = vec![inlines];
+    while let Some(list) = stack.pop() {
+        for inline in list {
+            match inline {
+                Inline::Note(_) => return true,
+                Inline::Emph(c)
+                | Inline::Underline(c)
+                | Inline::Strong(c)
+                | Inline::Strikeout(c)
+                | Inline::Superscript(c)
+                | Inline::Subscript(c)
+                | Inline::SmallCaps(c)
+                | Inline::Quoted(_, c) => stack.push(c),
+                Inline::Link(b) | Inline::Image(b) => stack.push(&b.1),
+                Inline::Span(b) => stack.push(&b.1),
+                Inline::Cite(b) => stack.push(&b.1),
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
 impl W<'_> {
     /// Renders a list of inlines that starts at the start of a line.
     pub(crate) fn inlines(&mut self, inlines: &[Inline]) -> Result<Doc> {
@@ -196,6 +221,22 @@ impl W<'_> {
     /// element is at the start of a line.
     pub(crate) fn inline_list(&mut self, inlines: &[Inline], line_start: bool) -> Result<Doc> {
         self.enter()?;
+        self.inline_depth += 1;
+        let result = self.inline_list_inner(inlines, line_start);
+        self.inline_depth -= 1;
+        self.leave();
+        let out = result?;
+        if self.inline_depth == 0 && !self.in_heading {
+            let in_list = self.list_level > 0;
+            Ok(weavon_layout::freeze_space_before(out, |word| {
+                is_interrupting_marker(word, in_list)
+            }))
+        } else {
+            Ok(out)
+        }
+    }
+
+    fn inline_list_inner(&mut self, inlines: &[Inline], line_start: bool) -> Result<Doc> {
         let mut out = empty();
         let mut at_start = line_start;
         // The index of the next inline to render; a CriticMarkup form can
@@ -254,7 +295,7 @@ impl W<'_> {
                     cr()
                 }
                 Inline::Space | Inline::SoftBreak if self.in_script => literal("\\ "),
-                Inline::Space | Inline::SoftBreak => self.space_before(&inlines[index + 1..]),
+                Inline::Space | Inline::SoftBreak => space(),
                 Inline::LineBreak => self.line_break(),
                 other => self.inline(other, &inlines[index + 1..])?,
             };
@@ -278,55 +319,19 @@ impl W<'_> {
                     )));
                 doc
             };
-            at_start = match inline {
-                Inline::LineBreak => !self.in_heading,
-                _ => false,
-            };
+            at_start = matches!(inline, Inline::LineBreak) && line_start && !self.in_heading;
             out += doc;
         }
-        self.leave();
         Ok(out)
-    }
-
-    /// A space that cannot break, before a word that would start a list
-    /// that can interrupt a paragraph at the start of a line.
-    fn space_before(&self, rest: &[Inline]) -> Doc {
-        if self.in_heading {
-            return space();
-        }
-        let Some(Inline::Str(text)) = rest.first() else {
-            return space();
-        };
-        let is_empty_inline = |inline: &Inline| match inline {
-            Inline::Emph(c)
-            | Inline::Underline(c)
-            | Inline::Strong(c)
-            | Inline::Strikeout(c)
-            | Inline::Superscript(c)
-            | Inline::Subscript(c)
-            | Inline::SmallCaps(c) => c.is_empty(),
-            Inline::Span(b) => b.0.is_empty() && b.1.is_empty(),
-            _ => false,
-        };
-        let after = rest[1..].iter().find(|i| !is_empty_inline(i));
-        let preserve_softbreak = self.opts.wrap_text == WrapOption::WrapPreserve
-            && !(!self.plain() && self.has(Extension::HardLineBreaks));
-        let followed_by_space = match after {
-            Some(Inline::Space) => true,
-            Some(Inline::SoftBreak) => !preserve_softbreak,
-            _ => false,
-        };
-        if followed_by_space && is_interrupting_marker(&self.escape_text(text), self.list_level > 0)
-        {
-            literal(" ")
-        } else {
-            space()
-        }
     }
 
     pub(crate) fn line_break(&self) -> Doc {
         if self.in_heading && self.variant == Variant::Commonmark && !self.plain() {
-            return literal("\\") + cr();
+            return if self.has(Extension::HardLineBreaks) {
+                cr()
+            } else {
+                literal("\\") + cr()
+            };
         }
         if self.in_heading {
             return if self.in_script {
@@ -388,7 +393,7 @@ impl W<'_> {
             Inline::Strikeout(content) => {
                 if self.variant == Variant::Markua || self.has(Extension::Strikeout) {
                     self.delimited(content, "~~", "~~")?
-                } else if self.has(Extension::RawHtml) && !plain {
+                } else if self.has(Extension::RawHtml) {
                     self.delimited(content, "<s>", "</s>")?
                 } else {
                     self.delimited(content, "", "")?
@@ -466,7 +471,8 @@ impl W<'_> {
                         number,
                         depth: self.depth,
                         upper: self.upper,
-                        breaks_as_spaces: self.in_heading || self.breaks_as_spaces,
+                        breaks_as_spaces: (self.in_heading && !self.heading_has_breaks)
+                            || self.breaks_as_spaces,
                     },
                 });
                 if self.has(Extension::Footnotes) || self.variant == Variant::Markua {
@@ -522,7 +528,7 @@ impl W<'_> {
             return Ok(empty());
         }
         let markua = self.variant == Variant::Markua;
-        let native = !self.plain() && (self.has(extension) || self.has(Extension::RawHtml));
+        let native = self.has(extension) || self.has(Extension::RawHtml);
         let outer = self.in_script;
         self.in_script = self.variant == Variant::Markdown;
         let result = if markua {
@@ -558,7 +564,10 @@ impl W<'_> {
         {
             return self.inline_list(&converted, false);
         }
-        let text = self.inline_list(content, false)?.render(None);
+        let outer_depth = std::mem::take(&mut self.inline_depth);
+        let rendered = self.inline_list(content, false);
+        self.inline_depth = outer_depth;
+        let text = rendered?.render(None);
         // Pandoc maps the text of other inlines with the superscript
         // characters, also in a subscript.
         let mapped = {
@@ -577,13 +586,6 @@ impl W<'_> {
             ok.then_some(out)
         };
         let mark = if superscript { "^(" } else { "_(" };
-        // In Markdown a space of the text is `\ `, which stays. Under
-        // `--wrap=preserve`, trailing `\n` from `SoftBreak` also stays.
-        let text = if self.variant == Variant::Markdown {
-            text.as_str()
-        } else {
-            text.trim_matches(' ')
-        };
         Ok(match mapped {
             Some(mapped) => lines(&mapped),
             None => lines(&format!("{mark}{text})")),
@@ -679,23 +681,19 @@ impl W<'_> {
             });
         }
         let text = if display { text } else { text.trim() };
-        let syntax = if self.plain() {
-            None
-        } else {
-            [
-                Extension::TexMathGfm,
-                Extension::TexMathDollars,
-                Extension::TexMathSingleBackslash,
-                Extension::TexMathDoubleBackslash,
-            ]
-            .into_iter()
-            .find(|extension| self.has(*extension))
-        };
+        let syntax = [
+            Extension::TexMathGfm,
+            Extension::TexMathDollars,
+            Extension::TexMathSingleBackslash,
+            Extension::TexMathDoubleBackslash,
+        ]
+        .into_iter()
+        .find(|extension| self.has(*extension));
         Ok(match (syntax, display) {
             (None, _) => return self.math_fallback(kind, text),
             (Some(Extension::TexMathGfm), true) => {
                 let text = text.trim_matches('\n');
-                cr() + literal(format!("``` math\n{text}\n```")) + cr()
+                cr() + literal("``` math") + cr() + literal(text) + cr() + literal("```") + cr()
             }
             (Some(Extension::TexMathGfm), false) => literal(format!("$`{text}`$")),
             (Some(Extension::TexMathDollars), true) => literal(format!("$${text}$$")),
@@ -731,8 +729,8 @@ impl W<'_> {
     }
 
     pub(crate) fn raw_inline(&self, format: &str, text: &str) -> Option<Doc> {
-        if self.plain() {
-            return (format == "plain").then(|| literal(text));
+        if self.plain() && format == "plain" {
+            return Some(literal(text));
         }
         let own = match self.variant {
             Variant::Commonmark => {
@@ -758,7 +756,7 @@ impl W<'_> {
     }
 
     fn cite(&mut self, citations: &[Citation], fallback: &[Inline]) -> Result<Doc> {
-        if self.plain() || !self.has(Extension::Citations) || citations.is_empty() {
+        if !self.has(Extension::Citations) || citations.is_empty() {
             return self.inline_list(fallback, false);
         }
         let first_in_text = citations
@@ -1006,7 +1004,7 @@ impl W<'_> {
     /// Stores a link reference and returns its label. `attr` gives the
     /// attributes of the element, and `ref_attr` the prefixed attributes that
     /// the definition shows.
-    fn add_reference(
+    pub(crate) fn add_reference(
         &mut self,
         text: &str,
         numbered: bool,
@@ -1143,10 +1141,21 @@ impl W<'_> {
 
     fn image(&mut self, attr: &Attr, content: &[Inline], target: &Target) -> Result<Doc> {
         self.images += 1;
-        let same_as_url = matches!(content, [Inline::Str(text)] if *text == target.url);
+        let same_as_url = match content {
+            [Inline::Str(text)] => {
+                if self.upper {
+                    text.to_uppercase() == target.url
+                } else {
+                    *text == target.url
+                }
+            }
+            _ => false,
+        };
         if self.variant == Variant::Markua {
-            let alt_doc = self.image_label(|w| w.inline_list(content, false))?;
-            let alt = self.render_alone(alt_doc);
+            let outer_depth = std::mem::take(&mut self.inline_depth);
+            let alt_doc = self.image_label(|w| w.inline_list(content, false));
+            self.inline_depth = outer_depth;
+            let alt = alt_doc?.render(Some(crate::run_length(self.opts.columns)));
             if self.opts.reference_links {
                 let ref_label = if same_as_url { "" } else { alt.as_str() };
                 self.add_reference(ref_label, false, target, attr, Attr::default());
@@ -1155,6 +1164,12 @@ impl W<'_> {
                 .markua_attrs(attr, &alt, &target.title)
                 .map_or_else(empty, |attrs| literal(attrs) + cr());
             return Ok(cr() + attributes + literal(format!("![]({})", target.url)) + cr());
+        }
+        if !attr.is_empty() && !self.link_attributes() && self.has(Extension::RawHtml) {
+            // The HTML writer uses only the text of the description.
+            let alt = alt_inlines(stringify(content), content);
+            let image = Inline::image(attr.clone(), alt, target.clone());
+            return self.html_blocks(&[weavon_ast::Block::Plain(vec![image])]);
         }
         if self.plain() {
             let inner = if same_as_url {
@@ -1167,12 +1182,6 @@ impl W<'_> {
             }
             return Ok(literal("[") + inner + literal("]"));
         }
-        if !attr.is_empty() && !self.link_attributes() && self.has(Extension::RawHtml) {
-            // The HTML writer uses only the text of the description.
-            let alt = alt_inlines(stringify(content), content);
-            let image = Inline::image(attr.clone(), alt, target.clone());
-            return self.html_blocks(&[weavon_ast::Block::Plain(vec![image])]);
-        }
         let inner = if same_as_url {
             empty()
         } else {
@@ -1183,7 +1192,7 @@ impl W<'_> {
             && attr.classes.iter().any(|c| c == "wikilink")
         {
             let url = &target.url;
-            let text = inner.render(None);
+            let text = stringify(content);
             if self.opts.reference_links {
                 let ref_attr = if self.link_attributes() {
                     self.prefixed(attr).into_owned()
@@ -1261,7 +1270,21 @@ impl W<'_> {
                 let attr = Attr::new("", vec![class.into()], Vec::new());
                 self.span(&attr, content)
             }
-            SpanForm::Delimited(open, close) => self.delimited(content, open, close),
+            SpanForm::Delimited(open, close) => {
+                if matches!(style, SpanStyle::Underline)
+                    && open == "*"
+                    && contains_note(content)
+                    && self.image_label_depth < 3
+                    && self.image_label_repeats < 64
+                {
+                    self.image_label_depth += 1;
+                    self.image_label_repeats += 1;
+                    let first = self.inline_list(content, false);
+                    self.image_label_depth -= 1;
+                    let _ = first?;
+                }
+                self.delimited(content, open, close)
+            }
             SpanForm::Upper => {
                 let outer = std::mem::replace(&mut self.upper, true);
                 let inner = self.inline_list(content, false);
@@ -1371,10 +1394,8 @@ impl W<'_> {
             Some("csl-block" | "csl-left-margin" | "csl-indent") if attr.classes.len() == 1 => cr(),
             _ => empty(),
         };
-        if self.plain() {
-            return Ok(before + self.inline_list(content, false)?);
-        }
-        if self.has(Extension::XCriticmarkup)
+        if !self.plain()
+            && self.has(Extension::XCriticmarkup)
             && let Some(kind) = critic_kind(attr)
             && !(kind == "mark" && self.in_critic_highlight)
         {
@@ -1382,17 +1403,13 @@ impl W<'_> {
             let inner = self.inline_list(content, false)?;
             return Ok(literal(open) + inner + literal(close));
         }
-        if attr.classes.len() == 1 && attr.has_class("emoji") {
+        if attr.id.is_empty() && attr.classes.as_slice() == ["emoji"] && !content.is_empty() {
             if self.has(Extension::Emoji)
                 && let Some(name) = attr.get("data-emoji")
             {
                 return Ok(literal(format!(":{name}:")));
             }
             return self.inline_list(content, false);
-        }
-        if self.variant == Variant::Markua {
-            let inner = self.inline_list(content, false)?;
-            return Ok(before + self.wrap_markua_span(attr, inner));
         }
         if self.has(Extension::Mark)
             && attr.id.is_empty()
@@ -1401,6 +1418,13 @@ impl W<'_> {
         {
             let inner = self.inline_list(content, false)?;
             return Ok(literal("==") + inner + literal("=="));
+        }
+        if self.plain() {
+            return Ok(before + self.inline_list(content, false)?);
+        }
+        if self.variant == Variant::Markua {
+            let inner = self.inline_list(content, false)?;
+            return Ok(before + self.wrap_markua_span(attr, inner));
         }
         if attr.is_empty() {
             return self.inline_list(content, false);

@@ -5,7 +5,7 @@
 use weavon_ast::{Block, Inline, Row};
 use weavon_core::shared::stringify;
 use weavon_core::{LogMessage, Result};
-use weavon_layout::{Doc, empty, literal};
+use weavon_layout::{Doc, chomp, empty, literal};
 
 use crate::W;
 
@@ -83,11 +83,16 @@ impl W<'_> {
         };
         let mut doc = empty();
         let mut texts = Vec::new();
+        let total = lines.len();
         for (index, line) in lines.into_iter().enumerate() {
             if index > 0 {
                 doc += self.line_break();
             }
-            doc += line.doc;
+            doc += if index + 1 < total {
+                chomp(line.doc)
+            } else {
+                line.doc
+            };
             texts.push(line.text);
         }
         Lines {

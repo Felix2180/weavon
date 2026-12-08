@@ -8,8 +8,7 @@ use weavon_ast::SortCold as _;
 use weavon_ast::{Alignment, Attr, Block, Cell, ColWidth, Inline, Row, Table, Text};
 use weavon_core::{Extension, LogMessage, Result};
 use weavon_layout::{
-    Doc, blankline, cblock, chomp, cr, empty, lblock, literal, nest, nowrap, rblock, real_length,
-    vfill,
+    Doc, blankline, cblock, chomp, cr, empty, lblock, literal, nest, rblock, real_length, vfill,
 };
 
 use crate::W;
@@ -213,7 +212,7 @@ fn doc_lines(doc: &Doc, width: Option<usize>) -> Vec<Text> {
     if text.is_empty() {
         Vec::new()
     } else {
-        text.split('\n').map(|l| Text::new(l.trim_end())).collect()
+        text.split('\n').map(Text::new).collect()
     }
 }
 
@@ -239,15 +238,6 @@ fn fit_widths(natural: &[usize], mut room: usize) -> Vec<usize> {
     }
     let share = room.checked_div(remaining).unwrap_or(usize::MAX);
     natural.iter().map(|width| (*width).min(share)).collect()
-}
-
-fn cell_width(doc: &Doc, width: Option<usize>) -> usize {
-    doc_lines(doc, width)
-        .iter()
-        .map(|line| real_length(line))
-        .max()
-        .unwrap_or(0)
-        .max(1)
 }
 
 /// Renders a grid table with cell text supplied by the calling writer.
@@ -290,6 +280,7 @@ pub fn render_grid_table<'t>(
         &placed,
         &docs,
         columns.min(crate::MAX_RUN),
+        false,
         header_rule,
         output_limit,
     )
@@ -380,7 +371,7 @@ impl W<'_> {
                 .iter()
                 .chain(g.body.iter())
                 .flatten()
-                .all(|c| matches!(c.content.as_slice(), [] | [Block::Plain(_)]))
+                .all(|c| c.content.iter().all(|b| matches!(b, Block::Plain(_))))
         {
             (Some(Kind::Multiline), true)
         } else if self.has(Extension::GridTables) {
@@ -419,17 +410,28 @@ impl W<'_> {
             }
             return Ok(literal(lines.join("\n")) + cr() + caption_doc);
         };
-        let lines = match kind {
-            Kind::Simple => self.simple_lines(&g)?,
-            Kind::Pipe => self.pipe_lines(&g)?,
-            Kind::Multiline => self.multiline_lines(&g)?,
-            Kind::Grid if many_heads => self.span_grid_lines(&g, &placed)?,
-            Kind::Grid => self.grid_lines(&g)?,
+        let body = match kind {
+            Kind::Simple => self.simple_doc(&g)?,
+            Kind::Multiline => self.multiline_doc(&g)?,
+            Kind::Pipe => {
+                let lines = self.pipe_lines(&g)?;
+                if lines.is_empty() {
+                    return Ok(caption_doc);
+                }
+                literal(lines.join("\n")) + cr()
+            }
+            Kind::Grid => {
+                let lines = if many_heads {
+                    self.span_grid_lines(&g, &placed)?
+                } else {
+                    self.grid_lines(&g)?
+                };
+                if lines.is_empty() {
+                    return Ok(caption_doc);
+                }
+                literal(lines.join("\n")) + cr()
+            }
         };
-        if lines.is_empty() {
-            return Ok(caption_doc);
-        }
-        let body = literal(lines.join("\n")) + cr();
         let has_head = g
             .head
             .as_ref()
@@ -457,9 +459,7 @@ impl W<'_> {
         }
         let mut caption = lines.doc;
         if !table.attr.is_empty() {
-            caption = caption.spaced(literal(crate::inlines::attr_text(
-                &self.prefixed(&table.attr),
-            )));
+            caption = caption.spaced(crate::inlines::attr_doc(&self.prefixed(&table.attr)));
         }
         Ok(if self.has(Extension::TableCaptions) {
             blankline() + literal(": ") + caption + blankline()
@@ -471,9 +471,7 @@ impl W<'_> {
     /// Builds the document of the content of a cell.
     fn cell_doc(&mut self, cell: &Cell) -> Result<Doc> {
         self.in_table = true;
-        self.list_level += 1;
         let doc = self.block_list(&cell.content);
-        self.list_level -= 1;
         self.in_table = false;
         doc
     }
@@ -539,95 +537,92 @@ impl W<'_> {
         widths
     }
 
-    fn rendered_widths(head: &Option<RowLines>, body: &[RowLines], columns: usize) -> Vec<usize> {
-        Self::natural_widths(head, body, columns, |cell| {
-            cell.iter().map(|line| real_length(line)).max().unwrap_or(0)
-        })
-    }
-
-    /// Lays out the lines of one row with aligned columns separated by a space.
-    fn aligned_row(g: &Grid<'_>, widths: &[usize], cells: &[Vec<Text>]) -> Vec<Text> {
-        let height = cells.iter().map(Vec::len).max().unwrap_or(0).max(1);
-        let mut out = Vec::new();
-        for line in 0..height {
-            let mut parts = Vec::new();
-            for (index, cell) in cells.iter().enumerate() {
-                let align = g
-                    .aligns
-                    .get(index)
-                    .copied()
-                    .unwrap_or(Alignment::AlignDefault);
-                let width = widths.get(index).copied().unwrap_or(0);
-                let text = cell.get(line).map_or("", Text::as_str);
-                parts.push(pad_text(align, width, text));
+    /// Lays out one simple or multiline row using aligned layout blocks.
+    fn aligned_row_doc(g: &Grid<'_>, widths: &[usize], cells: &[Doc]) -> Doc {
+        let mut row = empty();
+        for (index, cell) in cells.iter().enumerate() {
+            if index > 0 {
+                row += vfill(" ");
             }
-            if let Some(last) = parts.last_mut() {
-                let trimmed = Text::new(last.trim_end());
-                *last = trimmed;
-            }
-            out.push(parts.join(" ").into());
+            let width = widths.get(index).copied().unwrap_or(0);
+            let align = g
+                .aligns
+                .get(index)
+                .copied()
+                .unwrap_or(Alignment::AlignDefault);
+            row += match align {
+                Alignment::AlignRight => rblock(width, cell.clone()),
+                Alignment::AlignCenter => cblock(width, cell.clone()),
+                Alignment::AlignLeft | Alignment::AlignDefault => lblock(width, cell.clone()),
+            };
         }
-        out
+        row
     }
 
-    fn simple_lines(&mut self, g: &Grid<'_>) -> Result<Vec<Text>> {
+    fn simple_doc(&mut self, g: &Grid<'_>) -> Result<Doc> {
         let mut docs = self.cell_docs(g)?;
         if g.head
             .as_ref()
             .is_some_and(|cells| cells.iter().all(|c| c.content.is_empty()))
+            || docs
+                .0
+                .as_deref()
+                .is_some_and(|cells| cells.iter().all(Doc::is_empty))
         {
             docs.0 = None;
         }
-        let (head, body) = Self::rows_lines(&docs, None, false);
         let columns = g.aligns.len();
         // The document width includes spaces that the renderer trims.
         let widths: Vec<usize> = Self::natural_widths(&docs.0, &docs.1, columns, Doc::offset)
             .iter()
             .map(|w| w + 2)
             .collect();
-        let dashes: Vec<String> = widths.iter().map(|w| "-".repeat(*w)).collect();
-        let dashes: Text = dashes.join(" ").into();
-        let mut lines = Vec::new();
-        match &head {
+        let dashes: String = widths
+            .iter()
+            .map(|w| "-".repeat(*w))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut out = empty();
+        match &docs.0 {
             Some(cells) => {
-                lines.extend(
-                    Self::aligned_row(g, &widths, cells)
-                        .into_iter()
-                        .filter(|l| !l.is_empty()),
-                );
-                lines.push(dashes.clone());
+                out += Self::aligned_row_doc(g, &widths, cells)
+                    + cr()
+                    + literal(dashes.clone())
+                    + cr();
             }
-            None => lines.push(dashes.clone()),
+            None => {
+                out += literal(dashes.clone()) + cr();
+            }
         }
-        for row in &body {
-            lines.extend(
-                Self::aligned_row(g, &widths, row)
-                    .into_iter()
-                    .filter(|l| !l.is_empty()),
-            );
+        for row in &docs.1 {
+            out += Self::aligned_row_doc(g, &widths, row) + cr();
         }
-        if head.is_none() {
-            lines.push(dashes);
+        if docs.0.is_none() {
+            out += literal(dashes) + cr();
         }
-        Ok(lines)
+        Ok(out)
     }
 
     /// The column widths from the relative widths of the table: a part of
-    /// `room` characters less `border`, and at least the longest word of the
-    /// column plus `pad`.
+    /// `room` characters less `border`, and at least the longest word (or
+    /// unwrapped line when `no_wrap` is set) of the column plus `pad`.
     fn relative_widths(
         g: &Grid<'_>,
         docs: &CellDocs,
         room: i64,
         border: usize,
         pad: usize,
+        no_wrap: bool,
     ) -> Option<Vec<usize>> {
         if g.widths.iter().all(|w| *w == 0.0) {
             return None;
         }
         let columns = g.aligns.len();
-        let (head, body) = Self::rows_lines(docs, Some(&vec![1; columns]), false);
-        let words = Self::rendered_widths(&head, &body, columns);
+        let words = if no_wrap {
+            Self::natural_widths(&docs.0, &docs.1, columns, Doc::offset)
+        } else {
+            Self::natural_widths(&docs.0, &docs.1, columns, Doc::min_offset)
+        };
         Some(
             g.widths
                 .iter()
@@ -645,16 +640,21 @@ impl W<'_> {
         )
     }
 
-    fn multiline_lines(&mut self, g: &Grid<'_>) -> Result<Vec<Text>> {
+    fn multiline_doc(&mut self, g: &Grid<'_>) -> Result<Doc> {
         let mut docs = self.cell_docs(g)?;
         if g.head
             .as_ref()
             .is_some_and(|cells| cells.iter().all(|c| c.content.is_empty()))
+            || docs
+                .0
+                .as_deref()
+                .is_some_and(|cells| cells.iter().all(Doc::is_empty))
         {
             docs.0 = None;
         }
-        let relative = Self::relative_widths(g, &docs, self.opts.columns.saturating_sub(1), 0, 2);
-        let (head, body) = Self::rows_lines(&docs, relative.as_deref(), false);
+        let no_wrap = crate::line_width_for(self.opts, self.variant).is_none();
+        let relative =
+            Self::relative_widths(g, &docs, self.opts.columns.saturating_sub(1), 0, 2, no_wrap);
         let columns = g.aligns.len();
         let widths: Vec<usize> = match &relative {
             Some(widths) => widths.clone(),
@@ -664,34 +664,32 @@ impl W<'_> {
                 .collect(),
         };
         let total = widths.iter().sum::<usize>() + widths.len().saturating_sub(1);
-        let dashes: Text = widths
+        let dashes: String = widths
             .iter()
             .map(|w| "-".repeat(*w))
             .collect::<Vec<_>>()
-            .join(" ")
-            .into();
+            .join(" ");
         // A headless table has no header line, so its borders show the columns.
-        let border: Text = if head.is_some() {
-            "-".repeat(total).into()
+        let border: String = if docs.0.is_some() {
+            "-".repeat(total)
         } else {
             dashes.clone()
         };
-        let mut lines = vec![border.clone()];
-        if let Some(cells) = &head {
-            lines.extend(Self::aligned_row(g, &widths, cells));
-            lines.push(dashes);
+        let mut out = literal(border.clone()) + cr();
+        if let Some(cells) = &docs.0 {
+            out += Self::aligned_row_doc(g, &widths, cells) + cr() + literal(dashes) + cr();
         }
-        for (index, row) in body.iter().enumerate() {
+        for (index, row) in docs.1.iter().enumerate() {
             if index > 0 {
-                lines.push(Text::default());
+                out += blankline();
             }
-            lines.extend(Self::aligned_row(g, &widths, row));
+            out += Self::aligned_row_doc(g, &widths, row) + cr();
         }
-        if body.len() == 1 {
-            lines.push(Text::default());
+        if docs.1.len() == 1 {
+            out += blankline();
         }
-        lines.push(border);
-        Ok(lines)
+        out += literal(border) + cr();
+        Ok(out)
     }
 
     fn pipe_lines(&mut self, g: &Grid<'_>) -> Result<Vec<Text>> {
@@ -740,7 +738,7 @@ impl W<'_> {
             let mut row = literal("|");
             for index in 0..columns {
                 let cell = cells.get(index).cloned().unwrap_or_else(empty);
-                let inner = nowrap(literal(" ") + chomp(cell) + literal(" "));
+                let inner = literal((literal(" ") + chomp(cell) + literal(" ")).render(None));
                 if padded {
                     let width = widths.get(index).copied().unwrap_or(3) + 2;
                     row += match align_of(index) {

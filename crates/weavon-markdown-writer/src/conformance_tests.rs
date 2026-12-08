@@ -2212,3 +2212,701 @@ fn tables_lists_wrapping_notes_plain_and_markua_match_pandoc_314() {
         "<div id=\"id\">\n\na\n\n</div>"
     );
 }
+
+#[test]
+fn round3_tables_escaping_plain_markua_and_refs_match_pandoc_314() {
+    use weavon_ast::{Alignment, ListAttributes, ListNumberDelim, ListNumberStyle, MathType, Meta};
+    use weavon_core::ReferenceLocation;
+
+    let cell = |blocks: Vec<Block>| Cell {
+        content: blocks,
+        ..Cell::default()
+    };
+    let make_table = |attr: Attr,
+                      aligns: Vec<(Alignment, Option<f64>)>,
+                      head_rows: Vec<Vec<Vec<Block>>>,
+                      body_rows: Vec<Vec<Vec<Block>>>,
+                      foot_rows: Vec<Vec<Vec<Block>>>,
+                      caption: Vec<Block>| {
+        let col_specs = aligns
+            .into_iter()
+            .map(|(align, w)| ColSpec {
+                align,
+                width: w.map_or(ColWidth::ColWidthDefault, ColWidth::ColWidth),
+            })
+            .collect();
+        let to_rows = |rows: Vec<Vec<Vec<Block>>>| {
+            rows.into_iter()
+                .map(|r| Row {
+                    cells: r.into_iter().map(&cell).collect(),
+                    ..Row::default()
+                })
+                .collect()
+        };
+        let bodies = if body_rows.is_empty() {
+            Vec::new()
+        } else {
+            vec![TableBody {
+                body: to_rows(body_rows),
+                ..TableBody::default()
+            }]
+        };
+        Block::Table(Box::new(Table {
+            attr,
+            col_specs,
+            caption: Caption {
+                short: None,
+                long: caption,
+            },
+            head: TableHead {
+                rows: to_rows(head_rows),
+                ..TableHead::default()
+            },
+            bodies,
+            foot: weavon_ast::TableFoot {
+                rows: to_rows(foot_rows),
+                ..weavon_ast::TableFoot::default()
+            },
+        }))
+    };
+
+    // Grid cell Plain+Para keeps blank line; foot-only preserves header alignment; min_offset widths.
+    assert_eq!(
+        write(
+            "markdown",
+            vec![make_table(
+                Attr::default(),
+                vec![
+                    (Alignment::AlignDefault, None),
+                    (Alignment::AlignDefault, None)
+                ],
+                vec![],
+                vec![vec![vec![], vec![Block::Plain(vec![text("x")]), para("x")]]],
+                vec![],
+                vec![],
+            )]
+        ),
+        "+---+---+\n|   | x |\n|   |   |\n|   | x |\n+---+---+"
+    );
+    assert_eq!(
+        write(
+            "markdown",
+            vec![make_table(
+                Attr::default(),
+                vec![
+                    (Alignment::AlignDefault, None),
+                    (Alignment::AlignRight, None),
+                    (Alignment::AlignDefault, None),
+                ],
+                vec![vec![vec![], vec![], vec![]]],
+                vec![],
+                vec![vec![vec![], vec![], vec![]]],
+                vec![],
+            )]
+        ),
+        "+---+---+---+\n|   |   |   |\n+===+==:+===+\n|   |   |   |\n+===+===+===+"
+    );
+    // Multiline empty row emits single blank line; nbsp & literal space preserved in simple tables.
+    let mut col20 = WriterOptions::default();
+    col20.columns = 20;
+    assert_eq!(
+        render(
+            "markdown",
+            document(vec![make_table(
+                Attr::default(),
+                vec![(Alignment::AlignDefault, Some(0.3))],
+                vec![],
+                vec![vec![vec![]]],
+                vec![],
+                vec![],
+            )]),
+            col20.clone(),
+        ),
+        "  -----\n\n  -----"
+    );
+    assert_eq!(
+        write(
+            "markdown",
+            vec![make_table(
+                Attr::default(),
+                vec![(Alignment::AlignDefault, None)],
+                vec![],
+                vec![vec![vec![Block::Plain(vec![text("\u{00a0}")])]]],
+                vec![],
+                vec![],
+            )]
+        ),
+        "  ---\n  \u{00a0}\n  ---"
+    );
+    assert_eq!(
+        write(
+            "plain",
+            vec![make_table(
+                Attr::default(),
+                vec![(Alignment::AlignDefault, None)],
+                vec![],
+                vec![vec![vec![Block::Para(vec![Inline::code(
+                    Attr::default(),
+                    " ".into(),
+                )])]]],
+                vec![],
+                vec![],
+            )]
+        ),
+        "  ---\n   \n  ---"
+    );
+    // Table caption attributes wrap via attr_doc; caption trims Space/SoftBreak before LineBreak.
+    assert_eq!(
+        render(
+            "gfm",
+            document(vec![make_table(
+                Attr::new(
+                    "a:b",
+                    vec!["discussion".into()],
+                    vec![("k".into(), "".into())],
+                ),
+                vec![(Alignment::AlignDefault, None)],
+                vec![],
+                vec![],
+                vec![],
+                vec![Block::Plain(vec![Inline::Space])],
+            )]),
+            col20.clone(),
+        ),
+        "|     |\n|-----|\n\n{#a:b .discussion\nk=\"\"}"
+    );
+    assert_eq!(
+        write(
+            "gfm",
+            vec![make_table(
+                Attr::default(),
+                vec![(Alignment::AlignDefault, None)],
+                vec![],
+                vec![],
+                vec![],
+                vec![
+                    Block::Para(vec![
+                        Inline::code(Attr::default(), "x".into()),
+                        Inline::SoftBreak
+                    ]),
+                    Block::Para(vec![]),
+                ],
+            )]
+        ),
+        "|     |\n|-----|\n\n`x`\\"
+    );
+    // Pipe table collapses consecutive leading BreakingSpace.
+    assert_eq!(
+        write(
+            "commonmark_x",
+            vec![make_table(
+                Attr::default(),
+                vec![
+                    (Alignment::AlignDefault, None),
+                    (Alignment::AlignDefault, None)
+                ],
+                vec![],
+                vec![vec![
+                    vec![],
+                    vec![Block::Plain(vec![
+                        Inline::Space,
+                        Inline::Space,
+                        Inline::code(Attr::default(), " ".into()),
+                    ])],
+                ]],
+                vec![],
+                vec![],
+            )]
+        ),
+        "|     |       |\n|-----|-------|\n|     |  ` `  |"
+    );
+
+    // Escaping: `%` at start, LineBreak inside delimited inline, empty/id emoji span, tight list.
+    assert_eq!(
+        write("markdown", vec![Block::Para(vec![text("%"), text("x")])]),
+        "\\%x"
+    );
+    assert_eq!(
+        write(
+            "markdown",
+            vec![Block::Plain(vec![Inline::Underline(vec![
+                Inline::LineBreak,
+                text("(@)"),
+            ])])]
+        ),
+        "[\\\n(@)]{.underline}"
+    );
+    assert_eq!(
+        write(
+            "markdown",
+            vec![Block::Para(vec![Inline::Strikeout(vec![
+                Inline::LineBreak,
+                text("123456789."),
+            ])])]
+        ),
+        "~~\\\n123456789.~~"
+    );
+    assert_eq!(
+        write(
+            "markdown",
+            vec![Block::Para(vec![
+                Inline::span(Attr::new("", vec!["emoji".into()], vec![]), vec![]),
+                Inline::Space,
+                Inline::span(
+                    Attr::new("id", vec!["emoji".into()], vec![]),
+                    vec![text("x")]
+                ),
+            ])]
+        ),
+        "[]{.emoji} [x]{#id .emoji}"
+    );
+    assert_eq!(
+        write(
+            "markdown",
+            vec![Block::BulletList(vec![
+                vec![],
+                vec![
+                    Block::BulletList(vec![]),
+                    Block::header(3, Attr::default(), vec![]),
+                ],
+            ])]
+        ),
+        "- \n\n- \n\n  ### "
+    );
+    // List separator without raw_html emits `&nbsp;`.
+    let bl = Block::BulletList(vec![vec![Block::Plain(vec![text("a")])]]);
+    assert_eq!(
+        write("markdown-raw_html", vec![bl.clone(), bl]),
+        "- a\n\n&nbsp;\n\n- a"
+    );
+
+    // Empty GFM DisplayMath, CommonMark-raw_html RawBlock, CommonMark heading LineBreak.
+    assert_eq!(
+        write(
+            "gfm",
+            vec![Block::Para(vec![Inline::Math(
+                MathType::DisplayMath,
+                "".into()
+            )])]
+        ),
+        "``` math\n```"
+    );
+    assert_eq!(
+        write(
+            "commonmark_x-raw_html",
+            vec![Block::raw_block(Format::new("html"), "raw\n\n".into())]
+        ),
+        "raw\n&#10;"
+    );
+    assert_eq!(
+        write(
+            "commonmark_x+hard_line_breaks",
+            vec![Block::header(1, Attr::default(), vec![Inline::LineBreak])]
+        ),
+        ""
+    );
+    assert_eq!(
+        write(
+            "commonmark_x",
+            vec![Block::header(
+                6,
+                Attr::new("", vec![], vec![("style".into(), "color:red".into())]),
+                vec![Inline::LineBreak],
+            )]
+        ),
+        "###### \\\n {style=\"color:red\"}"
+    );
+
+    // Reference links: empty URL + attr, long label + title/attr wrapping, multiline label.
+    let mut ref_col20 = col20.clone();
+    ref_col20.reference_links = true;
+    assert_eq!(
+        render(
+            "markdown_phpextra",
+            document(vec![Block::Para(vec![Inline::link(
+                Attr::new("", vec![], vec![("data-emoji".into(), "smile".into())]),
+                vec![],
+                Target::new("", ""),
+            )])]),
+            ref_col20.clone(),
+        ),
+        "[][1]\n\n  [1]:\n  {data-emoji=\"smile\"}"
+    );
+    assert_eq!(
+        render(
+            "markdown_phpextra",
+            document(vec![Block::LineBlock(vec![
+                vec![],
+                vec![Inline::link(
+                    Attr::default(),
+                    vec![text("https://e.x/a b")],
+                    Target::new("mailto:p@e.x", "a \"q\""),
+                )],
+            ])]),
+            ref_col20,
+        ),
+        "  \n[https://e.x/a b]\n\n  [https://e.x/a b]:\n    mailto:p@e.x\n    \"a \"q\"\""
+    );
+
+    // Doc-level freeze_space_before across transparent wrappers, deflist fallback, plain extensions.
+    assert_eq!(
+        write(
+            "plain",
+            vec![
+                Block::Para(vec![
+                    Inline::span(Attr::default(), vec![Inline::SoftBreak]),
+                    text("+"),
+                    Inline::SoftBreak,
+                ]),
+                Block::Para(vec![
+                    Inline::SoftBreak,
+                    Inline::SmallCaps(vec![text("+"), Inline::SoftBreak]),
+                ]),
+                Block::Plain(vec![Inline::Subscript(vec![
+                    Inline::Space,
+                    text(">"),
+                    Inline::Space,
+                ])]),
+            ]
+        ),
+        " +\n\n +\n\n_( >)"
+    );
+    assert_eq!(
+        write(
+            "plain+raw_html+citations+tex_math_single_backslash",
+            vec![
+                Block::Para(vec![
+                    Inline::Subscript(vec![text("1")]),
+                    Inline::Space,
+                    Inline::Math(MathType::DisplayMath, "\\alpha".into()),
+                    Inline::Space,
+                    Inline::cite(
+                        vec![Citation {
+                            id: "doe".into(),
+                            prefix: vec![],
+                            suffix: vec![],
+                            mode: CitationMode::SuppressAuthor,
+                            note_num: 1,
+                            hash: 0,
+                        }],
+                        vec![],
+                    ),
+                ]),
+                Block::figure(Attr::default(), Caption::default(), vec![]),
+            ]
+        ),
+        "<sub>1</sub> \\[\\alpha\\] [-@doe]\n\n<figure>\n\n</figure>"
+    );
+    assert_eq!(
+        write(
+            "plain+four_space_rule",
+            vec![Block::ordered_list(
+                ListAttributes {
+                    start: 99,
+                    style: ListNumberStyle::Decimal,
+                    delim: ListNumberDelim::TwoParens,
+                },
+                vec![vec![Block::HorizontalRule]],
+            )]
+        ),
+        format!("(99) \n\n    {}", "-".repeat(72))
+    );
+
+    // Markua Underline([Note]), Figure Plain+Plain, and alt wrapping.
+    assert_eq!(
+        write(
+            "markua",
+            vec![Block::Para(vec![Inline::Underline(vec![Inline::Note(
+                vec![]
+            )])])]
+        ),
+        "*[^2]*\n\n[^1]:\n\n[^2]:"
+    );
+    assert_eq!(
+        write(
+            "markua",
+            vec![Block::figure(
+                Attr::default(),
+                Caption {
+                    short: None,
+                    long: vec![Block::Plain(vec![text("|")])],
+                },
+                vec![Block::Plain(vec![text("|")])],
+            )]
+        ),
+        "|\n\n|"
+    );
+
+    // YAML MetaBlocks([Plain([])]) and MMD title block double blankline.
+    let mut meta_plain = Meta::default();
+    meta_plain.0.insert(
+        "title".into(),
+        MetaValue::MetaBlocks(vec![Block::Plain(vec![])]),
+    );
+    let mut stand = WriterOptions::default();
+    stand.template = Some(markdown_template());
+    assert_eq!(
+        render(
+            "markdown",
+            Pandoc {
+                meta: meta_plain,
+                blocks: vec![],
+            },
+            stand.clone(),
+        ),
+        "---\ntitle: |\n---\n\n"
+    );
+    let mut meta_div = Meta::default();
+    meta_div.0.insert(
+        "date".into(),
+        MetaValue::MetaBlocks(vec![Block::div(Attr::default(), vec![])]),
+    );
+    assert_eq!(
+        render(
+            "markdown_mmd",
+            Pandoc {
+                meta: meta_div,
+                blocks: vec![],
+            },
+            stand,
+        ),
+        "date: <div markdown=\"1\">\n  .\n  .\n  </div>\n\n"
+    );
+    // Metadata note with --reference-location=section flushes in fragment mode.
+    let mut meta_note = Meta::default();
+    meta_note.0.insert(
+        "nested".into(),
+        MetaValue::MetaBlocks(vec![Block::Plain(vec![Inline::Note(vec![])])]),
+    );
+    let mut refloc_sec = WriterOptions::default();
+    refloc_sec.reference_location = ReferenceLocation::EndOfSection;
+    assert_eq!(
+        render(
+            "markdown_strict",
+            Pandoc {
+                meta: meta_note,
+                blocks: vec![],
+            },
+            refloc_sec,
+        ),
+        "[1]"
+    );
+
+    // Multi-Plain cells choose multiline tables; 1-column vs 2-column blank lines and wrap=preserve.
+    let table_multi_plain = Block::Table(Box::new(Table {
+        col_specs: vec![
+            ColSpec {
+                align: Alignment::AlignDefault,
+                width: ColWidth::ColWidthDefault,
+            },
+            ColSpec {
+                align: Alignment::AlignDefault,
+                width: ColWidth::ColWidthDefault,
+            },
+        ],
+        bodies: vec![TableBody {
+            body: vec![Row {
+                cells: vec![
+                    Cell {
+                        content: vec![Block::Plain(vec![text("a")]), Block::Plain(vec![text("b")])],
+                        ..Cell::default()
+                    },
+                    Cell::default(),
+                ],
+                ..Row::default()
+            }],
+            ..TableBody::default()
+        }],
+        ..Table::default()
+    }));
+    assert_eq!(
+        write("markdown", vec![table_multi_plain]),
+        "  --- --\n  a   \n      \n  b   \n\n  --- --"
+    );
+    let table_1col_plain = Block::Table(Box::new(Table {
+        col_specs: vec![ColSpec {
+            align: Alignment::AlignDefault,
+            width: ColWidth::ColWidthDefault,
+        }],
+        bodies: vec![TableBody {
+            body: vec![Row {
+                cells: vec![Cell {
+                    content: vec![Block::Plain(vec![text("a")]), Block::Plain(vec![text("b")])],
+                    ..Cell::default()
+                }],
+                ..Row::default()
+            }],
+            ..TableBody::default()
+        }],
+        ..Table::default()
+    }));
+    assert_eq!(
+        write("markdown", vec![table_1col_plain]),
+        "  ---\n  a\n  b\n\n  ---"
+    );
+    let table_grid_preserve = Block::Table(Box::new(Table {
+        col_specs: vec![
+            ColSpec {
+                align: Alignment::AlignDefault,
+                width: ColWidth::ColWidth(0.2),
+            },
+            ColSpec {
+                align: Alignment::AlignDefault,
+                width: ColWidth::ColWidth(0.2),
+            },
+        ],
+        bodies: vec![TableBody {
+            body: vec![Row {
+                cells: vec![
+                    Cell {
+                        content: vec![
+                            Block::Para(vec![
+                                text("alpha"),
+                                Inline::Space,
+                                text("beta"),
+                                Inline::Space,
+                                text("gamma"),
+                            ]),
+                            para("d"),
+                        ],
+                        ..Cell::default()
+                    },
+                    Cell::default(),
+                ],
+                ..Row::default()
+            }],
+            ..TableBody::default()
+        }],
+        ..Table::default()
+    }));
+    let mut wrap_preserve = WriterOptions::default();
+    wrap_preserve.wrap_text = WrapOption::WrapPreserve;
+    assert_eq!(
+        render(
+            "markdown",
+            document(vec![table_grid_preserve]),
+            wrap_preserve,
+        ),
+        "+-------------+-------------+\n| alpha beta  |             |\n| gamma       |             |\n|             |             |\n| d           |             |\n+-------------+-------------+"
+    );
+
+    // Plain extensions (+raw_html-strikeout, +emoji, +mark, +alerts, implicit figure refs) and spanned grid min width.
+    assert_eq!(
+        write(
+            "plain+raw_html-strikeout+emoji+mark",
+            vec![Block::Para(vec![
+                Inline::Strikeout(vec![text("x")]),
+                Inline::Space,
+                Inline::span(
+                    Attr::new(
+                        "",
+                        vec!["emoji".into()],
+                        vec![("data-emoji".into(), "smile".into())]
+                    ),
+                    vec![text("s")],
+                ),
+                Inline::Space,
+                Inline::span(Attr::new("", vec!["mark".into()], vec![]), vec![text("m")]),
+            ])]
+        ),
+        "<s>x</s> :smile: ==m=="
+    );
+    assert_eq!(
+        write(
+            "plain+alerts",
+            vec![Block::div(
+                Attr::new("", vec!["note".into()], vec![]),
+                vec![
+                    Block::div(Attr::new("", vec!["title".into()], vec![]), vec![para("T")]),
+                    para("b"),
+                ],
+            )]
+        ),
+        "> [!NOTE]\n> b"
+    );
+    let mut ref_plain = WriterOptions::default();
+    ref_plain.reference_links = true;
+    assert_eq!(
+        render(
+            "plain",
+            document(vec![Block::figure(
+                Attr::default(),
+                Caption {
+                    short: None,
+                    long: vec![Block::Plain(vec![text("cap")])],
+                },
+                vec![Block::Plain(vec![Inline::image(
+                    Attr::default(),
+                    vec![text("cap")],
+                    Target::new("f.png", ""),
+                )])],
+            )]),
+            ref_plain,
+        ),
+        "[cap]\n\n  [cap]: f.png"
+    );
+    let spanned_grid = Block::Table(Box::new(Table {
+        col_specs: vec![
+            ColSpec {
+                align: Alignment::AlignDefault,
+                width: ColWidth::ColWidth(0.1),
+            },
+            ColSpec {
+                align: Alignment::AlignDefault,
+                width: ColWidth::ColWidth(0.1),
+            },
+        ],
+        bodies: vec![TableBody {
+            body: vec![Row {
+                cells: vec![Cell {
+                    col_span: 2,
+                    content: vec![Block::Plain(vec![text(&"a".repeat(30))])],
+                    ..Cell::default()
+                }],
+                ..Row::default()
+            }],
+            ..TableBody::default()
+        }],
+        ..Table::default()
+    }));
+    assert_eq!(
+        write("markdown", vec![spanned_grid]),
+        format!(
+            "+{}+\n| {}    |\n+{}+",
+            "-".repeat(35),
+            "a".repeat(30),
+            "-".repeat(35)
+        )
+    );
+    // CommonMark heading with LineBreak + attrs, old_dashes, and whitespace in URLs.
+    assert_eq!(
+        write(
+            "commonmark_x",
+            vec![Block::header(
+                1,
+                Attr::new("h1", vec![], vec![]),
+                vec![text("Title"), Inline::LineBreak, text("Two")],
+            )]
+        ),
+        "Title\\\nTwo {#h1}\n======"
+    );
+    assert_eq!(
+        write("markdown+old_dashes", vec![para("a\u{2014}b\u{2013}c")]),
+        "a--b-c"
+    );
+    assert_eq!(
+        write("plain+smart+old_dashes", vec![para("a\u{2014}b\u{2013}c")]),
+        "a--b-c"
+    );
+    assert_eq!(
+        write(
+            "markdown",
+            vec![Block::Para(vec![Inline::link(
+                Attr::default(),
+                vec![text("x")],
+                Target::new("a\tb", ""),
+            )])]
+        ),
+        "[x](<a\tb>)"
+    );
+}

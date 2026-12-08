@@ -360,6 +360,8 @@ pub(crate) struct W<'a> {
     pub next_ref_number: u64,
     /// The number of enclosing list items.
     pub list_level: usize,
+    /// The nesting depth of active `inline_list` calls.
+    pub inline_depth: usize,
     /// The automatic identifiers of the headings written so far.
     pub heading_ids: weavon_core::shared::IdentifierSet,
     /// True while rendering the body of a CriticMarkup `{==…==}` comment
@@ -398,6 +400,7 @@ impl<'a> W<'a> {
             image_label_depth: 0,
             image_label_repeats: 0,
             list_level: 0,
+            inline_depth: 0,
             div_count: 0,
             upper: false,
             in_script: false,
@@ -445,11 +448,6 @@ impl<'a> W<'a> {
         self.variant == Variant::Commonmark || self.has(Extension::ShortcutReferenceLinks)
     }
 
-    /// Renders a document at the line width of the options, from column 0.
-    pub(crate) fn render_alone(&self, doc: Doc) -> Text {
-        doc.render(line_width_for(self.opts, self.variant)).into()
-    }
-
     pub(crate) fn plain(&self) -> bool {
         self.variant == Variant::Plain
     }
@@ -477,10 +475,10 @@ impl<'a> W<'a> {
             max_depth,
             &mut |blocks| {
                 let mut w = writer.borrow_mut();
-                if w.opts.reference_location == ReferenceLocation::EndOfDocument {
-                    w.block_list(blocks)
-                } else {
+                if w.opts.reference_location == ReferenceLocation::EndOfBlock {
                     w.document(blocks)
+                } else {
+                    w.block_list(blocks)
                 }
             },
             &mut |inlines| writer.borrow_mut().inline_list(inlines, false),
@@ -649,35 +647,25 @@ impl<'a> W<'a> {
 
     fn reference_line(&self, reference: &LinkRef) -> Doc {
         let label = format!("[{}]:", reference.label);
-        // The destination goes to the next line only when the label fills
-        // the line (the references have an indent of 2).
+        // The destination goes to the next line only when the last line of the
+        // label fills the line (the references have an indent of 2).
+        let last_line = label.rsplit('\n').next().unwrap_or("");
         let full = line_width_for(self.opts, self.variant)
-            .is_some_and(|width| 2 + weavon_layout::real_length(&label) >= width);
+            .is_some_and(|width| 2 + weavon_layout::real_length(last_line) >= width);
         let url_str = url_text(&reference.target.url);
-        let url = literal(url_str.clone());
-        let has_tail = !reference.target.title.is_empty() || !reference.attr.is_empty();
+        let mut body = literal(url_str.clone());
+        if !reference.target.title.is_empty() {
+            body += space() + literal(format!("\"{}\"", reference.target.title));
+        }
         let mut line = if full {
-            literal(label) + cr() + nest(2, url)
-        } else if url_str.is_empty() && !has_tail {
+            literal(label) + cr() + nest(2, body)
+        } else if url_str.is_empty() && reference.target.title.is_empty() {
             literal(label)
         } else {
-            literal(label) + literal(" ") + url
+            literal(label) + literal(" ") + nest(2, body)
         };
-        // The title and attributes can go to the next line.
-        let mut rest = empty();
-        if !reference.target.title.is_empty() {
-            rest += nest(
-                2,
-                space() + literal(format!("\"{}\"", reference.target.title)),
-            );
-        }
         if !reference.attr.is_empty() {
-            rest += space() + crate::inlines::attr_doc(&reference.attr);
-        }
-        if full {
-            line += nest(2, rest);
-        } else {
-            line += rest;
+            line += space() + crate::inlines::attr_doc(&reference.attr);
         }
         line
     }
@@ -887,7 +875,7 @@ pub(crate) fn table_size_error() -> Error {
 
 /// Writes a URL for a link destination.
 pub(crate) fn url_text(url: &str) -> Text {
-    if url.contains(' ') {
+    if url.contains(crate::inlines::is_haskell_space) {
         format!("<{url}>").into()
     } else {
         Text::new(url)
