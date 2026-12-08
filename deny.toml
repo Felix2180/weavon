@@ -3,7 +3,12 @@ all-features = true
 
 [advisories]
 yanked = "deny"
-ignore = []
+ignore = [
+    # ttf-parser is unmaintained. It is a dev-dependency of weavon-font only:
+    # the CFF subset tests use it as an independent parser. It is not in a
+    # shipped binary, and the advisory has no safe upgrade.
+    { id = "RUSTSEC-2026-0192", reason = "dev-dependency of weavon-font tests only; no safe upgrade" },
+]
 
 [licenses]
 allow = [
