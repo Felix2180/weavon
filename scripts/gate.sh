@@ -28,6 +28,8 @@ step() {
 
 step "format"
 cargo fmt --all -- --check
+step "repository hygiene"
+python3 -B tools/check_repo_hygiene.py
 step "lints"
 cargo clippy --workspace --all-targets --quiet -- -D warnings
 step "documentation"

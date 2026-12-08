@@ -1,0 +1,533 @@
+#!/usr/bin/env python3
+"""Repository hygiene checks for outdated versions, old names, local paths, docs, notices, issues, and crate READMEs."""
+
+from __future__ import annotations
+
+import argparse
+import re
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+import check_notices  # noqa: E402
+import issues_tidy  # noqa: E402
+
+BINARY_SUFFIXES = {
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".webp",
+    ".ico",
+    ".woff",
+    ".woff2",
+    ".ttf",
+    ".otf",
+    ".ttc",
+    ".pdf",
+    ".docx",
+    ".odt",
+    ".pptx",
+    ".xlsx",
+    ".epub",
+    ".zip",
+    ".gz",
+    ".zlib",
+    ".bin",
+    ".wasm",
+    ".icc",
+    ".sqlite",
+}
+
+# Permitted Pandoc 3.13 locations, kept as small as possible and justified from code:
+# 1. Real `pandoc-3.13` compatibility alias definitions, completions, help text, and type declarations.
+PANDOC_313_ALIAS_FILES = {
+    "crates/weavon-core/src/compat.rs",
+    "crates/weavon-cli/src/native.rs",
+    "crates/weavon-cli/src/subcommands/completions.rs",
+    "crates/weavon-cli/cold_texts.txt",
+    "crates/weavon-c/include/weavon.h",
+    "crates/weavon-data/data/cold/cli_info_native_options_help.txt",
+    "crates/weavon-wasm/js/weavon.d.ts",
+    "bindings/node/core.d.ts",
+    "bindings/node/index.d.ts",
+    "bindings/node/native/src/engine.rs",
+    "bindings/node/README.md",
+    "bindings/python/weavon/__init__.py",
+    "bindings/python/native/src/engine.rs",
+}
+
+# 2. Historical frozen benchmark files from v0.1.0 and v0.2.0.
+HISTORICAL_BENCH_RE = re.compile(r"^benchmarks/results/(?:main|oracle|0\.[12]\.\d+-[^/]+)\.json$")
+
+# 3. Lines explicitly documenting `--compat=pandoc-3.13` as a compatibility alias.
+PANDOC_313_ALIAS_LINE_RE = re.compile(
+    r"(?:alias.*pandoc-3\.13|pandoc-3\.13.*alias|--compat=pandoc-3\.13`?\s+(?:stays|is an alias))",
+    re.IGNORECASE,
+)
+
+# 4. Checker and its own unit tests.
+SELF_CHECK_FILES = {
+    "tools/check_repo_hygiene.py",
+    "tools/test_check_repo_hygiene.py",
+}
+
+OLD_NAME_CHECKER_FILES = SELF_CHECK_FILES | {
+    "tools/measure/test_site_seo.py",
+    "tools/measure/tests/test_licence_scan.py",
+}
+
+PANDOC_313_RE = re.compile(r"\b3\.13\b")
+OLD_NAME_RE = re.compile(r"randoc|\bvertir\b", re.IGNORECASE)
+LOCAL_PATH_RE = re.compile(r"env/env\.sh|env/research|/Volumes/|/Users/(?!NAME/)")
+
+CHANGELOG_HISTORY_HEADING_RE = re.compile(r"^##\s+\[?v?0\.[12]\.\d+")
+BENCHMARKS_HISTORY_HEADING_RE = re.compile(
+    r"^##\s+(?:Weavon v0\.[12]\.\d+|Size and speed of v0\.[12]\.\d+|First 0\.[12]\.\d+ measurement|Release 0\.[12]\.\d+)"
+)
+PYTHON_VERSION_RE = re.compile(r"Python\s*::\s*3\.13")
+
+REPO_TOP_DIRS = {
+    "crates",
+    "docs",
+    "tools",
+    "scripts",
+    "spec",
+    "conformance",
+    "bindings",
+    "plugins",
+    "packaging",
+    "benchmarks",
+    "site",
+    "third_party",
+    ".github",
+    ".claude",
+}
+
+KNOWN_ROOT_FILES = {
+    "AGENTS.md",
+    "CHANGELOG.md",
+    "Cargo.lock",
+    "Cargo.toml",
+    "LICENSE-APACHE",
+    "LICENSE-MIT",
+    "PROGRESS.md",
+    "README.md",
+    "SECURITY.md",
+    "THIRD_PARTY_NOTICES.md",
+}
+
+ALLOWED_UPPER_SEGMENTS = {
+    "ADR",
+    "AGENTS",
+    "ARCHITECTURE",
+    "BENCHMARKS",
+    "CHANGELOG",
+    "CITATIONS",
+    "COMMANDS",
+    "CONTRIBUTING",
+    "CORPUS",
+    "DATA_FILES_LICENCES",
+    "INTEGRATIONS",
+    "ISSUES",
+    "LICENSE",
+    "LICENSE-APACHE",
+    "LICENSE-MIT",
+    "MODULES",
+    "NATIVE_FEATURES",
+    "NOTICE",
+    "PANDOC_TESTSUITE",
+    "PRIOR_ART",
+    "PROGRESS",
+    "README",
+    "SECURITY",
+    "SERVER",
+    "THIRD_PARTY_NOTICES",
+    "VISION",
+}
+
+PLACEHOLDER_SEGMENTS = {
+    "NAME",
+    "CRATE",
+    "FILE",
+    "DIR",
+    "TAG",
+    "VERSION",
+    "TARGET",
+    "OUT",
+    "OLD",
+    "NEW",
+    "DATADIR",
+    "PATH",
+    "ID",
+}
+
+BACKTICK_RE = re.compile(r"`([^`\n]+)`")
+MD_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+[\"'][^\"']*[\"'])?\)")
+HTML_LINK_RE = re.compile(r"""(?:href|src|srcset)=["']([^"']+)["']""", re.IGNORECASE)
+
+
+def list_tracked_files(root: Path) -> list[str]:
+    """Return tracked file paths (POSIX relative to root), falling back to walking root."""
+    if (root / ".git").exists():
+        proc = subprocess.run(
+            ["git", "ls-files", "-z"],
+            cwd=root,
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout:
+            return sorted(
+                p.decode("utf-8", errors="surrogateescape")
+                for p in proc.stdout.split(b"\0")
+                if p
+            )
+    files: list[str] = []
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(root)
+        if any(part in {".git", "target", "__pycache__"} or part.startswith("._") for part in rel.parts):
+            continue
+        files.append(rel.as_posix())
+    return files
+
+
+def read_text_lines(path: Path) -> list[str] | None:
+    if not path.is_file() or path.suffix.lower() in BINARY_SUFFIXES or path.name.startswith("._"):
+        return None
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    if b"\0" in raw[:4096]:
+        return None
+    return raw.decode("utf-8", errors="replace").splitlines()
+
+
+def check_pandoc_version(root: Path) -> list[str]:
+    """Check 1: no `3.13` as the current target in tracked files and `//!` comments."""
+    findings: list[str] = []
+    for rel in list_tracked_files(root):
+        if rel in SELF_CHECK_FILES or rel in PANDOC_313_ALIAS_FILES:
+            continue
+        if HISTORICAL_BENCH_RE.match(rel):
+            continue
+        lines = read_text_lines(root / rel)
+        if lines is None:
+            continue
+
+        is_rs = rel.endswith(".rs")
+        in_changelog_history = False
+        in_issues_closed = False
+        in_benchmarks_history = False
+
+        for idx, line in enumerate(lines):
+            lineno = idx + 1
+            if rel == "CHANGELOG.md" and CHANGELOG_HISTORY_HEADING_RE.match(line):
+                in_changelog_history = True
+            if rel == "docs/ISSUES.md" and line.startswith("## "):
+                in_issues_closed = line.strip() == issues_tidy.CLOSED
+            if rel == "docs/BENCHMARKS.md" and line.startswith("## "):
+                in_benchmarks_history = bool(BENCHMARKS_HISTORY_HEADING_RE.match(line))
+
+            if in_changelog_history or in_issues_closed or in_benchmarks_history:
+                continue
+
+            if is_rs:
+                stripped = line.lstrip()
+                if not stripped.startswith("//!"):
+                    continue
+
+            if not PANDOC_313_RE.search(line):
+                continue
+
+            if PYTHON_VERSION_RE.search(line):
+                continue
+
+            # Permit explicit documentation of `--compat=pandoc-3.13` as an alias of 3.14.
+            window = "\n".join(lines[max(0, idx - 1) : min(len(lines), idx + 2)])
+            if "pandoc-3.13" in line and "alias" in window.lower():
+                continue
+            if PANDOC_313_ALIAS_LINE_RE.search(line):
+                continue
+
+            excerpt = line.strip()
+            if len(excerpt) > 100:
+                excerpt = excerpt[:97] + "..."
+            findings.append(f"{rel}:{lineno}: stale Pandoc 3.13 reference: {excerpt}")
+    return findings
+
+
+def check_old_name(root: Path) -> list[str]:
+    """Check 2: no `randoc` or `vertir` outside marked history."""
+    findings: list[str] = []
+    for rel in list_tracked_files(root):
+        if rel in OLD_NAME_CHECKER_FILES:
+            continue
+        lines = read_text_lines(root / rel)
+        if lines is None:
+            continue
+        in_changelog_history = False
+        for lineno, line in enumerate(lines, 1):
+            if rel == "CHANGELOG.md" and CHANGELOG_HISTORY_HEADING_RE.match(line):
+                in_changelog_history = True
+            if in_changelog_history:
+                continue
+            match = OLD_NAME_RE.search(line)
+            if match:
+                findings.append(f"{rel}:{lineno}: old project name '{match.group(0)}'")
+    return findings
+
+
+def check_local_paths(root: Path) -> list[str]:
+    """Check 3: no `env/env.sh`, `env/research`, `/Volumes/`, `/Users/` paths in tracked files."""
+    findings: list[str] = []
+    for rel in list_tracked_files(root):
+        if rel in SELF_CHECK_FILES:
+            continue
+        lines = read_text_lines(root / rel)
+        if lines is None:
+            continue
+        for lineno, line in enumerate(lines, 1):
+            match = LOCAL_PATH_RE.search(line)
+            if match:
+                findings.append(f"{rel}:{lineno}: local machine path '{match.group(0)}'")
+    return findings
+
+
+def _is_placeholder_segment(seg: str) -> bool:
+    stem = seg.split(".", 1)[0]
+    if seg in PLACEHOLDER_SEGMENTS or stem in PLACEHOLDER_SEGMENTS:
+        return True
+    if seg.isupper() and len(seg) >= 2 and seg not in ALLOWED_UPPER_SEGMENTS and stem not in ALLOWED_UPPER_SEGMENTS:
+        return True
+    return False
+
+
+def _looks_like_repo_path(tok: str, *, in_crate_rs: bool) -> bool:
+    if not tok or any(
+        ch in tok
+        for ch in (" ", "\t", "*", "?", "{", "}", "<", ">", "$", ":", "|", '"', "'", "(", ")", "[", "]", "=", ",", ";", "\\")
+    ):
+        return False
+    if tok.startswith(("http://", "https://", "/", "./", "../", "~")):
+        return False
+    if "/" not in tok:
+        if tok in KNOWN_ROOT_FILES:
+            return True
+        if in_crate_rs and tok.endswith(".rs"):
+            return True
+        return False
+    parts = [p for p in tok.strip("/").split("/") if p]
+    if not parts or any(_is_placeholder_segment(p) for p in parts):
+        return False
+    if parts[0] in REPO_TOP_DIRS:
+        return True
+    if in_crate_rs and parts[0] in {"tests", "tools"}:
+        return True
+    if in_crate_rs and parts[0] == "src" and tok.endswith(".rs"):
+        return True
+    return False
+
+
+def check_doc_paths(root: Path) -> list[str]:
+    """Check 4: each backticked repository path in README.md, docs/, crate *.md, and //! comments exists."""
+    findings: list[str] = []
+    candidates: list[Path] = []
+    readme = root / "README.md"
+    if readme.is_file():
+        candidates.append(readme)
+    docs_dir = root / "docs"
+    if docs_dir.is_dir():
+        candidates.extend(sorted(docs_dir.rglob("*.md")))
+    crates_dir = root / "crates"
+    if crates_dir.is_dir():
+        candidates.extend(sorted(crates_dir.glob("*/*.md")))
+        for rs_path in sorted(crates_dir.rglob("*.rs")):
+            rel_parts = rs_path.relative_to(crates_dir).parts
+            if any(part in {"fuzz", "target"} for part in rel_parts):
+                continue
+            candidates.append(rs_path)
+
+    for path in candidates:
+        lines = read_text_lines(path)
+        if lines is None:
+            continue
+        rel = path.relative_to(root)
+        rel_str = rel.as_posix()
+        is_rs = path.suffix == ".rs"
+        crate_dir = root / rel.parts[0] / rel.parts[1] if len(rel.parts) >= 2 and rel.parts[0] == "crates" else None
+        in_fence = False
+
+        for lineno, line in enumerate(lines, 1):
+            if is_rs:
+                if not line.lstrip().startswith("//!"):
+                    continue
+            else:
+                if line.lstrip().startswith("```"):
+                    in_fence = not in_fence
+                    continue
+                if in_fence:
+                    continue
+            # Allow documented removal notes that explicitly name `PROGRESS.md` as removed.
+            if "`PROGRESS.md`" in line and ("removed" in line.lower() or "replaces" in line.lower()):
+                continue
+
+            for match in BACKTICK_RE.finditer(line):
+                tok = match.group(1).strip()
+                if not _looks_like_repo_path(tok, in_crate_rs=is_rs):
+                    continue
+                if (root / tok).exists():
+                    continue
+                if crate_dir is not None and ((crate_dir / tok).exists() or (path.parent / tok).exists()):
+                    continue
+                if rel.parts[0] == "docs" and (path.parent / tok).exists():
+                    continue
+                findings.append(f"{rel_str}:{lineno}: referenced repository path '{tok}' does not exist")
+    return findings
+
+
+def check_notices_wrapper(root: Path) -> list[str]:
+    """Check 5: THIRD_PARTY_NOTICES.md, third_party/licences/, Cargo.lock, and crate NOTICE.md."""
+    _, errors = check_notices.check_notices(root, run_cargo=False)
+    return errors
+
+
+def check_issues_table(root: Path) -> list[str]:
+    """Check 6: no row with 'Closed by' in an open table of docs/ISSUES.md."""
+    issues_path = root / "docs/ISSUES.md"
+    if not issues_path.is_file():
+        return []
+    text = issues_path.read_text(encoding="utf-8")
+    return issues_tidy.find_closed_in_open_tables(text, label="docs/ISSUES.md")
+
+
+def _resolve_crate_readme(root: Path, crate_dir: Path, workspace_readme: str | None) -> Path | None:
+    manifest = crate_dir / "Cargo.toml"
+    data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+    pkg = data.get("package", {})
+    readme = pkg.get("readme")
+    if readme is False:
+        return None
+    if isinstance(readme, dict) and readme.get("workspace") is True:
+        if not workspace_readme:
+            return None
+        return (root / workspace_readme).resolve()
+    if isinstance(readme, str):
+        return (crate_dir / readme).resolve()
+    default_readme = crate_dir / "README.md"
+    return default_readme.resolve() if default_readme.is_file() else None
+
+
+def check_crate_readme_links(root: Path) -> list[str]:
+    """Check 7: each relative link in a README shipped by a published crate resolves from the crate folder."""
+    findings: list[str] = []
+    root_manifest = root / "Cargo.toml"
+    workspace_readme: str | None = None
+    if root_manifest.is_file():
+        ws_pkg = tomllib.loads(root_manifest.read_text(encoding="utf-8")).get("workspace", {}).get("package", {})
+        if isinstance(ws_pkg.get("readme"), str):
+            workspace_readme = ws_pkg["readme"]
+
+    crates_dir = root / "crates"
+    if not crates_dir.is_dir():
+        return findings
+
+    for crate_dir in sorted(crates_dir.iterdir()):
+        if not crate_dir.is_dir() or not check_notices.is_publishable(crate_dir):
+            continue
+        readme_path = _resolve_crate_readme(root, crate_dir, workspace_readme)
+        if readme_path is None:
+            continue
+        crate_rel = crate_dir.relative_to(root).as_posix()
+        if not readme_path.is_file():
+            findings.append(
+                f"{crate_rel}/Cargo.toml:1: configured readme '{readme_path}' does not exist"
+            )
+            continue
+
+        try:
+            readme_label = readme_path.relative_to(root.resolve()).as_posix()
+        except ValueError:
+            readme_label = str(readme_path)
+
+        lines = readme_path.read_text(encoding="utf-8").splitlines()
+        in_fence = False
+        for lineno, line in enumerate(lines, 1):
+            if line.lstrip().startswith("```"):
+                in_fence = not in_fence
+                continue
+            if in_fence:
+                continue
+
+            targets: list[str] = []
+            for match in MD_LINK_RE.finditer(line):
+                targets.append(match.group(1))
+            for match in HTML_LINK_RE.finditer(line):
+                targets.append(match.group(1))
+
+            for raw_target in targets:
+                target = raw_target.strip().strip("<>")
+                if not target or target.startswith(("#", "http://", "https://", "mailto:", "data:")):
+                    continue
+                clean = target.split("#", 1)[0].split("?", 1)[0]
+                if not clean:
+                    continue
+                resolved = (crate_dir / clean).resolve()
+                if not resolved.exists():
+                    findings.append(
+                        f"{readme_label}:{lineno}: relative link '{raw_target}' shipped by "
+                        f"`{crate_dir.name}` does not resolve from {crate_rel}/"
+                    )
+    return findings
+
+
+CHECKS = {
+    "pandoc-version": check_pandoc_version,
+    "old-name": check_old_name,
+    "local-paths": check_local_paths,
+    "doc-paths": check_doc_paths,
+    "notices": check_notices_wrapper,
+    "issues-table": check_issues_table,
+    "crate-readme-links": check_crate_readme_links,
+}
+
+
+def run_checks(root: Path, only: list[str] | None = None) -> dict[str, list[str]]:
+    selected = only if only else list(CHECKS)
+    return {name: CHECKS[name](root) for name in selected}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=ROOT, help="Repository root directory")
+    parser.add_argument(
+        "--only",
+        action="append",
+        choices=list(CHECKS),
+        help="Run only the named check (repeatable)",
+    )
+    args = parser.parse_args(argv)
+
+    results = run_checks(args.root.resolve(), only=args.only)
+    total = 0
+    for name, findings in results.items():
+        for item in findings:
+            print(f"[{name}] {item}", file=sys.stderr)
+            total += 1
+    if total:
+        print(f"repo-hygiene: {total} finding(s) across {sum(1 for f in results.values() if f)} check(s)", file=sys.stderr)
+        return 1
+    print(f"repo-hygiene: ok ({len(results)} checks passed)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

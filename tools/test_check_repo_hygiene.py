@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""Planted-fault unit tests for tools/check_repo_hygiene.py."""
+
+from __future__ import annotations
+
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import check_repo_hygiene as hygiene  # noqa: E402
+
+
+def make_clean_repo(base: Path) -> Path:
+    """Create a minimal synthetic repository where all 7 hygiene checks pass."""
+    (base / "docs").mkdir(parents=True)
+    (base / "crates/weavon-demo/src").mkdir(parents=True)
+    (base / "third_party/licences").mkdir(parents=True)
+
+    (base / "Cargo.toml").write_text(
+        '[workspace]\nmembers = ["crates/weavon-demo"]\n\n'
+        '[workspace.package]\nversion = "0.3.0"\n',
+        encoding="utf-8",
+    )
+    (base / "Cargo.lock").write_text(
+        'version = 4\n\n[[package]]\nname = "dep-ok"\nversion = "1.0.0"\n',
+        encoding="utf-8",
+    )
+    (base / "README.md").write_text(
+        "# Weavon\n\nTargets Pandoc 3.14. See `docs/GUIDE.md`.\n",
+        encoding="utf-8",
+    )
+    (base / "CHANGELOG.md").write_text(
+        "# Changelog\n\n"
+        "## [0.3.0] - 2026-12-07\n\n"
+        "- Targets Pandoc 3.14 (`--compat=pandoc-3.13` stays as an alias).\n\n"
+        "## [0.1.0] - 2026-11-30\n\n"
+        "- Compatible with Pandoc 3.13. Project renamed from Randoc.\n",
+        encoding="utf-8",
+    )
+    (base / "docs/GUIDE.md").write_text(
+        "# Guide\n\nSee `crates/weavon-demo/src/lib.rs`.\n",
+        encoding="utf-8",
+    )
+    (base / "docs/ISSUES.md").write_text(
+        "# Issues\n\n"
+        "## Open divergences\n\n"
+        "| ID | Area | Difference | State |\n"
+        "| --- | --- | --- | --- |\n"
+        "| I-DEMO-01 | Demo | Open item | Open. |\n\n"
+        "## Closed rows\n\n"
+        "| ID | Area | Difference | State |\n"
+        "| --- | --- | --- | --- |\n"
+        "| I-DEMO-02 | Demo | Fixed item | Closed by PR 1. |\n",
+        encoding="utf-8",
+    )
+    (base / "third_party/licences/dep-ok.txt").write_text("MIT License\n", encoding="utf-8")
+    (base / "THIRD_PARTY_NOTICES.md").write_text(
+        "# Third-party notices\n\n"
+        "| Material | Source | Licence | Where | Licence text |\n"
+        "| --- | --- | --- | --- | --- |\n"
+        "| Helper (dependency) | `dep-ok` 1.0.0 | MIT | `crates/weavon-demo` | [`dep-ok`](third_party/licences/dep-ok.txt) |\n",
+        encoding="utf-8",
+    )
+    (base / "crates/weavon-demo/Cargo.toml").write_text(
+        '[package]\nname = "weavon-demo"\nversion = "0.3.0"\nreadme = "README.md"\n',
+        encoding="utf-8",
+    )
+    (base / "crates/weavon-demo/README.md").write_text(
+        "# weavon-demo\n\nSee [repo](https://github.com/weavon/weavon) and [src](src/lib.rs).\n",
+        encoding="utf-8",
+    )
+    (base / "crates/weavon-demo/src/lib.rs").write_text(
+        "//! Demo crate targeting Pandoc 3.14.\npub fn ok() {}\n",
+        encoding="utf-8",
+    )
+    return base
+
+
+class RepoHygieneTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="weavon-hygiene-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def test_clean_repo_passes_all_checks(self) -> None:
+        root = make_clean_repo(self.tmp)
+        (root / "pyproject.toml").write_text(
+            'classifiers = ["Programming Language :: Python :: 3.13"]\n',
+            encoding="utf-8",
+        )
+        results = hygiene.run_checks(root)
+        for name, findings in results.items():
+            self.assertEqual(findings, [], f"{name}: {findings}")
+
+    def test_planted_pandoc_3_13_in_doc_and_crate_comment_fails(self) -> None:
+        root = make_clean_repo(self.tmp)
+        (root / "docs/GUIDE.md").write_text("# Guide\n\nTargets Pandoc 3.13.\n", encoding="utf-8")
+        (root / "crates/weavon-demo/src/lib.rs").write_text(
+            "//! Demo crate for Pandoc 3.13.\npub fn ok() {}\n",
+            encoding="utf-8",
+        )
+        findings = hygiene.check_pandoc_version(root)
+        self.assertTrue(any("docs/GUIDE.md:3:" in f for f in findings), findings)
+        self.assertTrue(any("crates/weavon-demo/src/lib.rs:1:" in f for f in findings), findings)
+
+    def test_planted_old_name_fails_outside_history(self) -> None:
+        root = make_clean_repo(self.tmp)
+        (root / "docs/GUIDE.md").write_text(
+            "# Guide\n\nRun randoc or vertir on inputs.\n",
+            encoding="utf-8",
+        )
+        findings = hygiene.check_old_name(root)
+        self.assertTrue(any("docs/GUIDE.md:3:" in f for f in findings), findings)
+
+    def test_planted_local_path_fails(self) -> None:
+        root = make_clean_repo(self.tmp)
+        (root / "docs/GUIDE.md").write_text(
+            "# Guide\n\nSource env/env.sh or inspect /Volumes/Disk/x and /Users/alice/y.\n",
+            encoding="utf-8",
+        )
+        findings = hygiene.check_local_paths(root)
+        self.assertTrue(any("docs/GUIDE.md:3:" in f for f in findings), findings)
+
+    def test_planted_missing_doc_path_fails(self) -> None:
+        root = make_clean_repo(self.tmp)
+        (root / "docs/GUIDE.md").write_text(
+            "# Guide\n\nSee `crates/weavon-demo/src/missing.rs`.\n",
+            encoding="utf-8",
+        )
+        (root / "crates/weavon-demo/src/lib.rs").write_text(
+            "//! Delegates to `gone.rs`.\npub fn ok() {}\n",
+            encoding="utf-8",
+        )
+        findings = hygiene.check_doc_paths(root)
+        self.assertTrue(any("docs/GUIDE.md:3:" in f and "missing.rs" in f for f in findings), findings)
+        self.assertTrue(any("crates/weavon-demo/src/lib.rs:1:" in f and "gone.rs" in f for f in findings), findings)
+
+    def test_planted_stale_notice_fails(self) -> None:
+        root = make_clean_repo(self.tmp)
+        (root / "third_party/licences/stale.txt").write_text("MIT\n", encoding="utf-8")
+        findings = hygiene.check_notices_wrapper(root)
+        self.assertTrue(any("third_party/licences/stale.txt:1:" in f for f in findings), findings)
+
+    def test_planted_closed_by_in_open_issues_table_fails(self) -> None:
+        root = make_clean_repo(self.tmp)
+        (root / "docs/ISSUES.md").write_text(
+            "# Issues\n\n"
+            "## Open divergences\n\n"
+            "| ID | Area | Difference | State |\n"
+            "| --- | --- | --- | --- |\n"
+            "| I-DEMO-01 | Demo | Stale item | Open. Closed by PR 9. |\n\n"
+            "## Closed rows\n\n"
+            "| ID | Area | Difference | State |\n"
+            "| --- | --- | --- | --- |\n"
+            "| I-DEMO-02 | Demo | Fixed item | Closed by PR 1. |\n",
+            encoding="utf-8",
+        )
+        findings = hygiene.check_issues_table(root)
+        self.assertTrue(any("docs/ISSUES.md:7:" in f and "I-DEMO-01" in f for f in findings), findings)
+
+    def test_planted_broken_crate_readme_relative_link_fails(self) -> None:
+        root = make_clean_repo(self.tmp)
+        (root / "crates/weavon-demo/README.md").write_text(
+            "# weavon-demo\n\nSee [guide](docs/GUIDE.md) and [missing](PROGRESS.md).\n",
+            encoding="utf-8",
+        )
+        findings = hygiene.check_crate_readme_links(root)
+        self.assertTrue(
+            any("crates/weavon-demo/README.md:3:" in f and "docs/GUIDE.md" in f for f in findings),
+            findings,
+        )
+        self.assertTrue(
+            any("crates/weavon-demo/README.md:3:" in f and "PROGRESS.md" in f for f in findings),
+            findings,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
