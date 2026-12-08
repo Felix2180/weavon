@@ -352,10 +352,23 @@ fn run_scoped_op(
         return Ok(MultiValue::new());
     }
     if matches!(op, ScopedOp::Vfs) {
+        crate::runtime::charge_host_work(lua, 1_000)
+            .map_err(|error| mlua::Error::runtime(error.text()))?;
         let mut context = context
             .try_borrow_mut()
             .map_err(|_| mlua::Error::runtime(SANDBOX_BUSY))?;
         return crate::vfs::call(lua, &mut context, arguments);
+    }
+    if matches!(
+        op,
+        ScopedOp::Read
+            | ScopedOp::Write
+            | ScopedOp::Citeproc
+            | ScopedOp::CompileTemplate
+            | ScopedOp::Host
+    ) {
+        crate::runtime::charge_host_work(lua, 1_000)
+            .map_err(|error| mlua::Error::runtime(error.text()))?;
     }
     let arguments = arguments.as_slice();
     let cx = Cx { lua, max_depth };
@@ -389,7 +402,15 @@ fn run_scoped_op(
                 name: "citeproc",
                 arguments,
             };
-            let mut doc = call.pandoc(0, "doc")?;
+            let sdoc = call.spandoc(0, "doc")?;
+            let stats = sdoc.stats();
+            crate::runtime::charge_host_work(
+                lua,
+                10_000u64
+                    .saturating_add((stats.expanded_nodes as u64).saturating_mul(128))
+                    .saturating_add((stats.expanded_bytes as u64).saturating_mul(4)),
+            )?;
+            let mut doc = sdoc.to_ast();
             let process = environment
                 .citeproc
                 .ok_or_else(|| PeekError::throw("pandoc.utils.citeproc is not available".into()))?;

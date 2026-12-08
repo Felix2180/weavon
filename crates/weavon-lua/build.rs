@@ -249,10 +249,14 @@ fn generate_instrumented_c(lua_dir: &Path, lpeg_dir: &Path, out: &Path) -> std::
         "#ifndef WEAVON_POLL_H\n",
         "#define WEAVON_POLL_H\n",
         "#include \"lua.h\"\n",
+        "#include <stddef.h>\n",
         "extern void weavon_poll_interrupt(lua_State *L);\n",
         "extern void weavon_charge_work(lua_State *L, unsigned int steps);\n",
         "extern int weavon_is_stopped(lua_State *L);\n",
         "extern void weavon_throw_stopped(lua_State *L);\n",
+        "extern void *weavon_lpeg_growcap(lua_State *L, void *capture, size_t old_copy_bytes, size_t new_bytes, int caplist_idx);\n",
+        "extern void *weavon_lpeg_caplist(lua_State *L, int caplist_idx);\n",
+        "extern void weavon_lpeg_caplist_free(lua_State *L, int caplist_idx);\n",
         "#if defined(_MSC_VER)\n",
         "#define WEAVON_TLS __declspec(thread)\n",
         "#elif defined(__GNUC__) || defined(__clang__)\n",
@@ -424,6 +428,10 @@ fn generate_instrumented_c(lua_dir: &Path, lpeg_dir: &Path, out: &Path) -> std::
             "#include \"lauxlib.h\"\n#include \"weavon_poll.h\"\n",
         ),
         (
+            "    newc = (Capture *)lua_newuserdata(L, newsize * sizeof(Capture));\n    memcpy(newc, capture, captop * sizeof(Capture));\n    *capsize = newsize;\n    lua_replace(L, caplistidx(ptop));\n    return newc;\n",
+            "    newc = (Capture *)weavon_lpeg_growcap(L, capture, (size_t)captop * sizeof(Capture), (size_t)newsize * sizeof(Capture), caplistidx(ptop));\n    *capsize = newsize;\n    return newc;\n",
+        ),
+        (
             "  lua_pushlightuserdata(L, stackbase);\n  for (;;) {\n",
             "  lua_pushlightuserdata(L, stackbase);\n  for (;;) {\n    WEAVON_POLL(L);\n",
         ),
@@ -446,6 +454,14 @@ fn generate_instrumented_c(lua_dir: &Path, lpeg_dir: &Path, out: &Path) -> std::
         (
             "  if (cs->reclevel++ > MAXRECLEVEL)\n    return luaL_error(L, \"subcapture nesting too deep\");\n",
             "  if (cs->reclevel++ > MAXRECLEVEL)\n    return luaL_error(L, \"subcapture nesting too deep\");\n  WEAVON_POLL(L);\n",
+        ),
+        (
+            "  Capture *capture = (Capture *)lua_touserdata(L, caplistidx(ptop));\n",
+            "  Capture *capture = (Capture *)weavon_lpeg_caplist(L, caplistidx(ptop));\n",
+        ),
+        (
+            "  if (n == 0) {  /* no capture values? */\n    lua_pushinteger(L, r - s + 1);  /* return only end position */\n    n = 1;\n  }\n  return n;\n",
+            "  if (n == 0) {  /* no capture values? */\n    lua_pushinteger(L, r - s + 1);  /* return only end position */\n    n = 1;\n  }\n  weavon_lpeg_caplist_free(L, caplistidx(ptop));\n  return n;\n",
         ),
     ] {
         lpcap = patch_once(&lpcap, "lpcap.c", needle, replacement)?;

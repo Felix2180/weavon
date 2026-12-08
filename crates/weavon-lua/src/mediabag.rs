@@ -1,17 +1,74 @@
 //! Access to the conversion's media bag.
 
+use std::collections::HashMap;
 use std::fmt::Write;
 use std::path::Path;
 
 use mlua::{Lua, Value};
 use weavon_archive::{fetch, media, mime};
-use weavon_ast::{Inline, Target, walk::walk_inlines_mut};
+use weavon_ast::{Inline, Target, Text, walk::walk_inlines_mut};
 use weavon_core::{Context, LogMessage, MediaItem, error::io_error};
 
 use crate::construct::Call;
 use crate::host::Host;
 use crate::peek::{Cx, Peek, PeekError, is_none, mismatch};
+use crate::tree::{AstAlloc, alloc_peek, check_can_alloc_peek};
 use crate::{push, walk::check_document};
+
+/// Tracks live bytes inserted into `context.media` by this Lua state so
+/// mediabag growth counts against `RuntimeLimits::max_memory`.
+#[derive(Default)]
+struct MediaAllocs(HashMap<Text, AstAlloc>);
+
+fn media_item_bytes(path: &str, mime: &str, contents_len: usize) -> usize {
+    path.len()
+        .saturating_add(mime.len())
+        .saturating_add(contents_len)
+        .saturating_add(64)
+}
+
+fn ensure_media_allocs(lua: &Lua) {
+    if lua.app_data_ref::<MediaAllocs>().is_none() {
+        lua.set_app_data(MediaAllocs::default());
+    }
+}
+
+fn account_media_insert(cx: &Cx, path: &Text, new_bytes: usize) -> Peek<Option<AstAlloc>> {
+    ensure_media_allocs(cx.lua);
+    let old_bytes = cx
+        .lua
+        .app_data_ref::<MediaAllocs>()
+        .and_then(|allocs| allocs.0.get(path).map(AstAlloc::bytes))
+        .unwrap_or(0);
+    if new_bytes > old_bytes {
+        check_can_alloc_peek(cx, new_bytes - old_bytes)?;
+    }
+    if let Some(mut allocs) = cx.lua.app_data_mut::<MediaAllocs>() {
+        allocs.0.remove(path);
+    }
+    alloc_peek(cx, new_bytes)
+}
+
+fn record_media_alloc(lua: &Lua, path: Text, alloc: Option<AstAlloc>) {
+    if let Some(alloc) = alloc {
+        ensure_media_allocs(lua);
+        if let Some(mut allocs) = lua.app_data_mut::<MediaAllocs>() {
+            allocs.0.insert(path, alloc);
+        }
+    }
+}
+
+fn release_media_alloc(lua: &Lua, path: &str) {
+    if let Some(mut allocs) = lua.app_data_mut::<MediaAllocs>() {
+        allocs.0.remove(path);
+    }
+}
+
+fn clear_media_allocs(lua: &Lua) {
+    if let Some(mut allocs) = lua.app_data_mut::<MediaAllocs>() {
+        allocs.0.clear();
+    }
+}
 
 pub(crate) fn bytes(cx: &Cx, value: &Value) -> Peek<mlua::LuaString> {
     cx.lua
@@ -36,10 +93,13 @@ pub(crate) fn call(host: &Host, call: &Call) -> Peek<Vec<Value>> {
                     .unwrap_or("application/octet-stream")
                     .into()
             });
-            let contents = call
-                .required(2, "contents", |v| bytes(cx, v))?
-                .as_bytes()
-                .to_vec();
+            let raw = call.required(2, "contents", |v| bytes(cx, v))?;
+            let byte_len = raw.as_bytes().len();
+            let new_bytes = media_item_bytes(&path, &mime_type, byte_len);
+            crate::runtime::charge_host_work(lua, (byte_len as u64).min(100_000_000))?;
+            let alloc = account_media_insert(cx, &path, new_bytes)?;
+            let contents = raw.as_bytes().to_vec();
+            let key = path.clone();
             host.context(|context| {
                 context.media.insert(
                     path,
@@ -48,8 +108,10 @@ pub(crate) fn call(host: &Host, call: &Call) -> Peek<Vec<Value>> {
                         contents,
                     },
                 );
-                Ok(vec![])
-            })
+                Ok(())
+            })?;
+            record_media_alloc(lua, key, alloc);
+            Ok(vec![])
         }
         "lookup" => {
             let path = text(0, "filepath")?;
@@ -60,6 +122,17 @@ pub(crate) fn call(host: &Host, call: &Call) -> Peek<Vec<Value>> {
             }
         }
         "list" | "items" => {
+            if call.name == "items" {
+                let total_bytes: usize = host.context(|context| {
+                    Ok(context
+                        .media
+                        .iter()
+                        .map(|(_, item)| item.contents.len())
+                        .fold(0usize, usize::saturating_add))
+                })?;
+                check_can_alloc_peek(cx, total_bytes)?;
+                crate::runtime::charge_host_work(lua, (total_bytes as u64).min(100_000_000))?;
+            }
             let snapshot = host.context(|context| {
                 Ok(context
                     .media
@@ -93,19 +166,31 @@ pub(crate) fn call(host: &Host, call: &Call) -> Peek<Vec<Value>> {
         }
         "delete" => {
             let path = text(0, "filepath")?;
+            release_media_alloc(lua, &path);
             host.context(|context| {
                 context.media.remove(&path);
                 Ok(vec![])
             })
         }
-        "empty" => host.context(|context| {
-            context.media = Default::default();
-            Ok(vec![])
-        }),
+        "empty" => {
+            clear_media_allocs(lua);
+            host.context(|context| {
+                context.media = Default::default();
+                Ok(vec![])
+            })
+        }
         "make_data_uri" => {
             let mime = text(0, "mime_type")?;
             let data = call.required(1, "raw_data", |v| bytes(cx, v))?;
-            Ok(vec![push::text(lua, &data_uri(&mime, &data.as_bytes()))?])
+            let raw = data.as_bytes();
+            let est = if mime.starts_with("text/") {
+                raw.len().saturating_mul(3)
+            } else {
+                raw.len().saturating_mul(2)
+            };
+            check_can_alloc_peek(cx, est)?;
+            crate::runtime::charge_host_work(lua, (raw.len() as u64).min(100_000_000))?;
+            Ok(vec![push::text(lua, &data_uri(&mime, &raw))?])
         }
         "fetch" => {
             let source = text(0, "source")?;
@@ -115,10 +200,20 @@ pub(crate) fn call(host: &Host, call: &Call) -> Peek<Vec<Value>> {
         "fill" => {
             let mut doc = call.pandoc(0, "doc")?;
             check_document(cx, &doc)?;
+            let mut fill_error: Option<PeekError> = None;
             host.system(|context| {
-                walk_inlines_mut(&mut doc, |inline| fill_image(host, context, inline));
+                walk_inlines_mut(&mut doc, |inline| {
+                    if fill_error.is_none()
+                        && let Err(err) = fill_image(cx, host, context, inline)
+                    {
+                        fill_error = Some(err);
+                    }
+                });
                 Ok(())
             })?;
+            if let Some(err) = fill_error {
+                return Err(err);
+            }
             Ok(vec![push::pandoc(lua, &doc)?])
         }
         "write" => {
@@ -175,17 +270,20 @@ fn fetch_one(
 }
 
 #[inline(never)]
-fn fill_image(host: &Host, context: &mut Context, inline: &mut Inline) {
+fn fill_image(cx: &Cx, host: &Host, context: &mut Context, inline: &mut Inline) -> Peek<()> {
     let Inline::Image(b) = inline else {
-        return;
+        return Ok(());
     };
     let (attr, alt, Target { url: source, title }) = &mut **b;
     if context.media.get(source).is_some() {
-        return;
+        return Ok(());
     }
     match fetch_one(host, context, source) {
         Ok((contents, mime_type)) => {
             let key = fetch::media_key(source, &mime_type, &contents);
+            let new_bytes = media_item_bytes(&key, &mime_type, contents.len());
+            let alloc = account_media_insert(cx, &key, new_bytes)?;
+            let record_key = key.clone();
             context.media.insert(
                 key,
                 MediaItem {
@@ -193,6 +291,8 @@ fn fill_image(host: &Host, context: &mut Context, inline: &mut Inline) {
                     contents,
                 },
             );
+            record_media_alloc(cx.lua, record_key, alloc);
+            Ok(())
         }
         Err(_) => {
             let tf = weavon_core::shared::text_from;
@@ -210,6 +310,7 @@ fn fill_image(host: &Host, context: &mut Context, inline: &mut Inline) {
             );
             let attr = std::mem::take(attr);
             *inline = Inline::span(attr, std::mem::take(alt));
+            Ok(())
         }
     }
 }

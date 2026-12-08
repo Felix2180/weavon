@@ -24,6 +24,10 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Value> {
     match name {
         "blocks_to_inlines" => {
             let blocks = call.required(0, "blocks", |v| cx.list(v, |b| cx.block(b)))?;
+            crate::runtime::charge_host_work(
+                lua,
+                1_000u64.saturating_add((blocks.len() as u64).saturating_mul(64)),
+            )?;
             let separator = call.optional(1, "sep", |v| cx.list(v, |i| cx.inline(i)))?;
             let separator = separator.unwrap_or_else(|| vec![Inline::LineBreak]);
             Ok(push::inlines(lua, &blocks_to_inlines(&blocks, &separator))?)
@@ -35,6 +39,10 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Value> {
                 other => cx.integral(other).map(Some),
             })?;
             let blocks = call.required(2, "blocks", |v| cx.list(v, |b| cx.block(b)))?;
+            crate::runtime::charge_host_work(
+                lua,
+                1_000u64.saturating_add((blocks.len() as u64).saturating_mul(64)),
+            )?;
             let max_number_bytes = lua
                 .app_data_ref::<crate::runtime::RuntimeLimits>()
                 .and_then(|limits| limits.max_memory)
@@ -47,6 +55,7 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Value> {
         }
         "normalize_date" => {
             let date = call.text(0, "date")?;
+            crate::runtime::charge_host_work(lua, 64u64.saturating_add(date.len() as u64))?;
             match normalize_date(&date) {
                 Some(date) => Ok(push::text(lua, &date)?),
                 None => Ok(Value::Nil),
@@ -54,6 +63,10 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Value> {
         }
         "sha1" => {
             let input = call.required(0, "input", |v| bytes(cx, v))?;
+            crate::runtime::charge_host_work(
+                lua,
+                256u64.saturating_add((input.len() as u64).saturating_mul(4)),
+            )?;
             Ok(push::text(lua, &sha1_hex(&input))?)
         }
         "to_roman_numeral" => {
@@ -62,6 +75,10 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Value> {
         }
         "slide_level" => {
             let blocks = call.required(0, "blocks", |v| document_blocks(cx, v))?;
+            crate::runtime::charge_host_work(
+                lua,
+                1_000u64.saturating_add((blocks.len() as u64).saturating_mul(64)),
+            )?;
             Ok(Value::Integer(slide_level(&blocks)))
         }
         "unique_identifier" => {
@@ -102,6 +119,7 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Value> {
             let mut id = base.clone();
             let mut count = 0u64;
             while is_used(&id)? {
+                crate::runtime::charge_host_work(lua, 64)?;
                 count += 1;
                 id = format!("{}-{}", base, count);
             }

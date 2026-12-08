@@ -47,6 +47,7 @@ pub(crate) struct LuaTemplate {
     template: Template,
     live: LiveBytes,
     bytes: usize,
+    _alloc: Option<crate::tree::AstAlloc>,
 }
 
 impl Drop for LuaTemplate {
@@ -73,11 +74,13 @@ pub(crate) fn userdata(lua: &Lua, template: Template) -> mlua::Result<Value> {
             "compiled templates exceeded live size limit".into(),
         ));
     }
+    let alloc = crate::tree::alloc_lua(lua, bytes)?;
     live.used.set(total);
     Ok(Value::UserData(lua.create_userdata(LuaTemplate {
         template,
         live,
         bytes,
+        _alloc: alloc,
     })?))
 }
 
@@ -140,11 +143,26 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Value> {
         "apply" => {
             let template = call.required(0, "template", |v| extract_template(cx, v))?;
             let context = call.required(1, "context", |v| context(cx, v))?;
+            let mut out_cap = MAX_OUTPUT_BYTES;
+            let mut work_cap = MAX_RENDER_WORK_BYTES;
+            if let Some(mut rem) = crate::tree::remaining_memory(cx.lua) {
+                if rem < (1 << 20) {
+                    let _ = cx.lua.gc_collect();
+                    let _ = cx.lua.gc_collect();
+                    rem = crate::tree::remaining_memory(cx.lua).unwrap_or(out_cap);
+                }
+                out_cap = out_cap.min(rem);
+                work_cap = work_cap.min(rem.saturating_mul(2));
+            }
             let text = template
-                .render_limited(&context, MAX_RENDER_WORK_BYTES, MAX_OUTPUT_BYTES)
+                .render_limited(&context, work_cap, out_cap)
                 .ok_or_else(|| {
                     PeekError::string_error("template render exceeded size limit".into())
                 })?;
+            crate::runtime::charge_host_work(
+                cx.lua,
+                1_000u64.saturating_add((text.len() as u64).saturating_mul(8)),
+            )?;
             doc_userdata(cx.lua, weavon_layout::literal(text))
         }
         "meta_to_context" => {

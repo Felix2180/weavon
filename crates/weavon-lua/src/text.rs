@@ -19,28 +19,36 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Vec<Value>> {
     let text = |value: &str| -> Peek<Vec<Value>> { Ok(vec![push::text(lua, value)?]) };
     let input = |parameter: &str| call.text(0, parameter);
     match name {
-        "len" => Ok(vec![Value::Integer(input("s")?.chars().count() as i64)]),
-        "lower" => text(
-            &input("s")?
-                .chars()
-                .flat_map(char::to_lowercase)
-                .collect::<String>(),
-        ),
-        "upper" => text(
-            &input("s")?
-                .chars()
-                .flat_map(char::to_uppercase)
-                .collect::<String>(),
-        ),
-        "reverse" => text(&input("s")?.chars().rev().collect::<String>()),
+        "len" => {
+            let s = input("s")?;
+            crate::runtime::charge_host_work(lua, (s.len() as u64).max(1))?;
+            Ok(vec![Value::Integer(s.chars().count() as i64)])
+        }
+        "lower" => {
+            let s = input("s")?;
+            crate::runtime::charge_host_work(lua, (s.len() as u64).max(1))?;
+            text(&s.chars().flat_map(char::to_lowercase).collect::<String>())
+        }
+        "upper" => {
+            let s = input("s")?;
+            crate::runtime::charge_host_work(lua, (s.len() as u64).max(1))?;
+            text(&s.chars().flat_map(char::to_uppercase).collect::<String>())
+        }
+        "reverse" => {
+            let s = input("s")?;
+            crate::runtime::charge_host_work(lua, (s.len() as u64).max(1))?;
+            text(&s.chars().rev().collect::<String>())
+        }
         "sub" => {
             let s = input("s")?;
+            crate::runtime::charge_host_work(lua, (s.len() as u64).max(1))?;
             let start = call.integral(1, "i")?;
             let end = call.opt_integral(2, "j")?;
             text(&substring(&s, start, end.unwrap_or(-1)))
         }
         "subscript" | "superscript" => {
             let s = input("input")?;
+            crate::runtime::charge_host_work(lua, (s.len() as u64).max(1))?;
             let table = if name == "subscript" {
                 &SUBSCRIPTS
             } else {
@@ -54,6 +62,7 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Vec<Value>> {
         }
         "fromencoding" => {
             let bytes = call.required(0, "s", |v| string_bytes(cx, v))?;
+            crate::runtime::charge_host_work(lua, (bytes.len() as u64).max(1))?;
             let encoding = call.opt_text(1, "encoding")?;
             let decoded = match encoding {
                 None => decode_lenient(&bytes),
@@ -63,6 +72,7 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Vec<Value>> {
         }
         "toencoding" => {
             let s = input("s")?;
+            crate::runtime::charge_host_work(lua, (s.len() as u64).max(1))?;
             let encoding = call.opt_text(1, "enc")?;
             let bytes = match encoding {
                 None => s.into_string().into_bytes(),

@@ -94,7 +94,7 @@ impl Node {
 /// the type name in `__name`, as in Pandoc: Lua shows that name in its
 /// messages, for example `attempt to call a Inline value`.
 pub(crate) struct Object<K> {
-    pub(crate) node: Box<Node>,
+    pub(crate) node: Node,
     kind: PhantomData<K>,
 }
 
@@ -219,7 +219,7 @@ macro_rules! kinds {
 
 fn create_object<K: Kind>(lua: &Lua, node: Node) -> mlua::Result<Value> {
     lua.create_userdata(Object::<K> {
-        node: Box::new(node),
+        node,
         kind: PhantomData,
     })
     .map(Value::UserData)
@@ -345,7 +345,7 @@ pub(crate) fn attribute_list_pairs(value: &Value) -> Option<Vec<(Text, Text)>> {
         return None;
     };
     let object = userdata.borrow::<Object<AttributeListKind>>().ok()?;
-    match object.node.as_ref() {
+    match &object.node {
         Node::AttributeList(pairs) => Some(pairs.get().to_vec()),
         _ => None,
     }
@@ -360,7 +360,7 @@ pub(crate) fn set_attribute_list(value: &Value, pairs: SAttributeList) -> bool {
     let Ok(mut object) = userdata.borrow_mut::<Object<AttributeListKind>>() else {
         return false;
     };
-    *object.node = Node::AttributeList(pairs);
+    object.node = Node::AttributeList(pairs);
     true
 }
 

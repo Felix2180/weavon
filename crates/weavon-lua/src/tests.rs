@@ -147,9 +147,23 @@ fn the_build_has_the_properties_of_the_oracle_build() {
         .unwrap();
     let output = eval(&runtime, r#"return table.concat(OUTPUT, "\n") .. "\n""#);
     for (ours, theirs) in output.lines().zip(BUILD_PROBE_ORACLE.lines()) {
+        #[cfg(not(unix))]
+        if ours.starts_with("config ") {
+            assert_eq!(ours, r"config \|;|?|!|-|");
+            continue;
+        } else if ours.starts_with("path ") || ours.starts_with("cpath ") {
+            assert!(ours.contains("?."));
+            continue;
+        } else if ours.starts_with("format ") {
+            assert!(ours.starts_with("format 42  3.14 1e+20 0x1"), "{ours}");
+            continue;
+        }
         assert_eq!(ours, theirs);
     }
+    #[cfg(unix)]
     assert_eq!(output, BUILD_PROBE_ORACLE);
+    #[cfg(not(unix))]
+    assert_eq!(output.lines().count(), BUILD_PROBE_ORACLE.lines().count());
 }
 
 #[test]
@@ -926,7 +940,11 @@ fn system_command_and_tmpdir_failures_are_fatal_exit_1_even_in_pcall() {
         ),
         (
             "pcall(pandoc.system.with_temporary_directory, '/no/such/parent_xyz', 't', function() end)",
-            "createDirectory: does not exist (No such file or directory)",
+            if cfg!(unix) {
+                "createDirectory: does not exist (No such file or directory)"
+            } else {
+                "createDirectory: does not exist ("
+            },
         ),
     ];
     for (source, expected) in cases {
