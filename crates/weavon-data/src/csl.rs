@@ -327,6 +327,18 @@ mod tests {
     }
 
     #[test]
+    fn observed_terms_are_those_of_pandoc_3_14() {
+        let term = |tag: &str, text: &str| {
+            let xml = locale_xml(tag).unwrap_or_default();
+            assert!(xml.contains(text), "{tag}: {text}\n{xml}");
+        };
+        term("de-DE", "Hrsg.\u{a0}u. Übers.");
+        term("fi-FI", "<multiple>ss.</multiple>");
+        term("ja-JP", "<single>ページ</single><multiple>ページ</multiple>");
+        term("uk-UA", "<single>С.</single><multiple>С.</multiple>");
+    }
+
+    #[test]
     fn term_rows_have_unique_keys_and_known_options() {
         let mut keys = BTreeSet::new();
         let raw_terms = std::fs::read_to_string(

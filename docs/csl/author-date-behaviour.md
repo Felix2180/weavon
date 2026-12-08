@@ -1,4 +1,6 @@
-# Pandoc 3.13 default author-date behaviour
+# Pandoc default author-date behaviour
+
+Oracle: pandoc 3.14
 
 The tables give observed output from `--citeproc` with no style argument.
 All references and citation text are synthetic. Source IDs identify rows in
