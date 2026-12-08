@@ -731,9 +731,9 @@ impl Parser<'_> {
     }
 
     /// Reads the first element after a list nested in a bullet or ordered list
-    /// item that two blank lines did not end. There Pandoc does not start a table: a table line starts a
-    /// paragraph, and the first affiliated keyword before a table stays a raw
-    /// line. Returns the index to go on from.
+    /// item that two blank lines did not end. There Pandoc does not start a
+    /// table. A table line starts a paragraph, and the first affiliated keyword
+    /// before a table stays a raw line. Returns the index to go on from.
     fn after_nested_list(
         &mut self,
         lines: &[&str],
