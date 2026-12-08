@@ -1231,10 +1231,10 @@ and the [local licence](../third_party/licences/typst-codex.txt).
 
   | Option | Growth | Covers |
   | --- | --- | --- |
-  | Own code (`crates/weavon-font/src/cff/`) | OWN_BYTES | CFF, CID-keyed CFF, `CFF2` at its default instance |
+  | Own code (`crates/weavon-font/src/cff/`) | +16,416 B | CFF, CID-keyed CFF, `CFF2` at its default instance |
   | `subsetter` 0.2.6, no features | +32,896 B | CFF and CID-keyed CFF; no `CFF2` |
   | `subsetter` 0.2.6, feature `variable-fonts` | +279,312 B | `CFF2` becomes TrueType outlines through `skrifa` |
-  | `allsorts` 0.17.0 | ALLSORTS_BYTES | CFF, CID-keyed CFF, `CFF2` to CFF |
+  | `allsorts` 0.17.0 | +476,160 B | CFF, CID-keyed CFF, `CFF2` to CFF |
 
   `skrifa` 0.42.1 reads and draws outlines but does not write fonts.
   `write-fonts` 0.48.1 has no CFF writer. `ttf-parser` 0.25.1 reads outlines
@@ -1256,7 +1256,9 @@ and the [local licence](../third_party/licences/typst-codex.txt).
   cause.
 - **Why.** The own code is the smallest option that covers `CFF2`, and it
   gives CFF output, which every PDF reader reads. The `subsetter` option
-  for `CFF2` is 17 times larger and changes the outline format.
+  for `CFF2` adds 17 times more bytes and changes the outline format.
+  `allsorts` adds 29 times more bytes, as it also brings its shaping and
+  WOFF code. The own code is 2,322 lines, with its unit tests.
 - **Licence.** No code is copied. The design follows Adobe Technical Notes
   5176 (CFF) and 5177 (Type 2 charstrings) and the OpenType `CFF2`
   specification. The tests use `ttf-parser` 0.25.1 (MIT OR Apache-2.0) as an
