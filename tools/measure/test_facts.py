@@ -1,0 +1,384 @@
+"""Unit tests for single-source facts checking, inventory validation, and CI wiring.
+
+Run from the repository root:
+
+    python3 -B -m unittest tools/measure/test_facts.py -v
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools/site"))
+
+import build_site  # noqa: E402
+import check_facts  # noqa: E402
+import site_data as D  # noqa: E402
+
+
+def _copy_file(src_root: Path, dst_root: Path, rel: str) -> None:
+    src = src_root / rel
+    dst = dst_root / rel
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dst)
+
+
+def _build_minimal_repo_copy(dst_root: Path) -> None:
+    """Builds a minimal self-contained repo copy for fast planted-fault tests."""
+    repo = D.load_repo_facts(ROOT)
+    static_files = [
+        "Cargo.toml",
+        "rust-toolchain.toml",
+        "CHANGELOG.md",
+        "README.md",
+        "CITATION.cff",
+        "Dockerfile",
+        "action.yml",
+        "AGENTS.md",
+        "spec/capabilities.json",
+        "spec/baseline.json",
+        "spec/corpus.json",
+        "spec/pandoc-testsuite.json",
+        "spec/inventory/oracle.json",
+        "spec/inventory/input-formats.json",
+        "spec/inventory/output-formats.json",
+        "spec/inventory/extensions.json",
+        "spec/inventory/options.json",
+        "spec/inventory/highlight-languages.json",
+        "docs/SERVER.md",
+        "docs/BENCHMARKS.md",
+        "docs/ARCHITECTURE.md",
+        "docs/INTEGRATIONS.md",
+        "docs/CONTRIBUTING.md",
+        ".github/workflows/release.yml",
+        ".github/workflows/ci.yml",
+        ".github/workflows/pages.yml",
+        ".github/workflows/docker.yml",
+        "site/install.html",
+        "site/faster-pandoc.html",
+        "site/data/facts.json",
+        "site/data/latest.json",
+        "bindings/python/pyproject.toml",
+        "bindings/python/native/Cargo.toml",
+        "bindings/node/package.json",
+        "bindings/node/native/Cargo.toml",
+        "plugins/vscode/package.json",
+        "packaging/homebrew/weavon.rb",
+        "packaging/homebrew-core/weavon.rb",
+        "packaging/scoop/weavon.json",
+        "packaging/winget/Weavon.Weavon.yaml",
+        "packaging/winget/Weavon.Weavon.installer.yaml",
+        "packaging/winget/Weavon.Weavon.locale.en-US.yaml",
+        "crates/weavon/src/formats.rs",
+        "crates/weavon-data/data/terms.tsv",
+        "crates/weavon-highlight/data/syntax-definitions.txt",
+        "crates/weavon-highlight/data/replay.txt",
+        "crates/weavon-lua/MODULES.md",
+    ]
+    for rel in static_files:
+        _copy_file(ROOT, dst_root, rel)
+
+    for rs in (ROOT / "crates/weavon-highlight/clean_defs").glob("*.rs"):
+        if not rs.name.startswith("._"):
+            _copy_file(ROOT, dst_root, rs.relative_to(ROOT).as_posix())
+
+    for member in repo["workspaceMembers"]:
+        _copy_file(ROOT, dst_root, f"crates/{member}/Cargo.toml")
+
+    for unsafe_crate in repo["cratesUnsafeBoundary"]:
+        src_dir = ROOT / "crates" / unsafe_crate / "src"
+        for rs in src_dir.rglob("*.rs"):
+            if rs.name.startswith("._"):
+                continue
+            text = rs.read_text(encoding="utf-8", errors="ignore")
+            if "allow(unsafe_code)" in text or "deny(unsafe_code)" in text:
+                _copy_file(ROOT, dst_root, rs.relative_to(ROOT).as_posix())
+                break
+
+
+class TestSingleSourceFacts(unittest.TestCase):
+    _tmpdir: tempfile.TemporaryDirectory[str]
+    tmp_root: Path
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._tmpdir = tempfile.TemporaryDirectory(prefix="weavon-facts-test-")
+        cls.tmp_root = Path(cls._tmpdir.name)
+        _build_minimal_repo_copy(cls.tmp_root)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._tmpdir.cleanup()
+
+    def _mutate_file(self, rel: str, transform) -> None:
+        """Temporarily edits a file in `tmp_root` and restores it after the test."""
+        path = self.tmp_root / rel
+        existed = path.exists()
+        original = path.read_text(encoding="utf-8") if existed else None
+
+        def restore() -> None:
+            if existed:
+                path.write_text(original, encoding="utf-8")
+            elif path.exists():
+                path.unlink()
+
+        self.addCleanup(restore)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(transform(original or ""), encoding="utf-8")
+
+    def _run_cli(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-B", str(ROOT / "tools/site/build_site.py"), *args],
+            cwd=ROOT,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+    def test_clean_repo_passes_build_site_check(self) -> None:
+        proc = self._run_cli("--check")
+        self.assertEqual(proc.returncode, 0, msg=f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
+
+    def test_list_facts_reports_zero_stale_on_clean_repo(self) -> None:
+        proc = self._run_cli("--list-facts")
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        fact_lines = [line for line in proc.stdout.splitlines() if line.startswith("fact ")]
+        self.assertGreaterEqual(len(fact_lines), 18)
+        for line in fact_lines:
+            self.assertIn("stale=0", line, msg=f"unexpected stale entry: {line}")
+        self.assertIn("stale=0", proc.stdout.splitlines()[-1])
+
+    def test_minimal_temp_copy_passes_clean(self) -> None:
+        proc = self._run_cli("--check-facts", "--root", str(self.tmp_root))
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+
+    def test_planted_stale_value_in_site_page_fails(self) -> None:
+        self._mutate_file(
+            "site/install.html",
+            lambda text: text + "\n<p>Current release targets Pandoc 3.13 across 50 crates.</p>\n",
+        )
+        proc = self._run_cli("--check-facts", "--root", str(self.tmp_root))
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("site/install.html:", proc.stderr)
+        self.assertIn("'3.13'", proc.stderr)
+        self.assertIn("'50'", proc.stderr)
+        self.assertIn("spec/inventory/oracle.json", proc.stderr)
+        self.assertIn("Cargo.toml", proc.stderr)
+
+    def test_planted_stale_value_in_unregistered_site_page_fails(self) -> None:
+        self._mutate_file(
+            "site/unregistered-guide.html",
+            lambda _: (
+                "<!doctype html><html><body>\n"
+                "<p>Weavon 0.2.0 converts documents with 50 workspace crates.</p>\n"
+                "</body></html>\n"
+            ),
+        )
+        proc = self._run_cli("--check-facts", "--root", str(self.tmp_root))
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("site/unregistered-guide.html:2:", proc.stderr)
+        self.assertIn("'0.2.0'", proc.stderr)
+        self.assertIn("'50'", proc.stderr)
+
+    def test_planted_stale_value_outside_site_fails(self) -> None:
+        self._mutate_file(
+            "bindings/python/pyproject.toml",
+            lambda text: text.replace('version = "0.3.0"', 'version = "0.2.0"', 1),
+        )
+        self._mutate_file(
+            "packaging/scoop/weavon.json",
+            lambda text: text.replace('"version": "0.3.0"', '"version": "0.2.0"', 1),
+        )
+        self._mutate_file(
+            "docs/INTEGRATIONS.md",
+            lambda text: text + "\nDownload weavon-v0.2.0-x86_64-unknown-linux-gnu.tar.gz.\n",
+        )
+        self._mutate_file(
+            "README.md",
+            lambda text: text + "\nWeavon supports Pandoc 3.13 out of the box.\n",
+        )
+        _, findings = check_facts.check_repo(self.tmp_root)
+        stale = [f for f in findings if f.status == "stale"]
+        stale_paths = {f.path for f in stale}
+        self.assertIn("bindings/python/pyproject.toml", stale_paths)
+        self.assertIn("packaging/scoop/weavon.json", stale_paths)
+        self.assertIn("docs/INTEGRATIONS.md", stale_paths)
+        self.assertIn("README.md", stale_paths)
+        for item in stale:
+            self.assertGreater(item.line, 0)
+            self.assertTrue(item.source)
+
+    def test_planted_variant_wording_fails(self) -> None:
+        self._mutate_file(
+            "docs/INTEGRATIONS.md",
+            lambda text: text
+            + "\nWeavon is organized into sixty-two Rust crates.\n"
+            + "Weavon compiles fifty-one crates with zero runtime dependencies.\n"
+            + "Prebuilt archives ship for five release targets.\n",
+        )
+        _, findings = check_facts.check_repo(self.tmp_root)
+        stale = [f for f in findings if f.status == "stale" and f.path == "docs/INTEGRATIONS.md"]
+        found_values = [f.found for f in stale]
+        self.assertIn("sixty-two", found_values)
+        self.assertIn("fifty-one", found_values)
+        self.assertIn("five", found_values)
+
+    def test_lua_single_count_in_latest_and_facts_json(self) -> None:
+        """PR 45 defect 1: latest.json and facts.json must share one validated Lua count."""
+        def flip_one_lua_row(text: str) -> str:
+            updated = text.replace("| `FORMAT` | equal |", "| `FORMAT` | absent |", 1)
+            self.assertNotEqual(updated, text)
+            updated = updated.replace(
+                "Equal 468, different 0, absent 0.",
+                "Equal 467, different 0, absent 1.",
+                1,
+            )
+            return updated
+
+        self._mutate_file("crates/weavon-lua/MODULES.md", flip_one_lua_row)
+
+        with mock.patch.object(build_site, "ROOT", self.tmp_root), mock.patch.object(build_site, "_ACTIVE_REPO", None):
+            latest = build_site.latest_json()
+            facts = build_site.facts_json()
+
+        self.assertEqual(latest["summary"]["lua"], {"equal": 467, "total": 468})
+        self.assertEqual(facts["values"]["luaEqual"]["value"], 467)
+        self.assertEqual(facts["values"]["luaTotal"]["value"], 468)
+        lua_claims = [entry["claim"] for entry in facts["facts"] if entry["source"] == "crates/weavon-lua/MODULES.md"]
+        self.assertEqual(lua_claims, ["467 of 468 Pandoc Lua API names match."])
+
+        _, findings = check_facts.check_repo(self.tmp_root)
+        stale_lua = [f for f in findings if f.status == "stale" and f.fact == "lua_names"]
+        self.assertTrue(any(f.path == "site/data/latest.json" for f in stale_lua), msg=stale_lua)
+        self.assertTrue(any(f.path == "site/data/facts.json" for f in stale_lua), msg=stale_lua)
+
+    def test_lua_inventory_rejects_invalid_state(self) -> None:
+        """PR 45 defect 2a: invalid Lua state ('missing') fails parsing and CLI check."""
+        self._mutate_file(
+            "crates/weavon-lua/MODULES.md",
+            lambda text: text.replace("| `FORMAT` | equal |", "| `FORMAT` | missing |", 1),
+        )
+        with self.assertRaisesRegex(ValueError, "invalid Lua state 'missing'"):
+            D.parse_lua_modules(self.tmp_root / "crates/weavon-lua/MODULES.md")
+        proc = self._run_cli("--check-facts", "--root", str(self.tmp_root))
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("invalid Lua state 'missing'", proc.stderr)
+
+    def test_lua_inventory_parses_extra_spaced_unmatched_row(self) -> None:
+        """PR 45 defect 2a: valid Markdown row with extra spaces and unmatched name is parsed, not ignored."""
+        self._mutate_file(
+            "crates/weavon-lua/MODULES.md",
+            lambda text: text.replace(
+                "| `FORMAT` | equal |",
+                "| `FORMAT` | equal |\n|   `pandoc.unmatched_extra`   |   absent   |",
+                1,
+            ),
+        )
+        with self.assertRaisesRegex(ValueError, "disagrees with table rows"):
+            D.parse_lua_modules(self.tmp_root / "crates/weavon-lua/MODULES.md")
+        proc = self._run_cli("--check-facts", "--root", str(self.tmp_root))
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("disagrees with table rows", proc.stderr)
+
+    def test_lua_inventory_rejects_malformed_row(self) -> None:
+        """PR 45 defect 2a: malformed row without backticks fails parsing."""
+        self._mutate_file(
+            "crates/weavon-lua/MODULES.md",
+            lambda text: text.replace("| `FORMAT` | equal |", "| FORMAT | equal |", 1),
+        )
+        with self.assertRaisesRegex(ValueError, "backtick-wrapped"):
+            D.parse_lua_modules(self.tmp_root / "crates/weavon-lua/MODULES.md")
+
+    def test_lua_inventory_rejects_duplicate_name(self) -> None:
+        """PR 45 defect 2a: duplicate Lua name fails parsing."""
+        self._mutate_file(
+            "crates/weavon-lua/MODULES.md",
+            lambda text: text.replace(
+                "| `FORMAT` | equal |",
+                "| `FORMAT` | equal |\n| `FORMAT` | equal |",
+                1,
+            ),
+        )
+        with self.assertRaisesRegex(ValueError, "duplicate Lua API name"):
+            D.parse_lua_modules(self.tmp_root / "crates/weavon-lua/MODULES.md")
+
+    def test_highlight_inventory_rejects_duplicate_names(self) -> None:
+        """PR 45 defect 2b: duplicate highlight language keeping length 194 must fail."""
+        def plant_duplicate(text: str) -> str:
+            items = json.loads(text)
+            self.assertEqual(len(items), 194)
+            items[-1] = items[0]
+            return json.dumps(items, indent=2) + "\n"
+
+        self._mutate_file("spec/inventory/highlight-languages.json", plant_duplicate)
+        with self.assertRaisesRegex(ValueError, "duplicate entry"):
+            D.parse_distinct_json_list(self.tmp_root / "spec/inventory/highlight-languages.json", "highlight-languages")
+        proc = self._run_cli("--check-facts", "--root", str(self.tmp_root))
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("duplicate entry", proc.stderr)
+
+    def test_server_record_follows_docs_server_and_fails_on_difference(self) -> None:
+        """PR 45 defect 3: generator reads docs/SERVER.md and fails when counts drift."""
+        self._mutate_file(
+            "docs/SERVER.md",
+            lambda text: text.replace("67,813 of 67,828", "67,812 of 67,828", 1),
+        )
+        with self.assertRaisesRegex(ValueError, "server deliberate unit count 16"):
+            D.parse_server_record(self.tmp_root / "docs/SERVER.md")
+        proc = self._run_cli("--check-facts", "--root", str(self.tmp_root))
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("SERVER.md", proc.stderr)
+
+        # When deliberate groups match the updated docs/SERVER.md figure (67,812),
+        # both latest_json() and facts_json() publish 67,812 from that one source.
+        expanded_groups = [
+            *D.SERVER_DELIBERATE_GROUPS,
+            {"id": "I-TEST-01", "units": 1, "reason": "Synthetic test delta."},
+        ]
+        with (
+            mock.patch.object(D, "SERVER_DELIBERATE_GROUPS", expanded_groups),
+            mock.patch.object(build_site, "ROOT", self.tmp_root),
+            mock.patch.object(build_site, "_ACTIVE_REPO", None),
+        ):
+            latest = build_site.latest_json()
+            facts = build_site.facts_json()
+
+        self.assertEqual(latest["summary"]["server"]["matrixEqual"], 67812)
+        self.assertEqual(facts["values"]["serverMatrixEqual"]["value"], 67812)
+        srv_claims = [entry["claim"] for entry in facts["facts"] if entry["source"] == "docs/SERVER.md"]
+        self.assertTrue(any("67,812 of 67,828" in claim for claim in srv_claims), msg=srv_claims)
+
+    def test_ci_pages_and_gate_wire_site_and_facts_checks(self) -> None:
+        """PR 45 defect 4: PR CI, Pages trigger paths, and gate.sh cover generator inputs and outputs."""
+        gate = (ROOT / "scripts/gate.sh").read_text(encoding="utf-8")
+        self.assertIn("python3 -B tools/site/build_site.py --check", gate)
+
+        ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertIn("pull_request:", ci)
+        self.assertIn("python3 -B tools/site/build_site.py --check", ci)
+        self.assertIn("python3 -B -m unittest tools/measure/test_facts.py", ci)
+        self.assertIn("python3 -B -m unittest tools/measure/test_site_seo.py", ci)
+
+        pages = (ROOT / ".github/workflows/pages.yml").read_text(encoding="utf-8")
+        for required_path in (
+            "site/**",
+            "tools/site/**",
+            "crates/weavon-lua/MODULES.md",
+            "spec/inventory/**",
+            "docs/SERVER.md",
+            "Cargo.toml",
+            "tools/measure/test_facts.py",
+        ):
+            self.assertIn(required_path, pages)
+
+
+if __name__ == "__main__":
+    unittest.main()
