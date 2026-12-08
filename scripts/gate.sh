@@ -26,6 +26,8 @@ step() {
   echo "gate: $1 ($(date -u +%H:%M:%S) UTC)"
 }
 
+step "site and repository facts"
+python3 -B tools/site/build_site.py --check
 step "format"
 cargo fmt --all -- --check
 step "lints"

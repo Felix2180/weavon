@@ -246,12 +246,6 @@ PERMITTED_HISTORY: tuple[HistoryRule, ...] = (
         r"five release targets",
         "Frozen PDF benchmark input fixture strings (934 B Markdown, 977 B Typst, 1,216 B LaTeX).",
     ),
-    HistoryRule(
-        ("weavon_version", "pandoc_version"),
-        "tools/site/check_facts.py",
-        r".*",
-        "Self-reference inside the facts checker rules and documentation.",
-    ),
     # Cargo.toml profile comment recording the 2026-12-02 WASM experiment.
     HistoryRule(
         ("speed_vs_pandoc", "binary_size"),
@@ -278,6 +272,7 @@ SKIP_EXACT = {
     "bindings/python/native/Cargo.lock",
     "docs/csl/probe-log.tsv",
     "tools/measure/licence-allow.tsv",
+    "tools/site/check_facts.py",
     "tools/measure/test_facts.py",
     "tools/measure/test_installers.py",
     "tools/measure/test_ecosystem.py",

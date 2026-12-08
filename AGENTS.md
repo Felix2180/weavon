@@ -68,7 +68,8 @@ scripts/gate.sh
 
 - `cargo test --workspace` includes the conformance suite (`each_unit_of_the_baseline_passes` in `crates/weavon-cli/tests/conformance.rs`). No unit of `spec/baseline.json` may regress.
 - `scripts/gate.sh --update-spec` rewrites `spec/baseline.json` and `spec/capabilities.json`. Only a maintainer runs it, after a merge.
-- When you change `site/`, `tools/site/`, `README.md`, `install.sh`, or `install.ps1`, also run `python3 -B tools/site/build_site.py --check` and `python3 -m unittest tools/measure/test_site_seo.py`.
+- `scripts/gate.sh` also runs `python3 -B tools/site/build_site.py --check`, which verifies generated `site/` files and checks every tracked text file against the single-source facts (`--list-facts` lists every place for each fact).
+- When you change `site/`, `tools/site/`, `README.md`, `install.sh`, or `install.ps1`, also run `python3 -B -m unittest tools/measure/test_facts.py tools/measure/test_site_seo.py`.
 - When you change an installer, the GitHub Action, the `Dockerfile`, `packaging/`, or `plugins/`, also run `python3 -m unittest tools/measure/test_installers.py tools/measure/test_ecosystem.py`.
 - To prove a change against the compiled program, the servers, the C ABI, or the bindings, use [`.claude/skills/verify/SKILL.md`](.claude/skills/verify/SKILL.md). Its driver is `.claude/skills/verify/scripts/verify-weavon`, and any tool can run it.
 
