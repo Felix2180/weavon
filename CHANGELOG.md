@@ -97,6 +97,12 @@ This file records each notable change to Weavon. The version numbers follow
   by v0.3.0 (marked with `.weavon-output` and holding no source files) are
   adopted once with a notice and recorded in `.weavon-generated` on the first
   build.
+- `weavon build` removes the output of a source file that you deleted, and
+  `--clean-output` also removes each recorded output that the build does not
+  make. A file that changed after Weavon wrote it stays, and each refusal says
+  whether Weavon did not write the file or the file changed. The next build
+  records the outputs of an interrupted build, and no build writes through a
+  symbolic link.
 
 ## [0.3.0] - 2026-12-07
 
