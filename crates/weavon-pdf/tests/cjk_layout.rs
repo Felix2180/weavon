@@ -3235,3 +3235,54 @@ fn item5_korean_justification_uses_word_spaces_and_caps_syllable_spacing() {
         "justified Korean line 1 did not reach right margin: {right_edge:.2}pt (max_hangul_gap={max_hangul_gap:.2}pt)"
     );
 }
+
+#[test]
+fn item10_cjk_paragraph_avoids_single_character_widow_last_line() {
+    // Exact blockquote sentence from zhcn2 in a 2-column layout where naive
+    // breaking leaves `件。1` alone on the final line.
+    let quote = "好的公共空间不是被设计出来的，而是被使用出来的。设计师能做的，是为使用创造条件。";
+    let note_body = "引自扬·盖尔。";
+    let corpus = format!("{quote}{note_body}");
+
+    let mut meta = Meta::default();
+    meta.0
+        .insert("lang".into(), MetaValue::MetaString("zh-CN".into()));
+    meta.0
+        .insert("fontsize".into(), MetaValue::MetaString("11pt".into()));
+    meta.0.insert(
+        "geometry".into(),
+        MetaValue::MetaString("margin=72pt".into()),
+    );
+    meta.0
+        .insert("columns".into(), MetaValue::MetaString("2".into()));
+    let mut inlines = vec![Inline::Str(quote.into())];
+    inlines.push(Inline::Note(vec![Block::Para(vec![Inline::Str(
+        note_body.into(),
+    )])]));
+    let doc = Pandoc {
+        meta,
+        blocks: vec![Block::BlockQuote(vec![Block::Para(inlines)])],
+    };
+    let (pdf, _) =
+        render_with_synth_font(&doc, &corpus, false, Some("body { text-align: justify; }"));
+    let pages = inspect_pdf_pages(&pdf);
+    let quote_lines: Vec<String> = pages[0]
+        .0
+        .iter()
+        .map(VisualLine::text)
+        .filter(|t| t.contains('好') || t.contains('设') || t.contains('件'))
+        .collect();
+    assert!(
+        quote_lines.len() >= 2,
+        "expected multi-line blockquote, got: {quote_lines:?}"
+    );
+    let last_line = quote_lines.last().unwrap();
+    let content_chars = last_line
+        .chars()
+        .filter(|c| ('\u{4E00}'..='\u{9FFF}').contains(c))
+        .count();
+    assert!(
+        content_chars >= 2,
+        "CJK blockquote ended with a 1-character widow last line: {last_line:?} (all={quote_lines:?})"
+    );
+}
