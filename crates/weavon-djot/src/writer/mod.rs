@@ -231,20 +231,19 @@ impl<'a> Render<'a> {
                 let saved = self.fence;
                 self.fence = 2;
                 let body = self.blocks(children, next)?;
-                let contents = if caption.long.is_empty() {
-                    body
+                let inner = self.fence;
+                self.fence = 2;
+                let caption = if caption.long.is_empty() {
+                    None
                 } else {
-                    let saved = self.fence;
-                    self.fence = 2;
-                    let caption = self.blocks(&caption.long, next)?;
-                    let caption = self.div(
-                        &Attr::new("", vec![weavon_core::shared::text_from("caption")], vec![]),
-                        Some(caption),
-                        saved,
-                    );
-                    body.above_blank(caption)
+                    Some(self.blocks(&caption.long, next)?)
                 };
-                self.div(attr, Some(contents), saved)
+                let caption = self.div(
+                    &Attr::new("", vec![weavon_core::shared::text_from("caption")], vec![]),
+                    caption,
+                    inner,
+                );
+                self.div(attr, Some(body.above_blank(caption)), saved)
             }
         })
     }
