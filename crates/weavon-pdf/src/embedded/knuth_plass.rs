@@ -535,12 +535,22 @@ fn break_subparagraph(
     // Pass 3: looser tolerance with automatic hyphenation.
     // Pass 4: emergency stretch pass.
     let passes: &[(bool, f64, f64)] = if has_auto_hyps {
-        &[
-            (false, 1.0, 0.0),
-            (true, 1.5, 0.0),
-            (true, 2.5, 0.0),
-            (true, 10.0, 3.0 * eff_config.base_size),
-        ]
+        let pass1_max_r = if has_cjk_items { 0.65 } else { 1.0 };
+        if has_cjk_items {
+            &[
+                (false, pass1_max_r, 0.0),
+                (true, 1.5, 0.0),
+                (true, 2.5, 0.0),
+                (true, 10.0, 3.0 * eff_config.base_size),
+            ]
+        } else {
+            &[
+                (false, 1.0, 0.0),
+                (true, 1.5, 0.0),
+                (true, 2.5, 0.0),
+                (true, 10.0, 3.0 * eff_config.base_size),
+            ]
+        }
     } else {
         &[
             (false, 1.5, 0.0),
@@ -961,9 +971,6 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
                 let font = style.font();
                 let expandable = !style.mono;
                 let is_sup_sub = style.rise.abs() > 0.05 && style.scale < 0.85;
-                let forbids_auto = clean.contains("://")
-                    || clean.contains("www.")
-                    || clean.contains(['@', '/', '\\', '_']);
 
                 if style.mono && !cjk::has_cjk(&clean) {
                     let first_ch = clean.chars().next().unwrap_or(' ');
@@ -1136,8 +1143,11 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
                             ts,
                         );
 
-                        // Apply soft-hyphen or automatic hyphenation to Latin runs
-                        // inside mixed CJK documents (e.g. English terms in papers).
+                        // Apply soft-hyphen, UAX #14 non-hyphen breaks, or
+                        // automatic Liang hyphenation to Latin runs inside
+                        // mixed CJK paragraphs (including long identifiers and
+                        // URLs). Never emit a non-hyphen break except where
+                        // UAX #14 permits one.
                         let rel_soft: Vec<usize> = soft_offsets
                             .iter()
                             .copied()
@@ -1148,31 +1158,43 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
                             && !style.mono
                             && !style.caps
                             && style.scale >= 0.85
-                            && rel_soft.is_empty()
-                            && !forbids_auto;
+                            && rel_soft.is_empty();
                         let hyph_lang = config.lang.or(Some(HyphenLang::EnUs));
-                        let (breaks, is_auto) = if !rel_soft.is_empty() {
+                        let run_breaks = if !rel_soft.is_empty() {
                             if config.hyphens == Hyphens::None {
-                                (Vec::new(), false)
+                                Vec::new()
                             } else {
-                                (rel_soft, false)
+                                rel_soft
+                                    .into_iter()
+                                    .map(|o| (o, CjkRunBreak::ExplicitHyphen))
+                                    .collect()
                             }
-                        } else if allow_auto {
-                            (
-                                hyphen::opportunities(run, &[], hyph_lang, Hyphens::Auto),
-                                true,
+                        } else {
+                            cjk_latin_run_breaks(
+                                run,
+                                hyph_lang,
+                                allow_auto,
+                                config.width,
+                                *style_id,
+                                ts,
                             )
-                        } else {
-                            (Vec::new(), false)
                         };
-                        let hyphen_w = if breaks.is_empty() {
-                            0.0
-                        } else {
+                        let needs_hyphen_w = run_breaks.iter().any(|(_, kind)| {
+                            matches!(
+                                kind,
+                                CjkRunBreak::ExplicitHyphen
+                                    | CjkRunBreak::AutoHyphen
+                                    | CjkRunBreak::EmergencyHyphen
+                            )
+                        });
+                        let hyphen_w = if needs_hyphen_w {
                             ts.measure("-", *style_id)
+                        } else {
+                            0.0
                         };
                         let hyphen_rp = hyphen_w * right_protrusion_factor('-');
                         let mut prev_off = 0usize;
-                        for &offset in &breaks {
+                        for (offset, kind) in run_breaks {
                             if offset <= prev_off
                                 || offset >= run.len()
                                 || !run.is_char_boundary(offset)
@@ -1186,14 +1208,48 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
                                 expandable,
                                 ts,
                             );
-                            items.push(KpItem::Penalty {
-                                width: hyphen_w,
-                                penalty: HYPHEN_PENALTY,
-                                flagged: true,
-                                auto_hyphen: is_auto,
-                                insert_hyphen: Some(*style_id),
-                                hyphen_right_prot: hyphen_rp,
-                            });
+                            match kind {
+                                CjkRunBreak::Uax14NoHyphen => {
+                                    items.push(KpItem::Penalty {
+                                        width: 0.0,
+                                        penalty: 30,
+                                        flagged: false,
+                                        auto_hyphen: false,
+                                        insert_hyphen: None,
+                                        hyphen_right_prot: 0.0,
+                                    });
+                                }
+                                CjkRunBreak::ExplicitHyphen => {
+                                    items.push(KpItem::Penalty {
+                                        width: hyphen_w,
+                                        penalty: HYPHEN_PENALTY,
+                                        flagged: true,
+                                        auto_hyphen: false,
+                                        insert_hyphen: Some(*style_id),
+                                        hyphen_right_prot: hyphen_rp,
+                                    });
+                                }
+                                CjkRunBreak::AutoHyphen => {
+                                    items.push(KpItem::Penalty {
+                                        width: hyphen_w,
+                                        penalty: HYPHEN_PENALTY,
+                                        flagged: true,
+                                        auto_hyphen: true,
+                                        insert_hyphen: Some(*style_id),
+                                        hyphen_right_prot: hyphen_rp,
+                                    });
+                                }
+                                CjkRunBreak::EmergencyHyphen => {
+                                    items.push(KpItem::Penalty {
+                                        width: hyphen_w,
+                                        penalty: HYPHEN_PENALTY + 200,
+                                        flagged: true,
+                                        auto_hyphen: true,
+                                        insert_hyphen: Some(*style_id),
+                                        hyphen_right_prot: hyphen_rp,
+                                    });
+                                }
+                            }
                             if items.len() > MAX_KP_ITEMS {
                                 return None;
                             }
@@ -1419,6 +1475,179 @@ fn mono_edge_class(c: char) -> CjkClass {
     } else {
         class
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CjkRunBreak {
+    Uax14NoHyphen,
+    ExplicitHyphen,
+    AutoHyphen,
+    EmergencyHyphen,
+}
+
+/// Computes legal line-break opportunities inside a non-CJK run belonging to a
+/// CJK paragraph.
+///
+/// - Non-hyphen breaks are emitted ONLY where Unicode UAX #14 explicitly allows
+///   breaking (e.g. after `/` in URLs or after an explicit `-`).
+/// - Automatic hyphenation (with a discretionary `-`) runs Liang patterns on
+///   each contiguous alphabetic sub-slice (and CamelCase words inside long
+///   identifiers like `TaiwanSemiconductor...2024Roadmap` or
+///   `Electroencephalographically_Measured_...`), keeping digit runs intact.
+/// - If an alphabetic sub-slice with no Liang opportunities still exceeds
+///   `line_width`, emergency hyphenation points are added so the line neither
+///   overflows nor breaks without a hyphen.
+fn cjk_latin_run_breaks(
+    run: &str,
+    hyph_lang: Option<HyphenLang>,
+    allow_auto: bool,
+    line_width: f64,
+    style_id: StyleId,
+    ts: &mut Typeset,
+) -> Vec<(usize, CjkRunBreak)> {
+    let is_url_or_path =
+        run.contains("://") || run.contains("www.") || run.contains(['@', '/', '\\']);
+    let mut out: Vec<(usize, CjkRunBreak)> = Vec::new();
+
+    // 1. UAX #14 non-hyphen break opportunities (e.g. after `/`, `-`).
+    for opp in weavon_font::line_break_opportunities(run) {
+        if opp.offset > 0 && opp.offset < run.len() && !opp.mandatory {
+            out.push((opp.offset, CjkRunBreak::Uax14NoHyphen));
+        }
+    }
+
+    // 2. Liang hyphenation on alphabetic sub-slices inside non-URL runs.
+    if allow_auto && !is_url_or_path {
+        let mut idx = 0usize;
+        let bytes = run.as_bytes();
+        while idx < run.len() {
+            let Some(ch) = run.get(idx..).and_then(|s| s.chars().next()) else {
+                break;
+            };
+            if !ch.is_alphabetic() {
+                idx += ch.len_utf8();
+                continue;
+            }
+            let sub_start = idx;
+            while idx < run.len() {
+                let Some(c) = run.get(idx..).and_then(|s| s.chars().next()) else {
+                    break;
+                };
+                if !c.is_alphabetic() {
+                    break;
+                }
+                idx += c.len_utf8();
+            }
+            let sub_end = idx;
+            let Some(sub) = run.get(sub_start..sub_end) else {
+                continue;
+            };
+            let char_count = sub.chars().count();
+            let has_lower = sub.chars().any(char::is_lowercase);
+            if char_count < 5 || !has_lower {
+                continue;
+            }
+            // Split CamelCase identifiers into word segments (`lower -> UPPER`)
+            // while avoiding 1-character stubs (e.g. keep `CoWoS` intact).
+            let mut seg_starts: Vec<usize> = vec![0];
+            let mut prev_lower = false;
+            for (off, c) in sub.char_indices() {
+                if prev_lower && c.is_ascii_uppercase() && off >= 2 && sub.len() - off >= 2 {
+                    let last_start = *seg_starts.last().unwrap_or(&0);
+                    if off - last_start >= 2 {
+                        seg_starts.push(off);
+                    }
+                }
+                prev_lower = c.is_ascii_lowercase();
+            }
+            // Merge any trailing 1-char segment back into the previous segment.
+            while seg_starts.len() > 1 {
+                let last = *seg_starts.last().unwrap_or(&0);
+                if sub.get(last..).is_some_and(|tail| tail.chars().count() < 2) {
+                    seg_starts.pop();
+                } else {
+                    break;
+                }
+            }
+            for w_idx in 0..seg_starts.len() {
+                let ws = seg_starts[w_idx];
+                let we = seg_starts.get(w_idx + 1).copied().unwrap_or(sub.len());
+                if ws > 0 && ws >= 2 && sub.len() - ws >= 2 {
+                    out.push((sub_start + ws, CjkRunBreak::AutoHyphen));
+                }
+                if let Some(word) = sub.get(ws..we)
+                    && word.chars().count() >= 5
+                    && word.chars().any(char::is_lowercase)
+                {
+                    for h in hyphen::opportunities(word, &[], hyph_lang, Hyphens::Auto) {
+                        if h > 0 && h < word.len() {
+                            out.push((sub_start + ws + h, CjkRunBreak::AutoHyphen));
+                        }
+                    }
+                }
+            }
+        }
+        let _ = bytes;
+    }
+
+    // Sort by offset, keeping Uax14NoHyphen ahead of AutoHyphen on ties.
+    out.sort_by_key(|&(off, kind)| {
+        let rank = match kind {
+            CjkRunBreak::Uax14NoHyphen => 0u8,
+            CjkRunBreak::ExplicitHyphen => 1,
+            CjkRunBreak::AutoHyphen => 2,
+            CjkRunBreak::EmergencyHyphen => 3,
+        };
+        (off, rank)
+    });
+    out.dedup_by_key(|(off, _)| *off);
+
+    // 3. Emergency hyphenation ONLY if an unbroken alphabetic chunk alone
+    // exceeds `line_width` (never breaks inside digit sequences and never
+    // inserts a non-hyphen break where UAX #14 forbids one).
+    if allow_auto && !is_url_or_path && line_width > 24.0 {
+        let mut extra: Vec<(usize, CjkRunBreak)> = Vec::new();
+        let mut prev = 0usize;
+        let total_breaks = out.len();
+        for idx in 0..=total_breaks {
+            let next = out.get(idx).map_or(run.len(), |&(o, _)| o);
+            if let Some(chunk) = run.get(prev..next)
+                && chunk.len() > 8
+                && ts.measure(chunk, style_id) > line_width * 0.92
+            {
+                let mut acc_w = 0.0f64;
+                let max_piece = (line_width * 0.45).max(36.0);
+                let mut since_break = 0usize;
+                let mut prev_ch: Option<char> = None;
+                for (rel_off, ch) in chunk.char_indices() {
+                    let mut buf = [0u8; 4];
+                    let cw = ts.measure(ch.encode_utf8(&mut buf), style_id);
+                    if since_break >= 3
+                        && acc_w + cw > max_piece
+                        && prev_ch.is_some_and(char::is_alphabetic)
+                        && ch.is_alphabetic()
+                        && chunk.get(rel_off..).is_some_and(|t| t.chars().count() >= 3)
+                    {
+                        extra.push((prev + rel_off, CjkRunBreak::EmergencyHyphen));
+                        acc_w = cw;
+                        since_break = 1;
+                    } else {
+                        acc_w += cw;
+                        since_break += 1;
+                    }
+                    prev_ch = Some(ch);
+                }
+            }
+            prev = next;
+        }
+        if !extra.is_empty() {
+            out.extend(extra);
+            out.sort_by_key(|&(off, _)| off);
+            out.dedup_by_key(|(off, _)| *off);
+        }
+    }
+
+    out
 }
 
 fn emit_cjk_transition(

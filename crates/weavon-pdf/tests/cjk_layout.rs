@@ -677,6 +677,20 @@ fn inspect_page_stream(
                 continue;
             }
 
+            // Skip inline `/Span << ... >> BDC` marked-content wrappers (such as
+            // discretionary hyphen `/ActualText <FEFF00AD>`) before reading Tf/Tj.
+            if rest.starts_with("/Span")
+                && let Some(bdc) = rest.find(" BDC")
+            {
+                rest = &rest[bdc + 4..];
+                continue;
+            }
+            if rest.starts_with("EMC") && rest.as_bytes().get(3).is_none_or(u8::is_ascii_whitespace)
+            {
+                rest = &rest[3..];
+                continue;
+            }
+
             // Look for `/F... <size> Tf`
             if rest.starts_with("/F") {
                 let toks: Vec<&str> = rest.split_whitespace().take(3).collect();
@@ -3043,4 +3057,94 @@ fn non_cjk_latin_documents_are_byte_identical_and_100k_cjk_is_bounded() {
         "100,000-CJK-character paragraph took too long: {:.3}s",
         elapsed.as_secs_f64()
     );
+}
+
+#[test]
+fn item4_cjk_latin_runs_hyphenate_without_loose_han_lines_or_bare_digit_breaks() {
+    let zh_tw = "重要：以下資料僅供學術研究參考，不構成任何投資建議。超長識別碼：TaiwanSemiconductorManufacturingCompanyLimitedAdvancedPackagingCoWoS2024Roadmap 不應溢出版面。";
+    let zh_cn = "注意：以下配置项对性能影响很大，请务必在生产环境中谨慎调整。超长标识符示例：VeryLongIdentifierWithoutAnyBreakOpportunityThatExceedsTheLineWidthForSureXYZ1234567890 以及 https://example.com/a/very/long/path/that/does/not/contain/spaces/at/all/index.html 均不应溢出版心。";
+    let corpus = format!("{zh_tw}{zh_cn}");
+
+    let mut meta = Meta::default();
+    meta.0
+        .insert("lang".into(), MetaValue::MetaString("zh-TW".into()));
+    meta.0
+        .insert("fontsize".into(), MetaValue::MetaString("11pt".into()));
+    meta.0.insert(
+        "geometry".into(),
+        MetaValue::MetaString("margin=72pt".into()),
+    );
+    let doc = Pandoc {
+        meta,
+        blocks: vec![Block::Para(words(zh_tw)), Block::Para(words(zh_cn))],
+    };
+    let (pdf, _) =
+        render_with_synth_font(&doc, &corpus, false, Some("body { text-align: justify; }"));
+    let pages = inspect_pdf_pages(&pdf);
+    let lines = &pages[0].0;
+
+    // 1. No glyph overflows the 540pt right margin.
+    for line in lines {
+        for g in &line.glyphs {
+            assert!(
+                g.x + g.width_pt <= 543.0,
+                "line overflowed right margin ({:.2}pt): {:?}",
+                g.x + g.width_pt,
+                line.text()
+            );
+        }
+    }
+
+    // 2. First line of zh-TW paragraph must hyphenate into `TaiwanSemiconductor...`
+    //    so Han inter-character gaps stay tight (<= 1.2pt, was 3.77pt).
+    let tw_line1 = lines
+        .iter()
+        .find(|l| l.text().contains("重要") && l.text().contains("超長識別碼"))
+        .expect("zh-TW line 1");
+    let tw_text = tw_line1.text();
+    assert!(
+        tw_text.contains("Taiwan") && tw_text.ends_with('-'),
+        "expected zh-TW line 1 to hyphenate into the Latin identifier, got: {tw_text:?}"
+    );
+    let mut max_han_gap = 0.0f64;
+    for pair in tw_line1.glyphs.windows(2) {
+        let a = pair[0].text.chars().next().unwrap_or(' ');
+        let b = pair[1].text.chars().next().unwrap_or(' ');
+        if ('\u{4E00}'..='\u{9FFF}').contains(&a) && ('\u{4E00}'..='\u{9FFF}').contains(&b) {
+            let gap = pair[1].x - (pair[0].x + pair[0].width_pt);
+            max_han_gap = max_han_gap.max(gap);
+        }
+    }
+    assert!(
+        max_han_gap <= 1.2,
+        "zh-TW line 1 Han gap too loose ({max_han_gap:.2}pt): {tw_text:?}"
+    );
+
+    // 3. Digit tail `1234567890` must stay unbroken on one line (never `1234567 | 890`).
+    assert!(
+        lines.iter().any(|l| l.text().contains("1234567890")),
+        "digit sequence 1234567890 was split across lines: {:?}",
+        lines.iter().map(VisualLine::text).collect::<Vec<_>>()
+    );
+
+    // 4. URL must break at `/` (UAX #14) without inserting a fake hyphen.
+    let url_lines: Vec<String> = lines
+        .iter()
+        .map(VisualLine::text)
+        .filter(|t| t.contains("https://") || t.contains("index.html"))
+        .collect();
+    assert!(
+        !url_lines.is_empty(),
+        "expected URL lines in output: {:?}",
+        lines.iter().map(VisualLine::text).collect::<Vec<_>>()
+    );
+    for ul in &url_lines {
+        if ul.contains("https://example.com/") && !ul.contains("index.html") {
+            let trimmed = ul.trim_end();
+            assert!(
+                trimmed.ends_with('/'),
+                "URL line broke without UAX #14 slash boundary: {trimmed:?}"
+            );
+        }
+    }
 }
