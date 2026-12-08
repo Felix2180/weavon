@@ -781,6 +781,35 @@ mod tests {
         assert!(to_mathml(MathType::InlineMath, small, DEFAULT_DEPTH).is_ok());
     }
 
+    fn diagnostic(tex: &str) -> String {
+        to_mathml(MathType::InlineMath, tex, DEFAULT_DEPTH)
+            .unwrap_err()
+            .detail(tex)
+    }
+
+    #[test]
+    fn a_style_command_is_not_a_script_argument() {
+        assert_eq!(
+            diagnostic(r"x^\displaystyle 2"),
+            "x^\\displaystyle 2\n                ^\nunexpected control sequence \\displaystyle\n\
+             expecting \"%\", \"\\\\label\", \"\\\\tag\", \"\\\\nonumber\", whitespace or \"\\\\allowbreak\""
+        );
+    }
+
+    #[test]
+    fn the_script_argument_error_lists_the_oracle_tokens() {
+        let detail = diagnostic("x^");
+        assert!(detail.contains(r#"whitespace, "\\allowbreak", "\\operatorname", "{", letter, digit, "!", "'","#), "{detail}");
+        assert!(detail.ends_with(r#""\\{", "\\}", "\\~""#), "{detail}");
+    }
+
+    #[test]
+    fn a_matrix_cell_can_end_with_cr() {
+        let detail = diagnostic(r"\begin{matrix}a");
+        assert!(detail.contains(r#"expecting "\\", "\\end", "\\\\", "\\cr", "{","#), "{detail}");
+        assert!(to_mathml(MathType::InlineMath, r"\begin{matrix}a\cr b\end{matrix}", DEFAULT_DEPTH).is_ok());
+    }
+
     #[test]
     fn unclosed_group_with_space_has_the_oracle_diagnostic() {
         let tex = " \\sqrt{ ";
