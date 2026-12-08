@@ -944,6 +944,12 @@ impl Fonts {
         (placed, shaped.missing_chars, norm)
     }
 
+    /// Returns `true` when at least one fallback font face is loaded ahead of
+    /// the core Latin fonts for CJK-preferred shared punctuation lookup.
+    pub(super) fn has_cjk_fallback(&self) -> bool {
+        self.cjk_stacks.is_some()
+    }
+
     /// Returns `true` when a face of the fallback chain of `font` has `c`.
     pub(super) fn covers(&self, c: char, font: Font) -> bool {
         self.stacks[font.family()].0.resolve_char(c).is_some()

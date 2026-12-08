@@ -422,6 +422,17 @@ pub(super) fn is_shared_cjk_punct(c: char) -> bool {
     matches!(c, '“' | '”' | '‘' | '’' | '—' | '―' | '…' | '‥' | '·' | '‧')
 }
 
+/// Returns `true` when ruby annotation overhang is allowed onto an adjacent
+/// character per JLReq §3.3.3 (hiragana, katakana, or fullwidth CJK
+/// punctuation, but NOT kanji/Han ideographs, Hangul, Latin, or digits).
+pub(super) fn allows_ruby_overhang(c: char) -> bool {
+    let cp = u32::from(c);
+    matches!(
+        cp,
+        0x3041..=0x309F | 0x30A1..=0x30FF | 0x31F0..=0x31FF | 0xFF66..=0xFF9F
+    ) || classify_char(c).is_fullwidth_punct()
+}
+
 /// Returns `true` when `c` is an ideograph/kana/Hangul/symbol that should be
 /// split into individual character boxes inside a CJK Knuth-Plass stream.
 pub(super) fn is_cjk_atom(c: char) -> bool {
@@ -717,8 +728,8 @@ pub(super) fn pair_transition(
     {
         let (stretch, shrink) = if prev.class == CjkClass::Hangul && next.class == CjkClass::Hangul
         {
-            // Hangul uses word spaces first; smaller inter-syllable fallback elasticity.
-            (0.06 * em, 0.01 * em)
+            // Hangul uses word spaces first (KLReq §2.6); tight syllable cap.
+            (0.03 * em, 0.01 * em)
         } else {
             // xeCJK / LuaTeX-ja `kanjiskip`: ~0.10 em stretch, gentle 0.02 em shrink.
             (0.10 * em, 0.02 * em)
@@ -851,6 +862,8 @@ fn punctuation_pair_glue(
     // Full natural outer space, fully shrinkable under tight justification.
     // Never stretch BEFORE a closing mark, stop, comma, colon/semicolon, or dividing mark
     // (including Traditional Chinese centered `，`/`。`/`、`).
+    // Match xeCJK's even inter-character stretch (`0.10 em`) instead of opening
+    // wide holes after commas and stops while leaving ideograph gaps unstretched.
     let total = p_trim + n_trim;
     let stretch = if matches!(
         next.class,
@@ -862,7 +875,7 @@ fn punctuation_pair_glue(
     ) {
         0.0
     } else {
-        0.25 * em
+        0.10 * em
     };
     PairGlue {
         width: total,
@@ -1269,7 +1282,7 @@ mod tests {
             "must never open justification space before comma in 」,"
         );
 
-        // Close + Open (」「): 1 half-em kept, 1 half-em freed as stretch, breakable.
+        // Close + Open (」「): 1 half-em kept, Tier-1 stretch capped at 0.25em.
         let open = BoundarySide {
             ch: '「',
             class: CjkClass::OpenPunct,
@@ -1289,7 +1302,7 @@ mod tests {
         let g2 = t2.glue.unwrap();
         assert_eq!(g2.kind, CjkGlueKind::PunctCompressed);
         assert!((g2.width - 6.0).abs() < 1e-6);
-        assert!((g2.stretch - 6.0).abs() < 1e-6);
+        assert!((g2.stretch - 3.0).abs() < 1e-6);
         assert!((g2.shrink - 6.0).abs() < 1e-6);
     }
 

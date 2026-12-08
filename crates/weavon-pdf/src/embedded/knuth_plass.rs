@@ -535,12 +535,22 @@ fn break_subparagraph(
     // Pass 3: looser tolerance with automatic hyphenation.
     // Pass 4: emergency stretch pass.
     let passes: &[(bool, f64, f64)] = if has_auto_hyps {
-        &[
-            (false, 1.0, 0.0),
-            (true, 1.5, 0.0),
-            (true, 2.5, 0.0),
-            (true, 10.0, 3.0 * eff_config.base_size),
-        ]
+        let pass1_max_r = if has_cjk_items { 0.65 } else { 1.0 };
+        if has_cjk_items {
+            &[
+                (false, pass1_max_r, 0.0),
+                (true, 1.5, 0.0),
+                (true, 2.5, 0.0),
+                (true, 10.0, 3.0 * eff_config.base_size),
+            ]
+        } else {
+            &[
+                (false, 1.0, 0.0),
+                (true, 1.5, 0.0),
+                (true, 2.5, 0.0),
+                (true, 10.0, 3.0 * eff_config.base_size),
+            ]
+        }
     } else {
         &[
             (false, 1.5, 0.0),
@@ -874,6 +884,29 @@ fn build_items(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> Optio
     })
 }
 
+/// Returns the first visible character of the next text piece at or after
+/// `start`, stopping at spaces, breaks, or non-text boxes (including adjacent
+/// ruby annotations) so ruby overhang never crosses a box boundary.
+fn peek_next_piece_char(pieces: &[Piece], start: usize) -> Option<char> {
+    for piece in pieces.get(start..)? {
+        match piece {
+            Piece::Anchor(_) | Piece::Soft => continue,
+            Piece::Text(text, _) => {
+                if let Some(ch) = text.chars().find(|&c| c != '\u{00AD}') {
+                    return Some(ch);
+                }
+            }
+            Piece::Space(_)
+            | Piece::Break
+            | Piece::Image(_)
+            | Piece::Math(_)
+            | Piece::Checkbox(..)
+            | Piece::Ruby(_) => return None,
+        }
+    }
+    None
+}
+
 /// Converts a CJK-bearing `Piece::Break`-free slice into a Knuth–Plass item
 /// stream with stretchable/shrinkable inter-character glue (`kanjiskip`),
 /// automatic CJK–Latin/digit spacing (`text-autospace`), adjacent fullwidth
@@ -896,15 +929,17 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
         }
     }
 
+    let has_cjk_fallback = ts.fonts_mut().has_cjk_fallback();
     let cap = (est_atoms * 2 + 4).min(MAX_KP_ITEMS + 2);
     let mut items: Vec<KpItem> = Vec::with_capacity(cap);
     let mut anchors: Vec<(usize, String)> = Vec::new();
     let mut has_rtl = false;
     let mut prev_side: Option<BoundarySide> = None;
+    let mut prev_was_ruby = false;
     let mut pending_space: Option<StyleId> = None;
     let mut pending_soft = false;
 
-    for piece in pieces {
+    for (piece_idx, piece) in pieces.iter().enumerate() {
         if items.len() > MAX_KP_ITEMS {
             return None;
         }
@@ -927,6 +962,7 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
                 if clean.is_empty() {
                     continue;
                 }
+                prev_was_ruby = false;
                 if clean.chars().any(is_rtl) {
                     has_rtl = true;
                 }
@@ -935,9 +971,6 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
                 let font = style.font();
                 let expandable = !style.mono;
                 let is_sup_sub = style.rise.abs() > 0.05 && style.scale < 0.85;
-                let forbids_auto = clean.contains("://")
-                    || clean.contains("www.")
-                    || clean.contains(['@', '/', '\\', '_']);
 
                 if style.mono && !cjk::has_cjk(&clean) {
                     let first_ch = clean.chars().next().unwrap_or(' ');
@@ -1043,7 +1076,7 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
                                 right_prot: 0.0,
                                 raw_width: pm.raw_width,
                                 lead_shift: -pm.left_trim,
-                                prefer_cjk_font: true,
+                                prefer_cjk_font: has_cjk_fallback,
                             },
                         });
                         prev_side = Some(BoundarySide {
@@ -1110,8 +1143,11 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
                             ts,
                         );
 
-                        // Apply soft-hyphen or automatic hyphenation to Latin runs
-                        // inside mixed CJK documents (e.g. English terms in papers).
+                        // Apply soft-hyphen, UAX #14 non-hyphen breaks, or
+                        // automatic Liang hyphenation to Latin runs inside
+                        // mixed CJK paragraphs (including long identifiers and
+                        // URLs). Never emit a non-hyphen break except where
+                        // UAX #14 permits one.
                         let rel_soft: Vec<usize> = soft_offsets
                             .iter()
                             .copied()
@@ -1122,31 +1158,43 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
                             && !style.mono
                             && !style.caps
                             && style.scale >= 0.85
-                            && rel_soft.is_empty()
-                            && !forbids_auto;
+                            && rel_soft.is_empty();
                         let hyph_lang = config.lang.or(Some(HyphenLang::EnUs));
-                        let (breaks, is_auto) = if !rel_soft.is_empty() {
+                        let run_breaks = if !rel_soft.is_empty() {
                             if config.hyphens == Hyphens::None {
-                                (Vec::new(), false)
+                                Vec::new()
                             } else {
-                                (rel_soft, false)
+                                rel_soft
+                                    .into_iter()
+                                    .map(|o| (o, CjkRunBreak::ExplicitHyphen))
+                                    .collect()
                             }
-                        } else if allow_auto {
-                            (
-                                hyphen::opportunities(run, &[], hyph_lang, Hyphens::Auto),
-                                true,
+                        } else {
+                            cjk_latin_run_breaks(
+                                run,
+                                hyph_lang,
+                                allow_auto,
+                                config.width,
+                                *style_id,
+                                ts,
                             )
-                        } else {
-                            (Vec::new(), false)
                         };
-                        let hyphen_w = if breaks.is_empty() {
-                            0.0
-                        } else {
+                        let needs_hyphen_w = run_breaks.iter().any(|(_, kind)| {
+                            matches!(
+                                kind,
+                                CjkRunBreak::ExplicitHyphen
+                                    | CjkRunBreak::AutoHyphen
+                                    | CjkRunBreak::EmergencyHyphen
+                            )
+                        });
+                        let hyphen_w = if needs_hyphen_w {
                             ts.measure("-", *style_id)
+                        } else {
+                            0.0
                         };
                         let hyphen_rp = hyphen_w * right_protrusion_factor('-');
                         let mut prev_off = 0usize;
-                        for &offset in &breaks {
+                        for (offset, kind) in run_breaks {
                             if offset <= prev_off
                                 || offset >= run.len()
                                 || !run.is_char_boundary(offset)
@@ -1160,14 +1208,48 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
                                 expandable,
                                 ts,
                             );
-                            items.push(KpItem::Penalty {
-                                width: hyphen_w,
-                                penalty: HYPHEN_PENALTY,
-                                flagged: true,
-                                auto_hyphen: is_auto,
-                                insert_hyphen: Some(*style_id),
-                                hyphen_right_prot: hyphen_rp,
-                            });
+                            match kind {
+                                CjkRunBreak::Uax14NoHyphen => {
+                                    items.push(KpItem::Penalty {
+                                        width: 0.0,
+                                        penalty: 30,
+                                        flagged: false,
+                                        auto_hyphen: false,
+                                        insert_hyphen: None,
+                                        hyphen_right_prot: 0.0,
+                                    });
+                                }
+                                CjkRunBreak::ExplicitHyphen => {
+                                    items.push(KpItem::Penalty {
+                                        width: hyphen_w,
+                                        penalty: HYPHEN_PENALTY,
+                                        flagged: true,
+                                        auto_hyphen: false,
+                                        insert_hyphen: Some(*style_id),
+                                        hyphen_right_prot: hyphen_rp,
+                                    });
+                                }
+                                CjkRunBreak::AutoHyphen => {
+                                    items.push(KpItem::Penalty {
+                                        width: hyphen_w,
+                                        penalty: HYPHEN_PENALTY,
+                                        flagged: true,
+                                        auto_hyphen: true,
+                                        insert_hyphen: Some(*style_id),
+                                        hyphen_right_prot: hyphen_rp,
+                                    });
+                                }
+                                CjkRunBreak::EmergencyHyphen => {
+                                    items.push(KpItem::Penalty {
+                                        width: hyphen_w,
+                                        penalty: HYPHEN_PENALTY + 200,
+                                        flagged: true,
+                                        auto_hyphen: true,
+                                        insert_hyphen: Some(*style_id),
+                                        hyphen_right_prot: hyphen_rp,
+                                    });
+                                }
+                            }
                             if items.len() > MAX_KP_ITEMS {
                                 return None;
                             }
@@ -1191,6 +1273,7 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
                 }
             }
             Piece::Image(image) => {
+                prev_was_ruby = false;
                 let size = ts.style(image.style).font_size();
                 emit_cjk_transition(
                     &mut items,
@@ -1231,6 +1314,7 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
                 });
             }
             Piece::Math(math) => {
+                prev_was_ruby = false;
                 let size = ts.style(math.style).font_size();
                 let side = BoundarySide {
                     ch: 'x',
@@ -1256,6 +1340,7 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
                 prev_side = Some(side);
             }
             Piece::Checkbox(kind, style_id) => {
+                prev_was_ruby = false;
                 let size = ts.style(*style_id).font_size();
                 let side = BoundarySide {
                     ch: '\u{2610}',
@@ -1284,6 +1369,28 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
                 let size = ts.style(ruby.style).font_size();
                 let first_ch = ruby.base.chars().next().unwrap_or('漢');
                 let last_ch = ruby.base.chars().next_back().unwrap_or('漢');
+                // JLReq §3.3.3: ruby wider than its base may overhang adjacent
+                // kana or fullwidth punctuation by up to half the ruby size,
+                // but never into kanji, another ruby box, or Latin text.
+                let mut adj_ruby = ruby.clone();
+                let max_oh = adj_ruby.ruby_size * 0.5;
+                let half_excess = ((adj_ruby.ruby_width - adj_ruby.base_width) * 0.5).max(0.0);
+                if half_excess > 1e-4 {
+                    let left_ok = !prev_was_ruby
+                        && pending_space.is_none()
+                        && prev_side.is_some_and(|p| cjk::allows_ruby_overhang(p.ch));
+                    let right_ok = peek_next_piece_char(pieces, piece_idx + 1)
+                        .is_some_and(cjk::allows_ruby_overhang);
+                    if left_ok {
+                        adj_ruby.left_overhang = half_excess.min(max_oh);
+                    }
+                    if right_ok {
+                        adj_ruby.right_overhang = half_excess.min(max_oh);
+                    }
+                    adj_ruby.width =
+                        (adj_ruby.ruby_width - adj_ruby.left_overhang - adj_ruby.right_overhang)
+                            .max(adj_ruby.base_width);
+                }
                 emit_cjk_transition(
                     &mut items,
                     prev_side,
@@ -1299,10 +1406,11 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
                     config,
                     ts,
                 );
+                let eff_width = adj_ruby.width;
                 items.push(KpItem::Box {
-                    width: ruby.width,
+                    width: eff_width,
                     expandable_width: 0.0,
-                    payload: BoxPayload::Ruby(ruby.clone()),
+                    payload: BoxPayload::Ruby(adj_ruby),
                 });
                 prev_side = Some(BoundarySide {
                     ch: last_ch,
@@ -1311,6 +1419,7 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
                     size,
                     is_sup_sub: false,
                 });
+                prev_was_ruby = true;
             }
         }
         if items.len() > MAX_KP_ITEMS {
@@ -1366,6 +1475,179 @@ fn mono_edge_class(c: char) -> CjkClass {
     } else {
         class
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CjkRunBreak {
+    Uax14NoHyphen,
+    ExplicitHyphen,
+    AutoHyphen,
+    EmergencyHyphen,
+}
+
+/// Computes legal line-break opportunities inside a non-CJK run belonging to a
+/// CJK paragraph.
+///
+/// - Non-hyphen breaks are emitted ONLY where Unicode UAX #14 explicitly allows
+///   breaking (e.g. after `/` in URLs or after an explicit `-`).
+/// - Automatic hyphenation (with a discretionary `-`) runs Liang patterns on
+///   each contiguous alphabetic sub-slice (and CamelCase words inside long
+///   identifiers like `TaiwanSemiconductor...2024Roadmap` or
+///   `Electroencephalographically_Measured_...`), keeping digit runs intact.
+/// - If an alphabetic sub-slice with no Liang opportunities still exceeds
+///   `line_width`, emergency hyphenation points are added so the line neither
+///   overflows nor breaks without a hyphen.
+fn cjk_latin_run_breaks(
+    run: &str,
+    hyph_lang: Option<HyphenLang>,
+    allow_auto: bool,
+    line_width: f64,
+    style_id: StyleId,
+    ts: &mut Typeset,
+) -> Vec<(usize, CjkRunBreak)> {
+    let is_url_or_path =
+        run.contains("://") || run.contains("www.") || run.contains(['@', '/', '\\']);
+    let mut out: Vec<(usize, CjkRunBreak)> = Vec::new();
+
+    // 1. UAX #14 non-hyphen break opportunities (e.g. after `/`, `-`).
+    for opp in weavon_font::line_break_opportunities(run) {
+        if opp.offset > 0 && opp.offset < run.len() && !opp.mandatory {
+            out.push((opp.offset, CjkRunBreak::Uax14NoHyphen));
+        }
+    }
+
+    // 2. Liang hyphenation on alphabetic sub-slices inside non-URL runs.
+    if allow_auto && !is_url_or_path {
+        let mut idx = 0usize;
+        let bytes = run.as_bytes();
+        while idx < run.len() {
+            let Some(ch) = run.get(idx..).and_then(|s| s.chars().next()) else {
+                break;
+            };
+            if !ch.is_alphabetic() {
+                idx += ch.len_utf8();
+                continue;
+            }
+            let sub_start = idx;
+            while idx < run.len() {
+                let Some(c) = run.get(idx..).and_then(|s| s.chars().next()) else {
+                    break;
+                };
+                if !c.is_alphabetic() {
+                    break;
+                }
+                idx += c.len_utf8();
+            }
+            let sub_end = idx;
+            let Some(sub) = run.get(sub_start..sub_end) else {
+                continue;
+            };
+            let char_count = sub.chars().count();
+            let has_lower = sub.chars().any(char::is_lowercase);
+            if char_count < 5 || !has_lower {
+                continue;
+            }
+            // Split CamelCase identifiers into word segments (`lower -> UPPER`)
+            // while avoiding 1-character stubs (e.g. keep `CoWoS` intact).
+            let mut seg_starts: Vec<usize> = vec![0];
+            let mut prev_lower = false;
+            for (off, c) in sub.char_indices() {
+                if prev_lower && c.is_ascii_uppercase() && off >= 2 && sub.len() - off >= 2 {
+                    let last_start = *seg_starts.last().unwrap_or(&0);
+                    if off - last_start >= 2 {
+                        seg_starts.push(off);
+                    }
+                }
+                prev_lower = c.is_ascii_lowercase();
+            }
+            // Merge any trailing 1-char segment back into the previous segment.
+            while seg_starts.len() > 1 {
+                let last = *seg_starts.last().unwrap_or(&0);
+                if sub.get(last..).is_some_and(|tail| tail.chars().count() < 2) {
+                    seg_starts.pop();
+                } else {
+                    break;
+                }
+            }
+            for w_idx in 0..seg_starts.len() {
+                let ws = seg_starts[w_idx];
+                let we = seg_starts.get(w_idx + 1).copied().unwrap_or(sub.len());
+                if ws > 0 && ws >= 2 && sub.len() - ws >= 2 {
+                    out.push((sub_start + ws, CjkRunBreak::AutoHyphen));
+                }
+                if let Some(word) = sub.get(ws..we)
+                    && word.chars().count() >= 5
+                    && word.chars().any(char::is_lowercase)
+                {
+                    for h in hyphen::opportunities(word, &[], hyph_lang, Hyphens::Auto) {
+                        if h > 0 && h < word.len() {
+                            out.push((sub_start + ws + h, CjkRunBreak::AutoHyphen));
+                        }
+                    }
+                }
+            }
+        }
+        let _ = bytes;
+    }
+
+    // Sort by offset, keeping Uax14NoHyphen ahead of AutoHyphen on ties.
+    out.sort_by_key(|&(off, kind)| {
+        let rank = match kind {
+            CjkRunBreak::Uax14NoHyphen => 0u8,
+            CjkRunBreak::ExplicitHyphen => 1,
+            CjkRunBreak::AutoHyphen => 2,
+            CjkRunBreak::EmergencyHyphen => 3,
+        };
+        (off, rank)
+    });
+    out.dedup_by_key(|(off, _)| *off);
+
+    // 3. Emergency hyphenation ONLY if an unbroken alphabetic chunk alone
+    // exceeds `line_width` (never breaks inside digit sequences and never
+    // inserts a non-hyphen break where UAX #14 forbids one).
+    if allow_auto && !is_url_or_path && line_width > 24.0 {
+        let mut extra: Vec<(usize, CjkRunBreak)> = Vec::new();
+        let mut prev = 0usize;
+        let total_breaks = out.len();
+        for idx in 0..=total_breaks {
+            let next = out.get(idx).map_or(run.len(), |&(o, _)| o);
+            if let Some(chunk) = run.get(prev..next)
+                && chunk.len() > 8
+                && ts.measure(chunk, style_id) > line_width * 0.92
+            {
+                let mut acc_w = 0.0f64;
+                let max_piece = (line_width * 0.45).max(36.0);
+                let mut since_break = 0usize;
+                let mut prev_ch: Option<char> = None;
+                for (rel_off, ch) in chunk.char_indices() {
+                    let mut buf = [0u8; 4];
+                    let cw = ts.measure(ch.encode_utf8(&mut buf), style_id);
+                    if since_break >= 3
+                        && acc_w + cw > max_piece
+                        && prev_ch.is_some_and(char::is_alphabetic)
+                        && ch.is_alphabetic()
+                        && chunk.get(rel_off..).is_some_and(|t| t.chars().count() >= 3)
+                    {
+                        extra.push((prev + rel_off, CjkRunBreak::EmergencyHyphen));
+                        acc_w = cw;
+                        since_break = 1;
+                    } else {
+                        acc_w += cw;
+                        since_break += 1;
+                    }
+                    prev_ch = Some(ch);
+                }
+            }
+            prev = next;
+        }
+        if !extra.is_empty() {
+            out.extend(extra);
+            out.sort_by_key(|&(off, _)| off);
+            out.dedup_by_key(|(off, _)| *off);
+        }
+    }
+
+    out
 }
 
 fn emit_cjk_transition(
@@ -2254,6 +2536,28 @@ fn build_lines_cjk(
             entries.push((Seg::discretionary_hyphen(style, ts), None));
         }
 
+        // Never let ruby overhang past the left or right edge of a line.
+        if let Some((first_seg, _)) = entries.first_mut()
+            && let Some(SegBox::Ruby(ruby)) = first_seg.boxed.as_mut()
+            && ruby.left_overhang > 0.0
+        {
+            let restored = ruby.left_overhang;
+            ruby.left_overhang = 0.0;
+            ruby.width += restored;
+            first_seg.width = ruby.width;
+            first_seg.raw_width = ruby.width;
+        }
+        if let Some((last_seg, _)) = entries.last_mut()
+            && let Some(SegBox::Ruby(ruby)) = last_seg.boxed.as_mut()
+            && ruby.right_overhang > 0.0
+        {
+            let restored = ruby.right_overhang;
+            ruby.right_overhang = 0.0;
+            ruby.width += restored;
+            last_seg.width = ruby.width;
+            last_seg.raw_width = ruby.width;
+        }
+
         if !justify {
             for (mut seg, glue) in entries {
                 if let Some(g) = glue {
@@ -2320,35 +2624,87 @@ fn build_lines_cjk(
         let mut rem = target_w - scaled_natural_w;
 
         let mut adjusts = vec![0.0f64; entries.len()];
+        let mut force_ragged = false;
         let has_elastic = (rem > 0.0 && total_stretch > 1e-6)
             || (rem < 0.0 && total_shrink > 1e-6)
             || rem.abs() <= 1e-6;
+        let has_hangul = entries.iter().any(|(seg, _)| {
+            seg.text
+                .chars()
+                .any(|c| cjk::classify_char(c) == CjkClass::Hangul)
+        });
+        let has_word_space = entries.iter().any(|(_, g)| {
+            matches!(
+                g,
+                Some(CjkLineGlue {
+                    kind: GlueKind::WordSpace(_),
+                    ..
+                })
+            )
+        });
 
         if rem > 1e-6 && total_stretch > 1e-6 {
-            // Tier 1: freed width from adjacent punctuation compression relaxes first.
-            distribute_glue_tier(&entries, &mut adjusts, &mut rem, true, |k| {
-                matches!(k, GlueKind::Cjk(CjkGlueKind::PunctCompressed))
-            });
-            // Tier 2: word spaces, CJK–Latin autospace, and outer punctuation space.
-            distribute_glue_tier(&entries, &mut adjusts, &mut rem, true, |k| {
-                matches!(
-                    k,
-                    GlueKind::WordSpace(_)
-                        | GlueKind::Cjk(CjkGlueKind::Autospace | CjkGlueKind::PunctOuter)
-                )
-            });
-            // Tier 3: inter-character CJK glue (`kanjiskip`).
-            distribute_glue_tier(&entries, &mut adjusts, &mut rem, true, |k| {
-                matches!(k, GlueKind::Cjk(CjkGlueKind::InterChar))
-            });
-            // Overflow beyond r = 1.0: distribute proportionally across all stretchable glues.
-            if rem > 1e-6 {
-                let scale = rem / total_stretch;
-                for ((_, g), adj) in entries.iter().zip(&mut adjusts) {
-                    if let Some(g) = g
-                        && g.stretch > 0.0
-                    {
-                        *adj += g.stretch * scale;
+            if has_hangul {
+                // KLReq §2.6 + verified xeCJK/Word behavior for Korean:
+                // 1. Word spaces absorb justification slack first (up to 2x stretch).
+                // 2. Hangul syllables accept at most 0.03 em extra spacing.
+                // 3. Remaining slack goes to word spaces up to 4x stretch.
+                // 4. If an abnormally short line still exceeds those limits,
+                //    set that line flush-left rather than letter-spacing Hangul.
+                let syl_cap = 0.03 * config.base_size;
+                if has_word_space {
+                    distribute_scaled_tier(&entries, &mut adjusts, &mut rem, 2.0, |k| {
+                        matches!(
+                            k,
+                            GlueKind::WordSpace(_)
+                                | GlueKind::Cjk(
+                                    CjkGlueKind::PunctOuter | CjkGlueKind::PunctCompressed
+                                )
+                        )
+                    });
+                }
+                if rem > 1e-6 {
+                    distribute_capped_tier(&entries, &mut adjusts, &mut rem, syl_cap, |k| {
+                        matches!(
+                            k,
+                            GlueKind::Cjk(CjkGlueKind::InterChar | CjkGlueKind::Autospace)
+                        )
+                    });
+                }
+                if rem > 1e-6 && has_word_space {
+                    distribute_scaled_tier(&entries, &mut adjusts, &mut rem, 2.0, |k| {
+                        matches!(k, GlueKind::WordSpace(_))
+                    });
+                }
+                if rem > 0.5 {
+                    adjusts.fill(0.0);
+                    force_ragged = true;
+                }
+            } else {
+                // Match xeCJK: spread positive justification slack evenly across
+                // all inter-character, autospace, word-space, and punctuation glues
+                // proportionally so single commas and stops (`，`, `。`, `、`) do
+                // not open wide holes while ideograph gaps stay unstretched.
+                distribute_glue_tier(&entries, &mut adjusts, &mut rem, true, |k| {
+                    matches!(
+                        k,
+                        GlueKind::Cjk(
+                            CjkGlueKind::InterChar
+                                | CjkGlueKind::Autospace
+                                | CjkGlueKind::PunctOuter
+                                | CjkGlueKind::PunctCompressed
+                        ) | GlueKind::WordSpace(_)
+                    )
+                });
+                // Overflow beyond r = 1.0: distribute proportionally across all stretchable glues.
+                if rem > 1e-6 {
+                    let scale = rem / total_stretch;
+                    for ((_, g), adj) in entries.iter().zip(&mut adjusts) {
+                        if let Some(g) = g
+                            && g.stretch > 0.0
+                        {
+                            *adj += g.stretch * scale;
+                        }
                     }
                 }
             }
@@ -2390,12 +2746,12 @@ fn build_lines_cjk(
             push_cjk_seg(&mut line, seg, ts);
         }
 
-        line.justified = has_elastic;
+        line.justified = has_elastic && !force_ragged;
         line.has_cjk_spacing = true;
         line.left_protrusion = left_prot;
         line.indent = indent;
-        line.tz = tz;
-        line.width = if has_elastic {
+        line.tz = if force_ragged { 100.0 } else { tz };
+        line.width = if has_elastic && !force_ragged {
             target_w
         } else {
             scaled_natural_w
@@ -2489,6 +2845,74 @@ fn distribute_glue_tier(
             if w > 0.0 {
                 *adj += w * ratio;
             }
+        }
+    }
+    *rem -= take;
+}
+
+/// Distributes positive slack proportionally across matching glues up to
+/// `factor * g.stretch` per glue.
+fn distribute_scaled_tier(
+    entries: &[(Seg, Option<CjkLineGlue>)],
+    adjusts: &mut [f64],
+    rem: &mut f64,
+    factor: f64,
+    matches_kind: impl Fn(GlueKind) -> bool,
+) {
+    if *rem <= 1e-9 || factor <= 0.0 {
+        return;
+    }
+    let cap: f64 = entries
+        .iter()
+        .filter_map(|(_, g)| *g)
+        .filter(|g| matches_kind(g.kind))
+        .map(|g| g.stretch * factor)
+        .sum();
+    if cap <= 1e-9 {
+        return;
+    }
+    let take = (*rem).min(cap);
+    let ratio = take / cap;
+    for ((_, g), adj) in entries.iter().zip(adjusts.iter_mut()) {
+        if let Some(g) = g
+            && matches_kind(g.kind)
+            && g.stretch > 0.0
+        {
+            *adj += g.stretch * factor * ratio;
+        }
+    }
+    *rem -= take;
+}
+
+/// Distributes positive slack proportionally across matching glues, capping
+/// each glue's contribution at `max_per_glue`.
+fn distribute_capped_tier(
+    entries: &[(Seg, Option<CjkLineGlue>)],
+    adjusts: &mut [f64],
+    rem: &mut f64,
+    max_per_glue: f64,
+    matches_kind: impl Fn(GlueKind) -> bool,
+) {
+    if *rem <= 1e-9 || max_per_glue <= 0.0 {
+        return;
+    }
+    let cap: f64 = entries
+        .iter()
+        .filter_map(|(_, g)| *g)
+        .filter(|g| matches_kind(g.kind) && g.stretch > 0.0)
+        .map(|g| g.stretch.min(max_per_glue))
+        .sum();
+    if cap <= 1e-9 {
+        return;
+    }
+    let take = (*rem).min(cap);
+    let ratio = take / cap;
+    for ((_, g), adj) in entries.iter().zip(adjusts.iter_mut()) {
+        if let Some(g) = g
+            && matches_kind(g.kind)
+            && g.stretch > 0.0
+        {
+            *adj += g.stretch.min(max_per_glue) * ratio;
         }
     }
     *rem -= take;
@@ -3533,15 +3957,10 @@ mod tests {
             line.width
         );
 
-        // 2. Freed width acts as Tier-1 stretch glue ONLY after a closing mark
-        //    or comma before an opening mark (`」「`, `。「`, `，「`), and NEVER
-        //    opens space before closing marks/commas (`）」`, `），`) or inside
-        //    nested openers (`（「`).
-        //    Line 0 natural width: `中(10)+5+「(5)+测(10)+」(5)+5+「(5)+试(10)+」(5)+5+文(10)+中(10)+文(10)+中(10)` = 100pt?
-        //    Check: `「`(5, trimmed at para start) + `测`(10) + `」`(5) + comp 5 + `「`(5) + `试`(10)
-        //           + `」`(5) + comp 5 + `「`(5) + `文`(10) + `中`(10) + `文`(10) + `中`(10) = 95pt.
-        //    At measure = 98pt, delta = +3pt is absorbed entirely by the two
-        //    Tier-1 `」「` pairs (+1.5pt each), while Tier-3 inter-char CJK gaps stay 0pt!
+        // 2. Justification spreads slack evenly across character gaps and freed
+        //    punctuation space (as xeCJK does) instead of opening wide holes
+        //    after single commas or stops, while NEVER opening space before
+        //    closing marks/commas (`）」`, `），`) or inside nested openers (`（「`).
         let just_text = "「测」「试」「文中文中文中文中文中文中文。";
         let measure = 98.0;
         let jlines = break_paragraph(
@@ -3554,17 +3973,17 @@ mod tests {
         assert!(line0.justified && (line0.width - measure).abs() < 0.02);
         let close_q = line0.segs.iter().find(|s| s.text == "」").expect("」");
         assert!(
-            (close_q.extra_advance - 6.5).abs() < 0.05,
-            "compressed pair 」「 must absorb Tier-1 stretch (5.0 natural + 1.5pt stretch = 6.5pt), got {}",
+            close_q.extra_advance >= 5.0 && close_q.extra_advance <= 6.2,
+            "compressed pair 」「 should share slack gently without opening a wide hole, got {}",
             close_q.extra_advance
         );
         let inter_char_stretched = line0
             .segs
             .iter()
-            .any(|s| s.text == "文" && s.extra_advance > 0.01);
+            .any(|s| s.text == "文" && s.extra_advance > 0.05);
         assert!(
-            !inter_char_stretched,
-            "Tier-3 inter-character CJK glue must stay 0pt while Tier-1 freed punctuation width covers slack"
+            inter_char_stretched,
+            "even xeCJK-style justification must spread slack across inter-character CJK gaps"
         );
         // Verify nested openers `（「` and closing+comma `），` NEVER stretch before `「`/`）`/`，`.
         let nested_just = break_paragraph(
