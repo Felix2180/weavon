@@ -1,22 +1,10 @@
 //! Strong goes outside emphasis, as in Pandoc 3.14. Asciidoctor does not
 //! parse `_*y*_` as bold, because a constrained `*` cannot follow `_`.
 
-#![allow(clippy::unwrap_used)]
-
 mod support;
 
-use support::{check, from_html};
-use weavon_ast::Pandoc;
+use support::{check, from_html, from_native};
 use weavon_core::WrapOption;
-
-/// Builds a document with one paragraph from Pandoc's native inline syntax.
-fn from_native(inlines: &str) -> Pandoc {
-    let block = weavon_native::read_block(&format!("Para [{inlines}]"), 64).unwrap();
-    Pandoc {
-        blocks: vec![block],
-        ..Pandoc::default()
-    }
-}
 
 #[test]
 fn strong_goes_outside_emphasis() {

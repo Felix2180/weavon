@@ -2,7 +2,7 @@
 //! expected string in those tests was produced by running the Pandoc 3.14
 //! binary on the same input.
 
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(dead_code, clippy::unwrap_used, clippy::panic)]
 
 use weavon_asciidoc::writer;
 use weavon_ast::Pandoc;
@@ -21,6 +21,15 @@ pub fn from_html(html: &str) -> Pandoc {
     options.extensions = FormatSpec::parse("html+raw_html").extensions().unwrap();
     read.read(&Sources::from_text(html), &options, &mut Context::pure())
         .unwrap()
+}
+
+/// Builds a document with one paragraph from Pandoc's native inline syntax.
+pub fn from_native(inlines: &str) -> Pandoc {
+    let block = weavon_native::read_block(&format!("Para [{inlines}]"), 64).unwrap();
+    Pandoc {
+        blocks: vec![block],
+        ..Pandoc::default()
+    }
 }
 
 /// Writes `doc` with `--columns=20`, ending with the newline the command
