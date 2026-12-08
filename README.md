@@ -292,11 +292,12 @@ rendering runs no TeX, no browser, and no external program, so it works with
 `curl` when network access is allowed (`--sandbox` and `--offline` disable
 remote fetches). These parts make local rendering possible.
 
-- **Fonts.** The engine embeds subsets of its bundled fonts. For Chinese,
-  Japanese, Korean, Arabic, or more math glyphs, install a font pack with
-  `weavon setup --fonts cjk`, `arabic`, `math`, or `all`. You can also give
-  your own font file, for example `-V mainfont=/fonts/Inter.ttf`. Font
-  collections (`.ttc` and `.otc`) and CID-keyed CFF fonts work too.
+- **Fonts.** The engine embeds a subset of each font that a document uses.
+  For Chinese, Japanese, Korean, Arabic, or more math glyphs, install a font
+  pack with `weavon setup --fonts cjk`, `arabic`, `math`, or `all`. You can
+  also give your own font file, for example `-V mainfont=/fonts/Inter.ttf`.
+  TrueType, OpenType CFF, CID-keyed CFF and CFF2 variable fonts and font
+  collections (`.ttc` and `.otc`) work.
 - **Line breaking and CJK typography.** The engine breaks paragraphs and table
   cells with the Knuth-Plass algorithm, which chooses line breaks for the whole
   block together. It supports hyphenation, microtypography, stretchable

@@ -1,12 +1,12 @@
 #![no_main]
 //! Parses arbitrary bytes as a font. When the parse succeeds, each lookup,
-//! each outline and a subset must finish without a panic, and the subset
-//! must parse again.
+//! each outline and a subset must finish without a panic, and a TrueType
+//! subset must parse again.
 
 use libfuzzer_sys::fuzz_target;
 use weavon_font::{
     Collection, Direction, Face, FaceData, FaceStyle, FontLimits, FontStack, GlyphId, GlyphSet,
-    PathSink, shape, subset_truetype,
+    PathSink, SubsetFormat, shape, subset,
 };
 
 /// A sink that drops all segments.
@@ -66,7 +66,9 @@ fuzz_target!(|data: &[u8]| {
         let _ = face.gsub_ligature(*b"rlig", &[g, GlyphId(g.0 ^ 1)]);
         let _ = face.outline(g, &mut Null);
     }
-    if let Ok(subset) = subset_truetype(&face, &used) {
+    if let Ok(subset) = subset(&face, &used)
+        && subset.format == SubsetFormat::TrueType
+    {
         let Ok(sub) = Face::parse(&subset.bytes, &FontLimits::default()) else {
             panic!("a subset must parse again");
         };
