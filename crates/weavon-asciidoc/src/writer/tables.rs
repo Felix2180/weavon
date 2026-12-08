@@ -229,15 +229,6 @@ impl Renderer<'_> {
             }
             col = col.saturating_add(cols);
         }
-        while col < occupied.len() {
-            if occupied[col] <= index {
-                if !output.is_empty() {
-                    output.push(' ');
-                }
-                output.push(marker);
-            }
-            col += 1;
-        }
         if output.ends_with('\n') {
             output.push('\n');
         }
@@ -291,28 +282,49 @@ fn visible_rows<'a>(rows: &[&'a Row], width: usize, section: Section) -> Vec<Vec
         .saturating_sub(usize::from(section == Section::Foot));
     let mut output = Vec::with_capacity(placed.len());
     let mut spans = vec![(0, 0, 0); width];
+    let mut original_spans = vec![0_usize; width];
     for (row, (original, cells)) in placed.into_iter().enumerate() {
         let mut result = Vec::new();
         let mut col = 0;
-        for (start, cell, original_end) in cells {
-            fill_gaps(&mut result, &spans, &mut col, start, row);
-            let cols = cell.col_span.max(1) as usize;
-            let span_end = if section == Section::Head {
-                row + 1
-            } else {
-                count[original_end].min(end).max(count[original] + 1)
-            };
-            result.push(Placement {
-                content: Some(cell),
-                cols,
-                rows: span_end - row,
-            });
-            for span in spans.iter_mut().skip(start).take(cols) {
-                *span = (span_end, start, cols);
+        if cells.is_empty() {
+            fill_gaps(&mut result, &spans, &mut col, width, row);
+        } else {
+            for (start, cell, original_end) in cells {
+                fill_gaps(&mut result, &spans, &mut col, start, row);
+                let cols = cell.col_span.max(1) as usize;
+                let span_end = if section == Section::Head {
+                    row + 1
+                } else {
+                    count[original_end].min(end).max(count[original] + 1)
+                };
+                result.push(Placement {
+                    content: Some(cell),
+                    cols,
+                    rows: span_end - row,
+                });
+                for span in spans.iter_mut().skip(start).take(cols) {
+                    *span = (span_end, start, cols);
+                }
+                for orig in original_spans.iter_mut().skip(start).take(cols) {
+                    *orig = original_end;
+                }
+                col = start.saturating_add(cols);
             }
-            col = start.saturating_add(cols);
+            while col < width && original_spans[col] > original && spans[col].0 <= row {
+                let (_, start, size) = spans[col];
+                let cols = if col == start {
+                    size.max(1).min(width - col)
+                } else {
+                    1
+                };
+                result.push(Placement {
+                    content: None,
+                    rows: 1,
+                    cols,
+                });
+                col += cols;
+            }
         }
-        fill_gaps(&mut result, &spans, &mut col, width, row);
         output.push(result);
     }
     output
