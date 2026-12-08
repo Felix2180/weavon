@@ -587,9 +587,9 @@ pub fn replace_top_blanklines(doc: Doc, replacement: &Doc) -> Doc {
     }
 }
 
-/// Replaces each breakable space that immediately precedes a contiguous run of
-/// text nodes satisfying `predicate` and followed by another breakable space
-/// with a non-breaking space literal.
+/// Replaces each breakable space that immediately precedes a single text node
+/// satisfying `predicate` and followed by another breakable space with a
+/// non-breaking space literal.
 #[must_use]
 pub fn freeze_space_before(doc: Doc, mut predicate: impl FnMut(&str) -> bool) -> Doc {
     let mut stack = vec![doc];
@@ -603,37 +603,16 @@ pub fn freeze_space_before(doc: Doc, mut predicate: impl FnMut(&str) -> bool) ->
         }
     }
     let mut i = 0;
-    while i < items.len() {
-        if !matches!(items[i].0, Node::BreakingSpace) {
-            i += 1;
-            continue;
-        }
-        let start = i + 1;
-        let mut end = start;
-        while matches!(items.get(end).map(|d| &d.0), Some(Node::Text(..))) {
-            end += 1;
-        }
-        if end > start && matches!(items.get(end).map(|d| &d.0), Some(Node::BreakingSpace)) {
-            let matched = if end == start + 1 {
-                match &items[start].0 {
-                    Node::Text(_, text) => predicate(text.as_str()),
-                    _ => false,
-                }
-            } else {
-                let mut combined = String::new();
-                for item in &items[start..end] {
-                    if let Node::Text(_, text) = &item.0 {
-                        combined.push_str(text.as_str());
-                    }
-                }
-                predicate(&combined)
-            };
-            if matched {
-                items[i] = Doc(Node::Text(1, NodeText::Static(" ")));
-            }
-            i = end;
+    while i + 2 < items.len() {
+        if matches!(items[i].0, Node::BreakingSpace)
+            && matches!(items[i + 2].0, Node::BreakingSpace)
+            && let Node::Text(_, text) = &items[i + 1].0
+            && predicate(text.as_str())
+        {
+            items[i] = Doc(Node::Text(1, NodeText::Static(" ")));
+            i += 2;
         } else {
-            i = if end > start { end } else { i + 1 };
+            i += 1;
         }
     }
     match items.len() {

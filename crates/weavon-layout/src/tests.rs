@@ -742,10 +742,22 @@ fn break_and_space_helpers_work_and_scale_linearly() {
     );
 
     let frozen = freeze_space_before(
-        space() + space() + literal("10") + literal(".") + space() + literal("-") + space(),
+        space() + space() + literal("10.") + space() + literal("-") + space(),
         |w| w == "10." || w == "-",
     );
     assert_eq!((literal("- ") + frozen).render(None), "-   10. -");
+    let split_nodes = freeze_space_before(
+        literal("aaaaaaaaaa")
+            + space()
+            + literal("word")
+            + space()
+            + literal("1")
+            + literal(".")
+            + space()
+            + literal("x"),
+        |w| w == "1.",
+    );
+    assert_eq!(split_nodes.render(Some(15)), "aaaaaaaaaa word\n1. x");
     let no_freeze_end = freeze_space_before(space() + literal("-"), |w| w == "-");
     assert_eq!(no_freeze_end.render(None), "-");
 
