@@ -111,9 +111,18 @@ jobs:
             echo "Unsupported event '$EVENT_NAME'."
             exit 1
           fi
+          if [[ -z "$tag" ]]; then
+            echo "A publish run, also a dry run, needs a vX.Y.Z tag (the tag input or a tag ref)."
+            exit 1
+          fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "sha=$head" >> "$GITHUB_OUTPUT"
       # A dry run gets the verdict of a real run: the same gate, the same tag.
+      # actions/checkout turns an annotated tag into a lightweight tag (see release.yml).
+      - name: Fetch the annotated release tag
+        env:
+          TAG: ${{ steps.verify.outputs.tag }}
+        run: git fetch --no-tags --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
       - name: Run the unified publish gate
         env:
           PYTHONDONTWRITEBYTECODE: "1"

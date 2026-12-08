@@ -187,6 +187,12 @@ class WorkflowAuditTests(GateTestCase):
             with self.subTest(step=key):
                 self.assertRegex(reason, r"^(setup|build|package|publish): \S")
 
+    def test_planted_fault_release_gate_without_the_annotated_tag_fetch_fails(self) -> None:
+        for rel in (".github/workflows/release.yml", ".github/workflows/publish.yml"):
+            with self.subTest(workflow=rel):
+                reason = self._audit_with(rel, lambda t: t.replace("Fetch the annotated release tag", "Fetch the tag"))
+                self.assertIn("must run the step 'Fetch the annotated release tag' before the gate step", reason)
+
     def test_planted_fault_unreadable_yaml_fails(self) -> None:
         reason = self._audit_with(".github/workflows/pages.yml", lambda t: t.replace("jobs:\n", "jobs: &anchor\n", 1))
         self.assertIn("cannot read the workflow", reason)

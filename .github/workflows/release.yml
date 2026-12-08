@@ -21,6 +21,13 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # actions/checkout fetches `+<commit>:refs/tags/<tag>` when the tag is
+      # annotated, which turns the tag into a lightweight tag. The gate reads
+      # the release notes from the annotated tag, so fetch the tag object again.
+      - name: Fetch the annotated release tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: git fetch --no-tags --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
       - name: Install the Rust toolchain from rust-toolchain.toml
         run: rustup show
       - uses: Swatinem/rust-cache@401aff9a7a08acb9d27b64936a90db81024cff97 # v2.8.2

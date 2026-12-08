@@ -20,6 +20,12 @@ import workflow_yaml
 
 # One plain gate call: arguments and "$VARIABLE" values, no shell operator that
 # could change the exit code (`|| true`, `;`, `&`, a pipe, a redirect, `$(...)`).
+# actions/checkout writes `+<commit>:refs/tags/<tag>` for an annotated tag, so the
+# local tag is lightweight. A job that checks release notes from the tag must fetch
+# the tag object again in a step with this name before the gate step.
+RESTORE_TAG_STEP = "Fetch the annotated release tag"
+TAG_NOTE_CALLS = ("--profile release", "--profile publish")
+
 GATE_CALL = re.compile(r"""^python3? -B scripts/gate\.py(?:\s+(?:[\w./=:+-]+|"\$\{?\w+\}?"))*$""")
 
 # Each push gets its own group (its commit), so GitHub never drops a pending
@@ -48,6 +54,7 @@ NON_CHECK_STEPS: dict[tuple[str, str, str], str] = {
     (CI, "dist-check", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
     (CI, "bindings", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
     (RELEASE, "verify-version", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
+    (RELEASE, "verify-version", "Fetch the annotated release tag"): "setup: restores the annotated tag that actions/checkout replaces",
     (RELEASE, "build", "Install musl toolchain"): "setup: installs musl-gcc for the musl targets",
     (RELEASE, "build", "Install the Rust toolchain and target"): _RUST + " and the target",
     (RELEASE, "build", "Build the stripped binary"): "build: the release-build gate checks the binary",
@@ -59,6 +66,7 @@ NON_CHECK_STEPS: dict[tuple[str, str, str], str] = {
     (RELEASE, "release", "Publish the GitHub Release"): "publish: uploads the archives and the checked notes",
     (PUBLISH, "verify-version", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
     (PUBLISH, "verify-version", "Choose the tag and the commit"): "setup: chooses the tag that the publish gate checks",
+    (PUBLISH, "verify-version", "Fetch the annotated release tag"): "setup: restores the annotated tag that actions/checkout replaces",
     (PUBLISH, "build-python-wheels", "Install the Rust toolchain and target"): _RUST + " and the target",
     (PUBLISH, "build-python-wheels", "Build libweavon_c with unwind support"): "build: the wheel gate checks the library",
     (PUBLISH, "build-python-wheels", "Build the platform wheel"): "build: the wheel gate checks the wheel",
@@ -187,6 +195,10 @@ def audit_gate_steps(
         if "continue-on-error" in job:
             problems.append(f"{step.label}: the job of a gate step must not have `continue-on-error:`")
         call = f" {commands[0]} "
+        if any(f" {token} " in call for token in TAG_NOTE_CALLS):
+            earlier = [s.data.get("name") for s in steps if s.job == step.job and s.index < step.index]
+            if RESTORE_TAG_STEP not in earlier:
+                problems.append(f"{step.label}: the job must run the step {RESTORE_TAG_STEP!r} before the gate step")
         for token, unconditional in required.items():
             if f" {token} " in call:
                 found.add(token)
