@@ -555,6 +555,33 @@ class TestSingleSourceFacts(unittest.TestCase):
         self.assertTrue(merged_stale, msg="expected allowlist_pending failure for merged branch")
         self.assertIn("fix/pandoc-3.14-proof", merged_stale[0].found)
 
+    def test_item5_unified_counts_match_across_cli_modes_and_allowlist_file(self) -> None:
+        """--check-facts, --list-facts, --update-facts, and spec/facts-allowlist.json report one consistent set of counts."""
+        p_check = self._run_cli("--check-facts", "--root", str(self.tmp_root))
+        p_list = self._run_cli("--list-facts", "--root", str(self.tmp_root))
+        p_upd = self._run_cli("--update-facts", "--root", str(self.tmp_root))
+        self.assertEqual(p_check.returncode, 0, msg=p_check.stdout + p_check.stderr)
+        self.assertEqual(p_list.returncode, 0, msg=p_list.stdout + p_list.stderr)
+        self.assertEqual(p_upd.returncode, 0, msg=p_upd.stdout + p_upd.stderr)
+
+        check_summary = p_check.stdout.strip().splitlines()[-1]
+        list_summary = p_list.stdout.strip().splitlines()[-1]
+        upd_summary = p_upd.stdout.strip().splitlines()[-1]
+
+        # Extract key=value pairs from check and list summaries
+        import re as _re
+        kv_check = dict(_re.findall(r"(\w+)=(\d+)", check_summary))
+        kv_list = dict(_re.findall(r"(\w+)=(\d+)", list_summary))
+        kv_upd = dict(_re.findall(r"(\w+)=(\d+)", upd_summary))
+
+        self.assertEqual(kv_check, kv_list, msg=f"check={check_summary!r} list={list_summary!r}")
+        self.assertEqual(kv_check["bound_spans"], kv_upd["bound_spans"], msg=f"check={check_summary!r} upd={upd_summary!r}")
+
+        doc = json.loads((self.tmp_root / "spec/facts-allowlist.json").read_text(encoding="utf-8"))
+        self.assertEqual(int(kv_check["allowlist_entries"]), len(doc["entries"]))
+        pending_file = sum(1 for e in doc["entries"] if e["class"] == "pending")
+        self.assertEqual(int(kv_check["pending"]), pending_file)
+
     # -------------------------------------------------------------------------
     # PR 45 inventory & generator defect tests
     # -------------------------------------------------------------------------

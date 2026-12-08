@@ -9,11 +9,17 @@ Pass 1 (Bound facts):
     authoritative source in `site_data.load_repo_facts()`. Check mode runs the
     same renderer and fails on any mismatch, unknown key, or malformed span.
 
-Pass 2 (Unbound quantities + single allowlist):
-    Fails on every quantity in a scanned tracked text file that lies outside a
-    bound fact span and outside a marked history block, unless its exact line is
-    listed with a reason in `spec/facts-allowlist.json`. Every allowlist entry
-    that matches zero lines fails the check.
+Pass 2 (Unbound quantities + classified allowlist):
+    Scans non-history lines of tracked text files (and comments in Rust files)
+    using `QUANTITY_GRAMMAR` for digit or spelled numbers (one to nine hundred
+    ninety-nine thousand) paired with unit symbols or unit words, tracked fact
+    nouns, product/tool versions, `version` prefixes, dates next to release
+    words, and bare numeric cells in triggered Markdown or HTML tables. Fails
+    unless the exact line is bound or classified (`record`, `history`,
+    `not-a-fact`, or `pending` with an open branch) in `spec/facts-allowlist.json`.
+    Does not scan Rust non-comment code, skipped binary/fixture/CSS files, bare
+    prose numbers with no cue, spelled numbers above nine hundred ninety-nine
+    thousand or outside English, or multi-line phrases split across line breaks.
 
 Structured checks & generated site:
     Validates structured manifests (`Cargo.toml`, `rust-toolchain.toml`,
@@ -67,6 +73,7 @@ class Finding:
     found: str
     expected: str
     note: str = ""
+    kind: str = ""  # "bound_span" | "manifest" | "allowlist" | ""
 
 
 ALLOWLIST_CLASSES: tuple[str, ...] = ("record", "history", "not-a-fact", "pending")
@@ -599,6 +606,7 @@ def process_bound_spans(
                     found=val,
                     expected=tok.value,
                     note=tok.source,
+                    kind="bound_span",
                 )
             )
             if rewrite:
@@ -618,6 +626,7 @@ def process_bound_spans(
                         found=tok.value,
                         expected=tok.value,
                         note=f"rewritten from {val!r}",
+                        kind="bound_span",
                     )
                 )
             else:
@@ -630,6 +639,7 @@ def process_bound_spans(
                         found=val,
                         expected=tok.value,
                         note=f"run `python3 -B tools/site/build_site.py --update-facts` (source: {tok.source})",
+                        kind="bound_span",
                     )
                 )
 
@@ -1220,6 +1230,7 @@ def scan_unbound_quantities(
                     status="allowlist",
                     found=found,
                     expected=entry.reason,
+                    kind="allowlist",
                 )
             )
             return
@@ -1277,7 +1288,9 @@ def _check_structured_manifests(root: Path, repo: dict) -> list[Finding]:
 
     def check_val(fact: str, rel: str, line: int, found: str, expected: str) -> None:
         status = "ok" if found == expected else "stale"
-        findings.append(Finding(fact=fact, path=rel, line=line, status=status, found=found, expected=expected))
+        findings.append(
+            Finding(fact=fact, path=rel, line=line, status=status, found=found, expected=expected, kind="manifest")
+        )
 
     # 1. Cargo.toml & rust-toolchain.toml
     cargo = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
@@ -1461,7 +1474,7 @@ def _tracked_files(root: Path) -> list[str]:
             text=True,
             stderr=subprocess.DEVNULL,
         )
-        files = [line for line in out.splitlines() if line and (root / line).is_file()]
+        files = list(dict.fromkeys(line for line in out.splitlines() if line and (root / line).is_file()))
         if files:
             return files
     except (subprocess.CalledProcessError, FileNotFoundError):
@@ -1630,16 +1643,50 @@ def rewrite_repo(root: Path = ROOT) -> tuple[int, int]:
     return files_changed, spans_total
 
 
-def format_list(repo: dict, findings: list[Finding], fact_filter: str | None = None) -> str:
+def summarize_counts(
+    repo: dict,
+    findings: list[Finding],
+    allowlist: dict[tuple[str, str], AllowlistEntry],
+) -> dict[str, int]:
+    """Computes one canonical set of counts shared across `--check`, `--list`, and `--rewrite`."""
     tokens = build_fact_tokens(repo)
+    return {
+        "bound_spans": sum(1 for f in findings if f.kind == "bound_span" and f.status == "ok"),
+        "manifest_checks": sum(1 for f in findings if f.kind == "manifest" and f.status == "ok"),
+        "allowlist_entries": len(allowlist),
+        "allowlist_lines": sum(1 for f in findings if f.kind == "allowlist" and f.status == "allowlist"),
+        "pending": sum(1 for e in allowlist.values() if e.entry_class == "pending"),
+        "stale": sum(1 for f in findings if f.status == "stale"),
+        "tokens": len(tokens),
+    }
+
+
+def format_counts_line(counts: dict[str, int]) -> str:
+    return (
+        f"bound_spans={counts['bound_spans']} "
+        f"manifest_checks={counts['manifest_checks']} "
+        f"allowlist_entries={counts['allowlist_entries']} "
+        f"allowlist_lines={counts['allowlist_lines']} "
+        f"pending={counts['pending']} "
+        f"stale={counts['stale']} "
+        f"tokens={counts['tokens']}"
+    )
+
+
+def format_list(
+    repo: dict,
+    findings: list[Finding],
+    fact_filter: str | None = None,
+    allowlist: dict[tuple[str, str], AllowlistEntry] | None = None,
+) -> str:
+    tokens = build_fact_tokens(repo)
+    if allowlist is None:
+        allowlist, _ = load_allowlist(ROOT)
+    counts = summarize_counts(repo, findings, allowlist)
     lines: list[str] = []
     by_fact: dict[str, list[Finding]] = {}
     for f in findings:
         by_fact.setdefault(f.fact, []).append(f)
-
-    bound_ok = sum(1 for f in findings if f.status == "ok" and f.fact in tokens)
-    allow_used = sum(1 for f in findings if f.status == "allowlist")
-    stale_count = sum(1 for f in findings if f.status == "stale")
 
     if fact_filter:
         selected = [fact_filter]
@@ -1664,7 +1711,7 @@ def format_list(repo: dict, findings: list[Finding], fact_filter: str | None = N
             f"UNRECORDED_RESULT_FILES ({D.UNRECORDED_RUN_STATE}): "
             + ", ".join(f"{k} ({p})" for k, p in unrec)
         )
-    lines.append(f"TOTAL: bound_ok={bound_ok} allowlist={allow_used} stale={stale_count} tokens={len(tokens)}")
+    lines.append(f"TOTAL: {format_counts_line(counts)}")
     return "\n".join(lines)
 
 
@@ -1674,12 +1721,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--rewrite", action="store_true", help="rewrite all bound fact spans from their sources")
     parser.add_argument("--list", action="store_true", help="print summary of bound facts, allowlist, and unrecorded sources")
     parser.add_argument("--fact", help="filter --list output to one fact key")
-    parser.add_argument("--require-recorded", action="store_true", help="fail while any result file has measured_by='unrecorded run, replace'")
+    parser.add_argument("--require-recorded", action="store_true", help="fail while any result file has measured_by='unrecorded run, replace' or any pending allowlist entry remains")
     args = parser.parse_args(argv)
 
     if args.rewrite:
         files_changed, spans_total = rewrite_repo(args.root)
-        print(f"facts-rewrite: updated {files_changed} file(s) ({spans_total} bound spans verified)")
+        print(f"facts-rewrite: updated {files_changed} file(s) (bound_spans={spans_total})")
         return 0
 
     try:
@@ -1688,10 +1735,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"check_facts: error: {exc}", file=sys.stderr)
         return 1
 
+    allowlist, _ = load_allowlist(args.root)
+    counts = summarize_counts(repo, findings, allowlist)
+
     if args.list:
-        print(format_list(repo, findings, fact_filter=args.fact))
-        stale = [f for f in findings if f.status == "stale"]
-        return 1 if stale else 0
+        print(format_list(repo, findings, fact_filter=args.fact, allowlist=allowlist))
+        return 1 if counts["stale"] else 0
 
     stale = [f for f in findings if f.status == "stale"]
     if stale:
@@ -1707,7 +1756,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"check_facts: {len(stale)} finding(s) failed", file=sys.stderr)
         return 1
 
-    allowlist, _ = load_allowlist(args.root)
     pending_entries = [e for e in allowlist.values() if e.entry_class == "pending"]
     if args.require_recorded:
         gate_failed = False
@@ -1730,7 +1778,7 @@ def main(argv: list[str] | None = None) -> int:
         if gate_failed:
             return 1
 
-    print(f"check_facts: ok (pending={len(pending_entries)})")
+    print(f"check_facts: ok ({format_counts_line(counts)})")
     return 0
 
 
