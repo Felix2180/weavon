@@ -113,7 +113,8 @@ pub(crate) fn null() -> Value {
 /// Encodes a Lua value as a JSON string, returning a decoding error if the
 /// value cannot be converted to JSON.
 pub(crate) fn encode_to_string(cx: &Cx, value: &Value) -> Peek<String> {
-    let json = to_json(cx, value, 0).map_err(|fail| match fail {
+    let mut tracker = EncodeTracker::default();
+    let json = to_json(cx, value, 0, &mut tracker).map_err(|fail| match fail {
         Fail::NoToJson => PeekError::throw("failed to decode: invalid JSON value".into()),
         Fail::Key(found) => {
             PeekError::throw(format!("failed to decode: string expected, got {found}"))
@@ -121,7 +122,7 @@ pub(crate) fn encode_to_string(cx: &Cx, value: &Value) -> Peek<String> {
         Fail::Error(error) => error,
     })?;
     let mut out = String::new();
-    write(&json, &mut out);
+    write(cx, &json, &mut out)?;
     Ok(out)
 }
 
