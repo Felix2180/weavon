@@ -50,6 +50,8 @@ This file records each notable change to Weavon. The version numbers follow
 
 ### CLI and onboarding
 
+- Add a tested C99 quick start in `crates/weavon-c/README.md` and bundle it in
+  `weavon-c` release archives.
 - Add top-level `weavon::convert` and `weavon::convert_bytes` convenience
   functions and a tested quick start in `crates/weavon/README.md`.
 - Standardize documentation, `weavon doctor`, and CLI help on `--compat=pandoc`
