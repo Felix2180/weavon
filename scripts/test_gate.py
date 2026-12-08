@@ -300,7 +300,25 @@ class FactsAndOracleStampsTests(unittest.TestCase):
             reason = gate.check_oracle_stamps(ctx)
             self.assertIsNotNone(reason)
             self.assertIn("failed", reason)
-        with mock.patch.object(gate, "run_cmd", return_value=(0, "test result: ok. 1 passed; 0 failed\n")):
+        with mock.patch.object(
+            gate,
+            "run_cmd",
+            side_effect=[
+                (0, "test result: ok. 1 passed; 0 failed\n"),
+                (101, "stored result files were recorded by an oracle other than the declared pandoc 3.14\n"),
+            ],
+        ):
+            reason = gate.check_oracle_stamps(ctx)
+            self.assertIsNotNone(reason)
+            self.assertIn("conformance", reason)
+        with mock.patch.object(
+            gate,
+            "run_cmd",
+            side_effect=[
+                (0, "test result: ok. 1 passed; 0 failed\n"),
+                (0, "test result: ok. 1 passed; 0 failed\n"),
+            ],
+        ):
             self.assertIsNone(gate.check_oracle_stamps(ctx))
 
 
@@ -333,6 +351,7 @@ class CargoDenyAndAuditTests(unittest.TestCase):
                 '[package]\nname = "seeded-gpl"\nversion = "0.1.0"\nedition = "2021"\nlicense = "GPL-3.0-only"\n',
                 encoding="utf-8",
             )
+            shutil.copy2(gate.ROOT / "deny.toml", root / "deny.toml")
             proc = subprocess.run(
                 [
                     "cargo",
@@ -341,10 +360,9 @@ class CargoDenyAndAuditTests(unittest.TestCase):
                     "--manifest-path",
                     str(root / "Cargo.toml"),
                     "check",
-                    "--config",
-                    str(gate.ROOT / "deny.toml"),
                     "licenses",
                 ],
+                cwd=root,
                 capture_output=True,
                 text=True,
             )

@@ -473,23 +473,20 @@ def check_cargo_deny(ctx: GateContext) -> str | None:
         ("bindings/node/native/Cargo.toml", "bindings/node/native/deny.toml"),
     ]
     for manifest, config in targets:
-        if not (ctx.root / manifest).is_file() or not (ctx.root / config).is_file():
+        manifest_path = ctx.root / manifest
+        if not manifest_path.is_file() or not (ctx.root / config).is_file():
             continue
         argv = [
             "cargo",
             "deny",
             "--locked",
-            "--manifest-path",
-            manifest,
             "check",
-            "--config",
-            config,
             "advisories",
             "licenses",
             "bans",
             "sources",
         ]
-        code, _ = run_cmd(argv, ctx)
+        code, _ = run_cmd(argv, ctx, cwd=manifest_path.parent)
         if code != 0:
             return f"cargo deny failed for {manifest} (exit {code})"
     return None
@@ -716,7 +713,12 @@ def check_oracle_stamps(ctx: GateContext) -> str | None:
     if not ctx.is_real_release() and "oracle-stamps" not in ctx.explicit_checks:
         note(ctx, "oracle-stamps: skipped (dry-run)")
         return None
-    test_name = "records::tests::every_stored_record_names_the_declared_oracle"
+    # Calls the entry points built on branch fix/pandoc-3.14-proof:
+    # 1. `the_declared_oracle_is_the_pandoc_version_that_weavon_emulates` in weavon-harness
+    #    proves spec/inventory/oracle.json matches weavon_core::PANDOC_VERSION and has a SHA-256.
+    # 2. `weavon-cli --test conformance` calls `weavon_harness::check_baseline`, which runs
+    #    `Session::require_declared_oracle()` over all conformance/expected/*.json records.
+    declared_test = "tests::the_declared_oracle_is_the_pandoc_version_that_weavon_emulates"
     argv = [
         "cargo",
         "test",
@@ -724,7 +726,7 @@ def check_oracle_stamps(ctx: GateContext) -> str | None:
         "-p",
         "weavon-harness",
         "--lib",
-        test_name,
+        declared_test,
         "--",
         "--exact",
     ]
@@ -732,12 +734,21 @@ def check_oracle_stamps(ctx: GateContext) -> str | None:
     if ctx.log_path is None and out:
         sys.stdout.write(out)
     if code != 0:
-        return f"oracle stamp check failed (exit {code})"
+        return f"declared oracle check failed (exit {code})"
     if "test result: ok. 1 passed; 0 failed" not in out:
         return (
-            f"oracle stamp check test {test_name} did not run "
+            f"declared oracle check test {declared_test} did not run "
             "(merge fix/pandoc-3.14-proof before releasing)"
         )
+    code, out = run_cmd(
+        ["cargo", "test", "--locked", "-p", "weavon-cli", "--test", "conformance"],
+        ctx,
+        capture=True,
+    )
+    if ctx.log_path is None and out:
+        sys.stdout.write(out)
+    if code != 0:
+        return f"conformance oracle-stamp and baseline check failed (exit {code})"
     return None
 
 
@@ -965,6 +976,23 @@ def check_tool_tests(ctx: GateContext) -> str | None:
         )
         if code != 0:
             failed.append(folder.relative_to(ctx.root).as_posix())
+    extra_scripts = sorted(
+        p
+        for p in ctx.root.glob("tools/test_*.py")
+        if not p.name.startswith("._")
+    )
+    facts_test = ctx.root / "tools/measure/test_facts.py"
+    if facts_test.is_file():
+        extra_scripts.append(facts_test)
+    for script in extra_scripts:
+        rel = script.relative_to(ctx.root).as_posix()
+        code, _ = run_cmd(
+            [PYTHON, "-B", "-m", "unittest", rel],
+            ctx,
+            env={"PYTHONDONTWRITEBYTECODE": "1"},
+        )
+        if code != 0:
+            failed.append(rel)
     return f"tool tests failed in {', '.join(failed)}" if failed else None
 
 
@@ -980,14 +1008,20 @@ def _host_triple() -> str | None:
 
 def check_dist_smoke(ctx: GateContext) -> str | None:
     env: dict[str, str] = {"WEAVON_ZOPFLI": "1"}
+    rustflags = os.environ.get("RUSTFLAGS", "")
     host = _host_triple()
     if host and "-unknown-linux-" in host:
         env["WEAVON_DIST_LINK"] = "1"
         sysroot = subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip()
         gcc_ld = Path(sysroot) / "lib/rustlib" / host / "bin/gcc-ld"
         if (gcc_ld / "ld.lld").is_file():
-            existing = os.environ.get("RUSTFLAGS", "")
-            env["RUSTFLAGS"] = f"{existing} -C link-arg=-B{gcc_ld} -C link-arg=-fuse-ld=lld".strip()
+            rustflags = f"{rustflags} -C link-arg=-B{gcc_ld} -C link-arg=-fuse-ld=lld".strip()
+    cargo_home = os.environ.get("CARGO_HOME") or str(Path.home() / ".cargo")
+    rustflags = (
+        f"{rustflags} --remap-path-prefix={cargo_home}/registry/src/= "
+        f"--remap-path-prefix={ctx.root}=w"
+    ).strip()
+    env["RUSTFLAGS"] = rustflags
 
     code, _ = run_cmd(
         ["cargo", "build", "--locked", "--profile", "dist", "-p", "weavon-cli", "--bin", "weavon"],

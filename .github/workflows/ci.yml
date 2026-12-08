@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 permissions:
   contents: read
 
@@ -93,8 +97,9 @@ jobs:
           fi
       - name: Probe Pandoc 3.14 Windows output for -D and --list-* (temporary)
         if: runner.os == 'Windows'
-        shell: pwsh
+        shell: bash
         run: |
+          echo "PROBE git core.autocrlf=$(git config --get core.autocrlf || echo unset)"
           python - <<'PY'
           import hashlib, subprocess, tempfile, urllib.request, zipfile
           from pathlib import Path
