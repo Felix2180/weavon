@@ -249,51 +249,171 @@ fn readme_quick_start_sequence_succeeds_in_empty_folder() {
 }
 
 #[test]
-fn build_clean_deletes_outputs_and_stops_with_hint_in_markup_context() {
-    let work = Work::new("build-clean");
-    work.write("docs/note.md", "# Hello\n\nBody.\n");
-    work.write("out/note.html", "STALE\n");
-    work.write("llm/note.md", "KEEP\n");
-
-    let clean_html = work.run(&["build", "docs", "--output-dir", "out", "--clean", "--force"]);
-    assert_eq!(clean_html.code, 0, "{}", clean_html.stderr);
-    let rebuilt = fs::read_to_string(work.0.join("out/note.html")).unwrap();
-    assert!(
-        rebuilt.contains("Hello") && rebuilt != "STALE\n",
-        "{rebuilt}"
+fn build_clean_matches_v030_across_six_commands_and_warns_deprecated() {
+    let work = Work::new("build-clean-v030");
+    let dirty_html = "<div class=\"wrapper\"><span class=\"badge\" id=\"x\">Hello</span> <p data-foo=\"bar\">World</p></div>\n";
+    let dirty_md = "# Title {#myid .myclass}\n\n[Hello]{.badge} *world*\n";
+    work.write("html-docs/page.html", dirty_html);
+    work.write("md-docs/page.md", dirty_md);
+    work.write("book/ch1.md", "# Chapter One\n\nBody.\n");
+    work.write(
+        "book/weavon.yaml",
+        "chapters: [ch1.md]\noutput-dir: dist\ntargets: [html]\n",
     );
 
-    let clean_llm = work.run(&[
+    // 1. Book mode: `--clean` deletes and rebuilds outputs (v0.3.0 parity) with deprecation warning.
+    let book_init = work.run_with(&["build", "--trust-config", "--no-cache"], None, |cmd| {
+        cmd.current_dir(work.0.join("book"));
+    });
+    assert_eq!(book_init.code, 0, "{}", book_init.stderr);
+    let book_clean = work.run_with(
+        &["build", "--trust-config", "--clean", "--no-cache"],
+        None,
+        |cmd| {
+            cmd.current_dir(work.0.join("book"));
+        },
+    );
+    assert_eq!(book_clean.code, 0, "{}", book_clean.stderr);
+    assert!(
+        book_clean.stderr.contains("deprecated")
+            && book_clean.stderr.contains("--clean-output")
+            && book_clean.stderr.contains("--clean-markup"),
+        "{}",
+        book_clean.stderr
+    );
+    assert!(
+        fs::read_to_string(work.0.join("book/dist/index.html"))
+            .unwrap()
+            .contains("Chapter One")
+    );
+
+    // 2. Batch HTML -> Markdown with `--clean` cleans markup (v0.3.0 parity) and warns.
+    let batch_md = work.run(&[
         "build",
-        "docs",
+        "html-docs",
+        "--output-dir",
+        "out-md",
+        "-t",
+        "markdown",
+        "--clean",
+        "--no-cache",
+    ]);
+    assert_eq!(batch_md.code, 0, "{}", batch_md.stderr);
+    assert_eq!(
+        fs::read_to_string(work.0.join("out-md/page.md")).unwrap(),
+        "Hello\n\nWorld\n"
+    );
+    assert!(
+        batch_md.stderr.contains("deprecated") && batch_md.stderr.contains("--clean-markup"),
+        "{}",
+        batch_md.stderr
+    );
+
+    // 3. Batch Markdown -> HTML with `--clean` cleans markup (v0.3.0 parity) and warns.
+    let batch_html = work.run(&[
+        "build",
+        "md-docs",
+        "--output-dir",
+        "out-html",
+        "-t",
+        "html",
+        "--clean",
+        "--no-cache",
+    ]);
+    assert_eq!(batch_html.code, 0, "{}", batch_html.stderr);
+    assert_eq!(
+        fs::read_to_string(work.0.join("out-html/page.html")).unwrap(),
+        "<h1>Title</h1>\n<p>Hello <em>world</em></p>\n"
+    );
+    assert!(
+        batch_html.stderr.contains("deprecated") && batch_html.stderr.contains("--clean-markup"),
+        "{}",
+        batch_html.stderr
+    );
+
+    // 4. Batch `-t llm-markdown --clean` cleans markup (v0.3.0 parity) and warns.
+    let batch_llm = work.run(&[
+        "build",
+        "html-docs",
+        "--output-dir",
+        "out-llm",
         "-t",
         "llm-markdown",
-        "--output-dir",
-        "llm",
         "--clean",
+        "--no-cache",
     ]);
-    assert_eq!(clean_llm.code, 6, "{}", clean_llm.stderr);
-    assert!(
-        clean_llm.stderr.contains("--clean-markup"),
-        "{}",
-        clean_llm.stderr
-    );
+    assert_eq!(batch_llm.code, 0, "{}", batch_llm.stderr);
     assert_eq!(
-        fs::read_to_string(work.0.join("llm/note.md")).unwrap(),
-        "KEEP\n"
+        fs::read_to_string(work.0.join("out-llm/page.md")).unwrap(),
+        "Hello\n\nWorld\n"
+    );
+    assert!(
+        batch_llm.stderr.contains("deprecated"),
+        "{}",
+        batch_llm.stderr
     );
 
+    // 5. Batch `--main-content --clean` cleans markup (v0.3.0 parity) and warns.
+    let batch_mc = work.run(&[
+        "build",
+        "html-docs",
+        "--output-dir",
+        "out-mc",
+        "-t",
+        "gfm",
+        "--main-content",
+        "--clean",
+        "--no-cache",
+    ]);
+    assert_eq!(batch_mc.code, 0, "{}", batch_mc.stderr);
+    assert_eq!(
+        fs::read_to_string(work.0.join("out-mc/page.md")).unwrap(),
+        "Hello\n\nWorld\n"
+    );
+    assert!(
+        batch_mc.stderr.contains("deprecated"),
+        "{}",
+        batch_mc.stderr
+    );
+
+    // 6. `--clean-markup` and `--clean-output` work with no deprecation warning.
     let clean_markup = work.run(&[
         "build",
-        "docs",
-        "-t",
-        "llm-markdown",
+        "md-docs",
         "--output-dir",
-        "llm",
+        "out-cm",
+        "-t",
+        "html",
         "--clean-markup",
-        "--force",
+        "--no-cache",
     ]);
     assert_eq!(clean_markup.code, 0, "{}", clean_markup.stderr);
+    assert_eq!(
+        fs::read_to_string(work.0.join("out-cm/page.html")).unwrap(),
+        "<h1>Title</h1>\n<p>Hello <em>world</em></p>\n"
+    );
+    assert!(
+        !clean_markup.stderr.contains("deprecated"),
+        "{}",
+        clean_markup.stderr
+    );
+
+    let clean_output = work.run(&[
+        "build",
+        "md-docs",
+        "--output-dir",
+        "out-cm",
+        "-t",
+        "html",
+        "--clean-output",
+        "--no-cache",
+    ]);
+    assert_eq!(clean_output.code, 0, "{}", clean_output.stderr);
+    assert!(
+        !clean_output.stderr.contains("deprecated"),
+        "{}",
+        clean_output.stderr
+    );
 }
 
 #[test]

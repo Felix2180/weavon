@@ -630,7 +630,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
                 out.push(arg.clone());
                 continue;
             }
-            if !after_sep && matches!(arg.as_str(), "--clean" | "--clean-output" | "--force") {
+            if !after_sep && matches!(arg.as_str(), "--clean-output" | "--force") {
                 continue;
             }
             out.push(arg.clone());
@@ -662,30 +662,11 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
                 )?;
             }
             if cli.clean {
-                let to_lower = settings.to.as_deref().map(str::to_ascii_lowercase);
-                let markup_context = cli.clean_markup
-                    || settings.native.clean
-                    || settings.native.main_content
-                    || settings.native.emit_llms_txt
-                    || settings.native.base_url.is_some()
-                    || to_lower.as_deref().is_some_and(|t| {
-                        t == "llm-markdown"
-                            || t.starts_with("llm-markdown+")
-                            || t.starts_with("llm-markdown-")
-                    });
-                if markup_context {
-                    return Err(crate::opt_err(
-                        "weavon build: '--clean' now deletes build outputs instead of cleaning markup.\n\
-                         hint: pass '--clean-markup' to clean markup, or '--clean-output' to delete build outputs.",
-                    ));
-                }
+                note(
+                    "[WARNING] weavon build: '--clean' is deprecated; use '--clean-markup' to clean markup or '--clean-output' to delete build outputs.",
+                );
             }
-            run_conversion_batch_inner(
-                *settings,
-                positional,
-                cli.clean || cli.clean_output,
-                cli.force,
-            )
+            run_conversion_batch_inner(*settings, positional, cli.clean_output, cli.force)
         }
     }
 }
@@ -831,6 +812,11 @@ fn run_multi_target_book(cli: &BookCli, config: ResolvedConfig, trusted: bool) -
         .collect();
     check_existing_outputs_safe(&approved_output_root, &planned_book_outputs, cli.force)?;
 
+    if cli.clean {
+        note(
+            "[WARNING] weavon build: '--clean' is deprecated; use '--clean-output' to delete build outputs or '--clean-markup' to clean markup.",
+        );
+    }
     if cli.clean || cli.clean_output {
         clean_book_outputs(&input_paths, &plans)?;
     }
@@ -5277,84 +5263,70 @@ mod tests {
     }
 
     #[test]
-    fn build_clean_deletes_outputs_and_rejects_markup_cleaning_contexts_with_hint() {
+    fn build_clean_matches_v030_and_supports_explicit_clean_flags() {
         let dir = std::env::temp_dir().join(format!("weavon-sn044-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let docs = dir.join("docs");
-        let out = dir.join("out");
-        let llm_out = dir.join("llm-out");
+        let out_clean = dir.join("out-clean");
+        let out_markup = dir.join("out-markup");
+        let out_delete = dir.join("out-delete");
         std::fs::create_dir_all(&docs).unwrap();
-        std::fs::create_dir_all(&out).unwrap();
-        std::fs::create_dir_all(&llm_out).unwrap();
-        std::fs::write(docs.join("page.md"), "# Title\n\nBody text.\n").unwrap();
-        std::fs::write(out.join("page.html"), "STALE\n").unwrap();
-        std::fs::write(llm_out.join("page.md"), "KEEP_EXISTING\n").unwrap();
+        std::fs::write(
+            docs.join("page.md"),
+            "# Title {#myid .myclass}\n\n[Hello]{.badge} *world*\n",
+        )
+        .unwrap();
 
-        // 1. Plain batch build with `--clean --force` removes prior untracked output and rebuilds.
-        let args_ok: Vec<String> = [
+        // 1. Batch `--clean` cleans markup (v0.3.0 parity) for HTML output.
+        let args_clean: Vec<String> = [
             docs.to_string_lossy().into_owned(),
             "--output-dir".into(),
-            out.to_string_lossy().into_owned(),
+            out_clean.to_string_lossy().into_owned(),
             "--clean".into(),
-            "--force".into(),
             "--no-cache".into(),
         ]
         .into();
-        let code = run(&args_ok).expect("batch --clean should succeed for plain HTML build");
-        assert_eq!(code, 0);
-        let rebuilt = std::fs::read_to_string(out.join("page.html")).unwrap();
-        assert!(
-            rebuilt.contains("Title") && rebuilt != "STALE\n",
-            "{rebuilt}"
-        );
-
-        // 2. Batch build with `-t llm-markdown --clean` stops with a hint naming `--clean-markup`
-        //    and does not delete existing output.
-        let args_llm: Vec<String> = [
-            docs.to_string_lossy().into_owned(),
-            "-t".into(),
-            "llm-markdown".into(),
-            "--output-dir".into(),
-            llm_out.to_string_lossy().into_owned(),
-            "--clean".into(),
-        ]
-        .into();
-        let err = run(&args_llm).unwrap_err();
-        assert_eq!(err.exit_code(), 6);
-        let msg = err.to_string();
-        assert!(msg.contains("--clean-markup"), "{msg}");
+        assert_eq!(run(&args_clean).unwrap(), 0);
         assert_eq!(
-            std::fs::read_to_string(llm_out.join("page.md")).unwrap(),
-            "KEEP_EXISTING\n"
+            std::fs::read_to_string(out_clean.join("page.html")).unwrap(),
+            "<h1>Title</h1>\n<p>Hello <em>world</em></p>\n"
         );
 
-        // 3. Batch build with `--main-content --clean` also stops with `--clean-markup` hint.
-        let args_mc: Vec<String> = [
-            docs.to_string_lossy().into_owned(),
-            "--main-content".into(),
-            "--output-dir".into(),
-            out.to_string_lossy().into_owned(),
-            "--clean".into(),
-        ]
-        .into();
-        let err_mc = run(&args_mc).unwrap_err();
-        assert_eq!(err_mc.exit_code(), 6);
-        assert!(err_mc.to_string().contains("--clean-markup"), "{err_mc}");
-
-        // 4. Explicit `--clean-markup --force` succeeds in batch mode over untracked file.
+        // 2. Batch `--clean-markup` produces identical cleaned markup.
         let args_markup: Vec<String> = [
             docs.to_string_lossy().into_owned(),
-            "-t".into(),
-            "llm-markdown".into(),
             "--output-dir".into(),
-            llm_out.to_string_lossy().into_owned(),
+            out_markup.to_string_lossy().into_owned(),
             "--clean-markup".into(),
-            "--force".into(),
             "--no-cache".into(),
         ]
         .into();
-        let code_markup = run(&args_markup).expect("batch --clean-markup should succeed");
-        assert_eq!(code_markup, 0);
+        assert_eq!(run(&args_markup).unwrap(), 0);
+        assert_eq!(
+            std::fs::read_to_string(out_markup.join("page.html")).unwrap(),
+            "<h1>Title</h1>\n<p>Hello <em>world</em></p>\n"
+        );
+
+        // 3. Batch `--clean-output` deletes and rebuilds planned output without stripping markup.
+        let args_first: Vec<String> = [
+            docs.to_string_lossy().into_owned(),
+            "--output-dir".into(),
+            out_delete.to_string_lossy().into_owned(),
+            "--no-cache".into(),
+        ]
+        .into();
+        assert_eq!(run(&args_first).unwrap(), 0);
+        let args_clean_out: Vec<String> = [
+            docs.to_string_lossy().into_owned(),
+            "--output-dir".into(),
+            out_delete.to_string_lossy().into_owned(),
+            "--clean-output".into(),
+            "--no-cache".into(),
+        ]
+        .into();
+        assert_eq!(run(&args_clean_out).unwrap(), 0);
+        let html = std::fs::read_to_string(out_delete.join("page.html")).unwrap();
+        assert!(html.contains("class=\"myclass\""), "{html}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

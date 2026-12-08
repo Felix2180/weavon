@@ -40,13 +40,11 @@ This file records each notable change to Weavon. The version numbers follow
   a subsettable TrueType system font over a CFF collection that embeds whole.
   Font names are normalized to NFC, so decomposed macOS names match.
 
-### Changed
+### Deprecated
 
-- `weavon build --clean` now always deletes planned build outputs instead of
-  cleaning markup in batch mode. Pass `--clean-markup` to clean markup; passing
-  `--clean` with LLM or markup-cleaning flags (`-t llm-markdown`,
-  `--main-content`, `--emit-llms-txt`, `--base-url`, or a profile with
-  `clean: true`) now stops with an error naming `--clean-markup`.
+- `weavon build --clean` is deprecated because it deletes planned outputs in
+  book mode and cleans markup in batch mode. It keeps its v0.3.0 behaviour and
+  prints a deprecation warning naming `--clean-output` and `--clean-markup`.
 
 ### CLI and onboarding
 
