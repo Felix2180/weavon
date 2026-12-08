@@ -4,12 +4,11 @@
 from __future__ import annotations
 
 import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
-
-import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_notices  # noqa: E402
@@ -18,7 +17,7 @@ import check_notices  # noqa: E402
 def make_fixture(base: Path) -> Path:
     (base / "third_party/licences").mkdir(parents=True)
     (base / "third_party/licences/example.txt").write_text(
-        "Copyright 2024 Example Author.\nRedistribution and use permitted.\n",
+        "Copyright 2024 Example Author.\nRedistribution and use in source and binary forms.\n",
         encoding="utf-8",
     )
     (base / "THIRD_PARTY_NOTICES.md").write_text(
@@ -41,7 +40,7 @@ def make_fixture(base: Path) -> Path:
     (crate / "NOTICE.md").write_text(
         "# Third-party notices for `weavon-demo`\n\n"
         "Copyright 2024 Example Author. All rights reserved.\n"
-        "Redistribution and use in source and binary forms are permitted.\n",
+        "Redistribution and use in source and binary forms, with or without modification, are permitted.\n",
         encoding="utf-8",
     )
     return base
@@ -66,7 +65,17 @@ class CheckNoticesTests(unittest.TestCase):
         self.assertIn("weavon-demo", checked)
         self.assertTrue(any("missing NOTICE.md" in e for e in errors), errors)
 
-    def test_planted_unlisted_split_crate_with_ported_source_fails(self) -> None:
+    def test_planted_stub_bsd_notice_without_body_fails(self) -> None:
+        root = make_fixture(self.tmp)
+        (root / "crates/weavon-demo/NOTICE.md").write_text(
+            "# Notice for `weavon-demo`\n\n"
+            "Copyright (c) 2006-2023, John MacFarlane. All rights reserved. Licensed BSD-3-Clause.\n",
+            encoding="utf-8",
+        )
+        _, errors = check_notices.check_notices(root, run_cargo=False)
+        self.assertTrue(any("omits the BSD licence body" in e for e in errors), errors)
+
+    def test_planted_unlisted_split_crate_with_derived_from_marker_fails(self) -> None:
         root = make_fixture(self.tmp)
         split = root / "crates/weavon-demo-core"
         (split / "src").mkdir(parents=True)
@@ -75,7 +84,7 @@ class CheckNoticesTests(unittest.TestCase):
             encoding="utf-8",
         )
         (split / "src/lib.rs").write_text(
-            "// Ported from `doclayout` 0.6 (BSD-3-Clause).\npub fn core() {}\n",
+            "// derived from upstream 1.0\npub fn core() {}\n",
             encoding="utf-8",
         )
         checked, errors = check_notices.check_notices(root, run_cargo=False)
@@ -92,7 +101,8 @@ class CheckNoticesTests(unittest.TestCase):
         root = make_fixture(self.tmp)
         (root / "crates/weavon-demo/NOTICE.md").write_text(
             "# Notice\n\nCopyright 2024 Example Author.\n"
-            "See [licence](../../third_party/licences/example.txt) for full terms and conditions.\n",
+            "Redistribution and use in source and binary forms.\n"
+            "See [licence](../../third_party/licences/example.txt).\n",
             encoding="utf-8",
         )
         _, errors = check_notices.check_notices(root, run_cargo=False)
