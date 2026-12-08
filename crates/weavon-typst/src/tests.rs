@@ -658,6 +658,10 @@ fn writer_keeps_the_break_after_the_last_block_of_a_cell() -> Result<()> {
             "[== h\n    ],",
         ),
         (
+            vec![Block::header(2, Attr::new("a", vec![], vec![]), text("h"))],
+            "[== h\n    <a>],",
+        ),
+        (
             vec![Block::RawBlock(Box::new((
                 Format("typst".into()),
                 "#r".into(),
