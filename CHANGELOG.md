@@ -48,6 +48,13 @@ This file records each notable change to Weavon. The version numbers follow
   LPeg C loops (`string.*`, `table.*`, `lpeg`, and `re`) on deadlines,
   cancellation tokens, and instruction limits (`#60`).
 
+### AsciiDoc writer
+
+- Write a trailing hard break after the closing mark in native mode, as in
+  `*a* +`, so Asciidoctor keeps both the formatting and the break. Formatting
+  whose only content is a hard break is left out, and a paragraph that starts
+  with a hard break starts with `{empty} +`.
+
 ### Embedded PDF
 
 - Find installed system CJK fonts in native mode when the font pack for the

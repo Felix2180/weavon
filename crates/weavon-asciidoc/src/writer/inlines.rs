@@ -1,7 +1,10 @@
 use weavon_ast::ucd::{GeneralCategory, general_category_15_1};
 use weavon_ast::{Attr, Block, Inline, MathType, QuoteType, Target};
 use weavon_core::WrapOption;
-use weavon_layout::{Doc, Trailing, chomp, chomp_trailing, cr, empty, hcat, literal, space, text};
+use weavon_layout::{
+    Doc, Trailing, chomp, chomp_trailing, cr, empty, hcat, literal, space, strip_prefix,
+    strip_suffix, text,
+};
 
 use super::{Dialect, Renderer};
 
@@ -30,14 +33,28 @@ impl Renderer<'_> {
             .iter()
             .position(|node| matches!(node, Inline::Math(MathType::DisplayMath, _)))
         {
-            out = out.above(chomp(self.inlines(&inlines[..index], false, in_table)));
+            out = out.above(chomp(self.lead(&inlines[..index], in_table)));
             out = out.above_blank(self.inlines(&inlines[index..=index], false, in_table));
             inlines = inlines.get(index + 1..).unwrap_or_default();
             while matches!(inlines.first(), Some(Inline::Space | Inline::SoftBreak)) {
                 inlines = inlines.get(1..).unwrap_or_default();
             }
         }
-        out.above(self.inlines(inlines, false, in_table))
+        out.above(self.lead(inlines, in_table))
+    }
+
+    /// Asciidoctor reads a line that starts with a space as literal text,
+    /// so native mode writes a hard break at the start of a paragraph as
+    /// `{empty} +`. Pandoc writes ` +`.
+    fn lead(&self, inlines: &[Inline], in_table: bool) -> Doc {
+        let doc = self.inlines(inlines, false, in_table);
+        if !self.options.native_features {
+            return doc;
+        }
+        match strip_prefix(doc, " +") {
+            (doc, true) => literal("{empty} +") + doc,
+            (doc, false) => doc,
+        }
     }
 
     fn inline(&self, inline: &Inline, in_link: bool, in_table: bool, adjacent: bool) -> Doc {
@@ -49,10 +66,24 @@ impl Renderer<'_> {
             ])
         };
         let format = |open: &str, body: Doc, close: &str| {
-            delimit(open, body, close, self.options.native_features)
+            delimit(open, body, close, self.options.native_features, Lone::Drop)
         };
         let formatted = |open: &str, body: &[Inline], close: &str| {
             format(open, self.inlines(body, in_link, in_table), close)
+        };
+        // Pandoc keeps trailing whitespace inside quotes and spans.
+        let enclosed = |open: &str, body: &[Inline], close: &str, lone: Lone| {
+            if self.options.native_features {
+                delimit(
+                    open,
+                    self.inlines(body, in_link, in_table),
+                    close,
+                    true,
+                    lone,
+                )
+            } else {
+                wrap(open, body, close)
+            }
         };
         match inline {
             Inline::Str(value) => {
@@ -87,10 +118,15 @@ impl Renderer<'_> {
                 // does see `^a<U+00A0>b^`. Pandoc keeps the plain spaces, so
                 // the substitution is native-only.
                 if self.options.native_features {
-                    let body = non_breaking(&body.render(None));
-                    literal(weavon_data::concat3(mark, &body, mark))
+                    match split_trailing(body, true) {
+                        Split::Around(body, after) => {
+                            let body = non_breaking(&body.render(None));
+                            hcat([literal(weavon_data::concat3(mark, &body, mark)), after])
+                        }
+                        Split::LoneBreak(hard_break) => hard_break,
+                    }
                 } else {
-                    delimit(mark, body, mark, false)
+                    delimit(mark, body, mark, false, Lone::Drop)
                 }
             }
             Inline::SmallCaps(body) => formatted("[smallcaps]#", body, "#"),
@@ -105,7 +141,7 @@ impl Renderer<'_> {
                     (false, QuoteType::DoubleQuote) => ("\"`", "`\""),
                     (false, QuoteType::SingleQuote) => ("'`", "`'"),
                 };
-                wrap(open, body, close)
+                enclosed(open, body, close, Lone::Keep)
             }
             Inline::Code(b) => {
                 let (_, code) = &**b;
@@ -170,13 +206,20 @@ impl Renderer<'_> {
                         .map(|class| weavon_data::concat2(".", class)),
                 );
                 let mark = if adjacent { "##" } else { "#" };
+                // An anchor does not parse inside link text.
+                let lone = match (attr.id.is_empty(), in_link) {
+                    (true, _) => Lone::Drop,
+                    (false, true) => Lone::Keep,
+                    (false, false) => Lone::Anchor(&attr.id),
+                };
                 if attr.id.is_empty() && attr.classes == ["mark"] {
-                    wrap(mark, body, mark)
+                    enclosed(mark, body, mark, lone)
                 } else {
-                    wrap(
+                    enclosed(
                         &weavon_data::concat4("[", &(styles.join(" ")), "]", mark),
                         body,
                         mark,
+                        lone,
                     )
                 }
             }
@@ -192,11 +235,17 @@ impl Renderer<'_> {
             [Inline::Strong(inner)] => {
                 let mark = if adjacent { "**" } else { "*" };
                 let inner = self.emph(inner, false, in_link, in_table);
-                delimit(mark, inner, mark, native)
+                delimit(mark, inner, mark, native, Lone::Drop)
             }
             _ => {
                 let mark = if adjacent { "__" } else { "_" };
-                delimit(mark, self.inlines(body, in_link, in_table), mark, native)
+                delimit(
+                    mark,
+                    self.inlines(body, in_link, in_table),
+                    mark,
+                    native,
+                    Lone::Drop,
+                )
             }
         }
     }
@@ -221,15 +270,15 @@ impl Renderer<'_> {
         } else {
             weavon_data::concat3("link:", url, "[")
         };
-        hcat([
-            literal(prefix),
-            if autolink {
-                empty()
-            } else {
-                self.inlines(body, true, in_table)
-            },
-            literal("]"),
-        ])
+        if autolink {
+            return literal(weavon_data::concat2(&prefix, "]"));
+        }
+        let body = self.inlines(body, true, in_table);
+        if self.options.native_features {
+            delimit(&prefix, body, "]", true, Lone::Keep)
+        } else {
+            hcat([literal(prefix), body, literal("]")])
+        }
     }
 
     pub(super) fn image(
@@ -302,18 +351,56 @@ fn dimension(key: &str, value: &str, dpi: i64) -> Option<String> {
 
 /// Closes formatting before trailing whitespace: `**a** y`. Pandoc does the
 /// same with a trailing hard break, `**a +**`, but Asciidoctor only sees
-/// ` +` at the end of a line, so native mode keeps the break inside.
-fn delimit(open: &str, body: Doc, close: &str, break_inside: bool) -> Doc {
-    let (body, trailing) = chomp_trailing(body);
-    if break_inside && trailing == Trailing::Break {
-        return hcat([literal(open), body, cr(), literal(close)]);
+/// ` +` at the end of a line, and cannot close a constrained mark at the
+/// start of one, so native mode moves the whole break out, as in `*a* +`.
+/// When the break is the only content, `lone` says what native mode writes.
+fn delimit(open: &str, body: Doc, close: &str, native: bool, lone: Lone) -> Doc {
+    match split_trailing(body, native) {
+        Split::Around(body, after) => hcat([literal(open), body, literal(close), after]),
+        Split::LoneBreak(hard_break) => match lone {
+            Lone::Drop => hard_break,
+            Lone::Keep => hcat([literal(open), hard_break, literal(close)]),
+            Lone::Anchor(id) => hcat([literal(weavon_data::concat3("[[", id, "]]")), hard_break]),
+        },
     }
-    let after = match trailing {
-        Trailing::Nothing => empty(),
-        Trailing::Space => space(),
-        Trailing::Break => cr(),
-    };
-    hcat([literal(open), body, literal(close), after])
+}
+
+/// What native mode writes for formatting whose only content is a hard
+/// break.
+#[derive(Clone, Copy)]
+enum Lone<'a> {
+    /// Only the break, because formatting around nothing shows nothing.
+    Drop,
+    /// The marks around the break, as Pandoc does, because quotes show
+    /// their marks and links need their target.
+    Keep,
+    /// An anchor for the span's id, then the break.
+    Anchor(&'a str),
+}
+
+/// Trailing whitespace split off formatted text.
+enum Split {
+    /// The text, and the whitespace to write after the closing mark.
+    Around(Doc, Doc),
+    /// In native mode, the text was only a hard break.
+    LoneBreak(Doc),
+}
+
+/// Splits trailing whitespace off `body`. In native mode a trailing hard
+/// break comes off whole, with its ` +`.
+fn split_trailing(body: Doc, native: bool) -> Split {
+    let (body, trailing) = chomp_trailing(body);
+    let hard_break = || hcat([literal(" +"), cr()]);
+    match trailing {
+        Trailing::Nothing => Split::Around(body, empty()),
+        Trailing::Space => Split::Around(body, space()),
+        Trailing::Break if native => match strip_suffix(body, " +") {
+            (body, true) if body.is_empty() => Split::LoneBreak(hard_break()),
+            (body, true) => Split::Around(body, hard_break()),
+            (body, false) => Split::Around(body, cr()),
+        },
+        Trailing::Break => Split::Around(body, cr()),
+    }
 }
 
 /// Replaces spaces with U+00A0, except the space of a ` +` hard break,
