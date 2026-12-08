@@ -123,8 +123,7 @@ impl Renderer<'_> {
                 self.list(items, Some(options), list, table)
             }
             Block::DefinitionList(items) => {
-                let marker = ["::", ";;", ":::", ":::;"]
-                    [(list.ordered + list.bullet + list.definition).min(3)];
+                let marker = ["::", ";;"][list.definition % 2];
                 vcat(items.iter().map(|(term, definitions)| {
                     let label = hcat([self.inlines(term, false, table > 0), literal(marker)]);
                     let depth = ListDepth {
@@ -310,18 +309,29 @@ impl Renderer<'_> {
     }
 
     fn item(&mut self, blocks: &[Block], level: ListDepth, table: usize) -> Doc {
-        hcat(blocks.iter().enumerate().map(|(index, block)| {
+        let starts_inline = matches!(
+            blocks.first(),
+            Some(Block::Plain(inlines) | Block::Para(inlines))
+                if !matches!(inlines.as_slice(), [Inline::Math(MathType::DisplayMath, _)])
+        );
+        let offset = usize::from(!starts_inline);
+        let mut docs = Vec::with_capacity(blocks.len() + offset);
+        if !starts_inline {
+            docs.push(literal("{blank}"));
+        }
+        for (index, block) in blocks.iter().enumerate() {
+            let position = index + offset;
             let block_doc = match block {
-                Block::Plain(inlines) | Block::Para(inlines) if index == 0 => {
-                    if let Some(index) = inlines
+                Block::Plain(inlines) | Block::Para(inlines) if position == 0 => {
+                    if let Some(split) = inlines
                         .iter()
                         .position(|inline| matches!(inline, Inline::Math(MathType::DisplayMath, _)))
-                        && index > 0
+                        && split > 0
                     {
                         vcat([
-                            self.inlines(&inlines[..index], false, table > 0),
+                            self.inlines(&inlines[..split], false, table > 0),
                             literal("+"),
-                            self.paragraph(inlines.get(index..).unwrap_or_default(), table > 0),
+                            self.paragraph(inlines.get(split..).unwrap_or_default(), table > 0),
                         ])
                     } else if self.dialect != Dialect::Legacy
                         && let Some(Inline::Str(mark)) = inlines.first()
@@ -342,11 +352,12 @@ impl Renderer<'_> {
                 }
                 _ => self.block(block, level, table),
             };
-            if index == 0 {
-                return block_doc;
+            if position == 0 {
+                docs.push(block_doc);
+                continue;
             }
-            match block {
-                Block::BulletList(_) | Block::OrderedList(..) | Block::DefinitionList(_) => {
+            docs.push(match block {
+                Block::BulletList(_) | Block::OrderedList(..) => {
                     let plain = match block {
                         Block::OrderedList(b) => {
                             let (options, _) = &**b;
@@ -355,7 +366,7 @@ impl Renderer<'_> {
                         _ => true,
                     };
                     hcat([
-                        if index > 1 && plain {
+                        if position > 1 && plain {
                             blankline()
                         } else {
                             cr()
@@ -363,11 +374,12 @@ impl Renderer<'_> {
                         block_doc,
                     ])
                 }
-                Block::Para(inlines)
+                Block::Plain(inlines) | Block::Para(inlines)
                     if matches!(inlines.as_slice(), [Inline::Math(MathType::DisplayMath, _)]) =>
                 {
                     hcat([cr(), block_doc])
                 }
+                Block::HorizontalRule => hcat([cr(), literal("+"), blankline(), block_doc]),
                 Block::Plain(_) | Block::Para(_) => hcat([cr(), literal("+"), cr(), block_doc]),
                 _ => hcat([
                     cr(),
@@ -379,8 +391,9 @@ impl Renderer<'_> {
                     },
                     block_doc,
                 ]),
-            }
-        }))
+            });
+        }
+        hcat(docs)
     }
 }
 

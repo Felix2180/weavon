@@ -12,6 +12,9 @@ This file records each notable change to Weavon. The version numbers follow
 - Match Pandoc 3.14 in the AsciiDoc writer for table cell wrapping under
   `--wrap=auto` and `--columns`, separating body rows with a blank line when
   any row exceeds the column width.
+- Match Pandoc 3.14 in the AsciiDoc writer for list items starting with a
+  table or other non-paragraph block, emitting `{blank}` and `+` list
+  continuations.
 - Match Pandoc 3.14 in TeX math scripts and symbols. Unbraced superscripts
   and subscripts now consume one token (`x^23` sets `2` as the exponent), and
   `upgreek` letters, `\fint`, and amsmath spacing aliases such as `\thinspace`,

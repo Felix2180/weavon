@@ -44,3 +44,21 @@ fn table_cells_wrap_under_wrap_auto() {
         "[width=\"100%\",cols=\"50%,50%\",]\n|===\n|*Head1* +\n|*Head2* +\n\n|a + |b\n|===\n",
     );
 }
+
+#[test]
+fn table_starting_a_list_item_uses_blank_and_continuation() {
+    let bullet =
+        support::from_html("<ul><li><table><tr><td align=\"right\">L</td></tr></table></li></ul>");
+    check(
+        &bullet,
+        WrapOption::WrapNone,
+        "* {blank}\n+\n[cols=\">\",]\n|===\n>|L\n|===\n",
+    );
+    let ordered =
+        support::from_html("<ol><li><table><tr><td>L</td></tr></table><p>after</p></li></ol>");
+    check(
+        &ordered,
+        WrapOption::WrapNone,
+        ". {blank}\n+\n[cols=\"\",]\n|===\n|L\n|===\n+\nafter\n",
+    );
+}
