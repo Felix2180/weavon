@@ -769,6 +769,46 @@ fn make_link(program: &Path, _dir: &Path, link: &Path) -> std::io::Result<()> {
     std::fs::hard_link(program, link).or_else(|_| std::fs::copy(program, link).map(|_| ()))
 }
 
+/// Returns whether `path` is a Homebrew-managed `pandoc` formula link or binary.
+fn is_homebrew_pandoc(path: &Path) -> bool {
+    let has_cellar = |p: &Path| {
+        let text = p.to_string_lossy();
+        text.contains("/Cellar/pandoc/") || text.contains("\\Cellar\\pandoc\\")
+    };
+    if let Ok(target) = std::fs::read_link(path)
+        && has_cellar(&target)
+    {
+        return true;
+    }
+    if let Ok(canonical) = std::fs::canonicalize(path)
+        && has_cellar(&canonical)
+    {
+        return true;
+    }
+    let text = path.to_string_lossy();
+    text == "/opt/homebrew/bin/pandoc" || text == "/home/linuxbrew/.linuxbrew/bin/pandoc"
+}
+
+/// Returns the first existing, writable directory on `path_var` that appears
+/// strictly before the folder containing `found`.
+fn earlier_writable_path_dir(found: &Path, path_var: &OsStr) -> Option<PathBuf> {
+    let found_dir = folder_of(found);
+    let found_canon = std::fs::canonicalize(found_dir).ok();
+    for dir in std::env::split_paths(path_var) {
+        let same = match (&found_canon, std::fs::canonicalize(&dir)) {
+            (Some(a), Ok(b)) => a == &b,
+            _ => dir == found_dir,
+        };
+        if same {
+            break;
+        }
+        if dir.is_dir() && is_writable(&dir) {
+            return Some(dir);
+        }
+    }
+    None
+}
+
 fn link(program: &Path, dir: &Path, force: bool, path_var: &OsStr) -> Result<String> {
     let link = dir.join(PANDOC_FILE);
     let shown = link.display();
@@ -782,9 +822,34 @@ fn link(program: &Path, dir: &Path, force: bool, path_var: &OsStr) -> Result<Str
         }
         existing => {
             if existing == Existing::Other && !force {
+                let homebrew = is_homebrew_pandoc(&link);
+                let kind = if homebrew {
+                    "Homebrew's pandoc"
+                } else {
+                    "another program"
+                };
+                let guidance = if homebrew {
+                    match earlier_writable_path_dir(&link, path_var) {
+                        Some(earlier) => format!(
+                            "Run 'brew unlink pandoc && weavon setup --as-pandoc' to switch,\n\
+                             or run 'weavon setup --as-pandoc --dir {}' to link earlier on the PATH.",
+                            quote(&earlier)
+                        ),
+                        None => "Run 'brew unlink pandoc && weavon setup --as-pandoc' to switch,\n\
+                                 or pass --dir DIR with a folder earlier on the PATH."
+                            .to_owned(),
+                    }
+                } else if let Some(earlier) = earlier_writable_path_dir(&link, path_var) {
+                    format!(
+                        "Run 'weavon setup --as-pandoc --dir {}' to link earlier on the PATH, or use --force to replace it.",
+                        quote(&earlier)
+                    )
+                } else {
+                    "Use --force to replace it, or --dir DIR to make the link in another folder."
+                        .to_owned()
+                };
                 return Err(crate::app_err_fmt(format_args!(
-                    "weavon setup: {shown} is another program, so weavon setup left it in place.\n\
-                     Use --force to replace it, or --dir DIR to make the link in another folder."
+                    "weavon setup: {shown} is {kind}, so weavon setup left it in place.\n{guidance}"
                 )));
             }
             if !dir.is_dir() {
@@ -817,6 +882,12 @@ fn path_note(dir: &Path, path_var: &OsStr) -> String {
         Pandoc::Weavon(found) => format!(
             "Drop-in mode is on, through the link {} that comes first on the PATH.",
             found.display()
+        ),
+        Pandoc::Other(found) if is_homebrew_pandoc(&found) => format!(
+            "The PATH finds Homebrew's pandoc at {} first. Run 'brew unlink pandoc' to switch, or put {} before {} on the PATH.",
+            found.display(),
+            dir.display(),
+            folder_of(&found).display()
         ),
         Pandoc::Other(found) => format!(
             "The PATH finds {} first. Put {} before {} on the PATH to turn drop-in mode on.",
@@ -872,17 +943,44 @@ fn status(program: &Path, path_var: &OsStr) -> String {
             );
         }
         Pandoc::Other(found) => {
+            let homebrew = is_homebrew_pandoc(&found);
+            let kind = if homebrew {
+                "Homebrew's pandoc"
+            } else {
+                "another program"
+            };
             let _ = writeln!(
                 out,
-                "Drop-in mode is off. The pandoc at {} is another program.",
+                "Drop-in mode is off. The pandoc at {} is {kind}.",
                 found.display()
             );
-            row(&mut out, "Turn it on", "weavon setup --as-pandoc --dir DIR");
-            let _ = writeln!(
-                out,
-                "  Pick a folder DIR that comes before {} on the PATH.",
-                folder_of(&found).display()
-            );
+            if homebrew {
+                row(
+                    &mut out,
+                    "Turn it on",
+                    "brew unlink pandoc && weavon setup --as-pandoc",
+                );
+                if let Some(earlier) = earlier_writable_path_dir(&found, path_var) {
+                    row(
+                        &mut out,
+                        "Or link at",
+                        &weavon_data::concat2("weavon setup --as-pandoc --dir ", &quote(&earlier)),
+                    );
+                }
+            } else if let Some(earlier) = earlier_writable_path_dir(&found, path_var) {
+                row(
+                    &mut out,
+                    "Turn it on",
+                    &weavon_data::concat2("weavon setup --as-pandoc --dir ", &quote(&earlier)),
+                );
+            } else {
+                row(&mut out, "Turn it on", "weavon setup --as-pandoc --dir DIR");
+                let _ = writeln!(
+                    out,
+                    "  Pick a folder DIR that comes before {} on the PATH.",
+                    folder_of(&found).display()
+                );
+            }
         }
         Pandoc::Missing => {
             out.push_str("Drop-in mode is off. No pandoc is on the PATH.\n");
@@ -1690,5 +1788,59 @@ mod tests {
             .expect("--fonts --list should succeed");
         assert!(listed.contains("Font pack folder:"), "{listed}");
         assert!(listed.contains("japanese"), "{listed}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn homebrew_pandoc_gives_concrete_unlink_and_earlier_dir_commands() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = Dir::new("homebrew-pandoc");
+        let cellar = root.0.join("Cellar/pandoc/3.14/bin");
+        let brew_bin = root.0.join("bin");
+        let earlier = root.0.join("local-bin");
+        std::fs::create_dir_all(&cellar).unwrap();
+        std::fs::create_dir_all(&brew_bin).unwrap();
+        std::fs::create_dir_all(&earlier).unwrap();
+
+        let keg_pandoc = cellar.join("pandoc");
+        std::fs::write(&keg_pandoc, "#!/bin/sh\necho pandoc\n").unwrap();
+        std::fs::set_permissions(&keg_pandoc, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let brew_pandoc = brew_bin.join("pandoc");
+        std::os::unix::fs::symlink("../Cellar/pandoc/3.14/bin/pandoc", &brew_pandoc).unwrap();
+
+        let this_prog = std::env::current_exe().unwrap();
+        let path_only_brew = std::env::join_paths([&brew_bin]).unwrap();
+        let path_with_earlier = std::env::join_paths([&earlier, &brew_bin]).unwrap();
+
+        let err = link(&this_prog, &brew_bin, false, &path_only_brew)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("brew unlink pandoc && weavon setup --as-pandoc"),
+            "{err}"
+        );
+
+        let err_with_dir = link(&this_prog, &brew_bin, false, &path_with_earlier)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err_with_dir.contains("brew unlink pandoc && weavon setup --as-pandoc")
+                && err_with_dir.contains(&format!("--dir {}", quote(&earlier))),
+            "{err_with_dir}"
+        );
+
+        let status_out = status(&this_prog, &path_with_earlier);
+        assert!(
+            status_out.contains("brew unlink pandoc && weavon setup --as-pandoc")
+                && status_out.contains(&format!(
+                    "weavon setup --as-pandoc --dir {}",
+                    quote(&earlier)
+                )),
+            "{status_out}"
+        );
+
+        let note = path_note(&earlier, &path_only_brew);
+        assert!(note.contains("brew unlink pandoc"), "{note}");
     }
 }

@@ -50,6 +50,9 @@ This file records each notable change to Weavon. The version numbers follow
 
 ### CLI and onboarding
 
+- Print concrete next commands in `weavon setup` and `weavon setup --as-pandoc`
+  when a Homebrew `pandoc` or an earlier writable `PATH` directory is detected
+  (including `brew unlink pandoc && weavon setup --as-pandoc`).
 - Report `filters` (the key written in `weavon.yaml`) instead of `lua-filters`
   when an untrusted project file lists `.lua` entries under `filters:`.
 - Point unknown option errors in native mode to `weavon --help-all` and
