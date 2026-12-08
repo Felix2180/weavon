@@ -59,38 +59,21 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 let text = self.argument_inlines_untrimmed()?;
                 out.push(Inline::link(Attr::default(), text, Target::new(url, "")));
             }
-            "label"
-                if self.raw_tex()
-                    && (self.floats.is_empty()
-                        || !self
-                            .scan()
-                            .find(|tok| tok.kind() != Kind::Space)
-                            .is_some_and(|tok| tok.kind() == Kind::Open)) =>
-            {
-                self.unknown_inline(source, out)?
-            }
+            "label" if self.raw_tex() => self.unknown_inline(source, out)?,
             "label" => {
                 let label = self.argument_text()?;
                 if let Some(float) = self.floats.last_mut() {
-                    float.label = Some(label);
-                } else if self.extensions.contains(Extension::RawTex) {
-                    let mut raw = Text::with_capacity(source.len() + label.len() + 2);
-                    raw.push_str(source);
-                    raw.push('{');
-                    raw.push_str(&label);
-                    raw.push('}');
-                    out.push(Inline::raw_inline(Format::new("latex"), raw));
-                } else {
-                    if let Some(number) = self.active_note {
-                        let mut num = Text::default();
-                        let _ = std::fmt::Write::write_fmt(&mut num, format_args!("{number}"));
-                        self.section_numbers.push((label.clone(), num));
-                    }
-                    out.push(Inline::span(
-                        Attr::new(label.clone(), vec![], vec![("label".into(), label)]),
-                        vec![],
-                    ));
+                    float.label = Some(label.clone());
                 }
+                if let Some(number) = self.active_note {
+                    let mut num = Text::default();
+                    let _ = std::fmt::Write::write_fmt(&mut num, format_args!("{number}"));
+                    self.section_numbers.push((label.clone(), num));
+                }
+                out.push(Inline::span(
+                    Attr::new(label.clone(), vec![], vec![("label".into(), label)]),
+                    vec![],
+                ));
             }
             "ref" | "vref" | "eqref" | "autoref" | "cref" | "Cref" if self.raw_tex() => {
                 self.unknown_inline(source, out)?;

@@ -939,9 +939,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 if !matches!(
                     &*word,
                     "emph" | "textbf" | "textit" | "texttt" | "href" | "url" | "cite" | "footnote"
-                ) && (self.raw_tex()
-                    || known_words::is_maybe_known_word_for(word.as_bytes(), self.native_features))
-                    && (self.cold.block_command)(self, &word, blocks)?
+                ) && (self.cold.block_command)(self, &word, blocks)?
                 {
                     continue;
                 }

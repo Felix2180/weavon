@@ -502,6 +502,14 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
 
     pub fn bracket_inlines(&mut self) -> R<Option<Vec<Inline>>> {
+        self.bracket_inlines_inner(true)
+    }
+
+    pub fn bracket_inlines_untrimmed(&mut self) -> R<Option<Vec<Inline>>> {
+        self.bracket_inlines_inner(false)
+    }
+
+    fn bracket_inlines_inner(&mut self, trim: bool) -> R<Option<Vec<Inline>>> {
         self.skip_to_bracket();
         if !self
             .peek_raw()
@@ -517,7 +525,11 @@ impl<'a, 'c> Parser<'a, 'c> {
         {
             self.bump();
         }
-        Ok(Some(self.finish_inlines_trimmed(inlines)))
+        Ok(Some(if trim {
+            self.finish_inlines_trimmed(inlines)
+        } else {
+            self.finish_inlines(inlines)
+        }))
     }
 
     /// Skips spaces and one `{...}` group after them, as Pandoc does after

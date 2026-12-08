@@ -125,6 +125,16 @@ pub enum Until {
 pub struct Float {
     pub caption: Option<(Option<Vec<Inline>>, Vec<Inline>)>,
     pub label: Option<Text>,
+    pub is_figure: bool,
+}
+
+impl Float {
+    pub fn figure() -> Self {
+        Self {
+            is_figure: true,
+            ..Self::default()
+        }
+    }
 }
 
 /// Lazy source origin for expanded or re-tokenized pending tokens.

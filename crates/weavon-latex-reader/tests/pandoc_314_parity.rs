@@ -85,6 +85,15 @@ mod tests {
         );
     }
 
+    fn assert_standalone(from: &str, input: &str, expected_native: &str) {
+        let (code, stdout, stderr) = eval(from, input, true, false, &[]);
+        assert_eq!(
+            (code, stderr.as_str(), stdout.as_str()),
+            (0, "", expected_native),
+            "input: {input:?}"
+        );
+    }
+
     fn assert_err(from: &str, input: &str, expected_stderr: &str) {
         let (code, stdout, stderr) = eval(from, input, false, false, &[]);
         assert_eq!(
@@ -280,6 +289,168 @@ mod tests {
             "latex",
             "\\mintinline{py} |a|\n",
             "Error at (line 1, column 16):\nunexpected  \n\\mintinline{py} |a|\n               ^\n",
+        );
+    }
+
+    #[test]
+    fn group2_author_and_bibliography_metadata() {
+        assert_standalone(
+            "latex",
+            "\\author{}\n",
+            "Pandoc\n  Meta { unMeta = fromList [ ( \"author\" , MetaList [] ) ] }\n  []\n",
+        );
+        assert_standalone(
+            "latex",
+            "\\author{ }\n",
+            "Pandoc\n  Meta\n    { unMeta =\n        fromList [ ( \"author\" , MetaList [ MetaInlines [] ] ) ]\n    }\n  []\n",
+        );
+        assert_err(
+            "latex",
+            "\\author{\\and Alice}\n",
+            "Error at (line 1, column 9):\nunexpected \\and \n\\author{\\and Alice}\n        ^\n",
+        );
+        assert_err(
+            "latex",
+            "\\author{Alice \\and }\n",
+            "Error at (line 1, column 20):\nunexpected }\n\\author{Alice \\and }\n                   ^\n",
+        );
+        assert_err(
+            "latex",
+            "\\author{Alice \\and \\and Bob}\n",
+            "Error at (line 1, column 20):\nunexpected \\and \n\\author{Alice \\and \\and Bob}\n                   ^\n",
+        );
+        assert_err(
+            "latex",
+            "\\author{Alice {\\and} Bob}\n",
+            "Error at (line 1, column 16):\nunexpected \\and\n\\author{Alice {\\and} Bob}\n               ^\n",
+        );
+        assert_standalone(
+            "latex",
+            "\\bibliography{}\n",
+            "Pandoc\n  Meta\n    { unMeta = fromList [ ( \"bibliography\" , MetaList [] ) ] }\n  []\n",
+        );
+        assert_standalone(
+            "latex",
+            "\\bibliography{,a}\n",
+            "Pandoc\n  Meta\n    { unMeta =\n        fromList\n          [ ( \"bibliography\"\n            , MetaList\n                [ MetaInlines [ Str \".bib\" ]\n                , MetaInlines [ Str \"a.bib\" ]\n                ]\n            )\n          ]\n    }\n  []\n",
+        );
+        assert_standalone(
+            "latex",
+            "\\addbibresource{}\n",
+            "Pandoc\n  Meta\n    { unMeta = fromList [ ( \"bibliography\" , MetaList [] ) ] }\n  []\n",
+        );
+        assert_standalone(
+            "latex",
+            "\\addbibresource{  }\n",
+            "Pandoc\n  Meta\n    { unMeta =\n        fromList\n          [ ( \"bibliography\"\n            , MetaList [ MetaInlines [ Str \".bib\" ] ]\n            )\n          ]\n    }\n  []\n",
+        );
+    }
+
+    #[test]
+    fn group2_float_captions_labels_and_subfloats() {
+        assert_ok(
+            "latex",
+            "\\begin{figure}\\includegraphics{a.png}\\caption{Cap \\label{w}}\\end{figure}\n",
+            "[ Figure\n    ( \"w\" , [] , [] )\n    (Caption\n       Nothing\n       [ Plain\n           [ Str \"Cap\"\n           , Space\n           , Span ( \"w\" , [] , [ ( \"label\" , \"w\" ) ] ) []\n           ]\n       ])\n    [ Plain [ Image ( \"\" , [] , [] ) [] ( \"a.png\" , \"\" ) ] ]\n]\n",
+        );
+        assert_ok(
+            "latex+raw_tex",
+            "\\begin{figure}\\includegraphics{a.png}\\caption{Cap \\label{w}}\\end{figure}\n",
+            "[ Figure\n    ( \"\" , [] , [] )\n    (Caption\n       Nothing\n       [ Plain\n           [ Str \"Cap\"\n           , Space\n           , RawInline (Format \"latex\") \"\\\\label{w}\"\n           ]\n       ])\n    [ Plain [ Image ( \"\" , [] , [] ) [] ( \"a.png\" , \"\" ) ] ]\n]\n",
+        );
+        assert_ok(
+            "latex+raw_tex",
+            "\\begin{figure}\\includegraphics{a.png}\\caption{Cap}\\label{w}\\end{figure}\n",
+            "[ Figure\n    ( \"w\" , [] , [] )\n    (Caption Nothing [ Plain [ Str \"Cap\" ] ])\n    [ Plain [ Image ( \"\" , [] , [] ) [] ( \"a.png\" , \"\" ) ] ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{table}\\begin{tabular}{l}1\\\\\\end{tabular}\\caption{A \\label{w1} B \\label{w2}}\\end{table}\n",
+            "[ Table\n    ( \"w2\" , [] , [] )\n    (Caption\n       Nothing\n       [ Plain\n           [ Str \"A\"\n           , Space\n           , Span ( \"w1\" , [] , [ ( \"label\" , \"w1\" ) ] ) []\n           , Space\n           , Str \"B\"\n           , Space\n           ]\n       ])\n    [ ( AlignLeft , ColWidthDefault ) ]\n    (TableHead ( \"\" , [] , [] ) [])\n    [ TableBody\n        ( \"\" , [] , [] )\n        (RowHeadColumns 0)\n        []\n        [ Row\n            ( \"\" , [] , [] )\n            [ Cell\n                ( \"\" , [] , [] )\n                AlignDefault\n                (RowSpan 1)\n                (ColSpan 1)\n                [ Plain [ Str \"1\" ] ]\n            ]\n        ]\n    ]\n    (TableFoot ( \"\" , [] , [] ) [])\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{figure}\\includegraphics{a.png}\\caption[ Short ]{ Long }\\end{figure}\n",
+            "[ Figure\n    ( \"\" , [] , [] )\n    (Caption\n       (Just [ Space , Str \"Short\" , Space ])\n       [ Plain [ Space , Str \"Long\" , Space ] ])\n    [ Plain [ Image ( \"\" , [] , [] ) [] ( \"a.png\" , \"\" ) ] ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{figure}\\includegraphics{a.png}\\caption{\\bibitem{w} word}\\end{figure}\n",
+            "[ Figure\n    ( \"\" , [] , [] )\n    (Caption Nothing [ Plain [ Space , Str \"word\" ] ])\n    [ Plain [ Image ( \"\" , [] , [] ) [] ( \"a.png\" , \"\" ) ] ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{table}\n\\begin{subtable}{0.5\\textwidth}\n\\begin{tabular}{ll}1&2\\\\\\end{tabular}\n\\caption{SubT}\n\\end{subtable}\n\\caption{MainT}\\label{tab:m}\n\\end{table}\n",
+            "[ Div\n    ( \"\" , [ \"subtable\" ] , [] )\n    [ Para [ Span ( \"\" , [] , [] ) [ Str \"0.5\" ] ]\n    , Table\n        ( \"tab:m\" , [] , [] )\n        (Caption Nothing [ Plain [ Str \"MainT\" ] ])\n        [ ( AlignLeft , ColWidthDefault )\n        , ( AlignLeft , ColWidthDefault )\n        ]\n        (TableHead ( \"\" , [] , [] ) [])\n        [ TableBody\n            ( \"\" , [] , [] )\n            (RowHeadColumns 0)\n            []\n            [ Row\n                ( \"\" , [] , [] )\n                [ Cell\n                    ( \"\" , [] , [] )\n                    AlignDefault\n                    (RowSpan 1)\n                    (ColSpan 1)\n                    [ Plain [ Str \"1\" ] ]\n                , Cell\n                    ( \"\" , [] , [] )\n                    AlignDefault\n                    (RowSpan 1)\n                    (ColSpan 1)\n                    [ Plain [ Str \"2\" ] ]\n                ]\n            ]\n        ]\n        (TableFoot ( \"\" , [] , [] ) [])\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{figure}\\begin{subfigure}{0.5\\textwidth}\\includegraphics{a.png}\\caption{Sub}\\end{subfigure}\\end{figure}\n",
+            "[ Figure\n    ( \"\" , [] , [] )\n    (Caption Nothing [ Plain [ Str \"Sub\" ] ])\n    [ Figure\n        ( \"\" , [] , [] )\n        (Caption Nothing [ Plain [ Str \"Sub\" ] ])\n        [ Plain [ Image ( \"\" , [] , [] ) [] ( \"a.png\" , \"\" ) ] ]\n    ]\n]\n",
+        );
+    }
+
+    #[test]
+    fn group2_unknown_blocks_booktabs_raw_dimensions_and_code_attrs() {
+        assert_ok(
+            "latex",
+            "\\hypersetup{colorlinks=true}\n\\hypertarget{t1}{Target}\n",
+            "[ Div ( \"t1\" , [] , [] ) [ Para [ Str \"Target\" ] ] ]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{tabular}{lll}\n\\toprule\nA & B & C \\\\\n\\cmidrule(lr){1-2}\\cmidrule(l){3-3}\n1 & 2 & 3 \\\\\n\\addlinespace[4pt]\n4 & 5 & 6 \\\\\n\\bottomrule\n\\end{tabular}\n",
+            "[ Table\n    ( \"\" , [] , [] )\n    (Caption Nothing [])\n    [ ( AlignLeft , ColWidthDefault )\n    , ( AlignLeft , ColWidthDefault )\n    , ( AlignLeft , ColWidthDefault )\n    ]\n    (TableHead\n       ( \"\" , [] , [] )\n       [ Row\n           ( \"\" , [] , [] )\n           [ Cell\n               ( \"\" , [] , [] )\n               AlignDefault\n               (RowSpan 1)\n               (ColSpan 1)\n               [ Plain [ Str \"A\" ] ]\n           , Cell\n               ( \"\" , [] , [] )\n               AlignDefault\n               (RowSpan 1)\n               (ColSpan 1)\n               [ Plain [ Str \"B\" ] ]\n           , Cell\n               ( \"\" , [] , [] )\n               AlignDefault\n               (RowSpan 1)\n               (ColSpan 1)\n               [ Plain [ Str \"C\" ] ]\n           ]\n       ])\n    [ TableBody\n        ( \"\" , [] , [] )\n        (RowHeadColumns 0)\n        []\n        [ Row\n            ( \"\" , [] , [] )\n            [ Cell\n                ( \"\" , [] , [] )\n                AlignDefault\n                (RowSpan 1)\n                (ColSpan 1)\n                [ Plain\n                    [ Span ( \"\" , [] , [] ) [ Str \"1-2\" ]\n                    , Str \"(l)\"\n                    , Span ( \"\" , [] , [] ) [ Str \"3-3\" ]\n                    , SoftBreak\n                    , Str \"1\"\n                    ]\n                ]\n            , Cell\n                ( \"\" , [] , [] )\n                AlignDefault\n                (RowSpan 1)\n                (ColSpan 1)\n                [ Plain [ Str \"2\" ] ]\n            , Cell\n                ( \"\" , [] , [] )\n                AlignDefault\n                (RowSpan 1)\n                (ColSpan 1)\n                [ Plain [ Str \"3\" ] ]\n            ]\n        , Row\n            ( \"\" , [] , [] )\n            [ Cell\n                ( \"\" , [] , [] ) AlignDefault (RowSpan 1) (ColSpan 1) []\n            , Cell\n                ( \"\" , [] , [] )\n                AlignDefault\n                (RowSpan 1)\n                (ColSpan 1)\n                [ Plain [ Str \"5\" ] ]\n            , Cell\n                ( \"\" , [] , [] )\n                AlignDefault\n                (RowSpan 1)\n                (ColSpan 1)\n                [ Plain [ Str \"6\" ] ]\n            ]\n        ]\n    ]\n    (TableFoot ( \"\" , [] , [] ) [])\n]\n",
+        );
+        assert_ok(
+            "latex+raw_tex",
+            "\\foo -4.5pt\n",
+            "[ RawBlock (Format \"latex\") \"\\\\foo -4.5pt\" ]\n",
+        );
+        assert_ok(
+            "latex+raw_tex",
+            "\\foo 4a\n",
+            "[ Para [ RawInline (Format \"latex\") \"\\\\foo \" , Str \"4a\" ] ]\n",
+        );
+        assert_ok(
+            "latex+raw_tex",
+            "\\foo{a} 4\n",
+            "[ Para\n    [ RawInline (Format \"latex\") \"\\\\foo{a}\" , Space , Str \"4\" ]\n]\n",
+        );
+        assert_ok(
+            "latex+raw_tex",
+            "\\foo=4pt{x}\n",
+            "[ RawBlock (Format \"latex\") \"\\\\foo=4pt{x}\" ]\n",
+        );
+        assert_ok(
+            "latex+raw_tex",
+            "\\begin{quote}\\foo{a}\\end{quote}\n",
+            "[ BlockQuote\n    [ Para [ RawInline (Format \"latex\") \"\\\\foo{a}\" ] ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\DeclareMathOperator{\\x}{op}\\x[o]{a} c\n",
+            "[ Para\n    [ Str \"[o]\"\n    , Span ( \"\" , [] , [] ) [ Str \"a\" ]\n    , Space\n    , Str \"c\"\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\DeclareMathOperator*{\\x}{op}\\x[o]{a} c\n",
+            "[ Para\n    [ Str \"[o]\"\n    , Span ( \"\" , [] , [] ) [ Str \"a\" ]\n    , Space\n    , Str \"c\"\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{Verbatim}[numbers=left,firstnumber=5]\nhi\n\\end{Verbatim}\n",
+            "[ CodeBlock\n    ( \"\"\n    , [ \"numberLines\" ]\n    , [ ( \"numbers\" , \"left\" ) , ( \"startFrom\" , \"5\" ) ]\n    )\n    \"hi\"\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{lstlisting}[language=Python,numbers=left,firstnumber=5]\nx=1\n\\end{lstlisting}\n",
+            "[ CodeBlock\n    ( \"\"\n    , [ \"numberLines\" , \"python\" ]\n    , [ ( \"language\" , \"Python\" )\n      , ( \"numbers\" , \"left\" )\n      , ( \"startFrom\" , \"5\" )\n      ]\n    )\n    \"x=1\"\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{minted}[linenos=true,firstnumber=5]{rust}\nfn f() {}\n\\end{minted}\n",
+            "[ CodeBlock\n    ( \"\"\n    , [ \"rust\" , \"numberLines\" ]\n    , [ ( \"linenos\" , \"true\" ) , ( \"startFrom\" , \"5\" ) ]\n    )\n    \"fn f() {}\"\n]\n",
         );
     }
 }

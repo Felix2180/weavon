@@ -30,37 +30,55 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
 
     /// Consumes an unknown command and keeps its tokens in `consumed`.
     pub(super) fn unknown_command_tokens(&mut self, consumed: &mut Vec<Tok>) {
-        let mut take = |parser: &mut Self| {
-            if let Some(tok) = parser.bump() {
+        if let Some(tok) = self.bump() {
+            consumed.push(tok);
+        }
+        while matches!(self.peek_raw().map(|tok| tok.kind()), Some(Kind::Space)) {
+            if let Some(tok) = self.bump() {
                 consumed.push(tok);
             }
-        };
-        take(self);
-        while matches!(self.peek_raw().map(|tok| tok.kind()), Some(Kind::Space)) {
-            take(self);
         }
         if matches!(
             self.peek_raw().map(|tok| tok.kind()),
             Some(Kind::Other('*'))
-        ) {
-            take(self);
+        ) && let Some(tok) = self.bump()
+        {
+            consumed.push(tok);
         }
-        loop {
-            let close = match self.peek_raw().map(|tok| tok.kind()) {
-                Some(Kind::Other('[')) => Kind::Other(']'),
-                Some(Kind::Open) => Kind::Close,
-                _ => break,
-            };
+        while matches!(
+            self.peek_raw().map(|tok| tok.kind()),
+            Some(Kind::Other('['))
+        ) {
             let mut nesting = 0usize;
             while let Some(tok) = self.peek_raw() {
                 let kind = tok.kind();
-                take(self);
+                if let Some(tok) = self.bump() {
+                    consumed.push(tok);
+                }
                 match kind {
                     Kind::Open => nesting += 1,
                     Kind::Close => nesting = nesting.saturating_sub(1),
                     _ => {}
                 }
-                if kind == close && nesting == 0 {
+                if kind == Kind::Other(']') && nesting == 0 {
+                    break;
+                }
+            }
+        }
+        self.consume_raw_dimension(Some(consumed));
+        while matches!(self.peek_raw().map(|tok| tok.kind()), Some(Kind::Open)) {
+            let mut nesting = 0usize;
+            while let Some(tok) = self.peek_raw() {
+                let kind = tok.kind();
+                if let Some(tok) = self.bump() {
+                    consumed.push(tok);
+                }
+                match kind {
+                    Kind::Open => nesting += 1,
+                    Kind::Close => nesting = nesting.saturating_sub(1),
+                    _ => {}
+                }
+                if kind == Kind::Close && nesting == 0 {
                     break;
                 }
             }
@@ -150,39 +168,48 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         }
         loop {
             self.round(&mut rounds)?;
-            match self.peek_raw().map(|tok| tok.kind()) {
-                Some(Kind::Other('[')) => {
-                    if raw_tex && !self.closed_raw_option(0) {
-                        break;
-                    }
-                    if self.skip_bracket_tokens() && spaces_after_option {
-                        self.skip_spaces();
-                    }
+            if self
+                .peek_raw()
+                .is_some_and(|tok| tok.kind() == Kind::Other('['))
+            {
+                if raw_tex && !self.closed_raw_option(0) {
+                    break;
                 }
-                Some(Kind::Open) => {
-                    self.bump();
-                    if raw_tex {
-                        let recorded = self.recorders.iter().map(Text::len).collect::<Vec<_>>();
-                        let (body, closed) = self.tokens_until_close_or_end();
-                        if !closed {
-                            self.ends_inside("unexpected end of input")?;
-                        }
-                        if body.iter().any(|tok| self.expands_raw_token(tok)) {
-                            let body = self.expand_tokens(body)?;
-                            let body = self.tokens_text(&body);
-                            for (recorder, length) in self.recorders.iter_mut().zip(recorded) {
-                                recorder.truncate(length);
-                                recorder.push_str(&body);
-                                if closed {
-                                    recorder.push('}');
-                                }
-                            }
-                        }
-                    } else if !self.skip_until_close_or_end() {
+                if self.skip_bracket_tokens() && spaces_after_option {
+                    self.skip_spaces();
+                }
+            } else {
+                break;
+            }
+        }
+        self.consume_raw_dimension(None);
+        let mut group_rounds = Rounds::default();
+        loop {
+            self.round(&mut group_rounds)?;
+            if self.peek_raw().is_some_and(|tok| tok.kind() == Kind::Open) {
+                self.bump();
+                if raw_tex {
+                    let recorded = self.recorders.iter().map(Text::len).collect::<Vec<_>>();
+                    let (body, closed) = self.tokens_until_close_or_end();
+                    if !closed {
                         self.ends_inside("unexpected end of input")?;
                     }
+                    if body.iter().any(|tok| self.expands_raw_token(tok)) {
+                        let body = self.expand_tokens(body)?;
+                        let body = self.tokens_text(&body);
+                        for (recorder, length) in self.recorders.iter_mut().zip(recorded) {
+                            recorder.truncate(length);
+                            recorder.push_str(&body);
+                            if closed {
+                                recorder.push('}');
+                            }
+                        }
+                    }
+                } else if !self.skip_until_close_or_end() {
+                    self.ends_inside("unexpected end of input")?;
                 }
-                _ => break,
+            } else {
+                break;
             }
         }
         Ok(())
@@ -214,17 +241,28 @@ pub(super) fn code_attributes<'a>(name: &str, body: &'a str) -> (Attr, &'a str) 
         return (attr, body);
     }
     let mut body = body;
+    let mut minted_number_lines = false;
     if let Some((options, rest)) = body.strip_prefix('[').and_then(|rest| rest.split_once(']')) {
         body = rest;
         for (key, value) in key_value_options(options) {
             match (name, key, value) {
                 ("lstlisting", "language", _) => attr.classes.push(listings_language(value)),
-                ("lstlisting", "numbers", "left") => attr.classes.insert(0, "numberLines".into()),
+                ("Verbatim" | "lstlisting", "numbers", "left") => {
+                    attr.classes.insert(0, "numberLines".into());
+                }
+                ("minted", "linenos", "true") => minted_number_lines = true,
                 ("lstlisting", "label", _) => attr.id = weavon_ast::Text::new(value),
                 _ => {}
             }
-            attr.attributes
-                .push((weavon_ast::Text::new(key), weavon_ast::Text::new(value)));
+            let attr_key = if key == "firstnumber" {
+                "startFrom"
+            } else {
+                key
+            };
+            attr.attributes.push((
+                weavon_ast::Text::new(attr_key),
+                weavon_ast::Text::new(value),
+            ));
         }
     }
     if name == "minted"
@@ -235,6 +273,9 @@ pub(super) fn code_attributes<'a>(name: &str, body: &'a str) -> (Attr, &'a str) 
     {
         body = rest;
         attr.classes.push(weavon_ast::Text::new(language.trim()));
+    }
+    if minted_number_lines {
+        attr.classes.push("numberLines".into());
     }
     (attr, body)
 }
