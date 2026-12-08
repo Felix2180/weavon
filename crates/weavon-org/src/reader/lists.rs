@@ -254,7 +254,7 @@ impl Parser<'_> {
                 // Inside a bullet or ordered list item, text that a list
                 // follows directly is plain too.
                 if self.in_plain_item {
-                    for &index in &tightness.before_list {
+                    for &index in &tightness.paras_before_list {
                         if let Some(block) = blocks.get_mut(index)
                             && let Block::Para(text) = block
                         {
@@ -386,8 +386,7 @@ pub(super) struct ItemTightness {
     loose: bool,
     trailing_para_end: Option<usize>,
     block_count: usize,
-    /// The positions of the paragraphs that a list follows directly.
-    before_list: Vec<usize>,
+    paras_before_list: Vec<usize>,
 }
 
 impl ItemTightness {
@@ -399,7 +398,7 @@ impl ItemTightness {
             if start > para_end || !is_list_block(first) {
                 self.loose = true;
             } else {
-                self.before_list.push(self.block_count - 1);
+                self.paras_before_list.push(self.block_count - 1);
             }
         }
         self.block_count += blocks.len();
