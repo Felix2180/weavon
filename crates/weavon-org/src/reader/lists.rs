@@ -200,12 +200,13 @@ impl Parser<'_> {
                 }
                 position += 1;
             }
-            let outer = (self.item_offset, self.item_parent);
+            let outer = (self.item_offset, self.item_parent, self.in_plain_item);
             self.item_offset = marker_column + 1;
             self.item_parent = Some((marker_column, threshold));
+            self.in_plain_item |= !definitions;
             let mut tightness = ItemTightness::default();
             let blocks = self.item_blocks(&child, depth + 1, &mut tightness);
-            (self.item_offset, self.item_parent) = outer;
+            (self.item_offset, self.item_parent, self.in_plain_item) = outer;
             if outer.1.is_none() {
                 self.moved_columns.clear();
             }

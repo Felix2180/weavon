@@ -50,6 +50,9 @@ struct Parser<'a> {
     /// or before its marker, by the address of its first character after the
     /// indentation.
     moved_columns: HashMap<usize, usize>,
+    /// Whether the blocks being read are inside an item of a bullet or ordered
+    /// list, at any depth.
+    in_plain_item: bool,
 }
 
 #[derive(Clone)]
@@ -108,6 +111,7 @@ pub(super) fn read(
         item_offset: 0,
         item_parent: None,
         moved_columns: HashMap::new(),
+        in_plain_item: false,
     };
     parser.charge(bytes)?;
     // Collect document-wide definitions before reading any inline references.
