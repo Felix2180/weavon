@@ -237,6 +237,42 @@ class RepoHygieneTests(unittest.TestCase):
         errors = hygiene.evaluate_with_baseline(results, baseline)
         self.assertTrue(any("baseline stale for 'site/'" in e and "found 1, baseline is 2" in e for e in errors), errors)
 
+    def test_out_dir_env_inside_include_macros_passes(self) -> None:
+        root = make_clean_repo(self.tmp)
+        (root / "crates/weavon-demo/src/lib.rs").write_text(
+            '//! Demo crate targeting Pandoc 3.14.\n'
+            'include!(concat!(env!("OUT_DIR"), "/table.rs"));\n'
+            'static BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/blob.bin"));\n'
+            'static TEXT: &str = include_str!(\n'
+            '    concat!(\n'
+            '        env!("OUT_DIR"),\n'
+            '        "/text.txt",\n'
+            '    )\n'
+            ');\n',
+            encoding="utf-8",
+        )
+        findings = hygiene.check_out_dir_env(root)
+        self.assertEqual(findings, [])
+
+    def test_planted_out_dir_env_as_value_fails(self) -> None:
+        root = make_clean_repo(self.tmp)
+        (root / "crates/weavon-demo/src/lib.rs").write_text(
+            '//! Demo crate targeting Pandoc 3.14.\n'
+            'pub fn bad_direct() -> &\'static str { env!("OUT_DIR") }\n'
+            'const BAD_CONCAT: &str = concat!(env!("OUT_DIR"), "/x");\n',
+            encoding="utf-8",
+        )
+        findings = hygiene.check_out_dir_env(root)
+        self.assertEqual(len(findings), 2, findings)
+        self.assertTrue(
+            any("crates/weavon-demo/src/lib.rs:2:" in f and "embed the generated data" in f for f in findings),
+            findings,
+        )
+        self.assertTrue(
+            any("crates/weavon-demo/src/lib.rs:3:" in f and "embed the generated data" in f for f in findings),
+            findings,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

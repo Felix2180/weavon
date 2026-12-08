@@ -497,6 +497,168 @@ def check_crate_readme_links(root: Path) -> list[str]:
     return findings
 
 
+OUT_DIR_ENV_RE = re.compile(r"""\b(?:(?:core|std)::)?(?:option_)?env!\s*[\(\[\{]\s*"OUT_DIR"\s*(?:,|[\)\]\}])""")
+MACRO_CALL_BEFORE_RE = re.compile(r"""\b(?:(?:core|std)::)?([A-Za-z_][A-Za-z0-9_]*)\s*!\s*$""")
+INCLUDE_MACROS = {"include", "include_str", "include_bytes"}
+
+
+def _strip_rust_comments(text: str) -> str:
+    """Replace Rust line and nested block comments with spaces while preserving newlines."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        # Skip raw string literals r#"..."# and normal string literals "..." without stripping inside them.
+        if ch == "r" and i + 1 < n and text[i + 1] in ('"', "#"):
+            j = i + 1
+            while j < n and text[j] == "#":
+                j += 1
+            if j < n and text[j] == '"':
+                hashes = "#" * (j - i - 1)
+                end_tok = '"' + hashes
+                end = text.find(end_tok, j + 1)
+                if end == -1:
+                    out.append(text[i:])
+                    break
+                end += len(end_tok)
+                out.append(text[i:end])
+                i = end
+                continue
+        if ch == '"':
+            j = i + 1
+            while j < n:
+                if text[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if text[j] == '"':
+                    j += 1
+                    break
+                j += 1
+            out.append(text[i:j])
+            i = j
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            j = text.find("\n", i + 2)
+            if j == -1:
+                out.append(" " * (n - i))
+                break
+            out.append(" " * (j - i) + "\n")
+            i = j + 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            depth = 1
+            j = i + 2
+            while j < n and depth > 0:
+                if text[j] == "/" and j + 1 < n and text[j + 1] == "*":
+                    depth += 1
+                    out.append("  ")
+                    j += 2
+                elif text[j] == "*" and j + 1 < n and text[j + 1] == "/":
+                    depth -= 1
+                    out.append("  ")
+                    j += 2
+                elif text[j] == "\n":
+                    out.append("\n")
+                    j += 1
+                else:
+                    out.append(" ")
+                    j += 1
+            out.append("  ")
+            i = j
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _enclosing_macros(text: str, pos: int) -> list[str]:
+    """Return enclosing macro names (innermost first) around byte offset `pos`.
+
+    Stops and inserts `""` when an enclosing delimiter is not a macro call.
+    """
+    pairs = {")": "(", "]": "[", "}": "{"}
+    openers = {"(", "[", "{"}
+    stack: list[int] = []
+    i = 0
+    while i < pos:
+        ch = text[i]
+        # Skip raw string literals r#"..."# (and byte raw strings br#"..."#).
+        if ch == "r" and i + 1 < pos and text[i + 1] in ('"', "#"):
+            j = i + 1
+            while j < pos and text[j] == "#":
+                j += 1
+            if j < pos and text[j] == '"':
+                end_tok = '"' + "#" * (j - i - 1)
+                end = text.find(end_tok, j + 1, pos)
+                i = (end + len(end_tok)) if end != -1 else pos
+                continue
+        if ch == '"':
+            i += 1
+            while i < pos:
+                if text[i] == "\\" and i + 1 < pos:
+                    i += 2
+                    continue
+                if text[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            continue
+        # Skip character literals like '(' or '"' (not lifetimes like 'a).
+        if ch == "'" and i + 2 < pos:
+            if text[i + 1] == "\\" and i + 3 < pos:
+                end = text.find("'", i + 3, min(pos, i + 12))
+                if end != -1:
+                    i = end + 1
+                    continue
+            elif text[i + 2] == "'":
+                i += 3
+                continue
+        if ch in openers:
+            stack.append(i)
+        elif ch in pairs and stack and text[stack[-1]] == pairs[ch]:
+            stack.pop()
+        i += 1
+
+    macros: list[str] = []
+    for open_pos in reversed(stack):
+        prefix = text[:open_pos]
+        match = MACRO_CALL_BEFORE_RE.search(prefix)
+        macros.append(match.group(1) if match else "")
+    return macros
+
+
+def check_out_dir_env(root: Path) -> list[str]:
+    """Check 8: env!(\"OUT_DIR\") is permitted only inside include!, include_str!, or include_bytes!."""
+    findings: list[str] = []
+    for rel in list_tracked_files(root):
+        if not rel.endswith(".rs"):
+            continue
+        path = root / rel
+        if not path.is_file() or path.name.startswith("._"):
+            continue
+        try:
+            raw = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if "OUT_DIR" not in raw:
+            continue
+        stripped = _strip_rust_comments(raw)
+        for match in OUT_DIR_ENV_RE.finditer(stripped):
+            enclosing = _enclosing_macros(stripped, match.start())
+            idx = 0
+            while idx < len(enclosing) and enclosing[idx] == "concat":
+                idx += 1
+            if idx < len(enclosing) and enclosing[idx] in INCLUDE_MACROS:
+                continue
+            lineno = stripped.count("\n", 0, match.start()) + 1
+            findings.append(
+                f"{rel}:{lineno}: env!(\"OUT_DIR\") must be inside include!, include_str!, or include_bytes!; "
+                "embed the generated data instead of the OUT_DIR path"
+            )
+    return findings
+
+
 CHECKS = {
     "pandoc-version": check_pandoc_version,
     "old-name": check_old_name,
@@ -505,6 +667,7 @@ CHECKS = {
     "notices": check_notices_wrapper,
     "issues-table": check_issues_table,
     "crate-readme-links": check_crate_readme_links,
+    "out-dir-env": check_out_dir_env,
 }
 
 
