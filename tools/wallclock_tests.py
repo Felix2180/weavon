@@ -21,9 +21,7 @@ The scan:
    inside the WEAVON_TIMING block does not count, and neither does a lower
    bound such as `started.elapsed() >= Duration::from_millis(900)`.
 5. Each assertion inside the WEAVON_TIMING block must compare a measured time.
-   Any other assertion in the block is a finding, because the default run
-   skips it and also skips its side effects: an `assert!(tx.try_send(x).is_ok())`
-   in the block leaves the channel empty, and the test can then wait forever.
+   Any other assertion in the block is a finding.
 
 Usage: wallclock_tests.py [--root DIR] [--list] [--guards]
 Exit code: 0 when no test outside the timing profile asserts on a time and
@@ -37,6 +35,7 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -137,7 +136,6 @@ def time_reader(time_names: set[str]) -> re.Pattern[str]:
 
 
 def top_level_parts(text: str, separator: re.Pattern[str]) -> list[str]:
-    """Splits `text` at each match of `separator` outside brackets."""
     parts: list[str] = []
     depth = 0
     start = 0
@@ -159,25 +157,20 @@ def top_level_parts(text: str, separator: re.Pattern[str]) -> list[str]:
 
 COMMA = re.compile(r",")
 LOGIC = re.compile(r"&&|\|\|")
-# `<` or `>` as a comparison, not in `->`, `=>`, `::<`, `<<` or `>>`.
 COMPARISON = re.compile(r"(?<![-=<>:])[<>]=?(?![<>])")
 
 
 def compares_a_time(macro: str, args: str, reads_time: re.Pattern[str]) -> bool:
-    """True when an `assert!` condition compares a measured time with a bound."""
     if "_eq" in macro or "_ne" in macro:
         return False
     condition = top_level_parts(args[1:-1], COMMA)[0]
-    # Only a direct operand counts: in `f(far).remaining() <= limit` the
-    # measured time `far` is an argument, and the comparison is on `remaining`.
     return any(
-        COMPARISON.search(clause) and reads_time.search(outside_brackets(clause))
+        COMPARISON.search(clause) and reads_time.search(blank_bracket_contents(clause))
         for clause in top_level_parts(condition, LOGIC)
     )
 
 
-def outside_brackets(text: str) -> str:
-    """Blanks the text inside each bracket pair and keeps the brackets."""
+def blank_bracket_contents(text: str) -> str:
     out: list[str] = []
     depth = 0
     for char in text:
@@ -220,9 +213,7 @@ class Finding:
     path: str
     line: int
     name: str
-    # "time": a test outside the timing profile asserts on a time.
-    # "guard": the WEAVON_TIMING block holds an assertion that compares no time.
-    kind: str = "time"
+    kind: Literal["time", "guard"] = "time"
 
 
 @dataclass(frozen=True)
@@ -239,7 +230,6 @@ LET = re.compile(r"\blet\s+(?:mut\s+)?(?P<pattern>\([^=]*?\)|[A-Za-z_]\w*)\s*(?:
 
 
 def timed_returns(code: str, funcs: list[Function]) -> dict[str, int | None]:
-    """Functions that return a measured time: None for a `Duration`, else its tuple position."""
     found: dict[str, int | None] = {}
     for f in funcs:
         start = code.find(f.params)
@@ -256,7 +246,6 @@ def timed_returns(code: str, funcs: list[Function]) -> dict[str, int | None]:
 
 
 def measured_names(f: Function, returns: dict[str, int | None]) -> set[str]:
-    """Local names that hold a measured time. A time that is only a call argument does not count."""
     calls = dict(returns)
     names: set[str] = set()
     if not f.is_test:
@@ -274,7 +263,7 @@ def measured_names(f: Function, returns: dict[str, int | None]) -> set[str]:
             value = value[value.index("|", value.index("|") + 1) + 1:]
             return bool(time_reader(names).search(value)) or any(
                 re.search(rf"(?<![.\w]){re.escape(name)}\s*\(", value) for name in calls)
-        top = outside_brackets(value)
+        top = blank_bracket_contents(value)
         return bool(time_reader(names).search(top)) or any(
             re.search(rf"(?<![.\w]){re.escape(name)}\s*\(", top) and calls[name] is None for name in calls)
 

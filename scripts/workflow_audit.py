@@ -305,7 +305,6 @@ def audit_job_timeouts(rel: str, data: dict, problems: list[str]) -> None:
     for job_id, job in data["jobs"].items():
         if not isinstance(job, dict) or "uses" in job:
             continue
-        # workflow_yaml keeps each scalar as a string.
         minutes = str(job.get("timeout-minutes", ""))
         if not minutes.isdigit() or not 0 < int(minutes) <= MAX_JOB_MINUTES:
             problems.append(
