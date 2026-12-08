@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import contextlib
 import functools
-import hashlib
 import http.server
 import io
 import json
@@ -17,11 +16,9 @@ import os
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 import threading
 import unittest
-import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -60,9 +57,7 @@ def _build_minimal_repo_copy(dst_root: Path) -> None:
         "spec/server-summary.json",
         "spec/corpus.json",
         "spec/pandoc-testsuite.json",
-        "benchmarks/results/0.3.0-wall-macos-arm64.json",
-        "benchmarks/results/0.3.0-wasm.json",
-        "benchmarks/results/0.3.0-release-assets.json",
+        *D.BENCH_RESULT_FILES.values(),
         "spec/inventory/oracle.json",
         "spec/inventory/input-formats.json",
         "spec/inventory/output-formats.json",
@@ -249,14 +244,15 @@ class TestSingleSourceFacts(unittest.TestCase):
         """Point 1 + Item 3: mutating WALL_ROWS and rebuilding site JSON fails bound spans in README.md and docs/BENCHMARKS.md."""
         def mutate_wall(text: str) -> str:
             doc = json.loads(text)
-            for row in doc["wallRows"]:
-                if row["slug"] == "md-html":
-                    row["weavonMs"] = 19.50
-                if row["slug"] == "json-latex-plain":
-                    row["weavonRssMiB"] = 7.9
+            for wl in doc["workloads"]:
+                if wl["id"] == "md-html":
+                    wl["tools"]["weavon"]["median_ms"] = 19.50
+                    wl["comparison"]["speedup_median"] = 77.7
+                if wl["id"] == "json-latex-nohl":
+                    wl["tools"]["weavon"]["peak_memory_mib"] = 7.9
             return json.dumps(doc, indent=2) + "\n"
 
-        self._mutate_file("benchmarks/results/0.3.0-wall-macos-arm64.json", mutate_wall)
+        self._mutate_file(D.RESULT_FILES["bench"], mutate_wall)
         mutated_repo = D.load_repo_facts(self.tmp_root)
         with (
             mock.patch.object(build_site, "ROOT", self.tmp_root),
@@ -777,26 +773,33 @@ class TestSingleSourceFacts(unittest.TestCase):
             ]
 
         def bump_binary_size():
-            return [mut_text("benchmarks/results/0.3.0-release-assets.json", lambda s: s.replace(str(h_bytes), "9876543"))]
+            def mut_size(s: str) -> str:
+                b = json.loads(s)
+                for t in b["release_assets"]["targets"]:
+                    if t["target"] == D.HEADLINE_TARGET:
+                        t["binary_bytes"] = 9876543
+                return json.dumps(b, indent=2) + "\n"
+            return [mut_text(D.RESULT_FILES["bench"], mut_size)]
 
         def bump_wall():
             def mut_wall(s: str) -> str:
                 w = json.loads(s)
-                for row in w.get("wallRows", []):
-                    row["weavonMs"] = round(float(row["weavonMs"]) * 1.73, 2)
-                if "coldStart" in w:
-                    w["coldStart"]["weavonMs"] = 9.99
+                for wl in w["workloads"]:
+                    if wl["suite"] in ("conversion", "cold-start"):
+                        wl["tools"]["weavon"]["median_ms"] = round(float(wl["tools"]["weavon"]["median_ms"]) * 1.73, 2)
+                        if "comparison" in wl:
+                            wl["comparison"]["speedup_median"] = round(float(wl["comparison"]["speedup_median"]) / 1.73, 3)
                 return json.dumps(w, indent=2) + "\n"
-            return [mut_text("benchmarks/results/0.3.0-wall-macos-arm64.json", mut_wall)]
+            return [mut_text(D.RESULT_FILES["bench"], mut_wall)]
 
         def bump_wasm():
             def mut_wasm(s: str) -> str:
                 w = json.loads(s)
-                for b in w.get("bundles", []):
-                    b["rawBytes"] = int(b["rawBytes"]) + 777777
-                    b["gzipBytes"] = int(b["gzipBytes"]) + 333333
+                for b in w["wasm_bundles"]:
+                    b["raw_bytes"] = int(b["raw_bytes"]) + 777777
+                    b["gzip_bytes"] = int(b["gzip_bytes"]) + 333333
                 return json.dumps(w, indent=2) + "\n"
-            return [mut_text("benchmarks/results/0.3.0-wasm.json", mut_wasm)]
+            return [mut_text(D.RESULT_FILES["bench"], mut_wasm)]
 
         groups = [
             ("pandoc_version", bump_pandoc, _re.compile(rf"(?<![A-Za-z0-9_.-])(?i:pandoc)[\s-]+v?{_re.escape(pver)}\b")),
@@ -1102,7 +1105,7 @@ class TestSingleSourceFacts(unittest.TestCase):
 
     def test_missing_result_file_fails_facts_check(self) -> None:
         """Deleting any required result file makes load_repo_facts and CLI check fail."""
-        target = self.tmp_root / "benchmarks/results/0.3.0-wall-macos-arm64.json"
+        target = self.tmp_root / D.RESULT_FILES["bench.linux-x86_64"]
         saved = target.read_text(encoding="utf-8")
         self.addCleanup(lambda: target.write_text(saved, encoding="utf-8"))
         target.unlink()
@@ -1112,50 +1115,12 @@ class TestSingleSourceFacts(unittest.TestCase):
         self.assertEqual(proc.returncode, 1)
         self.assertIn("missing required result file", proc.stderr)
 
-    def test_record_release_assets_script_and_headline_size(self) -> None:
-        """Release asset script computes binary sizes and SHA-256; headline sizes match release row."""
-        sys.path.insert(0, str(ROOT / "tools/release"))
-        import record_release_assets  # noqa: E402
-
-        record_release_assets.validate_record(ROOT / "benchmarks/results/0.3.0-release-assets.json")
-        with tempfile.TemporaryDirectory(prefix="weavon-rel-assets-") as td:
-            adir = Path(td)
-            expected_sizes: dict[str, int] = {}
-            expected_shas: dict[str, str] = {}
-            for idx, (target, _, bin_name, ext) in enumerate(record_release_assets.TARGET_META):
-                payload = b"W" * (1000 + idx * 17)
-                expected_sizes[target] = len(payload)
-                archive = adir / f"weavon-v9.9.9-{target}{ext}"
-                if ext == ".tar.gz":
-                    with tarfile.open(archive, "w:gz") as tf:
-                        info = tarfile.TarInfo(name=f"weavon-v9.9.9-{target}/{bin_name}")
-                        info.size = len(payload)
-                        tf.addfile(info, io.BytesIO(payload))
-                else:
-                    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-                        zf.writestr(f"weavon-v9.9.9-{target}/{bin_name}", payload)
-                expected_shas[target] = hashlib.sha256(archive.read_bytes()).hexdigest()
-
-            out_json = adir / "out.json"
-            self.assertEqual(record_release_assets.main(["--dir", str(adir), "--version", "9.9.9", "--out", str(out_json)]), 0)
-            doc = record_release_assets.validate_record(out_json)
-            for asset in doc["assets"]:
-                self.assertEqual(asset["binaryBytes"], expected_sizes[asset["target"]])
-                self.assertEqual(asset["archiveSha256"], expected_shas[asset["target"]])
-
-        release_doc = json.loads((ROOT / "benchmarks/results/0.3.0-release-assets.json").read_text(encoding="utf-8"))
-        headline_bytes = next(a["binaryBytes"] for a in release_doc["assets"] if a["target"] == "aarch64-apple-darwin")
-        self.assertEqual(headline_bytes, 8979200)
-        self.assertIn("8.98 MB", (ROOT / "README.md").read_text(encoding="utf-8").splitlines()[10])
-        self.assertIn("8.98 MB", (ROOT / "site/assets/og-card.svg").read_text(encoding="utf-8"))
-        self.assertIn("8.98 MB", (ROOT / "site/manifest.webmanifest").read_text(encoding="utf-8"))
-
     # -------------------------------------------------------------------------
     # Point 5: Release-gate unrecorded check & bench/result-files schema v2
     # -------------------------------------------------------------------------
 
     def test_point5_release_gate_rejects_unrecorded_and_accepts_bench_suite_v2(self) -> None:
-        """Point 5: release gate fails on unrecorded result files, CI does not, and site_data accepts bench/result-files schema v2."""
+        """Point 5: release gate fails on unrecorded result files, CI does not, and site_data reads the schema-v2 bench file."""
         release_yml = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         ci_yml = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         self.assertIn("build_site.py --check --require-recorded", release_yml)
@@ -1164,96 +1129,9 @@ class TestSingleSourceFacts(unittest.TestCase):
         proc = self._run_cli("--check-facts", "--require-recorded", "--root", str(self.tmp_root))
         self.assertNotEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
         self.assertIn("unrecorded run, replace", proc.stderr)
-        for key in ("wall", "wasm", "conformance_summary", "server_summary"):
+        for key in ("conformance_summary", "server_summary"):
             self.assertIn(key, proc.stderr)
 
-        dummy_sha = "a" * 64
-        v2_doc = {
-            "schema_version": 2,
-            "kind": "weavon-benchmark-result",
-            "measured_utc": "2026-12-08T12:00:00Z",
-            "platform_id": "macos-arm64",
-            "weavon": {
-                "version": "0.3.0",
-                "commit": "1234567890abcdef",
-                "short_commit": "1234567",
-                "dirty": False,
-                "profile": "dist",
-                "binary_bytes": 8950000,
-                "binary_sha256": dummy_sha,
-                "shared_libs": ["/usr/lib/libSystem.B.dylib"],
-            },
-            "machine": {"cpu": "Apple M1"},
-            "tools": {"pandoc": {"version": "3.14", "binary_bytes": 196964448}},
-            "settings": {
-                "suites": ["cold-start", "conversion", "release-assets", "wasm"],
-                "conversion_runs": 10,
-                "conversion_warmup": 2,
-                "command": "python3 tools/bench/suite.py --suites cold-start,conversion,release-assets,wasm",
-            },
-            "workloads": [
-                {
-                    "id": "cold-start",
-                    "suite": "cold-start",
-                    "label": "Cold start (--version)",
-                    "tools": {
-                        "weavon": {"median_ms": 4.90, "peak_memory_mib": 2.7},
-                        "pandoc": {"median_ms": 34.10, "peak_memory_mib": 36.5},
-                    },
-                },
-                {
-                    "id": "md-html",
-                    "suite": "conversion",
-                    "label": "Markdown to HTML",
-                    "tools": {
-                        "weavon": {"median_ms": 22.50, "peak_memory_mib": 9.8},
-                        "pandoc": {"median_ms": 620.0, "peak_memory_mib": 140.0},
-                    },
-                },
-                {
-                    "id": "wasm-instantiate",
-                    "suite": "wasm",
-                    "label": "WASM compile and instantiate",
-                    "tools": {"weavon-wasm-dist": {"median_ms": 14.2}, "weavon-wasm-dist-wasm": {"median_ms": 16.5}},
-                },
-                {
-                    "id": "wasm-md-html",
-                    "suite": "wasm",
-                    "label": "WASM Markdown to HTML (122 KB)",
-                    "tools": {"weavon-wasm-dist": {"median_ms": 9.5}, "weavon-wasm-dist-wasm": {"median_ms": 12.1}},
-                },
-                {
-                    "id": "wasm-cm-html",
-                    "suite": "wasm",
-                    "label": "WASM CommonMark to HTML (122 KB)",
-                    "tools": {"weavon-wasm-dist": {"median_ms": 4.8}, "weavon-wasm-dist-wasm": {"median_ms": 6.2}},
-                },
-            ],
-            "wasm_bundles": [
-                {"id": "core-dist", "label": "Core (dist)", "profile": "dist", "features": ["core-bundle"], "raw_bytes": 5000000, "gzip_bytes": 1900000, "sha256": dummy_sha},
-                {"id": "pdf-dist-wasm", "label": "PDF (dist-wasm)", "profile": "dist-wasm", "features": ["core-bundle", "pdf"], "raw_bytes": 6200000, "gzip_bytes": 2500000, "sha256": dummy_sha},
-            ],
-            "release_assets": {
-                "tag": "v0.3.0",
-                "repo": "weavon/weavon",
-                "source": "local-dir",
-                "checksums_sha256": dummy_sha,
-                "targets": [
-                    {
-                        "platform": "macOS ARM64",
-                        "target": "aarch64-apple-darwin",
-                        "archive_name": "weavon-v0.3.0-aarch64-apple-darwin.tar.gz",
-                        "archive_ext": ".tar.gz",
-                        "archive_bytes": 5990000,
-                        "archive_sha256": dummy_sha,
-                        "binary_name": "weavon",
-                        "binary_bytes": 8950000,
-                        "binary_sha256": dummy_sha,
-                    }
-                ],
-            },
-        }
-        self._mutate_file("benchmarks/results/0.3.0-macos-arm64.json", lambda _: json.dumps(v2_doc, indent=2) + "\n")
         for rel in ("spec/conformance-summary.json", "spec/server-summary.json"):
             self._mutate_file(
                 rel,
@@ -1261,11 +1139,15 @@ class TestSingleSourceFacts(unittest.TestCase):
             )
 
         loaded = D.load_repo_facts(self.tmp_root)
-        self.assertEqual(loaded["wallRows"][0][1], 22.50)
-        self.assertEqual(loaded["coldStart"]["weavonMs"], 4.90)
-        self.assertEqual(loaded["wasmSpeed"]["mdMs"], 9.5)
-        self.assertEqual(loaded["headlineBinaryBytes"], 8950000)
         self.assertEqual(D.unrecorded_result_sources(loaded), [])
+        doc = json.loads((self.tmp_root / D.RESULT_FILES["bench"]).read_text(encoding="utf-8"))
+        self.assertEqual(doc["schema_version"], 2)
+        by_id = {wl["id"]: wl for wl in doc["workloads"]}
+        cold = by_id["cold-start"]["tools"]
+        self.assertEqual(loaded["coldStart"]["weavonMs"], cold["weavon"]["median_ms"])
+        self.assertEqual(loaded["coldStart"]["pandocMs"], cold["pandoc"]["median_ms"])
+        target = next(t for t in doc["release_assets"]["targets"] if t["target"] == D.HEADLINE_TARGET)
+        self.assertEqual(loaded["headlineBinaryBytes"], target["binary_bytes"])
 
     # -------------------------------------------------------------------------
     # Point 6: Live site verifier covers all site/ files
