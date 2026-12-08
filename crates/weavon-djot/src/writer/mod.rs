@@ -36,14 +36,19 @@ fn write_doc(doc: &Pandoc, options: &WriterOptions, context: &mut Context) -> Re
     while let Some(&(blocks, depth)) = render.notes.get(index) {
         index += 1;
         let label = weavon_data::wrap_u64("[^", (index) as u64, "]: ");
-        notes.push(layout::hang(
-            4,
-            layout::literal(label),
-            render.blocks(blocks, depth)?,
-        ));
+        let saved = render.allow_section_div;
+        render.allow_section_div = false;
+        let note_doc = render.blocks(blocks, depth)?;
+        render.allow_section_div = saved;
+        notes.push(layout::hang(4, layout::literal(label), note_doc));
     }
     let references = layout::vcat(std::mem::take(&mut render.references));
-    let body = layout::vsep([body, references, layout::vsep(notes)]);
+    let references = if references.is_empty() {
+        references
+    } else {
+        references + layout::blankline()
+    };
+    let body = layout::vcat([body, references, layout::vsep(notes)]);
     let width = if options.wrap_text == WrapOption::WrapAuto {
         usize::try_from(options.columns)
             .ok()
@@ -56,7 +61,11 @@ fn write_doc(doc: &Pandoc, options: &WriterOptions, context: &mut Context) -> Re
             &doc.meta,
             &options.variables,
             context.limits.max_nesting_depth,
-            &mut |blocks| Render::new(options, context).blocks(blocks, 0),
+            &mut |blocks| {
+                Ok(layout::chomp(
+                    Render::new(options, context).blocks(blocks, 0)?,
+                ))
+            },
             &mut |inlines| Render::new(options, context).inlines(inlines, 0),
         )?;
         if fields.get("body").is_none() {
@@ -94,6 +103,14 @@ struct Render<'a> {
     /// The marker for the next bullet list: `-` after any block but a
     /// bullet list, which switches it between `-` and `+`.
     bullet: char,
+    /// Whether a div starting with a heading can unwrap as a Djot section
+    /// (true at document top level and inside divs, false inside quotes, lists,
+    /// figures, and notes).
+    allow_section_div: bool,
+    /// Whether the current block is at the trailing edge of an enclosing tight
+    /// list item, where trailing blank lines and an empty marker space are
+    /// chomped.
+    in_tight_tail: bool,
 }
 
 const fn other_bullet(bullet: char) -> char {
@@ -117,6 +134,8 @@ impl<'a> Render<'a> {
             references: Vec::new(),
             fence: 2,
             bullet: '-',
+            allow_section_div: true,
+            in_tight_tail: false,
         }
     }
 
@@ -130,11 +149,15 @@ impl<'a> Render<'a> {
 
     fn blocks(&mut self, blocks: &'a [Block], depth: usize) -> Result<Doc> {
         self.depth(depth)?;
-        let mut out = Doc::default();
-        for block in blocks {
-            out = out.above_blank(self.block(block, depth)?);
+        let saved_tail = self.in_tight_tail;
+        let mut out = Vec::with_capacity(blocks.len());
+        let last = blocks.len().saturating_sub(1);
+        for (index, block) in blocks.iter().enumerate() {
+            self.in_tight_tail = saved_tail && index == last;
+            out.push(self.block(block, depth)?);
         }
-        Ok(out)
+        self.in_tight_tail = saved_tail;
+        Ok(layout::vcat(out))
     }
 
     fn block(&mut self, block: &'a Block, depth: usize) -> Result<Doc> {
@@ -154,7 +177,9 @@ impl<'a> Render<'a> {
         self.depth(depth)?;
         let next = depth + 1;
         Ok(match block {
-            Block::Plain(nodes) | Block::Para(nodes) => self.inlines(nodes, next)?,
+            Block::Plain(nodes) | Block::Para(nodes) => {
+                self.inlines(nodes, next)? + layout::blankline()
+            }
             Block::LineBlock(lines) => {
                 let mut out = Vec::with_capacity(lines.len());
                 for (index, line) in lines.iter().enumerate() {
@@ -165,83 +190,127 @@ impl<'a> Render<'a> {
                         doc
                     });
                 }
-                layout::vcat(out)
+                layout::vcat(out) + layout::blankline()
             }
             Block::CodeBlock(b) => {
                 let (attr, content) = &**b;
-                block_attr(attr).above(code_block(content, ""))
+                block_attr(attr).above(code_block(content, "")) + layout::blankline()
             }
             Block::RawBlock(b) => {
                 let (format, content) = &**b;
-                code_block(content, &weavon_data::concat2("=", &format.0))
+                let raw = if is_raw_djot(format) {
+                    layout::literal(content.trim_end_matches('\n'))
+                } else {
+                    code_block(content, &weavon_data::concat2("=", &format.0))
+                };
+                raw + layout::blankline()
             }
             Block::Header(b) => {
                 let (level, attr, nodes) = &**b;
-                self.heading(*level, attr, nodes, next)?
+                self.heading(*level, attr, nodes, next)? + layout::blankline()
             }
-            Block::HorizontalRule => layout::literal("* * * *"),
-            Block::BlockQuote(blocks) if blocks.is_empty() => layout::literal(">"),
-            Block::BlockQuote(blocks) => layout::prefixed("> ", self.blocks(blocks, next)?),
+            Block::HorizontalRule => layout::literal("* * * *") + layout::blankline(),
+            Block::BlockQuote(blocks) if blocks.is_empty() => {
+                layout::literal(">") + layout::blankline()
+            }
+            Block::BlockQuote(blocks) => {
+                let saved = self.fence;
+                let saved_sec = self.allow_section_div;
+                let saved_tail = self.in_tight_tail;
+                self.fence = 2;
+                self.allow_section_div = false;
+                self.in_tight_tail = false;
+                let inner = self.blocks(blocks, next)?;
+                self.fence = saved;
+                self.allow_section_div = saved_sec;
+                self.in_tight_tail = saved_tail;
+                layout::prefixed("> ", inner) + layout::blankline()
+            }
             Block::BulletList(items) => self.list(items, None, next)?,
             Block::OrderedList(b) => {
                 let (attr, items) = &**b;
                 self.list(items, Some(*attr), next)?
             }
             Block::DefinitionList(items) => {
+                let saved = self.fence;
+                let saved_sec = self.allow_section_div;
+                let saved_tail = self.in_tight_tail;
+                self.fence = 2;
+                self.allow_section_div = false;
+                self.in_tight_tail = false;
+                let remaining_depth = self.limit.saturating_sub(next);
                 let tight = items
                     .iter()
                     .flat_map(|(_, defs)| defs)
-                    .all(|def| !matches!(def.first(), Some(Block::Para(_))));
+                    .all(|def| is_tight_item(def, remaining_depth));
                 let mut out = Vec::new();
                 for (term, defs) in items {
                     let term = layout::hang(2, layout::literal(": "), self.inlines(term, next)?);
                     let mut defs_out = Vec::with_capacity(defs.len());
                     for def in defs {
-                        defs_out.push(self.blocks(def, next)?);
+                        let d = self.blocks(def, next)?;
+                        let chomped = layout::chomp(d.clone());
+                        if chomped.is_empty() {
+                            continue;
+                        }
+                        defs_out.push(if tight { chomped } else { d });
                     }
-                    out.push(term.above_blank(layout::nest(2, layout::vsep(defs_out))));
+                    let body = layout::nest(2, layout::vsep(defs_out));
+                    let item = term.above_blank(body);
+                    out.push(if tight {
+                        item
+                    } else {
+                        item + layout::blankline()
+                    });
                 }
-                if tight {
-                    layout::vcat(out)
-                } else {
-                    layout::vsep(out)
-                }
+                self.fence = saved;
+                self.allow_section_div = saved_sec;
+                self.in_tight_tail = saved_tail;
+                layout::vcat(out) + layout::blankline()
             }
-            Block::Table(table) => self.table(table, next)?,
+            Block::Table(table) => self.table(table, next)? + layout::blankline(),
             Block::Div(b) => {
                 let (attr, children) = &**b;
                 if attr.get("wrapper") == Some("1") && children.len() == 1 {
                     let mut attr = attr.clone();
                     attr.attributes.retain(|(k, _)| k != "wrapper");
                     block_attr(&attr).above(self.blocks(children, next)?)
-                } else if attr.has_class("section")
-                    && let Some((Block::Header(b), rest)) = children.split_first()
-                    && !rest
+                } else if self.allow_section_div
+                    && !attr
+                        .classes
                         .iter()
-                        .any(|block| matches!(block, Block::Header(child) if child.0 <= b.0))
+                        .any(|c| matches!(c.as_str(), "cell" | "column" | "columns"))
+                    && let Some((Block::Header(b), rest)) = children.split_first()
+                    && !rest.iter().any(|block| has_heading_at_most(block, b.0))
                 {
                     let (level, head_attr, nodes) = &**b;
-                    let mut attr = attr.clone();
-                    attr.classes.retain(|class| class != "section");
-                    crate::attrs::merge(&mut attr, head_attr.clone());
-                    let header = self.heading(*level, &attr, nodes, next)?;
+                    let mut div_attr = attr.clone();
+                    div_attr.classes.retain(|class| class != "section");
+                    let mut merged = head_attr.clone();
+                    crate::attrs::merge(&mut merged, div_attr);
+                    let header = self.heading(*level, &merged, nodes, next)? + layout::blankline();
                     self.bullet = '-';
-                    header.above_blank(self.blocks(rest, next)?)
+                    header.above(self.blocks(rest, next)?)
                 } else {
                     let saved = self.fence;
+                    let saved_tail = self.in_tight_tail;
                     self.fence = 2;
+                    self.in_tight_tail = false;
                     let contents = if children.is_empty() {
                         None
                     } else {
                         Some(self.blocks(children, next)?)
                     };
+                    self.in_tight_tail = saved_tail;
                     self.div(attr, contents, saved)
                 }
             }
             Block::Figure(b) => {
                 let (attr, caption, children) = &**b;
                 let saved = self.fence;
+                let saved_tail = self.in_tight_tail;
                 self.fence = 2;
+                self.in_tight_tail = false;
                 let body = self.blocks(children, next)?;
                 let inner = self.fence;
                 self.fence = 2;
@@ -255,7 +324,8 @@ impl<'a> Render<'a> {
                     caption,
                     inner,
                 );
-                self.div(attr, Some(body.above_blank(caption)), saved)
+                self.in_tight_tail = saved_tail;
+                self.div(attr, Some(body.above(caption)), saved)
             }
         })
     }
@@ -267,12 +337,13 @@ impl<'a> Render<'a> {
         self.fence = old.saturating_add(width.saturating_sub(2));
         let fence = layout::literal(":".repeat(width));
         let Some(contents) = contents else {
-            return block_attr(attr).above(fence.clone()).above(fence);
+            return block_attr(attr).above(fence.clone()).above(fence) + layout::blankline();
         };
         block_attr(attr)
             .above(fence.clone())
             .above(contents)
-            .above_blank(fence)
+            .above(fence)
+            + layout::blankline()
     }
 
     fn heading(
@@ -291,9 +362,13 @@ impl<'a> Render<'a> {
             return Err(size_error());
         }
         let body = self.inlines(nodes, depth)?;
-        Ok(block_attr(&attr).above(
-            layout::literal(weavon_data::concat2(&"#".repeat(level), " ")) + layout::nowrap(body),
-        ))
+        let hashes = layout::literal("#".repeat(level));
+        let heading = if body.is_empty() {
+            hashes
+        } else {
+            hashes + layout::literal(" ") + layout::nowrap(layout::chomp(body))
+        };
+        Ok(block_attr(&attr).above(heading))
     }
 
     fn list(
@@ -302,49 +377,79 @@ impl<'a> Render<'a> {
         attrs: Option<ListAttributes>,
         depth: usize,
     ) -> Result<Doc> {
+        let saved_fence = self.fence;
+        let saved_sec = self.allow_section_div;
+        let saved_tail = self.in_tight_tail;
+        self.fence = 2;
+        self.allow_section_div = false;
         let bullet = self.bullet;
         let mut rendered = Vec::new();
-        let tight = items
-            .iter()
-            .all(|item| !item.iter().any(|block| matches!(block, Block::Para(_))));
-        // Pandoc writes a bare marker for an item without blocks, and, when
-        // the list is tight, for an item whose blocks write nothing and have
-        // the shape `bare_item` accepts. Otherwise the marker keeps its space.
         let remaining_depth = self.limit.saturating_sub(depth);
-        let bare_when_blank = is_tight_list(items, remaining_depth);
+        let tight = is_tight_list(items, remaining_depth);
+        let last_index = items.len().saturating_sub(1);
         for (i, item) in items.iter().enumerate() {
             let mark = attrs.map_or_else(
                 || bullet.to_string(),
                 |attr| number_marker(attr, attr.start.saturating_add(i as i64)),
             );
+            let width = mark.len() + 1;
+            let chomp_tail = saved_tail && i == last_index;
+            self.in_tight_tail = tight || chomp_tail;
             let contents = self.blocks(item, depth)?;
-            if item.is_empty()
-                || bare_when_blank && contents.is_empty() && bare_item(item, remaining_depth)
-            {
-                rendered.push(layout::literal(mark));
-                continue;
-            }
-            let start = weavon_data::concat2(&mark, " ");
-            rendered.push(layout::hang(start.len(), layout::literal(start), contents));
+            let contents = if tight || chomp_tail {
+                layout::chomp(contents)
+            } else {
+                contents
+            };
+            let bare = contents.is_empty()
+                || (chomp_tail
+                    && !item
+                        .get(1..)
+                        .unwrap_or_default()
+                        .iter()
+                        .any(|b| matches!(b, Block::BlockQuote(_)))
+                    && contents.render(None).is_empty());
+            let item_doc = if bare {
+                layout::literal(mark)
+            } else {
+                let start = weavon_data::concat2(&mark, " ");
+                layout::hang(width, layout::literal(start), contents)
+            };
+            rendered.push(if tight {
+                item_doc
+            } else {
+                item_doc + layout::blankline()
+            });
         }
-        Ok(if tight {
-            layout::vcat(rendered)
-        } else {
-            layout::vsep(rendered)
-        })
+        self.fence = saved_fence;
+        self.allow_section_div = saved_sec;
+        self.in_tight_tail = saved_tail;
+        Ok(layout::vcat(rendered) + layout::blankline())
     }
 
     fn inlines(&mut self, nodes: &'a [Inline], depth: usize) -> Result<Doc> {
         self.depth(depth)?;
         let mut docs = Vec::with_capacity(nodes.len());
         let mut after_markup = false;
+        let mut after_linebreak = false;
         let mut groups = nodes
             .chunk_by(|a, b| matches!((a, b), (Inline::Str(_), Inline::Str(_))))
             .peekable();
         while let Some(group) = groups.next() {
             let Some(node) = group.first() else { continue };
+            let next_node = groups.peek().and_then(|group| group.first());
+            if matches!(node, Inline::Space) && matches!(next_node, Some(Inline::LineBreak)) {
+                continue;
+            }
+            if after_linebreak && matches!(node, Inline::SoftBreak) {
+                continue;
+            }
+            if after_linebreak && matches!(node, Inline::Space) {
+                docs.push(layout::literal("{}"));
+                after_linebreak = false;
+            }
             let trailing_dollar = !matches!(
-                groups.peek().and_then(|group| group.first()),
+                next_node,
                 Some(Inline::Space | Inline::SoftBreak | Inline::LineBreak)
             );
             let doc = if group.len() > 1 {
@@ -359,11 +464,15 @@ impl<'a> Render<'a> {
             } else {
                 self.inline(node, depth, after_markup, trailing_dollar)?
             };
+            let empty_str = matches!(node, Inline::Str(s) if s.is_empty()) && group.len() == 1;
             docs.push(doc);
             after_markup = matches!(
                 node,
                 Inline::Code(..) | Inline::Link(..) | Inline::Image(..)
             );
+            if !empty_str {
+                after_linebreak = matches!(node, Inline::LineBreak);
+            }
         }
         Ok(layout::hcat(docs))
     }
@@ -379,17 +488,26 @@ impl<'a> Render<'a> {
         let wrapped = |start: &str, end: &str, text: Doc| {
             layout::literal(start) + text + layout::literal(end)
         };
+        let delimited = |mark: &str, nodes: &'a [Inline], text: Doc| {
+            if needs_braced_delims(nodes) {
+                layout::literal(weavon_data::concat2("{", mark))
+                    + text
+                    + layout::literal(weavon_data::concat2(mark, "}"))
+            } else {
+                wrapped(mark, mark, text)
+            }
+        };
         Ok(match node {
             Inline::Str(text) => layout::literal(escape(text, after_markup, trailing_dollar)),
             Inline::Space => layout::space(),
             Inline::SoftBreak if self.options.wrap_text == WrapOption::WrapPreserve => layout::cr(),
             Inline::SoftBreak => layout::space(),
             Inline::LineBreak => layout::literal("\\") + layout::cr(),
-            Inline::Emph(nodes) => wrapped("_", "_", self.inlines(nodes, next)?),
-            Inline::Strong(nodes) => wrapped("*", "*", self.inlines(nodes, next)?),
+            Inline::Emph(nodes) => delimited("_", nodes, self.inlines(nodes, next)?),
+            Inline::Strong(nodes) => delimited("*", nodes, self.inlines(nodes, next)?),
             Inline::Strikeout(nodes) => wrapped("{-", "-}", self.inlines(nodes, next)?),
-            Inline::Superscript(nodes) => wrapped("^", "^", self.inlines(nodes, next)?),
-            Inline::Subscript(nodes) => wrapped("~", "~", self.inlines(nodes, next)?),
+            Inline::Superscript(nodes) => delimited("^", nodes, self.inlines(nodes, next)?),
+            Inline::Subscript(nodes) => delimited("~", nodes, self.inlines(nodes, next)?),
             Inline::SmallCaps(nodes) => wrapped("[", "]{.smallcaps}", self.inlines(nodes, next)?),
             Inline::Underline(nodes) => wrapped("[", "]{.underline}", self.inlines(nodes, next)?),
             Inline::Quoted(kind, nodes) => {
@@ -398,7 +516,7 @@ impl<'a> Render<'a> {
                 } else {
                     "\""
                 };
-                wrapped(q, q, self.inlines(nodes, next)?)
+                delimited(q, nodes, self.inlines(nodes, next)?)
             }
             Inline::Cite(b) => {
                 let (_, nodes) = &**b;
@@ -417,7 +535,11 @@ impl<'a> Render<'a> {
             }
             Inline::RawInline(b) => {
                 let (format, text) = &**b;
-                code_inline(text) + layout::literal(weavon_data::concat3("{=", &format.0, "}"))
+                if is_raw_djot(format) {
+                    layout::literal(text.as_str())
+                } else {
+                    code_inline(text) + layout::literal(weavon_data::concat3("{=", &format.0, "}"))
+                }
             }
             Inline::Span(b) => {
                 let (attr, nodes) = &**b;
@@ -615,45 +737,46 @@ fn code_inline(text: &str) -> Doc {
     layout::literal(weavon_data::concat5(&fence, pad, text, pad, &fence))
 }
 
+fn needs_braced_delims(nodes: &[Inline]) -> bool {
+    let Some((first, rest)) = nodes.split_first() else {
+        return true;
+    };
+    let last = rest.last().unwrap_or(first);
+    let leading_space = matches!(first, Inline::Space)
+        || matches!(first, Inline::Str(s) if s.starts_with(char::is_whitespace));
+    let trailing_space = matches!(last, Inline::Space | Inline::SoftBreak | Inline::LineBreak)
+        || matches!(last, Inline::Str(s) if s.ends_with(char::is_whitespace));
+    leading_space || trailing_space
+}
+
+fn is_raw_djot(format: &weavon_ast::Format) -> bool {
+    format.0 == "djot"
+}
+
+fn has_heading_at_most(block: &Block, level: i64) -> bool {
+    match block {
+        Block::Header(child) => child.0 <= level,
+        Block::Div(b) => matches!(b.1.first(), Some(Block::Header(child)) if child.0 <= level),
+        _ => false,
+    }
+}
+
 /// Whether Pandoc treats `items` as a tight list: each item is empty, starts
 /// with plain text, or is a lone nested tight list.
 fn is_tight_list(items: &[Vec<Block>], remaining_depth: usize) -> bool {
-    items.iter().all(|item| match item.as_slice() {
+    items
+        .iter()
+        .all(|item| is_tight_item(item, remaining_depth))
+}
+
+fn is_tight_item(item: &[Block], remaining_depth: usize) -> bool {
+    match item {
         [] | [Block::Plain(_), ..] => true,
         [Block::BulletList(inner)] => {
             remaining_depth > 0 && is_tight_list(inner, remaining_depth - 1)
         }
         [Block::OrderedList(b)] => remaining_depth > 0 && is_tight_list(&b.1, remaining_depth - 1),
         _ => false,
-    })
-}
-
-/// Whether a list item whose blocks write nothing gets a bare marker: it is a
-/// lone list, or plain text followed by blocks other than block quotes
-/// (including block quotes inside wrapper divs).
-fn bare_item(item: &[Block], remaining_depth: usize) -> bool {
-    match item {
-        [Block::BulletList(_) | Block::OrderedList(..)] => true,
-        [Block::Plain(_), rest @ ..] => !rest
-            .iter()
-            .any(|block| unwraps_to_blockquote(block, remaining_depth)),
-        _ => false,
-    }
-}
-
-fn unwraps_to_blockquote(mut block: &Block, mut remaining_depth: usize) -> bool {
-    loop {
-        match block {
-            Block::BlockQuote(_) => return true,
-            Block::Div(b) if b.0.get("wrapper") == Some("1") && b.1.len() == 1 => {
-                if remaining_depth == 0 {
-                    return false;
-                }
-                remaining_depth -= 1;
-                block = &b.1[0];
-            }
-            _ => return false,
-        }
     }
 }
 
