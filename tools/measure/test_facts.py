@@ -37,7 +37,6 @@ def _build_minimal_repo_copy(dst_root: Path) -> None:
     static_files = [
         "Cargo.toml",
         "rust-toolchain.toml",
-        ".python-version",
         "CHANGELOG.md",
         "README.md",
         "CITATION.cff",
@@ -450,13 +449,8 @@ class TestSingleSourceFacts(unittest.TestCase):
         self.assertIn("python3 -B tools/site/build_site.py --check", ci)
         self.assertIn("python3 -B -m unittest tools/measure/test_facts.py", ci)
         self.assertIn("python3 -B -m unittest tools/measure/test_site_seo.py", ci)
-        self.assertEqual(ci.count('python-version-file: ".python-version"'), 2)
-
-        py_ver = (ROOT / ".python-version").read_text(encoding="utf-8").strip()
-        self.assertRegex(py_ver, r"^3\.\d+$")
 
         pages = (ROOT / ".github/workflows/pages.yml").read_text(encoding="utf-8")
-        self.assertEqual(pages.count('python-version-file: ".python-version"'), 2)
         for required_path in (
             "site/**",
             "tools/site/**",
@@ -464,7 +458,6 @@ class TestSingleSourceFacts(unittest.TestCase):
             "spec/inventory/**",
             "docs/SERVER.md",
             "Cargo.toml",
-            ".python-version",
             "tools/measure/test_facts.py",
         ):
             self.assertIn(required_path, pages)
