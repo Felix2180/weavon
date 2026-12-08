@@ -73,7 +73,7 @@ The harness and measurement tools read these optional environment variables.
 | Variable | Content |
 | --- | --- |
 | `WEAVON_ORACLE_PANDOC` | The pinned Pandoc 3.14 binary used as the black-box test oracle |
-| `WEAVON_PANDOC_SRC` | A local Pandoc 3.13 source tree for running its external test suite |
+| `WEAVON_PANDOC_SRC` | A local Pandoc source tree, at the tag of the declared oracle, for running its external test suite |
 | `WEAVON_CORPUS` | Directory for the downloaded real-document corpus |
 | `WEAVON_ENV` | Directory for runs, indexes, and temporary files (defaults to `../env`) |
 
