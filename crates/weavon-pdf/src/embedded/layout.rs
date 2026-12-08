@@ -46,9 +46,9 @@ use weavon_vector::{
 };
 
 use super::css::{
-    self, AlignItems, BoxRule, BreakAfter, BreakBefore, BreakInside, ContentItem, Display,
-    FlexBasis, FlexDirection, FlexWrap, JustifyContent, LinkPseudoPos, MarginBoxPos, MarginBoxRule,
-    Sheet, StringPolicy,
+    self, AlignItems, BoxRule, BreakAfter, BreakBefore, BreakInside, ContentItem, CounterStyle,
+    Display, FlexBasis, FlexDirection, FlexWrap, JustifyContent, LinkPseudoPos, MarginBoxPos,
+    MarginBoxRule, PageGroup, PageRules, Sheet, StringPolicy,
 };
 use super::font::{Font, Fonts, Rgb};
 use super::hyphen::{self, HyphenLang, Hyphens};
@@ -183,14 +183,113 @@ pub(super) struct PageGeom {
     pub(super) left: f64,
 }
 
+/// The page names of each page of a document, sorted by page index.
+///
+/// A page takes the name of the first `page` property that starts inside it.
+/// A page without an entry keeps the name of the page before it, so the name
+/// carries on until another `page` property starts a new group.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct PageNames(Vec<(usize, String)>);
+
+impl PageNames {
+    /// The page name of 0-based `page_index`.
+    pub(super) fn name(&self, page_index: usize) -> Option<&str> {
+        match self.0.binary_search_by_key(&page_index, |(p, _)| *p) {
+            Ok(i) => self.0.get(i).map(|(_, n)| n.as_str()),
+            Err(0) => None,
+            Err(i) => self.0.get(i - 1).map(|(_, n)| n.as_str()),
+        }
+    }
+
+    /// Records that a page named `name` starts at `page_index`. A name set
+    /// earlier on the same page wins.
+    fn start(&mut self, page_index: usize, name: &str) {
+        if let Err(i) = self.0.binary_search_by_key(&page_index, |(p, _)| *p) {
+            self.0.insert(i, (page_index, name.to_owned()));
+        }
+    }
+
+    /// The 1-based position of `page_index` inside its named group.
+    ///
+    /// A page without a name is its own group, so every unnamed page counts
+    /// from one.
+    pub(super) fn group_position(&self, page_index: usize) -> usize {
+        let Some(name) = self.name(page_index) else {
+            return 1;
+        };
+        // Walk back over the entries that share the current name. The first
+        // one starts the group; a gap in page numbers ends the walk.
+        let mut start = self.0.partition_point(|(p, _)| *p <= page_index);
+        while let Some(&(p, ref n)) = start.checked_sub(1).and_then(|i| self.0.get(i)) {
+            if n.as_str() != name || self.0.get(start).is_some_and(|(next, _)| *next != p + 1) {
+                break;
+            }
+            start -= 1;
+        }
+        let start = self.0.get(start).map_or(page_index, |(p, _)| *p);
+        page_index - start + 1
+    }
+
+    /// The named page group of `page_index`.
+    fn group(&self, page_index: usize) -> PageGroup<'_> {
+        PageGroup {
+            name: self.name(page_index),
+            position: self.group_position(page_index),
+        }
+    }
+}
+
+/// The printed number of each page, from `counter-reset: page` rules.
+///
+/// The page counter counts up from 1. The first page of a named group takes
+/// the `counter-reset: page N` value of its `@page` rules, and the pages
+/// after it count on from there.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct PageCounter(Vec<u64>);
+
+impl PageCounter {
+    fn compute(rules: &PageRules, names: &PageNames, count: usize) -> Self {
+        let mut values = Vec::with_capacity(count);
+        for page_index in 0..count {
+            let group = names.group(page_index);
+            // The reset of a named group applies to its first page only.
+            let named_start = group.name.filter(|_| group.position == 1).and_then(|name| {
+                rules
+                    .named_rule(name)
+                    .and_then(|rule| rule.first.page_counter_start)
+                    .map(|start| (Some(name), start))
+            });
+            let first_page_start = (page_index == 0)
+                .then_some(rules.first.page_counter_start)
+                .flatten()
+                .map(|start| (None, start));
+            let value = match named_start.or(first_page_start) {
+                Some((_, start)) => start,
+                None => values
+                    .last()
+                    .map_or(1, |previous: &u64| previous.saturating_add(1)),
+            };
+            values.push(value);
+        }
+        PageCounter(values)
+    }
+
+    fn get(&self, page_index: usize) -> u64 {
+        self.0.get(page_index).copied().unwrap_or(1)
+    }
+}
+
 impl Settings {
     /// Resolves the geometry for 0-based `page_index`, applying `@page`,
-    /// `@page :left` / `@page :right`, and `@page :first` overrides while
-    /// preserving at least a 72 pt content box.
-    pub(super) fn page_geom(&self, page_index: usize) -> PageGeom {
+    /// `@page :left` / `@page :right`, `@page :first`, and named page rules
+    /// while preserving at least a 72 pt content box.
+    pub(super) fn page_geom(&self, page_index: usize, names: &PageNames) -> PageGeom {
         let mut width = self.width;
         let mut height = self.height;
-        let dims = self.sheet.page.page_dims(page_index);
+        let dims = self
+            .sheet
+            .page
+            .page_dims(page_index, names.group(page_index));
         if let Some(size) = dims.size {
             let (rw, rh) = size.dimensions();
             if rw.is_finite()
@@ -750,6 +849,7 @@ struct DivStyle {
     min_width: Option<f64>,
     string_set: Option<String>,
     direction: Option<Direction>,
+    page: Option<Option<String>>,
 }
 
 impl DivStyle {
@@ -964,6 +1064,7 @@ pub(super) fn render(
             output_limit,
             HashMap::new(),
             0,
+            PageNames::default(),
             false,
         );
         layout.run_document(doc, info)?;
@@ -973,6 +1074,7 @@ pub(super) fn render(
 
     let mut anchor_pages: HashMap<String, usize> = HashMap::new();
     let mut known_pages: usize = 0;
+    let mut known_page_names = PageNames::default();
     let mut pass = 0usize;
 
     loop {
@@ -987,6 +1089,7 @@ pub(super) fn render(
             output_limit,
             anchor_pages.clone(),
             known_pages,
+            known_page_names.clone(),
             dry_run,
         );
         layout.run_document(doc, info)?;
@@ -997,8 +1100,10 @@ pub(super) fn render(
             .iter()
             .map(|(id, (page, _, _))| (id.clone(), *page))
             .collect();
+        let new_page_names = layout.page_names.clone();
         let converged = !dry_run
             && new_pages == known_pages
+            && new_page_names == known_page_names
             && layout
                 .used_target_anchors
                 .iter()
@@ -1020,6 +1125,7 @@ pub(super) fn render(
         pass += 1;
         anchor_pages = new_anchor_pages;
         known_pages = new_pages;
+        known_page_names = new_page_names;
         fonts = layout.ts.fonts;
         images = layout.images;
     }
@@ -1102,6 +1208,11 @@ struct Layout<'d, 'c> {
     has_title_on_page_1: bool,
     /// Stack of explicit directions from document metadata, CSS, or enclosing `Div`s.
     dir_stack: Vec<Direction>,
+    /// The CSS `page` names that started on each page.
+    page_names: PageNames,
+    /// The page names from the layout pass before this one, used for the
+    /// geometry of pages that this pass has not reached yet.
+    known_page_names: PageNames,
 }
 
 impl<'d, 'c> Layout<'d, 'c> {
@@ -1118,9 +1229,10 @@ impl<'d, 'c> Layout<'d, 'c> {
         output_limit: usize,
         anchor_pages: HashMap<String, usize>,
         known_page_count: usize,
+        known_page_names: PageNames,
         dry_run: bool,
     ) -> Self {
-        let geom0 = settings.page_geom(0);
+        let geom0 = settings.page_geom(0, &known_page_names);
         let top0 = geom0.height - geom0.top;
         let width0 = geom0.width - geom0.left - geom0.right;
         let initial_section_numbers = init_section_numbers(&settings.number_offset);
@@ -1179,6 +1291,8 @@ impl<'d, 'c> Layout<'d, 'c> {
             table_counter: 0,
             has_title_on_page_1: false,
             dir_stack: settings.dir.into_iter().collect(),
+            page_names: PageNames::default(),
+            known_page_names,
         }
     }
 
@@ -1726,7 +1840,12 @@ impl<'d> Layout<'d, '_> {
     // Geometry.
 
     fn page_geom(&self, page_index: usize) -> PageGeom {
-        self.s.page_geom(page_index)
+        if page_index <= self.page {
+            self.s.page_geom(page_index, &self.page_names)
+        } else {
+            // Pages ahead of this pass use the names of the previous pass.
+            self.s.page_geom(page_index, &self.known_page_names)
+        }
     }
 
     fn shift_x(&self, x: f64) -> f64 {
@@ -2714,6 +2833,20 @@ impl<'d> Layout<'d, '_> {
         Ok(())
     }
 
+    /// The printed page number of 0-based `page_index`: the page counter of
+    /// the final layout, plus the pages prepended before the body.
+    fn printed_page(&self, page_index: usize) -> u64 {
+        let count = self.known_page_count.max(self.pages.len());
+        let counters = PageCounter::compute(&self.s.sheet.page, &self.page_names, count);
+        if page_index <= self.page {
+            return self.s.prepend_pages as u64 + counters.get(page_index);
+        }
+        // A forward reference lands on a page this pass has not laid out yet,
+        // so take its counter from the previous pass's names.
+        let known = PageCounter::compute(&self.s.sheet.page, &self.known_page_names, count);
+        self.s.prepend_pages as u64 + known.get(page_index)
+    }
+
     /// Appends CSS `::before` / `::after` generated content for a link,
     /// resolving `target-counter(attr(href), page)` from the anchor page map,
     /// and returns the emitted text.
@@ -2755,13 +2888,17 @@ impl<'d> Layout<'d, '_> {
             }
             match item {
                 ContentItem::Text(s) => push_bounded(&mut text, s, MAX_GENERATED_TEXT_BYTES),
-                ContentItem::TargetCounterPage => {
+                ContentItem::TargetCounterPage(style) => {
                     if let Some(id) = anchor_id {
                         if record_use {
                             self.used_target_anchors.insert(id.to_owned());
                         }
                         if let Some(&page) = self.anchor_pages.get(id) {
-                            push_u64(&mut text, (page + 1) as u64);
+                            push_bounded(
+                                &mut text,
+                                &style.format(self.printed_page(page)),
+                                MAX_GENERATED_TEXT_BYTES,
+                            );
                         } else if self.dry_run {
                             text.push_str("00");
                         } else {
@@ -2769,8 +2906,12 @@ impl<'d> Layout<'d, '_> {
                         }
                     }
                 }
-                ContentItem::CounterPage => {
-                    push_u64(&mut text, (self.page_index() + 1) as u64);
+                ContentItem::CounterPage(style) => {
+                    push_bounded(
+                        &mut text,
+                        &style.format(self.printed_page(self.page_index())),
+                        MAX_GENERATED_TEXT_BYTES,
+                    );
                 }
                 ContentItem::CounterPages => {
                     let total = self.known_page_count.max(self.pages.len()).max(1);
@@ -4667,6 +4808,7 @@ impl<'d> Layout<'d, '_> {
                     self.gap(gap);
                     return Ok(());
                 }
+                self.start_page_group(self.s.sheet.para.page.as_ref());
                 let style = self.style(size);
                 let align = self.s.text_align;
                 let span_dir = if self.effective_dir().is_none()
@@ -4772,6 +4914,9 @@ impl<'d> Layout<'d, '_> {
             }
             Block::Header(b) => {
                 let (level, attr, inlines) = &**b;
+                let h_idx = usize::try_from((*level).clamp(1, 6)).unwrap_or(1) - 1;
+                let page = self.s.sheet.headings[h_idx].page.clone();
+                self.start_page_group(page.as_ref());
                 self.heading(*level, attr, inlines, x, w)?
             }
             Block::HorizontalRule => {
@@ -5659,6 +5804,14 @@ impl<'d> Layout<'d, '_> {
         div_style_with_base(base, attr, self.s.font_size)
     }
 
+    /// Applies a CSS `page` property. The name starts a page group at the
+    /// current position, which is the page where the box begins.
+    fn start_page_group(&mut self, page: Option<&Option<String>>) {
+        if let Some(Some(name)) = page {
+            self.page_names.start(self.page, name);
+        }
+    }
+
     fn record_string_set(&mut self, name: &str, page: usize, value: &str) {
         let pos = self
             .page_strings
@@ -5843,6 +5996,7 @@ impl<'d> Layout<'d, '_> {
         if let Some(d) = pushed_dir {
             self.dir_stack.push(d);
         }
+        self.start_page_group(style.page.as_ref());
         let res = if let Some(callout) = Callout::from_block(&Block::div(attr.clone(), Vec::new()))
         {
             let prev = self.push_ancestors(attr);
@@ -5884,6 +6038,7 @@ impl<'d> Layout<'d, '_> {
         if let Some(d) = pushed_dir {
             self.dir_stack.push(d);
         }
+        self.start_page_group(style.page.as_ref());
         let prev = self.push_ancestors(attr);
         let res = self.styled_div_with(attr, &style, children, x, w, depth, false);
         self.pop_ancestors(prev);
@@ -8370,13 +8525,15 @@ impl<'d> Layout<'d, '_> {
     /// Writes the page number, the header, the footer, and any CSS `@page`
     /// margin boxes (`@top-left`, `@top-center`, `@top-right`, `@bottom-left`,
     /// `@bottom-center`, `@bottom-right`) as PDF/UA pagination `/Artifact`s.
-    fn decorations(&mut self, index: usize, count: usize) -> String {
+    fn decorations(&mut self, index: usize, count: usize, counters: &PageCounter) -> String {
         let mut out = String::new();
         let geom = self.page_geom(index);
-        let page_rule = self.s.sheet.page.resolve(index);
+        let group = self.page_names.group(index);
+        let page_rule = self.s.sheet.page.resolve(index, group);
         let default_size = (self.s.font_size * 0.8).max(6.0);
-        let page_str = (self.s.prepend_pages + index + 1).to_string();
         let pages_str = (self.s.prepend_pages + count + self.s.append_pages).to_string();
+        let counter_value = self.s.prepend_pages as u64 + counters.get(index);
+        let format_page = |style: CounterStyle| style.format(counter_value);
 
         let css_places_page_counter = page_rule.boxes.iter().any(|opt| {
             opt.as_ref().is_some_and(|rule| {
@@ -8384,7 +8541,7 @@ impl<'d> Layout<'d, '_> {
                     c.as_ref().is_some_and(|items| {
                         items
                             .iter()
-                            .any(|item| matches!(item, ContentItem::CounterPage))
+                            .any(|item| matches!(item, ContentItem::CounterPage(_)))
                     })
                 })
             })
@@ -8406,7 +8563,10 @@ impl<'d> Layout<'d, '_> {
                 let content = mbox.content.as_ref()?;
                 let items = content.as_ref()?;
                 let has_page_counter = items.iter().any(|item| {
-                    matches!(item, ContentItem::CounterPage | ContentItem::CounterPages)
+                    matches!(
+                        item,
+                        ContentItem::CounterPage(_) | ContentItem::CounterPages
+                    )
                 });
                 let border_top = mbox.border_top.flatten();
                 let border_bottom = mbox.border_bottom.flatten();
@@ -8423,8 +8583,9 @@ impl<'d> Layout<'d, '_> {
                             ContentItem::Text(s) => {
                                 push_bounded(&mut text, s, MAX_GENERATED_TEXT_BYTES);
                             }
-                            ContentItem::CounterPage => {
-                                push_bounded(&mut text, &page_str, MAX_GENERATED_TEXT_BYTES);
+                            ContentItem::CounterPage(style) => {
+                                let formatted = format_page(*style);
+                                push_bounded(&mut text, &formatted, MAX_GENERATED_TEXT_BYTES);
                             }
                             ContentItem::CounterPages => {
                                 push_bounded(&mut text, &pages_str, MAX_GENERATED_TEXT_BYTES);
@@ -8433,7 +8594,7 @@ impl<'d> Layout<'d, '_> {
                                 let resolved = layout.resolve_string(name, *policy, index);
                                 push_bounded(&mut text, &resolved, MAX_GENERATED_TEXT_BYTES);
                             }
-                            ContentItem::TargetCounterPage => {}
+                            ContentItem::TargetCounterPage(_) => {}
                         }
                     }
                     text.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -8467,7 +8628,7 @@ impl<'d> Layout<'d, '_> {
         let make_fallback = |raw: Option<&String>, slot_align: Align| -> Option<BoxEntry> {
             let raw = raw?;
             let text = raw
-                .replace("{page}", &page_str)
+                .replace("{page}", &format_page(CounterStyle::Decimal))
                 .replace("{pages}", &pages_str);
             let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
             if text.is_empty() {
@@ -8485,8 +8646,8 @@ impl<'d> Layout<'d, '_> {
             })
         };
 
-        let default_page_num =
-            (self.s.page_numbers && !css_places_page_counter).then_some(&page_str);
+        let default_page_num = (self.s.page_numbers && !css_places_page_counter)
+            .then(|| format_page(CounterStyle::Decimal));
         let suppress_first_header = index == 0 && self.has_title_on_page_1;
         let rows = [
             (
@@ -8519,7 +8680,11 @@ impl<'d> Layout<'d, '_> {
                         Align::Left,
                         self.s.footer[0].as_ref(),
                     ),
-                    (MarginBoxPos::BottomCenter, Align::Center, default_page_num),
+                    (
+                        MarginBoxPos::BottomCenter,
+                        Align::Center,
+                        default_page_num.as_ref(),
+                    ),
                     (
                         MarginBoxPos::BottomRight,
                         Align::Right,
@@ -8653,6 +8818,7 @@ impl<'d> Layout<'d, '_> {
         }
         self.check_size()?;
         let count = self.pages.len();
+        let counters = PageCounter::compute(&self.s.sheet.page, &self.page_names, count);
         let mut pages = Vec::with_capacity(count);
         let mut total_bytes = 0usize;
         for (index, mut page) in std::mem::take(&mut self.pages).into_iter().enumerate() {
@@ -8680,7 +8846,7 @@ impl<'d> Layout<'d, '_> {
                 content.push_str("EMC\n");
             }
             content.push_str(&page.fg);
-            content.push_str(&self.decorations(index, count));
+            content.push_str(&self.decorations(index, count, &counters));
             total_bytes = total_bytes.saturating_add(content.len());
             if total_bytes > self.output_limit {
                 return Err(pdf_err(cat_u(
@@ -8726,6 +8892,12 @@ impl<'d> Layout<'d, '_> {
                 });
             }
         }
+        let page_sizes: Vec<(f64, f64)> = (0..count)
+            .map(|i| {
+                let g = self.page_geom(i);
+                (g.width, g.height)
+            })
+            .collect();
         let mut annots = Vec::new();
         for (page, rect, link, elem) in self.link_areas {
             let Some(link_info) = self.links.get(link) else {
@@ -8764,12 +8936,6 @@ impl<'d> Layout<'d, '_> {
                 elem,
             });
         }
-        let page_sizes: Vec<(f64, f64)> = (0..count)
-            .map(|i| {
-                let g = self.s.page_geom(i);
-                (g.width, g.height)
-            })
-            .collect();
         let (width, height) = page_sizes
             .first()
             .copied()
@@ -10028,6 +10194,7 @@ fn div_style_with_base(mut rule: BoxRule, attr: &Attr, body_size: f64) -> DivSty
         min_width: rule.min_width,
         string_set: rule.string_set,
         direction: rule.direction,
+        page: rule.page,
     }
 }
 
