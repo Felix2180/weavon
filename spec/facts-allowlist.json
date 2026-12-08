@@ -6793,6 +6793,12 @@
       "text": "# Stripped dist release binary sizes (bytes) and +3% regression gates.",
       "class": "not-a-fact",
       "reason": "size gate tolerance of the binary-size check (3%)"
+    },
+    {
+      "path": "scripts/workflow_audit.py",
+      "text": "# GitHub stops a hosted job after 360 minutes. A job without its own limit can",
+      "class": "not-a-fact",
+      "reason": "job time limit of GitHub-hosted runners, not a Weavon fact"
     }
   ],
   "classes": [
