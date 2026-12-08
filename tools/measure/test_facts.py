@@ -604,6 +604,259 @@ class TestSingleSourceFacts(unittest.TestCase):
         finally:
             readme.write_text(original, encoding="utf-8")
 
+    @staticmethod
+    def _run_bump_each_fact_audit(root: Path) -> list[dict[str, object]]:
+        """Bumps each fact source in `root`, runs --update-facts and --check, and audits remaining old values."""
+        import re as _re
+
+        tracked = check_facts._tracked_files(root)
+        gen_paths = check_facts._generated_site_paths()
+        repo0 = D.load_repo_facts(root)
+        allowlist0, _ = check_facts.load_allowlist(root)
+
+        ver = repo0["weavonVersion"]
+        pver = repo0["pandocVersion"]
+        msrv = repo0["msrv"]
+        tc = repo0["rustToolchain"]
+        rdate = repo0["releaseDate"]
+        h_bytes = int(repo0["headlineBinaryBytes"])
+
+        orig_cache: dict[str, str] = {}
+        for rel in tracked:
+            if check_facts._is_skipped(rel, gen_paths):
+                continue
+            p = root / rel
+            if p.is_file():
+                try:
+                    orig_cache[rel] = p.read_text(encoding="utf-8")
+                except (UnicodeDecodeError, OSError):
+                    pass
+
+        def mut_text(rel: str, fn) -> tuple[Path, str | None]:
+            p = root / rel
+            orig = p.read_text(encoding="utf-8")
+            p.write_text(fn(orig), encoding="utf-8")
+            return (p, orig)
+
+        def bump_inv_list(s: str, item: str) -> str:
+            d = json.loads(s)
+            if isinstance(d, list):
+                d.append(item)
+            else:
+                for v in d.values():
+                    if isinstance(v, list):
+                        v.append(item)
+                        break
+            return json.dumps(d, indent=2) + "\n"
+
+        def bump_pandoc():
+            return [mut_text("spec/inventory/oracle.json", lambda s: s.replace(pver, "9.99"))]
+
+        def bump_weavon_version():
+            return [
+                mut_text("Cargo.toml", lambda s: s.replace(f'version = "{ver}"', 'version = "9.8.7"', 1)),
+                mut_text("CHANGELOG.md", lambda s: s.replace(f"## [{ver}]", "## [9.8.7]", 1)),
+            ]
+
+        def bump_release_date():
+            return [mut_text("CHANGELOG.md", lambda s: s.replace(rdate, "2099-01-02", 1))]
+
+        def bump_msrv():
+            return [mut_text("Cargo.toml", lambda s: s.replace(f'rust-version = "{msrv}"', 'rust-version = "9.77"', 1))]
+
+        def bump_rust_toolchain():
+            return [mut_text("rust-toolchain.toml", lambda s: s.replace(tc, "9.88.7", 1))]
+
+        def bump_crates():
+            dummy = root / "crates/weavon-dummy-bump"
+            (dummy / "src").mkdir(parents=True, exist_ok=True)
+            (dummy / "Cargo.toml").write_text('[package]\nname = "weavon-dummy-bump"\nversion = "0.3.0"\n', encoding="utf-8")
+            (dummy / "src/lib.rs").write_text("#![forbid(unsafe_code)]\n", encoding="utf-8")
+            saved = mut_text("Cargo.toml", lambda s: s.replace('"crates/weavon",', '"crates/weavon",\n  "crates/weavon-dummy-bump",', 1))
+            return [saved, (dummy, None)]
+
+        def bump_release_targets():
+            return [mut_text(".github/workflows/release.yml", lambda s: s.replace("target: x86_64-pc-windows-msvc", "target: x86_64-pc-windows-msvc\n          - target: riscv64-unknown-linux-gnu", 1))]
+
+        def bump_format_counts():
+            def mut_cap(s: str) -> str:
+                c = json.loads(s)
+                c["input_formats"]["dummyin"] = {"status": "pass", "units": 1, "passing": 1}
+                c["output_formats"]["dummyout"] = {"status": "pass", "units": 1, "passing": 1}
+                c["extensions"]["dummyext"] = {"status": "pass", "units": 1, "passing": 1}
+                c["options"]["dummyopt"] = {"status": "pass", "units": 1, "passing": 1}
+                return json.dumps(c, indent=2) + "\n"
+            return [
+                mut_text("crates/weavon/src/formats.rs", lambda s: s.replace('"markdown",', '"markdown",\n    "dummyfmt",', 2)),
+                mut_text("spec/inventory/input-formats.json", lambda s: bump_inv_list(s, "dummyin")),
+                mut_text("spec/inventory/output-formats.json", lambda s: bump_inv_list(s, "dummyout")),
+                mut_text("spec/inventory/extensions.json", lambda s: bump_inv_list(s, "dummyext")),
+                mut_text("spec/inventory/options.json", lambda s: bump_inv_list(s, "dummyopt")),
+                mut_text("spec/capabilities.json", mut_cap),
+            ]
+
+        def bump_highlight_languages():
+            return [mut_text("spec/inventory/highlight-languages.json", lambda s: bump_inv_list(s, "dummylang"))]
+
+        def bump_lua_names():
+            return [mut_text("crates/weavon-lua/MODULES.md", lambda s: s.replace("Equal 468, different 0, absent 0.", "Equal 467, different 0, absent 1.").replace("| `FORMAT` | equal |", "| `FORMAT` | absent |", 1))]
+
+        def bump_translated_tags():
+            return [mut_text("crates/weavon-data/data/terms.tsv", lambda s: s + "zz-dummy\tFigure\tDummy\n")]
+
+        def bump_conformance_units():
+            def mut_base(s: str) -> str:
+                b = json.loads(s)
+                u = b.get("units", b.get("passing", []))
+                if isinstance(u, list):
+                    del u[-500:]
+                elif isinstance(u, dict):
+                    for k in list(u.keys())[-500:]:
+                        del u[k]
+                return json.dumps(b) + "\n"
+            return [
+                mut_text("spec/capabilities.json", lambda s: s.replace('"passing": 66073', '"passing": 65573').replace('"total": 66119', '"total": 66999')),
+                mut_text("spec/conformance-summary.json", lambda s: s.replace("66073", "65573").replace("66119", "66999").replace("66041", "65541")),
+                mut_text("spec/baseline.json", mut_base),
+            ]
+
+        def bump_corpus():
+            return [mut_text("spec/corpus.json", lambda s: s.replace("127", "927").replace("128", "928"))]
+
+        def bump_pandoc_testsuite():
+            return [mut_text("spec/pandoc-testsuite.json", lambda s: s.replace("2462", "2499").replace("2500", "2599"))]
+
+        def bump_server_matrix():
+            return [
+                mut_text("spec/server-summary.json", lambda s: s.replace("303", "309")),
+                mut_text("docs/SERVER.md", lambda s: s.replace("303", "309")),
+            ]
+
+        def bump_binary_size():
+            return [mut_text("benchmarks/results/0.3.0-release-assets.json", lambda s: s.replace(str(h_bytes), "9876543"))]
+
+        def bump_wall():
+            def mut_wall(s: str) -> str:
+                w = json.loads(s)
+                for row in w.get("wallRows", []):
+                    row["weavonMs"] = round(float(row["weavonMs"]) * 1.73, 2)
+                if "coldStart" in w:
+                    w["coldStart"]["weavonMs"] = 9.99
+                return json.dumps(w, indent=2) + "\n"
+            return [mut_text("benchmarks/results/0.3.0-wall-macos-arm64.json", mut_wall)]
+
+        def bump_wasm():
+            def mut_wasm(s: str) -> str:
+                w = json.loads(s)
+                for b in w.get("bundles", []):
+                    b["rawBytes"] = int(b["rawBytes"]) + 777777
+                    b["gzipBytes"] = int(b["gzipBytes"]) + 333333
+                return json.dumps(w, indent=2) + "\n"
+            return [mut_text("benchmarks/results/0.3.0-wasm.json", mut_wasm)]
+
+        groups = [
+            ("pandoc_version", bump_pandoc, _re.compile(rf"(?<![A-Za-z0-9_.-])(?i:pandoc)[\s-]+v?{_re.escape(pver)}\b")),
+            ("weavon_version", bump_weavon_version, _re.compile(rf"(?:(?<![A-Za-z0-9_.-])(?i:weavon)[\s-]+v?{_re.escape(ver)}\b|(?<![A-Za-z0-9_.-])v{_re.escape(ver)}\b|\b(?i:version)\s+v?{_re.escape(ver)}\b)")),
+            ("release_date", bump_release_date, _re.compile(rf"\b(?:(?i:release|released|published|shipped)\s+(?:(?i:on|in|at|as|date|is|was):?\s+){{0,2}}{_re.escape(rdate)}|{_re.escape(rdate)}\s+(?i:release|released))\b")),
+            ("msrv", bump_msrv, _re.compile(rf"(?<![A-Za-z0-9_.-])(?i:rust|msrv)[\s-]+v?{_re.escape(msrv)}\b")),
+            ("rust_toolchain", bump_rust_toolchain, _re.compile(rf"\b{_re.escape(tc)}\b")),
+            ("crates", bump_crates, _re.compile(r"\b(?:61|sixty[- ]one)\s+(?:workspace\s+)?crates?\b|\b60\s+of\s+61\b|\b58\s+of\s+61\b", _re.I)),
+            ("release_targets", bump_release_targets, _re.compile(r"\b(?:7|seven)\s+(?:supported\s+|release\s+)?targets?\b", _re.I)),
+            ("format_counts", bump_format_counts, _re.compile(r"\b(?:56|fifty[- ]six)\s+(?:native\s+)?(?:input\s+)?formats?\b|\b(?:83|eighty[- ]three)\s+(?:native\s+)?(?:output\s+)?formats?\b|\b(?:52|fifty[- ]two)\s+(?:compat\s+)?(?:input\s+)?formats?\b|\b(?:79|seventy[- ]nine)\s+(?:compat\s+)?(?:output\s+)?formats?\b|\b(?:90|ninety)\s+extensions?\b|\b146\s+(?:CLI\s+)?options?\b", _re.I)),
+            ("highlight_languages", bump_highlight_languages, _re.compile(r"\b(?:194|one\s+hundred\s+(?:and\s+)?ninety[- ]four)\s+(?:highlight\s+)?languages?\b", _re.I)),
+            ("lua_names", bump_lua_names, _re.compile(r"\b468\s+(?:of|/)\s+468\b")),
+            ("translated_tags", bump_translated_tags, _re.compile(r"\b102\s+(?:translated\s+)?language\s+tags?\b", _re.I)),
+            ("conformance_units", bump_conformance_units, _re.compile(r"\b66[ ,._]?073\b|\b66[ ,._]?119\b|\b99\.93%")),
+            ("corpus", bump_corpus, _re.compile(r"\b127\s+of\s+128\b")),
+            ("pandoc_testsuite", bump_pandoc_testsuite, _re.compile(r"\b2[ ,._]?462\b")),
+            ("server_matrix", bump_server_matrix, _re.compile(r"\b303\s+(?:of|/)\s+303\b")),
+            ("binary_size", bump_binary_size, _re.compile(r"\b8\.98\s*MB\b|\b8\.56\s*MiB\b|\b8[ ,._]?979[ ,._]?200\s*(?:B|bytes)\b")),
+            ("wall_workloads", bump_wall, _re.compile(r"\b119\.0x\b|\b24\.0\s+to\s+119\.0\s+times\b|\b24\.0x\s+to\s+119\.0x\b")),
+            ("wasm_sizes", bump_wasm, _re.compile(r"\b4\.74\s*MB\b|\b1\.94\s*MB\b|\b4[ ,._]?740[ ,._]?697\b")),
+        ]
+
+        results: list[dict[str, object]] = []
+        for gname, mut_fn, old_re in groups:
+            saved = mut_fn()
+            try:
+                check_facts.rewrite_repo(root)
+                mut_rels = {str(p.relative_to(root)) for p, orig in saved if orig is not None}
+                rewritten_lines = 0
+                for rel, old_t in orig_cache.items():
+                    if rel in mut_rels:
+                        continue
+                    new_t = (root / rel).read_text(encoding="utf-8")
+                    if new_t != old_t:
+                        rewritten_lines += sum(1 for a, b in zip(old_t.splitlines(), new_t.splitlines()) if a != b)
+
+                repo_new, findings = check_facts.check_repo(root)
+                stale = [f for f in findings if f.status == "stale"]
+                reported_locs = {(f.path, f.line) for f in stale if f.line > 0}
+                reported_files = {f.path for f in stale if f.line == 0}
+
+                reported_hits = 0
+                rec_hist_hits = 0
+                missed: list[tuple[str, int, str]] = []
+                for rel in tracked:
+                    if check_facts._is_skipped(rel, gen_paths) or rel in mut_rels:
+                        continue
+                    p = root / rel
+                    if not p.is_file():
+                        continue
+                    try:
+                        raw = p.read_text(encoding="utf-8")
+                    except (UnicodeDecodeError, OSError):
+                        continue
+                    hist_ranges, _ = check_facts._history_ranges(rel, raw, repo_new["weavonVersion"])
+                    masked = check_facts._mask_ranges(raw, hist_ranges, sentinel=" ") if hist_ranges else raw
+                    raw_lines = raw.splitlines()
+                    if rel.endswith(".rs"):
+                        cands = [(ln, ct, raw_lines[ln - 1] if 1 <= ln <= len(raw_lines) else "") for ln, ct, _ in check_facts._extract_rust_comments(masked)]
+                    else:
+                        ml = masked.splitlines()
+                        cands = [(ln, ml[ln - 1], raw_lines[ln - 1] if ln <= len(raw_lines) else "") for ln in range(1, len(ml) + 1)]
+                    for ln, scan_s, rline in cands:
+                        if not old_re.search(check_facts.normalize_for_quantity_scan(scan_s)):
+                            continue
+                        if (rel, ln) in reported_locs or rel in reported_files:
+                            reported_hits += 1
+                            continue
+                        entry = allowlist0.get((rel, rline.strip()))
+                        if entry and entry.entry_class in ("record", "history"):
+                            rec_hist_hits += 1
+                            continue
+                        missed.append((rel, ln, rline.strip()[:100]))
+                results.append({
+                    "group": gname,
+                    "rewritten": rewritten_lines,
+                    "reported": reported_hits,
+                    "record_or_history": rec_hist_hits,
+                    "missed": missed,
+                })
+            finally:
+                for rel, old_t in orig_cache.items():
+                    p = root / rel
+                    if p.is_file() and p.read_text(encoding="utf-8") != old_t:
+                        p.write_text(old_t, encoding="utf-8")
+                for p, orig in reversed(saved):
+                    if orig is None:
+                        shutil.rmtree(p, ignore_errors=True)
+                    else:
+                        p.write_text(orig, encoding="utf-8")
+        return results
+
+    def test_bump_each_fact(self) -> None:
+        """Bumping each fact source leaves zero unreported non-record/non-history lines holding the old value."""
+        results = self._run_bump_each_fact_audit(self.tmp_root)
+        failures = {r["group"]: r["missed"] for r in results if r["missed"]}
+        self.assertEqual(
+            failures,
+            {},
+            msg="\n".join(
+                f"{g}: {len(ms)} missed (e.g. {ms[:3]})" for g, ms in sorted(failures.items())
+            ),
+        )
+
     # -------------------------------------------------------------------------
     # PR 45 inventory & generator defect tests
     # -------------------------------------------------------------------------
