@@ -1245,6 +1245,15 @@ fn render(
         running(&options.footer_right),
     ];
 
+    // Native mode orders the optional font packs and may find an installed
+    // system font for the document's CJK language. Compat mode uses the core
+    // faces only, so it never scans.
+    let cjk = context
+        .compat_mode()
+        .is_native()
+        .then(|| font::document_cjk_lang(doc, &info.lang))
+        .flatten();
+
     let mut explicit = Vec::new();
     for name in EMBEDDED_FONT_FIELDS {
         let role = match name {
@@ -1252,8 +1261,12 @@ fn render(
             "monofont" => Role::Mono,
             _ => Role::Fallback,
         };
+        let inherit_cjk_lang = name == "CJKmainfont";
         for value in lookup(name) {
-            if let Some(file) = font_file(&value) {
+            if let Some(mut file) = font_file(&value) {
+                if inherit_cjk_lang && file.index.is_none() && file.lang.is_none() {
+                    file.lang = cjk;
+                }
                 explicit.push((role, file));
             } else if value.contains('/') || value.contains('\\') || value.starts_with('.') {
                 explicit.push((
@@ -1261,12 +1274,15 @@ fn render(
                     FontFile {
                         path: value,
                         index: None,
-                        lang: None,
+                        lang: if inherit_cjk_lang { cjk } else { None },
                     },
                 ));
             } else if font::is_bundled_core_family(role, &value) {
                 // Already bundled as the engine's core font for this role (works under --sandbox).
-            } else if let Some(resolved) = font::resolve_system_font_family(context, &value) {
+            } else if let Some(mut resolved) = font::resolve_system_font_family(context, &value) {
+                if inherit_cjk_lang && resolved.index.is_none() && resolved.lang.is_none() {
+                    resolved.lang = cjk;
+                }
                 explicit.push((role, resolved));
             } else if native {
                 let help = if context.host().is_sandboxed() {
@@ -1383,14 +1399,6 @@ fn render(
         effective_info.title = None;
     }
 
-    // Native mode orders the optional font packs and may find an installed
-    // system font for the document's CJK language. Compat mode uses the core
-    // faces only, so it never scans.
-    let cjk = context
-        .compat_mode()
-        .is_native()
-        .then(|| font::document_cjk_lang(doc, &info.lang))
-        .flatten();
     let fonts = Fonts::load(context, &explicit, cjk)?;
 
     context.check_deadline()?;

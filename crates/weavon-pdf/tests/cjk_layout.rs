@@ -14,7 +14,7 @@ use weavon_ast::{
     Alignment, Attr, Block, Caption, Cell, ColSpec, ColWidth, Format, Inline, MathType, Meta,
     MetaValue, Pandoc, Row, Table, TableBody, TableFoot, TableHead,
 };
-use weavon_core::{CompatMode, Context, PureHost, ReaderOptions};
+use weavon_core::{CompatMode, Context, NativeHost, PureHost, ReaderOptions};
 use weavon_font::{LineBreakStrictness, is_no_line_end, is_no_line_start};
 use weavon_pdf::{
     ComplianceStandard, EmbeddedPdfOptions, check_pdf_compliance, read_pdf, write_embedded_pdf,
@@ -91,7 +91,34 @@ fn is_middle_dot(c: char) -> bool {
 /// - Middle dots: centered `[380..620]`
 /// - Ideographs, kana, Hangul: full square `[50..950]`
 fn build_synthetic_cjk_ttf(chars: &str, centered_tc: bool) -> Vec<u8> {
-    let mut uniq: Vec<char> = chars.chars().filter(|c| !c.is_ascii()).collect();
+    let ps_name = if centered_tc {
+        "SyntheticCJKTC"
+    } else {
+        "SyntheticCJK"
+    };
+    build_synthetic_named_ttf(chars, ps_name, centered_tc, 400, None, false)
+}
+
+/// Builds a valid, subsettable TrueType font with configurable PostScript name,
+/// `OS/2` weight class, optional serif/sans `sFamilyClass` + `PANOSE`, and
+/// optional ASCII coverage (for synthetic Latin body fonts).
+fn build_synthetic_named_ttf(
+    chars: &str,
+    ps_name: &str,
+    centered_tc: bool,
+    weight: u16,
+    serif: Option<bool>,
+    include_ascii: bool,
+) -> Vec<u8> {
+    let mut uniq: Vec<char> = chars
+        .chars()
+        .filter(|c| include_ascii || !c.is_ascii())
+        .collect();
+    if include_ascii {
+        for b in 32u8..=126 {
+            uniq.push(char::from(b));
+        }
+    }
     uniq.sort_unstable();
     uniq.dedup();
     let n = u16::try_from(1 + uniq.len()).unwrap_or(1);
@@ -133,6 +160,11 @@ fn build_synthetic_cjk_ttf(chars: &str, centered_tc: bool) -> Vec<u8> {
     };
     push_glyph(500, 50, 0, 450, 700); // GID 0: .notdef
     for &c in &uniq {
+        if c.is_ascii() {
+            let adv = if c == ' ' { 278 } else { 556 };
+            push_glyph(adv, 40, 0, (adv as i16) - 40, 700);
+            continue;
+        }
         let (x0, x1) = if is_open_punct(c) {
             (500, 920)
         } else if centered_tc && is_tc_centered_punct(c) {
@@ -190,7 +222,14 @@ fn build_synthetic_cjk_ttf(chars: &str, centered_tc: bool) -> Vec<u8> {
 
     let mut os2 = vec![0u8; 96];
     os2[0..2].copy_from_slice(&4u16.to_be_bytes());
-    os2[4..6].copy_from_slice(&400u16.to_be_bytes());
+    os2[4..6].copy_from_slice(&weight.to_be_bytes());
+    os2[6..8].copy_from_slice(&5u16.to_be_bytes()); // normal width
+    if let Some(is_serif) = serif {
+        let sfc: u16 = if is_serif { 0x0403 } else { 0x0801 };
+        os2[30..32].copy_from_slice(&sfc.to_be_bytes());
+        os2[32] = 2;
+        os2[33] = if is_serif { 4 } else { 11 };
+    }
     os2[68..70].copy_from_slice(&880i16.to_be_bytes());
     os2[70..72].copy_from_slice(&(-120i16).to_be_bytes());
     os2[74..76].copy_from_slice(&880u16.to_be_bytes());
@@ -200,11 +239,6 @@ fn build_synthetic_cjk_ttf(chars: &str, centered_tc: bool) -> Vec<u8> {
     post[0..4].copy_from_slice(&0x0003_0000u32.to_be_bytes());
 
     // Minimal valid `name` table (family + PostScript name for PDF/A compliance).
-    let ps_name = if centered_tc {
-        "SyntheticCJKTC"
-    } else {
-        "SyntheticCJK"
-    };
     let utf16_name: Vec<u8> = ps_name
         .encode_utf16()
         .flat_map(|u| u.to_be_bytes())
@@ -279,6 +313,7 @@ struct PlacedGlyph {
     width_pt: f64,
     font_size: f64,
     tz: f64,
+    base_font: String,
 }
 
 #[derive(Clone, Debug)]
@@ -311,6 +346,7 @@ struct FontMetricsMap {
     to_unicode: BTreeMap<u16, String>,
     widths_1000: BTreeMap<u16, f64>,
     default_width_1000: f64,
+    base_font: String,
 }
 
 fn inflate_pdf_objects(pdf: &[u8]) -> BTreeMap<usize, String> {
@@ -508,6 +544,13 @@ fn build_font_maps(objects: &BTreeMap<usize, String>) -> BTreeMap<String, FontMe
                 default_width_1000: 1000.0,
                 ..FontMetricsMap::default()
             };
+            if let Some(at) = font_dict.find("/BaseFont /")
+                && let Some(bf) = font_dict[at + 11..]
+                    .split(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>')
+                    .next()
+            {
+                fm.base_font = bf.to_owned();
+            }
             if let Some(at) = font_dict.find("/ToUnicode ")
                 && let Some(cid_str) = font_dict[at + 11..].split_whitespace().next()
                 && let Ok(cmap_id) = cid_str.parse::<usize>()
@@ -816,6 +859,7 @@ fn emit_hex_run(
             .and_then(|m| m.to_unicode.get(&gid).cloned())
             .unwrap_or_default();
         if !text.is_empty() {
+            let base_font = fm.map(|m| m.base_font.clone()).unwrap_or_default();
             out.push(PlacedGlyph {
                 text,
                 x: *cur_x,
@@ -823,6 +867,7 @@ fn emit_hex_run(
                 width_pt: adv,
                 font_size,
                 tz,
+                base_font,
             });
         }
         *cur_x += adv;
@@ -1746,6 +1791,292 @@ fn fault2_constant_line_pitch_across_ruby_and_emphasis_lines() {
         (max_p - min_p) <= 0.1,
         "baseline-to-baseline pitch varied by {:.3}pt (> 0.1pt) across ruby/emphasis lines: {pitches:?}",
         max_p - min_p
+    );
+}
+
+fn classify_pdf_base_font_is_serif(base_font: &str) -> Option<bool> {
+    // Strip optional 6-char subset prefix (`ABCDEF+FontName`).
+    let name = base_font
+        .split_once('+')
+        .map_or(base_font, |(_, rest)| rest)
+        .to_ascii_lowercase();
+    if [
+        "serif",
+        "song",
+        "ming",
+        "mincho",
+        "hiramin",
+        "myungjo",
+        "myeongjo",
+        "batang",
+        "times",
+        "georgia",
+        "garamond",
+        "palatino",
+        "baskerville",
+        "charter",
+        "cambria",
+        "fangsong",
+        "kai",
+    ]
+    .iter()
+    .any(|tok| name.contains(tok))
+    {
+        return Some(true);
+    }
+    if [
+        "sans",
+        "hei",
+        "gothic",
+        "kaku",
+        "maru",
+        "pingfang",
+        "yahei",
+        "jhenghei",
+        "meiryo",
+        "gulim",
+        "dotum",
+        "malgun",
+        "dengxian",
+        "arimo",
+        "helvetica",
+        "arial",
+        "inter",
+    ]
+    .iter()
+    .any(|tok| name.contains(tok))
+    {
+        return Some(false);
+    }
+    None
+}
+
+#[test]
+fn fault3_cjk_fallback_matches_latin_font_class_for_all_four_languages_body_bold_and_headings() {
+    let samples: [(&str, &str, &str, &str); 4] = [
+        ("zh-CN", "中文标题", "简体正文内容", "重点加粗"),
+        ("zh-TW", "繁體標題", "繁體正文內容", "重點粗體"),
+        ("ja-JP", "日本語見出し", "日本語の本文組版", "強調太字"),
+        ("ko-KR", "한글 제목", "한글 본문 조판", "강조 굵게"),
+    ];
+    let all_chars: String = samples
+        .iter()
+        .flat_map(|(_, h, b, s)| [h, b, s])
+        .copied()
+        .collect();
+
+    // 1. Deterministic cross-platform check using PureHost virtual platform font folder.
+    let sys_dir = if cfg!(target_os = "macos") {
+        "/System/Library/Fonts"
+    } else if cfg!(target_os = "windows") {
+        "C:/Windows/Fonts"
+    } else {
+        "/usr/share/fonts"
+    };
+    let serif_latin =
+        build_synthetic_named_ttf("", "TimesCustom-Regular", false, 400, Some(true), true);
+
+    let virtual_fonts: &[(&str, &str, u16, bool)] = &[
+        ("STHeiti-Regular.ttf", "STHeitiSC-Regular", 400, false),
+        ("STHeiti-Bold.ttf", "STHeitiSC-Bold", 700, false),
+        ("SongtiSC-Regular.ttf", "STSongtiSC-Regular", 400, true),
+        ("SongtiSC-Bold.ttf", "STSongtiSC-Bold", 700, true),
+        ("MSJH-Regular.ttf", "MicrosoftJhengHei-Regular", 400, false),
+        ("MSJH-Bold.ttf", "MicrosoftJhengHei-Bold", 700, false),
+        ("MingLiU-Regular.ttf", "MingLiU-Regular", 400, true),
+        ("MingLiU-Bold.ttf", "MingLiU-Bold", 700, true),
+        ("YuGothR.ttf", "YuGothic-Regular", 400, false),
+        ("YuGothB.ttf", "YuGothic-Bold", 700, false),
+        ("MSMincho-Regular.ttf", "MSMincho-Regular", 400, true),
+        ("MSMincho-Bold.ttf", "MSMincho-Bold", 700, true),
+        ("AppleGothic-Regular.ttf", "AppleGothic-Regular", 400, false),
+        ("AppleGothic-Bold.ttf", "AppleGothic-Bold", 700, false),
+        (
+            "AppleMyungjo-Regular.ttf",
+            "AppleMyungjo-Regular",
+            400,
+            true,
+        ),
+        ("AppleMyungjo-Bold.ttf", "AppleMyungjo-Bold", 700, true),
+    ];
+
+    let mut failures = Vec::new();
+    let mut check_pdf_pairing = |label: &str,
+                                 lang: &str,
+                                 expect_serif: bool,
+                                 pdf: &[u8],
+                                 heading_ch: char,
+                                 body_ch: char,
+                                 bold_ch: char,
+                                 require_distinct_bold: bool| {
+        let pages = inspect_pdf_pages(pdf);
+        let glyphs: Vec<&PlacedGlyph> = pages
+            .iter()
+            .flat_map(|(lines, _)| lines.iter().flat_map(|l| l.glyphs.iter()))
+            .collect();
+        let find_font = |ch: char, min_size: f64, max_size: f64| -> String {
+            let s = ch.to_string();
+            glyphs
+                .iter()
+                .find(|g| g.text == s && g.font_size >= min_size && g.font_size <= max_size)
+                .map(|g| g.base_font.clone())
+                .unwrap_or_else(|| format!("<missing {ch:?}>"))
+        };
+        let latin_bf = find_font('L', 9.0, 11.0);
+        let body_bf = find_font(body_ch, 9.0, 11.0);
+        let bold_bf = find_font(bold_ch, 9.0, 11.0);
+        let head_bf = find_font(heading_ch, 14.0, 30.0);
+        eprintln!(
+            "FAULT3 {label} {lang} expect_serif={expect_serif}: latin={latin_bf} body={body_bf} bold={bold_bf} heading={head_bf}"
+        );
+        if classify_pdf_base_font_is_serif(&latin_bf) != Some(expect_serif) {
+            failures.push(format!(
+                "{label}/{lang}: Latin body font {latin_bf} did not classify as serif={expect_serif}"
+            ));
+        }
+        if classify_pdf_base_font_is_serif(&body_bf) != Some(expect_serif) {
+            failures.push(format!(
+                "{label}/{lang}: CJK body font {body_bf} mismatched Latin class (expect_serif={expect_serif})"
+            ));
+        }
+        if classify_pdf_base_font_is_serif(&bold_bf) != Some(expect_serif) {
+            failures.push(format!(
+                "{label}/{lang}: CJK bold font {bold_bf} mismatched Latin class (expect_serif={expect_serif})"
+            ));
+        }
+        if classify_pdf_base_font_is_serif(&head_bf) != Some(expect_serif) {
+            failures.push(format!(
+                "{label}/{lang}: CJK heading font {head_bf} mismatched Latin class (expect_serif={expect_serif})"
+            ));
+        }
+        if require_distinct_bold {
+            let synthetic_bold_name = format!("{body_bf}-Bold");
+            if bold_bf == body_bf || bold_bf == synthetic_bold_name {
+                failures.push(format!(
+                    "{label}/{lang}: bold CJK used synthetic/regular {bold_bf} instead of real bold face"
+                ));
+            }
+            if head_bf == body_bf || head_bf == synthetic_bold_name {
+                failures.push(format!(
+                    "{label}/{lang}: heading CJK used synthetic/regular {head_bf} instead of real bold face"
+                ));
+            }
+        }
+        if label == "macos_real" && lang == "ja-JP" && body_bf.contains("ArialUnicode") {
+            failures.push(format!(
+                "{label}/{lang}: Japanese body font fell back to generic {body_bf}"
+            ));
+        }
+    };
+
+    for &(lang, heading, body, bold) in &samples {
+        let heading_ch = heading.chars().next().unwrap();
+        let body_ch = body.chars().next().unwrap();
+        let bold_ch = bold.chars().next().unwrap();
+        for expect_serif in [false, true] {
+            let mut host = PureHost::default();
+            for &(fname, ps, weight, is_serif) in virtual_fonts {
+                host.files.insert(
+                    format!("{sys_dir}/{fname}").into(),
+                    build_synthetic_named_ttf(&all_chars, ps, false, weight, Some(is_serif), false),
+                );
+            }
+            let mut meta = Meta(BTreeMap::from([
+                ("lang".into(), MetaValue::MetaString(lang.into())),
+                ("fontsize".into(), MetaValue::MetaString("10pt".into())),
+            ]));
+            if expect_serif {
+                host.files
+                    .insert("/latin/TimesCustom.ttf".into(), serif_latin.clone());
+                meta.0.insert(
+                    "mainfont".into(),
+                    MetaValue::MetaString("/latin/TimesCustom.ttf".into()),
+                );
+            }
+            let doc = Pandoc {
+                meta,
+                blocks: vec![
+                    Block::header(1, Attr::default(), vec![Inline::Str(heading.into())]),
+                    Block::Para(vec![
+                        Inline::Str("Latin ".into()),
+                        Inline::Str(body.into()),
+                        Inline::Strong(vec![Inline::Str(bold.into())]),
+                    ]),
+                ],
+            };
+            let mut ctx = Context::new(Box::new(host)).with_compat(CompatMode::Native);
+            ctx.set_source_date_epoch(Some(1_700_000_000));
+            let pdf = write_embedded_pdf(&doc, &EmbeddedPdfOptions::default(), &mut ctx).unwrap();
+            check_pdf_pairing(
+                "pure_host",
+                lang,
+                expect_serif,
+                &pdf,
+                heading_ch,
+                body_ch,
+                bold_ch,
+                true,
+            );
+        }
+    }
+
+    // 2. Real macOS system fonts check when installed on this host.
+    if Path::new("/System/Library/Fonts/Times.ttc").exists()
+        && Path::new("/System/Library/Fonts/Supplemental/Songti.ttc").exists()
+        && Path::new("/System/Library/Fonts/STHeiti Medium.ttc").exists()
+        && Path::new("/System/Library/Fonts/ヒラギノ明朝 ProN.ttc").exists()
+        && Path::new("/System/Library/Fonts/Supplemental/AppleMyungjo.ttf").exists()
+    {
+        for &(lang, heading, body, bold) in &samples {
+            let heading_ch = heading.chars().next().unwrap();
+            let body_ch = body.chars().next().unwrap();
+            let bold_ch = bold.chars().next().unwrap();
+            for expect_serif in [false, true] {
+                let mut meta = Meta(BTreeMap::from([
+                    ("lang".into(), MetaValue::MetaString(lang.into())),
+                    ("fontsize".into(), MetaValue::MetaString("10pt".into())),
+                ]));
+                if expect_serif {
+                    meta.0.insert(
+                        "mainfont".into(),
+                        MetaValue::MetaString("/System/Library/Fonts/Times.ttc".into()),
+                    );
+                }
+                let doc = Pandoc {
+                    meta,
+                    blocks: vec![
+                        Block::header(1, Attr::default(), vec![Inline::Str(heading.into())]),
+                        Block::Para(vec![
+                            Inline::Str("Latin ".into()),
+                            Inline::Str(body.into()),
+                            Inline::Strong(vec![Inline::Str(bold.into())]),
+                        ]),
+                    ],
+                };
+                let mut ctx = Context::new(Box::new(NativeHost)).with_compat(CompatMode::Native);
+                ctx.set_source_date_epoch(Some(1_700_000_000));
+                let pdf =
+                    write_embedded_pdf(&doc, &EmbeddedPdfOptions::default(), &mut ctx).unwrap();
+                let require_bold = (expect_serif && matches!(lang, "zh-CN" | "zh-TW" | "ja-JP"))
+                    || (!expect_serif && lang == "ja-JP");
+                check_pdf_pairing(
+                    "macos_real",
+                    lang,
+                    expect_serif,
+                    &pdf,
+                    heading_ch,
+                    body_ch,
+                    bold_ch,
+                    require_bold,
+                );
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "CJK/Latin font class pairing failures ({}):\n{}",
+        failures.len(),
+        failures.join("\n")
     );
 }
 

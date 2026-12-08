@@ -879,6 +879,33 @@ impl<'a> Face<'a> {
         }
     }
 
+    /// Returns the serif vs sans-serif classification from the `OS/2` table
+    /// (`sFamilyClass` and `PANOSE` Latin Text serif style), or `None` when
+    /// neither field specifies a serif or sans-serif class.
+    ///
+    /// Returns `Some(true)` for serif faces and `Some(false)` for sans-serif
+    /// faces.
+    pub fn os2_is_serif(&self) -> Option<bool> {
+        let os2 = self.opt_table(self.idx.os2);
+        if let Some(sfc) = u16_at(os2, 30) {
+            match sfc >> 8 {
+                1..=5 | 7 => return Some(true),
+                8 => return Some(false),
+                _ => {}
+            }
+        }
+        if let (Some(&family_type), Some(&serif_style)) = (os2.get(32), os2.get(33))
+            && family_type == 2
+        {
+            match serif_style {
+                2..=10 => return Some(true),
+                11..=15 => return Some(false),
+                _ => {}
+            }
+        }
+        None
+    }
+
     /// Returns the face as a standalone TrueType or OpenType font.
     ///
     /// A single font comes back as its own bytes. A face of a collection
