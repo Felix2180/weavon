@@ -79,6 +79,13 @@ struct Render<'a> {
     notes: Vec<(&'a [Block], usize)>,
     references: Vec<Doc>,
     fence: usize,
+    /// The marker for the next bullet list: `-` after any block but a
+    /// bullet list, which switches it between `-` and `+`.
+    bullet: char,
+}
+
+const fn other_bullet(bullet: char) -> char {
+    if bullet == '-' { '+' } else { '-' }
 }
 
 impl<'a> Render<'a> {
@@ -97,6 +104,7 @@ impl<'a> Render<'a> {
             notes: Vec::new(),
             references: Vec::new(),
             fence: 2,
+            bullet: '-',
         }
     }
 
@@ -111,21 +119,26 @@ impl<'a> Render<'a> {
     fn blocks(&mut self, blocks: &'a [Block], depth: usize) -> Result<Doc> {
         self.depth(depth)?;
         let mut out = Doc::default();
-        let mut previous_bullet = false;
-        let mut bullet = '-';
         for block in blocks {
-            if previous_bullet {
-                bullet = if bullet == '-' { '+' } else { '-' };
-            } else {
-                bullet = '-';
-            }
-            out = out.above_blank(self.block(block, depth, bullet)?);
-            previous_bullet = matches!(block, Block::BulletList(_));
+            out = out.above_blank(self.block(block, depth)?);
         }
         Ok(out)
     }
 
-    fn block(&mut self, block: &'a Block, depth: usize, bullet: char) -> Result<Doc> {
+    fn block(&mut self, block: &'a Block, depth: usize) -> Result<Doc> {
+        let doc = self.block_doc(block, depth)?;
+        match block {
+            Block::BulletList(_) => self.bullet = other_bullet(self.bullet),
+            // `table` sets the marker that follows it, and a wrapper div
+            // keeps the marker that its only child leaves.
+            Block::Table(_) => {}
+            Block::Div(b) if b.0.get("wrapper") == Some("1") && b.1.len() == 1 => {}
+            _ => self.bullet = '-',
+        }
+        Ok(doc)
+    }
+
+    fn block_doc(&mut self, block: &'a Block, depth: usize) -> Result<Doc> {
         self.depth(depth)?;
         let next = depth + 1;
         Ok(match block {
@@ -156,10 +169,10 @@ impl<'a> Render<'a> {
             }
             Block::HorizontalRule => layout::literal("* * * *"),
             Block::BlockQuote(blocks) => layout::prefixed("> ", self.blocks(blocks, next)?),
-            Block::BulletList(items) => self.list(items, None, bullet, next)?,
+            Block::BulletList(items) => self.list(items, None, next)?,
             Block::OrderedList(b) => {
                 let (attr, items) = &**b;
-                self.list(items, Some(*attr), bullet, next)?
+                self.list(items, Some(*attr), next)?
             }
             Block::DefinitionList(items) => {
                 let tight = items
@@ -199,11 +212,16 @@ impl<'a> Render<'a> {
                     attr.classes.retain(|class| class != "section");
                     crate::attrs::merge(&mut attr, head_attr.clone());
                     let header = self.heading(*level, &attr, nodes, next)?;
+                    self.bullet = '-';
                     header.above_blank(self.blocks(rest, next)?)
                 } else {
                     let saved = self.fence;
                     self.fence = 2;
-                    let contents = self.blocks(children, next)?;
+                    let contents = if children.is_empty() {
+                        None
+                    } else {
+                        Some(self.blocks(children, next)?)
+                    };
                     self.div(attr, contents, saved)
                 }
             }
@@ -212,28 +230,32 @@ impl<'a> Render<'a> {
                 let saved = self.fence;
                 self.fence = 2;
                 let body = self.blocks(children, next)?;
-                let contents = if caption.long.is_empty() {
-                    body
+                let inner = self.fence;
+                self.fence = 2;
+                let caption = if caption.long.is_empty() {
+                    None
                 } else {
-                    let saved = self.fence;
-                    self.fence = 2;
-                    let caption = self.blocks(&caption.long, next)?;
-                    let caption = self.div(
-                        &Attr::new("", vec![weavon_core::shared::text_from("caption")], vec![]),
-                        caption,
-                        saved,
-                    );
-                    body.above_blank(caption)
+                    Some(self.blocks(&caption.long, next)?)
                 };
-                self.div(attr, contents, saved)
+                let caption = self.div(
+                    &Attr::new("", vec![weavon_core::shared::text_from("caption")], vec![]),
+                    caption,
+                    inner,
+                );
+                self.div(attr, Some(body.above_blank(caption)), saved)
             }
         })
     }
 
-    fn div(&mut self, attr: &Attr, contents: Doc, old: usize) -> Doc {
+    /// Writes a fenced div. `contents` is `None` for a div without blocks,
+    /// whose fences Pandoc writes on adjacent lines.
+    fn div(&mut self, attr: &Attr, contents: Option<Doc>, old: usize) -> Doc {
         let width = self.fence + 1;
         self.fence = old.saturating_add(width.saturating_sub(2));
         let fence = layout::literal(":".repeat(width));
+        let Some(contents) = contents else {
+            return block_attr(attr).above(fence.clone()).above(fence);
+        };
         block_attr(attr)
             .above(fence.clone())
             .above(contents)
@@ -265,9 +287,9 @@ impl<'a> Render<'a> {
         &mut self,
         items: &'a [Vec<Block>],
         attrs: Option<ListAttributes>,
-        bullet: char,
         depth: usize,
     ) -> Result<Doc> {
+        let bullet = self.bullet;
         let mut rendered = Vec::new();
         let tight = items
             .iter()
@@ -523,8 +545,7 @@ fn escape(text: &str, after_markup: bool, trailing_dollar: bool) -> String {
             '–' => result.push_str("--"),
             '—' => result.push_str("---"),
             '’' => result.push('\''),
-            '‘' => result.push('\''),
-            '“' | '”' => result.push('"'),
+            '“' => result.push('"'),
             '\\' | '`' | '*' | '_' | '^' | '~' | '[' | ']' | '{' | '}' | '<' | '>' | '|' | '\''
             | '"' => {
                 result.push('\\');

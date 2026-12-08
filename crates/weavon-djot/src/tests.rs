@@ -37,6 +37,110 @@ fn section_ids_follow_postorder() {
 }
 
 #[test]
+fn writer_alternates_bullet_markers_like_pandoc() {
+    let item = |text: &str| vec![Block::Plain(vec![plain(text)])];
+    let list = |text: &str| Block::BulletList(vec![item(text)]);
+    let nested = |text: &str| Block::BulletList(vec![vec![list(text)]]);
+    let div = |blocks| Block::Div(Box::new((Attr::default(), blocks)));
+    let cell = |blocks| weavon_ast::Cell {
+        content: blocks,
+        ..Default::default()
+    };
+    let table = |cells: Vec<Vec<Block>>| {
+        Block::Table(Box::new(weavon_ast::Table {
+            col_specs: vec![Default::default(); cells.len()],
+            bodies: vec![weavon_ast::TableBody {
+                body: vec![weavon_ast::Row {
+                    cells: cells.into_iter().map(cell).collect(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }))
+    };
+    let cases = [
+        (vec![list("a"), list("b"), list("c")], "- a\n\n+ b\n\n+ c\n"),
+        // Lists in consecutive items switch the marker.
+        (
+            vec![Block::BulletList(vec![vec![list("a")], vec![list("b")]])],
+            "- - a\n- + b\n",
+        ),
+        // A list inside a div follows the list before the div.
+        (
+            vec![list("a"), div(vec![list("b")])],
+            "- a\n\n:::\n+ b\n\n:::\n",
+        ),
+        // Another block resets the marker.
+        (
+            vec![
+                list("a"),
+                div(vec![Block::Para(vec![plain("p")])]),
+                list("b"),
+            ],
+            "- a\n\n:::\np\n\n:::\n\n- b\n",
+        ),
+        // A table written as lists takes part in the alternation.
+        (
+            vec![table(vec![item("x"), vec![list("a")]]), list("b")],
+            "{.table}\n- \n\n- + x\n\n  + - a\n\n+ b\n",
+        ),
+        (vec![nested("a"), list("b")], "- - a\n\n- b\n"),
+    ];
+    for (blocks, expected) in cases {
+        let doc = Pandoc {
+            blocks,
+            ..Pandoc::default()
+        };
+        assert_eq!(write(&doc, &mut Context::pure()).unwrap(), expected);
+    }
+}
+
+#[test]
+fn writer_always_writes_the_figure_caption_div() {
+    let figure = |blocks| {
+        Block::Figure(Box::new((
+            Attr::default(),
+            weavon_ast::Caption::default(),
+            blocks,
+        )))
+    };
+    let cases = [
+        (
+            vec![figure(vec![Block::Plain(vec![plain("a")])])],
+            "::::\na\n\n{.caption}\n:::\n:::\n\n::::\n",
+        ),
+        (vec![figure(vec![])], "::::\n{.caption}\n:::\n:::\n\n::::\n"),
+        (
+            vec![Block::Div(Box::new((
+                Attr::default(),
+                vec![figure(vec![Block::Plain(vec![plain("a")])])],
+            )))],
+            ":::::\n::::\na\n\n{.caption}\n:::\n:::\n\n::::\n\n:::::\n",
+        ),
+        // A caption that holds an empty block is not an empty caption.
+        (
+            vec![Block::Figure(Box::new((
+                Attr::default(),
+                weavon_ast::Caption {
+                    short: None,
+                    long: vec![Block::Para(vec![])],
+                },
+                vec![Block::Plain(vec![plain("a")])],
+            )))],
+            "::::\na\n\n{.caption}\n:::\n\n:::\n\n::::\n",
+        ),
+    ];
+    for (blocks, expected) in cases {
+        let doc = Pandoc {
+            blocks,
+            ..Pandoc::default()
+        };
+        assert_eq!(write(&doc, &mut Context::pure()).unwrap(), expected);
+    }
+}
+
+#[test]
 fn inline_attributes_and_delimiters() {
     let doc = read(
         "word{.w} [_em_]{.span} **strong** {+new+} `x`{=html}",
@@ -323,6 +427,8 @@ fn writer_escapes_inline_text() {
         (vec![plain(":s"), plain("mile:")], r"\:smile:"),
         (vec![plain("a$"), Inline::Space, plain("b")], "a$ b"),
         (vec![plain(":smile:")], r"\:smile:"),
+        (vec![plain("‘a’ “b”")], "‘a' \"b”"),
+        (vec![plain("x‘y”z")], "x‘y”z"),
     ];
     for (nodes, expected) in cases {
         let doc = Pandoc {
