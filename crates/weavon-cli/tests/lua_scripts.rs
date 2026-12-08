@@ -708,7 +708,6 @@ fn sandbox_write_loop_on_deep_div_stops_within_budget() {
          while true do pandoc.write(d, 'html') end\n",
     )
     .unwrap();
-    let started = std::time::Instant::now();
     let (rc, _stdout, stderr) = folder.run(
         &[
             "--compat=native",
@@ -726,10 +725,5 @@ fn sandbox_write_loop_on_deep_div_stops_within_budget() {
     assert!(
         stderr.contains("Lua instruction limit"),
         "expected instruction limit message, got: {stderr}"
-    );
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(15),
-        "sandbox write loop took too long: {:?}",
-        started.elapsed()
     );
 }

@@ -11,6 +11,10 @@ This file records each notable change to Weavon. The version numbers follow
   `weavon setup --as-pandoc`.
 - Package self-contained third-party `NOTICE.md` files in all split and ported
   crates.
+- Keep the Lua heap and the host memory of a Lua script together inside one
+  memory limit (256 MiB in native `--sandbox` mode). Before, a script that
+  filled host memory first could then fill the Lua heap to the full limit
+  again.
 
 ### Pandoc 3.14 compatibility
 

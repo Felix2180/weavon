@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::mem::size_of;
 use std::rc::Rc;
 
-use mlua::Lua;
+use mlua::{Lua, WeakLua};
 use weavon_ast::{
     Alignment, Attr, Block, Caption, Cell as AstCell, Citation, CitationMode, ColSpec, Format,
     Inline, ListAttributes, MathType, Meta, MetaValue, Pandoc, QuoteType, Row, Table, TableBody,
@@ -89,10 +89,11 @@ impl AstMemory {
 }
 
 /// Drop guard decrementing [`AstMemory::used`] when a shared node is freed.
-#[derive(Debug)]
 pub(crate) struct AstAlloc {
     used: Rc<Cell<usize>>,
     bytes: usize,
+    limit: Option<usize>,
+    lua: WeakLua,
 }
 
 impl AstAlloc {
@@ -101,9 +102,30 @@ impl AstAlloc {
     }
 }
 
+impl std::fmt::Debug for AstAlloc {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AstAlloc")
+            .field("bytes", &self.bytes)
+            .finish()
+    }
+}
+
 impl Drop for AstAlloc {
     fn drop(&mut self) {
         self.used.set(self.used.get().saturating_sub(self.bytes));
+        if let Some(lua) = self.lua.try_upgrade() {
+            sync_lua_heap_limit(&lua, self.limit, self.used.get());
+        }
+    }
+}
+
+/// Gives the Lua heap the part of `max_memory` that host allocations do not
+/// use, so that the Lua heap and the host together stay inside `max_memory`.
+/// The Lua allocator of `mlua` refuses an allocation above this limit.
+fn sync_lua_heap_limit(lua: &Lua, limit: Option<usize>, host_used: usize) {
+    if let Some(limit) = limit {
+        // A limit of 0 means "no limit" in `mlua`. The smallest limit is 1.
+        let _ = lua.set_memory_limit(limit.saturating_sub(host_used).max(1));
     }
 }
 
@@ -164,6 +186,7 @@ pub(crate) fn alloc_lua(lua: &Lua, bytes: usize) -> mlua::Result<Option<AstAlloc
     check_can_alloc_lua(lua, bytes)?;
     let tracker = memory_tracker(lua);
     tracker.used.set(tracker.used.get().saturating_add(bytes));
+    sync_lua_heap_limit(lua, tracker.limit, tracker.used.get());
     #[cfg(test)]
     tracker
         .total_allocated
@@ -171,6 +194,8 @@ pub(crate) fn alloc_lua(lua: &Lua, bytes: usize) -> mlua::Result<Option<AstAlloc
     Ok(Some(AstAlloc {
         used: tracker.used,
         bytes,
+        limit: tracker.limit,
+        lua: lua.weak(),
     }))
 }
 
