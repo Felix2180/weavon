@@ -6,6 +6,8 @@ Run:
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -1232,6 +1234,56 @@ class RepositoryPlantedFaultTests(GateTestCase):
             )
             reason = self.assertFails(gate.check_tool_tests(gate.GateContext(root=root, profile="ci", log_path=root / "log")))
         self.assertIn("tools/demo", reason)
+
+
+@unittest.skipIf(os.name == "nt", "the probe is for POSIX temporary folders")
+class TempFolderTests(unittest.TestCase):
+    """The gate moves the tests away from a temporary folder without pipes, links or modes."""
+
+    def test_posix_folder_keeps_each_feature(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-probe-test-", dir="/tmp") as tmp:
+            self.assertEqual(gate.missing_temp_features(Path(tmp)), [])
+
+    def test_missing_pipes_are_found(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-probe-test-", dir="/tmp") as tmp, \
+                mock.patch.object(gate.os, "mkfifo", side_effect=OSError(45, "Operation not supported")):
+            self.assertEqual(gate.missing_temp_features(Path(tmp)), ["named pipes"])
+
+    def test_bad_folder_moves_to_the_target_folder_with_one_line(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-probe-test-", dir="/tmp") as tmp:
+            bad = Path(tmp) / "exfat"
+            bad.mkdir()
+            real = gate.missing_temp_features
+            fake = lambda folder: ["named pipes", "hard links"] if folder == bad else real(folder)
+            with mock.patch.object(gate, "missing_temp_features", side_effect=fake), \
+                    mock.patch.dict(gate.os.environ, {"CARGO_TARGET_DIR": str(Path(tmp) / "target")}):
+                folder, message = gate.choose_temp_folder(bad)
+        self.assertEqual(folder, Path(tmp) / "target/tmp")
+        self.assertIn("has no named pipes or hard links, so the tests use", message)
+
+    def test_no_good_folder_is_one_clear_error(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-probe-test-", dir="/tmp") as tmp, \
+                mock.patch.object(gate, "missing_temp_features", return_value=["named pipes"]), \
+                mock.patch.dict(gate.os.environ, {"CARGO_TARGET_DIR": str(Path(tmp) / "target")}):
+            folder, message = gate.choose_temp_folder(Path(tmp))
+        self.assertIsNone(folder)
+        self.assertIn("no other folder has them", message)
+        self.assertIn("Set TMPDIR to a folder on a POSIX file system", message)
+
+    def test_gate_reports_the_move_and_sets_tmpdir_for_the_checks(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-probe-test-", dir="/tmp") as tmp:
+            good = Path(tmp) / "good"
+            good.mkdir()
+            seen: list[str | None] = []
+            check = gate.Check("probe-env", lambda ctx: seen.append(os.environ.get("TMPDIR")) or gate.PASSED, ("local",), "demo")
+            out = io.StringIO()
+            with mock.patch.object(gate, "choose_temp_folder", return_value=(good, "the temporary folder X has no named pipes, so the tests use Y")), \
+                    mock.patch.object(gate, "CHECKS_BY_NAME", {"probe-env": check}), \
+                    mock.patch.dict(gate.os.environ, {}), contextlib.redirect_stdout(out):
+                code = gate.main(["--check", "probe-env"])
+        self.assertEqual(code, 0)
+        self.assertEqual(seen, [str(good)])
+        self.assertIn("gate: the temporary folder X has no named pipes, so the tests use Y", out.getvalue())
 
 
 class PlantedFaultCoverageTests(GateTestCase):

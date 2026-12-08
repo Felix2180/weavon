@@ -303,6 +303,70 @@ def visible(paths: Iterable[Path]) -> list[Path]:
     return sorted(p for p in paths if not p.name.startswith("._"))
 
 
+TEMP_FEATURES = ("named pipes", "symbolic links", "hard links", "file modes")
+
+
+def missing_temp_features(folder: Path) -> list[str]:
+    """The features of TEMP_FEATURES that the tests need and `folder` does not keep.
+
+    An exFAT or FAT drive has none of them, so the tests that make a named pipe,
+    a link or a private file fail there with ENOTSUP or a wrong mode.
+    """
+    try:
+        probe = Path(tempfile.mkdtemp(prefix="weavon-probe-", dir=folder))
+    except OSError:
+        return ["a new folder"]
+    missing: list[str] = []
+    try:
+        steps = (
+            ("named pipes", lambda: os.mkfifo(probe / "pipe")),
+            ("symbolic links", lambda: os.symlink("file", probe / "link")),
+            ("hard links", lambda: os.link(probe / "file", probe / "hard")),
+        )
+        (probe / "file").write_bytes(b"")
+        for name, step in steps:
+            try:
+                step()
+            except OSError:
+                missing.append(name)
+        try:
+            os.chmod(probe / "file", 0o640)
+            if (probe / "file").stat().st_mode & 0o777 != 0o640:
+                missing.append("file modes")
+        except OSError:
+            missing.append("file modes")
+    finally:
+        shutil.rmtree(probe, ignore_errors=True)
+    return missing
+
+
+def choose_temp_folder(current: Path, root: Path = ROOT) -> tuple[Path | None, str]:
+    """A temporary folder for the tests and the line that explains a change of it.
+
+    The result is `current` with an empty line when it keeps each feature of
+    TEMP_FEATURES. Otherwise it is the first good folder of the Cargo target
+    directory and /tmp, or None with the error line.
+    """
+    missing = missing_temp_features(current)
+    if not missing:
+        return current, ""
+    names = missing[0] if len(missing) == 1 else f"{', '.join(missing[:-1])} or {missing[-1]}"
+    cause = f"the temporary folder {current} has no {names}"
+    tried = [str(current)]
+    for candidate in (repo_paths.cargo_target_dir(root=root) / "tmp", Path("/tmp")):
+        try:
+            candidate.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            continue
+        tried.append(str(candidate))
+        if not missing_temp_features(candidate):
+            return candidate, f"{cause}, so the tests use {candidate}"
+    return None, (
+        f"{cause}, and no other folder has them (tried {', '.join(tried)}). "
+        "Set TMPDIR to a folder on a POSIX file system (APFS, ext4) and run the gate again"
+    )
+
+
 def note(ctx: GateContext, message: str) -> None:
     if ctx.log_path is not None:
         with open(ctx.log_path, "a", encoding="utf-8") as stream:
@@ -1867,6 +1931,15 @@ def main(argv: list[str] | None = None) -> int:
         require_licence_index=args.require_licence_index,
         image=args.image,
     )
+    if os.name != "nt":
+        folder, message = choose_temp_folder(Path(tempfile.gettempdir()))
+        if folder is None:
+            print(f"gate: FAIL: {message}", file=sys.stderr, flush=True)
+            return 1
+        if message:
+            print(f"gate: {message}", flush=True)
+            os.environ["TMPDIR"] = str(folder)
+            tempfile.tempdir = None
     if not args.checks:
         applicable = []
         for check in selected:
