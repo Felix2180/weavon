@@ -28,7 +28,7 @@ import tomllib
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterable
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT / "tools") not in sys.path:
@@ -296,6 +296,11 @@ def cmd_check(
         return PASSED if code == 0 else failed(f"exit code {code} of {' '.join(argv)[:160]}")
 
     return _run
+
+
+def visible(paths: Iterable[Path]) -> list[Path]:
+    """Sorted paths without the `._` companion files that macOS writes on exFAT and FAT drives."""
+    return sorted(p for p in paths if not p.name.startswith("._"))
 
 
 def note(ctx: GateContext, message: str) -> None:
@@ -1025,12 +1030,12 @@ def check_docs_fmt(ctx: GateContext) -> Result:
 
     # AST round-trip preservation across all tracked root and docs/*.md files.
     doc_files: list[Path] = []
-    for path in sorted(ctx.root.glob("*.md")):
+    for path in visible(ctx.root.glob("*.md")):
         if not path.name.startswith("._") and path.name not in AST_FMT_SKIP:
             doc_files.append(path)
     docs_dir = ctx.root / "docs"
     if docs_dir.is_dir():
-        for path in sorted(docs_dir.rglob("*.md")):
+        for path in visible(docs_dir.rglob("*.md")):
             rel = path.relative_to(ctx.root).as_posix()
             if not path.name.startswith("._") and rel not in AST_FMT_SKIP:
                 doc_files.append(path)
@@ -1070,7 +1075,7 @@ def check_tool_tests(ctx: GateContext) -> Result:
         | {p.parent for p in ctx.root.glob("tools/*/tests/test_*.py")}
     )
     folders.extend(tool_dirs)
-    failed = []
+    failures: list[str] = []
     for folder in folders:
         code, _ = run_cmd(
             [PYTHON, "-B", "-m", "unittest", "discover", "-s", str(folder)],
@@ -1078,7 +1083,7 @@ def check_tool_tests(ctx: GateContext) -> Result:
             env={"PYTHONDONTWRITEBYTECODE": "1"},
         )
         if code != 0:
-            failed.append(folder.relative_to(ctx.root).as_posix())
+            failures.append(folder.relative_to(ctx.root).as_posix())
     extra_scripts = sorted(
         p
         for p in ctx.root.glob("tools/test_*.py")
@@ -1095,7 +1100,7 @@ def check_tool_tests(ctx: GateContext) -> Result:
             env={"PYTHONDONTWRITEBYTECODE": "1"},
         )
         if code != 0:
-            failed.append(rel)
+            failures.append(rel)
     commit_hook_test = ctx.root / "scripts/hooks/test_commit_msg.py"
     if os.name != "nt" and commit_hook_test.is_file():
         for locale in ("C", "C.UTF-8"):
@@ -1105,8 +1110,8 @@ def check_tool_tests(ctx: GateContext) -> Result:
                 env={"PYTHONDONTWRITEBYTECODE": "1", "LC_ALL": locale},
             )
             if code != 0:
-                failed.append(f"scripts/hooks/test_commit_msg.py ({locale})")
-    return failed(f"tool tests failed in {', '.join(failed)}" if failed else None)
+                failures.append(f"scripts/hooks/test_commit_msg.py ({locale})")
+    return failed(f"tool tests failed in {', '.join(failures)}") if failures else PASSED
 
 
 def _host_triple() -> str | None:
@@ -1558,7 +1563,7 @@ def check_python_wheel(ctx: GateContext) -> Result:
     target = _target(ctx)
     host = {"apple-darwin": "macos", "windows": "windows"}
     lib_name = c_library_name(next((v for k, v in host.items() if k in target), "linux"))
-    wheels = sorted((ctx.root / "dist").glob("*.whl"))
+    wheels = visible((ctx.root / "dist").glob("*.whl"))
     if len(wheels) != 1:
         return failed(f"expected 1 wheel in dist/, found {[w.name for w in wheels]}")
     wheel = wheels[0]
@@ -1622,8 +1627,8 @@ def check_python_sdist(ctx: GateContext) -> Result:
     import tarfile
 
     dist = ctx.root / "dist"
-    wheels = sorted(dist.glob("*.whl"))
-    sdists = sorted(dist.glob("*.tar.gz"))
+    wheels = visible(dist.glob("*.whl"))
+    sdists = visible(dist.glob("*.tar.gz"))
     if any(w.name.endswith("-none-any.whl") for w in wheels):
         return failed("dist/ holds a py3-none-any wheel")
     if len(wheels) != 5:
