@@ -140,6 +140,8 @@ GATE_WORKFLOWS: dict[str, dict[str, bool]] = {
 # here and in the `tool:` input of each taiki-e/install-action step; the
 # workflow-gate-audit check fails until both agree.
 PINNED_TOOLS = {"cargo-deny": "0.22.1", "cargo-audit": "0.23.0"}
+# The Asciidoctor gem that ci.yml installs for the asciidoc-grid check.
+ASCIIDOCTOR_VERSION = "2.0.26"
 PINNED_TOOL_INPUT = ",".join(f"{name}@{version}" for name, version in PINNED_TOOLS.items())
 
 # In these profiles, in CI (the CI environment variable) and with --require-tools,
@@ -1145,6 +1147,28 @@ def check_ecosystem_tests(ctx: GateContext) -> Result:
     return PASSED
 
 
+def check_asciidoc_grid(ctx: GateContext) -> Result:
+    """Asciidoctor judges each native inline mark of the AsciiDoc writer (tools/asciidoc-grid)."""
+    if shutil.which("ruby") is None:
+        return skipped("ruby is not installed (the check needs the asciidoctor gem)")
+    binary, err = ensure_weavon_binary(ctx)
+    if err or binary is None:
+        return failed(err or "no weavon binary")
+    argv = [
+        PYTHON,
+        "-B",
+        "tools/asciidoc-grid/grid.py",
+        "--weavon",
+        str(binary),
+        "--known",
+        "tools/asciidoc-grid/known-failures.tsv",
+        "--quiet",
+    ]
+    env = {"PYTHONDONTWRITEBYTECODE": "1", "WEAVON_ASCIIDOCTOR_VERSION": ASCIIDOCTOR_VERSION}
+    code, _ = run_cmd(argv, ctx, env=env)
+    return PASSED if code == 0 else failed(f"tools/asciidoc-grid/grid.py failed (exit {code})")
+
+
 def check_install_ps1(ctx: GateContext) -> Result:
     """install.ps1 installs and uninstalls the weavon binary from a local release (Windows)."""
     binary, err = ensure_weavon_binary(ctx)
@@ -1931,6 +1955,7 @@ CHECKS: list[Check] = [
     Check("bench-results", check_bench_results, ("local", "ci", "measure"), "Benchmark result files: fields, medians, inputs, and a measured commit in the history"),
     Check("wallclock-tests", cmd_check([PYTHON, "-B", "tools/wallclock_tests.py"]), ("local", "quick", "ci", "platform", "measure"), "No test outside the timing profile asserts on a wall-clock time"),
     Check("timing-tests", cmd_check(["cargo", "test", "--workspace", "--locked", "--quiet", "--", "--test-threads=1"], env={"WEAVON_TIMING": "1"}), ("timing",), "Real time limits of the tests, one test at a time (run on a quiet machine)"),
+    Check("asciidoc-grid", check_asciidoc_grid, ("local", "ci"), "Asciidoctor judges the native inline marks of the AsciiDoc writer"),
     Check("install-ps1", check_install_ps1, ("platform",), "install.ps1 installs and uninstalls a local release", hosts=("windows",)),
     Check("tool-tests", check_tool_tests, ("local", "ci", "release", "publish", "measure"), "Python tool unit tests"),
     Check("dist-smoke", check_dist_smoke, ("dist",), "Stripped dist build and CLI smoke tests"),

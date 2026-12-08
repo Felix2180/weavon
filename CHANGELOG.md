@@ -16,6 +16,14 @@ This file records each notable change to Weavon. The version numbers follow
   filled host memory first could then fill the Lua heap to the full limit
   again.
 
+### AsciiDoc
+
+- In native mode, the AsciiDoc writer selects the constrained mark (`_a_`)
+  only where Asciidoctor reads it, and the unconstrained mark (`__a__`) in
+  other places. Formats next to a combining mark, `{plus}`, `;`, `:`, a macro
+  such as `image:` or a format of another kind now show as formats in
+  Asciidoctor. `tools/asciidoc-grid/grid.py` checks this in CI.
+
 ### <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> compatibility
 
 - Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the AsciiDoc writer for short table rows, omitting

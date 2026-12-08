@@ -48,6 +48,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends luajit
+      - name: Install Asciidoctor 2.0.26 with a SHA-256 check
+        run: |
+          gem fetch asciidoctor -v 2.0.26
+          echo "16e3accf1fc206bbd6335848649d7fd65f31d2daa60d85af13d47a8ee4b071c1  asciidoctor-2.0.26.gem" | sha256sum -c -
+          gem install --user-install --local --no-document asciidoctor-2.0.26.gem
+          rm asciidoctor-2.0.26.gem
       - name: Run the unified CI gate
         env:
           PYTHONDONTWRITEBYTECODE: "1"

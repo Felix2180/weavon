@@ -807,6 +807,17 @@ class SiteAssetsAndSizeLedgerTests(GateTestCase):
             reason = self.assertFails(check.run(gate.GateContext(root=root, profile="release")))
             self.assertIn("exit code 1", reason)
 
+    @planted_fault("asciidoc-grid")
+    def test_asciidoc_grid_fails_on_a_new_failing_cell(self) -> None:
+        binary = (gate.ROOT / "README.md", None)
+        with mock.patch.object(shutil, "which", return_value="/usr/bin/ruby"), \
+                mock.patch.object(gate, "ensure_weavon_binary", return_value=binary), \
+                mock.patch.object(gate, "run_cmd", return_value=(1, "")):
+            reason = self.assertFails(gate.check_asciidoc_grid(gate.GateContext(profile="ci")))
+        self.assertIn("grid.py failed", reason)
+        with mock.patch.object(shutil, "which", return_value=None):
+            self.assertIn("ruby", self.assertSkips(gate.check_asciidoc_grid(gate.GateContext(profile="local"))))
+
     @planted_fault("install-ps1")
     def test_install_ps1_fails_when_the_install_test_fails(self) -> None:
         binary = (gate.ROOT / "README.md", None)
