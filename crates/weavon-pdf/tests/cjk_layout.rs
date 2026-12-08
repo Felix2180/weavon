@@ -3375,3 +3375,103 @@ fn item12_narrow_table_cells_do_not_break_numbers() {
         );
     }
 }
+
+#[test]
+fn item7_bracket_compression_uses_gpos_and_em_box_across_default_fonts() {
+    // Regression for Item 7: nested brackets `（「（例）」` must step by 0.50 em
+    // (5.50 pt at 11 pt) per JLReq §3.1.4 regardless of centered glyph ink
+    // bounds (such as Arial Unicode MS where `（` ink spans 0.382..0.619 em).
+    let sample = "前（「（例）」後。";
+
+    let check_steps = |label: &str, pdf: &[u8], em: f64| {
+        let pages = inspect_pdf_pages(pdf);
+        let line = pages[0]
+            .0
+            .iter()
+            .find(|l| l.text().contains("例"))
+            .unwrap_or_else(|| panic!("{label}: line containing 例 not found"));
+        let xs: Vec<(char, f64)> = line
+            .glyphs
+            .iter()
+            .filter_map(|g| g.text.chars().next().map(|c| (c, g.x)))
+            .collect();
+        let seq: Vec<char> = xs.iter().map(|&(c, _)| c).collect();
+        let pos = seq
+            .windows(6)
+            .position(|w| w == ['（', '「', '（', '例', '）', '」'])
+            .unwrap_or_else(|| panic!("{label}: expected （「（例）」 in {seq:?}"));
+        let d0 = xs[pos + 1].1 - xs[pos].1; // （ -> 「
+        let d1 = xs[pos + 2].1 - xs[pos + 1].1; // 「 -> （
+        let d2 = xs[pos + 3].1 - xs[pos + 2].1; // （ -> 例
+        let d3 = xs[pos + 4].1 - xs[pos + 3].1; // 例 -> ）
+        let d4 = xs[pos + 5].1 - xs[pos + 4].1; // ） -> 」
+        for (pair, step, target) in [
+            ("（->「", d0, 0.5 * em),
+            ("「->（", d1, 0.5 * em),
+            ("（->例", d2, em),
+            ("例->）", d3, em),
+            ("）->」", d4, 0.5 * em),
+        ] {
+            assert!(
+                (step - target).abs() <= 0.25,
+                "{label}: {pair} step {step:.2}pt != {target:.2}pt (all steps: {d0:.2}, {d1:.2}, {d2:.2}, {d3:.2}, {d4:.2})"
+            );
+        }
+    };
+
+    // 1. Synthetic CJK font (no GPOS; centered ink in glyf, testing em-box fallback).
+    let mut meta = Meta::default();
+    meta.0
+        .insert("lang".into(), MetaValue::MetaString("ja-JP".into()));
+    meta.0
+        .insert("fontsize".into(), MetaValue::MetaString("10pt".into()));
+    let doc = Pandoc {
+        meta,
+        blocks: vec![Block::Para(vec![Inline::Str(sample.into())])],
+    };
+    let (pdf_synth, _) = render_with_synth_font(&doc, sample, false, None);
+    check_steps("synthetic_centered_ink", &pdf_synth, 10.0);
+
+    // 2. Real Arial Unicode MS if installed (previously gave 8.71, 9.43, 9.86 pt).
+    let arial_path = "/System/Library/Fonts/Supplemental/Arial Unicode.ttf";
+    if let Ok(bytes) = std::fs::read(arial_path) {
+        let mut host = PureHost::default();
+        host.files.insert("/fonts/arial_uni.ttf".into(), bytes);
+        let mut m = Meta::default();
+        m.0.insert("lang".into(), MetaValue::MetaString("ja-JP".into()));
+        m.0.insert("fontsize".into(), MetaValue::MetaString("11pt".into()));
+        m.0.insert(
+            "CJKmainfont".into(),
+            MetaValue::MetaString("/fonts/arial_uni.ttf".into()),
+        );
+        let d = Pandoc {
+            meta: m,
+            blocks: vec![Block::Para(vec![Inline::Str(sample.into())])],
+        };
+        let mut ctx = Context::new(Box::new(host)).with_compat(CompatMode::Native);
+        ctx.set_source_date_epoch(Some(1_700_000_000));
+        let pdf = write_embedded_pdf(&d, &EmbeddedPdfOptions::default(), &mut ctx).unwrap();
+        check_steps("ArialUnicodeMS", &pdf, 11.0);
+    }
+
+    // 3. Default CLI system font selection (no CJKmainfont option) for each CJK language.
+    for lang in ["ja", "zh-CN", "zh-TW", "ko"] {
+        let mut m = Meta::default();
+        m.0.insert("lang".into(), MetaValue::MetaString(lang.into()));
+        m.0.insert("fontsize".into(), MetaValue::MetaString("11pt".into()));
+        let d = Pandoc {
+            meta: m,
+            blocks: vec![Block::Para(vec![Inline::Str(sample.into())])],
+        };
+        let mut ctx = Context::new(Box::new(NativeHost)).with_compat(CompatMode::Native);
+        ctx.set_source_date_epoch(Some(1_700_000_000));
+        let pdf = write_embedded_pdf(&d, &EmbeddedPdfOptions::default(), &mut ctx).unwrap();
+        let missing = ctx
+            .diagnostics()
+            .iter()
+            .any(|diag| diag.code == "W_PDF_MISSING_GLYPHS");
+        if !missing {
+            check_steps(&format!("default_{lang}"), &pdf, 11.0);
+        }
+    }
+}

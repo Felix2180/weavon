@@ -1668,7 +1668,7 @@ fn emit_cjk_transition(
         *pending_soft = false;
         return;
     };
-    let trans = cjk::pair_transition(
+    let mut trans = cjk::pair_transition(
         prev,
         next_side,
         config.autospace,
@@ -1676,6 +1676,28 @@ fn emit_cjk_transition(
         config.line_break,
         config.word_break,
     );
+    // Honor OpenType `GPOS` `chws` pair adjustments when both glyphs are
+    // fullwidth punctuation and the active face defines `chws` for the pair.
+    if config.spacing_trim.enabled()
+        && prev.class.is_fullwidth_punct()
+        && next_side.class.is_fullwidth_punct()
+        && let Some(ref mut g) = trans.glue
+        && g.kind == CjkGlueKind::PunctCompressed
+        && let Some(chws_em) = ts.fonts_mut().pair_chws_em(
+            prev.ch,
+            next_side.ch,
+            super::font::Font::Regular,
+            cjk::is_shared_cjk_punct(prev.ch),
+        )
+        && chws_em < 0.0
+    {
+        let em = prev.size.max(next_side.size);
+        let desired_trim = (-chws_em * em).clamp(0.0, 0.50 * em);
+        let current_trim = (prev.trim + next_side.trim - g.width).max(0.0);
+        if (desired_trim - current_trim).abs() > 0.05 {
+            g.width = (prev.trim + next_side.trim - desired_trim).max(0.0);
+        }
+    }
     if !trans.breakable {
         if let Some(g) = trans.glue {
             items.push(KpItem::Penalty {

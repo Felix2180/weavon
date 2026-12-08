@@ -459,8 +459,9 @@ impl PunctMetrics {
     }
 }
 
-/// Measures a fullwidth punctuation character `c` in `(font, size)` using the
-/// active font's real `hmtx` advance, `lsb`, and (for TrueType) `glyf` bbox.
+/// Measures a fullwidth punctuation character `c` in `(font, size)` using
+/// OpenType `GPOS` `halt`/`palt` data first and the em-box [`CjkClass`]
+/// geometry (not glyph ink bounding boxes) as fallback.
 ///
 /// Proportional glyphs (advance < 0.75 em, e.g. Latin curly quotes in Arimo)
 /// and missing glyphs always return zero trims so glyphs never overlap.
@@ -487,8 +488,8 @@ pub(super) fn measure_punct(
             right_trim: 0.0,
         };
     }
-    let Some((adv_em, left_blank_em, right_blank_opt)) =
-        fonts.char_box_metrics_with_cjk_pref(c, font, prefer_cjk)
+    let Some((adv_em, gpos_trims, centered_hint)) =
+        fonts.char_punct_metrics_with_cjk_pref(c, font, prefer_cjk)
     else {
         return PunctMetrics {
             raw_width,
@@ -504,66 +505,23 @@ pub(super) fn measure_punct(
             right_trim: 0.0,
         };
     }
-    let (left_em, right_em) = match class {
-        CjkClass::OpenPunct => {
-            let l = if left_blank_em >= 0.40 * adv_em {
-                0.50 * adv_em
-            } else if left_blank_em >= 0.18 * adv_em {
-                (left_blank_em - 0.04 * adv_em).max(0.0)
-            } else {
-                0.0
-            };
-            (l, 0.0)
-        }
-        CjkClass::ClosePunct | CjkClass::Stop | CjkClass::Comma | CjkClass::ColonSemi => {
-            let right_blank_em = right_blank_opt.unwrap_or_else(|| {
-                if left_blank_em >= 0.22 * adv_em {
-                    left_blank_em.min(0.28 * adv_em)
+    let (left_em, right_em) = if let Some((l, r)) = gpos_trims {
+        (l.clamp(0.0, 0.50 * adv_em), r.clamp(0.0, 0.50 * adv_em))
+    } else {
+        match class {
+            CjkClass::OpenPunct => (0.50 * adv_em, 0.0),
+            CjkClass::ClosePunct => (0.0, 0.50 * adv_em),
+            CjkClass::Stop | CjkClass::Comma | CjkClass::ColonSemi => {
+                if centered_hint {
+                    (0.25 * adv_em, 0.25 * adv_em)
                 } else {
-                    0.50 * adv_em
+                    (0.0, 0.50 * adv_em)
                 }
-            });
-            if left_blank_em < 0.22 * adv_em && right_blank_em >= 0.35 * adv_em {
-                // Simplified Chinese / Japanese corner-aligned glyph: blank half on right.
-                let r = if right_blank_em >= 0.40 * adv_em {
-                    0.50 * adv_em
-                } else {
-                    (right_blank_em - 0.04 * adv_em).max(0.0)
-                };
-                (0.0, r)
-            } else if left_blank_em >= 0.22 * adv_em && right_blank_em >= 0.22 * adv_em {
-                // Traditional Chinese centered punctuation: equal trim on each side.
-                let l = (left_blank_em - 0.05 * adv_em).clamp(0.0, 0.25 * adv_em);
-                let r = (right_blank_em - 0.05 * adv_em).clamp(0.0, 0.25 * adv_em);
-                (l, r)
-            } else {
-                (0.0, 0.0)
             }
+            CjkClass::MiddleDot => (0.25 * adv_em, 0.25 * adv_em),
+            CjkClass::Dividing => (0.0, 0.0),
+            _ => (0.0, 0.0),
         }
-        CjkClass::MiddleDot => {
-            let right_blank_em = right_blank_opt.unwrap_or(left_blank_em.max(0.25 * adv_em));
-            let l = if left_blank_em >= 0.20 * adv_em {
-                0.25 * adv_em
-            } else {
-                (left_blank_em - 0.04 * adv_em).max(0.0)
-            };
-            let r = if right_blank_em >= 0.20 * adv_em {
-                0.25 * adv_em
-            } else {
-                (right_blank_em - 0.04 * adv_em).max(0.0)
-            };
-            (l, r)
-        }
-        CjkClass::Dividing => {
-            let right_blank_em = right_blank_opt.unwrap_or(0.0);
-            if left_blank_em < 0.22 * adv_em && right_blank_em >= 0.35 * adv_em {
-                let r = (right_blank_em - 0.05 * adv_em).clamp(0.0, 0.40 * adv_em);
-                (0.0, r)
-            } else {
-                (0.0, 0.0)
-            }
-        }
-        _ => (0.0, 0.0),
     };
     PunctMetrics {
         raw_width,

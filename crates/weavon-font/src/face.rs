@@ -1237,6 +1237,47 @@ impl<'a> Face<'a> {
         i16_at(hmtx, pos).unwrap_or(0)
     }
 
+    /// Returns `true` when the face contains either a `GPOS` or `kern` table.
+    pub fn has_kerning(&self) -> bool {
+        self.idx.gpos.is_some() || self.idx.kern.is_some()
+    }
+
+    /// Returns `(x_placement, x_advance)` in font units from OpenType `GPOS`
+    /// `halt` (alternate half-widths), falling back to `palt` (proportional
+    /// alternate widths), when the face defines either feature for `g`.
+    pub fn punct_halfwidth_adjust(&self, g: GlyphId) -> Option<(i16, i16)> {
+        let gpos = self.opt_table(self.idx.gpos);
+        if gpos.is_empty() {
+            return None;
+        }
+        let halt = otl::feature_lookups(gpos, *b"halt");
+        if !halt.is_empty()
+            && let Some(v) = otl::single_pos(gpos, &halt, g.0)
+        {
+            return Some(v);
+        }
+        let palt = otl::feature_lookups(gpos, *b"palt");
+        if !palt.is_empty() {
+            return otl::single_pos(gpos, &palt, g.0);
+        }
+        None
+    }
+
+    /// Returns the horizontal x-advance adjustment in font units from the
+    /// OpenType `GPOS` `chws` (contextual half-width spacing) feature for pair
+    /// `(a, b)`, when the face defines `chws` for that pair.
+    pub fn chws_adjust(&self, a: GlyphId, b: GlyphId) -> Option<i16> {
+        let gpos = self.opt_table(self.idx.gpos);
+        if gpos.is_empty() {
+            return None;
+        }
+        let lookups = otl::feature_lookups(gpos, *b"chws");
+        if lookups.is_empty() {
+            return None;
+        }
+        otl::pair_adjust(gpos, &lookups, a.0, b.0)
+    }
+
     /// Returns the horizontal kerning between two glyphs in font units.
     ///
     /// The value comes from the `GPOS` `kern` feature (pair adjustment), or

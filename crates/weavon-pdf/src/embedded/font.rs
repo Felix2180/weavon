@@ -384,7 +384,7 @@ pub(super) struct Extent {
     pub(super) descent: f64,
 }
 
-type BoxMetricsCache = HashMap<(u8, char), Option<(f64, f64, Option<f64>)>>;
+type BoxMetricsCache = HashMap<(u8, char), Option<(f64, Option<(f64, f64)>, bool)>>;
 
 /// The faces, the fallback chains and the glyph use of one document.
 pub(super) struct Fonts {
@@ -809,15 +809,16 @@ impl Fonts {
         self.stacks[font.family()].0.resolve_char(c).is_some()
     }
 
-    /// Returns `(advance_em, left_blank_em, right_blank_em)` for `c` in `font`
-    /// using the font's `hmtx` advance/lsb and (for TrueType) `glyf` bbox.
-    /// Cached per `(font_family, prefer_cjk, char)` for O(1) repeated lookups.
-    pub(super) fn char_box_metrics_with_cjk_pref(
+    /// Returns `(advance_em, gpos_halfwidth_trims, centered_hint)` for `c` in
+    /// `font`, querying OpenType `GPOS` `halt`/`palt` first and recording
+    /// whether the glyph is centered in its em-box (for Traditional Chinese
+    /// fullwidth stops/commas when `GPOS` is absent). Cached per `(font, c)`.
+    pub(super) fn char_punct_metrics_with_cjk_pref(
         &mut self,
         c: char,
         font: Font,
         prefer_cjk: bool,
-    ) -> Option<(f64, f64, Option<f64>)> {
+    ) -> Option<(f64, Option<(f64, f64)>, bool)> {
         let prefer = prefer_cjk && self.cjk_stacks.is_some();
         let key = ((font.family() as u8) | if prefer { 8 } else { 0 }, c);
         if let Some(&cached) = self.box_metrics.get(&key) {
@@ -830,20 +831,49 @@ impl Fonts {
             let data = face_entry.data.face();
             let upem = f64::from(data.units_per_em().max(1));
             let adv = f64::from(data.advance(gid)) / upem;
-            if let Some(rect) = data.bbox(gid) {
+            let gpos_trims = data.punct_halfwidth_adjust(gid).map(|(xp, xa)| {
+                let left = (f64::from(-xp) / upem).max(0.0);
+                let right = (f64::from(xp.saturating_sub(xa)) / upem).max(0.0);
+                (left, right)
+            });
+            let centered_hint = if let Some(rect) = data.bbox(gid) {
                 let left = (f64::from(rect.x_min) / upem).max(0.0);
                 let right = (adv - f64::from(rect.x_max) / upem).max(0.0);
-                Some((adv, left, Some(right)))
+                left >= 0.22 * adv && right >= 0.22 * adv
             } else {
                 let left = (f64::from(data.lsb(gid)) / upem).max(0.0);
-                Some((adv, left, None))
-            }
+                left >= 0.22 * adv && left <= 0.38 * adv
+            };
+            Some((adv, gpos_trims, centered_hint))
         });
         if self.box_metrics.len() >= 4096 {
             self.box_metrics.clear();
         }
         self.box_metrics.insert(key, computed);
         computed
+    }
+
+    /// Returns the OpenType `GPOS` `chws` advance adjustment in em for adjacent
+    /// punctuation characters `(a, b)` when both resolve in the same face and
+    /// that face defines `chws` for the pair.
+    pub(super) fn pair_chws_em(
+        &self,
+        a: char,
+        b: char,
+        font: Font,
+        prefer_cjk: bool,
+    ) -> Option<f64> {
+        let prefer = prefer_cjk && self.cjk_stacks.is_some();
+        let (stack, order) = self.stack_for(font, prefer);
+        let (sa, ga) = stack.resolve_char(a)?;
+        let (sb, gb) = stack.resolve_char(b)?;
+        if sa != sb {
+            return None;
+        }
+        let face_entry = self.faces.get(*order.get(sa)?)?;
+        let data = face_entry.data.face();
+        let adj = data.chws_adjust(ga, gb)?;
+        Some(f64::from(adj) / f64::from(data.units_per_em().max(1)))
     }
 
     /// Returns the width of a text at size 1, resolving shared CJK punctuation

@@ -1013,3 +1013,106 @@ fn detects_bitmap_only_sbix_and_cbdt_fonts_and_rejects_subsetting() {
     assert!(ebdt_data.face().has_glyph_outline(GlyphId(1)));
     assert!(subset_truetype(&ebdt_data.face(), &used).is_ok());
 }
+
+#[test]
+fn gpos_halt_palt_and_chws_features_return_expected_adjustments() {
+    // Build a minimal GPOS v1.0 table with two features:
+    // - `halt` -> lookup 0 (SinglePos Format 2: gid 1 => (-500, -500), gid 2 => (0, -500))
+    // - `chws` -> lookup 1 (PairPos Format 1: (gid 1, gid 2) => xAdvance -400)
+    let mut gpos = Vec::new();
+    let push_u16 = |buf: &mut Vec<u8>, v: u16| buf.extend_from_slice(&v.to_be_bytes());
+    let push_i16 = |buf: &mut Vec<u8>, v: i16| buf.extend_from_slice(&v.to_be_bytes());
+
+    // Header (10 bytes): major=1, minor=0, scriptList=10, featureList=12, lookupList=42
+    push_u16(&mut gpos, 1);
+    push_u16(&mut gpos, 0);
+    push_u16(&mut gpos, 10); // scriptList
+    push_u16(&mut gpos, 12); // featureList
+    push_u16(&mut gpos, 42); // lookupList
+    // ScriptList at 10 (2 bytes): count=0
+    push_u16(&mut gpos, 0);
+    // FeatureList at 12 (30 bytes total: 2 + 2*6 = 14 bytes header + two 6-byte FeatureTables = 26 -> pad to 30)
+    assert_eq!(gpos.len(), 12);
+    push_u16(&mut gpos, 2); // 2 features
+    gpos.extend_from_slice(b"chws");
+    push_u16(&mut gpos, 14); // offset from featureList -> 26
+    gpos.extend_from_slice(b"halt");
+    push_u16(&mut gpos, 20); // offset from featureList -> 32
+    // FeatureTable `chws` at 26 (6 bytes): params=0, lookupCount=1, lookup[0]=1
+    assert_eq!(gpos.len(), 26);
+    push_u16(&mut gpos, 0);
+    push_u16(&mut gpos, 1);
+    push_u16(&mut gpos, 1);
+    // FeatureTable `halt` at 32 (6 bytes): params=0, lookupCount=1, lookup[0]=0
+    assert_eq!(gpos.len(), 32);
+    push_u16(&mut gpos, 0);
+    push_u16(&mut gpos, 1);
+    push_u16(&mut gpos, 0);
+    // Pad 4 bytes to offset 42
+    gpos.extend_from_slice(&[0u8; 4]);
+    // LookupList at 42: count=2, off0=6 (->48), off1=38 (->80)
+    assert_eq!(gpos.len(), 42);
+    push_u16(&mut gpos, 2);
+    push_u16(&mut gpos, 6);
+    push_u16(&mut gpos, 38);
+    // Lookup 0 at 48 (SinglePos, 1 subtable at offset 8 -> 56)
+    assert_eq!(gpos.len(), 48);
+    push_u16(&mut gpos, 1); // type 1 SinglePos
+    push_u16(&mut gpos, 0); // flag
+    push_u16(&mut gpos, 1); // subTableCount
+    push_u16(&mut gpos, 8); // subtable offset -> 56
+    // SinglePos Format 2 at 56 (24 bytes -> ends at 80)
+    assert_eq!(gpos.len(), 56);
+    push_u16(&mut gpos, 2); // format 2
+    push_u16(&mut gpos, 16); // coverage offset -> 72
+    push_u16(&mut gpos, 0x0005); // valueFormat: XPlacement (0x1) | XAdvance (0x4)
+    push_u16(&mut gpos, 2); // valueCount
+    push_i16(&mut gpos, -500);
+    push_i16(&mut gpos, -500);
+    push_i16(&mut gpos, 0);
+    push_i16(&mut gpos, -500);
+    // Coverage Format 1 at 72 (8 bytes -> ends at 80): count=2, gids=[1, 2]
+    assert_eq!(gpos.len(), 72);
+    push_u16(&mut gpos, 1);
+    push_u16(&mut gpos, 2);
+    push_u16(&mut gpos, 1);
+    push_u16(&mut gpos, 2);
+    // Lookup 1 at 80 (PairPos, 1 subtable at offset 8 -> 88)
+    assert_eq!(gpos.len(), 80);
+    push_u16(&mut gpos, 2); // type 2 PairPos
+    push_u16(&mut gpos, 0); // flag
+    push_u16(&mut gpos, 1); // subTableCount
+    push_u16(&mut gpos, 8); // subtable offset -> 88
+    // PairPos Format 1 at 88: format=1, cov=12 (->100), vf1=4 (XAdvance), vf2=0, pairSetCount=1, pairSetOff=18 (->106)
+    assert_eq!(gpos.len(), 88);
+    push_u16(&mut gpos, 1);
+    push_u16(&mut gpos, 12);
+    push_u16(&mut gpos, 0x0004);
+    push_u16(&mut gpos, 0);
+    push_u16(&mut gpos, 1);
+    push_u16(&mut gpos, 18);
+    // Coverage Format 1 at 100 (6 bytes): count=1, gid=[1]
+    assert_eq!(gpos.len(), 100);
+    push_u16(&mut gpos, 1);
+    push_u16(&mut gpos, 1);
+    push_u16(&mut gpos, 1);
+    // PairSet 0 at 106: pairValueCount=1, secondGlyph=2, xAdvance=-400
+    assert_eq!(gpos.len(), 106);
+    push_u16(&mut gpos, 1);
+    push_u16(&mut gpos, 2);
+    push_i16(&mut gpos, -400);
+
+    let bytes = font(
+        &[square(), square(), square()],
+        build_cmap(&[(u32::from('（'), 1), (u32::from('「'), 2)]).unwrap_or_default(),
+        vec![(*b"GPOS", gpos)],
+    );
+    let data = FaceData::new(bytes, &FontLimits::default()).expect("parse gpos font");
+    let face = data.face();
+    assert!(face.has_kerning());
+    assert_eq!(face.punct_halfwidth_adjust(GlyphId(1)), Some((-500, -500)));
+    assert_eq!(face.punct_halfwidth_adjust(GlyphId(2)), Some((0, -500)));
+    assert_eq!(face.punct_halfwidth_adjust(GlyphId(0)), None);
+    assert_eq!(face.chws_adjust(GlyphId(1), GlyphId(2)), Some(-400));
+    assert_eq!(face.chws_adjust(GlyphId(2), GlyphId(1)), None);
+}
