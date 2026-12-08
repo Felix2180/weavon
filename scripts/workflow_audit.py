@@ -296,6 +296,24 @@ def audit_macos_needs(rel: str, data: dict, problems: list[str]) -> None:
             problems.append(f"{rel} job {job_id!r}: a macOS job must not have `if:`, so each commit gets a macOS result")
 
 
+# GitHub stops a hosted job after 360 minutes. A job without its own limit can
+# hold a runner that long when a test hangs.
+MAX_JOB_MINUTES = 360
+
+
+def audit_job_timeouts(rel: str, data: dict, problems: list[str]) -> None:
+    for job_id, job in data["jobs"].items():
+        if not isinstance(job, dict) or "uses" in job:
+            continue
+        # workflow_yaml keeps each scalar as a string.
+        minutes = str(job.get("timeout-minutes", ""))
+        if not minutes.isdigit() or not 0 < int(minutes) <= MAX_JOB_MINUTES:
+            problems.append(
+                f"{rel} job {job_id!r}: set `timeout-minutes` to about 2 times the usual job time "
+                f"(a whole number from 1 to {MAX_JOB_MINUTES})"
+            )
+
+
 def audit_workflow(root: Path, rel: str, required: dict[str, bool]) -> list[str]:
     problems: list[str] = []
     data = load(root / rel, rel, problems)
@@ -304,6 +322,7 @@ def audit_workflow(root: Path, rel: str, required: dict[str, bool]) -> list[str]
     steps = steps_of(rel, data, problems)
     audit_concurrency(rel, data, problems)
     audit_macos_needs(rel, data, problems)
+    audit_job_timeouts(rel, data, problems)
     audit_gate_steps(rel, data, steps, required, problems)
     audit_run_steps(rel, steps, problems)
     return problems

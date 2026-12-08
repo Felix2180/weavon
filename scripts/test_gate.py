@@ -139,6 +139,12 @@ class WorkflowAuditTests(GateTestCase):
             path.write_text(changed, encoding="utf-8")
             return self.assertFails(gate.check_workflow_gate_audit(gate.GateContext(root=root, profile="ci")))
 
+    def test_planted_fault_job_without_a_time_limit_fails(self) -> None:
+        reason = self._audit_with(".github/workflows/ci.yml", lambda t: t.replace("    timeout-minutes: 50\n", "", 1))
+        self.assertIn("job 'check': set `timeout-minutes`", reason)
+        reason = self._audit_with(".github/workflows/pages.yml", lambda t: t.replace("    timeout-minutes: 10\n", "    timeout-minutes: 600\n", 1))
+        self.assertIn("job 'build': set `timeout-minutes`", reason)
+
     def test_planted_fault_gate_step_turned_off_by_if_fails(self) -> None:
         step = "      - name: Run the unified pages gate\n"
         reason = self._audit_with(".github/workflows/pages.yml", lambda t: t.replace(step, step + "        if: false\n"))

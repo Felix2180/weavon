@@ -14,6 +14,7 @@ concurrency:
 jobs:
   verify-version:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -54,6 +55,7 @@ jobs:
   build:
     needs: [verify-version]
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -267,6 +269,7 @@ jobs:
   release:
     needs: [verify-version, build]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
