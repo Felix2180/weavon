@@ -801,7 +801,7 @@ and the [local licence](../third_party/licences/typst-codex.txt).
 
 ## ADR 28: Dual conversion modes, compat and native
 
-- **Status.** Accepted target architecture (Phase 2 in [`VISION.md`](VISION.md)).
+- **Status.** Accepted target architecture.
 - **Context.** Strict Pandoc 3.13 byte-for-byte parity reproduces long-standing
   Pandoc limitations such as lossy DOCX round-trips, limited PPTX layout
   fidelity, and source positions restricted to CommonMark. Users want both
@@ -821,7 +821,7 @@ and the [local licence](../third_party/licences/typst-codex.txt).
 
 ## ADR 29: Typed AST and in-process native filter API
 
-- **Status.** Accepted target architecture (Phase 3 in [`VISION.md`](VISION.md)).
+- **Status.** Accepted target architecture.
 - **Context.** Existing Pandoc integrations either shell out to a GPL binary or
   serialize the entire document AST to JSON over standard input and output for
   every filter. String-in and string-out bindings remove subprocess startup but
@@ -863,7 +863,7 @@ and the [local licence](../third_party/licences/typst-codex.txt).
 
 ## ADR 30: Sandboxed Lua virtual filesystem and multi-tenant resource caps
 
-- **Status.** Accepted target architecture (Phase 3 in [`VISION.md`](VISION.md)).
+- **Status.** Accepted target architecture.
 - **Context.** Multi-tenant HTTP services, edge workers, and browser WASM tabs
   convert untrusted documents and filters. Direct host OS calls from Lua break
   browser portability and create security risks, while unbounded LaTeX macro
@@ -898,7 +898,7 @@ and the [local licence](../third_party/licences/typst-codex.txt).
 
 ## ADR 31: AST-direct embedded PDF engine and built-in media rendering
 
-- **Status.** Accepted target architecture (Phase 4 in [`VISION.md`](VISION.md)).
+- **Status.** Accepted target architecture.
 - **Context.** Converting Markdown to PDF through Pandoc requires installing a
   multi-gigabyte TeX Live distribution and external helpers such as
   `rsvg-convert`, while HTML math frequently requires client-side MathJax.
@@ -933,7 +933,7 @@ and the [local licence](../third_party/licences/typst-codex.txt).
 
 ## ADR 32: Modular packaging, WASM chunking, and shared batch state
 
-- **Status.** Accepted target architecture (Phases 4 and 5 in [`VISION.md`](VISION.md)).
+- **Status.** Accepted target architecture.
 - **Context.** Compiling 129 formats, syntax definitions, CSL locales, Lua, and
   bundled Unicode and math fonts monolithically exceeds a 4 MB browser WASM
   budget. In CLI batch builds across thousands of Markdown files, re-parsing
@@ -960,7 +960,7 @@ and the [local licence](../third_party/licences/typst-codex.txt).
 
 ## ADR 33: Original MIT assets and normalized archive verification
 
-- **Status.** Accepted target architecture (Phase 2 in [`VISION.md`](VISION.md)).
+- **Status.** Accepted target architecture.
 - **Context.** Pandoc's reference documents (`reference.docx`, `reference.pptx`,
   `reference.odt`), `default.csl`, and some support data carry GPL or CC BY-SA
   licences, which directly conflicts with distributing a standalone
@@ -984,7 +984,7 @@ and the [local licence](../third_party/licences/typst-codex.txt).
 
 ## ADR 34: Developer wishlist native extensions, spanned diagnostics, LLM/RAG ingestion, and semantic diff
 
-- **Status.** Accepted target architecture (Phases 2 to 5 in [`VISION.md`](VISION.md)).
+- **Status.** Accepted target architecture.
 - **Context.** Two wishlist reports of 2026-11-30 collect public developer,
   academic, AI, and DocOps feedback on Pandoc from 2024 to 2026. Users do not
   ask for more formats. They ask for less glue code around the current
@@ -1173,8 +1173,8 @@ and the [local licence](../third_party/licences/typst-codex.txt).
   `-f PDF`, and `-f pdf+smart` give the two-line Pandoc 3.13 error on each
   surface. `docs/ISSUES.md` gets a deliberate row for the native
   subcommand words, because in native mode an input file named `lint` needs
-  the form `./lint`. The features land in Phases 2 to 5 of
-  [`VISION.md`](VISION.md).
+  the form `./lint`. The features land across releases, and
+  [`CHANGELOG.md`](../CHANGELOG.md) records each landed item.
 
 ## ADR 35: Compact AST nodes and small-string `Text` with `compact_str` 0.10.0 (2026-12-01)
 

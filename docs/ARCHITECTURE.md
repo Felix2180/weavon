@@ -149,8 +149,8 @@ limit, and the output limit while it runs. The crate has
 
 ## Target 1.0 architecture
 
-The working-backwards 1.0 specification in [`VISION.md`](VISION.md) extends
-the current pipeline across seven areas, tracked in ADRs 28 through 34.
+ADRs 28 through 34 in [`ADR.md`](ADR.md) define the seven areas that extend
+the conversion pipeline toward 1.0.
 
 - **Dual conversion modes (ADR 28).** `--compat=pandoc-3.14` (alias
   `--compat=pandoc-3.13`) and `pandoc` symlink invocations preserve strict
