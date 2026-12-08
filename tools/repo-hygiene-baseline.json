@@ -10,24 +10,12 @@
         "count": 3,
         "owner": "fix/pandoc-3.14-proof"
       },
-      "benchmarks/results/0.3.0-wall-macos-arm64.json": {
-        "count": 1,
-        "owner": "fix/pandoc-3.14-proof"
-      },
-      "bindings/": {
-        "count": 8,
-        "owner": "fix/pandoc-3.14-proof"
-      },
       "conformance/": {
-        "count": 175,
+        "count": 2,
         "owner": "fix/pandoc-3.14-proof"
       },
       "crates/": {
-        "count": 131,
-        "owner": "fix/pandoc-3.14-proof"
-      },
-      "docs/CITATIONS.md": {
-        "count": 1,
+        "count": 20,
         "owner": "fix/pandoc-3.14-proof"
       },
       "docs/CORPUS.md": {
@@ -35,23 +23,15 @@
         "owner": "fix/pandoc-3.14-proof"
       },
       "docs/DATA_FILES_LICENCES.md": {
-        "count": 8,
-        "owner": "fix/pandoc-3.14-proof"
-      },
-      "docs/PANDOC_TESTSUITE.md": {
-        "count": 2,
+        "count": 6,
         "owner": "fix/pandoc-3.14-proof"
       },
       "docs/README.md": {
-        "count": 2,
-        "owner": "fix/pandoc-3.14-proof"
-      },
-      "docs/csl/": {
-        "count": 607,
+        "count": 1,
         "owner": "fix/pandoc-3.14-proof"
       },
       "site/": {
-        "count": 62,
+        "count": 13,
         "owner": "fix/single-source-facts"
       },
       "spec/server-summary.json": {
@@ -63,18 +43,12 @@
         "owner": "fix/pandoc-3.14-proof"
       },
       "tools/": {
-        "count": 32,
+        "count": 17,
         "owner": "fix/pandoc-3.14-proof"
       },
       "tools/site/": {
-        "count": 12,
+        "count": 7,
         "owner": "fix/single-source-facts"
-      }
-    },
-    "old-name": {
-      "spec/": {
-        "count": 2,
-        "owner": "fix/pandoc-3.14-proof"
       }
     },
     "local-paths": {

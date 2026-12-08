@@ -196,7 +196,7 @@ class RepoHygieneTests(unittest.TestCase):
             encoding="utf-8",
         )
         (root / "tools/test_verify.py").write_text(
-            'PLANTED = "/Users/NAME/weavon"\nLEAK = "/Users/alice/weavon"\n',
+            'PLANTED = "/Users/NAME/weavon"\nLEAK = "/Users/alice/weavon"\nWINDOWS = "C:/Users/runner/x"\n',
             encoding="utf-8",
         )
         findings = hygiene.check_local_paths(root)

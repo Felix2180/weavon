@@ -16,7 +16,7 @@ Why this is a documented local command rather than a GitHub Actions CI job:
      which would couple CI pass/fail status to external TeX bundle mirrors.
 
 Usage:
-  . "/Volumes/Extreme Pro/Weavon/env/env.sh"
+  . .local/env.sh   # sets WEAVON_ORACLE_PANDOC (see AGENTS.md, Machine settings)
   uv run --with pdfminer.six python3 tools/cjk-reference-check.py
   uv run --with pdfminer.six python3 tools/cjk-reference-check.py --download-tectonic
 """
