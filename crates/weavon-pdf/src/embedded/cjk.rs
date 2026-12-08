@@ -750,27 +750,44 @@ fn punctuation_pair_glue(
         };
     }
     if trim_mode.trims_all() {
+        let can_stretch = !matches!(
+            next.class,
+            CjkClass::ClosePunct
+                | CjkClass::Stop
+                | CjkClass::Comma
+                | CjkClass::ColonSemi
+                | CjkClass::Dividing
+        ) && !(prev.class == CjkClass::OpenPunct
+            && next.class == CjkClass::OpenPunct);
         return PairGlue {
             width: 0.0,
-            stretch: (p_trim + n_trim).max(0.25 * em),
+            stretch: if can_stretch {
+                (p_trim + n_trim).max(0.25 * em)
+            } else {
+                0.0
+            },
             shrink: 0.0,
             kind: CjkGlueKind::PunctCompressed,
         };
     }
 
     // Both sides are fullwidth punctuation -> adjacent compression per CLReq §3.1.6 & CSS Text 4.
+    // JLReq §3.8.3 / CLReq §3.4.2: justification space may ONLY open after a
+    // closing mark or comma (e.g. `」「`, `。「`, `、（`), never before a
+    // closing mark/comma (`）、`, `』）`, `。」`) or inside nested openers (`（『`).
     if prev.class.is_fullwidth_punct() && next.class.is_fullwidth_punct() {
-        // Open + Open: e.g. （「 -> compress second opener's left half.
+        // Open + Open: e.g. （「 -> compress second opener's left half, never stretch inside.
         if prev.class == CjkClass::OpenPunct && next.class == CjkClass::OpenPunct {
             return PairGlue {
                 width: p_trim,
-                stretch: n_trim,
+                stretch: 0.0,
                 shrink: 0.0,
                 kind: CjkGlueKind::PunctCompressed,
             };
         }
         // Close/Stop/Comma/ColonSemi/Dividing/MiddleDot + Close/Stop/Comma/ColonSemi/Dividing:
-        // e.g. 」，  。」  》）  ！》  -> compress first mark's right half; freed width is stretch!
+        // e.g. 」，  。」  》）  ）、 -> compress first mark's right half, never open space before
+        // the following closing mark or comma.
         if matches!(
             next.class,
             CjkClass::ClosePunct
@@ -781,14 +798,14 @@ fn punctuation_pair_glue(
         ) {
             return PairGlue {
                 width: n_trim,
-                stretch: p_trim,
+                stretch: 0.0,
                 shrink: n_trim * 0.5,
                 kind: CjkGlueKind::PunctCompressed,
             };
         }
         // Close/Stop/Comma/ColonSemi/Dividing/MiddleDot + Open:
-        // e.g. 」「  。「  ，「  ：「  ・「 -> collapse double half-em down to one half-em
-        // (or quarter-em after middle dot); freed width acts as stretchable glue.
+        // e.g. 」「  。「  ，「  、「  ：（  ・「 -> collapse double half-em down to one half-em
+        // (or quarter-em after middle dot); freed width acts as Tier-1 stretchable glue.
         if next.class == CjkClass::OpenPunct {
             if prev.class == CjkClass::MiddleDot {
                 return PairGlue {
@@ -811,7 +828,7 @@ fn punctuation_pair_glue(
         if next.class == CjkClass::MiddleDot {
             return PairGlue {
                 width: n_trim,
-                stretch: p_trim,
+                stretch: 0.0,
                 shrink: n_trim,
                 kind: CjkGlueKind::PunctCompressed,
             };
@@ -819,11 +836,25 @@ fn punctuation_pair_glue(
     }
 
     // Single punctuation next to ideograph / Latin / digit:
-    // Full natural outer space, fully shrinkable under tight justification, moderately stretchable.
+    // Full natural outer space, fully shrinkable under tight justification.
+    // Never stretch BEFORE a closing mark, stop, comma, colon/semicolon, or dividing mark
+    // (including Traditional Chinese centered `，`/`。`/`、`).
     let total = p_trim + n_trim;
+    let stretch = if matches!(
+        next.class,
+        CjkClass::ClosePunct
+            | CjkClass::Stop
+            | CjkClass::Comma
+            | CjkClass::ColonSemi
+            | CjkClass::Dividing
+    ) {
+        0.0
+    } else {
+        0.25 * em
+    };
     PairGlue {
         width: total,
-        stretch: 0.25 * em,
+        stretch,
         shrink: total,
         kind: CjkGlueKind::PunctOuter,
     }
@@ -1221,7 +1252,10 @@ mod tests {
         let g = t.glue.unwrap();
         assert_eq!(g.kind, CjkGlueKind::PunctCompressed);
         assert_eq!(g.width, 0.0);
-        assert!((g.stretch - 6.0).abs() < 1e-6);
+        assert_eq!(
+            g.stretch, 0.0,
+            "must never open justification space before comma in 」,"
+        );
 
         // Close + Open (」「): 1 half-em kept, 1 half-em freed as stretch, breakable.
         let open = BoundarySide {

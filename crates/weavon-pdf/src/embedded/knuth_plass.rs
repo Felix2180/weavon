@@ -2231,13 +2231,9 @@ fn build_lines_cjk(
                 if let Some(g) = glue {
                     seg.extra_advance += g.natural;
                 }
-                line.push(seg);
+                push_cjk_seg(&mut line, seg, ts);
             }
-            line.has_cjk_spacing = line.segs.iter().any(|s| {
-                s.lead_shift.abs() > 1e-6
-                    || s.extra_advance.abs() > 1e-6
-                    || (s.raw_width - s.width).abs() > 1e-6
-            });
+            line.has_cjk_spacing = true;
             line.width = line.segs.iter().map(|s| s.width + s.extra_advance).sum();
             line.left_protrusion = left_prot;
             line.indent = indent;
@@ -2363,7 +2359,7 @@ fn build_lines_cjk(
             if let Some(g) = glue {
                 seg.extra_advance += g.natural + adj;
             }
-            line.push(seg);
+            push_cjk_seg(&mut line, seg, ts);
         }
 
         line.justified = has_elastic;
@@ -2380,6 +2376,45 @@ fn build_lines_cjk(
     }
 
     lines
+}
+
+/// Pushes one segment onto a CJK line, merging it with the preceding segment
+/// only when the seam pair `(last_char, first_char)` has zero pairwise kerning.
+/// This prevents GPOS kana kerning in CFF fonts (such as Hiragino Mincho ProN)
+/// from silently shrinking a merged run after Knuth-Plass computed line widths
+/// and leaving a phantom gap before a following punctuation mark.
+fn push_cjk_seg(line: &mut Line, seg: Seg, ts: &mut Typeset) {
+    if let Some(last) = line.segs.last()
+        && last.style == seg.style
+        && last.boxed.is_none()
+        && seg.boxed.is_none()
+        && !last.discretionary_hyphen
+        && !seg.discretionary_hyphen
+        && last.extra_advance == 0.0
+        && seg.extra_advance == 0.0
+        && last.lead_shift == 0.0
+        && seg.lead_shift == 0.0
+        && (last.raw_width - last.width).abs() < 1e-6
+        && (seg.raw_width - seg.width).abs() < 1e-6
+        && last.expandable == seg.expandable
+        && let (Some(a), Some(b)) = (last.text.chars().next_back(), seg.text.chars().next())
+    {
+        let mut pair = [0u8; 8];
+        let a_len = a.encode_utf8(&mut pair[..4]).len();
+        let b_len = b.encode_utf8(&mut pair[a_len..]).len();
+        let pair_str = std::str::from_utf8(&pair[..a_len + b_len]).unwrap_or("");
+        let mut a_buf = [0u8; 4];
+        let mut b_buf = [0u8; 4];
+        let w_pair = ts.measure(pair_str, seg.style);
+        let w_sum = ts.measure(a.encode_utf8(&mut a_buf), seg.style)
+            + ts.measure(b.encode_utf8(&mut b_buf), seg.style);
+        if (w_pair - w_sum).abs() < 1e-4 {
+            line.push(seg);
+            return;
+        }
+    }
+    line.width += seg.width + seg.extra_advance;
+    line.segs.push(seg);
 }
 
 fn distribute_glue_tier(
@@ -3444,13 +3479,16 @@ mod tests {
             line.width
         );
 
-        // 2. Freed width acts as Tier-1 stretch glue during justification BEFORE
-        //    inter-character glue stretches.
-        //    Line 0 natural width with 4 chars after `，` = 55 + 40 = 95pt;
-        //    at measure = 98pt, delta = +3pt is absorbed entirely by the three
-        //    Tier-1 PunctCompressed pairs (`（「`, `」）`, `），`, +1pt each) while
-        //    Tier-3 inter-character CJK gaps stay at 0pt!
-        let just_text = "中（「测」），文中文中文中文中文中文中文。";
+        // 2. Freed width acts as Tier-1 stretch glue ONLY after a closing mark
+        //    or comma before an opening mark (`」「`, `。「`, `，「`), and NEVER
+        //    opens space before closing marks/commas (`）」`, `），`) or inside
+        //    nested openers (`（「`).
+        //    Line 0 natural width: `中(10)+5+「(5)+测(10)+」(5)+5+「(5)+试(10)+」(5)+5+文(10)+中(10)+文(10)+中(10)` = 100pt?
+        //    Check: `「`(5, trimmed at para start) + `测`(10) + `」`(5) + comp 5 + `「`(5) + `试`(10)
+        //           + `」`(5) + comp 5 + `「`(5) + `文`(10) + `中`(10) + `文`(10) + `中`(10) = 95pt.
+        //    At measure = 98pt, delta = +3pt is absorbed entirely by the two
+        //    Tier-1 `」「` pairs (+1.5pt each), while Tier-3 inter-char CJK gaps stay 0pt!
+        let just_text = "「测」「试」「文中文中文中文中文中文中文。";
         let measure = 98.0;
         let jlines = break_paragraph(
             &[Piece::Text(just_text.into(), id)],
@@ -3460,11 +3498,11 @@ mod tests {
         assert!(jlines.len() >= 2);
         let line0 = &jlines[0];
         assert!(line0.justified && (line0.width - measure).abs() < 0.02);
-        let open_paren = line0.segs.iter().find(|s| s.text == "（").expect("（");
+        let close_q = line0.segs.iter().find(|s| s.text == "」").expect("」");
         assert!(
-            (open_paren.extra_advance - 1.0).abs() < 0.05,
-            "compressed pair （「 must absorb Tier-1 stretch (+1.0pt) from freed width, got {}",
-            open_paren.extra_advance
+            (close_q.extra_advance - 6.5).abs() < 0.05,
+            "compressed pair 」「 must absorb Tier-1 stretch (5.0 natural + 1.5pt stretch = 6.5pt), got {}",
+            close_q.extra_advance
         );
         let inter_char_stretched = line0
             .segs
@@ -3474,6 +3512,24 @@ mod tests {
             !inter_char_stretched,
             "Tier-3 inter-character CJK glue must stay 0pt while Tier-1 freed punctuation width covers slack"
         );
+        // Verify nested openers `（「` and closing+comma `），` NEVER stretch before `「`/`）`/`，`.
+        let nested_just = break_paragraph(
+            &[Piece::Text(
+                "中（「测」），文中文中文中文中文中文。".into(),
+                id,
+            )],
+            cjk_cfg(98.0),
+            &mut ts,
+        );
+        let nl0 = &nested_just[0];
+        for mark in ["（", "」", "）"] {
+            let seg = nl0.segs.iter().find(|s| s.text == mark).expect(mark);
+            assert!(
+                seg.extra_advance.abs() < 1e-6,
+                "compressed tight pair after {mark:?} must never stretch, got {}",
+                seg.extra_advance
+            );
+        }
 
         // 3. Wrapped line start `「` trims lead_shift = -5.0pt flush to left margin,
         //    and line-end `。` trims trailing half-em so ink sits flush at right margin.
