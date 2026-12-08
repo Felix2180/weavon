@@ -279,7 +279,7 @@ enum ServerDispatch<'a> {
 /// `weavon-server` and the `server` subcommand, the mode comes from
 /// `--compat`, then `WEAVON_COMPAT` (`variable`), then the program name, as
 /// for a conversion. So `weavon server` serves the native routes and
-/// `pandoc server` and `weavon --compat=pandoc-3.13 server` do not.
+/// `pandoc server` and `weavon --compat=pandoc-3.14 server` do not.
 #[cfg(feature = "server")]
 fn server_dispatch<'a>(
     program: &str,
@@ -1015,21 +1015,21 @@ mod tests {
         use CompatMode::{Native, Pandoc3_14};
 
         let http = |mode, rest: &[&str]| Some(ServerDispatch::Http(mode, args(rest)));
-        let compat = args(&["--compat=pandoc-3.13", "server", "--port=0"]);
+        let compat = args(&["--compat=pandoc-3.14", "server", "--port=0"]);
         assert_eq!(
             server_dispatch("weavon", &compat, None),
             http(Pandoc3_14, &["--port=0"])
         );
         let subcommand = args(&["server"]);
         assert_eq!(
-            server_dispatch("weavon", &subcommand, Some("pandoc-3.13")),
+            server_dispatch("weavon", &subcommand, Some("pandoc-3.14")),
             http(Pandoc3_14, &[])
         );
         assert_eq!(
             server_dispatch("pandoc", &subcommand, Some("native")),
             http(Native, &[])
         );
-        let option = args(&["--compat", "pandoc-3.13"]);
+        let option = args(&["--compat", "pandoc-3.14"]);
         assert_eq!(
             server_dispatch("weavon-server", &option, None),
             http(Pandoc3_14, &[])
@@ -1117,7 +1117,7 @@ mod tests {
         for rest in [
             &[][..],
             &["--version", "input.md"],
-            &["--compat=pandoc-3.13", "--version"],
+            &["--compat=pandoc-3.14", "--version"],
             &["server", "--help"],
             &["-sv"],
         ] {

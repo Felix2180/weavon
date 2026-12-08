@@ -480,7 +480,7 @@ fn compat_mode_rejects_loss_report_and_reads_audit_as_a_file() {
     let work = Work::new("compat");
     work.write("doc.md", "Text.\n");
     let out = work.run(&[
-        "--compat=pandoc-3.13",
+        "--compat=pandoc-3.14",
         "doc.md",
         "-t",
         "plain",
@@ -489,7 +489,7 @@ fn compat_mode_rejects_loss_report_and_reads_audit_as_a_file() {
     assert_eq!(out.status.code(), Some(6));
     assert!(text(&out.stderr).contains("Unknown option --loss-report."));
     let out = work.run(&[
-        "--compat=pandoc-3.13",
+        "--compat=pandoc-3.14",
         "doc.md",
         "--loss-report-file=x.json",
     ]);
@@ -497,11 +497,11 @@ fn compat_mode_rejects_loss_report_and_reads_audit_as_a_file() {
     assert!(text(&out.stderr).contains("Unknown option --loss-report-file."));
 
     // `audit` is an input file name in compat mode.
-    let missing = work.run(&["--compat=pandoc-3.13", "audit", "-t", "plain"]);
+    let missing = work.run(&["--compat=pandoc-3.14", "audit", "-t", "plain"]);
     assert!(!missing.status.success());
     assert!(text(&missing.stderr).contains("audit: withBinaryFile: does not exist"));
     work.write("audit", "*Audit* file.\n");
-    let out = work.run(&["--compat=pandoc-3.13", "audit", "-t", "html"]);
+    let out = work.run(&["--compat=pandoc-3.14", "audit", "-t", "html"]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert_eq!(text(&out.stdout), "<p><em>Audit</em> file.</p>\n");
 }

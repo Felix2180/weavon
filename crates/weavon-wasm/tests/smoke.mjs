@@ -169,15 +169,15 @@ check("convert supports extended Pandoc options", () => {
   assert.ok(html.includes("<title>Site &#x2013; Custom</title>"), html);
 });
 
-check("convert in compat mode matches Pandoc 3.13", () => {
-  const html = weavon.convert({ input: "*hi* $x$", to: "html", compat: "pandoc-3.13" });
-  // Pandoc 3.13 wraps the line before the MathML element.
+check("convert in compat mode matches Pandoc 3.14", () => {
+  const html = weavon.convert({ input: "*hi* $x$", to: "html", compat: "pandoc-3.14" });
+  // Pandoc 3.14 wraps the line before the MathML element.
   assert.ok(html.startsWith('<p><em>hi</em>\n<math display="inline"'), html);
 });
 
 check("compat mode refuses SVG math", () => {
   rejects(
-    () => weavon.convert({ input: "$x$", to: "html", math: "svg", compat: "pandoc-3.13" }),
+    () => weavon.convert({ input: "$x$", to: "html", math: "svg", compat: "pandoc-3.14" }),
     ResultCode.INVALID_ARG,
     /native mode/,
   );
@@ -328,7 +328,7 @@ if (withPdf) {
     assert.equal(weavon.convert({ input: pdf, from: "pdf", to: "markdown" }), source);
     assert.equal(weavon.convert({ input: pdf, to: "markdown" }), source);
     rejects(
-      () => weavon.convert({ input: pdf, from: "pdf", to: "markdown", compat: "pandoc-3.13" }),
+      () => weavon.convert({ input: pdf, from: "pdf", to: "markdown", compat: "pandoc-3.14" }),
       ResultCode.CONVERT,
       /^Unknown input format 'pdf'\nPandoc can convert to PDF, but not from PDF\.$/,
     );

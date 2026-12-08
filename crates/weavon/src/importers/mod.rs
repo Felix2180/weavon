@@ -1,7 +1,7 @@
 //! Native-only SaaS wiki importers (`-f notion` and `-f confluence`).
 //!
 //! Both formats are registered exclusively in [`weavon_core::CompatMode::Native`]
-//! and are completely absent in `--compat=pandoc-3.13`.
+//! and are completely absent in `--compat=pandoc-3.14`.
 
 #[cfg(feature = "format-html")]
 pub mod confluence;

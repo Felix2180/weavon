@@ -277,12 +277,12 @@ package" means the optional package of decision D1.
 - **2026-12-02 update (ADR 25, ADR 27, and ADR 33).** Weavon adopted option
   (a) for original syntax definitions (132 original Rust definitions in
   `clean-syntaxes.zlib` plus 62 KDE language definitions and the shared Alerts
-  helper, covering all 194 Pandoc 3.13 highlight languages) and embedded original CSL defaults (ADR 27). For 1.0 (ADR 33 and
+  helper, covering all 194 Pandoc 3.14 highlight languages) and embedded original CSL defaults (ADR 27). For 1.0 (ADR 33 and
   [`VISION.md`](VISION.md)), Weavon ships original MIT-licensed templates,
   `reference.docx`, `reference.pptx`, `reference.odt`, and audited permissive
   Unicode and math fonts, shifts DOCX, PPTX, ODT, and EPUB verification to
   normalized XML and archive-entry equivalence, and keeps `--data-dir` runtime
-  overrides for strict `--compat=pandoc-3.13` legacy byte needs.
+  overrides for strict `--compat=pandoc-3.14` legacy byte needs.
 
 ## Attribution text for `THIRD_PARTY_NOTICES.md`
 

@@ -104,7 +104,7 @@ fn run_in(folder: &Path, program: &str, args: &[&str], stdin: &str) -> (i32, Str
         .current_dir(folder)
         .env_clear()
         // ADR 28: the expected results are the results of Pandoc 3.13.
-        .env("WEAVON_COMPAT", "pandoc-3.13")
+        .env("WEAVON_COMPAT", "pandoc-3.14")
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HOME", folder)
         .stdin(Stdio::piped())
@@ -262,7 +262,7 @@ fn the_interpreter_runs_a_script_with_its_arguments() {
         folder.run(&["lua"], "print(arg[0], arg[-1])\n"),
         ok("pandoc lua\tnil\n")
     );
-    // Pandoc 3.13: the arguments before the script have negative indices.
+    // Pandoc 3.14: the arguments before the script have negative indices.
     let script = "print(arg[-2], arg[-1], arg[0], arg[1], ...)\n";
     assert_eq!(
         folder.run(&["lua", "--", "-", "x"], script),

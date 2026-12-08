@@ -1,7 +1,7 @@
 //! End-to-end CLI integration tests for Feature 8:
 //! - Native `-f notion` (ZIP + Markdown + HTML + ZIP traversal rejection)
 //! - Native `-f confluence` (Storage Format XML + HTML export)
-//! - Native Google Docs HTML normalization vs `--compat=pandoc-3.13` invariance
+//! - Native Google Docs HTML normalization vs `--compat=pandoc-3.14` invariance
 //! - `weavon build --optimize-assets` deduplication and oversized PNG resizing
 
 #![allow(
@@ -132,7 +132,7 @@ fn compat_mode_omits_notion_and_confluence_and_native_mode_exposes_them() {
         native_list.stdout
     );
 
-    let compat_list = run_in(&work.0, &["--compat=pandoc-3.13", "--list-input-formats"]);
+    let compat_list = run_in(&work.0, &["--compat=pandoc-3.14", "--list-input-formats"]);
     assert_eq!(compat_list.code, 0, "stderr: {}", compat_list.stderr);
     assert!(
         !compat_list.stdout.lines().any(|l| l == "notion"),
@@ -150,7 +150,7 @@ fn compat_mode_omits_notion_and_confluence_and_native_mode_exposes_them() {
         let res = run_in(
             &work.0,
             &[
-                "--compat=pandoc-3.13",
+                "--compat=pandoc-3.14",
                 "-f",
                 fmt,
                 "-t",
@@ -296,7 +296,7 @@ fn cli_google_docs_html_normalizes_in_native_and_is_untouched_in_compat() {
     let compat = run_in(
         &work.0,
         &[
-            "--compat=pandoc-3.13",
+            "--compat=pandoc-3.14",
             "-f",
             "html",
             "-t",

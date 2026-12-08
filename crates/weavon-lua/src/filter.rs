@@ -190,7 +190,7 @@ pub fn apply_filter(
 }
 
 /// Returns `true` for the error of a failed `must_be_at_least` check with
-/// its default message: `expected version 3.14 or newer, got 3.13`.
+/// its default message: `expected version 3.15 or newer, got 3.14`.
 pub(crate) fn is_version_check(message: &str) -> bool {
     message
         .lines()

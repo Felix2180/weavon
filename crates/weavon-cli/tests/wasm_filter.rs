@@ -282,7 +282,7 @@ fn compat_mode_starts_a_wasm_filter_as_a_program() {
     let mut runs = vec![
         work.run(
             &[
-                "--compat=pandoc-3.13",
+                "--compat=pandoc-3.14",
                 "-t",
                 "html",
                 "--filter",
@@ -292,7 +292,7 @@ fn compat_mode_starts_a_wasm_filter_as_a_program() {
             |_| {},
         ),
         work.run(&args, "hello world\n", |command| {
-            command.env("WEAVON_COMPAT", "pandoc-3.13");
+            command.env("WEAVON_COMPAT", "pandoc-3.14");
         }),
     ];
     #[cfg(unix)]
@@ -303,7 +303,7 @@ fn compat_mode_starts_a_wasm_filter_as_a_program() {
         }));
     }
     for run in runs {
-        // Pandoc 3.13 cannot run the module as a program: a filter error.
+        // Pandoc 3.14 cannot run the module as a program: a filter error.
         assert_eq!(run.code, 83, "{run:?}");
         assert!(run.stderr.contains("Error running filter"), "{run:?}");
         assert!(!run.stderr.contains("WebAssembly"), "{run:?}");

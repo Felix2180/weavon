@@ -116,8 +116,8 @@ test("convert Markdown to HTML, SVG math and PDF", () => {
 });
 
 test("compat mode rejects PDF output", () => {
-  assert.equal(weavon.convert({ input: "*x*", to: "html", compat: "pandoc-3.13" }).trim(), "<p><em>x</em></p>");
-  assert.throws(() => weavon.convertBytes({ input: "x", to: "pdf", compat: "pandoc-3.13" }), (error) => {
+  assert.equal(weavon.convert({ input: "*x*", to: "html", compat: "pandoc-3.14" }).trim(), "<p><em>x</em></p>");
+  assert.throws(() => weavon.convertBytes({ input: "x", to: "pdf", compat: "pandoc-3.14" }), (error) => {
     assert.ok(error instanceof WeavonError);
     assert.match(error.message, /native mode/);
     return true;
@@ -135,7 +135,7 @@ test("PDF input converts to Markdown in native mode only", () => {
     weavon.convert({ input: pdf, to: "html" }),
     "<h1>Title</h1>\n<p>Hello <em>world</em> paragraph.</p>\n<ul>\n<li>one</li>\n<li>two</li>\n</ul>\n",
   );
-  assert.throws(() => weavon.convert({ input: pdf, from: "pdf", to: "markdown", compat: "pandoc-3.13" }), (error) => {
+  assert.throws(() => weavon.convert({ input: pdf, from: "pdf", to: "markdown", compat: "pandoc-3.14" }), (error) => {
     assert.ok(error instanceof WeavonError);
     assert.equal(error.code, ResultCode.CONVERT);
     assert.equal(error.message, "Unknown input format 'pdf'\nPandoc can convert to PDF, but not from PDF.");
@@ -337,14 +337,14 @@ test("transform sends compat and the reader options to parse", () => {
     }
     assert.fail("compat mode accepted PDF input");
   };
-  for (const options of [{ to: "html", compat: "pandoc-3.13" }, { from: "pdf", to: "html", compat: "pandoc-3.13" }]) {
+  for (const options of [{ to: "html", compat: "pandoc-3.14" }, { from: "pdf", to: "html", compat: "pandoc-3.14" }]) {
     const expected = failure(() => weavon.convert({ ...options, input: pdf }));
     const actual = failure(() => weavon.transform(pdf, options));
     assert.ok(actual instanceof WeavonError);
     assert.equal(actual.code, expected.code);
     assert.equal(actual.message, expected.message);
   }
-  assert.throws(() => weavon.transform(pdf, { from: "pdf", to: "html", compat: "pandoc-3.13" }), {
+  assert.throws(() => weavon.transform(pdf, { from: "pdf", to: "html", compat: "pandoc-3.14" }), {
     message: "Unknown input format 'pdf'\nPandoc can convert to PDF, but not from PDF.",
   });
   const html = "<html><body><nav>Menu</nav><main><p>Body text</p></main></body></html>";

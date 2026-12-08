@@ -213,7 +213,7 @@ pub fn run(
         variables.push(("PANDOC_API_VERSION", api_version));
     }
     // Native mode runs a WebAssembly filter in the sandboxed interpreter.
-    // Compat mode starts it as a program, as Pandoc 3.13 does.
+    // Compat mode starts it as a program, as Pandoc 3.14 does.
     let output = if context.compat_mode().is_native() && is_wasm(path) {
         wasm::run(&found, args, &input, &variables, context)?
     } else {
@@ -695,7 +695,7 @@ mod tests {
         let late = now + Duration::from_secs(600);
         assert_eq!(wasm::timeout(Some(late), now), Duration::from_secs(30));
         assert_eq!(wasm::timeout(Some(now), now), Duration::from_millis(1));
-        let variables = [("PANDOC_VERSION", "3.13".to_owned())];
+        let variables = [("PANDOC_VERSION", "3.14".to_owned())];
         let arguments = wasm::arguments(
             "f.wasm",
             &["html".into()],
@@ -709,7 +709,7 @@ mod tests {
             [
                 "run",
                 "--env",
-                "PANDOC_VERSION=3.13",
+                "PANDOC_VERSION=3.14",
                 "-W",
                 "max-memory-size=33554432",
                 "-W",
@@ -780,7 +780,7 @@ mod tests {
              \"abbreviations\":[\"Dr.\",\"Mr.\"],\"default-image-extension\":\"\",\
              \"track-changes\":\"accept-changes\",\"strip-comments\":false,\"typst-inputs\":[]}"
         );
-        // Pandoc 3.13 for `--typst-input=b=1 --typst-input=a=2 --typst-input=b=3`.
+        // Pandoc 3.14 for `--typst-input=b=1 --typst-input=a=2 --typst-input=b=3`.
         let pairs = [("b", "1"), ("a", "2"), ("b", "3")].map(|(k, v)| (k.into(), v.into()));
         assert!(
             reader_options_json(&options, &pairs)

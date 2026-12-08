@@ -3,7 +3,7 @@
 //! - Diagonal Watermarks (`--pdf-watermark`) & Bates Numbering (`--pdf-bates`)
 //! - Built-in PDF/A-2u & PDF/UA-1 Compliance Checks (`--pdf-check`)
 //! - Deep Redaction Verification (`weavon redact --verify`) on Markdown, DOCX, and PDF
-//! - Pandoc 3.13 compat-mode rejection of all new native flags
+//! - Pandoc 3.14 compat-mode rejection of all new native flags
 
 #![allow(
     clippy::expect_used,
@@ -655,23 +655,23 @@ fn compat_pandoc_3_13_rejects_all_new_feature_7_flags() {
     for (flag, args) in [
         (
             "--pdf-prepend",
-            vec!["--compat=pandoc-3.13", "--pdf-prepend=a.pdf", "doc.md"],
+            vec!["--compat=pandoc-3.14", "--pdf-prepend=a.pdf", "doc.md"],
         ),
         (
             "--pdf-append",
-            vec!["--compat=pandoc-3.13", "--pdf-append=b.pdf", "doc.md"],
+            vec!["--compat=pandoc-3.14", "--pdf-append=b.pdf", "doc.md"],
         ),
         (
             "--pdf-watermark",
-            vec!["--compat=pandoc-3.13", "--pdf-watermark=DRAFT", "doc.md"],
+            vec!["--compat=pandoc-3.14", "--pdf-watermark=DRAFT", "doc.md"],
         ),
         (
             "--pdf-bates",
-            vec!["--compat=pandoc-3.13", "--pdf-bates=CASE-0001", "doc.md"],
+            vec!["--compat=pandoc-3.14", "--pdf-bates=CASE-0001", "doc.md"],
         ),
         (
             "--pdf-check",
-            vec!["--compat=pandoc-3.13", "--pdf-check", "doc.md"],
+            vec!["--compat=pandoc-3.14", "--pdf-check", "doc.md"],
         ),
     ] {
         let r = w.run(&args);

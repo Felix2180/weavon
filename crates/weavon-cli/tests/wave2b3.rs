@@ -1,4 +1,4 @@
-//! Integration tests for Wave 2B-3: Pandoc 3.13 CLI parity fixes (I-CLI-10,
+//! Integration tests for Wave 2B-3: Pandoc 3.14 CLI parity fixes (I-CLI-10,
 //! I-CLI-22, I-CLI-29, I-CLI-35, I-CLI-39, I-CLI-40, I-CLI-41, I-CLI-53,
 //! I-CLI-54), `--offline` / `WEAVON_OFFLINE`, sandboxed Lua VFS wire-up,
 //! `--resolve-citations=update`, and the native URL-to-Reader Clipper.
@@ -95,7 +95,7 @@ impl Work {
     }
 
     fn run_compat(&self, args: &[&str], stdin_text: &str) -> Run {
-        self.run_env(args, stdin_text, &[("WEAVON_COMPAT", "pandoc-3.13")], None)
+        self.run_env(args, stdin_text, &[("WEAVON_COMPAT", "pandoc-3.14")], None)
     }
 }
 
@@ -275,7 +275,7 @@ fn parity_i_cli_54_gfm_lua_writer_options_includes_auto_identifiers() {
     );
     assert_eq!(run.code, 0, "stderr={}", run.stderr);
 
-    // --list-extensions=gfm still must NOT show auto_identifiers (matches Pandoc 3.13).
+    // --list-extensions=gfm still must NOT show auto_identifiers (matches Pandoc 3.14).
     let list = work.run_compat(&["--list-extensions=gfm"], "");
     assert_eq!(list.code, 0, "stderr={}", list.stderr);
     assert!(
@@ -376,7 +376,7 @@ end
     assert_eq!(native.code, 0, "stderr={}", native.stderr);
     assert_eq!(native.stdout.trim(), "SANDBOXED");
 
-    // Compat mode with --sandbox keeps Mode::Full (matching Pandoc 3.13).
+    // Compat mode with --sandbox keeps Mode::Full (matching Pandoc 3.14).
     let compat = work.run_compat(
         &["--sandbox", "doc.md", "-L", "probe.lua", "-t", "plain"],
         "",
@@ -512,7 +512,7 @@ fn url_clipper_converts_to_epub_pdf_and_markdown_and_respects_offline_and_compat
     assert_ne!(offline_env.code, 0, "stderr={}", offline_env.stderr);
     assert!(!work.path("nope2.md").exists());
 
-    // 2. Compat mode (--compat=pandoc-3.13 and argv[0] == "pandoc") must NEVER invoke native clipper.
+    // 2. Compat mode (--compat=pandoc-3.14 and argv[0] == "pandoc") must NEVER invoke native clipper.
     let compat = work.run_compat(&[&article_url, "-o", "compat.md"], "");
     assert_ne!(compat.code, 0, "stderr={}", compat.stderr);
     assert!(!work.path("compat.md").exists());
