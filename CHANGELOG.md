@@ -59,6 +59,11 @@ This file records each notable change to Weavon. The version numbers follow
   `upper-roman`, `lower-roman`, `upper-alpha`, or `lower-alpha`, and
   `counter(pages)` still counts the whole document. A document without named
   pages prints the same page numbers and footers as before.
+- Add the native `counter(group-pages)` content counter. It prints the page
+  count of the current named page group, so a body footer can read
+  `counter(page) " / " counter(group-pages)`. A page without a name reports
+  the document page count. No CSS specification defines this counter, so it is
+  a Weavon extension.
 - Find installed system CJK fonts in native mode when the font pack for the
   document's language is absent. The search covers the standard font folders
   of Windows, macOS and Linux, chooses the face of the document's language

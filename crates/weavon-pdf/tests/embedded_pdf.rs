@@ -11324,6 +11324,35 @@ fn named_pages_print_independent_page_counters() {
 }
 
 #[test]
+fn group_pages_counts_the_current_named_group() {
+    let css = r#"
+        @page { margin: 72pt; @bottom-center { content: counter(page) " / " counter(group-pages); } }
+        .body { page: body; }
+        .plain { break-before: page; }
+    "#;
+    let document = doc(
+        &[],
+        vec![
+            named_page_div("body", "BodyOne"),
+            named_page_div("body", "BodyTwo"),
+            page_break_div("plain", "Plain"),
+        ],
+    );
+    let pages = render_pages_with_css(&document, css);
+    assert_eq!(pages.len(), 3, "{pages:?}");
+    let footer = |index: usize| {
+        let text = &pages[index];
+        let start = text.rfind(" Tf (").map_or(0, |i| i + " Tf (".len());
+        text[start..].split(')').next().unwrap_or("").to_owned()
+    };
+    assert_eq!(footer(0), "1 / 2");
+    assert_eq!(footer(1), "2 / 2");
+    // The page after the body has no name of its own, so the body group ends
+    // there and the page counter keeps counting across it.
+    assert_eq!(footer(2), "3 / 2");
+}
+
+#[test]
 fn target_counter_reads_the_page_counter_of_the_target_group() {
     let css = r#"
         .toc { page: toc; break-after: page; }

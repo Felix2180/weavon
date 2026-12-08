@@ -201,6 +201,15 @@ impl PageNames {
         }
     }
 
+    /// The name that governs `page_index` when it is used as a range bound.
+    /// A page with no entry of its own is unnamed, not a continuation.
+    fn bound(&self, page_index: usize) -> Option<&str> {
+        match self.0.binary_search_by_key(&page_index, |(p, _)| *p) {
+            Ok(i) => self.0.get(i).map(|(_, n)| n.as_str()),
+            Err(_) => None,
+        }
+    }
+
     /// Records that a page named `name` starts at `page_index`. A name set
     /// earlier on the same page wins.
     fn start(&mut self, page_index: usize, name: &str) {
@@ -214,23 +223,39 @@ impl PageNames {
     /// A page without a name is its own group, so every unnamed page counts
     /// from one.
     pub(super) fn group_position(&self, page_index: usize) -> usize {
-        let Some(name) = self.name(page_index) else {
+        if self.name(page_index).is_none() {
             return 1;
-        };
+        }
         // Walk back over the entries that share the current name. The first
         // one starts the group; a gap in page numbers ends the walk.
+        page_index - self.group_start(page_index) + 1
+    }
+
+    /// The first page of the named group that holds `page_index`.
+    fn group_start(&self, page_index: usize) -> usize {
+        let name = self.name(page_index);
         let mut start = self.0.partition_point(|(p, _)| *p <= page_index);
         while let Some(&(p, ref n)) = start.checked_sub(1).and_then(|i| self.0.get(i)) {
-            if n.as_str() != name || self.0.get(start).is_some_and(|(next, _)| *next != p + 1) {
+            if Some(n.as_str()) != name || self.0.get(start).is_some_and(|(next, _)| *next != p + 1)
+            {
                 break;
             }
             start -= 1;
         }
-        let start = self.0.get(start).map_or(page_index, |(p, _)| *p);
-        page_index - start + 1
+        self.0.get(start).map_or(page_index, |(p, _)| *p)
     }
 
-    /// The named page group of `page_index`.
+    /// The number of pages in the named group of `page_index`, or `None`
+    /// when the page has no name.
+    pub(super) fn group_len(&self, page_index: usize, count: usize) -> Option<usize> {
+        let name = self.name(page_index)?;
+        let start = self.group_start(page_index);
+        let end = (start..count)
+            .find(|&p| self.bound(p) != Some(name))
+            .unwrap_or(count);
+        Some(end.saturating_sub(start))
+    }
+
     fn group(&self, page_index: usize) -> PageGroup<'_> {
         PageGroup {
             name: self.name(page_index),
@@ -2916,6 +2941,14 @@ impl<'d> Layout<'d, '_> {
                 ContentItem::CounterPages => {
                     let total = self.known_page_count.max(self.pages.len()).max(1);
                     push_u64(&mut text, total as u64);
+                }
+                ContentItem::CounterGroupPages => {
+                    let total = self.known_page_count.max(self.pages.len()).max(1);
+                    let len = self
+                        .page_names
+                        .group_len(self.page_index(), total)
+                        .unwrap_or(total);
+                    push_u64(&mut text, len as u64);
                 }
                 ContentItem::StringRef(name, policy) => {
                     let resolved = self.resolve_string(name, *policy, self.page_index());
@@ -8565,7 +8598,9 @@ impl<'d> Layout<'d, '_> {
                 let has_page_counter = items.iter().any(|item| {
                     matches!(
                         item,
-                        ContentItem::CounterPage(_) | ContentItem::CounterPages
+                        ContentItem::CounterPage(_)
+                            | ContentItem::CounterPages
+                            | ContentItem::CounterGroupPages
                     )
                 });
                 let border_top = mbox.border_top.flatten();
@@ -8589,6 +8624,12 @@ impl<'d> Layout<'d, '_> {
                             }
                             ContentItem::CounterPages => {
                                 push_bounded(&mut text, &pages_str, MAX_GENERATED_TEXT_BYTES);
+                            }
+                            ContentItem::CounterGroupPages => {
+                                let len =
+                                    layout.page_names.group_len(index, count).unwrap_or(count);
+                                let s = len.to_string();
+                                push_bounded(&mut text, &s, MAX_GENERATED_TEXT_BYTES);
                             }
                             ContentItem::StringRef(name, policy) => {
                                 let resolved = layout.resolve_string(name, *policy, index);
