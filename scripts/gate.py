@@ -608,6 +608,17 @@ def check_release_manifests(ctx: GateContext) -> str | None:
                     f"Cargo.toml [workspace.dependencies].{dep_name} pins {spec['version']!r}, "
                     f"expected {workspace_version!r}"
                 )
+
+    verify_script = root / "tools/verify_versions.py"
+    if verify_script.is_file():
+        argv = [PYTHON, "-B", str(verify_script)]
+        if tag:
+            argv += ["--tag", tag]
+        if ctx.profile != "publish" or ctx.dry_run:
+            argv.append("--allow-prerelease")
+        code, _ = run_cmd(argv, ctx)
+        if code != 0:
+            return f"tools/verify_versions.py failed (exit {code})"
     return None
 
 
@@ -1022,6 +1033,16 @@ def check_tool_tests(ctx: GateContext) -> str | None:
         )
         if code != 0:
             failed.append(rel)
+    commit_hook_test = ctx.root / "scripts/hooks/test_commit_msg.py"
+    if os.name != "nt" and commit_hook_test.is_file():
+        for locale in ("C", "C.UTF-8"):
+            code, _ = run_cmd(
+                [PYTHON, "-B", "-m", "unittest", "scripts/hooks/test_commit_msg.py"],
+                ctx,
+                env={"PYTHONDONTWRITEBYTECODE": "1", "LC_ALL": locale},
+            )
+            if code != 0:
+                failed.append(f"scripts/hooks/test_commit_msg.py ({locale})")
     return f"tool tests failed in {', '.join(failed)}" if failed else None
 
 
@@ -1174,6 +1195,7 @@ CHECKS: list[Check] = [
     Check("no-oracle-call", check_no_oracle_call, ("local", "ci", "windows", "release", "publish", "measure"), "No Pandoc oracle calls in library crates"),
     Check("msrv-metadata", check_msrv_metadata, ("local", "ci", "windows", "msrv", "release", "publish", "measure"), "Single-source MSRV metadata consistency"),
     Check("release-manifests", check_release_manifests, ("local", "ci", "release", "publish", "measure"), "Package manifest versions and internal workspace pins"),
+    Check("notices-check", cmd_check([PYTHON, "-B", "tools/check_notices.py"]), ("local", "ci", "release", "publish", "measure"), "Crate third-party NOTICE.md coverage"),
     Check("cargo-deny", check_cargo_deny, ("local", "ci", "release", "publish", "security", "measure"), "Dependency advisories, licences, bans, and sources"),
     Check("cargo-audit", check_cargo_audit, ("local", "ci", "release", "publish", "security", "measure"), "RustSec advisory audit"),
     Check("issues-tidy", cmd_check([PYTHON, "-B", "tools/issues_tidy.py", "--check"]), ("local", "ci", "platform", "windows", "release", "publish", "measure"), "docs/ISSUES.md table sorting and closed rows"),
