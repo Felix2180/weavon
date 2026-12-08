@@ -304,11 +304,7 @@ mod tests {
         ));
         let inventory = dir.join("inventory");
         fs::create_dir_all(&inventory).unwrap();
-        fs::write(
-            inventory.join("oracle.json"),
-            r#"{"version":"fake 1"}"#,
-        )
-        .unwrap();
+        fs::write(inventory.join("oracle.json"), r#"{"version":"fake 1"}"#).unwrap();
         fs::write(
             inventory.join("input-formats.json"),
             r#"["json","markdown","docx"]"#,
