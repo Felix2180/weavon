@@ -1,17 +1,27 @@
 use mlua::Value;
 use weavon_ast::SortCold as _;
-use weavon_core::{Extensions, HtmlMathMethod, ReaderOptions, Text, WriterOptions};
+use weavon_core::{
+    Extensions, HighlightMethod, HtmlMathMethod, LoadedFile, ReaderOptions, Text, WriterOptions,
+};
 
 use super::{
     CAPTION_POSITIONS, CITE_METHODS, Field, LuaReaderOptions, LuaWriterOptions,
     OBFUSCATION_METHODS, REFERENCE_LOCATIONS, ReadOnlyReaderOptions, TOP_LEVEL_DIVISIONS,
     TRACK_CHANGES, WRAP_OPTIONS, integral, json_kind, json_text, named, push_field, reader_fields,
-    reader_object, show_reader, text_list, truthy, unknown_property, writer_fields, writer_object,
+    reader_object, show_reader, show_writer, text_list, truthy, unknown_property, writer_fields,
+    writer_object,
 };
 use crate::construct::Call;
 use crate::object::ensure_cache;
 use crate::peek::{Cx, LuaText, Peek, PeekError, mismatch, retrieving};
 use crate::push;
+
+/// Pandoc 3.14 library default abbreviations for `pandoc.ReaderOptions{}`.
+const LIBRARY_DEFAULT_ABBREVIATIONS: [&str; 28] = [
+    "Capt.", "Dr.", "Gen.", "Gov.", "Hon.", "M.A.", "M.D.", "Mr.", "Mrs.", "Ms.", "Ph.D.", "Pres.",
+    "Prof.", "Rep.", "Rev.", "Sen.", "Sgt.", "St.", "cf.", "ch.", "cp.", "e.g.", "i.e.", "p.",
+    "pp.", "sec.", "vol.", "vs.",
+];
 
 /// Reads a reader options userdata or a table of option values.
 pub(crate) fn reader_options(cx: &Cx, value: &Value) -> Peek<ReaderOptions> {
@@ -27,6 +37,11 @@ pub(crate) fn reader_options(cx: &Cx, value: &Value) -> Peek<ReaderOptions> {
         return Err(mismatch("ReaderOptions userdata or table", value));
     };
     let mut options = ReaderOptions::default();
+    options.abbreviations = LIBRARY_DEFAULT_ABBREVIATIONS
+        .iter()
+        .map(|s| weavon_core::shared::text_from(s))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into();
     for pair in table.pairs::<Value, Value>() {
         let (key, value) = pair?;
         set_reader(
@@ -166,14 +181,36 @@ fn set_writer(cx: &Cx, o: &mut WriterOptions, key: &str, value: &Value) -> Peek<
         "html_math_method" => o.html_math_method = math_method(cx, value)?,
         "highlight_method" => match value {
             Value::String(name) if name.as_bytes() == b"default" => {
+                o.highlight_method = HighlightMethod::Default;
                 o.listings = false;
                 o.highlight_style = Some(weavon_core::shared::text_from("pygments"));
+                o.highlight_theme = None;
             }
             Value::String(name) if name.as_bytes() == b"none" => {
+                o.highlight_method = HighlightMethod::None;
                 o.listings = false;
                 o.highlight_style = None;
+                o.highlight_theme = None;
             }
-            Value::String(name) if name.as_bytes() == b"idiomatic" => o.listings = true,
+            Value::String(name) if name.as_bytes() == b"idiomatic" => {
+                o.highlight_method = HighlightMethod::Idiomatic;
+                o.listings = true;
+                o.highlight_style = None;
+                o.highlight_theme = None;
+            }
+            Value::Table(_) => {
+                let json = crate::json::encode_to_string(cx, value)?;
+                weavon_highlight::Style::from_json(&json)
+                    .map_err(|err| PeekError::throw(format!("failed to decode: {err}")))?;
+                let label = weavon_core::shared::text_from("custom.theme");
+                o.highlight_method = HighlightMethod::Style(label.clone());
+                o.highlight_style = Some(label.clone());
+                o.highlight_theme = Some(LoadedFile {
+                    path: label,
+                    bytes: std::sync::Arc::from(json.into_bytes()),
+                });
+                o.listings = false;
+            }
             value => {
                 return Err(PeekError::throw(format!(
                     "failed to decode: Unknown highlighting method {}",
@@ -342,7 +379,11 @@ pub(crate) fn call(call: &Call) -> Peek<Value> {
                 crate::push::raw_set_value(&cache, alias, Value::Nil)?;
             }
         }
-        crate::push::raw_set_value(&cache, key.as_str(), value)?;
+        if key == "highlight_method" {
+            crate::push::raw_set_value(&cache, key.as_str(), Value::Nil)?;
+        } else {
+            crate::push::raw_set_value(&cache, key.as_str(), value)?;
+        }
         return Ok(Value::Nil);
     }
     let reader = data.borrow::<LuaReaderOptions>().ok();
@@ -388,6 +429,12 @@ pub(crate) fn call(call: &Call) -> Peek<Value> {
         "tostring" => {
             if let Some(reader) = reader.as_ref() {
                 return Ok(push::text(cx.lua, &show_reader(&reader.0, custom_extensions, cx.max_depth))?);
+            }
+            if let Some(writer) = writer.as_ref() {
+                return Ok(push::text(
+                    cx.lua,
+                    &show_writer(&writer.0, custom_extensions, cx.max_depth),
+                )?);
             }
             Ok(push::text(cx.lua, &format!("WriterOptions: {:p}", data.to_pointer()))?)
         }

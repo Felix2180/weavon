@@ -3,6 +3,7 @@
 mod classic;
 mod document_limits;
 mod host;
+mod pool;
 mod sandbox;
 
 use mlua::{Function, Value};
@@ -1346,6 +1347,229 @@ fn long_c_calls_are_interruptible_by_deadline_cancel_and_instructions() {
         matches!(err, weavon_core::Error::Timeout),
         "expected Error::Timeout, got {err:?}"
     );
+}
+
+#[test]
+fn read_env_sources_list_extensions_and_custom_reader_sources() {
+    let mut env = environment();
+    env.readers = weavon::formats::reader;
+    env.writers = weavon::formats::writer;
+
+    let mut host = weavon_core::PureHost::default();
+    host.files.insert("disk.tex".into(), b"FROM_DISK".to_vec());
+    host.files.insert("sub/s.tex".into(), b"FROM_SUB".to_vec());
+
+    let code = r#"
+function Pandoc(doc)
+  local results = {}
+  -- 1. read_env virtual map overrides and isolates from disk.
+  local d1 = pandoc.read('\\input{a.tex}', 'latex', nil, {['a.tex'] = 'FROM_MAP'})
+  results[#results + 1] = 'map=' .. pandoc.utils.stringify(d1)
+  local d2 = pandoc.read('\\input{disk.tex}', 'latex', nil, {})
+  results[#results + 1] = 'empty=' .. pandoc.utils.stringify(d2)
+  local d3 = pandoc.read('\\input{disk.tex}', 'latex', nil, {'disk.tex'})
+  results[#results + 1] = 'list=' .. pandoc.utils.stringify(d3)
+  local d4 = pandoc.read('\\input{disk.tex}', 'latex', nil, {['disk.tex'] = 'OVR'})
+  results[#results + 1] = 'ovr=' .. pandoc.utils.stringify(d4)
+  local d5 = pandoc.read('\\input{sub/s.tex}', 'latex', nil, {'sub'})
+  results[#results + 1] = 'dir=' .. pandoc.utils.stringify(d5)
+  local ok_bad, err_bad = pcall(pandoc.read, 'x', 'markdown', nil, {['a.tex'] = true})
+  results[#results + 1] = 'badval=' .. tostring(ok_bad) .. ':' .. tostring(err_bad):match('^[^\n]+')
+
+  -- 2. pandoc.read list of sources: commonmark splits lines, markdown concatenates.
+  local cm = pandoc.read({'# a', 'b'}, 'commonmark')
+  results[#results + 1] = 'cm=' .. #cm.blocks .. ':' .. cm.blocks[1].t .. ':' .. cm.blocks[2].t
+  local md = pandoc.read({'# a', 'b'}, 'markdown')
+  results[#results + 1] = 'md=' .. #md.blocks .. ':' .. pandoc.utils.stringify(md)
+
+  -- 3. Format table extensions list checks default-vs-list diff (I-LUA-32).
+  local ok_n1, err_n1 = pcall(pandoc.read, '[]', {format = 'native', extensions = {'nosuch'}})
+  results[#results + 1] = 'native_bad=' .. tostring(ok_n1) .. ':' .. tostring(err_n1):match('^[^\n]+')
+  local ok_n2 = pcall(pandoc.read, '[]', {format = 'native', extensions = {'auto_identifiers'}})
+  results[#results + 1] = 'native_ok=' .. tostring(ok_n2)
+  local ok_g1, err_g1 = pcall(pandoc.read, 'x', {format = 'gfm', extensions = {'nosuch'}})
+  results[#results + 1] = 'gfm_bad=' .. tostring(ok_g1) .. ':' .. tostring(err_g1):match('^[^\n]+')
+
+  return pandoc.Pandoc{pandoc.Para{pandoc.Str(table.concat(results, ' | '))}}
+end
+"#;
+    let mut doc = Pandoc::default();
+    let mut ctx = Context::new(Box::new(host));
+    let filter = LuaFilter {
+        path: "read_env_test.lua",
+        source: code.as_bytes(),
+    };
+    apply_filter(&mut doc, &filter, &env, &mut ctx).unwrap();
+    let got = match doc.blocks.first() {
+        Some(Block::Para(inlines)) => match inlines.first() {
+            Some(Inline::Str(s)) => s.as_str().to_owned(),
+            other => panic!("unexpected inline: {other:?}"),
+        },
+        other => panic!("unexpected block: {other:?}"),
+    };
+    assert_eq!(
+        got,
+        "map=FROM_MAP | empty= | list=FROM_DISK | ovr=OVR | dir=FROM_SUB | \
+         badval=false:string expected, got boolean | \
+         cm=2:Header:Para | md=1:ab | \
+         native_bad=false:The extension 'auto_identifiers' is not supported for native. | \
+         native_ok=true | \
+         gfm_bad=false:The extension 'auto_identifiers' is not supported for gfm."
+    );
+
+    // 4. Custom reader receives Sources list containing Source userdata with List methods.
+    let reader_src = r#"
+function Reader(input, opts)
+  local names = input:map(function(s) return s.name end)
+  return pandoc.Pandoc{pandoc.Para{pandoc.Str(table.concat({
+    type(input),
+    pandoc.utils.type(input),
+    type(input[1]),
+    pandoc.utils.type(input[1]),
+    names[1],
+    tostring(input[1]),
+    tostring(input),
+  }, '|'))}}
+end
+"#;
+    let script = LuaFilter {
+        path: "reader_sources.lua",
+        source: reader_src.as_bytes(),
+    };
+    let mut reader_ctx = Context::pure();
+    let mut custom = crate::CustomScript::load(&script, env.clone(), &mut reader_ctx).unwrap();
+    let sources = weavon_core::Sources(vec![weavon_core::Source {
+        name: "in.txt".into(),
+        text: "hello\n".into(),
+    }]);
+    let rdoc = custom
+        .read_text(&sources, &env.reader_options, &[], &mut reader_ctx)
+        .unwrap();
+    let rgot = match rdoc.blocks.first() {
+        Some(Block::Para(inlines)) => match inlines.first() {
+            Some(Inline::Str(s)) => s.as_str().to_owned(),
+            other => panic!("unexpected inline: {other:?}"),
+        },
+        other => panic!("unexpected block: {other:?}"),
+    };
+    assert_eq!(rgot, "table|Sources|userdata|Source|in.txt|hello\n|hello\n");
+
+    // A missing host file in read_env triggers a fatal error even inside pcall.
+    let missing_filter = LuaFilter {
+        path: "read_env_missing.lua",
+        source: b"function Pandoc(doc) pcall(pandoc.read, 'x', 'latex', nil, {'no_such_file_xyz.tex'}); return doc end",
+    };
+    let mut doc2 = Pandoc::default();
+    let mut ctx2 = Context::pure();
+    let err = apply_filter(&mut doc2, &missing_filter, &env, &mut ctx2).unwrap_err();
+    assert!(
+        matches!(err, weavon_core::Error::Fatal(ref msg) if msg.contains("no_such_file_xyz.tex: withBinaryFile: does not exist")),
+        "expected fatal missing-file error, got {err:?}"
+    );
+}
+
+#[test]
+fn text_encodings_round_trip_and_handle_invalid_bytes() {
+    let mut env = environment();
+    env.readers = weavon::formats::reader;
+    env.writers = weavon::formats::writer;
+
+    let code = r#"
+function Pandoc(doc)
+  local T = pandoc.text
+  local function hex(s)
+    return (s:gsub('.', function(c) return string.format('%02x', c:byte()) end))
+  end
+
+  -- CP1252: euro, invalid byte 0x81, unencodable CJK, //IGNORE, //TRANSLIT
+  assert(hex(T.toencoding('€é', 'CP1252')) == '80e9')
+  assert(T.fromencoding('\x80\xe9', 'CP1252') == '€é')
+  local ok, err = pcall(T.fromencoding, '\x81', 'CP1252')
+  assert(not ok and tostring(err) == 'recoverDecode: invalid argument (cannot decode byte sequence starting from 129)', tostring(err))
+  assert(T.fromencoding('a\x81b', 'CP1252//IGNORE') == 'ab')
+  local ok2, err2 = pcall(T.toencoding, '中', 'CP1252')
+  assert(not ok2 and tostring(err2) == "recoverEncode: invalid argument (cannot encode character '\\20013')", tostring(err2))
+  assert(T.toencoding('a中b', 'CP1252//IGNORE') == 'ab')
+  assert(T.toencoding('a中b', 'CP1252//TRANSLIT') == 'a?b')
+
+  -- KOI8-R / KOI8-U
+  assert(hex(T.toencoding('Привет', 'KOI8-R')) == 'f0d2c9d7c5d4')
+  assert(T.fromencoding('\xf0\xd2\xc9\xd7\xc5\xd4', 'KOI8-R') == 'Привет')
+  assert(T.fromencoding(T.toencoding('Привіт', 'KOI8-U'), 'KOI8-U') == 'Привіт')
+
+  -- GBK / GB2312 / GB18030
+  assert(hex(T.toencoding('中文', 'GBK')) == 'd6d0cec4')
+  assert(T.fromencoding('\xd6\xd0\xce\xc4', 'GBK') == '中文')
+  local ok3, err3 = pcall(T.fromencoding, '\x81\x30', 'GBK')
+  assert(not ok3 and tostring(err3) == 'recoverDecode: invalid argument (cannot decode byte sequence starting from 129)', tostring(err3))
+  assert(T.fromencoding('\x81\x30', 'GBK//IGNORE') == '0')
+  assert(T.fromencoding(T.toencoding('中文😀', 'GB18030'), 'GB18030') == '中文😀')
+
+  -- Shift_JIS / CP932 / EUC-JP / ISO-2022-JP
+  assert(hex(T.toencoding('日本語', 'Shift_JIS')) == '93fa967b8cea')
+  assert(T.fromencoding('\x93\xfa\x96\x7b\x8c\xea', 'Shift_JIS') == '日本語')
+  assert(T.fromencoding(T.toencoding('ｶﾀｶﾅ', 'Shift_JIS'), 'Shift_JIS') == 'ｶﾀｶﾅ')
+  local ok4, err4 = pcall(T.fromencoding, '\xff', 'Shift_JIS')
+  assert(not ok4 and tostring(err4) == 'recoverDecode: invalid argument (cannot decode byte sequence starting from 255)', tostring(err4))
+  assert(T.fromencoding('a\xffb', 'Shift_JIS//IGNORE') == 'ab')
+  assert(T.fromencoding(T.toencoding('日本語', 'EUC-JP'), 'EUC-JP') == '日本語')
+  assert(T.fromencoding(T.toencoding('日本語abc', 'ISO-2022-JP'), 'ISO-2022-JP') == '日本語abc')
+  assert(T.fromencoding(T.toencoding('日本語', 'CP932'), 'CP932') == '日本語')
+
+  -- Big5 / EUC-KR / CP949
+  assert(T.fromencoding(T.toencoding('繁體中文', 'Big5'), 'Big5') == '繁體中文')
+  assert(T.fromencoding(T.toencoding('한국어', 'EUC-KR'), 'EUC-KR') == '한국어')
+  assert(T.fromencoding(T.toencoding('한국어뷁', 'CP949'), 'CP949') == '한국어뷁')
+
+  -- ISO-8859-2..16, CP1250..1258, MacRoman, CP437, CP850, CP852, CP866, CP874, TIS-620
+  local pairs_list = {
+    {'ISO-8859-2', 'Český'},
+    {'ISO-8859-3', 'Ĉu'},
+    {'ISO-8859-4', 'Āē'},
+    {'ISO-8859-5', 'Привет'},
+    {'ISO-8859-6', 'مرحبا'},
+    {'ISO-8859-7', 'Ελλάδα'},
+    {'ISO-8859-8', 'שלום'},
+    {'ISO-8859-9', 'Türkçe'},
+    {'ISO-8859-10', 'Āē'},
+    {'ISO-8859-11', 'ไทย'},
+    {'ISO-8859-13', 'Āē'},
+    {'ISO-8859-14', 'Ŵŷ'},
+    {'ISO-8859-15', '€œ'},
+    {'ISO-8859-16', '€Ș'},
+    {'CP1250', 'Český'},
+    {'CP1251', 'Привет'},
+    {'CP1253', 'Ελλάδα'},
+    {'CP1254', 'Türkçe'},
+    {'CP1255', 'שלום'},
+    {'CP1256', 'مرحبا'},
+    {'CP1257', 'Āē'},
+    {'CP1258', 'Viê\u{0323}t'},
+    {'MACROMAN', 'café—'},
+    {'CP437', 'café─'},
+    {'CP850', 'café'},
+    {'CP852', 'Český'},
+    {'CP866', 'Привет'},
+    {'CP874', 'ไทย€'},
+    {'TIS-620', 'ไทย'},
+  }
+  for _, p in ipairs(pairs_list) do
+    local enc, sample = p[1], p[2]
+    local rt = T.fromencoding(T.toencoding(sample, enc), enc)
+    assert(rt == sample, enc .. ': got ' .. rt)
+  end
+
+  local ok_unk, err_unk = pcall(T.toencoding, 'a', 'NO_SUCH_ENC')
+  assert(not ok_unk and tostring(err_unk) == 'mkTextEncoding: does not exist (unknown encoding:NO_SUCH_ENC)', tostring(err_unk))
+  return doc
+end
+"#;
+    let mut doc = Pandoc::default();
+    let filter = LuaFilter {
+        path: "enc_test.lua",
+        source: code.as_bytes(),
+    };
+    apply_filter(&mut doc, &filter, &env, &mut Context::pure()).unwrap();
 }
 
 #[test]

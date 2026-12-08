@@ -109,37 +109,176 @@ fn environment(
         result
     });
     environment.sandbox = settings.sandbox;
-    if settings.native.mode.is_native() && settings.sandbox {
+    let native_sandbox = settings.native.mode.is_native() && settings.sandbox;
+    if native_sandbox {
         environment.mode = weavon_lua::Mode::Sandboxed;
         environment.limits = weavon_lua::RuntimeLimits::for_mode(weavon_lua::Mode::Sandboxed);
     }
     // Standard input is the input file `-`.
     environment.input_files = if context.state.input_files.is_empty() {
         vec!["-".into()]
+    } else if native_sandbox {
+        context
+            .state
+            .input_files
+            .iter()
+            .map(|path| sandbox_basename(path).into())
+            .collect()
     } else {
         context.state.input_files.clone()
     };
-    environment.output_file = settings.output_file.as_deref().map(Into::into);
-    environment.resource_path = settings
-        .resource_path
-        .iter()
-        .map(|s| s.as_str().into())
-        .collect();
-    // A user data folder that the command line does not name counts only
-    // when it exists.
-    environment.user_data_dir = settings.data_dir.as_deref().map(Into::into).or_else(|| {
-        matches!(
-            NativeHost.path_kind(data_dir, true),
-            Ok(weavon::PathKind::Directory)
-        )
-        .then(|| data_dir.into())
+    environment.output_file = settings.output_file.as_deref().map(|path| {
+        if native_sandbox {
+            sandbox_basename(path).into()
+        } else {
+            path.into()
+        }
     });
+    environment.resource_path = if native_sandbox {
+        vec![".".into()]
+    } else {
+        settings
+            .resource_path
+            .iter()
+            .map(|s| s.as_str().into())
+            .collect()
+    };
+    // A user data folder that the command line does not name counts only
+    // when it exists. Native `--sandbox` never probes or exposes host data dirs.
+    environment.user_data_dir = if native_sandbox {
+        None
+    } else {
+        settings.data_dir.as_deref().map(Into::into).or_else(|| {
+            matches!(
+                NativeHost.path_kind(data_dir, true),
+                Ok(weavon::PathKind::Directory)
+            )
+            .then(|| data_dir.into())
+        })
+    };
     environment.request_headers = request_headers(settings);
     environment.trace = settings.trace;
     environment.verbosity = settings.verbosity.label().into();
     environment.reader_options = options.reader.clone();
     environment.writer_options = options.writer.clone();
+    if native_sandbox {
+        if let Some(ref_doc) = environment.writer_options.reference_doc.take() {
+            environment.writer_options.reference_doc = Some(sandbox_basename(&ref_doc).into());
+        }
+        if !settings.variables.iter().any(|(k, _)| k == "curdir") {
+            environment.writer_options.variables.0.remove("curdir");
+        }
+        if !settings.variables.iter().any(|(k, _)| k == "outputfile") {
+            let out_name = environment.output_file.as_deref().unwrap_or("-");
+            environment
+                .writer_options
+                .variables
+                .insert("outputfile", weavon_templates::Val::text(out_name));
+        }
+        if !settings.variables.iter().any(|(k, _)| k == "sourcefile") {
+            let sources = environment
+                .input_files
+                .iter()
+                .map(|name| weavon_templates::Val::text(name.as_str()))
+                .collect();
+            environment
+                .writer_options
+                .variables
+                .insert("sourcefile", weavon_templates::Val::List(sources));
+        }
+    }
     environment
+}
+
+#[cfg(feature = "lua")]
+fn sandbox_basename(path: &str) -> &str {
+    if path.is_empty() || path == "-" {
+        return path;
+    }
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+/// Host used for Lua scripts in native `--sandbox` mode: exposes no host
+/// environment variables, no host working directory, no processes, and only
+/// regular files explicitly passed as document inputs (by sanitized basename).
+#[cfg(feature = "lua")]
+struct LuaSandboxHost {
+    inputs: std::collections::BTreeMap<String, String>,
+}
+
+#[cfg(feature = "lua")]
+impl LuaSandboxHost {
+    fn from_inputs(input_files: &[weavon::ast::Text]) -> Self {
+        let mut inputs = std::collections::BTreeMap::new();
+        for path in input_files {
+            if path.is_empty() || path.as_str() == "-" {
+                continue;
+            }
+            let name = sandbox_basename(path).to_owned();
+            inputs.entry(name).or_insert_with(|| path.to_string());
+        }
+        Self { inputs }
+    }
+
+    fn resolve(&self, path: &str) -> std::io::Result<&str> {
+        let trimmed = path.strip_prefix("./").unwrap_or(path);
+        self.inputs
+            .get(trimmed)
+            .map(String::as_str)
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
+    }
+}
+
+#[cfg(feature = "lua")]
+impl weavon::Host for LuaSandboxHost {
+    fn is_sandboxed(&self) -> bool {
+        true
+    }
+
+    fn read_file(&mut self, path: &str) -> std::io::Result<Vec<u8>> {
+        let real = self.resolve(path)?;
+        weavon::Host::read_regular_file(&mut NativeHost, real, None)
+    }
+
+    fn read_file_limited(&mut self, path: &str, max_bytes: usize) -> std::io::Result<Vec<u8>> {
+        let real = self.resolve(path)?;
+        weavon::Host::read_regular_file(&mut NativeHost, real, Some(max_bytes))
+    }
+
+    fn read_regular_file(
+        &mut self,
+        path: &str,
+        max_bytes: Option<usize>,
+    ) -> std::io::Result<Vec<u8>> {
+        let real = self.resolve(path)?;
+        weavon::Host::read_regular_file(&mut NativeHost, real, max_bytes)
+    }
+
+    fn file_exists(&mut self, path: &str) -> bool {
+        self.resolve(path)
+            .is_ok_and(|real| std::path::Path::new(real).is_file())
+    }
+
+    fn path_kind(&mut self, path: &str, follow_links: bool) -> std::io::Result<weavon::PathKind> {
+        let real = self.resolve(path)?;
+        weavon::Host::path_kind(&mut NativeHost, real, follow_links)
+    }
+
+    fn show_log_message(&mut self, message: &LogMessage) {
+        weavon::Host::show_log_message(&mut NativeHost, message);
+    }
+
+    fn environment_variable(&mut self, _name: &str) -> Option<weavon::ast::Text> {
+        None
+    }
+
+    fn working_directory(&mut self) -> std::io::Result<weavon::ast::Text> {
+        Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+    }
+
+    fn current_time(&mut self) -> weavon::Timestamp {
+        weavon::Timestamp::default()
+    }
 }
 
 /// Default wall-clock limit applied to each Lua script invocation in native
@@ -148,20 +287,45 @@ fn environment(
 const SANDBOX_LUA_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[cfg(feature = "lua")]
+struct SandboxGuard<'a> {
+    context: &'a mut Context,
+    saved_host: Option<Box<dyn weavon::Host>>,
+    applied_deadline: bool,
+}
+
+#[cfg(feature = "lua")]
+impl Drop for SandboxGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(host) = self.saved_host.take() {
+            let _ = self.context.replace_host(host);
+        }
+        if self.applied_deadline {
+            self.context.set_deadline(None);
+        }
+    }
+}
+
+#[cfg(feature = "lua")]
 fn with_sandbox_deadline<T>(
     sandboxed: bool,
     context: &mut Context,
     body: impl FnOnce(&mut Context) -> T,
 ) -> T {
-    let applied = sandboxed && context.deadline().is_none();
-    if applied {
+    if !sandboxed {
+        return body(context);
+    }
+    let applied_deadline = context.deadline().is_none();
+    if applied_deadline {
         context.set_deadline(Some(std::time::Instant::now() + SANDBOX_LUA_TIMEOUT));
     }
-    let result = body(context);
-    if applied {
-        context.set_deadline(None);
-    }
-    result
+    let sandbox_host = LuaSandboxHost::from_inputs(&context.state.input_files);
+    let saved_host = Some(context.replace_host(Box::new(sandbox_host)));
+    let guard = SandboxGuard {
+        context,
+        saved_host,
+        applied_deadline,
+    };
+    body(guard.context)
 }
 
 /// Runs the Lua filter `path` on the document. `format` is the output
@@ -345,45 +509,42 @@ impl CustomScript {
     }
 }
 
-/// Runs the Lua interpreter as `pandoc lua SCRIPT ARGS` does. `program` is
-/// `pandoc lua`, or `pandoc-lua` for a program of that name. The script `-`,
-/// and no script, read standard input, which error messages name `stdin`.
+/// Runs the Lua interpreter as `pandoc lua [OPTIONS] [SCRIPT ARGS]` does.
+/// `program` is `pandoc lua`, or `pandoc-lua` for a program of that name.
 #[cfg(feature = "lua")]
-pub fn interpreter(program: &str, options: &[String], args: &[String]) -> Result<()> {
+pub fn interpreter(program: &str, args: &[String]) -> Result<()> {
+    use std::io::IsTerminal as _;
+
+    let request = weavon_lua::parse_interpreter_args(program, args)?;
     let mut context = Context::native();
     context.limits.max_nesting_depth = crate::CLI_MAX_NESTING_DEPTH;
     let max_bytes = max_script_bytes(&context);
-    let script_argument = args.first().map(String::as_str);
-    let (name, source) = match script_argument {
-        Some(path) if path != "-" => (path.to_owned(), weavon_lua::read_script(path, max_bytes)?),
-        _ => {
-            let mut bytes = Vec::new();
-            let limit = u64::try_from(max_bytes)
-                .unwrap_or(u64::MAX)
-                .saturating_add(1);
-            std::io::Read::read_to_end(
-                &mut std::io::Read::take(std::io::stdin(), limit),
-                &mut bytes,
-            )
-            .map_err(|error| crate::io_err_fmt(format_args!("<stdin>: {error}")))?;
-            if bytes.len() > max_bytes {
-                return Err(weavon::Error::Lua(
-                    format!("cannot read stdin: the file is larger than {max_bytes} bytes").into(),
-                ));
-            }
-            ("stdin".to_owned(), bytes)
+    let stdin_is_terminal = std::io::stdin().is_terminal();
+    let script_buf: Option<(String, Vec<u8>)> = if request.reads_stdin_as_script(stdin_is_terminal)
+    {
+        let mut bytes = Vec::new();
+        let limit = u64::try_from(max_bytes)
+            .unwrap_or(u64::MAX)
+            .saturating_add(1);
+        std::io::Read::read_to_end(
+            &mut std::io::Read::take(std::io::stdin(), limit),
+            &mut bytes,
+        )
+        .map_err(|error| crate::io_err_fmt(format_args!("<stdin>: {error}")))?;
+        if bytes.len() > max_bytes {
+            return Err(weavon::Error::Lua(
+                format!("cannot read stdin: the file is larger than {max_bytes} bytes").into(),
+            ));
         }
+        Some(("stdin".to_owned(), bytes))
+    } else if let Some(path) = request.script.as_deref() {
+        Some((path.to_owned(), weavon_lua::read_script(path, max_bytes)?))
+    } else {
+        None
     };
-    let script = weavon_lua::LuaFilter {
-        path: &name,
-        source: &source,
-    };
-    let invocation = weavon_lua::Invocation {
-        program,
-        options,
-        script: script_argument,
-        arguments: args.get(1..).unwrap_or_default(),
-    };
+    let script = script_buf
+        .as_ref()
+        .map(|(name, source)| weavon_lua::LuaFilter { path: name, source });
     let settings = Settings::default();
     let data_dir = crate::default_user_data_dir();
     context.state.user_data_dir = Some(data_dir.as_str().into());
@@ -398,7 +559,13 @@ pub fn interpreter(program: &str, options: &[String], args: &[String]) -> Result
         writer: &writer,
     };
     let environment = environment("", &settings, &data_dir, options, &context);
-    weavon_lua::run_script(&script, &invocation, &environment, &mut context)
+    weavon_lua::run_interpreter(
+        &request,
+        script.as_ref(),
+        &environment,
+        &mut context,
+        stdin_is_terminal,
+    )
 }
 
 /// A program without the Cargo feature `lua` (for example a WebAssembly
@@ -506,7 +673,7 @@ impl CustomScript {
 
 /// Without Lua, `pandoc lua` gives the error of a Pandoc without Lua.
 #[cfg(not(feature = "lua"))]
-pub fn interpreter(_program: &str, _options: &[String], _args: &[String]) -> Result<()> {
+pub fn interpreter(_program: &str, _args: &[String]) -> Result<()> {
     Err(weavon::Error::NoScriptingEngine)
 }
 

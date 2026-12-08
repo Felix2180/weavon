@@ -378,8 +378,8 @@ fn padded_table_output_has_a_cumulative_byte_limit() -> Result<()> {
     let mut context = Context::pure();
     let doc = read("| wide |\n| x |\n| x |", &mut context)?;
     let options = WriterOptions::default();
-    const TABLE: &str = "| wide |\n| x    |\n| x    |";
-    context.limits.max_input_size = (TABLE.len() + 1) as u64;
+    const TABLE: &str = "| wide |\n| x    |\n| x    |\n";
+    context.limits.max_input_size = TABLE.len() as u64;
     assert_eq!(write(&doc, &options, &mut context)?, TABLE);
     context.limits.max_input_size -= 1;
     assert!(matches!(
@@ -389,7 +389,7 @@ fn padded_table_output_has_a_cumulative_byte_limit() -> Result<()> {
 
     let mut twice = doc.clone();
     twice.blocks.extend(doc.blocks);
-    context.limits.max_input_size = (TABLE.len() + 1) as u64;
+    context.limits.max_input_size = TABLE.len() as u64;
     assert!(matches!(
         write(&twice, &options, &mut context),
         Err(Error::Parse(_))
@@ -592,7 +592,7 @@ fn locator_labels_use_a_normal_space() -> Result<()> {
     options.extensions = default_extensions("org");
     assert_eq!(
         write(&doc, &options, &mut Context::pure())?,
-        "[cite:@k p. 12] [cite:@k p. 12] [cite:@k p. 12] [cite:@k , a\u{a0}b]"
+        "[cite:@k p. 12] [cite:@k p. 12] [cite:@k p. 12] [cite:@k , a\u{a0}b]\n"
     );
     Ok(())
 }
@@ -672,7 +672,7 @@ fn table_caption_footnote_numbers_before_table_cell_footnotes() -> Result<()> {
             "| cell[fn:2] | x |\n",
             "#+caption: Table caption[fn:1]\n\n",
             "[fn:1] cap note\n\n",
-            "[fn:2] cell note",
+            "[fn:2] cell note\n",
         )
     );
     Ok(())
@@ -1271,7 +1271,7 @@ fn org_table_with_empty_header_row_omits_header_and_rule() -> weavon_core::Resul
         blocks: vec![Block::Table(Box::new(table))],
     };
     let out = crate::writer::write(&doc, &WriterOptions::default(), &mut Context::pure())?;
-    assert_eq!(out, "| 1 | 2 |");
+    assert_eq!(out, "| 1 | 2 |\n");
     Ok(())
 }
 
@@ -1279,15 +1279,15 @@ fn org_table_with_empty_header_row_omits_header_and_rule() -> weavon_core::Resul
 fn writer_emits_case_insensitive_special_div_blocks() -> Result<()> {
     use weavon_ast::{Attr, Meta};
     for (class, expected) in [
-        ("NOTE", "#+begin_NOTE\nd\n#+end_NOTE"),
-        ("Note", "#+begin_Note\nd\n#+end_Note"),
-        ("TIP", "#+begin_TIP\nd\n#+end_TIP"),
-        ("IMPORTANT", "#+begin_IMPORTANT\nd\n#+end_IMPORTANT"),
-        ("CAUTION", "#+begin_CAUTION\nd\n#+end_CAUTION"),
-        ("WARNING", "#+begin_WARNING\nd\n#+end_WARNING"),
-        ("Center", "#+begin_Center\nd\n#+end_Center"),
-        ("Quote", "#+begin_Quote\nd\n#+end_Quote"),
-        ("CUSTOM", "d"),
+        ("NOTE", "#+begin_NOTE\nd\n#+end_NOTE\n"),
+        ("Note", "#+begin_Note\nd\n#+end_Note\n"),
+        ("TIP", "#+begin_TIP\nd\n#+end_TIP\n"),
+        ("IMPORTANT", "#+begin_IMPORTANT\nd\n#+end_IMPORTANT\n"),
+        ("CAUTION", "#+begin_CAUTION\nd\n#+end_CAUTION\n"),
+        ("WARNING", "#+begin_WARNING\nd\n#+end_WARNING\n"),
+        ("Center", "#+begin_Center\nd\n#+end_Center\n"),
+        ("Quote", "#+begin_Quote\nd\n#+end_Quote\n"),
+        ("CUSTOM", "d\n"),
     ] {
         let doc = Pandoc {
             meta: Meta::default(),

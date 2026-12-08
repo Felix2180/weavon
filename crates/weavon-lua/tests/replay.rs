@@ -907,7 +907,7 @@ fn excerpt(text: &str, other: &str) -> String {
 
 /// The cases of the script entrances that differ from the oracle for a
 /// reason that a row of `docs/ISSUES.md` records.
-const KNOWN_SCRIPTS: [(&str, &str); 1] = [("writer-classic", "I-LUA-29")];
+const KNOWN_SCRIPTS: [(&str, &str); 0] = [];
 
 /// One case of `scripts.txt`: the name, the kind, the arguments, the
 /// script and the input.

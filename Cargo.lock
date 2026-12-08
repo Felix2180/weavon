@@ -975,6 +975,7 @@ dependencies = [
  "weavon-citeproc",
  "weavon-core",
  "weavon-data",
+ "weavon-highlight",
  "weavon-layout",
  "weavon-native",
  "weavon-templates",

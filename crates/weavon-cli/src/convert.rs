@@ -2177,7 +2177,12 @@ fn convert_with_cache(
         || (to_spec.name == "ms" && settings.pdf_engine.is_some())
         || has_native_writer_vars;
     if needs_variables {
-        let curdir = context.host().working_directory().unwrap_or_default();
+        let native_sandbox = mode.is_native() && settings.sandbox;
+        let curdir = if native_sandbox {
+            weavon::Text::default()
+        } else {
+            context.host().working_directory().unwrap_or_default()
+        };
         writer_options.variables = crate::template::variables(
             settings,
             inputs,
@@ -2185,6 +2190,9 @@ fn convert_with_cache(
             &curdir,
             context.limits.max_nesting_depth,
         )?;
+        if native_sandbox && !settings.variables.iter().any(|(k, _)| k == "curdir") {
+            writer_options.variables.0.remove("curdir");
+        }
         if mode.is_native() {
             native_steps::apply_native_variables(&mut writer_options.variables, &settings.native);
         }

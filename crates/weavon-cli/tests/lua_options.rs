@@ -13,11 +13,8 @@ use serde_json::Value;
 
 const DOC: &str = r#"{"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[]}"#;
 
-/// The start of the lines that differ for a known reason, parts of row
-/// I-LUA-27 of `weavon-lua`: the abbreviation table of `weavon-core` has 76
-/// of the 80 entries of Pandoc (5), and a style name in `highlight_method`
-/// is a string, where Pandoc gives a table of the style (4).
-const KNOWN: [&str; 2] = ["R abbreviations = ", "W highlight_method = \"kate\""];
+/// All lines of the options matrix match the oracle without exceptions.
+const KNOWN: [&str; 0] = [];
 
 #[test]
 fn lua_filters_see_the_options_of_pandoc() {
@@ -71,10 +68,7 @@ fn lua_filters_see_the_options_of_pandoc() {
             .iter()
             .map(|l| l.as_str().expect("text"))
             .collect();
-        let known = |line: &&str| {
-            !KNOWN.iter().any(|start| line.starts_with(start))
-                && *line != "W highlight_method = \"a style\""
-        };
+        let known = |line: &&str| !KNOWN.iter().any(|start| line.starts_with(start));
         let got_lines: Vec<&str> = got.iter().copied().filter(known).collect();
         let expected_lines: Vec<&str> = expected.iter().copied().filter(known).collect();
         let exit = output.status.code().map(i64::from);

@@ -152,6 +152,40 @@ pub(crate) fn install(lua: &Lua, max_depth: usize) -> mlua::Result<()> {
         push::raw_set_value(&loaded, "pandoc.cli", Value::Table(cli))?;
     }
     lua.set_named_registry_value(METAMETHODS, push::get_table(&native, "metamethods")?)?;
+    lua.set_named_registry_value(
+        crate::script::WRITE_CLASSIC,
+        push::get_function(&native, "write_classic_pcall")?,
+    )?;
+    lua.set_named_registry_value(
+        crate::source::SOURCES_MT,
+        push::get_table(&native, "sources_mt")?,
+    )?;
+    let globals = lua.globals();
+    push::set_value(
+        &globals,
+        "PANDOC_VERSION",
+        new_object(lua, Node::Version(SVersion::new_lua(lua, vec![3, 14])?))?,
+    )?;
+    push::set_value(
+        &globals,
+        "PANDOC_API_VERSION",
+        new_object(
+            lua,
+            Node::Version(SVersion::new_lua(lua, weavon_ast::API_VERSION.to_vec())?),
+        )?,
+    )?;
+    Ok(())
+}
+
+/// Resets per-document runtime bookkeeping stored in `lua`'s app data and
+/// refreshes immutable version globals before reusing a pooled Lua state.
+pub(crate) fn reset_runtime_state(lua: &Lua) -> mlua::Result<()> {
+    if let Some(settings) = lua.app_data_ref::<Settings>() {
+        settings.active_walks.set(0);
+    }
+    if let Some(active) = lua.app_data_ref::<crate::peek::ActiveObjects>() {
+        active.clear();
+    }
     let globals = lua.globals();
     push::set_value(
         &globals,

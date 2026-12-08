@@ -250,6 +250,7 @@ struct Prepared {
 
 #[inline(never)]
 pub(super) fn run(arguments: &[String]) -> Result<i32> {
+    let _pool = weavon_lua::enable_thread_pool();
     let options = parse(arguments)?;
     let mut tracked = Snapshot::new();
     let mut output = String::new();

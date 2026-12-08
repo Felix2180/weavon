@@ -71,6 +71,10 @@ pub(super) fn write(
             .map(Into::into)
             .ok_or_else(|| limit("output size"))
     } else {
+        let mut body = body;
+        if !body.is_empty() && !body.ends_with('\n') {
+            body.push('\n');
+        }
         Ok(body.into())
     };
     for message in renderer.messages {

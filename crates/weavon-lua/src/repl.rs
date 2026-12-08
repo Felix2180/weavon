@@ -13,8 +13,17 @@ use std::io::{IsTerminal, Write};
 use mlua::Lua;
 
 /// The banner of the standard Lua interpreter (`LUA_COPYRIGHT` of the
-/// Lua 5.4.8 sources), which Pandoc 3.14 writes at the start of a REPL.
+/// Lua 5.4.8 sources), which Pandoc writes at the start of `pandoc.cli.repl()`.
 pub(crate) const BANNER: &str = "Lua 5.4.8  Copyright (C) 1994-2025 Lua.org, PUC-Rio\n";
+
+/// The banner of `pandoc lua -v` and `pandoc lua -i` (Pandoc 3.14).
+pub(crate) const PANDOC_BANNER: &str = "Lua 5.4.8  Copyright (C) 1994-2025 Lua.org, PUC-Rio\n\
+     Embedded in pandoc 3.14  Copyright (C) 2006-2024 John MacFarlane\n";
+
+/// Marker set by `pandoc lua` when it has already emitted [`PANDOC_BANNER`]
+/// so the subsequent `pandoc.cli.repl()` call does not duplicate [`BANNER`].
+#[derive(Debug, Default)]
+pub(crate) struct SkipNextReplBanner;
 
 /// Bytes for standard output that wait until the Lua state closes.
 #[derive(Debug, Default)]
@@ -39,20 +48,34 @@ pub(crate) fn is_terminal() -> bool {
 
 /// Writes the REPL banner using standard output's terminal state.
 pub(crate) fn banner_stdout(lua: &Lua) {
-    banner(lua, std::io::stdout().is_terminal());
+    if lua.remove_app_data::<SkipNextReplBanner>().is_some() {
+        return;
+    }
+    write_banner(lua, std::io::stdout().is_terminal(), BANNER);
+}
+
+/// Writes `text` using standard output's terminal state (immediately on a
+/// terminal, or deferred until state drop on a pipe or file).
+pub(crate) fn write_banner_stdout(lua: &Lua, text: &str) {
+    write_banner(lua, std::io::stdout().is_terminal(), text);
 }
 
 /// Writes the banner now on a terminal, or keeps it until the state closes.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn banner(lua: &Lua, terminal: bool) {
+    write_banner(lua, terminal, BANNER);
+}
+
+fn write_banner(lua: &Lua, terminal: bool, text: &str) {
     if terminal {
         let mut stdout = std::io::stdout().lock();
-        let _ = stdout.write_all(BANNER.as_bytes());
+        let _ = stdout.write_all(text.as_bytes());
         let _ = stdout.flush();
         return;
     }
     if let Some(mut deferred) = lua.app_data_mut::<DeferredStdout>() {
-        deferred.0.extend_from_slice(BANNER.as_bytes());
+        deferred.0.extend_from_slice(text.as_bytes());
         return;
     }
-    lua.set_app_data(DeferredStdout(BANNER.as_bytes().to_vec()));
+    lua.set_app_data(DeferredStdout(text.as_bytes().to_vec()));
 }
