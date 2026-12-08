@@ -406,6 +406,8 @@ pub struct Parser<'a, 'c> {
     pub failed_tables: HashSet<(u32, u32)>,
     pub closed_begins: std::cell::OnceCell<HashSet<usize>>,
     pub group_ends: std::cell::OnceCell<HashMap<usize, usize>>,
+    /// For each input token, the index of the next token that starts a block.
+    pub next_block_tokens: std::cell::OnceCell<Vec<u32>>,
     pub failed_arguments: Option<(usize, usize, usize)>,
     pub failed_delimiters: HashMap<(usize, bool), (usize, usize)>,
     pub next_delimiter_id: usize,
@@ -515,6 +517,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             failed_tables: HashSet::new(),
             closed_begins: std::cell::OnceCell::new(),
             group_ends: std::cell::OnceCell::new(),
+            next_block_tokens: std::cell::OnceCell::new(),
             failed_arguments: None,
             failed_delimiters: HashMap::new(),
             next_delimiter_id: 0,

@@ -25,7 +25,7 @@ pub(crate) use weavon_latex_reader_core::parse::{
     FOOTNOTE_MARK, Float, MAX_CONDITIONAL_DEPTH, MAX_EXPANSION_DEPTH, MAX_OPTION_TOKENS, Macro,
     MacroState, NBSP, Origin, Parameter, ParameterKind, Parser, Processor, R, Rounds, Signature,
     Stop, TheoremDefinition, TheoremStyle, TokenPattern, Until, after_document, code_inlines_into,
-    is_stream_noop, letter_symbol, match_environments, name_in, parameter_count, plain_scans,
+    is_stream_noop, letter_symbol, match_environments, match_groups, name_in, parameter_count, plain_scans,
     push_extracting_spaces_from, skip_option_gap, tokens_text_in, unescape, unescape_owned,
     without_comments,
 };

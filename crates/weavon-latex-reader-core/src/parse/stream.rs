@@ -288,6 +288,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         self.tokens = expanded;
         self.position = new_pos;
         self.group_ends = std::cell::OnceCell::new();
+        self.next_block_tokens = std::cell::OnceCell::new();
         self.closed_begins = std::cell::OnceCell::new();
         self.conditionals = std::cell::OnceCell::new();
         self.failed_arguments = None;
@@ -429,6 +430,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             let saved_skips = std::mem::take(&mut parser.skips);
             let saved_begins = std::mem::take(&mut parser.closed_begins);
             let saved_groups = std::mem::take(&mut parser.group_ends);
+            let saved_block_tokens = std::mem::take(&mut parser.next_block_tokens);
             let saved_failed = parser.failed_arguments.take();
             let saved_delimiters = std::mem::take(&mut parser.failed_delimiters);
             parser.copies += 1;
@@ -438,6 +440,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             parser.skips = saved_skips;
             parser.closed_begins = saved_begins;
             parser.group_ends = saved_groups;
+            parser.next_block_tokens = saved_block_tokens;
             parser.failed_arguments = saved_failed;
             parser.failed_delimiters = saved_delimiters;
             parser.tokens = saved_tokens;
