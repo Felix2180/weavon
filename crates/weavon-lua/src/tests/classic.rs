@@ -446,6 +446,97 @@ fn repl_needs_the_io_library_of_full_mode() {
 }
 
 #[test]
+fn write_classic_calls_captioned_image_for_single_image_para() {
+    let code = r#"
+        local order = {}
+        local handlers = {
+          Blocksep = function() return '|' end,
+          Str = function(s) return 'S(' .. s .. ')' end,
+          Para = function(s) return 'Para(' .. s .. ')' end,
+          Image = function(s, src, tit, attr) return 'Image(' .. s .. ',' .. src .. ',' .. tit .. ')' end,
+          CaptionedImage = function(src, tit, cap, attr) return 'CapImg(' .. src .. ',' .. tit .. ',' .. cap .. ',' .. attr.id .. ')' end,
+          Doc = function(b) return b end,
+        }
+        setmetatable(_G, {__index = function(_, k)
+          order[#order + 1] = k
+          return handlers[k]
+        end})
+        local doc = pandoc.Pandoc {
+          pandoc.Para { pandoc.Image({ pandoc.Str 'alt' }, 'a.png', 'fig:t', pandoc.Attr('id1')) },
+          pandoc.Para { pandoc.Image({}, 'b.png', '', pandoc.Attr('id2')) },
+          pandoc.Para { pandoc.Image({ pandoc.Str 'c' }, 'c.png', 't'), pandoc.Str 'x' },
+        }
+        local out = pandoc.write_classic(doc)
+        setmetatable(_G, nil)
+        return out .. ' || ' .. table.concat(order, ',')
+    "#;
+    assert_eq!(
+        full(code),
+        "CapImg(a.png,fig:t,S(alt),id1)|CapImg(b.png,,,id2)|Para(Image(S(c),c.png,t)S(x)) || Blocksep,CaptionedImage,Str,CaptionedImage,Para,Image,Str,Str,Doc"
+    );
+}
+
+#[test]
+fn custom_script_detects_and_runs_classic_writer() {
+    let source = r#"
+        function Blocksep() return '\n' end
+        function Str(s) return s:upper() end
+        function Space() return '_' end
+        function Para(s) return '[' .. s .. ']' end
+        function CaptionedImage(src, tit, cap, attr) return 'IMG:' .. src .. ':' .. cap .. ':' .. attr.id end
+        function Doc(body, meta, vars) return body .. '|' .. tostring(vars.k) end
+    "#;
+    let script = LuaFilter {
+        path: "classic.lua",
+        source: source.as_bytes(),
+    };
+    let mut env = environment();
+    let mut ctx = Context::pure();
+    let mut custom = crate::CustomScript::load(&script, env.clone(), &mut ctx).unwrap();
+    let kind = custom.writer_kind().unwrap();
+    assert_eq!(kind, crate::ScriptKind::Text);
+    let doc = Pandoc {
+        meta: Default::default(),
+        blocks: vec![
+            weavon_ast::Block::Para(vec![
+                weavon_ast::Inline::Str("hi".into()),
+                weavon_ast::Inline::Space,
+                weavon_ast::Inline::Str("all".into()),
+            ]),
+            weavon_ast::Block::Para(vec![weavon_ast::Inline::image(
+                weavon_ast::Attr::new("p1", vec![], vec![]),
+                vec![weavon_ast::Inline::Str("cap".into())],
+                weavon_ast::Target {
+                    url: "p.png".into(),
+                    title: "fig:t".into(),
+                },
+            )]),
+        ],
+    };
+    env.writer_options.variables.insert(
+        "k",
+        weavon_templates::Val::Simple(weavon_layout::literal("v")),
+    );
+    let output = custom
+        .write(kind, &doc, &env.writer_options, &[], &mut ctx)
+        .unwrap();
+    assert_eq!(
+        output,
+        weavon_core::Output::Text("[HI_ALL]\nIMG:p.png:CAP:p1|v".into())
+    );
+
+    // A non-function `Doc` does not make a classic custom writer.
+    let bad = LuaFilter {
+        path: "bad.lua",
+        source: b"Doc = 42\n",
+    };
+    let bad_custom = crate::CustomScript::load(&bad, env, &mut ctx).unwrap();
+    let err = bad_custom.writer_kind().unwrap_err();
+    assert_eq!(err.exit_code(), 4);
+    assert_eq!(err.to_string(), "bad.lua does not contain a custom writer");
+}
+
+#[test]
 fn the_banner_waits_for_the_end_of_the_state_off_a_terminal() {
     let lua = Lua::new();
     banner(&lua, false);

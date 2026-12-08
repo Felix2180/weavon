@@ -1014,7 +1014,16 @@ do
 
   local block_writers = {
     Plain = writer('Plain', content_inlines),
-    Para = writer('Para', content_inlines),
+    Para = function(el)
+      local content = el.content
+      if #content == 1 and content[1].tag == 'Image' then
+        local img = content[1]
+        return callback('CaptionedImage', function()
+          return img.src, img.title, render_inlines(img.caption), attributes(img.attr)
+        end, img)
+      end
+      return callback('Para', content_inlines, el)
+    end,
     LineBlock = writer('LineBlock', function(el)
       local lines = {}
       for index, line in ipairs(el.content) do lines[index] = render_inlines(line) end
@@ -1122,6 +1131,12 @@ do
     local ok, result = pcall(write, doc, options)
     if not ok then error(pandoc_error(tostring(result)), 0) end
     return result
+  end
+
+  native.write_classic_pcall = function(doc, options)
+    local ok, result = pcall(write, doc, options)
+    if not ok then return false, tostring(result) end
+    return true, result
   end
 end
 

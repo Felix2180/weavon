@@ -25,6 +25,9 @@ use crate::runtime::LuaRuntime;
 use crate::walk::CALL_TRACED;
 use crate::{options, push};
 
+/// Registry key of the `pcall`-wrapped classic writer runner from the prelude.
+pub(crate) const WRITE_CLASSIC: &str = "weavon.write_classic";
+
 /// Reads a script file of at most `max_bytes` bytes, with the error text
 /// of Pandoc for a file that cannot be read (exit code 84). The read stops
 /// after the limit, so a large file or an endless stream does not fill the
@@ -130,17 +133,20 @@ impl CustomScript {
         })
     }
 
-    /// The writer kind of the script: `Writer` before `ByteStringWriter`.
-    /// A classic custom writer (a global function for each element) is not
-    /// implemented (row I-LUA-29). The errors are those of
+    /// The writer kind of the script: `Writer`, `ByteStringWriter`, or a
+    /// classic custom writer (global function `Doc`). The errors are those of
     /// [`CustomScript::reader_kind`].
     pub fn writer_kind(&self) -> Result<ScriptKind, Error> {
-        self.kind(["Writer", "ByteStringWriter"])?.ok_or_else(|| {
-            Error::App(weavon_core::shared::text_owned(format!(
-                "{} does not contain a custom writer",
-                self.path
-            )))
-        })
+        if let Some(kind) = self.kind(["Writer", "ByteStringWriter"])? {
+            return Ok(kind);
+        }
+        if matches!(self.global("Doc")?, Value::Function(_)) {
+            return Ok(ScriptKind::Text);
+        }
+        Err(Error::App(weavon_core::shared::text_owned(format!(
+            "{} does not contain a custom writer",
+            self.path
+        ))))
     }
 
     /// The extensions of the format `FILE.lua+a-b`: the defaults of the
@@ -294,7 +300,8 @@ impl CustomScript {
         })
     }
 
-    /// Calls `Writer` or `ByteStringWriter`, as `kind` gives: text output
+    /// Calls `Writer`, `ByteStringWriter`, or the classic writer globals
+    /// (`Doc`, `Blocksep`, element functions), as `kind` gives: text output
     /// or bytes. `extensions` are the names that `opts.extensions` shows.
     pub fn write(
         &mut self,
@@ -304,6 +311,7 @@ impl CustomScript {
         extensions: &[Text],
         context: &mut Context,
     ) -> Result<Output, Error> {
+        let classic = kind == ScriptKind::Text && matches!(self.global("Writer")?, Value::Nil);
         let name = match kind {
             ScriptKind::Text => "Writer",
             ScriptKind::Binary => "ByteStringWriter",
@@ -312,7 +320,20 @@ impl CustomScript {
         let bytes = self.run(context, |cx| {
             let doc = push::pandoc(cx.lua, doc)?;
             let options = options::writer_object(cx, options, Some(extensions))?;
-            let result = call(cx, name, MultiValue::from_iter([doc, options]))?;
+            let result = if classic {
+                let runner: Function = cx.lua.named_registry_value(WRITE_CLASSIC)?;
+                let (ok, value): (bool, Value) = runner.call((doc, options))?;
+                if !ok {
+                    let message = match &value {
+                        Value::String(text) => text.text().into_string(),
+                        other => cx.text(other).unwrap_or_default().into_string(),
+                    };
+                    return Err(PeekError::throw(message));
+                }
+                value
+            } else {
+                call(cx, name, MultiValue::from_iter([doc, options]))?
+            };
             match &result {
                 Value::String(text) => Ok(text.as_bytes().to_vec()),
                 Value::Integer(_) | Value::Number(_) => {

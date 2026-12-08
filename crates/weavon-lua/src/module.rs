@@ -153,6 +153,10 @@ pub(crate) fn install(lua: &Lua, max_depth: usize) -> mlua::Result<()> {
     }
     lua.set_named_registry_value(METAMETHODS, push::get_table(&native, "metamethods")?)?;
     lua.set_named_registry_value(CALL_TRACED, push::get_function(&native, "call_traced")?)?;
+    lua.set_named_registry_value(
+        crate::script::WRITE_CLASSIC,
+        push::get_function(&native, "write_classic_pcall")?,
+    )?;
     let globals = lua.globals();
     push::set_value(
         &globals,
