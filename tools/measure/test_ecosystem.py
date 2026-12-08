@@ -582,10 +582,11 @@ class NeovimTest(unittest.TestCase):
 
 
 PROSE_FILES = (GUIDE, VSCODE / "README.md", NVIM / "README.md")
+_FACT_MARKER_RE = re.compile(r"<!--\s*(?:fact:[A-Za-z0-9_.-]+|/fact)\s*-->")
 
 
 def prose_lines(path: Path):
-    """Yields the prose lines of a Markdown file, without code, URLs and table labels."""
+    """Yields the prose lines of a Markdown file, without code, fact markers, URLs and table labels."""
     fenced = False
     for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
         if line.lstrip().startswith("```"):
@@ -594,6 +595,7 @@ def prose_lines(path: Path):
         if fenced or re.fullmatch(r"\|[\s|:-]+\|", line):
             continue
         text = re.sub(r"`[^`]*`", "", line)
+        text = _FACT_MARKER_RE.sub("", text)
         text = re.sub(r"\]\([^)]*\)", "]", text)
         yield number, text
 
@@ -607,6 +609,22 @@ class WritingTest(unittest.TestCase):
                 with self.subTest(file=path.name, line=number):
                     self.assertNotRegex(text, r"[:;–—]|\s--?\s")
                     self.assertNotRegex(text, r"\b[A-Za-z]+/[A-Za-z]+\b")
+
+    def test_colon_between_fact_markers_still_fails(self):
+        open_a = "<!-- " + "fact:alpha -->"
+        open_b = "<!-- " + "fact:beta -->"
+        close = "<!-- " + "/fact -->"
+        with tempfile.TemporaryDirectory() as tmp:
+            sample = Path(tmp) / "sample.md"
+            sample.write_text(
+                f"Matches {open_a}first{close}: {open_b}second{close}.\n",
+                encoding="utf-8",
+            )
+            lines = list(prose_lines(sample))
+            self.assertEqual(len(lines), 1)
+            _, text = lines[0]
+            self.assertEqual(text, "Matches first: second.")
+            self.assertRegex(text, r"[:;–—]|\s--?\s")
 
 
 if __name__ == "__main__":
