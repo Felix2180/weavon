@@ -643,9 +643,11 @@ class TestSingleSourceFacts(unittest.TestCase):
             adr_path.write_text(orig_adr, encoding="utf-8")
 
     def test_item7_live_site_verifier_and_pages_deploy_step(self) -> None:
-        """Item 7: pages.yml verifies llms.txt, index.html, and data/latest.json after deploy; verifier passes on match and fails on diff."""
+        """Point 6: verify_live_site.py hashes every file in site/ with bounded parallelism and reports each differing path."""
+        import contextlib
         import functools
         import http.server
+        import io
         import threading
 
         import verify_live_site  # noqa: E402
@@ -655,14 +657,25 @@ class TestSingleSourceFacts(unittest.TestCase):
         self.assertIn("https://weavon.org", pages)
         self.assertLess(pages.index("actions/deploy-pages"), pages.index("verify_live_site.py"))
 
+        # Must discover all tracked files in the real site/ directory (not only 3 hardcoded paths).
+        real_site_files = verify_live_site.list_site_files(ROOT / "site")
+        self.assertGreater(len(real_site_files), 50)
+        self.assertIn("benchmarks.html", real_site_files)
+        self.assertIn("install.html", real_site_files)
+        self.assertIn("assets/og-card.svg", real_site_files)
+
         with tempfile.TemporaryDirectory(prefix="weavon-live-test-") as td:
             served = Path(td) / "served"
             built = Path(td) / "built"
-            for rel, body in (
+            sample_files = (
                 ("llms.txt", "Weavon 0.3.0 8.98 MB\n"),
                 ("index.html", "<!doctype html><title>Weavon</title>\n"),
                 ("data/latest.json", '{"weavonVersion":"0.3.0"}\n'),
-            ):
+                ("benchmarks.html", "<!doctype html><p>23.07 ms</p>\n"),
+                ("install.html", "<!doctype html><p>8.98 MB</p>\n"),
+                ("assets/og-card.svg", "<svg><text>8.98 MB</text></svg>\n"),
+            )
+            for rel, body in sample_files:
                 for base in (served, built):
                     p = base / rel
                     p.parent.mkdir(parents=True, exist_ok=True)
@@ -679,9 +692,26 @@ class TestSingleSourceFacts(unittest.TestCase):
             thread.start()
             try:
                 base_url = f"http://127.0.0.1:{port}"
-                self.assertEqual(verify_live_site.main(["--base-url", base_url, "--site-dir", str(built), "--attempts", "1", "--delay", "0"]), 0)
-                (served / "llms.txt").write_text("Weavon 0.3.0 stale 9.32 MB\n", encoding="utf-8")
-                self.assertEqual(verify_live_site.main(["--base-url", base_url, "--site-dir", str(built), "--attempts", "1", "--delay", "0"]), 1)
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = verify_live_site.main(
+                        ["--base-url", base_url, "--site-dir", str(built), "--concurrency", "4", "--attempts", "1", "--delay", "0"]
+                    )
+                self.assertEqual(rc, 0)
+                self.assertIn("6 files match", buf.getvalue())
+
+                # Stale page that is NOT one of the original 3 files (benchmarks.html + assets/og-card.svg).
+                (served / "benchmarks.html").write_text("<!doctype html><p>stale 24.90 ms</p>\n", encoding="utf-8")
+                (served / "assets/og-card.svg").write_text("<svg><text>stale 9.00 MB</text></svg>\n", encoding="utf-8")
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    rc = verify_live_site.main(
+                        ["--base-url", base_url, "--site-dir", str(built), "--concurrency", "4", "--attempts", "1", "--delay", "0"]
+                    )
+                self.assertEqual(rc, 1)
+                self.assertIn("benchmarks.html", err.getvalue())
+                self.assertIn("assets/og-card.svg", err.getvalue())
+                self.assertNotIn("llms.txt", err.getvalue())
             finally:
                 server.shutdown()
                 server.server_close()
