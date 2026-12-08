@@ -8,7 +8,7 @@
     },
     {
       "path": ".claude/skills/verify/features/embedded-pdf-and-docx.md",
-      "text": "- **Verify DOCX tracked changes.** Inspect `word/document.xml` inside `redline.docx` for both `<w:ins` and `<w:del` containing the old (`99.93%`) and new (`99.99%`) values.",
+      "text": "- **Verify DOCX tracked changes.** Inspect `word/document.xml` inside `redline.docx` for both `<w:ins` and `<w:del` containing the old (`98.50%`) and new (`99.99%`) values.",
       "class": "not-a-fact",
       "reason": "verification skill script constant or timeout"
     },
@@ -20,7 +20,7 @@
     },
     {
       "path": ".claude/skills/verify/scripts/suites_cli.py",
-      "text": "and \"99.93%\" in doc_xml",
+      "text": "and \"98.50%\" in doc_xml",
       "class": "not-a-fact",
       "reason": "verification skill script constant or timeout"
     },
@@ -32,69 +32,45 @@
     },
     {
       "path": ".claude/skills/verify/scripts/suites_cli.py",
-      "text": "f\"exit={rcm.returncode}, has_substitution={'{~~99.93%~>99.99%~~}' in rcm.stdout}\",",
+      "text": "f\"exit={rcm.returncode}, has_substitution={'{~~98.50%~>99.99%~~}' in rcm.stdout}\",",
       "class": "not-a-fact",
       "reason": "verification skill script constant or timeout"
     },
     {
       "path": ".claude/skills/verify/scripts/suites_cli.py",
-      "text": "ok = rcm.returncode == 0 and \"{~~99.93%~>99.99%~~}\" in rcm.stdout",
+      "text": "ok = rcm.returncode == 0 and \"{~~98.50%~>99.99%~~}\" in rcm.stdout",
       "class": "not-a-fact",
       "reason": "verification skill script constant or timeout"
     },
     {
       "path": ".claude/skills/verify/scripts/suites_cli.py",
-      "text": "ok = rext.returncode == 0 and \"Verification Sample\" in rext.stdout and \"99.93%\" in rext.stdout",
+      "text": "ok = rext.returncode == 0 and \"Verification Sample\" in rext.stdout and \"98.50%\" in rext.stdout",
       "class": "not-a-fact",
       "reason": "verification skill script constant or timeout"
     },
     {
       "path": ".claude/skills/verify/scripts/suites_cli.py",
-      "text": "ok = rt.returncode == 0 and \"Overview\" in rt.stdout and \"99.93%\" in rt.stdout and \"alice@example.com\" in rt.stdout",
+      "text": "ok = rt.returncode == 0 and \"Overview\" in rt.stdout and \"98.50%\" in rt.stdout and \"alice@example.com\" in rt.stdout",
       "class": "not-a-fact",
       "reason": "verification skill script constant or timeout"
     },
     {
       "path": ".claude/skills/verify/scripts/verify_lib.py",
-      "text": "SAMPLE_MD_V2 = SAMPLE_MD.replace(\"99.93%\", \"99.99%\")",
+      "text": "SAMPLE_MD_V2 = SAMPLE_MD.replace(\"98.50%\", \"99.99%\")",
       "class": "not-a-fact",
       "reason": "verification skill script constant or timeout"
     },
     {
       "path": ".claude/skills/verify/scripts/verify_lib.py",
-      "text": "| Parity | 99.93% |",
+      "text": "| Parity | 98.50% |",
       "class": "not-a-fact",
       "reason": "verification skill script constant or timeout"
-    },
-    {
-      "path": ".github/workflows/docker.yml",
-      "text": "description: The release tag to build, for example v0.3.0",
-      "class": "not-a-fact",
-      "reason": "release tag example in workflow input (checked by structured manifest check)"
     },
     {
       "path": ".github/workflows/docker.yml",
       "text": "echo \"::error::the release $TAG has no Linux archives after 90 minutes.\"",
       "class": "not-a-fact",
       "reason": "workflow or verification timeout constant (90 minutes)"
-    },
-    {
-      "path": ".github/workflows/docker.yml",
-      "text": "echo \"::error::the tag must look like v0.3.0, not '$tag'.\"",
-      "class": "not-a-fact",
-      "reason": "release tag example in workflow input (checked by structured manifest check)"
-    },
-    {
-      "path": ".github/workflows/publish.yml",
-      "text": "# Prerelease tag pushes (for example v0.3.0-rc.1) never publish to stable",
-      "class": "not-a-fact",
-      "reason": "workflow build/CI configuration constant or timeout"
-    },
-    {
-      "path": ".github/workflows/publish.yml",
-      "text": "description: Release tag to publish (required when dry-run is false, for example v0.3.0)",
-      "class": "not-a-fact",
-      "reason": "workflow build/CI configuration constant or timeout"
     },
     {
       "path": ".github/workflows/release.yml",
@@ -181,18 +157,6 @@
       "reason": "source code, header, or tool constant, limit, or example"
     },
     {
-      "path": "Dockerfile",
-      "text": "#   docker buildx build --platform linux/amd64,linux/arm64 --build-arg WEAVON_VERSION=v0.3.0 .",
-      "class": "not-a-fact",
-      "reason": "installer, container, or package manifest value (checked by structured manifest check)"
-    },
-    {
-      "path": "Dockerfile",
-      "text": "ARG WEAVON_VERSION=v0.3.0",
-      "class": "not-a-fact",
-      "reason": "installer, container, or package manifest value (checked by structured manifest check)"
-    },
-    {
       "path": "LICENSE-APACHE",
       "text": "otherwise, or (ii) ownership of fifty percent (50%) or more of the",
       "class": "not-a-fact",
@@ -227,12 +191,6 @@
       "text": "- **6 units crash Pandoc on extreme JSON numbers.** On three negative-exponent",
       "class": "not-a-fact",
       "reason": "deliberate conformance difference category breakdown"
-    },
-    {
-      "path": "README.md",
-      "text": "- uses: weavon/weavon@v0.3.0",
-      "class": "not-a-fact",
-      "reason": "README GitHub Action YAML example (checked by structured manifest check)"
     },
     {
       "path": "README.md",
@@ -317,24 +275,6 @@
       "text": "| dzslides template (JavaScript and CSS of Paul Rouget) | Pandoc 3.13 `data/dzslides/template.html`; https://github.com/paulrouget/dzslides | WTFPL | `crates/weavon-data/data/dzslides` | [`third_party/licences/dzslides.txt`](third_party/licences/dzslides.txt) |",
       "class": "record",
       "reason": "third-party licence attribution or upstream provenance record"
-    },
-    {
-      "path": "action.yml",
-      "text": "default: v0.3.0",
-      "class": "not-a-fact",
-      "reason": "installer, container, or package manifest value (checked by structured manifest check)"
-    },
-    {
-      "path": "action.yml",
-      "text": "description: The release to install, for example v0.3.0, or latest for the newest release",
-      "class": "not-a-fact",
-      "reason": "installer, container, or package manifest value (checked by structured manifest check)"
-    },
-    {
-      "path": "action.yml",
-      "text": "echo \"::error title=weavon::version must be latest or a tag such as v0.3.0, not '$WEAVON_INPUT_VERSION'.\"",
-      "class": "not-a-fact",
-      "reason": "installer, container, or package manifest value (checked by structured manifest check)"
     },
     {
       "path": "bindings/node/README.md",
@@ -1277,12 +1217,6 @@
       "branch": "fix/pandoc-3.14-proof"
     },
     {
-      "path": "crates/weavon-cli/Cargo.toml",
-      "text": "description = \"Fast single-binary Rust replacement for Pandoc 3.14 with embedded PDF, Lua 5.4, and 194 highlight languages\"",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
       "path": "crates/weavon-cli/build.rs",
       "text": "// Release/dist binaries strip symbols; omit the 59 KB LC_FUNCTION_STARTS",
       "class": "not-a-fact",
@@ -1670,8 +1604,8 @@
     {
       "path": "crates/weavon-cli/tests/audit_compat.rs",
       "text": "//! Regression tests for the writer defects of the v0.3.0 audit, in Pandoc",
-      "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+      "class": "history",
+      "reason": "historical v0.3.0 release audit milestone header"
     },
     {
       "path": "crates/weavon-cli/tests/cli_ergonomics_regressions.rs",
@@ -1819,8 +1753,8 @@
     {
       "path": "crates/weavon-cli/tests/pdf_assembly_and_redact.rs",
       "text": "//! End-to-end integration tests for v0.3.0 Feature 7:",
-      "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+      "class": "history",
+      "reason": "historical v0.3.0 Feature 7 milestone header"
     },
     {
       "path": "crates/weavon-cli/tests/pdf_diagnostics_and_fonts.rs",
@@ -1864,8 +1798,8 @@
     {
       "path": "crates/weavon-cli/tests/v03_brutal_pdf_stress.rs",
       "text": "//! End-to-end brutal stress tests for v0.3.0 embedded PDF, multilingual CJK/RTL/Math",
-      "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+      "class": "history",
+      "reason": "historical v0.3.0 stress-test milestone header"
     },
     {
       "path": "crates/weavon-cli/tests/wasm_filter.rs",
@@ -2110,7 +2044,7 @@
     },
     {
       "path": "crates/weavon-core/src/extensions.rs",
-      "text": "/// them, so it stays equal to the 90 extensions of Pandoc 3.13.",
+      "text": "/// them, so it stays equal to the <!-- fact:extensions -->90<!-- /fact --> extensions of Pandoc 3.13.",
       "class": "pending",
       "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
       "branch": "fix/pandoc-3.14-proof"
@@ -6020,8 +5954,8 @@
     {
       "path": "crates/weavon/tests/v03_brutal_stress.rs",
       "text": "//! Brutal stress, resource-limit, hostile-archive, and v0.3.0 regression tests",
-      "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+      "class": "history",
+      "reason": "historical v0.3.0 regression-test milestone header"
     },
     {
       "path": "docs/ADR.md",
@@ -6641,8 +6575,8 @@
     {
       "path": "docs/DATA_FILES_LICENCES.md",
       "text": "definitions from the KDE versions. The oracle lists 194 languages. The",
-      "class": "not-a-fact",
-      "reason": "third-party licence attribution or upstream provenance record"
+      "class": "record",
+      "reason": "recorded Pandoc 3.13 data-file licence audit finding (194 languages)"
     },
     {
       "path": "docs/DATA_FILES_LICENCES.md",
@@ -6689,8 +6623,8 @@
     {
       "path": "docs/DATA_FILES_LICENCES.md",
       "text": "| Syntax definitions (KDE XML), 194 languages in `pandoc --list-highlight-languages` | `skylighting-core` 0.15 (`pandoc.cabal` line 577), directory `xml/` | Code: BSD-3-Clause. Each XML file: its own `license=` attribute | `skylighting-core/LICENSE`, `skylighting-core.cabal` (`license: BSD3`), the `license=` attribute in each XML file | **63 of 195 files: yes. 98: copyleft. 34: no licence grant** (tables below) | The full licence text and the copyright notices of each file (section \"Licence texts for the 63 syntax definitions\") |",
-      "class": "not-a-fact",
-      "reason": "third-party licence attribution or upstream provenance record"
+      "class": "record",
+      "reason": "recorded Pandoc 3.13 data-file licence audit row (194 languages)"
     },
     {
       "path": "docs/DATA_FILES_LICENCES.md",
@@ -6778,37 +6712,7 @@
     },
     {
       "path": "docs/INTEGRATIONS.md",
-      "text": "- uses: weavon/weavon@v0.3.0",
-      "class": "not-a-fact",
-      "reason": "documentation example, parser/resource limit, or specification note"
-    },
-    {
-      "path": "docs/INTEGRATIONS.md",
       "text": "For interactive scrolling or multi-file browsing where even a few milliseconds of subprocess startup matter, link the `weavon` Rust crate directly (enabling only the format feature flags you need, such as `format-markdown` and `format-office`) or call the `weavon-c` C ABI in process. Every `weavon-c` call runs sandboxed in memory with a 64 MiB buffer limit and spawns no child processes.",
-      "class": "not-a-fact",
-      "reason": "documentation example, parser/resource limit, or specification note"
-    },
-    {
-      "path": "docs/INTEGRATIONS.md",
-      "text": "With `as-pandoc: true`, the step also puts a `pandoc` command on the PATH that runs Weavon. Your existing Pandoc, Quarto and Make steps then use Weavon with no other change. The `version` input picks a release, for example `v0.3.0` or `latest`. The step sets two outputs, `version` with the installed version and `path` with the full path of the program.",
-      "class": "not-a-fact",
-      "reason": "documentation example, parser/resource limit, or specification note"
-    },
-    {
-      "path": "docs/INTEGRATIONS.md",
-      "text": "gh release download v0.3.0 --pattern SHA256SUMS.txt",
-      "class": "not-a-fact",
-      "reason": "documentation example, parser/resource limit, or specification note"
-    },
-    {
-      "path": "docs/INTEGRATIONS.md",
-      "text": "python3 packaging/update_manifests.py v0.3.0 SHA256SUMS.txt",
-      "class": "not-a-fact",
-      "reason": "documentation example, parser/resource limit, or specification note"
-    },
-    {
-      "path": "docs/INTEGRATIONS.md",
-      "text": "rev: v0.3.0",
       "class": "not-a-fact",
       "reason": "documentation example, parser/resource limit, or specification note"
     },
@@ -6941,12 +6845,6 @@
     {
       "path": "docs/ISSUES.md",
       "text": "| I-CORPUS-02 | Corpus (oracle) | Pandoc needs about 100 s of wall time (5 s of CPU time) to read `jupyter-running-code` (`jupyter/notebook`, `Running Code.ipynb`). The other notebooks need less than 1 s. | Kept as found. Its manifest entry sets `timeout = 300`. The default time limit stays 60 s. |",
-      "class": "not-a-fact",
-      "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
-    },
-    {
-      "path": "docs/ISSUES.md",
-      "text": "| I-DATA-03 | Data files | Weavon supplies independently written labels for 107 language tags. The Pandoc translation files are GPL-licensed and Weavon does not distribute them. | Open for the differences in I-TERM-02. See [data file licences](DATA_FILES_LICENCES.md). |",
       "class": "not-a-fact",
       "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
     },
@@ -7085,12 +6983,6 @@
     {
       "path": "docs/ISSUES.md",
       "text": "| I-SERVER-04 | The server reads each request with the nesting limit 64 of `Limits::restricted()`. The CLI uses 16,384 levels, and Pandoc has no limit. Two conformance cases differ in the server matrix, over HTTP and CGI, for the `json` and `text` responses (8 units). The cases are `e2e/csljson/rules/note-deep` (100 levels of `note: `, error `the CSL JSON input is nested too deeply`) and `e2e/html-writer/trees/tree-9000-nested-block-quotes` (9,000 levels, error `JSON parse error: the document is nested too deeply`). | Deliberate. The server reads input from the network. See D-002 and I-SERVER-01. |",
-      "class": "not-a-fact",
-      "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
-    },
-    {
-      "path": "docs/ISSUES.md",
-      "text": "| I-TERM-02 | Localized document labels | Weavon includes labels for 107 language tags. Some values differ from Pandoc. The built-in `nko` table uses English labels. Put a translation file in `DATADIR/translations/` to override a built-in table. | Open. A prior audit of the 46-tag tables found 540 matching values out of 855 comparisons. Measure agreement again against the current tables. |",
       "class": "not-a-fact",
       "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
     },
@@ -7718,128 +7610,8 @@
       "reason": "backward-compatible --compat=pandoc-3.13 CLI/API alias string or test"
     },
     {
-      "path": "install.ps1",
-      "text": "throw \"weavon: could not find the latest release. Use -Version TAG, for example -Version v0.3.0.\"",
-      "class": "not-a-fact",
-      "reason": "installer, container, or package manifest value (checked by structured manifest check)"
-    },
-    {
-      "path": "install.ps1",
-      "text": "throw \"weavon: invalid version '$Version'. Use a release tag such as v0.3.0.\"",
-      "class": "not-a-fact",
-      "reason": "installer, container, or package manifest value (checked by structured manifest check)"
-    },
-    {
-      "path": "install.sh",
-      "text": "#   curl -fsSL https://weavon.org/install.sh | sh -s -- --version v0.3.0 --dir ~/.local/bin",
-      "class": "not-a-fact",
-      "reason": "installer, container, or package manifest value (checked by structured manifest check)"
-    },
-    {
-      "path": "install.sh",
-      "text": "*\"$nl\"*) fail \"invalid version '$1'. Use a release tag such as v0.3.0.\" ;;",
-      "class": "not-a-fact",
-      "reason": "installer, container, or package manifest value (checked by structured manifest check)"
-    },
-    {
-      "path": "install.sh",
-      "text": "*) fail \"could not find the latest release. Use --version TAG, for example --version v0.3.0.\" ;;",
-      "class": "not-a-fact",
-      "reason": "installer, container, or package manifest value (checked by structured manifest check)"
-    },
-    {
-      "path": "install.sh",
-      "text": "--version TAG   Install the release TAG, for example v0.3.0 (default: the latest).",
-      "class": "not-a-fact",
-      "reason": "installer, container, or package manifest value (checked by structured manifest check)"
-    },
-    {
       "path": "install.sh",
       "text": "fail \"could not download $url. Static Linux musl archives are published for releases after v0.2.0; install a newer release with --version TAG, or run 'cargo install weavon-cli'.\"",
-      "class": "not-a-fact",
-      "reason": "installer, container, or package manifest value (checked by structured manifest check)"
-    },
-    {
-      "path": "install.sh",
-      "text": "fail \"invalid version '$1'. Use a release tag such as v0.3.0.\"",
-      "class": "not-a-fact",
-      "reason": "installer, container, or package manifest value (checked by structured manifest check)"
-    },
-    {
-      "path": "packaging/homebrew-core/weavon.rb",
-      "text": "url \"https://github.com/weavon/weavon/archive/refs/tags/v0.3.0.tar.gz\"",
-      "class": "not-a-fact",
-      "reason": "installer, container, or package manifest value (checked by structured manifest check)"
-    },
-    {
-      "path": "packaging/homebrew/weavon.rb",
-      "text": "url \"https://github.com/weavon/weavon/releases/download/v0.3.0/weavon-v0.3.0-aarch64-apple-darwin.tar.gz\"",
-      "class": "not-a-fact",
-      "reason": "installer, container, or package manifest value (checked by structured manifest check)"
-    },
-    {
-      "path": "packaging/homebrew/weavon.rb",
-      "text": "url \"https://github.com/weavon/weavon/releases/download/v0.3.0/weavon-v0.3.0-aarch64-unknown-linux-gnu.tar.gz\"",
-      "class": "not-a-fact",
-      "reason": "installer, container, or package manifest value (checked by structured manifest check)"
-    },
-    {
-      "path": "packaging/homebrew/weavon.rb",
-      "text": "url \"https://github.com/weavon/weavon/releases/download/v0.3.0/weavon-v0.3.0-x86_64-apple-darwin.tar.gz\"",
-      "class": "not-a-fact",
-      "reason": "installer, container, or package manifest value (checked by structured manifest check)"
-    },
-    {
-      "path": "packaging/homebrew/weavon.rb",
-      "text": "url \"https://github.com/weavon/weavon/releases/download/v0.3.0/weavon-v0.3.0-x86_64-unknown-linux-gnu.tar.gz\"",
-      "class": "not-a-fact",
-      "reason": "installer, container, or package manifest value (checked by structured manifest check)"
-    },
-    {
-      "path": "packaging/scoop/weavon.json",
-      "text": "\"extract_dir\": \"weavon-v0.3.0-x86_64-pc-windows-msvc\"",
-      "class": "not-a-fact",
-      "reason": "archive/installer path template containing release version (checked alongside manifest version)"
-    },
-    {
-      "path": "packaging/scoop/weavon.json",
-      "text": "\"url\": \"https://github.com/weavon/weavon/releases/download/v0.3.0/weavon-v0.3.0-x86_64-pc-windows-msvc.zip\",",
-      "class": "not-a-fact",
-      "reason": "installer, container, or package manifest value (checked by structured manifest check)"
-    },
-    {
-      "path": "packaging/update_manifests.py",
-      "text": "parser.add_argument(\"tag\", help=\"the release tag, for example v0.3.0\")",
-      "class": "not-a-fact",
-      "reason": "installer, container, or package manifest value (checked by structured manifest check)"
-    },
-    {
-      "path": "packaging/update_manifests.py",
-      "text": "python3 packaging/update_manifests.py v0.3.0 SHA256SUMS.txt",
-      "class": "not-a-fact",
-      "reason": "installer, container, or package manifest value (checked by structured manifest check)"
-    },
-    {
-      "path": "packaging/update_manifests.py",
-      "text": "raise ManifestError(f\"Use a release tag such as v0.3.0. Received {tag!r}.\")",
-      "class": "not-a-fact",
-      "reason": "installer, container, or package manifest value (checked by structured manifest check)"
-    },
-    {
-      "path": "packaging/winget/Weavon.Weavon.installer.yaml",
-      "text": "- RelativeFilePath: weavon-v0.3.0-x86_64-pc-windows-msvc\\weavon.exe",
-      "class": "not-a-fact",
-      "reason": "archive/installer path template containing release version (checked alongside manifest version)"
-    },
-    {
-      "path": "packaging/winget/Weavon.Weavon.installer.yaml",
-      "text": "InstallerUrl: https://github.com/weavon/weavon/releases/download/v0.3.0/weavon-v0.3.0-x86_64-pc-windows-msvc.zip",
-      "class": "not-a-fact",
-      "reason": "installer, container, or package manifest value (checked by structured manifest check)"
-    },
-    {
-      "path": "packaging/winget/Weavon.Weavon.locale.en-US.yaml",
-      "text": "ReleaseNotesUrl: https://github.com/weavon/weavon/releases/tag/v0.3.0",
       "class": "not-a-fact",
       "reason": "installer, container, or package manifest value (checked by structured manifest check)"
     },
@@ -7854,12 +7626,6 @@
       "text": "This extension brings Weavon into the editor. You can convert the open document to more than 10 formats, export a PDF with no TeX installed, see lint findings as squiggles in the Problems panel, format Markdown, and write a redline of two versions of a document.",
       "class": "not-a-fact",
       "reason": "binding or editor plugin API example, limit, or dependency version"
-    },
-    {
-      "path": "plugins/vscode/README.md",
-      "text": "code --install-extension weavon-0.3.0.vsix",
-      "class": "not-a-fact",
-      "reason": "VS Code VSIX filename example or site SEO test assertion"
     },
     {
       "path": "plugins/weavon.nvim/README.md",
@@ -8215,8 +7981,8 @@
     {
       "path": "tools/math-parity/make_audit_golden.py",
       "text": "cases cover the writer defects of the v0.3.0 audit: spans with an",
-      "class": "not-a-fact",
-      "reason": "repository tool script constant, timeout, limit, or test fixture"
+      "class": "history",
+      "reason": "historical v0.3.0 math audit milestone note"
     },
     {
       "path": "tools/math-parity/make_audit_golden.py",
@@ -8399,24 +8165,6 @@
     },
     {
       "path": "tools/measure/test_ecosystem.py",
-      "text": "*) echo 'weavon 0.3.0' ;;",
-      "class": "not-a-fact",
-      "reason": "site or measurement test assertion or fixture"
-    },
-    {
-      "path": "tools/measure/test_ecosystem.py",
-      "text": "TAG = \"v0.3.0\"",
-      "class": "not-a-fact",
-      "reason": "site or measurement test assertion or fixture"
-    },
-    {
-      "path": "tools/measure/test_ecosystem.py",
-      "text": "self.assertNotIn(\"v0.3.0\", formula)",
-      "class": "not-a-fact",
-      "reason": "site or measurement test assertion or fixture"
-    },
-    {
-      "path": "tools/measure/test_ecosystem.py",
       "text": "tag = \"v0.4.0\"",
       "class": "not-a-fact",
       "reason": "site or measurement test assertion or fixture"
@@ -8459,27 +8207,9 @@
     },
     {
       "path": "tools/measure/test_site_seo.py",
-      "text": "\"- uses: weavon/weavon@v0.3.0\",",
-      "class": "not-a-fact",
-      "reason": "site or measurement test assertion or fixture"
-    },
-    {
-      "path": "tools/measure/test_site_seo.py",
-      "text": "\"code --install-extension weavon-0.3.0.vsix\",",
-      "class": "not-a-fact",
-      "reason": "VS Code VSIX filename example or site SEO test assertion"
-    },
-    {
-      "path": "tools/measure/test_site_seo.py",
       "text": "\"faster-pandoc.html\": (\"ferrodoc 1.0.1 runs in 2.20 ms\", \"Carta 0.0.16\"),",
       "class": "not-a-fact",
       "reason": "site or measurement test assertion or fixture"
-    },
-    {
-      "path": "tools/measure/test_site_seo.py",
-      "text": "\"install.html\": (\"SHA-256\", \"Rust 1.88 or later\"),",
-      "class": "not-a-fact",
-      "reason": "site SEO unit test assertion (Rust 1.88)"
     },
     {
       "path": "tools/measure/test_site_seo.py",
@@ -8490,18 +8220,6 @@
     {
       "path": "tools/measure/test_site_seo.py",
       "text": "for caveat in (\"weavon setup --fonts\", \"46 units differ on purpose\", \"15 other units are deliberate\",",
-      "class": "not-a-fact",
-      "reason": "site or measurement test assertion or fixture"
-    },
-    {
-      "path": "tools/measure/test_site_seo.py",
-      "text": "self.assertEqual(pvw.count('class=\"bench-svg\"'), 1, \"v0.3.0 speedup SVG chart on pandoc-vs-weavon.html\")",
-      "class": "not-a-fact",
-      "reason": "site or measurement test assertion or fixture"
-    },
-    {
-      "path": "tools/measure/test_site_seo.py",
-      "text": "self.assertIn(\"119.0x faster\", og_svg)",
       "class": "not-a-fact",
       "reason": "site or measurement test assertion or fixture"
     },
@@ -8633,12 +8351,6 @@
     },
     {
       "path": "tools/site/build_site.py",
-      "text": "<p class=\"prose small muted\">The published v{release_version} release binaries across all seven targets range from {min(release_mb):.2f} MB to {max(release_mb):.2f} MB, with compressed downloads from {min(archive_mb):.2f} MB to {max(archive_mb):.2f} MB.</p>",
-      "class": "not-a-fact",
-      "reason": "site generator template prose (seven targets)"
-    },
-    {
-      "path": "tools/site/build_site.py",
       "text": "<p class=\"prose\">The published macOS ARM64 v{D.WEAVON_VERSION} release binary is {fmt_int(weavon_size[\"bytes\"])} bytes ({weavon_size[\"bytes\"] / 1e6:.2f} MB, {weavon_size[\"mib\"]:.2f} MiB). It is {fmt_int(v02_delta)} bytes smaller than v0.2.0 and links only <code>/usr/lib/libSystem.B.dylib</code> on macOS.</p>",
       "class": "history",
       "reason": "site generator template or historical benchmark copy"
@@ -8727,12 +8439,6 @@
       "text": "{\"claim\": f\"Weavon {ver} targets Pandoc {pandoc_ver} in compat mode and keeps --compat=pandoc-3.13 as an alias. It adds CSS Paged Media and built-in PDF/A-2u and PDF/UA-1 structural compliance checks in the embedded PDF engine, live Word fields, Notion (-f notion), Confluence (-f confluence), and Google Docs (-f html) import, x_charts, weavon merge, weavon audit, cancellation in the bindings, crates.io packages, and static Linux musl binaries.\", \"source\": \"CHANGELOG.md\"},",
       "class": "not-a-fact",
       "reason": "backward-compatible --compat=pandoc-3.13 CLI/API alias string or test"
-    },
-    {
-      "path": "tools/site/build_site.py",
-      "text": "{table(\"bench-platforms\", f\"Published v{release_version} release binary and archive sizes across all seven supported targets.\", [(\"Platform\", False), (\"Target\", False), (\"Stripped binary\", True), (\"Archive download\", True)], platform_rows)}",
-      "class": "not-a-fact",
-      "reason": "site generator template prose (seven supported targets)"
     },
     {
       "path": "tools/site/build_site.py",
@@ -8958,12 +8664,6 @@
     },
     {
       "path": "tools/site/site_copy.py",
-      "text": "<p class=\"prose small muted\">The table shows the published v{RB} GitHub Release binary and archive sizes across all seven targets.</p>",
-      "class": "not-a-fact",
-      "reason": "site generator template prose (seven targets)"
-    },
-    {
-      "path": "tools/site/site_copy.py",
       "text": "<p class=\"prose small muted\">Weavon defaults to MathML for HTML math to match Pandoc 3.11 and later. Pass <code>--math-method=plain</code> to Weavon for legacy <code>&lt;span&gt;</code> math when comparing against Pandoc 3.10 or earlier.</p>",
       "class": "not-a-fact",
       "reason": "site generator template or historical benchmark copy"
@@ -9079,8 +8779,8 @@
     {
       "path": "tools/site/site_data.py",
       "text": "# Result-file-backed v0.3.0 measurements (loaded from `benchmarks/results/` and `spec/`).",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
+      "class": "record",
+      "reason": "recorded v0.3.0 benchmark result-file comment"
     },
     {
       "path": "tools/site/site_data.py",
@@ -9091,8 +8791,8 @@
     {
       "path": "tools/site/site_data.py",
       "text": "- the quiet Apple M1 run for v0.3.0 on 2026-12-07 (`WALL_ROWS`, `COLD_START`,",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
+      "class": "record",
+      "reason": "recorded 2026-12-07 Apple M1 benchmark run provenance"
     },
     {
       "path": "tools/site/site_data.py",
@@ -9151,8 +8851,8 @@
     {
       "path": "tools/site/site_home.py",
       "text": "\"\"\"The v0.3.0 release spread: one sentence, a ledger of deltas, the speed jump, and the change index.\"\"\"",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
+      "class": "history",
+      "reason": "historical v0.3.0 release-spread module docstring"
     },
     {
       "path": "tools/site/site_home.py",
@@ -9231,24 +8931,6 @@
       "text": "_DOCX_W, _DOCX_P, _DOCX_WR, _DOCX_PR = _WALL_BY_NAME[\"DOCX (106 KB) to JSON\"]",
       "class": "not-a-fact",
       "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/test_verify_versions.py",
-      "text": "_, errors = verify_versions.check_manifests_and_pins(root, expected=\"0.3.0\", tag=\"v0.3.0\")",
-      "class": "not-a-fact",
-      "reason": "repository tool script constant, timeout, limit, or test fixture"
-    },
-    {
-      "path": "tools/test_verify_versions.py",
-      "text": "version, errors = verify_versions.check_manifests_and_pins(root, expected=\"0.3.0\", tag=\"v0.3.0\")",
-      "class": "not-a-fact",
-      "reason": "repository tool script constant, timeout, limit, or test fixture"
-    },
-    {
-      "path": "tools/verify_versions.py",
-      "text": "raise ValueError(f\"Release tag '{tag}' must match vX.Y.Z (for example v0.3.0).\")",
-      "class": "not-a-fact",
-      "reason": "repository tool script constant, timeout, limit, or test fixture"
     }
   ],
   "classes": [

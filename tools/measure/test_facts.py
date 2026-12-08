@@ -765,7 +765,7 @@ class TestSingleSourceFacts(unittest.TestCase):
             ("format_counts", bump_format_counts, _re.compile(r"\b(?:56|fifty[- ]six)\s+(?:native\s+)?(?:input\s+)?formats?\b|\b(?:83|eighty[- ]three)\s+(?:native\s+)?(?:output\s+)?formats?\b|\b(?:52|fifty[- ]two)\s+(?:compat\s+)?(?:input\s+)?formats?\b|\b(?:79|seventy[- ]nine)\s+(?:compat\s+)?(?:output\s+)?formats?\b|\b(?:90|ninety)\s+extensions?\b|\b146\s+(?:CLI\s+)?options?\b", _re.I)),
             ("highlight_languages", bump_highlight_languages, _re.compile(r"\b(?:194|one\s+hundred\s+(?:and\s+)?ninety[- ]four)\s+(?:highlight\s+)?languages?\b", _re.I)),
             ("lua_names", bump_lua_names, _re.compile(r"\b468\s+(?:of|/)\s+468\b")),
-            ("translated_tags", bump_translated_tags, _re.compile(r"\b102\s+(?:translated\s+)?language\s+tags?\b", _re.I)),
+            ("translated_tags", bump_translated_tags, _re.compile(rf"\b{repo0['translatedLanguageTags']}\s+(?:translated\s+)?language\s+tags?\b", _re.I)),
             ("conformance_units", bump_conformance_units, _re.compile(r"\b66[ ,._]?073\b|\b66[ ,._]?119\b|\b99\.93%")),
             ("corpus", bump_corpus, _re.compile(r"\b127\s+of\s+128\b")),
             ("pandoc_testsuite", bump_pandoc_testsuite, _re.compile(r"\b2[ ,._]?462\b")),

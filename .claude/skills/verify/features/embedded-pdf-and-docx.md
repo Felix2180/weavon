@@ -28,7 +28,7 @@ Preconditions:
 - **Verify embedded PDF bytes and compliance.** Confirm `basic.pdf` starts with `%PDF-1.7` and ends with `%%EOF`. Confirm `--pdf-check=pdfa-2u` and `--pdf-check=pdfua-1` print `PASS` and exit 0.
 - **Verify compat PDF boundary.** Running `PATH=/usr/bin:/bin weavon --compat=pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact --> sample.md -o compat.pdf` exits with code 47, names `pdflatex` on stderr, and creates no output file.
 - **Run DOCX suite.** Execute `.claude/skills/verify/scripts/verify-weavon drive docx`. All 4 checks report `PASS`, and `<evidence-dir>/docx/roundtrip.md`, `redline-document.xml`, and `diff.criticmarkup.md` are saved.
-- **Verify DOCX tracked changes.** Inspect `word/document.xml` inside `redline.docx` for both `<w:ins` and `<w:del` containing the old (`99.93%`) and new (`99.99%`) values.
+- **Verify DOCX tracked changes.** Inspect `word/document.xml` inside `redline.docx` for both `<w:ins` and `<w:del` containing the old (`98.50%`) and new (`99.99%`) values.
 
 ## Gotchas
 

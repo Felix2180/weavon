@@ -20,7 +20,7 @@ fn span_text(text: &'static str, (start, end): (u16, u16)) -> &'static str {
 /// The Weavon native-only extensions of ADR 34, in name order.
 ///
 /// Only [`CompatMode::Native`] accepts them. [`crate::ALL_EXTENSIONS`] does not list
-/// them, so it stays equal to the 90 extensions of Pandoc 3.13.
+/// them, so it stays equal to the <!-- fact:extensions -->90<!-- /fact --> extensions of Pandoc 3.13.
 pub const NATIVE_EXTENSIONS: &[Extension] = &[
     Extension::XAlerts,
     Extension::XBlockRefs,

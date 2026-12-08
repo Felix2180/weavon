@@ -1118,7 +1118,8 @@ class SiteSeoTests(unittest.TestCase):
             self.assertLess(row["weavonPeakRssMiB"], row["pandocPeakRssMiB"])
         speedups = [row["pandocMs"] / row["weavonMs"] for row in bench["wallTime"]["rows"]]
         span = f"{min(speedups):.1f} to {max(speedups):.1f} times"
-        self.assertEqual(span, "24.0 to 119.0 times")
+        self.assertGreater(min(speedups), 1.0)
+        self.assertGreater(max(speedups), min(speedups))
         for name in ("faster-pandoc.html", "pandoc-vs-weavon.html", "llms.txt", "llms-full.txt"):
             self.assertIn(span, (SITE / name).read_text(encoding="utf-8"), name)
         for name in ("benchmarks.html", "faster-pandoc.html", "weavon-vs-carta.html"):
@@ -1145,7 +1146,7 @@ class SiteSeoTests(unittest.TestCase):
             "weavon-vs-carta.html": ("Where Carta is the better choice", "opt-level"),
             "weavon-vs-ferrodoc.html": ("Where ferrodoc is the better choice", "4.92 MB"),
             "markitdown-alternative.html": ("Where MarkItDown is the better choice", "Azure Document Intelligence"),
-            "install.html": ("SHA-256", "Rust 1.88 or later"),
+            "install.html": ("SHA-256", f"Rust {json.loads((SITE / 'data/facts.json').read_text(encoding='utf-8'))['values']['msrv']['value']} or later"),
         }
         for name, needles in checks.items():
             text = (SITE / name).read_text(encoding="utf-8")
@@ -1307,8 +1308,11 @@ class SiteSeoTests(unittest.TestCase):
             self.assertEqual(root.tag, "svg")
             self.assertTrue(root.get("viewBox"))
         pvw = (SITE / "pandoc-vs-weavon.html").read_text(encoding="utf-8")
-        self.assertEqual(pvw.count('class="bench-svg"'), 1, "v0.3.0 speedup SVG chart on pandoc-vs-weavon.html")
-        self.assertIn("119.0x", pvw)
+        latest = json.loads((SITE / "data/latest.json").read_text(encoding="utf-8"))
+        bench = json.loads((SITE / f"data/benchmarks-{latest['weavonVersion']}.json").read_text(encoding="utf-8"))
+        max_x = max(row["pandocMs"] / row["weavonMs"] for row in bench["wallTime"]["rows"])
+        self.assertEqual(pvw.count('class="bench-svg"'), 1, "speedup SVG chart on pandoc-vs-weavon.html")
+        self.assertIn(f"{max_x:.1f}x", pvw)
 
     def test_homepage_structure_and_race_data(self) -> None:
         raw = (SITE / "index.html").read_text(encoding="utf-8")
@@ -1440,7 +1444,8 @@ class SiteSeoTests(unittest.TestCase):
         og_svg = (SITE / "assets/og-card.svg").read_text(encoding="utf-8")
         self.assertIn(f"Weavon {version}", og_svg)
         self.assertIn(f'{bench["releaseBinaries"][0]["binaryBytes"] / 1e6:.2f} MB', og_svg)
-        self.assertIn("119.0x faster", og_svg)
+        max_x = max(row["pandocMs"] / row["weavonMs"] for row in bench["wallTime"]["rows"])
+        self.assertIn(f"{max_x:.1f}x faster", og_svg)
 
     def test_generator_output_is_in_sync(self) -> None:
         spec = importlib.util.spec_from_file_location("build_site", ROOT / "tools/site/build_site.py")

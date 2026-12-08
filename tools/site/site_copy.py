@@ -1091,9 +1091,9 @@ INSTALL = {
 <section id="releases" aria-labelledby="releases-title">
 <h2 id="releases-title">Prebuilt binaries</h2>
 <p class="prose">Every installer checks the SHA-256 checksum before placing the binary. The benchmarked local macOS ARM64 build of v{V} is {WEAVON_MB}.</p>
-<p class="prose small muted">The table shows the published v{RB} GitHub Release binary and archive sizes across all seven targets.</p>
+<p class="prose small muted">The table shows the published v{RB} GitHub Release binary and archive sizes across all {D.RELEASE_TARGETS} targets.</p>
 <p class="prose small muted">Linux GNU archives require <code>GLIBC_2.35</code> (Ubuntu 22.04 or Debian 12 and newer). Static <code>musl</code> archives for <code>x86_64</code> and <code>aarch64</code> cover Alpine and older Linux, and Linux PyPI wheels target <code>manylinux_2_28</code> (<code>GLIBC 2.28</code>).</p>
-<div class="table-scroll"><table id="release-sizes"><caption class="sr-only">Stripped binary and compressed archive sizes for all seven Weavon v{RB} release targets.</caption>
+<div class="table-scroll"><table id="release-sizes"><caption class="sr-only">Stripped binary and compressed archive sizes for all {D.RELEASE_TARGETS} Weavon v{RB} release targets.</caption>
 <thead><tr><th scope="col">Platform</th><th scope="col">Target</th><th scope="col" class="num">Stripped binary</th><th scope="col" class="num">Archive download</th></tr></thead>
 <tbody>{_RELEASE_ROWS}</tbody></table></div>
 </section>

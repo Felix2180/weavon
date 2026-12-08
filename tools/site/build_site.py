@@ -2039,11 +2039,11 @@ def benchmarks_body(data: dict) -> str:
 <div class="svg-charts is-wide">
 <!--svg-coverage-->
 </div>
-<p class="prose small muted">The published v{release_version} release binaries across all seven targets range from {min(release_mb):.2f} MB to {max(release_mb):.2f} MB, with compressed downloads from {min(archive_mb):.2f} MB to {max(archive_mb):.2f} MB.</p>
+<p class="prose small muted">The published v{release_version} release binaries across all {D.RELEASE_TARGETS} targets range from {min(release_mb):.2f} MB to {max(release_mb):.2f} MB, with compressed downloads from {min(archive_mb):.2f} MB to {max(archive_mb):.2f} MB.</p>
 <details class="fold"><summary>Exact sizes</summary>
 {table("bench-size", "Size of the stripped ARM64 program.", [("Build", False), ("Bytes", True), ("MiB", True)], size_rows)}
 <p class="prose">The published macOS ARM64 v{D.WEAVON_VERSION} release binary is {fmt_int(weavon_size["bytes"])} bytes ({weavon_size["bytes"] / 1e6:.2f} MB, {weavon_size["mib"]:.2f} MiB). It is {fmt_int(v02_delta)} bytes smaller than v0.2.0 and links only <code>/usr/lib/libSystem.B.dylib</code> on macOS.</p>
-{table("bench-platforms", f"Published v{release_version} release binary and archive sizes across all seven supported targets.", [("Platform", False), ("Target", False), ("Stripped binary", True), ("Archive download", True)], platform_rows)}
+{table("bench-platforms", f"Published v{release_version} release binary and archive sizes across all {D.RELEASE_TARGETS} supported targets.", [("Platform", False), ("Target", False), ("Stripped binary", True), ("Archive download", True)], platform_rows)}
 {table("bench-wasm", f"Weavon {D.WEAVON_VERSION} WebAssembly bundles (core Markdown and HTML, plus PDF).", [("Bundle", False), ("Raw bytes", True), ("gzip -9 bytes", True)], wasm_rows)}
 <p class="prose">With the pdf feature, the v{D.WEAVON_VERSION} WebAssembly bundle is {wasm_pdf["gzipBytes"] / 2**20:.2f} MiB gzipped. In {escape(D.WASM_SPEED["runtime"])}, the shipped {escape(D.WASM_SPEED["release"])} npm package converted 100 KB Markdown to HTML in {D.WASM_SPEED["markdownToHtmlMinMs"]:.2f} ms ({D.WASM_SPEED["commonmarkToHtmlMinMs"]:.2f} ms for CommonMark).</p>
 </details>

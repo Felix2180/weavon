@@ -1369,12 +1369,112 @@ _STRUCTURED_PANDOC_FILES: tuple[str, ...] = (
 )
 _STRUCTURED_PANDOC_RE = re.compile(r"(?<![A-Za-z0-9_.-])(?i:pandoc)([\s-]+)v?(\d+\.\d+(?:\.\d+)?)\b")
 
+# Files whose Weavon release version strings cannot use Markdown `<!-- fact:... -->`
+# spans (manifests, installers, workflows, packaging templates, fenced code blocks,
+# and release version tests) and are verified live against `Cargo.toml`.
+_STRUCTURED_WEAVON_FILES: tuple[str, ...] = (
+    ".github/workflows/docker.yml",
+    ".github/workflows/publish.yml",
+    "Dockerfile",
+    "README.md",
+    "action.yml",
+    "docs/INTEGRATIONS.md",
+    "install.ps1",
+    "install.sh",
+    "packaging/homebrew-core/weavon.rb",
+    "packaging/homebrew/weavon.rb",
+    "packaging/scoop/weavon.json",
+    "packaging/update_manifests.py",
+    "packaging/winget/Weavon.Weavon.installer.yaml",
+    "packaging/winget/Weavon.Weavon.locale.en-US.yaml",
+    "plugins/vscode/README.md",
+    "tools/measure/test_ecosystem.py",
+    "tools/measure/test_site_seo.py",
+    "tools/release/record_release_assets.py",
+    "tools/test_verify_versions.py",
+    "tools/verify_versions.py",
+)
+_STRUCTURED_WEAVON_RE = re.compile(
+    r"(?:(?<![A-Za-z0-9_.-])(?i:weavon)[\s-]+v?(\d+\.\d+\.\d+)\b|"
+    r"(?<![A-Za-z0-9_.-])v(\d+\.\d+\.\d+)\b|"
+    r"(?:--version|(?<![A-Za-z0-9_-])(?i:version))\s+v?(\d+\.\d+\.\d+)\b)"
+)
+
 
 def _present_fact_patterns(repo: dict) -> list[tuple[str, re.Pattern[str]]]:
     """Regexes matching the present value of tracked facts that must not hide in not-a-fact/pending allowlist entries."""
+    ver = re.escape(repo["weavonVersion"])
     pver = re.escape(repo["pandocVersion"])
+    msrv = re.escape(repo["msrv"])
+    tc = re.escape(repo["rustToolchain"])
+    rdate = re.escape(repo["releaseDate"])
+    h_bytes = int(repo["headlineBinaryBytes"])
+    h_mb = re.escape(f"{h_bytes / 1e6:.2f}")
+    h_mib = re.escape(f"{h_bytes / (1024 * 1024):.2f}")
+    h_comma = re.escape(f"{h_bytes:,}")
+    conf = repo["conformance"]
+    conf_pct = re.escape(f"{100 * conf['passing'] / conf['total']:.2f}%")
+    lua = repo["lua"]
+    srv = repo["server"]
+    wall_rows = repo["wallRows"]
+    speedups = [p_ms / w_ms for _, w_ms, p_ms, _, _ in wall_rows]
+    max_x = re.escape(f"{max(speedups):.1f}")
+    min_x = re.escape(f"{min(speedups):.1f}")
     return [
         ("pandoc_version", re.compile(rf"(?<![A-Za-z0-9_.-])(?i:pandoc)[\s-]+v?{pver}\b")),
+        (
+            "weavon_version",
+            re.compile(
+                rf"(?:(?<![A-Za-z0-9_.-])(?i:weavon)[\s-]+v?{ver}\b|"
+                rf"(?<![A-Za-z0-9_.-])v{ver}\b|"
+                rf"(?<![A-Za-z0-9_-])(?i:version)\s+v?{ver}\b)"
+            ),
+        ),
+        (
+            "release_date",
+            re.compile(
+                rf"\b(?:(?i:release|released|published|shipped)\s+(?:(?i:on|in|at|as|date|is|was):?\s+){{0,2}}{rdate}|"
+                rf"{rdate}\s+(?i:release|released))\b"
+            ),
+        ),
+        ("msrv", re.compile(rf"(?<![A-Za-z0-9_.-])(?i:rust|msrv)[\s-]+v?{msrv}\b")),
+        ("rust_toolchain", re.compile(rf"\b{tc}\b")),
+        (
+            "crates",
+            re.compile(
+                rf"\b(?:{repo['crates']}\s+(?:workspace\s+)?crates?|{repo['cratesPublished']}\s+of\s+{repo['crates']}|"
+                rf"{repo['cratesForbidUnsafe']}\s+of\s+{repo['crates']})\b",
+                re.I,
+            ),
+        ),
+        ("release_targets", re.compile(rf"\b(?:{repo['releaseTargetCount']}|seven)\s+(?:supported\s+|release\s+)?targets?\b", re.I)),
+        (
+            "format_counts",
+            re.compile(
+                rf"\b(?:{repo['inputFormats']['nativeTotal']}\s+(?:native\s+)?(?:input\s+)?formats?|"
+                rf"{repo['outputFormats']['nativeTotal']}\s+(?:native\s+)?(?:output\s+)?formats?|"
+                rf"{repo['inputFormats']['total']}\s+(?:compat\s+)?(?:input\s+)?formats?|"
+                rf"{repo['outputFormats']['total']}\s+(?:compat\s+)?(?:output\s+)?formats?|"
+                rf"{repo['extensions']['total']}\s+extensions?|"
+                rf"{repo['options']['total']}\s+(?:CLI\s+)?options?)\b",
+                re.I,
+            ),
+        ),
+        ("highlight_languages", re.compile(rf"\b{repo['highlightLanguages']}\s+(?:highlight\s+)?languages?\b", re.I)),
+        ("lua_names", re.compile(rf"\b{lua['equal']}\s+(?:of|/)\s+{lua['total']}\b")),
+        ("translated_tags", re.compile(rf"\b{repo['translatedLanguageTags']}\s+(?:translated\s+)?language\s+tags?\b", re.I)),
+        (
+            "conformance_units",
+            re.compile(rf"\b(?:{conf['passing']:,}|{conf['passing']}|{conf['total']:,}|{conf['total']})\b|{conf_pct}"),
+        ),
+        ("corpus", re.compile(rf"\b{repo['corpus']['passing']}\s+of\s+{repo['corpus']['total']}\b")),
+        ("pandoc_testsuite", re.compile(rf"\b{repo['pandocTestSuite']['passing']:,}\s+of\s+{repo['pandocTestSuite']['total']:,}\b")),
+        ("server_matrix", re.compile(rf"\b{srv['matrixEqual']}\s+(?:of|/)\s+{srv['matrixTotal']}\b")),
+        (
+            "binary_size",
+            re.compile(rf"\b(?:{h_mb}\s*MB|{h_mib}\s*MiB|{h_comma}\s*(?:B|bytes)|{h_bytes}\s*(?:B|bytes))\b"),
+        ),
+        ("wall_workloads", re.compile(rf"\b(?:{min_x}\s+to\s+{max_x}\s+times|{min_x}x\s+to\s+{max_x}x|{max_x}x\s+faster)\b")),
     ]
 
 
@@ -1476,6 +1576,18 @@ def _check_structured_manifests(
             if m:
                 found = m.group(1)
                 check_val("weavon_version", "Dockerfile", ln, found, f"v{ver}" if found.startswith("v") else ver)
+            rm = re.match(r"^ARG\s+RUST_VERSION=(\S+)\s*$", line)
+            if rm:
+                check_val("rust_toolchain", "Dockerfile", ln, rm.group(1), toolchain)
+                mark_checked("Dockerfile", ln, re.compile(rf"\b{re.escape(toolchain)}\b"))
+    cli_cargo = root / "crates/weavon-cli/Cargo.toml"
+    if cli_cargo.is_file():
+        hl_exp = str(repo["highlightLanguages"])
+        for ln, line in enumerate(cli_cargo.read_text(encoding="utf-8").splitlines(), 1):
+            hm = re.search(r"\b(\d+)\s+highlight\s+languages\b", line)
+            if hm:
+                check_val("highlight_languages", "crates/weavon-cli/Cargo.toml", ln, hm.group(1), hl_exp)
+                mark_checked("crates/weavon-cli/Cargo.toml", ln, re.compile(rf"\b{re.escape(hl_exp)}\s+highlight\s+languages\b"))
     action_path = root / "action.yml"
     if action_path.is_file():
         in_ver = False
@@ -1592,6 +1704,46 @@ def _check_structured_manifests(
                 matched_current = True
             if matched_current:
                 mark_checked(rel, ln, re.compile(rf"(?<![A-Za-z0-9_.-])(?i:pandoc)[\s-]+v?{re.escape(pandoc_ver)}\b"))
+
+    # 9. Structured Weavon version references across installers, workflows, packaging, and version tests
+    weavon_ver_mask = re.compile(
+        rf"(?:(?<![A-Za-z0-9_.-])(?i:weavon)[\s-]+v?{re.escape(ver)}\b|"
+        rf"(?<![A-Za-z0-9_.-])v{re.escape(ver)}\b|"
+        rf"(?:--version|(?<![A-Za-z0-9_-])(?i:version))\s+v?{re.escape(ver)}\b)"
+    )
+    for rel in _STRUCTURED_WEAVON_FILES:
+        p = root / rel
+        if not p.is_file():
+            continue
+        is_md = rel.endswith(".md")
+        in_fence = False
+        for ln, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+            if is_md and line.strip().startswith("```"):
+                in_fence = not in_fence
+                continue
+            if is_md and not in_fence and "uses: weavon/weavon@" not in line and "rev: v" not in line and "as-pandoc: true" not in line:
+                continue
+            # Skip third-party GitHub Action commit-pin comments (`uses: other/action@sha # v1.2.3`) and historical v0.1/v0.2 baselines
+            if _GH_THIRD_PARTY_PIN_RE.search(line):
+                continue
+            unbound_line = _BOUND_SPAN_RE.sub("«FACT»", line)
+            matched_current = False
+            for m in _STRUCTURED_WEAVON_RE.finditer(unbound_line):
+                found_ver = m.group(1) or m.group(2) or m.group(3)
+                if found_ver in ("0.1.0", "0.2.0"):
+                    continue
+                if rel == "tools/measure/test_ecosystem.py" and found_ver != ver and ("9.9.9" in line or "0.9.9" in line or "1.0.0" in line or "0.4.0" in line):
+                    continue
+                if rel == "tools/test_verify_versions.py" and found_ver != ver and ("9.9.9" in line or "0.9.9" in line or "0.2.9" in line):
+                    continue
+                if rel == "tools/measure/test_site_seo.py" and found_ver != ver:
+                    continue
+                if rel in ("install.sh", "install.ps1", "packaging/update_manifests.py", "tools/verify_versions.py") and found_ver != ver and ("0.2." in found_ver or "1.2.3" in found_ver):
+                    continue
+                check_val("weavon_version", rel, ln, found_ver, ver)
+                matched_current = True
+            if matched_current:
+                mark_checked(rel, ln, weavon_ver_mask)
 
     return findings, checked_patterns
 
