@@ -50,6 +50,10 @@ This file records each notable change to Weavon. The version numbers follow
 
 ### CLI and onboarding
 
+- Standardize documentation, `weavon doctor`, and CLI help on `--compat=pandoc`
+  and use one consistent Docker command (`notes.md -o notes.pdf` without the
+  redundant `--pdf-engine=embedded`) across `README.md`, `docs/INTEGRATIONS.md`,
+  and `site/install.html`.
 - Use `-s` in the README and `weavon --help` HTML quick-start examples so they
   write a complete HTML page with `<meta charset="utf-8">`, and document in
   `weavon setup --as-pandoc`, `README.md`, and the install page that `pandoc`

@@ -54,7 +54,7 @@ Each release has prebuilt archives of the C library `weavon-c` with the header `
 The image `ghcr.io/weavon/weavon` holds the program, the system libraries that it needs and the CA certificates. It has no shell and no TeX. It still writes PDF, because Weavon has a built-in PDF engine. Mount the current folder at `/data` and give the usual arguments.
 
 ```sh
-docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" ghcr.io/weavon/weavon notes.md -o notes.pdf --pdf-engine=embedded
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" ghcr.io/weavon/weavon notes.md -o notes.pdf
 ```
 
 The image also has a `pandoc` command, so a script that runs `pandoc` in a container works when you set the entry point.

@@ -44,7 +44,7 @@ The output formats are ansi, asciidoc, asciidoc_legacy, asciidoctor, bbcode, bbc
 
 ## Compat mode and native mode
 
-- Compat mode starts when you run the program as pandoc through a link, or when you give --compat=pandoc-3.14. Weavon then behaves as Pandoc 3.14 and the native features are off. The older value --compat=pandoc-3.13 is an alias of --compat=pandoc-3.14. Compat mode reads no configuration file and makes no network request that Pandoc would not make.
+- Compat mode starts when you run the program as pandoc through a link, or when you give --compat=pandoc. Weavon then behaves as Pandoc 3.14 and the native features are off. Versioned --compat aliases remain accepted for older scripts. Compat mode reads no configuration file and makes no network request that Pandoc would not make.
 - Native mode starts when you run the program as weavon. Weavon accepts the same command line and adds native workflows. Each native extension has the prefix x_.
 
 ## Native subcommands and features

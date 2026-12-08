@@ -32,7 +32,7 @@ of Pandoc 3.14 (99.93%, with 65,958 byte-identical and 0 regressions). **Every
 one of the remaining 46 units (the other 0.07%) is an intentional difference
 where Weavon leaves out GPL-licensed Pandoc files or returns a clean result
 instead of reproducing an upstream Haskell crash or stack trace.** Run the binary
-as `pandoc` (or pass `--compat=pandoc-3.14`) to mirror Pandoc 3.14, or run it
+as `pandoc` (or pass `--compat=pandoc`) to mirror Pandoc 3.14, or run it
 as `weavon` to unlock native features like a built-in PDF engine with no TeX,
 HTML books, RAG chunking, semantic diff and Word redlines, redaction, mail
 merge, an MCP and HTTP server, exact source spans, bidirectional `1.22` JSON
@@ -52,7 +52,7 @@ every item.
 
 | Area | Weavon v0.2.0 | Weavon v0.3.0 |
 | --- | --- | --- |
-| Pandoc target | Pandoc 3.13 (65,891 of 65,937 units, 99.93%) | Pandoc 3.14 (66,073 of 66,119 units, 99.93%, 0 regressions), with `--compat=pandoc-3.13` kept as an alias |
+| Pandoc target | Pandoc 3.13 (65,891 of 65,937 units, 99.93%) | Pandoc 3.14 (66,073 of 66,119 units, 99.93%, 0 regressions) via `--compat=pandoc` |
 | Embedded PDF engine | Croscore fonts, presets, SVG vectors, basic layout | CSS Paged Media, Knuth-Plass line breaking, hyphenation, microtypography, `.ttc` font collections, CID CFF CJK and RTL hardening, PDF merge (`--pdf-prepend`, `--pdf-append`), watermarks, Bates numbers, and built-in PDF/A-2u and PDF/UA-1 checks |
 | PDF reader and redaction | Tagged PDF and basic tables | Layout-aware academic multi-column PDF reader and `weavon redact --verify` |
 | Publishing and workflows | Batch build, watch, diff, chunk, MCP, LSP, HTML books | Persistent `.weavon-cache`, `weavon merge` mail merge, live Word citation fields (`--docx-live-fields`), CriticMarkup round-trips, Notion (`-f notion`), Confluence (`-f confluence`), and Google Docs HTML import, `x_charts`, expanded Mermaid diagrams, `weavon audit` loss reports, and bidirectional preview scroll sync |
@@ -165,7 +165,7 @@ namespace on Docker Hub is not related to this project. The image has no shell
 and no TeX, and it still writes PDF with the built-in engine.
 
 ```sh
-docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" ghcr.io/weavon/weavon notes.md -o notes.html
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" ghcr.io/weavon/weavon notes.md -o notes.pdf
 ```
 
 ### Use Weavon as `pandoc`
@@ -251,14 +251,14 @@ select the mode.
 
 | | Native mode | Pandoc compatibility mode |
 | --- | --- | --- |
-| How to start it | Run `weavon`. | Run the program as `pandoc`, or pass `--compat=pandoc-3.14`. |
+| How to start it | Run `weavon`. | Run the program as `pandoc`, or pass `--compat=pandoc`. |
 | Behavior | Accepts the Pandoc command line and adds the native commands and `x_` extensions. | Behaves as Pandoc 3.14. Native features are off. |
 | Configuration | Reads `weavon.yaml` from the input folder or a parent folder. | Reads no configuration file. |
 | PDF output | Uses the embedded engine when you give no `--pdf-engine`. | Uses `pdflatex` when you give no `--pdf-engine`, as Pandoc does. |
 | HTML math | MathML by default. | MathML by default, as in Pandoc 3.14. |
 
-`--compat=pandoc-3.13` is an alias of `--compat=pandoc-3.14`, so scripts
-from v0.2.0 keep working. In compatibility mode, the first line of
+Versioned `--compat` aliases from earlier releases also remain accepted, so
+scripts from v0.2.0 keep working. In compatibility mode, the first line of
 `pandoc --version` is `pandoc 3.14`, and the second line names Weavon.
 Compatibility mode makes no network request that Pandoc does not make.
 
@@ -353,7 +353,7 @@ memory that the operating system keeps for the process. Text workloads use
 
 Weavon v0.3.0 runs 24.0x to 119.0x as fast as Pandoc 3.14 on these 11 workloads,
 uses 8.3x to 27.1x lower peak RSS, and writes byte-identical output in all 11
-cases under `--compat=pandoc-3.14`. On cold start (`--version`), Weavon takes
+cases under `--compat=pandoc`. On cold start (`--version`), Weavon takes
 5.04 ms and 2.8 MiB RSS against 34.28 ms and 36.8 MiB for Pandoc 3.14.
 
 The benchmarked stripped macOS ARM64 `dist` binary is 8,995,752 bytes
@@ -539,7 +539,7 @@ gives the design.
   (`{"old": "...", "new": "...", "to": "html"}`) and returns the diff output
   directly. With `to=pdf`, the server writes
   PDF in the process. A request deadline or a server stop cancels the
-  conversion job. `--compat=pandoc-3.14` turns off the native routes, and
+  conversion job. `--compat=pandoc` turns off the native routes, and
   `pandoc-server` always behaves as Pandoc 3.14. See
   [`docs/SERVER.md`](docs/SERVER.md) for routes, limits, and production build
   profiles.

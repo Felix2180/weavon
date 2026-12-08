@@ -67,7 +67,7 @@
       "source": "README.md"
     },
     {
-      "claim": "Weavon 0.3.0 targets Pandoc 3.14 in compat mode and keeps --compat=pandoc-3.13 as an alias. It adds CSS Paged Media and built-in PDF/A-2u and PDF/UA-1 structural compliance checks in the embedded PDF engine, live Word fields, Notion (-f notion), Confluence (-f confluence), and Google Docs (-f html) import, x_charts, weavon merge, weavon audit, cancellation in the bindings, crates.io packages, and static Linux musl binaries.",
+      "claim": "Weavon 0.3.0 targets Pandoc 3.14 in compat mode (--compat=pandoc). It adds CSS Paged Media and built-in PDF/A-2u and PDF/UA-1 structural compliance checks in the embedded PDF engine, live Word fields, Notion (-f notion), Confluence (-f confluence), and Google Docs (-f html) import, x_charts, weavon merge, weavon audit, cancellation in the bindings, crates.io packages, and static Linux musl binaries.",
       "source": "CHANGELOG.md"
     }
   ],

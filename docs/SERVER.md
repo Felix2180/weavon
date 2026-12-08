@@ -17,7 +17,7 @@ pandoc-server --port 3030 --timeout 2
 pandoc-server.cgi
 ```
 
-You can also pass `--compat=pandoc-3.14` (or its alias `--compat=pandoc-3.13`) to `weavon server` to disable the native routes while keeping the `weavon` binary name.
+You can also pass `--compat=pandoc` to `weavon server` to disable the native routes while keeping the `weavon` binary name.
 
 Native mode listens on `127.0.0.1`, so only the local computer can connect. Compat mode keeps the Pandoc 3.14 behaviour and listens on all network interfaces (`0.0.0.0`).
 

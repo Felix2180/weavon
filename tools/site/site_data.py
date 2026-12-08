@@ -121,7 +121,7 @@ WALL_METHOD = {
     "runs": "Each of the 11 workloads has 21 timed Weavon runs and 7 interleaved Pandoc 3.14 runs after 2 warm-up runs. Peak RSS is the median of 3 `/usr/bin/time -l` runs.",
     "recheck": "All 11 workloads ran sequentially in one quiet session with 11 of 11 outputs verified byte-identical to Pandoc 3.14.",
     "binaryLocation": "Each stripped binary ran locally with identical staged inputs.",
-    "output": "The `--compat=pandoc-3.14` output is byte-equal to Pandoc 3.14 in all 11 conversion cases.",
+    "output": "The `--compat=pandoc` output is byte-equal to Pandoc 3.14 in all 11 conversion cases.",
 }
 
 # Verified v0.3.0 quiet 11-workload medians: (name, weavon_ms, pandoc_ms, weavon_rss_mib, pandoc_rss_mib).
@@ -176,7 +176,7 @@ V010_WALL_BY_SLUG = {
 # Lead with substantial improvements, additions, and fixes; place speed and size at the end.
 # Tuple: (area, v0.2.0, v0.3.0).
 V02_VS_V03_ROWS = [
-    ("Pandoc target", "Pandoc 3.13 (65,891 of 65,937 units, 99.93%)", "Pandoc 3.14 (66,073 of 66,119 units, 99.93%, 0 regressions) with `--compat=pandoc-3.13` kept as an alias"),
+    ("Pandoc target", "Pandoc 3.13 (65,891 of 65,937 units, 99.93%)", "Pandoc 3.14 (66,073 of 66,119 units, 99.93%, 0 regressions) via `--compat=pandoc`"),
     ("Embedded PDF engine", "Croscore fonts, presets, SVG vectors, basic layout", "CSS Paged Media, Knuth-Plass line breaking, hyphenation, microtypography, colored code highlighting, SVG `<text>` and `<tspan>` hardening, `.ttc` font collections, CID CFF CJK fonts, prepend and append, watermarks, Bates numbers, and built-in PDF/A-2u and PDF/UA-1 checks"),
     ("PDF reading and redaction", "Tagged PDF and basic tables, basic redaction", "Layout-aware academic multi-column PDF reader with PDF/UA `/WritingMode` RTL and LTR fidelity and `weavon redact --verify`"),
     ("Document workflows", "Batch build, watch, diff, chunk, MCP, LSP, HTML books", "Persistent `.weavon-cache`, `weavon merge` mail merge, live Word citation fields, CriticMarkup round-trips, Notion, Confluence, and Google Docs HTML import, `x_charts`, expanded Mermaid diagrams, `weavon audit` loss reports, book `syntax-definitions` and `.columns` CSS, cross-chapter `weavon lint`, grid-table code formatting in `weavon fmt`, and bidirectional preview scroll sync"),

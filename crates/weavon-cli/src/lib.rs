@@ -125,7 +125,7 @@ Common options:
       --pdf-engine=ENG  PDF engine: embedded (default), typst, xelatex, lualatex, pdflatex
       --clean           Clean markup for LLM and retrieval output
       --profile=NAME    Apply a profile from weavon.yaml
-      --compat=MODE     Select native or pandoc-3.14 compatibility mode
+      --compat=MODE     Select native or pandoc compatibility mode
 
 Run 'weavon --help-all' for the complete list of native and Pandoc options.
 ";

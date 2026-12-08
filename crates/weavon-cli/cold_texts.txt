@@ -98,7 +98,7 @@ Commands:
 Run 'weavon --help-all' for all native and Pandoc conversion options,
 or 'weavon help COMMAND' (or 'weavon COMMAND --help') for command help.
 Native options:
-  --compat=native|pandoc|pandoc-3.14   Select native or Pandoc 3.14 mode (pandoc-3.13 alias)
+  --compat=native|pandoc               Select native or Pandoc 3.14 mode
   --help-all                           Show all native and Pandoc options
   --diagnostics=human|json|sarif       Format diagnostics as text, JSON, or SARIF
   --filter-api=1.22|1.23               Pandoc JSON filter API version (default 1.23)

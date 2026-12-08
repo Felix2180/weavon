@@ -282,7 +282,7 @@ package" means the optional package of decision D1.
   `reference.docx`, `reference.pptx`, `reference.odt`, and audited permissive
   Unicode and math fonts, shifts DOCX, PPTX, ODT, and EPUB verification to
   normalized XML and archive-entry equivalence, and keeps `--data-dir` runtime
-  overrides for strict `--compat=pandoc-3.13` legacy byte needs.
+  overrides for strict `--compat=pandoc` legacy byte needs.
 
 ## Attribution text for `THIRD_PARTY_NOTICES.md`
 

@@ -213,7 +213,7 @@ fn report_text(report: &Report) -> String {
     let _ = writeln!(out, "weavon {WEAVON_VERSION}");
     let _ = writeln!(
         out,
-        "mode: native (--compat=pandoc-3.14 selects compat mode)"
+        "mode: native (--compat=pandoc selects compat mode)"
     );
     let _ = writeln!(out, "lua: {} (Lua 5.4 with LPeg)", yes_no(report.lua));
     let _ = writeln!(out, "server: {}", yes_no(report.server));

@@ -8,7 +8,7 @@ Weavon is an independent Rust document converter licensed under `MIT OR Apache-2
 - **No unsafe Rust.** The workspace sets `#![forbid(unsafe_code)]`. Only audited FFI and ABI boundary files in `weavon-lua`, `weavon-c`, and `weavon-wasm` override that lint to `deny`, and every unsafe block requires a `SAFETY` comment.
 - **Untrusted input safety.** Never use `unwrap()`, `expect()`, `panic!()`, `todo!()`, or `unimplemented!()` on reachable input paths. Enforce `context.limits`, archive caps, recursion depth limits, and deadlines before allocating.
 - **System access through `Context` and `Host`.** Readers and writers never call `std::fs`, `std::env`, `std::time`, or `std::process` directly so `--sandbox`, `weavon-c`, `weavon-server`, and WebAssembly stay intact.
-- **Keep compat mode and native mode separate.** Never change `--compat=pandoc-3.14` (or `argv[0] == pandoc`) output without verifying byte parity against Pandoc 3.14. Native-only extensions use the `x_` prefix and stay off in compat mode.
+- **Keep compat mode and native mode separate.** Never change `--compat=pandoc` (or `argv[0] == pandoc`) output without verifying byte parity against Pandoc 3.14. Native-only extensions use the `x_` prefix and stay off in compat mode.
 
 ## Core coding principles
 

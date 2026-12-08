@@ -122,7 +122,7 @@ request body (`{"old": "...", "new": "...", "to": "html"}`) and returns the
 diff output directly. Each `/v1/` error has a JSON body `{"error":"..."}`. Each conversion job has a
 `CancelToken`. The connection worker cancels it when the request deadline
 passes, and a server stop cancels all jobs. `pandoc-server`, the CGI
-programs, and `--compat=pandoc-3.14` serve only the Pandoc routes.
+programs, and `--compat=pandoc` serve only the Pandoc routes.
 
 ## Embedded PDF engine
 
@@ -153,8 +153,8 @@ limit, and the output limit while it runs. The crate has
 The working-backwards 1.0 specification in [`VISION.md`](VISION.md) extends
 the current pipeline across seven areas, tracked in ADRs 28 through 34.
 
-- **Dual conversion modes (ADR 28).** `--compat=pandoc-3.14` (alias
-  `--compat=pandoc-3.13`) and `pandoc` symlink invocations preserve strict
+- **Dual conversion modes (ADR 28).** `--compat=pandoc` and `pandoc` symlink
+  invocations preserve strict
   Pandoc 3.14 compatibility, while default
   native mode delivers lossless DOCX round-trips (styles, comments, tracked
   changes, and merged table cells), an improved PPTX writer, and universal

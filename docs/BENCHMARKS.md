@@ -30,7 +30,7 @@ result.
 
 Weavon v0.3.0 runs 24.0x to 119.0x as fast as Pandoc 3.14 on these 11 workloads
 and uses 8.3x to 27.1x lower peak RSS, with 11 of 11 outputs byte-identical to
-Pandoc 3.14 under `--compat=pandoc-3.14`. Measured on 2026-12-07 on Apple M1
+Pandoc 3.14 under `--compat=pandoc`. Measured on 2026-12-07 on Apple M1
 (Darwin 27.0.0, arm64, 1m load 5.12 to 4.09, 21 timed Weavon runs and 7
 interleaved Pandoc 3.14 runs after 2 warm-ups). Cold start (`--version`) takes
 5.04 ms and 2.8 MiB RSS for Weavon against 34.28 ms and 36.8 MiB for Pandoc 3.14.

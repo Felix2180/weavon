@@ -24,7 +24,7 @@
       "runs": "Each of the 11 workloads has 21 timed Weavon runs and 7 interleaved Pandoc 3.14 runs after 2 warm-up runs. Peak RSS is the median of 3 `/usr/bin/time -l` runs.",
       "recheck": "All 11 workloads ran sequentially in one quiet session with 11 of 11 outputs verified byte-identical to Pandoc 3.14.",
       "binaryLocation": "Each stripped binary ran locally with identical staged inputs.",
-      "output": "The `--compat=pandoc-3.14` output is byte-equal to Pandoc 3.14 in all 11 conversion cases."
+      "output": "The `--compat=pandoc` output is byte-equal to Pandoc 3.14 in all 11 conversion cases."
     },
     "unit": "ms",
     "rows": [

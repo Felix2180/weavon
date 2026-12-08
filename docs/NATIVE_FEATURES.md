@@ -1,6 +1,6 @@
 # Native features guide
 
-Weavon starts in native mode when you run the `weavon` program. Native mode accepts the full Pandoc 3.14 command line and adds native formats, `x_` Markdown extensions, an embedded PDF engine, project configuration, and workflow subcommands. Running the binary as `pandoc` or passing `--compat=pandoc-3.14` turns all native features off.
+Weavon starts in native mode when you run the `weavon` program. Native mode accepts the full Pandoc 3.14 command line and adds native formats, `x_` Markdown extensions, an embedded PDF engine, project configuration, and workflow subcommands. Running the binary as `pandoc` or passing `--compat=pandoc` turns all native features off.
 
 In native mode, Weavon reads 56 input formats and writes 83 output formats. In Pandoc 3.14 compatibility mode, it reads 52 input formats and writes 77 output formats.
 
@@ -380,7 +380,7 @@ In native mode, external JSON filters, WebAssembly filters, and `pandoc.utils.ru
 weavon report.md --filter-api=1.22 --filter old-pandoc2-filter -o report.html
 ```
 
-When `--filter-api=1.22` is active, Weavon writes `pandoc-api-version` 1.22.2.1 JSON, sets `PANDOC_API_VERSION=1.22.2.1` and `PANDOC_VERSION=2.19.2` for the filter process, and accepts both 1.22 and 1.23 filter output without emitting `I_FILTER_API`. Because Pandoc API 1.22 has no `Figure` block type, simple single-image `Figure` blocks downgrade losslessly into Pandoc 2 implicit figures and complex figures (multi-block figures, figure classes or extra attributes, separate figure and image identifiers, rich image descriptions, or short captions) downgrade one-way into `Div` containers with the `figure` class and caption blocks after the body, omitting short captions. Compatibility mode (`--compat=pandoc-3.14` or running as `pandoc`) rejects `--filter-api` as an unknown option to preserve Pandoc 3.14 parity.
+When `--filter-api=1.22` is active, Weavon writes `pandoc-api-version` 1.22.2.1 JSON, sets `PANDOC_API_VERSION=1.22.2.1` and `PANDOC_VERSION=2.19.2` for the filter process, and accepts both 1.22 and 1.23 filter output without emitting `I_FILTER_API`. Because Pandoc API 1.22 has no `Figure` block type, simple single-image `Figure` blocks downgrade losslessly into Pandoc 2 implicit figures and complex figures (multi-block figures, figure classes or extra attributes, separate figure and image identifiers, rich image descriptions, or short captions) downgrade one-way into `Div` containers with the `figure` class and caption blocks after the body, omitting short captions. Compatibility mode (`--compat=pandoc` or running as `pandoc`) rejects `--filter-api` as an unknown option to preserve Pandoc 3.14 parity.
 
 ## Native workflow subcommands
 
