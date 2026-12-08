@@ -81,7 +81,9 @@ EOF
 }
 
 need_value() {
-  [ "$#" -ge 2 ] && [ -n "$2" ] || fail "option $1 needs a value. Run with --help for the options."
+  if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+    fail "option $1 needs a value. Run with --help for the options."
+  fi
 }
 
 while [ "$#" -gt 0 ]; do
@@ -461,9 +463,9 @@ detect_shell_profile() {
       ;;
   esac
   if [ -n "${HOME:-}" ]; then
+    # Display a literal tilde in user-facing shell instructions.
+    # shellcheck disable=SC2088
     case "$profile" in
-      # Display a literal tilde in user-facing shell instructions.
-      # shellcheck disable=SC2088
       "$HOME"/*) profile_display="~/${profile#"$HOME/"}" ;;
       *) profile_display="$profile" ;;
     esac
@@ -579,7 +581,9 @@ binary="$work/unpacked/weavon-$tag-$target/weavon"
 if [ ! -f "$binary" ]; then
   binary=$(find "$work/unpacked" -type f -name weavon | head -n 1)
 fi
-[ -n "$binary" ] && [ -f "$binary" ] || fail "$archive has no weavon program."
+if [ -z "$binary" ] || [ ! -f "$binary" ]; then
+  fail "$archive has no weavon program."
+fi
 chmod 0755 "$binary"
 "$binary" --version >/dev/null 2>&1 ||
   fail "the downloaded program does not run on this computer ($target). Weavon installed nothing."
