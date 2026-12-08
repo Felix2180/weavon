@@ -23,11 +23,15 @@ struct Oracle {
 
 impl Oracle {
     fn new() -> Self {
-        let pandoc =
-            PathBuf::from(std::env::var_os("WEAVON_ORACLE_PANDOC").expect("Source env/env.sh."));
-        let suite =
-            PathBuf::from(std::env::var_os("WEAVON_PANDOC_SRC").expect("Source env/env.sh."))
-                .join("test");
+        let pandoc = PathBuf::from(
+            std::env::var_os("WEAVON_ORACLE_PANDOC")
+                .expect("Set WEAVON_ORACLE_PANDOC to the Pandoc executable."),
+        );
+        let suite = PathBuf::from(
+            std::env::var_os("WEAVON_PANDOC_SRC")
+                .expect("Set WEAVON_PANDOC_SRC and WEAVON_ORACLE_PANDOC."),
+        )
+        .join("test");
         assert_eq!(
             run(&pandoc, &suite, &["--version"], b"")
                 .stdout

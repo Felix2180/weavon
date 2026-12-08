@@ -134,7 +134,9 @@ fn record(
 }
 
 fn corpus(oracle: &Oracle, report: &mut Report) {
-    let root = PathBuf::from(std::env::var_os("WEAVON_CORPUS").expect("source env/env.sh"));
+    let root = PathBuf::from(
+        std::env::var_os("WEAVON_CORPUS").expect("Set WEAVON_CORPUS and WEAVON_ORACLE_PANDOC"),
+    );
     let mut files: Vec<_> = fs::read_dir(root)
         .expect("list wiki corpus")
         .map(|entry| entry.expect("read corpus entry").path())
@@ -392,9 +394,15 @@ print(json.dumps([vars(case) for case in found.cases if wiki.search(case.command
 #[ignore = "Requires the installed Pandoc oracle, fixtures, and corpus"]
 fn oracle_parity() {
     let oracle = Oracle {
-        path: PathBuf::from(std::env::var_os("WEAVON_ORACLE_PANDOC").expect("source env/env.sh")),
-        fixtures: PathBuf::from(std::env::var_os("WEAVON_PANDOC_SRC").expect("source env/env.sh"))
-            .join("test"),
+        path: PathBuf::from(
+            std::env::var_os("WEAVON_ORACLE_PANDOC")
+                .expect("Set WEAVON_ORACLE_PANDOC to the Pandoc executable"),
+        ),
+        fixtures: PathBuf::from(
+            std::env::var_os("WEAVON_PANDOC_SRC")
+                .expect("Set WEAVON_PANDOC_SRC and WEAVON_ORACLE_PANDOC"),
+        )
+        .join("test"),
     };
     let mut report = Report::new();
     corpus(&oracle, &mut report);
@@ -420,7 +428,10 @@ fn oracle_parity() {
 #[ignore = "Requires the Pandoc 3.13 executable."]
 fn wave_10_wiki_regressions() {
     let oracle = Oracle {
-        path: PathBuf::from(std::env::var_os("WEAVON_ORACLE_PANDOC").expect("source env/env.sh")),
+        path: PathBuf::from(
+            std::env::var_os("WEAVON_ORACLE_PANDOC")
+                .expect("Set WEAVON_ORACLE_PANDOC to the Pandoc executable"),
+        ),
         fixtures: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
     };
     let table = concat!(
@@ -486,7 +497,10 @@ fn wave_10_wiki_regressions() {
 #[ignore = "Requires the Pandoc 3.13 executable."]
 fn medium_wiki_cases() {
     let oracle = Oracle {
-        path: PathBuf::from(std::env::var_os("WEAVON_ORACLE_PANDOC").expect("Source env/env.sh.")),
+        path: PathBuf::from(
+            std::env::var_os("WEAVON_ORACLE_PANDOC")
+                .expect("Set WEAVON_ORACLE_PANDOC to the Pandoc executable."),
+        ),
         fixtures: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
     };
     for (format, input) in [

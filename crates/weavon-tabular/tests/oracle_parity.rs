@@ -17,7 +17,9 @@ fn root() -> PathBuf {
 }
 
 fn env_path(key: &str) -> PathBuf {
-    PathBuf::from(env::var_os(key).unwrap_or_else(|| panic!("Set {key} with env/env.sh")))
+    PathBuf::from(env::var_os(key).unwrap_or_else(|| {
+        panic!("Set {key} in the environment (for example WEAVON_ORACLE_PANDOC)")
+    }))
 }
 
 fn oracle(args: &[&str], input: &str, cwd: &Path) -> Output {
