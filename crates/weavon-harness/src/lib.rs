@@ -10,6 +10,8 @@ mod exec;
 mod files;
 mod matrix;
 mod oracle;
+#[cfg(test)]
+mod records;
 mod run;
 
 use std::collections::BTreeMap;
