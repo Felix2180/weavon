@@ -3713,10 +3713,10 @@ fn sha256_hex(data: &[u8]) -> String {
         msg.push(0);
     }
     msg.extend_from_slice(&bit_len.to_be_bytes());
-    for chunk in msg.chunks_exact(64) {
+    for chunk in msg.as_chunks::<64>().0 {
         let mut w = [0u32; 64];
-        for (i, bytes) in chunk.chunks_exact(4).enumerate() {
-            w[i] = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        for (i, bytes) in chunk.as_chunks::<4>().0.iter().enumerate() {
+            w[i] = u32::from_be_bytes(*bytes);
         }
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
@@ -3843,17 +3843,19 @@ fn item6_mutation_killers_prove_indivisible_pairs_emphasis_coords_and_kanjiskip_
     for stream in page_content_streams(&inflate_pdf_objects(&pdf2)) {
         for raw_line in stream.lines() {
             let line = raw_line.trim();
-            if line.starts_with("q ") && line.contains(" c ") && line.ends_with('Q') {
-                if let Some((before_m, _)) = line.split_once(" m ") {
-                    let nums: Vec<f64> = before_m
-                        .split_whitespace()
-                        .filter_map(|t| t.parse::<f64>().ok())
-                        .collect();
-                    if nums.len() >= 2 {
-                        let mx = nums[nums.len() - 2];
-                        let my = nums[nums.len() - 1];
-                        mark_coords.push((mx, my));
-                    }
+            if line.starts_with("q ")
+                && line.contains(" c ")
+                && line.ends_with('Q')
+                && let Some((before_m, _)) = line.split_once(" m ")
+            {
+                let nums: Vec<f64> = before_m
+                    .split_whitespace()
+                    .filter_map(|t| t.parse::<f64>().ok())
+                    .collect();
+                if nums.len() >= 2 {
+                    let mx = nums[nums.len() - 2];
+                    let my = nums[nums.len() - 1];
+                    mark_coords.push((mx, my));
                 }
             }
         }
