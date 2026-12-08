@@ -107,8 +107,7 @@ fn relative_stem_key(relative: &str) -> Option<String> {
     let mut key = String::with_capacity(slash + stem.len());
     key.push_str(&relative[..slash]);
     key.push_str(stem);
-    key.make_ascii_lowercase();
-    Some(key)
+    Some(key.to_lowercase())
 }
 
 /// One file of the batch.
@@ -3787,14 +3786,17 @@ fn expand_inputs(
                 .into_iter()
                 .filter(|relative| has_document_extension(relative))
                 .collect();
-            let source_stems: HashSet<String> = docs
-                .iter()
-                .filter(|relative| {
-                    file_extension(relative)
-                        .is_some_and(|ext| !is_rendered_output_extension(&ext.to_ascii_lowercase()))
-                })
-                .filter_map(|relative| relative_stem_key(relative))
-                .collect();
+            let mut source_by_stem: HashMap<String, String> = HashMap::new();
+            for relative in &docs {
+                if file_extension(relative)
+                    .is_some_and(|ext| !is_rendered_output_extension(&ext.to_ascii_lowercase()))
+                    && let Some(stem) = relative_stem_key(relative)
+                {
+                    source_by_stem
+                        .entry(stem)
+                        .or_insert_with(|| join(input, relative));
+                }
+            }
             let output_dir_str = output_dir.to_string_lossy();
             for relative in docs {
                 let full = join(input, &relative);
@@ -3802,9 +3804,12 @@ fn expand_inputs(
                 let is_target_ext = ext_lower
                     .as_deref()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case(target_extension));
-                // Only skip files that are demonstrably prior Weavon build outputs
-                // (never dropping authored files whose output path would collide).
+                let planned = output_path(&output_dir_str, &relative, target_extension);
+                let in_place = lexical_path(&full) == lexical_path(&planned);
+                // Skip prior Weavon build outputs already tracked in this output dir
+                // during in-place rebuilds so they are not re-read as inputs.
                 if is_target_ext
+                    && in_place
                     && is_generated_weavon_output(
                         Path::new(&full),
                         skip.as_deref(),
@@ -3816,16 +3821,19 @@ fn expand_inputs(
                 // When a folder holds a markup source alongside rendered outputs of
                 // the same stem (for example `notes.md` with `notes.html` and
                 // `notes.docx`), skip those rendered siblings unless writing to
-                // `output_dir` would overwrite them in place.
+                // `output_dir` would overwrite them in place, and always report
+                // each skipped file on stderr.
                 if ext_lower
                     .as_deref()
                     .is_some_and(is_rendered_output_extension)
-                    && relative_stem_key(&relative).is_some_and(|stem| source_stems.contains(&stem))
+                    && let Some(source) =
+                        relative_stem_key(&relative).and_then(|stem| source_by_stem.get(&stem))
+                    && (force || !in_place)
                 {
-                    let planned = output_path(&output_dir_str, &relative, target_extension);
-                    if force || lexical_path(&full) != lexical_path(&planned) {
-                        continue;
-                    }
+                    note(&format!(
+                        "skipped '{full}' because source '{source}' writes to the same output; pass '{full}' as an explicit input to convert it"
+                    ));
+                    continue;
                 }
                 jobs.push(Job {
                     input: full,

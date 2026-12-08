@@ -427,6 +427,57 @@ fn build_protects_handwritten_files_across_all_output_dir_shapes() {
 }
 
 #[test]
+fn build_reports_skipped_rendered_siblings_for_spaces_unicode_uppercase_and_subfolders() {
+    let work = Work::new("skip-notice");
+    work.write("src/my notes.md", "# Spaced\n");
+    work.write("src/my notes.html", "<h1>Hand Spaced</h1>\n");
+    work.write("src/café.md", "# Cafe\n");
+    work.write("src/café.html", "<h1>Hand Cafe</h1>\n");
+    work.write("src/notes.md", "# Upper\n");
+    work.write("src/NOTES.HTML", "<h1>Hand Upper</h1>\n");
+    work.write("src/sub/deep.md", "# Deep\n");
+    work.write("src/sub/deep.html", "<h1>Hand Deep</h1>\n");
+
+    let res = work.run(&["build", "src", "--output-dir", "out", "--no-cache"]);
+    assert_eq!(res.code, 0, "{}", res.stderr);
+    for expected in [
+        "src/my notes.html",
+        "src/café.html",
+        "src/NOTES.HTML",
+        "src/sub/deep.html",
+    ] {
+        assert!(
+            res.stderr.contains(&format!("skipped '{expected}'"))
+                && res.stderr.contains("writes to the same output")
+                && res.stderr.contains("explicit input"),
+            "missing skip notice for {expected} in stderr:\n{}",
+            res.stderr
+        );
+    }
+    assert!(work.0.join("out/my notes.html").is_file());
+    assert!(work.0.join("out/café.html").is_file());
+    assert!(work.0.join("out/notes.html").is_file());
+    assert!(work.0.join("out/sub/deep.html").is_file());
+
+    // Passing a skipped file explicitly converts it cleanly.
+    let explicit = work.run(&[
+        "build",
+        "src/my notes.html",
+        "--output-dir",
+        "explicit-out",
+        "-t",
+        "markdown",
+        "--no-cache",
+    ]);
+    assert_eq!(explicit.code, 0, "{}", explicit.stderr);
+    assert!(
+        fs::read_to_string(work.0.join("explicit-out/my notes.md"))
+            .unwrap()
+            .contains("Hand Spaced")
+    );
+}
+
+#[test]
 fn version_formats_and_options_hints_preserve_compat_parity() {
     let work = Work::new("cli-ux");
 
