@@ -97,6 +97,7 @@ const PANDOC_UNKNOWN_CLEAN: &str =
 fn compat_runs(work: &Work, args: &[&str], stdin: &str) -> Vec<Run> {
     let mut flagged = vec!["--compat=pandoc-3.13"];
     flagged.extend_from_slice(args);
+    #[cfg_attr(not(unix), expect(unused_mut))]
     let mut runs = vec![
         work.run(&flagged, stdin),
         work.run_with(args, stdin, |command| {

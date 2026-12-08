@@ -279,6 +279,7 @@ fn compat_mode_starts_a_wasm_filter_as_a_program() {
         return;
     }
     let args = ["-t", "html", "--filter", "wasi.wasm"];
+    #[cfg_attr(not(unix), expect(unused_mut))]
     let mut runs = vec![
         work.run(
             &[

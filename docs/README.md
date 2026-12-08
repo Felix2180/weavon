@@ -68,7 +68,7 @@ first.
 | [`crates/`](../crates/) | Weavon library, format support, command-line program, and test harness. [Architecture](ARCHITECTURE.md) lists each crate by family. |
 | [`conformance/`](../conformance/README.md) | Differential test cases (`cases/`), oracle results (`expected/`), and test input files (`fixtures/`) |
 | [`spec/`](../spec/) | Pandoc 3.14 feature inventory (`inventory/`), `baseline.json`, `capabilities.json`, `corpus.json`, `pandoc-testsuite.json`, `normalizations.toml`, and `unstable.json` |
-| [`scripts/`](../scripts/) | `gate.sh`, `fuzz.sh`, `gen_inventory.py`, and the git `hooks/commit-msg` |
+| [`scripts/`](../scripts/) | `gate.py` (unified verification gate), `gate.sh`, `test_gate.py`, `fuzz.sh`, `gen_inventory.py`, and the git `hooks/commit-msg` |
 | [`plugins/`](../plugins/) | Editor plugins that run the `weavon` program. The next table lists them. |
 | [`packaging/`](../packaging/) | Package manager manifests and the script that updates them. The table after the plugins lists them. |
 | [`benchmarks/`](../benchmarks/) | Benchmark definitions, inputs, and recorded results |
@@ -94,7 +94,7 @@ first.
 
 | Tool | Purpose |
 | --- | --- |
-| `tools/measure/` | Measurement runner (`measure.py`), full verification gate (`gate.py`), copyleft shingle scanner (`licence_scan.py`), installer tests (`test_installers.py`), `bin/limit-run`, `metrics.toml`, `metrics.d/`, `suites/`, and tests |
+| `tools/measure/` | Measurement runner (`measure.py`), measurement gate wrapper (`gate.py`, delegating to `scripts/gate.py`), copyleft shingle scanner (`licence_scan.py`), installer tests (`test_installers.py`), `bin/limit-run`, `metrics.toml`, `metrics.d/`, `suites/`, and tests |
 | `tools/casegen/` | Seeded deterministic differential case generator (`ext-matrix`, `json-roundtrip`, `options-cli`) |
 | `tools/pivot/` | 400-tree writer pivot set generator and writer compatibility runner |
 | `tools/readers/` | Reader compatibility suite across all 52 Pandoc input formats |
@@ -117,10 +117,10 @@ Pandoc 3.14 is only the test oracle, which means the tests compare the output
 of Weavon with the output of Pandoc. Weavon itself never calls Pandoc.
 
 ```sh
-# Fast gate (rustfmt, clippy, rustdoc, cargo test, conformance baseline)
+# Unified local gate (all checks in scripts/gate.py --profile local)
 scripts/gate.sh
 
-# Extended gate (adds the licence scan, the oracle SHA-256 check, provenance checks, and Python tool tests)
+# Measurement gate (delegates shared checks to scripts/gate.py and records oracle-backed metrics)
 python3 tools/measure/gate.py --quick
 
 # Run the differential conformance harness
