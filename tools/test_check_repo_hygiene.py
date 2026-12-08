@@ -15,6 +15,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_repo_hygiene as hygiene  # noqa: E402
+import hygiene_rust  # noqa: E402
 
 
 def make_clean_repo(base: Path) -> Path:
@@ -379,7 +380,7 @@ class RustCountTests(unittest.TestCase):
     def counts(self, rule: str) -> dict[str, int]:
         hits = hygiene.collect_findings(self.root, [rule])[rule]
         self.assertIsNotNone(hits)
-        return dict(hygiene.count_by_crate(hits))
+        return dict(hygiene_rust.count_by_crate(hits))
 
     def test_file_of_1001_lines_counts_and_1000_lines_pass(self) -> None:
         write(self.root, "crates/weavon-demo/src/big.rs", "fn f() {}\n" * 1001)
@@ -529,12 +530,12 @@ class RustCountTests(unittest.TestCase):
             '\n[features]\nextra = ["dep:opt-dep"]\n',
         )
         write(self.root, "crates/weavon-demo/src/lib.rs", "pub fn f() { used_dep::run(); }\n")
-        with mock.patch.object(hygiene.shutil, "which", return_value=None):
+        with mock.patch.object(hygiene_rust.shutil, "which", return_value=None):
             self.assertEqual(self.counts("unused-dep"), {"weavon-demo": 1})
 
     def test_machete_output_is_parsed_per_crate(self) -> None:
         output = "cargo-machete found the following unused dependencies in /x:\nweavon-ast -- ./crates/weavon-ast/Cargo.toml:\n\tcompact_str\n\tflate2\n"
-        self.assertEqual([crate for crate, _ in hygiene.parse_machete(output)], ["weavon-ast", "weavon-ast"])
+        self.assertEqual([crate for crate, _ in hygiene_rust.parse_machete(output)], ["weavon-ast", "weavon-ast"])
 
     def test_host_call_counts_lower_layers_outside_the_allowlist(self) -> None:
         call = "pub fn f() { let _ = std::fs::read(\"x\"); }\n"
@@ -550,7 +551,7 @@ class RustCountTests(unittest.TestCase):
         code, out, _ = run_main("--root", str(self.root), "--count")
         self.assertEqual(code, 0)
         lines = out.splitlines()
-        for rule in hygiene.RUST_RULES:
+        for rule in hygiene_rust.RUST_RULES:
             self.assertTrue(any(line.startswith(f"{rule} * ") for line in lines), rule)
         self.assertIn("file-lines weavon-demo 1", lines)
         self.assertIn("layer-link * not-wired", lines)
