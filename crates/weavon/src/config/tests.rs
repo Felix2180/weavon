@@ -297,8 +297,18 @@ fn unsafe_keys_are_reported() {
     let cfg = load_project_config("/p/weavon.yaml", Some("pdf"), &mut host).unwrap();
     assert_eq!(
         cfg.unsafe_keys_present(),
-        ["filters", "lua-filters", "output-file", "bibliography"]
+        ["filters", "output-file", "bibliography"]
     );
+    // `filters:` containing only `.lua` entries must report `filters`, not `lua-filters`.
+    let mut lua_in_filters_host = self::host(&[("/p/weavon.yaml", "filters:\n  - myfilter.lua\n")]);
+    let lua_in_filters =
+        load_project_config("/p/weavon.yaml", None, &mut lua_in_filters_host).unwrap();
+    assert_eq!(lua_in_filters.unsafe_keys_present(), ["filters"]);
+    // Explicit `lua-filters:` still reports `lua-filters`.
+    let mut explicit_lua_host =
+        self::host(&[("/p/weavon.yaml", "lua-filters:\n  - myfilter.lua\n")]);
+    let explicit_lua = load_project_config("/p/weavon.yaml", None, &mut explicit_lua_host).unwrap();
+    assert_eq!(explicit_lua.unsafe_keys_present(), ["lua-filters"]);
     let cfg = ResolvedConfig {
         from: Some("markdown+smart+x_include".into()),
         ..ResolvedConfig::default()

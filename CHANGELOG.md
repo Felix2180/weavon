@@ -50,6 +50,8 @@ This file records each notable change to Weavon. The version numbers follow
 
 ### CLI and onboarding
 
+- Report `filters` (the key written in `weavon.yaml`) instead of `lua-filters`
+  when an untrusted project file lists `.lua` entries under `filters:`.
 - Point unknown option errors in native mode to `weavon --help-all` and
   `weavon help convert` instead of `weavon --help`, and note in `weavon --help`
   that `--compat=pandoc` disables native options and subcommands.

@@ -240,9 +240,13 @@ impl ResolvedConfig {
     /// `from (x_include)` when `from` turns on the `x_include` extension.
     pub fn unsafe_keys_present(&self) -> Vec<&'static str> {
         let mut keys = Vec::new();
+        let has_filters = !self.filters.is_empty()
+            || (!self.lua_filters.is_empty() && self.origins.contains_key("filters"));
+        let has_lua_filters = !self.lua_filters.is_empty()
+            && (self.origins.contains_key("lua-filters") || !self.origins.contains_key("filters"));
         let present = [
-            ("filters", !self.filters.is_empty()),
-            ("lua-filters", !self.lua_filters.is_empty()),
+            ("filters", has_filters),
+            ("lua-filters", has_lua_filters),
             (
                 "output-file",
                 self.output_file.is_some()
@@ -1011,11 +1015,22 @@ fn apply(
             let (json, lua) = filter_paths(path, node)?;
             config.filters = json;
             config.lua_filters = lua;
-            config.origins.insert("lua-filters".into(), origin.clone());
+            config.origins.remove("lua-filters");
+            if config.filters.is_empty() && config.lua_filters.is_empty() {
+                config.origins.remove("filters");
+                return Ok(());
+            }
             key
         }
         "lua-filters" => {
             config.lua_filters = texts(path, key, node)?;
+            if config.filters.is_empty() {
+                config.origins.remove("filters");
+            }
+            if config.lua_filters.is_empty() {
+                config.origins.remove("lua-filters");
+                return Ok(());
+            }
             key
         }
         "metadata" | "variables" => {
@@ -1064,6 +1079,11 @@ pub fn format_resolved_config(cfg: &ResolvedConfig) -> String {
     let origin = |key: &str| {
         cfg.origins
             .get(key)
+            .or_else(|| {
+                (key == "lua-filters")
+                    .then(|| cfg.origins.get("filters"))
+                    .flatten()
+            })
             .map_or_else(|| ConfigOrigin::BuiltIn.to_string(), ToString::to_string)
     };
     // A typed value (a flag or a number) is written as it is. A text
