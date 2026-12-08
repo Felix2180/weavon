@@ -158,9 +158,7 @@ impl Renderer<'_> {
                     };
                     vcat([caption, id, image])
                 } else {
-                    let caption = self.caption(caption, table);
-                    let body = self.blocks(blocks, list, table);
-                    vcat([anchor(&attr.id), caption, body])
+                    self.blocks(blocks, list, table)
                 }
             }
             Block::Table(value) => self.table(value, list, table),

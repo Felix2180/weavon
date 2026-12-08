@@ -62,3 +62,24 @@ fn table_starting_a_list_item_uses_blank_and_continuation() {
         ". {blank}\n+\n[cols=\"\",]\n|===\n|L\n|===\n+\nafter\n",
     );
 }
+
+#[test]
+fn non_image_figure_does_not_emit_caption_or_anchor() {
+    let table_fig = support::from_html(
+        "<figure id=\"f1\"><table><tr><td align=\"left\">X</td>\
+         <td align=\"center\">Y</td></tr></table><figcaption>Cap</figcaption></figure>",
+    );
+    check(
+        &table_fig,
+        WrapOption::WrapNone,
+        "[cols=\"<,^\",]\n|===\n<|X ^|Y\n|===\n",
+    );
+    let img_fig = support::from_html(
+        "<figure id=\"f1\"><img src=\"a.png\" alt=\"alt\"><figcaption>Cap</figcaption></figure>",
+    );
+    check(
+        &img_fig,
+        WrapOption::WrapNone,
+        ".Cap\n[#f1]\nimage::a.png[alt]\n",
+    );
+}

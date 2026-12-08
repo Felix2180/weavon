@@ -15,6 +15,8 @@ This file records each notable change to Weavon. The version numbers follow
 - Match Pandoc 3.14 in the AsciiDoc writer for list items starting with a
   table or other non-paragraph block, emitting `{blank}` and `+` list
   continuations.
+- Match Pandoc 3.14 in the AsciiDoc writer for non-image `Figure` blocks,
+  rendering their inner blocks without adding the figure caption or anchor.
 - Match Pandoc 3.14 in TeX math scripts and symbols. Unbraced superscripts
   and subscripts now consume one token (`x^23` sets `2` as the exponent), and
   `upgreek` letters, `\fint`, and amsmath spacing aliases such as `\thinspace`,
