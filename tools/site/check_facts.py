@@ -669,23 +669,35 @@ _NUM = r"(?:\d{1,3}(?:[, _]\d{3})+(?:\.\d+)?|\d{1,3}(?:\.\d{3})+|\d+(?:\.\d+)?)"
 _NB = r"(?<![A-Za-z0-9_-])"
 _UNITS_CS = r"(?:bytes|KiB|MiB|GiB|KB|MB|GB|ms|B)"
 _NOUNS = r"(?i:formats?|readers?|writers?|units?|tests?|crates?|languages?|workloads?|targets?)"
-_MOD_WORD = r"(?!(?i:the|this|that|these|those|and|or|for|with|from|into|are|is|was|were)\b)[A-Za-z][A-Za-z0-9_-]*"
+_MOD_WORD = (
+    r"(?!(?i:the|this|that|these|those|and|or|for|with|from|into|are|is|was|were|"
+    r"in|on|of|to|by|at|as|between|per|each|all|any|every|than|then|not|no|only|"
+    r"also|just|even|still|more|less|most|least|has|have|had|be|been|being|can|"
+    r"may|will|must|should|would|could)\b)[A-Za-z][A-Za-z0-9_-]*"
+)
+_ONES_W = r"(?:one|two|three|four|five|six|seven|eight|nine)"
+_TEENS_W = r"(?:ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen)"
+_TENS_W = r"(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)"
+_WORD_NUM_99 = rf"(?:{_TENS_W}(?:[-\s]+{_ONES_W})?|{_TEENS_W}|{_ONES_W})"
 
 QTY_RE = re.compile(
     rf"(?:"
     rf"\b[Pp]andoc\s+\d+\.\d+(?:\.\d+)?"
     rf"|{_NB}v\d+\.\d+\.\d+\b"
     rf"|\b[Ww]eavon\s+\d+\.\d+\.\d+\b"
+    rf"|\b(?i:version)\s+v?\d+\.\d+(?:\.\d+)?\b"
     rf"|{_NB}{_NUM}\s+of\s+{_NUM}\b"
     rf"|{_NB}{_NUM}\s*%"
     rf"|{_NB}{_NUM}x\b(?![0-9A-Fa-f])"
     rf"|{_NB}{_NUM}\s*{_UNITS_CS}\b"
     rf"|{_NB}\d+(?:\.\d+)?\s+s\b"
     rf"|{_NB}{_NUM}\s+(?:{_MOD_WORD}\s+){{0,2}}{_NOUNS}\b"
+    rf"|\b(?i:{_WORD_NUM_99})\s+(?:{_MOD_WORD}\s+){{0,2}}{_NOUNS}\b"
     rf"|\b{_NOUNS}\s+(?:{_MOD_WORD}\s+){{0,1}}{_NUM}\b"
     rf"|\b{_NOUNS}\s*\(\s*{_NUM}\s*\)"
     rf"|{_NB}{_NUM}\s*\(\s*(?:{_MOD_WORD}\s+){{0,2}}{_NOUNS}\s*\)"
-    rf"|\b(?i:released?)\s+\d{{4}}-\d{{2}}-\d{{2}}\b"
+    rf"|\b(?i:released?)\s+(?:(?i:on|in|at|as|date|is|was)\s+){{0,2}}\d{{4}}-\d{{2}}-\d{{2}}\b"
+    rf"|\b\d{{4}}-\d{{2}}-\d{{2}}\s+(?i:released?)\b"
     rf")"
 )
 
@@ -1005,8 +1017,6 @@ def scan_unbound_quantities(
         )
 
     for ln, scan_str, raw_line in candidates:
-        if not any(ch.isdigit() for ch in scan_str):
-            continue
         cleaned = normalize_for_quantity_scan(scan_str)
         m = QTY_RE.search(cleaned)
         if not m:

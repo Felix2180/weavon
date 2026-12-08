@@ -458,6 +458,24 @@ class TestSingleSourceFacts(unittest.TestCase):
                 finally:
                     path.write_text(original, encoding="utf-8")
 
+    def test_item1_regression_against_1325880_fails(self) -> None:
+        """Regression guard vs 1325880: spelled crate counts and release date/version lines fail."""
+        cases = [
+            ("spelled_fifty_one_crates", "README.md", "Weavon has fifty-one crates."),
+            ("released_on_date_version", "README.md", "Released on 2026-12-05 as version 0.3.0."),
+        ]
+        for label, rel, planted in cases:
+            with self.subTest(case=label):
+                path = self.tmp_root / rel
+                original = path.read_text(encoding="utf-8")
+                try:
+                    path.write_text(original.rstrip("\n") + "\n\n" + planted + "\n", encoding="utf-8")
+                    _, findings = check_facts.check_repo(self.tmp_root)
+                    stale = [f for f in findings if f.status == "stale" and f.path == rel]
+                    self.assertTrue(stale, msg=f"{label}: expected failure in {rel} for {planted!r}")
+                finally:
+                    path.write_text(original, encoding="utf-8")
+
     # -------------------------------------------------------------------------
     # PR 45 inventory & generator defect tests
     # -------------------------------------------------------------------------

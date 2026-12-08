@@ -647,7 +647,7 @@ The table below lists every user-visible difference from Pandoc, and
 Weavon treats each input as untrusted. Its readers stop at limits instead of
 stopping the program with a panic. The workspace has <!-- fact:crates -->61<!-- /fact --> crates, and <!-- fact:crates_published -->60<!-- /fact --> of
 them are published on crates.io. Each pure Rust crate sets
-`#![forbid(unsafe_code)]`. Three crates permit audited `unsafe` code at a
+`#![forbid(unsafe_code)]`. <!-- fact:crates_unsafe_boundary -->3<!-- /fact --> crates permit audited `unsafe` code at a
 boundary.
 
 - `weavon-lua` calls the Lua C interface. The unchanged C sources of Lua

@@ -232,13 +232,33 @@
     },
     {
       "path": ".github/workflows/release.yml",
+      "text": "cargo install cargo-about --version 0.8.4 --locked",
+      "reason": "pinned cargo-about CI tool version in release workflow"
+    },
+    {
+      "path": ".github/workflows/release.yml",
       "text": "print(f\"Verified 16 KiB PT_LOAD alignment across {seen} segments.\")",
       "reason": "workflow build/CI configuration constant or timeout"
     },
     {
       "path": "AGENTS.md",
+      "text": "# Show one unit with its input, the expected output, and the actual output.",
+      "reason": "descriptive prose or specification count (one unit), not a tracked single-source fact"
+    },
+    {
+      "path": "AGENTS.md",
       "text": "- **Limited memory.** A full build and test run needs much memory. On a machine with 16 GB, set `CARGO_BUILD_JOBS=2` and `RUST_TEST_THREADS=3`. On macOS, run a heavy or hostile input through `tools/measure/bin/limit-run MAX_MB SECONDS COMMAND`.",
       "reason": "documentation example, parser/resource limit, or specification note"
+    },
+    {
+      "path": "AGENTS.md",
+      "text": "| `crates/CRATE/fuzz/` | Fuzz targets of one crate. They are not workspace members. |",
+      "reason": "descriptive prose or specification count (one crate), not a tracked single-source fact"
+    },
+    {
+      "path": "AGENTS.md",
+      "text": "| `crates/CRATE/tools/` | Generators and checks that belong to one crate |",
+      "reason": "descriptive prose or specification count (one crate), not a tracked single-source fact"
     },
     {
       "path": "CHANGELOG.md",
@@ -256,9 +276,24 @@
       "reason": "documentation example, parser/resource limit, or specification note"
     },
     {
+      "path": "CHANGELOG.md",
+      "text": "`filter-api` in `weavon.yaml`) to also write `pandoc-api-version` 1.22.2.1",
+      "reason": "Pandoc JSON AST API protocol version (1.22/1.23), not Weavon or Pandoc CLI version"
+    },
+    {
+      "path": "CHANGELOG.md",
+      "text": "`pandoc-api-version` 1.22 by removing `Null` blocks and converting",
+      "reason": "Pandoc JSON AST API protocol version (1.22/1.23), not Weavon or Pandoc CLI version"
+    },
+    {
       "path": "CITATION.cff",
       "text": "abstract: A single-binary Rust document converter and publishing tool compatible with Pandoc 3.14, with a built-in PDF engine, layout-aware PDF reader, Lua 5.4 filters, citeproc, and WebAssembly support.",
       "reason": "installer, container, or package manifest value (checked by structured manifest check)"
+    },
+    {
+      "path": "CODE_OF_CONDUCT.md",
+      "text": "version 2.1, available at",
+      "reason": "Contributor Covenant 2.1 version reference"
     },
     {
       "path": "Cargo.toml",
@@ -312,6 +347,16 @@
     },
     {
       "path": "LICENSE-APACHE",
+      "text": "Licensed under the Apache License, Version 2.0 (the \"License\");",
+      "reason": "Apache License 2.0 boilerplate version string"
+    },
+    {
+      "path": "LICENSE-APACHE",
+      "text": "Version 2.0, January 2004",
+      "reason": "Apache License 2.0 boilerplate version string"
+    },
+    {
+      "path": "LICENSE-APACHE",
       "text": "otherwise, or (ii) ownership of fifty percent (50%) or more of the",
       "reason": "non-fact quantity example or specification constant"
     },
@@ -352,13 +397,28 @@
     },
     {
       "path": "README.md",
+      "text": "callouts become canonical HTML5 and DOCX callouts. Five writers produce",
+      "reason": "count of native writers emitting callouts, not total format count"
+    },
+    {
+      "path": "README.md",
       "text": "no processes, and with input and output limits of 64 MiB. The `weavon`",
       "reason": "C ABI sandbox input and output limit specification"
+    },
+    {
+      "path": "README.md",
+      "text": "to send `pandoc-api-version` 1.22.2.1 JSON to legacy Pandoc 2 filters.",
+      "reason": "Pandoc JSON AST API protocol version (1.22/1.23), not Weavon or Pandoc CLI version"
     },
     {
       "path": "SECURITY.md",
       "text": "filters as of v0.2.0).",
       "reason": "documentation example, parser/resource limit, or specification note"
+    },
+    {
+      "path": "THIRD_PARTY_NOTICES.md",
+      "text": "source package of one crate does not include `third_party/`. Check the",
+      "reason": "third-party upstream version or prose (one crate)"
     },
     {
       "path": "THIRD_PARTY_NOTICES.md",
@@ -966,6 +1026,31 @@
       "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
     },
     {
+      "path": "crates/weavon-ast/src/json/api.rs",
+      "text": "//! that uses an older library can write version 1.22. That version has no",
+      "reason": "Pandoc JSON AST API protocol version (1.22/1.23), not Weavon or Pandoc CLI version"
+    },
+    {
+      "path": "crates/weavon-ast/src/json/api.rs",
+      "text": "/// - A `Null` block goes away; version 1.23 has no `Null` block.",
+      "reason": "Pandoc JSON AST API protocol version (1.22/1.23), not Weavon or Pandoc CLI version"
+    },
+    {
+      "path": "crates/weavon-ast/src/json/api.rs",
+      "text": "/// A document of version 1.22 changes to the form of version 1.23:",
+      "reason": "Pandoc JSON AST API protocol version (1.22/1.23), not Weavon or Pandoc CLI version"
+    },
+    {
+      "path": "crates/weavon-ast/src/json/api.rs",
+      "text": "/// Reads a document of version 1.23 or 1.22.",
+      "reason": "Pandoc JSON AST API protocol version (1.22/1.23), not Weavon or Pandoc CLI version"
+    },
+    {
+      "path": "crates/weavon-ast/src/json/api.rs",
+      "text": "/// Version 1.22, which [`from_json_compat`] reads. The list is the",
+      "reason": "Pandoc JSON AST API protocol version (1.22/1.23), not Weavon or Pandoc CLI version"
+    },
+    {
       "path": "crates/weavon-ast/src/json/categories.rs",
       "text": "//! general categories of [`crate::ucd`]: Pandoc 3.13 uses the Unicode 15.1",
       "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
@@ -1087,6 +1172,11 @@
     },
     {
       "path": "crates/weavon-c/include/weavon.h",
+      "text": "* Converts input from one format to another. New callers that need standalone",
+      "reason": "descriptive prose or specification count (one format), not a tracked single-source fact"
+    },
+    {
+      "path": "crates/weavon-c/include/weavon.h",
       "text": "* The work of each call runs on a new thread with a stack of 8 MiB. So a",
       "reason": "source code, header, or tool constant, limit, or example"
     },
@@ -1124,6 +1214,11 @@
       "path": "crates/weavon-c/src/lib.rs",
       "text": "// `success` allocates `len + 1` bytes, so `len + 1` does not overflow.",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-c/src/lib.rs",
+      "text": "/// Converts input from one format to another.",
+      "reason": "Rust code comment describing single item or test/algorithm property (one format)"
     },
     {
       "path": "crates/weavon-c/src/lib.rs",
@@ -1196,6 +1291,11 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
+      "path": "crates/weavon-citeproc/src/lib.rs",
+      "text": "//! terms, the date formats and the quote rules of one language.",
+      "reason": "Rust code comment describing single item or test/algorithm property (one language)"
+    },
+    {
       "path": "crates/weavon-citeproc/src/loader.rs",
       "text": "/// `context.limits.max_nesting_depth`. A debug build uses about 5 KB of",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -1204,6 +1304,16 @@
       "path": "crates/weavon-citeproc/src/loader.rs",
       "text": "/// conversion thread of the program (1 GB of stack), not a 2 MB thread.",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-citeproc/src/types.rs",
+      "text": "/// Combines two name formats: a field of `self` wins over the field of `other`.",
+      "reason": "Rust code comment describing single item or test/algorithm property (two name formats)"
+    },
+    {
+      "path": "crates/weavon-citeproc/src/types.rs",
+      "text": "/// One test of `if` or `else-if`.",
+      "reason": "Rust code comment describing single item or test/algorithm property (One test)"
     },
     {
       "path": "crates/weavon-citeproc/src/xml.rs",
@@ -1264,6 +1374,11 @@
       "path": "crates/weavon-citeproc/tests/text_case.rs",
       "text": "//! inlines of the citation that Pandoc 3.13 gave (`tools/text_case.lua`, with",
       "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
+    },
+    {
+      "path": "crates/weavon-citeproc/tests/time.rs",
+      "text": "/// The CPU time of three runs. Only one test of this file runs at a time,",
+      "reason": "Rust code comment describing single item or test/algorithm property (one test)"
     },
     {
       "path": "crates/weavon-citeproc/tools/case_fold.py",
@@ -1551,6 +1666,16 @@
       "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
     },
     {
+      "path": "crates/weavon-cli/src/native.rs",
+      "text": "/// Legacy Pandoc 2 JSON (`pandoc-api-version` 1.22.2.1).",
+      "reason": "Pandoc JSON AST API protocol version (1.22/1.23), not Weavon or Pandoc CLI version"
+    },
+    {
+      "path": "crates/weavon-cli/src/native.rs",
+      "text": "/// Pandoc 3 JSON (`pandoc-api-version` 1.23.1.2, default).",
+      "reason": "Pandoc JSON AST API protocol version (1.22/1.23), not Weavon or Pandoc CLI version"
+    },
+    {
       "path": "crates/weavon-cli/src/native/hints.rs",
       "text": "//! Pandoc 3.13.",
       "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
@@ -1569,6 +1694,11 @@
       "path": "crates/weavon-cli/src/subcommands/assets.rs",
       "text": "/// type 2 (RGB) when every pixel is fully opaque to save 25% raw scanline size.",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-cli/src/subcommands/batch.rs",
+      "text": "/// Resolved destination paths for one book target, pre-validated for",
+      "reason": "Rust code comment describing single item or test/algorithm property (one book target)"
     },
     {
       "path": "crates/weavon-cli/src/subcommands/merge/data.rs",
@@ -1741,6 +1871,11 @@
       "reason": "owned by branch fix/pandoc-3.14-proof"
     },
     {
+      "path": "crates/weavon-cli/tests/math_parity.rs",
+      "text": "/// Runs one target of one case in compat mode, as `make_golden.py` runs Pandoc.",
+      "reason": "Rust code comment describing single item or test/algorithm property (one target)"
+    },
+    {
       "path": "crates/weavon-cli/tests/native_wishlist.rs",
       "text": "// 5. Pandoc 3.13 compat mode rejects `+x_charts` with exit code 23 and leaves blocks untouched.",
       "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
@@ -1784,6 +1919,11 @@
       "path": "crates/weavon-cli/tests/pdf_diagnostics_and_fonts.rs",
       "text": "// `cmap`: one (3,10) subtable of format 12, one group per character.",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-cli/tests/pdf_diagnostics_and_fonts.rs",
+      "text": "/// Joins single fonts into a font collection (`ttcf` version 1.0). The",
+      "reason": "TrueType/OpenType font table specification version (version 1.0)"
     },
     {
       "path": "crates/weavon-cli/tests/pdf_diagnostics_and_fonts.rs",
@@ -1844,6 +1984,11 @@
       "path": "crates/weavon-cli/tests/wave2b3.rs",
       "text": "/// Oracle (Pandoc 3.13): white space inside the delimiters names the same",
       "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
+    },
+    {
+      "path": "crates/weavon-cli/tests/wave5_books.rs",
+      "text": "// 2. M-5C-2 + M-5C-3 + M-5C-4: Two HTML targets with distinct output-files, inline CSS",
+      "reason": "Rust code comment describing single item or test/algorithm property (Two HTML targets)"
     },
     {
       "path": "crates/weavon-cli/tests/wave5_books.rs",
@@ -1951,6 +2096,16 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
+      "path": "crates/weavon-core/src/context/policy.rs",
+      "text": "/// A new empty directory for one test, in canonical form.",
+      "reason": "Rust code comment describing single item or test/algorithm property (one test)"
+    },
+    {
+      "path": "crates/weavon-core/src/context/scoped.rs",
+      "text": "/// A new empty directory for one test, in canonical form.",
+      "reason": "Rust code comment describing single item or test/algorithm property (one test)"
+    },
+    {
       "path": "crates/weavon-core/src/context/tests.rs",
       "text": "// Three hops of 150 ms use the 400 ms, not ten hops of 400 ms each.",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -2014,6 +2169,11 @@
       "path": "crates/weavon-core/src/extensions_data.rs",
       "text": "// Generated by scripts/gen_inventory.py from Pandoc 3.14. Do not edit.",
       "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
+    },
+    {
+      "path": "crates/weavon-core/src/extensions_data.rs",
+      "text": "/// The extensions of one format.",
+      "reason": "Rust code comment describing single item or test/algorithm property (one format)"
     },
     {
       "path": "crates/weavon-core/src/logging.rs",
@@ -2098,11 +2258,6 @@
     {
       "path": "crates/weavon-core/src/shared/lang.rs",
       "text": "/// A BCP 47 language tag, split into its subtags.",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-core/src/shared/lang.rs",
-      "text": "/// The language has 2 to 8 letters, the script 4 letters, the region 2",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
@@ -2217,8 +2372,28 @@
     },
     {
       "path": "crates/weavon-data/NOTICE.md",
+      "text": "## Apache License, Version 2.0",
+      "reason": "Apache License 2.0 boilerplate version string"
+    },
+    {
+      "path": "crates/weavon-data/NOTICE.md",
+      "text": "Apache License, Version 2.0 text follows below.",
+      "reason": "Apache License 2.0 boilerplate version string"
+    },
+    {
+      "path": "crates/weavon-data/NOTICE.md",
       "text": "COPYRIGHT of Pandoc 3.13 says: \"Released under the Do What the Fuck You Want",
       "reason": "third-party licence attribution or upstream provenance record"
+    },
+    {
+      "path": "crates/weavon-data/NOTICE.md",
+      "text": "Corporation.\" The fonts use the Apache License, Version 2.0. The full",
+      "reason": "Apache License 2.0 boilerplate version string"
+    },
+    {
+      "path": "crates/weavon-data/NOTICE.md",
+      "text": "Licensed under the Apache License, Version 2.0 (the \"License\");",
+      "reason": "Apache License 2.0 boilerplate version string"
     },
     {
       "path": "crates/weavon-data/NOTICE.md",
@@ -2237,6 +2412,11 @@
     },
     {
       "path": "crates/weavon-data/NOTICE.md",
+      "text": "Version 2.0, January 2004",
+      "reason": "Apache License 2.0 boilerplate version string"
+    },
+    {
+      "path": "crates/weavon-data/NOTICE.md",
       "text": "otherwise, or (ii) ownership of fifty percent (50%) or more of the",
       "reason": "third-party licence attribution or upstream provenance record"
     },
@@ -2251,6 +2431,16 @@
       "reason": "third-party licence attribution or upstream provenance record"
     },
     {
+      "path": "crates/weavon-data/NOTICE.md",
+      "text": "| The font subset `data/fonts/cousine-regular.ttf` | Croscore Cousine, version 1.21, Google Fonts `google/fonts@cd5d13b13143e7bced4f6b358a6f910b585d33bb`, `apache/cousine` | Apache-2.0 |",
+      "reason": "third-party upstream version or prose (version 1.21)"
+    },
+    {
+      "path": "crates/weavon-data/NOTICE.md",
+      "text": "| The font subsets `data/fonts/arimo-regular.ttf` and `data/fonts/arimo-bold.ttf` | Croscore Arimo, version 1.23, Google Fonts `google/fonts@5e49edbd1875f214e0decae1e24b200066780fa8`, `apache/arimo` | Apache-2.0 |",
+      "reason": "third-party upstream version or prose (version 1.23)"
+    },
+    {
       "path": "crates/weavon-data/build.rs",
       "text": "// Encode cmap Format 4 (Format 12 is reconstructed from Format 4 at runtime).",
       "reason": "OpenType cmap table Format 4/12 specification comment"
@@ -2259,6 +2449,11 @@
       "path": "crates/weavon-data/build.rs",
       "text": "// templates share 32 KiB LZ77 dictionary matches.",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-data/examples/default_template.rs",
+      "text": "//! Prints the default template of one format. Exits with 1 when there is none.",
+      "reason": "Rust code comment describing single item or test/algorithm property (one format)"
     },
     {
       "path": "crates/weavon-data/src/fonts.rs",
@@ -2667,6 +2862,11 @@
     },
     {
       "path": "crates/weavon-font/src/subset.rs",
+      "text": "/// 12), `loca`, `glyf`, `name` and `post` (version 3.0).",
+      "reason": "TrueType/OpenType font table specification version (version 3.0)"
+    },
+    {
+      "path": "crates/weavon-font/src/subset.rs",
       "text": "/// Builds a format 12 subtable.",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
@@ -2737,6 +2937,11 @@
     },
     {
       "path": "crates/weavon-font/src/tests/collection.rs",
+      "text": "// In version 2.0, a face offset in the `DSIG` fields of the header.",
+      "reason": "TrueType/OpenType font table specification version (version 2.0)"
+    },
+    {
+      "path": "crates/weavon-font/src/tests/collection.rs",
       "text": "// The Top DICT INDEX (5 bytes and the DICT with 4 more bytes), then 6",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
@@ -2761,6 +2966,11 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
+      "path": "crates/weavon-harness/src/matrix.rs",
+      "text": "/// The facts about one unit that the matrix needs.",
+      "reason": "Rust code comment describing single item or test/algorithm property (one unit)"
+    },
+    {
       "path": "crates/weavon-harness/src/tests.rs",
       "text": "// 1. Record the whole suite with version A (pandoc 3.13).",
       "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
@@ -2781,6 +2991,11 @@
       "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
     },
     {
+      "path": "crates/weavon-highlight-core/src/regex/fast.rs",
+      "text": "/// One character test with a bitmap for the ASCII characters.",
+      "reason": "Rust code comment describing single item or test/algorithm property (One character test)"
+    },
+    {
       "path": "crates/weavon-highlight-core/src/syntax.rs",
       "text": "// The resolver limits the words to 32 MiB.",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -2789,6 +3004,11 @@
       "path": "crates/weavon-highlight-core/src/syntax.rs",
       "text": "/// The hash of a word for [`WordSet`]: a multiplication for each 8 bytes.",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-highlight-core/src/syntax.rs",
+      "text": "/// for a word delimiter at each character is one bit test.",
+      "reason": "Rust code comment describing single item or test/algorithm property (one bit test)"
     },
     {
       "path": "crates/weavon-highlight-core/src/tokenizer.rs",
@@ -2804,6 +3024,11 @@
       "path": "crates/weavon-highlight/build.rs",
       "text": "/// early-stop prefix decompression decodes them in <1 ms.",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-highlight/fuzz/fuzz_targets/tokenize.rs",
+      "text": "//! Highlights arbitrary text in one of five embedded languages. The first",
+      "reason": "Rust code comment describing single item or test/algorithm property (five embedded languages)"
     },
     {
       "path": "crates/weavon-highlight/src/clean/mod.rs",
@@ -2857,13 +3082,28 @@
     },
     {
       "path": "crates/weavon-highlight/src/regex/match_set.rs",
+      "text": "// unique, so one insert both tests and records each state.",
+      "reason": "Rust code comment describing single item or test/algorithm property (one insert both tests)"
+    },
+    {
+      "path": "crates/weavon-highlight/src/regex/match_set.rs",
       "text": "/// 2 MiB thread stack, also in a debug build with larger frames.",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-highlight/src/regex/search.rs",
+      "text": "// A repetition of one character test runs in a loop, so that a",
+      "reason": "Rust code comment describing single item or test/algorithm property (one character test)"
     },
     {
       "path": "crates/weavon-highlight/src/regex/tests.rs",
       "text": "// 512 KiB is a quarter of the default 2 MiB thread stack.",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-highlight/src/regex/tests.rs",
+      "text": "/// The speed of one class test and of one matcher step, for an ASCII",
+      "reason": "Rust code comment describing single item or test/algorithm property (one class test)"
     },
     {
       "path": "crates/weavon-highlight/src/registry.rs",
@@ -2957,6 +3197,16 @@
     },
     {
       "path": "crates/weavon-highlight/tools/data.py",
+      "text": "\"# of the crate. Each case is one code block of one language.\\n\"",
+      "reason": "repository tool script comment, docstring, or test fixture (one language)"
+    },
+    {
+      "path": "crates/weavon-highlight/tools/data.py",
+      "text": "f.write(header.replace(\"one code block of one language\", \"one attribute form\"))",
+      "reason": "repository tool script comment, docstring, or test fixture (one language)"
+    },
+    {
+      "path": "crates/weavon-highlight/tools/data.py",
       "text": "return f\"{h:016x}\"",
       "reason": "source code, header, or tool constant, limit, or example"
     },
@@ -3027,11 +3277,6 @@
     },
     {
       "path": "crates/weavon-html-reader/src/lib.rs",
-      "text": "/// Returns the minimum time of 5 reads of `unit` repeated `count` times.",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-html-reader/src/lib.rs",
       "text": "/// Runs `test` on a thread with a 2 MB stack, as a library user has.",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
@@ -3084,6 +3329,11 @@
       "path": "crates/weavon-html/src/highlight.rs",
       "text": "//! `weavon-highlight`, as Pandoc 3.13 does with skylighting.",
       "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
+    },
+    {
+      "path": "crates/weavon-html/src/html/blocks.rs",
+      "text": "// when the div holds one unit: one block, or one heading with its",
+      "reason": "Rust code comment describing single item or test/algorithm property (one unit)"
     },
     {
       "path": "crates/weavon-html/src/html/sections.rs",
@@ -3209,6 +3459,11 @@
       "path": "crates/weavon-html/tests/slides_oracle_parity.rs",
       "text": "//! Compares HTML slide decks with the Pandoc 3.13 executable.",
       "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
+    },
+    {
+      "path": "crates/weavon-html/tools/attributes.py",
+      "text": "\"\"\"Returns {name: output form} for one element kind and one format.\"\"\"",
+      "reason": "repository tool script comment, docstring, or test fixture (one format)"
     },
     {
       "path": "crates/weavon-html/tools/attributes.py",
@@ -3361,6 +3616,16 @@
       "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
     },
     {
+      "path": "crates/weavon-latex-reader/src/parse/tables.rs",
+      "text": "/// An environment that has its `\\end` is one unit of a cell.",
+      "reason": "Rust code comment describing single item or test/algorithm property (one unit)"
+    },
+    {
+      "path": "crates/weavon-latex-reader/src/parse/translations.rs",
+      "text": "/// The translation tables that one reader run loaded, by language tag.",
+      "reason": "Rust code comment describing single item or test/algorithm property (one reader)"
+    },
+    {
       "path": "crates/weavon-latex-reader/src/raw.rs",
       "text": "//! Pandoc 3.13 reads it: the extent of a command or an environment, the",
       "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
@@ -3447,6 +3712,11 @@
     },
     {
       "path": "crates/weavon-latex/tools/randtrees.py",
+      "text": "`--option` passes one writer option to both programs. Then Weavon runs as the",
+      "reason": "repository tool script comment, docstring, or test fixture (one writer)"
+    },
+    {
+      "path": "crates/weavon-latex/tools/randtrees.py",
       "text": "attrs = rng.sample([[\"lang\", \"fr\"], [\"dir\", \"rtl\"], [\"width\", \"50%\"], [\"startFrom\", \"3\"],",
       "reason": "source code, header, or tool constant, limit, or example"
     },
@@ -3454,6 +3724,11 @@
       "path": "crates/weavon-latex/tools/randtrees.py",
       "text": "word = lambda: {\"t\": \"Str\", \"c\": rng.choice([\"word\", \"text\", \"x_y\", \"50%\", \"it's\", \"\\u201cq\\u201d\", \"a.\", \"#1\"])}",
       "reason": "source code, header, or tool constant, limit, or example"
+    },
+    {
+      "path": "crates/weavon-latex/tools/regressions.py",
+      "text": "options and writes one test for each entry.",
+      "reason": "repository tool script comment, docstring, or test fixture (one test)"
     },
     {
       "path": "crates/weavon-layout/src/lib.rs",
@@ -3469,6 +3744,11 @@
       "path": "crates/weavon-layout/src/render.rs",
       "text": "// The boxes keep an item at 32 bytes; the layout engine moves many items.",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-layout/src/render.rs",
+      "text": "/// A run of output text with one font and one link target.",
+      "reason": "Rust code comment describing single item or test/algorithm property (one link target)"
     },
     {
       "path": "crates/weavon-layout/src/tests.rs",
@@ -3626,6 +3906,11 @@
       "reason": "source code, header, or tool constant, limit, or example"
     },
     {
+      "path": "crates/weavon-lua/lua-5.4.8/lgc.c",
+      "text": "** The equivalent, in bytes, of one unit of \"work\" (visiting a slot,",
+      "reason": "vendored upstream Lua/LPeg C source comment (one unit)"
+    },
+    {
       "path": "crates/weavon-lua/lua-5.4.8/lgc.h",
       "text": "#define LUAI_GCSTEPSIZE 13      /* 8 KB */",
       "reason": "source code, header, or tool constant, limit, or example"
@@ -3676,6 +3961,11 @@
       "reason": "source code, header, or tool constant, limit, or example"
     },
     {
+      "path": "crates/weavon-lua/lua-5.4.8/luaconf.h",
+      "text": "** (All uses in Lua have only one format item.)",
+      "reason": "vendored upstream Lua/LPeg C source comment (one format)"
+    },
+    {
       "path": "crates/weavon-lua/src/convert.rs",
       "text": "/// The default format of both functions in Pandoc 3.13 (probed; the",
       "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
@@ -3684,6 +3974,26 @@
       "path": "crates/weavon-lua/src/docs.lua",
       "text": "-- The set of names is the set that Pandoc 3.13 documents (oracle probe:",
       "reason": "source code, header, or tool constant, limit, or example"
+    },
+    {
+      "path": "crates/weavon-lua/src/docs.lua",
+      "text": "['pandoc.RawBlock'] = { 'pandoc.RawBlock(format, text)', 'Makes a RawBlock block: text for one output format.' },",
+      "reason": "descriptive prose or specification count (one output format), not a tracked single-source fact"
+    },
+    {
+      "path": "crates/weavon-lua/src/docs.lua",
+      "text": "['pandoc.RawInline'] = { 'pandoc.RawInline(format, text)', 'Makes a RawInline inline: text for one output format.' },",
+      "reason": "descriptive prose or specification count (one output format), not a tracked single-source fact"
+    },
+    {
+      "path": "crates/weavon-lua/src/docs.lua",
+      "text": "['pandoc.template.meta_to_context'] = { 'pandoc.template.meta_to_context(meta, blocks_writer, inlines_writer)', 'Converts metadata to template values with the two writer functions.' },",
+      "reason": "descriptive prose or specification count (two writer), not a tracked single-source fact"
+    },
+    {
+      "path": "crates/weavon-lua/src/filter.rs",
+      "text": "/// its default message: `expected version 3.14 or newer, got 3.13`.",
+      "reason": "doc comment example of pandoc.PANDOC_VERSION assertion error message"
     },
     {
       "path": "crates/weavon-lua/src/lib.rs",
@@ -4074,6 +4384,11 @@
       "path": "crates/weavon-markdown/src/yaml.rs",
       "text": "//! converts the node tree to metadata values with the rules of Pandoc 3.13.",
       "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
+    },
+    {
+      "path": "crates/weavon-markdown/src/yaml.rs",
+      "text": "/// Appends the inlines of a group of blocks as one unit, so that merges happen only at its edges.",
+      "reason": "Rust code comment describing single item or test/algorithm property (one unit)"
     },
     {
       "path": "crates/weavon-markdown/tests/wave9_cases.json",
@@ -4476,6 +4791,11 @@
       "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
     },
     {
+      "path": "crates/weavon-org/src/tests.rs",
+      "text": "/// Runs one text writer of `weavon-native` or this crate.",
+      "reason": "Rust code comment describing single item or test/algorithm property (one text writer)"
+    },
+    {
       "path": "crates/weavon-org/src/writer/inlines.rs",
       "text": "// An empty span with an id is an anchor. Pandoc 3.13 writes it",
       "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
@@ -4509,6 +4829,16 @@
       "path": "crates/weavon-pdf/src/embedded/css.rs",
       "text": "/// Reads a length or a relative size: `12pt`, `1.5em`, `120%`.",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-pdf/src/embedded/hyphen.rs",
+      "text": "/// Decodes one language entry from [`PATTERNS`] and compiles its trie.",
+      "reason": "Rust code comment describing single item or test/algorithm property (one language)"
+    },
+    {
+      "path": "crates/weavon-pdf/src/embedded/hyphen.rs",
+      "text": "/// Decompressed Liang/Knuth hyphenation automaton for one language.",
+      "reason": "Rust code comment describing single item or test/algorithm property (one language)"
     },
     {
       "path": "crates/weavon-pdf/src/embedded/image.rs",
@@ -4614,6 +4944,11 @@
       "path": "crates/weavon-pdf/src/lib.rs",
       "text": "/// Compact boxed error for internal PDF functions so `PdfResult<()>` is 8 bytes",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-pdf/src/reader/cmap.rs",
+      "text": "/// The size of one width unit in text space: 1/1000, or the",
+      "reason": "Rust code comment describing single item or test/algorithm property (one width unit)"
     },
     {
       "path": "crates/weavon-pdf/src/reader/content.rs",
@@ -4786,6 +5121,16 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
+      "path": "crates/weavon-server/src/preview.rs",
+      "text": "/// A WebSocket client. The lock keeps the frames of two writers apart.",
+      "reason": "Rust code comment describing single item or test/algorithm property (two writers)"
+    },
+    {
+      "path": "crates/weavon-server/src/routes.rs",
+      "text": "// the intermediate JSON tree. A long text field uses only one work unit.",
+      "reason": "Rust code comment describing single item or test/algorithm property (one work unit)"
+    },
+    {
       "path": "crates/weavon-server/src/routes.rs",
       "text": "/// Pandoc 3.13 `pandoc-server` sends this value, with a hyphen after",
       "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
@@ -4922,6 +5267,11 @@
     },
     {
       "path": "crates/weavon-typst/NOTICE.md",
+      "text": "Version 2.0, January 2004",
+      "reason": "Apache License 2.0 boilerplate version string"
+    },
+    {
+      "path": "crates/weavon-typst/NOTICE.md",
       "text": "otherwise, or (ii) ownership of fifty percent (50%) or more of the",
       "reason": "third-party licence attribution or upstream provenance record"
     },
@@ -4982,6 +5332,11 @@
     },
     {
       "path": "crates/weavon-wasm-filter/src/exec.rs",
+      "text": "/// check comes before the allocation. The zero fill uses one fuel unit",
+      "reason": "Rust code comment describing single item or test/algorithm property (one fuel unit)"
+    },
+    {
+      "path": "crates/weavon-wasm-filter/src/exec.rs",
       "text": "/// for each 64 bytes, in chunks of [`CHUNK`] bytes.",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
@@ -4989,6 +5344,11 @@
       "path": "crates/weavon-wasm-filter/src/exec.rs",
       "text": "/// one fuel unit for each 64 bytes, in chunks of [`CHUNK`] bytes.",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-wasm-filter/src/exec.rs",
+      "text": "/// uses one fuel unit for each 16 elements.",
+      "reason": "Rust code comment describing single item or test/algorithm property (one fuel unit)"
     },
     {
       "path": "crates/weavon-wasm-filter/src/lib.rs",
@@ -5034,6 +5394,11 @@
       "path": "crates/weavon-wasm-filter/src/tests.rs",
       "text": "// environ_get of a 64 KiB value: 1,025 fuel units.",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-wasm-filter/src/validate.rs",
+      "text": "/// The largest validation work: one unit for each instruction, local and",
+      "reason": "Rust code comment describing single item or test/algorithm property (one unit)"
     },
     {
       "path": "crates/weavon-wasm-filter/src/wasi.rs",
@@ -5261,6 +5626,21 @@
       "reason": "source code, header, or tool constant, limit, or example"
     },
     {
+      "path": "crates/weavon/src/audit.rs",
+      "text": "//! - [`analyze_document`] walks the document tree for one target format.",
+      "reason": "Rust code comment describing single item or test/algorithm property (one target format)"
+    },
+    {
+      "path": "crates/weavon/src/audit.rs",
+      "text": "/// raw block gives one event. Each tree event pairs with one writer",
+      "reason": "Rust code comment describing single item or test/algorithm property (one writer)"
+    },
+    {
+      "path": "crates/weavon/src/audit/target.rs",
+      "text": "//! The losses of the document tree for one target format.",
+      "reason": "Rust code comment describing single item or test/algorithm property (one target format)"
+    },
+    {
       "path": "crates/weavon/src/cache/persistent.rs",
       "text": "/// Largest decompressed payload accepted from a cache file (64 MiB), guarding",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -5316,6 +5696,11 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
+      "path": "crates/weavon/src/config.rs",
+      "text": "/// Settings for one output target of a multi-target project (`targets` in `weavon.yaml`).",
+      "reason": "Rust code comment describing single item or test/algorithm property (one output target)"
+    },
+    {
       "path": "crates/weavon/src/diagrams.rs",
       "text": "/// 256 KiB is over the size limits.",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -5349,11 +5734,6 @@
       "path": "crates/weavon/src/pipeline.rs",
       "text": "// Pandoc 3.13 does. So `-f PDF` and `-f pdf+smart` both give `pdf`.",
       "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon/src/rag.rs",
-      "text": "/// are counted per grapheme cluster at ~1.25 tokens per unit so chunk budgets",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
       "path": "crates/weavon/src/rag/tests.rs",
@@ -5427,8 +5807,18 @@
     },
     {
       "path": "docs/ARCHITECTURE.md",
+      "text": "case for one test.",
+      "reason": "descriptive prose or specification count (one test), not a tracked single-source fact"
+    },
+    {
+      "path": "docs/ARCHITECTURE.md",
       "text": "levels, which is safe on a thread with a 2 MB stack.",
       "reason": "documentation example, parser/resource limit, or specification note"
+    },
+    {
+      "path": "docs/ARCHITECTURE.md",
+      "text": "one format. Make a change to one of them as a separate change, so that a",
+      "reason": "descriptive prose or specification count (one format), not a tracked single-source fact"
     },
     {
       "path": "docs/ARCHITECTURE.md",
@@ -5454,6 +5844,11 @@
       "path": "docs/BENCHMARKS.md",
       "text": "- **Short commands.** The startup benchmarks take 2 to 3 ms. The resolution of",
       "reason": "benchmark methodology parameter, sample count, or threshold"
+    },
+    {
+      "path": "docs/BENCHMARKS.md",
+      "text": "- Ten internal crates split hot code from cold code, so that each part",
+      "reason": "architecture explanation of hot/cold internal crate split, not workspace crate total"
     },
     {
       "path": "docs/BENCHMARKS.md",
@@ -5602,11 +5997,6 @@
     },
     {
       "path": "docs/CONTRIBUTING.md",
-      "text": "# Fuzzing (15 minutes per target).",
-      "reason": "documentation example, parser/resource limit, or specification note"
-    },
-    {
-      "path": "docs/CONTRIBUTING.md",
       "text": "- **Critical.** Memory unsafety, a crash, panic, stack overflow, or hang of more than 60 s on default input under 1 MB, lost document text on standard forms, or a licence violation.",
       "reason": "documentation example, parser/resource limit, or specification note"
     },
@@ -5667,13 +6057,28 @@
     },
     {
       "path": "docs/CORPUS.md",
+      "text": "These two documents test error handling for missing resources. They do not",
+      "reason": "descriptive prose or specification count (two documents test), not a tracked single-source fact"
+    },
+    {
+      "path": "docs/CORPUS.md",
       "text": "and 64 MB of standard error output for one run.",
       "reason": "documentation example, parser/resource limit, or specification note"
     },
     {
       "path": "docs/CORPUS.md",
+      "text": "one target make one unit. A unit passes when the two programs give the same",
+      "reason": "descriptive prose or specification count (one target), not a tracked single-source fact"
+    },
+    {
+      "path": "docs/CORPUS.md",
       "text": "stops the whole process group. It keeps at most 64 MB of standard output",
       "reason": "documentation example, parser/resource limit, or specification note"
+    },
+    {
+      "path": "docs/CORPUS.md",
+      "text": "| `--target FORMAT` | Use only one target format (`json`, `html` or `markdown`). Repeat for more. |",
+      "reason": "descriptive prose or specification count (one target format), not a tracked single-source fact"
     },
     {
       "path": "docs/CORPUS.md",
@@ -5709,6 +6114,11 @@
       "path": "docs/DATA_FILES_LICENCES.md",
       "text": "This document examines the data files that Pandoc 3.13 uses for its output.",
       "reason": "third-party licence attribution or upstream provenance record"
+    },
+    {
+      "path": "docs/DATA_FILES_LICENCES.md",
+      "text": "`9a414fca3ac94dee81fb76e0ef4f88c9e6037618` (version 0.15, the version range of",
+      "reason": "third-party upstream version or prose (version 0.15)"
     },
     {
       "path": "docs/DATA_FILES_LICENCES.md",
@@ -6067,8 +6477,8 @@
     },
     {
       "path": "docs/ISSUES.md",
-      "text": "| I-YAML-10 | YAML (`weavon-yaml`) | Properties in a flow collection: some errors have another text or position than Pandoc. Classes: a duplicate empty key after a tag (`a: {!t,: v}`: Pandoc `duplicate key after conversion`, Weavon `duplicate key \"\" after conversion`); a collection key after properties (`a: {&a [y]: v}`: the same text at another column); a `]` or `}` after properties and then `:` (`a: [&a]: v]`: Pandoc `unexpected ':', quote the value if it contains \": \"`, Weavon `expected a scalar key, but got a list`); a collection right after an anchor in a flow mapping key (`a: {&a[y]: v}`: Pandoc `expected ',' or '}'`, Weavon `expected ':', ',' or '}'`). More classes from review round 6 (Opus L03), with the same text without properties equal: a property line that starts with a tab (`a: [&a` / ` !t x, !u` / `\\t!v y]`: Pandoc `4:1: tabs cannot be used for indentation`, Weavon `4:2: expected ',' or ']'`) and a property line at a column that is too low (`- [!t &a` / `x: v]`: Pandoc `3:1: the line is indented too little to continue the flow sequence`, Weavon `3:2: expected ',' or ']'`). Both programs refuse each text. | Open (low). 169 replay texts: 167 in `tests/known_flow.txt` and the two L03 texts in `KNOWN` of `tests/replay.rs`. |",
-      "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
+      "text": "| L-005 | `tools/corpus/test_corpus.py` | Three tests of `SlowServerTests` compare the download files in the shared temporary folder before and after one download. They fail when a second download process uses the same folder at the same time. The tool itself is correct. Correction: give each test a private temporary folder. | Opus review of corpus, round 6 (R6-01) |",
+      "reason": "descriptive prose or specification count (Three tests), not a tracked single-source fact"
     },
     {
       "path": "docs/ISSUES.md",
@@ -6077,8 +6487,23 @@
     },
     {
       "path": "docs/NATIVE_FEATURES.md",
+      "text": "In native mode, external JSON filters, WebAssembly filters, and `pandoc.utils.run_json_filter` receive `pandoc-api-version` 1.23.1.2 by default. To run legacy Pandoc 2 JSON filters that reject version 1.23 or `Figure` blocks, pass `--filter-api=1.22` on the command line or set `filter-api` to `\"1.22\"` in `weavon.yaml`.",
+      "reason": "Pandoc JSON AST API protocol version (1.22/1.23), not Weavon or Pandoc CLI version"
+    },
+    {
+      "path": "docs/NATIVE_FEATURES.md",
+      "text": "When `--filter-api=1.22` is active, Weavon writes `pandoc-api-version` 1.22.2.1 JSON, sets `PANDOC_API_VERSION=1.22.2.1` and `PANDOC_VERSION=2.19.2` for the filter process, and accepts both 1.22 and 1.23 filter output without emitting `I_FILTER_API`. Because Pandoc API 1.22 has no `Figure` block type, simple single-image `Figure` blocks downgrade losslessly into Pandoc 2 implicit figures and complex figures (multi-block figures, figure classes or extra attributes, separate figure and image identifiers, rich image descriptions, or short captions) downgrade one-way into `Div` containers with the `figure` class and caption blocks after the body, omitting short captions. Compatibility mode (`--compat=pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact -->` or running as `pandoc`) rejects `--filter-api` as an unknown option to preserve <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> parity.",
+      "reason": "Pandoc JSON AST API protocol version (1.22/1.23), not Weavon or Pandoc CLI version"
+    },
+    {
+      "path": "docs/NATIVE_FEATURES.md",
       "text": "| `source` | `file` | External `.csv`, `.tsv`, `.xlsx`, or `.json` path (up to 4 MiB, 2,048 rows, and 32 series). |",
       "reason": "documentation example, parser/resource limit, or specification note"
+    },
+    {
+      "path": "docs/PANDOC_TESTSUITE.md",
+      "text": "- `--timeout SECONDS` sets the time limit for one test (default 60).",
+      "reason": "descriptive prose or specification count (one test), not a tracked single-source fact"
     },
     {
       "path": "docs/PANDOC_TESTSUITE.md",
@@ -6099,6 +6524,16 @@
       "path": "docs/PANDOC_TESTSUITE.md",
       "text": "The tool exits with 1 when a test of the baseline does not pass, and with 0",
       "reason": "documentation example, parser/resource limit, or specification note"
+    },
+    {
+      "path": "docs/PANDOC_TESTSUITE.md",
+      "text": "The unit tests include one test that needs `$WEAVON_ORACLE_PANDOC` and",
+      "reason": "descriptive prose or specification count (one test), not a tracked single-source fact"
+    },
+    {
+      "path": "docs/PANDOC_TESTSUITE.md",
+      "text": "`test/command/*.md` is one test. The identifier is `command/FILE#N`, where",
+      "reason": "descriptive prose or specification count (one test), not a tracked single-source fact"
     },
     {
       "path": "docs/PANDOC_TESTSUITE.md",
@@ -6512,6 +6947,11 @@
     },
     {
       "path": "docs/PRIOR_ART.md",
+      "text": "| Lua interface | `hslua` 2.5.0, `hslua-core` 2.3.2.1, `hslua-marshalling` 2.3.2, `hslua-objectorientation` 2.5.0, `hslua-packaging` 2.4.1, `hslua-typing` 0.2.0, `hslua-module-doclayout` 1.2.1.1, `-path` 1.2.0, `-system` 1.3.0, `-text` 1.2.0, `-version` 1.2.0.1, `-zip` 1.2.1, `lua` 2.3.4 | MIT (https://hackage.haskell.org/package/hslua-2.5.0/src/LICENSE and the same path for each package) | Yes | The Lua API of Pandoc itself is in GPL code: implement that part from the manual and from oracle behaviour. `lua` 2.3.4 bundles Lua 5.4.8 (`cbits/lua-5.4.8`, MIT, notice in `lua.h`), the same patch version as the oracle (ADR 11). |",
+      "reason": "third-party upstream version or prose (version 1.2.0)"
+    },
+    {
+      "path": "docs/PRIOR_ART.md",
       "text": "| MediaWiki syntax-highlight language names | Black-box Pandoc 3.13 output; candidate names from `pandoc --list-highlight-languages`, a fixed seed list, and optionally Pygments lexer aliases (names only, BSD-2-Clause) | MIT OR Apache-2.0 | Observed language list (542 names) | [`mediawiki-highlight-languages.txt`](../crates/weavon-wiki/src/mediawiki-highlight-languages.txt), [`probe_mediawiki_languages.py`](../crates/weavon-wiki/tools/probe_mediawiki_languages.py) | none (no reuse) |",
       "reason": "third-party licence attribution or upstream provenance record"
     },
@@ -6599,6 +7039,11 @@
       "path": "docs/README.md",
       "text": "| [`PANDOC_TESTSUITE.md`](PANDOC_TESTSUITE.md) | Running Pandoc 3.13's external test suite against Weavon |",
       "reason": "documentation example, parser/resource limit, or specification note"
+    },
+    {
+      "path": "docs/README.md",
+      "text": "| [`tools/`](../tools/) | Measurement, verification, and data preparation tools for the whole workspace. The tools table below lists them. A tool for one crate is in `crates/CRATE/tools/`. |",
+      "reason": "descriptive prose or specification count (one crate), not a tracked single-source fact"
     },
     {
       "path": "docs/README.md",
@@ -6757,6 +7202,16 @@
     },
     {
       "path": "plugins/vscode/LICENSE",
+      "text": "Licensed under the Apache License, Version 2.0 (the \"License\");",
+      "reason": "Apache License 2.0 boilerplate version string"
+    },
+    {
+      "path": "plugins/vscode/LICENSE",
+      "text": "Version 2.0, January 2004",
+      "reason": "Apache License 2.0 boilerplate version string"
+    },
+    {
+      "path": "plugins/vscode/LICENSE",
       "text": "otherwise, or (ii) ownership of fifty percent (50%) or more of the",
       "reason": "binding or editor plugin API example, limit, or dependency version"
     },
@@ -6776,9 +7231,19 @@
       "reason": "binding or editor plugin API example, limit, or dependency version"
     },
     {
+      "path": "scripts/fuzz.sh",
+      "text": "# Builds one fuzz target of a crate and runs it for a fixed time.",
+      "reason": "repository tool script comment, docstring, or test fixture (one fuzz target)"
+    },
+    {
       "path": "scripts/gen_inventory.py",
       "text": "\"// Generated by scripts/gen_inventory.py from Pandoc 3.14. Do not edit.\",",
       "reason": "repository gate or fuzz script limit/timeout"
+    },
+    {
+      "path": "scripts/gen_inventory.py",
+      "text": "\"/// The extensions of one format.\",",
+      "reason": "repository tool script comment, docstring, or test fixture (one format)"
     },
     {
       "path": "scripts/gen_inventory.py",
@@ -6786,9 +7251,19 @@
       "reason": "repository gate or fuzz script limit/timeout"
     },
     {
+      "path": "site/app.js",
+      "text": "// Clicking the command text inside an install pill copies it as one Fitts target.",
+      "reason": "descriptive prose or specification count (one Fitts target), not a tracked single-source fact"
+    },
+    {
       "path": "site/bench.js",
       "text": "const dur = animate && !reduce ? 0.28 + 2.1 * s : 0.42;",
       "reason": "static site JavaScript UI constant or layout value"
+    },
+    {
+      "path": "site/home.js",
+      "text": "// On touch, a swipe to the right on the front sheet goes back one format.",
+      "reason": "descriptive prose or specification count (one format), not a tracked single-source fact"
     },
     {
       "path": "site/physics.js",
@@ -6829,6 +7304,16 @@
       "path": "tools/bench/make_slow.py",
       "text": "is more than 20% of the json-to-json-x100 benchmark. A C wrapper costs less.",
       "reason": "repository tool script constant, timeout, limit, or test fixture"
+    },
+    {
+      "path": "tools/bench/pdf_engines.py",
+      "text": "- Verify SHA-256 checksums for all five release targets.",
+      "reason": "synthetic document text inside PDF engine benchmark fixture"
+    },
+    {
+      "path": "tools/bench/pdf_engines.py",
+      "text": "\\item Verify SHA-256 checksums for all five release targets.",
+      "reason": "synthetic document text inside PDF engine benchmark fixture"
     },
     {
       "path": "tools/bench/pdf_engines.py",
@@ -6926,6 +7411,11 @@
       "reason": "repository tool script constant, timeout, limit, or test fixture"
     },
     {
+      "path": "tools/casegen/README.md",
+      "text": "| `json-roundtrip` | One case reads a synthesized document to `json`. Three more cases give the oracle's JSON of that document to three writers (`-f json`). Field `source` names the reading case. When the oracle fails on the document, only the reading case is written. |",
+      "reason": "repository tool script comment, docstring, or test fixture (three writers)"
+    },
+    {
       "path": "tools/casegen/casegen.py",
       "text": "help=\"Pandoc 3.14 for json-roundtrip (default: $WEAVON_ORACLE_PANDOC)\")",
       "reason": "repository tool script constant, timeout, limit, or test fixture"
@@ -6957,6 +7447,11 @@
     },
     {
       "path": "tools/corpus/run.py",
+      "text": "except Exception as error:  # one unit must not stop the run",
+      "reason": "repository tool script comment, docstring, or test fixture (one unit)"
+    },
+    {
+      "path": "tools/corpus/run.py",
       "text": "help=\"an earlier report (--out file): exit with status 1 when a unit \"",
       "reason": "repository tool script constant, timeout, limit, or test fixture"
     },
@@ -6969,6 +7464,11 @@
       "path": "tools/corpus/run.py",
       "text": "parser.add_argument(\"--oracle\", type=Path, required=True, help=\"Pandoc 3.14\")",
       "reason": "repository tool script constant, timeout, limit, or test fixture"
+    },
+    {
+      "path": "tools/corpus/test_corpus.py",
+      "text": "\"\"\"One test for each case that `run.execute` must handle (Codex round 3).\"\"\"",
+      "reason": "repository tool script comment, docstring, or test fixture (One test)"
     },
     {
       "path": "tools/corpus/test_corpus.py",
@@ -7041,6 +7541,11 @@
       "reason": "repository tool script constant, timeout, limit, or test fixture"
     },
     {
+      "path": "tools/custom-writers/run.py",
+      "text": "\"\"\"Compare ten Lua writers on the pinned set of 400 document trees.\"\"\"",
+      "reason": "repository tool script comment, docstring, or test fixture (ten Lua writers)"
+    },
+    {
       "path": "tools/errors/errors.py",
       "text": "\"\"\"Compare exit code probes and conversion logs with Pandoc 3.14.\"\"\"",
       "reason": "repository tool script constant, timeout, limit, or test fixture"
@@ -7074,6 +7579,11 @@
       "path": "tools/icc_gen.py",
       "text": "# No Unicode description: language code 0, count 0.",
       "reason": "repository tool script constant, timeout, limit, or test fixture"
+    },
+    {
+      "path": "tools/icc_gen.py",
+      "text": "+ struct.pack(\">I\", 0x02100000)  # version 2.1.0",
+      "reason": "ICC color profile binary header version 2.1.0 constant"
     },
     {
       "path": "tools/math-parity/make_audit_golden.py",
@@ -7162,8 +7672,23 @@
     },
     {
       "path": "tools/measure/measure.py",
+      "text": "\"\"\"One unit of a suite run: its class and the metrics that it counts in.\"\"\"",
+      "reason": "repository tool script comment, docstring, or test fixture (One unit)"
+    },
+    {
+      "path": "tools/measure/measure.py",
+      "text": "# One write on an append-only descriptor, so that two writers do not mix lines.",
+      "reason": "repository tool script comment, docstring, or test fixture (two writers)"
+    },
+    {
+      "path": "tools/measure/measure.py",
       "text": "Steps: refuse to start with less than 15 GB free on the drive; wait for",
       "reason": "site or measurement test assertion or fixture"
+    },
+    {
+      "path": "tools/measure/metrics.d/custom.toml",
+      "text": "total = \"the ten custom writers on each of the 400 pivot trees, less recorded oracle exclusions\"",
+      "reason": "repository tool script comment, docstring, or test fixture (ten custom writers)"
     },
     {
       "path": "tools/measure/metrics.d/extension_caps.toml",
@@ -7221,9 +7746,9 @@
       "reason": "site or measurement test assertion or fixture"
     },
     {
-      "path": "tools/measure/suites/writers.py",
-      "text": "raise measure.ToolError(\"writers: the full report needs 400 trees per writer\")",
-      "reason": "site or measurement test assertion or fixture"
+      "path": "tools/measure/suites/custom.py",
+      "text": "raise measure.ToolError(\"custom: the report needs the same 400 trees for all ten writers\")",
+      "reason": "repository tool script comment, docstring, or test fixture (ten writers)"
     },
     {
       "path": "tools/measure/test_ecosystem.py",
@@ -7381,14 +7906,34 @@
       "reason": "site or measurement test assertion or fixture"
     },
     {
-      "path": "tools/measure/tests/test_suite_writers.py",
-      "text": "with self.assertRaisesRegex(measure.ToolError, \"needs 400 trees per writer\"):",
-      "reason": "site or measurement test assertion or fixture"
-    },
-    {
       "path": "tools/pandoc-testsuite/run.py",
       "text": "# run used 22 GB and filled the swap space of the machine.",
       "reason": "repository tool script constant, timeout, limit, or test fixture"
+    },
+    {
+      "path": "tools/pandoc-testsuite/run.py",
+      "text": "except Exception as error:  # one test must not stop the run",
+      "reason": "repository tool script comment, docstring, or test fixture (one test)"
+    },
+    {
+      "path": "tools/pandoc-testsuite/run.py",
+      "text": "parser.add_argument(\"--timeout\", type=float, default=60.0, help=\"seconds for one test\")",
+      "reason": "repository tool script comment, docstring, or test fixture (one test)"
+    },
+    {
+      "path": "tools/pandoc-testsuite/suite.py",
+      "text": "# `pptxTests` makes two tests: without and with a reference document.",
+      "reason": "repository tool script comment, docstring, or test fixture (two tests)"
+    },
+    {
+      "path": "tools/pandoc-testsuite/suite.py",
+      "text": "Comments do not count. Each `=?>` pair is one test. A line without a",
+      "reason": "repository tool script comment, docstring, or test fixture (one test)"
+    },
+    {
+      "path": "tools/pandoc-testsuite/suite.py",
+      "text": "pair and with a call of a test constructor is one test (`pptxTests`",
+      "reason": "repository tool script comment, docstring, or test fixture (one test)"
     },
     {
       "path": "tools/pandoc-testsuite/test_suite.py",
@@ -7399,6 +7944,16 @@
       "path": "tools/pivot/README.md",
       "text": "The `writers` suite uses each tree with each of the 76 non-PDF writers. Run",
       "reason": "repository tool script constant, timeout, limit, or test fixture"
+    },
+    {
+      "path": "tools/release/record_release_assets.py",
+      "text": "python3 -B tools/release/record_release_assets.py --dir dist-assets --version 0.3.0",
+      "reason": "CLI usage example flag in release asset recorder docstring"
+    },
+    {
+      "path": "tools/release/record_release_assets.py",
+      "text": "python3 -B tools/release/record_release_assets.py --dir dist-assets --version 0.3.0 --out benchmarks/results/0.3.0-release-assets.json",
+      "reason": "CLI usage example flag in release asset recorder docstring"
     },
     {
       "path": "tools/site/build_site.py",
@@ -7447,6 +8002,11 @@
     },
     {
       "path": "tools/site/build_site.py",
+      "text": "<p class=\"prose small muted\">The published v{release_version} release binaries across all seven targets range from {min(release_mb):.2f} MB to {max(release_mb):.2f} MB, with compressed downloads from {min(archive_mb):.2f} MB to {max(archive_mb):.2f} MB.</p>",
+      "reason": "site generator template prose (seven targets)"
+    },
+    {
+      "path": "tools/site/build_site.py",
       "text": "<p class=\"prose\">The published macOS ARM64 v{D.WEAVON_VERSION} release binary is {fmt_int(weavon_size[\"bytes\"])} bytes ({weavon_size[\"bytes\"] / 1e6:.2f} MB, {weavon_size[\"mib\"]:.2f} MiB). It is {fmt_int(v02_delta)} bytes smaller than v0.2.0 and links only <code>/usr/lib/libSystem.B.dylib</code> on macOS.</p>",
       "reason": "site generator template or historical benchmark copy"
     },
@@ -7472,6 +8032,11 @@
     },
     {
       "path": "tools/site/build_site.py",
+      "text": "f\"in {D.BINARY_BYTES['weavon'] / 1e6:.2f} MB of Rust, five folded format sheets, \"",
+      "reason": "site generator template prose (five folded format)"
+    },
+    {
+      "path": "tools/site/build_site.py",
       "text": "f'<desc id=\"svg-eff-desc\">Scatter plot comparing Weavon {D.COMPETITOR_WEAVON}, Carta 0.0.16, ferrodoc 1.0.1, and Pandoc {D.COMPETITOR_PANDOC} on 1 MB CommonMark to JSON wall time and peak RSS, measured on {D.COMPETITOR_METHOD[\"date\"]}.</desc>'",
       "reason": "site generator template or historical benchmark copy"
     },
@@ -7494,6 +8059,11 @@
       "path": "tools/site/build_site.py",
       "text": "{\"claim\": f\"The stripped macOS ARM64 dist binary of Weavon {ver} is {D.BINARY_BYTES['weavon']:,} bytes ({t['weavon_mb']}, {t['weavon_mib']}), {D.BINARY_BYTES['weavon-0.2.0'] - D.BINARY_BYTES['weavon']:,} bytes ({100 * (D.BINARY_BYTES['weavon-0.2.0'] - D.BINARY_BYTES['weavon']) / D.BINARY_BYTES['weavon-0.2.0']:.1f}%) smaller than v0.2.0, {t['size_ratio']} times smaller than Pandoc {pandoc_ver} ({t['pandoc_mb']}), and links only /usr/lib/libSystem.B.dylib on macOS.\", \"source\": \"docs/BENCHMARKS.md\"},",
       "reason": "site generator template or historical benchmark copy"
+    },
+    {
+      "path": "tools/site/build_site.py",
+      "text": "{table(\"bench-platforms\", f\"Published v{release_version} release binary and archive sizes across all seven supported targets.\", [(\"Platform\", False), (\"Target\", False), (\"Stripped binary\", True), (\"Archive download\", True)], platform_rows)}",
+      "reason": "site generator template prose (seven supported targets)"
     },
     {
       "path": "tools/site/build_site.py",
@@ -7529,6 +8099,16 @@
       "path": "tools/site/site_copy.py",
       "text": "\"description\": f\"Weavon {V} converts 1 MB documents [[speed_span]] faster than Pandoc {P} on Apple Silicon ARM64 and uses [[rss_min]] to [[rss_max]] times less peak memory.\",",
       "reason": "site generator template or historical benchmark copy"
+    },
+    {
+      "path": "tools/site/site_copy.py",
+      "text": "(\"-t llm-markdown\", \"Applies article cleanup and relative link resolution in one output format.\"),",
+      "reason": "site generator template prose (one output format)"
+    },
+    {
+      "path": "tools/site/site_copy.py",
+      "text": "(\"Can I diff two different formats, like Markdown and DOCX?\", \"Yes. Weavon parses both inputs into the same document tree before computing the block and word diff.\"),",
+      "reason": "site generator template prose (two different formats)"
     },
     {
       "path": "tools/site/site_copy.py",
@@ -7647,6 +8227,11 @@
     },
     {
       "path": "tools/site/site_copy.py",
+      "text": "<h2 id=\"outputs-title\">Six redline output formats</h2>",
+      "reason": "site generator template prose (Six redline output formats)"
+    },
+    {
+      "path": "tools/site/site_copy.py",
       "text": "<h2 id=\"results-title\">Wall time on 1 MB text and 106 KB DOCX</h2>",
       "reason": "site generator template or historical benchmark copy"
     },
@@ -7664,6 +8249,11 @@
       "path": "tools/site/site_copy.py",
       "text": "<p class=\"prose small muted\">The old value <code>--compat=pandoc-3.13</code> still works as an alias, so your v0.2.0 scripts keep working.</p>",
       "reason": "site generator template or historical benchmark copy"
+    },
+    {
+      "path": "tools/site/site_copy.py",
+      "text": "<p class=\"prose small muted\">The table shows the published v{RB} GitHub Release binary and archive sizes across all seven targets.</p>",
+      "reason": "site generator template prose (seven targets)"
     },
     {
       "path": "tools/site/site_copy.py",

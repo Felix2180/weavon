@@ -62,7 +62,7 @@ Three changes give most of the reduction.
 - Linux release builds discard unused unwind data, and Windows release
   builds use smaller linker settings.
 
-The release workflow builds binaries for all seven targets alongside five C ABI
+The release workflow builds binaries for all <!-- fact:release_targets -->7<!-- /fact --> targets alongside five C ABI
 shared library archives for the `<!-- fact:weavon_version_v -->v0.3.0<!-- /fact -->` GitHub Release assets.
 
 #### Published <!-- fact:weavon_version_v -->v0.3.0<!-- /fact --> release binaries across platforms
