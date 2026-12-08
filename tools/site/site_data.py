@@ -25,6 +25,13 @@ table and claim against this module.
 
 from __future__ import annotations
 
+import json
+import re
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
 SITE_URL = "https://weavon.org"
 ORIGIN = f"{SITE_URL}/"
 REPO_URL = "https://github.com/weavon/weavon"
@@ -36,56 +43,394 @@ ISSUES_URL = f"{REPO_URL}/issues"
 # not the build that the benchmarks measured.
 SITE_COMMIT = "97ca2ee"
 SITE_DATE = "2026-12-07"
-WEAVON_VERSION = "0.3.0"
-RELEASE_DATE = "2026-12-07"
-PANDOC_VERSION = "3.14"
+
+# Curated details that have no separate JSON receipt in `spec/`:
+# byte-identical / skipped conformance breakdown, server deliberate group
+# descriptions, and the 50 server check count (see `docs/ISSUES.md`).
+CONFORMANCE_BYTE_IDENTICAL = 65958
+CONFORMANCE_SKIPPED = 420
+CONFORMANCE_REGRESSIONS = 0
+CONFORMANCE_NOTE = "Each of the 46 deliberate units has a GPL data part or an oracle crash."
+
+SERVER_CHECKS = 50
+SERVER_DELIBERATE_GROUPS = [
+    {"id": "I-JSON-01", "units": 6, "reason": "The oracle crashes in the Haskell library scientific on extreme JSON integer exponents."},
+    {"id": "I-SERVER-04", "units": 8, "reason": "The server nesting limit of Weavon stops input that Pandoc reads without a limit."},
+    {"id": "I-CLI-09", "units": 1, "reason": "The version text names Weavon."},
+]
+
+DYNAMIC_LIBS_MACOS = ("/usr/lib/libSystem.B.dylib",)
+
+_LUA_VALID_STATES = frozenset({"equal", "different", "absent"})
+_LUA_SUMMARY_RE = re.compile(
+    r"^Names of Pandoc:\s*(\d+)\.\s*Equal\s+(\d+),\s*different\s+(\d+),\s*absent\s+(\d+)\.\s*$",
+    re.MULTILINE,
+)
+_SERVER_LINE_RE = re.compile(
+    r"In the full server matrix recorded for (v\d+\.\d+\.\d+), "
+    r"([\d,]+) of ([\d,]+) units match (Pandoc \d+\.\d+) \(([0-9.]+)%\), "
+    r"with (\d+) of (\d+) parity groups equal over both HTTP and CGI "
+    r"and (\d+) of (\d+) contract cases passing\."
+)
+
+
+def parse_distinct_json_list(path: Path, label: str) -> list[str]:
+    """Reads a JSON list of distinct non-empty strings."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, list) or not data:
+        raise ValueError(f"{label} ({path}) must be a non-empty JSON list")
+    seen: set[str] = set()
+    items: list[str] = []
+    for index, item in enumerate(data):
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"{label} ({path}) item {index} must be a non-empty string")
+        if item in seen:
+            raise ValueError(f"{label} ({path}) contains duplicate entry {item!r}")
+        seen.add(item)
+        items.append(item)
+    return items
+
+
+def parse_lua_modules(path: Path) -> dict[str, int]:
+    """Strictly parses and validates every table row in `crates/weavon-lua/MODULES.md`."""
+    text = path.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    header_idx: int | None = None
+    for idx, line in enumerate(lines):
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")] if line.strip().startswith("|") else []
+        if len(cells) == 2 and cells == ["name", "state"]:
+            header_idx = idx
+            break
+    if header_idx is None or header_idx + 1 >= len(lines):
+        raise ValueError(f"{path}: missing '| name | state |' table header")
+
+    sep_line = lines[header_idx + 1].strip()
+    if not (sep_line.startswith("|") and sep_line.endswith("|")):
+        raise ValueError(f"{path}:{header_idx + 2}: missing Markdown table separator row")
+    sep_cells = [cell.strip() for cell in sep_line[1:-1].split("|")]
+    if len(sep_cells) != 2 or not all(re.fullmatch(r":?-{3,}:?", cell) for cell in sep_cells):
+        raise ValueError(f"{path}:{header_idx + 2}: invalid Markdown table separator row {sep_line!r}")
+
+    rows: dict[str, str] = {}
+    in_table = True
+    for line_no, raw in enumerate(lines[header_idx + 2 :], start=header_idx + 3):
+        stripped = raw.strip()
+        if not stripped:
+            in_table = False
+            continue
+        if not in_table:
+            if stripped.startswith("|"):
+                raise ValueError(f"{path}:{line_no}: unexpected table row after end of Lua table")
+            continue
+        if not (stripped.startswith("|") and stripped.endswith("|")):
+            raise ValueError(f"{path}:{line_no}: malformed Lua table row {raw!r}")
+        cells = [cell.strip() for cell in stripped[1:-1].split("|")]
+        if len(cells) != 2:
+            raise ValueError(f"{path}:{line_no}: expected 2 columns in Lua table row, got {len(cells)}: {raw!r}")
+        name_match = re.fullmatch(r"`([^`]+)`", cells[0])
+        if not name_match or not name_match.group(1).strip():
+            raise ValueError(f"{path}:{line_no}: Lua name cell must be backtick-wrapped, got {cells[0]!r}")
+        name = name_match.group(1)
+        state = cells[1]
+        if state not in _LUA_VALID_STATES:
+            raise ValueError(
+                f"{path}:{line_no}: invalid Lua state {state!r} for {name!r} "
+                f"(expected one of {sorted(_LUA_VALID_STATES)})"
+            )
+        if name in rows:
+            raise ValueError(f"{path}:{line_no}: duplicate Lua API name {name!r}")
+        rows[name] = state
+
+    if not rows:
+        raise ValueError(f"{path}: Lua interface table has no rows")
+
+    equal = sum(1 for state in rows.values() if state == "equal")
+    different = sum(1 for state in rows.values() if state == "different")
+    absent = sum(1 for state in rows.values() if state == "absent")
+    total = len(rows)
+
+    summary = _LUA_SUMMARY_RE.search(text)
+    if summary:
+        s_total, s_equal, s_diff, s_absent = (int(summary.group(i)) for i in range(1, 5))
+        if (s_total, s_equal, s_diff, s_absent) != (total, equal, different, absent):
+            raise ValueError(
+                f"{path}: summary line ({s_total} total, {s_equal} equal, {s_diff} different, {s_absent} absent) "
+                f"disagrees with table rows ({total} total, {equal} equal, {different} different, {absent} absent)"
+            )
+
+    return {"equal": equal, "total": total}
+
+
+def parse_server_record(path: Path) -> dict:
+    """Reads and validates the recorded server parity figures from `docs/SERVER.md`."""
+    text = path.read_text(encoding="utf-8")
+    match = _SERVER_LINE_RE.search(text)
+    if not match:
+        raise ValueError(f"{path}: missing recorded server parity sentence")
+    recorded_for = match.group(1)
+    matrix_equal = int(match.group(2).replace(",", ""))
+    matrix_total = int(match.group(3).replace(",", ""))
+    oracle = match.group(4)
+    stated_pct = match.group(5)
+    groups_equal = int(match.group(6))
+    groups_total = int(match.group(7))
+    contracts_equal = int(match.group(8))
+    contracts_total = int(match.group(9))
+    if matrix_total <= 0 or matrix_equal > matrix_total:
+        raise ValueError(f"{path}: invalid server matrix counts {matrix_equal} of {matrix_total}")
+    expected_pct = f"{100 * matrix_equal / matrix_total:.2f}"
+    if stated_pct != expected_pct:
+        raise ValueError(f"{path}: server percentage {stated_pct}% disagrees with {matrix_equal}/{matrix_total} ({expected_pct}%)")
+    deliberate = matrix_total - matrix_equal
+    grouped = sum(group["units"] for group in SERVER_DELIBERATE_GROUPS)
+    if deliberate != grouped:
+        raise ValueError(
+            f"{path}: server deliberate unit count {deliberate} ({matrix_total} - {matrix_equal}) "
+            f"disagrees with documented deliberate groups total {grouped}"
+        )
+    return {
+        "recordedFor": recorded_for,
+        "oracle": oracle,
+        "parityGroups": groups_total,
+        "parityGroupsEqual": groups_equal,
+        "checks": SERVER_CHECKS,
+        "checksEqual": SERVER_CHECKS,
+        "contractCases": contracts_total,
+        "contractCasesEqual": contracts_equal,
+        "matrixEqual": matrix_equal,
+        "matrixTotal": matrix_total,
+        "deliberate": deliberate,
+        "deliberateGroups": [dict(group) for group in SERVER_DELIBERATE_GROUPS],
+    }
+
+
+def _parse_rust_string_slice(text: str, const_name: str, path: Path) -> list[str]:
+    match = re.search(rf"const\s+{const_name}\s*:\s*&\[&str\]\s*=\s*&\[(.*?)\];", text, re.S)
+    if not match:
+        raise ValueError(f"{path}: missing const {const_name}")
+    body = re.sub(r"#\[[^\]]*\]", "", match.group(1))
+    return re.findall(r'"([^"]+)"', body)
+
+
+def load_repo_facts(root: Path = ROOT) -> dict:
+    """Reads and validates all repository-sourced facts from their single authoritative files."""
+    cargo = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+    ws = cargo["workspace"]
+    pkg = ws["package"]
+    weavon_version = pkg["version"]
+    msrv = pkg["rust-version"]
+    members: list[str] = list(ws["members"])
+
+    published = 0
+    forbid_unsafe = 0
+    unsafe_boundary: list[str] = []
+    for member in members:
+        member_path = root / member
+        m_toml = tomllib.loads((member_path / "Cargo.toml").read_text(encoding="utf-8"))
+        if m_toml["package"].get("publish", True) is not False:
+            published += 1
+        src_dir = member_path / "src"
+        has_override = False
+        if src_dir.is_dir():
+            for rs in src_dir.rglob("*.rs"):
+                if re.search(r"#!?\[(?:allow|deny)\(unsafe_code\)\]", rs.read_text(encoding="utf-8", errors="ignore")):
+                    has_override = True
+                    break
+        if has_override:
+            unsafe_boundary.append(Path(member).name)
+        else:
+            forbid_unsafe += 1
+    unsafe_boundary.sort()
+
+    toolchain = tomllib.loads((root / "rust-toolchain.toml").read_text(encoding="utf-8"))["toolchain"]["channel"]
+
+    changelog_text = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+    rel_match = re.search(rf"^## \[{re.escape(weavon_version)}\] - (\d{{4}}-\d{{2}}-\d{{2}})\s*$", changelog_text, re.M)
+    if not rel_match:
+        raise ValueError(f"{root / 'CHANGELOG.md'}: missing release heading for version {weavon_version}")
+    release_date = rel_match.group(1)
+
+    oracle_data = json.loads((root / "spec/inventory/oracle.json").read_text(encoding="utf-8"))
+    oracle_ver_raw = str(oracle_data.get("version", "")).strip()
+    oracle_match = re.fullmatch(r"pandoc\s+(\d+\.\d+(?:\.\d+)?)", oracle_ver_raw)
+    if not oracle_match:
+        raise ValueError(f"{root / 'spec/inventory/oracle.json'}: invalid oracle version {oracle_ver_raw!r}")
+    pandoc_version = oracle_match.group(1)
+
+    caps = json.loads((root / "spec/capabilities.json").read_text(encoding="utf-8"))
+    baseline = json.loads((root / "spec/baseline.json").read_text(encoding="utf-8"))
+    units = caps["summary"]["units"]
+    passing_units = int(units["passing"])
+    total_units = int(units["total"])
+    baseline_count = len(baseline["passing"])
+    if baseline_count != passing_units:
+        raise ValueError(
+            f"spec/baseline.json has {baseline_count} passing units, "
+            f"disagreeing with spec/capabilities.json ({passing_units})"
+        )
+
+    in_formats = parse_distinct_json_list(root / "spec/inventory/input-formats.json", "input-formats")
+    out_formats = parse_distinct_json_list(root / "spec/inventory/output-formats.json", "output-formats")
+    highlight_langs = parse_distinct_json_list(root / "spec/inventory/highlight-languages.json", "highlight-languages")
+    ext_inv = json.loads((root / "spec/inventory/extensions.json").read_text(encoding="utf-8"))
+    opt_inv = json.loads((root / "spec/inventory/options.json").read_text(encoding="utf-8"))
+    ext_names = ext_inv["extensions"] if isinstance(ext_inv, dict) else ext_inv
+    opt_entries = opt_inv["options"] if isinstance(opt_inv, dict) else opt_inv
+    if not isinstance(ext_names, list) or len(set(ext_names)) != len(ext_names):
+        raise ValueError("spec/inventory/extensions.json contains duplicate or invalid extension names")
+    if not isinstance(opt_entries, list) or not opt_entries:
+        raise ValueError("spec/inventory/options.json must be a non-empty list")
+    opt_keys = [
+        (tuple(entry.get("long", ())), tuple(entry.get("short", ())))
+        if isinstance(entry, dict)
+        else entry
+        for entry in opt_entries
+    ]
+    if len(set(opt_keys)) != len(opt_keys):
+        raise ValueError("spec/inventory/options.json contains duplicate option entries")
+    if len(caps["input_formats"]) != len(in_formats):
+        raise ValueError("spec/capabilities.json input_formats count differs from spec/inventory/input-formats.json")
+    if len(caps["output_formats"]) != len(out_formats):
+        raise ValueError("spec/capabilities.json output_formats count differs from spec/inventory/output-formats.json")
+    if len(caps["extensions"]) != len(ext_names):
+        raise ValueError("spec/capabilities.json extensions count differs from spec/inventory/extensions.json")
+    if len(caps["options"]) != len(opt_entries):
+        raise ValueError("spec/capabilities.json options count differs from spec/inventory/options.json")
+
+    formats_rs_path = root / "crates/weavon/src/formats.rs"
+    formats_rs = formats_rs_path.read_text(encoding="utf-8")
+    native_readers = _parse_rust_string_slice(formats_rs, "NATIVE_READERS", formats_rs_path)
+    native_writers = _parse_rust_string_slice(formats_rs, "NATIVE_WRITERS", formats_rs_path)
+
+    terms_lines = (root / "crates/weavon-data/data/terms.tsv").read_text(encoding="utf-8").splitlines()[1:]
+    translated_tags = len({line.split("\t", 1)[0] for line in terms_lines if line.strip()})
+
+    syn_xml_names = re.findall(
+        r'<language\b[^>]*name="([^"]+)"',
+        (root / "crates/weavon-highlight/data/syntax-definitions.txt").read_text(encoding="utf-8"),
+    )
+    kde_defs = sum(1 for name in syn_xml_names if name != "Alerts")
+    rust_defs = sum(
+        len(re.findall(r"^\s*pub\(crate\)\s+fn\s+(\w+)\s*\(\)", path.read_text(encoding="utf-8"), re.M))
+        for path in (root / "crates/weavon-highlight/clean_defs").glob("*.rs")
+    )
+    replay_lines = (root / "crates/weavon-highlight/data/replay.txt").read_text(encoding="utf-8").splitlines()
+    replay_cases = sum(1 for line in replay_lines if line.startswith(("m ", "s ")))
+
+    lua = parse_lua_modules(root / "crates/weavon-lua/MODULES.md")
+    server = parse_server_record(root / "docs/SERVER.md")
+
+    corpus_data = json.loads((root / "spec/corpus.json").read_text(encoding="utf-8"))
+    corpus = {
+        "passing": int(corpus_data["totals"]["pass"]),
+        "total": int(corpus_data["totals"]["units"]),
+        "documents": int(corpus_data["totals"]["units"]) // len(corpus_data["by_target"]),
+        "formats": len(corpus_data["by_target"]),
+    }
+
+    suite_data = json.loads((root / "spec/pandoc-testsuite.json").read_text(encoding="utf-8"))
+    suite_oracle = str(suite_data.get("oracle", "pandoc 3.13")).strip()
+    suite = {
+        "passing": int(suite_data["totals"]["pass"]),
+        "failing": int(suite_data["totals"]["fail"]),
+        "total": int(suite_data["totals"]["run"]),
+        "oracle": suite_oracle.replace("pandoc ", "Pandoc "),
+        "recordedFor": "v0.2.0",
+    }
+
+    release_yml = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    release_targets = re.findall(r"^\s*- target:\s*(\S+)\s*$", release_yml, re.M)
+
+    return {
+        "weavonVersion": weavon_version,
+        "releaseDate": release_date,
+        "pandocVersion": pandoc_version,
+        "msrv": msrv,
+        "rustToolchain": toolchain,
+        "crates": len(members),
+        "cratesPublished": published,
+        "cratesForbidUnsafe": forbid_unsafe,
+        "cratesUnsafeBoundary": tuple(unsafe_boundary),
+        "workspaceMembers": [Path(m).name for m in members],
+        "releaseTargets": release_targets,
+        "releaseTargetCount": len(release_targets),
+        "conformance": {
+            "passing": passing_units,
+            "total": total_units,
+            "byteIdentical": CONFORMANCE_BYTE_IDENTICAL,
+            "skipped": CONFORMANCE_SKIPPED,
+            "deliberate": total_units - passing_units,
+            "regressions": CONFORMANCE_REGRESSIONS,
+            "note": CONFORMANCE_NOTE,
+        },
+        "inputFormats": {
+            "passing": int(caps["summary"]["input_formats"]["passing"]),
+            "partial": int(caps["summary"]["input_formats"].get("partial", 0)),
+            "total": len(in_formats),
+            "nativeTotal": len(in_formats) + len(native_readers),
+        },
+        "outputFormats": {
+            "passing": int(caps["summary"]["output_formats"]["passing"]),
+            "partial": int(caps["summary"]["output_formats"].get("partial", 0)),
+            "notApplicable": int(caps["summary"]["output_formats"].get("not_applicable", 0)),
+            "total": len(out_formats),
+            "nativeTotal": len(out_formats) + len(native_writers),
+        },
+        "extensions": {
+            "passing": int(caps["summary"]["extensions"]["passing"]),
+            "total": len(ext_names),
+        },
+        "options": {
+            "passing": int(caps["summary"]["options"]["passing"]),
+            "partial": int(caps["summary"]["options"].get("partial", 0)),
+            "notApplicable": int(caps["summary"]["options"].get("not_applicable", 0)),
+            "total": len(opt_entries),
+        },
+        "highlightLanguages": len(highlight_langs),
+        "highlightKdeDefs": kde_defs,
+        "highlightRustDefs": rust_defs,
+        "highlightReplayCases": replay_cases,
+        "translatedLanguageTags": translated_tags,
+        "lua": lua,
+        "server": server,
+        "corpus": corpus,
+        "pandocTestSuite": suite,
+    }
+
+
+_REPO = load_repo_facts(ROOT)
+
+WEAVON_VERSION = _REPO["weavonVersion"]
+RELEASE_DATE = _REPO["releaseDate"]
+PANDOC_VERSION = _REPO["pandocVersion"]
+MSRV = _REPO["msrv"]
+RUST_TOOLCHAIN = _REPO["rustToolchain"]
 
 # The release and the date of the conformance measurement.
 MEASURED_RELEASE = f"v{WEAVON_VERSION}"
-MEASURED_DATE = "2026-12-07"
+MEASURED_DATE = RELEASE_DATE
 
-CONFORMANCE = {
-    "passing": 66073,
-    "total": 66119,
-    "byteIdentical": 65958,
-    "skipped": 420,
-    "deliberate": 46,
-    "regressions": 0,
-    "note": "Each of the 46 deliberate units has a GPL data part or an oracle crash.",
-}
-
-# Recorded for v0.2.0 against Pandoc 3.13 (`docs/SERVER.md`; the 50 checks and
-# the deliberate groups are rows I-SERVER-02, I-JSON-01, I-SERVER-04 and
-# I-CLI-09 of `docs/ISSUES.md`).
-SERVER = {
-    "recordedFor": "v0.2.0",
-    "oracle": "Pandoc 3.13",
-    "parityGroups": 25,
-    "parityGroupsEqual": 25,
-    "checks": 50,
-    "checksEqual": 50,
-    "contractCases": 120,
-    "contractCasesEqual": 120,
-    "matrixEqual": 67813,
-    "matrixTotal": 67828,
-    "deliberate": 15,
-    "deliberateGroups": [
-        {"id": "I-JSON-01", "units": 6, "reason": "The oracle crashes in the Haskell library scientific on extreme JSON integer exponents."},
-        {"id": "I-SERVER-04", "units": 8, "reason": "The server nesting limit of Weavon stops input that Pandoc reads without a limit."},
-        {"id": "I-CLI-09", "units": 1, "reason": "The version text names Weavon."},
-    ],
-}
+CONFORMANCE = _REPO["conformance"]
+SERVER = _REPO["server"]
+CORPUS = _REPO["corpus"]
+PANDOC_TESTSUITE = _REPO["pandocTestSuite"]
 
 # The upstream Pandoc 3.13 test suite run, recorded for v0.2.0 (`spec/pandoc-testsuite.json`).
-TESTSUITE_LABEL = "Pandoc 3.13 test suite, recorded for v0.2.0"
+TESTSUITE_LABEL = f"{PANDOC_TESTSUITE['oracle']} test suite, recorded for {PANDOC_TESTSUITE['recordedFor']}"
 
-LUA = {"equal": 468, "total": 468}
-HIGHLIGHT_LANGUAGES = 194
-CRATES = 61
-CRATES_PUBLISHED = 60  # every workspace crate except the unpublished `weavon-harness`
-CRATES_FORBID_UNSAFE = 58
-CRATES_UNSAFE_BOUNDARY = ("weavon-c", "weavon-lua", "weavon-wasm")
-DYNAMIC_LIBS_MACOS = ("/usr/lib/libSystem.B.dylib",)
+LUA = _REPO["lua"]
+HIGHLIGHT_LANGUAGES = _REPO["highlightLanguages"]
+HIGHLIGHT_KDE_DEFS = _REPO["highlightKdeDefs"]
+HIGHLIGHT_RUST_DEFS = _REPO["highlightRustDefs"]
+HIGHLIGHT_REPLAY_CASES = _REPO["highlightReplayCases"]
+TRANSLATED_LANGUAGE_TAGS = _REPO["translatedLanguageTags"]
+NATIVE_INPUT_FORMATS = _REPO["inputFormats"]["nativeTotal"]
+NATIVE_OUTPUT_FORMATS = _REPO["outputFormats"]["nativeTotal"]
+CRATES = _REPO["crates"]
+CRATES_PUBLISHED = _REPO["cratesPublished"]
+CRATES_FORBID_UNSAFE = _REPO["cratesForbidUnsafe"]
+CRATES_UNSAFE_BOUNDARY = _REPO["cratesUnsafeBoundary"]
+RELEASE_TARGETS = _REPO["releaseTargetCount"]
 
 # Cold start (`--version`) in the v0.3.0 run on 2026-12-07 (21 runs each).
 COLD_START = {
