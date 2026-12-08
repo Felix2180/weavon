@@ -60,14 +60,18 @@ struct Parser<'a> {
 
 #[derive(Clone)]
 enum Footnote {
-    Blocks(String),
+    Blocks {
+        body: String,
+        /// Whether a blank line or the end of the input follows the body.
+        blank_after: bool,
+    },
     Inline(String),
 }
 
 impl Footnote {
     fn text(&self) -> &str {
         match self {
-            Self::Blocks(text) | Self::Inline(text) => text,
+            Self::Blocks { body, .. } | Self::Inline(body) => body,
         }
     }
 }

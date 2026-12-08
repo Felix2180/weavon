@@ -363,13 +363,16 @@ impl Parser<'_> {
     /// bullet or ordered list item, text that a list follows directly is plain.
     pub(super) fn blocks(&mut self, lines: &[&str], depth: usize) -> Result<Vec<Block>> {
         let mut tightness = ItemTightness::default();
-        let mut blocks = self.source_blocks(
+        let blank_after = std::mem::replace(&mut self.blank_after, true);
+        let blocks = self.source_blocks(
             lines,
             depth,
             depth == 0 && self.select_active,
             false,
             self.in_plain_item.then_some((&mut tightness, 0)),
-        )?;
+        );
+        self.blank_after = blank_after;
+        let mut blocks = blocks?;
         tightness.plain_before_lists(&mut blocks);
         Ok(blocks)
     }
@@ -412,11 +415,9 @@ impl Parser<'_> {
             self.item_parent.take(),
             std::mem::take(&mut self.moved_columns),
         );
-        let blank_after = std::mem::replace(&mut self.blank_after, true);
         let blocks =
             self.source_blocks_inner(lines, 0, &boundaries, depth, filter, final_plain, tightness);
         (self.item_offset, self.item_parent, self.moved_columns) = item;
-        self.blank_after = blank_after;
         blocks
     }
 

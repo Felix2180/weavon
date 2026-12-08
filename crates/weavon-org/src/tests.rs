@@ -1693,6 +1693,14 @@ fn the_last_definition_keeps_a_second_paragraph_after_a_blank_line() -> Result<(
             "- o\n  - a :: b\n\n    c",
             "[ BulletList [ [ Plain [ Str \"o\" ] , DefinitionList [ ( [ Str \"a\" ] , [ [ Para [ Str \"b\" ] , Para [ Str \"c\" ] ] ] ) ] ] ] ]",
         ),
+        (
+            "z[fn:1]\n\n[fn:1] - a :: b\n\n  c\n[fn:2] m",
+            "[ Para [ Str \"z\" , Note [ DefinitionList [ ( [ Str \"a\" ] , [ [ Para [ Str \"b\" ] , Plain [ Str \"c\" ] ] ] ) ] ] ] ]",
+        ),
+        (
+            "z[fn:1]\n\n[fn:1] - a :: b\n\n  c\n\n[fn:2] m",
+            "[ Para [ Str \"z\" , Note [ DefinitionList [ ( [ Str \"a\" ] , [ [ Para [ Str \"b\" ] , Para [ Str \"c\" ] ] ] ) ] ] ] ]",
+        ),
     ])
 }
 
@@ -1742,4 +1750,23 @@ fn text_before_a_list_is_plain_in_a_block_in_a_list_item() -> Result<()> {
             "[ BlockQuote [ Para [ Str \"t\" ] , BulletList [ [ Plain [ Str \"m\" ] ] ] ] ]",
         ),
     ])
+}
+
+#[test]
+fn an_included_definition_runs_on_into_the_next_line() -> Result<()> {
+    let mut host = PureHost::default();
+    host.files
+        .insert("d.org".into(), b"- a :: b\n\n  c\n".to_vec());
+    let mut context = Context::new(Box::new(host));
+    let doc = read("#+include: \"d.org\"\nz", &mut context)?;
+    assert!(
+        matches!(
+            doc.blocks.as_slice(),
+            [Block::DefinitionList(items), Block::Para(_)]
+                if matches!(items[0].1[0].as_slice(), [Block::Para(_), Block::Plain(_)])
+        ),
+        "{:?}",
+        doc.blocks
+    );
+    Ok(())
 }

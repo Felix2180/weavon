@@ -564,10 +564,14 @@ impl Parser<'_> {
                     Footnote::Inline(body) => self
                         .inlines_before(body, Some(']'), depth + 1)
                         .map(|text| vec![Block::Para(text)]),
-                    Footnote::Blocks(body) => {
+                    Footnote::Blocks { body, blank_after } => {
                         let outer = std::mem::replace(&mut self.in_plain_item, false);
-                        let blocks = self.blocks(&body.lines().collect::<Vec<_>>(), depth + 1);
+                        let outer_blank_after =
+                            std::mem::replace(&mut self.blank_after, *blank_after);
+                        let lines = body.lines().collect::<Vec<_>>();
+                        let blocks = self.source_blocks(&lines, depth + 1, false, false, None);
                         self.in_plain_item = outer;
+                        self.blank_after = outer_blank_after;
                         blocks
                     }
                 };
