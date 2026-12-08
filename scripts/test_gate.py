@@ -89,7 +89,7 @@ class SkipIsNotPassTests(GateTestCase):
 
 class WorkflowAuditTests(GateTestCase):
     def _seed_workflows(self, root: Path) -> None:
-        for rel in gate.GATE_WORKFLOWS:
+        for rel in [*gate.GATE_SCRIPTS, *gate.GATE_WORKFLOWS]:
             src = gate.ROOT / rel
             dst = root / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
@@ -158,6 +158,34 @@ class WorkflowAuditTests(GateTestCase):
             lambda t: t.replace(call, "        # python3 -B scripts/gate.py --profile pages\n        run: echo skipped\n"),
         )
         self.assertIn("missing required gate call '--profile pages'", reason)
+
+    def test_planted_fault_check_in_a_plain_run_step_fails(self) -> None:
+        anchor = "      - name: Run the unified CI gate\n"
+        reason = self._audit_with(
+            ".github/workflows/ci.yml",
+            lambda t: t.replace(anchor, "      - name: Test something outside the gate\n        run: cargo test -p weavon\n" + anchor),
+        )
+        self.assertIn("'Test something outside the gate': a run step that is not a gate call", reason)
+        reason = self._audit_with(
+            ".github/workflows/ci.yml", lambda t: t.replace(anchor, "      - run: cargo test -p weavon\n" + anchor)
+        )
+        self.assertIn("a run step needs a name", reason)
+
+    def test_planted_fault_stale_non_check_step_fails(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-wf-stale-") as tmp:
+            root = Path(tmp)
+            self._seed_workflows(root)
+            ci = root / ".github/workflows/ci.yml"
+            ci.write_text(ci.read_text(encoding="utf-8").replace("Install LuaJIT for the Neovim plugin tests", "Install LuaJIT"), encoding="utf-8")
+            stale = gate.workflow_audit.stale_non_check_steps(root)
+            self.assertEqual(len(stale), 1, stale)
+            self.assertIn("'Install LuaJIT for the Neovim plugin tests': NON_CHECK_STEPS names a step that does not exist", stale[0])
+            self.assertFails(gate.check_workflow_gate_audit(gate.GateContext(root=root, profile="ci")))
+
+    def test_each_non_check_step_has_a_reason(self) -> None:
+        for key, reason in gate.workflow_audit.NON_CHECK_STEPS.items():
+            with self.subTest(step=key):
+                self.assertRegex(reason, r"^(setup|build|package|publish): \S")
 
     def test_planted_fault_unreadable_yaml_fails(self) -> None:
         reason = self._audit_with(".github/workflows/pages.yml", lambda t: t.replace("jobs:\n", "jobs: &anchor\n", 1))

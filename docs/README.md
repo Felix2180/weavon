@@ -67,7 +67,7 @@ first.
 | [`crates/`](../crates/) | Weavon library, format support, command-line program, and test harness. [Architecture](ARCHITECTURE.md) lists each crate by family. |
 | [`conformance/`](../conformance/README.md) | Differential test cases (`cases/`), oracle results (`expected/`), and test input files (`fixtures/`) |
 | [`spec/`](../spec/) | Pandoc 3.14 feature inventory and oracle SHA-256 (`inventory/`), the no-regression list `baseline.json`, `capabilities.json`, `corpus.json`, and the harness settings `normalizations.toml`, `unstable.json`, and `not-applicable.json`. `pandoc-testsuite.json`, `pandoc-testsuite-baseline.json`, and `commonmark-spec.json` are records of runs against Pandoc 3.13. |
-| [`scripts/`](../scripts/) | `gate.py` (unified verification gate), `gate.sh`, `test_gate.py`, `fuzz.sh`, `gen_inventory.py`, and the git `hooks/commit-msg` |
+| [`scripts/`](../scripts/) | `gate.py` (unified verification gate), `workflow_audit.py` and `workflow_yaml.py` (the audit of the workflows), `gate.sh`, the tests, `fuzz.sh`, `gen_inventory.py`, and the git `hooks/commit-msg` |
 | [`bindings/`](../bindings/) | The Python package (`python/`) and the Node.js package (`node/`) |
 | [`site/`](../site/) | The source and generated pages of [weavon.org](https://weavon.org/). `tools/site/build_site.py` writes the generated files. |
 | [`assets/`](../assets/) | Logo and wordmark images |

@@ -38,35 +38,14 @@ jobs:
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         with:
           tool: cargo-deny,cargo-audit
+      - name: Install LuaJIT for the Neovim plugin tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends luajit
       - name: Run the unified CI gate
         env:
           PYTHONDONTWRITEBYTECODE: "1"
         run: python3 -B scripts/gate.py --profile ci
-      - name: Test the Python binding with the C ABI library
-        env:
-          PYTHONDONTWRITEBYTECODE: "1"
-          WEAVON_LIB_PATH: target/debug/libweavon_c.so
-        run: python3 -B -m unittest discover -s bindings/python/tests -v
-      - name: Test the WebAssembly modules and the Node binding in Node.js
-        run: |
-          wasm=target/wasm32-unknown-unknown/release/weavon_wasm.wasm
-          cargo build --locked --release -p weavon-wasm --target wasm32-unknown-unknown
-          node crates/weavon-wasm/tests/smoke.mjs "$wasm"
-          cargo build --locked --release -p weavon-wasm --target wasm32-unknown-unknown --features pdf
-          node crates/weavon-wasm/tests/smoke.mjs "$wasm" --with-pdf
-          WEAVON_WASM_PATH="$wasm" node --test bindings/node/tests/test_node.mjs
-          # Node 22 does not accept a folder after --test, so each test names its file.
-          WEAVON_WASM_PATH="$wasm" node --test bindings/node/tests/test_vite.mjs
-          WEAVON_WASM_PATH="$wasm" node --test bindings/node/tests/test_ast_and_loader.mjs
-      - name: Test the VS Code extension against the weavon program
-        env:
-          WEAVON_BIN: ${{ github.workspace }}/target/debug/weavon
-        run: node --test plugins/vscode/test/extension.test.js
-      - name: Test the Neovim plugin
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends luajit
-          luajit plugins/weavon.nvim/tests/test_weavon.lua
 
   platform:
     strategy:

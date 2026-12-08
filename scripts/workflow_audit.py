@@ -31,6 +31,62 @@ CONCURRENCY_GROUP = (
 CONCURRENCY_CANCEL = "${{ github.event_name == 'pull_request' }}"
 
 
+# The `run:` steps that are not checks, keyed by (workflow, job, step name), with
+# the reason. Each other `run:` step must be a gate call, so the local gate and
+# CI run the same checks. A step here may stop on a build error, but it decides
+# no verdict about the product.
+CI = ".github/workflows/ci.yml"
+RELEASE = ".github/workflows/release.yml"
+PUBLISH = ".github/workflows/publish.yml"
+PAGES = ".github/workflows/pages.yml"
+DOCKER = ".github/workflows/docker.yml"
+_RUST = "setup: installs the Rust toolchain of rust-toolchain.toml"
+NON_CHECK_STEPS: dict[tuple[str, str, str], str] = {
+    (CI, "check", "Install the Rust toolchain from rust-toolchain.toml and wasm32 target"): _RUST + " and the wasm32 target",
+    (CI, "check", "Install LuaJIT for the Neovim plugin tests"): "setup: installs LuaJIT for the neovim-plugin check",
+    (CI, "platform", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
+    (CI, "dist-check", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
+    (CI, "bindings", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
+    (RELEASE, "verify-version", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
+    (RELEASE, "build", "Install musl toolchain"): "setup: installs musl-gcc for the musl targets",
+    (RELEASE, "build", "Install the Rust toolchain and target"): _RUST + " and the target",
+    (RELEASE, "build", "Build the stripped binary"): "build: the release-build gate checks the binary",
+    (RELEASE, "build", "Build the C ABI shared library"): "build: the release-build gate checks the library",
+    (RELEASE, "build", "Generate dependency notices"): "build: writes THIRD_PARTY_LICENSES.html; cargo-deny in the release gate checks the licences",
+    (RELEASE, "build", "Package the binary and licences"): "package: archives and checksums",
+    (RELEASE, "build", "Package the C ABI shared library"): "package: archives and checksums",
+    (RELEASE, "release", "Combine the checksums"): "package: joins the checksum files of the archives",
+    (RELEASE, "release", "Publish the GitHub Release"): "publish: uploads the archives and the checked notes",
+    (PUBLISH, "verify-version", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
+    (PUBLISH, "verify-version", "Choose the tag and the commit"): "setup: chooses the tag that the publish gate checks",
+    (PUBLISH, "build-python-wheels", "Install the Rust toolchain and target"): _RUST + " and the target",
+    (PUBLISH, "build-python-wheels", "Build libweavon_c with unwind support"): "build: the wheel gate checks the library",
+    (PUBLISH, "build-python-wheels", "Build the platform wheel"): "build: the wheel gate checks the wheel",
+    (PUBLISH, "build-python-wheels-linux", "Configure Python 3.12 and install the Rust toolchain"): "setup: Python and Rust in the manylinux container",
+    (PUBLISH, "build-python-wheels-linux", "Build libweavon_c with unwind support"): "build: the wheel gate checks the library",
+    (PUBLISH, "build-python-wheels-linux", "Build the manylinux_2_28 wheel"): "build: the wheel gate checks the wheel",
+    (PUBLISH, "publish-pypi", "Build the source distribution"): "build: the PyPI gate checks the upload set",
+    (PUBLISH, "publish-npm", "Install the Rust toolchain and the WebAssembly target"): _RUST + " and the wasm32 target",
+    (PUBLISH, "publish-npm", "Build the WebAssembly module"): "build: the npm gate checks the package",
+    (PUBLISH, "publish-npm", "Add the module and licence files to the package"): "package: lists the files of the npm package",
+    (PUBLISH, "publish-npm", "Install npm 11"): "setup: Trusted Publishing needs npm 11.5.1 or later",
+    (PUBLISH, "publish-npm", "Publish to npm with provenance"): "publish: uploads the checked package",
+    (PUBLISH, "publish-crates", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
+    (PUBLISH, "publish-crates", "Publish the crates in dependency order"): "publish: uploads the crates",
+    (PUBLISH, "publish-vscode", "Install the Rust toolchain from rust-toolchain.toml"): _RUST + " for the weavon program of the tests",
+    (PUBLISH, "publish-vscode", "Package the extension"): "package: writes weavon.vsix",
+    (PUBLISH, "publish-vscode", "Publish to the VS Code Marketplace"): "publish: uploads weavon.vsix",
+    (PAGES, "build", "Install the Rust toolchain from rust-toolchain.toml and the wasm32 target"): _RUST + " and the wasm32 target",
+    (PAGES, "build", "Build the WebAssembly module with the PDF feature"): "build: the pages gate checks the module",
+    (PAGES, "build", "Copy the module into the site"): "build: puts the module into site/",
+    (PAGES, "notify-indexnow", "Notify IndexNow for weavon.org"): "publish: tells IndexNow about the deployed site",
+    (DOCKER, "image", "Choose the tag and the image name"): "setup: chooses the tag and the image name",
+    (DOCKER, "image", "Wait for the Linux release archives"): "setup: waits for the release archives that the image uses",
+    (DOCKER, "image", "Log in to the GitHub Container Registry"): "setup: registry login",
+    (DOCKER, "image", "Build and push the image"): "publish: the container gate checks the pushed image",
+}
+
+
 @dataclass(frozen=True)
 class Step:
     workflow: str
@@ -113,7 +169,7 @@ def audit_gate_steps(
     rel: str,
     data: dict,
     steps: list[Step],
-    required: tuple[str, ...],
+    required: dict[str, bool],
     problems: list[str],
 ) -> None:
     found: set[str] = set()
@@ -131,17 +187,44 @@ def audit_gate_steps(
         if "continue-on-error" in job:
             problems.append(f"{step.label}: the job of a gate step must not have `continue-on-error:`")
         call = f" {commands[0]} "
-        for token in required:
+        for token, unconditional in required.items():
             if f" {token} " in call:
                 found.add(token)
-                if "if" in job:
+                if unconditional and "if" in job:
                     problems.append(f"{step.label}: the job of the required gate call {token!r} must not have `if:`")
     for token in required:
         if token not in found:
             problems.append(f"{rel}: missing required gate call {token!r}")
 
 
-def audit_workflow(root: Path, rel: str, required: tuple[str, ...]) -> list[str]:
+def audit_run_steps(rel: str, steps: list[Step], problems: list[str]) -> None:
+    """Each `run:` step is a gate call or a listed non-check step (setup, build, package, upload)."""
+    for step in steps:
+        if "run" not in step.data or is_gate_step(step):
+            continue
+        name = step.data.get("name")
+        if not name:
+            problems.append(f"{step.label}: a run step needs a name")
+        elif (rel, step.job, name) not in NON_CHECK_STEPS:
+            problems.append(
+                f"{step.label}: a run step that is not a gate call must be a non-check step in "
+                "NON_CHECK_STEPS of scripts/workflow_audit.py; move a check into scripts/gate.py"
+            )
+
+
+def stale_non_check_steps(root: Path) -> list[str]:
+    """Entries of NON_CHECK_STEPS that name no step of a workflow."""
+    present: set[tuple[str, str, str]] = set()
+    for rel in sorted({key[0] for key in NON_CHECK_STEPS}):
+        problems: list[str] = []
+        data = load(root / rel, rel, problems)
+        if data is None:
+            continue
+        present |= {(rel, step.job, step.data.get("name")) for step in steps_of(rel, data, problems) if "run" in step.data}
+    return [f"{key[0]} job {key[1]!r} step {key[2]!r}: NON_CHECK_STEPS names a step that does not exist" for key in NON_CHECK_STEPS if key not in present]
+
+
+def audit_workflow(root: Path, rel: str, required: dict[str, bool]) -> list[str]:
     problems: list[str] = []
     data = load(root / rel, rel, problems)
     if data is None:
@@ -149,4 +232,5 @@ def audit_workflow(root: Path, rel: str, required: tuple[str, ...]) -> list[str]
     steps = steps_of(rel, data, problems)
     audit_concurrency(rel, data, problems)
     audit_gate_steps(rel, data, steps, required, problems)
+    audit_run_steps(rel, steps, problems)
     return problems

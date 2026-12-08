@@ -177,23 +177,15 @@ jobs:
           fi
           export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}/registry/src/= --remap-path-prefix=${GITHUB_WORKSPACE:-$(pwd)}=w"
           cargo build --locked --profile dist-lib --target "$TARGET" -p weavon-c
-          if [[ "$TARGET" == *-apple-darwin ]]; then
-            install_id="$(otool -D "target/$TARGET/dist-lib/$LIB_NAME" | tail -n 1)"
-            if [[ "$install_id" != "@rpath/libweavon_c.dylib" ]]; then
-              echo "Unexpected install name on target/$TARGET/dist-lib/$LIB_NAME: $install_id"
-              exit 1
-            fi
-          fi
           cp "target/$TARGET/dist-lib/$LIB_NAME" "bindings/python/weavon/$LIB_NAME"
           cp LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md bindings/python/
           cp LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md bindings/python/weavon/
           mkdir -p bindings/python/third_party/licences bindings/python/weavon/third_party/licences
           cp third_party/licences/*.txt bindings/python/third_party/licences/
           cp third_party/licences/*.txt bindings/python/weavon/third_party/licences/
-      - name: Build and verify platform wheel
+      - name: Build the platform wheel
         shell: bash
         run: |
-          platform_tag="$PLATFORM_TAG"
           python - <<'PY'
           from pathlib import Path
 
@@ -207,55 +199,14 @@ jobs:
           PY
           python -m pip install --upgrade build "wheel<0.46" twine
           python -m build --wheel bindings/python --outdir dist
-          python -m wheel tags --remove --platform-tag "$platform_tag" dist/*.whl
+          python -m wheel tags --remove --platform-tag "$PLATFORM_TAG" dist/*.whl
           ls -la dist/
-          if ls dist/*none-any.whl >/dev/null 2>&1; then
-            echo "Refusing to ship a py3-none-any wheel containing native binaries."
-            exit 1
-          fi
-          python - "$LIB_NAME" <<'PY'
-          import glob, sys, zipfile
-          from pathlib import Path
-
-          lib_name = sys.argv[1]
-          wheels = glob.glob("dist/*.whl")
-          assert len(wheels) == 1, f"expected 1 wheel, found {wheels}"
-          with zipfile.ZipFile(wheels[0]) as zf:
-              names = zf.namelist()
-          licence_files = sorted(p.name for p in Path("third_party/licences").glob("*.txt"))
-          assert licence_files, "expected third_party/licences/*.txt files in repository"
-          required = [
-              f"weavon/{lib_name}",
-              "LICENSE-MIT",
-              "LICENSE-APACHE",
-              "THIRD_PARTY_NOTICES.md",
-          ]
-          for fname in licence_files:
-              required.append(f"third_party/licences/{fname}")
-              required.append(f"weavon/third_party/licences/{fname}")
-          for req in required:
-              if not any(name == req or name.endswith(f"/{req}") for name in names):
-                  sys.exit(f"Built wheel {wheels[0]} is missing {req}")
-          print(f"Verified native library and {len(licence_files)} third-party license files inside {wheels[0]}")
-          PY
-          python -m twine check --strict dist/*.whl
-      - name: Smoke-test the built wheel in a clean environment
+      # The gate checks the wheel: tag, files, libraries, twine, a clean install.
+      - name: Run the unified wheel gate
         shell: bash
-        run: |
-          venv="$RUNNER_TEMP/wheel-test"
-          rm -rf "$venv"
-          python -m venv "$venv"
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            venv_python="$venv/Scripts/python.exe"
-          else
-            venv_python="$venv/bin/python"
-          fi
-          "$venv_python" -m pip install --no-index --find-links dist weavon
-          (
-            cd "$RUNNER_TEMP"
-            unset WEAVON_LIB_PATH
-            "$venv_python" -c 'import weavon; from weavon import compat; assert weavon.__version__ == weavon.version(); html = weavon.convert("**hello**", "html", "markdown"); assert html.strip() == "<p><strong>hello</strong></p>", repr(html); full = compat.convert_text("# Hi", "html", extra_args=["--standalone"]); assert "<!DOCTYPE html>" in full; print(weavon.version(), html.strip())'
-          )
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python -B scripts/gate.py --profile publish-wheel --target "$TARGET"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: python-wheel-${{ matrix.target }}
@@ -317,44 +268,9 @@ jobs:
           mkdir -p bindings/python/third_party/licences bindings/python/weavon/third_party/licences
           cp third_party/licences/*.txt bindings/python/third_party/licences/
           cp third_party/licences/*.txt bindings/python/weavon/third_party/licences/
-      - name: Verify Linux PEP 600 shared libraries and build manylinux_2_28 wheel
+      - name: Build the manylinux_2_28 wheel
         shell: bash
         run: |
-          glibc_ver="$(ldd --version | head -n 1 | grep -oE '[0-9]+\.[0-9]+$' || true)"
-          if [[ -z "$glibc_ver" ]]; then
-            echo "Could not determine glibc version from ldd --version."
-            exit 1
-          fi
-          glibc_major="${glibc_ver%%.*}"
-          glibc_minor="${glibc_ver#*.}"
-          arch="${TARGET%%-*}"
-          platform_tag="manylinux_${glibc_major}_${glibc_minor}_${arch}"
-          echo "Detected glibc ${glibc_ver}; tagging wheel as ${platform_tag}"
-          if [[ "$platform_tag" != "$PLATFORM_TAG" ]]; then
-            echo "Expected platform tag ${PLATFORM_TAG}, detected ${platform_tag}"
-            exit 1
-          fi
-          python - "bindings/python/weavon/$LIB_NAME" <<'PY'
-          import os, re, subprocess, sys
-
-          lib_path = sys.argv[1]
-          out = subprocess.check_output(["ldd", lib_path], text=True)
-          print(out)
-          allowed = re.compile(
-              r"^(libc|libm|libdl|libpthread|librt|libgcc_s|linux-vdso|linux-gate)\.so\.[0-9]+$"
-              r"|^ld-linux(-[a-z0-9_-]+)?\.so\.[0-9]+$"
-          )
-          for raw_line in out.splitlines():
-              line = raw_line.strip()
-              if not line:
-                  continue
-              if "not found" in line:
-                  sys.exit(f"Missing shared library dependency: {line}")
-              token = line.split()[0]
-              name = os.path.basename(token)
-              if not allowed.match(name):
-                  sys.exit(f"Non-PEP-600 shared library dependency in {lib_path}: {line}")
-          PY
           python - <<'PY'
           from pathlib import Path
 
@@ -368,52 +284,14 @@ jobs:
           PY
           python -m pip install --upgrade build "wheel<0.46" twine
           python -m build --wheel bindings/python --outdir dist
-          python -m wheel tags --remove --platform-tag "$platform_tag" dist/*.whl
+          python -m wheel tags --remove --platform-tag "$PLATFORM_TAG" dist/*.whl
           ls -la dist/
-          if ls dist/*none-any.whl >/dev/null 2>&1; then
-            echo "Refusing to ship a py3-none-any wheel containing native binaries."
-            exit 1
-          fi
-          python - "$LIB_NAME" <<'PY'
-          import glob, sys, zipfile
-          from pathlib import Path
-
-          lib_name = sys.argv[1]
-          wheels = glob.glob("dist/*.whl")
-          assert len(wheels) == 1, f"expected 1 wheel, found {wheels}"
-          with zipfile.ZipFile(wheels[0]) as zf:
-              names = zf.namelist()
-          licence_files = sorted(p.name for p in Path("third_party/licences").glob("*.txt"))
-          assert licence_files, "expected third_party/licences/*.txt files in repository"
-          required = [
-              f"weavon/{lib_name}",
-              "LICENSE-MIT",
-              "LICENSE-APACHE",
-              "THIRD_PARTY_NOTICES.md",
-          ]
-          for fname in licence_files:
-              required.append(f"third_party/licences/{fname}")
-              required.append(f"weavon/third_party/licences/{fname}")
-          for req in required:
-              if not any(name == req or name.endswith(f"/{req}") for name in names):
-                  sys.exit(f"Built wheel {wheels[0]} is missing {req}")
-          print(f"Verified native library and {len(licence_files)} third-party license files inside {wheels[0]}")
-          PY
-          python -m twine check --strict dist/*.whl
-      - name: Smoke-test the built wheel in a clean environment
+      # The gate checks the wheel: tag, files, libraries, twine, a clean install.
+      - name: Run the unified wheel gate
         shell: bash
-        run: |
-          tmp_root="${RUNNER_TEMP:-/tmp}"
-          venv="$tmp_root/wheel-test"
-          rm -rf "$venv"
-          python -m venv "$venv"
-          venv_python="$venv/bin/python"
-          "$venv_python" -m pip install --no-index --find-links dist weavon
-          (
-            cd "$tmp_root"
-            unset WEAVON_LIB_PATH
-            "$venv_python" -c 'import weavon; from weavon import compat; assert weavon.__version__ == weavon.version(); html = weavon.convert("**hello**", "html", "markdown"); assert html.strip() == "<p><strong>hello</strong></p>", repr(html); full = compat.convert_text("# Hi", "html", extra_args=["--standalone"]); assert "<!DOCTYPE html>" in full; print(weavon.version(), html.strip())'
-          )
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python -B scripts/gate.py --profile publish-wheel --target "$TARGET"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: python-wheel-${{ matrix.target }}
@@ -443,7 +321,7 @@ jobs:
           pattern: python-wheel-*
           path: dist
           merge-multiple: true
-      - name: Build source distribution and validate all PyPI artifacts
+      - name: Build the source distribution
         run: |
           cp LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md bindings/python/
           cp LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md bindings/python/weavon/
@@ -464,48 +342,10 @@ jobs:
           python -m pip install --upgrade build twine
           python -m build --sdist bindings/python --outdir dist
           ls -la dist/
-          if ls dist/*none-any.whl >/dev/null 2>&1; then
-            echo "Refusing to publish an untagged py3-none-any wheel."
-            exit 1
-          fi
-          shopt -s nullglob
-          wheels=(dist/*.whl)
-          if (( ${#wheels[@]} != 5 )); then
-            echo "Expected 5 platform wheels in dist/, found ${#wheels[@]}."
-            exit 1
-          fi
-          sdists=(dist/*.tar.gz)
-          if (( ${#sdists[@]} != 1 )); then
-            echo "Expected 1 source distribution in dist/, found ${#sdists[@]}."
-            exit 1
-          fi
-          python - "${sdists[0]}" <<'PY'
-          import sys, tarfile
-          from pathlib import Path
-
-          sdist_path = sys.argv[1]
-          with tarfile.open(sdist_path, "r:gz") as tf:
-              names = tf.getnames()
-          licence_files = sorted(p.name for p in Path("third_party/licences").glob("*.txt"))
-          assert licence_files, "expected third_party/licences/*.txt files in repository"
-          required = [
-              "pyproject.toml",
-              "README.md",
-              "weavon/__init__.py",
-              "weavon/_ffi.py",
-              "LICENSE-MIT",
-              "LICENSE-APACHE",
-              "THIRD_PARTY_NOTICES.md",
-          ]
-          for fname in licence_files:
-              required.append(f"third_party/licences/{fname}")
-              required.append(f"weavon/third_party/licences/{fname}")
-          for req in required:
-              if not any(name == req or name.endswith(f"/{req}") for name in names):
-                  sys.exit(f"Built sdist {sdist_path} is missing {req}")
-          print(f"Verified sources and {len(licence_files)} third-party license files inside {sdist_path}")
-          PY
-          python -m twine check --strict dist/*.whl dist/*.tar.gz
+      - name: Run the unified PyPI gate
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python -B scripts/gate.py --profile publish-pypi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: python-dist
@@ -548,32 +388,16 @@ jobs:
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
-      - name: Test the package with the packaged module (no WEAVON_WASM_PATH)
-        working-directory: bindings/node
-        run: |
-          unset WEAVON_WASM_PATH
-          node --test tests/test_node.mjs tests/test_vite.mjs tests/test_native.mjs tests/test_ast_and_loader.mjs
-          node -e 'import("./index.mjs").then(async ({ loadWeavon, CancelToken, ResultCode }) => { const w = await loadWeavon(); const h = w.convert({ input: "**hello**", from: "markdown", to: "html" }); if (h.trim() !== "<p><strong>hello</strong></p>") throw new Error(h); const s = w.convert({ input: "# Hi", to: "html", standalone: true }); if (!s.includes("content=\"weavon ")) throw new Error(s); const t = new CancelToken(); t.cancel(); try { w.convert({ input: "# Hi", to: "html", cancelToken: t }); throw new Error("expected cancel"); } catch (e) { if (e.code !== ResultCode.CANCELLED) throw e; } })'
       # The module and licence files are added only in this job, so the
       # repository does not hold build outputs or duplicate notice files.
       - name: Add the module and licence files to the package
         working-directory: bindings/node
-        run: |
-          npm pkg set 'files[]=weavon_wasm.wasm' 'files[]=LICENSE-MIT' 'files[]=LICENSE-APACHE' 'files[]=THIRD_PARTY_NOTICES.md' 'files[]=third_party/licences'
-          pack_out="$(npm pack --dry-run 2>&1)"
-          printf '%s\n' "$pack_out"
-          shopt -s nullglob
-          licence_files=(third_party/licences/*.txt)
-          if (( ${#licence_files[@]} == 0 )); then
-            echo "Expected third_party/licences/*.txt in bindings/node/"
-            exit 1
-          fi
-          for required in weavon_wasm.wasm LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md "${licence_files[@]}"; do
-            if ! grep -Fq "$required" <<<"$pack_out"; then
-              echo "npm pack output is missing $required"
-              exit 1
-            fi
-          done
+        run: npm pkg set 'files[]=weavon_wasm.wasm' 'files[]=LICENSE-MIT' 'files[]=LICENSE-APACHE' 'files[]=THIRD_PARTY_NOTICES.md' 'files[]=third_party/licences'
+      # The gate tests the package with the packaged module and checks the packed files.
+      - name: Run the unified npm gate
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 -B scripts/gate.py --profile publish-npm
       # Trusted Publishing needs npm 11.5.1 or later. Node 22 comes with npm 10.
       - name: Install npm 11
         run: npm install --global npm@11
@@ -611,8 +435,10 @@ jobs:
           persist-credentials: false
       - name: Install the Rust toolchain from rust-toolchain.toml
         run: rustup show
-      - name: Verify crate third-party notices
-        run: python3 -B tools/check_notices.py
+      - name: Run the unified crates gate
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 -B scripts/gate.py --profile publish-crates
       # `cargo publish --workspace` orders the crates by their dependencies
       # and skips each crate with `publish = false`. A dry run checks each
       # crate against the crates that the run would publish before it.
@@ -698,12 +524,16 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
+      - name: Install the Rust toolchain from rust-toolchain.toml
+        run: rustup show
+      # The gate builds weavon and tests the extension against it.
+      - name: Run the unified VS Code gate
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 -B scripts/gate.py --profile publish-vscode
       - name: Package the extension
         working-directory: plugins/vscode
-        run: |
-          node --check extension.js
-          node --test test/extension.test.js
-          npx --yes @vscode/vsce@3.6.0 package --out weavon.vsix
+        run: npx --yes @vscode/vsce@3.6.0 package --out weavon.vsix
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: weavon-vscode

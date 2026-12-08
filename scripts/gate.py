@@ -103,21 +103,35 @@ RELEASE_FORBIDDEN_CHARS = {
     "\u201d": "curly quote",
 }
 
-# The callers of this gate. Each YAML workflow must hold each listed gate call as
-# an unconditional step (scripts/workflow_audit.py checks the structure).
-GATE_WORKFLOWS = {
+# Scripts that must delegate to this gate.
+GATE_SCRIPTS = {
     "scripts/gate.sh": ("scripts/gate.py",),
     "tools/measure/gate.py": ("scripts/gate.py", "unified_gate"),
-    ".github/workflows/ci.yml": (
-        "--profile ci",
-        "--profile platform",
-        "--profile dist",
-        "--profile msrv",
-        "--profile bindings",
-    ),
-    ".github/workflows/release.yml": ("--profile release",),
-    ".github/workflows/publish.yml": ("--profile publish",),
-    ".github/workflows/pages.yml": ("--profile pages",),
+}
+
+# The gate calls of each workflow (scripts/workflow_audit.py checks the structure).
+# True: the call must be in a job without `if:`, so each run of the workflow runs it.
+# False: the call may be in a job with `if:`, because that `if:` turns off the
+# publish of the same job too.
+GATE_WORKFLOWS: dict[str, dict[str, bool]] = {
+    ".github/workflows/ci.yml": {
+        "--profile ci": True,
+        "--profile platform": True,
+        "--profile dist": True,
+        "--profile msrv": True,
+        "--profile bindings": True,
+    },
+    ".github/workflows/release.yml": {"--profile release": True, "--profile release-build": True},
+    ".github/workflows/publish.yml": {
+        "--profile publish": True,
+        "--profile publish-wheel": False,
+        "--profile publish-pypi": False,
+        "--profile publish-npm": False,
+        "--profile publish-crates": False,
+        "--profile publish-vscode": False,
+    },
+    ".github/workflows/pages.yml": {"--profile pages": True},
+    ".github/workflows/docker.yml": {"--check container-image": True},
 }
 
 # In these profiles, in CI (the CI environment variable) and with --require-tools,
@@ -164,6 +178,7 @@ class GateContext:
     target: str | None = None
     require_tools: bool = False
     require_licence_index: bool = False
+    image: str | None = None
     log_path: Path | None = None
 
     def skip_fails(self, name: str) -> bool:
@@ -198,6 +213,9 @@ class Check:
     # The operating systems where the check runs. A profile on a different
     # system does not select the check, and the gate prints that it is not for this host.
     hosts: tuple[str, ...] = ALL_HOSTS
+    # Returns why the check does not apply to this run (for example no C ABI
+    # library for a musl target), or None. The gate prints the reason.
+    not_for: Callable[[GateContext], str | None] | None = None
 
 
 def evaluate(check: Check, ctx: GateContext) -> Result:
@@ -407,27 +425,28 @@ def check_licence_scan(ctx: GateContext) -> Result:
 
 def check_workflow_gate_audit(ctx: GateContext) -> Result:
     missing: list[str] = []
-    for rel_path, tokens in GATE_WORKFLOWS.items():
+    for rel_path, tokens in GATE_SCRIPTS.items():
         path = ctx.root / rel_path
         if not path.is_file():
             missing.append(f"{rel_path}: file missing")
-            continue
-        if rel_path.endswith((".yml", ".yaml")):
-            missing.extend(workflow_audit.audit_workflow(ctx.root, rel_path, tokens))
-            continue
-        text = path.read_text(encoding="utf-8")
-        if not all(tok in text for tok in tokens):
+        elif not all(tok in path.read_text(encoding="utf-8") for tok in tokens):
             missing.append(f"{rel_path}: does not delegate to scripts/gate.py")
+    for rel_path, calls in GATE_WORKFLOWS.items():
+        if not (ctx.root / rel_path).is_file():
+            missing.append(f"{rel_path}: file missing")
+            continue
+        missing.extend(workflow_audit.audit_workflow(ctx.root, rel_path, calls))
     release_path = ctx.root / ".github/workflows/release.yml"
     if release_path.is_file() and "--generate-notes" in release_path.read_text(encoding="utf-8"):
         missing.append(".github/workflows/release.yml: must not fall back to unchecked --generate-notes")
+    missing.extend(workflow_audit.stale_non_check_steps(ctx.root))
     wf_dir = ctx.root / ".github/workflows"
     if wf_dir.is_dir():
         for wf in sorted(wf_dir.iterdir()):
             rel = wf.relative_to(ctx.root).as_posix()
             if wf.name.startswith("._") or wf.suffix not in {".yml", ".yaml"} or rel in GATE_WORKFLOWS:
                 continue
-            missing.extend(workflow_audit.audit_workflow(ctx.root, rel, ()))
+            missing.extend(workflow_audit.audit_workflow(ctx.root, rel, {}))
     if missing:
         for item in missing:
             note(ctx, f"FAIL {item}")
@@ -880,7 +899,19 @@ def check_cargo_features(ctx: GateContext) -> Result:
     return PASSED
 
 
+def missing_wasm_target(ctx: GateContext) -> Result | None:
+    """A skip when rustup is present and the wasm32-unknown-unknown target is not installed."""
+    if shutil.which("rustup") is None:
+        return None
+    code, out = run_cmd(["rustup", "target", "list", "--installed"], ctx, capture=True)
+    if code == 0 and "wasm32-unknown-unknown" not in out.split():
+        return skipped("the wasm32-unknown-unknown target is not installed (rustup target add wasm32-unknown-unknown)")
+    return None
+
+
 def check_wasm(ctx: GateContext) -> Result:
+    if missing := missing_wasm_target(ctx):
+        return missing
     for argv, env in (
         (
             ["cargo", "check", "--locked", "-p", "weavon-wasm", "--target", "wasm32-unknown-unknown"],
@@ -1202,6 +1233,444 @@ def check_bindings_native(ctx: GateContext) -> Result:
     return PASSED
 
 
+def c_library_name(host: str | None = None) -> str:
+    """The file name of the weavon-c shared library on `host` (default: this machine)."""
+    return {"macos": "libweavon_c.dylib", "windows": "weavon_c.dll"}.get(host or host_os(), "libweavon_c.so")
+
+
+def build_c_library(ctx: GateContext) -> tuple[Path | None, Result]:
+    code, _ = run_cmd(["cargo", "build", "--locked", "--quiet", "-p", "weavon-c"], ctx)
+    if code != 0:
+        return None, failed(f"cargo build -p weavon-c failed (exit {code})")
+    library = repo_paths.cargo_target_dir(root=ctx.root) / "debug" / c_library_name()
+    if not library.is_file():
+        return None, failed(f"the weavon-c library is missing at {library}")
+    return library, PASSED
+
+
+def check_python_binding(ctx: GateContext) -> Result:
+    library, result = build_c_library(ctx)
+    if library is None:
+        return result
+    env = {"PYTHONDONTWRITEBYTECODE": "1", "WEAVON_LIB_PATH": str(library.resolve())}
+    code, _ = run_cmd([PYTHON, "-B", "-m", "unittest", "discover", "-s", "bindings/python/tests", "-v"], ctx, env=env)
+    return PASSED if code == 0 else failed(f"the Python binding tests failed with the C ABI library (exit {code})")
+
+
+def check_c_abi_rpath(ctx: GateContext) -> Result:
+    library, result = build_c_library(ctx)
+    if library is None:
+        return result
+    code, out = run_cmd(["otool", "-D", str(library)], ctx, capture=True)
+    lines = out.strip().splitlines()
+    install_id = lines[-1].strip() if lines else ""
+    if code != 0 or install_id != "@rpath/libweavon_c.dylib":
+        return failed(f"{library} has the install name {install_id!r}, expected '@rpath/libweavon_c.dylib'")
+    return PASSED
+
+
+def check_wasm_node(ctx: GateContext) -> Result:
+    if shutil.which("node") is None:
+        return skipped("node is not on PATH")
+    if missing := missing_wasm_target(ctx):
+        return missing
+    wasm = repo_paths.cargo_target_dir(root=ctx.root) / "wasm32-unknown-unknown/release/weavon_wasm.wasm"
+    build = ["cargo", "build", "--locked", "--release", "-p", "weavon-wasm", "--target", "wasm32-unknown-unknown"]
+    env = {"WEAVON_WASM_PATH": str(wasm)}
+    steps = [
+        (build, None),
+        (["node", "crates/weavon-wasm/tests/smoke.mjs", str(wasm)], None),
+        (build + ["--features", "pdf"], None),
+        (["node", "crates/weavon-wasm/tests/smoke.mjs", str(wasm), "--with-pdf"], None),
+        # Node 22 does not accept a folder after --test, so each test names its file.
+        (["node", "--test", "bindings/node/tests/test_node.mjs"], env),
+        (["node", "--test", "bindings/node/tests/test_vite.mjs"], env),
+        (["node", "--test", "bindings/node/tests/test_ast_and_loader.mjs"], env),
+    ]
+    for argv, step_env in steps:
+        code, _ = run_cmd(argv, ctx, env=step_env)
+        if code != 0:
+            return failed(f"{' '.join(argv)} failed (exit {code})")
+    return PASSED
+
+
+def check_vscode_extension(ctx: GateContext) -> Result:
+    if shutil.which("node") is None:
+        return skipped("node is not on PATH")
+    binary, err = ensure_weavon_binary(ctx)
+    if err or binary is None:
+        return failed(err or "no weavon binary")
+    code, _ = run_cmd(["node", "--check", "plugins/vscode/extension.js"], ctx)
+    if code != 0:
+        return failed(f"node --check plugins/vscode/extension.js failed (exit {code})")
+    code, out = run_cmd(
+        ["node", "--test", "plugins/vscode/test/extension.test.js"],
+        ctx,
+        env={"WEAVON_BIN": str(binary.resolve())},
+        capture=True,
+    )
+    if ctx.log_path is None and out:
+        sys.stdout.write(out)
+    if code != 0:
+        return failed(f"the VS Code extension tests failed (exit {code})")
+    if re.search(r"(?m)^# skipped [1-9]", out):
+        return failed("a VS Code extension test was skipped although WEAVON_BIN was set")
+    return PASSED
+
+
+def check_neovim_plugin(ctx: GateContext) -> Result:
+    if shutil.which("luajit") is None:
+        return skipped("luajit is not on PATH")
+    code, _ = run_cmd(["luajit", "plugins/weavon.nvim/tests/test_weavon.lua"], ctx)
+    return PASSED if code == 0 else failed(f"the Neovim plugin tests failed (exit {code})")
+
+
+def _target(ctx: GateContext) -> str:
+    return ctx.target or _host_triple() or ""
+
+
+def _exported_symbols(ctx: GateContext, library: Path, target: str) -> tuple[str | None, str]:
+    if "-apple-darwin" in target:
+        argv = ["nm", "-gU", str(library)]
+    elif "-linux-" in target:
+        argv = ["nm", "-D", "--defined-only", str(library)]
+    else:
+        return library.read_bytes().decode("latin-1"), ""
+    code, out = run_cmd(argv, ctx, capture=True)
+    return (out if code == 0 else None), " ".join(argv)
+
+
+C_ABI_SYMBOLS = (
+    "weavon_version",
+    "weavon_list_input_formats",
+    "weavon_list_output_formats",
+    "weavon_cancel_token_new",
+    "weavon_convert_options_default",
+    "weavon_convert_ex",
+)
+
+C_ABI_SMOKE = r"""#include "weavon.h"
+#include <stdio.h>
+#include <string.h>
+int main(void) {
+    const char *src = "# Hi\n";
+    WeavonConvertOptions opts = weavon_convert_options_default();
+    opts.standalone = 1;
+    WeavonResult res = weavon_convert_ex((const uint8_t *)src, strlen(src), "markdown", "html", &opts);
+    if (res.status != WEAVON_OK || res.data == NULL || strstr((const char *)res.data, "<!DOCTYPE html>") == NULL) {
+        weavon_result_free(&res);
+        return 1;
+    }
+    weavon_result_free(&res);
+    printf("ok %s\n", weavon_version());
+    return 0;
+}
+"""
+
+
+def c_abi_not_built(ctx: GateContext) -> str | None:
+    target = _target(ctx)
+    if target.endswith("-unknown-linux-musl"):
+        return f"the release has no C ABI library for {target}"
+    return None
+
+
+def check_c_abi_library(ctx: GateContext) -> Result:
+    """The release C ABI library in target/<target>/dist-lib: files, install name, exports, a C program."""
+    target = _target(ctx)
+    lib_dir = repo_paths.cargo_target_dir(root=ctx.root) / target / "dist-lib"
+    if "-apple-darwin" in target:
+        library, extra = lib_dir / "libweavon_c.dylib", lib_dir / "libweavon_c.a"
+    elif "-linux-gnu" in target:
+        library, extra = lib_dir / "libweavon_c.so", lib_dir / "libweavon_c.a"
+    elif "-windows-msvc" in target:
+        library, extra = lib_dir / "weavon_c.dll.lib", lib_dir / "weavon_c.dll"
+    else:
+        return failed(f"no C ABI library rule for the target {target!r}")
+    for path in (library, extra):
+        if not path.is_file():
+            return failed(f"{path} is missing (build it with cargo build --profile dist-lib --target {target} -p weavon-c)")
+    if "-apple-darwin" in target:
+        code, out = run_cmd(["otool", "-D", str(library)], ctx, capture=True)
+        lines = out.strip().splitlines()
+        if code != 0 or not lines or lines[-1].strip() != "@rpath/libweavon_c.dylib":
+            return failed(f"{library} has an unexpected install name: {lines[-1] if lines else out!r}")
+    exported, how = _exported_symbols(ctx, library, target)
+    if exported is None:
+        return failed(f"{how} failed")
+    for symbol in C_ABI_SYMBOLS:
+        if "-windows-" in target:
+            present = symbol in exported
+        else:
+            present = re.search(rf"(?m)\s_?{re.escape(symbol)}(?:@\S*)?$", exported) is not None
+        if not present:
+            return failed(f"{library} is missing the exported symbol {symbol}")
+    if "-apple-darwin" not in target:
+        return PASSED
+    # A C program links the library from a different folder through its @rpath install name.
+    with tempfile.TemporaryDirectory(prefix="weavon-c-smoke-") as tmp:
+        work = Path(tmp)
+        (work / "relocated").mkdir()
+        shutil.copy2(library, work / "relocated" / library.name)
+        (work / "smoke.c").write_text(C_ABI_SMOKE, encoding="utf-8")
+        code, _ = run_cmd(
+            ["cc", "-std=c99", "-Wall", "-Wextra", "-Werror", "-I", str(ctx.root / "crates/weavon-c/include"),
+             str(work / "smoke.c"), "-L", str(work / "relocated"), "-lweavon_c",
+             f"-Wl,-rpath,{work / 'relocated'}", "-o", str(work / "smoke")],
+            ctx,
+        )
+        if code != 0:
+            return failed(f"the C smoke program does not compile against {library} (exit {code})")
+        env = {key: value for key, value in os.environ.items() if not key.startswith("DYLD_")}
+        proc = subprocess.run([str(work / "smoke")], capture_output=True, text=True, env=env)
+        if proc.returncode != 0 or not proc.stdout.startswith("ok "):
+            return failed(f"the C smoke program failed: {proc.stdout!r} {proc.stderr!r}")
+    return PASSED
+
+
+def _run_binary(binary: Path, args: list[str], stdin: str = "") -> subprocess.CompletedProcess:
+    return subprocess.run([str(binary), *args], input=stdin, capture_output=True, text=True)
+
+
+def _elf_checks(ctx: GateContext, binary: Path, target: str) -> Result:
+    code, sections = run_cmd(["readelf", "-S", "-W", str(binary)], ctx, capture=True)
+    if code != 0:
+        return failed(f"readelf -S failed on {binary}")
+    if re.search(r"\s\.eh_frame(_hdr)?\s", sections):
+        return failed(f"{binary} still contains .eh_frame or .eh_frame_hdr")
+    if target.endswith("-unknown-linux-musl"):
+        code, headers = run_cmd(["readelf", "-l", "-W", str(binary)], ctx, capture=True)
+        if code != 0:
+            return failed(f"readelf -l failed on {binary}")
+        if "INTERP" in headers:
+            return failed(f"{binary} has a dynamic ELF interpreter")
+        _, dynamic = run_cmd(["readelf", "-d", str(binary)], ctx, capture=True)
+        if "(NEEDED)" in dynamic:
+            return failed(f"{binary} has dynamic shared library dependencies")
+        if target.startswith("aarch64-"):
+            loads = [line.split() for line in headers.splitlines() if line.split()[:1] == ["LOAD"]]
+            if not loads:
+                return failed(f"{binary} has no LOAD segments")
+            for fields in loads:
+                align = int(fields[-1], 0)
+                if align < 16384 or align % 16384:
+                    return failed(f"{binary} has a LOAD segment alignment {fields[-1]}, not a multiple of 16384")
+    return PASSED
+
+
+def check_release_binary(ctx: GateContext) -> Result:
+    """The release binary of --target: its format, its start, a Lua error and conversions."""
+    target = _target(ctx)
+    binary = release_binary(ctx)
+    if not binary.is_file():
+        return failed(f"the release binary is missing at {binary}")
+    if "-apple-darwin" in target:
+        code, out = run_cmd(["otool", "-l", str(binary)], ctx, capture=True)
+        if code != 0 or "LC_DYLD_CHAINED_FIXUPS" not in out:
+            return failed(f"{binary} has no chained fixups (LC_DYLD_CHAINED_FIXUPS)")
+    elif "-linux-" in target:
+        result = _elf_checks(ctx, binary, target)
+        if result.status is not Status.PASS:
+            return result
+    version = _run_binary(binary, ["--version"])
+    if version.returncode != 0 or not version.stdout.startswith("weavon "):
+        return failed(f"{binary} --version printed {version.stdout!r} {version.stderr!r}")
+    with tempfile.TemporaryDirectory(prefix="weavon-release-") as tmp:
+        work = Path(tmp)
+        (work / "fail.lua").write_text('function Str() error("boom-verify") end\n', encoding="utf-8")
+        lua = _run_binary(binary, ["-f", "markdown", "-t", "html", f"--lua-filter={work / 'fail.lua'}"], "hello\n")
+        if lua.returncode != 83 or "boom-verify" not in lua.stdout + lua.stderr:
+            return failed(f"a Lua filter error must exit with 83 and name the error, got {lua.returncode}: {lua.stderr!r}")
+        html = _run_binary(binary, ["-f", "markdown", "-t", "html"], "# Hello\n\n**world**\n")
+        if '<h1 id="hello">Hello</h1>' not in html.stdout:
+            return failed(f"markdown to html printed {html.stdout!r} {html.stderr!r}")
+        (work / "in").mkdir()
+        (work / "in/a.md").write_text("# One\n", encoding="utf-8")
+        (work / "in/b.md").write_text("# Two\n", encoding="utf-8")
+        batch = _run_binary(
+            binary,
+            ["build", "-j", "2", "--no-cache", "--to", "html", "--output-dir", str(work / "out"),
+             str(work / "in/a.md"), str(work / "in/b.md")],
+        )
+        if batch.returncode != 0:
+            return failed(f"weavon build -j 2 failed: {batch.stderr!r}")
+        for name, heading in (("a", '<h1 id="one">One</h1>'), ("b", '<h1 id="two">Two</h1>')):
+            out = work / "out" / f"{name}.html"
+            if not out.is_file() or heading not in out.read_text(encoding="utf-8"):
+                return failed(f"weavon build wrote no {heading} to {out}")
+    return PASSED
+
+
+def _licence_files(root: Path) -> list[str]:
+    return sorted(p.name for p in (root / "third_party/licences").glob("*.txt") if not p.name.startswith("._"))
+
+
+def _missing_members(names: list[str], required: list[str]) -> list[str]:
+    return [req for req in required if not any(name == req or name.endswith(f"/{req}") for name in names)]
+
+
+PYTHON_SMOKE = (
+    "import weavon; from weavon import compat; assert weavon.__version__ == weavon.version(); "
+    "html = weavon.convert('**hello**', 'html', 'markdown'); "
+    "assert html.strip() == '<p><strong>hello</strong></p>', repr(html); "
+    "full = compat.convert_text('# Hi', 'html', extra_args=['--standalone']); "
+    "assert '<!DOCTYPE html>' in full; print(weavon.version(), html.strip())"
+)
+
+PEP600_LIBRARY = re.compile(
+    r"^(libc|libm|libdl|libpthread|librt|libgcc_s|linux-vdso|linux-gate)\.so\.[0-9]+$"
+    r"|^ld-linux(-[a-z0-9_-]+)?\.so\.[0-9]+$"
+)
+
+
+def check_python_wheel(ctx: GateContext) -> Result:
+    """The platform wheel in dist/: tag, files, PEP 600 libraries, twine, and an install in a clean venv."""
+    import zipfile
+
+    target = _target(ctx)
+    host = {"apple-darwin": "macos", "windows": "windows"}
+    lib_name = c_library_name(next((v for k, v in host.items() if k in target), "linux"))
+    wheels = sorted((ctx.root / "dist").glob("*.whl"))
+    if len(wheels) != 1:
+        return failed(f"expected 1 wheel in dist/, found {[w.name for w in wheels]}")
+    wheel = wheels[0]
+    if wheel.name.endswith("-none-any.whl"):
+        return failed(f"{wheel.name} is a py3-none-any wheel with a native library")
+    with zipfile.ZipFile(wheel) as archive:
+        names = archive.namelist()
+    licences = _licence_files(ctx.root)
+    if not licences:
+        return failed("third_party/licences/*.txt is empty")
+    required = [f"weavon/{lib_name}", "LICENSE-MIT", "LICENSE-APACHE", "THIRD_PARTY_NOTICES.md"]
+    for name in licences:
+        required += [f"third_party/licences/{name}", f"weavon/third_party/licences/{name}"]
+    if missing := _missing_members(names, required):
+        return failed(f"{wheel.name} is missing {missing[0]}")
+    library = ctx.root / "bindings/python/weavon" / lib_name
+    if "-linux-" in target:
+        glibc = subprocess.run(["ldd", "--version"], capture_output=True, text=True)
+        match = re.search(r"(\d+)\.(\d+)\s*$", glibc.stdout.splitlines()[0] if glibc.stdout else "")
+        if not match:
+            return failed("cannot read the glibc version from ldd --version")
+        tag = f"manylinux_{match.group(1)}_{match.group(2)}_{target.split('-')[0]}"
+        if not wheel.name.endswith(f"-{tag}.whl"):
+            return failed(f"{wheel.name} does not have the platform tag {tag} of this glibc")
+        code, out = run_cmd(["ldd", str(library)], ctx, capture=True)
+        if code != 0:
+            return failed(f"ldd {library} failed")
+        for line in filter(None, (raw.strip() for raw in out.splitlines())):
+            if "not found" in line:
+                return failed(f"missing shared library dependency: {line}")
+            if not PEP600_LIBRARY.match(os.path.basename(line.split()[0])):
+                return failed(f"non-PEP-600 shared library dependency in {library}: {line}")
+    elif "-apple-darwin" in target:
+        code, out = run_cmd(["otool", "-D", str(library)], ctx, capture=True)
+        lines = out.strip().splitlines()
+        if code != 0 or not lines or lines[-1].strip() != "@rpath/libweavon_c.dylib":
+            return failed(f"{library} has an unexpected install name")
+    code, _ = run_cmd([PYTHON, "-m", "twine", "check", "--strict", str(wheel)], ctx)
+    if code != 0:
+        return failed(f"twine check --strict failed for {wheel.name} (exit {code})")
+    with tempfile.TemporaryDirectory(prefix="weavon-wheel-") as tmp:
+        venv = Path(tmp) / "venv"
+        code, _ = run_cmd([PYTHON, "-m", "venv", str(venv)], ctx)
+        if code != 0:
+            return failed("cannot create a clean virtual environment")
+        venv_python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        code, _ = run_cmd(
+            [str(venv_python), "-m", "pip", "install", "--no-index", "--find-links", str(wheel.parent), "weavon"], ctx
+        )
+        if code != 0:
+            return failed(f"pip cannot install {wheel.name} (exit {code})")
+        env = {key: value for key, value in os.environ.items() if key != "WEAVON_LIB_PATH"}
+        proc = subprocess.run([str(venv_python), "-c", PYTHON_SMOKE], cwd=tmp, env=env, capture_output=True, text=True)
+        if proc.returncode != 0:
+            return failed(f"the installed wheel fails the smoke test: {proc.stdout!r} {proc.stderr!r}")
+    return PASSED
+
+
+def check_python_sdist(ctx: GateContext) -> Result:
+    """dist/ before the PyPI upload: 5 platform wheels, 1 source distribution with each file, twine."""
+    import tarfile
+
+    dist = ctx.root / "dist"
+    wheels = sorted(dist.glob("*.whl"))
+    sdists = sorted(dist.glob("*.tar.gz"))
+    if any(w.name.endswith("-none-any.whl") for w in wheels):
+        return failed("dist/ holds a py3-none-any wheel")
+    if len(wheels) != 5:
+        return failed(f"expected 5 platform wheels in dist/, found {len(wheels)}")
+    if len(sdists) != 1:
+        return failed(f"expected 1 source distribution in dist/, found {len(sdists)}")
+    with tarfile.open(sdists[0], "r:gz") as archive:
+        names = archive.getnames()
+    required = ["pyproject.toml", "README.md", "weavon/__init__.py", "weavon/_ffi.py",
+                "LICENSE-MIT", "LICENSE-APACHE", "THIRD_PARTY_NOTICES.md"]
+    for name in _licence_files(ctx.root):
+        required += [f"third_party/licences/{name}", f"weavon/third_party/licences/{name}"]
+    if missing := _missing_members(names, required):
+        return failed(f"{sdists[0].name} is missing {missing[0]}")
+    code, _ = run_cmd([PYTHON, "-m", "twine", "check", "--strict", *map(str, wheels + sdists)], ctx)
+    return PASSED if code == 0 else failed(f"twine check --strict failed (exit {code})")
+
+
+NODE_SMOKE = (
+    'import("./index.mjs").then(async ({ loadWeavon, CancelToken, ResultCode }) => {'
+    ' const w = await loadWeavon();'
+    ' const h = w.convert({ input: "**hello**", from: "markdown", to: "html" });'
+    ' if (h.trim() !== "<p><strong>hello</strong></p>") throw new Error(h);'
+    ' const s = w.convert({ input: "# Hi", to: "html", standalone: true });'
+    ' if (!s.includes("content=\\"weavon ")) throw new Error(s);'
+    " const t = new CancelToken(); t.cancel();"
+    ' try { w.convert({ input: "# Hi", to: "html", cancelToken: t }); throw new Error("expected cancel"); }'
+    " catch (e) { if (e.code !== ResultCode.CANCELLED) throw e; } })"
+)
+
+
+def check_npm_package(ctx: GateContext) -> Result:
+    """bindings/node as npm would publish it: tests with the packaged module and the packed file list."""
+    package = ctx.root / "bindings/node"
+    if shutil.which("node") is None or shutil.which("npm") is None:
+        return skipped("node or npm is not on PATH")
+    if not (package / "weavon_wasm.wasm").is_file():
+        return failed("bindings/node/weavon_wasm.wasm is missing (the publish workflow copies it in)")
+    env = {key: value for key, value in os.environ.items() if key != "WEAVON_WASM_PATH"}
+    for argv in (
+        ["node", "--test", "tests/test_node.mjs", "tests/test_vite.mjs", "tests/test_native.mjs", "tests/test_ast_and_loader.mjs"],
+        ["node", "-e", NODE_SMOKE],
+    ):
+        proc = subprocess.run(argv, cwd=package, env=env, capture_output=True, text=True)
+        if proc.returncode != 0:
+            return failed(f"{' '.join(argv[:2])} failed in bindings/node: {proc.stdout[-400:]!r} {proc.stderr[-400:]!r}")
+    proc = subprocess.run(["npm", "pack", "--dry-run"], cwd=package, capture_output=True, text=True)
+    listing = proc.stdout + proc.stderr
+    if proc.returncode != 0:
+        return failed("npm pack --dry-run failed")
+    licences = [f"third_party/licences/{name}" for name in _licence_files(package)]
+    if not licences:
+        return failed("bindings/node/third_party/licences/*.txt is empty")
+    for required in ["weavon_wasm.wasm", "LICENSE-MIT", "LICENSE-APACHE", "THIRD_PARTY_NOTICES.md", *licences]:
+        if required not in listing:
+            return failed(f"npm pack output is missing {required}")
+    return PASSED
+
+
+def check_container_image(ctx: GateContext) -> Result:
+    """The pushed container image (--image): weavon, the pandoc name and one conversion."""
+    if not ctx.image:
+        return failed("container-image needs --image NAME:TAG")
+    runs = (
+        (["docker", "run", "--rm", ctx.image, "--version"], "", "weavon "),
+        (["docker", "run", "--rm", "--entrypoint", "pandoc", ctx.image, "--version"], "", "pandoc "),
+        (["docker", "run", "--rm", "-i", ctx.image, "-f", "markdown", "-t", "html"], "# Hello\n", '<h1 id="hello">Hello</h1>'),
+    )
+    for argv, stdin, expected in runs:
+        proc = subprocess.run(argv, input=stdin, capture_output=True, text=True)
+        if proc.returncode != 0 or expected not in proc.stdout:
+            return failed(f"{' '.join(argv)} printed {proc.stdout[:200]!r} {proc.stderr[:200]!r}")
+    return PASSED
+
+
 # Single canonical check registry. Adding a check is one entry here.
 CHECKS: list[Check] = [
     Check("workflow-gate-audit", check_workflow_gate_audit, ("local", "ci", "platform", "pages", "release", "publish", "measure"), "All workflows invoke the unified gate"),
@@ -1211,7 +1680,7 @@ CHECKS: list[Check] = [
     Check("no-oracle-call", check_no_oracle_call, ("local", "ci", "platform", "release", "publish", "measure"), "No Pandoc oracle calls in library crates"),
     Check("msrv-metadata", check_msrv_metadata, ("local", "ci", "platform", "msrv", "release", "publish", "measure"), "Single-source MSRV metadata consistency"),
     Check("release-manifests", check_release_manifests, ("local", "ci", "release", "publish", "measure"), "Package manifest versions and internal workspace pins"),
-    Check("notices-check", cmd_check([PYTHON, "-B", "tools/check_notices.py"]), ("local", "ci", "release", "publish", "measure"), "Crate third-party NOTICE.md coverage"),
+    Check("notices-check", cmd_check([PYTHON, "-B", "tools/check_notices.py"]), ("local", "ci", "release", "publish", "publish-crates", "measure"), "Crate third-party NOTICE.md coverage"),
     Check("cargo-deny", check_cargo_deny, ("local", "ci", "release", "publish", "security", "measure"), "Dependency advisories, licences, bans, and sources"),
     Check("cargo-audit", check_cargo_audit, ("local", "ci", "release", "publish", "security", "measure"), "RustSec advisory audit"),
     Check("issues-tidy", cmd_check([PYTHON, "-B", "tools/issues_tidy.py", "--check"]), ("local", "ci", "platform", "release", "publish", "measure"), "docs/ISSUES.md table sorting and closed rows"),
@@ -1232,9 +1701,20 @@ CHECKS: list[Check] = [
     Check("ecosystem-tests", check_ecosystem_tests, ("local", "ci", "release", "publish"), "Installer and ecosystem integration tests"),
     Check("tool-tests", check_tool_tests, ("local", "ci", "release", "publish", "measure"), "Python tool unit tests"),
     Check("dist-smoke", check_dist_smoke, ("dist",), "Stripped dist build and CLI smoke tests"),
-    Check("binary-size", check_binary_size, ("dist",), "Per-target binary size ledger gate"),
+    Check("binary-size", check_binary_size, ("dist", "release-build"), "Per-target binary size ledger gate"),
     Check("msrv-check", check_msrv_build, ("msrv",), "Compile workspace and native bindings on declared MSRV"),
     Check("bindings-native", check_bindings_native, ("bindings",), "Build and test PyO3 and Node N-API native bindings"),
+    Check("python-binding", check_python_binding, ("local", "ci"), "Python binding tests with the C ABI library"),
+    Check("wasm-node", check_wasm_node, ("local", "ci"), "WebAssembly modules and the Node binding in Node.js"),
+    Check("vscode-extension", check_vscode_extension, ("local", "ci", "publish-vscode"), "VS Code extension tests against the weavon program"),
+    Check("neovim-plugin", check_neovim_plugin, ("local", "ci"), "Neovim plugin tests in LuaJIT"),
+    Check("c-abi-rpath", check_c_abi_rpath, ("local", "platform"), "The macOS weavon-c library has the install name @rpath/libweavon_c.dylib", hosts=("macos",)),
+    Check("release-binary", check_release_binary, ("release-build",), "Release binary of --target: format, chained fixups, start, Lua error, conversions"),
+    Check("c-abi-library", check_c_abi_library, ("release-build",), "Release C ABI library of --target: files, install name, exports, C program", not_for=c_abi_not_built),
+    Check("python-wheel", check_python_wheel, ("publish-wheel",), "Platform wheel in dist/: tag, files, PEP 600 libraries, twine, clean install"),
+    Check("python-sdist", check_python_sdist, ("publish-pypi",), "PyPI upload set in dist/: 5 wheels, the source distribution, twine"),
+    Check("npm-package", check_npm_package, ("publish-npm",), "npm package: tests with the packaged module and the packed file list"),
+    Check("container-image", check_container_image, ("container",), "Container image (--image): weavon, pandoc name, one conversion"),
 ]
 
 CHECKS_BY_NAME: dict[str, Check] = {check.name: check for check in CHECKS}
@@ -1268,6 +1748,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--binary", type=Path, help="binary path for binary-size or docs-fmt")
     parser.add_argument("--target", help="target triple for binary-size")
     parser.add_argument("--require-tools", action="store_true", help="fail when a check is skipped (always on in CI and in the ci, release, publish and security profiles)")
+    parser.add_argument("--image", help="container image NAME:TAG for container-image")
     parser.add_argument("--require-licence-index", action="store_true", help="fail when local licence index is missing")
     args = parser.parse_args(argv)
 
@@ -1303,7 +1784,17 @@ def main(argv: list[str] | None = None) -> int:
         target=args.target,
         require_tools=args.require_tools,
         require_licence_index=args.require_licence_index,
+        image=args.image,
     )
+    if not args.checks:
+        applicable = []
+        for check in selected:
+            reason = check.not_for(ctx) if check.not_for else None
+            if reason:
+                print(f"gate [{args.profile}]: not for this run: {check.name} ({reason})", flush=True)
+            else:
+                applicable.append(check)
+        selected = applicable
 
     started = time.monotonic()
     skips: list[str] = []
