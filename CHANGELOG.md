@@ -50,6 +50,8 @@ This file records each notable change to Weavon. The version numbers follow
 
 ### CLI and onboarding
 
+- Add top-level `weavon::convert` and `weavon::convert_bytes` convenience
+  functions and a tested quick start in `crates/weavon/README.md`.
 - Standardize documentation, `weavon doctor`, and CLI help on `--compat=pandoc`
   and use one consistent Docker command (`notes.md -o notes.pdf` without the
   redundant `--pdf-engine=embedded`) across `README.md`, `docs/INTEGRATIONS.md`,

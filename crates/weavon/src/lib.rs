@@ -1,15 +1,14 @@
-//! Weavon: a document converter that is compatible with Pandoc 3.13.
+//! Weavon: a document converter that is compatible with Pandoc 3.14.
 //!
 //! ```
-//! use weavon::{Context, ReaderOptions, Sources, WriterOptions};
-//!
-//! let reader = weavon::formats::text_reader("json").unwrap();
-//! let writer = weavon::formats::writer("json").unwrap();
-//! let mut context = Context::pure();
-//! let input = r#"{"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[]}"#;
-//! let doc = reader.read(&Sources::from_text(input), &ReaderOptions::default(), &mut context).unwrap();
-//! let output = writer.write(&doc, &WriterOptions::default(), &mut context).unwrap();
-//! assert_eq!(output.into_bytes(), input.as_bytes());
+//! # #[cfg(all(feature = "format-markdown", feature = "format-html"))]
+//! # fn main() -> weavon::Result<()> {
+//! let html = weavon::convert("# Hello", "markdown", "html")?;
+//! assert_eq!(html, "<h1 id=\"hello\">Hello</h1>");
+//! # Ok(())
+//! # }
+//! # #[cfg(not(all(feature = "format-markdown", feature = "format-html")))]
+//! # fn main() {}
 //! ```
 //!
 //! The native engines of ADR 34 run only in [`CompatMode::Native`]:
@@ -166,3 +165,72 @@ pub use weavon_pdf::{
 
 /// The version of Weavon.
 pub const WEAVON_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Converts text from one format to another in native mode using a pure
+/// in-memory [`Context`].
+///
+/// Pass `from` as an input format name with optional extensions (for example
+/// `"markdown"` or `"gfm"`) and `to` as a text output format (for example
+/// `"html"` or `"latex"`). For binary outputs such as `"docx"` or `"epub"`,
+/// call [`convert_bytes`].
+///
+/// # Errors
+///
+/// Returns an error if either format is unknown, parsing or writing fails, or
+/// the target format produces binary output.
+pub fn convert(input: &str, from: &str, to: &str) -> Result<String> {
+    let mut options = pipeline::PipelineOptions::new(CompatMode::Native, to);
+    options.from = Some(from.to_owned());
+    let mut context = Context::pure();
+    let result = pipeline::convert_bytes(input.as_bytes(), None, &options, &mut context)?;
+    match result.output {
+        Output::Text(text) => Ok(text.into_string()),
+        Output::Binary(_) => Err(Error::Option(
+            format!("format '{to}' produces binary output; use weavon::convert_bytes instead")
+                .into(),
+        )),
+    }
+}
+
+/// Converts input bytes from one format to another in native mode using a pure
+/// in-memory [`Context`].
+///
+/// Supports both text and binary formats (such as `"docx"` and `"epub"`).
+///
+/// # Errors
+///
+/// Returns an error if either format is unknown or parsing or writing fails.
+pub fn convert_bytes(input: &[u8], from: &str, to: &str) -> Result<Vec<u8>> {
+    let mut options = pipeline::PipelineOptions::new(CompatMode::Native, to);
+    options.from = Some(from.to_owned());
+    let mut context = Context::pure();
+    let result = pipeline::convert_bytes(input, None, &options, &mut context)?;
+    Ok(result.output.into_bytes())
+}
+
+#[cfg(all(doctest, feature = "format-markdown", feature = "format-html"))]
+#[doc = include_str!("../README.md")]
+mod readme_doctest {}
+
+#[cfg(test)]
+mod convert_tests {
+    use super::*;
+
+    #[cfg(all(feature = "format-markdown", feature = "format-html"))]
+    #[test]
+    fn convert_convenience_turns_markdown_into_html() {
+        let html = convert("# Hello", "markdown", "html").unwrap();
+        assert_eq!(html, "<h1 id=\"hello\">Hello</h1>");
+        let bytes = convert_bytes(b"# Hello", "markdown", "html").unwrap();
+        assert_eq!(bytes, html.as_bytes());
+    }
+
+    #[cfg(all(feature = "format-markdown", feature = "format-office"))]
+    #[test]
+    fn convert_rejects_binary_output_and_convert_bytes_returns_docx() {
+        let err = convert("# Hello", "markdown", "docx").unwrap_err();
+        assert!(err.to_string().contains("weavon::convert_bytes"), "{err}");
+        let docx = convert_bytes(b"# Hello", "markdown", "docx").unwrap();
+        assert!(docx.starts_with(b"PK\x03\x04"));
+    }
+}
