@@ -717,7 +717,7 @@ QUANTITY_GRAMMAR: dict[str, object] = {
     "unit_symbols_cs": ("bytes", "KiB", "MiB", "GiB", "KB", "MB", "GB", "ms", "B"),
     # Special symbol units with dedicated boundary rules
     "unit_symbols_special": ("%", "x", "s"),
-    # Case-insensitive spelled-out unit words
+    # Case-insensitive spelled-out unit words (`times` is handled separately with comparison words)
     "unit_words": (
         "millisecond", "milliseconds",
         "second", "seconds",
@@ -727,8 +727,16 @@ QUANTITY_GRAMMAR: dict[str, object] = {
         "megabyte", "megabytes",
         "gigabyte", "gigabytes",
         "percent",
-        "times",
     ),
+    # Comparison phrases required after `N times` or next to `Nx` (excludes plain repeat counts)
+    "comparison_after": (
+        "as fast as", "as fast", "as slow as", "as slow",
+        "as small as", "as small", "as large as", "as large",
+        "the speed", "the size", "the memory", "the rss",
+        "faster", "slower", "smaller", "larger", "bigger", "higher", "lower", "quicker",
+        "more", "less",
+    ),
+    "comparison_before": ("beats", "faster", "slower", "smaller", "larger", "speedup", "ratio"),
     # Case-insensitive fact nouns
     "fact_nouns": (
         "format", "formats",
@@ -813,6 +821,8 @@ def _compile_quantity_grammar(
     mod_word = rf"(?!(?i:{stops})\b)[A-Za-z][A-Za-z0-9_-]*"
     rel_words = "(?i:" + "|".join(grammar["release_words"]) + ")"
     rel_conn = "(?i:" + "|".join(grammar["release_connectors"]) + ")"
+    comp_after = "(?i:" + "|".join(re.escape(c) for c in sorted(grammar["comparison_after"], key=len, reverse=True)) + ")"
+    comp_before = "(?i:" + "|".join(re.escape(c) for c in grammar["comparison_before"]) + ")"
 
     parts: list[str] = []
     # Named product/tool versions (case-insensitive, space or hyphen, optional `v`)
@@ -824,10 +834,12 @@ def _compile_quantity_grammar(
     # Ratios (`X of Y`, digits or number words)
     parts.append(rf"{nb}{num_re}\s+of\s+{num_re}\b")
     parts.append(rf"\b(?i:{_WORD_NUM})\s+of\s+(?i:{_WORD_NUM})\b")
-    # Numbers + symbol units (`%`, `x`, short units, `s`)
+    # Numbers + symbol units (`%`, `x` with comparison, short units, `s`)
     parts.append(rf"{nb}{num_re}\s*%")
     parts.append(rf"\b(?i:{_WORD_NUM})\s*%")
-    parts.append(rf"{nb}{num_re}x\b(?![0-9A-Fa-f])")
+    parts.append(rf"{nb}(?!0+x\b){num_re}x\b(?![0-9A-Fa-f])(?:\s+to\s+{num_re}x\b)?\s+{comp_after}\b")
+    parts.append(rf"\b{comp_before}\s+(?:\S+\s+){{0,2}}(?!0+x\b){num_re}x\b(?![0-9A-Fa-f])")
+    parts.append(rf"(?:{nb}{num_re}|\b(?i:{_WORD_NUM}))\s+(?i:times)\s+{comp_after}\b")
     parts.append(rf"{nb}{num_re}\s*{units_cs}\b")
     parts.append(rf"\b(?i:{_WORD_NUM})\s+{units_cs}\b")
     parts.append(rf"{nb}\d+(?:\.\d+)?\s+s\b")
@@ -877,8 +889,15 @@ def generate_grammar_test_cases(repo: dict) -> list[tuple[str, str]]:
     for sym in QUANTITY_GRAMMAR["unit_symbols_cs"]:
         cases.append((f"unit_sym:{sym}", f"Measured output size is 12.5 {sym} total."))
     for sym in QUANTITY_GRAMMAR["unit_symbols_special"]:
-        sample = "99.5%" if sym == "%" else ("12.5x" if sym == "x" else "12.5 s")
-        cases.append((f"unit_special:{sym}", f"Measured result reaches {sample} on macOS."))
+        if sym == "%":
+            cases.append((f"unit_special:{sym}", "Measured result reaches 99.5% on macOS."))
+        elif sym == "x":
+            cases.append((f"unit_special:{sym}", "Measured result is 12.5x faster on macOS."))
+        else:
+            cases.append((f"unit_special:{sym}", "Measured result takes 12.5 s on macOS."))
+    cases.append(("unit_times:digit_faster", "Weavon is 25 times faster on this input."))
+    cases.append(("unit_times:word_as_fast", "It is about forty-two times as fast."))
+    cases.append(("unit_times:word_the_speed", "It delivers two times the speed on macOS."))
     for word in QUANTITY_GRAMMAR["unit_words"]:
         cases.append((f"unit_word_num:{word}", f"A run uses 25 {word} on this input."))
         cases.append((f"unit_word_spelled:{word}", f"A run uses twenty {word} on this input."))
@@ -890,8 +909,8 @@ def generate_grammar_test_cases(repo: dict) -> list[tuple[str, str]]:
     for name, _, sample in QUANTITY_GRAMMAR["word_number_forms"]:
         cases.append((f"word_before_noun:{name}", f"The workspace holds {sample} crates."))
         cases.append((f"word_after_noun:{name}", f"Workspace crates {sample} in total."))
-        cases.append((f"word_before_unit:{name}", f"The job runs {sample} times on CI."))
-        cases.append((f"word_after_unit:{name}", f"Measured times {sample} on CI."))
+        cases.append((f"word_before_unit:{name}", f"The job runs {sample} times faster on CI."))
+        cases.append((f"word_after_unit:{name}", f"Measured milliseconds {sample} on CI."))
 
     for noun in QUANTITY_GRAMMAR["fact_nouns"]:
         cases.append((f"noun:{noun}", f"Checked 19 {noun} in the suite."))

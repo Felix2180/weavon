@@ -582,6 +582,28 @@ class TestSingleSourceFacts(unittest.TestCase):
         pending_file = sum(1 for e in doc["entries"] if e["class"] == "pending")
         self.assertEqual(int(kv_check["pending"]), pending_file)
 
+    def test_times_repeat_count_passes_and_speed_comparisons_fail(self) -> None:
+        """Plain repeat counts ('two times') pass, while '41x faster' and 'forty-two times as fast' fail."""
+        readme = self.tmp_root / "README.md"
+        original = readme.read_text(encoding="utf-8")
+        try:
+            readme.write_text(original.rstrip("\n") + "\n\nRun the command two times to see the cache.\n", encoding="utf-8")
+            _, findings = check_facts.check_repo(self.tmp_root)
+            stale = [f for f in findings if f.status == "stale"]
+            self.assertEqual(stale, [], msg=f"unexpected false alarm on repeat count: {stale}")
+
+            for label, line in (
+                ("41x_faster", "Weavon is 41x faster than Pandoc."),
+                ("42_times_as_fast", "It is about forty-two times as fast."),
+            ):
+                with self.subTest(case=label):
+                    readme.write_text(original.rstrip("\n") + "\n\n" + line + "\n", encoding="utf-8")
+                    _, findings = check_facts.check_repo(self.tmp_root)
+                    stale = [f for f in findings if f.status == "stale" and f.path == "README.md"]
+                    self.assertTrue(stale, msg=f"expected failure for {line!r}")
+        finally:
+            readme.write_text(original, encoding="utf-8")
+
     # -------------------------------------------------------------------------
     # PR 45 inventory & generator defect tests
     # -------------------------------------------------------------------------

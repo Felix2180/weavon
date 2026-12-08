@@ -829,12 +829,6 @@
       "reason": "binding or editor plugin API example, limit, or dependency version"
     },
     {
-      "path": "bindings/node/core.mjs",
-      "text": ": `the options give the request field \"${field}\" two times.`;",
-      "class": "not-a-fact",
-      "reason": "tool, binding, or test timeout, repetition count, or diagnostic wording (two times)"
-    },
-    {
       "path": "bindings/node/index.d.ts",
       "text": "compat?: \"native\" | \"pandoc-3.14\" | \"pandoc-3.13\";",
       "class": "not-a-fact",
@@ -1576,19 +1570,7 @@
     },
     {
       "path": "crates/weavon-ast/tools/json_cases.py",
-      "text": "\"-0\", \"0x\", \".5\", \"+1\", \"[-]\", \"[-x]\", \"[0.]\", \"[1.5e+]\", \"[1.5E-x]\", \"[1e\\u00e9]\", \"[1.\\u00e9]\", \"[1e\\x7f]\", \"[1e\\\\]\", \"[1e']\",",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-ast/tools/json_cases.py",
       "text": "\"image\": '{\"t\":\"Image\",\"c\":[[\"i\",[\"c\"],[[\"width\",\"50%%\"]]],[%s],[\"img.png\",\"\"]]}' % S,",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-ast/tools/json_diff.py",
-      "text": "lambda t, r, i: t[:i] + r.choice('[]{}\",:0-.e\\\\5x') + t[i + 1:],",
       "class": "not-a-fact",
       "reason": "source code, header, or tool constant, limit, or example"
     },
@@ -1598,12 +1580,6 @@
       "class": "pending",
       "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
       "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-ast/tools/ucd_table.py",
-      "text": "out.write(\"    \" + \" \".join(\"0x%08X,\" % row for row in chunk) + \"\\n\")",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
     },
     {
       "path": "crates/weavon-bibtex/tests/oracle_parity.rs",
@@ -1776,18 +1752,6 @@
       "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
     },
     {
-      "path": "crates/weavon-citeproc/src/haskell.rs",
-      "text": "/// decimal, `0x` or `0o` digits. A plus sign, an exponent or a fraction",
-      "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-citeproc/src/json.rs",
-      "text": "/// An exact decimal number: `0.DIGITS` times ten to the power `exponent`,",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (times ten)"
-    },
-    {
       "path": "crates/weavon-citeproc/src/lang.rs",
       "text": "//! BCP 47 language tags: a port of `Text.Collate.Lang` of `unicode-collation`",
       "class": "not-a-fact",
@@ -1828,12 +1792,6 @@
       "text": "/// conversion thread of the program (1 GB of stack), not a 2 MB thread.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-citeproc/src/output.rs",
-      "text": "/// the rule two times (oracle: `“q”..` gives `“q.”`). The caller checks the",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (two times)"
     },
     {
       "path": "crates/weavon-citeproc/src/types.rs",
@@ -1932,12 +1890,6 @@
       "reason": "Rust code comment describing single item or test/algorithm property (one test)"
     },
     {
-      "path": "crates/weavon-citeproc/tools/case_fold.py",
-      "text": "lines += [f\"    (0x{cp:04X}, \\\"{rust_string(f)}\\\"),\" for cp, f in rows]",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
       "path": "crates/weavon-citeproc/tools/collation_tables.py",
       "text": "(3 bytes each), u8 count of elements, the elements (u16 primary,",
       "class": "not-a-fact",
@@ -1968,18 +1920,6 @@
       "reason": "source code, header, or tool constant, limit, or example"
     },
     {
-      "path": "crates/weavon-citeproc/tools/csljson_cases.py",
-      "text": "\"--1\", \"0x\", \"1 2\", \"\\t3\\n\"]",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-citeproc/tools/csljson_cases.py",
-      "text": "\"18446744073709551617\", \"-9223372036854775809\", \"\\u0661\", \"\", \"x\", \"1x\", \"( 1 )\",",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
       "path": "crates/weavon-citeproc/tools/document_cases.py",
       "text": "filter of the oracle (Pandoc 3.13). For each case: the identifier, the",
       "class": "pending",
@@ -1991,12 +1931,6 @@
       "text": "at a time with a time limit of 60 seconds, and writes EXIT and RESULT again.",
       "class": "not-a-fact",
       "reason": "tool, binding, or test timeout, repetition count, or diagnostic wording (60 seconds)"
-    },
-    {
-      "path": "crates/weavon-citeproc/tools/unicode_classes.py",
-      "text": "lines += [f\"    (0x{a:04X}, 0x{b:04X}),\" for a, b in items]",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
     },
     {
       "path": "crates/weavon-citeproc/tools/wave10_author_date.py",
@@ -2049,12 +1983,6 @@
       "text": "// gives the error of Pandoc 3.14 for it.",
       "class": "not-a-fact",
       "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-cli/src/cli.rs",
-      "text": "/// parentheses), and a decimal, `0x` hexadecimal or `0o` octal literal. A",
-      "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
       "path": "crates/weavon-cli/src/cli/tests.rs",
@@ -2235,24 +2163,6 @@
       "class": "pending",
       "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
       "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-cli/src/convert/tests.rs",
-      "text": "// n log n gives about 4.6 times the steps; a search of each group gives 16.",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (4.6 times)"
-    },
-    {
-      "path": "crates/weavon-cli/src/convert/tests.rs",
-      "text": "/// Checks that four times the input takes less than ten times the time.",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (four times)"
-    },
-    {
-      "path": "crates/weavon-cli/src/convert/tests.rs",
-      "text": "/// Each size runs five times and the fastest run counts, so that the",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (five times)"
     },
     {
       "path": "crates/weavon-cli/src/data_files.rs",
@@ -2853,18 +2763,6 @@
       "branch": "fix/pandoc-3.14-proof"
     },
     {
-      "path": "crates/weavon-commonmark/src/case_tests.rs",
-      "text": "/// The time for 4 times the input stays below 10 times the time for the input.",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (4 times)"
-    },
-    {
-      "path": "crates/weavon-commonmark/src/case_tests.rs",
-      "text": "/// The work for 4 times the input stays below 6 times the work for the input.",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (4 times)"
-    },
-    {
       "path": "crates/weavon-commonmark/src/convert.rs",
       "text": "/// Pandoc 3.13 / I-SHARED-05), and then registers implicit heading",
       "class": "pending",
@@ -3104,12 +3002,6 @@
       "branch": "fix/pandoc-3.14-proof"
     },
     {
-      "path": "crates/weavon-core/src/shared/digest.rs",
-      "text": "// 1,000,000 times `a` crosses many blocks.",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (1,000,000 times)"
-    },
-    {
       "path": "crates/weavon-core/src/shared/emoji.rs",
       "text": "// Pandoc 3.13, `-f gfm`: `# 🇫🇷 x` gives `fr-x`, and `# 👍🏽` keeps no alias for the skin tone.",
       "class": "pending",
@@ -3318,18 +3210,6 @@
     },
     {
       "path": "crates/weavon-core/tools/shared_nfc.py",
-      "text": "out.write(\"    (0x%04X, 0x%04X),\\n\" % (low, high))",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-core/tools/shared_nfc.py",
-      "text": "out.write(\"    (0x%04X, 0x%04X, %d),\\n\" % (low, high, value))",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-core/tools/shared_nfc.py",
       "text": "the path of Pandoc 3.13. The inputs come from a random generator with a",
       "class": "pending",
       "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
@@ -3341,12 +3221,6 @@
       "class": "pending",
       "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
       "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-core/tools/shared_tables.py",
-      "text": "out.write(\"    (0x%04X, 0x%04X, Class::%s),\\n\" % (low, high, name))",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
     },
     {
       "path": "crates/weavon-core/tools/shared_tables.py",
@@ -3620,12 +3494,6 @@
       "branch": "fix/pandoc-3.14-proof"
     },
     {
-      "path": "crates/weavon-docx/src/csl.rs",
-      "text": "/// string can be six times as long as its text (`\\u0001`).",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (six times)"
-    },
-    {
       "path": "crates/weavon-docx/src/lib.rs",
       "text": "// 1. Flat paragraphs with increasing ilvl 0..500 must fail cleanly at max_nesting_depth on 2 MiB stack.",
       "class": "not-a-fact",
@@ -3739,12 +3607,6 @@
     },
     {
       "path": "crates/weavon-docx/src/writer/media.rs",
-      "text": "// The value is 0.d1 d2 d3 ... times 10^point.",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (times 10)"
-    },
-    {
-      "path": "crates/weavon-docx/src/writer/media.rs",
       "text": "/// Other units keep 5 decimals.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -3842,12 +3704,6 @@
       "text": "// Compat mode must remain unchanged for Pandoc 3.14 parity.",
       "class": "not-a-fact",
       "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-docx/src/writer/tests.rs",
-      "text": "// Native mode rasterizes SVG to 2x PNG (240x120) and warns on unsupported <filter>.",
-      "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
       "path": "crates/weavon-docx/src/writer/tests.rs",
@@ -4259,12 +4115,6 @@
       "reason": "syntax highlighter writer context stack limit constant in doc comment"
     },
     {
-      "path": "crates/weavon-highlight-core/src/tokenizer/matchers.rs",
-      "text": "/// `HlCHex`: `0x` or `0X` and one or more hexadecimal digits.",
-      "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
       "path": "crates/weavon-highlight/build.rs",
       "text": "/// early-stop prefix decompression decodes them in <1 ms.",
       "class": "not-a-fact",
@@ -4303,12 +4153,6 @@
     {
       "path": "crates/weavon-highlight/src/clean/mod.rs",
       "text": "/// line of 128 KiB of all units. The regular expression work of each",
-      "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-highlight/src/html.rs",
-      "text": "///   it, parentheses, a minus sign, decimal, `0x` hexadecimal and `0o`",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
@@ -4487,12 +4331,6 @@
       "reason": "Rust code comment describing algorithm, limit, offset, or unit test (60 seconds)"
     },
     {
-      "path": "crates/weavon-highlight/src/tokenizer/tests/scaling.rs",
-      "text": "/// Each construct repeated 5,000 and 10,000 times (measured once at 25,000 and",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (10,000 times)"
-    },
-    {
       "path": "crates/weavon-highlight/src/xml.rs",
       "text": "/// An error in the form of the attoparsec `ParseError` of Pandoc 3.13,",
       "class": "pending",
@@ -4551,12 +4389,6 @@
       "reason": "repository tool script comment, docstring, or test fixture (one language)"
     },
     {
-      "path": "crates/weavon-highlight/tools/data.py",
-      "text": "return f\"{h:016x}\"",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
       "path": "crates/weavon-html-reader-cold/src/gdocs.rs",
       "text": "//! In native mode only (never in `--compat=pandoc-3.13`), `is_google_docs_html`",
       "class": "not-a-fact",
@@ -4596,12 +4428,6 @@
       "class": "pending",
       "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
       "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-html-reader-cold/src/special.rs",
-      "text": "/// decimal digits and the prefixes `0x` and `0o`. A value outside 64 bits",
-      "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
       "path": "crates/weavon-html-reader-cold/src/table.rs",
@@ -4701,18 +4527,6 @@
       "class": "pending",
       "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
       "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-html-reader/tools/timing.py",
-      "text": "25,000 and 50,000 times, and prints a Markdown table with the minimum",
-      "class": "not-a-fact",
-      "reason": "tool, binding, or test timeout, repetition count, or diagnostic wording (50,000 times)"
-    },
-    {
-      "path": "crates/weavon-html-reader/tools/timing.py",
-      "text": "time of 3 runs for each size and the ratio of the two times. A ratio",
-      "class": "not-a-fact",
-      "reason": "tool, binding, or test timeout, repetition count, or diagnostic wording (two times)"
     },
     {
       "path": "crates/weavon-html/fuzz/seeds/html_write/inlines.json",
@@ -4817,12 +4631,6 @@
       "class": "pending",
       "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
       "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-html/src/shared.rs",
-      "text": "// Pandoc rounds the value times 10^5 to an integer, with ties to even.",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (times 10)"
     },
     {
       "path": "crates/weavon-html/src/shared.rs",
@@ -5101,12 +4909,6 @@
     },
     {
       "path": "crates/weavon-latex-reader/src/lib.rs",
-      "text": "/// Nested whole groups in an argument: four times the depth takes at",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (four times)"
-    },
-    {
-      "path": "crates/weavon-latex-reader/src/lib.rs",
       "text": "/// Pandoc 3.13 stops with a parse error when a command that needs an",
       "class": "pending",
       "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
@@ -5124,24 +4926,6 @@
       "text": "/// Runs `test` on a thread with a 2 MB stack, as a library user has.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-latex-reader/src/lib.rs",
-      "text": "/// The parser steps for each construct repeated: four times the input",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (four times)"
-    },
-    {
-      "path": "crates/weavon-latex-reader/src/lib.rs",
-      "text": "/// most five times the steps (the group ends are found once).",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (five times)"
-    },
-    {
-      "path": "crates/weavon-latex-reader/src/lib.rs",
-      "text": "/// takes at most five times the steps.",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (five times)"
     },
     {
       "path": "crates/weavon-latex-reader/src/parse/definitions.rs",
@@ -5244,12 +5028,6 @@
       "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
     },
     {
-      "path": "crates/weavon-latex/src/standalone.rs",
-      "text": "/// a `-` sign with spaces after it, and decimal, `0x` or `0o` digits of",
-      "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
       "path": "crates/weavon-latex/tests/depth.rs",
       "text": "//! Deep documents on a thread with a 2 MB stack and the default nesting",
       "class": "not-a-fact",
@@ -5325,12 +5103,6 @@
     },
     {
       "path": "crates/weavon-layout/src/tests.rs",
-      "text": "/// Each operation runs on each shape; 4 times the steps of the loop must give",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (4 times)"
-    },
-    {
-      "path": "crates/weavon-layout/src/tests.rs",
       "text": "/// Expected values from `pandoc.layout` in Pandoc 3.13.",
       "class": "record",
       "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
@@ -5368,27 +5140,9 @@
     },
     {
       "path": "crates/weavon-layout/src/tests.rs",
-      "text": "/// at most 5 times the count.",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (5 times)"
-    },
-    {
-      "path": "crates/weavon-layout/src/tests.rs",
-      "text": "/// concatenations. With 4 times the levels, a linear cost gives 4 times",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (4 times)"
-    },
-    {
-      "path": "crates/weavon-layout/src/tests.rs",
       "text": "/// runs on a 2 MB stack, and the drop at the end too.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-layout/src/tests.rs",
-      "text": "/// the steps and a quadratic cost gives 16 times the steps.",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (16 times)"
     },
     {
       "path": "crates/weavon-layout/src/text.rs",
@@ -5401,18 +5155,6 @@
       "text": "/// `NodeText` is 24 bytes and a `Doc` is 40 bytes.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-layout/tests/tables.py",
-      "text": "f.write(f'    (0x{k:X}, {m[k]}),\\n')",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-layout/tests/tables.py",
-      "text": "f.write(f'    (0x{k:X}, {str(v).lower()}, {str(s).lower()}),\\n')",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
     },
     {
       "path": "crates/weavon-layout/tests/vectors.lua",
@@ -5514,48 +5256,6 @@
       "reason": "vendored upstream Lua/LPeg C source comment or format string (one byte)"
     },
     {
-      "path": "crates/weavon-lua/lpeg-1.1.0/lpprint.c",
-      "text": "printf(\" %d (%02x %d) - %d (%02x %d) \\n\",",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-lua/lpeg-1.1.0/lpprint.c",
-      "text": "printf(\"'%c' (%02x)\", p->i.aux1, p->i.aux1);",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-lua/lpeg-1.1.0/lpprint.c",
-      "text": "printf(\"'%c' (%02x)\", p->i.aux1, p->i.aux1); printjmp(op, p);",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-lua/lpeg-1.1.0/lpprint.c",
-      "text": "printf(\"(%02x)\", first);",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-lua/lpeg-1.1.0/lpprint.c",
-      "text": "printf(\"(%02x-%02x)\", first, i - 1);",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-lua/lpeg-1.1.0/lpprint.c",
-      "text": "printf(\"(%02x-%d) \", inst->i.aux2.set.offset, inst->i.aux2.set.size);",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-lua/lpeg-1.1.0/lpprint.c",
-      "text": "printf(\"(%02x-%d) \", tree->u.set.offset, tree->u.set.size);",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
       "path": "crates/weavon-lua/lpeg-1.1.0/lptree.c",
       "text": "if (cp <= 0x7f) {  /* one byte? */",
       "class": "not-a-fact",
@@ -5566,12 +5266,6 @@
       "text": "luaG_runerror(L, \"attempt to compare two %s values\", t1);",
       "class": "not-a-fact",
       "reason": "vendored upstream Lua/LPeg C source comment or format string (two %)"
-    },
-    {
-      "path": "crates/weavon-lua/lua-5.4.8/ldo.c",
-      "text": "** If stack size is more than 3 times the current use, reduce that size",
-      "class": "not-a-fact",
-      "reason": "vendored upstream Lua/LPeg C source comment or format string (3 times)"
     },
     {
       "path": "crates/weavon-lua/lua-5.4.8/lgc.c",
@@ -5594,48 +5288,6 @@
     {
       "path": "crates/weavon-lua/lua-5.4.8/llimits.h",
       "text": "** must be an unsigned with (at least) 4 bytes (see details in lopcodes.h)",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-lua/lua-5.4.8/lobject.c",
-      "text": "for (s += 2; ; s++) {  /* skip '0x' and read numeral */",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-lua/lua-5.4.8/lobject.c",
-      "text": "if (!(*s == '0' && (*(s + 1) == 'x' || *(s + 1) == 'X')))  /* check '0x' */",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-lua/lua-5.4.8/lobject.c",
-      "text": "return l_mathop(0.0);  /* invalid format (no '0x') */",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-lua/lua-5.4.8/lobject.c",
-      "text": "s += 2;  /* skip '0x' */",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-lua/lua-5.4.8/lstrlib.c",
-      "text": "** '0x', '-', '.', 'e+XXXX', and '\\0'. Adding some extra, 120.",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-lua/lua-5.4.8/lstrlib.c",
-      "text": "? \"0x%\" LUA_INTEGER_FRMLEN \"x\"  /* use hex */",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-lua/lua-5.4.8/lstrlib.c",
-      "text": "buff[n++] = '0'; buff[n++] = 'x';  /* add \"0x\" */",
       "class": "not-a-fact",
       "reason": "source code, header, or tool constant, limit, or example"
     },
@@ -5728,12 +5380,6 @@
       "branch": "fix/pandoc-3.14-proof"
     },
     {
-      "path": "crates/weavon-lua/src/peek.rs",
-      "text": "/// white space after it, and decimal, hexadecimal (`0x`)",
-      "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
       "path": "crates/weavon-lua/src/prelude.lua",
       "text": "-- and module that Pandoc 3.13 documents. The format is that of",
       "class": "pending",
@@ -5778,12 +5424,6 @@
       "text": "/// instructions and 256 MiB of memory.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-lua/src/sandbox.lua",
-      "text": "local hex = prefix == '0x' or prefix == '0X'",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
     },
     {
       "path": "crates/weavon-lua/src/template.rs",
@@ -5870,36 +5510,6 @@
     },
     {
       "path": "crates/weavon-lua/tools/module-matrix.py",
-      "text": "\"'a\\\\195\\\\169', 'utf8'\", \"'\\\\240\\\\159\\\\152\\\\128x', 'UTF-8'\"]",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-lua/tools/module-matrix.py",
-      "text": "\"01/05/23x\", \"January 005, 2023\", \"1 Jan. 2023\", \"99999999999999999999999\",",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-lua/tools/module-matrix.py",
-      "text": "\"http://h:80x/a.tex#f\", \"http://u[@h/a.tex#f\", \"http://u:p:q@h/a.tex#f\", \"http://h%41/a.tex#f\",",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-lua/tools/module-matrix.py",
-      "text": "\"http://u@h/a.rst?z\", \"mailto:a.md\", \"urn:x:a.md\", \"x:a.md#f\", \"1x:a.md#f\", \"a b:c.md#f\",",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-lua/tools/module-matrix.py",
-      "text": "\"https://h/a.md%23x\", \"https://h/~a/!$&'()*+,;=:@.md#x\", \"http://h:x/a.tex#f\",",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-lua/tools/module-matrix.py",
       "text": "# Each LPeg probe matches a fixed subject of at most 40 bytes, so each",
       "class": "not-a-fact",
       "reason": "source code, header, or tool constant, limit, or example"
@@ -5907,42 +5517,6 @@
     {
       "path": "crates/weavon-lua/tools/module-matrix.py",
       "text": "(\"C(1) / '%1%1'\", \"'z'\"), (\"C(1) / '%0-%1'\", \"'z'\"), (\"C(1) / {z = 'zed'}\", \"'z'\"),",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-lua/tools/module-matrix.py",
-      "text": "(\"null\", \"return type(P.json.null), P.json.null == P.json.null, tostring(P.json.null):gsub('0x%x+', 'ADDR')\"),",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-lua/tools/module-matrix.py",
-      "text": "(\"pattern tostring\", \"return (tostring(lpeg.P'a'):gsub('0x%x+', 'ADDR'))\"),",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-lua/tools/module-matrix.py",
-      "text": "(\"re compiled match\", \"return re.compile('{%d+}'):match('42x')\"),",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-lua/tools/module-matrix.py",
-      "text": "(f\"toencoding latin {enc}\", f\"local r = P.text.toencoding('aé', {enc}) return (r:gsub('.', function(c) return string.format('%02x', c:byte()) end))\")",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-lua/tools/module-matrix.py",
-      "text": "(f\"toencoding {enc}\", f\"local r = P.text.toencoding('aé€', {enc}) return (r:gsub('.', function(c) return string.format('%02x', c:byte()) end))\")",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-lua/tools/module-matrix.py",
-      "text": "log[#log + 1] = (line:gsub('0x%x%x%x%x+', 'ADDR'))",
       "class": "not-a-fact",
       "reason": "source code, header, or tool constant, limit, or example"
     },
@@ -6081,12 +5655,6 @@
       "reason": "Rust code comment describing algorithm, limit, offset, or unit test (reader needs two)"
     },
     {
-      "path": "crates/weavon-markdown-writer/src/inlines.rs",
-      "text": "// 4x input must scale linearly, nowhere near 16x quadratic.",
-      "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
       "path": "crates/weavon-markdown-writer/src/lib.rs",
       "text": "//! One writer gives the output of Pandoc 3.13 for the formats `markdown`,",
       "class": "pending",
@@ -6116,21 +5684,9 @@
     },
     {
       "path": "crates/weavon-markdown-writer/tests/limits.rs",
-      "text": "// Eight times the columns take about eight times the work. A count of",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (Eight times)"
-    },
-    {
-      "path": "crates/weavon-markdown-writer/tests/limits.rs",
       "text": "// not a copy of the deep tree. Expected texts: Pandoc 3.13 for 3 levels.",
       "class": "record",
       "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-markdown-writer/tests/limits.rs",
-      "text": "// the edges for each column would take about 64 times.",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (64 times)"
     },
     {
       "path": "crates/weavon-markdown-writer/tests/limits.rs",
@@ -6171,12 +5727,6 @@
     },
     {
       "path": "crates/weavon-markdown-writer/tools/mdw_tool.py",
-      "text": "s = s.replace(ch, \"\\\\u%04x\" % ord(ch))",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-markdown-writer/tools/mdw_tool.py",
       "text": "wide_attr = A(\"id1\", [\"c1\", \"c2\"], [(\"k\", \"v\"), (\"w\", \"50%\")])",
       "class": "not-a-fact",
       "reason": "source code, header, or tool constant, limit, or example"
@@ -6202,39 +5752,9 @@
     },
     {
       "path": "crates/weavon-markdown/src/perf_tests.rs",
-      "text": "// 4x input: linear is ~4x, quadratic would be ~16x.",
-      "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-markdown/src/perf_tests.rs",
-      "text": "// A quadratic search takes about 16 times as long for 4 times the",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (16 times)"
-    },
-    {
-      "path": "crates/weavon-markdown/src/perf_tests.rs",
       "text": "// line: 20,000 columns took 10 seconds.",
       "class": "not-a-fact",
       "reason": "Rust code comment describing algorithm, limit, offset, or unit test (10 seconds)"
-    },
-    {
-      "path": "crates/weavon-markdown/src/perf_tests.rs",
-      "text": "// lines give four times the bytes, so linear growth gives a factor of 4.",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (four times)"
-    },
-    {
-      "path": "crates/weavon-markdown/src/perf_tests.rs",
-      "text": "// quadratic search takes about 16 times as long for 4 times the lines.",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (16 times)"
-    },
-    {
-      "path": "crates/weavon-markdown/src/perf_tests.rs",
-      "text": "/// (where 1,000 openers previously took 4 times as long as 500), complete",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (4 times)"
     },
     {
       "path": "crates/weavon-markdown/src/perf_tests.rs",
@@ -6348,12 +5868,6 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-math/src/macros.rs",
-      "text": "/// The largest expanded text: this number of characters plus 4 times the",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (4 times)"
-    },
-    {
       "path": "crates/weavon-math/src/parse.rs",
       "text": "/// in a stack of 1 MB in a debug build.",
       "class": "not-a-fact",
@@ -6456,12 +5970,6 @@
       "branch": "fix/pandoc-3.14-proof"
     },
     {
-      "path": "crates/weavon-math/src/svg/boxes.rs",
-      "text": "/// goes into the element two times, so a source longer than half of",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (two times)"
-    },
-    {
       "path": "crates/weavon-math/src/typst.rs",
       "text": "// `\\setminus` is a backslash: Pandoc 3.13 escapes it with no spaces.",
       "class": "pending",
@@ -6473,12 +5981,6 @@
       "text": "//! Symbol spellings observed in Pandoc 3.13 output.",
       "class": "record",
       "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-math/tests/math_torture.rs",
-      "text": "// 8 times the input: linear is about 8 times, quadratic 64 times.",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (8 times)"
     },
     {
       "path": "crates/weavon-math/tests/math_torture.rs",
@@ -6556,24 +6058,6 @@
     },
     {
       "path": "crates/weavon-math/tools/probe.py",
-      "text": "\"12abc\", \"1 2\", \"1e5\", \"1,000\", \"1{,}000\", \"0.5x\", \"x1\", \"x 1\", \"1x1\", \"a!b\", \"a!\", \"!a\", \"a?b\", \"a/b\",",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-math/tools/probe.py",
-      "text": "\"\\\\partial\\\\infty\\\\nabla\\\\hbar\\\\ell\\\\imath\\\\sum\", \"a\\\\,b\", \"3.5x\", \"\\\\mathrm{x}\",",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-math/tools/probe.py",
-      "text": "\"a.b\", \"ab\", \"abc\", \"2x\", \"\\\\$\", \"\\\\%\", \"\\\\#\", \"\\\\_\", \"\\\\&\", \"x \\\\over y\",",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-math/tools/probe.py",
       "text": "The tool runs one oracle process at a time, with a time limit of 60 seconds.",
       "class": "not-a-fact",
       "reason": "tool, binding, or test timeout, repetition count, or diagnostic wording (60 seconds)"
@@ -6616,12 +6100,6 @@
     },
     {
       "path": "crates/weavon-native/src/lib.rs",
-      "text": "/// Checks that each class reads 4 times as much input in less than 10",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (4 times)"
-    },
-    {
-      "path": "crates/weavon-native/src/lib.rs",
       "text": "/// The same check at 1 MB and 4 MB. In wall time in a debug build, the",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -6634,21 +6112,9 @@
     },
     {
       "path": "crates/weavon-native/src/lib.rs",
-      "text": "/// each token makes the time grow with the square of the size, so 4 times",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (4 times)"
-    },
-    {
-      "path": "crates/weavon-native/src/lib.rs",
       "text": "/// quadratic escape lexer of `8357b2d` needed 0.86 s for 256 KB and 26 s",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-native/src/lib.rs",
-      "text": "/// the input takes about 16 times as long. A linear reader takes about 4",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (16 times)"
     },
     {
       "path": "crates/weavon-native/src/lib.rs",
@@ -6799,12 +6265,6 @@
     },
     {
       "path": "crates/weavon-office/src/tests.rs",
-      "text": "// Native mode rasterizes SVG once into a 2x PNG (200x100) and reuses it across slides.",
-      "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-office/src/tests.rs",
       "text": "// Pandoc 3.14 compat mode also preserves run formatting, links, and lists.",
       "class": "not-a-fact",
       "reason": "Pandoc 3.14 test or implementation behavior note in Rust comment"
@@ -6919,12 +6379,6 @@
       "text": "/// Decompressed Liang/Knuth hyphenation automaton for one language.",
       "class": "not-a-fact",
       "reason": "Rust code comment describing single item or test/algorithm property (one language)"
-    },
-    {
-      "path": "crates/weavon-pdf/src/embedded/image.rs",
-      "text": "// Interlaced downscaling uses u64 accumulators (8x bytes per channel + count).",
-      "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
       "path": "crates/weavon-pdf/src/embedded/image.rs",
@@ -7084,12 +6538,6 @@
     },
     {
       "path": "crates/weavon-pdf/src/reader/document.rs",
-      "text": "// valid. So no byte is read two times.",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (two times)"
-    },
-    {
-      "path": "crates/weavon-pdf/src/reader/document.rs",
       "text": "/// broken cross-reference data. Each scan reads each byte one time.",
       "class": "not-a-fact",
       "reason": "Rust code comment describing algorithm, limit, offset, or unit test (byte one)"
@@ -7121,12 +6569,6 @@
     {
       "path": "crates/weavon-pdf/src/reader/footnotes.rs",
       "text": "// 1. Check for a horizontal footnote separator rule in the lower 75% of the region.",
-      "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-pdf/src/reader/footnotes.rs",
-      "text": "/// delimiter (for example `x`, `a`, `a+b`, `(x`, `2x`), indicating a math",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
@@ -7508,39 +6950,9 @@
     },
     {
       "path": "crates/weavon-templates/src/tests.rs",
-      "text": "/// Each cell of the matrix takes less than 6 times the steps for 4 times the",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (6 times)"
-    },
-    {
-      "path": "crates/weavon-templates/src/tests.rs",
-      "text": "/// Each construct repeated 12,500 and 50,000 times.",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (50,000 times)"
-    },
-    {
-      "path": "crates/weavon-templates/src/tests.rs",
       "text": "/// Runs a test on a thread with a 2 MB stack, the stack of a spawned",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-templates/src/tests.rs",
-      "text": "/// times the repetitions of one construct may take at most 4.5 times the steps.",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (4.5 times)"
-    },
-    {
-      "path": "crates/weavon-templates/src/tests.rs",
-      "text": "/// visited map entry; 4 times the entries may take less than 5 times the steps.",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (4 times)"
-    },
-    {
-      "path": "crates/weavon-templates/tests/oracle.lua",
-      "text": "{\"err-digit-start\", \"$1x$\"}, {\"err-open-brace\", \"${x\"}, {\"err-open\", \"$x\"},",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
     },
     {
       "path": "crates/weavon-typst/NOTICE.md",
@@ -7627,12 +7039,6 @@
       "text": "//! `y = 8` descender) as 1 byte per vertex (`0x80` marks `MoveTo`).",
       "class": "not-a-fact",
       "reason": "Rust code comment describing algorithm, limit, offset, or unit test (1 byte)"
-    },
-    {
-      "path": "crates/weavon-vector/src/tests.rs",
-      "text": "// 200 <text> elements inside <g id=\"t\">, expanded 300 times = 60,000 > MAX_SCENE_ITEMS (50,000).",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (300 times)"
     },
     {
       "path": "crates/weavon-vector/src/tests.rs",
@@ -7815,12 +7221,6 @@
       "reason": "source code, header, or tool constant, limit, or example"
     },
     {
-      "path": "crates/weavon-wasm/js/weavon.mjs",
-      "text": ": `the options give the request field \"${field}\" two times.`;",
-      "class": "not-a-fact",
-      "reason": "tool, binding, or test timeout, repetition count, or diagnostic wording (two times)"
-    },
-    {
       "path": "crates/weavon-wasm/src/api.rs",
       "text": "/// The largest output in bytes (32 MiB).",
       "class": "not-a-fact",
@@ -7879,12 +7279,6 @@
       "text": "() => weavon.convert({ input: pdf, from: \"pdf\", to: \"markdown\", compat: \"pandoc-3.13\" }),",
       "class": "not-a-fact",
       "reason": "backward-compatible --compat=pandoc-3.13 CLI/API alias string or test"
-    },
-    {
-      "path": "crates/weavon-wasm/tests/smoke.mjs",
-      "text": "/\"max_tokens\" two times/,",
-      "class": "not-a-fact",
-      "reason": "tool, binding, or test timeout, repetition count, or diagnostic wording (two times)"
     },
     {
       "path": "crates/weavon-wasm/tests/smoke.mjs",
@@ -7991,12 +7385,6 @@
     },
     {
       "path": "crates/weavon-yaml/src/lib.rs",
-      "text": "// anchored node would cost 60 times the text.",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (60 times)"
-    },
-    {
-      "path": "crates/weavon-yaml/src/lib.rs",
       "text": "//! [`parse`] reads a YAML text into a [`Node`] tree, as Pandoc 3.13 reads a",
       "class": "pending",
       "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
@@ -8008,18 +7396,6 @@
       "class": "pending",
       "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
       "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-yaml/src/lib.rs",
-      "text": "/// The work of the crate grows linearly: four times the input gives at",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (four times)"
-    },
-    {
-      "path": "crates/weavon-yaml/src/lib.rs",
-      "text": "/// most 4.5 times the steps. Run with `--nocapture` to see the counts.",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (4.5 times)"
     },
     {
       "path": "crates/weavon-yaml/src/parser.rs",
@@ -8063,33 +7439,9 @@
     },
     {
       "path": "crates/weavon-yaml/tools/replay.py",
-      "text": "\"-9223372036854775809\", \"123456789012345678901234567890\", \"0x1F\", \"0x1f\", \"0X1F\", \"0x\",",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-yaml/tools/replay.py",
-      "text": "\"a: \\\"x\\\\\\n  \\n  y\\\"\\n\", \"a: 1\" + \"0\" * 1001 + \"\\n\", \"a: 0x\" + \"f\" * 832 + \"\\n\",",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-yaml/tools/replay.py",
-      "text": "\"x]\", \"x*\", \"x&\", \"x%41\", \"%41x\", \"tag\", \"ta[g\"]:",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-yaml/tools/replay.py",
       "text": "# the variables of a defaults file (one of two line breaks at the end is lost).",
       "class": "not-a-fact",
       "reason": "tool, binding, or test timeout, repetition count, or diagnostic wording (one of two)"
-    },
-    {
-      "path": "crates/weavon-yaml/tools/replay.py",
-      "text": "for scheme in [\"\", \"x\", \"X\", \"x1\", \"x+y\", \"x-y\", \"x.y\", \"-x\", \"+x\", \".x\", \"1x\", \"x,y\", \"x!\",",
-      "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
     },
     {
       "path": "crates/weavon/Cargo.toml",
@@ -8229,12 +7581,6 @@
       "text": "//! and are completely absent in `--compat=pandoc-3.13`.",
       "class": "not-a-fact",
       "reason": "backward-compatible --compat=pandoc-3.13 CLI/API alias string or test"
-    },
-    {
-      "path": "crates/weavon/src/include/tests.rs",
-      "text": "// Ten files, each includes the next one four times: 4^9 expansions",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (four times)"
     },
     {
       "path": "crates/weavon/src/json_format.rs",
@@ -8585,12 +7931,6 @@
       "text": "| 480 | 1.20 | 0% | 0% | 100% |",
       "class": "not-a-fact",
       "reason": "benchmark methodology parameter, sample count, or threshold"
-    },
-    {
-      "path": "docs/BENCHMARKS.md",
-      "text": "| `benchmarks/inputs/` | The inputs. They are one Markdown section repeated 1, 10 and 100 times, and its JSON tree from the oracle. |",
-      "class": "not-a-fact",
-      "reason": "benchmark harness runtime note or input repetition count (100 times)"
     },
     {
       "path": "docs/BENCHMARKS.md",
@@ -9281,12 +8621,6 @@
     },
     {
       "path": "docs/ISSUES.md",
-      "text": "| I-CITE-19 | Citeproc filter | `--citeproc` (`weavon_citeproc::filter::process_citations`, called by `convert::run_citeproc` at the place of the filter in the `--filter`/`--lua-filter`/`--citeproc` order). The rules come from the manual and from probes only: style from `csl`/`citation-style` (resource path, then `.csl`, then `DATADIR/csl`), `lang` (an invalid tag warns two times), references from files then inline `references` (the last with an identifier wins), `citation-abbreviations`, `nocite` with `@*`, the locator parser (terms of the locale for 16 locator names, braces, roman numerals after a label, paired parentheses; a probe matrix of 150 suffixes), author-in-text items, note styles (footnotes with a capital letter, parentheses and a comma in explicit notes, the final period removed, `notes-after-punctuation`, the period into a preceding quotation), no space before a footnote or superscript citation, the `refs` div (existing classes and attributes first), a final heading that gets `unnumbered`, `reference-section-title`, `suppress-bibliography`, `link-citations` (only with a shown bibliography), `link-bibliography`, the `csl-quoted` class removed, the space after a second-field-align margin. The HTML5 writer gives citation links `role=\"doc-biblioref\"`. Open parts: inline `references` and CSL YAML use the metadata mapping of the `csljson` writer (row I-CITE-11); the oracle reads a literal date `1996_2004` as a range (test suite `pandoc-citeproc-65`). A style URL is not fetched. Reference identifiers compare exactly (no `citation-key` aliases). Two differences come from the Markdown reader: `No. [@z]` gives `No.` and a no-break space, and `@a [p. 33; @b]` is not one citation (`citeproc-author-in-text-suffix`). `pandoc.utils.citeproc` uses the same citation processor (I-LUA-04). The CLI disables the writer’s `citations` extension when the filter list includes built-in citeproc, even with `+citations`. Lua filters see this setting in either filter order. | Open. Add a probe for each new form to `crates/weavon-citeproc/tools/document_cases.py`. |",
-      "class": "not-a-fact",
-      "reason": "descriptive prose or protocol detail (two times), not a tracked single-source fact"
-    },
-    {
-      "path": "docs/ISSUES.md",
       "text": "| I-CITE-20 | Citeproc (measurement) | Pandoc test suite (`tools/pandoc-testsuite/run.py --filter cite`, 72 cases). All 72 of 72 cases pass with the built-in CSL locales and `default.csl`. The upstream Haskell CSL runner (`test/Spec.hs`) is not ported. | Partial. All 72 Pandoc citeproc testsuite cases pass. |",
       "class": "not-a-fact",
       "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
@@ -9368,12 +8702,6 @@
       "text": "| I-HTMLR-13 | The tables of one document have a budget of 200,000 cells that the input does not write: one for each column specification, and one for each grid slot that no input cell starts in its row (a slot of a span or of padding). Above it the reader stops with the parse error `the tables need more than 200000 cells that the input does not write` (exit code 64), before the allocation. Pandoc has no limit. A cell that the input writes costs nothing, so a table with few columns passes at each size that memory permits (memory grows linearly: 25,000 row-header rows of 1.5 MB need 562 MB, review finding Opus R3-L5) (20,001 rows of 10 cells: exit 0, 410 MB peak with `-t json`; 2,001 rows equal to Pandoc). Smallest input that differs: `<table><tr><td colspan=\"100000\">a</td><td>b</td></tr></table>` (the cost is 100,001 slots for column specifications and 99,999 span slots, 200,000 in all, which the budget permits; one more column passes the budget, review finding Codex R3 low). | Deliberate, as D-002. Level: low (only inputs with spans or padding of more than 200,000 slots in one document). A shared field in `weavon_core::Limits` is requested. |",
       "class": "not-a-fact",
       "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
-    },
-    {
-      "path": "docs/ISSUES.md",
-      "text": "| I-HTMLR-15 | After 16 failed `\\text{` groups in one text token, Weavon reads no more math of that delimiter kind in the token; after 16 `[` groups without an end, `\\ref` takes no more bracket groups. The limits keep the time linear; Pandoc has no limit. Smallest input: 17 times `$\\text{` in one paragraph, then `$x$`. | Deliberate. Level: low (adversarial input). |",
-      "class": "not-a-fact",
-      "reason": "descriptive prose or protocol detail (17 times), not a tracked single-source fact"
     },
     {
       "path": "docs/ISSUES.md",
@@ -9464,18 +8792,6 @@
       "text": "| I-MATH-02 | `weavon-math` | The text of the warning of a parse error is equal for 29,162 of 31,961 warnings of the replay set (`tests/known-differences.txt` lists each one). The detail shows the line of the problem; the column counts from the first character that is not white space, with a tab to the next multiple of 8; the `expecting` line of Parsec is there for the end of the input in a group, in brackets, in a cell, in text, after a script character, after a command that needs an argument and after a style command, and for `}`, `&`, `#` at the top level and in math in text. Open classes: other `expecting` lists (`\\genfrac{a}{b} + y`, `x^` before two line feeds, `\\displaystyle` before white space); the message `expecting text` (`\\text{\\left(x\\right)}`). The warning is also different for each formula of I-MATH-01, where Pandoc gives no warning. A caller rule (not in this crate): the writers of `plain` and `markdown_strict` give inline math with no white space at its ends to the conversion and to the warning (display math keeps it; the HTML writer keeps it for both); `gfm` writes TeX math with no conversion and no warning. Level low (text of a warning for broken input). | Open. |",
       "class": "not-a-fact",
       "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
-    },
-    {
-      "path": "docs/ISSUES.md",
-      "text": "| I-MATH-03 | `weavon-math` | Closed: `\\mathrm{H_2O}`, `\\|a\\|` and `\\vert`, `x^2^3` and `\\text{$x$}` are equal to the oracle (rows of `tests/oracle.tsv`). Open, each level low (artificial input): (a) `\\newcommand{\\a}[1]{#1}\\a{\\a{\\a{x}}}`: Pandoc does not expand a macro that is nested 3 times in its own argument and reports `unexpected control sequence \\a`; Weavon expands it and converts the formula. (b) A macro expansion stops at 32 passes or when the text would become larger than 65,536 characters plus 4 times the input (the check comes before each copy, test `substitution_stops_at_the_limit_before_it_copies`); then Weavon reads the text with no expansion, as Pandoc does for a macro that uses itself. Pandoc has no size limit (intended limit against memory exhaustion); for example a body with `#1` 263 times and an argument of 263 characters converts in Pandoc and gives the error in Weavon. (c) At the default limit of 128, 21 commands nested in each other (`\\sqrt{`, `\\frac{`) and 63 groups (`{`) convert; one more level gives `maximum nesting depth exceeded` (test `the_default_limit_permits_21_commands_and_63_groups`). Pandoc has no limit (intended limit against stack overflow). | Partial. Open. |",
-      "class": "not-a-fact",
-      "reason": "descriptive prose or protocol detail (3 times), not a tracked single-source fact"
-    },
-    {
-      "path": "docs/ISSUES.md",
-      "text": "| I-MD-62 | Markdown reader | Low (Codex R3-L2, extends I-MD-51). The end position of an unclosed-div warning: `> <div>\\n\\nx` gives line 3 in Pandoc and line 6 in Weavon. A one-line form also gives the start column 1 where Pandoc gives the column of the tag: `<div><!-- c --> ` 40 times. | Open. |",
-      "class": "not-a-fact",
-      "reason": "descriptive prose or protocol detail (40 times), not a tracked single-source fact"
     },
     {
       "path": "docs/ISSUES.md",
@@ -10576,12 +9892,6 @@
     },
     {
       "path": "tools/bench/make_inputs.py",
-      "text": "The script repeats one Markdown section 1, 10, 100, 1000, and 10000 times.",
-      "class": "not-a-fact",
-      "reason": "tool, binding, or test timeout, repetition count, or diagnostic wording (10000 times)"
-    },
-    {
-      "path": "tools/bench/make_inputs.py",
       "text": "parser.add_argument(\"--oracle\", required=True, help=\"path of Pandoc 3.14\")",
       "class": "not-a-fact",
       "reason": "repository tool script constant, timeout, limit, or test fixture"
@@ -10651,12 +9961,6 @@
       "text": "\"| Benchmark | Input bytes | Weavon median CPU (ms) | Pandoc median CPU (ms) | Weavon / Pandoc (95% CI) | Weavon peak MiB (median / max) | Pandoc peak MiB (median / max) | Equal output |\",",
       "class": "not-a-fact",
       "reason": "repository tool script constant, timeout, limit, or test fixture"
-    },
-    {
-      "path": "tools/bench/run.py",
-      "text": "raise ConfigError(f\"{where}: the name `{name}` is used two times\")",
-      "class": "not-a-fact",
-      "reason": "tool, binding, or test timeout, repetition count, or diagnostic wording (two times)"
     },
     {
       "path": "tools/bench/run.py",
@@ -10757,12 +10061,6 @@
     {
       "path": "tools/commonmark-cases/own_cases.py",
       "text": "(\"r3-bang-width\", \"commonmark_x\", \"![{width=50%}](a.png)\\n\"),",
-      "class": "not-a-fact",
-      "reason": "repository tool script constant, timeout, limit, or test fixture"
-    },
-    {
-      "path": "tools/commonmark-cases/own_cases.py",
-      "text": "('r5-yaml-184', 'commonmark_x', '---\\na: 0x\\n---\\n\\nbody\\n'),",
       "class": "not-a-fact",
       "reason": "repository tool script constant, timeout, limit, or test fixture"
     },
@@ -11111,12 +10409,6 @@
       "reason": "site or measurement test assertion or fixture"
     },
     {
-      "path": "tools/measure/measure.py",
-      "text": "raise ToolError(f\"{source}: the key {metric.key} is listed two times\")",
-      "class": "not-a-fact",
-      "reason": "tool, binding, or test timeout, repetition count, or diagnostic wording (two times)"
-    },
-    {
       "path": "tools/measure/metrics.d/custom.toml",
       "text": "total = \"the ten custom writers on each of the 400 pivot trees, less recorded oracle exclusions\"",
       "class": "not-a-fact",
@@ -11173,12 +10465,6 @@
     {
       "path": "tools/measure/size_ledger.py",
       "text": "\"\"\"Measures stripped size (and 16 KiB codesign on macOS) on a temp copy.\"\"\"",
-      "class": "not-a-fact",
-      "reason": "site or measurement test assertion or fixture"
-    },
-    {
-      "path": "tools/measure/size_ledger.py",
-      "text": "MAP_SYM_RE = re.compile(r\"^0x[0-9a-fA-F]+\\s+0x([0-9a-fA-F]+)\\s+\\[\\s*\\d+\\]\\s+(.+)$\")",
       "class": "not-a-fact",
       "reason": "site or measurement test assertion or fixture"
     },
@@ -11334,19 +10620,7 @@
     },
     {
       "path": "tools/measure/test_site_seo.py",
-      "text": "self.assertEqual(span, \"24.0 to 119.0 times\")",
-      "class": "not-a-fact",
-      "reason": "site SEO unit test assertion (119.0 times)"
-    },
-    {
-      "path": "tools/measure/test_site_seo.py",
       "text": "self.assertIn(\"119.0x faster\", og_svg)",
-      "class": "not-a-fact",
-      "reason": "site or measurement test assertion or fixture"
-    },
-    {
-      "path": "tools/measure/test_site_seo.py",
-      "text": "self.assertIn(\"119.0x\", pvw)",
       "class": "not-a-fact",
       "reason": "site or measurement test assertion or fixture"
     },
@@ -11393,12 +10667,6 @@
       "reason": "site or measurement test assertion or fixture"
     },
     {
-      "path": "tools/measure/tests/test_measure_registry.py",
-      "text": "\"listed two times\": (entry(), entry()),",
-      "class": "not-a-fact",
-      "reason": "tool, binding, or test timeout, repetition count, or diagnostic wording (two times)"
-    },
-    {
       "path": "tools/measure/tests/test_suite_lua.py",
       "text": "@unittest.skipUnless(os.environ.get(\"WEAVON_ORACLE_PANDOC\"), \"Pandoc 3.14 is required\")",
       "class": "not-a-fact",
@@ -11439,12 +10707,6 @@
       "text": "pair and with a call of a test constructor is one test (`pptxTests`",
       "class": "not-a-fact",
       "reason": "repository tool script comment, docstring, or test fixture (one test)"
-    },
-    {
-      "path": "tools/pandoc-testsuite/suite.py",
-      "text": "raise ValueError(\"an object has a key two times\")",
-      "class": "not-a-fact",
-      "reason": "tool, binding, or test timeout, repetition count, or diagnostic wording (two times)"
     },
     {
       "path": "tools/pandoc-testsuite/test_suite.py",
@@ -11974,12 +11236,6 @@
       "text": "_DOCX_W, _DOCX_P, _DOCX_WR, _DOCX_PR = _WALL_BY_NAME[\"DOCX (106 KB) to JSON\"]",
       "class": "not-a-fact",
       "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_copy.py",
-      "text": "{\"id\": \"step-run\", \"name\": \"Run the comparison\", \"text\": \"Run each benchmark 15 times for each program, in alternating order.\", \"code\": 'python3 tools/bench/run.py --program target/dist/weavon \\\\\\n  --compare \"$(command -v pandoc)\" --runs 15 --out bench.json'},",
-      "class": "not-a-fact",
-      "reason": "tool, binding, or test timeout, repetition count, or diagnostic wording (15 times)"
     },
     {
       "path": "tools/site/site_data.py",
