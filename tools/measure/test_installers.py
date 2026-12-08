@@ -334,6 +334,162 @@ class InstallShTest(unittest.TestCase):
         self.assertNotIn("installed weavon", result.stdout)
         self.assertEqual(self.leftovers(), [])
 
+    def test_bash_profile_selection_preserves_existing_login_files(self):
+        write_release(self.release, UNIX_TARGET)
+        bash = shutil.which("bash")
+        self.assertIsNotNone(bash, "bash is required for login shell verification")
+
+        # 1. Existing ~/.profile only: must edit ~/.profile and never create ~/.bash_profile.
+        for case_name, existing_file in (
+            ("profile_only", ".profile"),
+            ("bash_login_only", ".bash_login"),
+            ("bash_profile_only", ".bash_profile"),
+            ("none", None),
+        ):
+            with self.subTest(case=case_name):
+                home = self.temp / f"bash-home-{case_name}"
+                home.mkdir()
+                bin_dir = self.temp / f"bash-bin-{case_name}"
+                if existing_file is not None:
+                    (home / existing_file).write_text(f"export MYVAR=from_{case_name}\n")
+                env = {
+                    "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                    "HOME": str(home),
+                    "SHELL": "/bin/bash",
+                    "NO_COLOR": "1",
+                    "WEAVON_RELEASE_BASE_URL": self.server.url,
+                    "WEAVON_TARGET": UNIX_TARGET,
+                }
+                result = subprocess.run(
+                    ["sh", str(INSTALL_SH), "--version", TAG, "--dir", str(bin_dir)],
+                    env=env, capture_output=True, text=True, check=False, timeout=60,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                if platform.system() == "Darwin":
+                    expected = existing_file or ".bash_profile"
+                else:
+                    expected = existing_file or ".bashrc"
+                self.assertTrue((home / expected).is_file(), f"expected {expected} to be edited")
+                self.assertIn(f'export PATH="{bin_dir}:$PATH"', (home / expected).read_text())
+                if existing_file == ".profile":
+                    self.assertFalse((home / ".bash_profile").exists(), "must not shadow ~/.profile")
+                    self.assertFalse((home / ".bash_login").exists(), "must not shadow ~/.profile")
+                if existing_file == ".bash_login":
+                    self.assertFalse((home / ".bash_profile").exists(), "must not shadow ~/.bash_login")
+                if platform.system() == "Darwin" or existing_file is not None:
+                    login_env = {"HOME": str(home), "PATH": "/usr/bin:/bin"}
+                    probe = subprocess.run(
+                        [bash, "-l", "-c", 'printf "%s|%s\\n" "${MYVAR:-}" "$(command -v weavon || true)"'],
+                        env=login_env, capture_output=True, text=True, check=True, timeout=30,
+                    )
+                    expected_var = f"from_{case_name}" if existing_file else ""
+                    self.assertEqual(probe.stdout.strip(), f"{expected_var}|{bin_dir}/weavon")
+
+        # 2. POSIX sh edits ~/.profile and fish respects XDG_CONFIG_HOME.
+        sh_home = self.temp / "sh-home"
+        sh_home.mkdir()
+        sh_bin = self.temp / "sh-bin"
+        sh_res = subprocess.run(
+            ["sh", str(INSTALL_SH), "--version", TAG, "--dir", str(sh_bin)],
+            env={
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "HOME": str(sh_home),
+                "SHELL": "/bin/sh",
+                "NO_COLOR": "1",
+                "WEAVON_RELEASE_BASE_URL": self.server.url,
+                "WEAVON_TARGET": UNIX_TARGET,
+            },
+            capture_output=True, text=True, check=False, timeout=60,
+        )
+        self.assertEqual(sh_res.returncode, 0, sh_res.stderr)
+        self.assertIn(f'export PATH="{sh_bin}:$PATH"', (sh_home / ".profile").read_text())
+
+        xdg_dir = self.temp / "xdg-config"
+        fish_res = self.run_installer(extra={"SHELL": "/usr/bin/fish", "XDG_CONFIG_HOME": str(xdg_dir)})
+        self.assertEqual(fish_res.returncode, 0, fish_res.stderr)
+        self.assertIn(f"fish_add_path '{self.bin}'", (xdg_dir / "fish" / "config.fish").read_text())
+
+    def test_zsh_respects_zdotdir(self):
+        write_release(self.release, UNIX_TARGET)
+        zdotdir = self.temp / "custom-zdotdir"
+        zdotdir.mkdir()
+        result = self.run_installer(extra={"SHELL": "/bin/zsh", "ZDOTDIR": str(zdotdir)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        zdot_zshrc = zdotdir / ".zshrc"
+        self.assertTrue(zdot_zshrc.is_file(), "install.sh must write to $ZDOTDIR/.zshrc")
+        self.assertFalse((self.home / ".zshrc").exists(), "install.sh must not write to $HOME/.zshrc when ZDOTDIR is set")
+        self.assertIn(f'export PATH="{self.bin}:$PATH"', zdot_zshrc.read_text())
+        zsh = shutil.which("zsh")
+        if zsh:
+            probe = subprocess.run(
+                [zsh, "-i", "-c", "command -v weavon"],
+                env={"HOME": str(self.home), "ZDOTDIR": str(zdotdir), "PATH": "/usr/bin:/bin"},
+                capture_output=True, text=True, check=True, timeout=30,
+            )
+            self.assertEqual(probe.stdout.strip(), str(self.bin / "weavon"))
+
+    def test_uninstall_removes_path_block_and_is_idempotent(self):
+        write_release(self.release, UNIX_TARGET)
+        zshrc = self.home / ".zshrc"
+        original = (
+            "export MYVAR=keep_me\n"
+            "# Added by weavon installer\n"
+            'export PATH="/other/weavon/bin:$PATH"\n'
+            "# user comment\n"
+        )
+        zshrc.write_text(original)
+        install_res = self.run_installer()
+        self.assertEqual(install_res.returncode, 0, install_res.stderr)
+        self.assertIn(f'export PATH="{self.bin}:$PATH"', zshrc.read_text())
+
+        first_uninstall = self.run_installer("--uninstall")
+        self.assertEqual(first_uninstall.returncode, 0, first_uninstall.stderr)
+        self.assertIn(f"removed {self.bin} from PATH in {zshrc}", first_uninstall.stdout)
+        self.assertEqual(zshrc.read_text(), original, "uninstall must restore profile byte-for-byte")
+
+        second_uninstall = self.run_installer("--uninstall")
+        self.assertEqual(second_uninstall.returncode, 0, second_uninstall.stderr)
+        self.assertIn("nothing to remove", second_uninstall.stdout)
+        self.assertEqual(zshrc.read_text(), original, "second uninstall must make zero changes")
+
+        # Also check ZDOTDIR uninstall cleans $ZDOTDIR/.zshrc.
+        zdotdir = self.temp / "zdot-uninstall"
+        zdotdir.mkdir()
+        zdot_zshrc = zdotdir / ".zshrc"
+        zdot_original = "export ZDOT_VAR=1\n"
+        zdot_zshrc.write_text(zdot_original)
+        self.assertEqual(
+            self.run_installer(extra={"SHELL": "/bin/zsh", "ZDOTDIR": str(zdotdir)}).returncode, 0
+        )
+        self.assertEqual(
+            self.run_installer("--uninstall", extra={"SHELL": "/bin/zsh", "ZDOTDIR": str(zdotdir)}).returncode,
+            0,
+        )
+        self.assertEqual(zdot_zshrc.read_text(), zdot_original)
+
+    def test_readonly_profile_reports_readonly_and_prints_working_command(self):
+        write_release(self.release, UNIX_TARGET)
+        zshrc = self.home / ".zshrc"
+        zshrc.write_text("# read-only profile\n")
+        zshrc.chmod(0o444)
+        try:
+            result = self.run_installer()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(str(zshrc), result.stdout)
+            self.assertIn("read-only", result.stdout)
+            export_cmd = f'export PATH="{self.bin}:$PATH"'
+            self.assertIn(export_cmd, result.stdout)
+            self.assertNotIn(">> ~/.zshrc", result.stdout)
+            self.assertEqual(zshrc.read_text(), "# read-only profile\n")
+            probe = subprocess.run(
+                ["sh", "-c", f'{export_cmd}; command -v weavon'],
+                env={"HOME": str(self.home), "PATH": "/usr/bin:/bin"},
+                capture_output=True, text=True, check=True, timeout=30,
+            )
+            self.assertEqual(probe.stdout.strip(), str(self.bin / "weavon"))
+        finally:
+            zshrc.chmod(0o644)
+
 
 class ReleaseNamesTest(unittest.TestCase):
     """The installers, the workflow and the binstall metadata use the same names."""
