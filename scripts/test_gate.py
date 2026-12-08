@@ -54,6 +54,43 @@ class WorkflowAuditTests(unittest.TestCase):
             self.assertIsNotNone(reason)
             self.assertIn("--generate-notes", reason)
 
+    def test_planted_fault_missing_or_unsafe_pr_concurrency_fails(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-wf-conc-") as tmp:
+            root = Path(tmp)
+            self._seed_workflows(root)
+            ci = root / ".github/workflows/ci.yml"
+            original = ci.read_text(encoding="utf-8")
+
+            # Removing concurrency from a pull_request workflow must fail.
+            no_conc = "\n".join(
+                line for line in original.splitlines()
+                if not line.startswith("concurrency:") and not line.startswith("  group:") and not line.startswith("  cancel-in-progress:")
+            ) + "\n"
+            ci.write_text(no_conc, encoding="utf-8")
+            reason = gate.check_workflow_gate_audit(gate.GateContext(root=root, profile="ci"))
+            self.assertIsNotNone(reason)
+            self.assertIn("concurrency", reason)
+
+            # Unconditional cancel-in-progress: true would cancel main/tag pushes and must fail.
+            unsafe = original.replace(
+                "cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
+                "cancel-in-progress: true",
+            )
+            ci.write_text(unsafe, encoding="utf-8")
+            reason = gate.check_workflow_gate_audit(gate.GateContext(root=root, profile="ci"))
+            self.assertIsNotNone(reason)
+            self.assertIn("cancel-in-progress", reason)
+
+            # Any additional pull_request workflow lacking concurrency must also fail.
+            ci.write_text(original, encoding="utf-8")
+            (root / ".github/workflows/extra.yml").write_text(
+                "name: Extra\non:\n  pull_request:\njobs:\n  noop:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n",
+                encoding="utf-8",
+            )
+            reason = gate.check_workflow_gate_audit(gate.GateContext(root=root, profile="ci"))
+            self.assertIsNotNone(reason)
+            self.assertIn("extra.yml", reason)
+
 
 class MsrvMetadataTests(unittest.TestCase):
     def _seed_msrv_repo(self, root: Path, msrv: str = "1.88") -> None:

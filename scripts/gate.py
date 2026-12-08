@@ -388,6 +388,31 @@ def check_workflow_gate_audit(ctx: GateContext) -> str | None:
         release_text = release_path.read_text(encoding="utf-8")
         if "--generate-notes" in release_text:
             missing.append(".github/workflows/release.yml: must not fall back to unchecked --generate-notes")
+    wf_dir = ctx.root / ".github/workflows"
+    if wf_dir.is_dir():
+        for wf in sorted(wf_dir.iterdir()):
+            if wf.name.startswith("._") or wf.suffix not in {".yml", ".yaml"} or not wf.is_file():
+                continue
+            wf_text = wf.read_text(encoding="utf-8")
+            if not re.search(r"(?m)^\s+pull_request(?:_target)?\s*:", wf_text):
+                continue
+            rel = wf.relative_to(ctx.root).as_posix()
+            block_match = re.search(r"(?ms)^concurrency:\s*\n((?:[ \t]+.*\n?)*)", wf_text)
+            if not block_match:
+                missing.append(f"{rel}: pull_request workflow must define a concurrency group")
+                continue
+            block = block_match.group(1)
+            if not re.search(r"(?m)^\s+group:\s*.*pull_request\.number", block):
+                missing.append(f"{rel}: concurrency group must isolate each pull request (github.event.pull_request.number)")
+            cancel_match = re.search(r"(?m)^\s+cancel-in-progress:\s*(.+?)\s*$", block)
+            if not cancel_match:
+                missing.append(f"{rel}: concurrency block must set cancel-in-progress for pull_request events")
+            else:
+                expr = cancel_match.group(1).strip()
+                if expr.lower() == "true" or "pull_request" not in expr:
+                    missing.append(
+                        f"{rel}: cancel-in-progress must only cancel pull_request events (never main or tag pushes), got {expr!r}"
+                    )
     if missing:
         for item in missing:
             note(ctx, f"FAIL {item}")
