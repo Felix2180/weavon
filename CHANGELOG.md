@@ -26,6 +26,12 @@ This file records each notable change to Weavon. The version numbers follow
 
 ### <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> compatibility
 
+- Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the Org reader for two blank lines in a list item. They end
+  the item only when it holds only its marker line. An item with more content
+  stays open (#91).
+- Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the Org reader for definition text before a block, a comment
+  or a silent block in a definition list item. The text stays a paragraph
+  (#92).
 - Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the AsciiDoc writer for short table rows, omitting
   trailing empty `|` cells instead of padding them to the column count.
 - Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the AsciiDoc writer for table cell wrapping under
