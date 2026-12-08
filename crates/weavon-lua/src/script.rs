@@ -69,7 +69,7 @@ impl CustomScript {
         environment: FilterEnvironment,
         context: &mut Context,
     ) -> Result<Self, Error> {
-        let script_file = if environment.mode == Mode::Sandboxed {
+        let script_file = if environment.mode == crate::Mode::Sandboxed {
             crate::filter::sandbox_display_name(script.path)
         } else {
             script.path
