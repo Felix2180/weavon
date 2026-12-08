@@ -5,7 +5,7 @@ set -eu
 message_file="$1"
 filtered="$message_file.filtered.$$"
 
-grep -v -E '^[[:space:]]*([Cc][Oo]-[Aa][Uu][Tt][Hh][Oo][Rr][Ee][Dd]-[Bb][Yy]:|[Cc][Ll][Aa][Uu][Dd][Ee]-[Ss][Ee][Ss][Ss][Ii][Oo][Nn]:)|Generated with' "$message_file" > "$filtered" || true
+grep -v -E '^[[:space:]]*([Cc][Oo]-[Aa][Uu][Tt][Hh][Oo][Rr][Ee][Dd]-[Bb][Yy]:|[Cc][Ll][Aa][Uu][Dd][Ee]-[Ss][Ee][Ss][Ss][Ii][Oo][Nn]:)|^[^[:alnum:]]*Generated with (\[|Claude)' "$message_file" > "$filtered" || true
 
 # Remove blank lines that the deleted lines leave at the end.
 awk '{ lines[NR] = $0 }
