@@ -29,6 +29,7 @@ This file records each notable change to Weavon. The version numbers follow
   (`#40`).
 - Keep AsciiDoc table cells that end in a hard break on their row (`#42`).
 - Write CRLF line endings for `--eol=native` on Windows (`#43`).
+- Keep `U+2018` and `U+201D` curly quotes in Djot writer text (`#44`).
 
 ### Embedded PDF
 
