@@ -689,3 +689,32 @@ fn the_ascii_width_shortcut_agrees_with_the_state_machine() {
         }
     }
 }
+
+#[test]
+fn split_edges_peels_outer_spaces_and_breaks_in_linear_steps() {
+    assert_eq!(split_edges(empty()), (empty(), empty(), empty()));
+    assert_eq!(
+        split_edges(space() + space()),
+        (space() + space(), empty(), empty())
+    );
+    assert_eq!(
+        split_edges(space() + cr() + literal("a") + literal("\\") + cr()),
+        (space() + cr(), literal("a") + literal("\\"), cr())
+    );
+    // Literal spaces stay inside the middle document.
+    assert_eq!(
+        split_edges(literal(" a ")),
+        (empty(), literal(" a "), empty())
+    );
+    // Repeated wrapping keeps linear step count.
+    let mut doc = space() + literal("x") + space();
+    let total = steps::of(|| {
+        for _ in 0..4_000 {
+            let (lead, mid, trail) = split_edges(std::mem::take(&mut doc));
+            doc = lead + (literal("*") + mid + literal("*")) + trail;
+        }
+    });
+    assert!(total < 100_000, "split_edges took {total} steps");
+    let rendered = nowrap(doc).render(None);
+    assert!(rendered.starts_with(" *") && rendered.ends_with("* "));
+}

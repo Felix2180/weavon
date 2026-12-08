@@ -490,6 +490,55 @@ pub fn nestle(doc: Doc) -> Doc {
     }
 }
 
+/// Splits leading and trailing breakable spaces, line breaks and blank lines
+/// off `doc`, returning `(leading, middle, trailing)`.
+#[must_use]
+pub fn split_edges(doc: Doc) -> (Doc, Doc, Doc) {
+    let is_ws = |node: &Node| {
+        matches!(
+            node,
+            Node::BreakingSpace | Node::CarriageReturn | Node::NewLine | Node::BlankLines(_)
+        )
+    };
+    let mut leading = empty();
+    let mut after = Vec::new();
+    let mut current = doc;
+    let mid = loop {
+        let first = split_first(current, &mut after);
+        if is_ws(&first.0) {
+            leading += first;
+            match after.pop() {
+                Some(next) => current = next,
+                None => return (leading, empty(), empty()),
+            }
+        } else if after.is_empty() {
+            break first;
+        } else {
+            let mut items = Vec::with_capacity(after.len() + 1);
+            items.push(first);
+            items.extend(after.into_iter().rev());
+            break super::concat(items);
+        }
+    };
+    let mut trailing_rev = Vec::new();
+    let mut before = Vec::new();
+    let mut current = mid;
+    let mid = loop {
+        let last = split_last(current, &mut before);
+        if is_ws(&last.0) {
+            trailing_rev.push(last);
+            match before.pop() {
+                Some(prev) => current = prev,
+                None => break empty(),
+            }
+        } else {
+            break join_before(before, last);
+        }
+    };
+    let trailing = trailing_rev.into_iter().rev().fold(empty(), |a, b| a + b);
+    (leading, mid, trailing)
+}
+
 /// Encloses `contents` between `start` and `end`.
 pub fn inside(start: Doc, end: Doc, contents: Doc) -> Doc {
     start + contents + end

@@ -54,8 +54,8 @@ pub use operations::{
     after_break, before_non_blank, bg, blankline, blanklines, bold, braces, brackets, cblock,
     cblock_limited, char, chomp, cr, double_quotes, empty, fg, flush, hang, hcat, hsep, inside,
     italic, lblock, lblock_limited, link, literal, literal_static, nest, nestle, nowrap, parens,
-    prefixed, quotes, rblock, rblock_limited, remove_final_newline, space, strikeout, text,
-    underlined, vcat, vfill, vsep,
+    prefixed, quotes, rblock, rblock_limited, remove_final_newline, space, split_edges, strikeout,
+    text, underlined, vcat, vfill, vsep,
 };
 pub use sink::{FastLine, FastLineCheckpoint, Mark, Sink, Tape, tape_to_doc};
 pub use style::Color;
