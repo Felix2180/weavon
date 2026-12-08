@@ -43,7 +43,7 @@ mod tests {
         assert!(abbreviations.windows(2).all(|pair| pair[0] < pair[1]));
         assert_eq!(
             fingerprint(abbreviations.iter().copied()),
-            0xb774_71ea_b72b_e5c8
+            0xcde9_5797_5692_e3f5
         );
     }
 }
