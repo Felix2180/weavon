@@ -80,7 +80,6 @@ SELF_CHECK_FILES = {
 }
 
 OLD_NAME_CHECKER_FILES = SELF_CHECK_FILES | {
-    # The release-notes check of the gate rejects the old names, so they are in its pattern and its tests.
     "scripts/gate.py",
     "scripts/test_gate.py",
     "tools/measure/test_site_seo.py",
@@ -90,7 +89,6 @@ OLD_NAME_CHECKER_FILES = SELF_CHECK_FILES | {
 PANDOC_313_RE = re.compile(r"\b3\.13\b")
 OLD_NAME_RE = re.compile(r"randoc|\bvertir\b", re.IGNORECASE)
 # `/Users/` followed by a quote is a bare prefix literal that a tool uses to find such paths, not a path.
-# `C:/Users/` is a Windows path in a test fixture, not a path of a local Mac.
 LOCAL_PATH_RE = re.compile(r"env/env\.sh|env/research|/Volumes/|(?<![A-Za-z]:)/Users/(?!NAME/|[\"'])")
 HISTORY_MARKER = "<!-- history -->"
 # The facts check (`tools/site/build_site.py --check`) marks history blocks with these markers.

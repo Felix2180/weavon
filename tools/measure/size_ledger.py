@@ -19,9 +19,7 @@ import tempfile
 from collections import defaultdict
 from pathlib import Path
 
-# Stripped dist release binary sizes (bytes) and +3% regression gates. Each size is the v0.3.0
-# release size, apart from x86_64-unknown-linux-gnu: the dist-check job measured it on the
-# integration of 15 pull requests (pull request 90), whose new code needs more than 3%.
+# Stripped dist release binary sizes (bytes) and +3% regression gates.
 TARGET_BASELINES: dict[str, int] = {
     "aarch64-apple-darwin": 8_995_752,
     "x86_64-apple-darwin": 11_821_952,

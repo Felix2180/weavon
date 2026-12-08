@@ -575,7 +575,6 @@ def check_msrv_metadata(ctx: GateContext) -> Result:
 
     readme = root / "README.md"
     if readme.is_file():
-        # Remove the single-source fact markers, so that a bound version also matches.
         text = re.sub(r"<!-- /?fact(?::[a-z_]+)? -->", "", readme.read_text(encoding="utf-8"))
         match = re.search(r"A source build needs Rust (\d+\.\d+(?:\.\d+)?) or later", text)
         if not match:
