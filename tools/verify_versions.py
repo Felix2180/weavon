@@ -64,24 +64,28 @@ def check_manifests_and_pins(
             )
 
     workspace_deps = cargo.get("workspace", {}).get("dependencies", {})
-    internal_deps = {
-        k: v for k, v in workspace_deps.items() if k == "weavon" or k.startswith("weavon-")
-    }
+    internal_deps: list[tuple[str, str, object]] = []
+    for key, spec in sorted(workspace_deps.items()):
+        pkg_name = spec.get("package", key) if isinstance(spec, dict) else key
+        if pkg_name == "weavon" or pkg_name.startswith("weavon-"):
+            internal_deps.append((key, pkg_name, spec))
     if not internal_deps:
         errors.append("Cargo.toml [workspace.dependencies] has no internal weavon dependencies.")
 
-    for dep_name, spec in sorted(internal_deps.items()):
+    for key, pkg_name, spec in internal_deps:
         dep_ver = spec.get("version") if isinstance(spec, dict) else spec
-        expected_pin = f"={target}" if is_split_crate(dep_name) else target
+        expected_pin = f"={target}" if is_split_crate(pkg_name) else target
         if dep_ver != expected_pin:
+            label = f"{key} ({pkg_name})" if key != pkg_name else pkg_name
             errors.append(
-                f"Internal pin mismatch in Cargo.toml [workspace.dependencies.{dep_name}]: "
+                f"Internal pin mismatch in Cargo.toml [workspace.dependencies.{label}]: "
                 f"expected '{expected_pin}', found '{dep_ver}'."
             )
 
     def check_dep_table(manifest_label: str, table_label: str, table: dict) -> None:
-        for dep_name, spec in table.items():
-            if not (dep_name == "weavon" or dep_name.startswith("weavon-")):
+        for key, spec in table.items():
+            pkg_name = spec.get("package", key) if isinstance(spec, dict) else key
+            if not (pkg_name == "weavon" or pkg_name.startswith("weavon-")):
                 continue
             if isinstance(spec, str):
                 dep_ver = spec
@@ -89,10 +93,11 @@ def check_manifests_and_pins(
                 dep_ver = spec["version"]
             else:
                 continue
-            expected_pin = f"={target}" if is_split_crate(dep_name) else target
+            expected_pin = f"={target}" if is_split_crate(pkg_name) else target
             if dep_ver != expected_pin:
+                label = f"{key} ({pkg_name})" if key != pkg_name else pkg_name
                 errors.append(
-                    f"Internal pin mismatch in {manifest_label} [{table_label}.{dep_name}]: "
+                    f"Internal pin mismatch in {manifest_label} [{table_label}.{label}]: "
                     f"expected '{expected_pin}', found '{dep_ver}'."
                 )
 
