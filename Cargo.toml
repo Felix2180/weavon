@@ -95,7 +95,6 @@ version = "0.3.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
-readme = "README.md"
 repository = "https://github.com/weavon/weavon"
 homepage = "https://weavon.org/"
 authors = ["The Weavon contributors"]

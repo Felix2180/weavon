@@ -171,14 +171,35 @@ def is_publishable(crate_dir: Path) -> bool:
     return publish is not False and publish != []
 
 
+# A dependency row names each package as `name` X.Y.Z. A backticked word without a version is prose.
+DEP_PACKAGE_RE = re.compile(r"`([A-Za-z0-9_-]+)`\s+(\d+\.\d+\.\d+(?:[+-][0-9A-Za-z.-]+)?)")
+
+
+def load_cargo_lock_packages(root: Path) -> dict[str, set[str]] | None:
+    """Return {package_name: {versions}} from Cargo.lock, or None when Cargo.lock is absent."""
+    lock_path = root / "Cargo.lock"
+    if not lock_path.is_file():
+        return None
+    data = tomllib.loads(lock_path.read_text(encoding="utf-8"))
+    packages: dict[str, set[str]] = {}
+    for entry in data.get("package", []):
+        name = entry.get("name")
+        version = entry.get("version")
+        if isinstance(name, str) and isinstance(version, str):
+            packages.setdefault(name, set()).add(version)
+    return packages
+
+
 def crates_from_root_notices(root: Path) -> tuple[dict[str, set[str]], list[str]]:
-    """Return {crate_name: required_licence_families} from THIRD_PARTY_NOTICES.md and path errors."""
+    """Return {crate_name: required_licence_families} from THIRD_PARTY_NOTICES.md and errors."""
     notices_path = root / "THIRD_PARTY_NOTICES.md"
     if not notices_path.is_file():
-        return {}, ["THIRD_PARTY_NOTICES.md is missing"]
+        return {}, ["THIRD_PARTY_NOTICES.md:1: file is missing"]
 
     covered: dict[str, set[str]] = {}
+    referenced_licences: set[str] = set()
     errors: list[str] = []
+    lock_packages = load_cargo_lock_packages(root)
 
     for lineno, line in enumerate(notices_path.read_text(encoding="utf-8").splitlines(), 1):
         if not line.startswith("|"):
@@ -186,22 +207,42 @@ def crates_from_root_notices(root: Path) -> tuple[dict[str, set[str]], list[str]
         cols = [c.strip() for c in line.strip("|").split("|")]
         if len(cols) < 5 or cols[0] == "Material" or set(cols[0]) <= {"-", " "}:
             continue
-        material, _source, licence_name, where, licence_col = cols[:5]
-
-        # Skip pure Cargo dependency rows (not copied into crate source packages).
-        if re.search(r"\(dependenc(?:y|ies)", material, re.IGNORECASE):
-            continue
+        material, source, licence_name, where, licence_col = cols[:5]
 
         lic_files = set(re.findall(r"third_party/licences/([A-Za-z0-9._-]+\.txt)", licence_col))
-        if not lic_files:
-            continue
-
-        for lic_file in lic_files:
+        referenced_licences.update(lic_files)
+        for lic_file in sorted(lic_files):
             if not (root / "third_party/licences" / lic_file).is_file():
                 errors.append(
                     f"THIRD_PARTY_NOTICES.md:{lineno}: missing licence file third_party/licences/{lic_file}"
                 )
 
+        # Verify explicit Cargo dependency rows match Cargo.lock.
+        if re.search(r"\(dependenc(?:y|ies)", material, re.IGNORECASE):
+            if lock_packages is not None:
+                dep_matches = DEP_PACKAGE_RE.findall(source)
+                if not dep_matches:
+                    errors.append(
+                        f"THIRD_PARTY_NOTICES.md:{lineno}: dependency row does not name a Cargo package"
+                    )
+                for pkg_name, pkg_ver in dep_matches:
+                    versions = lock_packages.get(pkg_name)
+                    if not versions:
+                        errors.append(
+                            f"THIRD_PARTY_NOTICES.md:{lineno}: dependency `{pkg_name}` is not in Cargo.lock"
+                        )
+                    elif pkg_ver not in versions:
+                        found = ", ".join(sorted(versions))
+                        errors.append(
+                            f"THIRD_PARTY_NOTICES.md:{lineno}: dependency `{pkg_name}` {pkg_ver} "
+                            f"does not match Cargo.lock ({found})"
+                        )
+            continue
+
+        if not lic_files:
+            continue
+
+        # Verify explicit paths in the Where column exist.
         for token in re.findall(r"`([^`]+)`", where):
             if "/" in token and not token.startswith("http"):
                 target = root / token
@@ -223,12 +264,26 @@ def crates_from_root_notices(root: Path) -> tuple[dict[str, set[str]], list[str]
             if is_publishable(crate_dir):
                 covered.setdefault(crate_name, set()).update(families)
 
+    # Every licence file in third_party/licences/ must be referenced in THIRD_PARTY_NOTICES.md.
+    licences_dir = root / "third_party/licences"
+    if licences_dir.is_dir():
+        for lic_path in sorted(licences_dir.iterdir()):
+            if not lic_path.is_file() or lic_path.name.startswith("._"):
+                continue
+            if lic_path.name not in referenced_licences:
+                errors.append(
+                    f"third_party/licences/{lic_path.name}:1: licence file is not referenced in THIRD_PARTY_NOTICES.md"
+                )
+
     return covered, errors
 
 
-def crates_from_source_markers(root: Path) -> set[str]:
-    """Find publishable crates whose packaged source files declare ported or derived material."""
-    found: set[str] = set()
+def crates_from_source_markers(root: Path) -> dict[str, tuple[str, int]]:
+    """Find publishable crates whose packaged source files declare ported or derived material.
+
+    Returns {crate_name: (repo_relative_path, lineno)} for the first marker in each crate.
+    """
+    found: dict[str, tuple[str, int]] = {}
     crates_dir = root / "crates"
     if not crates_dir.is_dir():
         return found
@@ -236,7 +291,7 @@ def crates_from_source_markers(root: Path) -> set[str]:
     for crate_dir in sorted(crates_dir.iterdir()):
         if not crate_dir.is_dir() or not is_publishable(crate_dir):
             continue
-        for path in crate_dir.rglob("*"):
+        for path in sorted(crate_dir.rglob("*")):
             if not path.is_file() or path.name.startswith("._") or path.name == "NOTICE.md":
                 continue
             rel = path.relative_to(crate_dir)
@@ -244,9 +299,13 @@ def crates_from_source_markers(root: Path) -> set[str]:
                 continue
             if path.suffix not in SOURCE_SUFFIXES:
                 continue
-            text = path.read_text(encoding="utf-8", errors="ignore")
-            if PORT_MARKER_RE.search(text):
-                found.add(crate_dir.name)
+            for lineno, line in enumerate(
+                path.read_text(encoding="utf-8", errors="ignore").splitlines(), 1
+            ):
+                if PORT_MARKER_RE.search(line):
+                    found[crate_dir.name] = (path.relative_to(root).as_posix(), lineno)
+                    break
+            if crate_dir.name in found:
                 break
     return found
 
@@ -482,7 +541,13 @@ def check_notices(root: Path, run_cargo: bool = True) -> tuple[list[str], list[s
     """Check all covered crates. Returns (checked_crates, errors)."""
     covered, errors = crates_from_root_notices(root)
     source_crates = crates_from_source_markers(root)
-    all_crates = sorted(set(covered) | source_crates)
+    for crate_name, (rel_path, lineno) in sorted(source_crates.items()):
+        if crate_name not in covered:
+            errors.append(
+                f"{rel_path}:{lineno}: crate `{crate_name}` carries third-party material "
+                "not listed in THIRD_PARTY_NOTICES.md"
+            )
+    all_crates = sorted(set(covered) | set(source_crates))
 
     for crate_name in all_crates:
         crate_dir = root / "crates" / crate_name

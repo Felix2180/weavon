@@ -97,7 +97,7 @@ installed on this host.
 
 The earlier five-engine comparison that also included Typst 0.15.1 is in
 [Embedded PDF vs Typst and Tectonic](#embedded-pdf-vs-typst-and-tectonic)
-(<!-- facts:history-start -->measured on 2026-12-05 with pre-v0.3.0 build `b8fc1f9` and Pandoc 3.13<!-- facts:history-end -->).
+(<!-- facts:history-start -->measured on 2026-12-05 with pre-v0.3.0 build `b8fc1f9` and Pandoc 3.13<!-- facts:history-end -->). <!-- history -->
 
 <!-- facts:history-start -->
 ## Weavon v0.2.0
@@ -162,7 +162,7 @@ release binary is 9,321,696 B (9.32 MB).
 Linux GNU release archives and PyPI wheels target `GLIBC_2.35` (Ubuntu 22.04
 or newer, Debian 12 or newer). Static Linux `musl` archives
 (`x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`) are built by
-`.github/workflows/release.yml` for releases after `v0.2.0`.
+`.github/workflows/release.yml` starting with `v0.3.0`.
 
 ### Embedded PDF vs Typst and Tectonic
 
@@ -534,15 +534,14 @@ because `--expect-equal` finds the deliberate differences above.
 | `tools/bench/pdf_engines.py` | Benchmarks `weavon --pdf-engine=embedded` against locally installed Typst and Tectonic engines. |
 | `tools/bench/report.py` | Writes the Markdown tables of the release results. |
 | `benchmarks/launch.toml` | The benchmarks of the release measurement. |
-| `benchmarks/results/` | The first baselines, `main.json` (Weavon) and `oracle.json` (Pandoc 3.13), and the release results `0.1.0-*.json`. |
+| `benchmarks/results/` | The first baselines, `main.json` (Weavon) and `oracle.json` (Pandoc 3.13), and the release results `0.1.0-*.json`. <!-- history --> |
 
 The tools use Python 3.11 or later and only the standard library. `make_slow.py`
 also needs a C compiler (`cc`).
 
 ## Commands
 
-Build the release program one time. A benchmark is the only permitted reason
-for a release build.
+Build the release program one time.
 
 ```sh
 cargo build --release -p weavon-cli
@@ -806,7 +805,7 @@ whether an output is correct.
    shared crate.
 
    ```sh
-   python3 tools/bench/run.py --program "$WEAVON_WT/NAME/target/release/weavon" \
+   python3 tools/bench/run.py --program target/release/weavon \
        --compare "$TMPDIR/weavon-main" --filter markdown --runs 30 --max-runs 480 \
        --out "$TMPDIR/gate6-NAME.json"
    ```

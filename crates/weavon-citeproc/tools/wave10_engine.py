@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Record synthetic Wave 10 citation filter replays with Pandoc 3.14.
 
-Source env/env.sh, then run python3 -B crates/weavon-citeproc/tools/wave10_engine.py.
+Set WEAVON_ORACLE_PANDOC to the Pandoc executable, then run python3 -B crates/weavon-citeproc/tools/wave10_engine.py.
 """
 
 import json

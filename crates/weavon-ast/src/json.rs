@@ -5,7 +5,8 @@
 //! error text. Pandoc reads and writes JSON with the Haskell library `aeson`,
 //! so numbers, string escapes and messages follow the rules of that library.
 //!
-//! The reader of a document first tries a one-pass decoder (`fast.rs`). It
+//! The reader of a document first tries a one-pass decoder
+//! (`crates/weavon-ast-core/src/json/fast.rs`). It
 //! reads the usual form of valid Pandoc JSON directly into the document
 //! model. For all other text, the reader works in two steps. A parser makes
 //! a tape from the text, without recursion: one vector of values in document

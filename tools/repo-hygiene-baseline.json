@@ -1,0 +1,87 @@
+{
+  "description": "Exact-count ratchet baseline for repository hygiene findings owned by in-progress branches. Counts may only go down; lower the matching entry (or remove it when it reaches 0) in the same commit that removes hits.",
+  "owners": {
+    "fix/pandoc-3.14-proof": "Pandoc 3.14 parity proof, oracle re-recording, and data/CSL probe refreshes",
+    "fix/single-source-facts": "Single-source site facts and benchmark page regeneration"
+  },
+  "checks": {
+    "pandoc-version": {
+      "README.md": {
+        "count": 1,
+        "owner": "fix/pandoc-3.14-proof"
+      },
+      "THIRD_PARTY_NOTICES.md": {
+        "count": 3,
+        "owner": "fix/pandoc-3.14-proof"
+      },
+      "bindings/": {
+        "count": 8,
+        "owner": "fix/pandoc-3.14-proof"
+      },
+      "conformance/": {
+        "count": 175,
+        "owner": "fix/pandoc-3.14-proof"
+      },
+      "crates/": {
+        "count": 134,
+        "owner": "fix/pandoc-3.14-proof"
+      },
+      "docs/CITATIONS.md": {
+        "count": 1,
+        "owner": "fix/pandoc-3.14-proof"
+      },
+      "docs/DATA_FILES_LICENCES.md": {
+        "count": 8,
+        "owner": "fix/pandoc-3.14-proof"
+      },
+      "docs/PANDOC_TESTSUITE.md": {
+        "count": 2,
+        "owner": "fix/pandoc-3.14-proof"
+      },
+      "docs/README.md": {
+        "count": 3,
+        "owner": "fix/pandoc-3.14-proof"
+      },
+      "docs/SERVER.md": {
+        "count": 1,
+        "owner": "fix/pandoc-3.14-proof"
+      },
+      "docs/csl/": {
+        "count": 607,
+        "owner": "fix/pandoc-3.14-proof"
+      },
+      "site/": {
+        "count": 63,
+        "owner": "fix/single-source-facts"
+      },
+      "third_party/": {
+        "count": 2,
+        "owner": "fix/pandoc-3.14-proof"
+      },
+      "tools/": {
+        "count": 41,
+        "owner": "fix/pandoc-3.14-proof"
+      },
+      "tools/site/": {
+        "count": 37,
+        "owner": "fix/single-source-facts"
+      }
+    },
+    "old-name": {
+      "spec/": {
+        "count": 2,
+        "owner": "fix/pandoc-3.14-proof"
+      }
+    },
+    "local-paths": {
+      "crates/weavon-citeproc/tools/wave10_author_date.py": {
+        "count": 3,
+        "owner": "fix/pandoc-3.14-proof"
+      },
+      "docs/PANDOC_TESTSUITE.md": {
+        "count": 1,
+        "owner": "fix/pandoc-3.14-proof"
+      }
+    }
+  }
+}

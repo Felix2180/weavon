@@ -88,6 +88,7 @@ jobs:
         run: |
           python3 -B tools/check_notices.py
           python3 -B -m unittest tools/test_check_notices.py
+          python3 -B -m unittest tools/test_check_repo_hygiene.py
           python3 -B tools/verify_versions.py
           python3 -B -m unittest tools/test_verify_versions.py
           LC_ALL=C python3 -B -m unittest scripts/hooks/test_commit_msg.py

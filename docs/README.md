@@ -90,8 +90,10 @@ first.
 | Path | Purpose |
 | --- | --- |
 | [`packaging/homebrew/weavon.rb`](../packaging/homebrew/weavon.rb) | Homebrew formula for the `weavon/homebrew-tap` repository, with macOS and Linux archives for Arm and Intel |
+| [`packaging/homebrew-core/weavon.rb`](../packaging/homebrew-core/weavon.rb) | Source-build Homebrew formula for submission to `homebrew-core` |
 | [`packaging/scoop/weavon.json`](../packaging/scoop/weavon.json) | Scoop manifest for the 64-bit Windows archive |
-| [`packaging/update_manifests.py`](../packaging/update_manifests.py) | Writes the version and the SHA-256 values of a release into both manifests from the `SHA256SUMS.txt` file of the GitHub Release |
+| [`packaging/winget/`](../packaging/winget/) | WinGet manifests (`Weavon.Weavon`) for the 64-bit Windows archive |
+| [`packaging/update_manifests.py`](../packaging/update_manifests.py) | Writes the version and the SHA-256 values of a release into the Homebrew and Scoop manifests from the `SHA256SUMS.txt` file of the GitHub Release |
 
 ### Tools
 
