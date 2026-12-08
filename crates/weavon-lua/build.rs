@@ -223,6 +223,198 @@ fn io_other(msg: &str) -> std::io::Error {
     std::io::Error::other(msg)
 }
 
+/// Replaces `needle` with `replacement` in `src`, failing the build unless
+/// `needle` appears exactly once so upstream C anchors never drift silently.
+fn patch_once(src: &str, file: &str, needle: &str, replacement: &str) -> std::io::Result<String> {
+    let count = src.matches(needle).count();
+    if count != 1 {
+        return Err(io_other(&format!(
+            "instrumentation anchor in {file} matched {count} times (expected 1): {needle:?}"
+        )));
+    }
+    Ok(src.replacen(needle, replacement, 1))
+}
+
+fn read_utf8_lf(path: &Path) -> std::io::Result<String> {
+    let raw = normalize_line_endings(&std::fs::read(path)?);
+    String::from_utf8(raw).map_err(std::io::Error::other)
+}
+
+/// Generates `$OUT_DIR/weavon_poll.h` and instrumented copies of Lua/LPeg C
+/// files whose loops can run for a long time without returning to the Lua VM.
+/// The vendored files in `lua-5.4.8/` and `lpeg-1.1.0/` stay byte-identical to
+/// upstream so `sources.rs` SHA-256 verification remains intact.
+fn generate_instrumented_c(lua_dir: &Path, lpeg_dir: &Path, out: &Path) -> std::io::Result<()> {
+    let poll_h = concat!(
+        "#ifndef WEAVON_POLL_H\n",
+        "#define WEAVON_POLL_H\n",
+        "#include \"lua.h\"\n",
+        "extern void weavon_poll_interrupt(lua_State *L);\n",
+        "#if defined(_MSC_VER)\n",
+        "#define WEAVON_TLS __declspec(thread)\n",
+        "#elif defined(__GNUC__) || defined(__clang__)\n",
+        "#define WEAVON_TLS __thread\n",
+        "#else\n",
+        "#define WEAVON_TLS _Thread_local\n",
+        "#endif\n",
+        "extern WEAVON_TLS unsigned int weavon_poll_counter;\n",
+        "#define WEAVON_POLL(L) \\\n",
+        "  do { \\\n",
+        "    if (((++weavon_poll_counter) & 1023u) == 0u) { \\\n",
+        "      weavon_poll_interrupt((L)); \\\n",
+        "    } \\\n",
+        "  } while (0)\n",
+        "#endif\n",
+    );
+    std::fs::write(out.join("weavon_poll.h"), poll_h)?;
+
+    // 1. lstrlib.c: string.rep, pattern matching/backtracking, plain find, gmatch, gsub.
+    let mut lstrlib = read_utf8_lf(&lua_dir.join("lstrlib.c"))?;
+    for (needle, replacement) in [
+        (
+            "#include \"lualib.h\"\n",
+            "#include \"lualib.h\"\n#include \"weavon_poll.h\"\n",
+        ),
+        (
+            "    while (n-- > 1) {  /* first n-1 copies (followed by separator) */\n",
+            "    while (n-- > 1) {  /* first n-1 copies (followed by separator) */\n      WEAVON_POLL(L);\n",
+        ),
+        (
+            "    while (++s < ms->src_end) {\n",
+            "    while (++s < ms->src_end) {\n      WEAVON_POLL(ms->L);\n",
+        ),
+        (
+            "  while (singlematch(ms, s + i, p, ep))\n    i++;\n  /* keeps trying to match with the maximum repetitions */\n  while (i>=0) {\n",
+            "  while (singlematch(ms, s + i, p, ep)) {\n    WEAVON_POLL(ms->L);\n    i++;\n  }\n  /* keeps trying to match with the maximum repetitions */\n  while (i>=0) {\n    WEAVON_POLL(ms->L);\n",
+        ),
+        (
+            "static const char *min_expand (MatchState *ms, const char *s,\n                                 const char *p, const char *ep) {\n  for (;;) {\n",
+            "static const char *min_expand (MatchState *ms, const char *s,\n                                 const char *p, const char *ep) {\n  for (;;) {\n    WEAVON_POLL(ms->L);\n",
+        ),
+        (
+            "  init: /* using goto to optimize tail recursion */\n",
+            "  init: /* using goto to optimize tail recursion */\n  WEAVON_POLL(ms->L);\n",
+        ),
+        (
+            "static const char *lmemfind (const char *s1, size_t l1,\n                               const char *s2, size_t l2) {\n",
+            "static const char *lmemfind (lua_State *L, const char *s1, size_t l1,\n                               const char *s2, size_t l2) {\n",
+        ),
+        (
+            "    while (l1 > 0 && (init = (const char *)memchr(s1, *s2, l1)) != NULL) {\n",
+            "    while (l1 > 0 && (init = (const char *)memchr(s1, *s2, l1)) != NULL) {\n      WEAVON_POLL(L);\n",
+        ),
+        (
+            "    const char *s2 = lmemfind(s + init, ls - init, p, lp);\n",
+            "    const char *s2 = lmemfind(L, s + init, ls - init, p, lp);\n",
+        ),
+        (
+            "    prepstate(&ms, L, s, ls, p, lp);\n    do {\n",
+            "    prepstate(&ms, L, s, ls, p, lp);\n    do {\n      WEAVON_POLL(L);\n",
+        ),
+        (
+            "  for (src = gm->src; src <= gm->ms.src_end; src++) {\n",
+            "  for (src = gm->src; src <= gm->ms.src_end; src++) {\n    WEAVON_POLL(L);\n",
+        ),
+        (
+            "  while ((p = (char *)memchr(news, L_ESC, l)) != NULL) {\n",
+            "  while ((p = (char *)memchr(news, L_ESC, l)) != NULL) {\n    WEAVON_POLL(L);\n",
+        ),
+        (
+            "  while (n < max_s) {\n",
+            "  while (n < max_s) {\n    WEAVON_POLL(L);\n",
+        ),
+    ] {
+        lstrlib = patch_once(&lstrlib, "lstrlib.c", needle, replacement)?;
+    }
+    std::fs::write(out.join("lstrlib_inst.c"), lstrlib)?;
+
+    // 2. ltablib.c: table.insert, remove, move, concat, sort.
+    let mut ltablib = read_utf8_lf(&lua_dir.join("ltablib.c"))?;
+    for (needle, replacement) in [
+        (
+            "#include \"lualib.h\"\n",
+            "#include \"lualib.h\"\n#include \"weavon_poll.h\"\n",
+        ),
+        (
+            "      for (i = e; i > pos; i--) {  /* move up elements */\n",
+            "      for (i = e; i > pos; i--) {  /* move up elements */\n        WEAVON_POLL(L);\n",
+        ),
+        (
+            "  for ( ; pos < size; pos++) {\n",
+            "  for ( ; pos < size; pos++) {\n    WEAVON_POLL(L);\n",
+        ),
+        (
+            "      for (i = 0; i < n; i++) {\n",
+            "      for (i = 0; i < n; i++) {\n        WEAVON_POLL(L);\n",
+        ),
+        (
+            "      for (i = n - 1; i >= 0; i--) {\n",
+            "      for (i = n - 1; i >= 0; i--) {\n        WEAVON_POLL(L);\n",
+        ),
+        (
+            "  for (; i < last; i++) {\n",
+            "  for (; i < last; i++) {\n    WEAVON_POLL(L);\n",
+        ),
+        (
+            "  for (;;) {\n    /* next loop: repeat ++i while a[i] < P */\n",
+            "  for (;;) {\n    WEAVON_POLL(L);\n    /* next loop: repeat ++i while a[i] < P */\n",
+        ),
+        (
+            "    while ((void)lua_geti(L, 1, ++i), sort_comp(L, -1, -2)) {\n",
+            "    while ((void)lua_geti(L, 1, ++i), sort_comp(L, -1, -2)) {\n      WEAVON_POLL(L);\n",
+        ),
+        (
+            "    while ((void)lua_geti(L, 1, --j), sort_comp(L, -3, -1)) {\n",
+            "    while ((void)lua_geti(L, 1, --j), sort_comp(L, -3, -1)) {\n      WEAVON_POLL(L);\n",
+        ),
+        (
+            "  while (lo < up) {  /* loop for tail recursion */\n",
+            "  while (lo < up) {  /* loop for tail recursion */\n    WEAVON_POLL(L);\n",
+        ),
+    ] {
+        ltablib = patch_once(&ltablib, "ltablib.c", needle, replacement)?;
+    }
+    std::fs::write(out.join("ltablib_inst.c"), ltablib)?;
+
+    // 3. lpvm.c: LPeg VM loop and span scan (covers both lpeg and re).
+    let mut lpvm = read_utf8_lf(&lpeg_dir.join("lpvm.c"))?;
+    for (needle, replacement) in [
+        (
+            "#include \"lauxlib.h\"\n",
+            "#include \"lauxlib.h\"\n#include \"weavon_poll.h\"\n",
+        ),
+        (
+            "  lua_pushlightuserdata(L, stackbase);\n  for (;;) {\n",
+            "  lua_pushlightuserdata(L, stackbase);\n  for (;;) {\n    WEAVON_POLL(L);\n",
+        ),
+        (
+            "      case ISpan: {\n        for (; s < e; s++) {\n",
+            "      case ISpan: {\n        for (; s < e; s++) {\n          WEAVON_POLL(L);\n",
+        ),
+    ] {
+        lpvm = patch_once(&lpvm, "lpvm.c", needle, replacement)?;
+    }
+    std::fs::write(out.join("lpvm_inst.c"), lpvm)?;
+
+    // 4. lpcap.c: LPeg capture evaluation.
+    let mut lpcap = read_utf8_lf(&lpeg_dir.join("lpcap.c"))?;
+    for (needle, replacement) in [
+        (
+            "#include \"lauxlib.h\"\n",
+            "#include \"lauxlib.h\"\n#include \"weavon_poll.h\"\n",
+        ),
+        (
+            "  if (cs->reclevel++ > MAXRECLEVEL)\n    return luaL_error(L, \"subcapture nesting too deep\");\n",
+            "  if (cs->reclevel++ > MAXRECLEVEL)\n    return luaL_error(L, \"subcapture nesting too deep\");\n  WEAVON_POLL(L);\n",
+        ),
+    ] {
+        lpcap = patch_once(&lpcap, "lpcap.c", needle, replacement)?;
+    }
+    std::fs::write(out.join("lpcap_inst.c"), lpcap)?;
+
+    Ok(())
+}
+
 /// The C files of the Lua library: each `.c` file of the folder `src` of
 /// `lua-5.4.8.tar.gz`, without `lua.c` and `luac.c`.
 const SOURCES: [&str; 32] = [
@@ -352,6 +544,9 @@ fn main() -> std::io::Result<()> {
     // cross-file machine outlining across all 32 Lua C files.
     let out =
         PathBuf::from(std::env::var_os("OUT_DIR").ok_or_else(|| io_other("OUT_DIR is missing"))?);
+    let lpeg = Path::new("lpeg-1.1.0");
+    generate_instrumented_c(folder, lpeg, &out)?;
+    build.include(&out);
     let lua_one = out.join("lua_one.c");
     let lua_one_src = concat!(
         "#define MAKE_LIB\n",
@@ -408,24 +603,23 @@ fn main() -> std::io::Result<()> {
         "#include \"lmathlib.c\"\n",
         "#include \"loadlib.c\"\n",
         "#include \"loslib.c\"\n",
-        "#include \"lstrlib.c\"\n",
-        "#include \"ltablib.c\"\n",
+        "#include \"lstrlib_inst.c\"\n",
+        "#include \"ltablib_inst.c\"\n",
         "#include \"lutf8lib.c\"\n",
         "#include \"linit.c\"\n",
     );
     std::fs::write(&lua_one, lua_one_src)?;
     let _ = SOURCES;
     build.file(&lua_one);
-    let lpeg = Path::new("lpeg-1.1.0");
     let lpeg_one = out.join("lpeg_one.c");
     let lpeg_one_src = concat!(
-        "#include \"lpcap.c\"\n",
+        "#include \"lpcap_inst.c\"\n",
         "#include \"lpcode.c\"\n",
         "#include \"lpcset.c\"\n",
         "#include \"lpprint.c\"\n",
         "#include \"lptree.c\"\n",
         "#define findopen lpvm_findopen\n",
-        "#include \"lpvm.c\"\n",
+        "#include \"lpvm_inst.c\"\n",
         "#undef findopen\n",
     );
     std::fs::write(&lpeg_one, lpeg_one_src)?;

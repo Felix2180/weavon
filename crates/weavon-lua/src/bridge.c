@@ -11,6 +11,7 @@
 
 #include "lua.h"
 #include "lauxlib.h"
+#include "weavon_poll.h"
 #include <stdlib.h>
 #include <string.h>
 #if !defined(_WIN32)
@@ -325,4 +326,90 @@ int weavon_user_home(char *out, size_t cap) {
   (void)cap;
   return -1;
 #endif
+}
+
+/* Thread-local fast-path poll counter shared by Lua and LPeg C loops. */
+WEAVON_TLS unsigned int weavon_poll_counter = 0;
+
+/* Rust callbacks implemented in src/bridge.rs (never panic, never longjmp). */
+extern size_t weavon_check_interrupt_rs(void *ctrl, unsigned int steps, char *buf, size_t cap);
+extern size_t weavon_stopped_message_rs(void *ctrl, char *buf, size_t cap);
+extern void weavon_ctrl_drop_rs(void *ctrl);
+
+static int weavon_ctrl_key = 0;
+
+static void *weavon_get_ctrl(lua_State *L) {
+  void **slot;
+  void *ctrl = NULL;
+  if (!lua_checkstack(L, 2)) {
+    return NULL;
+  }
+  lua_rawgetp(L, LUA_REGISTRYINDEX, &weavon_ctrl_key);
+  slot = (void **)lua_touserdata(L, -1);
+  if (slot != NULL) {
+    ctrl = *slot;
+  }
+  lua_pop(L, 1);
+  return ctrl;
+}
+
+static int weavon_ctrl_gc(lua_State *L) {
+  void **slot = (void **)lua_touserdata(L, 1);
+  if (slot != NULL && *slot != NULL) {
+    void *ptr = *slot;
+    *slot = NULL;
+    weavon_ctrl_drop_rs(ptr);
+  }
+  return 0;
+}
+
+/* Stores an owned Rust VmControl pointer (passed as lightuserdata arg 1) in
+ * LUA_REGISTRYINDEX under &weavon_ctrl_key with a __gc finalizer. Ownership
+ * transfers only after all fallible Lua allocations succeed. */
+int weavon_install_ctrl(lua_State *L) {
+  void *ctrl = lua_touserdata(L, 1);
+  void **slot;
+  lua_createtable(L, 0, 1);
+  lua_pushcfunction(L, weavon_ctrl_gc);
+  lua_setfield(L, -2, "__gc");
+  slot = (void **)lua_newuserdatauv(L, sizeof(void *), 0);
+  *slot = NULL;
+  lua_insert(L, -2);
+  lua_setmetatable(L, -2);
+  lua_pushvalue(L, -1);
+  lua_rawsetp(L, LUA_REGISTRYINDEX, &weavon_ctrl_key);
+  *slot = ctrl;
+  lua_pop(L, 1);
+  return 0;
+}
+
+static void weavon_stop_hook(lua_State *L, lua_Debug *ar) {
+  char buf[512];
+  size_t len = 0;
+  void *ctrl = weavon_get_ctrl(L);
+  (void)ar;
+  if (ctrl != NULL) {
+    len = weavon_stopped_message_rs(ctrl, buf, sizeof(buf));
+  }
+  if (len > 0) {
+    lua_pushlstring(L, buf, len);
+  } else {
+    lua_pushliteral(L, "the script was interrupted");
+  }
+  lua_error(L);
+}
+
+void weavon_poll_interrupt(lua_State *L) {
+  char buf[512];
+  void *ctrl = weavon_get_ctrl(L);
+  size_t len;
+  if (ctrl == NULL) {
+    return;
+  }
+  len = weavon_check_interrupt_rs(ctrl, 1024u, buf, sizeof(buf));
+  if (len > 0) {
+    lua_sethook(L, weavon_stop_hook, LUA_MASKCOUNT, 1);
+    lua_pushlstring(L, buf, len);
+    lua_error(L);
+  }
 }

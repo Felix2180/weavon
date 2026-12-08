@@ -8,7 +8,12 @@
 //! - `getmetatable` and replaced `os.getenv` are C functions that preserve exact
 //!   Lua argument-error formatting on tail calls (I-LUA-02, I-LUA-26).
 
-use mlua::{Function, Lua, Table, Value};
+use std::ffi::{c_char, c_uint, c_void};
+use std::rc::Rc;
+
+use mlua::{Function, LightUserData, Lua, Table, Value};
+
+use crate::runtime::VmControl;
 
 #[allow(unsafe_code)]
 mod ffi {
@@ -20,11 +25,114 @@ mod ffi {
         pub(super) fn weavon_make_getmetatable(state: *mut mlua::ffi::lua_State)
         -> std::ffi::c_int;
         pub(super) fn weavon_make_getenv(state: *mut mlua::ffi::lua_State) -> std::ffi::c_int;
+        pub(super) fn weavon_install_ctrl(state: *mut mlua::ffi::lua_State) -> std::ffi::c_int;
     }
 
     unsafe extern "C" {
         pub(super) fn weavon_user_home(out: *mut std::ffi::c_char, cap: usize) -> std::ffi::c_int;
     }
+}
+
+#[allow(unsafe_code)]
+unsafe fn write_to_c_buf(msg: &str, buf: *mut c_char, cap: usize) -> usize {
+    if buf.is_null() || cap == 0 {
+        return 0;
+    }
+    let bytes = msg.as_bytes();
+    let mut len = bytes.len().min(cap);
+    while len > 0 && !msg.is_char_boundary(len) {
+        len -= 1;
+    }
+    // SAFETY: `buf` is a valid writable buffer of at least `cap` bytes supplied by
+    // `bridge.c`, and `len <= cap`.
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf.cast::<u8>(), len);
+    }
+    len
+}
+
+/// Polled from C loops in `lstrlib.c`, `ltablib.c`, `lpvm.c`, and `lpcap.c`.
+/// Never panics and never invokes Lua `longjmp`; returns the length of the
+/// interrupt message written to `buf`, or `0` to continue.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn weavon_check_interrupt_rs(
+    ctrl: *mut c_void,
+    steps: c_uint,
+    buf: *mut c_char,
+    cap: usize,
+) -> usize {
+    if ctrl.is_null() {
+        return 0;
+    }
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: `ctrl` is an active `Rc<VmControl>` pointer owned by Lua's
+        // registry userdata until `__gc` runs on `lua_close`.
+        let control = unsafe { &*(ctrl as *const VmControl) };
+        match control.tick(u64::from(steps)) {
+            Some(msg) => unsafe { write_to_c_buf(&msg, buf, cap) },
+            None => 0,
+        }
+    }));
+    result.unwrap_or(0)
+}
+
+/// Returns the already-recorded interrupt or fatal message for the 1-instruction
+/// C stop hook (`weavon_stop_hook`).
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn weavon_stopped_message_rs(
+    ctrl: *mut c_void,
+    buf: *mut c_char,
+    cap: usize,
+) -> usize {
+    if ctrl.is_null() {
+        return 0;
+    }
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: `ctrl` is an active `Rc<VmControl>` pointer owned by Lua's
+        // registry userdata until `__gc` runs on `lua_close`.
+        let control = unsafe { &*(ctrl as *const VmControl) };
+        match control.stopped_message() {
+            Some(msg) => unsafe { write_to_c_buf(&msg, buf, cap) },
+            None => 0,
+        }
+    }));
+    result.unwrap_or(0)
+}
+
+/// Releases the `Rc<VmControl>` reference owned by Lua's registry userdata on `lua_close`.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn weavon_ctrl_drop_rs(ctrl: *mut c_void) {
+    if ctrl.is_null() {
+        return;
+    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: `ctrl` was produced by `Rc::into_raw` in `install_control` and
+        // `weavon_ctrl_gc` nulls the slot before calling this function once.
+        unsafe {
+            drop(Rc::from_raw(ctrl as *const VmControl));
+        }
+    }));
+}
+
+/// Installs `control` in `lua`'s registry so instrumented C loops in Lua and LPeg
+/// can poll deadlines, cancellation tokens, and instruction budgets.
+#[allow(unsafe_code)]
+pub(crate) fn install_control(lua: &Lua, control: Rc<VmControl>) -> mlua::Result<()> {
+    let install = bridge_fn(lua, ffi::weavon_install_ctrl)?;
+    let raw = Rc::into_raw(control) as *mut c_void;
+    if let Err(err) = install.call::<()>(Value::LightUserData(LightUserData(raw))) {
+        // SAFETY: `weavon_install_ctrl` only writes `raw` into the GC-managed
+        // userdata after all fallible Lua operations succeed, so an `Err` means
+        // Lua never took ownership of `raw`.
+        unsafe {
+            drop(Rc::from_raw(raw as *const VmControl));
+        }
+        return Err(err);
+    }
+    Ok(())
 }
 
 /// Resolves the current user's home directory from the OS user database when

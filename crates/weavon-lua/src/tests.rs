@@ -1116,3 +1116,196 @@ assert(tostring(err4) == 'table expected, got number', tostring(err4))
     };
     apply_filter(&mut doc, &filter, &environment(), &mut Context::pure()).unwrap();
 }
+
+/// Long C calls in Lua (`string.find`, `string.gsub`, `string.rep`,
+/// `table.move`, `table.concat`, `table.sort`) and LPeg (`lpeg.match`,
+/// `re.match`) stop promptly on deadline, cancellation, and instruction
+/// limits, including inside `pcall` loops, coroutines, and filters.
+#[test]
+fn long_c_calls_are_interruptible_by_deadline_cancel_and_instructions() {
+    use std::time::{Duration, Instant};
+
+    let lpeg_backtrack = "local P, V = lpeg.P, lpeg.V\n\
+        local g = P { 'S', S = P('a') * V('S') * P('b') + P('a') * V('S') + P('c') }\n\
+        return g:match(('a'):rep(40))";
+    let re_backtrack = "local g = re.compile(\"S <- 'a' S 'b' / 'a' S / 'c'\")\n\
+        return g:match(('a'):rep(40))";
+
+    let full_cases: [(&str, &str); 6] = [
+        (
+            "string.find",
+            r#"return ("a"):rep(80):find("a*a*a*a*a*a*a*a*b")"#,
+        ),
+        (
+            "string.gsub",
+            r#"return ("a"):rep(80):gsub("a*a*a*a*a*a*a*a*b", "")"#,
+        ),
+        ("string.rep", r#"return (""):rep(1000000000)"#),
+        ("table.move", r#"return table.move({}, 1, 1000000000, 1)"#),
+        ("lpeg.match", lpeg_backtrack),
+        ("re.match", re_backtrack),
+    ];
+
+    // 1. Instruction limit interrupts every long C call promptly.
+    for (name, script) in full_cases {
+        let limits = RuntimeLimits {
+            max_instructions: Some(50_000),
+            max_memory: TEST_LIMITS.max_memory,
+        };
+        let runtime = LuaRuntime::with_limits(Mode::Full, limits).unwrap();
+        let start = Instant::now();
+        let err = error_text(run(&runtime, script));
+        assert!(
+            err.contains(INSTRUCTION_LIMIT_MESSAGE),
+            "{name} (instructions): {err}"
+        );
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "{name} took {:?}",
+            start.elapsed()
+        );
+    }
+
+    // 2. Deadline interrupts every long C call with no instruction limit.
+    for (name, script) in full_cases {
+        let limits = RuntimeLimits {
+            max_instructions: None,
+            max_memory: TEST_LIMITS.max_memory,
+        };
+        let runtime = LuaRuntime::with_limits(Mode::Full, limits).unwrap();
+        runtime
+            .set_interrupt(Some(Instant::now() + Duration::from_millis(25)), None)
+            .unwrap();
+        let start = Instant::now();
+        let err = error_text(run(&runtime, script));
+        assert!(
+            err.contains(crate::DEADLINE_MESSAGE),
+            "{name} (deadline): {err}"
+        );
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "{name} took {:?}",
+            start.elapsed()
+        );
+    }
+
+    // 3. CancelToken interrupts every long C call with no instruction limit.
+    for (name, script) in full_cases {
+        let limits = RuntimeLimits {
+            max_instructions: None,
+            max_memory: TEST_LIMITS.max_memory,
+        };
+        let runtime = LuaRuntime::with_limits(Mode::Full, limits).unwrap();
+        let cancel = weavon_core::CancelToken::new();
+        runtime.set_interrupt(None, Some(cancel.clone())).unwrap();
+        let trigger = cancel.clone();
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(25));
+            trigger.cancel();
+        });
+        let start = Instant::now();
+        let err = error_text(run(&runtime, script));
+        thread.join().unwrap();
+        assert!(
+            err.contains(crate::CANCELLED_MESSAGE),
+            "{name} (cancel): {err}"
+        );
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "{name} took {:?}",
+            start.elapsed()
+        );
+    }
+
+    // 4. Restricted mode also interrupts lpeg/re/string.rep/table.move.
+    for (name, script) in [
+        ("restricted string.rep", r#"return (""):rep(1000000000)"#),
+        (
+            "restricted table.move",
+            r#"return table.move({}, 1, 1000000000, 1)"#,
+        ),
+        ("restricted lpeg.match", lpeg_backtrack),
+        ("restricted re.match", re_backtrack),
+    ] {
+        let limits = RuntimeLimits {
+            max_instructions: Some(50_000),
+            max_memory: TEST_LIMITS.max_memory,
+        };
+        let runtime = LuaRuntime::with_limits(Mode::Restricted, limits).unwrap();
+        let start = Instant::now();
+        let err = error_text(run(&runtime, script));
+        assert!(err.contains(INSTRUCTION_LIMIT_MESSAGE), "{name}: {err}");
+        assert!(start.elapsed() < Duration::from_millis(500));
+    }
+
+    // 5. table.concat and table.sort on large tables stop immediately inside C.
+    for (name, setup, op) in [
+        (
+            "table.concat",
+            "T = {} for i = 1, 100000 do T[i] = '' end",
+            "return table.concat(T)",
+        ),
+        (
+            "table.sort",
+            "S = {} for i = 1, 100000 do S[i] = 100001 - i end",
+            "table.sort(S)",
+        ),
+    ] {
+        let limits = RuntimeLimits {
+            max_instructions: None,
+            max_memory: TEST_LIMITS.max_memory,
+        };
+        let runtime = LuaRuntime::with_limits(Mode::Full, limits).unwrap();
+        run(&runtime, setup).unwrap();
+        runtime.set_interrupt(Some(Instant::now()), None).unwrap();
+        let err = error_text(run(&runtime, op));
+        assert!(
+            err.contains(crate::DEADLINE_MESSAGE),
+            "{name} (deadline): {err}"
+        );
+    }
+
+    // 6. A pcall loop and a coroutine cannot escape an interrupted C call.
+    let limits = RuntimeLimits {
+        max_instructions: Some(50_000),
+        max_memory: TEST_LIMITS.max_memory,
+    };
+    let runtime = LuaRuntime::with_limits(Mode::Full, limits).unwrap();
+    let err = error_text(run(
+        &runtime,
+        r#"while true do pcall(function() return ("a"):rep(80):find("a*a*a*a*a*a*a*a*b") end) end"#,
+    ));
+    assert!(err.contains(INSTRUCTION_LIMIT_MESSAGE), "pcall loop: {err}");
+
+    let runtime = LuaRuntime::with_limits(Mode::Full, limits).unwrap();
+    let err = error_text(run(
+        &runtime,
+        "local P, V = lpeg.P, lpeg.V\n\
+         local g = P { 'S', S = P('a') * V('S') * P('b') + P('a') * V('S') + P('c') }\n\
+         local co = coroutine.wrap(function() return g:match(('a'):rep(40)) end)\n\
+         pcall(co)\n\
+         while true do end",
+    ));
+    assert!(err.contains(INSTRUCTION_LIMIT_MESSAGE), "coroutine: {err}");
+
+    // 7. Filter context deadline interrupts a filter stuck inside string.find.
+    let mut doc = Pandoc {
+        meta: Default::default(),
+        blocks: vec![Block::Para(vec![Inline::Str("x".into())])],
+    };
+    let filter = LuaFilter {
+        path: "hang.lua",
+        source: br#"function Str() return ("a"):rep(80):find("a*a*a*a*a*a*a*a*b") end"#,
+    };
+    let mut ctx = Context::pure();
+    ctx.set_deadline(Some(Instant::now() + Duration::from_millis(30)));
+    let mut env = environment();
+    env.limits.max_instructions = None;
+    let start = Instant::now();
+    let err = apply_filter(&mut doc, &filter, &env, &mut ctx).unwrap_err();
+    assert!(start.elapsed() < Duration::from_millis(500));
+    assert!(
+        matches!(err, weavon_core::Error::Timeout),
+        "expected Error::Timeout, got {err:?}"
+    );
+}
