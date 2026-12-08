@@ -739,6 +739,153 @@ class TestSingleSourceFacts(unittest.TestCase):
         ):
             self.assertIn(required_path, pages)
 
+    def test_point5_release_gate_rejects_unrecorded_and_accepts_bench_suite_v2(self) -> None:
+        """Point 5: release gate fails on unrecorded result files, CI does not, and site_data accepts bench/result-files schema v2."""
+        release_yml = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        ci_yml = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertIn("build_site.py --check --require-recorded", release_yml)
+        self.assertNotIn("--require-recorded", ci_yml)
+
+        # Current repo still has 4 unrecorded result files -> --require-recorded must fail.
+        proc = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "tools/site/build_site.py"), "--check-facts", "--require-recorded", "--root", str(self.tmp_root)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
+        self.assertIn("unrecorded run, replace", proc.stderr)
+        for key in ("wall", "wasm", "conformance_summary", "server_summary"):
+            self.assertIn(key, proc.stderr)
+
+        # Build a synthetic schema_version=2 file matching origin/bench/result-files:tools/bench/suite.py.
+        dummy_sha = "a" * 64
+        v2_doc = {
+            "schema_version": 2,
+            "kind": "weavon-benchmark-result",
+            "measured_utc": "2026-12-08T12:00:00Z",
+            "platform_id": "macos-arm64",
+            "weavon": {
+                "version": "0.3.0",
+                "commit": "1234567890abcdef",
+                "short_commit": "1234567",
+                "dirty": False,
+                "profile": "dist",
+                "binary_bytes": 8950000,
+                "binary_sha256": dummy_sha,
+                "shared_libs": ["/usr/lib/libSystem.B.dylib"],
+            },
+            "machine": {"cpu": "Apple M1"},
+            "tools": {"pandoc": {"version": "3.14", "binary_bytes": 196964448}},
+            "settings": {
+                "suites": ["cold-start", "conversion", "release-assets", "wasm"],
+                "conversion_runs": 10,
+                "conversion_warmup": 2,
+                "command": "python3 tools/bench/suite.py --suites cold-start,conversion,release-assets,wasm",
+            },
+            "workloads": [
+                {
+                    "id": "cold-start",
+                    "suite": "cold-start",
+                    "label": "Cold start (--version)",
+                    "tools": {
+                        "weavon": {"median_ms": 4.90, "peak_memory_mib": 2.7},
+                        "pandoc": {"median_ms": 34.10, "peak_memory_mib": 36.5},
+                    },
+                },
+                {
+                    "id": "md-html",
+                    "suite": "conversion",
+                    "label": "Markdown to HTML",
+                    "tools": {
+                        "weavon": {"median_ms": 22.50, "peak_memory_mib": 9.8},
+                        "pandoc": {"median_ms": 620.0, "peak_memory_mib": 140.0},
+                    },
+                },
+                {
+                    "id": "wasm-instantiate",
+                    "suite": "wasm",
+                    "label": "WASM compile and instantiate",
+                    "tools": {
+                        "weavon-wasm-dist": {"median_ms": 14.2},
+                        "weavon-wasm-dist-wasm": {"median_ms": 16.5},
+                    },
+                },
+                {
+                    "id": "wasm-md-html",
+                    "suite": "wasm",
+                    "label": "WASM Markdown to HTML (122 KB)",
+                    "tools": {
+                        "weavon-wasm-dist": {"median_ms": 9.5},
+                        "weavon-wasm-dist-wasm": {"median_ms": 12.1},
+                    },
+                },
+                {
+                    "id": "wasm-cm-html",
+                    "suite": "wasm",
+                    "label": "WASM CommonMark to HTML (122 KB)",
+                    "tools": {
+                        "weavon-wasm-dist": {"median_ms": 4.8},
+                        "weavon-wasm-dist-wasm": {"median_ms": 6.2},
+                    },
+                },
+            ],
+            "wasm_bundles": [
+                {
+                    "id": "core-dist",
+                    "label": "Core (Markdown and HTML, dist)",
+                    "profile": "dist",
+                    "features": ["core-bundle"],
+                    "raw_bytes": 5000000,
+                    "gzip_bytes": 1900000,
+                    "sha256": dummy_sha,
+                },
+                {
+                    "id": "pdf-dist-wasm",
+                    "label": "Core plus PDF (dist-wasm, --features pdf)",
+                    "profile": "dist-wasm",
+                    "features": ["core-bundle", "pdf"],
+                    "raw_bytes": 6200000,
+                    "gzip_bytes": 2500000,
+                    "sha256": dummy_sha,
+                },
+            ],
+            "release_assets": {
+                "tag": "v0.3.0",
+                "repo": "weavon/weavon",
+                "source": "local-dir",
+                "checksums_sha256": dummy_sha,
+                "targets": [
+                    {
+                        "platform": "macOS ARM64",
+                        "target": "aarch64-apple-darwin",
+                        "archive_name": "weavon-v0.3.0-aarch64-apple-darwin.tar.gz",
+                        "archive_ext": ".tar.gz",
+                        "archive_bytes": 5990000,
+                        "archive_sha256": dummy_sha,
+                        "binary_name": "weavon",
+                        "binary_bytes": 8950000,
+                        "binary_sha256": dummy_sha,
+                    }
+                ],
+            },
+        }
+        (self.tmp_root / "benchmarks/results/0.3.0-macos-arm64.json").write_text(
+            json.dumps(v2_doc, indent=2) + "\n", encoding="utf-8"
+        )
+        # Also mark conformance and server summaries as recorded in tmp_root.
+        for rel in ("spec/conformance-summary.json", "spec/server-summary.json"):
+            p = self.tmp_root / rel
+            d = json.loads(p.read_text(encoding="utf-8"))
+            d["measured_by"] = "weavon-harness recorded run 2026-12-08"
+            p.write_text(json.dumps(d, indent=2) + "\n", encoding="utf-8")
+
+        loaded = D.load_repo_facts(self.tmp_root)
+        self.assertEqual(loaded["wallRows"][0][1], 22.50)
+        self.assertEqual(loaded["coldStart"]["weavonMs"], 4.90)
+        self.assertEqual(loaded["wasmSpeed"]["mdMs"], 9.5)
+        self.assertEqual(loaded["headlineBinaryBytes"], 8950000)
+        self.assertEqual(D.unrecorded_result_sources(loaded), [])
+
 
 if __name__ == "__main__":
     unittest.main()

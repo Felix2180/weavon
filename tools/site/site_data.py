@@ -157,17 +157,181 @@ def parse_lua_modules(path: Path) -> dict[str, int]:
     return {"equal": equal, "total": total}
 
 
+def _is_suite_v2(data: dict) -> bool:
+    return data.get("kind") == "weavon-benchmark-result" and int(data.get("schema_version", 0)) == 2
+
+
+def _suite_v2_measured_by(data: dict, path: Path) -> str:
+    measured_utc = str(data.get("measured_utc", "")).strip()
+    if not measured_utc:
+        raise ValueError(f"{path}: schema v2 benchmark result missing measured_utc")
+    commit = str((data.get("weavon") or {}).get("short_commit") or "").strip()
+    cmd = str((data.get("settings") or {}).get("command") or "tools/bench/suite.py").strip()
+    suffix = f", commit {commit}" if commit else ""
+    return f"{cmd} ({measured_utc}{suffix})"
+
+
 def load_result_json(path: Path, label: str) -> dict:
-    """Loads a required JSON result file and validates its `measured_by` field."""
+    """Loads a required JSON result file and validates its `measured_by` field (or suite v2 metadata)."""
     if not path.is_file():
         raise ValueError(f"missing required result file for {label}: {path}")
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError(f"{label} ({path}) must be a JSON object")
+    if _is_suite_v2(data):
+        data = dict(data)
+        data.setdefault("measured_by", _suite_v2_measured_by(data, path))
+        return data
     measured_by = data.get("measured_by")
     if not isinstance(measured_by, str) or not measured_by.strip():
         raise ValueError(f"{label} ({path}) is missing a non-empty 'measured_by' field")
     return data
+
+
+def _parse_wall_result(wall_doc: dict, path: Path) -> tuple[list[tuple[str, float, float, float, float]], list[str], dict, dict, list[tuple[str, str, int]]]:
+    """Parses wall-clock, cold-start, and binary-size data from legacy or bench/result-files schema v2 JSON."""
+    if _is_suite_v2(wall_doc):
+        workloads = wall_doc.get("workloads")
+        if not isinstance(workloads, list) or not workloads:
+            raise ValueError(f"{path}: schema v2 result missing non-empty workloads list")
+        conv = [w for w in workloads if isinstance(w, dict) and w.get("suite") == "conversion"]
+        if not conv:
+            raise ValueError(f"{path}: schema v2 result has no conversion workloads")
+        wall_rows: list[tuple[str, float, float, float, float]] = []
+        wall_slugs: list[str] = []
+        for w in conv:
+            tools = w.get("tools") or {}
+            weavon = tools.get("weavon") or {}
+            pandoc = tools.get("pandoc") or {}
+            wall_rows.append(
+                (
+                    str(w["label"]),
+                    float(weavon["median_ms"]),
+                    float(pandoc["median_ms"]),
+                    float(weavon["peak_memory_mib"]),
+                    float(pandoc["peak_memory_mib"]),
+                )
+            )
+            wall_slugs.append(str(w["id"]))
+        cold = next((w for w in workloads if isinstance(w, dict) and w.get("suite") == "cold-start"), None)
+        if cold is None:
+            raise ValueError(f"{path}: schema v2 result missing cold-start workload")
+        ct = cold["tools"]
+        cold_start = {
+            "weavonMs": float(ct["weavon"]["median_ms"]),
+            "weavonRssMiB": float(ct["weavon"]["peak_memory_mib"]),
+            "pandocMs": float(ct["pandoc"]["median_ms"]),
+            "pandocRssMiB": float(ct["pandoc"]["peak_memory_mib"]),
+        }
+        weavon_meta = wall_doc.get("weavon") or {}
+        pandoc_meta = (wall_doc.get("tools") or {}).get("pandoc") or {}
+        weavon_ver = str(weavon_meta.get("version") or "").lstrip("v")
+        pandoc_ver = str(pandoc_meta.get("version") or "3.14")
+        binary_sizes: list[tuple[str, str, int]] = []
+        if "binary_bytes" in weavon_meta:
+            binary_sizes.append(("weavon", f"Weavon v{weavon_ver} (dist, stripped ARM64)", int(weavon_meta["binary_bytes"])))
+        if "binary_bytes" in pandoc_meta:
+            binary_sizes.append(("pandoc", f"Pandoc {pandoc_ver} release binary", int(pandoc_meta["binary_bytes"])))
+        if not binary_sizes:
+            raise ValueError(f"{path}: schema v2 result missing weavon.binary_bytes")
+        settings = wall_doc.get("settings") or {}
+        machine = wall_doc.get("machine") or {}
+        wall_method = {
+            "date": str(wall_doc.get("measured_utc", ""))[:10],
+            "machine": str(machine.get("cpu") or wall_doc.get("platform_id") or "recorded"),
+            "runs": int(settings.get("conversion_runs", 10)),
+            "warmup": int(settings.get("conversion_warmup", 2)),
+            "inputSize": "1 MB",
+            "command": str(settings.get("command") or "tools/bench/suite.py"),
+        }
+        return wall_rows, wall_slugs, wall_method, cold_start, binary_sizes
+
+    wall_rows_raw = wall_doc.get("wallRows")
+    if not isinstance(wall_rows_raw, list) or not wall_rows_raw:
+        raise ValueError(f"{path}: missing non-empty wallRows list")
+    wall_rows = [
+        (str(r["name"]), float(r["weavonMs"]), float(r["pandocMs"]), float(r["weavonRssMiB"]), float(r["pandocRssMiB"]))
+        for r in wall_rows_raw
+    ]
+    wall_slugs = [str(r["slug"]) for r in wall_rows_raw]
+    wall_method = dict(wall_doc["method"])
+    cold_start = dict(wall_doc["coldStart"])
+    binary_sizes_raw = wall_doc.get("binarySizes")
+    if not isinstance(binary_sizes_raw, list) or not binary_sizes_raw:
+        raise ValueError(f"{path}: missing non-empty binarySizes list")
+    binary_sizes = [(str(r["key"]), str(r["name"]), int(r["bytes"])) for r in binary_sizes_raw]
+    return wall_rows, wall_slugs, wall_method, cold_start, binary_sizes
+
+
+def _parse_wasm_result(wasm_doc: dict, path: Path) -> tuple[list[tuple[str, int, int]], dict]:
+    """Parses WASM bundle sizes and timings from legacy or bench/result-files schema v2 JSON."""
+    if _is_suite_v2(wasm_doc):
+        bundles_raw = wasm_doc.get("wasm_bundles")
+        if not isinstance(bundles_raw, list) or not bundles_raw:
+            raise ValueError(f"{path}: schema v2 result missing non-empty wasm_bundles list")
+        wasm_bundles = [(str(b["label"]), int(b["raw_bytes"]), int(b["gzip_bytes"])) for b in bundles_raw]
+        by_id = {w.get("id"): w for w in (wasm_doc.get("workloads") or []) if isinstance(w, dict)}
+        speed: dict[str, float] = {}
+        mapping = (
+            ("wasm-instantiate", "instMs", "distWasmInstMs"),
+            ("wasm-md-html", "mdMs", "distWasmMdMs"),
+            ("wasm-cm-html", "cmMs", "distWasmCmMs"),
+        )
+        for wl_id, dist_key, dw_key in mapping:
+            wl = by_id.get(wl_id)
+            if not wl:
+                raise ValueError(f"{path}: schema v2 result missing {wl_id} workload")
+            tools = wl.get("tools") or {}
+            if "weavon-wasm-dist" in tools:
+                speed[dist_key] = float(tools["weavon-wasm-dist"]["median_ms"])
+            if "weavon-wasm-dist-wasm" in tools:
+                speed[dw_key] = float(tools["weavon-wasm-dist-wasm"]["median_ms"])
+        return wasm_bundles, speed
+
+    wasm_bundles = [(str(r["name"]), int(r["rawBytes"]), int(r["gzipBytes"])) for r in wasm_doc["bundles"]]
+    wasm_speed = dict(wasm_doc["speed"])
+    return wasm_bundles, wasm_speed
+
+
+def _parse_release_assets_result(doc: dict, path: Path) -> tuple[str, list[dict], str]:
+    """Parses release asset sizes and checksums from legacy or bench/result-files schema v2 JSON."""
+    if _is_suite_v2(doc):
+        ra = doc.get("release_assets")
+        if not isinstance(ra, dict) or not isinstance(ra.get("targets"), list) or not ra["targets"]:
+            raise ValueError(f"{path}: schema v2 result missing release_assets.targets")
+        version = str(ra["tag"]).lstrip("v")
+        assets: list[dict] = []
+        for t in ra["targets"]:
+            assets.append(
+                {
+                    "platform": str(t["platform"]),
+                    "target": str(t["target"]),
+                    "binary": str(t["binary_name"]),
+                    "binaryBytes": int(t["binary_bytes"]),
+                    "archive": str(t["archive_name"]),
+                    "archiveExt": str(t["archive_ext"]),
+                    "archiveBytes": int(t["archive_bytes"]),
+                    "archiveSha256": str(t["archive_sha256"]),
+                }
+            )
+        return version, assets, "aarch64-apple-darwin"
+
+    assets_raw = doc.get("assets")
+    if not isinstance(assets_raw, list) or not assets_raw:
+        raise ValueError(f"{path}: missing non-empty assets list")
+    version = str(doc["version"])
+    headline_target = str(doc.get("headlineTarget", "aarch64-apple-darwin"))
+    return version, assets_raw, headline_target
+
+
+def unrecorded_result_sources(repo: dict) -> list[tuple[str, str]]:
+    """Returns (key, result_file_path) pairs whose measured_by is still UNRECORDED_RUN_STATE."""
+    measured = repo.get("measuredBy") or {}
+    out: list[tuple[str, str]] = []
+    for key, state in sorted(measured.items()):
+        if state == UNRECORDED_RUN_STATE:
+            out.append((key, RESULT_FILES.get(key, key)))
+    return out
 
 
 def parse_server_record(path: Path, summary_path: Path | None = None) -> dict:
@@ -366,31 +530,39 @@ def load_repo_facts(root: Path = ROOT) -> dict:
     conf_regressions = int(conf_summary["regressions"])
     conf_note = str(conf_summary["note"])
 
-    wall_doc = load_result_json(root / RESULT_FILES["wall"], "wall_benchmarks")
-    wall_rows_raw = wall_doc.get("wallRows")
-    if not isinstance(wall_rows_raw, list) or not wall_rows_raw:
-        raise ValueError(f"{root / RESULT_FILES['wall']}: missing non-empty wallRows list")
-    wall_rows = [
-        (str(r["name"]), float(r["weavonMs"]), float(r["pandocMs"]), float(r["weavonRssMiB"]), float(r["pandocRssMiB"]))
-        for r in wall_rows_raw
-    ]
-    wall_slugs = [str(r["slug"]) for r in wall_rows_raw]
-    wall_method = dict(wall_doc["method"])
-    cold_start = dict(wall_doc["coldStart"])
-    binary_sizes_raw = wall_doc.get("binarySizes")
-    if not isinstance(binary_sizes_raw, list) or not binary_sizes_raw:
-        raise ValueError(f"{root / RESULT_FILES['wall']}: missing non-empty binarySizes list")
-    binary_sizes = [(str(r["key"]), str(r["name"]), int(r["bytes"])) for r in binary_sizes_raw]
+    unified_path = root / f"benchmarks/results/{weavon_version}-macos-arm64.json"
+    unified_doc: dict | None = None
+    if unified_path.is_file():
+        cand = json.loads(unified_path.read_text(encoding="utf-8"))
+        if isinstance(cand, dict) and _is_suite_v2(cand):
+            unified_doc = dict(cand)
+            unified_doc.setdefault("measured_by", _suite_v2_measured_by(unified_doc, unified_path))
 
-    wasm_doc = load_result_json(root / RESULT_FILES["wasm"], "wasm_benchmarks")
-    wasm_bundles = [(str(r["name"]), int(r["rawBytes"]), int(r["gzipBytes"])) for r in wasm_doc["bundles"]]
-    wasm_speed = dict(wasm_doc["speed"])
+    wall_path = root / RESULT_FILES["wall"]
+    if unified_doc is not None and any(
+        isinstance(w, dict) and w.get("suite") == "conversion" for w in (unified_doc.get("workloads") or [])
+    ):
+        wall_doc = unified_doc
+        wall_rows, wall_slugs, wall_method, cold_start, binary_sizes = _parse_wall_result(wall_doc, unified_path)
+    else:
+        wall_doc = load_result_json(wall_path, "wall_benchmarks")
+        wall_rows, wall_slugs, wall_method, cold_start, binary_sizes = _parse_wall_result(wall_doc, wall_path)
 
-    release_assets_doc = load_result_json(root / RESULT_FILES["release_assets"], "release_assets")
-    release_assets_raw = release_assets_doc.get("assets")
-    if not isinstance(release_assets_raw, list) or not release_assets_raw:
-        raise ValueError(f"{root / RESULT_FILES['release_assets']}: missing non-empty assets list")
-    release_binary_version = str(release_assets_doc["version"])
+    wasm_path = root / RESULT_FILES["wasm"]
+    if unified_doc is not None and unified_doc.get("wasm_bundles"):
+        wasm_doc = unified_doc
+        wasm_bundles, wasm_speed = _parse_wasm_result(wasm_doc, unified_path)
+    else:
+        wasm_doc = load_result_json(wasm_path, "wasm_benchmarks")
+        wasm_bundles, wasm_speed = _parse_wasm_result(wasm_doc, wasm_path)
+
+    release_assets_path = root / RESULT_FILES["release_assets"]
+    if unified_doc is not None and isinstance(unified_doc.get("release_assets"), dict) and unified_doc["release_assets"].get("targets"):
+        release_assets_doc = unified_doc
+        release_binary_version, release_assets_raw, headline_target = _parse_release_assets_result(release_assets_doc, unified_path)
+    else:
+        release_assets_doc = load_result_json(release_assets_path, "release_assets")
+        release_binary_version, release_assets_raw, headline_target = _parse_release_assets_result(release_assets_doc, release_assets_path)
     release_binary_sizes = [
         (
             str(r["platform"]),
@@ -402,10 +574,9 @@ def load_repo_facts(root: Path = ROOT) -> dict:
         )
         for r in release_assets_raw
     ]
-    headline_target = str(release_assets_doc.get("headlineTarget", "aarch64-apple-darwin"))
     headline_entry = next((r for r in release_assets_raw if r.get("target") == headline_target), None)
     if headline_entry is None:
-        raise ValueError(f"{root / RESULT_FILES['release_assets']}: headlineTarget {headline_target!r} not found in assets")
+        raise ValueError(f"{release_assets_path}: headlineTarget {headline_target!r} not found in assets")
     headline_binary_bytes = int(headline_entry["binaryBytes"])
     benchmarked_binary_bytes = next((size for key, _, size in binary_sizes if key == "weavon"), headline_binary_bytes)
     binary_sizes = [
@@ -415,7 +586,7 @@ def load_repo_facts(root: Path = ROOT) -> dict:
     for r in release_assets_raw:
         sha = str(r.get("archiveSha256", ""))
         if not re.fullmatch(r"[0-9a-f]{64}", sha):
-            raise ValueError(f"{root / RESULT_FILES['release_assets']}: invalid archiveSha256 for {r.get('archive')!r}")
+            raise ValueError(f"{release_assets_path}: invalid archiveSha256 for {r.get('archive')!r}")
 
     corpus_data = json.loads((root / "spec/corpus.json").read_text(encoding="utf-8"))
     corpus = {

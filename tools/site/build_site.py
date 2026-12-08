@@ -2693,6 +2693,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true", help="exit 1 when a generated file differs or a repo fact is stale")
     parser.add_argument("--check-facts", action="store_true", help="check all tracked repository files against authoritative fact sources")
+    parser.add_argument("--require-recorded", action="store_true", help="fail when any result file still has measured_by='unrecorded run, replace' (for release gate)")
     parser.add_argument("--list-facts", action="store_true", help="list every place that states each fact")
     parser.add_argument("--fact", help="filter --list-facts output to one fact name")
     parser.add_argument("--root", type=Path, default=ROOT, help="repository root for --check-facts or --list-facts")
@@ -2704,7 +2705,18 @@ def main() -> int:
             cli_args.append("--list")
         if args.fact:
             cli_args += ["--fact", args.fact]
-        return check_facts.main(cli_args)
+        rc = check_facts.main(cli_args)
+        if rc != 0:
+            return rc
+        if args.require_recorded:
+            repo_now = D.load_repo_facts(args.root)
+            unrecorded = D.unrecorded_result_sources(repo_now)
+            if unrecorded:
+                print("Release gate failed: unrecorded result files remain (measured_by='unrecorded run, replace'):", file=sys.stderr)
+                for key, rel in unrecorded:
+                    print(f"  {key}: {rel}", file=sys.stderr)
+                return 1
+        return 0
     stale = []
     targets = [(SITE, relative, content) for relative, content in outputs().items()]
     targets += [(ASSETS, relative, content) for relative, content in repo_outputs().items()]
@@ -2725,6 +2737,14 @@ def main() -> int:
         rc = check_facts.main(["--root", str(args.root)])
         if rc != 0:
             return rc
+    if args.require_recorded:
+        repo_now = D.load_repo_facts(args.root)
+        unrecorded = D.unrecorded_result_sources(repo_now)
+        if unrecorded:
+            print("Release gate failed: unrecorded result files remain (measured_by='unrecorded run, replace'):", file=sys.stderr)
+            for key, rel in unrecorded:
+                print(f"  {key}: {rel}", file=sys.stderr)
+            return 1
     if args.png:
         render_pngs()
     return 0
