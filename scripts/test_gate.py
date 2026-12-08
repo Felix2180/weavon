@@ -147,6 +147,30 @@ class WorkflowAuditTests(GateTestCase):
             reason = self.assertFails(reason)
             self.assertIn("cancel-in-progress", reason)
 
+            # A condition that is not the exact pull_request condition must fail.
+            for wrong in (
+                "${{ github.event_name != 'pull_request' }}",
+                "${{ github.event_name == 'pull_request' || true }}",
+                "false",
+            ):
+                with self.subTest(cancel=wrong):
+                    ci.write_text(
+                        original.replace("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", f"cancel-in-progress: {wrong}"),
+                        encoding="utf-8",
+                    )
+                    reason = self.assertFails(gate.check_workflow_gate_audit(gate.GateContext(root=root, profile="ci")))
+                    self.assertIn("cancel-in-progress must be exactly", reason)
+
+            # A group that puts each push to main into one group must fail.
+            for wrong in (
+                "${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}",
+                "${{ github.workflow }}-${{ github.ref }}",
+            ):
+                with self.subTest(group=wrong):
+                    ci.write_text(original.replace(gate.CONCURRENCY_GROUP, wrong), encoding="utf-8")
+                    reason = self.assertFails(gate.check_workflow_gate_audit(gate.GateContext(root=root, profile="ci")))
+                    self.assertIn("concurrency group must be exactly", reason)
+
             # Any additional pull_request workflow lacking concurrency must also fail.
             ci.write_text(original, encoding="utf-8")
             (root / ".github/workflows/extra.yml").write_text(

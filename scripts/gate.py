@@ -128,6 +128,14 @@ GATE_WORKFLOWS = {
 
 # In these profiles, in CI (the CI environment variable) and with --require-tools,
 # a check that did not run fails the gate.
+# Each push gets its own group (its commit), so GitHub never drops a pending
+# run of main. A new push to a pull request cancels the older run of that pull request.
+CONCURRENCY_GROUP = (
+    "${{ github.workflow }}-${{ github.event_name == 'pull_request' "
+    "&& format('pr-{0}', github.event.pull_request.number) || github.sha }}"
+)
+CONCURRENCY_CANCEL = "${{ github.event_name == 'pull_request' }}"
+
 STRICT_PROFILES = {"ci", "release", "publish", "security"}
 
 
@@ -433,17 +441,14 @@ def check_workflow_gate_audit(ctx: GateContext) -> Result:
                 missing.append(f"{rel}: pull_request workflow must define a concurrency group")
                 continue
             block = block_match.group(1)
-            if not re.search(r"(?m)^\s+group:\s*.*pull_request\.number", block):
-                missing.append(f"{rel}: concurrency group must isolate each pull request (github.event.pull_request.number)")
+            group_match = re.search(r"(?m)^\s+group:\s*(.+?)\s*$", block)
+            group = group_match.group(1) if group_match else None
+            if group != CONCURRENCY_GROUP:
+                missing.append(f"{rel}: the concurrency group must be exactly {CONCURRENCY_GROUP!r}, got {group!r}")
             cancel_match = re.search(r"(?m)^\s+cancel-in-progress:\s*(.+?)\s*$", block)
-            if not cancel_match:
-                missing.append(f"{rel}: concurrency block must set cancel-in-progress for pull_request events")
-            else:
-                expr = cancel_match.group(1).strip()
-                if expr.lower() == "true" or "pull_request" not in expr:
-                    missing.append(
-                        f"{rel}: cancel-in-progress must only cancel pull_request events (never main or tag pushes), got {expr!r}"
-                    )
+            cancel = cancel_match.group(1) if cancel_match else None
+            if cancel != CONCURRENCY_CANCEL:
+                missing.append(f"{rel}: cancel-in-progress must be exactly {CONCURRENCY_CANCEL!r}, got {cancel!r}")
     if missing:
         for item in missing:
             note(ctx, f"FAIL {item}")

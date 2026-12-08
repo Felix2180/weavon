@@ -5,8 +5,10 @@ on:
     branches: [main]
   pull_request:
 
+# A push to main gets its own group (its commit), so no run of main is dropped.
+# A new push to a pull request cancels the older run of that pull request.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
