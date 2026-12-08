@@ -630,6 +630,44 @@ fn writer_escapes_markup_after_line_breaks() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn writer_spaces_dividers_and_raw_typst_like_pandoc() -> Result<()> {
+    let plain = |text: &str| Block::Plain(vec![Inline::Str(text.into())]);
+    let para = |text: &str| Block::Para(vec![Inline::Str(text.into())]);
+    let raw = || Block::RawBlock(Box::new((Format("typst".into()), "#r".into())));
+    let header = || {
+        Block::Header(Box::new((
+            1,
+            Attr::default(),
+            vec![Inline::Str("h".into())],
+        )))
+    };
+    let cases = [
+        (vec![Block::HorizontalRule], "#divider()\n"),
+        (vec![plain("a"), Block::HorizontalRule], "a\n\n#divider()\n"),
+        (vec![header(), Block::HorizontalRule], "= h\n\n#divider()\n"),
+        (
+            vec![Block::BlockQuote(vec![Block::HorizontalRule])],
+            "#quote(block: true)[\n\n#divider()\n]\n",
+        ),
+        (
+            vec![Block::BulletList(vec![vec![Block::HorizontalRule]])],
+            "- \n\n  #divider()\n",
+        ),
+        (
+            vec![Block::Para(vec![Inline::Note(vec![Block::HorizontalRule])])],
+            "#footnote[\n\n#divider()]\n",
+        ),
+        (vec![raw(), para("z")], "#r\nz\n"),
+        (vec![raw(), raw()], "#r\n#r"),
+        (vec![para("a"), raw(), para("z")], "a\n\n#r\nz\n"),
+    ];
+    for (blocks, expected) in cases {
+        assert_eq!(write_blocks(blocks)?, expected);
+    }
+    Ok(())
+}
+
 fn write_blocks(blocks: Vec<Block>) -> Result<String> {
     let doc = Pandoc {
         blocks,
