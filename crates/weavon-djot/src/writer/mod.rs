@@ -79,6 +79,13 @@ struct Render<'a> {
     notes: Vec<(&'a [Block], usize)>,
     references: Vec<Doc>,
     fence: usize,
+    /// The marker for the next bullet list: `-` after any block but a
+    /// bullet list, which switches it between `-` and `+`.
+    bullet: char,
+}
+
+const fn other_bullet(bullet: char) -> char {
+    if bullet == '-' { '+' } else { '-' }
 }
 
 impl<'a> Render<'a> {
@@ -97,6 +104,7 @@ impl<'a> Render<'a> {
             notes: Vec::new(),
             references: Vec::new(),
             fence: 2,
+            bullet: '-',
         }
     }
 
@@ -111,21 +119,26 @@ impl<'a> Render<'a> {
     fn blocks(&mut self, blocks: &'a [Block], depth: usize) -> Result<Doc> {
         self.depth(depth)?;
         let mut out = Doc::default();
-        let mut previous_bullet = false;
-        let mut bullet = '-';
         for block in blocks {
-            if previous_bullet {
-                bullet = if bullet == '-' { '+' } else { '-' };
-            } else {
-                bullet = '-';
-            }
-            out = out.above_blank(self.block(block, depth, bullet)?);
-            previous_bullet = matches!(block, Block::BulletList(_));
+            out = out.above_blank(self.block(block, depth)?);
         }
         Ok(out)
     }
 
-    fn block(&mut self, block: &'a Block, depth: usize, bullet: char) -> Result<Doc> {
+    fn block(&mut self, block: &'a Block, depth: usize) -> Result<Doc> {
+        let doc = self.block_doc(block, depth)?;
+        match block {
+            Block::BulletList(_) => self.bullet = other_bullet(self.bullet),
+            // `table` sets the marker that follows it, and a wrapper div
+            // keeps the marker that its only child leaves.
+            Block::Table(_) => {}
+            Block::Div(b) if b.0.get("wrapper") == Some("1") && b.1.len() == 1 => {}
+            _ => self.bullet = '-',
+        }
+        Ok(doc)
+    }
+
+    fn block_doc(&mut self, block: &'a Block, depth: usize) -> Result<Doc> {
         self.depth(depth)?;
         let next = depth + 1;
         Ok(match block {
@@ -156,10 +169,10 @@ impl<'a> Render<'a> {
             }
             Block::HorizontalRule => layout::literal("* * * *"),
             Block::BlockQuote(blocks) => layout::prefixed("> ", self.blocks(blocks, next)?),
-            Block::BulletList(items) => self.list(items, None, bullet, next)?,
+            Block::BulletList(items) => self.list(items, None, next)?,
             Block::OrderedList(b) => {
                 let (attr, items) = &**b;
-                self.list(items, Some(*attr), bullet, next)?
+                self.list(items, Some(*attr), next)?
             }
             Block::DefinitionList(items) => {
                 let tight = items
@@ -199,6 +212,7 @@ impl<'a> Render<'a> {
                     attr.classes.retain(|class| class != "section");
                     crate::attrs::merge(&mut attr, head_attr.clone());
                     let header = self.heading(*level, &attr, nodes, next)?;
+                    self.bullet = '-';
                     header.above_blank(self.blocks(rest, next)?)
                 } else {
                     let saved = self.fence;
@@ -265,9 +279,9 @@ impl<'a> Render<'a> {
         &mut self,
         items: &'a [Vec<Block>],
         attrs: Option<ListAttributes>,
-        bullet: char,
         depth: usize,
     ) -> Result<Doc> {
+        let bullet = self.bullet;
         let mut rendered = Vec::new();
         let tight = items
             .iter()
