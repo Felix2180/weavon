@@ -1309,3 +1309,206 @@ fn long_c_calls_are_interruptible_by_deadline_cancel_and_instructions() {
         "expected Error::Timeout, got {err:?}"
     );
 }
+
+#[test]
+fn xpcall_handler_close_and_coroutine_loops_stop_immediately() {
+    let cases = [
+        (
+            "xpcall handler loop",
+            r#"print(xpcall(function() error("x") end, function() while true do end end))"#,
+        ),
+        (
+            "xpcall handler c loop",
+            r#"print(xpcall(function() error("x") end, function() while true do pcall(string.rep, "", 2^60) end end))"#,
+        ),
+        (
+            "xpcall outer loop",
+            r#"while true do xpcall(function() error("x") end, function() while true do end end) end"#,
+        ),
+        (
+            "close metamethod loop",
+            r#"do local x <close> = setmetatable({}, {__close=function() while true do end end}); error("x") end"#,
+        ),
+        (
+            "close in pcall loop",
+            r#"while true do pcall(function() local x <close> = setmetatable({}, {__close=function() while true do end end}); error("x") end) end"#,
+        ),
+        (
+            "coroutine resume loop",
+            r#"while true do local co = coroutine.create(function() while true do end end); coroutine.resume(co) end"#,
+        ),
+    ];
+
+    for (name, source) in cases {
+        let mut doc = Pandoc::default();
+        let filter = LuaFilter {
+            path: "stop.lua",
+            source: source.as_bytes(),
+        };
+        let mut env = FilterEnvironment::sandboxed("html");
+        env.limits.max_instructions = Some(100_000);
+        let start = std::time::Instant::now();
+        let err = apply_filter(&mut doc, &filter, &env, &mut Context::pure())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains(INSTRUCTION_LIMIT_MESSAGE),
+            "{name} (instructions): {err}"
+        );
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "{name} took {:?}",
+            start.elapsed()
+        );
+
+        let mut env = FilterEnvironment::sandboxed("html");
+        env.limits.max_instructions = None;
+        let mut ctx = Context::pure();
+        ctx.set_deadline(Some(
+            std::time::Instant::now() + std::time::Duration::from_millis(40),
+        ));
+        let start = std::time::Instant::now();
+        let err = apply_filter(&mut doc, &filter, &env, &mut ctx).unwrap_err();
+        assert!(
+            matches!(err, weavon_core::Error::Timeout),
+            "{name} (deadline): got {err:?}"
+        );
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "{name} deadline took {:?}",
+            start.elapsed()
+        );
+    }
+}
+
+#[test]
+fn deep_recursion_in_pcall_loop_stops_within_sandbox_budget() {
+    let source = br#"
+local function r(n) return 1 + r(n + 1) end
+local ok1, err1 = pcall(r, 1)
+assert(not ok1 and tostring(err1):find('stack overflow', 1, true), tostring(err1))
+while true do pcall(r, 1) end
+"#;
+    let mut doc = Pandoc::default();
+    let filter = LuaFilter {
+        path: "rec.lua",
+        source,
+    };
+    let env = FilterEnvironment::sandboxed("html");
+    let err = apply_filter(&mut doc, &filter, &env, &mut Context::pure())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains(INSTRUCTION_LIMIT_MESSAGE), "{err}");
+
+    let mut env = FilterEnvironment::sandboxed("html");
+    env.limits.max_instructions = None;
+    let mut ctx = Context::pure();
+    ctx.set_deadline(Some(
+        std::time::Instant::now() + std::time::Duration::from_millis(80),
+    ));
+    let err = apply_filter(&mut doc, &filter, &env, &mut ctx).unwrap_err();
+    assert!(matches!(err, weavon_core::Error::Timeout), "{err:?}");
+}
+
+#[test]
+fn utf8_and_string_byte_loops_stop_at_deadline_and_instruction_limit() {
+    use std::time::{Duration, Instant};
+
+    let cases = [
+        (
+            "utf8.len",
+            r#"local s = ("a"):rep(2 * 1024 * 1024); while true do utf8.len(s) end"#,
+        ),
+        (
+            "utf8.offset",
+            r#"local s = ("a"):rep(2 * 1024 * 1024); while true do utf8.offset(s, 2 * 1024 * 1024) end"#,
+        ),
+        (
+            "string.reverse",
+            r#"local s = ("a"):rep(2 * 1024 * 1024); while true do s = s:reverse() end"#,
+        ),
+        (
+            "string.lower",
+            r#"local s = ("A"):rep(2 * 1024 * 1024); while true do s = s:lower() end"#,
+        ),
+        (
+            "string.upper",
+            r#"local s = ("a"):rep(2 * 1024 * 1024); while true do s = s:upper() end"#,
+        ),
+        (
+            "string.sub",
+            r#"local s = ("a"):rep(2 * 1024 * 1024); while true do s = s:sub(1, 2 * 1024 * 1024) end"#,
+        ),
+        (
+            "string.format %q",
+            r#"local s = ("a"):rep(1024 * 1024); while true do string.format("%q", s) end"#,
+        ),
+    ];
+
+    for (name, script) in cases {
+        let limits = RuntimeLimits {
+            max_instructions: None,
+            max_memory: Some(128 << 20),
+        };
+        let runtime = LuaRuntime::with_limits(Mode::Sandboxed, limits).unwrap();
+        runtime
+            .set_interrupt(Some(Instant::now() + Duration::from_millis(60)), None)
+            .unwrap();
+        let start = Instant::now();
+        let err = runtime.run("@c_loop.lua", script.as_bytes()).unwrap_err();
+        assert!(
+            err.to_string().contains(crate::DEADLINE_MESSAGE),
+            "{name} (deadline): {err}"
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "{name} deadline took {:?}",
+            start.elapsed()
+        );
+
+        let limits = RuntimeLimits {
+            max_instructions: Some(5_000_000),
+            max_memory: Some(128 << 20),
+        };
+        let runtime = LuaRuntime::with_limits(Mode::Sandboxed, limits).unwrap();
+        let err = runtime.run("@c_loop.lua", script.as_bytes()).unwrap_err();
+        assert!(
+            err.to_string().contains(INSTRUCTION_LIMIT_MESSAGE),
+            "{name} (instructions): {err}"
+        );
+    }
+}
+
+#[test]
+#[allow(unsafe_code)]
+fn c_poll_interrupt_preserves_caller_lua_hook() {
+    let limits = RuntimeLimits {
+        max_instructions: Some(50_000),
+        max_memory: TEST_LIMITS.max_memory,
+    };
+    let runtime = LuaRuntime::with_limits(Mode::Full, limits).unwrap();
+    let lua = runtime.lua();
+    let snapshot = || {
+        lua.exec_raw_lua(|raw| unsafe {
+            let s = raw.state();
+            (
+                mlua::ffi::lua_gethook(s),
+                mlua::ffi::lua_gethookmask(s),
+                mlua::ffi::lua_gethookcount(s),
+            )
+        })
+    };
+    let before = snapshot();
+    let err = runtime
+        .run(
+            "@hook.lua",
+            br#"return ("a"):rep(80):find("a*a*a*a*a*a*a*a*b")"#,
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains(INSTRUCTION_LIMIT_MESSAGE), "{err}");
+    let after = snapshot();
+    assert_eq!(
+        before, after,
+        "weavon_poll_interrupt must not replace mlua's Lua hook"
+    );
+}

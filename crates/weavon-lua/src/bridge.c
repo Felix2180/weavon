@@ -302,9 +302,11 @@ int weavon_user_home(char *out, size_t cap) {
 
 /* Thread-local fast-path poll counter shared by Lua and LPeg C loops. */
 WEAVON_TLS unsigned int weavon_poll_counter = 0;
+static WEAVON_TLS int weavon_in_poll = 0;
 
 /* Rust callbacks implemented in src/bridge.rs (never panic, never longjmp). */
 extern size_t weavon_check_interrupt_rs(void *ctrl, unsigned int steps, char *buf, size_t cap);
+extern int weavon_is_stopped_rs(void *ctrl);
 extern size_t weavon_stopped_message_rs(void *ctrl, char *buf, size_t cap);
 extern void weavon_ctrl_drop_rs(void *ctrl);
 
@@ -313,15 +315,19 @@ static int weavon_ctrl_key = 0;
 static void *weavon_get_ctrl(lua_State *L) {
   void **slot;
   void *ctrl = NULL;
-  if (!lua_checkstack(L, 2)) {
+  if (weavon_in_poll) {
     return NULL;
   }
-  lua_rawgetp(L, LUA_REGISTRYINDEX, &weavon_ctrl_key);
-  slot = (void **)lua_touserdata(L, -1);
-  if (slot != NULL) {
-    ctrl = *slot;
+  weavon_in_poll = 1;
+  if (lua_checkstack(L, 2)) {
+    lua_rawgetp(L, LUA_REGISTRYINDEX, &weavon_ctrl_key);
+    slot = (void **)lua_touserdata(L, -1);
+    if (slot != NULL) {
+      ctrl = *slot;
+    }
+    lua_pop(L, 1);
   }
-  lua_pop(L, 1);
+  weavon_in_poll = 0;
   return ctrl;
 }
 
@@ -355,11 +361,18 @@ int weavon_install_ctrl(lua_State *L) {
   return 0;
 }
 
-static void weavon_stop_hook(lua_State *L, lua_Debug *ar) {
+int weavon_is_stopped(lua_State *L) {
+  void *ctrl = weavon_get_ctrl(L);
+  if (ctrl == NULL) {
+    return 0;
+  }
+  return weavon_is_stopped_rs(ctrl);
+}
+
+void weavon_throw_stopped(lua_State *L) {
   char buf[512];
   size_t len = 0;
   void *ctrl = weavon_get_ctrl(L);
-  (void)ar;
   if (ctrl != NULL) {
     len = weavon_stopped_message_rs(ctrl, buf, sizeof(buf));
   }
@@ -371,17 +384,23 @@ static void weavon_stop_hook(lua_State *L, lua_Debug *ar) {
   lua_error(L);
 }
 
-void weavon_poll_interrupt(lua_State *L) {
+void weavon_charge_work(lua_State *L, unsigned int steps) {
   char buf[512];
   void *ctrl = weavon_get_ctrl(L);
   size_t len;
   if (ctrl == NULL) {
     return;
   }
-  len = weavon_check_interrupt_rs(ctrl, 1024u, buf, sizeof(buf));
+  len = weavon_check_interrupt_rs(ctrl, steps, buf, sizeof(buf));
   if (len > 0) {
-    lua_sethook(L, weavon_stop_hook, LUA_MASKCOUNT, 1);
+    /* Uncatchable unwind is enforced by `weavon_is_stopped(L)` in
+     * `ldebug.c`, `lfunc.c`, `lbaselib.c`, and `lcorolib.c`, so we never
+     * touch `lua_sethook` on `L`. */
     lua_pushlstring(L, buf, len);
     lua_error(L);
   }
+}
+
+void weavon_poll_interrupt(lua_State *L) {
+  weavon_charge_work(L, 1024u);
 }

@@ -160,7 +160,20 @@ impl VmControl {
         None
     }
 
-    /// Returns any already-recorded stop or fatal message for the 1-instruction stop hook.
+    /// Returns `true` once a terminal stop (instruction budget, deadline,
+    /// cancellation, or fatal OS error) has been recorded.
+    pub(crate) fn is_stopped(&self) -> bool {
+        if self.stopped.get().is_some() {
+            return true;
+        }
+        self.fatal.try_borrow().is_ok_and(|fatal| fatal.is_some())
+    }
+
+    fn has_fatal(&self) -> bool {
+        self.fatal.try_borrow().is_ok_and(|fatal| fatal.is_some())
+    }
+
+    /// Returns any already-recorded stop or fatal message.
     pub(crate) fn stopped_message(&self) -> Option<String> {
         if let Ok(fatal) = self.fatal.try_borrow()
             && let Some(msg) = fatal.as_ref()
@@ -386,46 +399,42 @@ fn full_state() -> Lua {
 /// Stops the state when `control` reports an exhausted instruction budget,
 /// passed deadline, cancellation, or fatal error.
 ///
-/// A hook that returns an error one time is not sufficient: `pcall` catches
-/// the error, and the loop continues until the next hook call. So when the
-/// script must stop, the callback gives the current thread a hook that
-/// fails at each instruction. A thread that was created earlier still has
-/// the counting hook, which does the same within `HOOK_INTERVAL`
-/// instructions.
+/// Once `control` records a stop, `weavon_is_stopped(L)` causes `luaG_errormsg`,
+/// `luaF_close`, `finishpcall`, and `lcorolib.c` to unwind directly to the host
+/// without invoking `xpcall` message handlers, `__close` metamethods, or letting
+/// `pcall`/`coroutine.resume` swallow the stop. Neither this hook nor
+/// `weavon_poll_interrupt` ever calls `lua_sethook` on the running thread.
 fn set_instruction_hook(lua: &Lua, control: Rc<VmControl>) -> mlua::Result<()> {
     lua.set_global_hook(
         HookTriggers::new().every_nth_instruction(HOOK_INTERVAL),
-        move |lua, _debug| {
+        move |_lua, _debug| {
             if let Some(message) = control.tick(u64::from(HOOK_INTERVAL)) {
-                return stop(lua, message);
+                return Err(mlua::Error::runtime(message));
             }
             Ok(VmState::Continue)
         },
     )
 }
 
-/// Makes each next instruction of the current thread fail with `message`.
-fn stop(lua: &Lua, message: String) -> mlua::Result<VmState> {
-    let hook_message = message.clone();
-    lua.current_thread().set_hook(
-        HookTriggers::new().every_nth_instruction(1),
-        move |_lua, _debug| Err(mlua::Error::runtime(hook_message.clone())),
-    )?;
-    Err(mlua::Error::runtime(message))
+/// Checks whether `lua` has already recorded a terminal stop or fatal error.
+pub(crate) fn check_stopped(lua: &Lua) -> crate::peek::Peek<()> {
+    if let Some(control) = lua.app_data_ref::<Rc<VmControl>>()
+        && let Some(msg) = control.stopped_message()
+    {
+        return if control.has_fatal() {
+            Err(crate::peek::PeekError::fatal(msg))
+        } else {
+            Err(crate::peek::PeekError::throw(msg))
+        };
+    }
+    Ok(())
 }
 
-/// Records a fatal error on `lua` and installs a 1-instruction stop hook so
-/// that Lua code cannot continue past a `pcall` around the failing call.
+/// Records a fatal error on `lua` so that Lua code cannot catch or continue
+/// past a `pcall`, `xpcall`, `<close>`, or coroutine boundary.
 pub(crate) fn trigger_fatal(lua: &Lua, message: String) -> crate::peek::PeekError {
-    let first = lua
-        .app_data_ref::<Rc<VmControl>>()
-        .is_none_or(|control| control.record_fatal(message.clone()));
-    if first {
-        let hook_message = message.clone();
-        let _ = lua.current_thread().set_hook(
-            HookTriggers::new().every_nth_instruction(1),
-            move |_lua, _debug| Err(mlua::Error::runtime(hook_message.clone())),
-        );
+    if let Some(control) = lua.app_data_ref::<Rc<VmControl>>() {
+        control.record_fatal(message.clone());
     }
     crate::peek::PeekError::fatal(message)
 }

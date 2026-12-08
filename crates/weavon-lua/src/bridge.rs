@@ -80,8 +80,24 @@ pub extern "C" fn weavon_check_interrupt_rs(
     result.unwrap_or(0)
 }
 
-/// Returns the already-recorded interrupt or fatal message for the 1-instruction
-/// C stop hook (`weavon_stop_hook`).
+/// Returns `1` when `ctrl` has recorded a terminal stop or fatal error, else `0`.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn weavon_is_stopped_rs(ctrl: *mut c_void) -> std::ffi::c_int {
+    if ctrl.is_null() {
+        return 0;
+    }
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: `ctrl` is an active `Rc<VmControl>` pointer owned by Lua's
+        // registry userdata until `__gc` runs on `lua_close`.
+        let control = unsafe { &*(ctrl as *const VmControl) };
+        std::ffi::c_int::from(control.is_stopped())
+    }));
+    result.unwrap_or(0)
+}
+
+/// Returns the already-recorded interrupt or fatal message for unwinding
+/// uncatchable stops out of `pcall`/`xpcall`/`coroutine.resume`.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn weavon_stopped_message_rs(
@@ -217,6 +233,10 @@ pub(crate) fn pcall_traced(
     func: Value,
     args: MultiValue,
 ) -> mlua::Result<Result<MultiValue, String>> {
+    let control = lua.app_data_ref::<Rc<VmControl>>().map(|c| Rc::clone(&c));
+    if let Some(msg) = control.as_deref().and_then(VmControl::stopped_message) {
+        return Ok(Err(msg));
+    }
     let msgh: Function = lua.named_registry_value(MSGH_KEY)?;
     lua.exec_raw_lua(|rawlua| {
         // SAFETY: `rawlua` holds the exclusive lock on `lua`'s C state for this
@@ -252,6 +272,8 @@ pub(crate) fn pcall_traced(
                 let nresults = mlua::ffi::lua_gettop(state) - msgh_idx;
                 let results = MultiValue::from_stack_multi(nresults, rawlua)?;
                 Ok(Ok(results))
+            } else if let Some(msg) = control.as_deref().and_then(VmControl::stopped_message) {
+                Ok(Err(msg))
             } else {
                 let message = if mlua::ffi::lua_type(state, -1) == mlua::ffi::LUA_TSTRING {
                     let mut len = 0usize;
