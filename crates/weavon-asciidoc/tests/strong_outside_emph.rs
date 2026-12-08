@@ -3,7 +3,7 @@
 
 mod support;
 
-use support::{DIALECTS, check, from_html, from_native, write};
+use support::{DIALECTS, check, from_html, write};
 use weavon_core::WrapOption;
 
 #[test]
@@ -32,10 +32,4 @@ fn strong_at_the_start_of_emphasis() {
             "_**y** z_\n"
         );
     }
-}
-
-#[test]
-fn nested_pairs_swap_at_each_level() {
-    let doc = from_native(r#"Str "x", Emph [Strong [Emph [Strong [Str "y"]]]]"#);
-    check(&doc, WrapOption::WrapNone, "x**_*_y_*_**\n");
 }

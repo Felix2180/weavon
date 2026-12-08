@@ -52,7 +52,7 @@ fn trailing_break_or_space_in_strong() {
         (
             r#"Str "x", Strong [Str "a", Strong [Str "b", LineBreak]], Str "y""#,
             "x**a**b +****\ny\n",
-            "x**a*b +\n***y\n",
+            "x**ab +\n**y\n",
         ),
     ] {
         check(&from_native(inlines), pandoc, native);

@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use weavon_ast::ucd::{GeneralCategory, general_category_15_1};
 use weavon_ast::{Attr, Block, Inline, MathType, QuoteType, Target};
 use weavon_core::WrapOption;
@@ -122,7 +124,7 @@ impl Renderer<'_> {
             Inline::SoftBreak if self.options.wrap_text == WrapOption::WrapPreserve => cr(),
             Inline::SoftBreak => space(),
             Inline::LineBreak => hcat([literal(" +"), cr()]),
-            Inline::Strong(body) => marked(STRONG, "", body, true),
+            Inline::Strong(body) => marked(STRONG, "", &self.flatten(body, Nested::Strong), true),
             Inline::Emph(body) => self.emph(body, marks, in_link, in_table),
             Inline::Strikeout(body) => roled("[line-through]", body),
             Inline::Underline(body) => roled("[.underline]", body),
@@ -276,26 +278,27 @@ impl Renderer<'_> {
     /// emphasis is written the same way, so the swap repeats at every level.
     fn emph(&self, body: &[Inline], marks: Marks, in_link: bool, in_table: bool) -> Doc {
         let native = Some(self.options.native_features);
-        match body {
+        match &*self.flatten(body, Nested::Emph) {
             [Inline::Strong(inner)] => {
-                let edge = |at_end| match inner.as_slice() {
+                let inner = self.flatten(inner, Nested::Strong);
+                let edge = |at_end| match &*inner {
                     [Inline::Strong(_)] => Edge::format(marks::STRONG, '*', at_end),
                     _ => Edge::format(marks::EMPH, '_', at_end),
                 };
                 let body = Body {
                     first: Some(edge(false)),
                     last: Some(edge(true)),
-                    moved: Edges { in_link, in_table }.of(inner, true).moved,
+                    moved: Edges { in_link, in_table }.of(&inner, true).moved,
                 };
                 let form = self.form(marks, STRONG, body);
                 let inside = match marks {
                     Marks::Pandoc(_) => Marks::Pandoc(false),
                     Marks::Native(around) => Marks::Native(around.inside(marks::STRONG, '*', form)),
                 };
-                let inner = self.emph(inner, inside, in_link, in_table);
+                let inner = self.emph(&inner, inside, in_link, in_table);
                 mark_up(form, "", '*', inner, native)
             }
-            _ => {
+            body => {
                 let edges = Edges { in_link, in_table }.of(body, true);
                 let form = self.form(marks, EMPH, edges);
                 let inside = inside(marks, marks::EMPH, '_', form);
@@ -311,6 +314,31 @@ impl Renderer<'_> {
             Marks::Native(around) => self.inlines_in(body, in_link, in_table, around),
             Marks::Pandoc(_) => self.inlines(body, in_link, in_table),
         }
+    }
+
+    /// Strong inside strong looks the same as one level in AsciiDoc, and
+    /// the repeated marks misparse, so native mode drops the inner level.
+    /// The same goes for emphasis. Pandoc writes the marks, `***y***`.
+    fn flatten<'a>(&self, body: &'a [Inline], kind: Nested) -> Cow<'a, [Inline]> {
+        if !self.options.native_features || !body.iter().any(|inline| kind.within(inline)) {
+            return Cow::Borrowed(body);
+        }
+        let mut out = Vec::with_capacity(body.len());
+        for inline in body {
+            match inline {
+                Inline::Strong(inner) | Inline::Emph(inner) if kind.is(inline) => {
+                    out.extend_from_slice(&self.flatten(inner, kind));
+                }
+                Inline::Strong(inner) => {
+                    out.push(Inline::Strong(self.flatten(inner, kind).into_owned()));
+                }
+                Inline::Emph(inner) => {
+                    out.push(Inline::Emph(self.flatten(inner, kind).into_owned()))
+                }
+                other => out.push(other.clone()),
+            }
+        }
+        Cow::Owned(out)
     }
 
     fn link(&self, body: &[Inline], target: &Target, in_table: bool) -> Doc {
@@ -410,6 +438,32 @@ fn dimension(key: &str, value: &str, dpi: i64) -> Option<String> {
         "=",
         &weavon_data::i64_str(pixels as i64),
     ))
+}
+
+/// The formatting that [`Renderer::flatten`] removes from inside itself.
+#[derive(Clone, Copy)]
+enum Nested {
+    Strong,
+    Emph,
+}
+
+impl Nested {
+    fn is(self, inline: &Inline) -> bool {
+        matches!(
+            (self, inline),
+            (Nested::Strong, Inline::Strong(_)) | (Nested::Emph, Inline::Emph(_))
+        )
+    }
+
+    /// Whether `inline` is this kind or holds it through strong and emphasis.
+    fn within(self, inline: &Inline) -> bool {
+        match inline {
+            Inline::Strong(inner) | Inline::Emph(inner) => {
+                self.is(inline) || inner.iter().any(|inline| self.within(inline))
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Closes formatting before trailing whitespace: `**a** y`. Pandoc does the
