@@ -2074,3 +2074,89 @@ fn a_block_on_the_line_of_a_footnote_label_keeps_the_definition_open() -> Result
         ),
     ])
 }
+
+#[test]
+fn the_text_after_a_definition_term_starts_a_block() -> Result<()> {
+    assert_pandoc_blocks(&[
+        (
+            "- a :: : x",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ CodeBlock ( \"\" , [] , [] ) \"x\\n\" ] ] ) ] ]",
+        ),
+        (
+            "- a :: : x\n  c",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ CodeBlock ( \"\" , [] , [] ) \"x\\n\" , Plain [ Str \"c\" ] ] ] ) ] ]",
+        ),
+        (
+            "- a :: #+begin_quote\n  q\n  #+end_quote",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ BlockQuote [ Para [ Str \"q\" ] ] ] ] ) ] ]",
+        ),
+        (
+            "- a :: | x |",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ Table ( \"\" , [] , [] ) (Caption Nothing []) [ ( AlignDefault , ColWidthDefault ) ] (TableHead ( \"\" , [] , [] ) []) [ TableBody ( \"\" , [] , [] ) (RowHeadColumns 0) [] [ Row ( \"\" , [] , [] ) [ Cell ( \"\" , [] , [] ) AlignDefault (RowSpan 1) (ColSpan 1) [ Plain [ Str \"x\" ] ] ] ] ] (TableFoot ( \"\" , [] , [] ) []) ] ] ) ] ]",
+        ),
+        (
+            "- a :: - b",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ BulletList [ [ Plain [ Str \"b\" ] ] ] ] ] ) ] ]",
+        ),
+        (
+            "- a :: -----",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ HorizontalRule ] ] ) ] ]",
+        ),
+        (
+            "- a :: #+key: v",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ RawBlock (Format \"org\") \"#+key: v\" ] ] ) ] ]",
+        ),
+        (
+            "- a :: :d:\n  x\n  :end:",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ Div ( \"\" , [ \"D\" , \"drawer\" ] , [] ) [ Para [ Str \"x\" ] ] ] ] ) ] ]",
+        ),
+        (
+            "- a :: \\begin{x}\n  y\n  \\end{x}",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ RawBlock (Format \"latex\") \"\\\\begin{x}\\n y\\n \\\\end{x}\\n\" ] ] ) ] ]",
+        ),
+        (
+            "- a :: 1. b",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ OrderedList ( 1 , DefaultStyle , DefaultDelim ) [ [ Plain [ Str \"b\" ] ] ] ] ] ) ] ]",
+        ),
+        (
+            "- a :: :",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ CodeBlock ( \"\" , [] , [] ) \"\\n\" ] ] ) ] ]",
+        ),
+        (
+            "- a :: : x\n- b :: : y",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ CodeBlock ( \"\" , [] , [] ) \"x\\n\" ] ] ) , ( [ Str \"b\" ] , [ [ CodeBlock ( \"\" , [] , [] ) \"y\\n\" ] ] ) ] ]",
+        ),
+        (
+            "- a :: : x\n\n  c",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ CodeBlock ( \"\" , [] , [] ) \"x\\n\" , Plain [ Str \"c\" ] ] ] ) ] ]",
+        ),
+    ])
+}
+
+#[test]
+fn an_item_with_a_headline_as_its_text_has_no_content() -> Result<()> {
+    assert_pandoc_blocks(&[
+        ("- * b\n  c", "[ BulletList [ [] ] ]"),
+        (
+            "- a\n  - * b\n  - d",
+            "[ BulletList [ [ Plain [ Str \"a\" ] , BulletList [ [] , [ Plain [ Str \"d\" ] ] ] ] ] ]",
+        ),
+        (
+            "- a :: * b",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [] ] ) ] ]",
+        ),
+        (
+            "- a :: * b\n  c\n- d :: e",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [] ] ) , ( [ Str \"d\" ] , [ [ Plain [ Str \"e\" ] ] ] ) ] ]",
+        ),
+        (
+            "1. * b",
+            "[ OrderedList ( 1 , DefaultStyle , DefaultDelim ) [ [] ] ]",
+        ),
+        (
+            "- [ ] * b",
+            "[ BulletList [ [ Plain [ Str \"\\9744\" , Space , Str \"*\" , Space , Str \"b\" ] ] ] ]",
+        ),
+        ("- ** b", "[ BulletList [ [] ] ]"),
+    ])
+}

@@ -3,7 +3,7 @@ use weavon_ast::{Block, Inline, ListAttributes, ListNumberDelim, ListNumberStyle
 use weavon_core::Extension;
 
 use super::Parser;
-use super::blocks::{Boundaries, block_mark, silent_greater_block};
+use super::blocks::{Boundaries, block_mark, heading, silent_greater_block};
 use super::directives::Affiliated;
 
 #[derive(Clone, Copy)]
@@ -125,6 +125,8 @@ impl Parser<'_> {
                 terms.push(self.inlines(term.trim(), depth + 1)?);
                 body = text.trim_start();
             }
+            // In Pandoc, an item with a headline as its text has no content.
+            let headline = heading(body).is_some();
             let mut checkbox = None;
             if tasks
                 && !definitions
@@ -238,7 +240,11 @@ impl Parser<'_> {
             self.item_parent = Some((marker_column, threshold));
             self.in_plain_item |= !definitions;
             let mut tightness = ItemTightness::default();
-            let blocks = self.item_blocks(&child, depth + 1, &mut tightness);
+            let blocks = if headline {
+                Ok(Vec::new())
+            } else {
+                self.item_blocks(&child, depth + 1, &mut tightness, definitions)
+            };
             (self.item_offset, self.item_parent, self.in_plain_item) = outer;
             self.blank_or_end_after = outer_blank_or_end;
             if outer.1.is_none() {
@@ -367,13 +373,15 @@ impl Parser<'_> {
     }
 
     /// Reads the blocks of a list item and records whether any paragraph at
-    /// this level makes the list loose. The text on the line of the marker
-    /// always starts a paragraph.
+    /// this level makes the list loose. The text on the line of the marker of
+    /// a bullet or ordered item always starts a paragraph. The text after the
+    /// term of a definition item starts any block.
     fn item_blocks(
         &mut self,
         lines: &[&str],
         depth: usize,
         tightness: &mut ItemTightness,
+        definition: bool,
     ) -> Result<Vec<Block>> {
         self.check_depth(depth)?;
         // Unlike `blocks`, this keeps the source columns of the item's lines
@@ -381,7 +389,7 @@ impl Parser<'_> {
         let boundaries = Boundaries::new(lines);
         let mut blocks = Vec::new();
         let mut end = 0;
-        if lines.first().is_some_and(|line| !line.trim().is_empty()) {
+        if !definition && lines.first().is_some_and(|line| !line.trim().is_empty()) {
             end = self.paragraph_end(lines, &boundaries, 0);
             let text = self.inlines(&lines.get(..end).unwrap_or_default().join("\n"), depth + 1)?;
             if !text.is_empty() {
