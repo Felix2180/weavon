@@ -1062,15 +1062,15 @@ fn org_table_with_empty_header_row_omits_header_and_rule() -> weavon_core::Resul
 fn writer_emits_case_insensitive_special_div_blocks() -> Result<()> {
     use weavon_ast::{Attr, Meta};
     for (class, expected) in [
-        ("NOTE", "#+begin_NOTE\nd\n#+end_NOTE"),
-        ("Note", "#+begin_Note\nd\n#+end_Note"),
-        ("TIP", "#+begin_TIP\nd\n#+end_TIP"),
-        ("IMPORTANT", "#+begin_IMPORTANT\nd\n#+end_IMPORTANT"),
-        ("CAUTION", "#+begin_CAUTION\nd\n#+end_CAUTION"),
-        ("WARNING", "#+begin_WARNING\nd\n#+end_WARNING"),
-        ("Center", "#+begin_Center\nd\n#+end_Center"),
-        ("Quote", "#+begin_Quote\nd\n#+end_Quote"),
-        ("CUSTOM", "d"),
+        ("NOTE", "#+begin_NOTE\nd\n#+end_NOTE\n"),
+        ("Note", "#+begin_Note\nd\n#+end_Note\n"),
+        ("TIP", "#+begin_TIP\nd\n#+end_TIP\n"),
+        ("IMPORTANT", "#+begin_IMPORTANT\nd\n#+end_IMPORTANT\n"),
+        ("CAUTION", "#+begin_CAUTION\nd\n#+end_CAUTION\n"),
+        ("WARNING", "#+begin_WARNING\nd\n#+end_WARNING\n"),
+        ("Center", "#+begin_Center\nd\n#+end_Center\n"),
+        ("Quote", "#+begin_Quote\nd\n#+end_Quote\n"),
+        ("CUSTOM", "d\n"),
     ] {
         let doc = Pandoc {
             meta: Meta::default(),

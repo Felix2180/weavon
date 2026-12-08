@@ -47,7 +47,11 @@ pub fn write(doc: &Pandoc, format: &str, wrap: WrapOption, native: bool) -> Stri
     else {
         panic!("Expected text output.");
     };
-    format!("{text}\n")
+    if text.ends_with('\n') {
+        text.into_string()
+    } else {
+        format!("{text}\n")
+    }
 }
 
 /// Checks every dialect, in both Pandoc mode and native mode.
