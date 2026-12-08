@@ -609,6 +609,30 @@ class CargoDenyAndAuditTests(GateTestCase):
                 with self.subTest(check=name, profile="local"):
                     self.assertSkips(gate.evaluate(check, gate.GateContext(root=gate.ROOT, profile="local")))
 
+    def test_planted_fault_unpinned_or_other_tool_version_fails(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-pin-") as tmp:
+            root = Path(tmp)
+            WorkflowAuditTests._seed_workflows(self, root)
+            ci = root / ".github/workflows/ci.yml"
+            text = ci.read_text(encoding="utf-8")
+            for wrong in ("cargo-deny,cargo-audit", "cargo-deny@latest,cargo-audit", "cargo-deny@0.22.1,cargo-audit@0.22.0"):
+                with self.subTest(tool=wrong):
+                    ci.write_text(text.replace(f"tool: {gate.PINNED_TOOL_INPUT}", f"tool: {wrong}"), encoding="utf-8")
+                    reason = self.assertFails(gate.check_workflow_gate_audit(gate.GateContext(root=root, profile="ci")))
+                    self.assertIn("tool must be exactly", reason)
+
+    def test_installed_tool_with_another_version_does_not_pass(self) -> None:
+        for name in gate.PINNED_TOOLS:
+            with self.subTest(tool=name), mock.patch.object(shutil, "which", return_value="/bin/tool"), \
+                    mock.patch.object(gate, "run_cmd", return_value=(0, f"{name} 0.1.0\n")) as run, \
+                    mock.patch.dict(gate.os.environ, {"CI": ""}):
+                check = gate.CHECKS_BY_NAME[name]
+                reason = self.assertSkips(gate.evaluate(check, gate.GateContext(root=gate.ROOT, profile="local")))
+                self.assertIn(f"{name} 0.1.0 is installed, the gate pins {gate.PINNED_TOOLS[name]}", reason)
+                self.assertEqual(run.call_count, 1)
+                reason = self.assertFails(gate.evaluate(check, gate.GateContext(root=gate.ROOT, profile="ci")))
+                self.assertIn("did not run", reason)
+
     def test_cargo_deny_rejects_seeded_copyleft_licence(self) -> None:
         if shutil.which("cargo-deny") is None:
             self.skipTest("cargo-deny is not installed locally; runs in CI")

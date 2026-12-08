@@ -134,6 +134,12 @@ GATE_WORKFLOWS: dict[str, dict[str, bool]] = {
     ".github/workflows/docker.yml": {"--check container-image": True},
 }
 
+# The pinned versions of the Cargo tools of the gate. To update a pin, change it
+# here and in the `tool:` input of each taiki-e/install-action step; the
+# workflow-gate-audit check fails until both agree.
+PINNED_TOOLS = {"cargo-deny": "0.22.1", "cargo-audit": "0.23.0"}
+PINNED_TOOL_INPUT = ",".join(f"{name}@{version}" for name, version in PINNED_TOOLS.items())
+
 # In these profiles, in CI (the CI environment variable) and with --require-tools,
 # a check that did not run fails the gate.
 STRICT_PROFILES = {"ci", "release", "publish", "security"}
@@ -440,6 +446,7 @@ def check_workflow_gate_audit(ctx: GateContext) -> Result:
     if release_path.is_file() and "--generate-notes" in release_path.read_text(encoding="utf-8"):
         missing.append(".github/workflows/release.yml: must not fall back to unchecked --generate-notes")
     missing.extend(workflow_audit.stale_non_check_steps(ctx.root))
+    missing.extend(workflow_audit.tool_pins(ctx.root, "taiki-e/install-action@", PINNED_TOOL_INPUT))
     wf_dir = ctx.root / ".github/workflows"
     if wf_dir.is_dir():
         for wf in sorted(wf_dir.iterdir()):
@@ -522,9 +529,23 @@ def check_msrv_build(ctx: GateContext) -> Result:
     return PASSED
 
 
+def pinned_tool(ctx: GateContext, name: str) -> Result:
+    """PASS when the pinned version of the tool `name` is installed, else a skip with the install command."""
+    install = f"cargo install {name} --version {PINNED_TOOLS[name]} --locked"
+    if shutil.which(name) is None:
+        return skipped(f"{name} is not installed (run: {install})")
+    code, out = run_cmd(["cargo", name.removeprefix("cargo-"), "--version"], ctx, capture=True)
+    found = re.search(r"(\d+\.\d+\.\d+)", out)
+    if code != 0 or not found:
+        return failed(f"cannot read the version of {name}: {out.strip()[:200]!r}")
+    if found.group(1) != PINNED_TOOLS[name]:
+        return skipped(f"{name} {found.group(1)} is installed, the gate pins {PINNED_TOOLS[name]} (run: {install})")
+    return PASSED
+
+
 def check_cargo_deny(ctx: GateContext) -> Result:
-    if shutil.which("cargo-deny") is None:
-        return skipped("cargo-deny is not installed (run: cargo install cargo-deny --locked)")
+    if (tool := pinned_tool(ctx, "cargo-deny")).status is not Status.PASS:
+        return tool
     targets = [
         ("Cargo.toml", "deny.toml"),
         ("bindings/python/native/Cargo.toml", "bindings/python/native/deny.toml"),
@@ -551,8 +572,8 @@ def check_cargo_deny(ctx: GateContext) -> Result:
 
 
 def check_cargo_audit(ctx: GateContext) -> Result:
-    if shutil.which("cargo-audit") is None:
-        return skipped("cargo-audit is not installed (run: cargo install cargo-audit --locked)")
+    if (tool := pinned_tool(ctx, "cargo-audit")).status is not Status.PASS:
+        return tool
     for lockfile in (
         "Cargo.lock",
         "bindings/python/native/Cargo.lock",

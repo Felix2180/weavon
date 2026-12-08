@@ -236,6 +236,24 @@ def stale_non_check_steps(root: Path) -> list[str]:
     return [f"{key[0]} job {key[1]!r} step {key[2]!r}: NON_CHECK_STEPS names a step that does not exist" for key in NON_CHECK_STEPS if key not in present]
 
 
+def tool_pins(root: Path, action: str, expected: str) -> list[str]:
+    """Each step that uses `action` installs exactly the pinned tools `expected`."""
+    problems: list[str] = []
+    for path in sorted((root / ".github/workflows").glob("*.yml")):
+        if path.name.startswith("._"):
+            continue
+        rel = path.relative_to(root).as_posix()
+        data = load(path, rel, problems)
+        if data is None:
+            continue
+        for step in steps_of(rel, data, problems):
+            if str(step.data.get("uses", "")).startswith(action):
+                tool = (step.data.get("with") or {}).get("tool")
+                if tool != expected:
+                    problems.append(f"{step.label}: tool must be exactly {expected!r} (PINNED_TOOLS in scripts/gate.py), got {tool!r}")
+    return problems
+
+
 def audit_workflow(root: Path, rel: str, required: dict[str, bool]) -> list[str]:
     problems: list[str] = []
     data = load(root / rel, rel, problems)
