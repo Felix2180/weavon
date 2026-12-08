@@ -171,7 +171,8 @@ def is_publishable(crate_dir: Path) -> bool:
     return publish is not False and publish != []
 
 
-DEP_PACKAGE_RE = re.compile(r"`([A-Za-z0-9_-]+)`(?:\s+(\d+\.\d+\.\d+(?:[+-][0-9A-Za-z.-]+)?))?")
+# A dependency row names each package as `name` X.Y.Z. A backticked word without a version is prose.
+DEP_PACKAGE_RE = re.compile(r"`([A-Za-z0-9_-]+)`\s+(\d+\.\d+\.\d+(?:[+-][0-9A-Za-z.-]+)?)")
 
 
 def load_cargo_lock_packages(root: Path) -> dict[str, set[str]] | None:
@@ -230,7 +231,7 @@ def crates_from_root_notices(root: Path) -> tuple[dict[str, set[str]], list[str]
                         errors.append(
                             f"THIRD_PARTY_NOTICES.md:{lineno}: dependency `{pkg_name}` is not in Cargo.lock"
                         )
-                    elif pkg_ver and pkg_ver not in versions:
+                    elif pkg_ver not in versions:
                         found = ", ".join(sorted(versions))
                         errors.append(
                             f"THIRD_PARTY_NOTICES.md:{lineno}: dependency `{pkg_name}` {pkg_ver} "

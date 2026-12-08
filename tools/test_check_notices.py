@@ -363,6 +363,31 @@ class CheckNoticesTests(unittest.TestCase):
             errors,
         )
 
+    def test_backticked_word_without_version_in_dependency_row_is_prose(self) -> None:
+        root = make_fixture(self.tmp)
+        notices = root / "THIRD_PARTY_NOTICES.md"
+        notices.write_text(
+            notices.read_text(encoding="utf-8").replace(
+                "`dep-ok` 1.2.3 |", "`dep-ok` 1.2.3 (no upstream `NOTICE` file) |"
+            ),
+            encoding="utf-8",
+        )
+        _, errors = check_notices.check_notices(root, run_cargo=False)
+        self.assertEqual(errors, [])
+
+    def test_planted_dependency_row_without_version_fails(self) -> None:
+        root = make_fixture(self.tmp)
+        notices = root / "THIRD_PARTY_NOTICES.md"
+        notices.write_text(
+            notices.read_text(encoding="utf-8").replace("`dep-ok` 1.2.3", "`dep-ok`"),
+            encoding="utf-8",
+        )
+        _, errors = check_notices.check_notices(root, run_cargo=False)
+        self.assertTrue(
+            any("THIRD_PARTY_NOTICES.md:6:" in e and "does not name a Cargo package" in e for e in errors),
+            errors,
+        )
+
     def test_planted_unreferenced_licence_file_fails(self) -> None:
         root = make_fixture(self.tmp)
         (root / "third_party/licences/orphan.txt").write_text("MIT\n", encoding="utf-8")
