@@ -27,13 +27,6 @@
 # known I-LUA-31 convert-read-markdown_strict read markdown_strict {tab_stop = 2}
 # known I-LUA-31 convert-read-markdown_strict read markdown_strict {tab_stop = 8}
 # known I-LUA-31 convert-read-markdown_strict read markdown_strict {default_image_extension = 'png'}
-# known I-LUA-31 convert-write-plain write plain {prefer_ascii = true}
-# known I-LUA-31 convert-write-markdown_mmd write markdown_mmd {columns = 30}
-# known I-LUA-31 convert-write-markdown_phpextra write markdown_phpextra {columns = 30}
-# known I-LUA-31 convert-write-markdown write markdown+hard_line_breaks
-# known I-LUA-31 convert-write-markdown_strict write markdown_strict {reference_location = 'end-of-section'}
-# known I-LUA-31 convert-write-plain write plain+gutenberg
-# known I-LUA-31 convert-write-markua write markua {setext_headers = true}
 # known I-ORG-01 convert-final-newline end of org
 # known I-LUA-32 convert-arguments read spec table bad list
 # known I-LUA-32 convert-arguments read list heading

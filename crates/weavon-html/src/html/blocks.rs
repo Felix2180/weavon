@@ -985,8 +985,11 @@ impl Html<'_> {
         let [Inline::Image(b)] = inlines.as_slice() else {
             return false;
         };
-        let (_, alt, _) = &**b;
-        stringify(alt) == stringify_blocks(&caption.long)
+        let (image_attr, alt, _) = &**b;
+        let shown_alt = image_attr
+            .get("alt")
+            .map_or_else(|| stringify(alt), Text::new);
+        shown_alt == stringify_blocks(&caption.long)
     }
 }
 

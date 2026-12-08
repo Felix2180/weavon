@@ -29,7 +29,7 @@ pub use tables::render_grid_table;
 
 use std::sync::Arc;
 
-use weavon_ast::{Block, Inline, Pandoc, Target, Text};
+use weavon_ast::{Attr, Block, Inline, Pandoc, Target, Text};
 use weavon_core::{
     Context, Error, Extension, Extensions, LogMessage, ReferenceLocation, Result, WrapOption,
     Writer, WriterOptions,
@@ -98,7 +98,10 @@ pub fn write_round_trip_markdown(
     let mut w = W::new(options, Variant::Markdown, context.limits.max_nesting_depth);
     w.round_trip = true;
     w.max_table_cells = context.limits.max_table_cells;
-    let body = w.document(&doc.blocks)?.render(line_width(options)).into();
+    let body = w
+        .document(&doc.blocks)?
+        .render(line_width_for(options, Variant::Markdown))
+        .into();
     for message in std::mem::take(&mut w.messages) {
         context.report(message);
     }
@@ -142,12 +145,15 @@ pub(crate) fn write_dialect(
                 Dialect::Ssg(_) if !doc.meta.0.is_empty() => w.title_block(&meta),
                 _ => None,
             };
+            if options.table_of_contents {
+                let _ = w.toc(blocks)?;
+            }
             let body = w.document(blocks)?;
             match front_matter {
                 Some(front_matter) => front_matter + blankline() + body,
                 None => body,
             }
-            .render(line_width(options))
+            .render(line_width_for(options, variant))
             .into()
         }
     };
@@ -166,18 +172,23 @@ fn without_final_line(mut text: Text) -> Text {
 }
 
 /// The line width of the output, or `None` for lines without a limit.
-fn line_width(options: &WriterOptions) -> Option<usize> {
+/// `hard_line_breaks` disables wrapping in non-plain formats because any
+/// inserted wrap would become a hard line break.
+pub(crate) fn line_width_for(options: &WriterOptions, variant: Variant) -> Option<usize> {
+    if variant != Variant::Plain && options.extensions.contains(Extension::HardLineBreaks) {
+        return None;
+    }
     match options.wrap_text {
         WrapOption::WrapAuto => usize::try_from(options.columns).ok(),
         WrapOption::WrapNone | WrapOption::WrapPreserve => None,
     }
 }
 
-/// A link reference: the label, the target and the attributes text.
+/// A link reference: the label, the target and the prefixed attributes.
 pub(crate) struct LinkRef {
     pub label: Text,
     pub target: Target,
-    pub attrs: Text,
+    pub attr: Attr,
 }
 
 /// The target of a link reference: the URL, the title and the attributes
@@ -233,11 +244,6 @@ impl HashIndex {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn is_empty(&self) -> bool {
-        self.next.is_empty()
-    }
-
     pub(crate) fn find(&self, hash: u64, mut matches: impl FnMut(usize) -> bool) -> Option<usize> {
         let len = self.heads.len();
         if len == 0 {
@@ -279,24 +285,6 @@ impl HashIndex {
         }
     }
 
-    pub(crate) fn truncate(&mut self, len: usize) {
-        if len >= self.next.len() {
-            return;
-        }
-        if len == 0 {
-            self.clear();
-            return;
-        }
-        let mask = self.heads.len() - 1;
-        for id in (len..self.next.len()).rev() {
-            let bucket = (self.hashes[id] as usize) & mask;
-            debug_assert_eq!(self.heads[bucket], id);
-            self.heads[bucket] = self.next[id];
-        }
-        self.next.truncate(len);
-        self.hashes.truncate(len);
-    }
-
     pub(crate) fn clear(&mut self) {
         self.heads.clear();
         self.next.clear();
@@ -333,8 +321,21 @@ pub(crate) struct W<'a> {
     pub in_table: bool,
     /// `true` inside a heading.
     pub in_heading: bool,
+    /// `true` inside a CommonMark heading that contains a `LineBreak`.
+    pub heading_has_breaks: bool,
+    /// `true` inside `math_fallback` (suppresses `plain+gutenberg` `_` on `Emph`).
+    pub in_math: bool,
     /// The number of images written so far.
     pub images: usize,
+    /// The number of Markdown `[...]` links written so far.
+    pub links: usize,
+    /// `true` while rendering children of a collapsed reference link (`[...][]`),
+    /// disabling shortcut reference links inside it.
+    pub no_shortcut: bool,
+    /// `true` while flushing notes and references before a heading under
+    /// `--reference-location=section`, preventing nested headings in those
+    /// notes from triggering another section flush.
+    pub in_section_flush: bool,
     pub image_label_depth: usize,
     pub image_label_repeats: usize,
     /// `true` inside an entry of the table of contents, which drops notes
@@ -366,31 +367,19 @@ pub(crate) struct W<'a> {
     pub pending_target_index: HashIndex,
     /// The first number that can be free for a numbered reference label.
     pub next_ref_number: u64,
+    /// Exact integer text labels already claimed by earlier references (for
+    /// example `"1"`, but not `"1 "` with trailing whitespace).
+    pub used_ref_numbers: std::collections::BTreeSet<u64>,
     /// The number of enclosing list items.
     pub list_level: usize,
-    /// For the next inline list: drop the outer spaces of its first and of
-    /// its last element, because the enclosing emphasis writes them.
-    pub cut_list: (bool, bool),
-    /// For the next delimited element: drop its leading and trailing space.
-    pub cut_edges: (bool, bool),
     /// The automatic identifiers of the headings written so far.
     pub heading_ids: weavon_core::shared::IdentifierSet,
-    /// The edge-space results of lists inside the delimited elements that
-    /// are being written, by address, length and side of the list, stored in
-    /// insertion order so that each delimited element removes its own entries
-    /// via LIFO `truncate`.
-    pub edge_memo: Vec<((usize, usize, bool), bool)>,
-    /// Hash index over [`Self::edge_memo`].
-    pub edge_index: HashIndex,
     /// True while rendering the body of a CriticMarkup `{==…==}` comment
     /// highlight, so an inner partial `.mark` span stays `[…]{.mark}` instead
     /// of emitting nested `{==…==}` delimiters.
     pub in_critic_highlight: bool,
     /// `true` for [`write_round_trip_markdown`].
     pub round_trip: bool,
-    /// The number of lists that the edge-space walk visited.
-    #[cfg(test)]
-    pub edge_steps: usize,
     /// The number of note contents that the writer copied.
     #[cfg(test)]
     pub note_copies: usize,
@@ -414,8 +403,13 @@ impl<'a> W<'a> {
             messages: Vec::new(),
             in_table: false,
             in_heading: false,
+            heading_has_breaks: false,
+            in_math: false,
             in_toc: false,
             images: 0,
+            links: 0,
+            no_shortcut: false,
+            in_section_flush: false,
             image_label_depth: 0,
             image_label_repeats: 0,
             list_level: 0,
@@ -431,15 +425,10 @@ impl<'a> W<'a> {
             pending_targets: Vec::new(),
             pending_target_index: HashIndex::new(),
             next_ref_number: 1,
-            cut_list: (false, false),
-            cut_edges: (false, false),
+            used_ref_numbers: std::collections::BTreeSet::new(),
             heading_ids: weavon_core::shared::IdentifierSet::new(),
-            edge_memo: Vec::new(),
-            edge_index: HashIndex::new(),
             in_critic_highlight: false,
             round_trip: false,
-            #[cfg(test)]
-            edge_steps: 0,
             #[cfg(test)]
             note_copies: 0,
         }
@@ -469,12 +458,8 @@ impl<'a> W<'a> {
     /// Returns `true` when a reference whose label is its text can take the
     /// shortcut form `[text]`. The CommonMark variants have no extension for it.
     pub(crate) fn shortcut_references(&self) -> bool {
-        self.variant == Variant::Commonmark || self.has(Extension::ShortcutReferenceLinks)
-    }
-
-    /// Renders a document at the line width of the options, from column 0.
-    pub(crate) fn render_alone(&self, doc: Doc) -> Text {
-        doc.render(line_width(self.opts)).into()
+        !self.no_shortcut
+            && (self.variant == Variant::Commonmark || self.has(Extension::ShortcutReferenceLinks))
     }
 
     pub(crate) fn plain(&self) -> bool {
@@ -502,9 +487,89 @@ impl<'a> W<'a> {
             meta,
             &weavon_templates::Context::new(),
             max_depth,
-            &mut |blocks| writer.borrow_mut().block_list(blocks),
+            &mut |blocks| {
+                let mut w = writer.borrow_mut();
+                match w.opts.reference_location {
+                    ReferenceLocation::EndOfBlock => w.meta_blocks_end_of_block(blocks),
+                    ReferenceLocation::EndOfSection => w.meta_blocks_end_of_section(blocks),
+                    ReferenceLocation::EndOfDocument => w.block_list(blocks),
+                }
+            },
             &mut |inlines| writer.borrow_mut().inline_list(inlines, false),
         )
+    }
+
+    /// Renders `MetaBlocks` under `--reference-location=block`, flushing
+    /// waiting notes after each block in `blocks` without draining notes from
+    /// earlier metadata entries when `blocks` is empty.
+    fn meta_blocks_end_of_block(&mut self, blocks: &[Block]) -> Result<Doc> {
+        self.enter()?;
+        let mut out = empty();
+        let mut result = Ok(());
+        for (index, block) in blocks.iter().enumerate() {
+            let previous = index.checked_sub(1).and_then(|i| blocks.get(i));
+            let next = blocks.get(index + 1);
+            match self.block_with_spacing(previous, block, next) {
+                Ok(rendered) => out += rendered,
+                Err(error) => {
+                    result = Err(error);
+                    break;
+                }
+            }
+            match self.pending_notes_and_refs() {
+                Ok(pending) if !pending.is_empty() => {
+                    out = out.above_blank(pending) + blankline();
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    result = Err(error);
+                    break;
+                }
+            }
+        }
+        self.leave();
+        result.map(|()| out)
+    }
+
+    /// Renders `MetaBlocks` under `--reference-location=section`, flushing
+    /// waiting notes and references before any top-level heading in `blocks`.
+    fn meta_blocks_end_of_section(&mut self, blocks: &[Block]) -> Result<Doc> {
+        self.enter()?;
+        let mut out = empty();
+        let mut result = Ok(());
+        for (index, block) in blocks.iter().enumerate() {
+            if !self.in_section_flush && matches!(block, Block::Header(..)) {
+                let saved = std::mem::replace(&mut self.in_section_flush, true);
+                let flushed = self.pending_notes_and_refs();
+                self.in_section_flush = saved;
+                match flushed {
+                    Ok(pending) if !pending.is_empty() => {
+                        let pending = if out.is_empty() {
+                            blankline() + pending
+                        } else {
+                            pending
+                        };
+                        out = out.above_blank(pending) + blankline();
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        result = Err(error);
+                        break;
+                    }
+                }
+            }
+            let previous = index.checked_sub(1).and_then(|i| blocks.get(i));
+            let next = blocks.get(index + 1);
+            match self.block_with_spacing(previous, block, next) {
+                Ok(rendered) => out += rendered,
+                Err(error) => {
+                    result = Err(error);
+                    break;
+                }
+            }
+        }
+        self.leave();
+        result.map(|()| out)
     }
 
     fn document(&mut self, blocks: &[Block]) -> Result<Doc> {
@@ -513,27 +578,38 @@ impl<'a> W<'a> {
         if location == ReferenceLocation::EndOfDocument {
             out = self.block_list(blocks)?;
         } else {
-            let mut parts = Vec::new();
-            for block in blocks {
-                if location == ReferenceLocation::EndOfSection && matches!(block, Block::Header(..))
+            self.enter()?;
+            for (index, block) in blocks.iter().enumerate() {
+                if location == ReferenceLocation::EndOfSection
+                    && !self.in_section_flush
+                    && matches!(block, Block::Header(..))
                 {
-                    let pending = self.pending_notes_and_refs()?;
-                    // With a table of contents, Pandoc starts the body with
-                    // a blank line before the notes of the first section.
-                    let lead = parts.is_empty()
-                        && self.opts.table_of_contents
-                        && self.opts.template.is_some()
-                        && !pending.is_empty();
-                    parts.push(if lead { blankline() + pending } else { pending });
+                    let saved = std::mem::replace(&mut self.in_section_flush, true);
+                    let pending = self.pending_notes_and_refs();
+                    self.in_section_flush = saved;
+                    let pending = pending?;
+                    if !pending.is_empty() {
+                        // With a table of contents, Pandoc starts the body with
+                        // a blank line before the notes of the first section.
+                        let lead = out.is_empty()
+                            && self.opts.table_of_contents
+                            && self.opts.template.is_some();
+                        let flushed = if lead { blankline() + pending } else { pending };
+                        out = out.above_blank(flushed) + blankline();
+                    }
                 }
-                parts.push(self.block_list(std::slice::from_ref(block))?);
+                let previous = index.checked_sub(1).and_then(|i| blocks.get(i));
+                let next = blocks.get(index + 1);
+                let rendered = self.block_with_spacing(previous, block, next)?;
+                out += rendered;
                 if location == ReferenceLocation::EndOfBlock {
-                    parts.push(self.pending_notes_and_refs()?);
+                    let pending = self.pending_notes_and_refs()?;
+                    if !pending.is_empty() {
+                        out = out.above_blank(pending) + blankline();
+                    }
                 }
             }
-            for part in parts {
-                out = out.above_blank(part);
-            }
+            self.leave();
         }
         let rest = self.pending_notes_and_refs()?;
         Ok(out.above_blank(rest))
@@ -541,9 +617,15 @@ impl<'a> W<'a> {
 
     /// Renders the notes and references that wait for output.
     fn pending_notes_and_refs(&mut self) -> Result<Doc> {
+        self.pending_notes_and_refs_with_outer(&[])
+    }
+
+    /// Renders waiting notes (resolving inner notes against `outer`) and
+    /// waiting link references.
+    fn pending_notes_and_refs_with_outer(&mut self, outer: &[(usize, &[Block])]) -> Result<Doc> {
         let mut notes_doc = empty();
         let first: Vec<PendingNote> = std::mem::take(&mut self.notes);
-        self.note_generation(&[], first, &mut notes_doc)?;
+        self.note_generation(outer, first, &mut notes_doc)?;
         let refs = std::mem::take(&mut self.refs);
         self.pending_targets.clear();
         self.pending_target_index.clear();
@@ -610,7 +692,7 @@ impl<'a> W<'a> {
         let saved_keys = std::mem::replace(&mut self.note_keys, next_keys);
         let mut result = Ok(());
         for (blocks, state) in &items {
-            match self.note_item(blocks, state) {
+            match self.note_item(&inner, blocks, state) {
                 Ok(item) => *out = std::mem::take(out).above_blank(item),
                 Err(error) => {
                     result = Err(error);
@@ -625,73 +707,120 @@ impl<'a> W<'a> {
     }
 
     /// Renders one note at the nesting depth and in the state of its position.
-    fn note_item(&mut self, blocks: &[Block], note: &NoteState) -> Result<Doc> {
+    fn note_item(
+        &mut self,
+        inner: &[(usize, &[Block])],
+        blocks: &[Block],
+        note: &NoteState,
+    ) -> Result<Doc> {
         let depth = std::mem::replace(&mut self.depth, note.depth);
         let upper = std::mem::replace(&mut self.upper, note.upper);
         let breaks = std::mem::replace(&mut self.breaks_as_spaces, note.breaks_as_spaces);
-        let rendered = self.block_list(blocks);
+        let rendered = if self.opts.reference_location == ReferenceLocation::EndOfSection
+            && !self.in_section_flush
+        {
+            self.note_blocks_end_of_section(inner, blocks)
+        } else {
+            self.block_list(blocks)
+        };
         self.depth = depth;
         self.upper = upper;
         self.breaks_as_spaces = breaks;
         let rendered = rendered?;
-        let number = note.number;
+        Ok(self.wrap_note_item(blocks, note.number, rendered))
+    }
+
+    #[inline(never)]
+    fn note_blocks_end_of_section(
+        &mut self,
+        inner: &[(usize, &[Block])],
+        blocks: &[Block],
+    ) -> Result<Doc> {
+        self.enter()?;
+        let mut out = empty();
+        let mut res = Ok(());
+        for (index, block) in blocks.iter().enumerate() {
+            if !self.in_section_flush && matches!(block, Block::Header(..)) {
+                let saved = std::mem::replace(&mut self.in_section_flush, true);
+                let flushed = self.pending_notes_and_refs_with_outer(inner);
+                self.in_section_flush = saved;
+                match flushed {
+                    Ok(pending) if !pending.is_empty() => {
+                        let flushed = if out.is_empty() {
+                            blankline() + pending
+                        } else {
+                            pending
+                        };
+                        out = out.above_blank(flushed) + blankline();
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        res = Err(e);
+                        break;
+                    }
+                }
+            }
+            let previous = index.checked_sub(1).and_then(|i| blocks.get(i));
+            let next = blocks.get(index + 1);
+            match self.block_with_spacing(previous, block, next) {
+                Ok(doc) => out += doc,
+                Err(e) => {
+                    res = Err(e);
+                    break;
+                }
+            }
+        }
+        self.leave();
+        res.map(|()| out)
+    }
+
+    #[inline(never)]
+    fn wrap_note_item(&self, blocks: &[Block], number: usize, rendered: Doc) -> Doc {
         let starts_inline = matches!(blocks.first(), Some(Block::Para(_) | Block::Plain(_)));
-        Ok(
-            if (self.has(Extension::Footnotes) || self.variant == Variant::Markua) && !self.plain()
-            {
-                let marker = format!("[^{}{number}]:", self.opts.identifier_prefix);
-                if rendered.is_empty() {
-                    literal(marker) + cr()
-                } else if starts_inline {
-                    hang(4, literal(marker) + literal(" "), rendered)
-                } else {
-                    let gap = if self.variant == Variant::Markua {
-                        blankline()
-                    } else {
-                        cr()
-                    };
-                    literal(marker) + gap + nest(4, rendered)
-                }
+        if self.has(Extension::Footnotes) || self.variant == Variant::Markua {
+            let marker = format!("[^{}{number}]:", self.opts.identifier_prefix);
+            let tab = crate::run_length(self.opts.tab_stop);
+            if rendered.is_empty() {
+                literal(marker) + cr()
+            } else if starts_inline {
+                let pad = tab.saturating_sub(marker.chars().count()).max(1);
+                hang(tab, literal(marker) + literal(" ".repeat(pad)), rendered)
             } else {
-                let marker = literal(format!("[{}{number}]", self.opts.identifier_prefix));
-                if starts_inline && self.plain() {
-                    marker + literal(" ") + rendered
-                } else if starts_inline {
-                    marker.spaced(rendered)
-                } else {
-                    marker + cr() + rendered
-                }
-            },
-        )
+                literal(marker) + cr() + nest(tab, rendered)
+            }
+        } else {
+            let marker = format!("[{}{number}]", self.opts.identifier_prefix);
+            let tab = crate::run_length(self.opts.tab_stop);
+            let pad = tab.saturating_sub(marker.chars().count() + 2).max(1);
+            if starts_inline {
+                literal(marker) + literal(" ".repeat(pad)) + rendered
+            } else {
+                literal(marker) + cr() + rendered
+            }
+        }
     }
 
     fn reference_line(&self, reference: &LinkRef) -> Doc {
         let label = format!("[{}]:", reference.label);
-        // The destination goes to the next line only when the label fills
-        // the line (the references have an indent of 2).
-        let full = line_width(self.opts)
-            .is_some_and(|width| 2 + weavon_layout::real_length(&label) >= width);
-        let url = literal(url_text(&reference.target.url));
-        let mut line = if full {
-            literal(label) + cr() + nest(2, url)
-        } else {
-            literal(label) + literal(" ") + url
-        };
-        // The title can go to the next line.
-        let mut rest = empty();
+        // The destination goes to the next line only when the last line of the
+        // label fills the line (the references have an indent of 2).
+        let last_line = label.rsplit('\n').next().unwrap_or("");
+        let full = line_width_for(self.opts, self.variant)
+            .is_some_and(|width| 2 + weavon_layout::real_length(last_line) >= width);
+        let url_str = url_text(&reference.target.url);
+        let mut body = literal(url_str.clone());
         if !reference.target.title.is_empty() {
-            rest += nest(
-                2,
-                space() + literal(format!("\"{}\"", reference.target.title)),
-            );
+            body += space() + literal(format!("\"{}\"", reference.target.title));
         }
-        if !reference.attrs.is_empty() {
-            rest += literal(format!(" {}", reference.attrs));
-        }
-        if full {
-            line += nest(2, rest);
+        let mut line = if full {
+            literal(label) + cr() + nest(2, body)
+        } else if url_str.is_empty() && reference.target.title.is_empty() {
+            literal(label)
         } else {
-            line += rest;
+            literal(label) + literal(" ") + nest(2, body)
+        };
+        if !reference.attr.is_empty() {
+            line += space() + crate::inlines::attr_doc(&reference.attr);
         }
         line
     }
@@ -901,7 +1030,7 @@ pub(crate) fn table_size_error() -> Error {
 
 /// Writes a URL for a link destination.
 pub(crate) fn url_text(url: &str) -> Text {
-    if url.contains(' ') {
+    if url.contains(crate::inlines::is_haskell_space) {
         format!("<{url}>").into()
     } else {
         Text::new(url)

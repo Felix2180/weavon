@@ -81,6 +81,11 @@ pub fn escape_attribute(text: &str, ascii: bool) -> String {
     escape(text, ascii, true)
 }
 
+/// Returns `true` when HTML5 writes `name` without a `data-` prefix.
+pub fn is_html5_attribute_name(name: &str) -> bool {
+    crate::attributes::is_html5_attribute_name(name)
+}
+
 /// Escapes an attribute value as [`escape_attribute`] does without `ascii`.
 /// Text without a character to escape needs no copy.
 pub(crate) fn escape_attribute_borrowed(text: &str) -> Cow<'_, str> {

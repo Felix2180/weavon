@@ -39,11 +39,13 @@ fn is_critic_mark(a: Option<char>, b: Option<char>, opener: bool) -> bool {
     }
 }
 
-fn unsmart(c: char) -> Option<&'static str> {
+fn unsmart(c: char, old_dashes: bool) -> Option<&'static str> {
     Some(match c {
         '‘' | '’' => "'",
         '“' | '”' => "\"",
+        '—' if old_dashes => "--",
         '—' => "---",
+        '–' if old_dashes => "-",
         '–' => "--",
         '…' => "...",
         _ => return None,
@@ -73,11 +75,12 @@ impl W<'_> {
     /// Escapes the text of a `Str` element.
     pub(crate) fn escape_text(&self, text: &str) -> Text {
         let smart = self.has(Extension::Smart);
+        let old_dashes = self.has(Extension::OldDashes);
         if self.plain() {
             let text = if smart {
                 let mut out = Text::with_capacity(text.len());
                 for c in text.chars() {
-                    match unsmart(c) {
+                    match unsmart(c, old_dashes) {
                         Some(punctuation) => out.push_str(punctuation),
                         None => out.push(c),
                     }
@@ -89,7 +92,7 @@ impl W<'_> {
             return ascii_text(text, self.opts.prefer_ascii);
         }
         if self.variant == Variant::Markua {
-            return Text::from(text.replace("//", "~/~/"));
+            return Text::from(text.replace("--", "~-~-").replace("//", "~/~/"));
         }
         let commonmark = self.variant == Variant::Commonmark;
         let escapable = commonmark || self.has(Extension::AllSymbolsEscapable);
@@ -184,7 +187,7 @@ impl W<'_> {
                 }
                 '@' if i == 0
                     && self.has(Extension::Citations)
-                    && next.is_some_and(|n| n.is_alphanumeric() || n == '_') =>
+                    && next.is_some_and(|n| n.is_alphanumeric() || n == '_' || n == '{') =>
                 {
                     out.push_str("\\@");
                 }
@@ -220,7 +223,7 @@ impl W<'_> {
                     single_open = false;
                     out.push(c);
                 }
-                _ => match smart.then(|| unsmart(c)).flatten() {
+                _ => match smart.then(|| unsmart(c, old_dashes)).flatten() {
                     Some(punctuation) => out.push_str(punctuation),
                     None => out.push(c),
                 },
@@ -235,7 +238,16 @@ impl W<'_> {
     /// `text` is the escaped text of the first `Str` of a line. `alone` is
     /// `true` when a space or the end of the line follows it.
     pub(crate) fn escape_line_start(&self, raw: &str, escaped: Text, alone: bool) -> Text {
-        if matches!(self.variant, Variant::Plain | Variant::Markua) {
+        if self.plain() {
+            return escaped;
+        }
+        if self.variant == Variant::Markua {
+            if !self.in_heading
+                && alone
+                && (ordered_marker(raw).is_some() || is_example_marker(raw))
+            {
+                return Text::default();
+            }
             return escaped;
         }
         if raw.starts_with(":::") && self.has(Extension::FencedDivs) {
@@ -247,21 +259,20 @@ impl W<'_> {
         if raw == "-" || raw == "+" {
             return format!("\\{raw}").into();
         }
-        if alone && raw == "%" && self.has(Extension::PandocTitleBlock) {
+        if raw == "%"
+            && self.has(Extension::PandocTitleBlock)
+            && self.has(Extension::AllSymbolsEscapable)
+        {
             return format!("\\{escaped}").into();
         }
-        if alone
-            && let Some(label) = raw.strip_prefix("(@").and_then(|r| r.strip_suffix(')'))
-            && label
-                .chars()
-                .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
-        {
-            return format!("\\(@{}\\)", self.escape_text(label)).into();
+        if alone && let Some(escaped_ex) = escape_example_marker(raw) {
+            return escaped_ex;
         }
-        if raw
-            .as_bytes()
-            .get(..9)
-            .is_some_and(|n| n.iter().all(u8::is_ascii_digit))
+        if alone
+            && raw
+                .as_bytes()
+                .get(..9)
+                .is_some_and(|n| n.iter().all(u8::is_ascii_digit))
             && raw
                 .as_bytes()
                 .get(9)
@@ -320,11 +331,62 @@ pub(crate) fn ordered_marker(text: &str) -> Option<Text> {
     })
 }
 
+/// Returns `true` when `label` is a valid Pandoc example list label:
+/// zero or more `alphanumeric` characters with optional single `-`/`_`
+/// before an alphanumeric character (no trailing `-`/`_` or doubled `-`/`_`).
+fn is_example_label(label: &str) -> bool {
+    let mut prev_sep = false;
+    for c in label.chars() {
+        if c.is_alphanumeric() {
+            prev_sep = false;
+        } else if (c == '_' || c == '-') && !prev_sep {
+            prev_sep = true;
+        } else {
+            return false;
+        }
+    }
+    !prev_sep
+}
+
+/// Escapes an example list marker (`@.`, `@)`, or `(@label)`) at line start.
+fn escape_example_marker(raw: &str) -> Option<Text> {
+    if raw == "@." {
+        return Some(Text::from("@\\."));
+    }
+    if raw == "@)" {
+        return Some(Text::from("@\\)"));
+    }
+    let label = raw.strip_prefix("(@")?.strip_suffix(')')?;
+    is_example_label(label).then(|| format!("\\(@{label}\\)").into())
+}
+
+/// Returns `true` when `text` is an example list marker `(@label)`, `@.`, or `@)`.
+fn is_example_marker(text: &str) -> bool {
+    matches!(text, "@." | "@)")
+        || text
+            .strip_prefix("(@")
+            .and_then(|r| r.strip_suffix(')'))
+            .is_some_and(is_example_label)
+}
+
 /// Returns `true` when this escaped text starts a list item or a block
 /// quote that can interrupt a paragraph.
 pub(crate) fn is_interrupting_marker(text: &str, in_list: bool) -> bool {
-    matches!(text, "-" | "+" | "*" | ">" | "1." | "1)")
-        || in_list && marker_parts(text, true).is_some()
+    if text.starts_with('>') || matches!(text, "-" | "+" | "*" | "1." | "1)") {
+        return true;
+    }
+    if !in_list {
+        return false;
+    }
+    if is_example_marker(text) || marker_parts(text, true).is_some() {
+        return true;
+    }
+    // Any all-digit ordered marker (even > 9 digits) can interrupt inside a list.
+    let body = text
+        .strip_prefix('(')
+        .and_then(|s| s.strip_suffix(')'))
+        .or_else(|| text.strip_suffix(['.', ')']));
+    body.is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
 }
 
 #[cfg(test)]
