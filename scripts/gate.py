@@ -1224,6 +1224,8 @@ def check_rust_clippy_changed(ctx: GateContext) -> Result:
 
 
 def _host_triple() -> str | None:
+    if shutil.which("rustc") is None:
+        return None
     proc = subprocess.run(["rustc", "-vV"], capture_output=True, text=True)
     if proc.returncode != 0:
         return None
