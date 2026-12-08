@@ -14,7 +14,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_notices  # noqa: E402
 
 
-def make_fixture(base: Path) -> Path:
+def make_fixture(
+    base: Path,
+    linked_licences: str = "MIT, Apache-2.0",
+) -> Path:
     (base / "Cargo.lock").write_text(
         'version = 4\n\n[[package]]\nname = "dep-ok"\nversion = "1.2.3"\n',
         encoding="utf-8",
@@ -33,7 +36,8 @@ def make_fixture(base: Path) -> Path:
         "| Material | Source | Licence | Where | Licence text |\n"
         "| --- | --- | --- | --- | --- |\n"
         "| Ported parser | `example` 1.0 | BSD-3-Clause | `crates/weavon-demo/src/lib.rs` | [`example`](third_party/licences/example.txt) |\n"
-        "| Helper (dependency) | `dep-ok` 1.2.3 | MIT | `crates/weavon-demo` | [`dep-ok`](third_party/licences/dep-ok.txt) |\n",
+        "| Helper (dependency) | `dep-ok` 1.2.3 | MIT | `crates/weavon-demo` | [`dep-ok`](third_party/licences/dep-ok.txt) |\n"
+        f"| Other Rust dependencies linked by the program | [`Cargo.lock`](Cargo.lock) | {linked_licences} | The `weavon` program | `THIRD_PARTY_LICENSES.html` |\n",
         encoding="utf-8",
     )
     crate = base / "crates/weavon-demo"
@@ -58,6 +62,134 @@ def make_fixture(base: Path) -> Path:
     return base
 
 
+def make_metadata(
+    *,
+    enable_optional_extra: bool = False,
+    omit_linebreak_license: bool = False,
+) -> dict:
+    cli_id = "path+file:///repo/crates/weavon-cli#0.3.0"
+    font_id = "path+file:///repo/crates/weavon-font#0.3.0"
+    mit_id = "registry+https://example/mit-dep#1.0.0"
+    apache_id = "registry+https://example/unicode-linebreak#0.1.5"
+    build_id = "registry+https://example/build-only#0.1.0"
+    dev_id = "registry+https://example/dev-only#0.1.0"
+    cfg_any_id = "registry+https://example/never-linked#0.1.0"
+    opt_id = "registry+https://example/opt-extra#0.2.0"
+
+    cli_features = ["default", "extra"] if enable_optional_extra else ["default"]
+    return {
+        "workspace_members": [cli_id, font_id],
+        "packages": [
+            {
+                "id": cli_id,
+                "name": "weavon-cli",
+                "version": "0.3.0",
+                "license": "MIT OR Apache-2.0",
+                "features": {
+                    "default": ["opt-extra?/std"],
+                    "extra": ["dep:opt-extra"],
+                },
+                "dependencies": [
+                    {"name": "weavon-font", "kind": None, "optional": False, "target": None},
+                    {"name": "mit-dep", "kind": None, "optional": False, "target": None},
+                    {"name": "build-only", "kind": "build", "optional": False, "target": None},
+                    {"name": "dev-only", "kind": "dev", "optional": False, "target": None},
+                    {"name": "never-linked", "kind": None, "optional": False, "target": "cfg(any())"},
+                    {"name": "opt-extra", "kind": None, "optional": True, "target": None},
+                ],
+            },
+            {
+                "id": font_id,
+                "name": "weavon-font",
+                "version": "0.3.0",
+                "license": "MIT OR Apache-2.0",
+                "features": {},
+                "dependencies": [
+                    {"name": "unicode-linebreak", "kind": None, "optional": False, "target": None},
+                ],
+            },
+            {
+                "id": mit_id,
+                "name": "mit-dep",
+                "version": "1.0.0",
+                "license": "MIT",
+                "features": {},
+                "dependencies": [],
+            },
+            {
+                "id": apache_id,
+                "name": "unicode-linebreak",
+                "version": "0.1.5",
+                "license": None if omit_linebreak_license else "Apache-2.0",
+                "features": {},
+                "dependencies": [],
+            },
+            {
+                "id": build_id,
+                "name": "build-only",
+                "version": "0.1.0",
+                "license": "MPL-2.0",
+                "features": {},
+                "dependencies": [],
+            },
+            {
+                "id": dev_id,
+                "name": "dev-only",
+                "version": "0.1.0",
+                "license": "GPL-3.0-only",
+                "features": {},
+                "dependencies": [],
+            },
+            {
+                "id": cfg_any_id,
+                "name": "never-linked",
+                "version": "0.1.0",
+                "license": "BSD-3-Clause",
+                "features": {},
+                "dependencies": [],
+            },
+            {
+                "id": opt_id,
+                "name": "opt-extra",
+                "version": "0.2.0",
+                "license": "ISC",
+                "features": {"std": []},
+                "dependencies": [],
+            },
+        ],
+        "resolve": {
+            "root": cli_id,
+            "nodes": [
+                {
+                    "id": cli_id,
+                    "features": cli_features,
+                    "deps": [
+                        {"name": "weavon_font", "pkg": font_id, "dep_kinds": [{"kind": None, "target": None}]},
+                        {"name": "mit_dep", "pkg": mit_id, "dep_kinds": [{"kind": None, "target": None}]},
+                        {"name": "build_only", "pkg": build_id, "dep_kinds": [{"kind": "build", "target": None}]},
+                        {"name": "dev_only", "pkg": dev_id, "dep_kinds": [{"kind": "dev", "target": None}]},
+                        {"name": "never_linked", "pkg": cfg_any_id, "dep_kinds": [{"kind": None, "target": "cfg(any())"}]},
+                        {"name": "opt_extra", "pkg": opt_id, "dep_kinds": [{"kind": None, "target": None}]},
+                    ],
+                },
+                {
+                    "id": font_id,
+                    "features": [],
+                    "deps": [
+                        {"name": "unicode_linebreak", "pkg": apache_id, "dep_kinds": [{"kind": None, "target": None}]},
+                    ],
+                },
+                {"id": mit_id, "features": [], "deps": []},
+                {"id": apache_id, "features": [], "deps": []},
+                {"id": build_id, "features": [], "deps": []},
+                {"id": dev_id, "features": [], "deps": []},
+                {"id": cfg_any_id, "features": [], "deps": []},
+                {"id": opt_id, "features": [], "deps": []},
+            ],
+        },
+    }
+
+
 class CheckNoticesTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="weavon-notices-"))
@@ -65,7 +197,10 @@ class CheckNoticesTests(unittest.TestCase):
 
     def test_valid_fixture_passes(self) -> None:
         root = make_fixture(self.tmp)
-        with mock.patch.object(check_notices, "cargo_package_list", return_value=["Cargo.toml", "NOTICE.md", "src/lib.rs"]):
+        with (
+            mock.patch.object(check_notices, "cargo_package_list", return_value=["Cargo.toml", "NOTICE.md", "src/lib.rs"]),
+            mock.patch.object(check_notices, "cargo_metadata_json", return_value=make_metadata()),
+        ):
             checked, errors = check_notices.check_notices(root, run_cargo=True)
         self.assertEqual(checked, ["weavon-demo"])
         self.assertEqual(errors, [])
@@ -105,7 +240,10 @@ class CheckNoticesTests(unittest.TestCase):
 
     def test_planted_excluded_notice_in_package_list_fails(self) -> None:
         root = make_fixture(self.tmp)
-        with mock.patch.object(check_notices, "cargo_package_list", return_value=["Cargo.toml", "src/lib.rs"]):
+        with (
+            mock.patch.object(check_notices, "cargo_package_list", return_value=["Cargo.toml", "src/lib.rs"]),
+            mock.patch.object(check_notices, "cargo_metadata_json", return_value=make_metadata()),
+        ):
             _, errors = check_notices.check_notices(root, run_cargo=True)
         self.assertTrue(any("does not include NOTICE.md" in e for e in errors), errors)
 
@@ -208,7 +346,7 @@ class CheckNoticesTests(unittest.TestCase):
         )
         _, errors = check_notices.check_notices(root, run_cargo=False)
         self.assertTrue(
-            any("THIRD_PARTY_NOTICES.md:7:" in e and "quick-xml" in e for e in errors),
+            any("THIRD_PARTY_NOTICES.md:8:" in e and "quick-xml" in e for e in errors),
             errors,
         )
 
@@ -253,6 +391,48 @@ class CheckNoticesTests(unittest.TestCase):
         _, errors = check_notices.check_notices(root, run_cargo=False)
         self.assertTrue(
             any("crates/weavon-extra/src/lib.rs:1:" in e and "weavon-extra" in e for e in errors),
+            errors,
+        )
+
+    def test_linked_dep_licences_ignore_build_dev_cfg_any_and_disabled_optional(self) -> None:
+        root = make_fixture(self.tmp, linked_licences="MIT, Apache-2.0")
+        errors = check_notices.check_linked_dep_licences(root, meta=make_metadata())
+        self.assertEqual(errors, [])
+
+    def test_planted_unlisted_linked_dep_licence_fails(self) -> None:
+        root = make_fixture(self.tmp, linked_licences="MIT, MIT OR Apache-2.0")
+        errors = check_notices.check_linked_dep_licences(root, meta=make_metadata())
+        self.assertTrue(
+            any("Apache-2.0" in e and "unicode-linebreak 0.1.5" in e for e in errors),
+            errors,
+        )
+
+    def test_planted_enabled_optional_dep_licence_must_be_listed(self) -> None:
+        root = make_fixture(self.tmp, linked_licences="MIT, Apache-2.0")
+        errors = check_notices.check_linked_dep_licences(
+            root, meta=make_metadata(enable_optional_extra=True)
+        )
+        self.assertTrue(any("ISC" in e and "opt-extra 0.2.0" in e for e in errors), errors)
+
+    def test_planted_missing_linked_deps_row_fails(self) -> None:
+        root = make_fixture(self.tmp)
+        notices = root / "THIRD_PARTY_NOTICES.md"
+        lines = [
+            line
+            for line in notices.read_text(encoding="utf-8").splitlines()
+            if "Other Rust dependencies linked by the program" not in line
+        ]
+        notices.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        errors = check_notices.check_linked_dep_licences(root, meta=make_metadata())
+        self.assertTrue(any("missing row" in e for e in errors), errors)
+
+    def test_planted_dep_without_spdx_license_fails(self) -> None:
+        root = make_fixture(self.tmp, linked_licences="MIT, Apache-2.0")
+        errors = check_notices.check_linked_dep_licences(
+            root, meta=make_metadata(omit_linebreak_license=True)
+        )
+        self.assertTrue(
+            any("unicode-linebreak 0.1.5" in e and "no SPDX license" in e for e in errors),
             errors,
         )
 
