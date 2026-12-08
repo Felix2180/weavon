@@ -209,6 +209,15 @@ class WorkflowAuditTests(GateTestCase):
                 reason = self._audit_with(rel, lambda t: t.replace("Fetch the annotated release tag", "Fetch the tag"))
                 self.assertIn("must run the step 'Fetch the annotated release tag' before the gate step", reason)
 
+    def test_planted_fault_macos_job_that_does_not_wait_for_check_fails(self) -> None:
+        reason = self._audit_with(".github/workflows/ci.yml", lambda t: t.replace("    needs: [check]\n", "", 1))
+        self.assertIn("a macOS job must have `needs: [check]`", reason)
+        reason = self._audit_with(
+            ".github/workflows/ci.yml",
+            lambda t: t.replace("    needs: [check]\n", "    needs: [check]\n    if: github.event_name == 'push'\n", 1),
+        )
+        self.assertIn("a macOS job must not have `if:`", reason)
+
     def test_planted_fault_unreadable_yaml_fails(self) -> None:
         reason = self._audit_with(".github/workflows/pages.yml", lambda t: t.replace("jobs:\n", "jobs: &anchor\n", 1))
         self.assertIn("cannot read the workflow", reason)

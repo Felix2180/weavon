@@ -48,7 +48,12 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
         run: python3 -B scripts/gate.py --profile ci
 
+  # The macOS queue is slow and shared. The platform jobs start only after
+  # `check` passes on the same commit, so a superseded pull request run is
+  # cancelled before it takes a macOS runner. Each commit of main still gets a
+  # macOS result, because each push to main has its own concurrency group.
   platform:
+    needs: [check]
     strategy:
       fail-fast: false
       matrix:

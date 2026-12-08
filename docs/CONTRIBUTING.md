@@ -48,6 +48,8 @@ For workspace-wide verification, run `scripts/gate.sh` from the repository root.
 
 A test does not assert on a wall-clock time, because a loaded machine makes it fail on correct code. Assert on a deterministic measure, for example a step count, and put a real time limit inside `if std::env::var_os("WEAVON_TIMING").is_some() { ... }`. The `wallclock-tests` check finds a time limit outside that block. `scripts/gate.sh --profile timing` sets `WEAVON_TIMING` and runs the tests one at a time; run it on a quiet machine.
 
+The macOS runners are the slowest part of CI. The macOS job of `ci.yml` starts only after the `check` job passes on the same commit, and a new push to a pull request cancels the older run of that pull request. Each commit of `main` gets its own run, so each merged commit has a macOS result.
+
 ## Engineering standards
 
 - **No `unsafe` code.** The workspace enforces `#![forbid(unsafe_code)]` across 58 of 61 crates. The only audited exceptions override the lint to `deny` at foreign-function and ABI boundaries in `weavon-lua` (ADRs 11 and 19), `crates/weavon-c/src/lib.rs` (ADR 29), and `crates/weavon-wasm/src/abi.rs` (ADR 29). Every exception carries a `SAFETY` comment.

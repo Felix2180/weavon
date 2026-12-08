@@ -254,6 +254,35 @@ def tool_pins(root: Path, action: str, expected: str) -> list[str]:
     return problems
 
 
+# The job that each macOS job of a workflow must wait for. The macOS queue is
+# the slowest resource of CI, so a macOS job starts only after the fast Linux
+# job passes on the same commit (docs/CONTRIBUTING.md).
+MACOS_NEEDS = {".github/workflows/ci.yml": "check"}
+
+
+def runs_on_macos(job: dict) -> bool:
+    labels = [str(job.get("runs-on", ""))]
+    matrix = (job.get("strategy") or {}).get("matrix") or {}
+    for value in matrix.values() if isinstance(matrix, dict) else ():
+        labels += [str(item) for item in value] if isinstance(value, list) else [str(value)]
+    return any("macos" in label for label in labels)
+
+
+def audit_macos_needs(rel: str, data: dict, problems: list[str]) -> None:
+    gate_job = MACOS_NEEDS.get(rel)
+    if gate_job is None:
+        return
+    for job_id, job in data["jobs"].items():
+        if job_id == gate_job or not isinstance(job, dict) or not runs_on_macos(job):
+            continue
+        needs = job.get("needs")
+        needs = [needs] if isinstance(needs, str) else needs or []
+        if gate_job not in needs:
+            problems.append(f"{rel} job {job_id!r}: a macOS job must have `needs: [{gate_job}]`")
+        if "if" in job:
+            problems.append(f"{rel} job {job_id!r}: a macOS job must not have `if:`, so each commit gets a macOS result")
+
+
 def audit_workflow(root: Path, rel: str, required: dict[str, bool]) -> list[str]:
     problems: list[str] = []
     data = load(root / rel, rel, problems)
@@ -261,6 +290,7 @@ def audit_workflow(root: Path, rel: str, required: dict[str, bool]) -> list[str]
         return problems
     steps = steps_of(rel, data, problems)
     audit_concurrency(rel, data, problems)
+    audit_macos_needs(rel, data, problems)
     audit_gate_steps(rel, data, steps, required, problems)
     audit_run_steps(rel, steps, problems)
     return problems
