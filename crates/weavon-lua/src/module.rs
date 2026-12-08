@@ -19,7 +19,7 @@ use crate::tree::{
     SAttributeList, SBlock, SInline, SPandoc, SPandocData, SVersion, blocks_to_ast, inlines_to_ast,
 };
 use crate::utils;
-use crate::walk::{CALL_TRACED, Filter, Subject, apply_fully, check_node, walk_blocks_and_inlines};
+use crate::walk::{Filter, Subject, apply_fully, check_node, walk_blocks_and_inlines};
 use crate::{formats, json, path, text};
 
 /// The chunk name of the prelude. A traceback leaves out the frames of
@@ -152,7 +152,6 @@ pub(crate) fn install(lua: &Lua, max_depth: usize) -> mlua::Result<()> {
         push::raw_set_value(&loaded, "pandoc.cli", Value::Table(cli))?;
     }
     lua.set_named_registry_value(METAMETHODS, push::get_table(&native, "metamethods")?)?;
-    lua.set_named_registry_value(CALL_TRACED, push::get_function(&native, "call_traced")?)?;
     lua.set_named_registry_value(
         crate::script::WRITE_CLASSIC,
         push::get_function(&native, "write_classic_pcall")?,

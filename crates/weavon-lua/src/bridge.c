@@ -103,13 +103,13 @@ int weavon_c_slot_wrap(lua_State *L) {
   return 1;
 }
 
-/* Forward declaration so weavon_msgh can identify weavon_pcall_traced frames by pointer. */
-static int weavon_pcall_traced_impl(lua_State *L);
+/* Message handler closure (`weavon_msgh`) for direct host `lua_pcall` calls,
+ * preserving exact Pandoc/HsLua traceback filtering without adding a bottom
+ * `[C]: in ?` frame on the Lua call stack. */
 
 typedef struct FrameLine {
   const char *ptr;
   size_t len;
-  int is_pcall_traced;
   int is_prelude;
   int is_c_frame;
   int is_tail_marker;
@@ -170,7 +170,6 @@ static int weavon_msgh(lua_State *L) {
     FrameLine *fl = &lines[nlines++];
     fl->ptr = pos;
     fl->len = len;
-    fl->is_pcall_traced = 0;
     fl->is_prelude = 0;
     fl->is_c_frame = 0;
     fl->is_tail_marker = 0;
@@ -185,11 +184,7 @@ static int weavon_msgh(lua_State *L) {
     } else {
       lua_Debug ar;
       if (lua_getstack(L, level, &ar)) {
-        lua_getinfo(L, "fS", &ar);
-        if (lua_tocfunction(L, -1) == weavon_pcall_traced_impl) {
-          fl->is_pcall_traced = 1;
-        }
-        lua_pop(L, 1);
+        lua_getinfo(L, "S", &ar);
         if (ar.source != NULL && strcmp(ar.source, "=[weavon]") == 0) {
           fl->is_prelude = 1;
         }
@@ -205,8 +200,7 @@ static int weavon_msgh(lua_State *L) {
 
   for (i = 0; i < nlines; i++) {
     int next_is_prelude = (i + 1 < nlines) && lines[i + 1].is_prelude;
-    int drop = lines[i].is_pcall_traced
-      || lines[i].is_prelude
+    int drop = lines[i].is_prelude
       || (prev_dropped_prelude && lines[i].is_tail_marker)
       || (lines[i].is_c_frame && next_is_prelude);
     prev_dropped_prelude = lines[i].is_prelude;
@@ -225,32 +219,10 @@ static int weavon_msgh(lua_State *L) {
   return 1;
 }
 
-static int weavon_pcall_traced_impl(lua_State *L) {
-  int nargs = lua_gettop(L) - 1;
-  int status;
-  if (nargs < 0) {
-    lua_pushboolean(L, 0);
-    lua_pushliteral(L, "attempt to call a nil value\nstack traceback:");
-    return 2;
-  }
-  lua_pushvalue(L, lua_upvalueindex(1));
-  lua_pushcclosure(L, weavon_msgh, 1);
-  lua_insert(L, 1);
-  status = lua_pcall(L, nargs, LUA_MULTRET, 1);
-  if (status == LUA_OK) {
-    lua_pushboolean(L, 1);
-    lua_replace(L, 1);
-    return lua_gettop(L);
-  }
-  lua_pushboolean(L, 0);
-  lua_replace(L, 1);
-  return 2;
-}
-
-int weavon_make_pcall_traced(lua_State *L) {
+int weavon_make_msgh(lua_State *L) {
   luaL_checktype(L, 1, LUA_TFUNCTION);
   lua_pushvalue(L, 1);
-  lua_pushcclosure(L, weavon_pcall_traced_impl, 1);
+  lua_pushcclosure(L, weavon_msgh, 1);
   return 1;
 }
 
@@ -330,9 +302,11 @@ int weavon_user_home(char *out, size_t cap) {
 
 /* Thread-local fast-path poll counter shared by Lua and LPeg C loops. */
 WEAVON_TLS unsigned int weavon_poll_counter = 0;
+static WEAVON_TLS int weavon_in_poll = 0;
 
 /* Rust callbacks implemented in src/bridge.rs (never panic, never longjmp). */
 extern size_t weavon_check_interrupt_rs(void *ctrl, unsigned int steps, char *buf, size_t cap);
+extern int weavon_is_stopped_rs(void *ctrl);
 extern size_t weavon_stopped_message_rs(void *ctrl, char *buf, size_t cap);
 extern void weavon_ctrl_drop_rs(void *ctrl);
 
@@ -341,15 +315,19 @@ static int weavon_ctrl_key = 0;
 static void *weavon_get_ctrl(lua_State *L) {
   void **slot;
   void *ctrl = NULL;
-  if (!lua_checkstack(L, 2)) {
+  if (weavon_in_poll) {
     return NULL;
   }
-  lua_rawgetp(L, LUA_REGISTRYINDEX, &weavon_ctrl_key);
-  slot = (void **)lua_touserdata(L, -1);
-  if (slot != NULL) {
-    ctrl = *slot;
+  weavon_in_poll = 1;
+  if (lua_checkstack(L, 2)) {
+    lua_rawgetp(L, LUA_REGISTRYINDEX, &weavon_ctrl_key);
+    slot = (void **)lua_touserdata(L, -1);
+    if (slot != NULL) {
+      ctrl = *slot;
+    }
+    lua_pop(L, 1);
   }
-  lua_pop(L, 1);
+  weavon_in_poll = 0;
   return ctrl;
 }
 
@@ -383,11 +361,18 @@ int weavon_install_ctrl(lua_State *L) {
   return 0;
 }
 
-static void weavon_stop_hook(lua_State *L, lua_Debug *ar) {
+int weavon_is_stopped(lua_State *L) {
+  void *ctrl = weavon_get_ctrl(L);
+  if (ctrl == NULL) {
+    return 0;
+  }
+  return weavon_is_stopped_rs(ctrl);
+}
+
+void weavon_throw_stopped(lua_State *L) {
   char buf[512];
   size_t len = 0;
   void *ctrl = weavon_get_ctrl(L);
-  (void)ar;
   if (ctrl != NULL) {
     len = weavon_stopped_message_rs(ctrl, buf, sizeof(buf));
   }
@@ -399,17 +384,23 @@ static void weavon_stop_hook(lua_State *L, lua_Debug *ar) {
   lua_error(L);
 }
 
-void weavon_poll_interrupt(lua_State *L) {
+void weavon_charge_work(lua_State *L, unsigned int steps) {
   char buf[512];
   void *ctrl = weavon_get_ctrl(L);
   size_t len;
   if (ctrl == NULL) {
     return;
   }
-  len = weavon_check_interrupt_rs(ctrl, 1024u, buf, sizeof(buf));
+  len = weavon_check_interrupt_rs(ctrl, steps, buf, sizeof(buf));
   if (len > 0) {
-    lua_sethook(L, weavon_stop_hook, LUA_MASKCOUNT, 1);
+    /* Uncatchable unwind is enforced by `weavon_is_stopped(L)` in
+     * `ldebug.c`, `lfunc.c`, `lbaselib.c`, and `lcorolib.c`, so we never
+     * touch `lua_sethook` on `L`. */
     lua_pushlstring(L, buf, len);
     lua_error(L);
   }
+}
+
+void weavon_poll_interrupt(lua_State *L) {
+  weavon_charge_work(L, 1024u);
 }

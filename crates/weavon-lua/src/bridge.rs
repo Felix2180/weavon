@@ -11,17 +11,20 @@
 use std::ffi::{c_char, c_uint, c_void};
 use std::rc::Rc;
 
-use mlua::{Function, LightUserData, Lua, Table, Value};
+use mlua::{
+    FromLuaMulti, Function, IntoLua, IntoLuaMulti, LightUserData, Lua, MultiValue, Table, Value,
+};
 
 use crate::runtime::VmControl;
+
+const MSGH_KEY: &str = "weavon.msgh";
 
 #[allow(unsafe_code)]
 mod ffi {
     unsafe extern "C-unwind" {
         pub(super) fn weavon_c_wrap(state: *mut mlua::ffi::lua_State) -> std::ffi::c_int;
         pub(super) fn weavon_c_slot_wrap(state: *mut mlua::ffi::lua_State) -> std::ffi::c_int;
-        pub(super) fn weavon_make_pcall_traced(state: *mut mlua::ffi::lua_State)
-        -> std::ffi::c_int;
+        pub(super) fn weavon_make_msgh(state: *mut mlua::ffi::lua_State) -> std::ffi::c_int;
         pub(super) fn weavon_make_getmetatable(state: *mut mlua::ffi::lua_State)
         -> std::ffi::c_int;
         pub(super) fn weavon_make_getenv(state: *mut mlua::ffi::lua_State) -> std::ffi::c_int;
@@ -77,8 +80,24 @@ pub extern "C" fn weavon_check_interrupt_rs(
     result.unwrap_or(0)
 }
 
-/// Returns the already-recorded interrupt or fatal message for the 1-instruction
-/// C stop hook (`weavon_stop_hook`).
+/// Returns `1` when `ctrl` has recorded a terminal stop or fatal error, else `0`.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn weavon_is_stopped_rs(ctrl: *mut c_void) -> std::ffi::c_int {
+    if ctrl.is_null() {
+        return 0;
+    }
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: `ctrl` is an active `Rc<VmControl>` pointer owned by Lua's
+        // registry userdata until `__gc` runs on `lua_close`.
+        let control = unsafe { &*(ctrl as *const VmControl) };
+        std::ffi::c_int::from(control.is_stopped())
+    }));
+    result.unwrap_or(0)
+}
+
+/// Returns the already-recorded interrupt or fatal message for unwinding
+/// uncatchable stops out of `pcall`/`xpcall`/`coroutine.resume`.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn weavon_stopped_message_rs(
@@ -199,8 +218,77 @@ pub(crate) fn install(lua: &Lua, native: &Table) -> mlua::Result<()> {
         };
         crate::push::text(lua, &text)
     })?;
-    let make_pcall = bridge_fn(lua, ffi::weavon_make_pcall_traced)?;
-    let call_traced: Function = make_pcall.call(unwrap_error)?;
-    crate::push::set_value(native, "call_traced", Value::Function(call_traced))?;
+    let make_msgh = bridge_fn(lua, ffi::weavon_make_msgh)?;
+    let msgh: Function = make_msgh.call(unwrap_error)?;
+    lua.set_named_registry_value(MSGH_KEY, msgh)?;
     Ok(())
+}
+
+/// Calls `func` with `args` through a direct host `lua_pcall` using
+/// `weavon_msgh`, so user code calling `debug.traceback()` never sees an extra
+/// `[C]: in ?` wrapper frame beneath the chunk or filter callback.
+#[allow(unsafe_code)]
+pub(crate) fn pcall_traced(
+    lua: &Lua,
+    func: Value,
+    args: MultiValue,
+) -> mlua::Result<Result<MultiValue, String>> {
+    let control = lua.app_data_ref::<Rc<VmControl>>().map(|c| Rc::clone(&c));
+    if let Some(msg) = control.as_deref().and_then(VmControl::stopped_message) {
+        return Ok(Err(msg));
+    }
+    let msgh: Function = lua.named_registry_value(MSGH_KEY)?;
+    lua.exec_raw_lua(|rawlua| {
+        // SAFETY: `rawlua` holds the exclusive lock on `lua`'s C state for this
+        // closure. `TopGuard` restores the stack top on every exit path, stack
+        // slots are checked before pushing, and `lua_pcall` catches any Lua
+        // error before returning to Rust.
+        unsafe {
+            let state = rawlua.state();
+            struct TopGuard(*mut mlua::ffi::lua_State, std::ffi::c_int);
+            impl Drop for TopGuard {
+                fn drop(&mut self) {
+                    unsafe {
+                        mlua::ffi::lua_settop(self.0, self.1);
+                    }
+                }
+            }
+            let top = mlua::ffi::lua_gettop(state);
+            let _guard = TopGuard(state, top);
+            let nargs = std::ffi::c_int::try_from(args.len())
+                .map_err(|_| mlua::Error::RuntimeError("too many arguments".into()))?;
+            if mlua::ffi::lua_checkstack(state, nargs.saturating_add(4)) == 0 {
+                return Err(mlua::Error::MemoryError("stack overflow".into()));
+            }
+            msgh.push_into_stack(rawlua)?;
+            let msgh_idx = top + 1;
+            func.push_into_stack(rawlua)?;
+            let pushed = args.push_into_stack_multi(rawlua)?;
+            let status = mlua::ffi::lua_pcall(state, pushed, mlua::ffi::LUA_MULTRET, msgh_idx);
+            if status == mlua::ffi::LUA_OK {
+                if mlua::ffi::lua_checkstack(state, 2) == 0 {
+                    return Err(mlua::Error::MemoryError("stack overflow".into()));
+                }
+                let nresults = mlua::ffi::lua_gettop(state) - msgh_idx;
+                let results = MultiValue::from_stack_multi(nresults, rawlua)?;
+                Ok(Ok(results))
+            } else if let Some(msg) = control.as_deref().and_then(VmControl::stopped_message) {
+                Ok(Err(msg))
+            } else {
+                let message = if mlua::ffi::lua_type(state, -1) == mlua::ffi::LUA_TSTRING {
+                    let mut len = 0usize;
+                    let ptr = mlua::ffi::lua_tolstring(state, -1, &mut len);
+                    if ptr.is_null() {
+                        String::new()
+                    } else {
+                        let bytes = std::slice::from_raw_parts(ptr.cast::<u8>(), len);
+                        crate::peek::text_from_bytes(bytes).into_string()
+                    }
+                } else {
+                    "the filter failed with an error that is not a string".to_string()
+                };
+                Ok(Err(message))
+            }
+        }
+    })
 }

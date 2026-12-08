@@ -634,6 +634,7 @@ impl Cx<'_> {
             ))),
             Value::Function(function) => {
                 let result = function.call::<Value>(value.clone());
+                crate::runtime::check_stopped(self.lua)?;
                 self.check_budget()?;
                 result.map_err(|error| {
                     PeekError::failure(format!("failure in {}: {}", name, runtime::message(&error)))

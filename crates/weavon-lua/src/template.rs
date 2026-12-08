@@ -101,7 +101,7 @@ impl ContextBudget {
         self.nodes = self.nodes.saturating_add(nodes);
         self.bytes = self.bytes.saturating_add(bytes);
         if self.nodes > MAX_CONTEXT_NODES || self.bytes > MAX_CONTEXT_BYTES {
-            return Err(PeekError::throw(
+            return Err(PeekError::string_error(
                 "template context exceeded size limit".to_owned(),
             ));
         }
@@ -142,7 +142,9 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Value> {
             let context = call.required(1, "context", |v| context(cx, v))?;
             let text = template
                 .render_limited(&context, MAX_RENDER_WORK_BYTES, MAX_OUTPUT_BYTES)
-                .ok_or_else(|| PeekError::throw("template render exceeded size limit".into()))?;
+                .ok_or_else(|| {
+                    PeekError::string_error("template render exceeded size limit".into())
+                })?;
             doc_userdata(cx.lua, weavon_layout::literal(text))
         }
         "meta_to_context" => {
@@ -172,8 +174,12 @@ pub(crate) fn extract_template(cx: &Cx, value: &Value) -> Peek<Template> {
     {
         return Ok(tpl.template.clone());
     }
+    if !matches!(value, Value::String(_)) {
+        return Err(mismatch("Template", value));
+    }
     let source = cx.text(value)?;
-    compile(cx, &source, None, None)
+    compile(cx, &source, Some("templates/default.custom"), None)
+        .map_err(|error| PeekError::failure(error.text()))
 }
 
 pub(crate) fn file(call: &Call, host: &mut Context) -> Peek<Value> {
@@ -294,7 +300,7 @@ fn compile(
         .checked_sub(source.len())
         .ok_or_else(|| PeekError::throw(limit_error.into()))?;
     Template::compile(
-        path.unwrap_or("template"),
+        path.unwrap_or("templates/default"),
         source,
         cx.max_depth,
         &mut |partial| {
@@ -321,7 +327,7 @@ fn compile(
 /// The template context of a table: each string key with its value.
 pub(crate) fn context(cx: &Cx, value: &Value) -> Peek<TemplateContext> {
     let Value::Table(table) = value else {
-        return Err(mismatch("table", value));
+        return Err(mismatch("table", value).with_retrieving("Map"));
     };
     let mut budget = ContextBudget::new();
     let mut context = TemplateContext::new();
@@ -341,7 +347,7 @@ pub(crate) fn context(cx: &Cx, value: &Value) -> Peek<TemplateContext> {
 /// its text. `level` counts the tables around the value.
 fn template_value(cx: &Cx, value: &Value, level: usize, budget: &mut ContextBudget) -> Peek<Val> {
     if level > cx.max_depth {
-        return Err(PeekError::throw(depth_message(cx.max_depth)));
+        return Err(PeekError::string_error(depth_message(cx.max_depth)));
     }
     budget.charge(1, 0)?;
     Ok(match value {
