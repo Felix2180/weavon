@@ -84,8 +84,9 @@ The workspace members are in [`Cargo.toml`](../Cargo.toml). Each crate link open
 ### Internal hot and cold crates
 
 These 10 crates hold code that moved out of a parent crate, so that the code
-can compile at a different optimization level. Only their parent crate uses
-them, and they have no stable API.
+can compile at a different optimization level. They have no stable API. Each
+one is used only by its parent crate, except `weavon-layout-core`, which both
+`weavon-layout` and `weavon-latex-core` depend on.
 [ADR 36](ADR.md#adr-36-hot-and-cold-split-crates) explains why they exist.
 
 | Crate | Parent | Role |

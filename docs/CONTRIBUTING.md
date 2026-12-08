@@ -37,9 +37,9 @@ Keep pull requests small, focused, and easy to review.
 
 ```sh
 cargo fmt --all -- --check
-cargo test -p <crate>
-cargo clippy -p <crate> --all-targets -- -D warnings
-RUSTDOCFLAGS="-D warnings" cargo doc -p <crate> --no-deps
+cargo test -p CRATE
+cargo clippy -p CRATE --all-targets -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc -p CRATE --no-deps
 ```
 
 For workspace-wide verification, run `scripts/gate.sh` from the repository root.
@@ -73,14 +73,14 @@ The harness and measurement tools read these optional environment variables.
 | Variable | Content |
 | --- | --- |
 | `WEAVON_ORACLE_PANDOC` | The pinned Pandoc 3.14 binary used as the black-box test oracle |
-| `WEAVON_PANDOC_SRC` | A local Pandoc source tree. Only `tools/pandoc-testsuite/` reads it, to run the external test suite. The recorded run used the 3.13 tag. |
+| `WEAVON_PANDOC_SRC` | A local Pandoc source tree. `tools/pandoc-testsuite/` and `crates/weavon-data/tests/check_csl.py` read `test/`, `crates/weavon-html/tools/classes.py` and `tools/measure/suites/defaults.py` read `MANUAL.txt` for candidate names, and ignored crate parity tests read `test/` and `data/default.csl`. None of them copies Pandoc text into tracked files. |
 | `WEAVON_CORPUS` | Directory for the downloaded real-document corpus |
 | `WEAVON_ENV` | Directory for runs, indexes, and temporary files (defaults to `../env`, a folder next to the clone) |
 | `WEAVON_RUNS` | Directory for the run records of `tools/measure/` (defaults to a folder in `WEAVON_ENV`) |
 | `WEAVON_CACHE` | Directory for cached oracle results of the measurement suites |
 | `WEAVON_ENV_FILE` | A shell file that `init.sh` reads first, for example to set `CARGO_HOME`. Without it, `init.sh` reads `.local/env.sh` when that file exists. |
 
-Set `GHCRTS="-M3g"` to cap the oracle heap. When Pandoc exits with `Heap exhausted` (exit code 251), the oracle hit its own limit and the result is not a Weavon failure. Run heavy or adversarial inputs through `tools/measure/bin/limit-run`. On a machine with limited memory, set `CARGO_BUILD_JOBS=2` and `RUST_TEST_THREADS=3`.
+Set `GHCRTS="-M3g"` to cap the oracle heap. When Pandoc exits with `Heap exhausted` (exit code 251), the oracle hit its own limit and the result is not a Weavon failure. On macOS, run heavy or adversarial inputs through `tools/measure/bin/limit-run MAX_MB SECONDS COMMAND`. On a machine with limited memory, set `CARGO_BUILD_JOBS=2` and `RUST_TEST_THREADS=3`.
 
 Two native commands help you test a build in real pipelines. `weavon init` writes a starter `weavon.yaml` with `web`, `pdf`, and `llm` profiles for testing native mode. `weavon setup --as-pandoc` creates a `pandoc` link to `weavon` so scripts that call `pandoc` run Weavon in compat mode, and `weavon setup --unlink` removes that link only when it points to `weavon`. The conformance harness finds the oracle solely through `WEAVON_ORACLE_PANDOC` or `--oracle`, so a `pandoc` link on `PATH` never replaces the oracle.
 
@@ -156,7 +156,7 @@ Only maintainers make a release. A tag `vX.Y.Z` on `main` starts three workflows
 
 ## Commits
 
-Use conventional commit messages such as `feat(readers): add docx reader` or `fix(pdf): clamp table column widths`. Keep commit messages free of co-author trailers and tool attribution lines. Running `init.sh` installs a `commit-msg` hook that strips those lines automatically.
+Use conventional commit messages such as `feat(readers): add docx reader` or `fix(pdf): clamp table column widths`. Keep commit messages free of AI co-author trailers and tool attribution lines. Running `init.sh` installs a `commit-msg` hook that strips those trailers automatically when Git `core.hooksPath` is unset.
 
 ## Text style
 

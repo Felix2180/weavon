@@ -24,9 +24,7 @@ The project adopted this rule on 2026-11-10. It applies to each change.
    decision record and in the `NOTICE.md` of the crate, and cover them with
    Weavon tests.
 6. **Same quality bar.** Reused code must pass the same merge gate as new
-   code: oracle-derived tests, limits for untrusted input
-   (nesting depth, size, time), fuzzing of each parser path that input can
-   reach, and two reviews.
+   code; see [`CONTRIBUTING.md`](CONTRIBUTING.md#quality-bar-and-merge-gate).
 
 Licences that are compatible: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause,
 ISC, Zlib, Unicode-3.0, CC0-1.0, Unlicense. Check each other licence with

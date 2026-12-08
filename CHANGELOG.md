@@ -5,6 +5,13 @@ This file records each notable change to Weavon. The version numbers follow
 
 ## [Unreleased]
 
+### CLI and packaging
+
+- Print the current Pandoc compatibility version (`3.14`) in
+  `weavon setup --as-pandoc`.
+- Package self-contained third-party `NOTICE.md` files in all split and ported
+  crates.
+
 ### Pandoc 3.14 compatibility
 
 - Match Pandoc 3.14 in TeX math scripts and symbols. Unbraced superscripts

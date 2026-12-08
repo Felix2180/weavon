@@ -6,10 +6,10 @@ Read [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) before you change code. [`do
 
 ## Setup
 
-- **Toolchain.** `rust-toolchain.toml` pins Rust 1.99.1 with `rustfmt` and `clippy`. The minimum supported Rust version is 1.88, and the CI job `msrv` checks it.
-- **First build.** Run `./init.sh --quick`. It installs the `commit-msg` hook and builds the workspace. `./init.sh` without an option also runs the tests and the conformance baseline.
+- **Toolchain.** `rust-toolchain.toml` pins Rust 1.99.1 with `rustfmt`, `clippy`, and `llvm-tools` (the minimum supported Rust version is 1.88, checked by the CI job `msrv`). Source builds also need a C compiler, and the Unix harness calls `/usr/bin/perl`.
+- **First build.** Run `./init.sh --quick`. It installs the `commit-msg` hook when Git `core.hooksPath` is unset, and builds the workspace. When `core.hooksPath` is set, copy `scripts/hooks/commit-msg` into that directory and make it executable. `./init.sh` without an option also runs the tests and the conformance baseline.
 - **Machine settings.** `init.sh` reads the file that `WEAVON_ENV_FILE` names, or `.local/env.sh` when it exists. Put settings such as `CARGO_HOME` there. Git ignores `.local/`.
-- **Limited memory.** A full build and test run needs much memory. On a machine with 16 GB, set `CARGO_BUILD_JOBS=2` and `RUST_TEST_THREADS=3`. Run a heavy or hostile input through `tools/measure/bin/limit-run`.
+- **Limited memory.** A full build and test run needs much memory. On a machine with 16 GB, set `CARGO_BUILD_JOBS=2` and `RUST_TEST_THREADS=3`. On macOS, run a heavy or hostile input through `tools/measure/bin/limit-run MAX_MB SECONDS COMMAND`.
 
 ## Repository map
 
@@ -53,12 +53,14 @@ Run these commands on each crate that you change.
 
 ```sh
 cargo fmt --all -- --check
-cargo test -p <crate>
-cargo clippy -p <crate> --all-targets -- -D warnings
-RUSTDOCFLAGS="-D warnings" cargo doc -p <crate> --no-deps
+cargo test -p CRATE
+cargo clippy -p CRATE --all-targets -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc -p CRATE --no-deps
 ```
 
-Run the workspace gate before you open or update a pull request. CI runs the same script.
+For changes to `weavon-c`, run `cargo build -p weavon-c` before `cargo test -p weavon-c` so `libweavon_c.a` exists for the C99 link test.
+
+Run the workspace gate before you open or update a pull request. CI runs this script along with binding, feature-isolation, WebAssembly, and packaging checks.
 
 ```sh
 scripts/gate.sh
@@ -101,8 +103,8 @@ Group related cases in one TOML file in `conformance/cases/`. Take edge cases fr
 
 - Make a branch from `main` and keep each pull request small and focused. Do not push to `main` directly unless you are a maintainer.
 - Use conventional commit messages, for example `fix(pdf): clamp table column widths`.
-- Keep commit messages free of co-author trailers and tool attribution lines. The `commit-msg` hook removes them.
-- Name the AI model that you used in the pull request description.
+- Keep commit messages free of AI co-author trailers and tool attribution lines. The `commit-msg` hook removes them from the trailer block.
+- See [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md#ai-assisted-and-ai-generated-contributions) for AI model disclosure in pull request descriptions.
 - Include a regression test that fails before the fix and passes after it.
 - Do not commit private notes, plans, or machine settings. Keep them outside the repository or in `.local/`.
 - A release is a maintainer task. [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md#releases) has the steps.
