@@ -1338,7 +1338,7 @@ and the [local licence](../third_party/licences/typst-codex.txt).
   specification. The tests use `ttf-parser` 0.25.1 (MIT OR Apache-2.0) as an
   independent outline reader; it is a dev-dependency and is not in the
   binary. The test fonts are renamed subsets of Noto Sans CJK and STIX Two
-  Text (OFL-1.1), with the licence in `crates/weavon-font/tests/fonts/`.
+  Text (OFL-1.1), with the licence in `conformance/fixtures/fonts/`.
 - **Consequences.** The input is untrusted. The interpreter limits the
   subroutine depth to 10, the operand stack to 48 (CFF) or 513 (`CFF2`), the
   work for one glyph to 262,144 steps and one output charstring to 65,535

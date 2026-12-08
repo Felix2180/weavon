@@ -2954,10 +2954,12 @@ fn loads_font_packs_only_in_native_mode() {
     assert!(codes(&context).contains(&"W_PDF_GLYPH_MISSING".to_owned()));
 }
 
-static TEST_CJK: &[u8] = include_bytes!("../../weavon-font/tests/fonts/weavon-test-cjk.otf");
-static TEST_CJK_VF: &[u8] = include_bytes!("../../weavon-font/tests/fonts/weavon-test-cjk-vf.otf");
-static TEST_SERIF: &[u8] = include_bytes!("../../weavon-font/tests/fonts/weavon-test-serif.otf");
-static TEST_OTC: &[u8] = include_bytes!("../../weavon-font/tests/fonts/weavon-test.otc");
+static TEST_CJK: &[u8] = include_bytes!("../../../conformance/fixtures/fonts/weavon-test-cjk.otf");
+static TEST_CJK_VF: &[u8] =
+    include_bytes!("../../../conformance/fixtures/fonts/weavon-test-cjk-vf.otf");
+static TEST_SERIF: &[u8] =
+    include_bytes!("../../../conformance/fixtures/fonts/weavon-test-serif.otf");
+static TEST_OTC: &[u8] = include_bytes!("../../../conformance/fixtures/fonts/weavon-test.otc");
 
 /// Writes `text` with the font file `bytes` as the font of `key` and
 /// returns the PDF and the context.

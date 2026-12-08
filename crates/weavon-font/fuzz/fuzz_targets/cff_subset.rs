@@ -12,10 +12,10 @@ use libfuzzer_sys::fuzz_target;
 use weavon_font::{Collection, Face, FontLimits, GlyphSet, subset};
 
 static FONTS: [&[u8]; 4] = [
-    include_bytes!("../../tests/fonts/weavon-test-cjk.otf"),
-    include_bytes!("../../tests/fonts/weavon-test-cjk-vf.otf"),
-    include_bytes!("../../tests/fonts/weavon-test-serif.otf"),
-    include_bytes!("../../tests/fonts/weavon-test.otc"),
+    include_bytes!("../../../../conformance/fixtures/fonts/weavon-test-cjk.otf"),
+    include_bytes!("../../../../conformance/fixtures/fonts/weavon-test-cjk-vf.otf"),
+    include_bytes!("../../../../conformance/fixtures/fonts/weavon-test-serif.otf"),
+    include_bytes!("../../../../conformance/fixtures/fonts/weavon-test.otc"),
 ];
 
 const TEXT: &str = "中文日本語한국어テストひらがな你好世界。A quick brown fox. ÀÉ ﬁ";

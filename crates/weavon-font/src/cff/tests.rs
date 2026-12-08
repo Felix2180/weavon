@@ -1,4 +1,4 @@
-//! Tests of the CFF subsetter with the small test fonts in `tests/fonts`
+//! Tests of the CFF subsetter with the small test fonts in `conformance/fixtures/fonts`
 //! and with hostile tables.
 //!
 //! `ttf-parser`, an independent font parser, draws each glyph of the
@@ -12,10 +12,12 @@ use crate::error::{FontError, FontLimits};
 use crate::face::{Face, GlyphId, tag};
 use crate::subset::{GlyphSet, SubsetFont, SubsetFormat, build_sfnt_version, subset};
 
-static CJK: &[u8] = include_bytes!("../../tests/fonts/weavon-test-cjk.otf");
-static CJK_VF: &[u8] = include_bytes!("../../tests/fonts/weavon-test-cjk-vf.otf");
-static SERIF: &[u8] = include_bytes!("../../tests/fonts/weavon-test-serif.otf");
-static COLLECTION: &[u8] = include_bytes!("../../tests/fonts/weavon-test.otc");
+static CJK: &[u8] = include_bytes!("../../../../conformance/fixtures/fonts/weavon-test-cjk.otf");
+static CJK_VF: &[u8] =
+    include_bytes!("../../../../conformance/fixtures/fonts/weavon-test-cjk-vf.otf");
+static SERIF: &[u8] =
+    include_bytes!("../../../../conformance/fixtures/fonts/weavon-test-serif.otf");
+static COLLECTION: &[u8] = include_bytes!("../../../../conformance/fixtures/fonts/weavon-test.otc");
 
 const CJK_TEXT: &str = "中文日本語한국어テストひらがな你好世界。";
 const LATIN_TEXT: &str = "A quick brown fox. ÀÉ ﬁ";
