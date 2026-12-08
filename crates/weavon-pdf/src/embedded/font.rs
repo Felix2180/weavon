@@ -23,7 +23,7 @@ use crate::{PdfResult as Result, pdf_err};
 use weavon_data::fonts::{FONT_PACKS, FontPackSpec, arimo_bold, arimo_regular, cousine_regular};
 use weavon_font::{
     Collection, Direction, FaceData, FaceStyle, FontError, FontLimits, FontStack, GlyphId,
-    GlyphSet, mirror_bidi_char, needs_complex_shaper, normalize_nfc, shape,
+    GlyphSet, mirror_bidi_char, needs_complex_shaper, normalize_nfc, shape, subset,
 };
 
 use super::pdf::{Num, text_string};
@@ -1762,17 +1762,21 @@ fn read_faces(
     Ok(out)
 }
 
-/// Returns the face when the PDF can embed it. A CID-keyed CFF font whose
-/// charset does not give one CID for each glyph gives `W_PDF_FONT_CID_KEYED`
-/// and does not load: the PDF selects the glyphs of such a font by CID, so
-/// without the map its glyphs would show wrong.
+/// Returns the face when the PDF can embed it. A subset of a CID-keyed CFF
+/// font has new CIDs, so its charset does not matter. A whole CID-keyed CFF
+/// font needs a charset that gives one CID for each glyph, as the PDF
+/// selects its glyphs by CID. So a CID-keyed CFF font without such a charset
+/// that also cannot be subset gives `W_PDF_FONT_CID_KEYED` and does not load.
 fn usable_face(
     context: &mut Context,
     path: &str,
     face: FaceData,
     quiet: bool,
 ) -> Option<Arc<FaceData>> {
-    if face.is_cid_keyed_cff() && face.face().cid_map().is_none() {
+    if face.is_cid_keyed_cff()
+        && face.face().cid_map().is_none()
+        && subset(&face.face(), &GlyphSet::new()).is_err()
+    {
         if !quiet {
             context.emit_diagnostic(
                 Diagnostic::warning(
@@ -1943,7 +1947,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cid_keyed_cff_font_does_not_load() {
+    fn a_cid_keyed_cff_font_that_cannot_be_subset_does_not_load() {
         // `ROS` (Adobe, Identity, 0) after a real number, then CharStrings.
         let cid = cff_font(&[139, 139, 139, 12, 30, 30, 0x1A, 0x2F, 12, 31, 139, 17]);
         let face = FaceData::new(cid, &FontLimits::default()).unwrap();
@@ -1962,6 +1966,21 @@ mod tests {
         assert!(face.is_cff() && !face.is_cid_keyed_cff());
         let mut context = Context::pure();
         assert!(usable_face(&mut context, "named.otf", face, false).is_some());
+        assert!(context.diagnostics().is_empty());
+    }
+
+    #[test]
+    fn a_cid_keyed_cff_font_with_a_duplicate_cid_loads_as_a_subset() {
+        let mut font =
+            include_bytes!("../../../weavon-font/tests/fonts/weavon-test-cjk.otf").to_vec();
+        // The charset (format 0) of the test font is at byte 2460. Give
+        // glyph 2 the CID of glyph 1.
+        assert_eq!(font[2460..2465], [0, 0, 1, 0, 0x0D]);
+        font[2464] = 1;
+        let face = FaceData::new(font, &FontLimits::default()).unwrap();
+        assert!(face.is_cid_keyed_cff() && face.face().cid_map().is_none());
+        let mut context = Context::pure();
+        assert!(usable_face(&mut context, "cjk.otf", face, false).is_some());
         assert!(context.diagnostics().is_empty());
     }
 

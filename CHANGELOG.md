@@ -41,8 +41,9 @@ This file records each notable change to Weavon. The version numbers follow
 - Embed fonts with CFF outlines as subsets: OpenType CFF, CID-keyed CFF (such
   as Noto Sans CJK and Hiragino), CFF2 variable fonts at their default
   instance, and faces of `.otc` collections. A short Chinese, Japanese or
-  Korean document with a system font gives a PDF of about 9 KB instead of 20
-  to 55 MB.
+  Korean document with Noto Sans CJK or Hiragino gives a PDF of 16 to 22 KB
+  instead of 5 to 18 MB. A CID-keyed font with a charset that gives two
+  glyphs one CID now also loads.
 
 ## [0.3.0] - 2026-12-07
 
