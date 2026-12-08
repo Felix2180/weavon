@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Verify that every publishable crate holding third-party material packages a self-contained NOTICE.md."""
+"""Verify crate NOTICE.md packages and linked dependency licence expressions in THIRD_PARTY_NOTICES.md."""
 
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import subprocess
 import sys
@@ -11,6 +12,7 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+LINKED_DEPS_ROW_MATERIAL = "Other Rust dependencies linked by the program"
 
 SKIP_DIR_PARTS = {"target", "fuzz", "tests", "tools"}
 SOURCE_SUFFIXES = {".rs", ".c", ".h", ".lua", ".txt", ".tsv"}
@@ -308,6 +310,174 @@ def check_notice_contents(
     return errors
 
 
+def cargo_metadata_json(
+    root: Path,
+    manifest_rel: str = "crates/weavon-cli/Cargo.toml",
+) -> dict:
+    proc = subprocess.run(
+        [
+            "cargo",
+            "metadata",
+            "--format-version=1",
+            "--locked",
+            "--manifest-path",
+            str(root / manifest_rel),
+        ],
+        cwd=root,
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"cargo metadata failed ({proc.returncode}): {proc.stderr.strip()}"
+        )
+    return json.loads(proc.stdout)
+
+
+def parse_linked_dep_licences(root: Path) -> tuple[set[str] | None, int | None, list[str]]:
+    """Read the listed SPDX licence expressions from the linked-dependencies row."""
+    notices_path = root / "THIRD_PARTY_NOTICES.md"
+    if not notices_path.is_file():
+        return None, None, ["THIRD_PARTY_NOTICES.md is missing"]
+
+    for lineno, line in enumerate(notices_path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.startswith("|"):
+            continue
+        cols = [c.strip() for c in line.strip("|").split("|")]
+        if len(cols) < 5 or cols[0] == "Material" or set(cols[0]) <= {"-", " "}:
+            continue
+        if cols[0].casefold() == LINKED_DEPS_ROW_MATERIAL.casefold():
+            expressions = {
+                part.strip().strip("`")
+                for part in cols[2].split(",")
+                if part.strip().strip("`")
+            }
+            return expressions, lineno, []
+
+    return (
+        None,
+        None,
+        [f"THIRD_PARTY_NOTICES.md: missing row '{LINKED_DEPS_ROW_MATERIAL}'"],
+    )
+
+
+def _active_optional_dep_keys(pkg: dict, enabled_features: set[str]) -> set[str]:
+    """Return optional dependency names/renames activated by enabled_features (ignoring weak `dep?/feat`)."""
+    active: set[str] = set()
+    features = pkg.get("features", {})
+    for feat in enabled_features:
+        for item in features.get(feat, []):
+            if item.startswith("dep:"):
+                active.add(item[4:])
+            elif "/" in item:
+                head = item.split("/", 1)[0]
+                if not head.endswith("?"):
+                    active.add(head)
+            elif item not in features:
+                active.add(item)
+    return active
+
+
+def normal_dep_licences(
+    meta: dict,
+    root_package: str = "weavon-cli",
+) -> tuple[dict[str, list[str]], list[str]]:
+    """Walk normal dependencies of root_package and group external crates by SPDX licence expression."""
+    pkgs = {pkg["id"]: pkg for pkg in meta.get("packages", [])}
+    resolve = meta.get("resolve") or {}
+    nodes = {node["id"]: node for node in resolve.get("nodes", [])}
+    workspace_members = set(meta.get("workspace_members", []))
+
+    root_id = resolve.get("root")
+    if not root_id or root_id not in pkgs or pkgs[root_id].get("name") != root_package:
+        matches = [
+            pid for pid in workspace_members if pid in pkgs and pkgs[pid].get("name") == root_package
+        ]
+        if not matches:
+            matches = [pid for pid, pkg in pkgs.items() if pkg.get("name") == root_package]
+        if not matches:
+            raise RuntimeError(f"package '{root_package}' not found in cargo metadata")
+        root_id = matches[0]
+
+    visited: set[str] = set()
+    stack = [root_id]
+    while stack:
+        nid = stack.pop()
+        if nid in visited:
+            continue
+        visited.add(nid)
+        pkg = pkgs[nid]
+        node = nodes.get(nid, {})
+        active_opt = _active_optional_dep_keys(pkg, set(node.get("features", [])))
+
+        active_pairs: set[tuple[str, str | None]] = set()
+        for mdep in pkg.get("dependencies", []):
+            if mdep.get("kind") is not None or mdep.get("target") == "cfg(any())":
+                continue
+            dep_key = mdep.get("rename") or mdep["name"]
+            if not mdep.get("optional") or dep_key in active_opt:
+                active_pairs.add((mdep["name"], mdep.get("target")))
+
+        for dep in node.get("deps", []):
+            dep_pkg_id = dep["pkg"]
+            dep_pkg_name = pkgs[dep_pkg_id]["name"]
+            for dep_kind in dep.get("dep_kinds", []):
+                if dep_kind.get("kind") is None and dep_kind.get("target") != "cfg(any())":
+                    if (dep_pkg_name, dep_kind.get("target")) in active_pairs:
+                        stack.append(dep_pkg_id)
+                        break
+
+    by_licence: dict[str, list[str]] = {}
+    errors: list[str] = []
+    for pid in sorted(visited):
+        if pid in workspace_members:
+            continue
+        pkg = pkgs[pid]
+        label = f"{pkg['name']} {pkg['version']}"
+        expr = (pkg.get("license") or "").strip()
+        if not expr:
+            errors.append(
+                f"linked dependency {label} has no SPDX license expression in cargo metadata"
+            )
+            continue
+        by_licence.setdefault(expr, []).append(label)
+
+    for crates in by_licence.values():
+        crates.sort()
+    return by_licence, errors
+
+
+def check_linked_dep_licences(
+    root: Path,
+    meta: dict | None = None,
+    root_package: str = "weavon-cli",
+) -> list[str]:
+    """Verify every normal external dependency licence expression is listed in THIRD_PARTY_NOTICES.md."""
+    listed, lineno, errors = parse_linked_dep_licences(root)
+    if listed is None:
+        return errors
+
+    if meta is None:
+        try:
+            meta = cargo_metadata_json(root)
+        except RuntimeError as err:
+            return [str(err)]
+
+    try:
+        by_licence, walk_errors = normal_dep_licences(meta, root_package=root_package)
+    except RuntimeError as err:
+        return [str(err)]
+
+    errors.extend(walk_errors)
+    for expr, crates in sorted(by_licence.items()):
+        if expr not in listed:
+            errors.append(
+                f"THIRD_PARTY_NOTICES.md:{lineno}: linked dependency licence expression "
+                f"'{expr}' ({', '.join(crates)}) is not listed in '{LINKED_DEPS_ROW_MATERIAL}'"
+            )
+    return errors
+
+
 def check_notices(root: Path, run_cargo: bool = True) -> tuple[list[str], list[str]]:
     """Check all covered crates. Returns (checked_crates, errors)."""
     covered, errors = crates_from_root_notices(root)
@@ -335,6 +505,9 @@ def check_notices(root: Path, run_cargo: bool = True) -> tuple[list[str], list[s
             if "NOTICE.md" not in packaged:
                 errors.append(f"{crate_name}: cargo package --list does not include NOTICE.md")
 
+    if run_cargo:
+        errors.extend(check_linked_dep_licences(root))
+
     return all_crates, errors
 
 
@@ -344,7 +517,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--no-cargo",
         action="store_true",
-        help="Skip invoking cargo package --list (for synthetic unit tests)",
+        help="Skip invoking cargo (for synthetic unit tests)",
     )
     args = parser.parse_args(argv)
 
