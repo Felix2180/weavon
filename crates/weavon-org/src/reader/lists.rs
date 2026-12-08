@@ -236,20 +236,20 @@ impl Parser<'_> {
                     first.same_list(next) && (!definitions || definition(next.text).is_some())
                 });
             if definitions {
+                // Only a paragraph that is the last block of the definition can
+                // be plain. It stays a paragraph when blank lines or lines
+                // without output separate it from a next item.
                 let internal_blank = child.iter().skip(1).any(|line| line.is_empty());
-                let keep_last = (blank > 0 || pending_blank) && (next_item || internal_blank);
+                let silent_after = tightness
+                    .trailing_para_end
+                    .is_some_and(|end| end < child.len());
+                let keep_last = ((blank > 0 || pending_blank) && (next_item || internal_blank))
+                    || (silent_after && next_item);
                 if !keep_last
                     && let Some(last @ Block::Para(_)) = blocks.last_mut()
                     && let Block::Para(text) = last
                 {
                     *last = Block::Plain(std::mem::take(text));
-                }
-                if !keep_last && !internal_blank {
-                    for block in &mut blocks {
-                        if let Block::Para(text) = block {
-                            *block = Block::Plain(std::mem::take(text));
-                        }
-                    }
                 }
             } else {
                 let trailing_blank = blank == 1 || (blank == 0 && pending_blank);

@@ -1303,6 +1303,76 @@ fn writer_emits_case_insensitive_special_div_blocks() -> Result<()> {
 }
 
 #[test]
+fn definition_text_before_a_block_stays_a_paragraph() -> Result<()> {
+    // Writes the blocks of each definition as `P`/`Pl` (Para/Plain) or `B`
+    // for any other block.
+    fn shape(blocks: &[Block]) -> String {
+        let Some(Block::DefinitionList(items)) = blocks.first() else {
+            return format!("{blocks:?}");
+        };
+        items
+            .iter()
+            .map(|(_, definitions)| {
+                let blocks = definitions.iter().flatten().map(|block| match block {
+                    Block::Para(_) => "P",
+                    Block::Plain(_) => "Pl",
+                    _ => "B",
+                });
+                format!("[{}]", blocks.collect::<Vec<_>>().join(" "))
+            })
+            .collect()
+    }
+    for (input, expected) in [
+        (
+            "- a :: b\n  #+begin_quote\n  q\n  #+end_quote\n- d :: e",
+            "[P B][Pl]",
+        ),
+        ("- a :: b\n  #+begin_quote\n  q\n  #+end_quote", "[P B]"),
+        ("- a :: b\n  : fix\n- d :: e", "[P B][Pl]"),
+        ("- a :: b\n  : fix", "[P B]"),
+        ("- a :: b\n  c\n  : fix\n- d :: e", "[P B][Pl]"),
+        (
+            "- a :: b\n  #+begin_src sh\n  x\n  #+end_src\n- d :: e",
+            "[P B][Pl]",
+        ),
+        (
+            "- a :: b\n  #+begin_example\n  q\n  #+end_example\n- d :: e",
+            "[P B][Pl]",
+        ),
+        ("- a :: b\n  - n\n- d :: e", "[P B][Pl]"),
+        ("- a :: b\n  - n\n  c\n- d :: e", "[P B Pl][Pl]"),
+        ("- a :: b\n  | x |\n- d :: e", "[P B][Pl]"),
+        ("- a :: b\n  -----\n- d :: e", "[P B][Pl]"),
+        ("- a :: b\n  #+name: n\n- d :: e", "[P B][Pl]"),
+        ("- a :: b\n  : x\n  c\n  : y\n- d :: e", "[P B P B][Pl]"),
+        ("- a :: b\n  : x\n  c\n- d :: e", "[P B Pl][Pl]"),
+        ("- a ::\n  b\n  : x\n- d :: e", "[P B][Pl]"),
+        (
+            "- a ::\n  #+begin_quote\n  q\n  #+end_quote\n- d :: e",
+            "[B][Pl]",
+        ),
+        // A comment or a silent block between the text and the next item.
+        ("- a :: b\n  c\n  # note\n- d :: e", "[P][Pl]"),
+        (
+            "- a :: b\n  #+begin_comment\n  q\n  #+end_comment\n- d :: e",
+            "[P][Pl]",
+        ),
+        (
+            "- a :: b\n  :PROPERTIES:\n  :k: v\n  :END:\n- d :: e",
+            "[P][Pl]",
+        ),
+        // Without a next item the text stays plain.
+        ("- a :: b\n  # note", "[Pl]"),
+        ("- a :: b\n  #+begin_comment\n  q\n  #+end_comment", "[Pl]"),
+        ("- a :: b\n  c\n- e :: f", "[Pl][Pl]"),
+    ] {
+        let doc = read(input, &mut Context::pure())?;
+        assert_eq!(shape(&doc.blocks), expected, "{input:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn checkbox_parses_without_trailing_space() -> Result<()> {
     for (input, mark, text) in [
         ("- [ ]a", "\u{2610}", "a"),
