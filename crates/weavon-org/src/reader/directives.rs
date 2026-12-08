@@ -685,7 +685,7 @@ impl Parser<'_> {
             let select = self.has_select_tags(&lines);
             // The included lines run on into the lines after the keyword.
             let blank_or_end_after = std::mem::replace(&mut self.blank_or_end_after, false);
-            let result = self.source_blocks(&lines, depth + 1, select, true, None);
+            let result = self.source_blocks(&lines, depth + 1, select, true, None, false);
             self.blank_or_end_after = blank_or_end_after;
             self.active_includes.pop();
             self.source = old_source;

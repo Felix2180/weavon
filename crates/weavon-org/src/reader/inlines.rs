@@ -572,7 +572,8 @@ impl Parser<'_> {
                         let outer_blank_or_end =
                             std::mem::replace(&mut self.blank_or_end_after, *blank_or_end_after);
                         let lines = body.lines().collect::<Vec<_>>();
-                        let blocks = self.source_blocks(&lines, depth + 1, false, false, None);
+                        let blocks =
+                            self.source_blocks(&lines, depth + 1, false, false, None, false);
                         self.in_plain_item = outer;
                         self.blank_or_end_after = outer_blank_or_end;
                         blocks

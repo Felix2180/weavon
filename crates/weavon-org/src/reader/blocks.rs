@@ -382,6 +382,7 @@ impl Parser<'_> {
             depth == 0 && self.select_active,
             false,
             self.in_plain_item.then_some((&mut tightness, 0)),
+            self.in_plain_item,
         );
         self.blank_or_end_after = blank_or_end_after;
         let mut blocks = blocks?;
@@ -407,6 +408,7 @@ impl Parser<'_> {
             false,
             false,
             Some((tightness, 0)),
+            false,
         )
     }
 
@@ -417,6 +419,7 @@ impl Parser<'_> {
         filter: bool,
         final_plain: bool,
         tightness: Option<(&mut ItemTightness, usize)>,
+        text_first: bool,
     ) -> Result<Vec<Block>> {
         self.check_depth(depth)?;
         let boundaries = Boundaries::new(lines);
@@ -427,8 +430,16 @@ impl Parser<'_> {
             self.item_parent.take(),
             std::mem::take(&mut self.moved_columns),
         );
-        let blocks =
-            self.source_blocks_inner(lines, 0, &boundaries, depth, filter, final_plain, tightness);
+        let blocks = self.source_blocks_inner(
+            lines,
+            0,
+            &boundaries,
+            depth,
+            filter,
+            final_plain,
+            tightness,
+            text_first,
+        );
         (self.item_offset, self.item_parent, self.moved_columns) = item;
         blocks
     }
@@ -446,6 +457,7 @@ impl Parser<'_> {
         filter: bool,
         final_plain: bool,
         mut tightness: Option<(&mut ItemTightness, usize)>,
+        text_first: bool,
     ) -> Result<Vec<Block>> {
         self.check_depth(depth)?;
         let mut output = Vec::new();
@@ -549,16 +561,31 @@ impl Parser<'_> {
                 );
                 break;
             };
-            if let Some(count) = grid_table_len(lines.get(index..).unwrap_or_default()) {
+            // In Pandoc, a table cannot be the first element of the body of a
+            // block in a bullet or ordered item. Its first line is text, and
+            // keywords before it stay raw blocks.
+            let first_element = text_first && start == 0;
+            let table_start = !(first_element && start == index);
+            let no_keywords = Affiliated::default();
+            if table_start
+                && let Some(count) = grid_table_len(lines.get(index..).unwrap_or_default())
+            {
+                if first_element {
+                    output.extend(lines[start..index].iter().map(|line| raw_org(line)));
+                }
                 output.push(self.grid_table(
                     lines.get(index..index + count).unwrap_or_default(),
-                    &affiliated,
+                    if first_element {
+                        &no_keywords
+                    } else {
+                        &affiliated
+                    },
                     depth,
                 )?);
                 index += count;
                 continue;
             }
-            if line.trim_start().starts_with('|') {
+            if table_start && line.trim_start().starts_with('|') {
                 let first = index;
                 while lines
                     .get(index)
@@ -566,9 +593,16 @@ impl Parser<'_> {
                 {
                     index += 1;
                 }
+                if first_element {
+                    output.extend(lines[start..first].iter().map(|line| raw_org(line)));
+                }
                 output.push(self.table(
                     lines.get(first..index).unwrap_or_default(),
-                    &affiliated,
+                    if first_element {
+                        &no_keywords
+                    } else {
+                        &affiliated
+                    },
                     depth,
                 )?);
                 continue;
@@ -614,6 +648,7 @@ impl Parser<'_> {
                                 false,
                                 false,
                                 Some((tightness, base + res_start)),
+                                false,
                             )?
                         } else {
                             self.blocks(result_lines, depth + 1)?

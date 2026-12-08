@@ -2160,3 +2160,61 @@ fn an_item_with_a_headline_as_its_text_has_no_content() -> Result<()> {
         ("- ** b", "[ BulletList [ [] ] ]"),
     ])
 }
+
+#[test]
+fn a_table_that_starts_a_block_body_in_a_bullet_item_is_text() -> Result<()> {
+    assert_pandoc_blocks(&[
+        (
+            "- o\n  #+begin_quote\n  | x |\n  - m\n  #+end_quote",
+            "[ BulletList [ [ Para [ Str \"o\" ] , BlockQuote [ Plain [ Str \"|\" , Space , Str \"x\" , Space , Str \"|\" ] , BulletList [ [ Plain [ Str \"m\" ] ] ] ] ] ] ]",
+        ),
+        (
+            "- o\n  #+begin_quote\n  | x |\n  #+end_quote",
+            "[ BulletList [ [ Para [ Str \"o\" ] , BlockQuote [ Para [ Str \"|\" , Space , Str \"x\" , Space , Str \"|\" ] ] ] ] ]",
+        ),
+        (
+            "- o\n  #+begin_quote\n  | x |\n  | y |\n  #+end_quote",
+            "[ BulletList [ [ Para [ Str \"o\" ] , BlockQuote [ Para [ Str \"|\" , Space , Str \"x\" , Space , Str \"|\" ] , Table ( \"\" , [] , [] ) (Caption Nothing []) [ ( AlignDefault , ColWidthDefault ) ] (TableHead ( \"\" , [] , [] ) []) [ TableBody ( \"\" , [] , [] ) (RowHeadColumns 0) [] [ Row ( \"\" , [] , [] ) [ Cell ( \"\" , [] , [] ) AlignDefault (RowSpan 1) (ColSpan 1) [ Plain [ Str \"y\" ] ] ] ] ] (TableFoot ( \"\" , [] , [] ) []) ] ] ] ]",
+        ),
+        (
+            "- o\n  #+begin_quote\n  | x |\n  y\n  #+end_quote",
+            "[ BulletList [ [ Para [ Str \"o\" ] , BlockQuote [ Para [ Str \"|\" , Space , Str \"x\" , Space , Str \"|\" , SoftBreak , Str \"y\" ] ] ] ] ]",
+        ),
+        (
+            "- o\n  #+begin_center\n  | x |\n  - m\n  #+end_center",
+            "[ BulletList [ [ Para [ Str \"o\" ] , Div ( \"\" , [ \"center\" ] , [] ) [ Plain [ Str \"|\" , Space , Str \"x\" , Space , Str \"|\" ] , BulletList [ [ Plain [ Str \"m\" ] ] ] ] ] ] ]",
+        ),
+        (
+            "- o\n  :d:\n  | x |\n  - m\n  :end:",
+            "[ BulletList [ [ Para [ Str \"o\" ] , Div ( \"\" , [ \"D\" , \"drawer\" ] , [] ) [ Plain [ Str \"|\" , Space , Str \"x\" , Space , Str \"|\" ] , BulletList [ [ Plain [ Str \"m\" ] ] ] ] ] ] ]",
+        ),
+        (
+            "1. o\n   #+begin_quote\n   | x |\n   #+end_quote",
+            "[ OrderedList ( 1 , DefaultStyle , DefaultDelim ) [ [ Para [ Str \"o\" ] , BlockQuote [ Para [ Str \"|\" , Space , Str \"x\" , Space , Str \"|\" ] ] ] ] ]",
+        ),
+        (
+            "- o\n  #+begin_quote\n  +---+\n  | x |\n  +---+\n  #+end_quote",
+            "[ BulletList [ [ Para [ Str \"o\" ] , BlockQuote [ Para [ Strikeout [ Str \"\\8212\" ] ] , Table ( \"\" , [] , [] ) (Caption Nothing []) [ ( AlignDefault , ColWidthDefault ) ] (TableHead ( \"\" , [] , [] ) []) [ TableBody ( \"\" , [] , [] ) (RowHeadColumns 0) [] [ Row ( \"\" , [] , [] ) [ Cell ( \"\" , [] , [] ) AlignDefault (RowSpan 1) (ColSpan 1) [ Plain [ Str \"x\" ] ] ] ] ] (TableFoot ( \"\" , [] , [] ) []) , Para [ Strikeout [ Str \"\\8212\" ] ] ] ] ] ]",
+        ),
+        (
+            "- o\n  #+begin_quote\n  #+caption: c\n  | x |\n  #+end_quote",
+            "[ BulletList [ [ Para [ Str \"o\" ] , BlockQuote [ RawBlock (Format \"org\") \"#+caption: c\" , Table ( \"\" , [] , [] ) (Caption Nothing []) [ ( AlignDefault , ColWidthDefault ) ] (TableHead ( \"\" , [] , [] ) []) [ TableBody ( \"\" , [] , [] ) (RowHeadColumns 0) [] [ Row ( \"\" , [] , [] ) [ Cell ( \"\" , [] , [] ) AlignDefault (RowSpan 1) (ColSpan 1) [ Plain [ Str \"x\" ] ] ] ] ] (TableFoot ( \"\" , [] , [] ) []) ] ] ] ]",
+        ),
+        (
+            "- o\n  #+begin_quote\n\n  | x |\n  #+end_quote",
+            "[ BulletList [ [ Para [ Str \"o\" ] , BlockQuote [ Table ( \"\" , [] , [] ) (Caption Nothing []) [ ( AlignDefault , ColWidthDefault ) ] (TableHead ( \"\" , [] , [] ) []) [ TableBody ( \"\" , [] , [] ) (RowHeadColumns 0) [] [ Row ( \"\" , [] , [] ) [ Cell ( \"\" , [] , [] ) AlignDefault (RowSpan 1) (ColSpan 1) [ Plain [ Str \"x\" ] ] ] ] ] (TableFoot ( \"\" , [] , [] ) []) ] ] ] ]",
+        ),
+        (
+            "- o\n  #+begin_quote\n  y\n  | x |\n  #+end_quote",
+            "[ BulletList [ [ Para [ Str \"o\" ] , BlockQuote [ Para [ Str \"y\" ] , Table ( \"\" , [] , [] ) (Caption Nothing []) [ ( AlignDefault , ColWidthDefault ) ] (TableHead ( \"\" , [] , [] ) []) [ TableBody ( \"\" , [] , [] ) (RowHeadColumns 0) [] [ Row ( \"\" , [] , [] ) [ Cell ( \"\" , [] , [] ) AlignDefault (RowSpan 1) (ColSpan 1) [ Plain [ Str \"x\" ] ] ] ] ] (TableFoot ( \"\" , [] , [] ) []) ] ] ] ]",
+        ),
+        (
+            "- o :: p\n  #+begin_quote\n  | x |\n  #+end_quote",
+            "[ DefinitionList [ ( [ Str \"o\" ] , [ [ Para [ Str \"p\" ] , BlockQuote [ Table ( \"\" , [] , [] ) (Caption Nothing []) [ ( AlignDefault , ColWidthDefault ) ] (TableHead ( \"\" , [] , [] ) []) [ TableBody ( \"\" , [] , [] ) (RowHeadColumns 0) [] [ Row ( \"\" , [] , [] ) [ Cell ( \"\" , [] , [] ) AlignDefault (RowSpan 1) (ColSpan 1) [ Plain [ Str \"x\" ] ] ] ] ] (TableFoot ( \"\" , [] , [] ) []) ] ] ] ) ] ]",
+        ),
+        (
+            "#+begin_quote\n| x |\n#+end_quote",
+            "[ BlockQuote [ Table ( \"\" , [] , [] ) (Caption Nothing []) [ ( AlignDefault , ColWidthDefault ) ] (TableHead ( \"\" , [] , [] ) []) [ TableBody ( \"\" , [] , [] ) (RowHeadColumns 0) [] [ Row ( \"\" , [] , [] ) [ Cell ( \"\" , [] , [] ) AlignDefault (RowSpan 1) (ColSpan 1) [ Plain [ Str \"x\" ] ] ] ] ] (TableFoot ( \"\" , [] , [] ) []) ] ]",
+        ),
+    ])
+}
