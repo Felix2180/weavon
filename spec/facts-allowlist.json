@@ -1223,6 +1223,66 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
+      "path": "crates/weavon-cli/cold_texts.txt",
+      "text": "- Reduced CI artifact sizes by 45% through size-focused profiling.",
+      "class": "not-a-fact",
+      "reason": "embedded weavon init starter template sample prose or layout percentage"
+    },
+    {
+      "path": "crates/weavon-cli/cold_texts.txt",
+      "text": "::: {.column width=\"50%\"}",
+      "class": "not-a-fact",
+      "reason": "embedded weavon init starter template sample prose or layout percentage"
+    },
+    {
+      "path": "crates/weavon-cli/cold_texts.txt",
+      "text": "::: {.include file=\"items.csv\" caption=\"Services Rendered (Tax 0%)\"}",
+      "class": "not-a-fact",
+      "reason": "embedded weavon init starter template sample prose or layout percentage"
+    },
+    {
+      "path": "crates/weavon-cli/cold_texts.txt",
+      "text": ":root{color-scheme:light dark;--bg:#ffffff;--fg:#1f2937;--muted:#6b7280;--border:#e5e7eb;--code-bg:#f8fafc;--accent:#2563eb}@media(prefers-color-scheme:dark){:root{--bg:#0f172a;--fg:#e2e8f0;--muted:#94a3b8;--border:#1e293b;--code-bg:#1e293b;--accent:#60a5fa}}*{box-sizing:border-box}body{margin:0 auto;max-width:74ch;padding:2rem 1.5rem 4rem;background:var(--bg);color:var(--fg);font:16px/1.68 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;text-rendering:optimizeLegibility}h1,h2,h3,h4,h5,h6{line-height:1.25;margin:1.6em 0 .6em;font-weight:650}h1{font-size:2rem;margin-top:0;padding-bottom:.35rem;border-bottom:1px solid var(--border)}h2{font-size:1.45rem}h3{font-size:1.2rem}p,ul,ol,blockquote,pre,table,figure{margin:0 0 1rem}a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}img,svg{max-width:100%;height:auto}code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.9em;background:var(--code-bg);padding:.12em .35em;border-radius:4px}pre{background:var(--code-bg);border:1px solid var(--border);border-radius:6px;padding:.9rem 1rem;overflow-x:auto}pre code{background:transparent;padding:0}blockquote{border-left:4px solid var(--border);padding:.1rem 0 .1rem 1rem;color:var(--muted)}table{border-collapse:collapse;width:100%;font-size:.94rem}th,td{border:1px solid var(--border);padding:.45rem .65rem;text-align:left}th{background:var(--code-bg);font-weight:600}hr{border:0;border-top:1px solid var(--border);margin:1.75rem 0}",
+      "class": "not-a-fact",
+      "reason": "embedded preview/HTML CSS layout width or height percentage"
+    },
+    {
+      "path": "crates/weavon-cli/cold_texts.txt",
+      "text": "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Weavon preview</title><style>html,body{margin:0;height:100%;background:#f8fafc;color:#1e293b;font:12px/1.4 system-ui,-apple-system,sans-serif}#wv-toolbar{height:32px;padding:0 12px;display:flex;align-items:center;gap:10px;background:#f8fafc;border-bottom:1px solid #e2e8f0;color:#475569;box-sizing:border-box}#wv-sync-toggle{border:1px solid #cbd5e1;background:#fff;color:#334155;border-radius:4px;padding:2px 8px;font:inherit;cursor:pointer}#wv-sync-toggle:hover{background:#f1f5f9}iframe{display:block;border:0;width:100%;height:__HEIGHT__;background:#fff}</style></head><body>__TOOLBAR____FRAME__<script>const F='__FMT__';__SCRIPT__</script></body></html>",
+      "class": "not-a-fact",
+      "reason": "embedded preview/HTML CSS layout width or height percentage"
+    },
+    {
+      "path": "crates/weavon-cli/cold_texts.txt",
+      "text": "Core document services maintained 99.98% availability across all regions.",
+      "class": "not-a-fact",
+      "reason": "embedded weavon init starter template sample prose or layout percentage"
+    },
+    {
+      "path": "crates/weavon-cli/cold_texts.txt",
+      "text": "Welcome everyone. Keep this intro slide to one minute.",
+      "class": "not-a-fact",
+      "reason": "embedded weavon init starter template sample prose or layout percentage"
+    },
+    {
+      "path": "crates/weavon-cli/cold_texts.txt",
+      "text": "| Batch Builder | 99.50% | 99.91% | Met |",
+      "class": "not-a-fact",
+      "reason": "embedded weavon init starter template sample prose or layout percentage"
+    },
+    {
+      "path": "crates/weavon-cli/cold_texts.txt",
+      "text": "| Conversion API | 99.90% | 99.98% | Met |",
+      "class": "not-a-fact",
+      "reason": "embedded weavon init starter template sample prose or layout percentage"
+    },
+    {
+      "path": "crates/weavon-cli/cold_texts.txt",
+      "text": "| Embedded PDF | 99.90% | 99.96% | Met |",
+      "class": "not-a-fact",
+      "reason": "embedded weavon init starter template sample prose or layout percentage"
+    },
+    {
       "path": "crates/weavon-cli/src/cli/tests.rs",
       "text": "// Each value is the result of `--shift-heading-level-by` in Pandoc 3.13.",
       "class": "pending",
@@ -2352,6 +2412,78 @@
       "text": "// templates share 32 KiB LZ77 dictionary matches.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-data/data/cold/cli_batch_book_html.txt",
+      "text": "#book-search{width:100%;padding:.45rem .6rem;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);font:inherit;font-size:.9rem}",
+      "class": "not-a-fact",
+      "reason": "embedded weavon book HTML CSS layout width percentage"
+    },
+    {
+      "path": "crates/weavon-data/data/cold/cli_batch_book_html.txt",
+      "text": "main.content{max-width:74ch;width:100%;margin:0 auto;padding:2rem 1.75rem 4rem}",
+      "class": "not-a-fact",
+      "reason": "embedded weavon book HTML CSS layout width percentage"
+    },
+    {
+      "path": "crates/weavon-data/data/cold/cli_batch_book_html.txt",
+      "text": "table{border-collapse:collapse;width:100%;margin:1.25rem 0;font-size:.94rem}",
+      "class": "not-a-fact",
+      "reason": "embedded weavon book HTML CSS layout width percentage"
+    },
+    {
+      "path": "crates/weavon-data/data/cold/cli_init_invoice_1.txt",
+      "text": "**Subtotal:** $6,150.00 | **Tax (0%):** $0.00 | **Total Due:** **$6,150.00**",
+      "class": "not-a-fact",
+      "reason": "embedded weavon init invoice template sample tax percentage"
+    },
+    {
+      "path": "crates/weavon-data/data/cold/cli_init_report_1.txt",
+      "text": "Core document services maintained 99.98% availability across all regions.",
+      "class": "not-a-fact",
+      "reason": "embedded weavon init report template sample SLA percentages"
+    },
+    {
+      "path": "crates/weavon-data/data/cold/cli_init_report_1.txt",
+      "text": "| Batch Builder | 99.50% | 99.91% | Met |",
+      "class": "not-a-fact",
+      "reason": "embedded weavon init report template sample SLA percentages"
+    },
+    {
+      "path": "crates/weavon-data/data/cold/cli_init_report_1.txt",
+      "text": "| Conversion API | 99.90% | 99.98% | Met |",
+      "class": "not-a-fact",
+      "reason": "embedded weavon init report template sample SLA percentages"
+    },
+    {
+      "path": "crates/weavon-data/data/cold/cli_init_report_1.txt",
+      "text": "| Embedded PDF | 99.90% | 99.96% | Met |",
+      "class": "not-a-fact",
+      "reason": "embedded weavon init report template sample SLA percentages"
+    },
+    {
+      "path": "crates/weavon-data/data/cold/cli_init_resume_1.txt",
+      "text": "- Reduced CI artifact sizes by 45% through size-focused profiling.",
+      "class": "not-a-fact",
+      "reason": "embedded weavon init resume template sample bullet percentage"
+    },
+    {
+      "path": "crates/weavon-data/data/cold/cli_init_slides_1.txt",
+      "text": "::: {.column width=\"50%\"}",
+      "class": "not-a-fact",
+      "reason": "embedded weavon init slides template sample timing or column width"
+    },
+    {
+      "path": "crates/weavon-data/data/cold/cli_init_slides_1.txt",
+      "text": "Welcome everyone. Keep this intro slide to one minute.",
+      "class": "not-a-fact",
+      "reason": "embedded weavon init slides template sample timing or column width"
+    },
+    {
+      "path": "crates/weavon-data/data/cold/srv_preview_page.txt",
+      "text": "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Weavon preview</title><style>html,body{margin:0;height:100%;font:12px/1.4 system-ui,-apple-system,sans-serif}#wv-toolbar{height:28px;padding:0 10px;display:flex;align-items:center;gap:10px;background:#f8fafc;border-bottom:1px solid #e2e8f0;color:#475569;box-sizing:border-box}#wv-sync-toggle{border:1px solid #cbd5e1;background:#fff;border-radius:4px;padding:1px 8px;font:inherit;cursor:pointer}iframe{display:block;border:0;width:100%;height:__HEIGHT__}</style></head><body>__TOOLBAR____FRAME__<script>const F='__FMT__';__SCRIPT__</script></body></html>",
+      "class": "not-a-fact",
+      "reason": "embedded preview HTML page CSS layout width or height percentage"
     },
     {
       "path": "crates/weavon-data/src/lib.rs",

@@ -100,11 +100,20 @@ def _build_minimal_repo_copy(dst_root: Path) -> None:
         "crates/weavon-highlight/data/syntax-definitions.txt",
         "crates/weavon-highlight/data/replay.txt",
         "crates/weavon-lua/MODULES.md",
+        "crates/weavon-cli/cold_texts.txt",
     ]
     copied: set[str] = set()
     for rel in static_files:
         _copy_file(ROOT, dst_root, rel)
         copied.add(rel)
+
+    for cold_txt in sorted((ROOT / "crates/weavon-data/data/cold").glob("*.txt")):
+        if cold_txt.name.startswith("._"):
+            continue
+        rel = cold_txt.relative_to(ROOT).as_posix()
+        if any(rel.startswith(p) for p in check_facts._USER_VISIBLE_DATA_PREFIXES):
+            _copy_file(ROOT, dst_root, rel)
+            copied.add(rel)
 
     # Copy all generated site/ files and assets/ SVGs so exact byte compare passes.
     for rel in build_site.outputs().keys():
@@ -621,9 +630,44 @@ class TestSingleSourceFacts(unittest.TestCase):
         rdate = repo0["releaseDate"]
         h_bytes = int(repo0["headlineBinaryBytes"])
 
+        # Independent of check_facts._is_skipped: scan EVERY tracked UTF-8 text file.
+        # Accept a remaining old value ONLY if rewritten, reported by check_repo,
+        # classified record/history in allowlist or history block, or inside an
+        # explicit record/history data directory (never user-visible help/docs/code).
+        record_only_prefixes = (
+            "conformance/",
+            "benchmarks/",
+            "spec/",
+            "third_party/",
+            "docs/csl/",
+            "crates/weavon-highlight/data/",
+            "crates/weavon-data/data/templates/",
+            "crates/weavon-data/data/dzslides/",
+            "crates/weavon-data/data/csl/",
+            "crates/weavon-data/data/fonts/",
+        )
+        record_only_exact = {
+            "Cargo.lock",
+            "tools/measure/licence-allow.tsv",
+            "tools/site/check_facts.py",
+            "tools/measure/test_facts.py",
+        }
+        record_only_re = _re.compile(r"(?:/tests/(?:fixtures|replay|data)/|\.jsonl$|\.tsv$|replay\.json$)")
+
+        def is_record_store(rel: str) -> bool:
+            return (
+                rel in gen_paths
+                or rel in record_only_exact
+                or any(rel.startswith(p) for p in record_only_prefixes)
+                or bool(record_only_re.search(rel))
+            )
+
+        # Ensure every tracked non-record UTF-8 text file in the real repository
+        # matching any old fact value is present in `root` (independent of
+        # `check_facts._is_skipped` and `_build_minimal_repo_copy`).
         orig_cache: dict[str, str] = {}
         for rel in tracked:
-            if check_facts._is_skipped(rel, gen_paths):
+            if rel in gen_paths or Path(rel).suffix.lower() in check_facts._BIN_EXTS:
                 continue
             p = root / rel
             if p.is_file():
@@ -775,8 +819,38 @@ class TestSingleSourceFacts(unittest.TestCase):
             ("wasm_sizes", bump_wasm, _re.compile(r"\b4\.74\s*MB\b|\b1\.94\s*MB\b|\b4[ ,._]?740[ ,._]?697\b")),
         ]
 
+        # Pull in every matching non-record tracked text file from ROOT that is
+        # not yet in `root`, so this audit always covers the full repository
+        # regardless of `_build_minimal_repo_copy` or `check_facts._is_skipped`.
+        added_from_root: list[str] = []
+        orig_allowlist_text = (root / check_facts.ALLOWLIST_REL).read_text(encoding="utf-8")
+        if root.resolve() != ROOT.resolve():
+            old_res = [rx for _, _, rx in groups]
+            for rel in check_facts._tracked_files(ROOT):
+                if (root / rel).is_file() or is_record_store(rel) or Path(rel).suffix.lower() in check_facts._BIN_EXTS:
+                    continue
+                src = ROOT / rel
+                try:
+                    raw = src.read_text(encoding="utf-8")
+                except (UnicodeDecodeError, OSError):
+                    continue
+                if any(rx.search(raw) for rx in old_res):
+                    _copy_file(ROOT, root, rel)
+                    orig_cache[rel] = raw
+                    added_from_root.append(rel)
+            if added_from_root:
+                tracked = check_facts._tracked_files(root)
+                full_allow = json.loads((ROOT / check_facts.ALLOWLIST_REL).read_text(encoding="utf-8"))
+                present = set(tracked)
+                filtered = [e for e in full_allow["entries"] if e["path"] in present]
+                updated_allow = json.dumps({"entries": filtered}, indent=2) + "\n"
+                (root / check_facts.ALLOWLIST_REL).write_text(updated_allow, encoding="utf-8")
+                orig_cache[check_facts.ALLOWLIST_REL] = updated_allow
+                allowlist0, _ = check_facts.load_allowlist(root)
+
         results: list[dict[str, object]] = []
-        for gname, mut_fn, old_re in groups:
+        try:
+          for gname, mut_fn, old_re in groups:
             saved = mut_fn()
             try:
                 check_facts.rewrite_repo(root)
@@ -798,7 +872,9 @@ class TestSingleSourceFacts(unittest.TestCase):
                 rec_hist_hits = 0
                 missed: list[tuple[str, int, str]] = []
                 for rel in tracked:
-                    if check_facts._is_skipped(rel, gen_paths) or rel in mut_rels:
+                    if rel in mut_rels or Path(rel).suffix.lower() in check_facts._BIN_EXTS:
+                        continue
+                    if is_record_store(rel):
                         continue
                     p = root / rel
                     if not p.is_file():
@@ -843,6 +919,13 @@ class TestSingleSourceFacts(unittest.TestCase):
                         shutil.rmtree(p, ignore_errors=True)
                     else:
                         p.write_text(orig, encoding="utf-8")
+        finally:
+            for rel in added_from_root:
+                p = root / rel
+                if p.is_file():
+                    p.unlink()
+            if added_from_root:
+                (root / check_facts.ALLOWLIST_REL).write_text(orig_allowlist_text, encoding="utf-8")
         return results
 
     def test_bump_each_fact(self) -> None:
@@ -880,6 +963,66 @@ class TestSingleSourceFacts(unittest.TestCase):
         finally:
             al_path.write_text(orig_al, encoding="utf-8")
             readme.write_text(orig_rm, encoding="utf-8")
+
+    def test_user_visible_help_files_checked_live_and_rewritten(self) -> None:
+        """Plain-text CLI help files are never excluded, fail --check on bump, and rewrite cleanly."""
+        gen_paths = check_facts._generated_site_paths()
+        for rel in (
+            *check_facts._USER_HELP_PANDOC_FILES,
+            "crates/weavon-data/data/cold/srv_cli_help.txt",
+            "crates/weavon-data/data/cold/srv_mcp_instructions.txt",
+            "crates/weavon-data/data/cold/srv_lsp_x_options.txt",
+            "crates/weavon-data/data/cold/srv_preview_page.txt",
+        ):
+            self.assertIsNone(check_facts._skip_category(rel, gen_paths), msg=f"must not exclude {rel}")
+
+        # Present version (3.14): rewrite_repo leaves all 6 help files byte-identical.
+        before = {rel: (self.tmp_root / rel).read_bytes() for rel in check_facts._USER_HELP_PANDOC_FILES}
+        check_facts.rewrite_repo(self.tmp_root)
+        after_same = {rel: (self.tmp_root / rel).read_bytes() for rel in check_facts._USER_HELP_PANDOC_FILES}
+        self.assertEqual(before, after_same)
+
+        # Bump oracle.json 3.14 -> 3.15: without rewrite, all 9 help lines are reported stale.
+        oracle_path = self.tmp_root / "spec/inventory/oracle.json"
+        orig_oracle = oracle_path.read_text(encoding="utf-8")
+        try:
+            oracle_path.write_text(orig_oracle.replace("3.14", "3.15"), encoding="utf-8")
+            _, findings = check_facts.check_repo(self.tmp_root)
+            help_set = set(check_facts._USER_HELP_PANDOC_FILES)
+            stale_help = [f for f in findings if f.status == "stale" and f.path in help_set]
+            stale_lines = sorted({(f.path, f.line) for f in stale_help})
+            self.assertEqual(
+                stale_lines,
+                [
+                    ("crates/weavon-cli/cold_texts.txt", 86),
+                    ("crates/weavon-cli/cold_texts.txt", 98),
+                    ("crates/weavon-cli/cold_texts.txt", 107),
+                    ("crates/weavon-data/data/cold/cli_info_native_help_start.txt", 1),
+                    ("crates/weavon-data/data/cold/cli_info_native_help_start.txt", 13),
+                    ("crates/weavon-data/data/cold/cli_info_native_options_help.txt", 2),
+                    ("crates/weavon-data/data/cold/cli_lib_convert_help.txt", 14),
+                    ("crates/weavon-data/data/cold/cli_lib_native_server_help.txt", 21),
+                    ("crates/weavon-data/data/cold/cli_usage_setup.txt", 5),
+                ],
+            )
+
+            # With rewrite, all 9 lines update to 3.15 (preserving pandoc-3.13 alias) and pass check_repo.
+            check_facts.rewrite_repo(self.tmp_root)
+            _, findings_after = check_facts.check_repo(self.tmp_root)
+            stale_help_after = [f for f in findings_after if f.status == "stale" and f.path in help_set]
+            self.assertEqual(stale_help_after, [])
+            for rel, ln in stale_lines:
+                line_text = (self.tmp_root / rel).read_text(encoding="utf-8").splitlines()[ln - 1]
+                self.assertIn("3.15", line_text, msg=f"{rel}:{ln} not updated")
+                self.assertNotIn("3.14", line_text, msg=f"{rel}:{ln} kept 3.14")
+            self.assertIn(
+                "(pandoc-3.13 alias)",
+                (self.tmp_root / "crates/weavon-cli/cold_texts.txt").read_text(encoding="utf-8"),
+            )
+        finally:
+            oracle_path.write_text(orig_oracle, encoding="utf-8")
+            for rel, raw_b in before.items():
+                (self.tmp_root / rel).write_bytes(raw_b)
 
     # -------------------------------------------------------------------------
     # PR 45 inventory & generator defect tests

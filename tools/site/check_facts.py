@@ -330,44 +330,49 @@ def build_fact_tokens(repo: dict) -> dict[str, FactToken]:
 # 2. Scope, skipped categories, history blocks, and comment extraction
 # =============================================================================
 
-SKIPPED_CATEGORIES: tuple[tuple[str, str], ...] = (
-    ("binary files", "non-text binary assets (.png, .ico, .woff2, .docx, .odt, .pptx, .pdf, .xlsx, .epub, .wasm, archives)"),
-    ("conformance/**", "Pandoc conformance test input and expected output fixtures"),
-    ("third_party/**", "vendored upstream Lua 5.4 and LPeg C source files"),
-    ("spec/**", "authoritative source JSON inventories, capabilities, and facts allowlist"),
-    ("benchmarks/**", "authoritative benchmark result JSON files and benchmark input fixtures"),
-    ("generated site/ outputs", "verified byte-for-byte against build_site.py outputs()"),
-    ("generated assets/ SVGs", "verified byte-for-byte against build_site.py repo_outputs()"),
-    ("static test/replay fixtures", "crates/weavon-data/data/**, crates/weavon-highlight/data/**, docs/csl/**, **/tests/(fixtures|replay|data)/**, *.jsonl, *.tsv, replay/oracle fixture JSONs, vectors.txt, Cargo.lock"),
-    ("CSS stylesheets (*.css)", "CSS layout percentages and animation timings, not repository facts"),
-    ("tools/site/check_facts.py", "defines bound-span marker syntax and quantity regexes"),
-    ("tools/measure/test_facts.py", "unit tests containing deliberate synthetic stale test inputs"),
+# Explicit path exclusions: only recorded data/fixtures/sources, generated site outputs
+# (verified byte-for-byte by build_site.py), non-text binaries/CSS, and the checker/test
+# files themselves. User-visible CLI help and server message texts (`cold_texts.txt`,
+# `crates/weavon-data/data/cold/cli_*.txt`, `srv_cli_*.txt`, `srv_mcp_*.txt`) are NEVER excluded.
+_USER_VISIBLE_DATA_PREFIXES = (
+    "crates/weavon-data/data/cold/cli_",
+    "crates/weavon-data/data/cold/srv_cli_",
+    "crates/weavon-data/data/cold/srv_mcp_",
+    "crates/weavon-data/data/cold/srv_lsp_",
+    "crates/weavon-data/data/cold/srv_preview_",
 )
-
-_SKIP_PREFIXES = (
-    "conformance/",
-    "third_party/",
-    "spec/",
-    "benchmarks/",
-    "crates/weavon-data/data/",
-    "crates/weavon-highlight/data/",
-    "docs/csl/",
+_SKIP_PREFIX_RULES: tuple[tuple[str, str, str], ...] = (
+    ("conformance/", "record", "recorded Pandoc conformance test inputs and expected outputs"),
+    ("third_party/", "record", "vendored upstream Lua 5.4 and LPeg C source files"),
+    ("spec/", "record", "authoritative source JSON inventories, baseline, capabilities, and allowlist"),
+    ("benchmarks/", "record", "authoritative benchmark result JSON records and input fixtures"),
+    ("crates/weavon-data/data/", "record", "upstream templates, fonts, CSL, and non-CLI parser lookup tables"),
+    ("crates/weavon-highlight/data/", "record", "upstream syntax definitions and replay fixtures"),
+    ("docs/csl/", "record", "recorded CSL locale and style test fixtures"),
 )
-_SKIP_EXACT = {
-    "Cargo.lock",
-    "tools/site/check_facts.py",
-    "tools/measure/test_facts.py",
+_SKIP_EXACT_RULES: dict[str, tuple[str, str, str]] = {
+    "Cargo.lock": ("Cargo.lock", "record", "Cargo dependency lockfile"),
+    "tools/site/check_facts.py": ("tools/site/check_facts.py", "record", "fact checker grammar and regex definitions"),
+    "tools/measure/test_facts.py": ("tools/measure/test_facts.py", "record", "unit tests containing synthetic planted stale inputs"),
 }
 _FIXTURE_RE = re.compile(
     r"(?:/tests/(?:fixtures|replay|data)/|/data/|\.jsonl$|\.tsv$|"
     r"replay\.json$|oracle\.json$|changed\.json$|matrices\.json$|"
-    r"vectors\.txt$|known-differences\.txt$|cold_texts\.txt$|findings\.txt$)"
+    r"vectors\.txt$|known-differences\.txt$|findings\.txt$)"
 )
 _BIN_EXTS = frozenset({
     ".png", ".ico", ".woff2", ".docx", ".odt", ".pptx", ".pdf", ".xlsx", ".epub",
     ".wasm", ".jpg", ".jpeg", ".gif", ".webp", ".ttf", ".otf", ".zip", ".gz", ".bin",
     ".css",
 })
+
+SKIPPED_CATEGORIES: tuple[tuple[str, str], ...] = (
+    ("generated site/ and assets/", "verified byte-for-byte against build_site.py outputs"),
+    *((pat, f"[{cls}] {reason}") for pat, cls, reason in _SKIP_PREFIX_RULES),
+    ("test/replay fixture files", "[record] **/tests/(fixtures|replay|data)/**, *.jsonl, *.tsv, replay/oracle/vectors/findings fixtures"),
+    ("binary and CSS assets", "[record] non-text binary assets and CSS stylesheets"),
+    *((pat, f"[{cls}] {reason}") for pat, cls, reason in _SKIP_EXACT_RULES.values()),
+)
 
 # Explicit bound fact span markers (HTML/Markdown/Rustdoc/comment form + C block-comment form)
 _BOUND_SPAN_RE = re.compile(
@@ -1327,10 +1332,24 @@ def scan_unbound_quantities(
 # =============================================================================
 
 
+# Plain-text CLI help files compiled verbatim into the binary (`build.rs`);
+# verified live against `oracle.json` AND rewritten automatically by `--update-facts`
+# so present help bytes stay unchanged while version bumps update them in place.
+_USER_HELP_PANDOC_FILES: tuple[str, ...] = (
+    "crates/weavon-cli/cold_texts.txt",
+    "crates/weavon-data/data/cold/cli_info_native_help_start.txt",
+    "crates/weavon-data/data/cold/cli_info_native_options_help.txt",
+    "crates/weavon-data/data/cold/cli_lib_convert_help.txt",
+    "crates/weavon-data/data/cold/cli_lib_native_server_help.txt",
+    "crates/weavon-data/data/cold/cli_usage_setup.txt",
+)
+
 # Files whose Pandoc version strings cannot use Markdown `<!-- fact:... -->`
 # spans (manifests, package descriptors, issue templates, code/test/skill files,
-# and fenced shell comments) and are verified live against `oracle.json`.
+# user-visible plain help files, and fenced shell comments) and are verified
+# live against `oracle.json`.
 _STRUCTURED_PANDOC_FILES: tuple[str, ...] = (
+    *_USER_HELP_PANDOC_FILES,
     ".claude/skills/verify/scripts/suites_cli.py",
     ".github/ISSUE_TEMPLATE/difference.yml",
     "CITATION.cff",
@@ -1695,15 +1714,20 @@ def _check_structured_manifests(
                     continue
             unbound_line = _BOUND_SPAN_RE.sub("«FACT»", line)
             matched_current = False
+            has_313_alias = False
             for m in _STRUCTURED_PANDOC_RE.finditer(unbound_line):
                 sep, found_ver = m.group(1), m.group(2)
                 # Preserve explicit backward-compatible `pandoc-3.13` alias and multi-oracle `("pandoc 3.13", ...)`
                 if found_ver == "3.13" and ("-" in sep or "3.13" in line and ("alias" in line.lower() or "3.14" in line or "pandoc-3.13" in line)):
+                    if "pandoc-3.13 alias" in line.lower():
+                        has_313_alias = True
                     continue
                 check_val("pandoc_version", rel, ln, found_ver, pandoc_ver)
                 matched_current = True
             if matched_current:
                 mark_checked(rel, ln, re.compile(rf"(?<![A-Za-z0-9_.-])(?i:pandoc)[\s-]+v?{re.escape(pandoc_ver)}\b"))
+                if has_313_alias:
+                    mark_checked(rel, ln, re.compile(r"\bpandoc-3\.13\s+alias\b", re.I))
 
     # 9. Structured Weavon version references across installers, workflows, packaging, and version tests
     weavon_ver_mask = re.compile(
@@ -1823,16 +1847,39 @@ def _tracked_files(root: Path) -> list[str]:
     return rels
 
 
-def _is_skipped(rel: str, gen_paths: set[str]) -> bool:
-    if rel in gen_paths or rel in _SKIP_EXACT:
-        return True
-    if any(rel.startswith(p) for p in _SKIP_PREFIXES):
-        return True
+def _skip_category(rel: str, gen_paths: set[str]) -> tuple[str, str, str] | None:
+    """Returns `(pattern, class, reason)` when `rel` is excluded from Pass 2 scanning, else `None`."""
+    if rel in gen_paths:
+        return ("generated site/ and assets/", "record", "verified byte-for-byte against build_site.py outputs")
+    if rel in _SKIP_EXACT_RULES:
+        return _SKIP_EXACT_RULES[rel]
+    if any(rel.startswith(p) for p in _USER_VISIBLE_DATA_PREFIXES):
+        return None
+    for prefix, cls, reason in _SKIP_PREFIX_RULES:
+        if rel.startswith(prefix):
+            return (f"{prefix}**", cls, reason)
     if _FIXTURE_RE.search(rel):
-        return True
+        return ("test/replay fixtures", "record", "recorded test/replay/oracle fixtures (*.jsonl, *.tsv, tests/data/)")
     if Path(rel).suffix.lower() in _BIN_EXTS:
-        return True
-    return False
+        return ("binary/CSS assets", "record", "non-text binary assets and CSS stylesheets")
+    return None
+
+
+def _is_skipped(rel: str, gen_paths: set[str]) -> bool:
+    return _skip_category(rel, gen_paths) is not None
+
+
+def count_excluded_files(root: Path, gen_paths: set[str]) -> list[tuple[str, str, str, int]]:
+    """Counts tracked files excluded by each pattern, returning `(pattern, class, reason, count)`."""
+    counts: dict[tuple[str, str, str], int] = {}
+    for rel in _tracked_files(root):
+        cat = _skip_category(rel, gen_paths)
+        if cat is not None:
+            counts[cat] = counts.get(cat, 0) + 1
+    return sorted(
+        [(pat, cls, reason, n) for (pat, cls, reason), n in counts.items()],
+        key=lambda row: (-row[3], row[0]),
+    )
 
 
 def _git_ref_exists(root: Path, ref: str) -> bool:
@@ -1959,13 +2006,31 @@ def check_repo(
     return repo, findings
 
 
+def _rewrite_help_pandoc_versions(text: str, pandoc_ver: str) -> str:
+    """Rewrites Pandoc version tokens in plain-text help files while preserving explicit pandoc-3.13 aliases."""
+    out_lines: list[str] = []
+    for line in text.splitlines(keepends=True):
+        def repl(m: re.Match[str]) -> str:
+            full = m.group(0)
+            sep, found_ver = m.group(1), m.group(2)
+            if found_ver == "3.13" and ("-" in sep or "alias" in line.lower()):
+                return full
+            prefix = full[: full.rfind(found_ver)]
+            return f"{prefix}{pandoc_ver}"
+
+        out_lines.append(_STRUCTURED_PANDOC_RE.sub(repl, line))
+    return "".join(out_lines)
+
+
 def rewrite_repo(root: Path = ROOT) -> tuple[int, int]:
-    """Rewrites all bound fact spans across tracked files. Returns (files_rewritten, spans_total)."""
+    """Rewrites all bound fact spans and user-visible CLI help files from their sources. Returns (files_rewritten, spans_total)."""
     repo = D.load_repo_facts(root)
     tokens = build_fact_tokens(repo)
     gen_paths = _generated_site_paths()
     files_changed = 0
     spans_total = 0
+    help_set = set(_USER_HELP_PANDOC_FILES)
+    pandoc_ver = repo["pandocVersion"]
 
     for rel in _tracked_files(root):
         if _is_skipped(rel, gen_paths):
@@ -1977,6 +2042,8 @@ def rewrite_repo(root: Path = ROOT) -> tuple[int, int]:
             continue
         new_text, span_ranges, _ = process_bound_spans(rel, raw_text, tokens, rewrite=True)
         spans_total += len(span_ranges)
+        if rel in help_set:
+            new_text = _rewrite_help_pandoc_versions(new_text, pandoc_ver)
         if new_text != raw_text:
             path.write_text(new_text, encoding="utf-8")
             files_changed += 1
@@ -2118,6 +2185,10 @@ def main(argv: list[str] | None = None) -> int:
         if gate_failed:
             return 1
 
+    excl = count_excluded_files(args.root, _generated_site_paths())
+    excl_total = sum(n for _, _, _, n in excl)
+    excl_desc = "; ".join(f"{pat}={n} [{cls}: {reason}]" for pat, cls, reason, n in excl)
+    print(f"check_facts: excluded {excl_total} files ({excl_desc})")
     print(f"check_facts: ok ({format_counts_line(counts)})")
     return 0
 
