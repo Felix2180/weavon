@@ -338,6 +338,10 @@ pub(super) struct Face {
     pub(super) bold: bool,
     /// `true` when all glyphs have one width.
     pub(super) mono: bool,
+    /// `true` when this face is a CJK/script fallback without a native italic
+    /// design and should remain upright rather than receiving synthetic slant
+    /// (matching xeCJK).
+    pub(super) no_synthetic_italic: bool,
 }
 
 /// A PDF font resource: a face with synthetic styles.
@@ -582,6 +586,7 @@ impl Fonts {
                 used: GlyphSet::new(),
                 bold: index == 1,
                 mono: index == 2,
+                no_synthetic_italic: false,
             })
             .collect();
         let mut main = None;
@@ -605,11 +610,14 @@ impl Fonts {
             let name = data.postscript_name().unwrap_or("").to_ascii_lowercase();
             let fixed = data.face().metrics().is_fixed_pitch;
             let bold = data.face().style().is_bold() || name.contains("bold");
+            let no_synthetic_italic =
+                matches!(role, Role::Fallback | Role::FallbackBold) && !data.face().style().italic;
             faces.push(Face {
                 data,
                 used: GlyphSet::new(),
                 bold,
                 mono: fixed,
+                no_synthetic_italic,
             });
             let index = faces.len() - 1;
             let selects_main = role == Role::Main && main.is_none();
@@ -688,7 +696,7 @@ impl Fonts {
     /// Cousine with synthetic bold.
     fn variant(&mut self, face: usize, font: Font) -> usize {
         let bold = font.bold() && !self.faces.get(face).is_some_and(|f| f.bold);
-        let italic = font.italic();
+        let italic = font.italic() && !self.faces.get(face).is_some_and(|f| f.no_synthetic_italic);
         if let Some(&(_, known)) = self
             .by_variant
             .iter()
@@ -1133,31 +1141,52 @@ impl Fonts {
                 Num((size * 0.03).max(0.1))
             );
         }
-        let skew = if font.italic() {
-            OBLIQUE * stretch
-        } else {
-            0.0
-        };
-        if skew != 0.0 || (stretch - 1.0).abs() > 1e-6 {
-            let _ = write!(
-                out,
-                "1 0 {} {} {} {} Tm ",
-                Num(skew),
-                Num(stretch),
-                Num(x),
-                Num(y)
-            );
-        } else {
-            let _ = write!(out, "{} {} Td ", Num(x), Num(y));
+        let any_italic = runs
+            .iter()
+            .any(|run| self.variants.get(run.variant).is_some_and(|v| v.italic));
+        let all_italic = runs
+            .iter()
+            .all(|run| self.variants.get(run.variant).is_some_and(|v| v.italic));
+        let mixed_italic = any_italic && !all_italic;
+        let initial_skew = if all_italic { OBLIQUE * stretch } else { 0.0 };
+        if !mixed_italic {
+            if initial_skew != 0.0 || (stretch - 1.0).abs() > 1e-6 {
+                let _ = write!(
+                    out,
+                    "1 0 {} {} {} {} Tm ",
+                    Num(initial_skew),
+                    Num(stretch),
+                    Num(x),
+                    Num(y)
+                );
+            } else {
+                let _ = write!(out, "{} {} Td ", Num(x), Num(y));
+            }
         }
         if let Some(actual) = actual_override {
             let _ = write!(out, "/Span << /ActualText {} >> BDC ", text_string(actual));
         }
         let mut mode = 0;
+        let mut cur_x = x;
         for run in &runs {
             let Some(variant) = self.variants.get(run.variant) else {
                 continue;
             };
+            if mixed_italic {
+                let run_skew = if variant.italic {
+                    OBLIQUE * stretch
+                } else {
+                    0.0
+                };
+                let _ = write!(
+                    out,
+                    "1 0 {} {} {} {} Tm ",
+                    Num(run_skew),
+                    Num(stretch),
+                    Num(cur_x),
+                    Num(y)
+                );
+            }
             let want = if variant.bold { 2 } else { 0 };
             if want != mode {
                 let _ = write!(out, "{want} Tr ");
@@ -1175,6 +1204,15 @@ impl Fonts {
             push_glyphs(out, &run.glyphs);
             if actual.is_some() {
                 out.push_str("EMC ");
+            }
+            if mixed_italic && let Some(face_entry) = self.faces.get(variant.face) {
+                let data = face_entry.data.face();
+                let upem = f64::from(data.units_per_em().max(1));
+                for &(gid, adjust) in &run.glyphs {
+                    let adv =
+                        f64::from(data.advance(GlyphId(gid))) / upem - f64::from(adjust) / 1000.0;
+                    cur_x += adv * size;
+                }
             }
         }
         if actual_override.is_some() {

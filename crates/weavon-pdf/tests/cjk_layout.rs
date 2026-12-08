@@ -3475,3 +3475,82 @@ fn item7_bracket_compression_uses_gpos_and_em_box_across_default_fonts() {
         }
     }
 }
+
+#[test]
+fn item11_cjk_emphasis_is_upright_and_bold_uses_real_bold_face() {
+    // 1. CJK emphasis (`*横組み*`) must stay upright (no synthetic 12° slant,
+    //    no `-Oblique` CJK font name), matching xeCJK, while Latin `*italic*`
+    //    in the same document still uses synthetic oblique.
+    let corpus = "重要横組み";
+    let mut meta = Meta::default();
+    meta.0
+        .insert("lang".into(), MetaValue::MetaString("ja-JP".into()));
+    let doc = Pandoc {
+        meta,
+        blocks: vec![Block::Para(vec![
+            Inline::Strong(vec![Inline::Str("重要".into())]),
+            Inline::Emph(vec![Inline::Str("横組み".into())]),
+            Inline::Space,
+            Inline::Emph(vec![Inline::Str("Latin".into())]),
+        ])],
+    };
+    let (pdf, _) = render_with_synth_font(&doc, corpus, false, None);
+    let raw_latin1 = String::from_utf8_lossy(&pdf);
+    assert!(
+        raw_latin1.contains("Arimo-Regular-Oblique"),
+        "Latin emphasis should still emit Arimo-Regular-Oblique"
+    );
+    assert!(
+        !raw_latin1.contains("SyntheticCJK-Oblique"),
+        "CJK emphasis must not emit synthetic oblique font variant"
+    );
+
+    // Inspect decompressed streams: CJK font `/F7` must never appear under a
+    // skewed `1 0 0.2125` text matrix.
+    let streams = page_content_streams(&inflate_pdf_objects(&pdf));
+    for stream in &streams {
+        for line in stream.lines() {
+            if line.contains("/F7 ") {
+                assert!(
+                    !line.contains("0.2125") && !line.contains("0.21 "),
+                    "CJK glyph run received synthetic italic skew: {line}"
+                );
+            }
+        }
+    }
+
+    // 2. When the system has a real bold companion (macOS Hiragino Sans W3/W6
+    //    or Songti Regular/Bold), CJK strong uses the real bold face with zero
+    //    synthetic `2 Tr` stroke.
+    let mut ja_meta = Meta::default();
+    ja_meta
+        .0
+        .insert("lang".into(), MetaValue::MetaString("ja".into()));
+    let ja_doc = Pandoc {
+        meta: ja_meta,
+        blocks: vec![Block::Para(vec![
+            Inline::Strong(vec![Inline::Str("重要".into())]),
+            Inline::Emph(vec![Inline::Str("横組み".into())]),
+        ])],
+    };
+    let mut ctx = Context::new(Box::new(NativeHost)).with_compat(CompatMode::Native);
+    ctx.set_source_date_epoch(Some(1_700_000_000));
+    let ja_pdf = write_embedded_pdf(&ja_doc, &EmbeddedPdfOptions::default(), &mut ctx).unwrap();
+    let ja_raw = String::from_utf8_lossy(&ja_pdf);
+    assert!(
+        !ja_raw.contains("HiraKakuProN-W3-Oblique") && !ja_raw.contains("HiraMinProN-W3-Oblique"),
+        "real Japanese CJK font must not emit synthetic -Oblique variant"
+    );
+    if ja_raw.contains("HiraKakuProN-W3") {
+        assert!(
+            ja_raw.contains("HiraKakuProN-W6"),
+            "Hiragino Sans W3 must pair with real bold HiraKakuProN-W6"
+        );
+        for stream in page_content_streams(&inflate_pdf_objects(&ja_pdf)) {
+            assert!(
+                !stream.contains("2 Tr"),
+                "Hiragino Sans bold must use real W6 face, not synthetic 2 Tr"
+            );
+        }
+    }
+}
