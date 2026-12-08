@@ -719,6 +719,175 @@ fn footnote_ends_after_begin_end_block_followed_by_blank_line() -> Result<()> {
 }
 
 #[test]
+fn block_after_a_nested_list_belongs_to_its_last_item() -> Result<()> {
+    // Returns the list depth of the first code block or quote, and the blocks
+    // of the item that holds it.
+    fn owner(blocks: &[Block], depth: usize) -> Option<(usize, &[Block])> {
+        for block in blocks {
+            if matches!(block, Block::CodeBlock(..) | Block::BlockQuote(_)) {
+                return Some((depth, blocks));
+            }
+            let items = match block {
+                Block::BulletList(items) => items,
+                Block::OrderedList(list) => &list.1,
+                _ => continue,
+            };
+            if let Some(found) = items.iter().find_map(|item| owner(item, depth + 1)) {
+                return Some(found);
+            }
+        }
+        None
+    }
+    let src = "#+begin_src\n{0}x\n{0}#+end_src";
+    let block = |indent: &str| format!("{indent}{}", src.replace("{0}", indent));
+    for (input, depth, first) in [
+        (format!("- a\n  - b\n{}\n- d", block("  ")), 2, "b"),
+        (format!("- a\n  - b\n\n{}\n- d", block("  ")), 2, "b"),
+        (format!("- a\n  - b\n{}\n- d", block("   ")), 2, "b"),
+        (format!("- a\n  - b\n{}\n- d", block(" ")), 1, "a"),
+        (format!("- a\n  - b\n    - c\n{}", block("   ")), 3, "c"),
+        (format!("- a\n  - b\n    - c\n{}", block(" ")), 1, "a"),
+        (format!("- a\n  - b\n      - c\n{}", block("  ")), 2, "b"),
+        (format!("1. a\n   - b\n{}\n2. d", block("   ")), 2, "b"),
+        (format!("1. a\n   - b\n{}\n2. d", block("  ")), 1, "a"),
+        (
+            format!("- a\n  - b\n  #+name: n\n{}\n- d", block("  ")),
+            2,
+            "b",
+        ),
+        (
+            "- a\n  1. b\n  #+begin_quote\n  q\n  #+end_quote\n- d".into(),
+            2,
+            "b",
+        ),
+        ("- a\n  - b\n  : x\n- d".into(), 1, "a"),
+        (
+            "- a\n  - b\n  c\n  #+begin_src\n  x\n  #+end_src".into(),
+            1,
+            "a",
+        ),
+    ] {
+        let doc = read(&input, &mut Context::pure())?;
+        let Some((found, item)) = owner(&doc.blocks, 0) else {
+            return Err(Error::App(format!("No block in {input:?}.").into()));
+        };
+        assert_eq!(found, depth, "{input:?}: {:?}", doc.blocks);
+        assert!(
+            matches!(item.first(), Some(Block::Para(text) | Block::Plain(text)) if stringify(text) == first),
+            "{input:?}: {:?}",
+            doc.blocks
+        );
+        if depth > 1 {
+            // A block directly after the item's paragraph makes the nested
+            // list loose; a nested list in between keeps it tight.
+            let has_nested = matches!(
+                item.get(1),
+                Some(Block::BulletList(_) | Block::OrderedList(_) | Block::DefinitionList(_))
+            );
+            assert!(
+                matches!(item.first(), Some(Block::Para(_))) != has_nested,
+                "{input:?}: {:?}",
+                doc.blocks
+            );
+        }
+    }
+    let doc = read(
+        "- a\n  - b\n  #+begin_src\n  x\n  #+end_src\n  - e\n- d",
+        &mut Context::pure(),
+    )?;
+    assert!(
+        matches!(
+            doc.blocks.as_slice(),
+            [Block::BulletList(items)]
+                if matches!(items[0].as_slice(), [_, Block::BulletList(nested)]
+                    if nested.len() == 2 && matches!(nested[0].as_slice(), [_, Block::CodeBlock(..)]))
+        ),
+        "{:?}",
+        doc.blocks
+    );
+    Ok(())
+}
+
+#[test]
+fn silent_block_after_nested_list_keeps_tightness() -> Result<()> {
+    fn deepest_item_first(blocks: &[Block]) -> Option<&Block> {
+        match blocks {
+            [Block::BulletList(items), ..] => items.first().and_then(|item| {
+                item.iter()
+                    .find(|b| matches!(b, Block::BulletList(_) | Block::OrderedList(_)))
+                    .and_then(|sub| deepest_item_first(std::slice::from_ref(sub)))
+                    .or_else(|| item.first())
+            }),
+            [Block::OrderedList(list), ..] => list.1.first().and_then(|item| {
+                item.iter()
+                    .find(|b| matches!(b, Block::BulletList(_) | Block::OrderedList(_)))
+                    .and_then(|sub| deepest_item_first(std::slice::from_ref(sub)))
+                    .or_else(|| item.first())
+            }),
+            _ => None,
+        }
+    }
+    for input in [
+        "- a\n\n  - b\n\n  #+begin_comment\n  x\n  #+end_comment\n",
+        "- a\n\n  - b\n\n  #+begin_abstract\n  x\n  #+end_abstract\n",
+        "- a\n\n  - b\n\n  #+begin_src python :exports none\n  x\n  #+end_src\n",
+        "- a\n\n  - b\n\n  #+begin_src python :exports results\n  x\n  #+end_src\n",
+        "1. a\n\n   1. b\n\n   #+begin_comment\n   x\n   #+end_comment\n",
+        "- [ ] a\n\n  - [X] b\n\n  #+begin_comment\n  x\n  #+end_comment\n",
+        "- a\n\n  - b\n\n    - c\n\n    #+begin_comment\n    x\n    #+end_comment\n",
+        "- a\r\n\r\n  - b\r\n\r\n  #+begin_comment\r\n  x\r\n  #+end_comment\r\n",
+    ] {
+        let doc = read(input, &mut Context::pure())?;
+        assert!(
+            matches!(deepest_item_first(&doc.blocks), Some(Block::Plain(_))),
+            "{input:?}: {:?}",
+            doc.blocks
+        );
+    }
+    // A nested definition item with two paragraphs keeps its trailing Para
+    // when a silent block follows after a blank line.
+    let def_doc = read(
+        "- a\n\n  - term :: p1\n\n    p2\n\n  #+begin_comment\n  x\n  #+end_comment\n",
+        &mut Context::pure(),
+    )?;
+    assert!(
+        matches!(
+            def_doc.blocks.as_slice(),
+            [Block::BulletList(items)]
+                if matches!(
+                    items[0].as_slice(),
+                    [Block::Para(_), Block::DefinitionList(defs)]
+                        if matches!(defs[0].1[0].as_slice(), [Block::Para(_), Block::Para(_)])
+                )
+        ),
+        "{:?}",
+        def_doc.blocks
+    );
+    // A silent block followed by another item in the same nested list keeps
+    // both items in one loose list.
+    let next_doc = read(
+        "- a\n  - b\n\n  #+begin_comment\n  x\n  #+end_comment\n\n  - e\n",
+        &mut Context::pure(),
+    )?;
+    assert!(
+        matches!(
+            next_doc.blocks.as_slice(),
+            [Block::BulletList(items)]
+                if matches!(
+                    items[0].as_slice(),
+                    [_, Block::BulletList(nested)]
+                        if nested.len() == 2
+                            && matches!(nested[0].as_slice(), [Block::Para(_)])
+                            && matches!(nested[1].as_slice(), [Block::Para(_)])
+                )
+        ),
+        "{:?}",
+        next_doc.blocks
+    );
+    Ok(())
+}
+
+#[test]
 fn table_line_after_a_nested_list_starts_a_paragraph() -> Result<()> {
     // Describes the blocks of the first item after its nested list. Whether
     // a paragraph is `Para` or `Plain` depends on list tightness, so both
