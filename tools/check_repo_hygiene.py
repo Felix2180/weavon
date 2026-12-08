@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import subprocess
 import sys
@@ -86,6 +87,8 @@ OLD_NAME_CHECKER_FILES = SELF_CHECK_FILES | {
 PANDOC_313_RE = re.compile(r"\b3\.13\b")
 OLD_NAME_RE = re.compile(r"randoc|\bvertir\b", re.IGNORECASE)
 LOCAL_PATH_RE = re.compile(r"env/env\.sh|env/research|/Volumes/|/Users/(?!NAME/)")
+HISTORY_MARKER = "<!-- history -->"
+DEFAULT_BASELINE_REL = "tools/repo-hygiene-baseline.json"
 
 CHANGELOG_HISTORY_HEADING_RE = re.compile(r"^##\s+\[?v?0\.[12]\.\d+")
 BENCHMARKS_HISTORY_HEADING_RE = re.compile(
@@ -251,6 +254,9 @@ def check_pandoc_version(root: Path) -> list[str]:
             if PYTHON_VERSION_RE.search(line):
                 continue
 
+            if HISTORY_MARKER in line:
+                continue
+
             # Permit explicit documentation of `--compat=pandoc-3.13` as an alias of 3.14.
             window = "\n".join(lines[max(0, idx - 1) : min(len(lines), idx + 2)])
             if "pandoc-3.13" in line and "alias" in window.lower():
@@ -279,6 +285,8 @@ def check_old_name(root: Path) -> list[str]:
             if rel == "CHANGELOG.md" and CHANGELOG_HISTORY_HEADING_RE.match(line):
                 in_changelog_history = True
             if in_changelog_history:
+                continue
+            if HISTORY_MARKER in line:
                 continue
             match = OLD_NAME_RE.search(line)
             if match:
@@ -505,6 +513,79 @@ def run_checks(root: Path, only: list[str] | None = None) -> dict[str, list[str]
     return {name: CHECKS[name](root) for name in selected}
 
 
+def _match_group(path: str, groups: dict[str, dict]) -> str | None:
+    """Return the most specific baseline path group matching `path`, or None."""
+    best: str | None = None
+    for pattern in groups:
+        if pattern.endswith("/"):
+            matched = path.startswith(pattern)
+        else:
+            matched = path == pattern
+        if matched and (best is None or len(pattern) > len(best)):
+            best = pattern
+    return best
+
+
+def evaluate_with_baseline(
+    results: dict[str, list[str]],
+    baseline_data: dict,
+    baseline_label: str = DEFAULT_BASELINE_REL,
+) -> list[str]:
+    """Compare check findings against exact per-group ratchet counts.
+
+    Fails when:
+    - Any finding falls outside a baselined group.
+    - Any group has more findings than its baseline (prints every finding in that group).
+    - Any group has fewer findings than its baseline (forces lowering the baseline in the same commit).
+    - Any baseline entry has a non-positive count.
+    """
+    errors: list[str] = []
+    checks_cfg: dict[str, dict[str, dict]] = baseline_data.get("checks", {})
+
+    for check_name, findings in results.items():
+        groups = checks_cfg.get(check_name, {})
+        bucketed: dict[str, list[str]] = {group: [] for group in groups}
+        unmatched: list[str] = []
+
+        for finding in findings:
+            rel_path = finding.split(":", 1)[0]
+            group = _match_group(rel_path, groups)
+            if group is None:
+                unmatched.append(finding)
+            else:
+                bucketed[group].append(finding)
+
+        for item in unmatched:
+            errors.append(f"[{check_name}] {item}")
+
+        for group, spec in sorted(groups.items()):
+            expected = spec.get("count")
+            owner = spec.get("owner", "unassigned")
+            if not isinstance(expected, int) or expected <= 0:
+                errors.append(
+                    f"[{check_name}] {baseline_label}:1: baseline count for '{group}' must be a positive integer "
+                    f"(remove clean groups instead of setting 0)"
+                )
+                continue
+            actual_items = bucketed[group]
+            actual = len(actual_items)
+            if actual > expected:
+                errors.append(
+                    f"[{check_name}] {baseline_label}:1: baseline exceeded for '{group}' "
+                    f"(owner {owner}): found {actual}, baseline is {expected}"
+                )
+                for item in actual_items:
+                    errors.append(f"[{check_name}] {item}")
+            elif actual < expected:
+                errors.append(
+                    f"[{check_name}] {baseline_label}:1: baseline stale for '{group}' "
+                    f"(owner {owner}): found {actual}, baseline is {expected}; "
+                    f"lower {baseline_label} in the same commit"
+                )
+
+    return errors
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT, help="Repository root directory")
@@ -514,9 +595,51 @@ def main(argv: list[str] | None = None) -> int:
         choices=list(CHECKS),
         help="Run only the named check (repeatable)",
     )
+    parser.add_argument(
+        "--baseline",
+        type=Path,
+        default=None,
+        help=f"Baseline JSON file for owned ratchet counts (defaults to <root>/{DEFAULT_BASELINE_REL} if present)",
+    )
+    parser.add_argument(
+        "--no-baseline",
+        action="store_true",
+        help="Ignore the ratchet baseline and fail on every raw finding",
+    )
     args = parser.parse_args(argv)
 
-    results = run_checks(args.root.resolve(), only=args.only)
+    root = args.root.resolve()
+    results = run_checks(root, only=args.only)
+
+    baseline_path: Path | None = None
+    if not args.no_baseline:
+        candidate = args.baseline.resolve() if args.baseline else (root / DEFAULT_BASELINE_REL)
+        if candidate.is_file():
+            baseline_path = candidate
+        elif args.baseline is not None:
+            print(f"repo-hygiene: baseline file not found: {candidate}", file=sys.stderr)
+            return 2
+
+    if baseline_path is not None:
+        baseline_data = json.loads(baseline_path.read_text(encoding="utf-8"))
+        try:
+            label = baseline_path.relative_to(root).as_posix()
+        except ValueError:
+            label = str(baseline_path)
+        errors = evaluate_with_baseline(results, baseline_data, baseline_label=label)
+        if errors:
+            for item in errors:
+                print(item, file=sys.stderr)
+            print(f"repo-hygiene: {len(errors)} error(s) against baseline {label}", file=sys.stderr)
+            return 1
+        ratcheted = sum(
+            spec["count"]
+            for name in results
+            for spec in baseline_data.get("checks", {}).get(name, {}).values()
+        )
+        print(f"repo-hygiene: ok ({len(results)} checks passed; {ratcheted} owned baseline hits ratcheted)")
+        return 0
+
     total = 0
     for name, findings in results.items():
         for item in findings:

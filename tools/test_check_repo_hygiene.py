@@ -176,6 +176,67 @@ class RepoHygieneTests(unittest.TestCase):
             findings,
         )
 
+    def test_history_marker_permits_marked_line_and_flags_unmarked_line(self) -> None:
+        root = make_clean_repo(self.tmp)
+        (root / "docs/GUIDE.md").write_text(
+            "# Guide\n\n"
+            "Copied from Pandoc 3.13 originally. <!-- history -->\n"
+            "Current target is Pandoc 3.13.\n",
+            encoding="utf-8",
+        )
+        findings = hygiene.check_pandoc_version(root)
+        self.assertEqual(len(findings), 1, findings)
+        self.assertIn("docs/GUIDE.md:4:", findings[0])
+
+    def test_ratchet_passes_when_counts_match_baseline_exactly(self) -> None:
+        root = make_clean_repo(self.tmp)
+        (root / "site").mkdir()
+        (root / "site/page.html").write_text("<p>Pandoc 3.13</p>\n<p>Pandoc 3.13</p>\n", encoding="utf-8")
+        baseline = {
+            "checks": {
+                "pandoc-version": {
+                    "site/": {"count": 2, "owner": "fix/single-source-facts"},
+                }
+            }
+        }
+        results = hygiene.run_checks(root, only=["pandoc-version"])
+        errors = hygiene.evaluate_with_baseline(results, baseline)
+        self.assertEqual(errors, [])
+
+    def test_planted_ratchet_increase_above_baseline_fails(self) -> None:
+        root = make_clean_repo(self.tmp)
+        (root / "site").mkdir()
+        (root / "site/page.html").write_text(
+            "<p>Pandoc 3.13</p>\n<p>Pandoc 3.13</p>\n<p>Pandoc 3.13</p>\n",
+            encoding="utf-8",
+        )
+        baseline = {
+            "checks": {
+                "pandoc-version": {
+                    "site/": {"count": 2, "owner": "fix/single-source-facts"},
+                }
+            }
+        }
+        results = hygiene.run_checks(root, only=["pandoc-version"])
+        errors = hygiene.evaluate_with_baseline(results, baseline)
+        self.assertTrue(any("baseline exceeded for 'site/'" in e for e in errors), errors)
+        self.assertTrue(any("site/page.html:3:" in e for e in errors), errors)
+
+    def test_planted_ratchet_decrease_below_baseline_without_lowering_fails(self) -> None:
+        root = make_clean_repo(self.tmp)
+        (root / "site").mkdir()
+        (root / "site/page.html").write_text("<p>Pandoc 3.13</p>\n", encoding="utf-8")
+        baseline = {
+            "checks": {
+                "pandoc-version": {
+                    "site/": {"count": 2, "owner": "fix/single-source-facts"},
+                }
+            }
+        }
+        results = hygiene.run_checks(root, only=["pandoc-version"])
+        errors = hygiene.evaluate_with_baseline(results, baseline)
+        self.assertTrue(any("baseline stale for 'site/'" in e and "found 1, baseline is 2" in e for e in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()
