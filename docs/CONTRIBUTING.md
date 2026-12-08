@@ -6,7 +6,7 @@ We welcome bug reports, format fixes, performance work, documentation improvemen
 
 Weavon is dual-licensed under `MIT OR Apache-2.0`, while Pandoc is licensed under `GPL-2.0-or-later`. Because Weavon is an independent Rust implementation, no Pandoc code and no copyleft data may enter this repository.
 
-- Never copy, translate, or consult Pandoc's Haskell source code, Pandoc test files, or copyleft data files when writing Weavon code.
+- No person and no agent reads, translates, or copies Pandoc's Haskell source code, Pandoc test files, or copyleft data files to write Weavon code or tests. Local black-box runners (`tools/pandoc-testsuite/`, `crates/weavon-data/tests/check_csl.py`, and ignored crate parity tests under `WEAVON_PANDOC_SRC`) read a local Pandoc `test/` directory at run time to run those files as black-box inputs against Weavon and the oracle, and copy no text from those files into the repository.
 - Verify behaviour as a black box against the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> binary, the Pandoc manual, documented interfaces, and format specifications.
 - Permissively licensed companion libraries (such as `pandoc-types`, `doclayout`, `doctemplates`, `commonmark-hs`, `citeproc`, `skylighting-core`, `tagsoup`, and `hslua`) may be studied and ported under the reuse rules below.
 - The `weavon` binary never invokes Pandoc. Only `crates/weavon-harness`, `tools/`, and test suites run the Pandoc oracle (`$WEAVON_ORACLE_PANDOC`).
@@ -73,7 +73,7 @@ The harness and measurement tools read these optional environment variables.
 | Variable | Content |
 | --- | --- |
 | `WEAVON_ORACLE_PANDOC` | The pinned <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> binary used as the black-box test oracle |
-| `WEAVON_PANDOC_SRC` | A local Pandoc source tree. `tools/pandoc-testsuite/` and `crates/weavon-data/tests/check_csl.py` read `test/`, `crates/weavon-html/tools/classes.py` and `tools/measure/suites/defaults.py` read `MANUAL.txt` for candidate names, and ignored crate parity tests read `test/` and `data/default.csl`. None of them copies Pandoc text into tracked files. |
+| `WEAVON_PANDOC_SRC` | A local Pandoc source tree. `tools/pandoc-testsuite/` discovers and runs command, golden, and reader cases from `test/`, `crates/weavon-data/tests/check_csl.py` replays citation commands from `test/command/*.md` under `--upstream` and `--upstream-locales`, `crates/weavon-html/tools/classes.py` and `tools/measure/suites/defaults.py` read `MANUAL.txt` for candidate names, and ignored crate parity tests run fixtures from `test/` and `data/default.csl` against Weavon and the oracle. None of them copies Pandoc text into tracked files. |
 | `WEAVON_CORPUS` | Directory for the downloaded real-document corpus |
 | `WEAVON_ENV` | Directory for runs, indexes, and temporary files (defaults to `../env`, a folder next to the clone) |
 | `WEAVON_RUNS` | Directory for the run records of `tools/measure/` (defaults to a folder in `WEAVON_ENV`) |

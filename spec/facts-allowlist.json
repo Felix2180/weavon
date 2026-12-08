@@ -502,6 +502,11 @@
     },
     {
       "path": "THIRD_PARTY_NOTICES.md",
+      "text": "| Unicode Line Breaking Algorithm (dependency, not copied) | `unicode-linebreak` 0.1.5 (Axel Forsman, https://github.com/axelf4/unicode-linebreak; no upstream `NOTICE` file) | Apache-2.0 | `crates/weavon-font` | [`LICENSE-APACHE`](LICENSE-APACHE) (verbatim Apache-2.0 text shipped in every release archive and package; `cargo-about` also embeds `unicode-linebreak` in `THIRD_PARTY_LICENSES.html`) |",
+      "reason": "upstream unicode-linebreak 0.1.5 dependency attribution and Apache-2.0 licence notice"
+    },
+    {
+      "path": "THIRD_PARTY_NOTICES.md",
       "text": "| XML reader (dependency) | `quick-xml` 0.42.0 | MIT | `crates/weavon-archive`, `crates/weavon-citeproc` | [`third_party/licences/quick-xml.txt`](third_party/licences/quick-xml.txt) |",
       "reason": "third-party licence attribution or upstream provenance record"
     },
@@ -7862,8 +7867,8 @@
     },
     {
       "path": "tools/test_check_notices.py",
-      "text": "\"| Ported parser | `example` 1.0 | BSD-3-Clause | `crates/weavon-demo/src/lib.rs` | [`example`](third_party/licences/example.txt) |\\n\",",
-      "reason": "repository tool script constant, timeout, limit, or test fixture"
+      "text": "\"| Ported parser | `example` 1.0 | BSD-3-Clause | `crates/weavon-demo/src/lib.rs` | [`example`](third_party/licences/example.txt) |\\n\"",
+      "reason": "synthetic THIRD_PARTY_NOTICES.md fixture row in check_notices unit test"
     },
     {
       "path": "tools/test_verify_versions.py",
