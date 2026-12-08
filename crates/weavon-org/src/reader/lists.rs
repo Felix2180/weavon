@@ -145,7 +145,9 @@ impl Parser<'_> {
                 {
                     blank += 1;
                     position += 1;
-                    if blank == 2 {
+                    // Two blank lines end an item only while it is still its
+                    // marker line alone.
+                    if blank == 2 && child.len() == 1 {
                         break;
                     }
                     continue;
@@ -185,11 +187,16 @@ impl Parser<'_> {
                     position += 1;
                     continue;
                 }
-                if blank > 0 || pending_blank {
-                    child.push("");
-                    blank = 0;
-                    pending_blank = false;
-                }
+                // Two blank lines stay two, so that a nested single-line item
+                // still ends before them.
+                let blanks = if blank > 0 {
+                    blank.min(2)
+                } else {
+                    usize::from(pending_blank)
+                };
+                child.extend(std::iter::repeat_n("", blanks));
+                blank = 0;
+                pending_blank = false;
                 child.push(weavon_core::shared::str_from(line, item.indent + 1));
                 // A block belongs to the item when its first line does. Its other
                 // lines keep their indentation.
@@ -229,6 +236,8 @@ impl Parser<'_> {
                     );
                 }
             }
+            // Two blank lines after the marker line end the whole list.
+            let ended = blank >= 2 && child.len() == 1;
             let next_item = lines
                 .get(position)
                 .and_then(|line| marker(line, fancy))
@@ -252,12 +261,11 @@ impl Parser<'_> {
                     }
                 }
             } else {
-                let trailing_blank = blank == 1 || (blank == 0 && pending_blank);
-                loose |=
-                    tightness.loosens_list(child.len(), trailing_blank, blank < 2 && next_item);
+                let trailing_blank = !ended && (blank > 0 || pending_blank);
+                loose |= tightness.loosens_list(child.len(), trailing_blank, next_item && !ended);
             }
             items.push(blocks);
-            if blank == 2 {
+            if ended {
                 break;
             }
         }
