@@ -220,6 +220,68 @@ fn writer_leaves_no_trailing_space_on_empty_blocks() {
 }
 
 #[test]
+fn writer_keeps_marker_space_for_loose_list_and_wrapped_quote() {
+    let ordered = |items| Block::OrderedList(Box::new((Default::default(), items)));
+    let wrapper = |child| {
+        Block::Div(Box::new((
+            Attr::new("", vec![], vec![("wrapper".into(), "1".into())]),
+            vec![child],
+        )))
+    };
+    let cases = [
+        (
+            vec![Block::BulletList(vec![vec![
+                Block::Plain(vec![]),
+                wrapper(Block::BlockQuote(vec![Block::Para(vec![])])),
+            ]])],
+            "- \n",
+        ),
+        (
+            vec![Block::BulletList(vec![vec![
+                Block::Plain(vec![plain("")]),
+                wrapper(wrapper(Block::BlockQuote(vec![Block::Para(vec![])]))),
+            ]])],
+            "- \n",
+        ),
+        (
+            vec![Block::BulletList(vec![
+                vec![Block::Plain(vec![])],
+                vec![Block::BulletList(vec![]), Block::Para(vec![])],
+            ])],
+            "- \n\n- \n",
+        ),
+        (
+            vec![Block::BulletList(vec![
+                vec![Block::BulletList(vec![]), Block::Para(vec![])],
+                vec![Block::BulletList(vec![])],
+            ])],
+            "- \n\n- \n",
+        ),
+        (
+            vec![Block::BulletList(vec![
+                vec![Block::Plain(vec![]), Block::Para(vec![])],
+                vec![Block::BulletList(vec![vec![Block::Para(vec![plain("a")])]])],
+            ])],
+            "- \n\n- - a\n",
+        ),
+        (
+            vec![ordered(vec![
+                vec![Block::Plain(vec![]), Block::Para(vec![])],
+                vec![Block::BulletList(vec![vec![Block::Para(vec![plain("a")])]])],
+            ])],
+            "1. \n\n2. - a\n",
+        ),
+    ];
+    for (blocks, expected) in cases {
+        let doc = Pandoc {
+            blocks,
+            ..Pandoc::default()
+        };
+        assert_eq!(write(&doc, &mut Context::pure()).unwrap(), expected);
+    }
+}
+
+#[test]
 fn inline_attributes_and_delimiters() {
     let doc = read(
         "word{.w} [_em_]{.span} **strong** {+new+} `x`{=html}",

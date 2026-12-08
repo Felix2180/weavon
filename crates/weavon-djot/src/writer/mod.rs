@@ -297,22 +297,19 @@ impl<'a> Render<'a> {
             .iter()
             .all(|item| !item.iter().any(|block| matches!(block, Block::Para(_))));
         // Pandoc writes a bare marker for an item without blocks, and, when
-        // each item of the list starts with plain text or a list, for an
-        // item whose blocks write nothing and have the shape `bare_item`
-        // accepts. Otherwise the marker keeps its space.
-        let bare_when_blank = items.iter().all(|item| {
-            matches!(
-                item.first(),
-                None | Some(Block::Plain(_) | Block::BulletList(_) | Block::OrderedList(..))
-            )
-        });
+        // the list is tight, for an item whose blocks write nothing and have
+        // the shape `bare_item` accepts. Otherwise the marker keeps its space.
+        let remaining_depth = self.limit.saturating_sub(depth);
+        let bare_when_blank = is_tight_list(items, remaining_depth);
         for (i, item) in items.iter().enumerate() {
             let mark = attrs.map_or_else(
                 || bullet.to_string(),
                 |attr| number_marker(attr, attr.start.saturating_add(i as i64)),
             );
             let contents = self.blocks(item, depth)?;
-            if item.is_empty() || bare_when_blank && contents.is_empty() && bare_item(item) {
+            if item.is_empty()
+                || bare_when_blank && contents.is_empty() && bare_item(item, remaining_depth)
+            {
                 rendered.push(layout::literal(mark));
                 continue;
             }
@@ -607,15 +604,45 @@ fn code_inline(text: &str) -> Doc {
     layout::literal(weavon_data::concat5(&fence, pad, text, pad, &fence))
 }
 
+/// Whether Pandoc treats `items` as a tight list: each item is empty, starts
+/// with plain text, or is a lone nested tight list.
+fn is_tight_list(items: &[Vec<Block>], remaining_depth: usize) -> bool {
+    items.iter().all(|item| match item.as_slice() {
+        [] | [Block::Plain(_), ..] => true,
+        [Block::BulletList(inner)] => {
+            remaining_depth > 0 && is_tight_list(inner, remaining_depth - 1)
+        }
+        [Block::OrderedList(b)] => remaining_depth > 0 && is_tight_list(&b.1, remaining_depth - 1),
+        _ => false,
+    })
+}
+
 /// Whether a list item whose blocks write nothing gets a bare marker: it is a
-/// lone list, or plain text followed by blocks other than block quotes.
-fn bare_item(item: &[Block]) -> bool {
+/// lone list, or plain text followed by blocks other than block quotes
+/// (including block quotes inside wrapper divs).
+fn bare_item(item: &[Block], remaining_depth: usize) -> bool {
     match item {
         [Block::BulletList(_) | Block::OrderedList(..)] => true,
         [Block::Plain(_), rest @ ..] => !rest
             .iter()
-            .any(|block| matches!(block, Block::BlockQuote(_))),
+            .any(|block| unwraps_to_blockquote(block, remaining_depth)),
         _ => false,
+    }
+}
+
+fn unwraps_to_blockquote(mut block: &Block, mut remaining_depth: usize) -> bool {
+    loop {
+        match block {
+            Block::BlockQuote(_) => return true,
+            Block::Div(b) if b.0.get("wrapper") == Some("1") && b.1.len() == 1 => {
+                if remaining_depth == 0 {
+                    return false;
+                }
+                remaining_depth -= 1;
+                block = &b.1[0];
+            }
+            _ => return false,
+        }
     }
 }
 
