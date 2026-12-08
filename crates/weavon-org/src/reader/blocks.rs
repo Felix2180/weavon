@@ -626,7 +626,10 @@ impl Parser<'_> {
             if let Some((name, args)) = dynamic_block(line)
                 && let Some(end) = lookup_pos(&boundaries.dynamic, index)
             {
-                let body = self.blocks(lines.get(index + 1..end).unwrap_or_default(), depth + 1)?;
+                let body = self.body_blocks(
+                    lines.get(index + 1..end).unwrap_or_default(),
+                    depth + 1,
+                )?;
                 let mut attr = Attr::new("", vec![weavon_core::shared::text_from(name)], vec![]);
                 attr.attributes.extend(block_parameters(args));
                 output.push(Block::div(attr, body));
@@ -1048,6 +1051,23 @@ impl Parser<'_> {
         Ok(Block::Para(inlines))
     }
 
+    /// Reads the body of a block. Pandoc removes the smallest indentation of
+    /// the body lines first.
+    fn body_blocks(&mut self, lines: &[&str], depth: usize) -> Result<Vec<Block>> {
+        let indent = common_indent(lines);
+        let body: Vec<&str> = lines
+            .iter()
+            .map(|line| {
+                let leading = line.len() - line.trim_start_matches([' ', '\t']).len();
+                weavon_core::shared::str_from(line, leading.min(indent))
+            })
+            .collect();
+        self.item_offset += indent;
+        let blocks = self.blocks(&body, depth);
+        self.item_offset -= indent;
+        blocks
+    }
+
     fn greater(
         &mut self,
         name: &str,
@@ -1059,7 +1079,7 @@ impl Parser<'_> {
         let kind = name.to_ascii_lowercase();
         let block = match kind.as_str() {
             "comment" => return Ok(vec![]),
-            "quote" => Block::BlockQuote(self.blocks(lines, depth + 1)?),
+            "quote" => Block::BlockQuote(self.body_blocks(lines, depth + 1)?),
             "export" | "html" | "latex" | "ascii" => {
                 let format = if kind == "export" {
                     args.split_whitespace()
@@ -1127,12 +1147,12 @@ impl Parser<'_> {
                 Block::LineBlock(verse)
             }
             "abstract" if name == "abstract" => {
-                let body = self.blocks(lines, depth + 1)?;
+                let body = self.body_blocks(lines, depth + 1)?;
                 self.meta.insert("abstract", MetaValue::MetaBlocks(body));
                 return Ok(vec![]);
             }
             _ => {
-                let mut body = self.blocks(lines, depth + 1)?;
+                let mut body = self.body_blocks(lines, depth + 1)?;
                 let mut attr = affiliated.attr();
                 if let Some(class) = attr.get("class") {
                     attr.classes = class.split_whitespace().map(Into::into).collect();

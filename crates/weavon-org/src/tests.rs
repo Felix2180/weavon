@@ -1856,3 +1856,41 @@ fn a_math_environment_in_a_paragraph_keeps_the_indentation_of_its_lines() -> Res
         ),
     ])
 }
+
+#[test]
+fn a_block_body_loses_its_smallest_indentation() -> Result<()> {
+    assert_pandoc_blocks(&[
+        (
+            "#+begin_quote\n  \\begin{x}\n  y\n  \\end{x}\n#+end_quote",
+            "[ BlockQuote [ RawBlock (Format \"latex\") \"\\\\begin{x}\\ny\\n\\\\end{x}\\n\" ] ]",
+        ),
+        (
+            "#+begin_quote\n  \\begin{x}\n y\n      \\end{x}\n#+end_quote",
+            "[ BlockQuote [ RawBlock (Format \"latex\") \"\\\\begin{x}\\ny\\n     \\\\end{x}\\n\" ] ]",
+        ),
+        (
+            "#+begin_quote\n y\n    \\begin{x}\n    z\n    \\end{x}\n#+end_quote",
+            "[ BlockQuote [ Para [ Str \"y\" ] , RawBlock (Format \"latex\") \"\\\\begin{x}\\n   z\\n   \\\\end{x}\\n\" ] ]",
+        ),
+        (
+            "#+begin_center\n  \\begin{x}\n  y\n  \\end{x}\n#+end_center",
+            "[ Div ( \"\" , [ \"center\" ] , [] ) [ RawBlock (Format \"latex\") \"\\\\begin{x}\\ny\\n\\\\end{x}\\n\" ] ]",
+        ),
+        (
+            "#+begin_note\n  \\begin{x}\n  y\n  \\end{x}\n#+end_note",
+            "[ Div ( \"\" , [ \"note\" ] , [] ) [ Div ( \"\" , [ \"title\" ] , [] ) [ Para [ Str \"Note\" ] ] , RawBlock (Format \"latex\") \"\\\\begin{x}\\ny\\n\\\\end{x}\\n\" ] ]",
+        ),
+        (
+            "#+begin: x\n  \\begin{x}\n  y\n  \\end{x}\n#+end:",
+            "[ Div ( \"\" , [ \"x\" ] , [] ) [ RawBlock (Format \"latex\") \"\\\\begin{x}\\ny\\n\\\\end{x}\\n\" ] ]",
+        ),
+        (
+            "- a\n  #+begin_quote\n    \\begin{x}\n    y\n    \\end{x}\n  #+end_quote",
+            "[ BulletList [ [ Para [ Str \"a\" ] , BlockQuote [ RawBlock (Format \"latex\") \"\\\\begin{x}\\ny\\n\\\\end{x}\\n\" ] ] ] ]",
+        ),
+        (
+            ":d:\n  \\begin{x}\n  y\n  \\end{x}\n:end:",
+            "[ Div ( \"\" , [ \"D\" , \"drawer\" ] , [] ) [ RawBlock (Format \"latex\") \"\\\\begin{x}\\n  y\\n  \\\\end{x}\\n\" ] ]",
+        ),
+    ])
+}
