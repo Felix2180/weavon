@@ -874,6 +874,29 @@ fn build_items(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> Optio
     })
 }
 
+/// Returns the first visible character of the next text piece at or after
+/// `start`, stopping at spaces, breaks, or non-text boxes (including adjacent
+/// ruby annotations) so ruby overhang never crosses a box boundary.
+fn peek_next_piece_char(pieces: &[Piece], start: usize) -> Option<char> {
+    for piece in pieces.get(start..)? {
+        match piece {
+            Piece::Anchor(_) | Piece::Soft => continue,
+            Piece::Text(text, _) => {
+                if let Some(ch) = text.chars().find(|&c| c != '\u{00AD}') {
+                    return Some(ch);
+                }
+            }
+            Piece::Space(_)
+            | Piece::Break
+            | Piece::Image(_)
+            | Piece::Math(_)
+            | Piece::Checkbox(..)
+            | Piece::Ruby(_) => return None,
+        }
+    }
+    None
+}
+
 /// Converts a CJK-bearing `Piece::Break`-free slice into a Knuth–Plass item
 /// stream with stretchable/shrinkable inter-character glue (`kanjiskip`),
 /// automatic CJK–Latin/digit spacing (`text-autospace`), adjacent fullwidth
@@ -902,10 +925,11 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
     let mut anchors: Vec<(usize, String)> = Vec::new();
     let mut has_rtl = false;
     let mut prev_side: Option<BoundarySide> = None;
+    let mut prev_was_ruby = false;
     let mut pending_space: Option<StyleId> = None;
     let mut pending_soft = false;
 
-    for piece in pieces {
+    for (piece_idx, piece) in pieces.iter().enumerate() {
         if items.len() > MAX_KP_ITEMS {
             return None;
         }
@@ -928,6 +952,7 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
                 if clean.is_empty() {
                     continue;
                 }
+                prev_was_ruby = false;
                 if clean.chars().any(is_rtl) {
                     has_rtl = true;
                 }
@@ -1192,6 +1217,7 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
                 }
             }
             Piece::Image(image) => {
+                prev_was_ruby = false;
                 let size = ts.style(image.style).font_size();
                 emit_cjk_transition(
                     &mut items,
@@ -1232,6 +1258,7 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
                 });
             }
             Piece::Math(math) => {
+                prev_was_ruby = false;
                 let size = ts.style(math.style).font_size();
                 let side = BoundarySide {
                     ch: 'x',
@@ -1257,6 +1284,7 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
                 prev_side = Some(side);
             }
             Piece::Checkbox(kind, style_id) => {
+                prev_was_ruby = false;
                 let size = ts.style(*style_id).font_size();
                 let side = BoundarySide {
                     ch: '\u{2610}',
@@ -1285,6 +1313,28 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
                 let size = ts.style(ruby.style).font_size();
                 let first_ch = ruby.base.chars().next().unwrap_or('漢');
                 let last_ch = ruby.base.chars().next_back().unwrap_or('漢');
+                // JLReq §3.3.3: ruby wider than its base may overhang adjacent
+                // kana or fullwidth punctuation by up to half the ruby size,
+                // but never into kanji, another ruby box, or Latin text.
+                let mut adj_ruby = ruby.clone();
+                let max_oh = adj_ruby.ruby_size * 0.5;
+                let half_excess = ((adj_ruby.ruby_width - adj_ruby.base_width) * 0.5).max(0.0);
+                if half_excess > 1e-4 {
+                    let left_ok = !prev_was_ruby
+                        && pending_space.is_none()
+                        && prev_side.is_some_and(|p| cjk::allows_ruby_overhang(p.ch));
+                    let right_ok = peek_next_piece_char(pieces, piece_idx + 1)
+                        .is_some_and(cjk::allows_ruby_overhang);
+                    if left_ok {
+                        adj_ruby.left_overhang = half_excess.min(max_oh);
+                    }
+                    if right_ok {
+                        adj_ruby.right_overhang = half_excess.min(max_oh);
+                    }
+                    adj_ruby.width =
+                        (adj_ruby.ruby_width - adj_ruby.left_overhang - adj_ruby.right_overhang)
+                            .max(adj_ruby.base_width);
+                }
                 emit_cjk_transition(
                     &mut items,
                     prev_side,
@@ -1300,10 +1350,11 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
                     config,
                     ts,
                 );
+                let eff_width = adj_ruby.width;
                 items.push(KpItem::Box {
-                    width: ruby.width,
+                    width: eff_width,
                     expandable_width: 0.0,
-                    payload: BoxPayload::Ruby(ruby.clone()),
+                    payload: BoxPayload::Ruby(adj_ruby),
                 });
                 prev_side = Some(BoundarySide {
                     ch: last_ch,
@@ -1312,6 +1363,7 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
                     size,
                     is_sup_sub: false,
                 });
+                prev_was_ruby = true;
             }
         }
         if items.len() > MAX_KP_ITEMS {
@@ -2255,6 +2307,28 @@ fn build_lines_cjk(
             entries.push((Seg::discretionary_hyphen(style, ts), None));
         }
 
+        // Never let ruby overhang past the left or right edge of a line.
+        if let Some((first_seg, _)) = entries.first_mut()
+            && let Some(SegBox::Ruby(ruby)) = first_seg.boxed.as_mut()
+            && ruby.left_overhang > 0.0
+        {
+            let restored = ruby.left_overhang;
+            ruby.left_overhang = 0.0;
+            ruby.width += restored;
+            first_seg.width = ruby.width;
+            first_seg.raw_width = ruby.width;
+        }
+        if let Some((last_seg, _)) = entries.last_mut()
+            && let Some(SegBox::Ruby(ruby)) = last_seg.boxed.as_mut()
+            && ruby.right_overhang > 0.0
+        {
+            let restored = ruby.right_overhang;
+            ruby.right_overhang = 0.0;
+            ruby.width += restored;
+            last_seg.width = ruby.width;
+            last_seg.raw_width = ruby.width;
+        }
+
         if !justify {
             for (mut seg, glue) in entries {
                 if let Some(g) = glue {
@@ -2326,21 +2400,20 @@ fn build_lines_cjk(
             || rem.abs() <= 1e-6;
 
         if rem > 1e-6 && total_stretch > 1e-6 {
-            // Tier 1: freed width from adjacent punctuation compression relaxes first.
-            distribute_glue_tier(&entries, &mut adjusts, &mut rem, true, |k| {
-                matches!(k, GlueKind::Cjk(CjkGlueKind::PunctCompressed))
-            });
-            // Tier 2: word spaces, CJK–Latin autospace, and outer punctuation space.
+            // Match xeCJK: spread positive justification slack evenly across
+            // all inter-character, autospace, word-space, and punctuation glues
+            // proportionally so single commas and stops (`，`, `。`, `、`) do
+            // not open wide holes while ideograph gaps stay unstretched.
             distribute_glue_tier(&entries, &mut adjusts, &mut rem, true, |k| {
                 matches!(
                     k,
-                    GlueKind::WordSpace(_)
-                        | GlueKind::Cjk(CjkGlueKind::Autospace | CjkGlueKind::PunctOuter)
+                    GlueKind::Cjk(
+                        CjkGlueKind::InterChar
+                            | CjkGlueKind::Autospace
+                            | CjkGlueKind::PunctOuter
+                            | CjkGlueKind::PunctCompressed
+                    ) | GlueKind::WordSpace(_)
                 )
-            });
-            // Tier 3: inter-character CJK glue (`kanjiskip`).
-            distribute_glue_tier(&entries, &mut adjusts, &mut rem, true, |k| {
-                matches!(k, GlueKind::Cjk(CjkGlueKind::InterChar))
             });
             // Overflow beyond r = 1.0: distribute proportionally across all stretchable glues.
             if rem > 1e-6 {
@@ -3534,15 +3607,10 @@ mod tests {
             line.width
         );
 
-        // 2. Freed width acts as Tier-1 stretch glue ONLY after a closing mark
-        //    or comma before an opening mark (`」「`, `。「`, `，「`), and NEVER
-        //    opens space before closing marks/commas (`）」`, `），`) or inside
-        //    nested openers (`（「`).
-        //    Line 0 natural width: `中(10)+5+「(5)+测(10)+」(5)+5+「(5)+试(10)+」(5)+5+文(10)+中(10)+文(10)+中(10)` = 100pt?
-        //    Check: `「`(5, trimmed at para start) + `测`(10) + `」`(5) + comp 5 + `「`(5) + `试`(10)
-        //           + `」`(5) + comp 5 + `「`(5) + `文`(10) + `中`(10) + `文`(10) + `中`(10) = 95pt.
-        //    At measure = 98pt, delta = +3pt is absorbed entirely by the two
-        //    Tier-1 `」「` pairs (+1.5pt each), while Tier-3 inter-char CJK gaps stay 0pt!
+        // 2. Justification spreads slack evenly across character gaps and freed
+        //    punctuation space (as xeCJK does) instead of opening wide holes
+        //    after single commas or stops, while NEVER opening space before
+        //    closing marks/commas (`）」`, `），`) or inside nested openers (`（「`).
         let just_text = "「测」「试」「文中文中文中文中文中文中文。";
         let measure = 98.0;
         let jlines = break_paragraph(
@@ -3555,17 +3623,17 @@ mod tests {
         assert!(line0.justified && (line0.width - measure).abs() < 0.02);
         let close_q = line0.segs.iter().find(|s| s.text == "」").expect("」");
         assert!(
-            (close_q.extra_advance - 6.5).abs() < 0.05,
-            "compressed pair 」「 must absorb Tier-1 stretch (5.0 natural + 1.5pt stretch = 6.5pt), got {}",
+            close_q.extra_advance >= 5.0 && close_q.extra_advance <= 6.2,
+            "compressed pair 」「 should share slack gently without opening a wide hole, got {}",
             close_q.extra_advance
         );
         let inter_char_stretched = line0
             .segs
             .iter()
-            .any(|s| s.text == "文" && s.extra_advance > 0.01);
+            .any(|s| s.text == "文" && s.extra_advance > 0.05);
         assert!(
-            !inter_char_stretched,
-            "Tier-3 inter-character CJK glue must stay 0pt while Tier-1 freed punctuation width covers slack"
+            inter_char_stretched,
+            "even xeCJK-style justification must spread slack across inter-character CJK gaps"
         );
         // Verify nested openers `（「` and closing+comma `），` NEVER stretch before `「`/`）`/`，`.
         let nested_just = break_paragraph(

@@ -2208,6 +2208,161 @@ fn fault4_shared_cjk_dashes_ellipses_and_quotes_use_cjk_font() {
     }
 }
 
+#[test]
+fn item1_ruby_overhangs_kana_up_to_half_ruby_size_and_not_kanji() {
+    // Compare `<ruby>東京<rt>とうきょう</rt></ruby>` next to hiragana `の`
+    // (must overhang so step `京->の` equals ~11.0pt) vs between kanji `大` and `都`
+    // (must NOT overhang kanji, leaving extra clearance around base).
+    let all_chars = "的です。東京とうきょうの出版社しゅっぱんしゃ大都一ひとつながいルビ";
+    let mut host = PureHost::default();
+    host.files.insert(
+        "/fonts/jp.ttf".into(),
+        build_synthetic_cjk_ttf(all_chars, false),
+    );
+    let doc = Pandoc {
+        meta: Meta(BTreeMap::from([
+            ("lang".into(), MetaValue::MetaString("ja-JP".into())),
+            ("fontsize".into(), MetaValue::MetaString("11pt".into())),
+            (
+                "CJKmainfont".into(),
+                MetaValue::MetaString("/fonts/jp.ttf".into()),
+            ),
+        ])),
+        blocks: vec![
+            Block::Para(vec![
+                Inline::Str("的です。".into()),
+                html_inline("<ruby>"),
+                Inline::Str("東京".into()),
+                html_inline("<rt>"),
+                Inline::Str("とうきょう".into()),
+                html_inline("</rt></ruby>"),
+                Inline::Str("の".into()),
+                html_inline("<ruby>"),
+                Inline::Str("出版社".into()),
+                html_inline("<rt>"),
+                Inline::Str("しゅっぱんしゃ".into()),
+                html_inline("</rt></ruby>"),
+                Inline::Str("では".into()),
+            ]),
+            Block::Para(vec![
+                Inline::Str("大".into()),
+                html_inline("<ruby>"),
+                Inline::Str("一".into()),
+                html_inline("<rt>"),
+                Inline::Str("ひとつ".into()),
+                html_inline("</rt></ruby>"),
+                Inline::Str("都".into()),
+            ]),
+            Block::Para(vec![
+                Inline::Str("の".into()),
+                html_inline("<ruby>"),
+                Inline::Str("一".into()),
+                html_inline("<rt>"),
+                Inline::Str("ながいルビ".into()),
+                html_inline("</rt></ruby>"),
+                Inline::Str("の".into()),
+            ]),
+        ],
+    };
+    let mut ctx = Context::new(Box::new(host)).with_compat(CompatMode::Native);
+    ctx.set_source_date_epoch(Some(1_700_000_000));
+    let opts = EmbeddedPdfOptions {
+        font_size_pt: 11.0,
+        ..EmbeddedPdfOptions::default()
+    };
+    let pdf = write_embedded_pdf(&doc, &opts, &mut ctx).unwrap();
+    let pages = inspect_pdf_pages(&pdf);
+    let body_lines: Vec<&VisualLine> = pages[0]
+        .0
+        .iter()
+        .filter(|l| l.glyphs.iter().any(|g| (g.font_size - 11.0).abs() < 0.5))
+        .collect();
+    assert_eq!(body_lines.len(), 3, "expected 3 body lines");
+
+    // Paragraph 1: `京 -> の` step must equal natural 11.0pt (full 0.55pt overhang absorbed by `の`).
+    let l0 = body_lines[0];
+    let kyo = l0.glyphs.iter().find(|g| g.text == "京").expect("京");
+    let no = l0.glyphs.iter().find(|g| g.text == "の").expect("の");
+    let step_kyo_no = no.x - kyo.x;
+    assert!(
+        (step_kyo_no - 11.0).abs() < 0.15,
+        "ruby on 東京 must overhang adjacent kana の (step={step_kyo_no:.2}pt, expected 11.00pt)"
+    );
+
+    // Paragraph 2: `大` and `都` are kanji -> NO overhang (`ruby_width=3*4.62=13.86 > 11.0`,
+    // excess 1.43pt on each side so `大->一` and `一->都` are > 12.0pt).
+    let l1 = body_lines[1];
+    let dai = l1.glyphs.iter().find(|g| g.text == "大").expect("大");
+    let ichi = l1.glyphs.iter().find(|g| g.text == "一").expect("一");
+    let to = l1.glyphs.iter().find(|g| g.text == "都").expect("都");
+    assert!(
+        ichi.x - dai.x > 12.0 && to.x - ichi.x > 12.0,
+        "ruby must NOT overhang adjacent kanji (大->一={:.2}pt, 一->都={:.2}pt)",
+        ichi.x - dai.x,
+        to.x - ichi.x
+    );
+
+    // Paragraph 3: long ruby `ながいルビ` (5*4.62=23.1pt on 11pt base, half_excess=6.05pt)
+    // capped at `0.5 * ruby_size = 2.31pt` overhang on each adjacent kana `の`.
+    let l2 = body_lines[2];
+    let no_left = &l2.glyphs[0];
+    let ichi2 = l2.glyphs.iter().find(|g| g.text == "一").expect("一");
+    let expected_step = 11.0 + (6.05 - 2.31); // 14.74pt
+    assert!(
+        ((ichi2.x - no_left.x) - expected_step).abs() < 0.35,
+        "ruby overhang must cap at 0.5*ruby_size (got {:.2}pt, expected ~{expected_step:.2}pt)",
+        ichi2.x - no_left.x
+    );
+}
+
+#[test]
+fn item3_cjk_justification_spreads_slack_evenly_without_punctuation_holes() {
+    let text = "是一片硬质铺地，缺少树荫、座椅和可供停留的边界，然而我们也必须看到许多城市的广场只是一片硬质铺地。";
+    let mut host = PureHost::default();
+    host.files
+        .insert("/fonts/sc.ttf".into(), build_synthetic_cjk_ttf(text, false));
+    let doc = Pandoc {
+        meta: Meta(BTreeMap::from([
+            ("lang".into(), MetaValue::MetaString("zh-CN".into())),
+            ("fontsize".into(), MetaValue::MetaString("11pt".into())),
+            ("columns".into(), MetaValue::MetaString("2".into())),
+            (
+                "CJKmainfont".into(),
+                MetaValue::MetaString("/fonts/sc.ttf".into()),
+            ),
+        ])),
+        blocks: vec![Block::Para(vec![Inline::Str(text.into())])],
+    };
+    let mut ctx = Context::new(Box::new(host)).with_compat(CompatMode::Native);
+    ctx.set_source_date_epoch(Some(1_700_000_000));
+    let opts = EmbeddedPdfOptions {
+        font_size_pt: 11.0,
+        css: Some("body { text-align: justify; }".into()),
+        ..EmbeddedPdfOptions::default()
+    };
+    let pdf = write_embedded_pdf(&doc, &opts, &mut ctx).unwrap();
+    let pages = inspect_pdf_pages(&pdf);
+    let line0 = &pages[0].0[0];
+    let mut punct_extra = Vec::new();
+    let mut han_extra = Vec::new();
+    for pair in line0.glyphs.windows(2) {
+        let step = pair[1].x - pair[0].x;
+        let extra = step - 11.0;
+        if matches!(pair[0].text.as_str(), "，" | "、" | "。") {
+            punct_extra.push(extra);
+        } else {
+            han_extra.push(extra);
+        }
+    }
+    assert!(!punct_extra.is_empty() && !han_extra.is_empty());
+    let max_punct = punct_extra.iter().copied().fold(0.0f64, f64::max);
+    let max_han = han_extra.iter().copied().fold(0.0f64, f64::max);
+    assert!(
+        (max_punct - max_han).abs() < 0.35,
+        "slack must spread evenly like xeCJK instead of dumping into punctuation (punct_extra={max_punct:.2}pt vs han_extra={max_han:.2}pt)"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Gap 6: Four original complex real-world documents (zh-CN, zh-TW, ja-JP, ko-KR)
 // ---------------------------------------------------------------------------

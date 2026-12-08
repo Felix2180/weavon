@@ -497,6 +497,10 @@ pub(super) struct RubyPiece {
     pub(super) ruby_width: f64,
     pub(super) width: f64,
     pub(super) ruby_size: f64,
+    /// JLReq §3.3.3 overhang into preceding kana/punctuation (points, `<= 0.5 * ruby_size`).
+    pub(super) left_overhang: f64,
+    /// JLReq §3.3.3 overhang into following kana/punctuation (points, `<= 0.5 * ruby_size`).
+    pub(super) right_overhang: f64,
 }
 
 pub(super) enum Piece {
@@ -2648,6 +2652,8 @@ impl<'d> Layout<'d, '_> {
                     ruby_width,
                     width,
                     ruby_size,
+                    left_overhang: 0.0,
+                    right_overhang: 0.0,
                 }));
                 Ok(())
             };
@@ -3844,8 +3850,13 @@ impl<'d> Layout<'d, '_> {
                     }
                 }
                 Some(SegBox::Ruby(ruby)) => {
-                    let base_x = cursor + ((ruby.width - ruby.base_width) * 0.5).max(0.0);
-                    let ruby_x = cursor + ((ruby.width - ruby.ruby_width) * 0.5).max(0.0);
+                    let half_excess = ((ruby.ruby_width - ruby.base_width) * 0.5).max(0.0);
+                    let base_x = cursor + (half_excess - ruby.left_overhang).max(0.0);
+                    let ruby_x = if ruby.ruby_width >= ruby.base_width {
+                        cursor - ruby.left_overhang
+                    } else {
+                        cursor + (ruby.base_width - ruby.ruby_width) * 0.5
+                    };
                     let ruby_y = y + size * 0.84;
                     self.show_text(
                         mark,
