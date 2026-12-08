@@ -804,6 +804,85 @@ fn block_after_a_nested_list_belongs_to_its_last_item() -> Result<()> {
 }
 
 #[test]
+fn silent_block_after_nested_list_keeps_tightness() -> Result<()> {
+    fn deepest_item_first(blocks: &[Block]) -> Option<&Block> {
+        match blocks {
+            [Block::BulletList(items), ..] => items.first().and_then(|item| {
+                item.iter()
+                    .find(|b| matches!(b, Block::BulletList(_) | Block::OrderedList(_)))
+                    .and_then(|sub| deepest_item_first(std::slice::from_ref(sub)))
+                    .or_else(|| item.first())
+            }),
+            [Block::OrderedList(list), ..] => list.1.first().and_then(|item| {
+                item.iter()
+                    .find(|b| matches!(b, Block::BulletList(_) | Block::OrderedList(_)))
+                    .and_then(|sub| deepest_item_first(std::slice::from_ref(sub)))
+                    .or_else(|| item.first())
+            }),
+            _ => None,
+        }
+    }
+    for input in [
+        "- a\n\n  - b\n\n  #+begin_comment\n  x\n  #+end_comment\n",
+        "- a\n\n  - b\n\n  #+begin_abstract\n  x\n  #+end_abstract\n",
+        "- a\n\n  - b\n\n  #+begin_src python :exports none\n  x\n  #+end_src\n",
+        "- a\n\n  - b\n\n  #+begin_src python :exports results\n  x\n  #+end_src\n",
+        "1. a\n\n   1. b\n\n   #+begin_comment\n   x\n   #+end_comment\n",
+        "- [ ] a\n\n  - [X] b\n\n  #+begin_comment\n  x\n  #+end_comment\n",
+        "- a\n\n  - b\n\n    - c\n\n    #+begin_comment\n    x\n    #+end_comment\n",
+        "- a\r\n\r\n  - b\r\n\r\n  #+begin_comment\r\n  x\r\n  #+end_comment\r\n",
+    ] {
+        let doc = read(input, &mut Context::pure())?;
+        assert!(
+            matches!(deepest_item_first(&doc.blocks), Some(Block::Plain(_))),
+            "{input:?}: {:?}",
+            doc.blocks
+        );
+    }
+    // A nested definition item with two paragraphs keeps its trailing Para
+    // when a silent block follows after a blank line.
+    let def_doc = read(
+        "- a\n\n  - term :: p1\n\n    p2\n\n  #+begin_comment\n  x\n  #+end_comment\n",
+        &mut Context::pure(),
+    )?;
+    assert!(
+        matches!(
+            def_doc.blocks.as_slice(),
+            [Block::BulletList(items)]
+                if matches!(
+                    items[0].as_slice(),
+                    [Block::Para(_), Block::DefinitionList(defs)]
+                        if matches!(defs[0].1[0].as_slice(), [Block::Para(_), Block::Para(_)])
+                )
+        ),
+        "{:?}",
+        def_doc.blocks
+    );
+    // A silent block followed by another item in the same nested list keeps
+    // both items in one loose list.
+    let next_doc = read(
+        "- a\n  - b\n\n  #+begin_comment\n  x\n  #+end_comment\n\n  - e\n",
+        &mut Context::pure(),
+    )?;
+    assert!(
+        matches!(
+            next_doc.blocks.as_slice(),
+            [Block::BulletList(items)]
+                if matches!(
+                    items[0].as_slice(),
+                    [_, Block::BulletList(nested)]
+                        if nested.len() == 2
+                            && matches!(nested[0].as_slice(), [Block::Para(_)])
+                            && matches!(nested[1].as_slice(), [Block::Para(_)])
+                )
+        ),
+        "{:?}",
+        next_doc.blocks
+    );
+    Ok(())
+}
+
+#[test]
 fn org_table_with_empty_header_row_omits_header_and_rule() -> weavon_core::Result<()> {
     use weavon_ast::{
         Alignment, Attr, Caption, Cell, ColSpec, ColWidth, Meta, Row, Table, TableBody, TableFoot,

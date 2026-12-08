@@ -3,7 +3,8 @@ use weavon_ast::{Block, Inline, ListAttributes, ListNumberDelim, ListNumberStyle
 use weavon_core::Extension;
 
 use super::Parser;
-use super::blocks::{Boundaries, affiliated_lines, block_mark};
+use super::blocks::{Boundaries, block_mark, silent_greater_block};
+use super::directives::Affiliated;
 
 #[derive(Clone, Copy)]
 pub(super) struct Marker<'a> {
@@ -131,6 +132,7 @@ impl Parser<'_> {
                 });
             let mut child = vec![body];
             let mut blank = 0;
+            let mut pending_blank = false;
             while let Some(&line) = lines.get(position) {
                 let bytes = line.as_bytes();
                 let indent = bytes
@@ -150,7 +152,7 @@ impl Parser<'_> {
                     continue;
                 }
                 if indent <= item.indent {
-                    let Some(count) = self.owned_block(
+                    let Some((count, emits_block)) = self.owned_block(
                         lines.get(position..).unwrap_or_default(),
                         offset + position,
                         boundaries,
@@ -158,9 +160,15 @@ impl Parser<'_> {
                     ) else {
                         break;
                     };
-                    if blank > 0 {
-                        child.push("");
-                        loose = true;
+                    if emits_block {
+                        if blank > 0 || pending_blank {
+                            child.push("");
+                            loose = true;
+                            blank = 0;
+                            pending_blank = false;
+                        }
+                    } else {
+                        pending_blank |= blank > 0;
                         blank = 0;
                     }
                     // The keywords and the first line of the block move to the
@@ -179,10 +187,11 @@ impl Parser<'_> {
                     position += 1;
                     continue;
                 }
-                if blank > 0 {
+                if blank > 0 || pending_blank {
                     child.push("");
                     loose = true;
                     blank = 0;
+                    pending_blank = false;
                 }
                 child.push(weavon_core::shared::str_from(line, item.indent + 1));
                 // A block belongs to the item when its first line does. Its other
@@ -226,7 +235,7 @@ impl Parser<'_> {
                 });
             if definitions {
                 let internal_blank = child.iter().skip(1).any(|line| line.is_empty());
-                let keep_last = blank > 0 && (next_item || internal_blank);
+                let keep_last = (blank > 0 || pending_blank) && (next_item || internal_blank);
                 if !keep_last
                     && let Some(last @ Block::Para(_)) = blocks.last_mut()
                     && let Block::Para(text) = last
@@ -247,7 +256,8 @@ impl Parser<'_> {
                         Block::BulletList(_) | Block::OrderedList(_) | Block::DefinitionList(_)
                     )
                 };
-                loose |= (blank == 1 && next_item && !blocks.last().is_some_and(is_list))
+                let trailing_blank = blank == 1 || (blank == 0 && pending_blank);
+                loose |= (trailing_blank && next_item && !blocks.last().is_some_and(is_list))
                     || blocks.iter().skip(1).any(|block| !is_list(block));
             }
             items.push(blocks);
@@ -300,24 +310,30 @@ impl Parser<'_> {
             .unwrap_or(self.item_offset + line.len() - text.len())
     }
 
-    /// Returns the number of lines up to the `#+begin_` line when `lines` start
-    /// with a block, after any affiliated keywords, that belongs to the list item
-    /// before it. `index` is the position of `lines[0]` in `boundaries`.
+    /// Returns the number of lines up to the `#+begin_` line and whether the
+    /// block produces output when `lines` start with a block, after any
+    /// affiliated keywords, that belongs to the list item before it. `index` is
+    /// the position of `lines[0]` in `boundaries`.
     fn owned_block(
         &self,
         lines: &[&str],
         index: usize,
         boundaries: &Boundaries,
         threshold: usize,
-    ) -> Option<usize> {
-        let count = affiliated_lines(lines) + 1;
-        block_mark(lines.get(count - 1)?, "#+begin_")?;
-        boundaries.block_end(index + count - 1)?;
+    ) -> Option<(usize, bool)> {
+        let mut affiliated = Affiliated::default();
+        let mut count = 0;
+        while lines.get(count).is_some_and(|line| affiliated.read(line)) {
+            count += 1;
+        }
+        let (name, args) = block_mark(lines.get(count)?, "#+begin_")?;
+        boundaries.block_end(index + count)?;
+        count += 1;
         lines
             .get(..count)?
             .iter()
             .all(|line| self.column(line) >= threshold)
-            .then_some(count)
+            .then(|| (count, !silent_greater_block(name, args, &affiliated)))
     }
 
     /// Reads the blocks of a list item. The text on the line of the marker always

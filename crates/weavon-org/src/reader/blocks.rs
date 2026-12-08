@@ -1061,7 +1061,19 @@ fn results_marker(line: &str) -> bool {
         .is_some_and(|(key, value)| key.eq_ignore_ascii_case("results") && value.is_empty())
 }
 
-pub(super) fn affiliated_lines(lines: &[&str]) -> usize {
+pub(super) fn silent_greater_block(name: &str, args: &str, affiliated: &Affiliated<'_>) -> bool {
+    if name.eq_ignore_ascii_case("comment") || name == "abstract" {
+        return true;
+    }
+    if name.eq_ignore_ascii_case("src") || name.eq_ignore_ascii_case("example") {
+        let kind = name.to_ascii_lowercase();
+        let (attr, _) = code_attributes(&kind, args, affiliated).unwrap_or_default();
+        return matches!(attr.get("exports"), Some("none" | "results"));
+    }
+    false
+}
+
+fn affiliated_lines(lines: &[&str]) -> usize {
     let mut affiliated = Affiliated::default();
     lines
         .iter()
