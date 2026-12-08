@@ -1,0 +1,26 @@
+# Preserve LF line endings in all text files across Linux, macOS, and Windows checkouts
+# so site generation checks, conformance cases, and test fixtures match byte-for-byte.
+* text=auto eol=lf
+
+*.bin binary
+*.docx binary
+*.epub binary
+*.gif binary
+*.gz binary
+*.ico binary
+*.jpeg binary
+*.jpg binary
+*.ods binary
+*.odt binary
+*.otf binary
+*.pdf binary
+*.png binary
+*.pptx binary
+*.ttc binary
+*.ttf binary
+*.wasm binary
+*.webp binary
+*.woff2 binary
+*.xlsx binary
+*.zip binary
+*.zlib binary

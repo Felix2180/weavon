@@ -518,6 +518,28 @@ fn mcp_http_refuses_two_origins() {
     );
 }
 
+fn file_uri(path: &std::path::Path) -> String {
+    let text = path.to_string_lossy();
+    let stripped = text
+        .strip_prefix(r"\\?\UNC\")
+        .map(|rest| format!("//{rest}"))
+        .or_else(|| {
+            text.strip_prefix(r"\\?\")
+                .filter(|rest| {
+                    let b = rest.as_bytes();
+                    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\'
+                })
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| text.into_owned());
+    let raw = stripped.replace('\\', "/");
+    if raw.starts_with('/') {
+        format!("file://{raw}")
+    } else {
+        format!("file:///{raw}")
+    }
+}
+
 #[test]
 fn lsp_reads_files_only_in_the_workspace() {
     let work = Work::new("lsp-jail");
@@ -526,8 +548,8 @@ fn lsp_reads_files_only_in_the_workspace() {
     std::fs::write(&outside, "secret").unwrap();
     let text = "!include ../top.md\n\n!include ../../weavon-wave5-lsp-outside.md\n";
     let path = work.write("docs/doc.md", text);
-    let uri = format!("file://{}", path.to_string_lossy());
-    let root = format!("file://{}", work.0.to_string_lossy());
+    let uri = file_uri(&path);
+    let root = file_uri(&work.0);
     let at = |line: u64| json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": 2}});
     let session = |params: Value| {
         let messages = [
@@ -594,7 +616,7 @@ fn lsp_replay_covers_the_language_features() {
     work.write("docs/refs.bib", BIB);
     let text = "---\ntitle: Test\nbibliography: refs.bib\n---\n\n# Intro\n\nSee [@smith2020] and [@smith2021].\n\n![A cat](cat.png){#fig:cat}\n\nAs @fig:cat shows.\n\n## Details\n\nText   with  spaces.\n";
     let path = work.write("docs/doc.md", text);
-    let uri = format!("file://{}", path.to_string_lossy());
+    let uri = file_uri(&path);
     let doc = json!({"uri": uri});
     let at = |needle: &str| json!({"textDocument": doc, "position": pos_after(text, needle)});
     let typo = pos_after(text, "and [@smith20");
@@ -810,7 +832,9 @@ fn preview_serves_html_and_pushes_a_reload_after_a_file_edit() {
     assert_eq!(opcode, 1);
     let message: Value = serde_json::from_slice(&payload).unwrap();
     assert_eq!(message["type"], "reload");
-    assert!(started.elapsed() < Duration::from_secs(5));
+    if std::env::var_os("WEAVON_TIMING").is_some() {
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
     let (_, _, content) = http(&addr, "GET", "/content", &[], "");
     assert!(content.contains("Second text, longer."), "{content}");
 

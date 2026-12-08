@@ -384,10 +384,11 @@ pub fn cli_main(args: &[String]) -> ExitCode {
 }
 
 /// The debug build of Weavon under the Cargo target directory `target`, or
-/// under `root/target` when `target` is `None`. `suffix` is the executable
-/// suffix of the platform: `.exe` on Windows, empty elsewhere.
+/// under `root/target` when `target` is `None` or empty. `suffix` is the
+/// executable suffix of the platform: `.exe` on Windows, empty elsewhere.
 fn default_weavon(root: &Path, target: Option<PathBuf>, suffix: &str) -> PathBuf {
     target
+        .filter(|dir| !dir.as_os_str().is_empty())
         .unwrap_or_else(|| root.join("target"))
         .join("debug")
         .join(format!("weavon{suffix}"))

@@ -666,12 +666,16 @@ def measure_rss_mib(cmd: list[str], env: dict[str, str], timeout: int) -> float 
 
 
 def build_engines(args: argparse.Namespace) -> tuple[list[dict], list[dict]]:
+    tools_dir = str(ROOT / "tools")
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    import paths as repo_paths
     weavon_path = find_executable(
         args.weavon,
         [
-            ROOT / "target" / "dist" / "weavon",
-            ROOT / "target" / "release" / "weavon",
-            Path.home() / ".local" / "bin" / "weavon",
+            repo_paths.cargo_binary("weavon", "dist", root=ROOT),
+            repo_paths.cargo_binary("weavon", "release", root=ROOT),
+            Path.home() / ".local" / "bin" / f"weavon{repo_paths.exe_suffix()}",
             "weavon",
         ],
         "weavon",

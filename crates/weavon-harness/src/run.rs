@@ -53,8 +53,40 @@ pub(super) struct UnitResult<'a> {
     pub(super) outcome: RunOutcome<'a>,
 }
 
+/// Returns the technical reason why a conformance unit cannot execute on
+/// Windows, or `None` when the unit applies to Windows.
+///
+/// Two Unix-only OS primitives are not present on Windows:
+/// 1. Unix device paths `/dev/null` and `/dev/stdin` (Windows uses `NUL` and `CONIN$`).
+/// 2. Executable POSIX shell/shebang JSON filter scripts (`#!` or `.sh` staged
+///    in the work directory; Windows `CreateProcess` does not interpret shebangs).
+pub(crate) fn unix_only_reason(unit: &Unit) -> Option<&'static str> {
+    let references_unix_device = unit
+        .args
+        .iter()
+        .any(|arg| arg.contains("/dev/null") || arg.contains("/dev/stdin"))
+        || unit.files.values().any(|bytes| {
+            std::str::from_utf8(bytes)
+                .is_ok_and(|text| text.contains("/dev/null") || text.contains("/dev/stdin"))
+        });
+    if references_unix_device {
+        return Some("references Unix device node /dev/null or /dev/stdin");
+    }
+    let stages_posix_script = unit
+        .files
+        .iter()
+        .any(|(name, bytes)| bytes.starts_with(b"#!") || name.ends_with(".sh"));
+    if stages_posix_script {
+        return Some("stages a POSIX shebang or .sh filter script");
+    }
+    None
+}
+
 pub(super) fn run_units<'a>(session: &'a Session, weavon: &Program) -> Vec<UnitResult<'a>> {
     let run = |worker, unit: &Unit| {
+        if cfg!(windows) && unix_only_reason(unit).is_some() {
+            return RunOutcome::Skipped;
+        }
         let Some(stdin) = session.stdin(unit) else {
             return RunOutcome::Skipped(session.skip_cause(unit));
         };
@@ -486,8 +518,14 @@ fn baseline_regressions<'a, 'b>(
         .iter()
         .filter_map(|id| {
             let result = by_id.get(id.as_str()).copied();
-            (selected(id, result.is_some()) && !result.is_some_and(|r| r.outcome.passes()))
-                .then_some((id.as_str(), result))
+            let skipped_unix_only = cfg!(windows)
+                && result.is_some_and(|r| {
+                    matches!(r.outcome, RunOutcome::Skipped) && unix_only_reason(r.unit).is_some()
+                });
+            (selected(id, result.is_some())
+                && !skipped_unix_only
+                && !result.is_some_and(|r| r.outcome.passes()))
+            .then_some((id.as_str(), result))
         })
         .collect()
 }

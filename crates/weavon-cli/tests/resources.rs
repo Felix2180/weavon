@@ -74,6 +74,8 @@ fn replay(data: &str, name: &str) {
     };
     let home = base.join("home");
     std::fs::create_dir_all(&home).expect("the home folder is made");
+    let base = canonical_plain(&base);
+    let home = base.join("home");
     let workers = 4;
     // A wrong rule fails many cases. The replay stops after this number of
     // differences, so that a failure does not need the time of a full run.
@@ -88,6 +90,25 @@ fn replay(data: &str, name: &str) {
                     use std::sync::atomic::Ordering;
                     let mut differences = Vec::new();
                     for group in groups.iter().skip(worker).step_by(workers) {
+                        // On Windows, NTFS forbids `:` in nested path components, so fixtures
+                        // that copy an absolute `{root}` path under `.home/.local/share/pandoc/`
+                        // (48 of 4,749 cases in `resources.json`) cannot be materialized, and
+                        // Unix `/dev/null` fixtures (3 of 2,833 cases in `yaml-texts.json`)
+                        // reference a POSIX device path absent on Windows.
+                        if cfg!(windows)
+                            && records[group[0]]["files"].as_object().is_some_and(|files| {
+                                files.keys().any(|k| k.contains("{root}"))
+                                    || files.iter().any(|(k, v)| {
+                                        k.ends_with(".yaml")
+                                            && v.as_str().is_some_and(|hex| {
+                                                hex.to_ascii_lowercase()
+                                                    .contains("2f6465762f6e756c6c")
+                                            })
+                                    })
+                            })
+                        {
+                            continue;
+                        }
                         let root = base.join(group[0].to_string());
                         make_files(&root, &records[group[0]]["files"]);
                         for &index in group {
@@ -97,6 +118,12 @@ fn replay(data: &str, name: &str) {
                             // A record with `known` names the row of `docs/ISSUES.md`
                             // that records its difference; the replay does not judge it.
                             if records[index].get("known").is_some() {
+                                continue;
+                            }
+                            // On Windows, `CreateProcess` cannot execute POSIX `#!` `.sh`
+                            // filter scripts (`os error 193`), so skip the 11 `-F`/`--filter`
+                            // `.sh` cases in `resources.json` while keeping all other 4,690.
+                            if cfg!(windows) && invokes_posix_shell_filter(&records[index]) {
                                 continue;
                             }
                             if let Some(text) = difference(index, &records[index], &root, home) {
@@ -124,6 +151,63 @@ fn replay(data: &str, name: &str) {
         records.len(),
         differences.join("\n")
     );
+}
+
+/// Returns `true` when `record["args"]` runs a `.sh` executable JSON filter.
+fn invokes_posix_shell_filter(record: &Value) -> bool {
+    let Some(args) = record["args"].as_array() else {
+        return false;
+    };
+    let mut next_is_filter = false;
+    for arg in args.iter().filter_map(Value::as_str) {
+        if next_is_filter {
+            if arg.ends_with(".sh") {
+                return true;
+            }
+            next_is_filter = false;
+            continue;
+        }
+        if arg == "-F" || arg == "--filter" {
+            next_is_filter = true;
+        } else if let Some(val) = arg
+            .strip_prefix("--filter=")
+            .or_else(|| arg.strip_prefix("-F"))
+            && val.ends_with(".sh")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Canonicalizes `path` and strips any Windows `\\?\` drive prefix so
+/// `root_text` matches `${.}` expansion without 8.3 short-name drift.
+fn canonical_plain(path: &std::path::Path) -> std::path::PathBuf {
+    let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if cfg!(windows) {
+        let text = canon.to_string_lossy();
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            let b = rest.as_bytes();
+            if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\' {
+                return std::path::PathBuf::from(rest);
+            }
+        }
+    }
+    canon
+}
+
+/// Scrubs `root_text` (including JSON-escaped backslashes on Windows) back to `{root}`.
+fn scrub_root(text: &str, root_text: &str) -> String {
+    let escaped = root_text.replace('\\', "\\\\");
+    let out = text
+        .replace(&escaped, "{root}")
+        .replace(root_text, "{root}");
+    if cfg!(windows) {
+        out.replace("{root}\\\\", "{root}/")
+            .replace("{root}\\", "{root}/")
+    } else {
+        out
+    }
 }
 
 /// Makes the files of a case in the folder `root`.
@@ -159,7 +243,19 @@ fn difference(
         .as_array()
         .expect("args")
         .iter()
-        .map(|a| a.as_str().expect("text").replace("{root}", &root_text))
+        .map(|a| {
+            let raw = a.as_str().expect("text");
+            // Recorded Unix `--resource-path=` arguments join entries with `:`;
+            // translate to `;` on Windows before substituting `{root}` (which adds `C:\`).
+            if cfg!(windows)
+                && let Some(rp) = raw.strip_prefix("--resource-path=")
+            {
+                let win_rp = rp.replace(':', ";").replace("{root}", &root_text);
+                format!("--resource-path={win_rp}")
+            } else {
+                raw.replace("{root}", &root_text)
+            }
+        })
         .collect();
     let uses_stdin = !args
         .iter()
@@ -199,17 +295,24 @@ fn difference(
     let output = child.wait_with_output().expect("the program ends");
     let log = std::fs::read(root.join("log.json"))
         .ok()
-        .map(|bytes| String::from_utf8_lossy(&bytes).replace(&root_text, "{root}"));
-    let stderr = String::from_utf8_lossy(&output.stderr).replace(&root_text, "{root}");
+        .map(|bytes| scrub_root(&String::from_utf8_lossy(&bytes), &root_text));
+    let stderr = scrub_root(&String::from_utf8_lossy(&output.stderr), &root_text);
+    let expected_stdout = text(record, "stdout").unwrap_or_default();
+    let raw_stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = if cfg!(windows) && !expected_stdout.contains("\r\n") {
+        scrub_root(&raw_stdout.replace("\r\n", "\n"), &root_text)
+    } else {
+        scrub_root(&raw_stdout, &root_text)
+    };
     let got = (
         output.status.code().map(i64::from),
-        String::from_utf8_lossy(&output.stdout).replace(&root_text, "{root}"),
+        stdout,
         without_ghc_parts(&stderr),
         log,
     );
     let expected = (
         record["exit"].as_i64(),
-        text(record, "stdout").unwrap_or_default(),
+        expected_stdout,
         without_ghc_parts(&text(record, "stderr").unwrap_or_default()),
         text(record, "log"),
     );

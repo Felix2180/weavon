@@ -28,15 +28,17 @@ import os
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CRATE = os.path.join(HERE, "..")
-sys.path.insert(0, os.path.join(CRATE, "..", "..", "tools"))
-
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "tools"))
 import oracle  # noqa: E402
+from paths import cargo_binary  # noqa: E402
 PROBE = os.path.join(HERE, "interface-probe.lua")
 OUTPUT = os.path.join(CRATE, "MODULES.md")
-WEAVON = os.path.join(CRATE, "..", "..", "target", "debug", "examples", "weavon-lua")
+WEAVON = str(cargo_binary("weavon-lua", "debug", example=True, root=ROOT))
 DOCUMENT = '{"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[]}'
 STATES = ["equal", "different", "absent"]
 

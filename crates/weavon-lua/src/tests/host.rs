@@ -448,7 +448,7 @@ fn an_environment_that_is_not_utf8_gives_the_text_of_pandoc() {
         "tests::host::child_reads_an_environment_that_is_not_utf8",
         &[("LUAS5_RAW", raw)],
     );
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n");
     assert!(stderr.contains("[\u{FFFD}][true]"), "{stderr}");
 }
 
@@ -475,7 +475,7 @@ fn child_runs_pipe_and_warn() {
 #[test]
 fn pipe_and_warn_write_the_standard_error_of_pandoc() {
     let output = run_child_test("tests::host::child_runs_pipe_and_warn", &[]);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n");
     let expected = "pipe-err\ncaptured cmd-err\nLua warning: two parts\n\
         [WARNING] Scripting warning at child.lua line 5 column 1: two parts\n\
         [WARNING] Scripting warning at child.lua line 7 column 1: quiet\nLua warning: held\n";

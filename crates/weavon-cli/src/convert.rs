@@ -2997,6 +2997,21 @@ mod json_passthrough_tests {
         })
         .unwrap();
         assert!(out.ends_with(b"\r\n"));
+        assert!(!out.ends_with(b"\r\r\n"));
+
+        // --eol=native emits CRLF on Windows and LF elsewhere regardless of input trailer.
+        let expected_eol: &[u8] = if cfg!(windows) { b"\r\n" } else { b"\n" };
+        for suffix in [&b""[..], &b"\n"[..], &b"\r\n"[..]] {
+            let mut input = canonical.to_vec();
+            input.extend_from_slice(suffix);
+            let out = run_json_to_json(&[("in.json", &input)], &["in.json"], |s| {
+                s.eol = Eol::Native;
+            })
+            .unwrap();
+            let mut want = canonical.to_vec();
+            want.extend_from_slice(expected_eol);
+            assert_eq!(out, want);
+        }
 
         // Multiple JSON inputs merge rather than passing through only the first
         let a = br#"{"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[{"t":"HorizontalRule"}]}"#;

@@ -55,7 +55,8 @@ impl Snapshot {
     pub(crate) fn read(work_dir: &Path, zip: Option<&BTreeSet<String>>) -> Result<Self, String> {
         let zip =
             serde_json::to_string(zip.unwrap_or(&BTreeSet::new())).map_err(|e| e.to_string())?;
-        let output = Command::new("python3")
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let output = Command::new(python)
             .args(["-I", "-c", include_str!("snapshot.py")])
             .arg(work_dir)
             .arg(zip)

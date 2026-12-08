@@ -98,6 +98,7 @@ sys.exit(module.main(["limit-run", "500", "60", "/bin/sleep", "60"]))
         module = importlib.util.module_from_spec(importlib.util.spec_from_loader("limit_run", loader))
         loader.exec_module(module)
         module.LIBPROC = "/nonexistent/libproc.dylib"
+        module.PROC_ROOT = "/nonexistent/proc"
         with tempfile.TemporaryDirectory() as folder:
             marker = Path(folder) / "started"
             err = io.StringIO()
@@ -106,6 +107,32 @@ sys.exit(module.main(["limit-run", "500", "60", "/bin/sleep", "60"]))
             self.assertEqual(code, module.REFUSED)
             self.assertFalse(marker.exists())
         self.assertIn("cannot read process memory", err.getvalue())
+
+    def test_linux_procfs_reads_descendants_groups_and_rss(self):
+        loader = importlib.machinery.SourceFileLoader("limit_run", str(TOOL))
+        module = importlib.util.module_from_spec(importlib.util.spec_from_loader("limit_run", loader))
+        loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            self_pid = os.getpid()
+            entries = {
+                self_pid: (f"{self_pid} (python3) R 1 {self_pid} {self_pid} 0", "100 20 0 0 0 0 0"),
+                # Root process, child with spaces/parens in comm, grandchild in a new session, and a pgrp peer.
+                1000: ("1000 (sh) S 1 1000 1000 0", "500 10 0 0 0 0 0"),
+                1001: ("1001 (my (weird) proc) S 1000 1000 1000 0", "500 25 0 0 0 0 0"),
+                1002: ("1002 (escaped) S 1001 1002 1002 0", "500 40 0 0 0 0 0"),
+                1003: ("1003 (peer) S 1 1000 1000 0", "500 5 0 0 0 0 0"),
+                2000: ("2000 (unrelated) S 1 2000 2000 0", "500 999 0 0 0 0 0"),
+            }
+            for pid, (stat, statm) in entries.items():
+                pdir = root / str(pid)
+                pdir.mkdir()
+                (pdir / "stat").write_text(stat, encoding="ascii")
+                (pdir / "statm").write_text(statm, encoding="ascii")
+            procs = module.LinuxProcesses(str(root))
+            self.assertEqual(procs.members(1000), {1000, 1001, 1002, 1003})
+            self.assertEqual(procs.footprint(1001), 25 * procs.page_size)
+            self.assertEqual(procs.footprint(999999), 0)
 
 
 if __name__ == "__main__":

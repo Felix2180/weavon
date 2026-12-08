@@ -292,7 +292,8 @@ class OracleCache:
 
 def version_line(binary, home, ghcrts=None):
     """Returns the first line of `binary --version`."""
-    outcome = execute(binary, ["--version"], home, home, 60, ghcrts=ghcrts)
+    cwd = home if home.is_dir() else Path("/")
+    outcome = execute(binary, ["--version"], cwd, home, 60, ghcrts=ghcrts)
     lines = outcome.stdout.decode("utf-8", "replace").splitlines()
     return lines[0] if lines else f"unknown (exit {outcome.exit})"
 

@@ -31,9 +31,13 @@ fn audited_writers_match_pandoc() {
             .iter()
             .map(|arg| arg.as_str().expect("an argument"))
             .collect();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_weavon"))
-            .args(["-f", "markdown"])
-            .args(&args)
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_weavon"));
+        cmd.args(["-f", "markdown"]).args(&args);
+        // The recorded golden outputs were captured on Unix with LF line endings.
+        if cfg!(windows) {
+            cmd.arg("--eol=lf");
+        }
+        let mut child = cmd
             // ADR 28: the expected results are the results of Pandoc 3.14.
             .env("WEAVON_COMPAT", "pandoc-3.14")
             .stdin(Stdio::piped())
@@ -83,7 +87,7 @@ fn native(args: &[&str], input: &str) -> String {
         .write_all(input.as_bytes())
         .expect("the input is written");
     let output = child.wait_with_output().expect("the program ends");
-    String::from_utf8_lossy(&output.stdout).into_owned()
+    String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n")
 }
 
 #[test]

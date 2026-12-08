@@ -149,11 +149,15 @@ fn actual(golden: &Value, case: &Value, target: &str) -> Outcome {
         .iter()
         .enumerate()
     {
-        let args = if index == 0 {
+        let mut args = if index == 0 {
             [source.clone(), strings(step)].concat()
         } else {
             strings(step)
         };
+        // The recorded math golden outputs were captured on Unix with LF line endings.
+        if cfg!(windows) {
+            args.push("--eol=lf".to_owned());
+        }
         let (code, stdout, stderr) = weavon(&args, &data, true);
         data = stdout;
         result = (code, stderr);

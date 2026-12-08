@@ -16,7 +16,7 @@ use weavon_core::{
 };
 
 use crate::formats;
-use crate::util::{child_block_lists_mut, has_scheme, meta_text, normalize_path, stringify};
+use crate::util::{child_block_lists_mut, has_scheme, meta_text, normalize_url_path, stringify};
 
 /// The span classes of tracked changes, which the cleaner keeps.
 const TRACKED_CHANGE_CLASSES: &[&str] = &[
@@ -336,7 +336,7 @@ pub fn resolve_url(base: &str, reference: &str) -> String {
     let mut normalized = if joined.is_empty() {
         String::new()
     } else {
-        let mut normalized = normalize_path(&joined);
+        let mut normalized = normalize_url_path(&joined);
         if (ref_path.ends_with('/') || ref_path.ends_with("/.") || ref_path.ends_with("/.."))
             && !normalized.ends_with('/')
         {

@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import importlib.util
 import json
 import os
 import re
@@ -64,6 +65,20 @@ from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import measure  # noqa: E402
+
+
+def _load_unified_gate():
+    gate_path = Path(__file__).resolve().parents[2] / "scripts" / "gate.py"
+    spec = importlib.util.spec_from_file_location("weavon_unified_gate", gate_path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {gate_path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+unified_gate = _load_unified_gate()
 
 ROOT = measure.ROOT
 BUILD_SCOREBOARD = measure.SCOREBOARD / "main.tsv"
@@ -117,17 +132,32 @@ def command(argv: list[str], log: Path, env: dict[str, str] | None = None) -> st
     return None if code == 0 else f"exit code {code} of {' '.join(argv)[:160]}"
 
 
-def licence(gate: Gate, log: Path) -> str | None:
-    base = ["--base", gate.base] if gate.base else []
-    return command([sys.executable, "-I", "tools/measure/licence_scan.py", "scan", *base], log)
+def unified_step(check: unified_gate.Check) -> Step:
+    """Wrap one check from `scripts/gate.py` so the measurement gate shares the single definition."""
+    def run(gate: Gate, log: Path) -> str | None:
+        ctx = unified_gate.GateContext(
+            root=ROOT,
+            profile="measure",
+            base=gate.base if gate is not None else None,
+            require_licence_index=True,
+            require_tools=True,
+            log_path=log,
+        )
+        # require_tools: a check that did not run fails this gate.
+        result = unified_gate.evaluate(check, ctx)
+        return None if result.status is unified_gate.Status.PASS else result.reason
+
+    return Step(check.name, run)
 
 
-def tool_tests(gate: Gate, log: Path) -> str | None:
-    folders = sorted({path.parent for path in ROOT.glob("tools/*/test_*.py")}
-                     | {path.parent for path in ROOT.glob("tools/*/tests/test_*.py")})
-    failed = [str(folder.relative_to(ROOT)) for folder in folders
-              if command([sys.executable, "-m", "unittest", "discover", "-s", str(folder)], log)]
-    return f"tests failed in {', '.join(failed)}" if failed else None
+ORACLE_REFERENCE = unified_gate.ORACLE_REFERENCE
+without_rust_comments = unified_gate.without_rust_comments
+
+
+def no_oracle_call(_gate: Gate, log: Path) -> str | None:
+    ctx = unified_gate.GateContext(root=ROOT, profile="measure", log_path=log)
+    result = unified_gate.check_no_oracle_call(ctx)
+    return None if result.status is unified_gate.Status.PASS else result.reason
 
 
 def oracle_sha256(_gate: Gate, log: Path) -> str | None:
@@ -140,90 +170,6 @@ def oracle_sha256(_gate: Gate, log: Path) -> str | None:
         return f"cannot read the oracle: {error}"
     log.write_text(f"{digest}  {path}\n", encoding="utf-8")
     return None if digest == ORACLE_SHA256 else "the oracle SHA-256 differs from spec/inventory/oracle.json"
-
-
-ORACLE_REFERENCE = re.compile(
-    r'WEAVON_ORACLE_PANDOC|pandoc-3\.13-arm64|'
-    r'Command\s*::\s*new\s*\(\s*(?:b?r#*|b)?"(?:[^"\n]*/)?pandoc"'
-)
-RUST_STRING_OR_COMMENT = re.compile(
-    r'''\br(?P<hashes>#{0,255})"[\s\S]*?"(?P=hashes)|"(?:\\[\s\S]|[^"\\])*"|'''
-    r'''\bbr(?P<byte_hashes>#{0,255})"[\s\S]*?"(?P=byte_hashes)|'(?:\\.|[^'\\\n])'|//[^\n]*|/\*'''
-)
-BLOCK_DELIMITER = re.compile(r"/\*|\*/")
-
-
-def without_rust_comments(source: str) -> str:
-    parts = []
-    start = 0
-    while token := RUST_STRING_OR_COMMENT.search(source, start):
-        parts.append(source[start:token.start()])
-        text = token.group()
-        end = token.end()
-        if text == "/*":
-            depth = 1
-            for delimiter in BLOCK_DELIMITER.finditer(source, end):
-                depth += 1 if delimiter.group() == "/*" else -1
-                if depth == 0:
-                    end = delimiter.end()
-                    break
-            else:
-                end = len(source)
-        if text.startswith("/"):
-            parts.append(" " + "\n" * source.count("\n", token.start(), end))
-        else:
-            parts.append(text)
-        start = end
-    parts.append(source[start:])
-    return "".join(parts)
-
-
-def no_oracle_call(_gate: Gate, log: Path) -> str | None:
-    tracked = [entry for entry in measure.git("ls-files", "-z", "--", "crates").split("\0") if entry]
-    deleted: set[str] = set()
-    untracked: list[str] = []
-    if (ROOT / ".git").exists():
-        proc = subprocess.run(
-            ["git", "ls-files", "--deleted", "-z", "--", "crates"],
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
-        )
-        if proc.returncode == 0:
-            deleted = {entry for entry in proc.stdout.split("\0") if entry}
-        proc_untracked = subprocess.run(
-            ["git", "ls-files", "--others", "--exclude-standard", "-z", "--", "crates"],
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
-        )
-        if proc_untracked.returncode == 0:
-            untracked = [entry for entry in proc_untracked.stdout.split("\0") if entry]
-    files = list(dict.fromkeys(tracked + untracked))
-    matches = []
-    for name in files:
-        if not name:
-            continue
-        path = Path(name)
-        if (
-            path.suffix != ".rs"
-            or path.name.startswith("._")
-            or any(part in {"weavon-harness", "tests", "fuzz", "benches"} for part in path.parts)
-        ):
-            continue
-        full_path = ROOT / path
-        if name in deleted and not full_path.is_file():
-            continue
-        try:
-            source = full_path.read_text(encoding="utf-8")
-        except (OSError, UnicodeError) as error:
-            return f"cannot read {name}: {error}"
-        code = without_rust_comments(source)
-        if match := ORACLE_REFERENCE.search(code):
-            line = code.count("\n", 0, match.start()) + 1
-            matches.append(f"{name}:{line}: {match.group()}")
-    log.write_text("".join(f"{match}\n" for match in matches), encoding="utf-8")
-    return f"found an oracle reference in {matches[0]}" if matches else None
 
 
 def python_check(tool: str, test: str) -> Callable[[Gate, Path], str | None]:
@@ -381,14 +327,9 @@ def cargo(*args: str, env: dict[str, str] | None = None) -> Callable[[Gate, Path
 
 
 STEPS = [
-    Step("format", cargo("fmt", "--all", "--", "--check")),
-    Step("licence", licence),
+    *(unified_step(check) for check in unified_gate.checks_for_profile("measure")),
     Step("oracle-sha256", oracle_sha256),
-    Step("no-oracle-call", no_oracle_call),
-    Step("lints", cargo("clippy", "--workspace", "--all-targets", "--quiet", "--", "-D", "warnings")),
-    Step("docs", cargo("doc", "--workspace", "--no-deps", "--quiet", env={"RUSTDOCFLAGS": "-D warnings"})),
     Step("tests", cargo("test", "--workspace", "--quiet", "--no-fail-fast", "--", "--skip", CONFORMANCE_TEST)),
-    Step("tool-tests", tool_tests),
     Step("oracle-heap-harness", harness_check(
          "exec::tests::only_the_oracle_gets_the_heap_limit_and_its_exit_251_is_no_result")),
     Step("oracle-heap-pandoc", python_check("pandoc-testsuite",

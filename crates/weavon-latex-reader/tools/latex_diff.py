@@ -57,8 +57,10 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "tools"))
+from paths import cargo_binary  # noqa: E402
 PROBES = ROOT / "conformance/cases/latex-reader/probes.toml"
-WEAVON = ROOT / "target/debug/weavon"
+WEAVON = cargo_binary("weavon", "debug", root=ROOT)
 TIME_LIMIT = 60
 ORACLE_PROCESSES = 2
 

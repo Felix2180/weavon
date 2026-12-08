@@ -67,7 +67,7 @@ first.
 | [`crates/`](../crates/) | Weavon library, format support, command-line program, and test harness. [Architecture](ARCHITECTURE.md) lists each crate by family. |
 | [`conformance/`](../conformance/README.md) | Differential test cases (`cases/`), oracle results (`expected/`), and test input files (`fixtures/`) |
 | [`spec/`](../spec/) | <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> feature inventory and oracle SHA-256 (`inventory/`), the no-regression list `baseline.json`, `capabilities.json`, `corpus.json`, and the harness settings `normalizations.toml`, `unstable.json`, and `not-applicable.json`. `pandoc-testsuite.json`, `pandoc-testsuite-baseline.json`, and `commonmark-spec.json` are records of runs against <!-- facts:history-start -->Pandoc 3.13<!-- facts:history-end -->. |
-| [`scripts/`](../scripts/) | `gate.sh`, `fuzz.sh`, `gen_inventory.py`, and the git `hooks/commit-msg` |
+| [`scripts/`](../scripts/) | `gate.py` (unified verification gate), `workflow_audit.py` and `workflow_yaml.py` (the audit of the workflows), `gate.sh`, the tests, `fuzz.sh`, `gen_inventory.py`, and the git `hooks/commit-msg` |
 | [`bindings/`](../bindings/) | The Python package (`python/`) and the Node.js package (`node/`) |
 | [`site/`](../site/) | The source and generated pages of [weavon.org](https://weavon.org/). `tools/site/build_site.py` writes the generated files. |
 | [`assets/`](../assets/) | Logo and wordmark images |
@@ -99,7 +99,7 @@ first.
 
 | Tool | Purpose |
 | --- | --- |
-| `tools/measure/` | Measurement runner (`measure.py`), full verification gate (`gate.py`), copyleft shingle scanner (`licence_scan.py`), installer tests (`test_installers.py`), `bin/limit-run`, `metrics.toml`, `metrics.d/`, `suites/`, and tests |
+| `tools/measure/` | Measurement runner (`measure.py`), measurement gate wrapper (`gate.py`, delegating to `scripts/gate.py`), copyleft shingle scanner (`licence_scan.py`), installer tests (`test_installers.py`), `bin/limit-run`, `metrics.toml`, `metrics.d/`, `suites/`, and tests |
 | `tools/casegen/` | Seeded deterministic differential case generator (`ext-matrix`, `json-roundtrip`, `options-cli`) |
 | `tools/pivot/` | 400-tree writer pivot set generator and writer compatibility runner |
 | `tools/readers/` | Reader compatibility suite across all <!-- fact:compat_inputs -->52<!-- /fact --> Pandoc input formats |
@@ -126,10 +126,10 @@ first.
 of Weavon with the output of Pandoc. Weavon itself never calls Pandoc.
 
 ```sh
-# Fast gate (rustfmt, clippy, rustdoc, cargo test, conformance baseline)
+# Unified local gate (all checks in scripts/gate.py --profile local)
 scripts/gate.sh
 
-# Extended gate (adds the licence scan, the oracle SHA-256 check, provenance checks, and Python tool tests)
+# Measurement gate (delegates shared checks to scripts/gate.py and records oracle-backed metrics)
 python3 tools/measure/gate.py --quick
 
 # Run the differential conformance harness

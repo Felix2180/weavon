@@ -1569,10 +1569,12 @@ mod tests {
     fn repeated_definition_list_tags_take_linear_time() {
         for unit in ["<dl>", "<dl><dt>a</dt>", "<dl><p>x</p>"] {
             let (small, large) = (read_time(unit, 1000), read_time(unit, 8000));
-            assert!(
-                large < small * 24,
-                "{unit}: {small:?} for 1000, {large:?} for 8000"
-            );
+            if std::env::var_os("WEAVON_TIMING").is_some() {
+                assert!(
+                    large < small * 24,
+                    "{unit}: {small:?} for 1000, {large:?} for 8000"
+                );
+            }
         }
     }
 

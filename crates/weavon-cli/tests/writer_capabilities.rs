@@ -212,8 +212,13 @@ fn standalone_output_preserves_the_oracle_result_or_reports_the_scope_gap() {
         let gap = record.request != "none"
             && !writer.renders_template()
             && weavon_data::default_template(&record.writer).is_some();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_weavon"))
-            .args(&record.args)
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_weavon"));
+        cmd.args(&record.args);
+        // The recorded writer matrix was captured on Unix with LF line endings.
+        if cfg!(windows) {
+            cmd.arg("--eol=lf");
+        }
+        let mut child = cmd
             .current_dir(&root)
             .env_clear()
             // ADR 28: the expected results are the results of Pandoc 3.14.

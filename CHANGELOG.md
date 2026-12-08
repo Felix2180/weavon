@@ -47,6 +47,9 @@ This file records each notable change to Weavon. The version numbers follow
   AST memory against `RuntimeLimits::max_memory`, and interrupt long Lua and
   LPeg C loops (`string.*`, `table.*`, `lpeg`, and `re`) on deadlines,
   cancellation tokens, and instruction limits (`#60`).
+- Keep AsciiDoc table cells that end in a hard break on their row (`#42`).
+- Write CRLF line endings for `--eol=native` on Windows (`#43`).
+- Keep `U+2018` and `U+201D` curly quotes in Djot writer text (`#44`).
 
 ### Embedded PDF
 

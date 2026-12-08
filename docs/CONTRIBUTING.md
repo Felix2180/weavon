@@ -44,6 +44,22 @@ RUSTDOCFLAGS="-D warnings" cargo doc -p CRATE --no-deps
 
 For workspace-wide verification, run `scripts/gate.sh` from the repository root.
 
+### The gate
+
+`scripts/gate.py` is the one gate for local runs, CI, releases and publishing. Each workflow step that checks the product calls it.
+
+- `scripts/gate.sh --profile quick` runs the fast checks before a commit: formatting, the workflow audit, the metadata checks, the wall-clock test scan, and Clippy on the crates that changed since `origin/main`. With one changed crate it took 6 minutes 46 seconds on an 8-core laptop at a load average of 25; Clippy took 6 minutes 20 seconds of that time.
+- `scripts/gate.sh` runs the `local` profile, which has each check of CI that can run on your machine.
+- `scripts/gate.sh --list` shows each check, its profiles, and the operating systems where it runs.
+
+Each check reports `PASS`, `FAIL`, or `SKIP` with the reason. A skip is a failure in CI, in the `ci`, `release`, `publish` and `security` profiles, and with `--require-tools`.
+
+The pinned versions of `cargo-deny` and `cargo-audit` are `PINNED_TOOLS` in `scripts/gate.py`. To update a pin, change it there and in the `tool:` input of each `taiki-e/install-action` step. The workflow audit fails until both agree.
+
+A test does not assert on a wall-clock time, because a loaded machine makes it fail on correct code. Assert on a deterministic measure, for example a step count, and put a real time limit inside `if std::env::var_os("WEAVON_TIMING").is_some() { ... }`. The `wallclock-tests` check finds a time limit outside that block. `scripts/gate.sh --profile timing` sets `WEAVON_TIMING` and runs the tests one at a time; run it on a quiet machine.
+
+The macOS runners are the slowest part of CI. The macOS job of `ci.yml` starts only after the `check` job passes on the same commit, and a new push to a pull request cancels the older run of that pull request. Each commit of `main` gets its own run, so each merged commit has a macOS result.
+
 ## Engineering standards
 
 - **No `unsafe` code.** The workspace enforces `#![forbid(unsafe_code)]` across <!-- fact:crates_forbid_unsafe_of -->58 of 61<!-- /fact --> crates. The only audited exceptions override the lint to `deny` at foreign-function and ABI boundaries in `weavon-lua` (ADRs 11 and 19), `crates/weavon-c/src/lib.rs` (ADR 29), and `crates/weavon-wasm/src/abi.rs` (ADR 29). Every exception carries a `SAFETY` comment.

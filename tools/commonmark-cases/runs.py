@@ -18,6 +18,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+from paths import cargo_binary  # noqa: E402
 
 # R and S are the runs. A paragraph starts with a letter, so that a run never starts a block.
 PAIR_FORMS = [
@@ -85,7 +87,7 @@ def blocks(program, fmt, text):
 
 def compare():
     oracle = os.environ["WEAVON_ORACLE_PANDOC"]
-    weavon = str(ROOT / "target/debug/weavon")
+    weavon = str(cargo_binary("weavon", "debug", root=ROOT))
     total = 0
     different = 0
     for cid, fmt, paragraphs in cases():

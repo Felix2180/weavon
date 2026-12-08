@@ -14,8 +14,9 @@ MAX_DEPTH = 128
 MAX_ENTRIES = 100_000
 MAX_BYTES = 512 << 20
 MAX_PATH_BYTES = 16 << 20
-DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-FILE_FLAGS = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+USE_DIR_FD = hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW") and sys.platform != "win32"
+DIRECTORY_FLAGS = (os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW) if USE_DIR_FD else 0
+FILE_FLAGS = (os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | os.O_NOFOLLOW) if USE_DIR_FD else 0
 
 
 class ByteBudget:
@@ -130,10 +131,67 @@ def snapshot(root, zip_paths):
     return result
 
 
+def snapshot_portable(root, zip_paths):
+    """Portable snapshot for platforms without POSIX dir_fd/O_NOFOLLOW (Windows)."""
+    stack = [(root, b"", os.scandir(root))]
+    result = {}
+    budget = ByteBudget()
+    path_bytes = 0
+    try:
+        while stack:
+            cur_dir, parent, entries = stack[-1]
+            entry = next(entries, None)
+            if entry is None:
+                stack.pop()
+                entries.close()
+                continue
+            name = os.fsencode(entry.name)
+            if name.startswith(b"._"):
+                continue
+            if len(result) >= MAX_ENTRIES:
+                raise ValueError("file capture exceeds the entry limit")
+            relative = parent + name
+            path = quote_from_bytes(relative, safe="/")
+            path_bytes += len(path)
+            if path_bytes > MAX_PATH_BYTES:
+                raise ValueError("file capture exceeds the path byte limit")
+            full = os.path.join(cur_dir, entry.name)
+            info = os.lstat(full)
+            mode = info.st_mode
+            if stat.S_ISLNK(mode):
+                link = os.fsencode(os.readlink(full))
+                result[path] = {"kind": "link", "sha256": hashlib.sha256(link).hexdigest()}
+            elif stat.S_ISDIR(mode):
+                if len(stack) > MAX_DEPTH:
+                    raise ValueError("file capture exceeds the directory depth limit")
+                stack.append((full, relative + b"/", os.scandir(full)))
+                result[path] = {"kind": "directory"}
+            elif stat.S_ISREG(mode):
+                if info.st_size > budget.remaining:
+                    raise ValueError("file capture needs a bounded regular file")
+                with open(full, "rb") as stream:
+                    state = {"kind": "file", "sha256": budget.digest(stream)}
+                    if relative in zip_paths:
+                        stream.seek(0)
+                        try:
+                            state["zip"] = digest_zip(stream, budget)
+                        except (ValueError, RuntimeError, NotImplementedError, zipfile.BadZipFile):
+                            state["invalid_zip"] = True
+                    result[path] = state
+            else:
+                raise ValueError("file capture found a special file")
+    finally:
+        for _, _, entries in reversed(stack):
+            entries.close()
+    return result
+
+
 if __name__ == "__main__":
-    signal.alarm(600)
+    if hasattr(signal, "alarm"):
+        signal.alarm(600)
     try:
         paths = {os.fsencode(path) for path in json.loads(sys.argv[2])}
-        json.dump(snapshot(sys.argv[1], paths), sys.stdout, sort_keys=True)
+        snap = snapshot(sys.argv[1], paths) if USE_DIR_FD else snapshot_portable(sys.argv[1], paths)
+        json.dump(snap, sys.stdout, sort_keys=True)
     except (OSError, ValueError) as error:
         sys.exit(str(error))

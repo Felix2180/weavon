@@ -641,13 +641,25 @@ pub fn apply_filter_files(
 /// The message of Lua (`luaL_loadfilex`) for a filter file that it cannot
 /// read.
 pub(crate) fn open_error(path: &str, error: &std::io::Error) -> String {
-    let shown = error.to_string();
-    let reason = shown.split(" (os error").next().unwrap_or_default();
-    if error.kind() == std::io::ErrorKind::IsADirectory {
-        format!("cannot read {}: {}", path, reason)
-    } else {
-        format!("cannot open {}: {}", path, reason)
+    let is_dir = error.kind() == std::io::ErrorKind::IsADirectory
+        || (cfg!(windows)
+            && error.kind() == std::io::ErrorKind::PermissionDenied
+            && std::path::Path::new(path).is_dir());
+    if is_dir {
+        return format!("cannot read {path}: Is a directory");
     }
+    let reason = match error.kind() {
+        std::io::ErrorKind::NotFound => "No such file or directory".to_owned(),
+        _ => {
+            let shown = error.to_string();
+            shown
+                .split(" (os error")
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        }
+    };
+    format!("cannot open {path}: {reason}")
 }
 
 /// The result of a system function for the Lua wrapper of the prelude:

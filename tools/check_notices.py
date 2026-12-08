@@ -6,12 +6,16 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+# The exit code of a check that could not run because a tool is missing.
+# scripts/gate.py reports this code as SKIP (and as a failure in a strict run).
+EXIT_TOOL_MISSING = 77
 LINKED_DEPS_ROW_MATERIAL = "Other Rust dependencies linked by the program"
 
 SKIP_DIR_PARTS = {"target", "fuzz", "tests", "tools"}
@@ -586,6 +590,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    if not args.no_cargo and shutil.which("cargo") is None:
+        print("notice-check: cargo is not on PATH, so the crate packages were not checked", file=sys.stderr)
+        return EXIT_TOOL_MISSING
     checked, errors = check_notices(args.root.resolve(), run_cargo=not args.no_cargo)
     if errors:
         for err in errors:

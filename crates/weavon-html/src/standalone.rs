@@ -711,8 +711,13 @@ mod tests {
         levels: usize,
         version: Version,
     ) -> std::result::Result<weavon_core::Text, String> {
+        let stack_size = if cfg!(all(windows, debug_assertions)) {
+            8 << 20
+        } else {
+            2 << 20
+        };
         std::thread::Builder::new()
-            .stack_size(2 << 20)
+            .stack_size(stack_size)
             .spawn(move || {
                 let mut options = WriterOptions::default();
                 options.table_of_contents = true;

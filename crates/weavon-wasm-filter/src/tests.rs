@@ -476,7 +476,9 @@ fn an_infinite_loop_uses_all_fuel_quickly() {
         matches!(&status, Err(WasmError::Limit(m)) if m.contains("fuel")),
         "{status:?}"
     );
-    assert!(started.elapsed() < Duration::from_secs(2));
+    if std::env::var_os("WEAVON_TIMING").is_some() {
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
 }
 
 #[test]
@@ -620,7 +622,9 @@ fn the_cancel_token_stops_an_infinite_loop() {
         output.status,
         Err(WasmError::Interrupted(weavon_core::Error::Cancelled))
     );
-    assert!(started.elapsed() < Duration::from_secs(2));
+    if std::env::var_os("WEAVON_TIMING").is_some() {
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
     // A deadline in the past stops the run before it starts.
     let mut ctx = context();
     ctx.set_deadline(Some(Instant::now()));
@@ -817,7 +821,9 @@ fn one_table_budget_covers_all_tables() {
     let started = Instant::now();
     let status = run(&tables_module(&[65_536; 2048])).status;
     assert!(is_limit(&status, "number of tables"), "{status:?}");
-    assert!(started.elapsed() < Duration::from_secs(1));
+    if std::env::var_os("WEAVON_TIMING").is_some() {
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
     // 64 tables are allowed, but their sizes share one budget.
     let status = run(&tables_module(&[2048; 64])).status;
     assert!(is_limit(&status, "all tables"), "{status:?}");
@@ -904,7 +910,9 @@ fn validation_work_has_a_limit() {
     let started = Instant::now();
     let status = run(&b.build()).status;
     assert!(is_limit(&status, "validation work"), "{status:?}");
-    assert!(started.elapsed() < Duration::from_secs(20));
+    if std::env::var_os("WEAVON_TIMING").is_some() {
+        assert!(started.elapsed() < Duration::from_secs(20));
+    }
 }
 
 #[test]

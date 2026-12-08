@@ -18,6 +18,12 @@ import random
 import re
 import subprocess
 import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "tools"))
+from paths import cargo_binary  # noqa: E402
+DEFAULT_WEAVON = str(cargo_binary("weavon", "debug", root=ROOT))
 
 API = [1, 23, 1, 2]
 
@@ -1824,7 +1830,7 @@ def main():
     d.add_argument("--count", type=int, default=100)
     d.add_argument("--formats", default="markdown,gfm,commonmark,commonmark_x,markdown_strict,plain")
     d.add_argument("--ext-changes", action="store_true")
-    d.add_argument("--weavon", default="target/debug/weavon")
+    d.add_argument("--weavon", default=DEFAULT_WEAVON)
     d.add_argument("--show", type=int)
     d.add_argument("--oracle-only", action="store_true")
     d.add_argument("--jobs", type=int, default=2)
@@ -1835,7 +1841,7 @@ def main():
     r.add_argument("--seed", default="7")
     r.add_argument("--count", type=int, default=200)
     r.add_argument("--format", default="markdown")
-    r.add_argument("--weavon", default="target/debug/weavon")
+    r.add_argument("--weavon", default=DEFAULT_WEAVON)
     r.add_argument("--jobs", type=int, default=2)
     r.add_argument("--no-math", action="store_true")
     r.add_argument("--small", action="store_true")
@@ -1846,7 +1852,7 @@ def main():
     c = sub.add_parser("corpus", help="classify the corpus documents whose writer output differs")
     c.add_argument("--to", default="markdown")
     c.add_argument("--formats", default=CORPUS_FORMATS, help="the input formats of the documents")
-    c.add_argument("--weavon", default="target/debug/weavon")
+    c.add_argument("--weavon", default=DEFAULT_WEAVON)
     c.add_argument("--jobs", type=int, default=2)
     c.add_argument("--trees", required=True, help="a folder for the oracle trees")
     a = ap.parse_args()

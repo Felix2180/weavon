@@ -743,6 +743,7 @@ fn classify(path: &Path) -> Existing {
 /// Returns the target of a new link in `dir`. A link next to the program
 /// uses the bare file name, as `install.sh` does, so the pair can move as
 /// one folder.
+#[cfg(any(not(windows), test))]
 fn link_target(program: &Path, dir: &Path) -> PathBuf {
     let same_folder = match (
         std::fs::canonicalize(folder_of(program)),
@@ -1420,6 +1421,7 @@ mod tests {
 
     /// Runs `f` on its own thread and fails when it does not end in 10
     /// seconds, so a read that waits for a FIFO writer fails the test.
+    #[cfg(unix)]
     fn within_ten_seconds<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
         let (send, receive) = std::sync::mpsc::channel();
         std::thread::spawn(move || {

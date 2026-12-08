@@ -1,0 +1,1352 @@
+"""Unit and planted-fault tests for the unified gate (`scripts/gate.py`).
+
+Run:
+    python3 -B -m unittest scripts/test_gate.py -v
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import gate  # noqa: E402
+
+
+# The checks that each planted-fault test proves. A planted fault is a seeded
+# defect that the check must report as FAIL. test_each_check_has_a_planted_fault
+# fails when a registered check has no such test.
+PLANTED: dict[str, list[str]] = {}
+
+
+def planted_fault(*checks: str):
+    def mark(test):
+        for name in checks:
+            PLANTED.setdefault(name, []).append(test.__qualname__)
+        return test
+
+    return mark
+
+
+class GateTestCase(unittest.TestCase):
+    def assertPasses(self, result: gate.Result) -> None:
+        self.assertIs(result.status, gate.Status.PASS, result.reason)
+
+    def assertFails(self, result: gate.Result) -> str:
+        self.assertIs(result.status, gate.Status.FAIL, f"expected FAIL, got {result}")
+        return result.reason
+
+    def assertSkips(self, result: gate.Result) -> str:
+        self.assertIs(result.status, gate.Status.SKIP, f"expected SKIP, got {result}")
+        self.assertTrue(result.reason)
+        return result.reason
+
+
+class SkipIsNotPassTests(GateTestCase):
+    """A check that did not run never prints PASS, and fails a strict run."""
+
+    def _run_main(self, argv: list[str], result: gate.Result, env: dict[str, str]) -> tuple[int, str, str]:
+        import contextlib
+        import io
+
+        fake = gate.Check("fake-check", lambda ctx: result, ("local", "ci", "release", "publish"), "fake")
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(gate, "CHECKS", [fake]), \
+                mock.patch.dict(gate.CHECKS_BY_NAME, {"fake-check": fake}, clear=True), \
+                mock.patch.dict(gate.os.environ, env), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = gate.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_local_run_prints_skip_with_the_reason_and_never_pass(self) -> None:
+        code, out, _ = self._run_main(["--profile", "local"], gate.skipped("tool X is missing"), {"CI": ""})
+        self.assertEqual(code, 0)
+        self.assertIn("SKIP fake-check (tool X is missing)", out)
+        self.assertNotIn("PASS fake-check", out)
+        self.assertIn("0 checks passed and 1 did not run (fake-check)", out)
+
+    def test_skip_fails_in_ci_in_strict_profiles_and_with_require_tools(self) -> None:
+        cases = [
+            (["--profile", "local"], {"CI": "true"}),
+            (["--profile", "ci"], {"CI": ""}),
+            (["--profile", "release"], {"CI": ""}),
+            (["--profile", "publish"], {"CI": ""}),
+            (["--profile", "local", "--require-tools"], {"CI": ""}),
+            (["--check", "fake-check"], {"CI": ""}),
+        ]
+        for argv, env in cases:
+            with self.subTest(argv=argv, env=env):
+                code, out, err = self._run_main(argv, gate.skipped("tool X is missing"), env)
+                self.assertEqual(code, 1)
+                self.assertIn("FAIL at fake-check", err)
+                self.assertIn("did not run: tool X is missing", err)
+                self.assertNotIn("PASS", out)
+
+    def test_every_check_that_returned_none_on_a_skip_now_returns_a_skip(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-skip-") as tmp:
+            root = Path(tmp)
+            with mock.patch.dict(gate.os.environ, {"WEAVON_ENV": tmp, "RELEASE_TAG": ""}), \
+                    mock.patch.object(shutil, "which", return_value=None):
+                self.assertSkips(gate.check_licence_scan(gate.GateContext(root=root, profile="local")))
+                self.assertSkips(gate.check_facts(gate.GateContext(root=root, profile="local")))
+                self.assertSkips(gate.check_cargo_deny(gate.GateContext(root=root, profile="local")))
+                self.assertSkips(gate.check_cargo_audit(gate.GateContext(root=root, profile="local")))
+                self.assertSkips(gate.check_release_notes(gate.GateContext(root=root, profile="local")))
+
+
+class WorkflowAuditTests(GateTestCase):
+    def _seed_workflows(self, root: Path) -> None:
+        for rel in [*gate.GATE_SCRIPTS, *gate.GATE_WORKFLOWS]:
+            src = gate.ROOT / rel
+            dst = root / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+
+    def test_repo_workflows_all_call_unified_gate(self) -> None:
+        ctx = gate.GateContext(root=gate.ROOT, profile="ci")
+        self.assertPasses(gate.check_workflow_gate_audit(ctx))
+
+    @planted_fault("workflow-gate-audit")
+    def test_planted_fault_missing_gate_call_in_each_workflow_fails(self) -> None:
+        for rel in gate.GATE_WORKFLOWS:
+            with self.subTest(workflow=rel):
+                with tempfile.TemporaryDirectory(prefix="weavon-wf-") as tmp:
+                    root = Path(tmp)
+                    self._seed_workflows(root)
+                    (root / rel).write_text("# does not call unified gate\n", encoding="utf-8")
+                    reason = gate.check_workflow_gate_audit(gate.GateContext(root=root, profile="ci"))
+                    reason = self.assertFails(reason)
+                    self.assertIn(rel, reason)
+
+    def _audit_with(self, rel: str, edit) -> str:
+        with tempfile.TemporaryDirectory(prefix="weavon-wf-struct-") as tmp:
+            root = Path(tmp)
+            self._seed_workflows(root)
+            path = root / rel
+            text = path.read_text(encoding="utf-8")
+            changed = edit(text)
+            self.assertNotEqual(changed, text, "the planted fault did not change the workflow")
+            path.write_text(changed, encoding="utf-8")
+            return self.assertFails(gate.check_workflow_gate_audit(gate.GateContext(root=root, profile="ci")))
+
+    def test_planted_fault_gate_step_turned_off_by_if_fails(self) -> None:
+        step = "      - name: Run the unified pages gate\n"
+        reason = self._audit_with(".github/workflows/pages.yml", lambda t: t.replace(step, step + "        if: false\n"))
+        self.assertIn("must not have `if:`", reason)
+
+    def test_planted_fault_gate_step_with_continue_on_error_fails(self) -> None:
+        step = "      - name: Run the unified pages gate\n"
+        reason = self._audit_with(
+            ".github/workflows/pages.yml", lambda t: t.replace(step, step + "        continue-on-error: true\n")
+        )
+        self.assertIn("must not have `continue-on-error:`", reason)
+
+    def test_planted_fault_gate_step_in_a_job_turned_off_by_if_fails(self) -> None:
+        job = "  build:\n    runs-on: ubuntu-latest\n"
+        reason = self._audit_with(".github/workflows/pages.yml", lambda t: t.replace(job, "  build:\n    if: false\n    runs-on: ubuntu-latest\n"))
+        self.assertIn("the job of the required gate call '--profile pages' must not have `if:`", reason)
+        reason = self._audit_with(
+            ".github/workflows/pages.yml",
+            lambda t: t.replace(job, "  build:\n    continue-on-error: true\n    runs-on: ubuntu-latest\n"),
+        )
+        self.assertIn("the job of a gate step must not have `continue-on-error:`", reason)
+
+    def test_planted_fault_gate_call_hidden_in_a_longer_script_fails(self) -> None:
+        call = "        run: python3 -B scripts/gate.py --profile pages\n"
+        reason = self._audit_with(
+            ".github/workflows/pages.yml",
+            lambda t: t.replace(call, "        run: |\n          python3 -B scripts/gate.py --profile pages || true\n"),
+        )
+        self.assertIn("a gate step must run only", reason)
+
+    def test_planted_fault_gate_call_in_a_comment_does_not_count(self) -> None:
+        call = "        run: python3 -B scripts/gate.py --profile pages\n"
+        reason = self._audit_with(
+            ".github/workflows/pages.yml",
+            lambda t: t.replace(call, "        # python3 -B scripts/gate.py --profile pages\n        run: echo skipped\n"),
+        )
+        self.assertIn("missing required gate call '--profile pages'", reason)
+
+    def test_planted_fault_check_in_a_plain_run_step_fails(self) -> None:
+        anchor = "      - name: Run the unified CI gate\n"
+        reason = self._audit_with(
+            ".github/workflows/ci.yml",
+            lambda t: t.replace(anchor, "      - name: Test something outside the gate\n        run: cargo test -p weavon\n" + anchor),
+        )
+        self.assertIn("'Test something outside the gate': a run step that is not a gate call", reason)
+        reason = self._audit_with(
+            ".github/workflows/ci.yml", lambda t: t.replace(anchor, "      - run: cargo test -p weavon\n" + anchor)
+        )
+        self.assertIn("a run step needs a name", reason)
+
+    def test_planted_fault_stale_non_check_step_fails(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-wf-stale-") as tmp:
+            root = Path(tmp)
+            self._seed_workflows(root)
+            ci = root / ".github/workflows/ci.yml"
+            ci.write_text(ci.read_text(encoding="utf-8").replace("Install LuaJIT for the Neovim plugin tests", "Install LuaJIT"), encoding="utf-8")
+            stale = gate.workflow_audit.stale_non_check_steps(root)
+            self.assertEqual(len(stale), 1, stale)
+            self.assertIn("'Install LuaJIT for the Neovim plugin tests': NON_CHECK_STEPS names a step that does not exist", stale[0])
+            self.assertFails(gate.check_workflow_gate_audit(gate.GateContext(root=root, profile="ci")))
+
+    def test_each_non_check_step_has_a_reason(self) -> None:
+        for key, reason in gate.workflow_audit.NON_CHECK_STEPS.items():
+            with self.subTest(step=key):
+                self.assertRegex(reason, r"^(setup|build|package|publish): \S")
+
+    def test_planted_fault_release_gate_without_the_annotated_tag_fetch_fails(self) -> None:
+        for rel in (".github/workflows/release.yml", ".github/workflows/publish.yml"):
+            with self.subTest(workflow=rel):
+                reason = self._audit_with(rel, lambda t: t.replace("Fetch the annotated release tag", "Fetch the tag"))
+                self.assertIn("must run the step 'Fetch the annotated release tag' before the gate step", reason)
+
+    def test_planted_fault_macos_job_that_does_not_wait_for_check_fails(self) -> None:
+        reason = self._audit_with(".github/workflows/ci.yml", lambda t: t.replace("    needs: [check]\n", "", 1))
+        self.assertIn("a macOS job must have `needs: [check]`", reason)
+        reason = self._audit_with(
+            ".github/workflows/ci.yml",
+            lambda t: t.replace("    needs: [check]\n", "    needs: [check]\n    if: github.event_name == 'push'\n", 1),
+        )
+        self.assertIn("a macOS job must not have `if:`", reason)
+
+    def test_planted_fault_unreadable_yaml_fails(self) -> None:
+        reason = self._audit_with(".github/workflows/pages.yml", lambda t: t.replace("jobs:\n", "jobs: &anchor\n", 1))
+        self.assertIn("cannot read the workflow", reason)
+
+    def test_planted_fault_unchecked_generate_notes_in_release_fails(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-wf-notes-") as tmp:
+            root = Path(tmp)
+            self._seed_workflows(root)
+            rel = root / ".github/workflows/release.yml"
+            rel.write_text(rel.read_text(encoding="utf-8") + "\n# --generate-notes\n", encoding="utf-8")
+            reason = gate.check_workflow_gate_audit(gate.GateContext(root=root, profile="release"))
+            reason = self.assertFails(reason)
+            self.assertIn("--generate-notes", reason)
+
+    def test_planted_fault_missing_or_unsafe_pr_concurrency_fails(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-wf-conc-") as tmp:
+            root = Path(tmp)
+            self._seed_workflows(root)
+            ci = root / ".github/workflows/ci.yml"
+            original = ci.read_text(encoding="utf-8")
+
+            # Removing concurrency from a pull_request workflow must fail.
+            no_conc = "\n".join(
+                line for line in original.splitlines()
+                if not line.startswith("concurrency:") and not line.startswith("  group:") and not line.startswith("  cancel-in-progress:")
+            ) + "\n"
+            ci.write_text(no_conc, encoding="utf-8")
+            reason = gate.check_workflow_gate_audit(gate.GateContext(root=root, profile="ci"))
+            reason = self.assertFails(reason)
+            self.assertIn("concurrency", reason)
+
+            # Unconditional cancel-in-progress: true would cancel main/tag pushes and must fail.
+            unsafe = original.replace(
+                "cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
+                "cancel-in-progress: true",
+            )
+            ci.write_text(unsafe, encoding="utf-8")
+            reason = gate.check_workflow_gate_audit(gate.GateContext(root=root, profile="ci"))
+            reason = self.assertFails(reason)
+            self.assertIn("cancel-in-progress", reason)
+
+            # A condition that is not the exact pull_request condition must fail.
+            for wrong in (
+                "${{ github.event_name != 'pull_request' }}",
+                "${{ github.event_name == 'pull_request' || true }}",
+                "false",
+            ):
+                with self.subTest(cancel=wrong):
+                    ci.write_text(
+                        original.replace("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", f"cancel-in-progress: {wrong}"),
+                        encoding="utf-8",
+                    )
+                    reason = self.assertFails(gate.check_workflow_gate_audit(gate.GateContext(root=root, profile="ci")))
+                    self.assertIn("cancel-in-progress must be exactly", reason)
+
+            # A group that puts each push to main into one group must fail.
+            for wrong in (
+                "${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}",
+                "${{ github.workflow }}-${{ github.ref }}",
+            ):
+                with self.subTest(group=wrong):
+                    ci.write_text(original.replace(gate.workflow_audit.CONCURRENCY_GROUP, wrong), encoding="utf-8")
+                    reason = self.assertFails(gate.check_workflow_gate_audit(gate.GateContext(root=root, profile="ci")))
+                    self.assertIn("concurrency group must be exactly", reason)
+
+            # Any additional pull_request workflow lacking concurrency must also fail.
+            ci.write_text(original, encoding="utf-8")
+            (root / ".github/workflows/extra.yml").write_text(
+                "name: Extra\non:\n  pull_request:\njobs:\n  noop:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n",
+                encoding="utf-8",
+            )
+            reason = gate.check_workflow_gate_audit(gate.GateContext(root=root, profile="ci"))
+            reason = self.assertFails(reason)
+            self.assertIn("extra.yml", reason)
+
+
+class MsrvMetadataTests(GateTestCase):
+    def _seed_msrv_repo(self, root: Path, msrv: str = "1.88") -> None:
+        (root / "Cargo.toml").write_text(
+            f'[workspace]\nmembers = ["crates/a"]\n[workspace.package]\nrust-version = "{msrv}"\n',
+            encoding="utf-8",
+        )
+        (root / "crates/a").mkdir(parents=True)
+        (root / "crates/a/Cargo.toml").write_text(
+            '[package]\nname = "a"\nversion = "0.3.0"\nrust-version.workspace = true\n',
+            encoding="utf-8",
+        )
+        for binding in ("bindings/python/native", "bindings/node/native"):
+            (root / binding).mkdir(parents=True)
+            (root / binding / "Cargo.toml").write_text(
+                f'[package]\nname = "b"\nversion = "0.3.0"\nrust-version = "{msrv}"\n',
+                encoding="utf-8",
+            )
+        (root / "README.md").write_text(
+            f"A source build needs Rust {msrv} or later and a C compiler.\n",
+            encoding="utf-8",
+        )
+
+    def test_repo_msrv_metadata_passes(self) -> None:
+        self.assertPasses(gate.check_msrv_metadata(gate.GateContext(root=gate.ROOT, profile="ci")))
+
+    @planted_fault("msrv-metadata")
+    def test_planted_fault_crate_msrv_mismatch_fails(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-msrv-") as tmp:
+            root = Path(tmp)
+            self._seed_msrv_repo(root)
+            (root / "crates/a/Cargo.toml").write_text(
+                '[package]\nname = "a"\nversion = "0.3.0"\nrust-version = "1.99"\n',
+                encoding="utf-8",
+            )
+            reason = gate.check_msrv_metadata(gate.GateContext(root=root, profile="ci"))
+            reason = self.assertFails(reason)
+            self.assertIn("1.99", reason)
+
+    def test_planted_fault_binding_msrv_mismatch_fails(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-msrv-bind-") as tmp:
+            root = Path(tmp)
+            self._seed_msrv_repo(root)
+            (root / "bindings/python/native/Cargo.toml").write_text(
+                '[package]\nname = "b"\nversion = "0.3.0"\nrust-version = "1.99"\n',
+                encoding="utf-8",
+            )
+            reason = gate.check_msrv_metadata(gate.GateContext(root=root, profile="ci"))
+            reason = self.assertFails(reason)
+            self.assertIn("bindings/python/native/Cargo.toml", reason)
+
+    def test_planted_fault_readme_msrv_mismatch_fails(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-msrv-readme-") as tmp:
+            root = Path(tmp)
+            self._seed_msrv_repo(root)
+            (root / "README.md").write_text(
+                "A source build needs Rust 1.99 or later.\n",
+                encoding="utf-8",
+            )
+            reason = gate.check_msrv_metadata(gate.GateContext(root=root, profile="ci"))
+            reason = self.assertFails(reason)
+            self.assertIn("README.md", reason)
+
+
+class ReleaseManifestsTests(GateTestCase):
+    def _seed_manifests(self, root: Path, version: str = "0.3.0") -> None:
+        (root / "Cargo.toml").write_text(
+            f'[workspace]\n[workspace.package]\nversion = "{version}"\n'
+            f'[workspace.dependencies]\nweavon-core = {{ path = "crates/weavon-core", version = "={version}" }}\n',
+            encoding="utf-8",
+        )
+        (root / "bindings/python/weavon").mkdir(parents=True)
+        (root / "bindings/python/pyproject.toml").write_text(
+            f'[project]\nversion = "{version}"\n',
+            encoding="utf-8",
+        )
+        (root / "bindings/python/weavon/__init__.py").write_text(
+            f'__version__ = "{version}"\n',
+            encoding="utf-8",
+        )
+        (root / "bindings/python/native").mkdir(parents=True)
+        (root / "bindings/python/native/Cargo.toml").write_text(
+            f'[package]\nversion = "{version}"\n',
+            encoding="utf-8",
+        )
+        (root / "bindings/node/native").mkdir(parents=True)
+        (root / "bindings/node/package.json").write_text(
+            json.dumps({"version": version}),
+            encoding="utf-8",
+        )
+        (root / "bindings/node/native/Cargo.toml").write_text(
+            f'[package]\nversion = "{version}"\n',
+            encoding="utf-8",
+        )
+        (root / "plugins/vscode").mkdir(parents=True)
+        (root / "plugins/vscode/package.json").write_text(
+            json.dumps({"version": version}),
+            encoding="utf-8",
+        )
+
+    def test_repo_manifests_agree(self) -> None:
+        self.assertPasses(gate.check_release_manifests(gate.GateContext(root=gate.ROOT, profile="ci")))
+
+    @planted_fault("release-manifests")
+    def test_planted_fault_tag_mismatch_fails(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-rel-") as tmp:
+            root = Path(tmp)
+            self._seed_manifests(root, "0.3.0")
+            reason = gate.check_release_manifests(
+                gate.GateContext(root=root, profile="release", tag="v0.3.1")
+            )
+            reason = self.assertFails(reason)
+            self.assertIn("Version mismatch".lower(), reason.lower())
+
+    def test_planted_fault_workspace_dep_pin_mismatch_fails(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-dep-") as tmp:
+            root = Path(tmp)
+            self._seed_manifests(root, "0.3.0")
+            (root / "Cargo.toml").write_text(
+                '[workspace]\n[workspace.package]\nversion = "0.3.0"\n'
+                '[workspace.dependencies]\nweavon-core = { path = "crates/weavon-core", version = "=0.2.0" }\n',
+                encoding="utf-8",
+            )
+            reason = gate.check_release_manifests(gate.GateContext(root=root, profile="ci"))
+            reason = self.assertFails(reason)
+            self.assertIn("weavon-core", reason)
+
+    def test_planted_fault_prerelease_tag_rejected_for_stable_publish(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-pre-") as tmp:
+            root = Path(tmp)
+            self._seed_manifests(root, "0.3.1-rc.1")
+            reason = gate.check_release_manifests(
+                gate.GateContext(root=root, profile="publish", tag="v0.3.1-rc.1")
+            )
+            reason = self.assertFails(reason)
+            self.assertIn("prerelease", reason)
+            # The release profile accepts a prerelease (the Release workflow marks it).
+            self.assertPasses(
+                gate.check_release_manifests(gate.GateContext(root=root, profile="release", tag="v0.3.1-rc.1"))
+            )
+
+    def test_publish_dry_run_gives_the_verdict_of_the_real_publish(self) -> None:
+        # The gate has no dry-run mode: the publish workflow passes the same arguments
+        # for a dry run and for a real run, and only its upload steps differ.
+        with self.assertRaises(SystemExit):
+            with mock.patch("sys.stderr"):
+                gate.main(["--profile", "publish", "--dry-run"])
+        workflow = (gate.ROOT / ".github/workflows/publish.yml").read_text(encoding="utf-8")
+        gate_calls = [line for line in workflow.splitlines() if "scripts/gate.py" in line]
+        self.assertTrue(gate_calls)
+        for line in gate_calls:
+            self.assertNotIn("--dry-run", line)
+        with tempfile.TemporaryDirectory(prefix="weavon-pre-dry-") as tmp:
+            root = Path(tmp)
+            self._seed_manifests(root, "0.3.1")
+            reason = self.assertFails(
+                gate.check_release_manifests(gate.GateContext(root=root, profile="publish", tag="v0.3.1-rc.1"))
+            )
+            self.assertIn("prerelease", reason)
+            reason = self.assertFails(gate.check_release_manifests(gate.GateContext(root=root, profile="publish")))
+            self.assertIn("release tag is required", reason)
+            calls: list[list[str]] = []
+            (root / "tools").mkdir()
+            (root / "tools/verify_versions.py").write_text("", encoding="utf-8")
+            with mock.patch.object(gate, "run_cmd", side_effect=lambda argv, *a, **k: calls.append(argv) or (0, "")):
+                self.assertPasses(
+                    gate.check_release_manifests(gate.GateContext(root=root, profile="publish", tag="v0.3.1"))
+                )
+            self.assertNotIn("--allow-prerelease", calls[0])
+
+
+class ReleaseNotesTests(GateTestCase):
+    def test_clean_notes_pass_and_write_output(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-notes-") as tmp:
+            root = Path(tmp)
+            (root / "CHANGELOG.md").write_text(
+                "# Changelog\n\n## [0.3.1] - 2026-12-08\n\n- Fix Windows line endings.\n",
+                encoding="utf-8",
+            )
+            notes = root / "notes.md"
+            notes.write_text(
+                "## Weavon 0.3.1\n\n"
+                "- Write CRLF line endings for `--eol=native` on Windows.\n"
+                "- Code example `assert!(ok)` stays allowed.\n",
+                encoding="utf-8",
+            )
+            out = root / "verified.md"
+            ctx = gate.GateContext(
+                root=root,
+                profile="release",
+                tag="v0.3.1",
+                notes_file=notes,
+                write_notes=out,
+            )
+            self.assertPasses(gate.check_release_notes(ctx))
+            self.assertEqual(out.read_text(encoding="utf-8"), notes.read_text(encoding="utf-8"))
+
+    def test_planted_faults_in_release_notes_fail(self) -> None:
+        bad_cases = [
+            ("empty", "   \n"),
+            ("marketing word", "- Blazing fast PDF conversion.\n"),
+            ("internal term hardened", "- Hardened parser boundaries.\n"),
+            ("internal term fidelity", "- Improved DOCX fidelity.\n"),
+            ("internal term ergonomics", "- Better CLI ergonomics.\n"),
+            ("internal term print-grade", "- Print-grade PDF output.\n"),
+            ("stale name", "- Migrated from Randoc.\n"),
+            ("exclamation mark", "- Faster conversions!\n"),
+            ("em dash", "- One gate \u2014 all workflows.\n"),
+            ("curly quote", "- \u201cSmart\u201d quotes.\n"),
+            ("unproved claim", "- 100% parity with Pandoc.\n"),
+        ]
+        for label, text in bad_cases:
+            with self.subTest(case=label):
+                errors = gate.validate_release_notes_text(text)
+                self.assertTrue(errors, f"expected failure for {label}: {text!r}")
+
+    @planted_fault("release-notes")
+    def test_planted_fault_lightweight_git_tag_fails(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-tag-") as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True)
+            (root / "CHANGELOG.md").write_text("## [0.3.1]\n\n- Fix bug.\n", encoding="utf-8")
+            subprocess.run(["git", "add", "CHANGELOG.md"], cwd=root, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=root, check=True)
+            subprocess.run(["git", "tag", "v0.3.1"], cwd=root, check=True)
+            reason = gate.check_release_notes(gate.GateContext(root=root, profile="release", tag="v0.3.1"))
+            reason = self.assertFails(reason)
+            self.assertIn("lightweight tag", reason)
+
+            subprocess.run(["git", "tag", "-d", "v0.3.1"], cwd=root, check=True, stdout=subprocess.DEVNULL)
+            subprocess.run(
+                ["git", "tag", "-a", "v0.3.1", "-m", "- Fix Windows line endings."],
+                cwd=root,
+                check=True,
+            )
+            self.assertPasses(
+                gate.check_release_notes(gate.GateContext(root=root, profile="release", tag="v0.3.1"))
+            )
+
+    def test_planted_fault_missing_changelog_section_fails(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-cl-") as tmp:
+            root = Path(tmp)
+            (root / "CHANGELOG.md").write_text("## [0.3.0]\n\n- Old release.\n", encoding="utf-8")
+            notes = root / "notes.md"
+            notes.write_text("- Fix Windows line endings.\n", encoding="utf-8")
+            reason = gate.check_release_notes(
+                gate.GateContext(root=root, profile="release", tag="v0.3.1", notes_file=notes)
+            )
+            reason = self.assertFails(reason)
+            self.assertIn("CHANGELOG.md", reason)
+
+
+class FactsAndOracleStampsTests(GateTestCase):
+    def test_facts_check_fails_when_missing_in_release_profile(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-facts-missing-") as tmp:
+            root = Path(tmp)
+            check = gate.CHECKS_BY_NAME["facts-check"]
+            with mock.patch.dict(gate.os.environ, {"CI": ""}):
+                for profile in ("release", "publish"):
+                    reason = self.assertFails(gate.evaluate(check, gate.GateContext(root=root, profile=profile)))
+                    self.assertIn("did not run: tools/site/check_facts.py is missing", reason)
+                reason = self.assertSkips(gate.evaluate(check, gate.GateContext(root=root, profile="local")))
+                self.assertIn("check_facts.py", reason)
+
+    @planted_fault("facts-check")
+    def test_facts_check_fails_when_seeded_script_exits_nonzero(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-facts-fail-") as tmp:
+            root = Path(tmp)
+            script = root / "tools/site/check_facts.py"
+            script.parent.mkdir(parents=True)
+            script.write_text("import sys; sys.exit(1)\n", encoding="utf-8")
+            reason = gate.check_facts(gate.GateContext(root=root, profile="ci"))
+            reason = self.assertFails(reason)
+            self.assertIn("failed", reason)
+
+    @planted_fault("oracle-stamps")
+    def test_oracle_stamps_fails_when_test_missing_or_failing(self) -> None:
+        ctx = gate.GateContext(root=gate.ROOT, profile="release")
+        with mock.patch.object(gate, "run_cmd", return_value=(0, "test result: ok. 0 passed; 0 failed\n")):
+            reason = gate.check_oracle_stamps(ctx)
+            reason = self.assertFails(reason)
+            self.assertIn("did not run", reason)
+        with mock.patch.object(gate, "run_cmd", return_value=(101, "FAILED\n")):
+            reason = gate.check_oracle_stamps(ctx)
+            reason = self.assertFails(reason)
+            self.assertIn("failed", reason)
+        with mock.patch.object(
+            gate,
+            "run_cmd",
+            side_effect=[
+                (0, "test result: ok. 1 passed; 0 failed\n"),
+                (101, "These records name an oracle other than the declared pandoc 3.14\n"),
+            ],
+        ):
+            reason = gate.check_oracle_stamps(ctx)
+            reason = self.assertFails(reason)
+            self.assertIn("every_stored_record_names_the_declared_oracle", reason)
+        with mock.patch.object(
+            gate,
+            "run_cmd",
+            side_effect=[
+                (0, "test result: ok. 1 passed; 0 failed\n"),
+                (0, "test result: ok. 1 passed; 0 failed\n"),
+                (101, "stored result files were recorded by an oracle other than the declared pandoc 3.14\n"),
+            ],
+        ):
+            reason = gate.check_oracle_stamps(ctx)
+            reason = self.assertFails(reason)
+            self.assertIn("conformance", reason)
+        with mock.patch.object(
+            gate,
+            "run_cmd",
+            side_effect=[
+                (0, "test result: ok. 1 passed; 0 failed\n"),
+                (0, "test result: ok. 1 passed; 0 failed\n"),
+                (0, "test result: ok. 1 passed; 0 failed\n"),
+            ],
+        ):
+            self.assertPasses(gate.check_oracle_stamps(ctx))
+
+
+class CargoDenyAndAuditTests(GateTestCase):
+    def test_deny_toml_forbids_copyleft_and_checks_all_sections(self) -> None:
+        data = tomllib.loads((gate.ROOT / "deny.toml").read_text(encoding="utf-8"))
+        for section in ("advisories", "licenses", "bans", "sources"):
+            self.assertIn(section, data)
+        allowed = set(data["licenses"]["allow"])
+        for copyleft in ("GPL-2.0-only", "GPL-3.0-only", "LGPL-2.1-only", "AGPL-3.0-only", "MPL-2.0"):
+            self.assertNotIn(copyleft, allowed)
+        self.assertEqual(data["sources"]["unknown-registry"], "deny")
+        self.assertEqual(data["sources"]["unknown-git"], "deny")
+        self.assertEqual(data["bans"]["wildcards"], "deny")
+
+    def test_missing_cargo_deny_or_audit_fails_in_ci_and_release(self) -> None:
+        for name in ("cargo-deny", "cargo-audit"):
+            check = gate.CHECKS_BY_NAME[name]
+            with mock.patch.object(shutil, "which", return_value=None), mock.patch.dict(gate.os.environ, {"CI": ""}):
+                for profile in ("ci", "release", "publish", "security"):
+                    with self.subTest(check=name, profile=profile):
+                        reason = self.assertFails(gate.evaluate(check, gate.GateContext(root=gate.ROOT, profile=profile)))
+                        self.assertIn("did not run", reason)
+                with self.subTest(check=name, profile="local"):
+                    self.assertSkips(gate.evaluate(check, gate.GateContext(root=gate.ROOT, profile="local")))
+
+    def test_planted_fault_unpinned_or_other_tool_version_fails(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-pin-") as tmp:
+            root = Path(tmp)
+            WorkflowAuditTests._seed_workflows(self, root)
+            ci = root / ".github/workflows/ci.yml"
+            text = ci.read_text(encoding="utf-8")
+            for wrong in ("cargo-deny,cargo-audit", "cargo-deny@latest,cargo-audit", "cargo-deny@0.22.1,cargo-audit@0.22.0"):
+                with self.subTest(tool=wrong):
+                    ci.write_text(text.replace(f"tool: {gate.PINNED_TOOL_INPUT}", f"tool: {wrong}"), encoding="utf-8")
+                    reason = self.assertFails(gate.check_workflow_gate_audit(gate.GateContext(root=root, profile="ci")))
+                    self.assertIn("tool must be exactly", reason)
+
+    def test_installed_tool_with_another_version_does_not_pass(self) -> None:
+        for name in gate.PINNED_TOOLS:
+            with self.subTest(tool=name), mock.patch.object(shutil, "which", return_value="/bin/tool"), \
+                    mock.patch.object(gate, "run_cmd", return_value=(0, f"{name} 0.1.0\n")) as run, \
+                    mock.patch.dict(gate.os.environ, {"CI": ""}):
+                check = gate.CHECKS_BY_NAME[name]
+                reason = self.assertSkips(gate.evaluate(check, gate.GateContext(root=gate.ROOT, profile="local")))
+                self.assertIn(f"{name} 0.1.0 is installed, the gate pins {gate.PINNED_TOOLS[name]}", reason)
+                self.assertEqual(run.call_count, 1)
+                reason = self.assertFails(gate.evaluate(check, gate.GateContext(root=gate.ROOT, profile="ci")))
+                self.assertIn("did not run", reason)
+
+    @planted_fault("cargo-deny")
+    def test_cargo_deny_rejects_seeded_copyleft_licence(self) -> None:
+        if shutil.which("cargo-deny") is None:
+            self.skipTest("cargo-deny is not installed locally; runs in CI")
+        with tempfile.TemporaryDirectory(prefix="weavon-deny-seed-") as tmp:
+            root = Path(tmp)
+            (root / "src").mkdir()
+            (root / "src/lib.rs").write_text("pub fn x() {}\n", encoding="utf-8")
+            (root / "Cargo.toml").write_text(
+                '[package]\nname = "seeded-gpl"\nversion = "0.1.0"\nedition = "2021"\nlicense = "GPL-3.0-only"\n',
+                encoding="utf-8",
+            )
+            shutil.copy2(gate.ROOT / "deny.toml", root / "deny.toml")
+            proc = subprocess.run(
+                [
+                    "cargo",
+                    "deny",
+                    "--offline",
+                    "--manifest-path",
+                    str(root / "Cargo.toml"),
+                    "check",
+                    "licenses",
+                ],
+                cwd=root,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(proc.returncode, 0, f"expected GPL-3.0-only to fail cargo-deny: {proc.stdout}\n{proc.stderr}")
+
+
+class SiteAssetsAndSizeLedgerTests(GateTestCase):
+    @planted_fault("site-assets", "site-wasm")
+    def test_site_assets_rejects_bad_cname_and_bad_wasm(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-site-") as tmp:
+            root = Path(tmp)
+            (root / "site/wasm").mkdir(parents=True)
+            (root / "site/CNAME").write_text("wrong.example\n", encoding="utf-8")
+            reason = gate.check_site_assets(gate.GateContext(root=root, profile="pages"))
+            reason = self.assertFails(reason)
+            self.assertIn("CNAME", reason)
+
+            (root / "site/CNAME").write_text("weavon.org\n", encoding="utf-8")
+            (root / "site/install.sh").write_text("#!/bin/sh\n# https://weavon.org\n", encoding="utf-8")
+            (root / "site/install.ps1").write_text("# https://weavon.org\n", encoding="utf-8")
+            (root / "site/wasm/weavon_wasm.wasm").write_bytes(b"NOPE")
+            reason = gate.check_site_wasm(gate.GateContext(root=root, profile="pages"))
+            reason = self.assertFails(reason)
+            self.assertIn("WebAssembly", reason)
+
+    def test_size_ledger_fails_on_seeded_oversize_binary(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-size-") as tmp:
+            fake_bin = Path(tmp) / "weavon"
+            fake_bin.write_bytes(b"0" * 4096)
+            fail = subprocess.run(
+                [sys.executable, "-B", str(gate.ROOT / "tools/measure/size_ledger.py"), str(fake_bin), "--gate", "1024"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(fail.returncode, 1)
+            ok = subprocess.run(
+                [sys.executable, "-B", str(gate.ROOT / "tools/measure/size_ledger.py"), str(fake_bin), "--gate", "8192"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+
+    def test_issues_tidy_fails_on_seeded_unmoved_closed_row(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-issues-") as tmp:
+            issues = Path(tmp) / "ISSUES.md"
+            issues.write_text(
+                "# Issues\n\n## Open divergences\n\n"
+                "| ID | Area | Summary | State |\n"
+                "| --- | --- | --- | --- |\n"
+                "| I-TEST-01 | Test | Demo | Closed. |\n",
+                encoding="utf-8",
+            )
+            proc = subprocess.run(
+                [sys.executable, "-B", str(gate.ROOT / "tools/issues_tidy.py"), "--check", str(issues)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 1)
+
+    @planted_fault("cargo-features")
+    def test_cargo_features_fails_on_missing_feature_or_server_lua_leak(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-feat-") as tmp:
+            root = Path(tmp)
+            manifest = root / "crates/weavon/Cargo.toml"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text('[package]\nname = "weavon"\n[features]\nformat-markdown = []\n', encoding="utf-8")
+            reason = gate.check_cargo_features(gate.GateContext(root=root, profile="ci"))
+            reason = self.assertFails(reason)
+            self.assertIn("missing expected features", reason)
+
+        with mock.patch.object(
+            gate,
+            "run_cmd",
+            side_effect=[(0, "")] * (len(gate.EXPECTED_WEAVON_FEATURES) + 2)
+            + [(0, "weavon-cli v0.3.0\n└── weavon-lua v0.3.0\n")],
+        ):
+            reason = gate.check_cargo_features(gate.GateContext(root=gate.ROOT, profile="ci"))
+            reason = self.assertFails(reason)
+            self.assertIn("weavon-lua", reason)
+
+    @planted_fault("docs-fmt")
+    def test_docs_fmt_fails_on_unformatted_canonical_doc(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-docfmt-") as tmp:
+            root = Path(tmp)
+            (root / "SECURITY.md").write_text("# Security\n", encoding="utf-8")
+            fake_bin = root / "weavon"
+            fake_bin.write_bytes(b"")
+            with mock.patch.object(gate, "run_cmd", return_value=(1, "SECURITY.md needs formatting\n")):
+                reason = gate.check_docs_fmt(gate.GateContext(root=root, profile="ci", binary=fake_bin))
+                reason = self.assertFails(reason)
+                self.assertIn("weavon fmt --check failed", reason)
+
+    @planted_fault("site-build")
+    def test_site_build_fails_on_stale_generated_file(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-site-stale-") as tmp:
+            root = Path(tmp)
+            script = root / "tools/site/build_site.py"
+            script.parent.mkdir(parents=True)
+            script.write_text("import sys\nprint('stale: site/index.html')\nsys.exit(1)\n", encoding="utf-8")
+            check = gate.CHECKS_BY_NAME["site-build"]
+            reason = check.run(gate.GateContext(root=root, profile="ci"))
+            reason = self.assertFails(reason)
+            self.assertIn("exit code 1", reason)
+
+    @planted_fault("site-recorded")
+    def test_site_recorded_fails_on_an_unrecorded_result_file(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-site-unrecorded-") as tmp:
+            root = Path(tmp)
+            script = root / "tools/site/build_site.py"
+            script.parent.mkdir(parents=True)
+            script.write_text(
+                "import sys\nsys.exit(1 if '--require-recorded' in sys.argv else 0)\n",
+                encoding="utf-8",
+            )
+            check = gate.CHECKS_BY_NAME["site-recorded"]
+            reason = self.assertFails(check.run(gate.GateContext(root=root, profile="release")))
+            self.assertIn("exit code 1", reason)
+
+    @planted_fault("repo-hygiene")
+    def test_repo_hygiene_fails_on_a_finding(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-hygiene-") as tmp:
+            root = Path(tmp)
+            script = root / "tools/check_repo_hygiene.py"
+            script.parent.mkdir(parents=True)
+            script.write_text("import sys\nprint('[local-paths] a.md:1')\nsys.exit(1)\n", encoding="utf-8")
+            check = gate.CHECKS_BY_NAME["repo-hygiene"]
+            reason = self.assertFails(check.run(gate.GateContext(root=root, profile="ci")))
+            self.assertIn("exit code 1", reason)
+
+    @planted_fault("bindings-native")
+    def test_bindings_native_fails_when_build_fails(self) -> None:
+        with mock.patch.object(gate, "run_cmd", return_value=(101, "compile error\n")):
+            reason = gate.check_bindings_native(gate.GateContext(root=gate.ROOT, profile="bindings"))
+            reason = self.assertFails(reason)
+            self.assertIn("PyO3 native build failed", reason)
+
+    def test_bindings_native_looks_for_the_library_in_the_cargo_target_dir(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-bind-") as tmp:
+            for env_value, expected in (
+                ("", gate.ROOT / "bindings/python/native/target/debug"),
+                ("rel-target", gate.ROOT / "rel-target/debug"),
+                (tmp, Path(tmp) / "debug"),
+            ):
+                with self.subTest(CARGO_TARGET_DIR=env_value):
+                    with mock.patch.dict(gate.os.environ, {"CARGO_TARGET_DIR": env_value}), \
+                            mock.patch.object(gate, "run_cmd", return_value=(0, "")), \
+                            mock.patch.object(gate.Path, "is_file", return_value=False):
+                        reason = gate.check_bindings_native(gate.GateContext(root=gate.ROOT, profile="bindings"))
+                    reason = self.assertFails(reason)
+                    self.assertIn("built PyO3 library missing at", reason)
+                    self.assertIn(str(expected), reason)
+
+    @planted_fault("licence-scan")
+    def test_licence_scan_fails_when_index_missing_in_strict_profile(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-lic-") as tmp:
+            with mock.patch.dict(gate.os.environ, {"WEAVON_ENV": tmp}):
+                reason = gate.check_licence_scan(gate.GateContext(root=gate.ROOT, profile="maintainer"))
+                reason = self.assertFails(reason)
+                self.assertIn("licence scan index missing", reason)
+
+
+def _cargo_crate(root: Path, name: str, lib_rs: str) -> None:
+    """A one-crate workspace in `root` with the toolchain of the repository."""
+    (root / "src").mkdir(parents=True)
+    (root / "Cargo.toml").write_text(
+        f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2021"\n\n[workspace]\n', encoding="utf-8"
+    )
+    (root / "src/lib.rs").write_text(lib_rs, encoding="utf-8")
+    shutil.copy2(gate.ROOT / "rust-toolchain.toml", root / "rust-toolchain.toml")
+    subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=root, check=True, capture_output=True)
+
+
+@unittest.skipIf(shutil.which("cargo") is None, "cargo is not on PATH")
+class CargoPlantedFaultTests(GateTestCase):
+    """Each Cargo check runs its real command on a small crate with a seeded defect."""
+
+    def _run(self, name: str, lib_rs: str, crate: str = "planted") -> gate.Result:
+        with tempfile.TemporaryDirectory(prefix=f"weavon-{name}-") as tmp:
+            root = Path(tmp)
+            _cargo_crate(root, crate, lib_rs)
+            with mock.patch.dict(gate.os.environ, {"CARGO_TARGET_DIR": str(root / "target")}):
+                return gate.CHECKS_BY_NAME[name].run(gate.GateContext(root=root, profile="local"))
+
+    @planted_fault("rust-fmt")
+    def test_planted_fault_unformatted_rust_fails(self) -> None:
+        reason = self.assertFails(self._run("rust-fmt", "pub fn f( )->u8{1}\n"))
+        self.assertIn("cargo fmt", reason)
+        self.assertPasses(self._run("rust-fmt", "pub fn f() -> u8 {\n    1\n}\n"))
+
+    @planted_fault("rust-clippy")
+    def test_planted_fault_clippy_lint_fails(self) -> None:
+        reason = self.assertFails(self._run("rust-clippy", "pub fn f(x: u8) -> bool {\n    x == x\n}\n"))
+        self.assertIn("cargo clippy", reason)
+
+    @planted_fault("rust-doc")
+    def test_planted_fault_broken_doc_link_fails(self) -> None:
+        reason = self.assertFails(self._run("rust-doc", "/// Calls [`missing_item`].\npub fn f() {}\n"))
+        self.assertIn("cargo doc", reason)
+
+    @planted_fault("rust-tests")
+    def test_planted_fault_failing_rust_test_fails(self) -> None:
+        reason = self.assertFails(
+            self._run("rust-tests", "#[cfg(test)]\nmod tests {\n    #[test]\n    fn planted() {\n        assert_eq!(1 + 1, 3);\n    }\n}\n")
+        )
+        self.assertIn("cargo test --workspace failed", reason)
+
+    @planted_fault("c-abi-build")
+    def test_planted_fault_c_abi_compile_error_fails(self) -> None:
+        reason = self.assertFails(self._run("c-abi-build", "pub fn f() -> u8 { \"no\" }\n", crate="weavon-c"))
+        self.assertIn("weavon-c", reason)
+
+    @planted_fault("rust-clippy-changed")
+    def test_planted_fault_lint_in_a_changed_crate_fails(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-clippy-changed-") as tmp:
+            root = Path(tmp)
+            (root / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/old", "crates/new"]\nresolver = "2"\n', encoding="utf-8")
+            shutil.copy2(gate.ROOT / "rust-toolchain.toml", root / "rust-toolchain.toml")
+            # The unchanged crate has a lint: the check must not look at it.
+            for name, lib_rs in (("old", "pub fn f(x: u8) -> bool {\n    x == x\n}\n"), ("new", "pub fn g() {}\n")):
+                (root / f"crates/{name}/src").mkdir(parents=True)
+                (root / f"crates/{name}/Cargo.toml").write_text(f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2021"\n', encoding="utf-8")
+                (root / f"crates/{name}/src/lib.rs").write_text(lib_rs, encoding="utf-8")
+            (root / ".gitignore").write_text("target/\n", encoding="utf-8")
+            subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=root, check=True, capture_output=True)
+            git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+            subprocess.run([*git, "commit", "-qm", "base"], cwd=root, check=True)
+            base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, check=True, capture_output=True, text=True).stdout.strip()
+            ctx = gate.GateContext(root=root, profile="quick", base=base, log_path=root / "log")
+            check = gate.CHECKS_BY_NAME["rust-clippy-changed"]
+            with mock.patch.dict(gate.os.environ, {"CARGO_TARGET_DIR": str(root / "target")}):
+                self.assertPasses(check.run(ctx))
+                (root / "crates/new/src/lib.rs").write_text("pub fn g(x: u8) -> bool {\n    x == x\n}\n", encoding="utf-8")
+                reason = self.assertFails(check.run(ctx))
+        self.assertIn("-p new", reason)
+        self.assertNotIn("-p old", reason)
+
+    @planted_fault("timing-tests")
+    def test_planted_fault_time_limit_fails_only_in_the_timing_profile(self) -> None:
+        lib_rs = (
+            "#[cfg(test)]\nmod tests {\n    #[test]\n    fn planted() {\n"
+            "        if std::env::var_os(\"WEAVON_TIMING\").is_some() {\n            panic!(\"over the time limit\");\n        }\n"
+            "    }\n}\n"
+        )
+        reason = self.assertFails(self._run("timing-tests", lib_rs))
+        self.assertIn("cargo test --workspace", reason)
+        with tempfile.TemporaryDirectory(prefix="weavon-timing-default-") as tmp:
+            root = Path(tmp)
+            _cargo_crate(root, "planted", lib_rs)
+            with mock.patch.dict(gate.os.environ, {"CARGO_TARGET_DIR": str(root / "target")}):
+                code, _ = gate.run_cmd(["cargo", "test", "--workspace", "--quiet"], gate.GateContext(root=root, profile="local"))
+        self.assertEqual(code, 0, "the default test run must not apply the time limit")
+
+
+class MockedCommandPlantedFaultTests(GateTestCase):
+    """The decision code of each check runs; only the result of an external command is fixed."""
+
+    @planted_fault("notices-check")
+    def test_planted_fault_notice_script_failure_and_missing_tool(self) -> None:
+        check = gate.CHECKS_BY_NAME["notices-check"]
+        with mock.patch.object(gate, "run_cmd", return_value=(1, "")):
+            self.assertIn("exit code 1", self.assertFails(check.run(gate.GateContext(profile="local"))))
+        with mock.patch.object(gate, "run_cmd", return_value=(gate.EXIT_TOOL_MISSING, "")):
+            self.assertIn("missing tool", self.assertSkips(check.run(gate.GateContext(profile="local"))))
+
+    @planted_fault("cargo-audit")
+    def test_planted_fault_cargo_audit_reports_an_advisory(self) -> None:
+        version = (0, f"cargo-audit {gate.PINNED_TOOLS['cargo-audit']}\n")
+        with mock.patch.object(shutil, "which", return_value="/bin/cargo-audit"), \
+                mock.patch.object(gate, "run_cmd", side_effect=[version, (1, "error: 1 vulnerability found\n")]):
+            reason = self.assertFails(gate.check_cargo_audit(gate.GateContext(profile="ci")))
+        self.assertIn("cargo audit failed for Cargo.lock", reason)
+
+    @planted_fault("cargo-deny")
+    def test_planted_fault_cargo_deny_reports_a_banned_licence(self) -> None:
+        version = (0, f"cargo-deny {gate.PINNED_TOOLS['cargo-deny']}\n")
+        with mock.patch.object(shutil, "which", return_value="/bin/cargo-deny"), \
+                mock.patch.object(gate, "run_cmd", side_effect=[version, (1, "error[rejected]: GPL-3.0\n")]):
+            reason = self.assertFails(gate.check_cargo_deny(gate.GateContext(profile="ci")))
+        self.assertIn("cargo deny failed for Cargo.toml", reason)
+
+    @planted_fault("wasm-check")
+    def test_planted_fault_wasm_build_error_and_missing_target(self) -> None:
+        with mock.patch.object(gate, "missing_wasm_target", return_value=None), \
+                mock.patch.object(gate, "run_cmd", side_effect=[(0, ""), (101, "")]):
+            reason = self.assertFails(gate.check_wasm(gate.GateContext(profile="ci")))
+        self.assertIn("--features pdf", reason)
+        with mock.patch.object(shutil, "which", return_value="/bin/rustup"), \
+                mock.patch.object(gate, "run_cmd", return_value=(0, "aarch64-apple-darwin\n")):
+            self.assertIn("wasm32-unknown-unknown", self.assertSkips(gate.check_wasm(gate.GateContext(profile="local"))))
+
+    @planted_fault("msrv-check")
+    def test_planted_fault_msrv_compile_error_fails(self) -> None:
+        calls: list[list[str]] = []
+
+        def run(argv, *args, **kwargs):
+            calls.append(argv)
+            return (101, "") if argv[:3] == ["cargo", f"+{gate.declared_msrv(gate.ROOT)}", "check"] else (0, "")
+
+        with mock.patch.object(gate, "run_cmd", side_effect=run):
+            reason = self.assertFails(gate.check_msrv_build(gate.GateContext(profile="msrv")))
+        self.assertIn("check failed", reason)
+        self.assertEqual(calls[0][:3], ["rustup", "toolchain", "install"])
+
+    @planted_fault("musl-binary")
+    def test_planted_fault_musl_build_failure_and_missing_tools(self) -> None:
+        check = gate.CHECKS_BY_NAME["musl-binary"]
+        with mock.patch.object(shutil, "which", return_value=None):
+            self.assertIn("musl-gcc", self.assertSkips(check.run(gate.GateContext(profile="musl"))))
+        with mock.patch.object(shutil, "which", return_value="/usr/bin/tool"), \
+                mock.patch.object(gate, "run_cmd", return_value=(101, "")):
+            reason = self.assertFails(check.run(gate.GateContext(profile="musl")))
+        self.assertIn("x86_64-unknown-linux-musl", reason)
+
+    @planted_fault("binary-size")
+    def test_planted_fault_binary_over_the_ledger_fails(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-size-gate-") as tmp:
+            binary = Path(tmp) / "weavon"
+            binary.write_bytes(b"0")
+            with mock.patch.object(gate, "run_cmd", return_value=(1, "")):
+                reason = self.assertFails(gate.check_binary_size(gate.GateContext(binary=binary, target="x86_64-unknown-linux-gnu")))
+            self.assertIn("binary size gate failed", reason)
+            reason = self.assertFails(gate.check_binary_size(gate.GateContext(binary=Path(tmp) / "absent")))
+            self.assertIn("binary not found", reason)
+
+    @planted_fault("python-binding")
+    def test_planted_fault_python_binding_test_failure(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-pyb-") as tmp, \
+                mock.patch.dict(gate.os.environ, {"CARGO_TARGET_DIR": tmp}):
+            library = Path(tmp) / "debug" / gate.c_library_name()
+            library.parent.mkdir()
+            library.write_bytes(b"")
+            with mock.patch.object(gate, "run_cmd", side_effect=[(0, ""), (1, "FAILED (failures=1)\n")]):
+                reason = self.assertFails(gate.check_python_binding(gate.GateContext(profile="ci")))
+            self.assertIn("Python binding tests failed", reason)
+            library.unlink()
+            with mock.patch.object(gate, "run_cmd", return_value=(0, "")):
+                self.assertIn("library is missing", self.assertFails(gate.check_python_binding(gate.GateContext(profile="ci"))))
+
+    @planted_fault("wasm-node")
+    def test_planted_fault_wasm_smoke_failure(self) -> None:
+        with mock.patch.object(shutil, "which", return_value="/bin/node"), \
+                mock.patch.object(gate, "missing_wasm_target", return_value=None), \
+                mock.patch.object(gate, "run_cmd", side_effect=[(0, ""), (0, ""), (0, ""), (1, "")]):
+            reason = self.assertFails(gate.check_wasm_node(gate.GateContext(profile="ci")))
+        self.assertIn("--with-pdf", reason)
+
+    @planted_fault("vscode-extension")
+    def test_planted_fault_vscode_test_skipped_or_failing(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-vsc-") as tmp:
+            binary = Path(tmp) / "weavon"
+            binary.write_bytes(b"")
+            ctx = gate.GateContext(profile="ci", binary=binary, log_path=Path(tmp) / "log")
+            with mock.patch.object(shutil, "which", return_value="/bin/node"), \
+                    mock.patch.object(gate, "run_cmd", side_effect=[(0, ""), (0, "# pass 4\n# skipped 3\n")]):
+                self.assertIn("skipped", self.assertFails(gate.check_vscode_extension(ctx)))
+            with mock.patch.object(shutil, "which", return_value="/bin/node"), \
+                    mock.patch.object(gate, "run_cmd", side_effect=[(0, ""), (1, "# fail 1\n")]):
+                self.assertIn("tests failed", self.assertFails(gate.check_vscode_extension(ctx)))
+
+    @planted_fault("neovim-plugin")
+    def test_planted_fault_neovim_test_failure(self) -> None:
+        with mock.patch.object(shutil, "which", return_value="/bin/luajit"), \
+                mock.patch.object(gate, "run_cmd", return_value=(1, "")):
+            self.assertIn("Neovim plugin tests failed", self.assertFails(gate.check_neovim_plugin(gate.GateContext(profile="ci"))))
+        with mock.patch.object(shutil, "which", return_value=None):
+            self.assertIn("luajit", self.assertSkips(gate.check_neovim_plugin(gate.GateContext(profile="local"))))
+
+    @planted_fault("c-abi-rpath")
+    def test_planted_fault_absolute_install_name_fails(self) -> None:
+        with mock.patch.object(gate, "build_c_library", return_value=(Path("/t/libweavon_c.dylib"), gate.PASSED)), \
+                mock.patch.object(gate, "run_cmd", return_value=(0, "/t/libweavon_c.dylib:\n/usr/local/lib/libweavon_c.dylib\n")):
+            reason = self.assertFails(gate.check_c_abi_rpath(gate.GateContext(profile="platform")))
+        self.assertIn("/usr/local/lib/libweavon_c.dylib", reason)
+
+    @planted_fault("container-image")
+    def test_planted_fault_container_image_without_pandoc_name(self) -> None:
+        self.assertIn("--image", self.assertFails(gate.check_container_image(gate.GateContext(profile="container"))))
+        outputs = [
+            subprocess.CompletedProcess([], 0, "weavon 0.3.0\n", ""),
+            subprocess.CompletedProcess([], 127, "", "pandoc: not found"),
+        ]
+        with mock.patch.object(gate.subprocess, "run", side_effect=outputs):
+            reason = self.assertFails(gate.check_container_image(gate.GateContext(profile="container", image="x:y")))
+        self.assertIn("--entrypoint pandoc", reason)
+
+
+@unittest.skipIf(os.name == "nt", "the fake programs are POSIX shell scripts")
+class FakeProgramPlantedFaultTests(GateTestCase):
+    """A small script stands in for a built program, and the check runs on it."""
+
+    def _program(self, folder: Path, name: str, body: str) -> Path:
+        path = folder / name
+        path.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+        path.chmod(0o755)
+        return path
+
+    @planted_fault("dist-smoke")
+    def test_planted_fault_dist_binary_without_the_pandoc_name(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-dist-") as tmp, \
+                mock.patch.dict(gate.os.environ, {"CARGO_TARGET_DIR": tmp}):
+            (Path(tmp) / "dist").mkdir()
+            self._program(Path(tmp) / "dist", "weavon", 'echo "weavon 0.3.0"\n')
+            with mock.patch.object(gate, "run_cmd", return_value=(0, "")):
+                reason = self.assertFails(gate.check_dist_smoke(gate.GateContext(profile="dist")))
+        self.assertIn("pandoc --version", reason)
+
+    @planted_fault("ecosystem-tests")
+    def test_planted_fault_failing_ecosystem_test(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-eco-") as tmp:
+            root = Path(tmp)
+            binary = self._program(root, "weavon", "exit 0\n")
+            (root / "tools/measure").mkdir(parents=True)
+            (root / "tools/measure/test_installers.py").write_text(
+                "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self):\n        pass\n", encoding="utf-8"
+            )
+            (root / "tools/measure/test_ecosystem.py").write_text(
+                "import unittest\nclass T(unittest.TestCase):\n    def test_planted(self):\n        self.fail('planted')\n",
+                encoding="utf-8",
+            )
+            reason = self.assertFails(
+                gate.check_ecosystem_tests(gate.GateContext(root=root, profile="ci", binary=binary, log_path=root / "log"))
+            )
+        self.assertIn("tools/measure/test_ecosystem.py failed", reason)
+
+    @planted_fault("release-binary")
+    def test_planted_fault_release_binary_that_crashes_on_a_lua_error(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-relbin-") as tmp:
+            binary = self._program(
+                Path(tmp),
+                "weavon",
+                'case "$1" in --version) echo "weavon 0.3.0";; *) echo panic >&2; exit 101;; esac\n',
+            )
+            ctx = gate.GateContext(profile="release-build", binary=binary, target="x86_64-pc-windows-msvc")
+            reason = self.assertFails(gate.check_release_binary(ctx))
+            self.assertIn("Lua filter error must exit with 83", reason)
+            mac = gate.GateContext(profile="release-build", binary=binary, target="aarch64-apple-darwin")
+            with mock.patch.object(gate, "run_cmd", return_value=(0, "Load command 1\n cmd LC_SEGMENT_64\n")):
+                self.assertIn("chained fixups", self.assertFails(gate.check_release_binary(mac)))
+
+    @planted_fault("c-abi-library")
+    def test_planted_fault_c_abi_library_missing_a_symbol(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-cabi-") as tmp, \
+                mock.patch.dict(gate.os.environ, {"CARGO_TARGET_DIR": tmp}):
+            lib_dir = Path(tmp) / "x86_64-unknown-linux-gnu/dist-lib"
+            lib_dir.mkdir(parents=True)
+            ctx = gate.GateContext(profile="release-build", target="x86_64-unknown-linux-gnu")
+            self.assertIn("libweavon_c.so is missing", self.assertFails(gate.check_c_abi_library(ctx)))
+            for name in ("libweavon_c.so", "libweavon_c.a"):
+                (lib_dir / name).write_bytes(b"")
+            symbols = "".join(f"0000 T {s}\n" for s in gate.C_ABI_SYMBOLS if s != "weavon_convert_ex")
+            with mock.patch.object(gate, "run_cmd", return_value=(0, symbols)):
+                self.assertIn("weavon_convert_ex", self.assertFails(gate.check_c_abi_library(ctx)))
+            self.assertIsNotNone(gate.c_abi_not_built(gate.GateContext(target="x86_64-unknown-linux-musl")))
+
+
+class PackagePlantedFaultTests(GateTestCase):
+    def _seed(self, root: Path) -> None:
+        (root / "third_party/licences").mkdir(parents=True)
+        (root / "third_party/licences/lua.txt").write_text("MIT\n", encoding="utf-8")
+        (root / "dist").mkdir()
+
+    @planted_fault("python-wheel")
+    def test_planted_fault_wheel_without_licence_or_with_any_tag(self) -> None:
+        import zipfile
+
+        with tempfile.TemporaryDirectory(prefix="weavon-wheel-") as tmp:
+            root = Path(tmp)
+            self._seed(root)
+            ctx = gate.GateContext(root=root, profile="publish-wheel", target="x86_64-pc-windows-msvc")
+            any_wheel = root / "dist/weavon-0.3.0-py3-none-any.whl"
+            zipfile.ZipFile(any_wheel, "w").close()
+            self.assertIn("py3-none-any", self.assertFails(gate.check_python_wheel(ctx)))
+            any_wheel.unlink()
+            with zipfile.ZipFile(root / "dist/weavon-0.3.0-py3-none-win_amd64.whl", "w") as archive:
+                for name in ("weavon/weavon_c.dll", "weavon-0.3.0.dist-info/licenses/LICENSE-MIT",
+                             "weavon-0.3.0.dist-info/licenses/LICENSE-APACHE",
+                             "weavon-0.3.0.dist-info/licenses/THIRD_PARTY_NOTICES.md"):
+                    archive.writestr(name, "x")
+            self.assertIn("third_party/licences/lua.txt", self.assertFails(gate.check_python_wheel(ctx)))
+
+    @planted_fault("python-sdist")
+    def test_planted_fault_upload_set_with_a_lost_wheel(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-sdist-") as tmp:
+            root = Path(tmp)
+            self._seed(root)
+            for tag in ("macosx_12_0_arm64", "macosx_13_0_x86_64", "win_amd64", "manylinux_2_28_x86_64"):
+                (root / f"dist/weavon-0.3.0-py3-none-{tag}.whl").write_bytes(b"")
+            reason = self.assertFails(gate.check_python_sdist(gate.GateContext(root=root, profile="publish-pypi")))
+        self.assertIn("expected 5 platform wheels", reason)
+
+    @planted_fault("npm-package")
+    def test_planted_fault_npm_package_without_the_module(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-npm-") as tmp, \
+                mock.patch.object(shutil, "which", return_value="/bin/node"):
+            root = Path(tmp)
+            (root / "bindings/node").mkdir(parents=True)
+            reason = self.assertFails(gate.check_npm_package(gate.GateContext(root=root, profile="publish-npm")))
+        self.assertIn("weavon_wasm.wasm is missing", reason)
+
+
+class RepositoryPlantedFaultTests(GateTestCase):
+    """The check runs its real code on a small copy of the repository with a seeded defect."""
+
+    @planted_fault("no-oracle-call")
+    def test_planted_fault_library_crate_calls_the_oracle(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-oracle-") as tmp:
+            root = Path(tmp)
+            (root / "crates/weavon-x/src").mkdir(parents=True)
+            (root / "crates/weavon-x/src/lib.rs").write_text(
+                '// Command::new("pandoc") in a comment is allowed.\n'
+                'pub fn f() { let _ = std::process::Command::new("pandoc"); }\n',
+                encoding="utf-8",
+            )
+            reason = self.assertFails(gate.check_no_oracle_call(gate.GateContext(root=root, profile="ci")))
+        self.assertIn("crates/weavon-x/src/lib.rs:2", reason)
+
+    @planted_fault("issues-tidy")
+    def test_planted_fault_closed_row_in_the_open_table(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-tidy-") as tmp:
+            root = Path(tmp)
+            (root / "tools").mkdir()
+            shutil.copy2(gate.ROOT / "tools/issues_tidy.py", root / "tools/issues_tidy.py")
+            (root / "docs").mkdir()
+            (root / "docs/ISSUES.md").write_text(
+                "# Issues\n\n## Open divergences\n\n| ID | Area | Summary | State |\n| --- | --- | --- | --- |\n"
+                "| I-TEST-01 | Test | Demo | Closed. |\n",
+                encoding="utf-8",
+            )
+            reason = self.assertFails(gate.CHECKS_BY_NAME["issues-tidy"].run(gate.GateContext(root=root, profile="ci", log_path=root / "log")))
+        self.assertIn("issues_tidy.py --check", reason)
+
+    @planted_fault("wallclock-tests")
+    def test_planted_fault_new_wall_clock_assertion(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-wallclock-") as tmp:
+            root = Path(tmp)
+            (root / "tools").mkdir()
+            shutil.copy2(gate.ROOT / "tools/wallclock_tests.py", root / "tools/wallclock_tests.py")
+            src = root / "crates/planted/src"
+            src.mkdir(parents=True)
+            (src / "lib.rs").write_text(
+                "#[test]\nfn quick() {\n    let started = std::time::Instant::now();\n    work();\n"
+                "    assert!(started.elapsed() < std::time::Duration::from_secs(2));\n}\n",
+                encoding="utf-8",
+            )
+            check = gate.CHECKS_BY_NAME["wallclock-tests"]
+            reason = self.assertFails(check.run(gate.GateContext(root=root, profile="ci", log_path=root / "log")))
+            self.assertIn("wallclock_tests.py", reason)
+            (src / "lib.rs").write_text(
+                "#[test]\nfn quick() {\n    let started = std::time::Instant::now();\n    work();\n"
+                "    if std::env::var_os(\"WEAVON_TIMING\").is_some() {\n"
+                "        assert!(started.elapsed() < std::time::Duration::from_secs(2));\n    }\n}\n",
+                encoding="utf-8",
+            )
+            self.assertPasses(check.run(gate.GateContext(root=root, profile="ci", log_path=root / "log")))
+
+    @planted_fault("bench-results")
+    def test_planted_fault_benchmark_result_without_fields(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-bench-") as tmp:
+            root = Path(tmp)
+            (root / "tools/bench").mkdir(parents=True)
+            for name in ("verify_results.py", "suite.py"):
+                shutil.copy2(gate.ROOT / "tools/bench" / name, root / "tools/bench" / name)
+            (root / "benchmarks/results").mkdir(parents=True)
+            sys.path.insert(0, str(gate.ROOT / "tools/bench"))
+            import suite as bench_suite
+            result = {"schema_version": bench_suite.SCHEMA_VERSION, "kind": bench_suite.RESULT_KIND}
+            (root / "benchmarks/results/abc1234-linux-x86_64.json").write_text(json.dumps(result), encoding="utf-8")
+            check = gate.CHECKS_BY_NAME["bench-results"]
+            reason = self.assertFails(check.run(gate.GateContext(root=root, profile="ci", log_path=root / "log")))
+            self.assertIn("verify_results.py", reason)
+            (root / "out").mkdir()
+            reason = self.assertFails(check.run(gate.GateContext(root=root, profile="ci", log_path=root / "log", results=Path("out"))))
+            self.assertIn("no benchmark result file in out", reason)
+
+    @planted_fault("site-seo")
+    def test_planted_fault_failing_site_seo_suite(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-seo-") as tmp:
+            root = Path(tmp)
+            (root / "tools/measure").mkdir(parents=True)
+            (root / "tools/measure/test_site_seo.py").write_text(
+                "import unittest\nclass T(unittest.TestCase):\n    def test_canonical(self):\n        self.fail('no canonical link')\n",
+                encoding="utf-8",
+            )
+            reason = self.assertFails(gate.CHECKS_BY_NAME["site-seo"].run(gate.GateContext(root=root, profile="ci", log_path=root / "log")))
+        self.assertIn("test_site_seo.py", reason)
+
+    @planted_fault("tool-tests")
+    def test_planted_fault_failing_tool_test(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-tools-") as tmp:
+            root = Path(tmp)
+            (root / "tools/demo").mkdir(parents=True)
+            (root / "tools/demo/test_demo.py").write_text(
+                "import unittest\nclass T(unittest.TestCase):\n    def test_planted(self):\n        self.fail('planted')\n",
+                encoding="utf-8",
+            )
+            reason = self.assertFails(gate.check_tool_tests(gate.GateContext(root=root, profile="ci", log_path=root / "log")))
+        self.assertIn("tools/demo", reason)
+
+
+@unittest.skipIf(os.name == "nt", "the probe is for POSIX temporary folders")
+class TempFolderTests(unittest.TestCase):
+    """The gate moves the tests away from a temporary folder without pipes, links or modes."""
+
+    def test_posix_folder_keeps_each_feature(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-probe-test-", dir="/tmp") as tmp:
+            self.assertEqual(gate.missing_temp_features(Path(tmp)), [])
+
+    def test_missing_pipes_are_found(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-probe-test-", dir="/tmp") as tmp, \
+                mock.patch.object(gate.os, "mkfifo", side_effect=OSError(45, "Operation not supported")):
+            self.assertEqual(gate.missing_temp_features(Path(tmp)), ["named pipes"])
+
+    def test_bad_folder_moves_to_the_target_folder_with_one_line(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-probe-test-", dir="/tmp") as tmp:
+            bad = Path(tmp) / "exfat"
+            bad.mkdir()
+            real = gate.missing_temp_features
+            fake = lambda folder: ["named pipes", "hard links"] if folder == bad else real(folder)
+            with mock.patch.object(gate, "missing_temp_features", side_effect=fake), \
+                    mock.patch.dict(gate.os.environ, {"CARGO_TARGET_DIR": str(Path(tmp) / "target")}):
+                folder, message = gate.choose_temp_folder(bad)
+        self.assertEqual(folder, Path(tmp) / "target/tmp")
+        self.assertIn("has no named pipes or hard links, so the tests use", message)
+
+    def test_no_good_folder_is_one_clear_error(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-probe-test-", dir="/tmp") as tmp, \
+                mock.patch.object(gate, "missing_temp_features", return_value=["named pipes"]), \
+                mock.patch.dict(gate.os.environ, {"CARGO_TARGET_DIR": str(Path(tmp) / "target")}):
+            folder, message = gate.choose_temp_folder(Path(tmp))
+        self.assertIsNone(folder)
+        self.assertIn("no other folder has them", message)
+        self.assertIn("Set TMPDIR to a folder on a POSIX file system", message)
+
+    def test_gate_reports_the_move_and_sets_tmpdir_for_the_checks(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-probe-test-", dir="/tmp") as tmp:
+            good = Path(tmp) / "good"
+            good.mkdir()
+            seen: list[str | None] = []
+            check = gate.Check("probe-env", lambda ctx: seen.append(os.environ.get("TMPDIR")) or gate.PASSED, ("local",), "demo")
+            out = io.StringIO()
+            with mock.patch.object(gate, "choose_temp_folder", return_value=(good, "the temporary folder X has no named pipes, so the tests use Y")), \
+                    mock.patch.object(gate, "CHECKS_BY_NAME", {"probe-env": check}), \
+                    mock.patch.dict(gate.os.environ, {}), contextlib.redirect_stdout(out):
+                code = gate.main(["--check", "probe-env"])
+        self.assertEqual(code, 0)
+        self.assertEqual(seen, [str(good)])
+        self.assertIn("gate: the temporary folder X has no named pipes, so the tests use Y", out.getvalue())
+
+
+class PlantedFaultCoverageTests(GateTestCase):
+    def test_each_check_has_a_planted_fault(self) -> None:
+        missing = sorted(set(gate.CHECKS_BY_NAME) - set(PLANTED))
+        self.assertEqual(missing, [], "each check in scripts/gate.py needs a @planted_fault test in scripts/test_gate.py")
+        unknown = sorted(set(PLANTED) - set(gate.CHECKS_BY_NAME))
+        self.assertEqual(unknown, [], "a @planted_fault test names a check that does not exist")
+
+
+if __name__ == "__main__":
+    unittest.main()

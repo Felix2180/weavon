@@ -15,11 +15,13 @@ Each mode takes an optional seed as the last argument.
 """
 import json, os, random, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
-ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..")
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "tools"))
+from paths import cargo_binary  # noqa: E402
 P = os.environ["WEAVON_ORACLE_PANDOC"]
-TARGET = os.environ.get("CARGO_TARGET_DIR", os.path.join(ROOT, "target"))
-RUNNER = os.path.join(TARGET, "debug", "examples", "runner")
+RUNNER = str(cargo_binary("runner", "debug", example=True, root=ROOT))
 
 
 def flags(opts):

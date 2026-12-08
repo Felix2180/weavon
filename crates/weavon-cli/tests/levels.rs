@@ -32,12 +32,24 @@ fn each_emitted_message_has_the_level_of_pandoc() {
         for (name, bytes) in record["files"].as_object().expect("files") {
             fixtures::write_hex_file(&root.join(name), bytes.as_str().expect("hex"));
         }
-        let args: Vec<&str> = record["args"]
+        let mut args: Vec<String> = record["args"]
             .as_array()
             .expect("args")
             .iter()
-            .map(|a| a.as_str().expect("text"))
+            .map(|a| a.as_str().expect("text").to_owned())
             .collect();
+        // On Windows, `same.sh` (a Unix shell script running `cat`) cannot be
+        // executed directly. Provide a native `.cmd` identity JSON filter so
+        // the `RunningFilter` and `FilterCompleted` probes execute on Windows.
+        if cfg!(windows) && args.iter().any(|arg| arg == "same.sh") {
+            let script = format!("@\"{}\" -f json -t json\r\n", env!("CARGO_BIN_EXE_weavon"));
+            std::fs::write(root.join("same.cmd"), script).expect("write Windows filter");
+            for arg in &mut args {
+                if arg == "same.sh" {
+                    *arg = "same.cmd".to_owned();
+                }
+            }
+        }
         let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_weavon"))
             .args(&args)
             .args(["--log=log.json", "-o", "out"])

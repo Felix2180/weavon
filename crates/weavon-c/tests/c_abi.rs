@@ -1023,6 +1023,15 @@ fn the_header_compiles_as_strict_c99() {
         "{}",
         String::from_utf8_lossy(&compile.stderr)
     );
+    if cfg!(windows) {
+        let msvc_lib = build_dir().join("weavon_c.lib");
+        assert!(
+            msvc_lib.is_file(),
+            "{} does not exist; build the static library first with `cargo build -p weavon-c`.",
+            msvc_lib.display()
+        );
+        return;
+    }
     let library = build_dir().join("libweavon_c.a");
     assert!(
         library.is_file(),

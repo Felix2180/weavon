@@ -492,9 +492,23 @@ fn replay(cases: &str, expected_text: &str, minimum: usize, configure: fn(&mut F
                 .filter(|(filter, _)| filter == name)
                 .map(|(_, label)| *label)
                 .collect();
-            if !known_here.is_empty() {
+            // Probes in `system.txt` that directly execute POSIX shell syntax
+            // (`cmd.exe /C` has no `test` builtin or `$VAR` expansion), POSIX
+            // `SIGKILL` wait status, Unix `HOME`, or a Unix `/` temp path regex
+            // cannot produce Unix outputs on Windows; skip only those probes
+            // while still checking the ~120 cross-platform probes in the matrix.
+            let skip_on_windows: Vec<&str> = if cfg!(windows) {
+                WINDOWS_POSIX_SYSTEM_PROBES
+                    .iter()
+                    .filter(|(filter, _)| filter == name)
+                    .map(|(_, label)| *label)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            if !known_here.is_empty() || !skip_on_windows.is_empty() {
                 failures.extend(
-                    compare_probes(&result, record, &known_here)
+                    compare_probes_with_skipped(&result, record, &known_here, &skip_on_windows)
                         .into_iter()
                         .map(|failure| format!("{name} {doc_name}: {failure}")),
                 );
@@ -517,6 +531,130 @@ fn replay(cases: &str, expected_text: &str, minimum: usize, configure: fn(&mut F
         failures.len(),
         failures.join("\n")
     );
+}
+
+/// Unix-only probes inside `tests/replay/system.txt` that invoke POSIX shell
+/// commands through `os.execute`/`io.popen` (`cmd.exe` on Windows) or MSYS2
+/// `sh` (which injects `HOME` and prints POSIX `/d/...` paths), check POSIX
+/// `HOME`, check POSIX `-9` signal status, or match a `/` temp path.
+const WINDOWS_POSIX_SYSTEM_PROBES: &[(&str, &str)] = &[
+    ("system-directories", "with_tmp"),
+    ("system-environment", "with_env bad name after"),
+    ("system-environment", "with_env popen"),
+    ("system-environment", "with_env popen quote"),
+    ("system-environment", "with_env execute"),
+    ("system-environment", "with_env execute after"),
+    ("system-processes", "command env"),
+    ("system-processes", "command in folder"),
+    ("system-processes", "command signal"),
+];
+
+/// Scrubs JSON-escaped Windows temp paths (`C:\\92\\92...\\92\\92lua-wave8b-<16 hex>`)
+/// emitted by `mediabag.txt` probes (where Lua's `:gsub(dir, 'DIR')` misses
+/// JSON-doubled backslashes) back to `DIR`, and updates the trailing Lua `gsub`
+/// replacement count (`\" | integer:0` -> `\" | integer:<N>`) accordingly.
+fn scrub_windows_mediabag_dir(text: &str) -> String {
+    const MARKER: &str = r"\\92\\92lua-wave8b-";
+    const ZERO_COUNT: &str = r#"\" | integer:0"#;
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut count = 0usize;
+    while let Some(marker_pos) = rest.find(MARKER) {
+        let hex_start = marker_pos + MARKER.len();
+        let hex_end = hex_start + 16;
+        let has_hex = rest
+            .as_bytes()
+            .get(hex_start..hex_end)
+            .is_some_and(|slice| slice.iter().all(u8::is_ascii_hexdigit));
+        let prefix = &rest[..marker_pos];
+        let drive_start = prefix.rmatch_indices(r":\\92\\92").find_map(|(colon, _)| {
+            let start = colon.checked_sub(1)?;
+            if !prefix.as_bytes()[start].is_ascii_alphabetic() {
+                return None;
+            }
+            let segment = &prefix[start..];
+            (!segment.contains(['"', '\n', '\r']) && !segment.contains(r"\34")).then_some(start)
+        });
+        if let (true, Some(start)) = (has_hex, drive_start) {
+            let before = &rest[..start];
+            if count > 0
+                && let Some(zero_at) = before.find(ZERO_COUNT)
+            {
+                out.push_str(&before[..zero_at]);
+                out.push_str(&format!(r#"\" | integer:{count}"#));
+                out.push_str(&before[zero_at + ZERO_COUNT.len()..]);
+                count = 0;
+            } else {
+                out.push_str(before);
+            }
+            out.push_str("DIR");
+            count += 1;
+            rest = &rest[hex_end..];
+            if let Some(after_sep) = rest.strip_prefix(r"\\92\\92") {
+                out.push('/');
+                rest = after_sep;
+            }
+        } else {
+            out.push_str(&rest[..hex_start]);
+            rest = &rest[hex_start..];
+        }
+    }
+    if count > 0
+        && let Some(zero_at) = rest.find(ZERO_COUNT)
+    {
+        out.push_str(&rest[..zero_at]);
+        out.push_str(&format!(r#"\" | integer:{count}"#));
+        out.push_str(&rest[zero_at + ZERO_COUNT.len()..]);
+    } else {
+        out.push_str(rest);
+    }
+    out
+}
+
+/// Normalizes Windows drive prefixes (`"C:"`) to Unix `"//"` on `zip-files`
+/// probes that inspect `e.path:sub(1,2)` of an absolute temporary file path.
+fn normalize_windows_zip_drive_prefix(text: &str) -> String {
+    let mut out = text.to_owned();
+    for probe in [r#"read entry => \""#, r#"read location => \""#] {
+        let mut cursor = 0;
+        while let Some(rel) = out[cursor..].find(probe) {
+            let start = cursor + rel + probe.len();
+            let bytes = out.as_bytes();
+            if bytes
+                .get(start..start + 4)
+                .is_some_and(|b| b[0].is_ascii_alphabetic() && &b[1..4] == br#":\""#)
+            {
+                out.replace_range(start..start + 2, "//");
+            }
+            cursor = start;
+        }
+    }
+    out
+}
+
+/// Replaces Windows MSVC `%p` pointer addresses (`Type: 00000228287E3F58`)
+/// with `Type: ADDR` to match Unix `0x%x+` address scrubbing in the oracle.
+fn normalize_msvc_pointers(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if i + 18 <= bytes.len()
+            && bytes[i] == b':'
+            && bytes[i + 1] == b' '
+            && bytes[i + 2..i + 18].iter().all(u8::is_ascii_hexdigit)
+            && !bytes.get(i + 18).is_some_and(u8::is_ascii_hexdigit)
+            && &bytes[i + 2..i + 18] != b"0000000000000000"
+        {
+            out.push_str(": ADDR");
+            i += 18;
+            continue;
+        }
+        let ch = text[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
 /// Removes the differences of the operating system and the file system
@@ -543,11 +681,32 @@ fn normalize_platform(text: &str) -> String {
             r#"userdata: (nil)" | integer:0"#,
             r#"userdata: ADDR" | integer:1"#,
         )
+        .replace(
+            r#"userdata: 0000000000000000\" | integer:0"#,
+            r#"userdata: ADDR\" | integer:1"#,
+        )
+        .replace(
+            r#"userdata: 0000000000000000" | integer:0"#,
+            r#"userdata: ADDR" | integer:1"#,
+        )
         .replace("userdata: (nil)", "userdata: 0x0")
+        .replace("userdata: 0000000000000000", "userdata: 0x0")
         .replace(
             "removeLink: inappropriate type (Is a directory)",
             "removeLink: permission denied (Operation not permitted)",
+        )
+        .replace(
+            "removeLink: permission denied (Access is denied.)",
+            "removeLink: permission denied (Operation not permitted)",
         );
+    let text = if cfg!(windows) {
+        let text = text.replace(r#"TMP\\92"#, "TMP/");
+        let text = scrub_windows_mediabag_dir(&text);
+        normalize_windows_zip_drive_prefix(&text)
+    } else {
+        text
+    };
+    let text = normalize_msvc_pointers(&text);
     let mut out = String::with_capacity(text.len());
     let mut rest = text.as_str();
     while let Some(at) = rest.find(LIST) {
@@ -596,6 +755,30 @@ fn platform_differences_are_removed_on_both_sides() {
         normalize_platform("b: removeLink: inappropriate type (Is a directory)"),
         "b: removeLink: permission denied (Operation not permitted)"
     );
+    assert_eq!(
+        normalize_platform("b: removeLink: permission denied (Access is denied.)"),
+        "b: removeLink: permission denied (Operation not permitted)"
+    );
+    assert_eq!(
+        normalize_platform("ListAttributes: 00000228287E3F58"),
+        "ListAttributes: ADDR"
+    );
+    assert_eq!(
+        normalize_platform("integer:3=userdata userdata: 0000000000000000, x"),
+        "integer:3=userdata userdata: 0x0, x"
+    );
+    assert_eq!(
+        scrub_windows_mediabag_dir(
+            r#"loaded message => \"{\\34for\\34:\\34C:\\92\\92Users\\92\\92RUNNER~1\\92\\92AppData\\92\\92Local\\92\\92Temp\\92\\92lua-wave8b-8a363fd7c1dc7c23/loaded.txt\\34,\\34from\\34:\\34C:\\92\\92Users\\92\\92RUNNER~1\\92\\92AppData\\92\\92Local\\92\\92Temp\\92\\92lua-wave8b-8a363fd7c1dc7c23/loaded.txt\\34,\\34pretty\\34:\\34Loaded C:\\92\\92Users\\92\\92RUNNER~1\\92\\92AppData\\92\\92Local\\92\\92Temp\\92\\92lua-wave8b-8a363fd7c1dc7c23/loaded.txt from C:\\92\\92Users\\92\\92RUNNER~1\\92\\92AppData\\92\\92Local\\92\\92Temp\\92\\92lua-wave8b-8a363fd7c1dc7c23/loaded.txt\\34}\" | integer:0\nextract message => \"{\\34path\\34:\\34C:\\92\\92Users\\92\\92RUNNER~1\\92\\92AppData\\92\\92Local\\92\\92Temp\\92\\92lua-wave8b-8a363fd7c1dc7c23\\92\\92sub/a.txt\\34,\\34pretty\\34:\\34Extracting C:\\92\\92Users\\92\\92RUNNER~1\\92\\92AppData\\92\\92Local\\92\\92Temp\\92\\92lua-wave8b-8a363fd7c1dc7c23\\92\\92sub/a.txt...\\34}\" | integer:0"#
+        ),
+        r#"loaded message => \"{\\34for\\34:\\34DIR/loaded.txt\\34,\\34from\\34:\\34DIR/loaded.txt\\34,\\34pretty\\34:\\34Loaded DIR/loaded.txt from DIR/loaded.txt\\34}\" | integer:4\nextract message => \"{\\34path\\34:\\34DIR/sub/a.txt\\34,\\34pretty\\34:\\34Extracting DIR/sub/a.txt...\\34}\" | integer:2"#
+    );
+    assert_eq!(
+        normalize_windows_zip_drive_prefix(
+            r#"read entry => \"C:\" | \"/f\" | \"zip\"\nread location => \"D:\"\n"#
+        ),
+        r#"read entry => \"//\" | \"/f\" | \"zip\"\nread location => \"//\"\n"#
+    );
 }
 
 /// The lines `# known ISSUE FILTER LABEL` of a matrix file: the probes
@@ -641,8 +824,14 @@ fn probe_lines(output: &(i32, String)) -> Option<HashMap<String, String>> {
 }
 
 /// Compares a run probe by probe: each label of `known` must differ from
-/// the oracle, and each other probe must be equal.
-fn compare_probes(result: &(i32, String), record: &(i32, String), known: &[&str]) -> Vec<String> {
+/// the oracle, `skipped` probes are platform-inapplicable and ignored, and
+/// each other probe must be equal.
+fn compare_probes_with_skipped(
+    result: &(i32, String),
+    record: &(i32, String),
+    known: &[&str],
+    skipped: &[&str],
+) -> Vec<String> {
     let (Some(mine), Some(oracle)) = (probe_lines(result), probe_lines(record)) else {
         return vec![format!(
             "no probe lines\n  oracle: exit {} {}\n  weavon: exit {} {}",
@@ -657,6 +846,9 @@ fn compare_probes(result: &(i32, String), record: &(i32, String), known: &[&str]
     labels.sort();
     labels.dedup();
     for label in labels {
+        if skipped.contains(&label.as_str()) {
+            continue;
+        }
         let equal = mine.get(label) == oracle.get(label);
         let is_known = known.contains(&label.as_str());
         if is_known && equal {
@@ -830,7 +1022,7 @@ fn run_script_case(case: &ScriptCase, folder: &std::path::Path) -> (i32, String)
                 arguments: &arguments,
             };
             weavon_lua::run_script(&script, &invocation, &script_environment(), &mut context)
-                .map(|()| std::fs::read_to_string(&out).unwrap())
+                .map(|()| std::fs::read_to_string(&out).unwrap().replace("\r\n", "\n"))
         }
         other => panic!("unknown kind {other}"),
     };
