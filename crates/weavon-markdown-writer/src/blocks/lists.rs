@@ -83,7 +83,10 @@ fn to_alpha(number: i64) -> Text {
 }
 
 impl W<'_> {
-    fn task_marker<'b>(&self, item: &'b [Block]) -> Option<(&'static str, &'b [Inline], bool)> {
+    fn task_marker<'b>(
+        &self,
+        item: &'b [Block],
+    ) -> Option<(&'static str, bool, &'b [Inline], bool)> {
         if !self.has(Extension::TaskLists) {
             return None;
         }
@@ -109,10 +112,12 @@ impl W<'_> {
             }
             _ => return None,
         };
-        if !matches!(inlines.get(1), Some(Inline::Space) | None) {
-            return None;
-        }
-        Some((box_text, inlines.get(2..).unwrap_or(&[]), para))
+        let has_space = match inlines.get(1) {
+            Some(Inline::Space) => true,
+            None => false,
+            Some(_) => return None,
+        };
+        Some((box_text, has_space, inlines.get(2..).unwrap_or(&[]), para))
     }
 
     fn list_item(&mut self, marker: &str, width: usize, item: &[Block]) -> Result<Doc> {
@@ -123,13 +128,19 @@ impl W<'_> {
     }
 
     fn list_item_contents(&mut self, item: &[Block]) -> Result<Doc> {
-        let Some((task, tail, para)) = self.task_marker(item) else {
+        let Some((task, has_space, tail, para)) = self.task_marker(item) else {
             return self.block_list(item);
         };
-        let first = self.inline_list(tail, false)?;
-        let end = if para { blankline() } else { cr() };
+        let first = self.inline_list_with_breaks(tail, false, true)?;
+        let blank = para
+            || matches!(
+                self.block_spacing(None, &item[0], item.get(1)),
+                BlockSpacing::BlankAfterPlain
+            );
+        let end = if blank { blankline() } else { cr() };
         let rest = self.block_list(item.get(1..).unwrap_or(&[]))?;
-        Ok(literal(task) + space() + first + end + rest)
+        let sep = if has_space { space() } else { empty() };
+        Ok(literal(task) + sep + first + end + rest)
     }
 
     fn join_items(&self, items: Vec<Doc>, tight: bool) -> Doc {
@@ -181,7 +192,7 @@ impl W<'_> {
         let mut docs = Vec::new();
         for (index, item) in items.iter().enumerate() {
             let number = start.saturating_add(i64::try_from(index).unwrap_or(0));
-            let marker = self.ordered_marker(attrs, number, fancy);
+            let marker = self.ordered_marker(attrs, start, number, fancy);
             let tab = crate::run_length(self.opts.tab_stop);
             let length = marker.chars().count();
             // A code block at the start of an item comes one space after the marker.
@@ -202,7 +213,13 @@ impl W<'_> {
         Ok(self.join_items(docs, tight))
     }
 
-    fn ordered_marker(&self, attrs: &ListAttributes, number: i64, fancy: bool) -> String {
+    fn ordered_marker(
+        &self,
+        attrs: &ListAttributes,
+        start: i64,
+        number: i64,
+        fancy: bool,
+    ) -> String {
         if !fancy {
             let delim = match attrs.delim {
                 ListNumberDelim::OneParen | ListNumberDelim::TwoParens
@@ -220,10 +237,8 @@ impl W<'_> {
             }
             ListNumberStyle::LowerRoman => to_roman(number),
             ListNumberStyle::UpperRoman => to_roman(number).to_uppercase(),
-            ListNumberStyle::LowerAlpha => to_alpha(alpha_number(attrs.start, number)),
-            ListNumberStyle::UpperAlpha => {
-                to_alpha(alpha_number(attrs.start, number)).to_uppercase()
-            }
+            ListNumberStyle::LowerAlpha => to_alpha(alpha_number(start, number)),
+            ListNumberStyle::UpperAlpha => to_alpha(alpha_number(start, number)).to_uppercase(),
         };
         match attrs.delim {
             ListNumberDelim::OneParen => format!("{body})"),
@@ -237,6 +252,13 @@ impl W<'_> {
         &mut self,
         items: &[(Vec<Inline>, Vec<Vec<Block>>)],
     ) -> Result<Doc> {
+        self.list_level += 1;
+        let result = self.definition_list_inner(items);
+        self.list_level -= 1;
+        result
+    }
+
+    fn definition_list_inner(&mut self, items: &[(Vec<Inline>, Vec<Vec<Block>>)]) -> Result<Doc> {
         let mut out = empty();
         let fallback = self.variant != Variant::Markua && !self.has(Extension::DefinitionLists);
         for (term, definitions) in items {
@@ -259,30 +281,26 @@ impl W<'_> {
             // The first definition sets the spacing of all definitions.
             let tight = definitions
                 .first()
-                .is_none_or(|d| matches!(d.first(), Some(Block::Plain(_))));
-            let (width, marker) = if self.plain() {
-                (2, "  ".to_owned())
+                .is_some_and(|d| matches!(d.first(), Some(Block::Plain(_))));
+            let width = if self.variant != Variant::Markua && self.has(Extension::FourSpaceRule) {
+                crate::run_length(self.opts.tab_stop).max(2)
             } else {
-                let width = if self.variant != Variant::Markua && self.has(Extension::FourSpaceRule)
-                {
-                    crate::run_length(self.opts.tab_stop).max(2)
-                } else {
-                    2
-                };
-                (width, format!(":{}", " ".repeat(width - 1)))
+                2
             };
-            let mut defs = empty();
-            for definition in definitions {
-                self.list_level += 1;
-                let contents = self.definition_blocks(definition);
-                self.list_level -= 1;
-                let contents = hang(width, literal(marker.clone()), contents?);
-                if tight {
-                    defs += contents + cr();
-                } else {
-                    defs += blankline() + contents + blankline();
+            let marker = if self.plain() {
+                " ".repeat(width)
+            } else {
+                format!(":{}", " ".repeat(width - 1))
+            };
+            let mut defs = if tight { empty() } else { blankline() };
+            for (index, definition) in definitions.iter().enumerate() {
+                if index > 0 {
+                    defs += if tight { cr() } else { blankline() };
                 }
+                let contents = self.definition_blocks(definition)?;
+                defs += hang(width, literal(marker.clone()), contents);
             }
+            defs += blankline();
             out += term_doc + cr() + defs + blankline();
         }
         // Pandoc starts a definition list with a blank line, which shows at
@@ -292,7 +310,15 @@ impl W<'_> {
 
     /// Renders the blocks of one definition: Pandoc maps `block` directly
     /// without `block_list`'s list separators or raw-block newline padding.
+    /// In `round_trip` mode (`weavon fmt`), `block_list` keeps blank-line
+    /// separation between consecutive `Plain` blocks so the list round-trips.
     fn definition_blocks(&mut self, blocks: &[Block]) -> Result<Doc> {
+        if self.round_trip {
+            self.list_level += 1;
+            let result = self.block_list(blocks);
+            self.list_level -= 1;
+            return result;
+        }
         self.enter()?;
         let mut out = empty();
         for block in blocks {

@@ -8,7 +8,8 @@ use weavon_ast::SortCold as _;
 use weavon_ast::{Alignment, Attr, Block, Cell, ColWidth, Inline, Row, Table, Text};
 use weavon_core::{Extension, LogMessage, Result};
 use weavon_layout::{
-    Doc, blankline, cblock, chomp, cr, empty, lblock, literal, nest, rblock, real_length, vfill,
+    Doc, blankline, cblock, chomp, cr, empty, lblock, literal, nest, nowrap, rblock, real_length,
+    vfill,
 };
 
 use crate::W;
@@ -98,13 +99,20 @@ struct Layout<'t> {
 }
 
 /// Places each cell at the first free column of its row. A span stops at
-/// the end of its table section and at a column that a cell above covers.
+/// the end of its table section, at the row-head column boundary, and at a
+/// column that a cell above covers.
 fn layout(table: &Table, columns: usize) -> Layout<'_> {
-    let mut sections: Vec<Vec<&Row>> = vec![table.head.rows.iter().collect()];
+    let mut sections: Vec<(Vec<&Row>, usize)> = vec![(table.head.rows.iter().collect(), 0)];
     for body in &table.bodies {
-        sections.push(body.head.iter().chain(body.body.iter()).collect());
+        if !body.head.is_empty() {
+            sections.push((body.head.iter().collect(), 0));
+        }
+        let row_head = usize::try_from(body.row_head_columns)
+            .unwrap_or(0)
+            .min(columns);
+        sections.push((body.body.iter().collect(), row_head));
     }
-    sections.push(table.foot.rows.iter().collect());
+    sections.push((table.foot.rows.iter().collect(), 0));
     let foot_rows = table.foot.rows.len();
     let mut out = Layout {
         cells: Vec::new(),
@@ -112,7 +120,7 @@ fn layout(table: &Table, columns: usize) -> Layout<'_> {
         head_rows: table.head.rows.len(),
         foot_start: None,
     };
-    for rows in &sections {
+    for (rows, row_head) in &sections {
         let start = out.owner.len();
         out.owner.extend(rows.iter().map(|_| vec![None; columns]));
         for (offset, row) in rows.iter().enumerate() {
@@ -125,8 +133,9 @@ fn layout(table: &Table, columns: usize) -> Layout<'_> {
                 if c >= columns {
                     break;
                 }
+                let limit = if c < *row_head { *row_head } else { columns };
                 let wanted = usize::try_from(cell.col_span).unwrap_or(1).max(1);
-                let cols = out.owner[r][c..]
+                let cols = out.owner[r][c..limit]
                     .iter()
                     .take(wanted)
                     .take_while(|o| o.is_none())
@@ -208,7 +217,7 @@ type CellDocs = (Option<Vec<Doc>>, Vec<Vec<Doc>>);
 /// Renders a cell document as lines at a width.
 fn doc_lines(doc: &Doc, width: Option<usize>) -> Vec<Text> {
     let text = doc.render(width);
-    let text = text.trim_end_matches('\n');
+    let text = text.strip_suffix('\n').unwrap_or(&text);
     if text.is_empty() {
         Vec::new()
     } else {
@@ -296,15 +305,112 @@ enum Kind {
     Grid,
 }
 
-/// Returns `true` when the cell holds at most one `Plain` or `Para` block.
-fn is_simple_cell(cell: &Cell) -> bool {
-    match cell.content.as_slice() {
-        [] => true,
-        [Block::Plain(inlines) | Block::Para(inlines)] => {
-            !inlines.iter().any(|i| matches!(i, Inline::LineBreak))
-        }
-        _ => false,
+/// Returns `true` when the cell holds at most one `Plain` or `Para` block
+/// without any hard line break (unless `breaks_as_spaces` turns breaks into
+/// spaces). Checks inline containers and note bodies recursively.
+fn is_simple_cell(cell: &Cell, breaks_as_spaces: bool) -> bool {
+    let inlines = match cell.content.as_slice() {
+        [] => return true,
+        [Block::Plain(inlines) | Block::Para(inlines)] => inlines,
+        _ => return false,
+    };
+    if breaks_as_spaces {
+        return true;
     }
+    enum Work<'a> {
+        Inlines(&'a [Inline]),
+        Blocks(&'a [Block]),
+    }
+    let mut stack = vec![Work::Inlines(inlines)];
+    while let Some(item) = stack.pop() {
+        match item {
+            Work::Inlines(list) => {
+                for inline in list {
+                    match inline {
+                        Inline::LineBreak => return false,
+                        Inline::Emph(c)
+                        | Inline::Underline(c)
+                        | Inline::Strong(c)
+                        | Inline::Strikeout(c)
+                        | Inline::Superscript(c)
+                        | Inline::Subscript(c)
+                        | Inline::SmallCaps(c)
+                        | Inline::Quoted(_, c) => stack.push(Work::Inlines(c)),
+                        Inline::Link(b) | Inline::Image(b) => stack.push(Work::Inlines(&b.1)),
+                        Inline::Span(b) => stack.push(Work::Inlines(&b.1)),
+                        Inline::Cite(b) => {
+                            for cit in &b.0 {
+                                stack.push(Work::Inlines(&cit.prefix));
+                                stack.push(Work::Inlines(&cit.suffix));
+                            }
+                            stack.push(Work::Inlines(&b.1));
+                        }
+                        Inline::Note(blocks) => stack.push(Work::Blocks(blocks)),
+                        _ => {}
+                    }
+                }
+            }
+            Work::Blocks(blocks) => {
+                for block in blocks {
+                    match block {
+                        Block::Plain(c) | Block::Para(c) => stack.push(Work::Inlines(c)),
+                        Block::LineBlock(lines) => {
+                            for line in lines {
+                                stack.push(Work::Inlines(line));
+                            }
+                        }
+                        Block::Header(b) => stack.push(Work::Inlines(&b.2)),
+                        Block::BlockQuote(bs) => stack.push(Work::Blocks(bs)),
+                        Block::BulletList(items) => {
+                            for item in items {
+                                stack.push(Work::Blocks(item));
+                            }
+                        }
+                        Block::OrderedList(b) => {
+                            for item in &b.1 {
+                                stack.push(Work::Blocks(item));
+                            }
+                        }
+                        Block::DefinitionList(items) => {
+                            for (term, defs) in items {
+                                stack.push(Work::Inlines(term));
+                                for def in defs {
+                                    stack.push(Work::Blocks(def));
+                                }
+                            }
+                        }
+                        Block::Div(b) => stack.push(Work::Blocks(&b.1)),
+                        Block::Figure(b) => {
+                            stack.push(Work::Blocks(&b.1.long));
+                            stack.push(Work::Blocks(&b.2));
+                        }
+                        Block::Table(table) => {
+                            stack.push(Work::Blocks(&table.caption.long));
+                            for row in &table.head.rows {
+                                for c in &row.cells {
+                                    stack.push(Work::Blocks(&c.content));
+                                }
+                            }
+                            for body in &table.bodies {
+                                for row in body.head.iter().chain(&body.body) {
+                                    for c in &row.cells {
+                                        stack.push(Work::Blocks(&c.content));
+                                    }
+                                }
+                            }
+                            for row in &table.foot.rows {
+                                for c in &row.cells {
+                                    stack.push(Work::Blocks(&c.content));
+                                }
+                            }
+                        }
+                        Block::CodeBlock(..) | Block::RawBlock(..) | Block::HorizontalRule => {}
+                    }
+                }
+            }
+        }
+    }
+    true
 }
 
 impl W<'_> {
@@ -349,11 +455,11 @@ impl W<'_> {
             .iter()
             .chain(g.body.iter())
             .flatten()
-            .all(|cell| is_simple_cell(cell));
+            .all(|cell| is_simple_cell(cell, self.breaks_as_spaces));
         let no_widths = g.widths.iter().all(|w| *w == 0.0);
         // Markua has no table extensions and always writes pipe tables.
         let pipe = self.has(Extension::PipeTables) || self.variant == crate::Variant::Markua;
-        let plain_ok = rows_ok && !g.has_spans && columns > 0;
+        let plain_ok = rows_ok && !g.has_spans;
         // Only grid and pipe tables can show a table foot.
         let no_foot = g.foot_start.is_none();
         let (kind, indented) = if !plain_ok {
@@ -386,29 +492,16 @@ impl W<'_> {
         // Markdown first: its notes stay in the note list.
         let caption_doc = self.caption_doc(table)?;
         let Some(kind) = kind else {
-            let spans_ok = !plain_ok && columns > 0;
-            let lines = if spans_ok && self.has(Extension::GridTables) {
-                self.span_grid_lines(&g, &placed)?
-            } else if self.has(Extension::RawHtml) {
-                // A blank line would end the HTML block in Markdown.
-                let html = self.html_text(std::slice::from_ref(block))?;
-                return Ok(literal(crate::blocks::mark_blank_lines(&html)) + blankline());
-            } else if spans_ok && all_simple && pipe {
-                self.pipe_lines(&placed.positions(&g, &blank))?
-            } else {
-                let depth = self.max_depth.saturating_sub(self.depth);
-                let message = if crate::deeper_than(std::slice::from_ref(block), depth) {
-                    "...".into()
-                } else {
-                    weavon_native::show_block(block, depth)
-                };
-                self.messages.push(LogMessage::BlockNotRendered(message));
-                return Ok(literal("[TABLE]") + caption_doc);
-            };
-            if lines.is_empty() {
-                return Ok(caption_doc);
-            }
-            return Ok(literal(lines.join("\n")) + cr() + caption_doc);
+            return self.table_fallback(
+                block,
+                &g,
+                &placed,
+                &blank,
+                caption_doc,
+                columns,
+                plain_ok,
+                pipe,
+            );
         };
         let body = match kind {
             Kind::Simple => self.simple_doc(&g)?,
@@ -436,7 +529,24 @@ impl W<'_> {
             .head
             .as_ref()
             .is_some_and(|cells| !cells.iter().all(|c| c.content.is_empty()));
-        Ok(if indented {
+        Ok(Self::wrap_table_doc(
+            kind,
+            indented,
+            has_head,
+            body,
+            caption_doc,
+        ))
+    }
+
+    #[inline(never)]
+    fn wrap_table_doc(
+        kind: Kind,
+        indented: bool,
+        has_head: bool,
+        body: Doc,
+        caption_doc: Doc,
+    ) -> Doc {
+        if indented {
             let lead = if matches!(kind, Kind::Simple) && has_head {
                 cr()
             } else {
@@ -444,8 +554,62 @@ impl W<'_> {
             };
             lead + nest(2, body + caption_doc) + blankline()
         } else {
-            body + caption_doc
-        })
+            body + caption_doc + blankline()
+        }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn table_fallback(
+        &mut self,
+        block: &Block,
+        g: &Grid<'_>,
+        placed: &Layout<'_>,
+        blank: &Cell,
+        caption_doc: Doc,
+        columns: usize,
+        plain_ok: bool,
+        pipe: bool,
+    ) -> Result<Doc> {
+        let spans_ok = !plain_ok && columns > 0;
+        let lines = if spans_ok && self.has(Extension::GridTables) {
+            self.span_grid_lines(g, placed)?
+        } else if self.has(Extension::RawHtml) {
+            // A blank line would end the HTML block in Markdown.
+            let html = self.html_text(std::slice::from_ref(block))?;
+            return Ok(literal(crate::blocks::mark_blank_lines(&html)) + blankline());
+        } else if spans_ok && pipe {
+            let flat = placed.positions(g, blank);
+            let flat_simple = flat
+                .head
+                .iter()
+                .chain(flat.body.iter())
+                .flatten()
+                .all(|cell| is_simple_cell(cell, self.breaks_as_spaces));
+            if flat_simple {
+                self.pipe_lines(&flat)?
+            } else {
+                return Ok(self.table_placeholder(block, caption_doc));
+            }
+        } else {
+            return Ok(self.table_placeholder(block, caption_doc));
+        };
+        if lines.is_empty() {
+            return Ok(caption_doc);
+        }
+        Ok(literal(lines.join("\n")) + cr() + caption_doc)
+    }
+
+    #[inline(never)]
+    fn table_placeholder(&mut self, block: &Block, caption_doc: Doc) -> Doc {
+        let depth = self.max_depth.saturating_sub(self.depth);
+        let message = if crate::deeper_than(std::slice::from_ref(block), depth) {
+            "...".into()
+        } else {
+            weavon_native::show_block(block, depth)
+        };
+        self.messages.push(LogMessage::BlockNotRendered(message));
+        literal("[TABLE]") + caption_doc
     }
 
     /// Builds the caption that follows a table, with the blank lines around
@@ -699,35 +863,39 @@ impl W<'_> {
             .iter()
             .map(|w| (*w).max(3))
             .collect();
-        // A table that is wider than the line gets no padding. Its separator
-        // can show the relative column widths.
-        let padded = natural.iter().sum::<usize>() <= crate::run_length(self.opts.columns);
-        let widths: Vec<usize> = if padded {
-            natural
-        } else if !matches!(
+        // Cells are padded when the sum of natural widths fits the line; the
+        // separator switches to relative column widths once natural widths plus
+        // two padding spaces per column exceed the line.
+        let line_cols = crate::run_length(self.opts.columns);
+        let natural_sum: usize = natural.iter().sum();
+        let padded = natural_sum <= line_cols;
+        let has_rel = !matches!(
             self.variant,
             crate::Variant::Commonmark | crate::Variant::Markua
-        ) && g.widths.iter().any(|w| *w > 0.0)
-        {
-            let room = self
-                .opts
-                .columns
-                .saturating_sub(i64::try_from(columns).unwrap_or(i64::MAX))
-                .saturating_sub(1);
-            g.widths
-                .iter()
-                .map(|w| {
-                    let chars = (room as f64 * w).floor();
-                    if chars.is_finite() && chars > 0.0 {
-                        (chars as usize).min(crate::MAX_RUN)
-                    } else {
-                        0
-                    }
-                })
-                .collect()
-        } else {
-            vec![2; columns]
-        };
+        ) && g.widths.iter().any(|w| *w > 0.0);
+        let sep_widths: Vec<usize> =
+            if has_rel && natural_sum.saturating_add(columns + 1) > line_cols {
+                let room = self
+                    .opts
+                    .columns
+                    .saturating_sub(i64::try_from(columns).unwrap_or(i64::MAX))
+                    .saturating_sub(1);
+                g.widths
+                    .iter()
+                    .map(|w| {
+                        let chars = (room as f64 * w).floor();
+                        if chars.is_finite() && chars > 0.0 {
+                            (chars as usize).min(crate::MAX_RUN)
+                        } else {
+                            0
+                        }
+                    })
+                    .collect()
+            } else if padded {
+                natural.clone()
+            } else {
+                vec![2; columns]
+            };
         let align_of = |index: usize| {
             g.aligns
                 .get(index)
@@ -735,26 +903,37 @@ impl W<'_> {
                 .unwrap_or(Alignment::AlignDefault)
         };
         let make_row = |cells: &[Doc]| -> Text {
+            if columns == 0 {
+                return Text::from("||");
+            }
             let mut row = literal("|");
             for index in 0..columns {
                 let cell = cells.get(index).cloned().unwrap_or_else(empty);
-                let inner = literal((literal(" ") + chomp(cell) + literal(" ")).render(None));
                 if padded {
-                    let width = widths.get(index).copied().unwrap_or(3) + 2;
+                    let trimmed = chomp(cell);
+                    let width = natural.get(index).copied().unwrap_or(3) + 2;
                     row += match align_of(index) {
-                        Alignment::AlignRight => rblock(width, inner),
-                        Alignment::AlignCenter => cblock(width, inner),
-                        Alignment::AlignLeft | Alignment::AlignDefault => lblock(width, inner),
+                        Alignment::AlignRight => rblock(width, trimmed + literal(" ")),
+                        Alignment::AlignCenter => {
+                            cblock(width, literal(" ") + trimmed + literal(" "))
+                        }
+                        Alignment::AlignLeft | Alignment::AlignDefault => {
+                            lblock(width, literal(" ") + trimmed + literal(" "))
+                        }
                     } + vfill("");
                 } else {
-                    row += inner;
+                    row += literal(" ") + nowrap(chomp(cell)) + literal(" ");
                 }
                 row += literal("|");
             }
             row.render(None).into()
         };
-        let mut sep = Text::from("|");
-        for (index, width) in widths.iter().enumerate() {
+        let mut sep = if columns == 0 {
+            Text::from("||")
+        } else {
+            Text::from("|")
+        };
+        for (index, width) in sep_widths.iter().enumerate() {
             let cell = match align_of(index) {
                 Alignment::AlignLeft => format!(":{}", "-".repeat(width + 1)),
                 Alignment::AlignRight => format!("{}:", "-".repeat(width + 1)),

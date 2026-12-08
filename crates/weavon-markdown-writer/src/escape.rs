@@ -187,7 +187,7 @@ impl W<'_> {
                 }
                 '@' if i == 0
                     && self.has(Extension::Citations)
-                    && next.is_some_and(|n| n.is_alphanumeric() || n == '_') =>
+                    && next.is_some_and(|n| n.is_alphanumeric() || n == '_' || n == '{') =>
                 {
                     out.push_str("\\@");
                 }
@@ -244,15 +244,7 @@ impl W<'_> {
         if self.variant == Variant::Markua {
             if !self.in_heading
                 && alone
-                && (ordered_marker(raw).is_some()
-                    || raw
-                        .strip_prefix("(@")
-                        .and_then(|r| r.strip_suffix(')'))
-                        .is_some_and(|label| {
-                            label
-                                .chars()
-                                .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
-                        }))
+                && (ordered_marker(raw).is_some() || is_example_marker(raw))
             {
                 return Text::default();
             }
@@ -267,21 +259,20 @@ impl W<'_> {
         if raw == "-" || raw == "+" {
             return format!("\\{raw}").into();
         }
-        if raw == "%" && self.has(Extension::PandocTitleBlock) {
+        if raw == "%"
+            && self.has(Extension::PandocTitleBlock)
+            && self.has(Extension::AllSymbolsEscapable)
+        {
             return format!("\\{escaped}").into();
         }
-        if alone
-            && let Some(label) = raw.strip_prefix("(@").and_then(|r| r.strip_suffix(')'))
-            && label
-                .chars()
-                .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
-        {
-            return format!("\\(@{}\\)", self.escape_text(label)).into();
+        if alone && let Some(escaped_ex) = escape_example_marker(raw) {
+            return escaped_ex;
         }
-        if raw
-            .as_bytes()
-            .get(..9)
-            .is_some_and(|n| n.iter().all(u8::is_ascii_digit))
+        if alone
+            && raw
+                .as_bytes()
+                .get(..9)
+                .is_some_and(|n| n.iter().all(u8::is_ascii_digit))
             && raw
                 .as_bytes()
                 .get(9)
@@ -340,23 +331,48 @@ pub(crate) fn ordered_marker(text: &str) -> Option<Text> {
     })
 }
 
+/// Returns `true` when `label` is a valid Pandoc example list label:
+/// zero or more `alphanumeric` characters with optional single `-`/`_`
+/// before an alphanumeric character (no trailing `-`/`_` or doubled `-`/`_`).
+fn is_example_label(label: &str) -> bool {
+    let mut prev_sep = false;
+    for c in label.chars() {
+        if c.is_alphanumeric() {
+            prev_sep = false;
+        } else if (c == '_' || c == '-') && !prev_sep {
+            prev_sep = true;
+        } else {
+            return false;
+        }
+    }
+    !prev_sep
+}
+
+/// Escapes an example list marker (`@.`, `@)`, or `(@label)`) at line start.
+fn escape_example_marker(raw: &str) -> Option<Text> {
+    if raw == "@." {
+        return Some(Text::from("@\\."));
+    }
+    if raw == "@)" {
+        return Some(Text::from("@\\)"));
+    }
+    let label = raw.strip_prefix("(@")?.strip_suffix(')')?;
+    is_example_label(label).then(|| format!("\\(@{label}\\)").into())
+}
+
 /// Returns `true` when `text` is an example list marker `(@label)`, `@.`, or `@)`.
 fn is_example_marker(text: &str) -> bool {
     matches!(text, "@." | "@)")
         || text
             .strip_prefix("(@")
             .and_then(|r| r.strip_suffix(')'))
-            .is_some_and(|label| {
-                label
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
-            })
+            .is_some_and(is_example_label)
 }
 
 /// Returns `true` when this escaped text starts a list item or a block
 /// quote that can interrupt a paragraph.
 pub(crate) fn is_interrupting_marker(text: &str, in_list: bool) -> bool {
-    if matches!(text, "-" | "+" | "*" | ">" | "1." | "1)") {
+    if text.starts_with('>') || matches!(text, "-" | "+" | "*" | "1." | "1)") {
         return true;
     }
     if !in_list {

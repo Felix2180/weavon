@@ -186,31 +186,6 @@ fn is_separator(inline: Option<&Inline>) -> bool {
     )
 }
 
-/// Returns `true` when `inlines` contains a `Note` at any inline depth.
-fn contains_note(inlines: &[Inline]) -> bool {
-    let mut stack: Vec<&[Inline]> = vec![inlines];
-    while let Some(list) = stack.pop() {
-        for inline in list {
-            match inline {
-                Inline::Note(_) => return true,
-                Inline::Emph(c)
-                | Inline::Underline(c)
-                | Inline::Strong(c)
-                | Inline::Strikeout(c)
-                | Inline::Superscript(c)
-                | Inline::Subscript(c)
-                | Inline::SmallCaps(c)
-                | Inline::Quoted(_, c) => stack.push(c),
-                Inline::Link(b) | Inline::Image(b) => stack.push(&b.1),
-                Inline::Span(b) => stack.push(&b.1),
-                Inline::Cite(b) => stack.push(&b.1),
-                _ => {}
-            }
-        }
-    }
-    false
-}
-
 impl W<'_> {
     /// Renders a list of inlines that starts at the start of a line.
     pub(crate) fn inlines(&mut self, inlines: &[Inline]) -> Result<Doc> {
@@ -220,23 +195,33 @@ impl W<'_> {
     /// Renders a list of inlines. `line_start` is `true` when the first
     /// element is at the start of a line.
     pub(crate) fn inline_list(&mut self, inlines: &[Inline], line_start: bool) -> Result<Doc> {
-        self.enter()?;
-        self.inline_depth += 1;
-        let result = self.inline_list_inner(inlines, line_start);
-        self.inline_depth -= 1;
-        self.leave();
-        let out = result?;
-        if self.inline_depth == 0 && !self.in_heading {
-            let in_list = self.list_level > 0;
-            Ok(weavon_layout::freeze_space_before(out, |word| {
-                is_interrupting_marker(word, in_list)
-            }))
-        } else {
-            Ok(out)
-        }
+        self.inline_list_with_breaks(inlines, line_start, line_start)
     }
 
-    fn inline_list_inner(&mut self, inlines: &[Inline], line_start: bool) -> Result<Doc> {
+    /// Renders a list of inlines where `line_start` applies to the first
+    /// element and `breaks_start_line` applies after any `LineBreak`.
+    pub(crate) fn inline_list_with_breaks(
+        &mut self,
+        inlines: &[Inline],
+        line_start: bool,
+        breaks_start_line: bool,
+    ) -> Result<Doc> {
+        self.enter()?;
+        let result = self.inline_list_inner(inlines, line_start, breaks_start_line);
+        self.leave();
+        let out = result?;
+        let in_list = self.list_level > 0;
+        Ok(weavon_layout::freeze_space_before(out, |word| {
+            is_interrupting_marker(word, in_list)
+        }))
+    }
+
+    fn inline_list_inner(
+        &mut self,
+        inlines: &[Inline],
+        line_start: bool,
+        breaks_start_line: bool,
+    ) -> Result<Doc> {
         let mut out = empty();
         let mut at_start = line_start;
         // The index of the next inline to render; a CriticMarkup form can
@@ -271,22 +256,7 @@ impl W<'_> {
                 continue;
             }
             let doc = match inline {
-                Inline::Str(text) => {
-                    let upper;
-                    let text = if self.upper {
-                        upper = text.to_uppercase();
-                        &upper
-                    } else {
-                        text
-                    };
-                    let escaped = self.escape_text(text);
-                    let escaped = if at_start {
-                        self.escape_line_start(text, escaped, is_separator(next))
-                    } else {
-                        escaped
-                    };
-                    literal(escaped)
-                }
+                Inline::Str(text) => self.render_str(text, at_start, next),
                 Inline::SoftBreak
                     if self.opts.wrap_text == WrapOption::WrapPreserve
                         && (!self.in_heading || self.heading_has_breaks)
@@ -307,22 +277,54 @@ impl W<'_> {
                     if s.is_empty() || s.starts_with(|c: char| c.is_ascii_digit()));
             let doc = if !digit_after || self.variant == Variant::Markua {
                 doc
-            } else if self.has(Extension::RawAttribute) {
-                doc + literal("`<!-- -->`{=html}")
-            } else if self.has(Extension::RawHtml) {
-                doc + literal(self.separator_comment())
             } else {
-                self.messages
-                    .push(LogMessage::InlineNotRendered(weavon_native::show_inline(
-                        &Inline::raw_inline(Format::new("html"), "<!-- -->".into()),
-                        self.max_depth,
-                    )));
-                doc
+                self.append_math_separator(doc)
             };
-            at_start = matches!(inline, Inline::LineBreak) && line_start && !self.in_heading;
+            at_start = matches!(inline, Inline::LineBreak) && breaks_start_line && !self.in_heading;
             out += doc;
         }
         Ok(out)
+    }
+
+    #[inline(never)]
+    fn render_str(&self, text: &str, at_start: bool, next: Option<&Inline>) -> Doc {
+        let upper;
+        let text = if self.upper {
+            upper = text.to_uppercase();
+            &upper
+        } else {
+            text
+        };
+        let escaped = self.escape_text(text);
+        let mut escaped = if at_start {
+            self.escape_line_start(text, escaped, is_separator(next))
+        } else {
+            escaped
+        };
+        if text.ends_with('!')
+            && matches!(next, Some(Inline::Link(..) | Inline::Span(..)))
+            && escaped.ends_with('!')
+        {
+            let prefix = &escaped[..escaped.len() - 1];
+            escaped = format!("{prefix}\\!").into();
+        }
+        literal(escaped)
+    }
+
+    #[inline(never)]
+    fn append_math_separator(&mut self, doc: Doc) -> Doc {
+        if self.has(Extension::RawAttribute) {
+            doc + literal("`<!-- -->`{=html}")
+        } else if self.has(Extension::RawHtml) {
+            doc + literal(self.separator_comment())
+        } else {
+            self.messages
+                .push(LogMessage::InlineNotRendered(weavon_native::show_inline(
+                    &Inline::raw_inline(Format::new("html"), "<!-- -->".into()),
+                    self.max_depth,
+                )));
+            doc
+        }
     }
 
     pub(crate) fn line_break(&self) -> Doc {
@@ -406,16 +408,7 @@ impl W<'_> {
             Inline::Underline(content) => self.styled_span(SpanStyle::Underline, content)?,
             Inline::Quoted(kind, content) => {
                 let inner = self.inline_list(content, false)?;
-                let ascii = self.has(Extension::Smart) || self.variant == Variant::Markua;
-                let (open, close) = match (kind, ascii, self.opts.prefer_ascii) {
-                    (QuoteType::SingleQuote, true, _) => ("'", "'"),
-                    (QuoteType::DoubleQuote, true, _) => ("\"", "\""),
-                    (QuoteType::SingleQuote, false, true) => ("&lsquo;", "&rsquo;"),
-                    (QuoteType::DoubleQuote, false, true) => ("&ldquo;", "&rdquo;"),
-                    (QuoteType::SingleQuote, false, false) => ("\u{2018}", "\u{2019}"),
-                    (QuoteType::DoubleQuote, false, false) => ("\u{201C}", "\u{201D}"),
-                };
-                literal(open) + inner + literal(close)
+                self.wrap_quoted(*kind, inner)
             }
             Inline::Cite(b) => {
                 let (citations, fallback) = &**b;
@@ -428,15 +421,7 @@ impl W<'_> {
             Inline::Math(kind, text) => self.math(*kind, text)?,
             Inline::RawInline(b) => {
                 let (format, text) = &**b;
-                let name = format.as_str().to_lowercase();
-                self.raw_inline(&name, text).unwrap_or_else(|| {
-                    self.messages
-                        .push(LogMessage::InlineNotRendered(weavon_native::show_inline(
-                            inline,
-                            self.max_depth,
-                        )));
-                    empty()
-                })
+                self.inline_raw(inline, format, text)
             }
             Inline::Link(b) => {
                 let (attr, content, target) = &**b;
@@ -447,45 +432,77 @@ impl W<'_> {
                 let (attr, content, target) = &**b;
                 self.image(attr, content, target)?
             }
-            Inline::Note(blocks) => {
-                let key = crate::note_key(inline);
-                let body = if self.note_keys.contains(&key) {
-                    crate::NoteBody::Inner(key)
-                } else {
-                    // The copy of a deeper tree could overflow the stack.
-                    let room = self.max_depth.saturating_sub(self.depth);
-                    if crate::deeper_than(blocks, room) {
-                        return Err(crate::depth_error());
-                    }
-                    #[cfg(test)]
-                    {
-                        self.note_copies += 1;
-                    }
-                    crate::NoteBody::Owned(blocks.clone())
-                };
-                self.note_count += 1;
-                let number = self.note_count;
-                self.notes.push(crate::PendingNote {
-                    body,
-                    state: crate::NoteState {
-                        number,
-                        depth: self.depth,
-                        upper: self.upper,
-                        breaks_as_spaces: (self.in_heading && !self.heading_has_breaks)
-                            || self.breaks_as_spaces,
-                    },
-                });
-                if self.has(Extension::Footnotes) || self.variant == Variant::Markua {
-                    literal(format!("[^{}{number}]", self.opts.identifier_prefix))
-                } else {
-                    literal(format!("[{}{number}]", self.opts.identifier_prefix))
-                }
-            }
+            Inline::Note(blocks) => self.inline_note(inline, blocks)?,
             Inline::Span(b) => {
                 let (attr, content) = &**b;
                 self.span(attr, content)?
             }
         })
+    }
+
+    #[inline(never)]
+    fn wrap_quoted(&self, kind: QuoteType, inner: Doc) -> Doc {
+        let ascii = self.has(Extension::Smart) || self.variant == Variant::Markua;
+        let (open, close) = match (kind, ascii, self.opts.prefer_ascii) {
+            (QuoteType::SingleQuote, true, _) => ("'", "'"),
+            (QuoteType::DoubleQuote, true, _) => ("\"", "\""),
+            (QuoteType::SingleQuote, false, true) => ("&lsquo;", "&rsquo;"),
+            (QuoteType::DoubleQuote, false, true) => ("&ldquo;", "&rdquo;"),
+            (QuoteType::SingleQuote, false, false) => ("\u{2018}", "\u{2019}"),
+            (QuoteType::DoubleQuote, false, false) => ("\u{201C}", "\u{201D}"),
+        };
+        literal(open) + inner + literal(close)
+    }
+
+    #[inline(never)]
+    fn inline_raw(&mut self, inline: &Inline, format: &Format, text: &str) -> Doc {
+        let name = format.as_str().to_lowercase();
+        self.raw_inline(&name, text).unwrap_or_else(|| {
+            self.messages
+                .push(LogMessage::InlineNotRendered(weavon_native::show_inline(
+                    inline,
+                    self.max_depth,
+                )));
+            empty()
+        })
+    }
+
+    #[inline(never)]
+    fn inline_note(&mut self, inline: &Inline, blocks: &[weavon_ast::Block]) -> Result<Doc> {
+        let key = crate::note_key(inline);
+        let body = if self.note_keys.contains(&key) {
+            crate::NoteBody::Inner(key)
+        } else {
+            // The copy of a deeper tree could overflow the stack.
+            let room = self.max_depth.saturating_sub(self.depth);
+            if crate::deeper_than(blocks, room) {
+                return Err(crate::depth_error());
+            }
+            #[cfg(test)]
+            {
+                self.note_copies += 1;
+            }
+            crate::NoteBody::Owned(blocks.to_vec())
+        };
+        self.note_count += 1;
+        let number = self.note_count;
+        self.notes.push(crate::PendingNote {
+            body,
+            state: crate::NoteState {
+                number,
+                depth: self.depth,
+                upper: self.upper,
+                breaks_as_spaces: (self.in_heading && !self.heading_has_breaks)
+                    || self.breaks_as_spaces,
+            },
+        });
+        Ok(
+            if self.has(Extension::Footnotes) || self.variant == Variant::Markua {
+                literal(format!("[^{}{number}]", self.opts.identifier_prefix))
+            } else {
+                literal(format!("[{}{number}]", self.opts.identifier_prefix))
+            },
+        )
     }
 
     /// Renders content between delimiters. Outer breakable spaces and line
@@ -564,10 +581,7 @@ impl W<'_> {
         {
             return self.inline_list(&converted, false);
         }
-        let outer_depth = std::mem::take(&mut self.inline_depth);
-        let rendered = self.inline_list(content, false);
-        self.inline_depth = outer_depth;
-        let text = rendered?.render(None);
+        let text = self.inline_list(content, false)?.render(None);
         // Pandoc maps the text of other inlines with the superscript
         // characters, also in a subscript.
         let mapped = {
@@ -639,7 +653,7 @@ impl W<'_> {
             if index > 0 {
                 out += self.line_break();
             }
-            out += self.inline_list(part, index > 0)?;
+            out += self.inline_list(part, true)?;
         }
         Ok(out)
     }
@@ -721,9 +735,11 @@ impl W<'_> {
                 vec![Inline::Str(format!("{delimiter}{tex}{delimiter}").into())]
             }
         };
-        let outer = std::mem::replace(&mut self.in_math, true);
+        let outer_math = std::mem::replace(&mut self.in_math, !display);
+        let outer_upper = std::mem::replace(&mut self.upper, false);
         let body = self.inline_list(&inlines, false);
-        self.in_math = outer;
+        self.in_math = outer_math;
+        self.upper = outer_upper;
         let body = body?;
         Ok(if display { cr() + body + cr() } else { body })
     }
@@ -816,7 +832,7 @@ impl W<'_> {
         let rest = join(rest.collect());
         let group = match (in_text_suffix.is_empty(), rest.is_empty()) {
             (true, true) => return Ok(key),
-            (false, false) => in_text_suffix + literal("; ") + rest,
+            (false, false) => in_text_suffix + literal(";") + space() + rest,
             (false, true) => in_text_suffix,
             (true, false) => rest,
         };
@@ -832,32 +848,73 @@ impl W<'_> {
         target: &Target,
         collapsed: bool,
     ) -> Result<Doc> {
-        if !self.plain() {
-            let after_pipe = self.has(Extension::WikilinksTitleAfterPipe);
-            if (after_pipe || self.has(Extension::WikilinksTitleBeforePipe))
-                && attr.classes.iter().any(|c| c == "wikilink")
-            {
-                let text = stringify(content);
-                let url = &target.url;
-                if self.opts.reference_links {
-                    // The definition takes the Markdown form of the text.
-                    let label = self.inline_list(content, false)?.render(None);
-                    let ref_attr = if self.link_attributes() {
-                        self.prefixed(attr).into_owned()
-                    } else {
-                        Attr::default()
-                    };
-                    self.add_reference(&label, false, target, attr, ref_attr);
-                }
-                return Ok(literal(if text == *url {
-                    format!("[[{url}]]")
-                } else if after_pipe {
-                    format!("[[{url}|{text}]]")
-                } else {
-                    format!("[[{text}|{url}]]")
-                }));
-            }
+        if !self.plain()
+            && (self.has(Extension::WikilinksTitleAfterPipe)
+                || self.has(Extension::WikilinksTitleBeforePipe))
+            && attr.classes.iter().any(|c| c == "wikilink")
+        {
+            return self.wikilink(attr, content, target);
         }
+        if let Some(doc) = self.try_autolink(attr, content, target)? {
+            return Ok(doc);
+        }
+        let images = self.images;
+        let links = self.links;
+        let outer_no_shortcut = self.no_shortcut;
+        if collapsed {
+            self.no_shortcut = true;
+        }
+        let inner = self.inline_list(content, false);
+        self.no_shortcut = outer_no_shortcut;
+        let inner = inner?;
+        let has_nested = self.images != images || self.links != links;
+        if !self.plain()
+            && self.variant != Variant::Markua
+            && !attr.is_empty()
+            && !self.link_attributes()
+            && self.has(Extension::RawHtml)
+            && !self.opts.reference_links
+        {
+            return self.html_link(attr, content, target);
+        }
+        Ok(self.link_with_inner(attr, inner, has_nested, target, collapsed))
+    }
+
+    #[inline(never)]
+    fn wikilink(&mut self, attr: &Attr, content: &[Inline], target: &Target) -> Result<Doc> {
+        let after_pipe = self.has(Extension::WikilinksTitleAfterPipe);
+        let text = if self.upper {
+            Text::from(stringify(content).to_uppercase())
+        } else {
+            stringify(content)
+        };
+        let url = &target.url;
+        if self.opts.reference_links {
+            // The definition takes the Markdown form of the text.
+            let label = self.inline_list(content, false)?.render(None);
+            let ref_attr = if self.link_attributes() {
+                self.prefixed(attr).into_owned()
+            } else {
+                Attr::default()
+            };
+            self.add_reference(&label, false, target, attr, ref_attr);
+        }
+        Ok(literal(if text == *url {
+            format!("[[{url}]]")
+        } else if after_pipe {
+            format!("[[{url}|{text}]]")
+        } else {
+            format!("[[{text}|{url}]]")
+        }))
+    }
+
+    #[inline(never)]
+    fn try_autolink(
+        &mut self,
+        attr: &Attr,
+        content: &[Inline],
+        target: &Target,
+    ) -> Result<Option<Doc>> {
         // MDX has no autolinks: `<` starts a component.
         if let [Inline::Str(text)] = content
             && !self.has(Extension::XMdxSafe)
@@ -875,7 +932,7 @@ impl W<'_> {
                 text
             };
             if label == shown || label == crate::uri::escape_uri(shown) {
-                return Ok(match self.variant {
+                return Ok(Some(match self.variant {
                     Variant::Plain => literal(label),
                     // Markua has no autolink form. The link has no reference.
                     Variant::Markua => {
@@ -883,22 +940,10 @@ impl W<'_> {
                         self.markua_link(attr, inner, target)
                     }
                     Variant::Markdown | Variant::Commonmark => literal(format!("<{label}>")),
-                });
+                }));
             }
         }
-        let images = self.images;
-        let inner = self.inline_list(content, false)?;
-        let has_image = self.images != images;
-        if !self.plain()
-            && self.variant != Variant::Markua
-            && !attr.is_empty()
-            && !self.link_attributes()
-            && self.has(Extension::RawHtml)
-            && !self.opts.reference_links
-        {
-            return self.html_link(attr, content, target);
-        }
-        Ok(self.link_with_inner(attr, inner, has_image, target, collapsed))
+        Ok(None)
     }
 
     #[inline(never)]
@@ -953,13 +998,12 @@ impl W<'_> {
     ) -> Doc {
         if self.plain() {
             if self.opts.reference_links {
-                self.add_reference(
-                    &inner.render(None),
-                    has_image,
-                    target,
-                    attr,
-                    Attr::default(),
-                );
+                let ref_attr = if !attr.is_empty() && self.link_attributes() {
+                    self.prefixed(attr).into_owned()
+                } else {
+                    Attr::default()
+                };
+                self.add_reference(&inner.render(None), has_image, target, attr, ref_attr);
             }
             return inner;
         }
@@ -980,6 +1024,7 @@ impl W<'_> {
         let original = attr;
         let shown = self.prefixed(attr);
         let attr = &*shown;
+        self.links += 1;
         let has_attrs = !attr.is_empty() && self.link_attributes();
         if self.opts.reference_links {
             let label_text = inner.render(None);
@@ -1064,6 +1109,12 @@ impl W<'_> {
             None if text_label => {
                 self.ref_labels.push(normalized.clone());
                 self.ref_label_index.push(norm_hash);
+                if !text.starts_with('0')
+                    && text.bytes().all(|b| b.is_ascii_digit())
+                    && let Ok(num) = text.parse::<u64>()
+                {
+                    self.used_ref_numbers.insert(num);
+                }
                 self.ref_targets.push((normalized, key.clone(), 0));
                 self.ref_target_index.push(target_hash);
                 Text::new(text)
@@ -1094,18 +1145,9 @@ impl W<'_> {
         label
     }
 
-    /// The next number that no text label has, for a numbered label.
+    /// The next number that no exact-integer text label has, for a numbered label.
     fn next_free_number(&mut self) -> u64 {
-        loop {
-            let s = self.next_ref_number.to_string();
-            let hash = self.hash_value(s.as_str());
-            if self
-                .ref_label_index
-                .find(hash, |i| self.ref_labels[i].as_str() == s.as_str())
-                .is_none()
-            {
-                break;
-            }
+        while self.used_ref_numbers.contains(&self.next_ref_number) {
             self.next_ref_number += 1;
         }
         let number = self.next_ref_number;
@@ -1114,11 +1156,28 @@ impl W<'_> {
     }
 
     /// Renders an image in Markdown syntax with rendered alternative text.
-    pub(crate) fn image_doc(&mut self, attr: &Attr, inner: Doc, target: &Target) -> Doc {
+    pub(crate) fn image_doc(
+        &mut self,
+        attr: &Attr,
+        inner: Doc,
+        has_nested: bool,
+        target: &Target,
+    ) -> Doc {
         let original = attr;
         let shown = self.prefixed(attr);
         let attr = &*shown;
         let has_attrs = !attr.is_empty() && self.link_attributes();
+        if self.plain() {
+            if self.opts.reference_links {
+                let ref_attr = if has_attrs {
+                    attr.clone()
+                } else {
+                    Attr::default()
+                };
+                self.add_reference(&inner.render(None), has_nested, target, original, ref_attr);
+            }
+            return literal("[") + inner + literal("]");
+        }
         if self.opts.reference_links {
             let label_text = inner.render(None);
             let ref_attr = if has_attrs {
@@ -1126,7 +1185,7 @@ impl W<'_> {
             } else {
                 Attr::default()
             };
-            let label = self.add_reference(&label_text, false, target, original, ref_attr);
+            let label = self.add_reference(&label_text, has_nested, target, original, ref_attr);
             return if reference_key(&label) != reference_key(&label_text) {
                 literal("![") + inner + literal(format!("][{label}]"))
             } else if self.shortcut_references() {
@@ -1140,7 +1199,6 @@ impl W<'_> {
     }
 
     fn image(&mut self, attr: &Attr, content: &[Inline], target: &Target) -> Result<Doc> {
-        self.images += 1;
         let same_as_url = match content {
             [Inline::Str(text)] => {
                 if self.upper {
@@ -1152,64 +1210,146 @@ impl W<'_> {
             _ => false,
         };
         if self.variant == Variant::Markua {
-            let outer_depth = std::mem::take(&mut self.inline_depth);
-            let alt_doc = self.image_label(|w| w.inline_list(content, false));
-            self.inline_depth = outer_depth;
-            let alt = alt_doc?.render(Some(crate::run_length(self.opts.columns)));
-            if self.opts.reference_links {
-                let ref_label = if same_as_url { "" } else { alt.as_str() };
-                self.add_reference(ref_label, false, target, attr, Attr::default());
-            }
-            let attributes = self
-                .markua_attrs(attr, &alt, &target.title)
-                .map_or_else(empty, |attrs| literal(attrs) + cr());
-            return Ok(cr() + attributes + literal(format!("![]({})", target.url)) + cr());
+            return self.markua_image(attr, content, target, same_as_url);
         }
         if !attr.is_empty() && !self.link_attributes() && self.has(Extension::RawHtml) {
-            // The HTML writer uses only the text of the description.
-            let alt = alt_inlines(stringify(content), content);
-            let image = Inline::image(attr.clone(), alt, target.clone());
-            return self.html_blocks(&[weavon_ast::Block::Plain(vec![image])]);
+            return self.html_image(attr, content, target);
         }
-        if self.plain() {
-            let inner = if same_as_url {
-                empty()
-            } else {
-                self.image_label(|w| w.inline_list(content, false))?
-            };
-            if self.opts.reference_links {
-                self.add_reference(&inner.render(None), false, target, attr, Attr::default());
-            }
-            return Ok(literal("[") + inner + literal("]"));
-        }
+        self.images += 1;
+        let images = self.images;
+        let links = self.links;
         let inner = if same_as_url {
             empty()
         } else {
             self.image_label(|w| w.inline_list(content, false))?
         };
-        let after_pipe = self.has(Extension::WikilinksTitleAfterPipe);
-        if (after_pipe || self.has(Extension::WikilinksTitleBeforePipe))
-            && attr.classes.iter().any(|c| c == "wikilink")
-        {
-            let url = &target.url;
-            let text = stringify(content);
-            if self.opts.reference_links {
-                let ref_attr = if self.link_attributes() {
-                    self.prefixed(attr).into_owned()
-                } else {
-                    Attr::default()
-                };
-                self.add_reference(&text, false, target, attr, ref_attr);
-            }
-            return Ok(literal(if text == *url {
-                format!("![[{url}]]")
-            } else if after_pipe {
-                format!("![[{url}|{text}]]")
-            } else {
-                format!("![[{text}|{url}]]")
-            }));
+        let has_nested = self.images != images || self.links != links;
+        if self.is_wikilink_image(attr) {
+            return Ok(self.render_wikilink_image(attr, content, &inner, target, same_as_url));
         }
-        Ok(self.image_doc(attr, inner, target))
+        Ok(self.image_doc(attr, inner, has_nested, target))
+    }
+
+    #[inline(never)]
+    fn html_image(&mut self, attr: &Attr, content: &[Inline], target: &Target) -> Result<Doc> {
+        // The HTML writer uses only the text of the description.
+        let alt_text = if self.upper {
+            Text::from(stringify(content).to_uppercase())
+        } else {
+            stringify(content)
+        };
+        let alt = alt_inlines(alt_text, content);
+        let image = Inline::image(attr.clone(), alt, target.clone());
+        self.html_blocks(&[weavon_ast::Block::Plain(vec![image])])
+    }
+
+    #[inline(never)]
+    fn render_wikilink_image(
+        &mut self,
+        attr: &Attr,
+        content: &[Inline],
+        inner: &Doc,
+        target: &Target,
+        same_as_url: bool,
+    ) -> Doc {
+        let text = if same_as_url {
+            Text::default()
+        } else if self.upper {
+            Text::from(stringify(content).to_uppercase())
+        } else {
+            stringify(content)
+        };
+        self.wikilink_image(attr, inner, &text, target)
+    }
+
+    #[inline(never)]
+    fn markua_image(
+        &mut self,
+        attr: &Attr,
+        content: &[Inline],
+        target: &Target,
+        same_as_url: bool,
+    ) -> Result<Doc> {
+        self.images += 1;
+        let before = self.note_count;
+        let before_messages = self.messages.len();
+        self.image_label_depth += 1;
+        let alt_doc = match self.inline_list(content, false) {
+            Ok(first) => {
+                if self.opts.reference_links {
+                    let ref_label = if same_as_url {
+                        String::new()
+                    } else {
+                        first.render(None)
+                    };
+                    self.add_reference(&ref_label, false, target, attr, Attr::default());
+                }
+                let added_math_warn = self.messages[before_messages..]
+                    .iter()
+                    .any(|m| matches!(m, LogMessage::CouldNotConvertTexMath(..)));
+                if (self.note_count != before || added_math_warn)
+                    && self.image_label_depth <= 3
+                    && self.image_label_repeats < 64
+                {
+                    self.image_label_repeats += 1;
+                    let messages = self.messages.len();
+                    let repeated = self.inline_list(content, false);
+                    let repeated_messages = self.messages.split_off(messages);
+                    self.messages
+                        .extend(repeated_messages.into_iter().filter(|message| {
+                            !matches!(
+                                message,
+                                LogMessage::BlockNotRendered(_) | LogMessage::InlineNotRendered(_)
+                            )
+                        }));
+                    repeated
+                } else {
+                    Ok(first)
+                }
+            }
+            Err(error) => Err(error),
+        };
+        self.image_label_depth -= 1;
+        let alt_doc = alt_doc?;
+        let alt = alt_doc.render(Some(crate::run_length(self.opts.columns)));
+        let attributes = self
+            .markua_attrs(attr, &alt, &target.title)
+            .map_or_else(empty, |attrs| literal(attrs) + cr());
+        Ok(cr() + attributes + literal(format!("![]({})", target.url)) + cr())
+    }
+
+    pub(crate) fn is_wikilink_image(&self, attr: &Attr) -> bool {
+        !self.plain()
+            && (self.has(Extension::WikilinksTitleAfterPipe)
+                || self.has(Extension::WikilinksTitleBeforePipe))
+            && attr.classes.iter().any(|c| c == "wikilink")
+    }
+
+    /// Renders a wikilink image (`![[url|text]]` or `![[text|url]]`).
+    pub(crate) fn wikilink_image(
+        &mut self,
+        attr: &Attr,
+        inner: &Doc,
+        text: &str,
+        target: &Target,
+    ) -> Doc {
+        let after_pipe = self.has(Extension::WikilinksTitleAfterPipe);
+        let url = &target.url;
+        if self.opts.reference_links {
+            let ref_attr = if self.link_attributes() {
+                self.prefixed(attr).into_owned()
+            } else {
+                Attr::default()
+            };
+            self.add_reference(&inner.render(None), false, target, attr, ref_attr);
+        }
+        literal(if text == *url {
+            format!("![[{url}]]")
+        } else if after_pipe {
+            format!("![[{url}|{text}]]")
+        } else {
+            format!("![[{text}|{url}]]")
+        })
     }
 
     pub(crate) fn image_label(
@@ -1220,17 +1360,21 @@ impl W<'_> {
         const MAX_REPEAT_DEPTH: usize = 3;
         const MAX_LABEL_REPEATS: usize = 64;
         let before = self.note_count;
+        let before_messages = self.messages.len();
         self.image_label_depth += 1;
         let result = (|| {
             let label = render(self)?;
-            if self.note_count != before
+            let added_math_warn = self.messages[before_messages..]
+                .iter()
+                .any(|m| matches!(m, LogMessage::CouldNotConvertTexMath(..)));
+            if (self.note_count != before || added_math_warn)
                 && self.image_label_depth <= MAX_REPEAT_DEPTH
                 && self.image_label_repeats < MAX_LABEL_REPEATS
             {
                 self.image_label_repeats += 1;
                 // Keep the markers from the first render (except Markua, which
                 // uses the second render's markers). The second render reserves
-                // note numbers for the repeated definitions.
+                // note numbers for the repeated definitions and repeats math warnings.
                 let messages = self.messages.len();
                 let repeated = render(self);
                 let repeated_messages = self.messages.split_off(messages);
@@ -1271,17 +1415,8 @@ impl W<'_> {
                 self.span(&attr, content)
             }
             SpanForm::Delimited(open, close) => {
-                if matches!(style, SpanStyle::Underline)
-                    && open == "*"
-                    && contains_note(content)
-                    && self.image_label_depth < 3
-                    && self.image_label_repeats < 64
-                {
-                    self.image_label_depth += 1;
-                    self.image_label_repeats += 1;
-                    let first = self.inline_list(content, false);
-                    self.image_label_depth -= 1;
-                    let _ = first?;
+                if matches!(style, SpanStyle::Underline) && open == "*" {
+                    return self.underline_emph_fallback(content);
                 }
                 self.delimited(content, open, close)
             }
@@ -1292,6 +1427,39 @@ impl W<'_> {
                 inner
             }
         }
+    }
+
+    #[inline(never)]
+    fn underline_emph_fallback(&mut self, content: &[Inline]) -> Result<Doc> {
+        if let [Inline::Emph(inner)] = content {
+            return self.inline_list(inner, false);
+        }
+        let before_notes = self.note_count;
+        let before_messages = self.messages.len();
+        let first = self.delimited(content, "*", "*")?;
+        let added_math_warn = self.messages[before_messages..]
+            .iter()
+            .any(|m| matches!(m, LogMessage::CouldNotConvertTexMath(..)));
+        if (self.note_count != before_notes || added_math_warn)
+            && self.image_label_depth < 3
+            && self.image_label_repeats < 64
+        {
+            self.image_label_depth += 1;
+            self.image_label_repeats += 1;
+            let messages = self.messages.len();
+            let second = self.delimited(content, "*", "*");
+            let repeated_messages = self.messages.split_off(messages);
+            self.messages
+                .extend(repeated_messages.into_iter().filter(|message| {
+                    !matches!(
+                        message,
+                        LogMessage::BlockNotRendered(_) | LogMessage::InlineNotRendered(_)
+                    )
+                }));
+            self.image_label_depth -= 1;
+            return second;
+        }
+        Ok(first)
     }
 
     /// Returns the old and the new text of a substitution: a deletion span
@@ -1389,11 +1557,28 @@ impl W<'_> {
         crate::html::html_open_tag("span", &self.html_attr_parts(attr))
     }
 
-    pub(crate) fn span(&mut self, attr: &Attr, content: &[Inline]) -> Result<Doc> {
+    #[inline(never)]
+    fn wrap_span(&self, attr: &Attr, inner: Doc) -> Doc {
         let before = match attr.classes.first().map(Text::as_str) {
             Some("csl-block" | "csl-left-margin" | "csl-indent") if attr.classes.len() == 1 => cr(),
             _ => empty(),
         };
+        if self.plain() {
+            return before + inner;
+        }
+        if self.variant == Variant::Markua {
+            return before + self.wrap_markua_span(attr, inner);
+        }
+        if self.has(Extension::BracketedSpans) {
+            return before + literal("[") + inner + literal("]") + attr_doc(&self.prefixed(attr));
+        }
+        if self.has(Extension::NativeSpans) || self.has(Extension::RawHtml) {
+            return before + self.html_span_open(attr) + inner + literal("</span>");
+        }
+        before + inner
+    }
+
+    pub(crate) fn span(&mut self, attr: &Attr, content: &[Inline]) -> Result<Doc> {
         if !self.plain()
             && self.has(Extension::XCriticmarkup)
             && let Some(kind) = critic_kind(attr)
@@ -1403,7 +1588,10 @@ impl W<'_> {
             let inner = self.inline_list(content, false)?;
             return Ok(literal(open) + inner + literal(close));
         }
-        if attr.id.is_empty() && attr.classes.as_slice() == ["emoji"] && !content.is_empty() {
+        if attr.id.is_empty()
+            && attr.classes.as_slice() == ["emoji"]
+            && matches!(content, [Inline::Str(_)])
+        {
             if self.has(Extension::Emoji)
                 && let Some(name) = attr.get("data-emoji")
             {
@@ -1419,28 +1607,11 @@ impl W<'_> {
             let inner = self.inline_list(content, false)?;
             return Ok(literal("==") + inner + literal("=="));
         }
-        if self.plain() {
-            return Ok(before + self.inline_list(content, false)?);
-        }
-        if self.variant == Variant::Markua {
-            let inner = self.inline_list(content, false)?;
-            return Ok(before + self.wrap_markua_span(attr, inner));
-        }
         if attr.is_empty() {
             return self.inline_list(content, false);
         }
         let inner = self.inline_list(content, false)?;
-        if self.has(Extension::BracketedSpans) {
-            return Ok(before
-                + literal("[")
-                + inner
-                + literal("]")
-                + attr_doc(&self.prefixed(attr)));
-        }
-        if self.has(Extension::NativeSpans) || self.has(Extension::RawHtml) {
-            return Ok(before + self.html_span_open(attr) + inner + literal("</span>"));
-        }
-        Ok(before + inner)
+        Ok(self.wrap_span(attr, inner))
     }
 }
 
@@ -1531,7 +1702,7 @@ fn valid_label(text: &str) -> bool {
         .and_then(|rest| rest.strip_suffix(']'))
         .filter(|inner| !inner.is_empty())
         .unwrap_or(text);
-    !text.is_empty() && !inner.contains(['[', ']'])
+    !text.trim_matches(is_haskell_space).is_empty() && !inner.contains(['[', ']'])
 }
 
 /// The alternative text of an image for the HTML writer: one `Str` with the
