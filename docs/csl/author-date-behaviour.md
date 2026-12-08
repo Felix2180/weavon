@@ -4,7 +4,7 @@ The tables give observed output from `--citeproc` with no style argument.
 All references and citation text are synthetic. Source IDs identify rows in
 [the probe log](probe-log.tsv). Each log row gives the command, exact inputs,
 observed citation content, bibliography order, layout attributes and standard error
-where applicable. Run the commands with the environment from `env/env.sh`.
+where applicable. Run the commands with `WEAVON_ORACLE_PANDOC` set to the Pandoc executable.
 
 Italics and links show the formatting Pandoc emitted in HTML. Each citation cell
 shows the body of the citation element. A dash means that the result has no

@@ -159,7 +159,7 @@ release binary is 9,321,696 B (9.32 MB).
 Linux GNU release archives and PyPI wheels target `GLIBC_2.35` (Ubuntu 22.04
 or newer, Debian 12 or newer). Static Linux `musl` archives
 (`x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`) are built by
-`.github/workflows/release.yml` for releases after `v0.2.0`.
+`.github/workflows/release.yml` starting with `v0.3.0`.
 
 ### Embedded PDF vs Typst and Tectonic
 
@@ -534,8 +534,7 @@ also needs a C compiler (`cc`).
 
 ## Commands
 
-Build the release program one time. A benchmark is the only permitted reason
-for a release build.
+Build the release program one time.
 
 ```sh
 cargo build --release -p weavon-cli
@@ -799,7 +798,7 @@ whether an output is correct.
    shared crate.
 
    ```sh
-   python3 tools/bench/run.py --program "$WEAVON_WT/NAME/target/release/weavon" \
+   python3 tools/bench/run.py --program target/release/weavon \
        --compare "$TMPDIR/weavon-main" --filter markdown --runs 30 --max-runs 480 \
        --out "$TMPDIR/gate6-NAME.json"
    ```

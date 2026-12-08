@@ -90,8 +90,10 @@ first.
 | Path | Purpose |
 | --- | --- |
 | [`packaging/homebrew/weavon.rb`](../packaging/homebrew/weavon.rb) | Homebrew formula for the `weavon/homebrew-tap` repository, with macOS and Linux archives for Arm and Intel |
+| [`packaging/homebrew-core/weavon.rb`](../packaging/homebrew-core/weavon.rb) | Source-build Homebrew formula for submission to `homebrew-core` |
 | [`packaging/scoop/weavon.json`](../packaging/scoop/weavon.json) | Scoop manifest for the 64-bit Windows archive |
-| [`packaging/update_manifests.py`](../packaging/update_manifests.py) | Writes the version and the SHA-256 values of a release into both manifests from the `SHA256SUMS.txt` file of the GitHub Release |
+| [`packaging/winget/`](../packaging/winget/) | WinGet manifests (`Weavon.Weavon`) for the 64-bit Windows archive |
+| [`packaging/update_manifests.py`](../packaging/update_manifests.py) | Writes the version and the SHA-256 values of a release into the Homebrew and Scoop manifests from the `SHA256SUMS.txt` file of the GitHub Release |
 
 ### Tools
 
@@ -106,7 +108,7 @@ first.
 | `tools/custom-writers/` | Lua custom writer probe suite (10 probes for each of the 400 pivot trees) |
 | `tools/server/` | `pandoc-server` HTTP and CGI compatibility suite |
 | `tools/extension-caps/` | Extension capability probes across all 1,719 `(direction, format, extension)` pairs |
-| `tools/pandoc-testsuite/` | Runner for the external test suite of Pandoc 3.13 (`$WEAVON_PANDOC_SRC/test`) |
+| `tools/pandoc-testsuite/` | Runner for the external test suite of Pandoc 3.14 (`$WEAVON_PANDOC_SRC/test`) |
 | `tools/corpus/` | Open-licence real-document corpus runner (`$WEAVON_CORPUS`) |
 | `tools/commonmark-spec/` | External CommonMark 0.31.2 specification runner |
 | `tools/bench/` | Performance benchmark runner that compares Weavon with Pandoc |
