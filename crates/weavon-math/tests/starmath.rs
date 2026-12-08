@@ -8,7 +8,11 @@ use weavon_math::{MathMlFlavor, to_mathml_flavor, to_starmath};
 #[test]
 fn matches_starmath_annotations_in_both_modes() {
     let mut differences = Vec::new();
-    for line in include_str!("starmath.tsv").lines() {
+    // The first line names the oracle of the annotations.
+    for line in include_str!("starmath.tsv")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+    {
         let mut fields = line.splitn(3, '\t');
         let mode = fields.next().unwrap();
         let tex = fields.next().unwrap();

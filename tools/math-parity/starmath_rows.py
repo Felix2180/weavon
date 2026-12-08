@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""Adds Pandoc 3.13 StarMath annotations to `crates/weavon-math/tests/starmath.tsv`.
+"""Adds Pandoc StarMath annotations to `crates/weavon-math/tests/starmath.tsv`.
 
 Usage:
     python3 tools/math-parity/starmath_rows.py FORMULAS [PANDOC]
+    python3 tools/math-parity/starmath_rows.py --all [PANDOC]
 
 FORMULAS has one TeX formula on each line. The script writes each formula
 as inline math and as display math in one Markdown document, converts the
-document to ODT with Pandoc 3.13 (default: $WEAVON_ORACLE_PANDOC), and reads
+document to ODT with the declared oracle (default: $WEAVON_ORACLE_PANDOC), and reads
 the StarMath annotation of each formula object. It appends a row
 `I|D<TAB>TEX<TAB>STARMATH` for each formula and mode that the file does not
 have yet. An empty STARMATH means that Pandoc writes no annotation.
+`--all` runs the oracle again for each row of the file and writes the file
+again. The first line of the file names the oracle (`# Oracle: VERSION`).
 """
 
 import io
@@ -21,6 +24,9 @@ import sys
 import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+
+import oracle  # noqa: E402
 TSV = ROOT / "crates/weavon-math/tests/starmath.tsv"
 
 
@@ -55,13 +61,39 @@ def annotations(pandoc, formulas):
     return result
 
 
+HEADER = "# Oracle: "
+BATCH = 400
+
+
+def rows():
+    """The rows of the file as `(mode, tex, star)`, without the header line."""
+    lines = TSV.read_text(encoding="utf-8").splitlines()
+    return [tuple(line.split("\t", 2)) for line in lines if not line.startswith("#")]
+
+
+def write(version, entries):
+    """Writes the header and each `(mode, tex, star)` entry with an annotation."""
+    kept = [(mode, tex, star) for mode, tex, star in entries if star is not None and "\n" not in star]
+    text = "".join(f"{mode}\t{tex}\t{star}\n" for mode, tex, star in kept)
+    TSV.write_text(f"{HEADER}{version}\n{text}", encoding="utf-8")
+    return len(kept)
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     pandoc = sys.argv[2] if len(sys.argv) > 2 else os.environ.get("WEAVON_ORACLE_PANDOC")
-    if not pandoc:
-        sys.exit("Give the Pandoc 3.13 program or set WEAVON_ORACLE_PANDOC.")
-    known = {tuple(line.split("\t")[:2]) for line in TSV.read_text(encoding="utf-8").splitlines()}
+    version = oracle.checked_oracle(pandoc)
+    known_rows = rows()
+    if sys.argv[1] == "--all":
+        formulas = [(mode, tex) for mode, tex, _ in known_rows]
+        stars = []
+        for start in range(0, len(formulas), BATCH):
+            stars.extend(annotations(pandoc, formulas[start:start + BATCH]))
+        kept = write(version, [(mode, tex, star) for (mode, tex), star in zip(formulas, stars)])
+        print(f"{TSV}: {kept} of {len(formulas)} rows have an annotation of {version}")
+        return
+    known = {(mode, tex) for mode, tex, _ in known_rows}
     formulas = []
     for line in pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").splitlines():
         tex = line.strip()
@@ -74,14 +106,10 @@ def main():
         print("no new formulas")
         return
     stars = annotations(pandoc, formulas)
-    added = 0
-    with TSV.open("a", encoding="utf-8") as out:
-        for (mode, tex), star in zip(formulas, stars):
-            if star is None or "\n" in star:
-                continue
-            out.write(f"{mode}\t{tex}\t{star}\n")
-            added += 1
-    print(f"{added} rows added to {TSV}")
+    new = [(mode, tex, star) for (mode, tex), star in zip(formulas, stars)]
+    before = len(known_rows)
+    kept = write(version, [*known_rows, *new])
+    print(f"{kept - before} rows added to {TSV}")
 
 
 if __name__ == "__main__":

@@ -13,7 +13,7 @@ pub(crate) fn render(items: &[Exp], display: bool) -> Result<String, Unsupported
 }
 
 /// The kind of a list item, for the spaces and the empty operands `{}`
-/// around it. Pandoc 3.13 puts a space between two items when the table
+/// around it. Pandoc puts a space between two items when the table
 /// [`SPACE`] says so for the left kind and the right kind.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -26,7 +26,7 @@ enum Kind {
     /// The dots, for example `dotslow`.
     Dots,
     /// An item with no space on either side: `infinity`, `emptyset` and
-    /// the TeX of an accent that Pandoc 3.13 writes in TeX.
+    /// the TeX of an accent that Pandoc writes in TeX.
     Glued,
     /// A binary operator with a name, for example `plusminus`, and `/`.
     BinaryOperator,
@@ -94,7 +94,7 @@ impl Kind {
     /// The row of the kind in [`SPACE`]: the kind on the left of a space.
     fn row(self) -> usize {
         match self {
-            Kind::Ordinary | Kind::Upright | Kind::Font => 0,
+            Kind::Ordinary | Kind::Font => 0,
             Kind::Greek => 1,
             Kind::Symbol => 2,
             Kind::Dots
@@ -121,6 +121,7 @@ impl Kind {
             Kind::Accent => 11,
             Kind::Bar => 12,
             Kind::ScriptedOperator => 13,
+            Kind::Upright => 14,
         }
     }
 
@@ -182,9 +183,9 @@ impl Kind {
 }
 
 /// For each row kind, the column kinds with a space between them. Bit `n`
-/// is column `n` of [`Kind::column`]. The table comes from Pandoc 3.13: the
+/// is column `n` of [`Kind::column`]. The table comes from Pandoc: the
 /// pairs of `tests/starmath.tsv`.
-const SPACE: [u16; 14] = [
+const SPACE: [u16; 15] = [
     0b00011101010110, // identifier
     0b00011101110111, // Greek letter
     0b00000011010101, // named symbol
@@ -199,6 +200,7 @@ const SPACE: [u16; 14] = [
     0b00000111010101, // accent
     0b00000000010100, // bar
     0b10011101010111, // large operator with scripts
+    0b00011101010111, // upright item
 ];
 
 fn list(items: &[Exp], display: bool) -> Result<String, Unsupported> {
@@ -217,6 +219,9 @@ fn list_with_kind(items: &[Exp], display: bool) -> Result<(String, Option<Kind>)
             Some(fence) => (fence_text(item, fence, display)?, Kind::RightFence),
             None => (expression(item, display)?, kind(item, display)),
         };
+        // A `+` or a `-` at the end of the list gets an empty operand `{}`
+        // with no space before it.
+        let sign = matches!(kind, Kind::Plus | Kind::Minus);
         // A `-` after an operand is a binary operator, with its spaces.
         let binary = matches!(kind, Kind::Plus | Kind::Minus | Kind::Bar)
             && previous.is_some_and(Kind::ends_operand);
@@ -248,7 +253,9 @@ fn list_with_kind(items: &[Exp], display: bool) -> Result<(String, Option<Kind>)
             out.push_str("{} ");
         }
         out.push_str(&value);
-        if last && (kind.infix() || binary) {
+        if last && sign {
+            out.push_str("{}");
+        } else if last && (kind.infix() || binary) {
             out.push_str(" {}");
         }
         previous = Some(kind);
@@ -257,7 +264,7 @@ fn list_with_kind(items: &[Exp], display: bool) -> Result<(String, Option<Kind>)
     Ok((out, previous))
 }
 
-/// Writes the list of a group. Pandoc 3.13 keeps the space after a last
+/// Writes the list of a group. Pandoc keeps the space after a last
 /// item that has a space after it, for example `{a ! }`.
 fn group_list(items: &[Exp], display: bool) -> Result<String, Unsupported> {
     let (mut out, last) = list_with_kind(items, display)?;
@@ -347,7 +354,7 @@ fn symbol_kind(class: Class, text: &str) -> Kind {
 }
 
 /// True for a large operator without a StarMath name, for example `∐`.
-/// Pandoc 3.13 writes its scripts in a line also in display math.
+/// Pandoc writes its scripts in a line also in display math.
 fn unnamed_operator(base: &Exp) -> bool {
     matches!(base, Exp::Sym(Class::Op, text) if !matches!(text.as_str(), "∑" | "∏" | "⋃" | "⋂" | "∫"))
 }
@@ -362,7 +369,7 @@ struct Fence<'a> {
     scripted: bool,
 }
 
-/// The text of one side of a pair of fences. Pandoc 3.13 writes the pair
+/// The text of one side of a pair of fences. Pandoc writes the pair
 /// as `left X BODY right Y`, with both spaces also for an empty body.
 fn fence_text(item: &Exp, fence: Fence<'_>, display: bool) -> Result<String, Unsupported> {
     if fence.left {
@@ -517,7 +524,7 @@ fn fraction(num: &Exp, den: &Exp, line: bool, display: bool) -> Result<String, U
         let size = if display { "" } else { "size*0.7 " };
         Ok(format!("{size}{{{num} over {den}}}"))
     } else {
-        // Pandoc 3.13 writes the parts of a binomial in StarMath.
+        // Pandoc writes the parts of a binomial in StarMath.
         Ok(format!(
             "binom{{{}}}{{{}}}",
             unbraced(num, display)?,
@@ -527,12 +534,9 @@ fn fraction(num: &Exp, den: &Exp, line: bool, display: bool) -> Result<String, U
 }
 
 fn root(body: &Exp, index: Option<&Exp>, display: bool) -> Result<String, Unsupported> {
-    let body = braced(expression(body, display)?);
+    let body = operand(body, display)?;
     match index {
-        Some(index) => Ok(format!(
-            "nroot {} {body}",
-            braced(expression(index, display)?)
-        )),
+        Some(index) => Ok(format!("nroot {} {body}", operand(index, display)?)),
         None => Ok(format!("sqrt {body}")),
     }
 }
@@ -591,7 +595,7 @@ fn text_item(style: Option<&Alphabet>, text: &str) -> String {
     }
 }
 
-/// The TeX command of an enclosure that Pandoc 3.13 writes in TeX.
+/// The TeX command of an enclosure that Pandoc writes in TeX.
 fn enclose_command(notation: &str) -> Option<&'static str> {
     match notation {
         "box" => Some("boxed"),
@@ -636,7 +640,7 @@ fn table(
     Ok(format!("matrix {{ {} }}", rendered.join(" ## ")))
 }
 
-/// The accents that Pandoc 3.13 writes in TeX: StarMath has `acute` and
+/// The accents that Pandoc writes in TeX: StarMath has `acute` and
 /// `grave`, but Pandoc does not use them.
 fn tex_accent(mark: &str) -> Option<&'static str> {
     match mark {
@@ -737,13 +741,13 @@ fn scripts(
             ("overbrace", sup)
         };
         if let Some(label) = label {
-            return Ok(format!("{base} {name} {}", argument(label, display)?));
+            return Ok(format!("{{{base} {name} {}}}", argument(label, display)?));
         }
     }
     if let Exp::Accent { mark, .. } = base
         && tex_accent(mark.mathml).is_some()
     {
-        // Pandoc 3.13 writes the scripts of a TeX accent in TeX too.
+        // Pandoc writes the scripts of a TeX accent in TeX too.
         let mut out = braced(expression(base, display)?);
         for (script, marker) in [(sub, '_'), (sup, '^')] {
             if let Some(script) = script {
@@ -839,15 +843,25 @@ fn unbraced(item: &Exp, display: bool) -> Result<String, Unsupported> {
     }
 }
 
+/// Writes the argument of a command, in braces when it has more than one
+/// part. A group has its own braces.
 fn argument(item: &Exp, display: bool) -> Result<String, Unsupported> {
     let body = expression(item, display)?;
-    if matches!(
-        item,
-        Exp::Group(_) | Exp::Scripts { .. } | Exp::Table { .. }
-    ) {
+    if matches!(item, Exp::Scripts { .. } | Exp::Table { .. }) {
         Ok(braced(body))
     } else {
         Ok(body)
+    }
+}
+
+/// Writes an operand that is always in braces, as the body of a root. A
+/// group has its own braces.
+fn operand(item: &Exp, display: bool) -> Result<String, Unsupported> {
+    let body = expression(item, display)?;
+    if matches!(item, Exp::Group(_)) {
+        Ok(body)
+    } else {
+        Ok(braced(body))
     }
 }
 
@@ -898,7 +912,7 @@ fn accent(mark: &str) -> Option<&'static str> {
     })
 }
 
-/// The operand of a TeX accent or a TeX enclosure: TeX as Pandoc 3.13
+/// The operand of a TeX accent or a TeX enclosure: TeX as Pandoc
 /// writes it, or StarMath for an operand that [`tex_fragment`] cannot write.
 fn tex_operand(item: &Exp, display: bool) -> Result<String, Unsupported> {
     tex_fragment(item).or_else(|Unsupported| unbraced(item, display))
@@ -950,5 +964,38 @@ fn tex_fragment(item: &Exp) -> Result<String, Unsupported> {
             Ok(out)
         }
         _ => Err(Unsupported),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{MathType, to_starmath};
+
+    fn starmath(tex: &str) -> String {
+        to_starmath(MathType::InlineMath, tex, 1000).unwrap()
+    }
+
+    #[test]
+    fn a_group_argument_gets_one_pair_of_braces() {
+        assert_eq!(starmath(r"x^{2n}"), "x^{2n}");
+        assert_eq!(starmath(r"\overline{AB}"), "overline {AB}");
+        assert_eq!(starmath(r"\sqrt[m]{x+1}"), "nroot {m} {x + 1}");
+    }
+
+    #[test]
+    fn a_brace_annotation_is_one_group() {
+        assert_eq!(starmath(r"\overbrace{x}^{a}"), "{x overbrace a}");
+        assert_eq!(starmath(r"\underbrace{x+y}_{m}"), "{{x + y} underbrace m}");
+    }
+
+    #[test]
+    fn a_trailing_sign_gets_an_empty_group() {
+        assert_eq!(starmath("a +"), "a +{}");
+        assert_eq!(starmath("x_1 -"), "x_1 -{}");
+    }
+
+    #[test]
+    fn a_space_follows_an_upright_letter() {
+        assert_eq!(starmath(r"\mathrm{d}x"), "nitalic d x");
     }
 }
