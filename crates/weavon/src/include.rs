@@ -364,6 +364,11 @@ fn directive_text(inlines: &[Inline]) -> String {
                     push(out, children);
                     out.push(mark);
                 }
+                Inline::RawInline(bx) if bx.0.as_str() == "tex" => {
+                    // Markdown parses Windows path segments such as `\Users` as TeX commands;
+                    // keep them verbatim so `!include C:\...` retains the full path.
+                    out.push_str(&bx.1);
+                }
                 other => out.push_str(&stringify(std::slice::from_ref(other))),
             }
         }
@@ -744,17 +749,33 @@ impl State<'_> {
     /// Checks that a file is in the root folder. A host with real files
     /// also compares the paths with their links resolved.
     fn check_root(&self, file: &str, path: &str, context: &mut Context) -> Result<()> {
-        let absolute = match &self.working_dir {
-            Some(cwd) if !is_absolute_path(path) => join_path(cwd, path),
-            _ => join_path("", path),
-        };
-        let mut inside = !is_absolute_path(file) && is_within(&absolute, &self.root);
-        if inside && let Some(root) = &self.canonical_root {
-            match context.host().canonical_path(&absolute) {
-                Ok(real) => inside = is_within(&real, root),
-                // A missing file gives the read error later.
-                Err(error) => inside = error.kind() != std::io::ErrorKind::PermissionDenied,
-            }
+        let mut inside = false;
+        if !is_absolute_path(file) {
+            let absolute = match &self.working_dir {
+                Some(cwd) if !is_absolute_path(path) => join_path(cwd, path),
+                _ => join_path("", path),
+            };
+            let lexical_inside = is_within(&absolute, &self.root);
+            inside = if let Some(root) = &self.canonical_root {
+                match context.host().canonical_path(&absolute) {
+                    Ok(real) => is_within(&real, root),
+                    // A missing file gives the read error later when lexically inside
+                    // (or when its parent resolves inside `root`, e.g. under Windows 8.3
+                    // short-path aliases where `self.root` and `cwd` spell the same folder
+                    // differently).
+                    Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => false,
+                    Err(_) => {
+                        lexical_inside
+                            || (!path.split(['/', '\\']).any(|part| part == "..")
+                                && context
+                                    .host()
+                                    .canonical_path(&parent_dir(&absolute))
+                                    .is_ok_and(|real_parent| is_within(&real_parent, root)))
+                    }
+                }
+            } else {
+                lexical_inside
+            };
         }
         if inside {
             return Ok(());
@@ -825,15 +846,50 @@ impl State<'_> {
     }
 }
 
+/// Normalizes Windows verbatim prefixes, drive letter casing, and path
+/// separators so containment checks work identically for `\\?\C:\...`,
+/// `C:\...`, `C:/...`, and POSIX paths.
+fn containment_key(path: &str) -> String {
+    let (windows_like, stripped) = if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        (true, format!("//{rest}"))
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        (true, rest.to_owned())
+    } else {
+        let b = path.as_bytes();
+        let has_drive = b.len() >= 3
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && matches!(b[2], b'/' | b'\\');
+        (cfg!(windows) || has_drive, path.to_owned())
+    };
+    let mut normalized = if windows_like {
+        stripped.replace('\\', "/")
+    } else {
+        stripped
+    };
+    let bytes = normalized.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_lowercase() && bytes[1] == b':' {
+        let upper = char::from(bytes[0].to_ascii_uppercase());
+        normalized.replace_range(0..1, &upper.to_string());
+    }
+    normalized
+}
+
 /// Returns `true` when `path` is `root` or a path below it. Both paths are
 /// normalized.
 pub(crate) fn is_within(path: &str, root: &str) -> bool {
+    let path = containment_key(path);
+    let root = containment_key(root);
     if root == "/" {
         return path.starts_with('/');
     }
+    let rb = root.as_bytes();
+    if rb.len() == 3 && rb[0].is_ascii_alphabetic() && rb[1] == b':' && rb[2] == b'/' {
+        return path.starts_with(&root);
+    }
     let root = root.trim_end_matches('/');
     if root.is_empty() || root == "." {
-        return !path.starts_with('/') && path != ".." && !path.starts_with("../");
+        return !is_absolute_path(&path) && path != ".." && !path.starts_with("../");
     }
     path == root
         || path

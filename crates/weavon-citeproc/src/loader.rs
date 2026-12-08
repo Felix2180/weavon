@@ -94,9 +94,9 @@ fn read_style_file(context: &mut Context, path: &str) -> Result<String, Error> {
         Err(error) if error.kind() == std::io::ErrorKind::FileTooLarge => {
             Err(too_large(path, limit))
         }
-        Err(_) if !path.starts_with('/') => Err(Error::ResourceNotFound(
-            weavon_core::shared::text_from(path),
-        )),
+        Err(_) if !path.starts_with('/') && !std::path::Path::new(path).is_absolute() => Err(
+            Error::ResourceNotFound(weavon_core::shared::text_from(path)),
+        ),
         Err(error) => Err(weavon_core::error::io_error(path, "withBinaryFile", &error)),
     }
 }

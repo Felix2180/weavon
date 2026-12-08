@@ -524,7 +524,7 @@ function Para() return pandoc.Para("ok") end
         args.extend(["-L", "v.lua", "-t", "plain"]);
         let out = run(&work, &args, "x\n");
         assert!(out.status.success(), "{}", text(&out.stderr));
-        assert_eq!(text(&out.stdout), "ok\n");
+        assert_eq!(text(&out.stdout).replace("\r\n", "\n"), "ok\n");
     }
 }
 

@@ -292,10 +292,14 @@ fn read_file(context: &mut Context, source: &str, location: &str) -> Peek<FileEn
     let mut path = Path::new(source)
         .components()
         .filter(|component| !matches!(component, Component::CurDir))
-        .map(|component| component.as_os_str().to_string_lossy())
+        .map(|component| match component {
+            Component::RootDir => std::borrow::Cow::Borrowed("/"),
+            other => other.as_os_str().to_string_lossy(),
+        })
         .collect::<Vec<_>>()
         .join("/");
-    if !location.is_empty() && !Path::new(source).is_absolute() {
+    let is_abs = source.starts_with('/') || Path::new(source).is_absolute();
+    if !location.is_empty() && !is_abs {
         path = format!("{}/{}", location.trim_end_matches('/'), path);
     }
     if directory && !path.ends_with('/') {
@@ -370,9 +374,17 @@ fn read_paths(host: &Host, call: &Call) -> Peek<Value> {
                         .rev()
                         .filter(|child| !child.starts_with("._"))
                         .map(|child| {
-                            weavon_ast::Text::new(
-                                Path::new(&path).join(child).to_string_lossy().as_ref(),
-                            )
+                            let sep = if path.contains('\\') && !path.contains('/') {
+                                "\\"
+                            } else {
+                                "/"
+                            };
+                            let joined = if path == "/" || path == "\\" {
+                                format!("{path}{child}")
+                            } else {
+                                format!("{}{sep}{child}", path.trim_end_matches(['/', '\\']))
+                            };
+                            weavon_ast::Text::new(&joined)
                         }),
                 );
             }

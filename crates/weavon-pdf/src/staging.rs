@@ -102,7 +102,15 @@ impl Drop for Staging<'_> {
 }
 
 pub(crate) fn join(dir: &str, path: &str) -> Text {
-    Path::new(dir).join(path).to_string_lossy().as_ref().into()
+    if dir.is_empty() || path.starts_with('/') || Path::new(path).is_absolute() {
+        return path.into();
+    }
+    let sep = if dir.contains('\\') && !dir.contains('/') {
+        "\\"
+    } else {
+        "/"
+    };
+    format!("{}{sep}{path}", dir.trim_end_matches(['/', '\\'])).into()
 }
 
 pub(crate) fn read_optional(

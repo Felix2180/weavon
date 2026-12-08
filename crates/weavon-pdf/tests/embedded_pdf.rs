@@ -4860,12 +4860,25 @@ fn checkboxes_emit_invisible_text_glyph_inside_actual_text_for_extraction() {
     assert!(rich_ctx.diagnostics().is_empty(), "{:?}", codes(&rich_ctx));
     check_pdfa2u_pdfua1(&rich_pdf);
 
-    if let Ok(mut child) = std::process::Command::new("pdftotext")
-        .args(["-", "-"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
+    let has_poppler_pdftotext = std::process::Command::new("pdftotext")
+        .arg("-v")
+        .output()
+        .ok()
+        .is_some_and(|out| {
+            let banner = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            banner.to_ascii_lowercase().contains("poppler")
+        });
+    if has_poppler_pdftotext
+        && let Ok(mut child) = std::process::Command::new("pdftotext")
+            .args(["-", "-"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
     {
         use std::io::Write;
         child.stdin.take().unwrap().write_all(&rich_pdf).unwrap();
@@ -9908,7 +9921,21 @@ fn rtl_brackets_ligatures_decimals_and_marks_round_trip() {
     );
 
     // If poppler pdftotext is installed, verify it extracts the exact same strings.
+    // Ignore non-Poppler `pdftotext` builds (such as xpdf on Windows runners)
+    // which default to Latin-1 output without Poppler's logical BiDi decoding.
     let check_pdftotext = |pdf_bytes: &[u8]| -> Option<String> {
+        let ver = std::process::Command::new("pdftotext")
+            .arg("-v")
+            .output()
+            .ok()?;
+        let banner = format!(
+            "{}{}",
+            String::from_utf8_lossy(&ver.stdout),
+            String::from_utf8_lossy(&ver.stderr)
+        );
+        if !banner.to_ascii_lowercase().contains("poppler") {
+            return None;
+        }
         let tmp = std::env::temp_dir().join(format!("weavon-rtl-rt-{}.pdf", std::process::id()));
         std::fs::write(&tmp, pdf_bytes).ok()?;
         let out = std::process::Command::new("pdftotext")

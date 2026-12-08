@@ -599,11 +599,20 @@ impl Parser<'_> {
             if !visited.insert(key.clone()) {
                 continue;
             }
-            let bytes = match self
-                .context
-                .host()
-                .read_file_limited(&path.to_string_lossy(), limit)
-            {
+            let keep_backslash = file.contains('\\')
+                || self.source.contains('\\')
+                || self
+                    .context
+                    .state
+                    .resource_path
+                    .iter()
+                    .any(|p| p.contains('\\'));
+            let host_path = if keep_backslash {
+                path.to_string_lossy().into_owned()
+            } else {
+                path.to_string_lossy().replace('\\', "/")
+            };
+            let bytes = match self.context.host().read_file_limited(&host_path, limit) {
                 Ok(bytes) => bytes,
                 Err(error) if error.kind() == ErrorKind::FileTooLarge => {
                     self.includes_exhausted = true;

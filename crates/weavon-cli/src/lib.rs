@@ -490,6 +490,29 @@ pub(crate) fn parse_pandoc_data_dirs(raw: &std::ffi::OsStr) -> Vec<String> {
         .collect()
 }
 
+/// Strips a Windows `\\?\` verbatim prefix when the path is a standard drive
+/// or UNC path so downstream relative-segment joins (`${.}/../x`) stay valid
+/// Win32 paths.
+fn strip_verbatim_prefix(path: &std::path::Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows) {
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            return format!(r"\\{rest}");
+        }
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            let bytes = rest.as_bytes();
+            if bytes.len() >= 3
+                && bytes[0].is_ascii_alphabetic()
+                && bytes[1] == b':'
+                && bytes[2] == b'\\'
+            {
+                return rest.to_owned();
+            }
+        }
+    }
+    text.into_owned()
+}
+
 /// The system services of the option phase.
 struct NativeEnvironment {
     defaults_stack: Vec<String>,
@@ -510,7 +533,16 @@ impl Environment for NativeEnvironment {
 
 impl defaults::Loader for NativeEnvironment {
     fn read(&mut self, path: &str) -> std::io::Result<Vec<u8>> {
-        std::fs::read(path)
+        std::fs::read(path).map_err(|error| {
+            if cfg!(windows)
+                && error.kind() == std::io::ErrorKind::PermissionDenied
+                && std::path::Path::new(path).is_dir()
+            {
+                std::io::Error::new(std::io::ErrorKind::IsADirectory, "Is a directory")
+            } else {
+                error
+            }
+        })
     }
 
     fn user_data_dir(&mut self, data_dir: Option<&str>) -> String {
@@ -522,11 +554,11 @@ impl defaults::Loader for NativeEnvironment {
     }
 
     fn absolute(&mut self, path: &str) -> String {
-        let path = if path.starts_with('/') {
+        let path = if std::path::Path::new(path).is_absolute() || path.starts_with('/') {
             path.to_owned()
         } else {
             let cwd = std::env::current_dir().unwrap_or_default();
-            format!("{}/{path}", cwd.to_string_lossy())
+            format!("{}/{path}", strip_verbatim_prefix(&cwd))
         };
         defaults::collapse_separators(&path)
     }
@@ -535,9 +567,9 @@ impl defaults::Loader for NativeEnvironment {
         if let Ok(canonical) = std::fs::canonicalize(path)
             && let Some(parent) = canonical.parent()
         {
-            return defaults::collapse_separators(&parent.to_string_lossy());
+            return defaults::collapse_separators(&strip_verbatim_prefix(parent));
         }
-        let dir = match path.rfind('/') {
+        let dir = match path.rfind(['/', '\\']) {
             Some(0) => "/",
             Some(index) => &path[..index],
             None => ".",

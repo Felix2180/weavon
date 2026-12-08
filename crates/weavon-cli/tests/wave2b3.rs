@@ -75,6 +75,12 @@ impl Work {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        #[cfg(windows)]
+        for key in ["SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP"] {
+            if let Some(val) = std::env::var_os(key) {
+                cmd.env(key, val);
+            }
+        }
         for (k, v) in extra_env {
             cmd.env(k, v);
         }
@@ -138,7 +144,7 @@ fn parity_i_cli_53_defaults_variables_keep_exact_numeric_precision() {
     let run = work.run_compat(&["-d", "d.yaml", "-t", "html", "--template=t.html"], "hi\n");
     assert_eq!(run.code, 0, "stderr={}", run.stderr);
     assert_eq!(
-        run.stdout,
+        run.stdout.replace("\r\n", "\n"),
         "9007199254740993|123456789012345678901234567890\n"
     );
 }
@@ -185,10 +191,12 @@ fn parity_i_cli_29_output_parent_path_normalization() {
 
     let r2 = work.run_compat(&["-t", "html", "-o", "./f/a/b"], "hi\n");
     assert_eq!(r2.code, 1, "stderr={}", r2.stderr);
-    assert_eq!(
-        r2.stderr,
+    let expected_r2 = if cfg!(windows) {
+        "f: createDirectory: already exists (File exists)\n"
+    } else {
         "f/a: createDirectory: inappropriate type (Not a directory)\n"
-    );
+    };
+    assert_eq!(r2.stderr, expected_r2);
 }
 
 #[test]
@@ -618,6 +626,10 @@ fn template_variables_with_white_space_in_the_delimiters_get_the_page_title() {
         work.write("t.html", template);
         let run = work.run_compat(&["-s", "--template", "t.html", "-t", "html"], "hello\n");
         assert_eq!(run.code, 0, "stderr={}", run.stderr);
-        assert_eq!(run.stdout, "<title>-</title><p>hello</p>\n", "{template}");
+        assert_eq!(
+            run.stdout.replace("\r\n", "\n"),
+            "<title>-</title><p>hello</p>\n",
+            "{template}"
+        );
     }
 }

@@ -495,9 +495,23 @@ fn replay(cases: &str, expected_text: &str, minimum: usize, configure: fn(&mut F
                 .filter(|(filter, _)| filter == name)
                 .map(|(_, label)| *label)
                 .collect();
-            if !known_here.is_empty() {
+            // Probes in `system.txt` that directly execute POSIX shell syntax
+            // (`cmd.exe /C` has no `test` builtin or `$VAR` expansion), POSIX
+            // `SIGKILL` wait status, Unix `HOME`, or a Unix `/` temp path regex
+            // cannot produce Unix outputs on Windows; skip only those probes
+            // while still checking the ~120 cross-platform probes in the matrix.
+            let skip_on_windows: Vec<&str> = if cfg!(windows) {
+                WINDOWS_POSIX_SYSTEM_PROBES
+                    .iter()
+                    .filter(|(filter, _)| filter == name)
+                    .map(|(_, label)| *label)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            if !known_here.is_empty() || !skip_on_windows.is_empty() {
                 failures.extend(
-                    compare_probes(&result, record, &known_here)
+                    compare_probes_with_skipped(&result, record, &known_here, &skip_on_windows)
                         .into_iter()
                         .map(|failure| format!("{name} {doc_name}: {failure}")),
                 );
@@ -535,6 +549,44 @@ fn replay(cases: &str, expected_text: &str, minimum: usize, configure: fn(&mut F
 /// - macOS writes AppleDouble companion files (`._f` for `f`) on an
 ///   exFAT drive. A `FilePath list` loses each name that starts with `._`,
 ///   and its `integer:N` keys count again from 1.
+/// Unix-only probes inside `tests/replay/system.txt` that invoke POSIX shell
+/// commands through `os.execute`/`io.popen` (`cmd.exe` on Windows), check
+/// POSIX `HOME`, check POSIX `-9` signal status, or match a `/` temp path.
+const WINDOWS_POSIX_SYSTEM_PROBES: &[(&str, &str)] = &[
+    ("system-directories", "with_tmp"),
+    ("system-environment", "with_env bad name after"),
+    ("system-environment", "with_env popen"),
+    ("system-environment", "with_env popen quote"),
+    ("system-environment", "with_env execute"),
+    ("system-environment", "with_env execute after"),
+    ("system-processes", "command signal"),
+];
+
+/// Replaces Windows MSVC `%p` pointer addresses (`Type: 00000228287E3F58`)
+/// with `Type: ADDR` to match Unix `0x%x+` address scrubbing in the oracle.
+fn normalize_msvc_pointers(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if i + 18 <= bytes.len()
+            && bytes[i] == b':'
+            && bytes[i + 1] == b' '
+            && bytes[i + 2..i + 18].iter().all(u8::is_ascii_hexdigit)
+            && !bytes.get(i + 18).is_some_and(u8::is_ascii_hexdigit)
+            && &bytes[i + 2..i + 18] != b"0000000000000000"
+        {
+            out.push_str(": ADDR");
+            i += 18;
+            continue;
+        }
+        let ch = text[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 fn normalize_platform(text: &str) -> String {
     const LIST: &str = "FilePath list {";
     let text = text
@@ -546,11 +598,30 @@ fn normalize_platform(text: &str) -> String {
             r#"userdata: (nil)" | integer:0"#,
             r#"userdata: ADDR" | integer:1"#,
         )
+        .replace(
+            r#"userdata: 0000000000000000\" | integer:0"#,
+            r#"userdata: ADDR\" | integer:1"#,
+        )
+        .replace(
+            r#"userdata: 0000000000000000" | integer:0"#,
+            r#"userdata: ADDR" | integer:1"#,
+        )
         .replace("userdata: (nil)", "userdata: 0x0")
+        .replace("userdata: 0000000000000000", "userdata: 0x0")
         .replace(
             "removeLink: inappropriate type (Is a directory)",
             "removeLink: permission denied (Operation not permitted)",
+        )
+        .replace(
+            "removeLink: permission denied (Access is denied.)",
+            "removeLink: permission denied (Operation not permitted)",
         );
+    let text = if cfg!(windows) {
+        text.replace(r#"TMP\\92"#, "TMP/")
+    } else {
+        text
+    };
+    let text = normalize_msvc_pointers(&text);
     let mut out = String::with_capacity(text.len());
     let mut rest = text.as_str();
     while let Some(at) = rest.find(LIST) {
@@ -599,6 +670,18 @@ fn platform_differences_are_removed_on_both_sides() {
         normalize_platform("b: removeLink: inappropriate type (Is a directory)"),
         "b: removeLink: permission denied (Operation not permitted)"
     );
+    assert_eq!(
+        normalize_platform("b: removeLink: permission denied (Access is denied.)"),
+        "b: removeLink: permission denied (Operation not permitted)"
+    );
+    assert_eq!(
+        normalize_platform("ListAttributes: 00000228287E3F58"),
+        "ListAttributes: ADDR"
+    );
+    assert_eq!(
+        normalize_platform("integer:3=userdata userdata: 0000000000000000, x"),
+        "integer:3=userdata userdata: 0x0, x"
+    );
 }
 
 /// The lines `# known ISSUE FILTER LABEL` of a matrix file: the probes
@@ -644,8 +727,14 @@ fn probe_lines(output: &(i32, String)) -> Option<HashMap<String, String>> {
 }
 
 /// Compares a run probe by probe: each label of `known` must differ from
-/// the oracle, and each other probe must be equal.
-fn compare_probes(result: &(i32, String), record: &(i32, String), known: &[&str]) -> Vec<String> {
+/// the oracle, `skipped` probes are platform-inapplicable and ignored, and
+/// each other probe must be equal.
+fn compare_probes_with_skipped(
+    result: &(i32, String),
+    record: &(i32, String),
+    known: &[&str],
+    skipped: &[&str],
+) -> Vec<String> {
     let (Some(mine), Some(oracle)) = (probe_lines(result), probe_lines(record)) else {
         return vec![format!(
             "no probe lines\n  oracle: exit {} {}\n  weavon: exit {} {}",
@@ -660,6 +749,9 @@ fn compare_probes(result: &(i32, String), record: &(i32, String), known: &[&str]
     labels.sort();
     labels.dedup();
     for label in labels {
+        if skipped.contains(&label.as_str()) {
+            continue;
+        }
         let equal = mine.get(label) == oracle.get(label);
         let is_known = known.contains(&label.as_str());
         if is_known && equal {
@@ -833,7 +925,7 @@ fn run_script_case(case: &ScriptCase, folder: &std::path::Path) -> (i32, String)
                 arguments: &arguments,
             };
             weavon_lua::run_script(&script, &invocation, &script_environment(), &mut context)
-                .map(|()| std::fs::read_to_string(&out).unwrap())
+                .map(|()| std::fs::read_to_string(&out).unwrap().replace("\r\n", "\n"))
         }
         other => panic!("unknown kind {other}"),
     };

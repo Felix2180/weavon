@@ -565,14 +565,19 @@ pub(super) fn resource_path(name: &str, context: &mut Context) -> Option<String>
         }
         return String::from_utf8(bytes).ok();
     }
-    if Path::new(name).is_absolute() {
+    if name.starts_with('/') || Path::new(name).is_absolute() {
         return Some(name.to_owned());
     }
     for dir in context.state.resource_path.clone() {
         let path = if dir == "." {
             name.into()
         } else {
-            Path::new(&dir).join(name).to_string_lossy().into_owned()
+            let sep = if dir.contains('\\') && !dir.contains('/') {
+                "\\"
+            } else {
+                "/"
+            };
+            format!("{}{sep}{name}", dir.trim_end_matches(['/', '\\']))
         };
         if is_file(context, &path) {
             return Some(path);

@@ -518,6 +518,15 @@ fn mcp_http_refuses_two_origins() {
     );
 }
 
+fn file_uri(path: &std::path::Path) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    if raw.starts_with('/') {
+        format!("file://{raw}")
+    } else {
+        format!("file:///{raw}")
+    }
+}
+
 #[test]
 fn lsp_reads_files_only_in_the_workspace() {
     let work = Work::new("lsp-jail");
@@ -526,8 +535,8 @@ fn lsp_reads_files_only_in_the_workspace() {
     std::fs::write(&outside, "secret").unwrap();
     let text = "!include ../top.md\n\n!include ../../weavon-wave5-lsp-outside.md\n";
     let path = work.write("docs/doc.md", text);
-    let uri = format!("file://{}", path.to_string_lossy());
-    let root = format!("file://{}", work.0.to_string_lossy());
+    let uri = file_uri(&path);
+    let root = file_uri(&work.0);
     let at = |line: u64| json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": 2}});
     let session = |params: Value| {
         let messages = [
@@ -594,7 +603,7 @@ fn lsp_replay_covers_the_language_features() {
     work.write("docs/refs.bib", BIB);
     let text = "---\ntitle: Test\nbibliography: refs.bib\n---\n\n# Intro\n\nSee [@smith2020] and [@smith2021].\n\n![A cat](cat.png){#fig:cat}\n\nAs @fig:cat shows.\n\n## Details\n\nText   with  spaces.\n";
     let path = work.write("docs/doc.md", text);
-    let uri = format!("file://{}", path.to_string_lossy());
+    let uri = file_uri(&path);
     let doc = json!({"uri": uri});
     let at = |needle: &str| json!({"textDocument": doc, "position": pos_after(text, needle)});
     let typo = pos_after(text, "and [@smith20");

@@ -340,14 +340,48 @@ fn uri_path(uri: &str) -> Option<PathBuf> {
             }
         }
     }
-    Some(PathBuf::from(String::from_utf8(out).ok()?))
+    let decoded = String::from_utf8(out).ok()?;
+    let path = if cfg!(windows) {
+        let b = decoded.as_bytes();
+        if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
+            &decoded[1..]
+        } else {
+            &decoded
+        }
+    } else {
+        &decoded
+    };
+    Some(PathBuf::from(path))
 }
 
 /// Returns the `file:` URI of a path.
 fn path_uri(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let normalized = if cfg!(windows) {
+        let stripped = raw
+            .strip_prefix(r"\\?\UNC\")
+            .map(|rest| format!("//{rest}"))
+            .or_else(|| {
+                raw.strip_prefix(r"\\?\")
+                    .filter(|rest| {
+                        let b = rest.as_bytes();
+                        b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\'
+                    })
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| raw.into_owned());
+        stripped.replace('\\', "/")
+    } else {
+        raw.into_owned()
+    };
     let mut out = String::from("file://");
-    for byte in path.to_string_lossy().bytes() {
-        if byte.is_ascii_alphanumeric() || b"/-_.~".contains(&byte) {
+    if !normalized.starts_with('/') {
+        out.push('/');
+    }
+    for (idx, byte) in normalized.bytes().enumerate() {
+        let is_drive_colon =
+            idx == 1 && byte == b':' && normalized.as_bytes()[0].is_ascii_alphabetic();
+        if byte.is_ascii_alphanumeric() || b"/-_.~".contains(&byte) || is_drive_colon {
             out.push(char::from(byte));
         } else {
             out.push_str(&format!("%{byte:02X}"));

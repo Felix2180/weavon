@@ -382,7 +382,7 @@ fn loss_report_writes_the_output_and_the_report_to_standard_error() {
     work.write("doc.md", "A <b>x</b> and $y$.\n");
     let out = work.run(&["doc.md", "-t", "plain", "--loss-report"]);
     assert!(out.status.success(), "{}", text(&out.stderr));
-    assert_eq!(text(&out.stdout), "A x and y.\n");
+    assert_eq!(text(&out.stdout).replace("\r\n", "\n"), "A x and y.\n");
     let stderr = text(&out.stderr);
     assert!(
         stderr.contains("doc.md:1:3: dropped[raw-inline-dropped]"),
@@ -400,7 +400,9 @@ fn loss_report_writes_the_output_and_the_report_to_standard_error() {
     ]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert_eq!(
-        std::fs::read_to_string(work.0.join("out.txt")).expect("the output"),
+        std::fs::read_to_string(work.0.join("out.txt"))
+            .expect("the output")
+            .replace("\r\n", "\n"),
         "A x and y.\n"
     );
     let report = json(&out.stderr);
@@ -429,7 +431,7 @@ fn loss_report_file_takes_its_form_from_the_name() {
         "reports/loss.json",
     ]);
     assert!(out.status.success(), "{}", text(&out.stderr));
-    assert_eq!(text(&out.stdout), "A x.\n");
+    assert_eq!(text(&out.stdout).replace("\r\n", "\n"), "A x.\n");
     assert!(text(&out.stderr).is_empty(), "{}", text(&out.stderr));
     let report = json(&std::fs::read(work.0.join("reports/loss.json")).expect("the report"));
     assert_eq!(report["summary"]["dropped"], 2);
@@ -503,7 +505,10 @@ fn compat_mode_rejects_loss_report_and_reads_audit_as_a_file() {
     work.write("audit", "*Audit* file.\n");
     let out = work.run(&["--compat=pandoc-3.13", "audit", "-t", "html"]);
     assert!(out.status.success(), "{}", text(&out.stderr));
-    assert_eq!(text(&out.stdout), "<p><em>Audit</em> file.</p>\n");
+    assert_eq!(
+        text(&out.stdout).replace("\r\n", "\n"),
+        "<p><em>Audit</em> file.</p>\n"
+    );
 }
 
 #[test]

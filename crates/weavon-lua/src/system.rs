@@ -101,8 +101,25 @@ pub(crate) fn call(
             // GHC names the operation by the kind of the source.
             let directory = host.path_kind(&old, false).ok() == Some(PathKind::Directory);
             host.rename(&old, &new).map_err(|e| {
-                if e.kind() == io::ErrorKind::IsADirectory && !directory {
-                    ghc_error(Some(&new), "renameFile", &e, true)
+                let target_kind = host.path_kind(&new, false).ok();
+                let mapped = if cfg!(windows) && e.kind() == io::ErrorKind::PermissionDenied {
+                    match (directory, target_kind) {
+                        (false, Some(PathKind::Directory)) => {
+                            io::Error::new(io::ErrorKind::IsADirectory, "is a directory")
+                        }
+                        (true, Some(PathKind::File)) => {
+                            io::Error::new(io::ErrorKind::NotADirectory, "Not a directory")
+                        }
+                        (true, Some(PathKind::Directory)) => {
+                            io::Error::new(io::ErrorKind::DirectoryNotEmpty, "Directory not empty")
+                        }
+                        _ => e,
+                    }
+                } else {
+                    e
+                };
+                if mapped.kind() == io::ErrorKind::IsADirectory && !directory {
+                    ghc_error(Some(&new), "renameFile", &mapped, true)
                 } else {
                     let operation = if directory {
                         "renameDirectory"
@@ -112,7 +129,7 @@ pub(crate) fn call(
                     ghc_error(
                         None,
                         &format!("{}:renamePath:rename '{}' to '{}'", operation, old, new),
-                        &e,
+                        &mapped,
                         false,
                     )
                 }
@@ -223,10 +240,19 @@ pub(crate) fn call(
             };
             callback(&call, function)?;
             let parent = parent.unwrap_or_else(|| {
-                weavon_core::shared::text_owned(
-                    os.variable_text("TMPDIR")
-                        .unwrap_or_else(|| "/tmp".to_string()),
-                )
+                let dir = os
+                    .variable_text("TMPDIR")
+                    .or_else(|| os.variable_text("TEMP"))
+                    .or_else(|| os.variable_text("TMP"))
+                    .filter(|d| !d.is_empty())
+                    .unwrap_or_else(|| {
+                        std::env::temp_dir()
+                            .to_str()
+                            .filter(|d| !d.is_empty())
+                            .unwrap_or("/tmp")
+                            .to_owned()
+                    });
+                weavon_core::shared::text_owned(dir)
             });
             let directory = host
                 .create_temporary_directory(&parent, &template)
@@ -431,13 +457,19 @@ fn ghc_error(
         ErrorKind::ResourceBusy => "resource busy",
         _ => "failed",
     };
-    let reason = if own_directory_text && error.kind() == ErrorKind::IsADirectory {
-        "is a directory".to_string()
-    } else {
-        let shown = error.to_string();
-        match shown.find(" (os error") {
-            Some(end) => shown.get(..end).unwrap_or_default().to_string(),
-            None => shown,
+    let reason = match error.kind() {
+        ErrorKind::IsADirectory if own_directory_text => "is a directory".to_string(),
+        ErrorKind::IsADirectory => "Is a directory".to_string(),
+        ErrorKind::NotADirectory => "Not a directory".to_string(),
+        ErrorKind::NotFound => "No such file or directory".to_string(),
+        ErrorKind::AlreadyExists => "File exists".to_string(),
+        ErrorKind::DirectoryNotEmpty => "Directory not empty".to_string(),
+        _ => {
+            let shown = error.to_string();
+            match shown.find(" (os error") {
+                Some(end) => shown.get(..end).unwrap_or_default().to_string(),
+                None => shown,
+            }
         }
     };
     let prefix = path.map(|path| format!("{}: ", path)).unwrap_or_default();

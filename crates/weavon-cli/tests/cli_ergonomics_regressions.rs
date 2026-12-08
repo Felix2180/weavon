@@ -948,8 +948,13 @@ fn cli_polish_math_svg_sniffing_broken_pipe_diagnostics_completions_doctor_setup
             .expect("git init")
             .success()
     );
+    let stripped_path = std::env::join_paths(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .filter(|dir| !dir.join("weavon").is_file() && !dir.join("weavon.exe").is_file()),
+    )
+    .expect("join PATH without weavon");
     let gs = run_in_with(&repo, &["git-setup"], None, |cmd| {
-        cmd.env("PATH", "/usr/bin:/bin:/opt/homebrew/bin");
+        cmd.env("PATH", &stripped_path);
     });
     assert_eq!(gs.code, 0, "{}", gs.stderr);
     assert!(

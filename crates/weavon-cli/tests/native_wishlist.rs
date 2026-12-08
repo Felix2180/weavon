@@ -71,8 +71,8 @@ impl Work {
         writer.join().expect("the input is written");
         Run {
             code: output.status.code().unwrap_or(-1),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            stdout: String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
+            stderr: String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n"),
         }
     }
 }
@@ -945,8 +945,10 @@ fn batch_conversion_mirrors_the_tree_and_writes_llms_txt() {
         run.stderr
     );
     assert_eq!(
-        work.read("out/a.html"),
-        b"<h1 id=\"a\">A</h1>\n<p>Alpha.</p>\n"
+        String::from_utf8(work.read("out/a.html"))
+            .expect("UTF-8")
+            .replace("\r\n", "\n"),
+        "<h1 id=\"a\">A</h1>\n<p>Alpha.</p>\n"
     );
     assert!(work.path("out/sub/b.html").is_file());
     assert!(!work.path("out/data.html").exists());
@@ -1262,8 +1264,18 @@ fn batch_outputs_keep_folders_and_collisions_stop_the_batch() {
         "",
     );
     assert_eq!(run.code, 0, "{}", run.stderr);
-    assert_eq!(work.read("out/sub1/x.html"), b"<h1 id=\"one\">One</h1>\n");
-    assert_eq!(work.read("out/sub2/x.html"), b"<h1 id=\"two\">Two</h1>\n");
+    assert_eq!(
+        String::from_utf8(work.read("out/sub1/x.html"))
+            .expect("UTF-8")
+            .replace("\r\n", "\n"),
+        "<h1 id=\"one\">One</h1>\n"
+    );
+    assert_eq!(
+        String::from_utf8(work.read("out/sub2/x.html"))
+            .expect("UTF-8")
+            .replace("\r\n", "\n"),
+        "<h1 id=\"two\">Two</h1>\n"
+    );
     let run = work.run(&["build", "docs/sub1/x.md", "--output-dir", "single"], "");
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(work.path("single/x.html").is_file());

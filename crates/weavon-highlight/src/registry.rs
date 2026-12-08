@@ -886,7 +886,12 @@ fn definition_files(dir: &str, names: Vec<String>) -> Result<Vec<String>, String
                     "{dir}: more than {MAX_DEFINITION_FILES} syntax definitions"
                 ));
             }
-            files.push(Path::new(dir).join(name).to_string_lossy().into_owned());
+            let sep = if dir.contains('\\') && !dir.contains('/') {
+                "\\"
+            } else {
+                "/"
+            };
+            files.push(format!("{}{sep}{name}", dir.trim_end_matches(['/', '\\'])));
         }
     }
     weavon_ast::SortCold::sort_cold(files.as_mut_slice());

@@ -145,10 +145,15 @@ fn the_build_has_the_properties_of_the_oracle_build() {
         .run("@build_probe2.lua", BUILD_PROBE.as_bytes())
         .unwrap();
     let output = eval(&runtime, r#"return table.concat(OUTPUT, "\n") .. "\n""#);
-    for (ours, theirs) in output.lines().zip(BUILD_PROBE_ORACLE.lines()) {
+    let expected = if cfg!(windows) {
+        BUILD_PROBE_ORACLE.replace("config /|;|?|!|-|", "config \\|;|?|!|-|")
+    } else {
+        BUILD_PROBE_ORACLE.to_owned()
+    };
+    for (ours, theirs) in output.lines().zip(expected.lines()) {
         assert_eq!(ours, theirs);
     }
-    assert_eq!(output, BUILD_PROBE_ORACLE);
+    assert_eq!(output, expected);
 }
 
 #[test]

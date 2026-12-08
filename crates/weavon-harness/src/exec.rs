@@ -231,8 +231,28 @@ impl Program {
         work_dir: &Path,
         repo_root: &Path,
     ) -> Result<Outcome, String> {
+        // The stored conformance outputs were recorded by the Unix Pandoc
+        // oracle (where `--eol=native` is LF). On Windows, ask Weavon for LF
+        // when the unit does not test `--eol` itself so both stdout and `-o`
+        // file snapshots compare against the Unix oracle expectations.
+        let adjusted;
+        let args: &[String] = if cfg!(windows)
+            && self.ghcrts.is_none()
+            && !crate::compare::unit_sets_eol(unit)
+            && !unit
+                .args
+                .first()
+                .is_some_and(|first| matches!(first.as_str(), "lua" | "server"))
+        {
+            adjusted = std::iter::once("--eol=lf".to_owned())
+                .chain(unit.args.iter().cloned())
+                .collect::<Vec<_>>();
+            &adjusted
+        } else {
+            &unit.args
+        };
         self.run_captured(
-            &unit.args,
+            args,
             stdin,
             &unit.files,
             work_dir,

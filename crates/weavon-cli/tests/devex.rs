@@ -315,6 +315,7 @@ fn native_help_leads_with_the_quick_start_and_compat_help_is_unchanged() {
     let commands = native.stdout.find("Commands:").expect("a command list");
     assert!(quick < commands);
     assert!(native.stdout.lines().count() <= 45, "{}", native.stdout);
+    let native_stdout = native.stdout.replace("\r\n", "\n");
     for line in [
         "  weavon notes.md -o notes.html",
         "  weavon notes.md -o notes.pdf",
@@ -327,24 +328,25 @@ fn native_help_leads_with_the_quick_start_and_compat_help_is_unchanged() {
         "weavon --help-all",
         "weavon help COMMAND",
     ] {
-        assert!(native.stdout.contains(line), "{line}\n{}", native.stdout);
+        assert!(native_stdout.contains(line), "{line}\n{}", native.stdout);
     }
     let native_all = run(&work, &["--help-all"], |_| {});
     assert_eq!(native_all.code, 0, "{}", native_all.stderr);
-    let options = native_all
-        .stdout
+    let native_all_stdout = native_all.stdout.replace("\r\n", "\n");
+    let options = native_all_stdout
         .find("Pandoc options:")
         .expect("the Pandoc options");
-    assert!(native_all.stdout.find("Commands:").unwrap() < options);
+    assert!(native_all_stdout.find("Commands:").unwrap() < options);
     let compat = run(&work, &["--compat=pandoc-3.13", "--help"], |_| {});
     assert_eq!(compat.code, 0);
-    assert!(compat.stdout.starts_with("pandoc [OPTIONS] [FILES]\n"));
-    assert!(!compat.stdout.contains("Quick start"));
-    assert!(!compat.stdout.contains("--help-all"));
-    assert!(!compat.stdout.contains("completions"));
-    assert!(!compat.stdout.contains("weavon setup") && !compat.stdout.contains("weavon init"));
-    let (_, pandoc_options) = compat.stdout.split_once('\n').expect("a usage line");
-    assert!(native_all.stdout.ends_with(pandoc_options));
+    let compat_stdout = compat.stdout.replace("\r\n", "\n");
+    assert!(compat_stdout.starts_with("pandoc [OPTIONS] [FILES]\n"));
+    assert!(!compat_stdout.contains("Quick start"));
+    assert!(!compat_stdout.contains("--help-all"));
+    assert!(!compat_stdout.contains("completions"));
+    assert!(!compat_stdout.contains("weavon setup") && !compat_stdout.contains("weavon init"));
+    let (_, pandoc_options) = compat_stdout.split_once('\n').expect("a usage line");
+    assert!(native_all_stdout.ends_with(pandoc_options));
 }
 
 #[test]
@@ -401,7 +403,7 @@ fn init_writes_a_starter_file_that_the_profiles_use() {
     .expect("the input is written");
     let llm = run(&work, &["page.html", "--profile", "llm"], |_| {});
     assert_eq!(llm.code, 0, "{}", llm.stderr);
-    assert_eq!(llm.stdout, "Hi there\n");
+    assert_eq!(llm.stdout.replace("\r\n", "\n"), "Hi there\n");
     let web = run(&work, &["page.html", "--profile", "web"], |_| {});
     assert_eq!(web.code, 0, "{}", web.stderr);
     assert!(web.stdout.starts_with("<!DOCTYPE html>"), "{}", web.stdout);
@@ -441,10 +443,12 @@ fn init_writes_in_a_new_folder_and_rejects_bad_arguments() {
     let work = Work::new("init-dir");
     let made = run(&work, &["init", "--dir", "site/docs"], |_| {});
     assert_eq!(made.code, 0, "{}", made.stderr);
-    let path = Path::new("site").join("docs").join("weavon.yaml");
+    let path = Path::new("site/docs").join("weavon.yaml");
     assert!(
         made.stdout
-            .starts_with(&format!("Created {}", path.display()))
+            .starts_with(&format!("Created {}", path.display())),
+        "{}",
+        made.stdout
     );
     assert!(work.path("site/docs/weavon.yaml").is_file());
     assert!(!work.path("weavon.yaml").exists());
@@ -671,7 +675,7 @@ fn llm_markdown_standalone_uses_default_template_and_preserves_empty_template() 
     );
     assert_eq!(standalone.code, 0, "{}", standalone.stderr);
     assert_eq!(
-        standalone.stdout,
+        standalone.stdout.replace("\r\n", "\n"),
         "---\ntitle: Page\n---\n\n# Heading\n\nHello world.\n"
     );
 

@@ -419,7 +419,13 @@ fn open_without_waiting(path: &str) -> io::Result<std::fs::File> {
         Ok(file)
     }
     #[cfg(not(unix))]
-    std::fs::File::open(path)
+    std::fs::File::open(path).map_err(|error| {
+        if error.kind() == io::ErrorKind::PermissionDenied && Path::new(path).is_dir() {
+            io::Error::new(io::ErrorKind::IsADirectory, "Is a directory")
+        } else {
+            error
+        }
+    })
 }
 
 pub(super) fn unsupported(path: &str) -> io::Error {

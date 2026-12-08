@@ -299,7 +299,8 @@ pub(crate) fn join_path(dir: &str, path: &str) -> String {
     if is_absolute_path(path) || dir.is_empty() || dir == "." {
         return normalize_path(path);
     }
-    normalize_path(&cat3(dir.trim_end_matches('/'), "/", path))
+    let sep = if dir.starts_with(r"\\?\") { "\\" } else { "/" };
+    normalize_path(&cat3(dir.trim_end_matches(['/', '\\']), sep, path))
 }
 
 /// Returns `true` for a path that starts at a root: `/x`, `\x` or `C:\x`.
@@ -313,11 +314,57 @@ pub(crate) fn is_absolute_path(path: &str) -> bool {
             && matches!(bytes[2], b'/' | b'\\'))
 }
 
+/// Returns `(prefix, remainder, separator)` when `path` starts with a Windows
+/// verbatim (`\\?\C:\`, `\\?\UNC\`) or drive (`C:\`, `C:/`) root.
+fn windows_prefix(path: &str) -> Option<(String, &str, char)> {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        return Some((r"\\?\UNC\".to_owned(), rest, '\\'));
+    }
+    if let Some(rest) = path.strip_prefix(r"\\?\") {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'\\' | b'/')
+        {
+            let prefix = format!(r"\\?\{}:\", char::from(bytes[0]));
+            return Some((prefix, &rest[3..], '\\'));
+        }
+    }
+    let bytes = path.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+    {
+        let prefix = format!("{}:/", char::from(bytes[0]));
+        return Some((prefix, &path[3..], '/'));
+    }
+    None
+}
+
 /// Removes `.` parts, empty parts and each `..` that follows a normal part.
 pub(crate) fn normalize_path(path: &str) -> String {
-    let absolute = path.starts_with('/');
+    if let Some((prefix, rest, sep)) = windows_prefix(path) {
+        let mut parts: Vec<&str> = Vec::new();
+        for part in rest.split(['/', '\\']) {
+            match part {
+                "" | "." => {}
+                ".." => {
+                    parts.pop();
+                }
+                other => parts.push(other),
+            }
+        }
+        let sep_str = if sep == '\\' { "\\" } else { "/" };
+        let joined = parts.join(sep_str);
+        return cat2(&prefix, &joined);
+    }
+    let absolute = path.starts_with('/') || (cfg!(windows) && path.starts_with('\\'));
     let mut parts: Vec<&str> = Vec::new();
-    for part in path.split('/') {
+    let split_both = cfg!(windows);
+    let iter = path.split(|c| c == '/' || (split_both && c == '\\'));
+    for part in iter {
         match part {
             "" | "." => {}
             ".." => match parts.last() {
@@ -343,7 +390,14 @@ pub(crate) fn normalize_path(path: &str) -> String {
 pub(crate) fn parent_dir(path: &str) -> String {
     match path.rfind(['/', '\\']) {
         Some(0) => "/".to_owned(),
-        Some(index) => path[..index].to_owned(),
+        Some(index) => {
+            let bytes = path.as_bytes();
+            if index == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+                path[..=index].to_owned()
+            } else {
+                path[..index].to_owned()
+            }
+        }
         None => String::new(),
     }
 }
@@ -476,6 +530,27 @@ mod tests {
         assert_eq!(parent_dir("a/b/c.md"), "a/b");
         assert_eq!(parent_dir("c.md"), "");
         assert_eq!(parent_dir("/c.md"), "/");
+        assert_eq!(parent_dir("C:/c.md"), "C:/");
+        assert_eq!(
+            join_path(r"\\?\C:\Users\runner\proj", "items.csv"),
+            r"\\?\C:\Users\runner\proj\items.csv"
+        );
+        assert_eq!(
+            normalize_path(r"C:\Users\runner\proj\sub\..\items.csv"),
+            "C:/Users/runner/proj/items.csv"
+        );
+        assert!(crate::include::is_within(
+            r"\\?\C:\Users\runner\proj\items.csv",
+            r"\\?\C:\Users\runner\proj"
+        ));
+        assert!(crate::include::is_within(
+            r"\\?\c:\Users\runner\proj\items.csv",
+            r"C:\Users\runner\proj"
+        ));
+        assert!(!crate::include::is_within(
+            r"\\?\C:\Users\runner\proj2\items.csv",
+            r"\\?\C:\Users\runner\proj"
+        ));
     }
 
     #[test]

@@ -144,19 +144,30 @@ fn pandoc_data_dirs_version_output_and_lookup_order() {
         cmd.env("PANDOC_DATA_DIRS", "");
     });
     assert!(
-        empty_env.stdout.contains("PANDOC_DATA_DIRS: \n"),
+        empty_env
+            .stdout
+            .lines()
+            .any(|line| line == "PANDOC_DATA_DIRS: "),
         "{}",
         empty_env.stdout
     );
 
-    let raw_dirs = format!("relative/ignored:{}:{}", dir1.display(), dir2.display());
+    let raw_dirs = std::env::join_paths([
+        std::path::Path::new("relative/ignored"),
+        dir1.as_path(),
+        dir2.as_path(),
+    ])
+    .expect("join PANDOC_DATA_DIRS")
+    .to_string_lossy()
+    .into_owned();
     let with_env = run_stdin(&work, &["--compat=pandoc-3.14", "--version"], "", |cmd| {
         cmd.env("PANDOC_DATA_DIRS", &raw_dirs);
     });
     assert!(
         with_env
             .stdout
-            .contains(&format!("PANDOC_DATA_DIRS: {raw_dirs}\n")),
+            .lines()
+            .any(|line| line == format!("PANDOC_DATA_DIRS: {raw_dirs}")),
         "{}",
         with_env.stdout
     );

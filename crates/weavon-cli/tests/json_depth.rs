@@ -37,7 +37,9 @@ fn a_document_at_the_depth_limit_converts() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(
-        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .replace("\r\n", "\n"),
         format!("{input}\n")
     );
 }
