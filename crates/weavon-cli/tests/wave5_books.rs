@@ -613,7 +613,7 @@ targets:
 fn compat_mode_isolates_build_init_and_x_include() {
     let work = Work::new("compat-isolation");
     for sub in ["build", "init"] {
-        let res = run_in(&work.0, &["--compat=pandoc-3.13", sub]);
+        let res = run_in(&work.0, &["--compat=pandoc-3.14", sub]);
         assert_eq!(res.code, 1, "{sub}: {}", res.stderr);
         assert!(res.stdout.is_empty());
         assert!(
@@ -627,7 +627,7 @@ fn compat_mode_isolates_build_init_and_x_include() {
     work.write("b.csv", "A,B\n1,2\n");
     let res = run_in(
         &work.0,
-        &["--compat=pandoc-3.13", "-f", "markdown+x_include", "a.md"],
+        &["--compat=pandoc-3.14", "-f", "markdown+x_include", "a.md"],
     );
     assert_ne!(res.code, 0, "x_include must be rejected in compat mode");
     let _ = Block::HorizontalRule;

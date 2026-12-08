@@ -320,7 +320,7 @@ fn unsafe_keys_are_reported() {
 #[test]
 fn compat_is_rejected_and_unknown_keys_warn() {
     let mut host = host(&[
-        ("c.yaml", "compat: pandoc-3.13\n"),
+        ("c.yaml", "compat: pandoc-3.14\n"),
         ("u.yaml", "filter: [a.lua]\ntoc: true\nzzzzqq: 1\n"),
     ]);
     let error = load_project_config("c.yaml", None, &mut host).unwrap_err();

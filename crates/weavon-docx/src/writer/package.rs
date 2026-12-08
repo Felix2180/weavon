@@ -101,7 +101,7 @@ pub(super) struct Reference {
     relations: Vec<Relationship>,
     types: HashMap<String, String>,
     width: i64,
-    /// The text width in points that Pandoc 3.13 uses for images, from the
+    /// The text width in points that Pandoc 3.14 uses for images, from the
     /// first `w:sectPr` of the document.
     page_points: Option<i64>,
     used: usize,
@@ -409,7 +409,7 @@ impl Reference {
         self.width
     }
 
-    /// Returns the text width in points that Pandoc 3.13 uses for images.
+    /// Returns the text width in points that Pandoc 3.14 uses for images.
     pub(super) fn page_points(&self) -> i64 {
         self.page_points.unwrap_or(super::media::PANDOC_PAGE_POINTS)
     }
@@ -480,7 +480,7 @@ impl Reference {
     }
 }
 
-/// Returns the text width in points as Pandoc 3.13 reads it: from the first
+/// Returns the text width in points as Pandoc 3.14 reads it: from the first
 /// `w:sectPr` in document order, also one in a paragraph, the page width
 /// less the left and right margins, in twips divided by 20 and rounded down.
 /// The result is `None` when an attribute is missing or is not an integer.

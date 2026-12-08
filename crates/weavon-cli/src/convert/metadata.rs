@@ -510,7 +510,7 @@ pub(super) fn run_citeproc(
 }
 
 /// Temporarily appends `.json` to `citation-abbreviations` when its
-/// stringified value contains no `.`, matching Pandoc 3.13 (I-CLI-40), and
+/// stringified value contains no `.`, matching Pandoc 3.14 (I-CLI-40), and
 /// restores the original metadata entry on drop so the output AST keeps the
 /// caller's exact value.
 struct CitationAbbrevGuard<'a> {

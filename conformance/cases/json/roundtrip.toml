@@ -36,16 +36,20 @@ input = '{"blocks":[{"c":[{"c":"x","t":"Str"}],"t":"Para"}],"meta":{},"pandoc-ap
 
 [[case]]
 id = "old-version"
+reader_error = true
 input = '{"pandoc-api-version":[1,22],"meta":{},"blocks":[]}'
 
 [[case]]
 id = "missing-version"
+reader_error = true
 input = '{"meta":{},"blocks":[]}'
 
 [[case]]
 id = "not-json"
+reader_error = true
 input = 'hello'
 
 [[case]]
 id = "unknown-block"
+reader_error = true
 input = '{"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[{"t":"Nonsense"}]}'

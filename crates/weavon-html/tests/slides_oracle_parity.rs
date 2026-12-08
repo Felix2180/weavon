@@ -1,4 +1,4 @@
-//! Compares HTML slide decks with the Pandoc 3.13 executable.
+//! Compares HTML slide decks with the Pandoc 3.14 executable.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::collections::BTreeMap;
@@ -26,7 +26,11 @@ impl Oracle {
             exe: std::env::var("WEAVON_ORACLE_PANDOC").unwrap(),
             fixtures: format!("{}/test", std::env::var("WEAVON_PANDOC_SRC").unwrap()),
         };
-        assert!(oracle.run(&["--version"], "").starts_with("pandoc 3.13\n"));
+        assert!(
+            oracle
+                .run(&["--version"], "")
+                .starts_with(&format!("pandoc {}\n", weavon_core::PANDOC_VERSION))
+        );
         oracle
     }
 
@@ -171,7 +175,7 @@ fn record(failures: &mut Vec<String>, label: &str, actual: &str, expected: &str)
 }
 
 #[test]
-#[ignore = "Needs the Pandoc 3.13 executable and test fixtures"]
+#[ignore = "Needs the Pandoc 3.14 executable and test fixtures"]
 fn command_cases_match_the_oracle() {
     let oracle = Oracle::new();
     let dir = Path::new(&oracle.fixtures).join("command");
@@ -237,7 +241,7 @@ fn command_cases_match_the_oracle() {
 }
 
 #[test]
-#[ignore = "Needs the Pandoc 3.13 executable and S5 fixtures"]
+#[ignore = "Needs the Pandoc 3.14 executable and S5 fixtures"]
 fn both_s5_standalone_fixtures_match() {
     let oracle = Oracle::new();
     let source = oracle.read_fixture("s5.native");
@@ -256,7 +260,7 @@ fn both_s5_standalone_fixtures_match() {
 }
 
 #[test]
-#[ignore = "Needs the Pandoc 3.13 executable"]
+#[ignore = "Needs the Pandoc 3.14 executable"]
 fn fragment_and_standalone_decks_match_in_all_formats() {
     const DECK: &str = r#"---
 title: Deck

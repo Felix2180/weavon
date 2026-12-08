@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "fold-dotted-i#e2e:csljson": {
       "key": "e3b152694f75c772",

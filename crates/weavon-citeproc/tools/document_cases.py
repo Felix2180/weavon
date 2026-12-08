@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Writes tests/replay/document.txt: whole documents through the citation
-filter of the oracle (Pandoc 3.13). For each case: the identifier, the
+filter of the oracle (Pandoc 3.14). For each case: the identifier, the
 style, the input document as Pandoc JSON (from the oracle's Markdown
 reader) and the document after `--citeproc` (Pandoc JSON).
 

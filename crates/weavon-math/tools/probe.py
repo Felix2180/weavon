@@ -38,7 +38,12 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "weavon-core", "tools"))
 from rust_pack import pack, span, write_text  # noqa: E402
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "tools"))
+import oracle  # noqa: E402
+
 BATCH = 800
+# The first line of an output file names the oracle.
+HEADER = "# Oracle: "
 
 GREEK = ("alpha beta gamma delta epsilon varepsilon zeta eta theta vartheta iota kappa "
          "lambda mu nu xi pi varpi rho varrho sigma varsigma tau upsilon phi varphi chi psi "
@@ -632,6 +637,8 @@ def read_rows(tsv):
     rows = {}
     with open(tsv, encoding="utf-8", newline="\n") as f:
         for line in f:
+            if line.startswith(HEADER):
+                continue
             k, tex, mml, inl, _, _ = [unesc(x) for x in line.rstrip("\n").split("\t")]
             rows[(k, tex)] = (mml, inl)
     return rows
@@ -833,7 +840,7 @@ def check(tsv, count):
     """Record a sample of the rows one formula at a time and compare with the
     batch result: a failure of one formula must not change the others."""
     with open(tsv, encoding="utf-8", newline="\n") as f:
-        lines = [line.rstrip("\n") for line in f if line.strip()]
+        lines = [line.rstrip("\n") for line in f if line.strip() and not line.startswith(HEADER)]
     rng = random.Random(7)
     bad = 0
     for line in rng.sample(lines, count):
@@ -860,12 +867,13 @@ def main():
         with open(sys.argv[2], encoding="utf-8") as f:
             for line in f:
                 line = line.rstrip("\n")
-                if line:
+                if line and not line.startswith(HEADER):
                     k, t = line.split("\t", 1)
                     items.append((k, unesc(t)))
         out = sys.argv[3]
     else:
         sys.exit(__doc__)
+    version = oracle.checked_oracle(os.environ.get("WEAVON_ORACLE_PANDOC"))
     rows = record(items)
     if sys.argv[1] == "generate":
         # The second pass: each character that a command stands for, as input.
@@ -876,7 +884,7 @@ def main():
         extra = [("I", "a %s b" % c) for c in symbol_chars(symbol_entries(known))]
         rows += record([item for item in extra if item not in known])
     with open(out, "w", encoding="utf-8", newline="\n") as f:
-        f.write("\n".join(rows) + "\n")
+        f.write(HEADER + version + "\n" + "\n".join(rows) + "\n")
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "nosmart--curly-sin#e2e:latex-smart": {
       "key": "9bd73aa2e1ec4995",

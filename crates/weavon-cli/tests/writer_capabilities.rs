@@ -1,4 +1,4 @@
-//! Replays the standalone matrix of Pandoc 3.13 (`tests/data/writer-capabilities.json`,
+//! Replays the standalone matrix of Pandoc 3.14 (`tests/data/writer-capabilities.json`,
 //! made by `tools/writer_capabilities.py`) for each registered writer. A writer
 //! that does not render the template gives the scope-gap error for a format
 //! with a default template.
@@ -216,8 +216,8 @@ fn standalone_output_preserves_the_oracle_result_or_reports_the_scope_gap() {
             .args(&record.args)
             .current_dir(&root)
             .env_clear()
-            // ADR 28: the expected results are the results of Pandoc 3.13.
-            .env("WEAVON_COMPAT", "pandoc-3.13")
+            // ADR 28: the expected results are the results of Pandoc 3.14.
+            .env("WEAVON_COMPAT", "pandoc-3.14")
             .env("PATH", std::env::var("PATH").unwrap_or_default())
             .env("LANG", "C")
             .env("LC_ALL", "C")

@@ -25,6 +25,9 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import oracle  # noqa: E402
+
 SPEC_VERSION = "0.31.2"
 SPEC_COMMIT = "9103e341a973013013bb1a80e13567007c5cef6f"
 SPEC_URL = f"https://raw.githubusercontent.com/commonmark/commonmark-spec/{SPEC_COMMIT}/spec.txt"
@@ -220,10 +223,12 @@ def main(argv=None):
     parser.add_argument("--jobs", type=int, default=4)
     args = parser.parse_args(argv)
 
+    oracle_version = oracle.checked_oracle(args.oracle)
     text = fetch(args.spec_dir)
     examples = extract_examples(text)
     summary = compare(examples, args.oracle, args.weavon, args.timeout, args.jobs)
     report = {
+        "oracle": oracle_version,
         "suite": f"CommonMark specification {SPEC_VERSION}",
         "spec_url": SPEC_URL,
         "spec_sha256": SPEC_SHA256,
@@ -234,9 +239,13 @@ def main(argv=None):
         **summary,
     }
     Path(args.output).write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
-    print(f"commonmark-spec: {report['examples']} examples, {report['pass']} pass, "
-          f"{report['fail']} fail, {report['timeouts']} timeouts, "
-          f"{report['oracle_problems']} oracle problems")
+    # Each example passes, fails (a difference or a Weavon timeout), or is
+    # skipped (the oracle gave no result). The three counts add up.
+    print(f"commonmark-spec: {report['examples']} examples: {report['pass']} pass, "
+          f"{report['fail'] + report['timeouts']} fail, {report['oracle_problems']} skipped")
+    for kind in ("failing_examples", "timeout_examples", "oracle_problem_examples"):
+        if report[kind]:
+            print(f"  {kind}: {', '.join(map(str, report[kind]))}")
     return 0 if report["examples"] > 0 else 1
 
 

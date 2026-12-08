@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "bird-tracks#e2e:rst+literate_haskell": {
       "key": "66cc11ec04598279",

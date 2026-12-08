@@ -212,7 +212,7 @@ fn context() -> Context {
 fn run_with(wasm: &[u8], input: &[u8], limits: &WasmFilterLimits) -> ModuleOutput {
     let args: Vec<Text> = vec!["filter.wasm".into(), "html".into()];
     let env: Vec<(Text, Text)> = vec![
-        ("PANDOC_VERSION".into(), "3.13".into()),
+        ("PANDOC_VERSION".into(), "3.14".into()),
         ("PANDOC_READER_OPTIONS".into(), "{}".into()),
     ];
     run_module(wasm, input, &args, &env, limits, &context())
@@ -406,7 +406,7 @@ fn a_wasi_filter_gets_only_the_given_arguments_and_environment() {
     assert_eq!(output.status, Ok(202));
     assert_eq!(
         output.stdout,
-        b"PANDOC_VERSION=3.13\0PANDOC_READER_OPTIONS={}\0"
+        b"PANDOC_VERSION=3.14\0PANDOC_READER_OPTIONS={}\0"
     );
 }
 

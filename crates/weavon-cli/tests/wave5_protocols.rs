@@ -825,7 +825,7 @@ fn preview_serves_html_and_pushes_a_reload_after_a_file_edit() {
 fn compat_mode_reads_the_words_as_input_files() {
     let work = Work::new("compat");
     for word in ["mcp", "lsp", "preview"] {
-        let output = weavon(&work, &["--compat=pandoc-3.13", word])
+        let output = weavon(&work, &["--compat=pandoc-3.14", word])
             .stdin(Stdio::null())
             .output()
             .expect("weavon runs");

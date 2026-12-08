@@ -502,7 +502,7 @@ input = "a\n"
 
 [[case]]
 id = "filter-missing-name-without-a-slash"
-cmd = ["-f", "markdown", "-t", "native", "-F", "randoc-no-such-filter"]
+cmd = ["-f", "markdown", "-t", "native", "-F", "weavon-no-such-filter"]
 input = "a\n"
 
 [[case]]

@@ -192,11 +192,11 @@ fn compat_mode_reads_completions_as_an_input_file() {
     let mut runs = vec![
         run(
             &work,
-            &["--compat=pandoc-3.13", "completions", "bash"],
+            &["--compat=pandoc-3.14", "completions", "bash"],
             |_| {},
         ),
         run(&work, &["completions", "bash"], |command| {
-            command.env("WEAVON_COMPAT", "pandoc-3.13");
+            command.env("WEAVON_COMPAT", "pandoc-3.14");
         }),
     ];
     #[cfg(unix)]
@@ -335,7 +335,7 @@ fn native_help_leads_with_the_quick_start_and_compat_help_is_unchanged() {
         .find("Pandoc options:")
         .expect("the Pandoc options");
     assert!(native_all.stdout.find("Commands:").unwrap() < options);
-    let compat = run(&work, &["--compat=pandoc-3.13", "--help"], |_| {});
+    let compat = run(&work, &["--compat=pandoc-3.14", "--help"], |_| {});
     assert_eq!(compat.code, 0);
     assert!(compat.stdout.starts_with("pandoc [OPTIONS] [FILES]\n"));
     assert!(!compat.stdout.contains("Quick start"));
@@ -352,7 +352,7 @@ fn compat_mode_reads_init_and_setup_as_input_files() {
     for word in ["init", "setup"] {
         let result = run(
             &work,
-            &["--compat=pandoc-3.13", word, "--as-pandoc"],
+            &["--compat=pandoc-3.14", word, "--as-pandoc"],
             |_| {},
         );
         assert_eq!(result.code, 6, "{word}: {}", result.stderr);
@@ -361,7 +361,7 @@ fn compat_mode_reads_init_and_setup_as_input_files() {
             "{}",
             result.stderr
         );
-        let result = run(&work, &["--compat=pandoc-3.13", word], |_| {});
+        let result = run(&work, &["--compat=pandoc-3.14", word], |_| {});
         assert_eq!(result.code, 1, "{word}: {}", result.stderr);
         assert!(
             result.stderr.ends_with(&format!(
@@ -726,7 +726,7 @@ fn version_fast_path_matches_worker_path_for_weavon_and_pandoc() {
     let weavon_short = run(&work, &["-v"], |_| {});
     let weavon_worker = run(&work, &["--compat=native", "--version"], |_| {});
     let weavon_compat_env = run(&work, &["--version"], |cmd| {
-        cmd.env("WEAVON_COMPAT", "pandoc-3.13");
+        cmd.env("WEAVON_COMPAT", "pandoc-3.14");
     });
     let weavon_compat_bad = run(&work, &["--version"], |cmd| {
         cmd.env("WEAVON_COMPAT", "not-a-mode");
@@ -760,7 +760,7 @@ fn version_fast_path_matches_worker_path_for_weavon_and_pandoc() {
         let pandoc_short = run(&work, &["-v"], |cmd| {
             cmd.arg0("pandoc");
         });
-        let pandoc_worker = run(&work, &["--compat=pandoc-3.13", "--version"], |cmd| {
+        let pandoc_worker = run(&work, &["--compat=pandoc-3.14", "--version"], |cmd| {
             cmd.arg0("pandoc");
         });
         assert_eq!(pandoc_long.code, 0, "{}", pandoc_long.stderr);

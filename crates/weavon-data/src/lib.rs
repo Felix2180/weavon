@@ -144,7 +144,7 @@ fn file(name: &str) -> Option<&'static str> {
 /// Returns the default template for the output format `format`, as
 /// `pandoc -D FORMAT` prints it.
 ///
-/// The format name must be exact. Pandoc 3.13 does not accept a format with
+/// The format name must be exact. Pandoc 3.14 does not accept a format with
 /// extensions (for example `markdown+smart`), so this function does not
 /// accept it either. The result is `None` when the format has no default
 /// template (for example `json`) or is not known.

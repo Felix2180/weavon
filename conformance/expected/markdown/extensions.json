@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "abbreviations-multiword#read": {
       "key": "3529956a3c81793f",

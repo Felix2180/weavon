@@ -1,4 +1,4 @@
-//! Checks wiki readers and writers against the Pandoc 3.13 oracle.
+//! Checks wiki readers and writers against the Pandoc 3.14 oracle.
 
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
@@ -417,7 +417,7 @@ fn oracle_parity() {
 }
 
 #[test]
-#[ignore = "Requires the Pandoc 3.13 executable."]
+#[ignore = "Requires the Pandoc 3.14 executable."]
 fn wave_10_wiki_regressions() {
     let oracle = Oracle {
         path: PathBuf::from(std::env::var_os("WEAVON_ORACLE_PANDOC").expect("source env/env.sh")),
@@ -483,7 +483,7 @@ fn wave_10_wiki_regressions() {
 }
 
 #[test]
-#[ignore = "Requires the Pandoc 3.13 executable."]
+#[ignore = "Requires the Pandoc 3.14 executable."]
 fn medium_wiki_cases() {
     let oracle = Oracle {
         path: PathBuf::from(std::env::var_os("WEAVON_ORACLE_PANDOC").expect("Source env/env.sh.")),

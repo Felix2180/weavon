@@ -5,306 +5,382 @@ to = ["json"]
 
 [[case]]
 id = "syntax-000"
+reader_error = true
 input = ""
 
 [[case]]
 id = "syntax-001"
+reader_error = true
 input = " "
 
 [[case]]
 id = "syntax-002"
+reader_error = true
 input = "\n"
 
 [[case]]
 id = "syntax-003"
+reader_error = true
 input = "hello"
 
 [[case]]
 id = "syntax-004"
+reader_error = true
 input = "hel"
 
 [[case]]
 id = "syntax-005"
+reader_error = true
 input = "hello\n"
 
 [[case]]
 id = "syntax-006"
+reader_error = true
 input = "hello\n\n"
 
 [[case]]
 id = "syntax-007"
+reader_error = true
 input = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"
 
 [[case]]
 id = "syntax-008"
+reader_error = true
 input = "{"
 
 [[case]]
 id = "syntax-009"
+reader_error = true
 input = "{\"a\""
 
 [[case]]
 id = "syntax-010"
+reader_error = true
 input = "{\"a\":"
 
 [[case]]
 id = "syntax-011"
+reader_error = true
 input = "{\"a\":1"
 
 [[case]]
 id = "syntax-012"
+reader_error = true
 input = "{\"a\":1,"
 
 [[case]]
 id = "syntax-013"
+reader_error = true
 input = "{\"a\":1 \"b\""
 
 [[case]]
 id = "syntax-014"
+reader_error = true
 input = "{\"a\" 1}"
 
 [[case]]
 id = "syntax-015"
+reader_error = true
 input = "{5:1}"
 
 [[case]]
 id = "syntax-016"
+reader_error = true
 input = "{\"a\":1,}"
 
 [[case]]
 id = "syntax-017"
+reader_error = true
 input = "{\"a\":1,5}"
 
 [[case]]
 id = "syntax-018"
+reader_error = true
 input = "[1,]"
 
 [[case]]
 id = "syntax-019"
+reader_error = true
 input = "[1 2]"
 
 [[case]]
 id = "syntax-020"
+reader_error = true
 input = "["
 
 [[case]]
 id = "syntax-021"
+reader_error = true
 input = "[x"
 
 [[case]]
 id = "syntax-022"
+reader_error = true
 input = "[1,2"
 
 [[case]]
 id = "syntax-023"
+reader_error = true
 input = "[true"
 
 [[case]]
 id = "syntax-024"
+reader_error = true
 input = "{\"a\":tru}"
 
 [[case]]
 id = "syntax-025"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[}}"
 
 [[case]]
 id = "syntax-026"
+reader_error = true
 input = "\"abc"
 
 [[case]]
 id = "syntax-027"
+reader_error = true
 input = "tru"
 
 [[case]]
 id = "syntax-028"
+reader_error = true
 input = "nul"
 
 [[case]]
 id = "syntax-029"
+reader_error = true
 input = "fals"
 
 [[case]]
 id = "syntax-030"
+reader_error = true
 input = "true x"
 
 [[case]]
 id = "syntax-031"
+reader_error = true
 input = "-"
 
 [[case]]
 id = "syntax-032"
+reader_error = true
 input = "-a"
 
 [[case]]
 id = "syntax-033"
+reader_error = true
 input = "01"
 
 [[case]]
 id = "syntax-034"
+reader_error = true
 input = "-01"
 
 [[case]]
 id = "syntax-035"
+reader_error = true
 input = "1."
 
 [[case]]
 id = "syntax-036"
+reader_error = true
 input = "1.e5"
 
 [[case]]
 id = "syntax-037"
+reader_error = true
 input = "1e"
 
 [[case]]
 id = "syntax-038"
+reader_error = true
 input = "1e+"
 
 [[case]]
 id = "syntax-039"
+reader_error = true
 input = "1e+a"
 
 [[case]]
 id = "syntax-040"
+reader_error = true
 input = "1ea"
 
 [[case]]
 id = "syntax-041"
+reader_error = true
 input = "1e-"
 
 [[case]]
 id = "syntax-042"
+reader_error = true
 input = "1.a"
 
 [[case]]
 id = "syntax-043"
+reader_error = true
 input = "1a"
 
 [[case]]
 id = "syntax-044"
+reader_error = true
 input = "-0"
 
 [[case]]
 id = "syntax-045"
+reader_error = true
 input = "0x"
 
 [[case]]
 id = "syntax-046"
+reader_error = true
 input = ".5"
 
 [[case]]
 id = "syntax-047"
+reader_error = true
 input = "+1"
 
 [[case]]
 id = "syntax-048"
+reader_error = true
 input = "[-]"
 
 [[case]]
 id = "syntax-049"
+reader_error = true
 input = "[-x]"
 
 [[case]]
 id = "syntax-050"
+reader_error = true
 input = "[0.]"
 
 [[case]]
 id = "syntax-051"
+reader_error = true
 input = "[1.5e+]"
 
 [[case]]
 id = "syntax-052"
+reader_error = true
 input = "[1.5E-x]"
 
 [[case]]
 id = "syntax-053"
+reader_error = true
 input = "[1eé]"
 
 [[case]]
 id = "syntax-054"
+reader_error = true
 input = "[1.é]"
 
 [[case]]
 id = "syntax-055"
+reader_error = true
 input = "[1e\u007F]"
 
 [[case]]
 id = "syntax-056"
+reader_error = true
 input = "[1e\\]"
 
 [[case]]
 id = "syntax-057"
+reader_error = true
 input = "[1e']"
 
 [[case]]
 id = "syntax-058"
+reader_error = true
 input = "\"é"
 
 [[case]]
 id = "syntax-059"
+reader_error = true
 input = "{\"é\":é}"
 
 [[case]]
 id = "syntax-060"
+reader_error = true
 input = "NaN"
 
 [[case]]
 id = "syntax-061"
+reader_error = true
 input = "Infinity"
 
 [[case]]
 id = "syntax-062"
+reader_error = true
 input = "-Infinity"
 
 [[case]]
 id = "syntax-063"
+reader_error = true
 input = "{\"a\":[1,2,3]]"
 
 [[case]]
 id = "syntax-064"
+reader_error = true
 input = "{\"a\":{\"b\":1}}}"
 
 [[case]]
 id = "syntax-065"
+reader_error = true
 input = "x\u0001\u007F\u0005é1"
 
 [[case]]
 id = "syntax-066"
+reader_error = true
 input = "x\u000eH"
 
 [[case]]
 id = "syntax-067"
+reader_error = true
 input = "x\\\"'"
 
 [[case]]
 id = "syntax-068"
+reader_error = true
 input = "\u001b[31m"
 
 [[case]]
 id = "syntax-069"
+reader_error = true
 input = "[1]  \n "
 
 [[case]]
 id = "syntax-070"
+reader_error = true
 input = "[1] \f"
 
 [[case]]
 id = "syntax-071"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[]} x"
 
 [[case]]
 id = "syntax-072"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[]}\f"
 
 [[case]]
 id = "syntax-073"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[]}]"
 
 [[case]]
 id = "syntax-074"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[]}}"
 
 [[case]]
 id = "syntax-075"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[]}{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[]}"
 
 [[case]]
@@ -313,112 +389,140 @@ input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[]}\n\n\n"
 
 [[case]]
 id = "syntax-077"
+reader_error = true
 input = "\f{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[]}"
 
 [[case]]
 id = "syntax-078"
+reader_error = true
 input = "  {\"a\" : 1 , }"
 
 [[case]]
 id = "syntax-079"
+reader_error = true
 input = "[1e5x]"
 
 [[case]]
 id = "syntax-080"
+reader_error = true
 input = "1E5x"
 
 [[case]]
 id = "syntax-081"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[[[]]}"
 
 [[case]]
 id = "syntax-082"
+reader_error = true
 input = "/* c */ {\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[]}"
 
 [[case]]
 id = "syntax-083"
+reader_error = true
 input = "// c\n{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[]}"
 
 [[case]]
 id = "syntax-084"
+reader_error = true
 input = "'a'"
 
 [[case]]
 id = "syntax-085"
+reader_error = true
 input = "{'a':1}"
 
 [[case]]
 id = "syntax-086"
+reader_error = true
 input = "{\"a\":1;\"b\":2}"
 
 [[case]]
 id = "syntax-087"
+reader_error = true
 input = "[1,,2]"
 
 [[case]]
 id = "syntax-088"
+reader_error = true
 input = "[,1]"
 
 [[case]]
 id = "syntax-089"
+reader_error = true
 input = "{,}"
 
 [[case]]
 id = "syntax-090"
+reader_error = true
 input = "{\"a\"::1}"
 
 [[case]]
 id = "syntax-091"
+reader_error = true
 input = "[TRUE]"
 
 [[case]]
 id = "syntax-092"
+reader_error = true
 input = "[True]"
 
 [[case]]
 id = "syntax-093"
+reader_error = true
 input = "[null1]"
 
 [[case]]
 id = "syntax-094"
+reader_error = true
 input = "[nulll]"
 
 [[case]]
 id = "syntax-095"
+reader_error = true
 input = "[truex]"
 
 [[case]]
 id = "syntax-096"
+reader_error = true
 input = "[1 ]x"
 
 [[case]]
 id = "syntax-097"
+reader_error = true
 input = " []"
 
 [[case]]
 id = "syntax-098"
+reader_error = true
 input = "　[]"
 
 [[case]]
 id = "syntax-099"
+reader_error = true
 input = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 
 [[case]]
 id = "syntax-100"
+reader_error = true
 input = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 
 [[case]]
 id = "syntax-101"
+reader_error = true
 input = "éééééééééééééééééééé"
 
 [[case]]
 id = "syntax-102"
+reader_error = true
 input = "\u0000"
 
 [[case]]
 id = "syntax-103"
+reader_error = true
 input = "[\"\\u0000\"]"
 
 [[case]]
 id = "syntax-104"
+reader_error = true
 input = "{\"a\":1}\u0000"

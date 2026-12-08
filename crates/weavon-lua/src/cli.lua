@@ -234,7 +234,7 @@ function cli.parse_options(args)
 end
 --
 -- `pandoc.cli.repl`: the behaviour comes from black-box probes of Pandoc
--- 3.13 with input on a pipe. Each line is first an expression (`return `
+-- 3.14 with input on a pipe. Each line is first an expression (`return `
 -- and the line), then a statement. A statement that ends early (Lua says
 -- `<eof>`) reads more lines; an empty line or the end of the input stops
 -- it with "Multiline input aborted". An empty line alone ends the REPL.

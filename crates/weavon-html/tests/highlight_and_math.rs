@@ -1,4 +1,4 @@
-//! Checks highlighted blocks and TeX fallback warnings against Pandoc 3.13.
+//! Checks highlighted blocks and TeX fallback warnings against Pandoc 3.14.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::path::Path;

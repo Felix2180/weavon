@@ -42,7 +42,7 @@ fn io_detail(error: &std::io::Error) -> String {
 ///
 /// The messages of `UnknownReader`, `UnknownWriter`, `UnsupportedExtension`,
 /// `Parse`, `CouldNotFindDataFile`, `CouldNotFindMetadataFile` and `Filter` are
-/// verified against Pandoc 3.13. Verify each other message
+/// verified against Pandoc 3.14. Verify each other message
 /// against the oracle when a workstream first produces it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
@@ -57,7 +57,7 @@ pub enum Error {
     /// A command-line option or a defaults file is not valid.
     Option(Text),
     /// A format specification has a syntax error. The text is the full message.
-    /// The Pandoc manual does not list this error. Pandoc 3.13 exits with 20.
+    /// The Pandoc manual does not list this error. Pandoc 3.14 exits with 20.
     Format(Text),
     /// The input format is not known.
     UnknownReader(Text),
@@ -223,7 +223,7 @@ impl fmt::Display for Error {
             Error::Cancelled => f.write_str("The conversion was cancelled."),
             Error::Timeout => f.write_str(DEADLINE_MESSAGE),
             Error::Template(message) => write!(f, "Error compiling template {message}"),
-            // Pandoc 3.13 adds a line for `-f pdf`, `-f PDF` and `-f pdf+smart`.
+            // Pandoc 3.14 adds a line for `-f pdf`, `-f PDF` and `-f pdf+smart`.
             // Each caller gives the format name without extensions and in
             // lowercase, so all three give `pdf` here.
             Error::UnknownReader(format) if format == "pdf" => f.write_str(
@@ -386,7 +386,7 @@ mod tests {
 
     #[test]
     fn exit_codes_match_the_pandoc_manual() {
-        // The pairs are from the "Exit codes" section of the Pandoc 3.13 manual.
+        // The pairs are from the "Exit codes" section of the Pandoc 3.14 manual.
         let text = || Text::from("x");
         let cases: Vec<(Error, i32)> = vec![
             (Error::Io(text()), 1),

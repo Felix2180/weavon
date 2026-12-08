@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "dup-blocks#e2e:json": {
       "key": "695957adf6cc18b0",

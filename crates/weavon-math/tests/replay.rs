@@ -55,8 +55,9 @@ fn escape_field(text: &str) -> String {
 }
 
 fn rows(data: &str) -> Vec<Row> {
+    // The first line names the oracle of the results.
     data.lines()
-        .filter(|line| !line.is_empty())
+        .filter(|line| !line.is_empty() && !line.starts_with("# Oracle: "))
         .map(|line| {
             let f: Vec<String> = line.split('\t').map(unescape).collect();
             assert_eq!(f.len(), 6, "a row has six fields: {line}");

@@ -1,3 +1,4 @@
+# Oracle: pandoc 3.14
 I	x	x
 I	x+y	x + y
 I	x-y	x - y
@@ -13,12 +14,12 @@ I	x_i^2	x_i^2
 I	x^{10}	x^10
 I	\sqrt{x}	sqrt {x}
 I	\sqrt[3]{x}	nroot {3} {x}
-I	\sum_{i=1}^n i	sum_{{i = 1}}^n i
+I	\sum_{i=1}^n i	sum_{i = 1}^n i
 I	\prod_{i} x_i	∏_i x_i
 I	\int_0^1 f(x)\,dx	int_0^1 f(x) dx
 I	\iint f	∬f
 I	\oint f	∮f
-I	\lim_{x\to 0} f	func lim_{{x toward 0}} f
+I	\lim_{x\to 0} f	func lim_{x toward 0} f
 I	\alpha+\beta	%ialpha + %ibeta
 I	\Gamma	%GAMMA
 I	\infty	infinity
@@ -65,9 +66,9 @@ I	\vec{x}	vec x
 I	\tilde{x}	tilde x
 I	\dot{x}	dot x
 I	\ddot{x}	ddot x
-I	\overline{AB}	overline {{AB}}
+I	\overline{AB}	overline {AB}
 I	\underline{x}	underline x
-I	\overbrace{x}^{a}	x overbrace a
+I	\overbrace{x}^{a}	{x overbrace a}
 I	\begin{matrix}a&b\\c&d\end{matrix}	matrix { a # b ## c # d }
 I	\begin{bmatrix}a\\b\end{bmatrix}	left [ matrix { a ## b } right ]
 I	\begin{cases}a&x>0\\b&x\le0\end{cases}	left lbrace matrix { alignl a # alignl x &gt; 0 ## alignl b # alignl x &lt;= 0 } right none
@@ -82,11 +83,10 @@ I	\cdots	dotsaxis
 I	a,b	a, b
 I	a;b	a; b
 I	f(x)=x^2	f(x) = x^2
-I	e^{i\pi}+1=0	e^{{i%ipi}} + 1 = 0
+I	e^{i\pi}+1=0	e^{i%ipi} + 1 = 0
 I	x \quad y	x ~ y
 I	x\,y	x y
 I	\{	{
-I	%	
 I	\#	#
 I	a\_b	a_b
 I	\$	$
@@ -155,7 +155,6 @@ I	\det A	func det A
 I	\exp(x)	exp(x)
 I	\arg z	func arg z
 I	\gcd(a,b)	func gcd(a, b)
-I	\bmod	
 I	a \bmod b	a{ func mod b}
 I	\pmod{n}	(func mod n)
 D	x	x
@@ -225,9 +224,9 @@ D	\vec{x}	vec x
 D	\tilde{x}	tilde x
 D	\dot{x}	dot x
 D	\ddot{x}	ddot x
-D	\overline{AB}	overline {{AB}}
+D	\overline{AB}	overline {AB}
 D	\underline{x}	underline x
-D	\overbrace{x}^{a}	x overbrace a
+D	\overbrace{x}^{a}	{x overbrace a}
 D	\begin{matrix}a&b\\c&d\end{matrix}	matrix { a # b ## c # d }
 D	\begin{bmatrix}a\\b\end{bmatrix}	left [ matrix { a ## b } right ]
 D	\begin{cases}a&x>0\\b&x\le0\end{cases}	left lbrace matrix { alignl a # alignl x &gt; 0 ## alignl b # alignl x &lt;= 0 } right none
@@ -242,11 +241,10 @@ D	\cdots	dotsaxis
 D	a,b	a, b
 D	a;b	a; b
 D	f(x)=x^2	f(x) = x^2
-D	e^{i\pi}+1=0	e^{{i%ipi}} + 1 = 0
+D	e^{i\pi}+1=0	e^{i%ipi} + 1 = 0
 D	x \quad y	x ~ y
 D	x\,y	x y
 D	\{	{
-D	%	
 D	\#	#
 D	a\_b	a_b
 D	\$	$
@@ -297,7 +295,7 @@ D	x^{y^z}	x^{y^z}
 D	{x^y}^z	{x^y}^z
 D	x_{i_j}	x_{i_j}
 D	\frac{\frac{a}{b}}{c}	{{a over b} over c}
-D	\sqrt{\frac{a}{b}}	sqrt {{a over b}}
+D	\sqrt{\frac{a}{b}}	sqrt {a over b}
 D	\left(\frac{a}{b}\right)	left ( {a over b} right )
 D	a \over b	{a over b}
 D	\mathsf{x}	font sans nitalic x
@@ -315,7 +313,6 @@ D	\det A	func det A
 D	\exp(x)	exp(x)
 D	\arg z	func arg z
 D	\gcd(a,b)	func gcd(a, b)
-D	\bmod	
 D	a \bmod b	a{ func mod b}
 D	\pmod{n}	(func mod n)
 I	x^2 + y^2 = z^2	x^2 + y^2 = z^2
@@ -342,20 +339,20 @@ I	\frac{\frac{1}{x}+1}{y}	size*0.7 {{size*0.7 {1 over x} + 1} over y}
 D	\frac{\frac{1}{x}+1}{y}	{{{1 over x} + 1} over y}
 I	\sqrt{2}	sqrt {2}
 D	\sqrt{2}	sqrt {2}
-I	\sqrt[n]{\sqrt[m]{x+1}}	nroot {n} {nroot {m} {{x + 1}}}
-D	\sqrt[n]{\sqrt[m]{x+1}}	nroot {n} {nroot {m} {{x + 1}}}
+I	\sqrt[n]{\sqrt[m]{x+1}}	nroot {n} {nroot {m} {x + 1}}
+D	\sqrt[n]{\sqrt[m]{x+1}}	nroot {n} {nroot {m} {x + 1}}
 I	\sqrt{\sqrt{\sqrt{a}}}	sqrt {sqrt {sqrt {a}}}
 D	\sqrt{\sqrt{\sqrt{a}}}	sqrt {sqrt {sqrt {a}}}
-I	x^{2n}	x^{{2n}}
-D	x^{2n}	x^{{2n}}
-I	x_{i,j}	x_{{i, j}}
-D	x_{i,j}	x_{{i, j}}
+I	x^{2n}	x^{2n}
+D	x^{2n}	x^{2n}
+I	x_{i,j}	x_{i, j}
+D	x_{i,j}	x_{i, j}
 I	a^{b^{c}}	a^{b^c}
 D	a^{b^{c}}	a^{b^c}
 I	{}^{14}C	{}^14 C
 D	{}^{14}C	{}^14 C
-I	f^{(n)}	f^{{(n)}}
-D	f^{(n)}	f^{{(n)}}
+I	f^{(n)}	f^{(n)}
+D	f^{(n)}	f^{(n)}
 I	|g|^{2} + e	{left lline g right rline}^2 + e
 D	|g|^{2} + e	{left lline g right rline}^2 + e
 I	\|v\|_2	{left ldline v right rdline}_2
@@ -370,21 +367,21 @@ I	\mathds{1}_{A}(x)	{nitalic 𝟙}_A(x)
 D	\mathds{1}_{A}(x)	{nitalic 𝟙}_A(x)
 I	x_{\text{max}}	x_&quot;max&quot;
 D	x_{\text{max}}	x_&quot;max&quot;
-I	T_{ij}^{kl}	T_{{ij}}^{{kl}}
-D	T_{ij}^{kl}	T_{{ij}}^{{kl}}
-I	e^{-x^2/2}	e^{{- x^2 / 2}}
-D	e^{-x^2/2}	e^{{- x^2 / 2}}
-I	\sum_{k=0}^{n-1} a_k	sum_{{k = 0}}^{{n - 1}} a_k
+I	T_{ij}^{kl}	T_{ij}^{kl}
+D	T_{ij}^{kl}	T_{ij}^{kl}
+I	e^{-x^2/2}	e^{- x^2 / 2}
+D	e^{-x^2/2}	e^{- x^2 / 2}
+I	\sum_{k=0}^{n-1} a_k	sum_{k = 0}^{n - 1} a_k
 D	\sum_{k=0}^{n-1} a_k	sum from k = 0 to n - 1 a_k
-I	\int_0^\infty e^{-x}\,dx	int_0^infinity e^{{- x}} dx
-D	\int_0^\infty e^{-x}\,dx	int_0^infinity e^{{- x}} dx
+I	\int_0^\infty e^{-x}\,dx	int_0^infinity e^{- x} dx
+D	\int_0^\infty e^{-x}\,dx	int_0^infinity e^{- x} dx
 I	\iint_D f	∬_D f
 D	\iint_D f	∬_D f
 I	\oint_C F \cdot dr	∮_C F cdot dr
 D	\oint_C F \cdot dr	∮_C F cdot dr
-I	\lim_{x \to 0} \frac{\sin x}{x} = 1	func lim_{{x toward 0}}size*0.7 {{sin x} over x} = 1
+I	\lim_{x \to 0} \frac{\sin x}{x} = 1	func lim_{x toward 0}size*0.7 {{sin x} over x} = 1
 D	\lim_{x \to 0} \frac{\sin x}{x} = 1	lim from x toward 0 {{sin x} over x} = 1
-I	\limsup_{n\to\infty} a_n	func limsup_{{n toward infinity}} a_n
+I	\limsup_{n\to\infty} a_n	func limsup_{n toward infinity} a_n
 D	\limsup_{n\to\infty} a_n	limsup from n toward infinity a_n
 I	\max_{i} x_i	func max_i x_i
 D	\max_{i} x_i	{func max} csub {i} x_i
@@ -398,10 +395,10 @@ I	\tilde{n}	tilde n
 D	\tilde{n}	tilde n
 I	\ddot{y}	ddot y
 D	\ddot{y}	ddot y
-I	\widehat{xyz}	hat {{xyz}}
-D	\widehat{xyz}	hat {{xyz}}
-I	\widetilde{abc}	tilde {{abc}}
-D	\widetilde{abc}	tilde {{abc}}
+I	\widehat{xyz}	hat {xyz}
+D	\widehat{xyz}	hat {xyz}
+I	\widetilde{abc}	tilde {abc}
+D	\widetilde{abc}	tilde {abc}
 I	\check{c}	check c
 D	\check{c}	check c
 I	\breve{u}	breve u
@@ -412,8 +409,8 @@ I	\grave{a}	\grave{a}
 D	\grave{a}	\grave{a}
 I	\text{if } x	&quot;if &quot;x
 D	\text{if } x	&quot;if &quot;x
-I	\mathrm{d}x	nitalic dx
-D	\mathrm{d}x	nitalic dx
+I	\mathrm{d}x	nitalic d x
+D	\mathrm{d}x	nitalic d x
 I	\mathbf{v}	bold nitalic v
 D	\mathbf{v}	bold nitalic v
 I	\mathit{diff}	ital {diff}
@@ -432,8 +429,8 @@ I	\left\{ y \right\}	left lbrace y right rbrace
 D	\left\{ y \right\}	left lbrace y right rbrace
 I	\left\langle z \right\rangle	left langle z right rangle
 D	\left\langle z \right\rangle	left langle z right rangle
-I	\left. \frac{df}{dx} \right|_{x=0}	{left none size*0.7 {{df} over {dx}} right rline}_{{x = 0}}
-D	\left. \frac{df}{dx} \right|_{x=0}	{left none {{df} over {dx}} right rline}_{{x = 0}}
+I	\left. \frac{df}{dx} \right|_{x=0}	{left none size*0.7 {{df} over {dx}} right rline}_{x = 0}
+D	\left. \frac{df}{dx} \right|_{x=0}	{left none {{df} over {dx}} right rline}_{x = 0}
 I	\bigl( x \bigr)	(x)
 D	\bigl( x \bigr)	(x)
 I	x \in \mathbb{R}	x in nitalic ℝ
@@ -476,10 +473,10 @@ I	\overset{!}{=}	\overset{!}{=}
 D	\overset{!}{=}	\overset{!}{=}
 I	\underset{x}{\arg\min}	{func arg func min}_x
 D	\underset{x}{\arg\min}	{func arg func min}_x
-I	\overbrace{a+b}^{n}	{a + b} overbrace n
-D	\overbrace{a+b}^{n}	{a + b} overbrace n
-I	\underbrace{x+y}_{m}	{x + y} underbrace m
-D	\underbrace{x+y}_{m}	{x + y} underbrace m
+I	\overbrace{a+b}^{n}	{{a + b} overbrace n}
+D	\overbrace{a+b}^{n}	{{a + b} overbrace n}
+I	\underbrace{x+y}_{m}	{{x + y} underbrace m}
+D	\underbrace{x+y}_{m}	{{x + y} underbrace m}
 I	\color{red}{x} + \boxed{y}	x + \boxed{y}
 D	\color{red}{x} + \boxed{y}	x + \boxed{y}
 I	a \bmod n	a{ func mod n}
@@ -602,9 +599,9 @@ I	\left( x \right)_{0}	{left ( x right )}_0
 D	\left( x \right)_{0}	{left ( x right )}_0
 I	\left( x \right)^2	{left ( x right )}^2
 D	\left( x \right)^2	{left ( x right )}^2
-I	\lim_{x \to 0} f	func lim_{{x toward 0}} f
+I	\lim_{x \to 0} f	func lim_{x toward 0} f
 D	\lim_{x \to 0} f	lim from x toward 0 f
-I	D \lim_{x \to 0} f	D func lim_{{x toward 0}} f
+I	D \lim_{x \to 0} f	D func lim_{x toward 0} f
 D	D \lim_{x \to 0} f	D lim from x toward 0 f
 I	\frac{a}{b} x	size*0.7 {a over b}x
 D	\frac{a}{b} x	{a over b}x
@@ -618,8 +615,8 @@ I	a - (x)	a - (x)
 D	a - (x)	a - (x)
 I	\sqrt{2} x	sqrt {2}x
 D	\sqrt{2} x	sqrt {2}x
-I	x^{(n)}	x^{{(n)}}
-D	x^{(n)}	x^{{(n)}}
+I	x^{(n)}	x^{(n)}
+D	x^{(n)}	x^{(n)}
 I	\mu)	%imu)
 D	\mu)	%imu)
 I	(x - \mu)^2	(x - %imu )^2
@@ -688,8 +685,8 @@ I	a + b	a + b
 D	a + b	a + b
 I	+ a	+ a
 D	+ a	+ a
-I	a +	a + {}
-D	a +	a + {}
+I	a +	a +{}
+D	a +	a +{}
 I	(+)	( + )
 D	(+)	( + )
 I	+, a	+ , a
@@ -1024,8 +1021,8 @@ I	a - b	a - b
 D	a - b	a - b
 I	- a	- a
 D	- a	- a
-I	a -	a - {}
-D	a -	a - {}
+I	a -	a -{}
+D	a -	a -{}
 I	(-)	(-)
 D	(-)	(-)
 I	-, a	-, a
@@ -1040,8 +1037,8 @@ I	x_1 \frac{a}{b}	x_1size*0.7 {a over b}
 D	x_1 \frac{a}{b}	x_1{a over b}
 I	x_1 \alpha	x_1 %ialpha
 D	x_1 \alpha	x_1 %ialpha
-I	x_1 +	x_1 + {}
-D	x_1 +	x_1 + {}
+I	x_1 +	x_1 +{}
+D	x_1 +	x_1 +{}
 I	x_1 ,	x_1,
 D	x_1 ,	x_1,
 I	x_1 )	x_1)
@@ -1056,8 +1053,8 @@ I	\alpha_1 \frac{a}{b}	%ialpha_1size*0.7 {a over b}
 D	\alpha_1 \frac{a}{b}	%ialpha_1{a over b}
 I	\alpha_1 \alpha	%ialpha_1 %ialpha
 D	\alpha_1 \alpha	%ialpha_1 %ialpha
-I	\alpha_1 +	%ialpha_1 + {}
-D	\alpha_1 +	%ialpha_1 + {}
+I	\alpha_1 +	%ialpha_1 +{}
+D	\alpha_1 +	%ialpha_1 +{}
 I	\alpha_1 ,	%ialpha_1,
 D	\alpha_1 ,	%ialpha_1,
 I	\alpha_1 )	%ialpha_1)
@@ -1078,8 +1075,8 @@ I	\sum_1 \frac{a}{b}	sum_1 size*0.7 {a over b}
 D	\sum_1 \frac{a}{b}	sum from 1 {a over b}
 I	\sum_1 \alpha	sum_1 %ialpha
 D	\sum_1 \alpha	sum from 1 %ialpha
-I	\sum_1 +	sum_1 + {}
-D	\sum_1 +	sum from 1 + {}
+I	\sum_1 +	sum_1 +{}
+D	\sum_1 +	sum from 1 +{}
 I	\sum_1 ,	sum_1,
 D	\sum_1 ,	sum from 1 ,
 I	\sum_1 )	sum_1)
@@ -1100,8 +1097,8 @@ I	\lim_1 \frac{a}{b}	func lim_1size*0.7 {a over b}
 D	\lim_1 \frac{a}{b}	lim from 1 {a over b}
 I	\lim_1 \alpha	func lim_1 %ialpha
 D	\lim_1 \alpha	lim from 1 %ialpha
-I	\lim_1 +	func lim_1 + {}
-D	\lim_1 +	lim from 1 + {}
+I	\lim_1 +	func lim_1 +{}
+D	\lim_1 +	lim from 1 +{}
 I	\lim_1 ,	func lim_1,
 D	\lim_1 ,	lim from 1 ,
 I	\lim_1 )	func lim_1)
@@ -1122,8 +1119,8 @@ I	\sin_1 \frac{a}{b}	sin_1size*0.7 {a over b}
 D	\sin_1 \frac{a}{b}	sin_1{a over b}
 I	\sin_1 \alpha	sin_1 %ialpha
 D	\sin_1 \alpha	sin_1 %ialpha
-I	\sin_1 +	sin_1 + {}
-D	\sin_1 +	sin_1 + {}
+I	\sin_1 +	sin_1 +{}
+D	\sin_1 +	sin_1 +{}
 I	\sin_1 ,	sin_1,
 D	\sin_1 ,	sin_1,
 I	\sin_1 )	sin_1)
@@ -1144,8 +1141,8 @@ I	\tan_1 \frac{a}{b}	func tan_1size*0.7 {a over b}
 D	\tan_1 \frac{a}{b}	func tan_1{a over b}
 I	\tan_1 \alpha	func tan_1 %ialpha
 D	\tan_1 \alpha	func tan_1 %ialpha
-I	\tan_1 +	func tan_1 + {}
-D	\tan_1 +	func tan_1 + {}
+I	\tan_1 +	func tan_1 +{}
+D	\tan_1 +	func tan_1 +{}
 I	\tan_1 ,	func tan_1,
 D	\tan_1 ,	func tan_1,
 I	\tan_1 )	func tan_1)
@@ -1166,8 +1163,8 @@ I	\left(x\right)_1 \frac{a}{b}	{left ( x right )}_1size*0.7 {a over b}
 D	\left(x\right)_1 \frac{a}{b}	{left ( x right )}_1{a over b}
 I	\left(x\right)_1 \alpha	{left ( x right )}_1 %ialpha
 D	\left(x\right)_1 \alpha	{left ( x right )}_1 %ialpha
-I	\left(x\right)_1 +	{left ( x right )}_1 + {}
-D	\left(x\right)_1 +	{left ( x right )}_1 + {}
+I	\left(x\right)_1 +	{left ( x right )}_1 +{}
+D	\left(x\right)_1 +	{left ( x right )}_1 +{}
 I	\left(x\right)_1 ,	{left ( x right )}_1,
 D	\left(x\right)_1 ,	{left ( x right )}_1,
 I	\left(x\right)_1 )	{left ( x right )}_1)
@@ -1188,8 +1185,8 @@ I	\mathbf{x}_1 \frac{a}{b}	{bold nitalic x}_1size*0.7 {a over b}
 D	\mathbf{x}_1 \frac{a}{b}	{bold nitalic x}_1{a over b}
 I	\mathbf{x}_1 \alpha	{bold nitalic x}_1 %ialpha
 D	\mathbf{x}_1 \alpha	{bold nitalic x}_1 %ialpha
-I	\mathbf{x}_1 +	{bold nitalic x}_1 + {}
-D	\mathbf{x}_1 +	{bold nitalic x}_1 + {}
+I	\mathbf{x}_1 +	{bold nitalic x}_1 +{}
+D	\mathbf{x}_1 +	{bold nitalic x}_1 +{}
 I	\mathbf{x}_1 ,	{bold nitalic x}_1,
 D	\mathbf{x}_1 ,	{bold nitalic x}_1,
 I	\mathbf{x}_1 )	{bold nitalic x}_1)
@@ -1210,8 +1207,8 @@ I	2_1 \frac{a}{b}	2_1size*0.7 {a over b}
 D	2_1 \frac{a}{b}	2_1{a over b}
 I	2_1 \alpha	2_1 %ialpha
 D	2_1 \alpha	2_1 %ialpha
-I	2_1 +	2_1 + {}
-D	2_1 +	2_1 + {}
+I	2_1 +	2_1 +{}
+D	2_1 +	2_1 +{}
 I	2_1 ,	2_1,
 D	2_1 ,	2_1,
 I	2_1 )	2_1)
@@ -1232,8 +1229,8 @@ I	\infty_1 \frac{a}{b}	infinity_1size*0.7 {a over b}
 D	\infty_1 \frac{a}{b}	infinity_1{a over b}
 I	\infty_1 \alpha	infinity_1 %ialpha
 D	\infty_1 \alpha	infinity_1 %ialpha
-I	\infty_1 +	infinity_1 + {}
-D	\infty_1 +	infinity_1 + {}
+I	\infty_1 +	infinity_1 +{}
+D	\infty_1 +	infinity_1 +{}
 I	\infty_1 ,	infinity_1,
 D	\infty_1 ,	infinity_1,
 I	\infty_1 )	infinity_1)
@@ -1254,8 +1251,8 @@ I	\partial_1 \frac{a}{b}	partial_1size*0.7 {a over b}
 D	\partial_1 \frac{a}{b}	partial_1{a over b}
 I	\partial_1 \alpha	partial_1 %ialpha
 D	\partial_1 \alpha	partial_1 %ialpha
-I	\partial_1 +	partial_1 + {}
-D	\partial_1 +	partial_1 + {}
+I	\partial_1 +	partial_1 +{}
+D	\partial_1 +	partial_1 +{}
 I	\partial_1 ,	partial_1,
 D	\partial_1 ,	partial_1,
 I	\partial_1 )	partial_1)
@@ -1276,8 +1273,8 @@ I	(x)_1 \frac{a}{b}	(x)_1size*0.7 {a over b}
 D	(x)_1 \frac{a}{b}	(x)_1{a over b}
 I	(x)_1 \alpha	(x)_1 %ialpha
 D	(x)_1 \alpha	(x)_1 %ialpha
-I	(x)_1 +	(x)_1 + {}
-D	(x)_1 +	(x)_1 + {}
+I	(x)_1 +	(x)_1 +{}
+D	(x)_1 +	(x)_1 +{}
 I	(x)_1 ,	(x)_1,
 D	(x)_1 ,	(x)_1,
 I	(x)_1 )	(x)_1)
@@ -1298,8 +1295,8 @@ I	\{x\}_1 \frac{a}{b}	{x}_1size*0.7 {a over b}
 D	\{x\}_1 \frac{a}{b}	{x}_1{a over b}
 I	\{x\}_1 \alpha	{x}_1 %ialpha
 D	\{x\}_1 \alpha	{x}_1 %ialpha
-I	\{x\}_1 +	{x}_1 + {}
-D	\{x\}_1 +	{x}_1 + {}
+I	\{x\}_1 +	{x}_1 +{}
+D	\{x\}_1 +	{x}_1 +{}
 I	\{x\}_1 ,	{x}_1,
 D	\{x\}_1 ,	{x}_1,
 I	\{x\}_1 )	{x}_1)
@@ -1320,8 +1317,8 @@ I	\approx_1 \frac{a}{b}	approx_1size*0.7 {a over b}
 D	\approx_1 \frac{a}{b}	approx_1{a over b}
 I	\approx_1 \alpha	approx_1 %ialpha
 D	\approx_1 \alpha	approx_1 %ialpha
-I	\approx_1 +	approx_1 + {}
-D	\approx_1 +	approx_1 + {}
+I	\approx_1 +	approx_1 +{}
+D	\approx_1 +	approx_1 +{}
 I	\approx_1 ,	approx_1,
 D	\approx_1 ,	approx_1,
 I	\approx_1 )	approx_1)
@@ -1342,8 +1339,8 @@ I	\ldots_1 \frac{a}{b}	dotslow_1size*0.7 {a over b}
 D	\ldots_1 \frac{a}{b}	dotslow_1{a over b}
 I	\ldots_1 \alpha	dotslow_1 %ialpha
 D	\ldots_1 \alpha	dotslow_1 %ialpha
-I	\ldots_1 +	dotslow_1 + {}
-D	\ldots_1 +	dotslow_1 + {}
+I	\ldots_1 +	dotslow_1 +{}
+D	\ldots_1 +	dotslow_1 +{}
 I	\ldots_1 ,	dotslow_1,
 D	\ldots_1 ,	dotslow_1,
 I	\ldots_1 )	dotslow_1)
@@ -1376,10 +1373,10 @@ I	x \sim	x∼ {}
 D	x \sim	x∼ {}
 I	x =	x = {}
 D	x =	x = {}
-I	x +	x + {}
-D	x +	x + {}
-I	x -	x - {}
-D	x -	x - {}
+I	x +	x +{}
+D	x +	x +{}
+I	x -	x -{}
+D	x -	x -{}
 I	x ,	x,
 D	x ,	x,
 I	x !	x !
@@ -1440,10 +1437,10 @@ I	2 \sim	2∼ {}
 D	2 \sim	2∼ {}
 I	2 =	2 = {}
 D	2 =	2 = {}
-I	2 +	2 + {}
-D	2 +	2 + {}
-I	2 -	2 - {}
-D	2 -	2 - {}
+I	2 +	2 +{}
+D	2 +	2 +{}
+I	2 -	2 -{}
+D	2 -	2 -{}
 I	2 ,	2,
 D	2 ,	2,
 I	2 !	2 !
@@ -1504,10 +1501,10 @@ I	\alpha \sim	%ialpha∼ {}
 D	\alpha \sim	%ialpha∼ {}
 I	\alpha =	%ialpha = {}
 D	\alpha =	%ialpha = {}
-I	\alpha +	%ialpha + {}
-D	\alpha +	%ialpha + {}
-I	\alpha -	%ialpha - {}
-D	\alpha -	%ialpha - {}
+I	\alpha +	%ialpha +{}
+D	\alpha +	%ialpha +{}
+I	\alpha -	%ialpha -{}
+D	\alpha -	%ialpha -{}
 I	\alpha ,	%ialpha ,
 D	\alpha ,	%ialpha ,
 I	\alpha !	%ialpha !
@@ -1568,10 +1565,10 @@ I	\partial \sim	partial∼ {}
 D	\partial \sim	partial∼ {}
 I	\partial =	partial = {}
 D	\partial =	partial = {}
-I	\partial +	partial + {}
-D	\partial +	partial + {}
-I	\partial -	partial - {}
-D	\partial -	partial - {}
+I	\partial +	partial +{}
+D	\partial +	partial +{}
+I	\partial -	partial -{}
+D	\partial -	partial -{}
 I	\partial ,	partial,
 D	\partial ,	partial,
 I	\partial !	partial !
@@ -1632,10 +1629,10 @@ I	\ldots \sim	dotslow ∼ {}
 D	\ldots \sim	dotslow ∼ {}
 I	\ldots =	dotslow = {}
 D	\ldots =	dotslow = {}
-I	\ldots +	dotslow + {}
-D	\ldots +	dotslow + {}
-I	\ldots -	dotslow - {}
-D	\ldots -	dotslow - {}
+I	\ldots +	dotslow +{}
+D	\ldots +	dotslow +{}
+I	\ldots -	dotslow -{}
+D	\ldots -	dotslow -{}
 I	\ldots ,	dotslow ,
 D	\ldots ,	dotslow ,
 I	\ldots !	dotslow !
@@ -1696,10 +1693,10 @@ I	\infty \sim	infinity∼ {}
 D	\infty \sim	infinity∼ {}
 I	\infty =	infinity = {}
 D	\infty =	infinity = {}
-I	\infty +	infinity + {}
-D	\infty +	infinity + {}
-I	\infty -	infinity - {}
-D	\infty -	infinity - {}
+I	\infty +	infinity +{}
+D	\infty +	infinity +{}
+I	\infty -	infinity -{}
+D	\infty -	infinity -{}
 I	\infty ,	infinity,
 D	\infty ,	infinity,
 I	\infty !	infinity !
@@ -1758,10 +1755,10 @@ I	\pm \sim	{} plusminus ∼ {}
 D	\pm \sim	{} plusminus ∼ {}
 I	\pm =	{} plusminus = {}
 D	\pm =	{} plusminus = {}
-I	\pm +	{} plusminus + {}
-D	\pm +	{} plusminus + {}
-I	\pm -	{} plusminus - {}
-D	\pm -	{} plusminus - {}
+I	\pm +	{} plusminus +{}
+D	\pm +	{} plusminus +{}
+I	\pm -	{} plusminus -{}
+D	\pm -	{} plusminus -{}
 I	\pm ,	{} plusminus ,
 D	\pm ,	{} plusminus ,
 I	\pm !	{} plusminus !
@@ -1824,10 +1821,10 @@ I	\approx \sim	{} approx ∼ {}
 D	\approx \sim	{} approx ∼ {}
 I	\approx =	{} approx = {}
 D	\approx =	{} approx = {}
-I	\approx +	{} approx +
-D	\approx +	{} approx +
-I	\approx -	{} approx -
-D	\approx -	{} approx -
+I	\approx +	{} approx +{}
+D	\approx +	{} approx +{}
+I	\approx -	{} approx -{}
+D	\approx -	{} approx -{}
 I	\approx ,	{} approx ,
 D	\approx ,	{} approx ,
 I	\approx !	{} approx !
@@ -1888,10 +1885,10 @@ I	\sim \sim	{} ∼∼ {}
 D	\sim \sim	{} ∼∼ {}
 I	\sim =	{} ∼ = {}
 D	\sim =	{} ∼ = {}
-I	\sim +	{} ∼ +
-D	\sim +	{} ∼ +
-I	\sim -	{} ∼-
-D	\sim -	{} ∼-
+I	\sim +	{} ∼ +{}
+D	\sim +	{} ∼ +{}
+I	\sim -	{} ∼-{}
+D	\sim -	{} ∼-{}
 I	\sim ,	{} ∼,
 D	\sim ,	{} ∼,
 I	\sim !	{} ∼ !
@@ -1954,10 +1951,10 @@ I	= \sim	{} = ∼ {}
 D	= \sim	{} = ∼ {}
 I	= =	{} = = {}
 D	= =	{} = = {}
-I	= +	{} = +
-D	= +	{} = +
-I	= -	{} = -
-D	= -	{} = -
+I	= +	{} = +{}
+D	= +	{} = +{}
+I	= -	{} = -{}
+D	= -	{} = -{}
 I	= ,	{} = ,
 D	= ,	{} = ,
 I	= !	{} = !
@@ -2020,10 +2017,10 @@ I	+ \sim	+ ∼ {}
 D	+ \sim	+ ∼ {}
 I	+ =	+ = {}
 D	+ =	+ = {}
-I	+ +	+ + {}
-D	+ +	+ + {}
-I	+ -	+ - {}
-D	+ -	+ - {}
+I	+ +	+ +{}
+D	+ +	+ +{}
+I	+ -	+ -{}
+D	+ -	+ -{}
 I	+ ,	+ ,
 D	+ ,	+ ,
 I	+ !	+ !
@@ -2086,10 +2083,10 @@ I	- \sim	-∼ {}
 D	- \sim	-∼ {}
 I	- =	- = {}
 D	- =	- = {}
-I	- +	- + {}
-D	- +	- + {}
-I	- -	- - {}
-D	- -	- - {}
+I	- +	- +{}
+D	- +	- +{}
+I	- -	- -{}
+D	- -	- -{}
 I	- ,	-,
 D	- ,	-,
 I	- !	- !
@@ -2152,10 +2149,10 @@ I	, \sim	, ∼ {}
 D	, \sim	, ∼ {}
 I	, =	, = {}
 D	, =	, = {}
-I	, +	, +
-D	, +	, +
-I	, -	, -
-D	, -	, -
+I	, +	, +{}
+D	, +	, +{}
+I	, -	, -{}
+D	, -	, -{}
 I	, ,	, ,
 D	, ,	, ,
 I	, !	, !
@@ -2218,10 +2215,10 @@ I	! \sim	! ∼ {}
 D	! \sim	! ∼ {}
 I	! =	! = {}
 D	! =	! = {}
-I	! +	! + {}
-D	! +	! + {}
-I	! -	! - {}
-D	! -	! - {}
+I	! +	! +{}
+D	! +	! +{}
+I	! -	! -{}
+D	! -	! -{}
 I	! ,	! ,
 D	! ,	! ,
 I	! !	! !
@@ -2282,10 +2279,10 @@ I	\sin \sim	sin∼ {}
 D	\sin \sim	sin∼ {}
 I	\sin =	sin = {}
 D	\sin =	sin = {}
-I	\sin +	sin + {}
-D	\sin +	sin + {}
-I	\sin -	sin - {}
-D	\sin -	sin - {}
+I	\sin +	sin +{}
+D	\sin +	sin +{}
+I	\sin -	sin -{}
+D	\sin -	sin -{}
 I	\sin ,	sin,
 D	\sin ,	sin,
 I	\sin !	sin !
@@ -2346,10 +2343,10 @@ I	\tan \sim	func tan∼ {}
 D	\tan \sim	func tan∼ {}
 I	\tan =	func tan = {}
 D	\tan =	func tan = {}
-I	\tan +	func tan + {}
-D	\tan +	func tan + {}
-I	\tan -	func tan - {}
-D	\tan -	func tan - {}
+I	\tan +	func tan +{}
+D	\tan +	func tan +{}
+I	\tan -	func tan -{}
+D	\tan -	func tan -{}
 I	\tan ,	func tan,
 D	\tan ,	func tan,
 I	\tan !	func tan !
@@ -2410,10 +2407,10 @@ I	( \sim	(∼ {}
 D	( \sim	(∼ {}
 I	( =	( = {}
 D	( =	( = {}
-I	( +	( +
-D	( +	( +
-I	( -	(-
-D	( -	(-
+I	( +	( +{}
+D	( +	( +{}
+I	( -	(-{}
+D	( -	(-{}
 I	( ,	(,
 D	( ,	(,
 I	( !	( !
@@ -2476,10 +2473,10 @@ I	) \sim	)∼ {}
 D	) \sim	)∼ {}
 I	) =	) = {}
 D	) =	) = {}
-I	) +	) + {}
-D	) +	) + {}
-I	) -	) - {}
-D	) -	) - {}
+I	) +	) +{}
+D	) +	) +{}
+I	) -	) -{}
+D	) -	) -{}
 I	) ,	),
 D	) ,	),
 I	) !	) !
@@ -2540,8 +2537,8 @@ I	x_1 \sim	x_1∼ {}
 D	x_1 \sim	x_1∼ {}
 I	x_1 =	x_1 = {}
 D	x_1 =	x_1 = {}
-I	x_1 -	x_1 - {}
-D	x_1 -	x_1 - {}
+I	x_1 -	x_1 -{}
+D	x_1 -	x_1 -{}
 I	x_1 !	x_1 !
 D	x_1 !	x_1 !
 I	x_1 \sin	x_1 sin
@@ -2580,10 +2577,10 @@ I	\frac{a}{b} \sim	size*0.7 {a over b}∼ {}
 D	\frac{a}{b} \sim	{a over b}∼ {}
 I	\frac{a}{b} =	size*0.7 {a over b} = {}
 D	\frac{a}{b} =	{a over b} = {}
-I	\frac{a}{b} +	size*0.7 {a over b} + {}
-D	\frac{a}{b} +	{a over b} + {}
-I	\frac{a}{b} -	size*0.7 {a over b} - {}
-D	\frac{a}{b} -	{a over b} - {}
+I	\frac{a}{b} +	size*0.7 {a over b} +{}
+D	\frac{a}{b} +	{a over b} +{}
+I	\frac{a}{b} -	size*0.7 {a over b} -{}
+D	\frac{a}{b} -	{a over b} -{}
 I	\frac{a}{b} ,	size*0.7 {a over b},
 D	\frac{a}{b} ,	{a over b},
 I	\frac{a}{b} !	size*0.7 {a over b} !
@@ -2634,10 +2631,10 @@ I	\sqrt{2} \sim	sqrt {2}∼ {}
 D	\sqrt{2} \sim	sqrt {2}∼ {}
 I	\sqrt{2} =	sqrt {2} = {}
 D	\sqrt{2} =	sqrt {2} = {}
-I	\sqrt{2} +	sqrt {2} + {}
-D	\sqrt{2} +	sqrt {2} + {}
-I	\sqrt{2} -	sqrt {2} - {}
-D	\sqrt{2} -	sqrt {2} - {}
+I	\sqrt{2} +	sqrt {2} +{}
+D	\sqrt{2} +	sqrt {2} +{}
+I	\sqrt{2} -	sqrt {2} -{}
+D	\sqrt{2} -	sqrt {2} -{}
 I	\sqrt{2} ,	sqrt {2},
 D	\sqrt{2} ,	sqrt {2},
 I	\sqrt{2} !	sqrt {2} !
@@ -2700,10 +2697,10 @@ I	\left(x\right) \sim	left ( x right )∼ {}
 D	\left(x\right) \sim	left ( x right )∼ {}
 I	\left(x\right) =	left ( x right ) = {}
 D	\left(x\right) =	left ( x right ) = {}
-I	\left(x\right) +	left ( x right ) + {}
-D	\left(x\right) +	left ( x right ) + {}
-I	\left(x\right) -	left ( x right ) - {}
-D	\left(x\right) -	left ( x right ) - {}
+I	\left(x\right) +	left ( x right ) +{}
+D	\left(x\right) +	left ( x right ) +{}
+I	\left(x\right) -	left ( x right ) -{}
+D	\left(x\right) -	left ( x right ) -{}
 I	\left(x\right) ,	left ( x right ),
 D	\left(x\right) ,	left ( x right ),
 I	\left(x\right) !	left ( x right ) !
@@ -2764,10 +2761,10 @@ I	\mathbf{x} \sim	bold nitalic x∼ {}
 D	\mathbf{x} \sim	bold nitalic x∼ {}
 I	\mathbf{x} =	bold nitalic x = {}
 D	\mathbf{x} =	bold nitalic x = {}
-I	\mathbf{x} +	bold nitalic x + {}
-D	\mathbf{x} +	bold nitalic x + {}
-I	\mathbf{x} -	bold nitalic x - {}
-D	\mathbf{x} -	bold nitalic x - {}
+I	\mathbf{x} +	bold nitalic x +{}
+D	\mathbf{x} +	bold nitalic x +{}
+I	\mathbf{x} -	bold nitalic x -{}
+D	\mathbf{x} -	bold nitalic x -{}
 I	\mathbf{x} ,	bold nitalic x,
 D	\mathbf{x} ,	bold nitalic x,
 I	\mathbf{x} !	bold nitalic x !
@@ -2828,10 +2825,10 @@ I	\text{t} \sim	&quot;t&quot;∼ {}
 D	\text{t} \sim	&quot;t&quot;∼ {}
 I	\text{t} =	&quot;t&quot; = {}
 D	\text{t} =	&quot;t&quot; = {}
-I	\text{t} +	&quot;t&quot; + {}
-D	\text{t} +	&quot;t&quot; + {}
-I	\text{t} -	&quot;t&quot; - {}
-D	\text{t} -	&quot;t&quot; - {}
+I	\text{t} +	&quot;t&quot; +{}
+D	\text{t} +	&quot;t&quot; +{}
+I	\text{t} -	&quot;t&quot; -{}
+D	\text{t} -	&quot;t&quot; -{}
 I	\text{t} ,	&quot;t&quot;,
 D	\text{t} ,	&quot;t&quot;,
 I	\text{t} !	&quot;t&quot; !
@@ -2894,10 +2891,10 @@ I	\quad \sim	~ ∼ {}
 D	\quad \sim	~ ∼ {}
 I	\quad =	~ = {}
 D	\quad =	~ = {}
-I	\quad +	~ + {}
-D	\quad +	~ + {}
-I	\quad -	~ - {}
-D	\quad -	~ - {}
+I	\quad +	~ +{}
+D	\quad +	~ +{}
+I	\quad -	~ -{}
+D	\quad -	~ -{}
 I	\quad ,	~ ,
 D	\quad ,	~ ,
 I	\quad !	~ !
@@ -2960,10 +2957,10 @@ I	\sum \sim	sum ∼ {}
 D	\sum \sim	sum ∼ {}
 I	\sum =	sum = {}
 D	\sum =	sum = {}
-I	\sum +	sum +
-D	\sum +	sum +
-I	\sum -	sum -
-D	\sum -	sum -
+I	\sum +	sum +{}
+D	\sum +	sum +{}
+I	\sum -	sum -{}
+D	\sum -	sum -{}
 I	\sum ,	sum ,
 D	\sum ,	sum ,
 I	\sum !	sum !
@@ -3024,10 +3021,10 @@ I	\{ \sim	{∼ {}
 D	\{ \sim	{∼ {}
 I	\{ =	{ = {}
 D	\{ =	{ = {}
-I	\{ +	{ +
-D	\{ +	{ +
-I	\{ -	{-
-D	\{ -	{-
+I	\{ +	{ +{}
+D	\{ +	{ +{}
+I	\{ -	{-{}
+D	\{ -	{-{}
 I	\{ ,	{,
 D	\{ ,	{,
 I	\{ !	{ !
@@ -3090,10 +3087,10 @@ I	\} \sim	}∼ {}
 D	\} \sim	}∼ {}
 I	\} =	} = {}
 D	\} =	} = {}
-I	\} +	} + {}
-D	\} +	} + {}
-I	\} -	} - {}
-D	\} -	} - {}
+I	\} +	} +{}
+D	\} +	} +{}
+I	\} -	} -{}
+D	\} -	} -{}
 I	\} ,	},
 D	\} ,	},
 I	\} !	} !
@@ -3156,10 +3153,10 @@ I	\hat{x} \sim	hat x∼ {}
 D	\hat{x} \sim	hat x∼ {}
 I	\hat{x} =	hat x = {}
 D	\hat{x} =	hat x = {}
-I	\hat{x} +	hat x + {}
-D	\hat{x} +	hat x + {}
-I	\hat{x} -	hat x - {}
-D	\hat{x} -	hat x - {}
+I	\hat{x} +	hat x +{}
+D	\hat{x} +	hat x +{}
+I	\hat{x} -	hat x -{}
+D	\hat{x} -	hat x -{}
 I	\hat{x} ,	hat x,
 D	\hat{x} ,	hat x,
 I	\hat{x} !	hat x !
@@ -3222,10 +3219,10 @@ I	/ \sim	{} / ∼ {}
 D	/ \sim	{} / ∼ {}
 I	/ =	{} / = {}
 D	/ =	{} / = {}
-I	/ +	{} / + {}
-D	/ +	{} / + {}
-I	/ -	{} / - {}
-D	/ -	{} / - {}
+I	/ +	{} / +{}
+D	/ +	{} / +{}
+I	/ -	{} / -{}
+D	/ -	{} / -{}
 I	/ ,	{} / ,
 D	/ ,	{} / ,
 I	/ !	{} / !
@@ -3288,10 +3285,10 @@ I	{xy} \sim	{xy}∼ {}
 D	{xy} \sim	{xy}∼ {}
 I	{xy} =	{xy} = {}
 D	{xy} =	{xy} = {}
-I	{xy} +	{xy} + {}
-D	{xy} +	{xy} + {}
-I	{xy} -	{xy} - {}
-D	{xy} -	{xy} - {}
+I	{xy} +	{xy} +{}
+D	{xy} +	{xy} +{}
+I	{xy} -	{xy} -{}
+D	{xy} -	{xy} -{}
 I	{xy} ,	{xy},
 D	{xy} ,	{xy},
 I	{xy} !	{xy} !
@@ -3354,10 +3351,10 @@ I	\mid \sim	∣∼ {}
 D	\mid \sim	∣∼ {}
 I	\mid =	∣ = {}
 D	\mid =	∣ = {}
-I	\mid +	∣ + {}
-D	\mid +	∣ + {}
-I	\mid -	∣ - {}
-D	\mid -	∣ - {}
+I	\mid +	∣ +{}
+D	\mid +	∣ +{}
+I	\mid -	∣ -{}
+D	\mid -	∣ -{}
 I	\mid ,	∣,
 D	\mid ,	∣,
 I	\mid !	∣ !
@@ -3420,10 +3417,10 @@ I	: \sim	{} : ∼ {}
 D	: \sim	{} : ∼ {}
 I	: =	{} : = {}
 D	: =	{} : = {}
-I	: +	{} : +
-D	: +	{} : +
-I	: -	{} : -
-D	: -	{} : -
+I	: +	{} : +{}
+D	: +	{} : +{}
+I	: -	{} : -{}
+D	: -	{} : -{}
 I	: ,	{} : ,
 D	: ,	{} : ,
 I	: !	{} : !
@@ -3476,10 +3473,10 @@ I	\approx	{} approx {}
 D	\approx	{} approx {}
 I	=	{} = {}
 D	=	{} = {}
-I	+	+
-D	+	+
-I	-	-
-D	-	-
+I	+	+{}
+D	+	+{}
+I	-	-{}
+D	-	-{}
 I	,	,
 D	,	,
 I	!	!
@@ -4738,8 +4735,8 @@ I	\mathring{x}_1 x	{\mathring{x}}_{1}x
 D	\mathring{x}_1 x	{\mathring{x}}_{1}x
 I	\mathrm{x}	nitalic x
 D	\mathrm{x}	nitalic x
-I	a \mathrm{x} b	a nitalic xb
-D	a \mathrm{x} b	a nitalic xb
+I	a \mathrm{x} b	a nitalic x b
+D	a \mathrm{x} b	a nitalic x b
 I	(\mathrm{x})	(nitalic x)
 D	(\mathrm{x})	(nitalic x)
 I	\mathrm{x}_1 x	{nitalic x}_1 x
@@ -4858,18 +4855,18 @@ I	\frac{a!}{b}	size*0.7 {{a ! } over b}
 D	\frac{a!}{b}	{{a ! } over b}
 I	\frac{\alpha}{b}	size*0.7 {%ialpha over b}
 D	\frac{\alpha}{b}	{%ialpha over b}
-I	\sqrt{a,}	sqrt {{a, }}
-D	\sqrt{a,}	sqrt {{a, }}
+I	\sqrt{a,}	sqrt {a, }
+D	\sqrt{a,}	sqrt {a, }
 I	\frac{a\ldots}{b}	size*0.7 {{a dotslow } over b}
 D	\frac{a\ldots}{b}	{{a dotslow } over b}
 I	{a!}	a !
 D	{a!}	a !
-I	x^{a!}	x^{{a ! }}
-D	x^{a!}	x^{{a ! }}
+I	x^{a!}	x^{a ! }
+D	x^{a!}	x^{a ! }
 I	\frac{a \pm}{b}	size*0.7 {{a plusminus {}} over b}
 D	\frac{a \pm}{b}	{{a plusminus {}} over b}
-I	\frac{a+}{b}	size*0.7 {{a + {}} over b}
-D	\frac{a+}{b}	{{a + {}} over b}
+I	\frac{a+}{b}	size*0.7 {{a +{}} over b}
+D	\frac{a+}{b}	{{a +{}} over b}
 I	\frac{a =}{b}	size*0.7 {{a = {}} over b}
 D	\frac{a =}{b}	{{a = {}} over b}
 I	\frac{a\quad}{b}	size*0.7 {{a ~ } over b}

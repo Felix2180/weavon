@@ -737,7 +737,7 @@ fn compat_mode_treats_merge_as_input_filename() {
     let w = Work::new();
     w.put("merge", "# Plain input file named merge\n");
 
-    let output = w.run(&["--compat=pandoc-3.13", "merge"]);
+    let output = w.run(&["--compat=pandoc-3.14", "merge"]);
     let html = String::from_utf8(output).expect("utf-8 html");
     assert!(html.contains("Plain input file named merge"), "{html}");
 

@@ -3,7 +3,7 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-use crate::cases::{Outcome, Unit};
+use crate::cases::{Outcome, Unit, UnitKind};
 use crate::compare::{self, Verdict};
 use crate::exec::{Program, parallel_map};
 use crate::matrix::{self, UnitFact};
@@ -17,7 +17,8 @@ pub(super) enum RunOutcome<'a> {
         detail: Option<String>,
     },
     NotRecorded,
-    Skipped,
+    /// The unit cannot run. The text gives the cause.
+    Skipped(String),
     NoResult {
         expected: &'a Outcome,
         error: String,
@@ -30,7 +31,7 @@ impl RunOutcome<'_> {
             Self::Compared { verdict, .. } if verdict.pass => "pass",
             Self::Compared { .. } => "fail",
             Self::NotRecorded => "not_recorded",
-            Self::Skipped => "skipped",
+            Self::Skipped(_) => "skipped",
             Self::NoResult { .. } => "no_result",
         }
     }
@@ -42,7 +43,7 @@ impl RunOutcome<'_> {
     fn expected(&self) -> Option<&Outcome> {
         match self {
             Self::Compared { expected, .. } | Self::NoResult { expected, .. } => Some(expected),
-            Self::NotRecorded | Self::Skipped => None,
+            Self::NotRecorded | Self::Skipped(_) => None,
         }
     }
 }
@@ -55,11 +56,18 @@ pub(super) struct UnitResult<'a> {
 pub(super) fn run_units<'a>(session: &'a Session, weavon: &Program) -> Vec<UnitResult<'a>> {
     let run = |worker, unit: &Unit| {
         let Some(stdin) = session.stdin(unit) else {
-            return RunOutcome::Skipped;
+            return RunOutcome::Skipped(session.skip_cause(unit));
         };
         let Some(expected) = session.current(unit, &stdin) else {
             return RunOutcome::NotRecorded;
         };
+        // A wrong `reader_error` would remove the write units of a case.
+        if unit.reader_error && unit.kind == UnitKind::Read && expected.exit == 0 {
+            return RunOutcome::NoResult {
+                expected,
+                error: "the case has reader_error, but the oracle reads the input. Remove reader_error from the case".to_owned(),
+            };
+        }
         match weavon.run_unit(
             unit,
             &stdin,
@@ -148,11 +156,12 @@ fn failure_reason(result: &UnitResult<'_>) -> String {
             }
             reason
         }
-        RunOutcome::Skipped => result.outcome.name().to_owned(),
+        RunOutcome::Skipped(cause) => format!("skipped: {cause}"),
     }
 }
 
 pub(super) fn run(session: Session) -> Result<bool, String> {
+    session.require_declared_oracle()?;
     let weavon = session.weavon()?;
     let results = run_units(&session, &weavon);
     let config = &session.config;
@@ -160,6 +169,7 @@ pub(super) fn run(session: Session) -> Result<bool, String> {
     let (mut passing, mut failing, mut skipped, mut not_recorded, mut no_result) = (0, 0, 0, 0, 0);
     let (mut byte_identical, mut content_identical) = (0, 0);
     let mut problems = Vec::new();
+    let mut skipped_units = Vec::new();
     for result in &results {
         match &result.outcome {
             RunOutcome::Compared { verdict, .. } => {
@@ -173,8 +183,9 @@ pub(super) fn run(session: Session) -> Result<bool, String> {
                 }
                 failing += 1;
             }
-            RunOutcome::Skipped => {
+            RunOutcome::Skipped(_) => {
                 skipped += 1;
+                skipped_units.push(result);
                 continue;
             }
             RunOutcome::NotRecorded => not_recorded += 1,
@@ -182,10 +193,17 @@ pub(super) fn run(session: Session) -> Result<bool, String> {
         }
         problems.push(result);
     }
+    // Each unit is in one of the three counts, so the counts add up to the units.
     println!(
-        "harness: {} units: {passing} pass, {failing} fail, {no_result} no result, {not_recorded} not recorded, {skipped} skipped",
-        results.len()
+        "harness: {} units: {passing} pass, {} fail, {skipped} skipped",
+        results.len(),
+        failing + no_result + not_recorded
     );
+    if no_result + not_recorded > 0 {
+        println!(
+            "harness: of the failed units, {failing} differ, {no_result} give no result and {not_recorded} have no current oracle result"
+        );
+    }
     println!(
         "harness: output byte-identical {byte_identical}, content-identical {content_identical}"
     );
@@ -197,6 +215,9 @@ pub(super) fn run(session: Session) -> Result<bool, String> {
             "  ... and {} more. See the report file.",
             problems.len() - 25
         );
+    }
+    for result in &skipped_units {
+        println!("  SKIPPED {} ({})", result.unit.id, failure_reason(result));
     }
 
     let report_path = config
@@ -239,26 +260,31 @@ pub(super) fn run(session: Session) -> Result<bool, String> {
         }),
     )?;
 
-    if let Some(matrix_path) = &config.matrix {
-        if !config.whole_suite() {
+    // The matrix is built before the baseline check, so that an error in it
+    // stops the run before a file changes. It is written after the check.
+    let matrix = match &config.matrix {
+        Some(_) if !config.whole_suite() => {
             return Err("--matrix needs the whole suite. Remove the filter.".to_owned());
         }
-        let facts: Vec<UnitFact> = results
-            .iter()
-            .filter(|r| !matches!(r.outcome, RunOutcome::Skipped))
-            .map(|r| UnitFact {
-                kind: r.unit.kind.clone(),
-                from: r.unit.from.clone(),
-                to: r.unit.to.clone(),
-                covers: r.unit.covers.clone(),
-                pass: r.outcome.passes(),
-            })
-            .collect();
-        write_json(
-            matrix_path,
-            &matrix::build(&config.root.join("spec"), &facts)?,
-        )?;
-    }
+        Some(matrix_path) => {
+            let facts: Vec<UnitFact> = results
+                .iter()
+                .filter(|r| !matches!(r.outcome, RunOutcome::Skipped(_)))
+                .map(|r| UnitFact {
+                    kind: r.unit.kind.clone(),
+                    from: r.unit.from.clone(),
+                    to: r.unit.to.clone(),
+                    covers: r.unit.covers.clone(),
+                    pass: r.outcome.passes(),
+                })
+                .collect();
+            Some((
+                matrix_path,
+                matrix::build(&config.root.join("spec"), &facts)?,
+            ))
+        }
+        None => None,
+    };
 
     let mut ok = true;
     if let Some(baseline_path) = &config.baseline {
@@ -289,7 +315,11 @@ pub(super) fn run(session: Session) -> Result<bool, String> {
         for (id, _) in &regressions {
             println!("  REGRESSION {id}");
         }
-        ok = regressions.is_empty();
+        // A skipped unit is not tested, so the gate fails until each unit runs.
+        if skipped > 0 {
+            println!("harness: {skipped} units were skipped. Each unit must run.");
+        }
+        ok = regressions.is_empty() && skipped == 0;
         if config.update_baseline {
             if !config.whole_suite() {
                 return Err(
@@ -297,7 +327,10 @@ pub(super) fn run(session: Session) -> Result<bool, String> {
                 );
             }
             if !ok {
-                return Err("the baseline was not updated because there are regressions".to_owned());
+                return Err(
+                    "the baseline was not updated because there are regressions or skipped units"
+                        .to_owned(),
+                );
             }
             let file = BaselineFile {
                 passing: passing_ids.iter().map(|id| (*id).to_owned()).collect(),
@@ -309,6 +342,12 @@ pub(super) fn run(session: Session) -> Result<bool, String> {
                 baseline_path.display()
             );
         }
+    }
+    // A regression leaves the matrix file unchanged, as it leaves the baseline.
+    if let Some((matrix_path, matrix)) = matrix
+        && ok
+    {
+        write_json(matrix_path, &matrix)?;
     }
     Ok(ok)
 }
@@ -323,6 +362,7 @@ fn print_block(title: &str, bytes: &[u8]) {
 }
 
 pub(super) fn show(session: Session) -> Result<bool, String> {
+    session.require_declared_oracle()?;
     let weavon = session.weavon()?;
     let results = run_units(&session, &weavon);
     let Some(result) = results.first() else {
@@ -376,6 +416,8 @@ pub struct BaselineCheck {
     pub passing: usize,
     /// Each unit of the baseline that does not pass, with the reason.
     pub regressions: Vec<String>,
+    /// Each unit of the suite that cannot run, with the cause.
+    pub skipped: Vec<String>,
 }
 
 /// Runs the conformance suite under `root` with the program `weavon` and
@@ -398,6 +440,7 @@ pub fn check_baseline(
     config.weavon = Some(weavon.to_path_buf());
     config.timeout = timeout;
     let session = Session::open(config)?;
+    session.require_declared_oracle()?;
     let program = session.weavon()?;
     let results = run_units(&session, &program);
 
@@ -417,10 +460,16 @@ pub fn check_baseline(
         .iter()
         .filter(|result| result.outcome.passes())
         .count();
+    let skipped = results
+        .iter()
+        .filter(|result| matches!(result.outcome, RunOutcome::Skipped(_)))
+        .map(|result| format!("{} ({})", result.unit.id, failure_reason(result)))
+        .collect();
     Ok(BaselineCheck {
         units: results.len(),
         passing,
         regressions,
+        skipped,
     })
 }
 

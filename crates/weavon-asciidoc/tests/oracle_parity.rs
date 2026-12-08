@@ -1,4 +1,4 @@
-//! Compares AsciiDoc conversions with Pandoc 3.13.
+//! Compares AsciiDoc conversions with Pandoc 3.14.
 
 use std::env;
 use std::fs;
@@ -290,7 +290,7 @@ fn test_dir() -> TestResult<PathBuf> {
 }
 
 #[test]
-#[ignore = "Requires the Pandoc 3.13 binary and its command fixtures"]
+#[ignore = "Requires the Pandoc 3.14 binary and its command fixtures"]
 fn command_cases() -> TestResult {
     const DISCOVER: &str = r#"
 import json, shlex, sys
@@ -350,7 +350,7 @@ for case in result.cases:
 }
 
 #[test]
-#[ignore = "Requires the Pandoc 3.13 binary and its format fixtures"]
+#[ignore = "Requires the Pandoc 3.14 binary and its format fixtures"]
 fn old_fixtures() -> TestResult {
     let dir = test_dir()?;
     let mut passed = 0;
@@ -405,7 +405,7 @@ fn old_fixtures() -> TestResult {
 }
 
 #[test]
-#[ignore = "Requires the Pandoc 3.13 binary and the AsciiDoc corpus"]
+#[ignore = "Requires the Pandoc 3.14 binary and the AsciiDoc corpus"]
 fn corpus() -> TestResult {
     let dir = PathBuf::from(env::var("WEAVON_CORPUS")?);
     let mut files = fs::read_dir(&dir)?.collect::<Result<Vec<_>, _>>()?;
@@ -438,7 +438,7 @@ fn corpus() -> TestResult {
 }
 
 #[test]
-#[ignore = "Requires the Pandoc 3.13 binary for error and writer probes"]
+#[ignore = "Requires the Pandoc 3.14 binary for error and writer probes"]
 fn error_and_dialect_cases() -> TestResult {
     let dir = test_dir()?;
     let error_cases = [
@@ -502,7 +502,7 @@ fn error_and_dialect_cases() -> TestResult {
 }
 
 #[test]
-#[ignore = "Requires the Pandoc 3.13 binary for review probes"]
+#[ignore = "Requires the Pandoc 3.14 binary for review probes"]
 fn review_cases() -> TestResult {
     let dir = env::temp_dir().join(format!("weavon-asciidoc-review-{}", std::process::id()));
     fs::create_dir_all(dir.join("sub"))?;

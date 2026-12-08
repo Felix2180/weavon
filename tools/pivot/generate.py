@@ -46,7 +46,7 @@ def document(name, value):
     if name != "forms/sample-cell":
         # The identifiers are part of the recorded pivot set (spec/pivot.sha256).
         metadata = {
-            "identifier": node("MetaString", f"urn:randoc:pivot:{name}"),
+            "identifier": node("MetaString", f"urn:weavon:pivot:{name}"),
             "date": node("MetaString", "2023-11-14"),
             **metadata,
         }

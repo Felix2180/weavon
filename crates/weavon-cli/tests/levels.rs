@@ -1,4 +1,4 @@
-//! Replays the level matrix of Pandoc 3.13 (`tests/data/levels.json`, made
+//! Replays the level matrix of Pandoc 3.14 (`tests/data/levels.json`, made
 //! by `tools/level_matrix.py`): each probe provokes one log message kind, and
 //! the level in the log of Weavon must be the level in the log of Pandoc.
 
@@ -41,8 +41,8 @@ fn each_emitted_message_has_the_level_of_pandoc() {
         let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_weavon"))
             .args(&args)
             .args(["--log=log.json", "-o", "out"])
-            // ADR 28: the expected results are the results of Pandoc 3.13.
-            .env("WEAVON_COMPAT", "pandoc-3.13")
+            // ADR 28: the expected results are the results of Pandoc 3.14.
+            .env("WEAVON_COMPAT", "pandoc-3.14")
             .current_dir(&root)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())

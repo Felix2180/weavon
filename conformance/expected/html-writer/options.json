@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "empty-paragraphs-ext#e2e:html+empty_paragraphs": {
       "key": "9dd70d1f2d5a2408",

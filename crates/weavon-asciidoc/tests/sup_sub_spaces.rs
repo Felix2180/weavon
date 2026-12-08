@@ -7,7 +7,7 @@ use weavon_asciidoc::writer;
 use weavon_ast::json;
 use weavon_core::{Context, FormatSpec, Output, WriterOptions};
 
-/// The AST that Pandoc 3.13 reads from this HTML (`-f html+raw_html`):
+/// The AST that Pandoc 3.14 reads from this HTML (`-f html+raw_html`):
 ///
 /// ```html
 /// <p>x<sup>a b</sup> y</p>
@@ -18,7 +18,7 @@ use weavon_core::{Context, FormatSpec, Output, WriterOptions};
 /// ```
 const AST: &str = r##"{"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[{"t":"Para","c":[{"t":"Str","c":"x"},{"t":"Superscript","c":[{"t":"Str","c":"a"},{"t":"Space"},{"t":"Str","c":"b"}]},{"t":"Space"},{"t":"Str","c":"y"}]},{"t":"Para","c":[{"t":"Str","c":"x"},{"t":"Subscript","c":[{"t":"Str","c":"a"},{"t":"Space"},{"t":"Str","c":"b"}]},{"t":"Space"},{"t":"Str","c":"y"}]},{"t":"Para","c":[{"t":"Str","c":"x"},{"t":"Superscript","c":[{"t":"Strong","c":[{"t":"Str","c":"a"},{"t":"Space"},{"t":"Str","c":"b"}]}]},{"t":"Space"},{"t":"Str","c":"y"}]},{"t":"Para","c":[{"t":"Str","c":"Text"},{"t":"Superscript","c":[{"t":"Span","c":[["ref1",[],[]],[{"t":"Str","c":"["}]]},{"t":"Space"},{"t":"Link","c":[["",[],[]],[{"t":"Str","c":"1"}],["#fn1",""]]},{"t":"Space"},{"t":"Str","c":"]"}]},{"t":"Space"},{"t":"Str","c":"more."}]},{"t":"Para","c":[{"t":"Str","c":"x"},{"t":"Superscript","c":[{"t":"Str","c":"ab"}]},{"t":"Space"},{"t":"Str","c":"y"}]}]}"##;
 
-/// Pandoc 3.13 output with `--wrap=none`, the same for all three dialects.
+/// Pandoc 3.14 output with `--wrap=none`, the same for all three dialects.
 const PANDOC: &str = "x^a b^ y
 
 x~a b~ y

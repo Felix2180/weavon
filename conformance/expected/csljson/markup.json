@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "markup-00#e2e:csljson": {
       "key": "bb17eab3d6ac0de9",

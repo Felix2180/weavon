@@ -10,6 +10,8 @@ mod exec;
 mod files;
 mod matrix;
 mod oracle;
+#[cfg(test)]
+mod records;
 mod run;
 
 use std::collections::BTreeMap;
@@ -21,7 +23,7 @@ use std::time::Duration;
 
 use cases::{ExpectedFile, Outcome, Stdin, Unit};
 use exec::Program;
-use oracle::{record, verify_oracle};
+use oracle::{DeclaredOracle, record, verify_oracle};
 use run::{run, show};
 
 pub use run::{BaselineCheck, check_baseline};
@@ -39,6 +41,8 @@ Options:
   --filter TEXT       Use only the units whose identifier contains TEXT. Repeat for more.
   --files             Use only units that capture work-folder changes.
   --all               record and verify-oracle: run the oracle again for each unit.
+  --register-oracle   record: declare the oracle program as the official oracle in
+                      spec/inventory/oracle.json (its version and SHA-256), then record.
   --weavon PATH       The Weavon program. Default: target/debug/weavon (weavon.exe on Windows).
   --oracle PATH       The oracle program. Default: the WEAVON_ORACLE_PANDOC environment variable.
   --baseline FILE     run: fail when a unit in FILE does not pass.
@@ -49,7 +53,9 @@ Options:
   --timeout SECONDS   The wall-time limit for one program run. Default: 600.
   --root DIR          The repository root. Default: the current directory.
 
-record and verify-oracle need the oracle: Pandoc 3.14.
+record and verify-oracle need the oracle: the Pandoc binary that
+spec/inventory/oracle.json declares. run and show fail when a stored result
+was recorded by a different oracle version.
 ";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -64,6 +70,7 @@ struct Config {
     selection: Selection,
     files_only: bool,
     all: bool,
+    register_oracle: bool,
     weavon: Option<PathBuf>,
     oracle: Option<PathBuf>,
     baseline: Option<PathBuf>,
@@ -97,6 +104,7 @@ fn parse_config(args: &[String]) -> Result<Config, String> {
         selection: Selection::Filters(Vec::new()),
         files_only: false,
         all: false,
+        register_oracle: false,
         weavon: None,
         oracle: None,
         baseline: None,
@@ -119,6 +127,7 @@ fn parse_config(args: &[String]) -> Result<Config, String> {
             }
             "--files" => config.files_only = true,
             "--all" => config.all = true,
+            "--register-oracle" => config.register_oracle = true,
             "--weavon" => config.weavon = Some(PathBuf::from(value()?)),
             "--oracle" => config.oracle = Some(PathBuf::from(value()?)),
             "--baseline" => config.baseline = Some(PathBuf::from(value()?)),
@@ -140,6 +149,9 @@ fn parse_config(args: &[String]) -> Result<Config, String> {
             }
             other => return Err(format!("unknown argument {other}")),
         }
+    }
+    if config.register_oracle && config.command != "record" {
+        return Err("--register-oracle works only with record".to_owned());
     }
     config.jobs = config.jobs.max(1);
     Ok(config)
@@ -262,10 +274,52 @@ impl Session {
         }
     }
 
+    /// Returns why a unit cannot run, for a unit whose `stdin` is `None`.
+    fn skip_cause(&self, unit: &Unit) -> String {
+        let read_id = unit.read_unit_id();
+        match self
+            .expected
+            .get(&unit.file_key)
+            .and_then(|file| file.units.get(&read_id))
+        {
+            Some(read) => format!(
+                "the oracle exits with code {} for the read unit {}/{read_id}, so it has no document tree",
+                read.exit, unit.file_key
+            ),
+            None => format!(
+                "the read unit {}/{read_id} has no stored oracle result",
+                unit.file_key
+            ),
+        }
+    }
+
     /// Returns the stored oracle result of a unit when it belongs to the current input of the unit.
     fn current(&self, unit: &Unit, stdin: &[u8]) -> Option<&Outcome> {
         self.stored(unit)
             .filter(|outcome| outcome.key == unit.fingerprint(stdin))
+    }
+
+    /// Fails when a stored result file was recorded by an oracle version other
+    /// than the declared one, so that a move to a new Pandoc version cannot
+    /// pass with the results of the old version.
+    fn require_declared_oracle(&self) -> Result<(), String> {
+        let declared = DeclaredOracle::load(&self.config.root)?;
+        let stale: Vec<String> = self
+            .expected
+            .iter()
+            .filter(|(_, file)| !file.units.is_empty() && file.oracle != declared.version)
+            .map(|(key, file)| format!("  conformance/expected/{key}.json ({})", file.oracle))
+            .collect();
+        if stale.is_empty() {
+            return Ok(());
+        }
+        Err(format!(
+            "{} stored result files were recorded by an oracle other than the declared {} ({}):\n{}\nRecord them again with the declared oracle: weavon-harness record",
+            stale.len(),
+            declared.version,
+            oracle::DECLARED_ORACLE,
+            stale.join("\n")
+        ))
     }
 
     /// Returns the stored oracle result of a unit only when its input

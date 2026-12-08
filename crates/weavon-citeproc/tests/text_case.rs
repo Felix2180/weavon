@@ -1,6 +1,6 @@
 //! The text cases of CSL output against the oracle. `tests/replay/text-case.txt`
 //! holds, for each text case and title, the inlines of the title and the
-//! inlines of the citation that Pandoc 3.13 gave (`tools/text_case.lua`, with
+//! inlines of the citation that Pandoc 3.14 gave (`tools/text_case.lua`, with
 //! a style whose layout is one `text` element with the `text-case`).
 
 #![allow(clippy::unwrap_used, clippy::panic)]

@@ -399,7 +399,7 @@ fn compat_treats_wave5_command_names_as_input_files() {
     let w = Work::new();
     for name in ["extract", "redact", "git-setup"] {
         w.put(name, "Input document marker.\n");
-        let output = w.run(&["--compat=pandoc-3.13", name]);
+        let output = w.run(&["--compat=pandoc-3.14", name]);
         assert!(String::from_utf8_lossy(&output).contains("Input document marker."));
     }
     assert!(!w.0.join(".gitattributes").exists());

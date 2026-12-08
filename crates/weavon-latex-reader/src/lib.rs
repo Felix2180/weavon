@@ -1,5 +1,5 @@
 //! The `latex` reader: LaTeX text to the document tree, with the results of
-//! Pandoc 3.13.
+//! Pandoc 3.14.
 //!
 //! The module `tokens` splits the input into TeX tokens. The module `parse`
 //! expands the macros of the input (`latex_macros`) and builds the tree with
@@ -505,7 +505,7 @@ mod tests {
         }
     }
 
-    /// Pandoc 3.13 stops with a parse error when a command that needs an
+    /// Pandoc 3.14 stops with a parse error when a command that needs an
     /// argument group, or a definition that needs a name, has another token.
     #[test]
     fn a_missing_argument_group_is_the_parse_error_of_pandoc() {
@@ -620,7 +620,7 @@ mod tests {
     }
 
     /// A declaration in a table cell ends at the end of the cell, as in
-    /// Pandoc 3.13. Before, it read the rest of the document into the cell.
+    /// Pandoc 3.14. Before, it read the rest of the document into the cell.
     #[test]
     fn a_declaration_ends_at_the_end_of_a_cell() {
         let tree = convert(

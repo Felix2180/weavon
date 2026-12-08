@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "title-block-and-yaml#read": {
       "key": "cf5a929cefd6bb9a",

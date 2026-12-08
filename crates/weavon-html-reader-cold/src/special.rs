@@ -1203,7 +1203,7 @@ mod tests {
     fn word(text: &str) -> Inline {
         Inline::Str(weavon_ast::Text::new(text))
     }
-    // Pandoc 3.13 with `html+raw_tex`: the raw TeX part of `\ref` with a
+    // Pandoc 3.14 with `html+raw_tex`: the raw TeX part of `\ref` with a
     // number argument, and of `\refname`, which takes no argument.
     #[test]
     fn a_reference_takes_a_number_that_is_a_whole_word() {
@@ -1238,7 +1238,7 @@ mod tests {
         );
     }
 
-    // Pandoc 3.13: an apostrophe inside a nested quotation does not close the
+    // Pandoc 3.14: an apostrophe inside a nested quotation does not close the
     // quotation around it. In the second input the nested single quotation
     // ends at the last mark, after the double quotation, so the double marks
     // are plain marks.
@@ -1283,7 +1283,7 @@ mod tests {
     }
 
     // Each dollar starts a search that the digit after the last dollar
-    // rejects. Pandoc 3.13 gives one `Str` for each count.
+    // rejects. Pandoc 3.14 gives one `Str` for each count.
     #[test]
     fn a_rejected_math_search_is_not_scanned_again() {
         let text = rejected_groups(3);
@@ -1323,7 +1323,7 @@ mod tests {
     }
 
     // Each `\ref` reads the bracket groups up to the last `{`, which has no
-    // end, so each command fails. Pandoc 3.13 gives one `Str`.
+    // end, so each command fails. Pandoc 3.14 gives one `Str`.
     #[test]
     fn a_failed_reference_does_not_scan_its_brackets_again() {
         let nested = |count: usize| format!("{}x]{{", r"\ref[".repeat(count));
@@ -1354,7 +1354,7 @@ mod tests {
     }
 
     // `\begin{` without a `}`: each environment name scan fails. Pandoc
-    // 3.13 gives one `Str`.
+    // 3.14 gives one `Str`.
     #[test]
     fn a_failed_environment_name_does_not_scan_the_rest_again() {
         let open = |count: usize| r"\begin{".repeat(count);
@@ -1424,7 +1424,7 @@ mod tests {
         );
     }
 
-    // Pandoc 3.13, `<ol start="VALUE">`: the start number, or 1 for `None`.
+    // Pandoc 3.14, `<ol start="VALUE">`: the start number, or 1 for `None`.
     #[test]
     fn reads_integers_as_the_oracle() {
         let cases: &[(&str, Option<i64>)] = &[

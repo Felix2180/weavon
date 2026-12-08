@@ -1,4 +1,4 @@
-//! Black-box comparisons with Pandoc 3.13. These tests run the reader in process.
+//! Black-box comparisons with Pandoc 3.14. These tests run the reader in process.
 
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 

@@ -178,7 +178,7 @@ test("formats replaces the extension map", async () => {
 });
 
 test("render passes writer options to the HTML output", async () => {
-  const plugin = weavonPlugin({ render: { compat: "pandoc-3.13" } });
+  const plugin = weavonPlugin({ render: { compat: "pandoc-3.14" } });
   const module = await importModule(await plugin.transform('"q"', "/a.md"));
   assert.equal(module.html, "<p>“q”</p>\n");
 });

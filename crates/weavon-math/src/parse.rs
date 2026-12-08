@@ -159,11 +159,11 @@ pub(super) fn expecting(kind: Expect) -> String {
             s.push_str(TOK_ESC);
         }
         Expect::Cell => {
-            s.push_str(r#""\\", "\\end", "\\\\", "{", "\\operatorname", "#);
+            s.push_str(r#""\\", "\\end", "\\\\", "\\cr", "{", "\\operatorname", "#);
             push_atom(&mut s);
             s.push_str(r#", "&" or white space"#);
         }
-        Expect::LaterCell => s.push_str(r#""&", "\\\\", white space or "\\end""#),
+        Expect::LaterCell => s.push_str(r#""&", "\\\\", "\\cr", white space or "\\end""#),
         Expect::Dollar => {
             s.push_str(r#""\\", "{", "\\operatorname", "#);
             push_atom(&mut s);
@@ -182,13 +182,12 @@ pub(super) fn expecting(kind: Expect) -> String {
         }
         Expect::Script => {
             s.push_str(TOK_SKIP);
-            s.push_str(r#", "{", letter, "#);
-            push_ops(&mut s);
-            s.push_str(r#", "\\", "#);
+            s.push_str(r#", "\\operatorname", "{", letter, digit, "#);
+            s.push_str(TOK_OPS_BASE);
+            s.push_str(r#", "_", "^", "'", "\\left", "\\lVert", "\\", "#);
             s.push_str(TOK_HYPER);
-            s.push_str(", ");
+            s.push_str(" or ");
             s.push_str(TOK_ESC);
-            s.push_str(r#", white space or "\\operatorname""#);
         }
         Expect::Text => s.push_str(r#"text, "}", "\\", "{", "$", "$$", "\\(" or "\\[""#),
         Expect::Style => {
@@ -680,8 +679,24 @@ impl Parser {
     }
 
     /// A script takes one argument. Braces keep a sequence of tokens together.
+    /// A style command is not an argument: the oracle reports it after the
+    /// white space that follows it.
     fn script_argument(&mut self) -> Parsed<Exp> {
         self.skip_space();
+        if let Some(len) = self.style_command() {
+            let name: String = self
+                .chars
+                .get(self.pos + 1..self.pos + len)
+                .unwrap_or_default()
+                .iter()
+                .collect();
+            self.pos += len;
+            self.skip_space();
+            return self.fail_expect(
+                &format!("unexpected control sequence \\{name}"),
+                Expect::Space,
+            );
+        }
         match self.peek() {
             None => self.fail_expect("unexpected eof", Expect::Script),
             Some('^' | '_') => {

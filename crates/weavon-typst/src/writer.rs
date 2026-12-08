@@ -660,7 +660,7 @@ impl Renderer<'_> {
             body
         } else if first || self.options.native_features {
             // A zero-width space keeps the label on the span and not on the
-            // element before it. Pandoc 3.13 writes it only for the first
+            // element before it. Pandoc 3.14 writes it only for the first
             // inline of a list.
             surround("\u{200b}", body, label(&attr.id, true))
         } else {

@@ -552,7 +552,7 @@ mod tests {
         urls
     }
 
-    /// Pandoc 3.13 gives `sub/j` (case `rebase/r5-lines-after-attr-group`). The lines of
+    /// Pandoc 3.14 gives `sub/j` (case `rebase/r5-lines-after-attr-group`). The lines of
     /// the attribute group count, so the image is on a line of the second file.
     #[test]
     fn lines_of_an_attribute_group_count_for_the_source_of_a_block() {
@@ -647,7 +647,7 @@ mod tests {
 
     #[test]
     fn implicit_heading_ref_uses_first_pass_heading_id() {
-        // I-SHARED-05: Pandoc 3.13 assigns heading IDs before implicit heading
+        // I-SHARED-05: Pandoc 3.14 assigns heading IDs before implicit heading
         // references exist, while explicit link definitions still resolve.
         let blocks = read_with("commonmark_x", "# X1\n\n# A [note x1][x1] b\n");
         let Block::Header(h) = &blocks[1] else {

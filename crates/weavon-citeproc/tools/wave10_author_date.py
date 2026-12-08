@@ -13,9 +13,17 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 
-DOCS = Path(__file__).resolve().parents[3] / "docs/csl"
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "tools"))
+
+import oracle  # noqa: E402
+
+DOCS = ROOT / "docs/csl"
+# The version line of the oracle, set by `main` after the oracle check.
+ORACLE_VERSION = ""
 TYPES = """book chapter article-journal article-magazine article-newspaper paper-conference
 report thesis webpage post-weblog motion_picture dataset software manuscript legal_case
 patent entry-encyclopedia article article-with-genre""".split()
@@ -311,7 +319,7 @@ def cite_probe(folder, key, refs, md, meta):
 
 
 def log(key, args, data, observed):
-    return "\t".join([key, str(date.today()), "3.13", command(args), compact(data), compact(observed), "observed"])
+    return "\t".join([key, str(date.today()), ORACLE_VERSION, command(args), compact(data), compact(observed), "observed"])
 
 
 def display(obs):
@@ -381,9 +389,10 @@ def biblatex_probe(folder, key, lang, candidates):
 
 
 def main():
-    version = subprocess.check_output([os.environ["WEAVON_ORACLE_PANDOC"], "--version"], text=True)
-    if version.splitlines()[0] != "pandoc 3.13" or os.environ.get("GHCRTS") != "-M3g":
-        raise SystemExit("Source env/env.sh and use the Pandoc 3.13 oracle.")
+    global ORACLE_VERSION
+    if os.environ.get("GHCRTS") != "-M3g":
+        raise SystemExit("Source env/env.sh first.")
+    ORACLE_VERSION = oracle.checked_oracle(os.environ.get("WEAVON_ORACLE_PANDOC"))
     DOCS.mkdir(parents=True, exist_ok=True)
 
     def matrix(task):
@@ -411,7 +420,7 @@ def main():
             return biblatex_probe(Path(tmp), f"P-9275-{lang or 'unset'}", lang, candidates)
 
     results = []
-    spec = [INTRO, "", "### Changes to the baseline", "",
+    spec = [INTRO.format(oracle=ORACLE_VERSION), "", "### Changes to the baseline", "",
             "A null value removes a field. The listed author count gives the number of names",
             "in the baseline order.", "",
             "| Input change | Fields |", "| --- | --- |"]
@@ -459,7 +468,9 @@ def main():
         + "\n".join(results) + "\n", encoding="utf-8")
 
 
-INTRO = """# Pandoc 3.13 default author-date behaviour
+INTRO = """# Pandoc default author-date behaviour
+
+Oracle: {oracle}
 
 The tables give observed output from `--citeproc` with no style argument.
 All references and citation text are synthetic. Source IDs identify rows in

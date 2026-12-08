@@ -208,7 +208,7 @@ fn extensions(cx: &Cx, value: &Value) -> Peek<(Extensions, Vec<Text>)> {
 }
 
 /// Reads a math method. `mathsvg` is a native method: it needs native mode
-/// and no URL. In compatibility mode it gives the error of Pandoc 3.13.
+/// and no URL. In compatibility mode it gives the error of Pandoc 3.14.
 fn math_method(cx: &Cx, value: &Value) -> Peek<HtmlMathMethod> {
     let (name, url) = match value {
         Value::Table(table) => {

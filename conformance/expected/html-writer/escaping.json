@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "apostrophe-in-title#e2e:html": {
       "key": "ddd12ce73487af7c",

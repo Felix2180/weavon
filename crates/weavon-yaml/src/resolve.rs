@@ -1,5 +1,5 @@
 //! Scalar resolution: the YAML 1.2 core schema, the standard tags and the
-//! text form of numbers that Pandoc 3.13 prints.
+//! text form of numbers that Pandoc 3.14 prints.
 
 use crate::{Node, Style};
 

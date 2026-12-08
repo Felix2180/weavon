@@ -1,6 +1,6 @@
 //! Native-mode text of a slide: run formatting, links, lists and math.
 //!
-//! Compat mode keeps the flat text of Pandoc 3.13 (see `paragraph_text` in
+//! Compat mode keeps the flat text of Pandoc 3.14 (see `paragraph_text` in
 //! the parent module). Native mode reads each run of a paragraph with its
 //! formatting, so that a PPTX file round-trips the inline content that the
 //! writer emits.

@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "abbrev-ambiguous-in#cmd": {
       "key": "fee9d8a6036b7c95",

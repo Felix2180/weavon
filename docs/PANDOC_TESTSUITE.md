@@ -1,6 +1,6 @@
 # The Pandoc test suite
 
-`tools/pandoc-testsuite/run.py` runs the test suite of Pandoc 3.13 against a
+`tools/pandoc-testsuite/run.py` runs the Pandoc test suite against a
 program that has the Pandoc command line. The program can be the oracle or
 Weavon.
 
@@ -126,34 +126,39 @@ The tool has three kinds of test:
 
 ## Results
 
-The numbers come from [`spec/pandoc-testsuite.json`](../spec/pandoc-testsuite.json)
-using the Pandoc 3.13 oracle (arm64) and the source tree of tag 3.13.
+The numbers come from [`spec/pandoc-testsuite.json`](../spec/pandoc-testsuite.json),
+with the Pandoc 3.14 oracle (arm64) and the source tree in `$WEAVON_PANDOC_SRC`.
+The oracle fails 14 tests of that tree, so in these tests the tree differs
+from the test suite of Pandoc 3.14.
+[`exclusions.json`](../tools/pandoc-testsuite/exclusions.json) lists them by
+identifier, and the run counts them as skipped.
 
-The suite has 2,231 tests that the tool supports and an estimated
-1,939 tests that it cannot run.
+The tree has 2,231 tests that the tool supports and an estimated 1,939 tests
+that it cannot run.
 
-| Program | Run | Pass | Fail | Excluded |
+| Program | Run | Pass | Fail | Skipped |
 | --- | ---: | ---: | ---: | ---: |
-| Oracle | 2,231 | 2,231 | 0 | 0 |
-| Weavon | 2,231 | 2,228 | 3 | 0 |
+| Oracle | 2,231 | 2,217 | 14 | 1,939 |
+| Weavon | 2,217 | 2,214 | 3 | 1,953 |
 
 The 3 failing tests are the shell completion tests, because Pandoc's completion
 scripts are GPL text that Weavon does not copy. `spec/pandoc-testsuite.json`
-records the totals and passing identifiers, and
-`spec/pandoc-testsuite-baseline.json` records the baseline identifiers.
+records the totals and the identifiers of the passing, failing and excluded
+tests. `spec/pandoc-testsuite-baseline.json` holds each passing identifier of
+the same run.
 
 ### Supported tests and unsupported groups
 
 | Group | Tests | Run | Pass | Excluded |
 |---|---:|---:|---:|---:|
-| `command` | 1884 | 1884 | 1884 | 0 |
-| `old` | 174 | 174 | 174 | 0 |
+| `command` | 1884 | 1877 | 1874 | 7 |
+| `old` | 174 | 169 | 169 | 5 |
 | `readers/docx` | 105 | 105 | 105 | 0 |
 | `readers/fb2` | 6 | 6 | 6 | 0 |
 | `readers/odt` | 44 | 44 | 44 | 0 |
-| `readers/pptx` | 1 | 1 | 1 | 0 |
+| `readers/pptx` | 1 | 0 | 0 | 1 |
 | `readers/rtf` | 16 | 16 | 16 | 0 |
-| `readers/xlsx` | 1 | 1 | 1 | 0 |
+| `readers/xlsx` | 1 | 0 | 0 | 1 |
 
 | Group | Tests | Reason |
 |---|---:|---|

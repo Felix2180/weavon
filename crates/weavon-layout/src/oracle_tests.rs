@@ -1,5 +1,5 @@
 //! Compares the crate with the oracle results in `tests/vectors.txt`.
-//! `tests/vectors.lua` makes that file with Pandoc 3.13.
+//! `tests/vectors.lua` makes that file with Pandoc 3.14.
 
 use super::operations::to_isize;
 use super::*;

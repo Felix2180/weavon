@@ -1,6 +1,6 @@
 //! The application of a Lua filter to a document or to a part of it.
 //!
-//! Sources: the traversal rules of `doc/lua-filters.md` of Pandoc 3.13, the
+//! Sources: the traversal rules of `doc/lua-filters.md` of Pandoc 3.14, the
 //! files `Marshal/Filter.hs` and `Marshal/Shared.hs` of `pandoc-lua-marshal`
 //! 0.3.2.1 (MIT), and the oracle matrix `tests/replay/walk.txt`, which
 //! also gives the order of the nodes. No file of `pandoc-types` is a source

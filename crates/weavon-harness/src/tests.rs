@@ -142,7 +142,11 @@ impl Fixture {
         let inventory = root.join("spec/inventory");
         fs::create_dir_all(&inventory).unwrap();
         fs::create_dir_all(root.join("conformance/cases/s")).unwrap();
-        fs::write(inventory.join("oracle.json"), r#"{"version":"fake 1"}"#).unwrap();
+        fs::write(
+            inventory.join("oracle.json"),
+            r#"{"version":"fake 1","sha256":""}"#,
+        )
+        .unwrap();
         fs::write(inventory.join("input-formats.json"), r#"["markdown"]"#).unwrap();
         fs::write(inventory.join("output-formats.json"), r#"["html"]"#).unwrap();
         fs::write(inventory.join("extensions.json"), r#"{"extensions":[]}"#).unwrap();
@@ -176,7 +180,29 @@ impl Fixture {
         self.program(name, "tr a A")
     }
 
+    /// Declares `oracle` as the official oracle, as `record --register-oracle` does.
+    fn declare(&self, oracle: &Path) {
+        let output = std::process::Command::new(oracle)
+            .arg("--version")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let declared = super::oracle::DeclaredOracle {
+            version: stdout.lines().next().unwrap_or("").to_owned(),
+            sha256: weavon_core::shared::sha256_hex(&fs::read(oracle).unwrap()),
+        };
+        write_json(&self.root.join("spec/inventory/oracle.json"), &declared).unwrap();
+    }
+
+    /// Opens a session. For `record` and `verify-oracle` it first declares `oracle`.
     fn session(&self, command: &str, extra: &[&str], oracle: &Path, weavon: &Path) -> Session {
+        if matches!(command, "record" | "verify-oracle") {
+            self.declare(oracle);
+        }
+        self.open(command, extra, oracle, weavon)
+    }
+
+    fn open(&self, command: &str, extra: &[&str], oracle: &Path, weavon: &Path) -> Session {
         let mut list = vec![
             command.to_owned(),
             "--root".to_owned(),
@@ -715,9 +741,10 @@ fn verify_oracle_runs_the_oracle_only_for_results_that_it_did_not_confirm() {
 
 #[cfg(unix)]
 #[test]
-fn a_write_unit_is_skipped_when_the_oracle_has_no_tree() {
+fn a_skipped_unit_fails_the_gate_and_names_its_cause() {
     let fixture = Fixture::new("skip");
-    // The reader fails for input with `x`, so case `b` has no document tree.
+    // The reader fails for input with `x`, so case `b` has no document tree
+    // and its write unit cannot run.
     let oracle = fixture.program(
             "oracle",
             "if [ \"$1\" = --version ]; then echo 'fake 1'; exit 0; fi\nif [ \"$2\" = markdown ] && grep -q x; then echo bad >&2; exit 64; fi\ncat",
@@ -728,19 +755,56 @@ fn a_write_unit_is_skipped_when_the_oracle_has_no_tree() {
     assert_eq!(stored.units["b#read"].exit, 64);
 
     let baseline = fixture.baseline();
-    let extra = [
+    let mut extra = vec![
         "--baseline",
         baseline.to_str().unwrap(),
         "--update-baseline",
     ];
-    assert!(run(fixture.session("run", &extra, &oracle, &oracle)).unwrap());
+    assert!(run(fixture.session("run", &extra, &oracle, &oracle)).is_err());
+    assert!(!baseline.exists());
     let statuses = fixture.report_statuses();
     assert_eq!(statuses["s/f/b#write:html"], "skipped");
     assert_eq!(statuses["s/f/b#read"], "pass");
-    assert!(
-        !load_baseline(&baseline)
-            .unwrap()
-            .contains("s/f/b#write:html")
+
+    write_json(
+        &baseline,
+        &BaselineFile {
+            passing: Vec::new(),
+        },
+    )
+    .unwrap();
+    extra.pop();
+    assert!(!run(fixture.session("run", &extra, &oracle, &oracle)).unwrap());
+    let check = check_baseline(&fixture.root, &oracle, Duration::from_secs(20)).unwrap();
+    assert!(check.regressions.is_empty());
+    assert_eq!(
+        check.skipped,
+        [
+            "s/f/b#write:html (skipped: the oracle exits with code 64 for the read unit s/f/b#read, so it has no document tree)"
+        ]
+    );
+
+    // `reader_error` states that the reader rejects the input: the case has
+    // no write unit, so no unit is skipped.
+    fixture.cases("from = \"markdown\"\nto = [\"html\"]\n[[case]]\nid = \"a\"\ninput = \"abc\\n\"\n[[case]]\nid = \"b\"\ninput = \"xyz\\n\"\nreader_error = true\n");
+    extra.push("--update-baseline");
+    assert!(run(fixture.session("run", &extra, &oracle, &oracle)).unwrap());
+    extra.pop();
+    let statuses = fixture.report_statuses();
+    assert!(!statuses.contains_key("s/f/b#write:html"));
+    assert_eq!(statuses["s/f/b#e2e:html"], "pass");
+
+    // A wrong `reader_error` fails, because it would remove write units.
+    fixture.cases("from = \"markdown\"\nto = [\"html\"]\nreader_error = true\n[[case]]\nid = \"a\"\ninput = \"abc\\n\"\n[[case]]\nid = \"b\"\ninput = \"xyz\\n\"\n");
+    assert!(!run(fixture.session("run", &extra, &oracle, &oracle)).unwrap());
+    assert_eq!(fixture.report_statuses()["s/f/a#read"], "no_result");
+    let check = check_baseline(&fixture.root, &oracle, Duration::from_secs(20)).unwrap();
+    assert_eq!(
+        check.regressions,
+        [
+            "s/f/a#read (no result: the case has reader_error, but the oracle reads the input. Remove reader_error from the case)",
+            "s/f/a#write:html (the suite has no such unit)"
+        ]
     );
 }
 
@@ -882,4 +946,159 @@ fn filtered_record_with_new_oracle_version_does_not_relabel_unrecorded_files() {
         f_json_partial.contains("\"oracle\": \"pandoc 3.13\""),
         "partially recorded file must not claim pandoc 3.14: {f_json_partial}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn run_fails_when_a_stored_result_names_another_oracle_version() {
+    let fixture = Fixture::new("stale-oracle");
+    let oracle = fixture.echo("oracle");
+    assert!(record(fixture.session("record", &[], &oracle, &oracle)).unwrap());
+    let baseline = fixture.baseline();
+    let update = [
+        "--baseline",
+        baseline.to_str().unwrap(),
+        "--update-baseline",
+    ];
+    assert!(run(fixture.session("run", &update, &oracle, &oracle)).unwrap());
+
+    // Plant a stored result file with the label of an old oracle version.
+    let expected_dir = fixture.root.join("conformance/expected");
+    let mut stored = cases::load_expected(&expected_dir, "s/f").unwrap();
+    stored.oracle = "pandoc 3.13".to_owned();
+    cases::save_expected(&expected_dir, "s/f", &stored).unwrap();
+
+    let check = ["--baseline", baseline.to_str().unwrap()];
+    let error = run(fixture.session("run", &check, &oracle, &oracle)).expect_err("run must fail");
+    assert!(
+        error.contains("conformance/expected/s/f.json (pandoc 3.13)")
+            && error.contains("other than the declared fake 1"),
+        "{error}"
+    );
+    assert!(show(fixture.session("show", &["s/f/a#read"], &oracle, &oracle)).is_err());
+    let error = check_baseline(&fixture.root, &oracle, Duration::from_secs(20))
+        .expect_err("the conformance test must fail");
+    assert!(error.contains("pandoc 3.13"), "{error}");
+
+    // A record with the declared oracle makes the file current again.
+    assert!(record(fixture.session("record", &[], &oracle, &oracle)).unwrap());
+    assert!(run(fixture.session("run", &check, &oracle, &oracle)).unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn record_runs_only_the_declared_oracle_binary() {
+    let fixture = Fixture::new("declared-oracle");
+    let oracle = fixture.echo("oracle");
+    fixture.declare(&oracle);
+    let declared = fs::read_to_string(fixture.root.join("spec/inventory/oracle.json")).unwrap();
+
+    // Same version line, different binary.
+    let other = fixture.program(
+        "other",
+        "if [ \"$1\" = --version ]; then echo 'fake 1'; exit 0; fi\ncat\n# a different build",
+    );
+    // A different version line.
+    let newer = fixture.program(
+        "newer",
+        "if [ \"$1\" = --version ]; then echo 'fake 2'; exit 0; fi\ncat",
+    );
+    for program in [&other, &newer] {
+        for command in ["record", "verify-oracle"] {
+            let session = fixture.open(command, &[], program, program);
+            let outcome = if command == "record" {
+                record(session)
+            } else {
+                verify_oracle(session)
+            };
+            let error = outcome.expect_err("an undeclared oracle must be refused");
+            assert!(
+                error.contains("spec/inventory/oracle.json declares fake 1")
+                    && error.contains("--register-oracle"),
+                "{error}"
+            );
+        }
+    }
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("spec/inventory/oracle.json")).unwrap(),
+        declared
+    );
+    assert!(!fixture.root.join("conformance/expected/s/f.json").exists());
+
+    // Registering on purpose makes the binary the declared oracle.
+    assert!(record(fixture.open("record", &["--register-oracle"], &newer, &newer)).unwrap());
+    let now = super::oracle::DeclaredOracle::load(&fixture.root).unwrap();
+    assert_eq!(now.version, "fake 2");
+    assert_eq!(
+        now.sha256,
+        weavon_core::shared::sha256_hex(&fs::read(&newer).unwrap())
+    );
+    let stored = cases::load_expected(&fixture.root.join("conformance/expected"), "s/f").unwrap();
+    assert_eq!(stored.oracle, "fake 2");
+    assert!(parse_config(&args(&["run", "--register-oracle"])).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn record_refuses_weavon_as_the_oracle() {
+    let fixture = Fixture::new("weavon-oracle");
+    // Weavon under the name `pandoc` prints the Pandoc version line first.
+    let weavon = fixture.program(
+        "pandoc",
+        "if [ \"$1\" = --version ]; then printf 'pandoc 3.14\\nWeavon 0.3.0 (compatible with Pandoc 3.14)\\n'; exit 0; fi\ncat",
+    );
+    for extra in [&[][..], &["--register-oracle"][..]] {
+        let error = record(fixture.open("record", extra, &weavon, &weavon))
+            .expect_err("Weavon must be refused as the oracle");
+        assert!(error.contains("is Weavon, not Pandoc"), "{error}");
+    }
+    let declared = super::oracle::DeclaredOracle::load(&fixture.root).unwrap();
+    assert_eq!(declared.version, "fake 1");
+
+    // A path with the name in another line of Pandoc is not Weavon.
+    let pandoc = fixture.program(
+        "oracle",
+        "if [ \"$1\" = --version ]; then printf 'fake 1\\nUser data directory: /work/Weavon/data\\n'; exit 0; fi\ncat",
+    );
+    assert!(record(fixture.session("record", &[], &pandoc, &pandoc)).unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_regression_leaves_the_matrix_and_the_baseline_unchanged() {
+    let fixture = Fixture::new("matrix-regression");
+    let oracle = fixture.echo("oracle");
+    assert!(record(fixture.session("record", &[], &oracle, &oracle)).unwrap());
+    let baseline = fixture.baseline();
+    let matrix = fixture.root.join("spec/capabilities.json");
+    let mut extra = vec![
+        "--baseline",
+        baseline.to_str().unwrap(),
+        "--matrix",
+        matrix.to_str().unwrap(),
+    ];
+    let mut update = extra.clone();
+    update.push("--update-baseline");
+    assert!(run(fixture.session("run", &update, &oracle, &oracle)).unwrap());
+    let matrix_before = fs::read_to_string(&matrix).unwrap();
+    let baseline_before = fs::read_to_string(&baseline).unwrap();
+
+    let changed = fixture.changed("changed");
+    assert!(!run(fixture.session("run", &extra, &oracle, &changed)).unwrap());
+    assert_eq!(fs::read_to_string(&matrix).unwrap(), matrix_before);
+    extra.push("--update-baseline");
+    assert!(run(fixture.session("run", &extra, &oracle, &changed)).is_err());
+    assert_eq!(fs::read_to_string(&matrix).unwrap(), matrix_before);
+    assert_eq!(fs::read_to_string(&baseline).unwrap(), baseline_before);
+}
+
+#[test]
+fn the_declared_oracle_is_the_pandoc_version_that_weavon_emulates() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let declared = super::oracle::DeclaredOracle::load(&root).unwrap();
+    assert_eq!(
+        declared.version,
+        format!("pandoc {}", weavon_core::PANDOC_VERSION)
+    );
+    assert_eq!(declared.sha256.len(), 64);
 }

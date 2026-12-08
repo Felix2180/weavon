@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "definition-filter#read": {
       "key": "38c6bf24db9a9d66",

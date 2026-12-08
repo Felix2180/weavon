@@ -7,7 +7,7 @@
 //! the warning `LogMessage::CouldNotConvertTexMath(tex, detail)` of
 //! `weavon-core` with [`MathError::detail`].
 //!
-//! The rules come from the output of Pandoc 3.13. See `tools/probe.py` and
+//! The rules come from the output of Pandoc 3.14. See `tools/probe.py` and
 //! `tests/oracle.tsv`.
 
 #![forbid(unsafe_code)]
@@ -280,7 +280,7 @@ pub fn to_inlines(_kind: MathType, tex: &str, max_depth: usize) -> Result<Vec<In
 
 // The shared parser and the renderers use the call stack of the caller.
 // They stop at 512 levels: 256 nested groups, as each group counts two
-// levels. Pandoc 3.13 converts 200 nested groups. `math_torture` checks that
+// levels. Pandoc 3.14 converts 200 nested groups. `math_torture` checks that
 // the deepest formula of each form within this limit fits in a 2 MiB thread
 // stack in a debug build, for each renderer.
 const WRITER_DEPTH_LIMIT: usize = 512;
@@ -779,6 +779,50 @@ mod tests {
         assert!(start.elapsed().as_secs() < 20);
         let small = "\\newcommand{\\a}{\\b\\b}\\newcommand{\\b}{x}\\a";
         assert!(to_mathml(MathType::InlineMath, small, DEFAULT_DEPTH).is_ok());
+    }
+
+    fn diagnostic(tex: &str) -> String {
+        to_mathml(MathType::InlineMath, tex, DEFAULT_DEPTH)
+            .unwrap_err()
+            .detail(tex)
+    }
+
+    #[test]
+    fn a_style_command_is_not_a_script_argument() {
+        assert_eq!(
+            diagnostic(r"x^\displaystyle 2"),
+            "x^\\displaystyle 2\n                ^\nunexpected control sequence \\displaystyle\n\
+             expecting \"%\", \"\\\\label\", \"\\\\tag\", \"\\\\nonumber\", whitespace or \"\\\\allowbreak\""
+        );
+    }
+
+    #[test]
+    fn the_script_argument_error_lists_the_oracle_tokens() {
+        let detail = diagnostic("x^");
+        assert!(
+            detail.contains(
+                r#"whitespace, "\\allowbreak", "\\operatorname", "{", letter, digit, "!", "'","#
+            ),
+            "{detail}"
+        );
+        assert!(detail.ends_with(r#""\\{", "\\}", "\\~""#), "{detail}");
+    }
+
+    #[test]
+    fn a_matrix_cell_can_end_with_cr() {
+        let detail = diagnostic(r"\begin{matrix}a");
+        assert!(
+            detail.contains(r#"expecting "\\", "\\end", "\\\\", "\\cr", "{","#),
+            "{detail}"
+        );
+        assert!(
+            to_mathml(
+                MathType::InlineMath,
+                r"\begin{matrix}a\cr b\end{matrix}",
+                DEFAULT_DEPTH
+            )
+            .is_ok()
+        );
     }
 
     #[test]

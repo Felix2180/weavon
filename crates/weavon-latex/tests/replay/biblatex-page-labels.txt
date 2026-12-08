@@ -1,4 +1,4 @@
-# Pandoc 3.13: 1 marks a removed page label. 0 marks a kept page label.
+# Pandoc 3.14: 1 marks a removed page label. 0 marks a kept page label.
 # p. 33 | pp. 33 | page 33 | S. 33 | Seite 33 | s. 33 | P. 33 | PAGE 33 | p.33 | pp 33
 - 1110001110
 en 1110001110
@@ -13,7 +13,7 @@ fr-CA 1010001110
 es 1100001010
 it 1100001010
 nl 1100001010
-ja 1100001010
+ja 0000000000
 pt 1100001010
 pt-PT 1100001010
 pt-BR 1000001010

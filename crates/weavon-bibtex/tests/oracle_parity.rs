@@ -1,4 +1,4 @@
-//! Black-box comparisons with Pandoc 3.13. The command catalog reads Markdown only.
+//! Black-box comparisons with Pandoc 3.14. The command catalog reads Markdown only.
 
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 

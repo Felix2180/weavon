@@ -103,7 +103,7 @@ fn sniff_format_finds_text_and_zip_formats() {
 fn converts_markdown_to_html_in_each_mode() {
     let output = convert(json!({ "input": "*hi*", "to": "html" }));
     assert_eq!(text(&output), "<p><em>hi</em></p>\n");
-    let output = convert(json!({ "input": "*hi*", "to": "html", "compat": "pandoc-3.13" }));
+    let output = convert(json!({ "input": "*hi*", "to": "html", "compat": "pandoc-3.14" }));
     assert_eq!(text(&output), "<p><em>hi</em></p>\n");
     let output = convert(json!({ "input": "# T\n\nx", "to": "markdown", "from": "markdown" }));
     assert_eq!(text(&output), "# T\n\nx\n");
@@ -152,7 +152,7 @@ fn svg_math_is_a_native_feature() {
     assert!(output.is_ok(), "{}", text(&output));
     assert!(text(&output).contains("<svg"));
     let output = convert(json!({
-        "input": "$x^2$", "to": "html", "math": "svg", "compat": "pandoc-3.13",
+        "input": "$x^2$", "to": "html", "math": "svg", "compat": "pandoc-3.14",
     }));
     assert!(error(&output, CODE_INVALID_ARG).contains("native mode"));
     let output = convert(json!({ "input": "$x$", "to": "html", "math": "unknown-math" }));
@@ -660,7 +660,7 @@ fn invalid_and_conflicting_pandoc_options_return_invalid_arg() {
 fn compat_mode_refuses_native_read_options() {
     for field in ["main_content", "clean"] {
         let output = convert(json!({
-            "input": "a", "to": "html", "compat": "pandoc-3.13", field: true,
+            "input": "a", "to": "html", "compat": "pandoc-3.14", field: true,
         }));
         assert!(
             error(&output, CODE_INVALID_ARG).contains("native mode"),
@@ -668,7 +668,7 @@ fn compat_mode_refuses_native_read_options() {
         );
     }
     let output = convert(json!({
-        "input": "a", "to": "html", "compat": "pandoc-3.13", "base_url": "https://x.org/",
+        "input": "a", "to": "html", "compat": "pandoc-3.14", "base_url": "https://x.org/",
     }));
     assert!(error(&output, CODE_INVALID_ARG).contains("native mode"));
     let output = convert(json!({ "input": "a", "to": "html", "clean": true }));
@@ -721,7 +721,7 @@ fn an_input_above_the_limit_is_an_argument_error() {
 fn pdf_requests_are_checked() {
     let output = convert(json!({ "input": "a", "to": "html", "pdf_engine": "embedded" }));
     assert!(error(&output, CODE_INVALID_ARG).contains("pdf_engine"));
-    let output = convert(json!({ "input": "a", "to": "pdf", "compat": "pandoc-3.13" }));
+    let output = convert(json!({ "input": "a", "to": "pdf", "compat": "pandoc-3.14" }));
     assert!(error(&output, CODE_INVALID_ARG).contains("native mode"));
     let output = convert(json!({ "input": "a", "to": "pdf", "pdf_engine": "lualatex" }));
     assert!(error(&output, CODE_INVALID_ARG).contains("embedded"));
@@ -911,7 +911,7 @@ mod pdf {
             assert_eq!(text(&output), source, "{from}");
         }
         let output = convert(json!({
-            "input_base64": input, "from": "pdf", "to": "markdown", "compat": "pandoc-3.13",
+            "input_base64": input, "from": "pdf", "to": "markdown", "compat": "pandoc-3.14",
         }));
         assert_eq!(
             error(&output, CODE_CONVERT),
