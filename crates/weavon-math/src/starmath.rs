@@ -855,10 +855,15 @@ fn argument(item: &Exp, display: bool) -> Result<String, Unsupported> {
 }
 
 /// Writes an operand that is always in braces, as the body of a root. A
-/// group has its own braces.
+/// group and a display fraction have their own braces.
 fn operand(item: &Exp, display: bool) -> Result<String, Unsupported> {
     let body = expression(item, display)?;
-    if matches!(item, Exp::Group(_)) {
+    let own_braces = match item {
+        Exp::Group(_) => true,
+        Exp::Frac { line, .. } => *line && display,
+        _ => false,
+    };
+    if own_braces {
         Ok(body)
     } else {
         Ok(braced(body))
@@ -980,6 +985,16 @@ mod tests {
         assert_eq!(starmath(r"x^{2n}"), "x^{2n}");
         assert_eq!(starmath(r"\overline{AB}"), "overline {AB}");
         assert_eq!(starmath(r"\sqrt[m]{x+1}"), "nroot {m} {x + 1}");
+    }
+
+    #[test]
+    fn a_display_fraction_in_a_root_keeps_its_own_braces() {
+        let display = to_starmath(MathType::DisplayMath, r"\sqrt{\frac{a}{b}}", 1000);
+        assert_eq!(display.unwrap(), "sqrt {a over b}");
+        assert_eq!(
+            starmath(r"\sqrt{\frac{a}{b}}"),
+            "sqrt {size*0.7 {a over b}}"
+        );
     }
 
     #[test]
