@@ -572,13 +572,6 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-asciidoc/src/writer/inlines.rs",
-      "text": "// does see `^a<U+00A0>b^`. Pandoc 3.13 keeps the plain",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
       "path": "crates/weavon-asciidoc/tests/oracle_parity.rs",
       "text": "//! Compares AsciiDoc conversions with Pandoc 3.13.",
       "class": "pending",
