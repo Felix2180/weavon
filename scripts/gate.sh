@@ -26,6 +26,16 @@ step() {
   echo "gate: $1 ($(date -u +%H:%M:%S) UTC)"
 }
 
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "gate: Python 3.11 or later is required, and python3 is not on PATH" >&2
+  exit 1
+fi
+if ! python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)'; then
+  python_version="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+  echo "gate: Python 3.11 or later is required (found Python $python_version)" >&2
+  exit 1
+fi
+
 step "format"
 cargo fmt --all -- --check
 step "repository hygiene"
