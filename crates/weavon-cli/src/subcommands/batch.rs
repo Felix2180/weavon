@@ -836,7 +836,7 @@ fn run_multi_target_book(cli: &BookCli, config: ResolvedConfig, trusted: bool) -
     if clean_output {
         clean_book_outputs(&input_paths, &plans)?;
     }
-    record.begin(&planned_book_outputs)?;
+    let journal = record.begin(&planned_book_outputs)?;
 
     std::fs::create_dir_all(&approved_output_root).map_err(|error| {
         weavon::error::io_error(
@@ -929,6 +929,12 @@ fn run_multi_target_book(cli: &BookCli, config: ResolvedConfig, trusted: bool) -
                 persistent_cache.as_deref(),
             )
             .map_err(|err| err.to_string());
+            if outcome.is_ok() {
+                journal.written(&plan.output_path, None);
+                if let Some(search_path) = &plan.search_path {
+                    journal.written(search_path, None);
+                }
+            }
             if outcome.is_err() && !keep_going {
                 stop.store(true, Ordering::Relaxed);
             }
@@ -3372,7 +3378,7 @@ fn run_conversion_batch_inner(
     if clean_output {
         clean_planned_paths(&protected_inputs, &planned_outputs)?;
     }
-    record.begin(&planned_outputs)?;
+    let journal = record.begin(&planned_outputs)?;
     let allowed_asset_roots = batch_allowed_asset_roots(&settings, &inputs);
     let threads = settings
         .native
@@ -3439,6 +3445,10 @@ fn run_conversion_batch_inner(
                 persistent_cache.as_ref(),
                 build_dep_hash.as_deref(),
             );
+            if done.error.is_none() {
+                stop_for_test("WEAVON_TEST_STOP_BEFORE_HASH_LINE");
+                journal.written(&planned_outputs[index], Some(Path::new(&job.input)));
+            }
             if done.error.is_some() && !settings.native.keep_going {
                 stop.store(true, Ordering::Relaxed);
             }
@@ -3470,6 +3480,8 @@ fn run_conversion_batch_inner(
     }
     if settings.native.emit_llms_txt {
         write_llms_txt(&output_dir, &entries)?;
+        journal.written(&approved_output_root.join("llms.txt"), None);
+        journal.written(&approved_output_root.join("llms-full.txt"), None);
         written_outputs.push((approved_output_root.join("llms.txt"), None));
         written_outputs.push((approved_output_root.join("llms-full.txt"), None));
     }
@@ -3479,12 +3491,7 @@ fn run_conversion_batch_inner(
     for (path, source) in &written_outputs {
         record.record_written(path, source.as_deref());
     }
-    // The command tests use this stop to model a build that ends after it
-    // writes its outputs and before it writes the record.
-    #[cfg(debug_assertions)]
-    if std::env::var_os("WEAVON_TEST_STOP_BEFORE_RECORD").is_some() {
-        std::process::exit(70);
-    }
+    stop_for_test("WEAVON_TEST_STOP_BEFORE_RECORD");
     record.finish();
     if let Some(summary) = optimizer.as_deref().and_then(|o| o.stats().summary_line()) {
         note(&summary);
@@ -3891,6 +3898,17 @@ fn is_generated_weavon_output(path: &Path, record: Option<&OutputRecord>) -> boo
         }
         _ => is_generated_weavon_html(path),
     }
+}
+
+/// Ends a debug build at a named point, so the command tests can model a
+/// build that stops there. A release build has no such point.
+fn stop_for_test(variable: &str) {
+    #[cfg(debug_assertions)]
+    if std::env::var_os(variable).is_some() {
+        std::process::exit(70);
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = variable;
 }
 
 fn prune_rule(clean_output: bool) -> Prune {

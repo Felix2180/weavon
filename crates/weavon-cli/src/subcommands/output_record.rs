@@ -7,13 +7,19 @@
 //! the file with its current hash, or when the user passes `--force`.
 //!
 //! Before a build writes its first output, it lists its planned outputs in
-//! `.weavon-generated.pending`. It removes that list after it writes the
-//! record. When a build stops before the record is written, the next build
-//! finds the list and records the files that it names.
+//! `.weavon-generated.pending`. Directly after it writes an output, it adds a
+//! line with the hash of the output to that file and syncs it. It removes the
+//! pending file after it writes the record. When a build stops before its
+//! end, the next build records each hash of the pending file, so a file that
+//! the user changes after the stop is refused. A planned output with no hash
+//! line (the build stopped between the write and the line) is refused with
+//! its own reason until the user removes or replaces it.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
+use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
 
 use weavon::Result;
 
@@ -38,6 +44,9 @@ pub(super) enum Existing {
     Changed,
     /// The record lists the file with its current hash.
     Unchanged,
+    /// A build stopped after it planned this file and before it recorded the
+    /// hash of its write, so Weavon cannot tell who wrote the content.
+    Interrupted,
 }
 
 /// Which recorded files a build removes when it does not write them again.
@@ -63,6 +72,8 @@ pub(super) struct OutputRecord {
     found: bool,
     damaged_lines: usize,
     dirty: bool,
+    /// Keys of the planned outputs of an interrupted build with no hash line.
+    interrupted: HashSet<String>,
 }
 
 impl OutputRecord {
@@ -74,6 +85,12 @@ impl OutputRecord {
             found: false,
             damaged_lines: 0,
             dirty: false,
+            interrupted: read_pending(root)
+                .lines()
+                .filter(|line| !line.contains('\t'))
+                .filter_map(|line| unescape(line).filter(|rel| is_plain_relative(rel)))
+                .map(|rel| lookup_key(&rel))
+                .collect(),
         };
         let path = root.join(RECORD_FILE);
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
@@ -133,17 +150,19 @@ impl OutputRecord {
         if meta.is_dir() {
             return Ok(Existing::Folder);
         }
-        let Some(entry) = self
-            .relative(path)
-            .and_then(|rel| self.entries.get(&lookup_key(&rel)))
-        else {
-            return Ok(Existing::Untracked);
-        };
-        if hash_output(path).as_deref() == Some(entry.hash.as_str()) {
-            Ok(Existing::Unchanged)
+        let key = self.relative(path).map(|rel| lookup_key(&rel));
+        let entry = key.as_ref().and_then(|key| self.entries.get(key));
+        let unchanged =
+            entry.is_some_and(|entry| hash_output(path).as_deref() == Some(entry.hash.as_str()));
+        Ok(if unchanged {
+            Existing::Unchanged
+        } else if key.is_some_and(|key| self.interrupted.contains(&key)) {
+            Existing::Interrupted
+        } else if entry.is_some() {
+            Existing::Changed
         } else {
-            Ok(Existing::Changed)
-        }
+            Existing::Untracked
+        })
     }
 
     /// Refuses the build when a planned output would replace a file that
@@ -173,7 +192,7 @@ impl OutputRecord {
                         path.display()
                     )));
                 }
-                Existing::Untracked | Existing::Changed if force => {}
+                Existing::Untracked | Existing::Changed | Existing::Interrupted if force => {}
                 Existing::Untracked if can_adopt_legacy => adopted = true,
                 state => refused.push((path, state)),
             }
@@ -221,6 +240,11 @@ impl OutputRecord {
                 "\nhint: copy your changes into the source file, then delete the output file or pass '--force' to replace it.",
             );
         }
+        if refused.iter().any(|(_, s)| *s == Existing::Interrupted) {
+            text.push_str(
+                "\nhint: check the file, then delete it or pass '--force' to replace it.",
+            );
+        }
         if refused.iter().any(|(_, s)| *s == Existing::SymbolicLink) {
             text.push_str(
                 "\nhint: remove the link or choose another '--output-dir'. Weavon does not write through a link, also with '--force'.",
@@ -257,7 +281,9 @@ impl OutputRecord {
             let Some(entry) = self.entries.get(&key) else {
                 continue;
             };
-            if rule == Prune::SourceGone && !self.source_is_gone(entry) {
+            if self.interrupted.contains(&key)
+                || (rule == Prune::SourceGone && !self.source_is_gone(entry))
+            {
                 continue;
             }
             let path = self.root.join(&entry.path);
@@ -302,7 +328,9 @@ impl OutputRecord {
     }
 
     /// Lists the planned outputs in the pending file before the first write.
-    pub(super) fn begin(&self, planned: &[PathBuf]) -> Result<()> {
+    /// Lists the planned outputs in the pending file before the first write,
+    /// and opens the file for the hash lines of the writes.
+    pub(super) fn begin(&self, planned: &[PathBuf]) -> Result<Journal> {
         let mut body = String::new();
         for path in planned {
             if let Some(rel) = self.relative(path) {
@@ -310,7 +338,18 @@ impl OutputRecord {
                 body.push('\n');
             }
         }
-        write_bytes_atomic(&self.root.join(PENDING_FILE), body.as_bytes())
+        let pending = self.root.join(PENDING_FILE);
+        write_bytes_atomic(&pending, body.as_bytes())?;
+        let file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&pending)
+            .map_err(|error| {
+                weavon::error::io_error(&pending.to_string_lossy(), "withFile", &error)
+            })?;
+        Ok(Journal {
+            root: self.root.clone(),
+            file: Mutex::new(file),
+        })
     }
 
     /// Records a file that this build wrote.
@@ -321,9 +360,8 @@ impl OutputRecord {
         let Some(hash) = hash_output(path) else {
             return;
         };
-        let source = source
-            .and_then(|source| resolve_real_path(source).ok())
-            .map(|source| relative_from(&self.root, &source));
+        let source = source_field(&self.root, source);
+        self.interrupted.remove(&lookup_key(&rel));
         self.entries.insert(
             lookup_key(&rel),
             Entry {
@@ -337,7 +375,8 @@ impl OutputRecord {
 
     /// Writes the record and then removes the pending file. When the record
     /// cannot be written, the pending file stays so the next build can
-    /// recover.
+    /// recover. The planned outputs of an interrupted build that this build
+    /// did not write stay in the pending file.
     pub(super) fn finish(&mut self) {
         let pending = self.root.join(PENDING_FILE);
         if self.dirty {
@@ -350,7 +389,17 @@ impl OutputRecord {
             }
             self.dirty = false;
         }
-        let _ = std::fs::remove_file(pending);
+        if self.interrupted.is_empty() {
+            let _ = std::fs::remove_file(pending);
+            return;
+        }
+        let mut paths: Vec<&String> = self.interrupted.iter().collect();
+        paths.sort_unstable();
+        let body: String = paths
+            .iter()
+            .map(|rel| format!("{}\n", escape(rel)))
+            .collect();
+        let _ = write_bytes_atomic(&pending, body.as_bytes());
     }
 
     fn save(&self) -> Result<()> {
@@ -395,63 +444,112 @@ impl OutputRecord {
         }
     }
 
-    /// Returns the path of `path` below the output folder, with `/` between
-    /// the parts, or `None` when the real path is outside the folder.
     fn relative(&self, path: &Path) -> Option<String> {
-        let real = resolve_real_path(path).ok()?;
-        let rel = real.strip_prefix(&self.root).ok()?;
-        let parts: Vec<String> = rel
-            .components()
-            .map(|part| match part {
-                Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
-                _ => None,
-            })
-            .collect::<Option<_>>()?;
-        (!parts.is_empty()).then(|| parts.join("/"))
+        relative_in(&self.root, path)
+    }
+}
+
+/// Adds one hash line to the pending file for each output that a build
+/// writes, while the build runs.
+pub(super) struct Journal {
+    root: PathBuf,
+    file: Mutex<std::fs::File>,
+}
+
+impl Journal {
+    /// Records the hash of `path` directly after its write. The line is
+    /// synced before the build continues.
+    pub(super) fn written(&self, path: &Path, source: Option<&Path>) {
+        let Some(rel) = relative_in(&self.root, path) else {
+            return;
+        };
+        let Some(hash) = hash_output(path) else {
+            return;
+        };
+        let source = source_field(&self.root, source).unwrap_or_default();
+        let line = format!("{hash}\t{}\t{}\n", escape(&rel), escape(&source));
+        if let Ok(mut file) = self.file.lock() {
+            let _ = file
+                .write_all(line.as_bytes())
+                .and_then(|()| file.sync_data());
+        }
+    }
+}
+
+/// Returns the path of `path` below `root`, with `/` between the parts, or
+/// `None` when the real path is outside `root`.
+fn relative_in(root: &Path, path: &Path) -> Option<String> {
+    let real = resolve_real_path(path).ok()?;
+    let rel = real.strip_prefix(root).ok()?;
+    let parts: Vec<String> = rel
+        .components()
+        .map(|part| match part {
+            Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+fn source_field(root: &Path, source: Option<&Path>) -> Option<String> {
+    source
+        .and_then(|source| resolve_real_path(source).ok())
+        .map(|source| relative_from(root, &source))
+}
+
+fn read_pending(root: &Path) -> String {
+    let pending = root.join(PENDING_FILE);
+    match std::fs::symlink_metadata(&pending) {
+        Ok(meta) if meta.is_file() && meta.len() <= MAX_RECORD_BYTES => {
+            std::fs::read_to_string(&pending).unwrap_or_default()
+        }
+        _ => String::new(),
     }
 }
 
 /// Takes over the files of a build that stopped before it wrote its record.
-/// Each file that the pending list names and that is in the folder is
-/// recorded with its current hash.
+/// Each hash line of the pending file goes into the record, so a file that
+/// the user changed after the stop is refused as a changed file. A planned
+/// output with no hash line stays in the pending file as interrupted.
 pub(super) fn recover_interrupted_build(root: &Path) {
-    let pending = root.join(PENDING_FILE);
-    let text = match std::fs::symlink_metadata(&pending) {
-        Ok(meta) if meta.is_file() && meta.len() <= MAX_RECORD_BYTES => {
-            std::fs::read_to_string(&pending).unwrap_or_default()
-        }
-        Ok(_) => String::new(),
-        Err(_) => return,
-    };
+    if std::fs::symlink_metadata(root.join(PENDING_FILE)).is_err() {
+        return;
+    }
+    let text = read_pending(root);
     let mut record = OutputRecord::load(root);
+    let mut written = HashSet::new();
     let mut recovered = 0usize;
-    for line in text.lines() {
-        let Some(rel) = unescape(line).filter(|rel| is_plain_relative(rel)) else {
+    for line in text.lines().filter(|line| line.contains('\t')) {
+        let Some(entry) = parse_line(line) else {
             continue;
         };
-        let path = root.join(&rel);
-        if matches!(
-            record.state_of(&path),
-            Ok(Existing::Untracked | Existing::Changed)
-        ) {
-            let source = record
-                .entries
-                .get(&lookup_key(&rel))
-                .and_then(|entry| entry.source.clone());
-            if let Some(hash) = hash_output(&path) {
-                record.entries.insert(
-                    lookup_key(&rel),
-                    Entry {
-                        path: rel,
-                        hash,
-                        source,
-                    },
-                );
-                record.dirty = true;
-                recovered += 1;
-            }
+        let key = lookup_key(&entry.path);
+        if hash_output(&root.join(&entry.path)).as_deref() == Some(entry.hash.as_str()) {
+            recovered += 1;
+        }
+        written.insert(key.clone());
+        record.entries.insert(key, entry);
+        record.dirty = true;
+    }
+    let planned: HashMap<String, String> = text
+        .lines()
+        .filter(|line| !line.contains('\t'))
+        .filter_map(|line| unescape(line).filter(|rel| is_plain_relative(rel)))
+        .map(|rel| (lookup_key(&rel), rel))
+        .collect();
+    record.interrupted.clear();
+    let mut interrupted = HashSet::new();
+    for (key, rel) in planned {
+        if !written.contains(&key)
+            && matches!(
+                record.state_of(&root.join(&rel)),
+                Ok(Existing::Untracked | Existing::Changed)
+            )
+        {
+            interrupted.insert(key);
         }
     }
+    record.interrupted = interrupted;
     record.finish();
     if recovered > 0 {
         note(&format!(
@@ -466,6 +564,9 @@ fn reason(state: Existing) -> &'static str {
     match state {
         Existing::Changed => "the file changed after Weavon wrote it",
         Existing::SymbolicLink => "the path is a symbolic link",
+        Existing::Interrupted => {
+            "a build stopped while it wrote this file, so Weavon cannot tell if you changed it"
+        }
         _ => "Weavon has no record that it wrote this file",
     }
 }
