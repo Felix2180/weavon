@@ -554,11 +554,14 @@ const WINDOWS_POSIX_SYSTEM_PROBES: &[(&str, &str)] = &[
 
 /// Scrubs JSON-escaped Windows temp paths (`C:\\92\\92...\\92\\92lua-wave8b-<16 hex>`)
 /// emitted by `mediabag.txt` probes (where Lua's `:gsub(dir, 'DIR')` misses
-/// JSON-doubled backslashes) back to `DIR`.
+/// JSON-doubled backslashes) back to `DIR`, and updates the trailing Lua `gsub`
+/// replacement count (`\" | integer:0` -> `\" | integer:<N>`) accordingly.
 fn scrub_windows_mediabag_dir(text: &str) -> String {
     const MARKER: &str = r"\\92\\92lua-wave8b-";
+    const ZERO_COUNT: &str = r#"\" | integer:0"#;
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
+    let mut count = 0usize;
     while let Some(marker_pos) = rest.find(MARKER) {
         let hex_start = marker_pos + MARKER.len();
         let hex_end = hex_start + 16;
@@ -576,8 +579,19 @@ fn scrub_windows_mediabag_dir(text: &str) -> String {
             (!segment.contains(['"', '\n', '\r']) && !segment.contains(r"\34")).then_some(start)
         });
         if let (true, Some(start)) = (has_hex, drive_start) {
-            out.push_str(&rest[..start]);
+            let before = &rest[..start];
+            if count > 0
+                && let Some(zero_at) = before.find(ZERO_COUNT)
+            {
+                out.push_str(&before[..zero_at]);
+                out.push_str(&format!(r#"\" | integer:{count}"#));
+                out.push_str(&before[zero_at + ZERO_COUNT.len()..]);
+                count = 0;
+            } else {
+                out.push_str(before);
+            }
             out.push_str("DIR");
+            count += 1;
             rest = &rest[hex_end..];
             if let Some(after_sep) = rest.strip_prefix(r"\\92\\92") {
                 out.push('/');
@@ -588,7 +602,15 @@ fn scrub_windows_mediabag_dir(text: &str) -> String {
             rest = &rest[hex_start..];
         }
     }
-    out.push_str(rest);
+    if count > 0
+        && let Some(zero_at) = rest.find(ZERO_COUNT)
+    {
+        out.push_str(&rest[..zero_at]);
+        out.push_str(&format!(r#"\" | integer:{count}"#));
+        out.push_str(&rest[zero_at + ZERO_COUNT.len()..]);
+    } else {
+        out.push_str(rest);
+    }
     out
 }
 
@@ -750,9 +772,9 @@ fn platform_differences_are_removed_on_both_sides() {
     );
     assert_eq!(
         scrub_windows_mediabag_dir(
-            r#"loaded message => \"{\\34for\\34:\\34C:\\92\\92Users\\92\\92RUNNER~1\\92\\92AppData\\92\\92Local\\92\\92Temp\\92\\92lua-wave8b-8a363fd7c1dc7c23/loaded.txt\\34,\\34pretty\\34:\\34Loaded C:\\92\\92Users\\92\\92RUNNER~1\\92\\92AppData\\92\\92Local\\92\\92Temp\\92\\92lua-wave8b-8a363fd7c1dc7c23\\92\\92sub/a.txt\\34}\""#
+            r#"loaded message => \"{\\34for\\34:\\34C:\\92\\92Users\\92\\92RUNNER~1\\92\\92AppData\\92\\92Local\\92\\92Temp\\92\\92lua-wave8b-8a363fd7c1dc7c23/loaded.txt\\34,\\34from\\34:\\34C:\\92\\92Users\\92\\92RUNNER~1\\92\\92AppData\\92\\92Local\\92\\92Temp\\92\\92lua-wave8b-8a363fd7c1dc7c23/loaded.txt\\34,\\34pretty\\34:\\34Loaded C:\\92\\92Users\\92\\92RUNNER~1\\92\\92AppData\\92\\92Local\\92\\92Temp\\92\\92lua-wave8b-8a363fd7c1dc7c23/loaded.txt from C:\\92\\92Users\\92\\92RUNNER~1\\92\\92AppData\\92\\92Local\\92\\92Temp\\92\\92lua-wave8b-8a363fd7c1dc7c23/loaded.txt\\34}\" | integer:0\nextract message => \"{\\34path\\34:\\34C:\\92\\92Users\\92\\92RUNNER~1\\92\\92AppData\\92\\92Local\\92\\92Temp\\92\\92lua-wave8b-8a363fd7c1dc7c23\\92\\92sub/a.txt\\34,\\34pretty\\34:\\34Extracting C:\\92\\92Users\\92\\92RUNNER~1\\92\\92AppData\\92\\92Local\\92\\92Temp\\92\\92lua-wave8b-8a363fd7c1dc7c23\\92\\92sub/a.txt...\\34}\" | integer:0"#
         ),
-        r#"loaded message => \"{\\34for\\34:\\34DIR/loaded.txt\\34,\\34pretty\\34:\\34Loaded DIR/sub/a.txt\\34}\""#
+        r#"loaded message => \"{\\34for\\34:\\34DIR/loaded.txt\\34,\\34from\\34:\\34DIR/loaded.txt\\34,\\34pretty\\34:\\34Loaded DIR/loaded.txt from DIR/loaded.txt\\34}\" | integer:4\nextract message => \"{\\34path\\34:\\34DIR/sub/a.txt\\34,\\34pretty\\34:\\34Extracting DIR/sub/a.txt...\\34}\" | integer:2"#
     );
     assert_eq!(
         normalize_windows_zip_drive_prefix(

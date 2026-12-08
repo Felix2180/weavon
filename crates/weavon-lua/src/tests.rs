@@ -151,11 +151,15 @@ fn the_build_has_the_properties_of_the_oracle_build() {
         BUILD_PROBE_ORACLE.to_owned()
     };
     let output = if cfg!(windows) {
-        // On Windows, Lua 5.4's built-in LUA_PATH_DEFAULT expands `!` to the
-        // executable directory (`<exe>\lua\?.lua;...;.\?.lua;.\?\init.lua`).
+        // On Windows, Lua 5.4's built-in LUA_PATH_DEFAULT and LUA_CPATH_DEFAULT
+        // expand `!` to the executable directory (`<exe>\lua\?.lua;...` and `.dll`).
         let oracle_path = expected
             .lines()
             .find(|l| l.starts_with("path "))
+            .unwrap_or("");
+        let oracle_cpath = expected
+            .lines()
+            .find(|l| l.starts_with("cpath "))
             .unwrap_or("");
         output
             .lines()
@@ -166,6 +170,12 @@ fn the_build_has_the_properties_of_the_oracle_build() {
                         "unexpected Windows package.path: {rest}"
                     );
                     oracle_path
+                } else if let Some(rest) = line.strip_prefix("cpath ") {
+                    assert!(
+                        rest.contains(r"\?.dll;") && rest.ends_with(r"\loadall.dll;.\?.dll"),
+                        "unexpected Windows package.cpath: {rest}"
+                    );
+                    oracle_cpath
                 } else {
                     line
                 }

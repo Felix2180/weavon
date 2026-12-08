@@ -120,6 +120,12 @@ fn replay(data: &str, name: &str) {
                             if records[index].get("known").is_some() {
                                 continue;
                             }
+                            // On Windows, `CreateProcess` cannot execute POSIX `#!` `.sh`
+                            // filter scripts (`os error 193`), so skip the 11 `-F`/`--filter`
+                            // `.sh` cases in `resources.json` while keeping all other 4,690.
+                            if cfg!(windows) && invokes_posix_shell_filter(&records[index]) {
+                                continue;
+                            }
                             if let Some(text) = difference(index, &records[index], &root, home) {
                                 found.fetch_add(1, Ordering::Relaxed);
                                 differences.push(text);
@@ -145,6 +151,33 @@ fn replay(data: &str, name: &str) {
         records.len(),
         differences.join("\n")
     );
+}
+
+/// Returns `true` when `record["args"]` runs a `.sh` executable JSON filter.
+fn invokes_posix_shell_filter(record: &Value) -> bool {
+    let Some(args) = record["args"].as_array() else {
+        return false;
+    };
+    let mut next_is_filter = false;
+    for arg in args.iter().filter_map(Value::as_str) {
+        if next_is_filter {
+            if arg.ends_with(".sh") {
+                return true;
+            }
+            next_is_filter = false;
+            continue;
+        }
+        if arg == "-F" || arg == "--filter" {
+            next_is_filter = true;
+        } else if let Some(val) = arg
+            .strip_prefix("--filter=")
+            .or_else(|| arg.strip_prefix("-F"))
+            && val.ends_with(".sh")
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Canonicalizes `path` and strips any Windows `\\?\` drive prefix so
