@@ -915,25 +915,9 @@ fn version_requested(arguments: &[String]) -> bool {
         .any(|arg| arg == "-v" || arg == "--version")
 }
 
-/// Runs the Lua interpreter with the arguments after `pandoc lua`. The
-/// options of the interpreter are not implemented (I-LUA-29); `--` before
-/// the script is permitted, and the script sees it in `arg[-1]`.
+/// Runs the Lua interpreter with the arguments after `pandoc lua`.
 fn lua_interpreter(program: &str, arguments: &[String]) -> Result<()> {
-    let (options, arguments) = match arguments.split_first() {
-        Some((first, _)) if first == "--" => arguments.split_at(1),
-        Some((first, _)) if first.len() > 1 && first.starts_with('-') => {
-            return Err(Error::App(
-                weavon_data::concat3(
-                    "Weavon does not support the option ",
-                    first,
-                    " of pandoc lua yet.",
-                )
-                .into(),
-            ));
-        }
-        _ => (&[][..], arguments),
-    };
-    lua::interpreter(program, options, arguments)
+    lua::interpreter(program, arguments)
 }
 
 /// Writes bytes to standard output. A closed downstream pipe (`BrokenPipe`)

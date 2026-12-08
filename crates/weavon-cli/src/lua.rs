@@ -302,45 +302,42 @@ impl CustomScript {
     }
 }
 
-/// Runs the Lua interpreter as `pandoc lua SCRIPT ARGS` does. `program` is
-/// `pandoc lua`, or `pandoc-lua` for a program of that name. The script `-`,
-/// and no script, read standard input, which error messages name `stdin`.
+/// Runs the Lua interpreter as `pandoc lua [OPTIONS] [SCRIPT ARGS]` does.
+/// `program` is `pandoc lua`, or `pandoc-lua` for a program of that name.
 #[cfg(feature = "lua")]
-pub fn interpreter(program: &str, options: &[String], args: &[String]) -> Result<()> {
+pub fn interpreter(program: &str, args: &[String]) -> Result<()> {
+    use std::io::IsTerminal as _;
+
+    let request = weavon_lua::parse_interpreter_args(program, args)?;
     let mut context = Context::native();
     context.limits.max_nesting_depth = crate::CLI_MAX_NESTING_DEPTH;
     let max_bytes = max_script_bytes(&context);
-    let script_argument = args.first().map(String::as_str);
-    let (name, source) = match script_argument {
-        Some(path) if path != "-" => (path.to_owned(), weavon_lua::read_script(path, max_bytes)?),
-        _ => {
-            let mut bytes = Vec::new();
-            let limit = u64::try_from(max_bytes)
-                .unwrap_or(u64::MAX)
-                .saturating_add(1);
-            std::io::Read::read_to_end(
-                &mut std::io::Read::take(std::io::stdin(), limit),
-                &mut bytes,
-            )
-            .map_err(|error| crate::io_err_fmt(format_args!("<stdin>: {error}")))?;
-            if bytes.len() > max_bytes {
-                return Err(weavon::Error::Lua(
-                    format!("cannot read stdin: the file is larger than {max_bytes} bytes").into(),
-                ));
-            }
-            ("stdin".to_owned(), bytes)
+    let stdin_is_terminal = std::io::stdin().is_terminal();
+    let script_buf: Option<(String, Vec<u8>)> = if request.reads_stdin_as_script(stdin_is_terminal)
+    {
+        let mut bytes = Vec::new();
+        let limit = u64::try_from(max_bytes)
+            .unwrap_or(u64::MAX)
+            .saturating_add(1);
+        std::io::Read::read_to_end(
+            &mut std::io::Read::take(std::io::stdin(), limit),
+            &mut bytes,
+        )
+        .map_err(|error| crate::io_err_fmt(format_args!("<stdin>: {error}")))?;
+        if bytes.len() > max_bytes {
+            return Err(weavon::Error::Lua(
+                format!("cannot read stdin: the file is larger than {max_bytes} bytes").into(),
+            ));
         }
+        Some(("stdin".to_owned(), bytes))
+    } else if let Some(path) = request.script.as_deref() {
+        Some((path.to_owned(), weavon_lua::read_script(path, max_bytes)?))
+    } else {
+        None
     };
-    let script = weavon_lua::LuaFilter {
-        path: &name,
-        source: &source,
-    };
-    let invocation = weavon_lua::Invocation {
-        program,
-        options,
-        script: script_argument,
-        arguments: args.get(1..).unwrap_or_default(),
-    };
+    let script = script_buf
+        .as_ref()
+        .map(|(name, source)| weavon_lua::LuaFilter { path: name, source });
     let settings = Settings::default();
     let data_dir = crate::default_user_data_dir();
     context.state.user_data_dir = Some(data_dir.as_str().into());
@@ -355,7 +352,13 @@ pub fn interpreter(program: &str, options: &[String], args: &[String]) -> Result
         writer: &writer,
     };
     let environment = environment("", &settings, &data_dir, options, &context);
-    weavon_lua::run_script(&script, &invocation, &environment, &mut context)
+    weavon_lua::run_interpreter(
+        &request,
+        script.as_ref(),
+        &environment,
+        &mut context,
+        stdin_is_terminal,
+    )
 }
 
 /// A program without the Cargo feature `lua` (for example a WebAssembly
@@ -463,7 +466,7 @@ impl CustomScript {
 
 /// Without Lua, `pandoc lua` gives the error of a Pandoc without Lua.
 #[cfg(not(feature = "lua"))]
-pub fn interpreter(_program: &str, _options: &[String], _args: &[String]) -> Result<()> {
+pub fn interpreter(_program: &str, _args: &[String]) -> Result<()> {
     Err(weavon::Error::NoScriptingEngine)
 }
 

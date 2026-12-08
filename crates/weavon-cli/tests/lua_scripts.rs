@@ -270,6 +270,125 @@ fn the_interpreter_runs_a_script_with_its_arguments() {
     );
 }
 
+#[test]
+fn the_interpreter_supports_cli_flags_and_interactive_repl() {
+    let folder = Folder::new("lua-interpreter-flags");
+    std::fs::write(folder.0.join("mymod.lua"), "return { val = 42 }\n").expect("write mod");
+    let banner = "Lua 5.4.8  Copyright (C) 1994-2025 Lua.org, PUC-Rio\n\
+                  Embedded in pandoc 3.14  Copyright (C) 2006-2024 John MacFarlane\n";
+
+    assert_eq!(folder.run(&["lua", "-v"], ""), ok(banner));
+    assert_eq!(folder.run(&["lua", "-e", "print(1+2)"], ""), ok("3\n"));
+    assert_eq!(folder.run(&["lua", "-eprint(1+2)"], ""), ok("3\n"));
+    assert_eq!(
+        folder.run(&["lua", "-e", "x=10", "-e", "print(x*2)"], ""),
+        ok("20\n")
+    );
+    assert_eq!(
+        folder.run(&["lua", "-v", "-e", "print('hi')"], ""),
+        ok(&format!("hi\n{banner}"))
+    );
+    assert_eq!(
+        folder.run(&["lua", "-l", "mymod", "-e", "print(mymod.val)"], ""),
+        ok("42\n")
+    );
+    assert_eq!(
+        folder.run(&["lua", "-l", "m=mymod", "-e", "print(m.val, mymod)"], ""),
+        ok("42\tnil\n")
+    );
+    assert_eq!(
+        folder.run(&["lua", "-W", "-e", "warn('hello')"], ""),
+        (
+            0,
+            String::new(),
+            "Lua warning: hello\n\
+             [WARNING] Scripting warning at [string \"warn('hello')\"] line 1 column 1: hello\n"
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        folder.run(&["lua", "-i", "-e", "x=7"], "x+1\n"),
+        ok(&format!("8\n{banner}"))
+    );
+    let (code, stdout, stderr) = folder.run(&["lua", "-z"], "");
+    assert_eq!(code, 1);
+    assert!(stdout.is_empty());
+    assert!(
+        stderr.contains("unrecognized option `-z'"),
+        "stderr={stderr}"
+    );
+
+    let (code, _, stderr) = folder.run(&["lua", "-e"], "");
+    assert_eq!(code, 1);
+    assert!(
+        stderr.contains("option `-e' requires an argument stat"),
+        "stderr={stderr}"
+    );
+
+    let (code, _, stderr) = folder.run(&["lua", "-l"], "");
+    assert_eq!(code, 1);
+    assert!(
+        stderr.contains("option `-l' requires an argument mod"),
+        "stderr={stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_interpreter_starts_interactive_prompt_on_a_terminal() {
+    // Use Python's pty module to allocate a real PTY and interact with `weavon lua`.
+    let output = Command::new("python3")
+        .args([
+            "-c",
+            r#"
+import os, pty, select, subprocess, sys, time
+bin_path = sys.argv[1]
+master, slave = pty.openpty()
+p = subprocess.Popen([bin_path, "lua"], stdin=slave, stdout=slave, stderr=slave, close_fds=True)
+os.close(slave)
+out = b""
+time.sleep(0.2)
+os.write(master, b"6 * 7\n\n")
+deadline = time.time() + 10
+while time.time() < deadline:
+    r, _, _ = select.select([master], [], [], 0.1)
+    if r:
+        try:
+            chunk = os.read(master, 4096)
+            if not chunk:
+                break
+            out += chunk
+        except OSError:
+            break
+    if p.poll() is not None:
+        while True:
+            r, _, _ = select.select([master], [], [], 0.05)
+            if not r:
+                break
+            try:
+                chunk = os.read(master, 4096)
+                if not chunk:
+                    break
+                out += chunk
+            except OSError:
+                break
+        break
+os.close(master)
+rc = p.wait()
+sys.stdout.write(f"RC={rc}\n{out.decode(errors='replace')}")
+"#,
+            env!("CARGO_BIN_EXE_weavon"),
+        ])
+        .output()
+        .expect("python3 pty runner");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.starts_with("RC=0\n"), "pty output={text}");
+    assert!(
+        text.contains("Embedded in pandoc 3.14") && text.contains("> ") && text.contains("42"),
+        "pty output={text}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn a_program_called_pandoc_lua_is_the_interpreter() {

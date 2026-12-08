@@ -85,4 +85,7 @@ pub use runtime::{
     CANCELLED_MESSAGE, DEADLINE_MESSAGE, FINALIZER_MESSAGE, INSTRUCTION_LIMIT_MESSAGE, LuaRuntime,
     Mode, PATTERN_LIMIT_MESSAGE, RuntimeLimits,
 };
-pub use script::{CustomScript, Invocation, ScriptKind, read_script, run_script};
+pub use script::{
+    CustomScript, InterpreterAction, InterpreterRequest, Invocation, ScriptKind,
+    parse_interpreter_args, read_script, run_interpreter, run_script,
+};

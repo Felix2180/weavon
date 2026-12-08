@@ -564,9 +564,18 @@ fn lua_error_text(error: &Error) -> String {
 /// Rust function and level 1 the `warn` of the prelude.
 pub(crate) fn caller_position(lua: &Lua) -> Option<SourcePos> {
     lua.inspect_stack(2, |debug| {
-        let source = debug.source().source?.into_owned();
+        let debug_src = debug.source();
+        let raw = debug_src.source?.into_owned();
         let line = u32::try_from(debug.current_line()?).ok()?;
-        let source = source.strip_prefix('@').unwrap_or(&source).to_string();
+        let source = if let Some(path) = raw.strip_prefix('@') {
+            path.to_owned()
+        } else if let Some(exact) = raw.strip_prefix('=') {
+            exact.to_owned()
+        } else {
+            debug_src
+                .short_src
+                .map_or(raw, std::borrow::Cow::into_owned)
+        };
         Some(SourcePos::new(source, line, 1))
     })
     .flatten()
