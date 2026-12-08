@@ -1,0 +1,453 @@
+//! End-to-end tests for the first-five-minutes onboarding path (README Quick
+//! Start, CLI error hints, `weavon build --clean`, `weavon.yaml` trust
+//! warnings, PDF standard spellings, and doc consistency).
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const WEAVON: &str = env!("CARGO_BIN_EXE_weavon");
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct Work(PathBuf);
+
+impl Work {
+    fn new(name: &str) -> Self {
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "weavon-first-5-min-{name}-{}-{id}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        Self(dir)
+    }
+
+    fn write(&self, rel: &str, text: &str) {
+        let path = self.0.join(rel);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("create parent");
+        }
+        fs::write(path, text).expect("write fixture");
+    }
+
+    fn run(&self, args: &[&str]) -> Run {
+        self.run_with(args, None, |_| {})
+    }
+
+    fn run_stdin(&self, args: &[&str], stdin: &str) -> Run {
+        self.run_with(args, Some(stdin), |_| {})
+    }
+
+    fn run_with(&self, args: &[&str], stdin: Option<&str>, edit: impl FnOnce(&mut Command)) -> Run {
+        let mut cmd = Command::new(WEAVON);
+        cmd.current_dir(&self.0)
+            .args(args)
+            .stdin(if stdin.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .env_remove("WEAVON_COMPAT");
+        edit(&mut cmd);
+        let mut child = cmd.spawn().expect("spawn weavon");
+        if let Some(input) = stdin {
+            use std::io::Write as _;
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(input.as_bytes())
+                .expect("write stdin");
+        }
+        let output = child.wait_with_output().expect("wait for weavon");
+        Run {
+            code: output.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        }
+    }
+}
+
+impl Drop for Work {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Run {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
+/// Extracts `weavon ...` commands from the first fenced `sh` code block after
+/// `marker` in `readme`.
+fn extract_sh_commands(readme: &str, marker: &str) -> Vec<Vec<String>> {
+    let section = if marker.is_empty() {
+        readme
+    } else {
+        let pos = readme
+            .find(marker)
+            .unwrap_or_else(|| panic!("README missing marker: {marker}"));
+        &readme[pos..]
+    };
+    let start = section.find("```sh\n").expect("missing ```sh block") + "```sh\n".len();
+    let end = section[start..]
+        .find("\n```")
+        .expect("unterminated ```sh block")
+        + start;
+    section[start..end]
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(|line| {
+            let mut parts = line
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                parts.first().map(String::as_str),
+                Some("weavon"),
+                "expected weavon command, got: {line}"
+            );
+            parts.remove(0);
+            parts
+        })
+        .collect()
+}
+
+#[test]
+fn readme_quick_start_sequence_succeeds_in_empty_folder() {
+    let readme = fs::read_to_string(repo_root().join("README.md")).unwrap();
+    let hero_cmds = extract_sh_commands(&readme, "");
+    assert_eq!(
+        hero_cmds,
+        vec![
+            vec!["notes.md", "-s", "-o", "notes.html"],
+            vec!["notes.md", "-o", "notes.docx"],
+            vec!["notes.md", "-o", "notes.pdf"],
+        ]
+    );
+    let qs_cmds = extract_sh_commands(&readme, "## Quick start");
+    assert!(
+        qs_cmds
+            .iter()
+            .any(|c| c == &["notes.md", "-s", "-o", "notes.html"]),
+        "Quick start must use -s for standalone HTML: {qs_cmds:?}"
+    );
+
+    let work = Work::new("readme-quickstart");
+    work.write("notes.md", "# Hello\n\nSome *text* with UTF-8: café.\n");
+
+    // 1. Run every hero Quick Start command from README.md.
+    for cmd in &hero_cmds {
+        let refs: Vec<&str> = cmd.iter().map(String::as_str).collect();
+        let res = work.run(&refs);
+        assert_eq!(res.code, 0, "command {:?} failed: {}", cmd, res.stderr);
+    }
+    let html = fs::read_to_string(work.0.join("notes.html")).unwrap();
+    assert!(
+        html.contains("<!DOCTYPE html>"),
+        "HTML must be standalone: {html}"
+    );
+    assert!(
+        html.contains("charset=\"utf-8\""),
+        "HTML must declare UTF-8: {html}"
+    );
+    assert!(
+        fs::read(work.0.join("notes.docx"))
+            .unwrap()
+            .starts_with(b"PK\x03\x04")
+    );
+    assert!(
+        fs::read(work.0.join("notes.pdf"))
+            .unwrap()
+            .starts_with(b"%PDF-")
+    );
+
+    // 2. Run `weavon init` and then its suggested next step `weavon build .` in the same folder.
+    let init = work.run(&["init"]);
+    assert_eq!(init.code, 0, "weavon init failed: {}", init.stderr);
+    assert!(init.stdout.contains("weavon build ."), "{}", init.stdout);
+    assert!(work.0.join("weavon.yaml").is_file());
+
+    let build_dot = work.run(&["build", "."]);
+    assert_eq!(
+        build_dot.code, 0,
+        "weavon build . after Quick Start + init must succeed: {}",
+        build_dot.stderr
+    );
+    let built_html = fs::read_to_string(work.0.join("dist/notes.html")).unwrap();
+    assert!(built_html.contains("<em>text</em>"), "{built_html}");
+
+    // 3. Also run the remaining `## Quick start` commands (`build docs/` and `diff`).
+    work.write("docs/intro.md", "# Intro\n\nWelcome.\n");
+    let build_docs = work.run(&[
+        "build",
+        "docs/",
+        "--output-dir",
+        "site/",
+        "--profile",
+        "web",
+    ]);
+    assert_eq!(build_docs.code, 0, "{}", build_docs.stderr);
+    assert!(work.0.join("site/intro.html").is_file());
+
+    work.write("v1.md", "# Contract\n\nTerm A.\n");
+    work.write("v2.md", "# Contract\n\nTerm B.\n");
+    assert_eq!(work.run(&["v1.md", "-o", "contract-v1.docx"]).code, 0);
+    assert_eq!(work.run(&["v2.md", "-o", "contract-v2.docx"]).code, 0);
+    let diff = work.run(&[
+        "diff",
+        "contract-v1.docx",
+        "contract-v2.docx",
+        "-o",
+        "redline.docx",
+    ]);
+    assert_eq!(diff.code, 0, "{}", diff.stderr);
+    assert!(
+        fs::read(work.0.join("redline.docx"))
+            .unwrap()
+            .starts_with(b"PK\x03\x04")
+    );
+
+    // 4. A real batch collision between two sources fails with exit 6 and names real CLI options.
+    work.write("collide/notes.md", "# Markdown\n");
+    work.write("collide/notes.rst", "RST\n===\n");
+    let collide = work.run(&["build", "collide", "--output-dir", "collide-out"]);
+    assert_eq!(collide.code, 6, "{}", collide.stderr);
+    assert!(
+        collide.stderr.contains("colliding outputs"),
+        "{}",
+        collide.stderr
+    );
+    assert!(
+        !collide.stderr.contains("output-file"),
+        "batch collision must not name nonexistent output-file: {}",
+        collide.stderr
+    );
+    assert!(
+        collide.stderr.contains("weavon build '*.md'"),
+        "{}",
+        collide.stderr
+    );
+}
+
+#[test]
+fn build_clean_deletes_outputs_and_stops_with_hint_in_markup_context() {
+    let work = Work::new("build-clean");
+    work.write("docs/note.md", "# Hello\n\nBody.\n");
+    work.write("out/note.html", "STALE\n");
+    work.write("llm/note.md", "KEEP\n");
+
+    let clean_html = work.run(&["build", "docs", "--output-dir", "out", "--clean"]);
+    assert_eq!(clean_html.code, 0, "{}", clean_html.stderr);
+    let rebuilt = fs::read_to_string(work.0.join("out/note.html")).unwrap();
+    assert!(
+        rebuilt.contains("Hello") && rebuilt != "STALE\n",
+        "{rebuilt}"
+    );
+
+    let clean_llm = work.run(&[
+        "build",
+        "docs",
+        "-t",
+        "llm-markdown",
+        "--output-dir",
+        "llm",
+        "--clean",
+    ]);
+    assert_eq!(clean_llm.code, 6, "{}", clean_llm.stderr);
+    assert!(
+        clean_llm.stderr.contains("--clean-markup"),
+        "{}",
+        clean_llm.stderr
+    );
+    assert_eq!(
+        fs::read_to_string(work.0.join("llm/note.md")).unwrap(),
+        "KEEP\n"
+    );
+
+    let clean_markup = work.run(&[
+        "build",
+        "docs",
+        "-t",
+        "llm-markdown",
+        "--output-dir",
+        "llm",
+        "--clean-markup",
+    ]);
+    assert_eq!(clean_markup.code, 0, "{}", clean_markup.stderr);
+}
+
+#[test]
+fn version_formats_and_options_hints_preserve_compat_parity() {
+    let work = Work::new("cli-ux");
+
+    // SN-032: `weavon version` prints version when no file named `version` exists.
+    let ver = work.run(&["version"]);
+    assert_eq!(ver.code, 0, "{}", ver.stderr);
+    assert!(ver.stdout.starts_with("weavon "), "{}", ver.stdout);
+
+    // Compat mode keeps Pandoc's file-read error for `version`.
+    let compat_ver = work.run(&["--compat=pandoc", "version"]);
+    assert_eq!(compat_ver.code, 1);
+    assert!(
+        compat_ver
+            .stderr
+            .contains("version: withBinaryFile: does not exist"),
+        "{}",
+        compat_ver.stderr
+    );
+
+    // When a file named `version` exists, native mode converts it.
+    work.write("version", "# File Content\n");
+    let ver_file = work.run(&["version"]);
+    assert_eq!(ver_file.code, 0, "{}", ver_file.stderr);
+    assert!(
+        ver_file.stdout.contains("File Content"),
+        "{}",
+        ver_file.stdout
+    );
+
+    // SN-033: unknown formats name --list-input-formats / --list-output-formats.
+    let bad_in = work.run_stdin(&["--from=bogus"], "# hi\n");
+    assert_eq!(bad_in.code, 21);
+    assert_eq!(
+        bad_in.stderr,
+        "Unknown input format 'bogus'\nRun 'weavon --list-input-formats' to see supported formats.\n"
+    );
+    let near_in = work.run_stdin(&["--from=obsidain"], "# hi\n");
+    assert_eq!(near_in.code, 21);
+    assert_eq!(
+        near_in.stderr,
+        "Unknown input format 'obsidain'\nDid you mean 'obsidian'? Run 'weavon --list-input-formats' to see supported formats.\n"
+    );
+    let bad_out = work.run_stdin(&["--to=bogus"], "# hi\n");
+    assert_eq!(bad_out.code, 22);
+    assert_eq!(
+        bad_out.stderr,
+        "Unknown output format 'bogus'\nRun 'weavon --list-output-formats' to see supported formats.\n"
+    );
+
+    // Compat mode omits native format hints.
+    let compat_in = work.run_stdin(&["--compat=pandoc", "--from=bogus"], "# hi\n");
+    assert_eq!(compat_in.code, 21);
+    assert_eq!(compat_in.stderr, "Unknown input format 'bogus'\n");
+    let compat_out = work.run_stdin(&["--compat=pandoc", "--to=bogus"], "# hi\n");
+    assert_eq!(compat_out.code, 22);
+    assert_eq!(compat_out.stderr, "Unknown output format 'bogus'\n");
+
+    // SN-034 & SN-035: unknown option points to --help-all / help convert; compat stays Pandoc.
+    let bad_opt = work.run(&["--unknown-flag"]);
+    assert_eq!(bad_opt.code, 6);
+    assert_eq!(
+        bad_opt.stderr,
+        "Unknown option --unknown-flag.\nTry weavon --help-all or weavon help convert for more information.\n"
+    );
+    let compat_opt = work.run(&["--compat=pandoc", "--clean"]);
+    assert_eq!(compat_opt.code, 6);
+    assert_eq!(
+        compat_opt.stderr,
+        "Unknown option --clean.\nTry pandoc --help for more information.\n"
+    );
+    let help = work.run(&["--help"]);
+    assert_eq!(help.code, 0);
+    assert!(
+        help.stdout.contains("--compat=pandoc") && help.stdout.contains("turns off native options"),
+        "{}",
+        help.stdout
+    );
+}
+
+#[test]
+fn config_filters_warning_pdf_standards_and_doc_consistency() {
+    let work = Work::new("config-and-docs");
+
+    // SN-027: `filters:` with `.lua` warns `'filters'`, not `'lua-filters'`.
+    work.write("a.md", "# Hi\n");
+    work.write("weavon.yaml", "filters:\n  - myfilter.lua\n");
+    let run = work.run(&["a.md", "-o", "a.html"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.stderr
+            .contains("weavon.yaml: 'filters' needs --trust-config and was skipped"),
+        "{}",
+        run.stderr
+    );
+    assert!(!run.stderr.contains("'lua-filters'"), "{}", run.stderr);
+
+    // SN-024: help uses pdfa-2u/pdfa-2b/pdfua-1 and old aliases still work.
+    let help_all = work.run(&["--help-all"]);
+    assert_eq!(help_all.code, 0);
+    assert!(
+        help_all.stdout.contains("none|pdfa-2b|pdfa-2u|pdfua-1"),
+        "{}",
+        help_all.stdout
+    );
+    assert!(
+        help_all.stdout.contains("pdfa-2u|pdfa-2b|pdfua-1|all"),
+        "{}",
+        help_all.stdout
+    );
+    let old_alias = work.run(&[
+        "a.md",
+        "--pdf-standard=a-2u",
+        "--pdf-check=a-2u",
+        "-o",
+        "a.pdf",
+    ]);
+    assert_eq!(old_alias.code, 0, "{}", old_alias.stderr);
+    let new_canon = work.run(&[
+        "a.md",
+        "--pdf-standard=pdfa-2u",
+        "--pdf-check=pdfa-2u",
+        "-o",
+        "b.pdf",
+    ]);
+    assert_eq!(new_canon.code, 0, "{}", new_canon.stderr);
+
+    // SN-020, SN-026, SN-014: CLI output and docs use `--compat=pandoc`, unified Docker command,
+    // and short PowerShell command.
+    let doctor = work.run(&["doctor"]);
+    assert_eq!(doctor.code, 0);
+    assert!(
+        doctor.stdout.contains("--compat=pandoc"),
+        "{}",
+        doctor.stdout
+    );
+    assert!(
+        !doctor.stdout.contains("--compat=pandoc-3.14"),
+        "{}",
+        doctor.stdout
+    );
+
+    let root = repo_root();
+    let expected_docker = r#"docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" ghcr.io/weavon/weavon notes.md -o notes.pdf"#;
+    for rel in ["README.md", "docs/INTEGRATIONS.md", "site/install.html"] {
+        let content = fs::read_to_string(root.join(rel)).unwrap();
+        assert!(
+            content.contains(expected_docker),
+            "{rel} must contain unified Docker command"
+        );
+        assert!(
+            !content.contains("scriptblock"),
+            "{rel} must not contain old PowerShell scriptblock command"
+        );
+    }
+}

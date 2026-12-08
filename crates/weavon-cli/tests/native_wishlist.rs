@@ -2066,7 +2066,7 @@ fn native_docx_and_pdf_flags_work_and_compat_mode_rejects_them() {
         assert_eq!(fail.code, 6, "{bad}: {}", fail.stderr);
         if bad.starts_with("--pdf-standard=") && !bad.contains(',') {
             assert!(
-                fail.stderr.contains("none, a-2b, a-2u, ua-1"),
+                fail.stderr.contains("none, pdfa-2b, pdfa-2u, pdfua-1"),
                 "{bad}: {}",
                 fail.stderr
             );

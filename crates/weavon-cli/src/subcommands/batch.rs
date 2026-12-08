@@ -5154,6 +5154,7 @@ mod tests {
         // are skipped so `weavon build .` succeeds cleanly.
         let mut settings = Settings::default();
         settings.native.output_dir = Some(dist.to_string_lossy().into_owned());
+        settings.native.no_cache = true;
         let code = run_conversion_batch(settings, vec![src.to_string_lossy().into_owned()])
             .expect("Quick Start folder build should succeed");
         assert_eq!(code, 0);
@@ -5218,6 +5219,7 @@ mod tests {
             "--output-dir".into(),
             out.to_string_lossy().into_owned(),
             "--clean".into(),
+            "--no-cache".into(),
         ]
         .into();
         let code = run(&args_ok).expect("batch --clean should succeed for plain HTML build");
@@ -5269,6 +5271,7 @@ mod tests {
             "--output-dir".into(),
             llm_out.to_string_lossy().into_owned(),
             "--clean-markup".into(),
+            "--no-cache".into(),
         ]
         .into();
         let code_markup = run(&args_markup).expect("batch --clean-markup should succeed");

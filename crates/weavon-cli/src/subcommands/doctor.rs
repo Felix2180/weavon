@@ -211,10 +211,7 @@ fn yes_no(value: bool) -> &'static str {
 fn report_text(report: &Report) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "weavon {WEAVON_VERSION}");
-    let _ = writeln!(
-        out,
-        "mode: native (--compat=pandoc selects compat mode)"
-    );
+    let _ = writeln!(out, "mode: native (--compat=pandoc selects compat mode)");
     let _ = writeln!(out, "lua: {} (Lua 5.4 with LPeg)", yes_no(report.lua));
     let _ = writeln!(out, "server: {}", yes_no(report.server));
     let _ = writeln!(out, "highlight syntaxes: {}", report.syntaxes);
