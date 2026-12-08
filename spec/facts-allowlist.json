@@ -2595,6 +2595,12 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
+      "path": "crates/weavon-core/src/sniff.rs",
+      "text": "/// - DjVu (`AT&TFORM` + 4 bytes + `DJV`)",
+      "class": "not-a-fact",
+      "reason": "DjVu binary header magic signature 4-byte length field"
+    },
+    {
       "path": "crates/weavon-core/src/spans.rs",
       "text": "// `ç` has two bytes, so byte 5 is the second character.",
       "class": "not-a-fact",
