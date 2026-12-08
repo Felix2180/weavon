@@ -229,17 +229,18 @@ impl Parser<'_> {
             }
             // Two blank lines after the marker line end the whole list.
             ended = blank >= 2 && child.len() == 1;
-            let blank_after =
-                blank > 0 || pending_blank || (position == lines.len() && self.blank_after);
+            let blank_or_end_after =
+                blank > 0 || pending_blank || (position == lines.len() && self.blank_or_end_after);
             let outer = (self.item_offset, self.item_parent, self.in_plain_item);
-            let outer_blank_after = std::mem::replace(&mut self.blank_after, blank_after);
+            let outer_blank_or_end =
+                std::mem::replace(&mut self.blank_or_end_after, blank_or_end_after);
             self.item_offset = marker_column + 1;
             self.item_parent = Some((marker_column, threshold));
             self.in_plain_item |= !definitions;
             let mut tightness = ItemTightness::default();
             let blocks = self.item_blocks(&child, depth + 1, &mut tightness);
             (self.item_offset, self.item_parent, self.in_plain_item) = outer;
-            self.blank_after = outer_blank_after;
+            self.blank_or_end_after = outer_blank_or_end;
             if outer.1.is_none() {
                 self.moved_columns.clear();
             }
@@ -276,17 +277,17 @@ impl Parser<'_> {
                 if self.in_plain_item {
                     tightness.plain_before_lists(&mut blocks);
                 }
-                // A paragraph that is the last block of a definition stays a
-                // paragraph only when a blank line or lines without output
-                // follow it. In the last item, the definition also needs
+                // In Pandoc, a paragraph that is the last block of a definition
+                // stays a paragraph only when a blank line or lines without
+                // output follow it. In the last item, the definition also needs
                 // another paragraph.
-                let separated = blank_after
+                let separated = blank_or_end_after
                     || tightness
                         .trailing_para_end
                         .is_some_and(|end| end < child.len());
                 let mut earlier = blocks.iter().rev().skip(1);
-                let keep_last = separated
-                    && (next_item || earlier.any(|block| matches!(block, Block::Para(_))));
+                let has_earlier_para = earlier.any(|block| matches!(block, Block::Para(_)));
+                let keep_last = separated && (next_item || has_earlier_para);
                 if !keep_last && let Some(last) = blocks.last_mut() {
                     make_plain(last);
                 }
@@ -427,8 +428,6 @@ impl ItemTightness {
         self.trailing_para_end = matches!(blocks.last(), Some(Block::Para(_))).then_some(end);
     }
 
-    /// Makes each paragraph that a list follows directly plain. `blocks` are
-    /// the blocks that were pushed.
     pub(super) fn plain_before_lists(&self, blocks: &mut [Block]) {
         for &index in &self.paras_before_list {
             if let Some(block) = blocks.get_mut(index) {

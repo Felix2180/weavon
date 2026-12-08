@@ -1559,9 +1559,7 @@ fn results_marker_requires_no_leading_indent() -> Result<()> {
     Ok(())
 }
 
-/// Checks each Org input against the blocks that Pandoc 3.14 gives for it,
-/// written in the native format.
-fn assert_blocks(cases: &[(&str, &str)]) -> Result<()> {
+fn assert_pandoc_blocks(cases: &[(&str, &str)]) -> Result<()> {
     let Some(Reader::Text(native)) = weavon_native::reader("native") else {
         return Err(Error::App("Missing native reader.".into()));
     };
@@ -1586,7 +1584,7 @@ fn assert_blocks(cases: &[(&str, &str)]) -> Result<()> {
 
 #[test]
 fn two_blank_lines_split_a_definition_list_into_plain_definitions() -> Result<()> {
-    assert_blocks(&[
+    assert_pandoc_blocks(&[
         (
             "- t :: a\n\n\n- u :: d",
             "[ DefinitionList [ ( [ Str \"t\" ] , [ [ Plain [ Str \"a\" ] ] ] ) ] , DefinitionList [ ( [ Str \"u\" ] , [ [ Plain [ Str \"d\" ] ] ] ) ] ]",
@@ -1600,7 +1598,7 @@ fn two_blank_lines_split_a_definition_list_into_plain_definitions() -> Result<()
 
 #[test]
 fn a_list_keeps_a_footnote_definition_open_after_two_blank_lines() -> Result<()> {
-    assert_blocks(&[
+    assert_pandoc_blocks(&[
         (
             "text[fn:1]\n\n[fn:1] n\n- a\n  b\n\n\n  c\n- d",
             "[ Para [ Str \"text\" , Note [ Para [ Str \"n\" ] , BulletList [ [ Para [ Str \"a\" , SoftBreak , Str \"b\" ] , Para [ Str \"c\" ] ] , [ Para [ Str \"d\" ] ] ] ] ] ]",
@@ -1650,7 +1648,7 @@ fn a_list_keeps_a_footnote_definition_open_after_two_blank_lines() -> Result<()>
 
 #[test]
 fn the_last_definition_keeps_a_second_paragraph_after_a_block() -> Result<()> {
-    assert_blocks(&[
+    assert_pandoc_blocks(&[
         (
             "- a :: b\n  : x\n  c",
             "[ DefinitionList [ ( [ Str \"a\" ] , [ [ Para [ Str \"b\" ] , CodeBlock ( \"\" , [] , [] ) \"x\\n\" , Para [ Str \"c\" ] ] ] ) ] ]",
@@ -1672,7 +1670,7 @@ fn the_last_definition_keeps_a_second_paragraph_after_a_block() -> Result<()> {
 
 #[test]
 fn the_last_definition_keeps_a_second_paragraph_after_a_blank_line() -> Result<()> {
-    assert_blocks(&[
+    assert_pandoc_blocks(&[
         (
             "- a :: b\n\n  c",
             "[ DefinitionList [ ( [ Str \"a\" ] , [ [ Para [ Str \"b\" ] , Para [ Str \"c\" ] ] ] ) ] ]",
@@ -1718,7 +1716,7 @@ fn the_last_definition_keeps_a_second_paragraph_after_a_blank_line() -> Result<(
 
 #[test]
 fn a_latex_environment_starts_without_its_indentation() -> Result<()> {
-    assert_blocks(&[
+    assert_pandoc_blocks(&[
         (
             "- a :: b\n  \\begin{x}\n  y\n  \\end{x}",
             "[ DefinitionList [ ( [ Str \"a\" ] , [ [ Para [ Str \"b\" ] , RawBlock (Format \"latex\") \"\\\\begin{x}\\n y\\n \\\\end{x}\\n\" ] ] ) ] ]",
@@ -1736,7 +1734,7 @@ fn a_latex_environment_starts_without_its_indentation() -> Result<()> {
 
 #[test]
 fn text_before_a_list_is_plain_in_a_block_in_a_list_item() -> Result<()> {
-    assert_blocks(&[
+    assert_pandoc_blocks(&[
         (
             "- o\n  #+begin_quote\n  t\n  - m\n  #+end_quote\n\n- p",
             "[ BulletList [ [ Para [ Str \"o\" ] , BlockQuote [ Plain [ Str \"t\" ] , BulletList [ [ Plain [ Str \"m\" ] ] ] ] ] , [ Para [ Str \"p\" ] ] ] ]",

@@ -172,6 +172,12 @@ fn lookup_pos(entries: &[(usize, usize)], pos: usize) -> Option<usize> {
         .map(|i| entries[i].1)
 }
 
+/// The list that is open while `Boundaries::note_end` reads a definition.
+struct OpenList {
+    indent: usize,
+    on_marker_line: bool,
+}
+
 pub(super) struct Boundaries {
     ends: Vec<(usize, usize)>,
     drawers: Vec<Option<usize>>,
@@ -294,9 +300,9 @@ impl Boundaries {
     }
 
     /// Returns the index after the footnote definition that starts at
-    /// `lines[start]`. Two blank lines end a definition, unless a list or a grid
-    /// table before them takes them. A list takes all of them, but only two
-    /// after an item that is its marker line alone.
+    /// `lines[start]`. In Pandoc, two blank lines end a definition, unless a
+    /// list or a grid table before them takes them. A list takes all of them,
+    /// but only two after an item that is its marker line alone.
     pub(super) fn note_end(&self, lines: &[&str], start: usize, fancy: bool) -> usize {
         let blank_lines = |index| {
             let rest = lines.get(index..).unwrap_or_default();
@@ -304,13 +310,15 @@ impl Boundaries {
                 .take_while(|line| line.trim().is_empty())
                 .count()
         };
-        // The marker indent of the open list, and whether the last line is the
-        // marker line of one of its items.
+        let marker_line = |indent| OpenList {
+            indent,
+            on_marker_line: true,
+        };
         let mut list = lines
             .get(start)
             .and_then(|line| note_definition(line))
             .and_then(|(_, body)| marker(body, fancy))
-            .map(|item| (item.indent, true));
+            .map(|item| marker_line(item.indent));
         let mut index = start + 1;
         while let Some(line) = lines.get(index) {
             if heading(line).is_some() || note_definition(line).is_some() {
@@ -319,22 +327,23 @@ impl Boundaries {
             let blank = blank_lines(index);
             if blank > 0 {
                 if blank > 1 {
-                    match list {
+                    match &list {
                         None => break,
-                        Some((_, true)) if blank > 2 => break,
-                        Some((_, true)) => list = None,
-                        Some((_, false)) => {}
+                        Some(open) if open.on_marker_line && blank > 2 => break,
+                        Some(open) if open.on_marker_line => list = None,
+                        Some(_) => {}
                     }
                 }
                 index += blank;
                 continue;
             }
             let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
-            list = match (marker(line, fancy), list) {
-                (Some(item), Some((base, _))) if item.indent > base => Some((base, false)),
-                (Some(item), _) => Some((item.indent, true)),
-                (None, Some((base, _))) if indent > base => Some((base, false)),
-                (None, _) => None,
+            list = match list {
+                Some(open) if indent > open.indent => Some(OpenList {
+                    on_marker_line: false,
+                    ..open
+                }),
+                _ => marker(line, fancy).map(|item| marker_line(item.indent)),
             };
             if let Some(count) = grid_table_len(lines.get(index..).unwrap_or_default()) {
                 index += count;
@@ -346,7 +355,6 @@ impl Boundaries {
                 .or_else(|| lookup_pos(&self.dynamic, index))
             {
                 index = end + 1;
-                // Outside a list, one blank line after a block ends the definition.
                 if list.is_none() && blank_lines(index) > 0 {
                     break;
                 }
@@ -359,11 +367,12 @@ impl Boundaries {
 }
 
 impl Parser<'_> {
-    /// Reads the blocks of a document or of the body of a block. Inside a
-    /// bullet or ordered list item, text that a list follows directly is plain.
+    /// Reads the blocks of a document or of the body of a block. In Pandoc,
+    /// text that a list follows directly is plain in such a body when the body
+    /// is inside a bullet or ordered list item.
     pub(super) fn blocks(&mut self, lines: &[&str], depth: usize) -> Result<Vec<Block>> {
         let mut tightness = ItemTightness::default();
-        let blank_after = std::mem::replace(&mut self.blank_after, true);
+        let blank_or_end_after = std::mem::replace(&mut self.blank_or_end_after, true);
         let blocks = self.source_blocks(
             lines,
             depth,
@@ -371,7 +380,7 @@ impl Parser<'_> {
             false,
             self.in_plain_item.then_some((&mut tightness, 0)),
         );
-        self.blank_after = blank_after;
+        self.blank_or_end_after = blank_or_end_after;
         let mut blocks = blocks?;
         tightness.plain_before_lists(&mut blocks);
         Ok(blocks)

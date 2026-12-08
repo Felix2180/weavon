@@ -53,17 +53,14 @@ struct Parser<'a> {
     /// Whether the blocks being read are inside an item of a bullet or ordered
     /// list, at any depth.
     in_plain_item: bool,
-    /// Whether a blank line or the end of the input follows the lines being
-    /// read.
-    blank_after: bool,
+    blank_or_end_after: bool,
 }
 
 #[derive(Clone)]
 enum Footnote {
     Blocks {
         body: String,
-        /// Whether a blank line or the end of the input follows the body.
-        blank_after: bool,
+        blank_or_end_after: bool,
     },
     Inline(String),
 }
@@ -119,7 +116,7 @@ pub(super) fn read(
         item_parent: None,
         moved_columns: HashMap::new(),
         in_plain_item: false,
-        blank_after: true,
+        blank_or_end_after: true,
     };
     parser.charge(bytes)?;
     // Collect document-wide definitions before reading any inline references.

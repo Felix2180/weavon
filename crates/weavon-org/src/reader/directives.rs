@@ -249,7 +249,7 @@ impl Parser<'_> {
                 let end = boundaries.note_end(lines, index, self.enabled(Extension::FancyLists));
                 let blank =
                     |index: usize| lines.get(index).is_none_or(|line| line.trim().is_empty());
-                let blank_after = blank(end) || blank(end - 1);
+                let blank_or_end_after = blank(end) || blank(end - 1);
                 let mut body = first.to_owned();
                 index += 1;
                 while index < end {
@@ -279,9 +279,15 @@ impl Parser<'_> {
                     index += 1;
                 }
                 if let Some((_, slot)) = self.notes.iter_mut().find(|(k, _)| k == label) {
-                    *slot = Footnote::Blocks { body, blank_after };
+                    *slot = Footnote::Blocks {
+                        body,
+                        blank_or_end_after,
+                    };
                 } else {
-                    let note = Footnote::Blocks { body, blank_after };
+                    let note = Footnote::Blocks {
+                        body,
+                        blank_or_end_after,
+                    };
                     self.notes.push((label.into(), note));
                 }
                 continue;
@@ -676,9 +682,9 @@ impl Parser<'_> {
             self.collect(&lines, depth + 1);
             let select = self.has_select_tags(&lines);
             // The included lines run on into the lines after the keyword.
-            let blank_after = std::mem::replace(&mut self.blank_after, false);
+            let blank_or_end_after = std::mem::replace(&mut self.blank_or_end_after, false);
             let result = self.source_blocks(&lines, depth + 1, select, true, None);
-            self.blank_after = blank_after;
+            self.blank_or_end_after = blank_or_end_after;
             self.active_includes.pop();
             self.source = old_source;
             self.heading_shift = old_shift;
