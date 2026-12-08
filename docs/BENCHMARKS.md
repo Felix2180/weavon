@@ -7,51 +7,79 @@ benchmarks of the changed paths are not more than 5% slower than `main`.
 
 ## <!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact -->
 
-The <!-- fact:weavon_version_v -->v0.3.0<!-- /fact --> release comparison uses a quiet Apple Silicon ARM64 system with
-macOS. The 10 text and JSON workloads use <!-- fact:wall_input_text -->1 MB<!-- /fact --> inputs, and `docx-json` uses
-a <!-- fact:wall_input_docx -->106 KB<!-- /fact --> compressed DOCX file. Each cell gives the median wall time in
-milliseconds and the peak resident set size (RSS) in mebibytes. `-nohl`
-disables syntax highlighting. `N/A` indicates that the comparison has no
-result.
+Each number in this section comes from a committed result file of
+`tools/bench/suite.py`. One run of `.github/workflows/benchmarks.yml` writes
+one file for each platform. `tools/site/check_facts.py` fails when a number in
+this file differs from its result file.
 
-| Workload | Input | <!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact --> | <!-- facts:history-start -->Weavon v0.2.0<!-- facts:history-end --> | <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> | Speedup vs Pandoc |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| `cm-json` | <!-- fact:wall_input_text -->1 MB<!-- /fact --> | <!-- fact:wall.cm-json.weavon_ms_num -->16.25<!-- /fact --> / <!-- fact:wall.cm-json.weavon_rss_num -->23.6<!-- /fact --> | <!-- fact:wall.cm-json.v02_ms_num -->28.51<!-- /fact --> / <!-- fact:wall.cm-json.v02_rss_num -->27.1<!-- /fact --> | <!-- fact:wall.cm-json.pandoc_ms_num -->1,005.89<!-- /fact --> / <!-- fact:wall.cm-json.pandoc_rss_num -->238.0<!-- /fact --> | <!-- fact:wall.cm-json.speedup_x -->61.9x<!-- /fact --> |
-| `html-json` | <!-- fact:wall_input_text -->1 MB<!-- /fact --> | <!-- fact:wall.html-json.weavon_ms_num -->10.81<!-- /fact --> / <!-- fact:wall.html-json.weavon_rss_num -->19.7<!-- /fact --> | <!-- fact:wall.html-json.v02_ms_num -->19.53<!-- /fact --> / <!-- fact:wall.html-json.v02_rss_num -->20.0<!-- /fact --> | <!-- fact:wall.html-json.pandoc_ms_num -->741.71<!-- /fact --> / <!-- fact:wall.html-json.pandoc_rss_num -->351.1<!-- /fact --> | <!-- fact:wall.html-json.speedup_x -->68.6x<!-- /fact --> |
-| `json-json` | <!-- fact:wall_input_text -->1 MB<!-- /fact --> | <!-- fact:wall.json-json.weavon_ms_num -->4.98<!-- /fact --> / <!-- fact:wall.json-json.weavon_rss_num -->5.1<!-- /fact --> | <!-- fact:wall.json-json.v02_ms_num -->7.87<!-- /fact --> / <!-- fact:wall.json-json.v02_rss_num -->9.3<!-- /fact --> | <!-- fact:wall.json-json.pandoc_ms_num -->119.32<!-- /fact --> / <!-- fact:wall.json-json.pandoc_rss_num -->138.2<!-- /fact --> | <!-- fact:wall.json-json.speedup_x -->24.0x<!-- /fact --> |
-| `json-html` | <!-- fact:wall_input_text -->1 MB<!-- /fact --> | <!-- fact:wall.json-html.weavon_ms_num -->8.39<!-- /fact --> / <!-- fact:wall.json-html.weavon_rss_num -->9.4<!-- /fact --> | <!-- fact:wall.json-html.v02_ms_num -->13.95<!-- /fact --> / <!-- fact:wall.json-html.v02_rss_num -->11.1<!-- /fact --> | <!-- fact:wall.json-html.pandoc_ms_num -->242.75<!-- /fact --> / <!-- fact:wall.json-html.pandoc_rss_num -->141.8<!-- /fact --> | <!-- fact:wall.json-html.speedup_x -->28.9x<!-- /fact --> |
-| `json-html-nohl` | <!-- fact:wall_input_text -->1 MB<!-- /fact --> | <!-- fact:wall.json-html-plain.weavon_ms_num -->6.21<!-- /fact --> / <!-- fact:wall.json-html-plain.weavon_rss_num -->8.7<!-- /fact --> | <!-- fact:wall.json-html-plain.v02_ms_num -->9.52<!-- /fact --> / <!-- fact:wall.json-html-plain.v02_rss_num -->10.2<!-- /fact --> | <!-- fact:wall.json-html-plain.pandoc_ms_num -->192.17<!-- /fact --> / <!-- fact:wall.json-html-plain.pandoc_rss_num -->144.2<!-- /fact --> | <!-- fact:wall.json-html-plain.speedup_x -->30.9x<!-- /fact --> |
-| `json-latex` | <!-- fact:wall_input_text -->1 MB<!-- /fact --> | <!-- fact:wall.json-latex.weavon_ms_num -->8.53<!-- /fact --> / <!-- fact:wall.json-latex.weavon_rss_num -->9.0<!-- /fact --> | <!-- fact:wall.json-latex.v02_ms_num -->14.41<!-- /fact --> / <!-- fact:wall.json-latex.v02_rss_num -->10.7<!-- /fact --> | <!-- fact:wall.json-latex.pandoc_ms_num -->207.33<!-- /fact --> / <!-- fact:wall.json-latex.pandoc_rss_num -->141.4<!-- /fact --> | <!-- fact:wall.json-latex.speedup_x -->24.3x<!-- /fact --> |
-| `json-latex-nohl` | <!-- fact:wall_input_text -->1 MB<!-- /fact --> | <!-- fact:wall.json-latex-plain.weavon_ms_num -->6.77<!-- /fact --> / <!-- fact:wall.json-latex-plain.weavon_rss_num -->8.3<!-- /fact --> | <!-- fact:wall.json-latex-plain.v02_ms_num -->9.89<!-- /fact --> / <!-- fact:wall.json-latex-plain.v02_rss_num -->9.9<!-- /fact --> | <!-- fact:wall.json-latex-plain.pandoc_ms_num -->181.72<!-- /fact --> / <!-- fact:wall.json-latex-plain.pandoc_rss_num -->144.7<!-- /fact --> | <!-- fact:wall.json-latex-plain.speedup_x -->26.8x<!-- /fact --> |
-| `md-html` | <!-- fact:wall_input_text -->1 MB<!-- /fact --> | <!-- fact:wall.md-html.weavon_ms_num -->23.07<!-- /fact --> / <!-- fact:wall.md-html.weavon_rss_num -->32.3<!-- /fact --> | <!-- fact:wall.md-html.v02_ms_num -->62.61<!-- /fact --> / <!-- fact:wall.md-html.v02_rss_num -->29.3<!-- /fact --> | <!-- fact:wall.md-html.pandoc_ms_num -->2,643.17<!-- /fact --> / <!-- fact:wall.md-html.pandoc_rss_num -->291.1<!-- /fact --> | <!-- fact:wall.md-html.speedup_x -->114.6x<!-- /fact --> |
-| `md-html-nohl` | <!-- fact:wall_input_text -->1 MB<!-- /fact --> | <!-- fact:wall.md-html-plain.weavon_ms_num -->20.37<!-- /fact --> / <!-- fact:wall.md-html-plain.weavon_rss_num -->31.3<!-- /fact --> | <!-- fact:wall.md-html-plain.v02_ms_num -->44.82<!-- /fact --> / <!-- fact:wall.md-html-plain.v02_rss_num -->28.2<!-- /fact --> | <!-- fact:wall.md-html-plain.pandoc_ms_num -->2,423.74<!-- /fact --> / <!-- fact:wall.md-html-plain.pandoc_rss_num -->259.4<!-- /fact --> | <!-- fact:wall.md-html-plain.speedup_x -->119.0x<!-- /fact --> |
-| `latex-json` | <!-- fact:wall_input_text -->1 MB<!-- /fact --> | <!-- fact:wall.latex-json.weavon_ms_num -->23.59<!-- /fact --> / <!-- fact:wall.latex-json.weavon_rss_num -->19.7<!-- /fact --> | <!-- fact:wall.latex-json.v02_ms_num -->26.06<!-- /fact --> / <!-- fact:wall.latex-json.v02_rss_num -->27.3<!-- /fact --> | <!-- fact:wall.latex-json.pandoc_ms_num -->823.11<!-- /fact --> / <!-- fact:wall.latex-json.pandoc_rss_num -->180.4<!-- /fact --> | <!-- fact:wall.latex-json.speedup_x -->34.9x<!-- /fact --> |
-| `docx-json` | <!-- fact:wall_input_docx -->106 KB<!-- /fact --> | <!-- fact:wall.docx-json.weavon_ms_num -->22.19<!-- /fact --> / <!-- fact:wall.docx-json.weavon_rss_num -->15.2<!-- /fact --> | <!-- fact:wall.docx-json.v02_ms_num -->54.65<!-- /fact --> / <!-- fact:wall.docx-json.v02_rss_num -->35.9<!-- /fact --> | <!-- fact:wall.docx-json.pandoc_ms_num -->1,336.57<!-- /fact --> / <!-- fact:wall.docx-json.pandoc_rss_num -->360.3<!-- /fact --> | <!-- fact:wall.docx-json.speedup_x -->60.2x<!-- /fact --> |
+### Summary numbers
 
-<!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact --> runs <!-- fact:speed_range -->24.0x to 119.0x<!-- /fact --> as fast as <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> on these <!-- fact:wall_count -->11<!-- /fact --> workloads
-and uses <!-- fact:rss_range -->8.3x to 27.1x<!-- /fact --> lower peak RSS, with <!-- fact:wall_of -->11 of 11<!-- /fact --> outputs byte-identical to
-<!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> under `--compat=pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact -->`. Measured on <!-- fact:release_date -->2026-12-07<!-- /fact --> on Apple M1
-(Darwin 27.0.0, arm64, 1m load 5.12 to 4.09, 21 timed Weavon runs and 7
-interleaved <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> runs after 2 warm-ups). Cold start (`--version`) takes
-<!-- fact:cold_start_ms -->5.04 ms<!-- /fact --> and <!-- fact:cold_start_rss_mib -->2.8 MiB<!-- /fact --> RSS for Weavon against <!-- fact:pandoc_cold_start_ms -->34.28 ms<!-- /fact --> and <!-- fact:pandoc_cold_start_rss_mib -->36.8 MiB<!-- /fact --> for <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
+The function `bench_summary` in `tools/site/site_data.py` calculates each
+summary number from one result file. The site, this file, and `README.md` take
+the summary numbers from that function, and `tools/site/check_facts.py`
+compares each stated number with it.
 
-The <!-- fact:weavon_version_v -->v0.3.0<!-- /fact --> speed work changed the hot paths of the Markdown, CommonMark,
-HTML, and LaTeX readers and writers, the Pandoc JSON codec, the syntax
-highlighter, and the DOCX reader. After these changes, the conformance
-harness shows 0 regressions.
+- **Workloads.** Only the workloads of the `conversion` suite count. The cold
+  start (`--version`) does not count.
+- **Speed ratio.** For one workload, the speed ratio is `median_ms` of Pandoc
+  divided by `median_ms` of Weavon. Each `median_ms` is the median wall time
+  of the interleaved runs of that workload.
+- **Memory ratio.** For one workload, the memory ratio is `peak_memory_mib` of
+  Pandoc divided by `peak_memory_mib` of Weavon.
+- **Mean.** The speed summary is the geometric mean of the speed ratios. The
+  range is the smallest and the largest speed ratio. The memory summary is a
+  range only.
+- **Precision.** The runs use shared CI (continuous integration) machines, so
+  two runs of the same code can give different ratios. Thus a summary ratio is
+  a whole number, and the range of the workloads is always next to the mean.
+
+### Speed and memory on macOS ARM64
+
+The table gives the median wall time in milliseconds and the median peak
+resident set size (RSS) in mebibytes on <!-- fact:bench_machine -->a GitHub Actions macos15 runner with Apple M1 (Virtual), 3 cores, and Darwin 24.6.0<!-- /fact -->,
+measured on <!-- fact:wall_date -->2026-12-08<!-- /fact --> for commit `<!-- fact:bench_commit -->4aad83e<!-- /fact -->`. Each number is the median of
+<!-- fact:wall_runs -->15<!-- /fact --> interleaved runs. The 10 text and JSON workloads use <!-- fact:wall_input_text -->1 MB<!-- /fact --> inputs, and
+`docx-json` uses a <!-- fact:wall_input_docx -->106 KB<!-- /fact --> compressed DOCX file. `-nohl` disables syntax
+highlighting.
+
+| Workload | Input | <!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact --> | <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> | Speedup vs Pandoc |
+| --- | ---: | ---: | ---: | ---: |
+| `cm-json` | <!-- fact:wall_input_text -->1 MB<!-- /fact --> | <!-- fact:wall.cm-json.weavon_ms_num -->32.50<!-- /fact --> / <!-- fact:wall.cm-json.weavon_rss_num -->24.8<!-- /fact --> | <!-- fact:wall.cm-json.pandoc_ms_num -->1,537.08<!-- /fact --> / <!-- fact:wall.cm-json.pandoc_rss_num -->235.4<!-- /fact --> | <!-- fact:wall.cm-json.speedup_x -->47.3x<!-- /fact --> |
+| `html-json` | <!-- fact:wall_input_text -->1 MB<!-- /fact --> | <!-- fact:wall.html-json.weavon_ms_num -->17.38<!-- /fact --> / <!-- fact:wall.html-json.weavon_rss_num -->18.9<!-- /fact --> | <!-- fact:wall.html-json.pandoc_ms_num -->1,300.73<!-- /fact --> / <!-- fact:wall.html-json.pandoc_rss_num -->353.4<!-- /fact --> | <!-- fact:wall.html-json.speedup_x -->74.8x<!-- /fact --> |
+| `json-json` | <!-- fact:wall_input_text -->1 MB<!-- /fact --> | <!-- fact:wall.json-json.weavon_ms_num -->5.50<!-- /fact --> / <!-- fact:wall.json-json.weavon_rss_num -->4.7<!-- /fact --> | <!-- fact:wall.json-json.pandoc_ms_num -->243.08<!-- /fact --> / <!-- fact:wall.json-json.pandoc_rss_num -->138.4<!-- /fact --> | <!-- fact:wall.json-json.speedup_x -->44.2x<!-- /fact --> |
+| `json-html` | <!-- fact:wall_input_text -->1 MB<!-- /fact --> | <!-- fact:wall.json-html.weavon_ms_num -->15.97<!-- /fact --> / <!-- fact:wall.json-html.weavon_rss_num -->8.7<!-- /fact --> | <!-- fact:wall.json-html.pandoc_ms_num -->437.02<!-- /fact --> / <!-- fact:wall.json-html.pandoc_rss_num -->152.1<!-- /fact --> | <!-- fact:wall.json-html.speedup_x -->27.4x<!-- /fact --> |
+| `json-html-nohl` | <!-- fact:wall_input_text -->1 MB<!-- /fact --> | <!-- fact:wall.json-html-nohl.weavon_ms_num -->12.04<!-- /fact --> / <!-- fact:wall.json-html-nohl.weavon_rss_num -->8.1<!-- /fact --> | <!-- fact:wall.json-html-nohl.pandoc_ms_num -->436.16<!-- /fact --> / <!-- fact:wall.json-html-nohl.pandoc_rss_num -->146.6<!-- /fact --> | <!-- fact:wall.json-html-nohl.speedup_x -->36.2x<!-- /fact --> |
+| `json-latex` | <!-- fact:wall_input_text -->1 MB<!-- /fact --> | <!-- fact:wall.json-latex.weavon_ms_num -->11.96<!-- /fact --> / <!-- fact:wall.json-latex.weavon_rss_num -->8.1<!-- /fact --> | <!-- fact:wall.json-latex.pandoc_ms_num -->406.07<!-- /fact --> / <!-- fact:wall.json-latex.pandoc_rss_num -->150.7<!-- /fact --> | <!-- fact:wall.json-latex.speedup_x -->33.9x<!-- /fact --> |
+| `json-latex-nohl` | <!-- fact:wall_input_text -->1 MB<!-- /fact --> | <!-- fact:wall.json-latex-nohl.weavon_ms_num -->7.68<!-- /fact --> / <!-- fact:wall.json-latex-nohl.weavon_rss_num -->7.6<!-- /fact --> | <!-- fact:wall.json-latex-nohl.pandoc_ms_num -->318.18<!-- /fact --> / <!-- fact:wall.json-latex-nohl.pandoc_rss_num -->148.9<!-- /fact --> | <!-- fact:wall.json-latex-nohl.speedup_x -->41.4x<!-- /fact --> |
+| `md-html` | <!-- fact:wall_input_text -->1 MB<!-- /fact --> | <!-- fact:wall.md-html.weavon_ms_num -->33.64<!-- /fact --> / <!-- fact:wall.md-html.weavon_rss_num -->28.1<!-- /fact --> | <!-- fact:wall.md-html.pandoc_ms_num -->3,739.89<!-- /fact --> / <!-- fact:wall.md-html.pandoc_rss_num -->290.4<!-- /fact --> | <!-- fact:wall.md-html.speedup_x -->111.2x<!-- /fact --> |
+| `md-html-nohl` | <!-- fact:wall_input_text -->1 MB<!-- /fact --> | <!-- fact:wall.md-html-nohl.weavon_ms_num -->30.32<!-- /fact --> / <!-- fact:wall.md-html-nohl.weavon_rss_num -->27.4<!-- /fact --> | <!-- fact:wall.md-html-nohl.pandoc_ms_num -->3,488.45<!-- /fact --> / <!-- fact:wall.md-html-nohl.pandoc_rss_num -->260.8<!-- /fact --> | <!-- fact:wall.md-html-nohl.speedup_x -->115.0x<!-- /fact --> |
+| `latex-json` | <!-- fact:wall_input_text -->1 MB<!-- /fact --> | <!-- fact:wall.latex-json.weavon_ms_num -->22.76<!-- /fact --> / <!-- fact:wall.latex-json.weavon_rss_num -->18.2<!-- /fact --> | <!-- fact:wall.latex-json.pandoc_ms_num -->1,021.19<!-- /fact --> / <!-- fact:wall.latex-json.pandoc_rss_num -->152.6<!-- /fact --> | <!-- fact:wall.latex-json.speedup_x -->44.9x<!-- /fact --> |
+| `docx-json` | <!-- fact:wall_input_docx -->106 KB<!-- /fact --> | <!-- fact:wall.docx-json.weavon_ms_num -->25.36<!-- /fact --> / <!-- fact:wall.docx-json.weavon_rss_num -->14.5<!-- /fact --> | <!-- fact:wall.docx-json.pandoc_ms_num -->1,823.84<!-- /fact --> / <!-- fact:wall.docx-json.pandoc_rss_num -->362.0<!-- /fact --> | <!-- fact:wall.docx-json.speedup_x -->71.9x<!-- /fact --> |
+
+<!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact --> is <!-- fact:speed_geomean_x -->53x<!-- /fact --> faster than <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> as the geometric mean of these
+<!-- fact:wall_count -->11<!-- /fact --> workloads, and <!-- fact:speed_range -->27x to 115x<!-- /fact --> faster on single workloads. It uses
+<!-- fact:rss_range -->8x to 29x<!-- /fact --> lower peak RSS, with <!-- fact:wall_of -->11 of 11<!-- /fact --> outputs byte-identical to <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> under
+`--compat=pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact -->`. Cold start (`--version`) takes <!-- fact:cold_start_ms -->8.66 ms<!-- /fact --> and
+<!-- fact:cold_start_rss_mib -->2.3 MiB<!-- /fact --> RSS for Weavon against <!-- fact:pandoc_cold_start_ms -->110.65 ms<!-- /fact --> and <!-- fact:pandoc_cold_start_rss_mib -->34.2 MiB<!-- /fact --> for <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
+
+### Speed on each platform
+
+| Platform | Runner | Geometric mean | Range | Lower peak RSS | Result file |
+| --- | --- | ---: | ---: | ---: | --- |
+| macOS ARM64 | <!-- fact:bench.macos-arm64.machine -->a GitHub Actions macos15 runner with Apple M1 (Virtual), 3 cores, and Darwin 24.6.0<!-- /fact --> | <!-- fact:bench.macos-arm64.speed_geomean_x -->53x<!-- /fact --> | <!-- fact:bench.macos-arm64.speed_range -->27x to 115x<!-- /fact --> | <!-- fact:bench.macos-arm64.rss_range -->8x to 29x<!-- /fact --> | `benchmarks/results/ea15dc3-macos-arm64.json` |
+| Linux x86_64 | <!-- fact:bench.linux-x86_64.machine -->a GitHub Actions ubuntu24 runner with Intel(R) Xeon(R) 6975P-C, 4 cores, and Linux 7.0.0-1018-aws<!-- /fact --> | <!-- fact:bench.linux-x86_64.speed_geomean_x -->50x<!-- /fact --> | <!-- fact:bench.linux-x86_64.speed_range -->32x to 84x<!-- /fact --> | <!-- fact:bench.linux-x86_64.rss_range -->7x to 18x<!-- /fact --> | `benchmarks/results/ea15dc3-linux-x86_64.json` |
+| Windows x86_64 | <!-- fact:bench.windows-x86_64.machine -->a GitHub Actions win25-vs2026 runner with AMD EPYC 9V74 80-Core Processor, 4 cores, and Windows 2025Server<!-- /fact --> | <!-- fact:bench.windows-x86_64.speed_geomean_x -->37x<!-- /fact --> | <!-- fact:bench.windows-x86_64.speed_range -->20x to 73x<!-- /fact --> | <!-- fact:bench.windows-x86_64.rss_range -->6x to 22x<!-- /fact --> | `benchmarks/results/ea15dc3-windows-x86_64.json` |
 
 ### Binary size of <!-- fact:weavon_version_v -->v0.3.0<!-- /fact -->
 
 | Build | Size |
 | --- | ---: |
 | <!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact -->, shipped macOS ARM64 `dist` binary | <!-- fact:binary_size_b -->8,979,200 B<!-- /fact --> (<!-- fact:binary_size_mb -->8.98 MB<!-- /fact -->, <!-- fact:binary_size_mib -->8.56 MiB<!-- /fact -->) |
-| <!-- facts:history-start -->Weavon v0.2.0, stripped macOS ARM64 `dist` binary | 9,256,784 B (9.26 MB, 8.83 MiB)<!-- facts:history-end --> |
-| <!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact -->, `weavon_wasm.wasm` core (`dist`) | <!-- fact:wasm.core_dist.raw_b -->4,740,697 B<!-- /fact --> (<!-- fact:wasm.core_dist.raw_mb -->4.74 MB<!-- /fact -->, <!-- fact:wasm.core_dist.gzip_mb -->1.94 MB<!-- /fact --> with gzip) |
-| <!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact -->, `weavon_wasm.wasm` with `--features pdf` (`dist-wasm`) | <!-- fact:wasm.pdf_dist_wasm.raw_b -->5,974,369 B<!-- /fact --> (<!-- fact:wasm.pdf_dist_wasm.raw_mb -->5.97 MB<!-- /fact -->, <!-- fact:wasm.pdf_dist_wasm.gzip_mb -->2.58 MB<!-- /fact --> with gzip) |
-| <!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact -->, `weavon_wasm.wasm` core (`dist-wasm`) | <!-- fact:wasm.core_dist_wasm.raw_b -->4,463,336 B<!-- /fact --> (<!-- fact:wasm.core_dist_wasm.raw_mb -->4.46 MB<!-- /fact -->, <!-- fact:wasm.core_dist_wasm.gzip_mb -->1.84 MB<!-- /fact --> with gzip) |
+| <!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact -->, `weavon_wasm.wasm` core (`dist`) | <!-- fact:wasm.core_dist.raw_b -->4,745,115 B<!-- /fact --> (<!-- fact:wasm.core_dist.raw_mb -->4.75 MB<!-- /fact -->, <!-- fact:wasm.core_dist.gzip_mb -->1.94 MB<!-- /fact --> with gzip) |
+| <!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact -->, `weavon_wasm.wasm` with `--features pdf` (`dist-wasm`) | <!-- fact:wasm.pdf_dist_wasm.raw_b -->5,989,385 B<!-- /fact --> (<!-- fact:wasm.pdf_dist_wasm.raw_mb -->5.99 MB<!-- /fact -->, <!-- fact:wasm.pdf_dist_wasm.gzip_mb -->2.59 MB<!-- /fact --> with gzip) |
+| <!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact -->, `weavon_wasm.wasm` core (`dist-wasm`) | <!-- fact:wasm.core_dist_wasm.raw_b -->4,467,088 B<!-- /fact --> (<!-- fact:wasm.core_dist_wasm.raw_mb -->4.47 MB<!-- /fact -->, <!-- fact:wasm.core_dist_wasm.gzip_mb -->1.85 MB<!-- /fact --> with gzip) |
 
-The <!-- fact:weavon_version_v -->v0.3.0<!-- /fact --> binary is <!-- fact:binary_delta_bytes -->277,584 bytes<!-- /fact --> (<!-- fact:binary_delta_pct -->3.0%<!-- /fact -->) smaller than the <!-- facts:history-start -->v0.2.0<!-- facts:history-end --> binary.
-Three changes give most of the reduction.
+Three changes keep the binary small.
 
 - Ten internal crates split hot code from cold code, so that each part
   compiles at the optimization level that fits it. The
@@ -81,304 +109,18 @@ Measured directly from the published `<!-- fact:weavon_version_v -->v0.3.0<!-- /
 
 ### Embedded PDF engine
 
-Measured on <!-- fact:release_date -->2026-12-07<!-- /fact --> on Apple M1 (Darwin 27.0.0, arm64, 1m load 4.34 to 3.83,
-11 interleaved rounds after 2 warm-ups, median single-process RSS across 3
-`/usr/bin/time -l` runs) with the stripped <!-- fact:weavon_version_v -->v0.3.0<!-- /fact --> `dist` binary (<!-- facts:history-start -->8,995,752 B<!-- facts:history-end -->),
-Tectonic 0.17.0 with a warm TeX bundle cache, and <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. Typst was not
-installed on this host.
+Measured on <!-- fact:bench_where -->a GitHub Actions macOS ARM64 runner<!-- /fact --> on <!-- fact:wall_date -->2026-12-08<!-- /fact -->. Each cell gives the median wall
+time and the median peak RSS of <!-- fact:pdf_runs -->11<!-- /fact --> interleaved runs. Native Typst and Tectonic
+compile their own source files, and Weavon and Pandoc convert the same
+Markdown file.
 
-| Workload | <!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact --> (`embedded`) | Tectonic 0.17.0 | <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> with Tectonic |
-| --- | ---: | ---: | ---: |
-<!-- facts:history-start -->
-| Cold start (`--version`) | 9.78 ms / 2.8 MiB | 20.25 ms / 8.5 MiB | 57.82 ms / 36.7 MiB |
-| Short note (1 page) | 37.07 ms / 12.7 MiB (31,144 B) | 257.45 ms / 228.1 MiB (27,164 B) | 1,387.37 ms / 252.5 MiB (28,301 B) |
-| Technical report (8 sections) | 54.83 ms / 14.4 MiB (134,560 B, 10p) | 288.30 ms / 229.4 MiB (64,485 B, 9p) | 1,485.97 ms / 252.7 MiB (71,407 B, 10p) |
-<!-- facts:history-end -->
-
-The earlier five-engine comparison that also included Typst 0.15.1 is in
-[Embedded PDF vs Typst and Tectonic](#embedded-pdf-vs-typst-and-tectonic)
-(<!-- facts:history-start -->measured on 2026-12-05 with pre-v0.3.0 build `b8fc1f9` and Pandoc 3.13<!-- facts:history-end -->).
-
-<!-- facts:history-start -->
-## Weavon v0.2.0
-
-The 2026-12-04 release comparison uses a quiet Apple Silicon ARM64 system
-with macOS. The 10 text and JSON workloads use 1 MB inputs, and `docx-json`
-uses a 106 KB compressed DOCX file. Each result gives median wall time in
-milliseconds and peak resident set size (RSS) in mebibytes. RSS measures
-the memory that the operating system keeps resident for the process.
-`-nohl` disables syntax highlighting. `N/A` indicates that the comparison
-has no result.
-
-| Workload | Input | Weavon v0.2.0 | Weavon v0.1.0 | Carta 0.0.16 | ferrodoc 1.0.1 | Pandoc 3.13 | Speedup vs Pandoc |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `cm-json` | 1 MB | 28.51 / 27.1 | 49.37 / 36.9 | 50.32 / 49.4 | 44.59 / 47.3 | 762.98 / 229.3 | 26.8x |
-| `html-json` | 1 MB | 19.53 / 20.0 | 20.17 / 21.4 | 25.17 / 39.6 | N/A | 807.27 / 383.2 | 41.3x |
-| `json-json` | 1 MB | 7.87 / 9.3 | 7.49 / 10.1 | 9.71 / 11.2 | 12.36 / 11.1 | 129.86 / 141.4 | 16.5x |
-| `json-html` | 1 MB | 13.95 / 11.1 | 11.55 / 10.8 | 10.93 / 12.0 | 33.43 / 14.8 | 247.40 / 155.0 | 17.7x |
-| `json-html-nohl` | 1 MB | 9.52 / 10.2 | 9.21 / 10.0 | 10.79 / 11.6 | 29.56 / 14.6 | 202.81 / 149.3 | 21.3x |
-| `json-latex` | 1 MB | 14.41 / 10.7 | 13.96 / 10.7 | 13.21 / 12.5 | 16.60 / 11.2 | 220.34 / 153.6 | 15.3x |
-| `json-latex-nohl` | 1 MB | 9.89 / 9.9 | 11.78 / 10.1 | 14.20 / 12.2 | 16.12 / 11.0 | 182.80 / 151.9 | 18.5x |
-| `md-html` | 1 MB | 62.61 / 29.3 | 55.75 / 29.1 | 62.97 / 51.1 | N/A | 2300.01 / 262.2 | 36.7x |
-| `md-html-nohl` | 1 MB | 44.82 / 28.2 | 47.09 / 28.2 | 63.91 / 50.8 | N/A | 2227.26 / 249.5 | 49.7x |
-| `latex-json` | 1 MB | 26.06 / 27.3 | 24.47 / 36.5 | 41.28 / 37.9 | N/A | 574.36 / 152.5 | 22.0x |
-| `docx-json` | 106 KB | 54.65 / 35.9 | 53.83 / 32.8 | 95.48 / 120.1 | N/A | 1805.26 / 463.2 | 33.0x |
-
-Weavon v0.2.0 is 15.3x to 49.7x as fast as Pandoc 3.13 on these workloads.
-Against v0.1.0, the largest time decrease is in `cm-json`, from 49.37 ms
-to 28.51 ms. The `md-html` and `json-html` medians increased.
-Carta has lower medians than Weavon v0.2.0 in `json-html` and
-`json-latex`. These measurements compare conversion time and memory.
-The [compatibility matrix](../spec/capabilities.json) reports conformance.
-
-### Binary size
-
-| Tool | Size | Build |
-| --- | ---: | --- |
-| Weavon v0.2.0 | 9,256,784 B (9.26 MB, 8.83 MiB) | Stripped ARM64 `dist` binary |
-| Weavon v0.1.0 | 9,377,520 B | Stripped ARM64 baseline for this comparison |
-| Carta 0.0.16 | 16.37 MB | Includes the `syntax/` directory |
-| ferrodoc 1.0.1 | 4.92 MB | ARM64 binary |
-| Pandoc 3.13 | 195.4 MB (195,352,064 B) | ARM64 binary |
-
-The benchmarked macOS ARM64 v0.2.0 binary is 120,736 bytes smaller than its
-v0.1.0 baseline. On macOS it links only to `/usr/lib/libSystem.B.dylib`.
-
-#### Published v0.2.0 release binaries across platforms
-
-CI builds for the five `v0.2.0` release targets vary by architecture and
-executable format (Mach-O, ELF, PE). The local benchmarked macOS ARM64 `dist`
-binary is 9,256,784 B (9.26 MB), and the published CI `aarch64-apple-darwin`
-release binary is 9,321,696 B (9.32 MB).
-
-| Platform | Target | Stripped binary | Archive download |
-| --- | --- | ---: | ---: |
-| macOS ARM64 | `aarch64-apple-darwin` | 9,321,696 B (9.32 MB, 8.89 MiB) | 5,960,847 B (5.96 MB `.tar.gz`) |
-| macOS x86_64 | `x86_64-apple-darwin` | 11,923,016 B (11.92 MB, 11.37 MiB) | 6,483,049 B (6.48 MB `.tar.gz`) |
-| Linux ARM64 (`GLIBC_2.35`) | `aarch64-unknown-linux-gnu` | 11,102,632 B (11.10 MB, 10.59 MiB) | 6,518,081 B (6.52 MB `.tar.gz`) |
-| Linux x86_64 (`GLIBC_2.35`) | `x86_64-unknown-linux-gnu` | 13,695,232 B (13.70 MB, 13.06 MiB) | 6,920,710 B (6.92 MB `.tar.gz`) |
-| Windows x86_64 | `x86_64-pc-windows-msvc` | 12,074,496 B (12.07 MB, 11.52 MiB) | 6,504,055 B (6.50 MB `.zip`) |
-
-Linux GNU release archives and PyPI wheels target `GLIBC_2.35` (Ubuntu 22.04
-or newer, Debian 12 or newer). Static Linux `musl` archives
-(`x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`) are built by
-`.github/workflows/release.yml` for releases after `v0.2.0`.
-
-### Embedded PDF vs Typst and Tectonic
-
-The script [`tools/bench/pdf_engines.py`](../tools/bench/pdf_engines.py)
-benchmarks `weavon --pdf-engine=embedded` against locally installed `typst`,
-`tectonic`, `pandoc --pdf-engine=typst`, and `pandoc --pdf-engine=tectonic`
-across three workloads. They are cold start (`--version`), a 1-page short note (934 B
-Markdown, 977 B Typst, 1,216 B LaTeX), and an 8-section technical report
-(13,043 B Markdown, 12,825 B Typst, 14,221 B LaTeX) with multi-column tables,
-code blocks, footnotes, and display math. Uninstalled engines are skipped
-without estimating numbers.
-
-```sh
-python3 tools/bench/pdf_engines.py --runs 11 --warmup 2
-python3 tools/bench/pdf_engines.py --runs 11 --warmup 2 --json "$TMPDIR/pdf-bench.json"
-```
-
-Measured on 2026-12-05 on Apple M1 (Darwin 27.0.0, arm64, 1m load 2.77 to 2.77)
-using a local `target/dist/weavon` build from commit `b8fc1f9` (9,437,664 B,
-distinct from the 9,256,784 B v0.2.0 benchmarked build above and the 9,321,696 B
-published CI artifact), official `typst 0.15.1 (9dfd3a08)` (`aarch64-apple-darwin`),
-Homebrew `Tectonic 0.17.0` (with warm TeX bundle cache), and `pandoc 3.13`.
-Each runtime row is the median and p95 wall time across 11 interleaved rounds
-after 2 warm-up runs; max single-process RSS is the median of 3 `/usr/bin/time -l`
-runs (largest individual process peak, not simultaneous parent+child memory).
-All five engines ran in one session with zero skipped engines.
-
-#### Installed engines and footprint
-
-| Engine | Version | Input | Binary size | External dependencies |
-| --- | --- | --- | ---: | --- |
-| Weavon (`--pdf-engine=embedded`, local build `b8fc1f9`) | `weavon 0.2.0` | `markdown` | 9,437,664 B (9.44 MB, 9.00 MiB) | 0 external engines, 1 shared lib |
-| Typst (native `.typ`) | `typst 0.15.1 (9dfd3a08)` | `typst` | 45,029,488 B (45.03 MB, 42.94 MiB) | 0 external engines, 5 shared libs |
-| Tectonic (native `.tex`) | `Tectonic 0.17.0` | `latex` | 19,792,672 B (19.79 MB, 18.88 MiB) | TeX bundle cache, 17 shared libs |
-| Pandoc (`--pdf-engine=typst`) | `pandoc 3.13 + typst 0.15.1 (9dfd3a08)` | `markdown` | 240,399,664 B (240.40 MB, 229.26 MiB) | 1 external engine (`typst`), 7 shared libs |
-| Pandoc (`--pdf-engine=tectonic`) | `pandoc 3.13 + Tectonic 0.17.0` | `markdown` | 215,162,848 B (215.16 MB, 205.20 MiB) | 1 external engine (`tectonic`) + TeX bundle, 19 shared libs |
-
-#### Runtime and memory
-
-| Workload | Engine | Median wall (ms) | p95 wall (ms) | Max single-process RSS (MiB) | Output PDF |
-| --- | --- | ---: | ---: | ---: | ---: |
-| Cold start (`--version`) | Weavon (`--pdf-engine=embedded`) | 4.80 | 4.98 | 2.7 | `weavon --version` |
-| Cold start (`--version`) | Typst (native `.typ`) | 6.85 | 7.38 | 8.6 | `typst --version` |
-| Cold start (`--version`) | Tectonic (native `.tex`) | 10.80 | 11.08 | 8.5 | `tectonic --version` |
-| Cold start (`--version`) | Pandoc (`--pdf-engine=typst`) | 35.71 | 36.27 | 36.5 | `pandoc --version` |
-| Cold start (`--version`) | Pandoc (`--pdf-engine=tectonic`) | 34.73 | 37.13 | 36.5 | `pandoc --version` |
-| Short note (1 page) | Weavon (`--pdf-engine=embedded`) | 23.84 | 24.60 | 8.9 | 29,782 B, 1p |
-| Short note (1 page) | Typst (native `.typ`) | 102.30 | 138.23 | 44.4 | 40,645 B, 1p |
-| Short note (1 page) | Tectonic (native `.tex`) | 233.88 | 330.61 | 228.2 | 27,164 B, 1p |
-| Short note (1 page) | Pandoc (`--pdf-engine=typst`) | 198.17 | 207.94 | 110.6 | 40,616 B, 1p |
-| Short note (1 page) | Pandoc (`--pdf-engine=tectonic`) | 1,300.97 | 2,687.02 | 251.7 | 28,307 B, 1p |
-| Technical report (8 sections, tables, code, math) | Weavon (`--pdf-engine=embedded`) | 32.59 | 34.23 | 10.1 | 127,001 B, 10p |
-| Technical report (8 sections, tables, code, math) | Typst (native `.typ`) | 132.93 | 135.47 | 57.0 | 170,778 B, 7p |
-| Technical report (8 sections, tables, code, math) | Tectonic (native `.tex`) | 283.04 | 284.92 | 229.5 | 64,484 B, 9p |
-| Technical report (8 sections, tables, code, math) | Pandoc (`--pdf-engine=typst`) | 261.98 | 296.84 | 113.0 | 177,571 B, 9p |
-| Technical report (8 sections, tables, code, math) | Pandoc (`--pdf-engine=tectonic`) | 1,474.02 | 1,578.70 | 252.8 | 71,409 B, 10p |
-
-These rows compare five separate end-to-end workflows rather than identical
-rendering work. `weavon --pdf-engine=embedded` renders Markdown directly to
-PDF 1.7 with bundled Croscore font subsets and a subset of LaTeX math (10 pages,
-32.59 ms, 10.1 MiB max single-process RSS). Native Typst compiles a `.typ`
-fixture with full Typst typesetting, font discovery, and syntax highlighting
-(7 pages, 132.93 ms, 57.0 MiB). Direct Tectonic compiles a native `.tex`
-fixture using `tabular` and plain `verbatim` (9 pages, 283.04 ms, 229.5 MiB).
-`pandoc --pdf-engine=typst` translates Markdown to Typst before spawning `typst`
-(9 pages, 261.98 ms, 113.0 MiB), and `pandoc --pdf-engine=tectonic` translates
-Markdown to LaTeX with `longtable` and highlighted code before invoking XeTeX
-via Tectonic (10 pages, 1,474.02 ms, 252.8 MiB). On the 8-section Markdown
-report, Weavon is 8.0x faster than Pandoc with Typst and 45.2x faster than
-Pandoc with Tectonic, while using 4.1x less wall time than native Typst and
-8.7x less than native Tectonic on equivalent fixtures.
-
-### Release changes
-
-Wave 2 reduced binary size and memory use. Wave 3 added font and vector
-rendering for embedded PDF and preserved Office package parts. Wave 4
-added sandboxed WebAssembly filters and native language bindings. Wave 5
-added editor services, document tools, and live data books. Wave 6 moved
-abbreviation and translation work off common conversion paths and reduced
-work in the DOCX reader and the syntax highlighter.
-See the [changelog](../CHANGELOG.md#020---2026-12-04) for details.
-
-## Size and speed of v0.1.0
-
-These measurements compare the tuned `dist` build of Weavon v0.1.0 against
-Carta 0.0.16, ferrodoc 1.0.1, and Pandoc 3.13 on a quiet Apple M1. Every time
-is wall time of the command-line program, so it includes process startup.
-
-### Method
-
-| Item | Value |
-| --- | --- |
-| Computer | MacBookPro17,1, Apple M1, 16 GiB memory, quiet machine (load average 3.15 at start to 2.25 at end) |
-| Operating system | macOS 27.0.1 (arm64) |
-| Date | 2026-12-02 |
-| Weavon | `MACOSX_DEPLOYMENT_TARGET=12.0`, `dist` profile (`opt-level = "z"` default, `opt-level = "s"` on 11 hot crates, `opt-level = 3` on `zlib-rs`, fat LTO, `codegen-units = 1`, stripped, `panic = "abort"` with exit code 62 on internal error) |
-| Competitors | Carta 0.0.16 (staged with its required 4.85 MB `syntax/` directory of 117 KDE XML files), ferrodoc 1.0.1 (omits LaTeX reader, Lua 5.4.8, citeproc, PDF, Office, and server), and official Pandoc 3.13 arm64 release binary (`env -u GHCRTS`) |
-| Runs | 2 warm-up runs followed by 21 interleaved `posix_spawn` timed runs rotating tool order every round (1 warm-up and 3 timed runs for Pandoc 3.13). Peak RSS, page reclaims, and instructions retired come from `/usr/bin/time -l`. |
-| Binary location | Stripped binaries staged in `/tmp` on APFS. |
-| Output | `--compat=pandoc-3.13` output is byte-equal (`cmp`) to Pandoc 3.13 in all 11 conversion cases. |
-
-The `dist` CLI profile and the published `ghcr.io/weavon/weavon` container
-image set `panic = "abort"`, which saves about 2.2 MB and exits with code 62
-on an internal error (run `weavon server` with `--restart` or behind a
-supervisor). The `dist-lib` profile keeps `panic = "unwind"` for the C ABI
-(`weavon-c`), Python bindings, and source-built Docker images
-(`docker build --build-arg WEAVON_SOURCE=source .`), and can also be used to
-build `weavon server` when in-process `catch_unwind` HTTP 500 recovery is
-preferred over supervisor restarts (see [`docs/SERVER.md`](SERVER.md)). The
-Node bindings (`bindings/node`) run the `dist` WebAssembly module, where a
-panic traps inside the WebAssembly instance while the Node process continues,
-and the Vite plugin resets automatically.
-
-### Binary size (stripped ARM64)
-
-| Tool | Version | Stripped bytes | Size (MiB) | Size (MB) | Comparison vs Weavon |
-| --- | --- | ---: | ---: | ---: | --- |
-| Weavon (`dist`, stripped ARM64) | 0.1.0 | 9,377,504 | 8.94 | 9.38 | Self-contained (`+server +lua`, 129 formats, all 194 highlight languages). Shipped ARM64 binary before `strip` is 9,432,128 bytes (9.43 MB). Down 29.5% from earlier 13.30 MB build. |
-| Carta (binary only) | 0.0.16 | 11,523,152 | 10.99 | 11.52 | Weavon is 18.6% smaller. Binary alone highlights 0 code blocks. |
-| Carta (binary plus `syntax/`) | 0.0.16 | 16,372,808 | 15.61 | 16.37 | Weavon is 42.7% smaller. Includes required 4.85 MB `syntax/` directory. |
-| ferrodoc | 1.0.1 | 4,915,952 | 4.69 | 4.92 | Narrower scope (no LaTeX reader, Lua, citeproc, PDF, Office, or server). |
-| Pandoc (oracle) | 3.13 | 195,352,064 | 186.30 | 195.35 | Weavon is 20.8 times smaller. |
-
-Embedded data, including all 194 built-in Pandoc 3.13 highlight languages (62
-KDE language definitions plus the shared Alerts helper, and 132 Rust
-definitions written for Weavon in `clean-syntaxes.zlib`), CSL styles, locales,
-and templates, is compressed inside the binary and unpacked on first use.
-
-### Cold start (`--version`)
-
-| Tool | Min wall (ms) | Median wall (ms) | Peak RSS (MiB) | Page reclaims | Instructions retired |
+| Workload | <!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact --> (`embedded`) | Typst | Tectonic | <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> with Typst | <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> with Tectonic |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `/usr/bin/true` | 1.20 | 1.32 | 1.0 | 214 | 7.92 M |
-| Weavon (`dist`) | 2.65 | 2.85 | 2.5 | 333 | 21.99 M |
-| Carta 0.0.16 | 2.74 | 2.95 | 3.4 | 431 | 24.12 M |
-| ferrodoc 1.0.1 | 2.20 | 2.35 | 2.3 | 350 | 17.27 M |
-| Pandoc 3.13 | 29.94 | 33.81 | 36.7 | 3,608 | 219.74 M |
+| Cold start (`--version`) | <!-- fact:pdf.cold-start.weavon-embedded.ms -->3.75 ms<!-- /fact --> / <!-- fact:pdf.cold-start.weavon-embedded.mib -->2.3 MiB<!-- /fact --> | <!-- fact:pdf.cold-start.typst.ms -->6.00 ms<!-- /fact --> / <!-- fact:pdf.cold-start.typst.mib -->5.3 MiB<!-- /fact --> | <!-- fact:pdf.cold-start.tectonic.ms -->7.38 ms<!-- /fact --> / <!-- fact:pdf.cold-start.tectonic.mib -->6.0 MiB<!-- /fact --> | <!-- fact:pdf.cold-start.pandoc-typst.ms -->55.13 ms<!-- /fact --> / <!-- fact:pdf.cold-start.pandoc-typst.mib -->34.0 MiB<!-- /fact --> | <!-- fact:pdf.cold-start.pandoc-tectonic.ms -->74.13 ms<!-- /fact --> / <!-- fact:pdf.cold-start.pandoc-tectonic.mib -->34.2 MiB<!-- /fact --> |
+| Short note (1 page) | <!-- fact:pdf.short-note.weavon-embedded.ms -->40.46 ms<!-- /fact --> / <!-- fact:pdf.short-note.weavon-embedded.mib -->10.7 MiB<!-- /fact --> | <!-- fact:pdf.short-note.typst.ms -->112.31 ms<!-- /fact --> / <!-- fact:pdf.short-note.typst.mib -->38.5 MiB<!-- /fact --> | <!-- fact:pdf.short-note.tectonic.ms -->341.72 ms<!-- /fact --> / <!-- fact:pdf.short-note.tectonic.mib -->225.0 MiB<!-- /fact --> | <!-- fact:pdf.short-note.pandoc-typst.ms -->222.43 ms<!-- /fact --> / <!-- fact:pdf.short-note.pandoc-typst.mib -->107.9 MiB<!-- /fact --> | <!-- fact:pdf.short-note.pandoc-tectonic.ms -->1,750.65 ms<!-- /fact --> / <!-- fact:pdf.short-note.pandoc-tectonic.mib -->257.7 MiB<!-- /fact --> |
+| Technical report (8 sections) | <!-- fact:pdf.tech-report.weavon-embedded.ms -->60.52 ms<!-- /fact --> / <!-- fact:pdf.tech-report.weavon-embedded.mib -->11.6 MiB<!-- /fact --> | <!-- fact:pdf.tech-report.typst.ms -->155.43 ms<!-- /fact --> / <!-- fact:pdf.tech-report.typst.mib -->48.1 MiB<!-- /fact --> | <!-- fact:pdf.tech-report.tectonic.ms -->372.49 ms<!-- /fact --> / <!-- fact:pdf.tech-report.tectonic.mib -->226.1 MiB<!-- /fact --> | <!-- fact:pdf.tech-report.pandoc-typst.ms -->271.85 ms<!-- /fact --> / <!-- fact:pdf.tech-report.pandoc-typst.mib -->110.2 MiB<!-- /fact --> | <!-- fact:pdf.tech-report.pandoc-tectonic.ms -->1,778.77 ms<!-- /fact --> / <!-- fact:pdf.tech-report.pandoc-tectonic.mib -->263.2 MiB<!-- /fact --> |
 
-Weavon beats Carta 0.0.16 on every cold-start metric and beats Pandoc 3.13 by
-11.3 times in minimum wall time (11.9 times median) and 14.7 times in peak RSS.
-Weavon also touches fewer pages (333 vs 350 reclaims) and requires 26.9% fewer
-dyld fixups (15,077 vs 20,636) than ferrodoc 1.0.1. The remaining 0.45 ms cold
-start difference against ferrodoc comes from OS verification of the larger
-feature-complete Mach-O image and eager symbol binding for embedded Lua 5.4.8
-and the HTTP server.
-
-### Head-to-head conversion benchmarks (all 11 cases)
-
-Each cell reports `min / median` wall time across 21 interleaved runs, peak RSS
-in MiB, instructions retired in millions, and exact byte equality (`cmp`)
-against Pandoc 3.13. Inputs are 1 MB documents except DOCX (106 KB).
-
-| Case | Weavon (`dist`) | Carta 0.0.16 (with `syntax/`) | ferrodoc 1.0.1 | Pandoc 3.13 | Weavon speedup |
-| --- | --- | --- | --- | --- | --- |
-| 1. CommonMark to JSON | 23.88 / 24.12 ms, 36.9 MiB, 305.8M, equal | 32.50 / 32.91 ms, 49.6 MiB, 413.2M, equal | 37.50 / 38.01 ms, 47.2 MiB, 526.3M, differs | 718.29 / 719.59 ms, 229.3 MiB, 8,716.5M, ref | 1.36x Carta, 1.57x ferrodoc, 30.1x Pandoc |
-| 2. HTML to JSON | 18.16 / 18.36 ms, 21.3 MiB, 215.4M, equal | 23.39 / 23.59 ms, 39.7 MiB, 308.3M, differs | 42.99 / 43.37 ms, 38.1 MiB, 610.5M, differs | 721.39 / 723.92 ms, 373.2 MiB, 8,668.2M, ref | 1.29x Carta, 2.37x ferrodoc, 39.7x Pandoc |
-| 3. JSON to JSON | 6.01 / 6.11 ms, 10.1 MiB, 69.4M, equal | 8.45 / 8.55 ms, 11.3 MiB, 103.2M, equal | 10.74 / 10.84 ms, 11.2 MiB, 135.8M, equal | 122.21 / 123.11 ms, 141.4 MiB, 1,280.9M, ref | 1.41x Carta, 1.79x ferrodoc, 20.3x Pandoc |
-| 4. JSON to HTML (highlighting on) | 10.06 / 10.24 ms, 10.8 MiB, 125.5M, equal | 16.51 / 16.75 ms, 15.4 MiB, 205.9M, differs | 31.39 / 31.72 ms, 14.9 MiB, 469.3M, differs | 232.91 / 236.07 ms, 155.0 MiB, 2,727.1M, ref | 1.64x Carta, 3.12x ferrodoc, 23.2x Pandoc |
-| 5. JSON to HTML (highlighting off) | 7.88 / 8.00 ms, 10.0 MiB, 93.2M, equal | 9.58 / 9.68 ms, 11.7 MiB, 119.1M, differs | 28.01 / 28.16 ms, 14.6 MiB, 409.7M, differs | 188.37 / 196.47 ms, 149.3 MiB, 2,214.1M, ref | 1.22x Carta, 3.55x ferrodoc, 23.9x Pandoc |
-| 6. JSON to LaTeX (highlighting on) | 12.54 / 12.65 ms, 10.8 MiB, 159.1M, equal | 18.85 / 19.07 ms, 15.7 MiB, 240.3M, equal | 15.04 / 15.17 ms, 11.2 MiB, 200.3M, equal | 211.19 / 222.67 ms, 153.7 MiB, 2,477.6M, ref | 1.50x Carta, 1.20x ferrodoc, 16.8x Pandoc |
-| 7. JSON to LaTeX (highlighting off) | 10.39 / 10.81 ms, 10.2 MiB, 129.4M, equal | 11.74 / 12.32 ms, 12.2 MiB, 153.8M, equal | 14.50 / 15.77 ms, 10.9 MiB, 192.6M, equal | 190.91 / 193.80 ms, 151.9 MiB, 2,037.8M, ref | 1.13x Carta, 1.40x ferrodoc, 18.4x Pandoc |
-| 8. Markdown to HTML (highlighting on) | 53.60 / 54.17 ms, 29.2 MiB, 710.6M, equal | 77.72 / 78.20 ms, 54.6 MiB, 1,115.5M, differs | 192.67 / 193.69 ms, 82.9 MiB, 2,866.6M, differs | 2,264.41 / 2,267.78 ms, 262.2 MiB, 27,456.5M, ref | 1.45x Carta, 3.59x ferrodoc, 42.2x Pandoc |
-| 9. Markdown to HTML (highlighting off) | 44.72 / 45.10 ms, 28.2 MiB, 577.0M, equal | 60.36 / 61.14 ms, 51.2 MiB, 878.6M, differs | 170.85 / 171.64 ms, 84.5 MiB, 2,501.3M, differs | 2,063.54 / 2,070.69 ms, 249.5 MiB, 25,038.0M, ref | 1.35x Carta, 3.82x ferrodoc, 46.1x Pandoc |
-| 10. LaTeX to JSON | 22.02 / 22.41 ms, 36.4 MiB, 283.8M, equal | 38.60 / 39.15 ms, 38.0 MiB, 568.3M, differs | Unsupported (exit 1) | 559.54 / 571.40 ms, 152.5 MiB, 6,826.8M, ref | 1.75x Carta, 25.4x Pandoc |
-| 11. DOCX (106 KB) to JSON | 51.27 / 51.76 ms, 32.9 MiB, 697.5M, equal | 90.50 / 91.41 ms, 120.3 MiB, 1,223.7M, differs | 115.09 / 115.83 ms, 55.7 MiB, 1,649.0M, differs | 1,747.23 / 1,755.95 ms, 463.2 MiB, 22,029.9M, ref | 1.77x Carta, 2.24x ferrodoc, 34.1x Pandoc |
-
-Weavon wins all 11 cases in minimum wall time, median wall time, peak RSS
-(1.04x to 3.66x lower than Carta, 1.04x to 3.00x lower than ferrodoc, and 4.2x
-to 17.5x lower than Pandoc), instructions retired, and exact Pandoc 3.13 parity
-(11 of 11 vs 4 of 11 for default Carta and 3 of 11 for ferrodoc).
-
-On the three tightest memory cases, 5 interleaved `/usr/bin/time -l` runs confirm
-the peak RSS ordering with zero overlap between tools.
-
-| Case | Weavon median (5 runs) | ferrodoc median (5 runs) | Carta median (5 runs) |
-| --- | ---: | ---: | ---: |
-| JSON to LaTeX (highlighting on) | 10.83 MiB (10.69 to 10.84) | 11.22 MiB (11.09 to 11.31) | 15.69 MiB (15.66 to 15.70) |
-| JSON to LaTeX (highlighting off) | 10.16 MiB (10.16 to 10.17) | 10.88 MiB (10.88 to 10.91) | 12.20 MiB (12.12 to 12.22) |
-| LaTeX to JSON | 36.39 MiB (36.38 to 36.41) | Unsupported | 37.97 MiB (37.88 to 39.86) |
-
-When Carta runs with `--mathml` so its `json-html` outputs also match Pandoc
-3.13 byte for byte, Weavon remains 1.68x faster minimum (1.67x median) with
-highlighting on (10.10 / 10.26 ms vs 17.00 / 17.15 ms, 10.8 vs 15.5 MiB) and
-1.23x faster minimum (1.22x median) with highlighting off (7.87 / 8.00 ms vs
-9.65 / 9.75 ms, 10.0 vs 11.8 MiB).
-
-### Conversion in one process
-
-Library calls skip process startup and file reads. These paired medians of 15
-calls of `weavon::pipeline::convert_bytes` from the 2026-12-01 baseline
-(`release` build) show about 9 ms of process-start and file-read overhead
-avoided inside a host process.
-
-| Conversion (1 MB input) | In one process | Command line |
-| --- | ---: | ---: |
-| CommonMark to JSON | 26.1 ms | 36.4 ms |
-| HTML to JSON | 23.4 ms | 32.3 ms |
-| JSON to HTML | 13.2 ms | 22.2 ms |
-| JSON to LaTeX | 11.7 ms | 20.6 ms |
-
-### WebAssembly bundle
-
-Measured on 2026-12-02 for `weavon-wasm` (`wasm32-unknown-unknown`) in Node.js
-v22.23.2 on 100 KB inputs (20 timed iterations after 3 warm-up iterations).
-
-| Profile and features | Raw bytes | `gzip -9` bytes | `gzip -9` MiB | Instantiate | 100 KB Markdown to HTML (min / med) | 100 KB CommonMark to HTML (min / med) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `dist` core (`core-bundle`, recommended) | 4,415,781 | 1,952,445 | 1.86 | 17.2 ms | 9.62 / 10.07 ms | 6.48 / 6.64 ms |
-| `dist` with `--features pdf` | 4,899,614 | 2,133,909 | 2.04 | | | |
-| `dist-wasm` core (all `"z"`) | 3,995,659 | 1,798,658 | 1.72 | 16.9 ms | 13.68 / 14.28 ms | 8.92 / 9.04 ms |
-
-The tuned `dist` core bundle stays well under 2.0 MiB gzipped while running
-1.42 times faster than `dist-wasm` on Markdown to HTML, and adding
-`--features pdf` (PDF writer and PDF reader) brings the gzipped bundle to
-2.04 MiB (4.67 MiB raw). The website playground and Node bindings use `dist`.
-
+<!-- facts:history-start -->
 ## First 0.1.0 measurement
 
 These are the first measurements of Weavon 0.1.0 against Pandoc 3.13, taken

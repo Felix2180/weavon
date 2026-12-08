@@ -259,8 +259,7 @@ Measured results are in [the benchmark tables](docs/BENCHMARKS.md#weavon-v030).
   readers and writers, the Pandoc JSON codec, the syntax highlighter, and
   the DOCX reader. JSON input that is already canonical passes through with
   one validation pass.
-- Reduce the shipped macOS ARM64 `dist` binary from <!-- facts:history-start -->9,256,784 bytes
-  (9.26 MB) in v0.2.0<!-- facts:history-end --> to <!-- fact:binary_size_bytes -->8,979,200 bytes<!-- /fact --> (<!-- fact:binary_size_mb -->8.98 MB<!-- /fact -->), a <!-- fact:binary_delta_pct -->3.0%<!-- /fact --> drop even after
+- Keep the shipped macOS ARM64 `dist` binary at <!-- fact:binary_size_bytes -->8,979,200 bytes<!-- /fact --> (<!-- fact:binary_size_mb -->8.98 MB<!-- /fact -->) after
   adding embedded PDF syntax highlighting, SVG text hardening, and WebAssembly
   log support.
 - Split hot code and cold code into 10 internal crates, so that the hot code
@@ -343,7 +342,7 @@ release, and thanks to everyone who reported issues.
   the v0.1.0 binary in this comparison. It links only to
   `/usr/lib/libSystem.B.dylib` on macOS.
 - On the quiet 1 MB workloads, median conversion times are 15.3x to 49.7x
-  as fast as Pandoc 3.13. See [the benchmark tables](docs/BENCHMARKS.md#weavon-v020)
+  as fast as Pandoc 3.13. See [the benchmark tables](https://github.com/weavon/weavon/blob/v0.2.0/docs/BENCHMARKS.md#weavon-v020)
   for times, memory use, and the v0.1.0 comparison.
 - Match 65,891 of 65,937 Pandoc 3.13 baseline units (99.93%). The other
   46 units differ on purpose.

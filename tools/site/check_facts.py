@@ -199,27 +199,21 @@ def build_fact_tokens(repo: dict) -> dict[str, FactToken]:
 
     # Binary size & release assets
     h_bytes = int(repo["headlineBinaryBytes"])
-    v02_bytes = int(repo["binaryBytes"].get("weavon-0.2.0", 9_256_784))
-    p_bytes = int(repo["binaryBytes"].get("pandoc", 196_964_448))
-    delta_bytes = v02_bytes - h_bytes
-    rel_src = D.RESULT_FILES["release_assets"]
+    p_bytes = int(repo["binaryBytes"]["pandoc"])
+    rel_src = repo["resultFiles"]["bench"]
     add("binary_size_mb", "binary_size", f"{h_bytes / 1e6:.2f} MB", rel_src)
     add("binary_size_mib", "binary_size", f"{h_bytes / (1024 * 1024):.2f} MiB", rel_src)
     add("binary_size_mib_num", "binary_size", f"{h_bytes / (1024 * 1024):.2f}", rel_src)
     add("binary_size_bytes", "binary_size", f"{h_bytes:,} bytes", rel_src)
     add("binary_size_b", "binary_size", f"{h_bytes:,} B", rel_src)
     add("binary_size_num", "binary_size", f"{h_bytes:,}", rel_src)
-    add("binary_delta_kb", "binary_delta", f"{round(delta_bytes / 1e3)} KB", rel_src)
-    add("binary_delta_kb1", "binary_delta", f"{delta_bytes / 1e3:.1f} KB", rel_src)
-    add("binary_delta_bytes", "binary_delta", f"{delta_bytes:,} bytes", rel_src)
-    add("binary_delta_num", "binary_delta", f"{delta_bytes:,}", rel_src)
-    add("binary_delta_pct", "binary_delta", f"{100 * delta_bytes / v02_bytes:.1f}%", rel_src)
     add("binary_vs_pandoc_x", "binary_size", f"{p_bytes / h_bytes:.1f}x", rel_src)
-    add("pandoc_binary_mb", "binary_size", f"{p_bytes / 1e6:.2f} MB", D.RESULT_FILES["wall"])
-    add("pandoc_binary_mib", "binary_size", f"{p_bytes / (1024 * 1024):.2f} MiB", D.RESULT_FILES["wall"])
-    add("pandoc_binary_mib_num", "binary_size", f"{p_bytes / (1024 * 1024):.2f}", D.RESULT_FILES["wall"])
-    add("pandoc_binary_bytes", "binary_size", f"{p_bytes:,} bytes", D.RESULT_FILES["wall"])
-    add("pandoc_binary_num", "binary_size", f"{p_bytes:,}", D.RESULT_FILES["wall"])
+    add("benchmarked_binary_bytes", "binary_size", f"{int(repo['benchmarkedBinaryBytes']):,} bytes", rel_src)
+    add("pandoc_binary_mb", "binary_size", f"{p_bytes / 1e6:.2f} MB", rel_src)
+    add("pandoc_binary_mib", "binary_size", f"{p_bytes / (1024 * 1024):.2f} MiB", rel_src)
+    add("pandoc_binary_mib_num", "binary_size", f"{p_bytes / (1024 * 1024):.2f}", rel_src)
+    add("pandoc_binary_bytes", "binary_size", f"{p_bytes:,} bytes", rel_src)
+    add("pandoc_binary_num", "binary_size", f"{p_bytes:,}", rel_src)
 
     archive_mbs = [int(a["archiveBytes"]) / 1e6 for a in repo["releaseAssets"]]
     add("release_compressed_range", "binary_size", f"{min(archive_mbs):.2f} MB to {max(archive_mbs):.2f} MB", rel_src)
@@ -237,61 +231,62 @@ def build_fact_tokens(repo: dict) -> dict[str, FactToken]:
         add(f"release_asset.{t}.archive_b", "binary_size", f"{ab:,} B", rel_src)
         add(f"release_asset.{t}.archive_num", "binary_size", f"{ab:,}", rel_src)
 
-    # Wall benchmarks, cold start, speedups, RSS
-    wall_src = D.RESULT_FILES["wall"]
+    # Wall benchmarks, cold start, speedups, RSS (headline platform)
+    wall_src = repo["resultFiles"]["bench"]
+    head = repo["bench"][D.HEADLINE_PLATFORM]
     wall_rows = repo["wallRows"]
     wall_slugs = repo["wallSlugs"]
-    speedups = [p_ms / w_ms for _, w_ms, p_ms, _, _ in wall_rows]
-    rss_ratios = [p_rss / w_rss for _, _, _, w_rss, p_rss in wall_rows]
-    v02_ratios = [
-        float(D.V020_WALL_BY_SLUG[slug][0]) / w_ms
-        for slug, (_, w_ms, _, _, _) in zip(wall_slugs, wall_rows)
-        if slug in D.V020_WALL_BY_SLUG
-    ]
+    speedups = head["speedups"]
+    rss_ratios = head["rssRatios"]
+    method = repo["wallMethod"]
     add("wall_count", "wall_workloads", str(len(wall_rows)), wall_src)
-    add("wall_of", "wall_workloads", f"{len(wall_rows)} of {len(wall_rows)}", wall_src)
-    add("wall_input_text", "wall_workloads", str(repo["wallMethod"].get("inputSize", "1 MB")), wall_src)
-    add("wall_input_docx", "wall_workloads", "106 KB", wall_src)
-    add("speed_min_x", "speed_vs_pandoc", f"{min(speedups):.1f}x", wall_src)
-    add("speed_max_x", "speed_vs_pandoc", f"{max(speedups):.1f}x", wall_src)
-    add("speed_range", "speed_vs_pandoc", f"{min(speedups):.1f}x to {max(speedups):.1f}x", wall_src)
-    if v02_ratios:
-        add("v02_speed_min_x", "v02_vs_v03_speed", f"{min(v02_ratios):.2f}x", wall_src)
-        add("v02_speed_max_x", "v02_vs_v03_speed", f"{max(v02_ratios):.2f}x", wall_src)
-        add("v02_speed_range", "v02_vs_v03_speed", f"{min(v02_ratios):.2f}x to {max(v02_ratios):.2f}x", wall_src)
-    add("rss_min_x", "rss_vs_pandoc", f"{min(rss_ratios):.1f}x", wall_src)
-    add("rss_max_x", "rss_vs_pandoc", f"{max(rss_ratios):.1f}x", wall_src)
-    add("rss_range", "rss_vs_pandoc", f"{min(rss_ratios):.1f}x to {max(rss_ratios):.1f}x", wall_src)
+    add("wall_of", "wall_workloads", f"{head['outputsEqual']} of {len(wall_rows)}", wall_src)
+    add("wall_input_text", "wall_workloads", f"{round(head['inputBytes']['md-html'] / 1e6)} MB", wall_src)
+    add("wall_input_docx", "wall_workloads", f"{round(head['inputBytes']['docx-json'] / 1e3)} KB", wall_src)
+    add("wall_runs", "bench_method", str(method["runs"]), wall_src)
+    add("pdf_runs", "bench_method", str(method["pdfRuns"]), wall_src)
+    add("wall_date", "bench_method", method["date"], wall_src)
+    add("bench_commit", "bench_method", method["commit"], wall_src)
+    add("bench_machine", "bench_method", method["machine"], wall_src)
+    add("bench_where", "bench_method", method["where"], wall_src)
+    hs = D.bench_summary(head)
+    add("speed_min_x", "speed_vs_pandoc", f"{D.ratio_num(hs['speedMin'])}x", wall_src)
+    add("speed_max_x", "speed_vs_pandoc", f"{D.ratio_num(hs['speedMax'])}x", wall_src)
+    add("speed_range", "speed_vs_pandoc", hs["speedRangeText"], wall_src)
+    add("speed_geomean_x", "speed_vs_pandoc", hs["speedGeomeanText"], wall_src)
+    add("rss_min_x", "rss_vs_pandoc", f"{D.ratio_num(hs['rssMin'])}x", wall_src)
+    add("rss_max_x", "rss_vs_pandoc", f"{D.ratio_num(hs['rssMax'])}x", wall_src)
+    add("rss_range", "rss_vs_pandoc", hs["rssRangeText"], wall_src)
+    for platform, b in repo["bench"].items():
+        src = repo["resultFiles"][f"bench.{platform}"]
+        bs = D.bench_summary(b)
+        add(f"bench.{platform}.speed_geomean_x", "speed_vs_pandoc", bs["speedGeomeanText"], src)
+        add(f"bench.{platform}.speed_range", "speed_vs_pandoc", bs["speedRangeText"], src)
+        add(f"bench.{platform}.rss_range", "rss_vs_pandoc", bs["rssRangeText"], src)
+        add(f"bench.{platform}.machine", "bench_method", b["method"]["machine"], src)
 
     cs = repo["coldStart"]
     add("cold_start_ms", "cold_start", f"{cs['weavonMs']:.2f} ms", wall_src)
     add("cold_start_rss_mib", "cold_start", f"{cs['weavonRssMiB']:.1f} MiB", wall_src)
     add("pandoc_cold_start_ms", "cold_start", f"{cs['pandocMs']:.2f} ms", wall_src)
     add("pandoc_cold_start_rss_mib", "cold_start", f"{cs['pandocRssMiB']:.1f} MiB", wall_src)
-    add("cold_start_speedup_x", "cold_start", f"{cs['pandocMs'] / cs['weavonMs']:.1f}x", wall_src)
+    add("cold_start_speedup_x", "cold_start", f"{cs['speedup']:.1f}x", wall_src)
     add("cold_start_rss_ratio_x", "cold_start", f"{cs['pandocRssMiB'] / cs['weavonRssMiB']:.1f}x", wall_src)
 
-    for slug, (_, w_ms, p_ms, w_rss, p_rss) in zip(wall_slugs, wall_rows):
+    for slug, (_, w_ms, p_ms, w_rss, p_rss), speedup, rss_ratio in zip(wall_slugs, wall_rows, speedups, rss_ratios):
         add(f"wall.{slug}.weavon_ms", "wall_workloads", f"{w_ms:.2f} ms", wall_src)
         add(f"wall.{slug}.weavon_ms_num", "wall_workloads", f"{w_ms:.2f}", wall_src)
         add(f"wall.{slug}.pandoc_ms", "wall_workloads", f"{p_ms:,.2f} ms", wall_src)
         add(f"wall.{slug}.pandoc_ms_num", "wall_workloads", f"{p_ms:,.2f}", wall_src)
-        add(f"wall.{slug}.speedup_x", "wall_workloads", f"{p_ms / w_ms:.1f}x", wall_src)
+        add(f"wall.{slug}.speedup_x", "wall_workloads", f"{speedup:.1f}x", wall_src)
         add(f"wall.{slug}.weavon_rss_mib", "wall_workloads", f"{w_rss:.1f} MiB", wall_src)
         add(f"wall.{slug}.weavon_rss_num", "wall_workloads", f"{w_rss:.1f}", wall_src)
         add(f"wall.{slug}.pandoc_rss_mib", "wall_workloads", f"{p_rss:.1f} MiB", wall_src)
         add(f"wall.{slug}.pandoc_rss_num", "wall_workloads", f"{p_rss:.1f}", wall_src)
-        add(f"wall.{slug}.rss_ratio_x", "wall_workloads", f"{p_rss / w_rss:.1f}x", wall_src)
-        if slug in D.V020_WALL_BY_SLUG:
-            v02_ms = float(D.V020_WALL_BY_SLUG[slug][0])
-            v02_rss = float(D.V020_WALL_BY_SLUG[slug][1])
-            add(f"wall.{slug}.v02_ms", "wall_workloads", f"{v02_ms:.2f} ms", wall_src)
-            add(f"wall.{slug}.v02_ms_num", "wall_workloads", f"{v02_ms:.2f}", wall_src)
-            add(f"wall.{slug}.v02_rss_num", "wall_workloads", f"{v02_rss:.1f}", wall_src)
-            add(f"wall.{slug}.v02_speedup_x", "v02_vs_v03_speed", f"{v02_ms / w_ms:.2f}x", wall_src)
+        add(f"wall.{slug}.rss_ratio_x", "wall_workloads", f"{rss_ratio:.1f}x", wall_src)
 
     # WASM sizes and speed
-    wasm_src = D.RESULT_FILES["wasm"]
+    wasm_src = repo["resultFiles"]["bench"]
     bundle_keys = ("core_dist", "pdf_dist_wasm", "core_dist_wasm")
     for bkey, (_, raw_b, gz_b) in zip(bundle_keys, repo["wasmBundles"]):
         add(f"wasm.{bkey}.raw_mb", "wasm_sizes", f"{raw_b / 1e6:.2f} MB", wasm_src)
@@ -307,11 +302,6 @@ def build_fact_tokens(repo: dict) -> dict[str, FactToken]:
 
     ws = repo["wasmSpeed"]
     for src_k, tok_k in (
-        ("markdownToHtmlMinMs", "wasm_speed.md_min_ms"),
-        ("markdownToHtmlMedianMs", "wasm_speed.md_median_ms"),
-        ("commonmarkToHtmlMinMs", "wasm_speed.cm_min_ms"),
-        ("commonmarkToHtmlMedianMs", "wasm_speed.cm_median_ms"),
-        ("instantiateMs", "wasm_speed.inst_ms"),
         ("mdMs", "wasm_speed.md_ms"),
         ("cmMs", "wasm_speed.cm_ms"),
         ("instMs", "wasm_speed.inst_ms"),
@@ -319,9 +309,13 @@ def build_fact_tokens(repo: dict) -> dict[str, FactToken]:
         ("distWasmCmMs", "wasm_speed.dist_wasm_cm_ms"),
         ("distWasmInstMs", "wasm_speed.dist_wasm_inst_ms"),
     ):
-        if src_k in ws:
-            fmt_val = f"{float(ws[src_k]):.1f} ms" if tok_k.endswith("inst_ms") else f"{float(ws[src_k]):.2f} ms"
-            add(tok_k, "wasm_speed", fmt_val, wasm_src)
+        fmt_val = f"{float(ws[src_k]):.1f} ms" if tok_k.endswith("inst_ms") else f"{float(ws[src_k]):.2f} ms"
+        add(tok_k, "wasm_speed", fmt_val, wasm_src)
+
+    # PDF engines (headline platform)
+    for wl_key, _, engine, _, med, rss, _, _ in head["pdfRows"]:
+        add(f"pdf.{wl_key}.{engine}.ms", "pdf_engines", f"{med:,.2f} ms", wall_src)
+        add(f"pdf.{wl_key}.{engine}.mib", "pdf_engines", f"{rss:.1f} MiB", wall_src)
 
     return tokens
 
@@ -795,14 +789,14 @@ QUANTITY_GRAMMAR: dict[str, object] = {
         "pandoc_testsuite": "Upstream testsuite passes 2,400 of 2,500 tests.",
         "server_matrix": "Server matches 300 of 303 units.",
         "binary_size": "The release binary is nine megabytes on disk.",
-        "binary_delta": "Binary shrank by 792 kilobytes from the prior release.",
         "wall_workloads": "A DOCX file converts to JSON in 25 milliseconds.",
         "speed_vs_pandoc": "Weavon is twenty times faster than Pandoc.",
-        "v02_vs_v03_speed": "Conversion runs 1.25x faster than before.",
         "rss_vs_pandoc": "Peak RSS is 3.5 times lower than Pandoc.",
         "cold_start": "Cold start finishes in 3 milliseconds.",
         "wasm_sizes": "Core WASM bundle is 4.74 megabytes raw.",
         "wasm_speed": "Markdown in WASM finishes in 2 milliseconds.",
+        "pdf_engines": "Embedded PDF writes the report in 52 milliseconds.",
+        "bench_method": "The suite times 12 workloads on each runner.",
     },
     # Non-modifier English stop words excluded between a number and a fact noun
     "mod_stop_words": (
@@ -1409,7 +1403,6 @@ _STRUCTURED_WEAVON_FILES: tuple[str, ...] = (
     "plugins/vscode/README.md",
     "tools/measure/test_ecosystem.py",
     "tools/measure/test_site_seo.py",
-    "tools/release/record_release_assets.py",
     "tools/test_verify_versions.py",
     "tools/verify_versions.py",
 )
@@ -1435,10 +1428,9 @@ def _present_fact_patterns(repo: dict) -> list[tuple[str, re.Pattern[str]]]:
     conf_pct = re.escape(f"{100 * conf['passing'] / conf['total']:.2f}%")
     lua = repo["lua"]
     srv = repo["server"]
-    wall_rows = repo["wallRows"]
-    speedups = [p_ms / w_ms for _, w_ms, p_ms, _, _ in wall_rows]
-    max_x = re.escape(f"{max(speedups):.1f}")
-    min_x = re.escape(f"{min(speedups):.1f}")
+    speedups = repo["bench"][D.HEADLINE_PLATFORM]["speedups"]
+    max_x = re.escape(D.ratio_num(max(speedups)))
+    min_x = re.escape(D.ratio_num(min(speedups)))
     return [
         ("pandoc_version", re.compile(rf"(?<![A-Za-z0-9_.-])(?i:pandoc)[\s-]+v?{pver}\b")),
         (
