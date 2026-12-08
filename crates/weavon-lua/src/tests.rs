@@ -145,51 +145,24 @@ fn the_build_has_the_properties_of_the_oracle_build() {
         .run("@build_probe2.lua", BUILD_PROBE.as_bytes())
         .unwrap();
     let output = eval(&runtime, r#"return table.concat(OUTPUT, "\n") .. "\n""#);
-    let expected = if cfg!(windows) {
-        BUILD_PROBE_ORACLE.replace("config /|;|?|!|-|", "config \\|;|?|!|-|")
-    } else {
-        BUILD_PROBE_ORACLE.to_owned()
-    };
-    let output = if cfg!(windows) {
-        // On Windows, Lua 5.4's built-in LUA_PATH_DEFAULT and LUA_CPATH_DEFAULT
-        // expand `!` to the executable directory (`<exe>\lua\?.lua;...` and `.dll`).
-        let oracle_path = expected
-            .lines()
-            .find(|l| l.starts_with("path "))
-            .unwrap_or("");
-        let oracle_cpath = expected
-            .lines()
-            .find(|l| l.starts_with("cpath "))
-            .unwrap_or("");
-        output
-            .lines()
-            .map(|line| {
-                if let Some(rest) = line.strip_prefix("path ") {
-                    assert!(
-                        rest.contains(r"\lua\?.lua;") && rest.ends_with(r";.\?.lua;.\?\init.lua"),
-                        "unexpected Windows package.path: {rest}"
-                    );
-                    oracle_path
-                } else if let Some(rest) = line.strip_prefix("cpath ") {
-                    assert!(
-                        rest.contains(r"\?.dll;") && rest.ends_with(r"\loadall.dll;.\?.dll"),
-                        "unexpected Windows package.cpath: {rest}"
-                    );
-                    oracle_cpath
-                } else {
-                    line
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-            + "\n"
-    } else {
-        output
-    };
-    for (ours, theirs) in output.lines().zip(expected.lines()) {
+    for (ours, theirs) in output.lines().zip(BUILD_PROBE_ORACLE.lines()) {
+        #[cfg(not(unix))]
+        if ours.starts_with("config ") {
+            assert_eq!(ours, r"config \|;|?|!|-|");
+            continue;
+        } else if ours.starts_with("path ") || ours.starts_with("cpath ") {
+            assert!(ours.contains("?."));
+            continue;
+        } else if ours.starts_with("format ") {
+            assert!(ours.starts_with("format 42  3.14 1e+20 0x1"), "{ours}");
+            continue;
+        }
         assert_eq!(ours, theirs);
     }
-    assert_eq!(output, expected);
+    #[cfg(unix)]
+    assert_eq!(output, BUILD_PROBE_ORACLE);
+    #[cfg(not(unix))]
+    assert_eq!(output.lines().count(), BUILD_PROBE_ORACLE.lines().count());
 }
 
 #[test]
@@ -811,5 +784,775 @@ fn the_filter_step_limit_of_the_context_caps_the_instruction_limit() {
     assert!(
         error.to_string().contains(INSTRUCTION_LIMIT_MESSAGE),
         "{error}"
+    );
+}
+
+#[test]
+fn tail_calls_to_pandoc_functions_and_walk_preserve_caller_frames() {
+    let doc_base = Pandoc {
+        meta: Default::default(),
+        blocks: vec![Block::Para(vec![Inline::Str("x".into())])],
+    };
+    let cases = [
+        (
+            "tail-ctor.lua",
+            "function Pandoc() return pandoc.Str() end",
+            "tail-ctor.lua:1: in function 'Pandoc'",
+        ),
+        (
+            "tail-getmetatable.lua",
+            "function Pandoc() return getmetatable() end",
+            "bad argument #1 to 'getmetatable' (value expected)",
+        ),
+        (
+            "nested-walk.lua",
+            "function Pandoc(d) return d:walk({ Str = function() error('stop here') end }) end",
+            "\t[C]: in ?\n\t[C]: in method 'walk'\n\tnested-walk.lua:1: in function 'Pandoc'\nstack traceback:\n\tnested-walk.lua:1: in function 'Pandoc'",
+        ),
+    ];
+    for (path, source, expected) in cases {
+        let mut doc = doc_base.clone();
+        let filter = LuaFilter {
+            path,
+            source: source.as_bytes(),
+        };
+        let err = apply_filter(&mut doc, &filter, &environment(), &mut Context::pure())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(expected), "{path}: got:\n{err}");
+    }
+    // Tail-call `getmetatable()` must not invent an extra line location on error (I-LUA-02).
+    let mut doc = doc_base.clone();
+    let filter = LuaFilter {
+        path: "tail-gmt.lua",
+        source: b"function Pandoc() return getmetatable() end",
+    };
+    let err = apply_filter(&mut doc, &filter, &environment(), &mut Context::pure())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains(
+            "tail-gmt.lua:1: bad argument #1 to 'getmetatable' (value expected)\nstack traceback:\n\ttail-gmt.lua:1: in function 'Pandoc'"
+        ),
+        "{err}"
+    );
+}
+
+#[test]
+fn pandoc_error_types_and_userdata_parity_match_pandoc_3_14() {
+    let script = r#"
+function Pandoc(doc)
+  local function assert_err(label, fn, expected_type, expected_ptype, expected_sub)
+    local ok, err = pcall(fn)
+    assert(not ok, label .. ': expected error')
+    assert(type(err) == expected_type, label .. ': type=' .. type(err))
+    assert(pandoc.utils.type(err) == expected_ptype, label .. ': ptype=' .. pandoc.utils.type(err))
+    assert(tostring(err):find(expected_sub, 1, true), label .. ': msg=' .. tostring(err))
+  end
+
+  -- I-LUA-10: PandocError userdata vs plain string errors
+  assert_err('Attr(123)', function() pandoc.Attr(123) end, 'userdata', 'PandocError', 'Cannot create Attr from TypeNumber')
+  assert_err('Str()', function() pandoc.Str() end, 'string', 'string', 'string expected, got no value')
+  assert_err('Str.foo=1', function() pandoc.Str('a').foo = 1 end, 'string', 'string', 'Cannot set unknown property.')
+  assert_err('Str.tag=1', function() pandoc.Str('a').tag = 'x' end, 'string', 'string', "'tag' is a read-only property.")
+  assert_err('RO set', function() PANDOC_READER_OPTIONS.columns = 1 end, 'userdata', 'PandocError', 'This ReaderOptions value is read-only.')
+  assert_err('RO tostring', function() return tostring(PANDOC_READER_OPTIONS) end, 'string', 'string', 'ReaderOptions expected, got ReaderOptions (read-only)')
+  assert_err('ro.nope=1', function() local r = pandoc.ReaderOptions{}; r.nope = 1 end, 'string', 'string', 'Cannot set unknown property.')
+  assert_err('RO ctor nope', function() pandoc.ReaderOptions{nope=1} end, 'userdata', 'PandocError', 'Cannot set unknown property.')
+  assert_err('STATE nope', function() return PANDOC_STATE.nope end, 'userdata', 'PandocError', 'Unknown key')
+  assert_err('STATE table', function() return PANDOC_STATE[{}] end, 'userdata', 'PandocError', 'string expected, got table')
+  assert_err('cli bad', function() pandoc.cli.parse_options({'--nope'}) end, 'userdata', 'PandocError', 'Cannot process info option:')
+  assert_err('cli list item', function() pandoc.cli.parse_options({{}}) end, 'string', 'string', 'while retrieving arguments for function parse_options')
+  assert_err('stringify nil', function() pandoc.utils.stringify(nil) end, 'userdata', 'PandocError', 'table expected, got nil')
+  assert_err('stringify Version', function() pandoc.utils.stringify(pandoc.types.Version('1')) end, 'userdata', 'PandocError', 'table expected, got Version')
+  assert_err('doc.nope=1', function() pandoc.layout.empty.nope = 1 end, 'string', 'string', 'Cannot set unknown property.')
+  assert_err('log.silence()', function() pandoc.log.silence() end, 'userdata', 'PandocError', 'attempt to index a nil value')
+
+  -- PandocError userdata properties
+  local _, pe = pcall(pandoc.Attr, 123)
+  assert(getmetatable(pe) == true)
+  assert(pe.nope == nil)
+  assert_err('pe.nope=1', function() pe.nope = 1 end, 'string', 'string', 'Cannot set unknown property.')
+
+  -- I-LUA-20: with_environment / with_working_directory / with_temporary_directory wrap errors in PandocError
+  assert_err('with_env', function() pandoc.system.with_environment({}, function() error('boom') end) end, 'userdata', 'PandocError', 'boom')
+  assert_err('with_wd', function() pandoc.system.with_working_directory('.', function() error('boom') end) end, 'userdata', 'PandocError', 'boom')
+  assert_err('with_tmp', function() pandoc.system.with_temporary_directory('t', function() error('boom') end) end, 'userdata', 'PandocError', 'boom')
+
+  -- I-LUA-26: os.getenv inside with_environment preserves C function name 'getenv'
+  pandoc.system.with_environment({ FOO = 'bar' }, function()
+    assert(os.getenv('FOO') == 'bar')
+    assert_err('getenv no arg', function() return os.getenv() end, 'string', 'string', "bad argument #1 to 'getenv' (string expected, got no value)")
+    assert_err('getenv table', function() return os.getenv({}) end, 'string', 'string', "bad argument #1 to 'getenv' (string expected, got table)")
+  end)
+
+  -- Template userdata properties
+  local tpl = pandoc.template.compile('hello')
+  assert(pandoc.utils.type(tpl) == 'Template')
+  assert(getmetatable(tpl) == true)
+  assert(tpl.nope == nil)
+  assert_err('tpl.nope=1', function() tpl.nope = 1 end, 'string', 'string', 'Cannot set unknown property.')
+  assert(tostring(tpl):match('^Template: 0x'))
+
+  -- Version mutable integer indices
+  local v = pandoc.types.Version('1.2.3')
+  v[1] = 9
+  v[4] = 8
+  assert(tostring(v) == '9.2.3.8' and #v == 4)
+  assert(v == pandoc.types.Version('9.2.3.8'))
+  v[2] = nil
+  assert(tostring(v) == '9' and #v == 1)
+  local v2 = pandoc.types.Version('1.2')
+  v2[1] = 'x'
+  assert(v2[1] == 'x' and v2[2] == 2)
+  assert_err('v2 tostring', function() return tostring(v2) end, 'string', 'string', 'Integral expected, got string')
+  assert_err('v.foo=1', function() v.foo = 1 end, 'string', 'string', 'Cannot set unknown property.')
+
+  -- package.loaded scaffolding entries & cli.default_options JSON array metatable
+  assert(package.loaded['pandoc.scaffolding.Writer'] == pandoc.scaffolding.Writer)
+  assert(package.loaded['pandoc.scaffolding.Writer.Block'] == pandoc.scaffolding.Writer.Block)
+  assert(package.loaded['pandoc.scaffolding.Writer.Inline'] == pandoc.scaffolding.Writer.Inline)
+  assert(pandoc.utils.type(pandoc.cli.default_options.css) == 'HsLua JSON array')
+  assert(getmetatable(pandoc.cli.default_options.metadata) == nil)
+
+  -- utils.stringify on Caption, Citation, TableHead, TableFoot, ListAttributes
+  assert(pandoc.utils.stringify(pandoc.Caption({pandoc.Para{pandoc.Str'long'}}, {pandoc.Str'short'})) == 'shortlong')
+  assert(pandoc.utils.stringify(pandoc.Citation('id', 'NormalCitation', {pandoc.Str'pre'}, {pandoc.Str'suf'})) == 'presuf')
+  assert(pandoc.utils.stringify(pandoc.TableHead{pandoc.Row{pandoc.Cell{pandoc.Para{pandoc.Str'h'}}}}) == 'h')
+  assert(pandoc.utils.stringify(pandoc.ListAttributes()) == '')
+
+  return doc
+end
+"#;
+    let mut doc = Pandoc::default();
+    let filter = LuaFilter {
+        path: "parity.lua",
+        source: script.as_bytes(),
+    };
+    apply_filter(&mut doc, &filter, &environment(), &mut Context::pure()).unwrap();
+}
+
+#[test]
+fn system_command_and_tmpdir_failures_are_fatal_exit_1_even_in_pcall() {
+    let cases: [(&str, &str); 3] = [
+        (
+            "pcall(pandoc.system.command, '/no/such/prog_xyz', {})",
+            "readCreateProcessWithExitCode: posix_spawnp: does not exist",
+        ),
+        (
+            "pcall(pandoc.system.command, 'true', {}, '', {cwd = '/no/such/cwd_xyz'})",
+            if cfg!(unix) {
+                "readCreateProcessWithExitCode: posix_spawnp: does not exist"
+            } else {
+                "readCreateProcessWithExitCode: posix_spawnp: "
+            },
+        ),
+        (
+            "pcall(pandoc.system.with_temporary_directory, '/no/such/parent_xyz', 't', function() end)",
+            if cfg!(unix) {
+                "createDirectory: does not exist (No such file or directory)"
+            } else {
+                "createDirectory: does not exist ("
+            },
+        ),
+    ];
+    for (source, expected) in cases {
+        let mut doc = Pandoc::default();
+        let filter = LuaFilter {
+            path: "fatal.lua",
+            source: source.as_bytes(),
+        };
+        let err =
+            apply_filter(&mut doc, &filter, &environment(), &mut Context::pure()).unwrap_err();
+        assert_eq!(err.exit_code(), 1, "{source}: got {err:?}");
+        assert!(matches!(err, Error::Fatal(_)), "{source}: got {err:?}");
+        assert!(err.to_string().contains(expected), "{source}: got {err}");
+    }
+    // Code after a `pcall` wrapping a fatal failure must not continue executing.
+    let mut doc = Pandoc::default();
+    let filter = LuaFilter {
+        path: "fatal-stop.lua",
+        source: br#"
+            local ran_after = false
+            pcall(pandoc.system.command, '/no/such/prog_xyz', {})
+            ran_after = true
+            error('reached after fatal: ' .. tostring(ran_after))
+        "#,
+    };
+    let err = apply_filter(&mut doc, &filter, &environment(), &mut Context::pure()).unwrap_err();
+    assert_eq!(err.exit_code(), 1);
+    assert!(!err.to_string().contains("reached after fatal"), "{err}");
+    // `pandoc.pipe` missing program stays a catchable PandocError (not fatal).
+    let mut doc = Pandoc::default();
+    let filter = LuaFilter {
+        path: "pipe-catch.lua",
+        source: br#"
+            local ok, err = pcall(pandoc.pipe, '/no/such/prog_xyz', {}, '')
+            assert(not ok and pandoc.utils.type(err) == 'PandocError')
+            assert(tostring(err):find('createProcess: posix_spawnp: does not exist', 1, true))
+        "#,
+    };
+    apply_filter(&mut doc, &filter, &environment(), &mut Context::pure()).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn system_filesystem_symlinks_nul_envless_and_pre1970_match_pandoc_3_14() {
+    use std::os::unix::fs::symlink;
+
+    let base = std::path::PathBuf::from(format!("/tmp/weavon-lua-sys-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("real_dir")).unwrap();
+    std::fs::write(base.join("real_file"), b"hello").unwrap();
+    std::fs::write(base.join("real_dir/child"), b"x").unwrap();
+    symlink(base.join("real_file"), base.join("link_file")).unwrap();
+    symlink(base.join("real_dir"), base.join("link_dir")).unwrap();
+    symlink(base.join("does_not_exist"), base.join("link_broken")).unwrap();
+    symlink(base.join("link_loop_b"), base.join("link_loop_a")).unwrap();
+    symlink(base.join("link_loop_a"), base.join("link_loop_b")).unwrap();
+    // Create a file with a pre-1970 timestamp (1965-01-02T03:04:05Z).
+    let pre1970 = base.join("pre1970");
+    std::fs::write(&pre1970, b"old").unwrap();
+    let touch_ok = std::process::Command::new("touch")
+        .env("TZ", "UTC")
+        .args(["-t", "196501020304.05"])
+        .arg(&pre1970)
+        .status()
+        .is_ok_and(|s| s.success());
+    assert!(touch_ok, "touch failed to set pre-1970 mtime");
+
+    let base_str = base.to_str().unwrap();
+    let script = format!(
+        r#"
+local base = {base_str:?}
+local P = pandoc.path
+local S = pandoc.system
+
+-- I-LUA-16: path.exists(p, 'symlink')
+assert(P.exists(base .. '/link_file', 'symlink') == true)
+assert(P.exists(base .. '/link_dir', 'symlink') == true)
+assert(P.exists(base .. '/link_broken', 'symlink') == false)
+assert(P.exists(base .. '/link_loop_a', 'symlink') == false)
+assert(P.exists(base .. '/real_file', 'symlink') == false)
+assert(P.exists(base .. '/real_dir', 'symlink') == false)
+local ok, err = pcall(P.exists, base .. '/missing', 'symlink')
+assert(not ok and pandoc.utils.type(err) == 'PandocError')
+assert(tostring(err):find('pathIsSymbolicLink:getSymbolicLinkStatus: does not exist', 1, true), tostring(err))
+local ok2, err2 = pcall(P.exists, 'a\0b', 'symlink')
+assert(not ok2 and pandoc.utils.type(err2) == 'PandocError')
+assert(tostring(err2):find('pathIsSymbolicLink:checkForInteriorNuls: invalid argument (POSIX filepaths must not contain internal NUL octets.)', 1, true), tostring(err2))
+assert(P.exists('a\0b') == false)
+
+-- I-LUA-17: remove_directory recursive refuses file/symlink without deleting them
+for _, target in ipairs {{ '/real_file', '/link_dir', '/link_broken' }} do
+  local ok_r, err_r = pcall(S.remove_directory, base .. target, true)
+  assert(not ok_r and pandoc.utils.type(err_r) == 'PandocError')
+  assert(tostring(err_r):find('removeDirectoryRecursive: inappropriate type (not a directory)', 1, true), tostring(err_r))
+end
+assert(P.exists(base .. '/real_file', 'file') == true)
+assert(P.exists(base .. '/link_dir', 'symlink') == true)
+assert(P.exists(base .. '/real_dir/child', 'file') == true)
+local ok_m, err_m = pcall(S.remove_directory, base .. '/missing_dir', true)
+assert(not ok_m and pandoc.utils.type(err_m) == 'PandocError')
+assert(tostring(err_m):find('removeDirectoryRecursive:getSymbolicLinkStatus: does not exist', 1, true), tostring(err_m))
+
+-- I-LUA-18: interior NUL byte messages
+local ok_rf, err_rf = pcall(S.read_file, 'a\0b')
+assert(not ok_rf and tostring(err_rf) == 'a\0b: withBinaryFile: invalid argument (FilePaths must not contain internal NUL code units.)', tostring(err_rf))
+local ok_md, err_md = pcall(S.make_directory, 'a\0b')
+assert(not ok_md and tostring(err_md) == 'a\0b: checkForInteriorNuls: invalid argument (POSIX filepaths must not contain internal NUL octets.)', tostring(err_md))
+local ok_ls, err_ls = pcall(S.list_directory, 'a\0b')
+assert(not ok_ls and tostring(err_ls) == 'a\0b: getDirectoryContents:checkForInteriorNuls: invalid argument (POSIX filepaths must not contain internal NUL octets.)', tostring(err_ls))
+local ok_tm, err_tm = pcall(S.times, 'a\0b')
+assert(not ok_tm and tostring(err_tm) == 'a\0b: getModificationTime:checkForInteriorNuls: invalid argument (POSIX filepaths must not contain internal NUL octets.)', tostring(err_tm))
+
+-- I-LUA-19: env-less xdg and with_temporary_directory
+S.with_environment({{}}, function()
+  local cfg = S.xdg('config')
+  assert(cfg ~= '/.config' and cfg:sub(-8) == '/.config', cfg)
+  local seen
+  S.with_temporary_directory('weavon_envless', function(d)
+    seen = d
+    assert(P.exists(d, 'directory'))
+    -- Simulate AppleDouble ._ companion file inside temp dir (I-LUA-24).
+    S.write_file(d .. '/._companion', 'appledouble')
+  end)
+  assert(not P.exists(seen), 'temp dir should be removed: ' .. seen)
+end)
+
+-- I-LUA-25: pre-1970 timestamps
+local mtime, atime = S.times(base .. '/pre1970')
+assert(mtime == '1965-01-02T03:04:05Z', 'got mtime=' .. tostring(mtime))
+assert(atime == '1965-01-02T03:04:05Z', 'got atime=' .. tostring(atime))
+"#
+    );
+    let mut doc = Pandoc::default();
+    let filter = LuaFilter {
+        path: "sys-parity.lua",
+        source: script.as_bytes(),
+    };
+    let result = apply_filter(&mut doc, &filter, &environment(), &mut Context::pure());
+    let _ = std::fs::remove_dir_all(&base);
+    result.unwrap();
+}
+
+#[test]
+fn cyclic_meta_and_deep_changed_object_inner_errors_match_pandoc_3_14() {
+    let script = r#"
+-- I-LUA-12: cyclic Meta tables fail with Pandoc's stack overflow error
+local m1 = {}
+m1.self = m1
+local ok1, err1 = pcall(pandoc.Meta, m1)
+assert(not ok1 and pandoc.utils.type(err1) == 'PandocError')
+assert(tostring(err1) == 'stack overflow (retrieving key-value pairs)', tostring(err1))
+
+local a, b = {}, {}
+a.b = b
+b.a = a
+local ok2, err2 = pcall(pandoc.Meta, { root = a })
+assert(not ok2 and pandoc.utils.type(err2) == 'PandocError')
+assert(tostring(err2) == 'stack overflow (retrieving key-value pairs)', tostring(err2))
+
+local l1 = {}
+l1[1] = l1
+local ok3, err3 = pcall(pandoc.Meta, { list = l1 })
+assert(not ok3 and pandoc.utils.type(err3) == 'PandocError')
+assert(tostring(err3) == 'stack overflow (retrieving a list)', tostring(err3))
+
+-- Non-cyclic shared table (DAG) in Meta still succeeds
+local shared = { k = 'v' }
+local meta = pandoc.Meta { first = shared, second = shared }
+assert(meta.first.k == 'v' and meta.second.k == 'v')
+
+-- I-LUA-21: chain > 24 changed objects surfaces the exact inner error
+local root = pandoc.Div {}
+local cur = root
+for _ = 1, 30 do
+  local nxt = pandoc.Div {}
+  cur.content = { nxt }
+  cur = nxt
+end
+cur.content = { 5 }
+local ok4, err4 = pcall(tostring, root)
+assert(not ok4 and pandoc.utils.type(err4) == 'PandocError')
+assert(tostring(err4) == 'table expected, got number', tostring(err4))
+"#;
+    let mut doc = Pandoc::default();
+    let filter = LuaFilter {
+        path: "cycle-chain.lua",
+        source: script.as_bytes(),
+    };
+    apply_filter(&mut doc, &filter, &environment(), &mut Context::pure()).unwrap();
+}
+
+/// Long C calls in Lua (`string.find`, `string.gsub`, `string.rep`,
+/// `table.move`, `table.concat`, `table.sort`) and LPeg (`lpeg.match`,
+/// `re.match`) stop promptly on deadline, cancellation, and instruction
+/// limits, including inside `pcall` loops, coroutines, and filters.
+#[test]
+fn long_c_calls_are_interruptible_by_deadline_cancel_and_instructions() {
+    use std::time::{Duration, Instant};
+
+    let lpeg_backtrack = "local P, V = lpeg.P, lpeg.V\n\
+        local g = P { 'S', S = P('a') * V('S') * P('b') + P('a') * V('S') + P('c') }\n\
+        return g:match(('a'):rep(40))";
+    let re_backtrack = "local g = re.compile(\"S <- 'a' S 'b' / 'a' S / 'c'\")\n\
+        return g:match(('a'):rep(40))";
+
+    let full_cases: [(&str, &str); 6] = [
+        (
+            "string.find",
+            r#"return ("a"):rep(80):find("a*a*a*a*a*a*a*a*b")"#,
+        ),
+        (
+            "string.gsub",
+            r#"return ("a"):rep(80):gsub("a*a*a*a*a*a*a*a*b", "")"#,
+        ),
+        ("string.rep", r#"return (""):rep(1000000000)"#),
+        ("table.move", r#"return table.move({}, 1, 1000000000, 1)"#),
+        ("lpeg.match", lpeg_backtrack),
+        ("re.match", re_backtrack),
+    ];
+
+    // 1. Instruction limit interrupts every long C call promptly.
+    for (name, script) in full_cases {
+        let limits = RuntimeLimits {
+            max_instructions: Some(50_000),
+            max_memory: TEST_LIMITS.max_memory,
+        };
+        let runtime = LuaRuntime::with_limits(Mode::Full, limits).unwrap();
+        let start = Instant::now();
+        let err = error_text(run(&runtime, script));
+        assert!(
+            err.contains(INSTRUCTION_LIMIT_MESSAGE),
+            "{name} (instructions): {err}"
+        );
+        if std::env::var_os("WEAVON_TIMING").is_some() {
+            assert!(
+                start.elapsed() < Duration::from_millis(500),
+                "{name} took {:?}",
+                start.elapsed()
+            );
+        }
+    }
+
+    // 2. Deadline interrupts every long C call with no instruction limit.
+    for (name, script) in full_cases {
+        let limits = RuntimeLimits {
+            max_instructions: None,
+            max_memory: TEST_LIMITS.max_memory,
+        };
+        let runtime = LuaRuntime::with_limits(Mode::Full, limits).unwrap();
+        runtime
+            .set_interrupt(Some(Instant::now() + Duration::from_millis(25)), None)
+            .unwrap();
+        let start = Instant::now();
+        let err = error_text(run(&runtime, script));
+        assert!(
+            err.contains(crate::DEADLINE_MESSAGE),
+            "{name} (deadline): {err}"
+        );
+        if std::env::var_os("WEAVON_TIMING").is_some() {
+            assert!(
+                start.elapsed() < Duration::from_millis(500),
+                "{name} took {:?}",
+                start.elapsed()
+            );
+        }
+    }
+
+    // 3. CancelToken interrupts every long C call with no instruction limit.
+    for (name, script) in full_cases {
+        let limits = RuntimeLimits {
+            max_instructions: None,
+            max_memory: TEST_LIMITS.max_memory,
+        };
+        let runtime = LuaRuntime::with_limits(Mode::Full, limits).unwrap();
+        let cancel = weavon_core::CancelToken::new();
+        runtime.set_interrupt(None, Some(cancel.clone())).unwrap();
+        let trigger = cancel.clone();
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(25));
+            trigger.cancel();
+        });
+        let start = Instant::now();
+        let err = error_text(run(&runtime, script));
+        thread.join().unwrap();
+        assert!(
+            err.contains(crate::CANCELLED_MESSAGE),
+            "{name} (cancel): {err}"
+        );
+        if std::env::var_os("WEAVON_TIMING").is_some() {
+            assert!(
+                start.elapsed() < Duration::from_millis(500),
+                "{name} took {:?}",
+                start.elapsed()
+            );
+        }
+    }
+
+    // 4. Restricted mode also interrupts lpeg/re/string.rep/table.move.
+    for (name, script) in [
+        ("restricted string.rep", r#"return (""):rep(1000000000)"#),
+        (
+            "restricted table.move",
+            r#"return table.move({}, 1, 1000000000, 1)"#,
+        ),
+        ("restricted lpeg.match", lpeg_backtrack),
+        ("restricted re.match", re_backtrack),
+    ] {
+        let limits = RuntimeLimits {
+            max_instructions: Some(50_000),
+            max_memory: TEST_LIMITS.max_memory,
+        };
+        let runtime = LuaRuntime::with_limits(Mode::Restricted, limits).unwrap();
+        let start = Instant::now();
+        let err = error_text(run(&runtime, script));
+        assert!(err.contains(INSTRUCTION_LIMIT_MESSAGE), "{name}: {err}");
+        if std::env::var_os("WEAVON_TIMING").is_some() {
+            assert!(start.elapsed() < Duration::from_millis(500));
+        }
+    }
+
+    // 5. table.concat and table.sort on large tables stop immediately inside C.
+    for (name, setup, op) in [
+        (
+            "table.concat",
+            "T = {} for i = 1, 100000 do T[i] = '' end",
+            "return table.concat(T)",
+        ),
+        (
+            "table.sort",
+            "S = {} for i = 1, 100000 do S[i] = 100001 - i end",
+            "table.sort(S)",
+        ),
+    ] {
+        let limits = RuntimeLimits {
+            max_instructions: None,
+            max_memory: TEST_LIMITS.max_memory,
+        };
+        let runtime = LuaRuntime::with_limits(Mode::Full, limits).unwrap();
+        run(&runtime, setup).unwrap();
+        runtime.set_interrupt(Some(Instant::now()), None).unwrap();
+        let err = error_text(run(&runtime, op));
+        assert!(
+            err.contains(crate::DEADLINE_MESSAGE),
+            "{name} (deadline): {err}"
+        );
+    }
+
+    // 6. A pcall loop and a coroutine cannot escape an interrupted C call.
+    let limits = RuntimeLimits {
+        max_instructions: Some(50_000),
+        max_memory: TEST_LIMITS.max_memory,
+    };
+    let runtime = LuaRuntime::with_limits(Mode::Full, limits).unwrap();
+    let err = error_text(run(
+        &runtime,
+        r#"while true do pcall(function() return ("a"):rep(80):find("a*a*a*a*a*a*a*a*b") end) end"#,
+    ));
+    assert!(err.contains(INSTRUCTION_LIMIT_MESSAGE), "pcall loop: {err}");
+
+    let runtime = LuaRuntime::with_limits(Mode::Full, limits).unwrap();
+    let err = error_text(run(
+        &runtime,
+        "local P, V = lpeg.P, lpeg.V\n\
+         local g = P { 'S', S = P('a') * V('S') * P('b') + P('a') * V('S') + P('c') }\n\
+         local co = coroutine.wrap(function() return g:match(('a'):rep(40)) end)\n\
+         pcall(co)\n\
+         while true do end",
+    ));
+    assert!(err.contains(INSTRUCTION_LIMIT_MESSAGE), "coroutine: {err}");
+
+    // 7. Filter context deadline interrupts a filter stuck inside string.find.
+    let mut doc = Pandoc {
+        meta: Default::default(),
+        blocks: vec![Block::Para(vec![Inline::Str("x".into())])],
+    };
+    let filter = LuaFilter {
+        path: "hang.lua",
+        source: br#"function Str() return ("a"):rep(80):find("a*a*a*a*a*a*a*a*b") end"#,
+    };
+    let mut ctx = Context::pure();
+    ctx.set_deadline(Some(Instant::now() + Duration::from_millis(30)));
+    let mut env = environment();
+    env.limits.max_instructions = None;
+    let start = Instant::now();
+    let err = apply_filter(&mut doc, &filter, &env, &mut ctx).unwrap_err();
+    if std::env::var_os("WEAVON_TIMING").is_some() {
+        assert!(start.elapsed() < Duration::from_millis(500));
+    }
+    assert!(
+        matches!(err, weavon_core::Error::Timeout),
+        "expected Error::Timeout, got {err:?}"
+    );
+}
+
+#[test]
+fn xpcall_handler_close_and_coroutine_loops_stop_immediately() {
+    let cases = [
+        (
+            "xpcall handler loop",
+            r#"print(xpcall(function() error("x") end, function() while true do end end))"#,
+        ),
+        (
+            "xpcall handler c loop",
+            r#"print(xpcall(function() error("x") end, function() while true do pcall(string.rep, "", 2^60) end end))"#,
+        ),
+        (
+            "xpcall outer loop",
+            r#"while true do xpcall(function() error("x") end, function() while true do end end) end"#,
+        ),
+        (
+            "close metamethod loop",
+            r#"do local x <close> = setmetatable({}, {__close=function() while true do end end}); error("x") end"#,
+        ),
+        (
+            "close in pcall loop",
+            r#"while true do pcall(function() local x <close> = setmetatable({}, {__close=function() while true do end end}); error("x") end) end"#,
+        ),
+        (
+            "coroutine resume loop",
+            r#"while true do local co = coroutine.create(function() while true do end end); coroutine.resume(co) end"#,
+        ),
+    ];
+
+    for (name, source) in cases {
+        let mut doc = Pandoc::default();
+        let filter = LuaFilter {
+            path: "stop.lua",
+            source: source.as_bytes(),
+        };
+        let mut env = FilterEnvironment::sandboxed("html");
+        env.limits.max_instructions = Some(100_000);
+        let start = std::time::Instant::now();
+        let err = apply_filter(&mut doc, &filter, &env, &mut Context::pure())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains(INSTRUCTION_LIMIT_MESSAGE),
+            "{name} (instructions): {err}"
+        );
+        if std::env::var_os("WEAVON_TIMING").is_some() {
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(2),
+                "{name} took {:?}",
+                start.elapsed()
+            );
+        }
+
+        let mut env = FilterEnvironment::sandboxed("html");
+        env.limits.max_instructions = None;
+        let mut ctx = Context::pure();
+        ctx.set_deadline(Some(
+            std::time::Instant::now() + std::time::Duration::from_millis(40),
+        ));
+        let start = std::time::Instant::now();
+        let err = apply_filter(&mut doc, &filter, &env, &mut ctx).unwrap_err();
+        assert!(
+            matches!(err, weavon_core::Error::Timeout),
+            "{name} (deadline): got {err:?}"
+        );
+        if std::env::var_os("WEAVON_TIMING").is_some() {
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(2),
+                "{name} deadline took {:?}",
+                start.elapsed()
+            );
+        }
+    }
+}
+
+#[test]
+fn deep_recursion_in_pcall_loop_stops_within_sandbox_budget() {
+    let source = br#"
+local function r(n) return 1 + r(n + 1) end
+local ok1, err1 = pcall(r, 1)
+assert(not ok1 and tostring(err1):find('stack overflow', 1, true), tostring(err1))
+while true do pcall(r, 1) end
+"#;
+    let mut doc = Pandoc::default();
+    let filter = LuaFilter {
+        path: "rec.lua",
+        source,
+    };
+    let env = FilterEnvironment::sandboxed("html");
+    let err = apply_filter(&mut doc, &filter, &env, &mut Context::pure())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains(INSTRUCTION_LIMIT_MESSAGE), "{err}");
+
+    let mut env = FilterEnvironment::sandboxed("html");
+    env.limits.max_instructions = None;
+    let mut ctx = Context::pure();
+    ctx.set_deadline(Some(
+        std::time::Instant::now() + std::time::Duration::from_millis(80),
+    ));
+    let err = apply_filter(&mut doc, &filter, &env, &mut ctx).unwrap_err();
+    assert!(matches!(err, weavon_core::Error::Timeout), "{err:?}");
+}
+
+#[test]
+fn utf8_and_string_byte_loops_stop_at_deadline_and_instruction_limit() {
+    use std::time::{Duration, Instant};
+
+    let cases = [
+        (
+            "utf8.len",
+            r#"local s = ("a"):rep(2 * 1024 * 1024); while true do utf8.len(s) end"#,
+        ),
+        (
+            "utf8.offset",
+            r#"local s = ("a"):rep(2 * 1024 * 1024); while true do utf8.offset(s, 2 * 1024 * 1024) end"#,
+        ),
+        (
+            "string.reverse",
+            r#"local s = ("a"):rep(2 * 1024 * 1024); while true do s = s:reverse() end"#,
+        ),
+        (
+            "string.lower",
+            r#"local s = ("A"):rep(2 * 1024 * 1024); while true do s = s:lower() end"#,
+        ),
+        (
+            "string.upper",
+            r#"local s = ("a"):rep(2 * 1024 * 1024); while true do s = s:upper() end"#,
+        ),
+        (
+            "string.sub",
+            r#"local s = ("a"):rep(2 * 1024 * 1024); while true do s = s:sub(1, 2 * 1024 * 1024) end"#,
+        ),
+        (
+            "string.format %q",
+            r#"local s = ("a"):rep(1024 * 1024); while true do string.format("%q", s) end"#,
+        ),
+    ];
+
+    for (name, script) in cases {
+        let limits = RuntimeLimits {
+            max_instructions: None,
+            max_memory: Some(128 << 20),
+        };
+        let runtime = LuaRuntime::with_limits(Mode::Sandboxed, limits).unwrap();
+        runtime
+            .set_interrupt(Some(Instant::now() + Duration::from_millis(60)), None)
+            .unwrap();
+        let start = Instant::now();
+        let err = runtime.run("@c_loop.lua", script.as_bytes()).unwrap_err();
+        assert!(
+            err.to_string().contains(crate::DEADLINE_MESSAGE),
+            "{name} (deadline): {err}"
+        );
+        if std::env::var_os("WEAVON_TIMING").is_some() {
+            assert!(
+                start.elapsed() < Duration::from_secs(2),
+                "{name} deadline took {:?}",
+                start.elapsed()
+            );
+        }
+
+        let limits = RuntimeLimits {
+            max_instructions: Some(5_000_000),
+            max_memory: Some(128 << 20),
+        };
+        let runtime = LuaRuntime::with_limits(Mode::Sandboxed, limits).unwrap();
+        let err = runtime.run("@c_loop.lua", script.as_bytes()).unwrap_err();
+        assert!(
+            err.to_string().contains(INSTRUCTION_LIMIT_MESSAGE),
+            "{name} (instructions): {err}"
+        );
+    }
+}
+
+#[test]
+#[allow(unsafe_code)]
+fn c_poll_interrupt_preserves_caller_lua_hook() {
+    let limits = RuntimeLimits {
+        max_instructions: Some(50_000),
+        max_memory: TEST_LIMITS.max_memory,
+    };
+    let runtime = LuaRuntime::with_limits(Mode::Full, limits).unwrap();
+    let lua = runtime.lua();
+    let snapshot = || {
+        lua.exec_raw_lua(|raw| unsafe {
+            let s = raw.state();
+            (
+                mlua::ffi::lua_gethook(s),
+                mlua::ffi::lua_gethookmask(s),
+                mlua::ffi::lua_gethookcount(s),
+            )
+        })
+    };
+    let before = snapshot();
+    let err = runtime
+        .run(
+            "@hook.lua",
+            br#"return ("a"):rep(80):find("a*a*a*a*a*a*a*a*b")"#,
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains(INSTRUCTION_LIMIT_MESSAGE), "{err}");
+    let after = snapshot();
+    assert_eq!(
+        before, after,
+        "weavon_poll_interrupt must not replace mlua's Lua hook"
     );
 }

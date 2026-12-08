@@ -969,6 +969,16 @@ class MockedCommandPlantedFaultTests(GateTestCase):
         self.assertIn("check failed", reason)
         self.assertEqual(calls[0][:3], ["rustup", "toolchain", "install"])
 
+    @planted_fault("musl-binary")
+    def test_planted_fault_musl_build_failure_and_missing_tools(self) -> None:
+        check = gate.CHECKS_BY_NAME["musl-binary"]
+        with mock.patch.object(shutil, "which", return_value=None):
+            self.assertIn("musl-gcc", self.assertSkips(check.run(gate.GateContext(profile="musl"))))
+        with mock.patch.object(shutil, "which", return_value="/usr/bin/tool"), \
+                mock.patch.object(gate, "run_cmd", return_value=(101, "")):
+            reason = self.assertFails(check.run(gate.GateContext(profile="musl")))
+        self.assertIn("x86_64-unknown-linux-musl", reason)
+
     @planted_fault("binary-size")
     def test_planted_fault_binary_over_the_ledger_fails(self) -> None:
         with tempfile.TemporaryDirectory(prefix="weavon-size-gate-") as tmp:

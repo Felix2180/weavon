@@ -41,6 +41,7 @@ pub(crate) fn call(
     match name {
         "read_file" => {
             let file = path(0, "filepath")?;
+            check_nul_binary_file(&file)?;
             let bytes = host
                 .read_file(&file)
                 .map_err(|e| ghc_error(Some(&file), "withBinaryFile", &e, true))?;
@@ -49,6 +50,7 @@ pub(crate) fn call(
         "write_file" => {
             let file = path(0, "filepath")?;
             let contents = call.required(1, "contents", |v| bytes(cx, v))?;
+            check_nul_binary_file(&file)?;
             host.write_file(&file, &contents)
                 .map_err(|e| ghc_error(Some(&file), "withBinaryFile", &e, false))?;
             Ok(Vec::new())
@@ -56,6 +58,7 @@ pub(crate) fn call(
         "list_directory" => {
             let directory = call.optional(0, "directory", |v| cx.text(v))?;
             let directory = directory.unwrap_or_else(|| weavon_core::shared::text_from("."));
+            check_nul_posix(&directory, Some("getDirectoryContents"))?;
             let names = host.list_directory(&directory).map_err(|e| {
                 ghc_error(
                     Some(&directory),
@@ -72,12 +75,14 @@ pub(crate) fn call(
         }
         "make_directory" => {
             let directory = path(0, "dirname")?;
+            check_nul_posix(&directory, None)?;
             host.create_directory(&directory, truthy(1))
                 .map_err(|e| ghc_error(Some(&directory), "createDirectory", &e, false))?;
             Ok(Vec::new())
         }
         "remove" => {
             let file = path(0, "filename")?;
+            check_nul_posix(&file, None)?;
             host.remove_file(&file)
                 .map_err(|e| ghc_error(Some(&file), "removeLink", &e, false))?;
             Ok(Vec::new())
@@ -85,19 +90,36 @@ pub(crate) fn call(
         "remove_directory" => {
             let directory = path(0, "dirname")?;
             let recursive = truthy(1);
-            host.remove_directory(&directory, recursive).map_err(|e| {
-                let operation = if recursive {
-                    "removeDirectoryRecursive"
-                } else {
-                    "removeDirectory"
-                };
-                ghc_error(Some(&directory), operation, &e, false)
-            })?;
+            if recursive {
+                check_nul_posix(&directory, Some("removeDirectoryRecursive"))?;
+                let meta = std::fs::symlink_metadata(directory.as_str()).map_err(|e| {
+                    ghc_error(
+                        Some(&directory),
+                        "removeDirectoryRecursive:getSymbolicLinkStatus",
+                        &e,
+                        false,
+                    )
+                })?;
+                if !meta.file_type().is_dir() {
+                    return Err(PeekError::throw(format!(
+                        "{directory}: removeDirectoryRecursive: inappropriate type (not a directory)"
+                    )));
+                }
+                remove_dir_tree(std::path::Path::new(directory.as_str())).map_err(|e| {
+                    ghc_error(Some(&directory), "removeDirectoryRecursive", &e, false)
+                })?;
+            } else {
+                check_nul_posix(&directory, None)?;
+                host.remove_directory(&directory, false)
+                    .map_err(|e| ghc_error(Some(&directory), "removeDirectory", &e, false))?;
+            }
             Ok(Vec::new())
         }
         "rename" => {
             let old = path(0, "old")?;
             let new = path(1, "new")?;
+            check_nul_posix(&old, Some("renameFile:renamePath"))?;
+            check_nul_posix(&new, Some("renameFile:renamePath"))?;
             // GHC names the operation by the kind of the source.
             let directory = host.path_kind(&old, false).ok() == Some(PathKind::Directory);
             if cfg!(windows)
@@ -151,6 +173,14 @@ pub(crate) fn call(
         "copy" => {
             let source = path(0, "source")?;
             let target = path(1, "target")?;
+            check_nul_posix(
+                &source,
+                Some("copyFile:atomicCopyFileContents:withReplacementFile:copyFileToHandle"),
+            )?;
+            check_nul_posix(
+                &target,
+                Some("copyFile:atomicCopyFileContents:withReplacementFile:renameFile:renamePath"),
+            )?;
             os::copy_file(&source, &target).map_err(|failure| {
                 ghc_error(
                     failure.path.as_deref(),
@@ -163,6 +193,7 @@ pub(crate) fn call(
         }
         "times" => {
             let file = path(0, "filepath")?;
+            check_nul_posix(&file, Some("getModificationTime"))?;
             let times = host.path_times(&file).map_err(|e| {
                 ghc_error(Some(&file), "getModificationTime:getFileStatus", &e, false)
             })?;
@@ -179,6 +210,7 @@ pub(crate) fn call(
         }
         "set_working_directory" => {
             let directory = path(0, "directory")?;
+            check_nul_posix(&directory, None)?;
             host.set_working_directory(&directory)
                 .map_err(|e| ghc_error(Some(&directory), "changeWorkingDirectory", &e, false))?;
             Ok(Vec::new())
@@ -225,6 +257,7 @@ pub(crate) fn call(
         "with_working_directory" => {
             let directory = path(0, "directory")?;
             callback(&call, 1)?;
+            check_nul_posix(&directory, None)?;
             let old = host
                 .working_directory()
                 .map_err(|e| ghc_error(None, "getCurrentDirectory", &e, false))?;
@@ -244,7 +277,7 @@ pub(crate) fn call(
         }
         "with_temporary_directory" => {
             // Without a third argument the parent is the temporary
-            // directory of the system.
+            // directory of the system, canonicalized as in GHC.
             let (parent, template, function) = if arguments.len() < 3 {
                 (None, path(0, "templ")?, 1)
             } else {
@@ -252,29 +285,47 @@ pub(crate) fn call(
             };
             callback(&call, function)?;
             let parent = parent.unwrap_or_else(|| {
-                let dir = os
+                let raw = os
                     .variable_text("TMPDIR")
                     .or_else(|| os.variable_text("TEMP"))
                     .or_else(|| os.variable_text("TMP"))
-                    .filter(|d| !d.is_empty())
-                    .unwrap_or_else(|| {
-                        std::env::temp_dir()
-                            .to_str()
-                            .filter(|d| !d.is_empty())
-                            .unwrap_or("/tmp")
-                            .to_owned()
-                    });
-                weavon_core::shared::text_owned(dir)
+                    .filter(|dir| !dir.is_empty())
+                    .unwrap_or_else(default_temp_dir);
+                let canonical = std::fs::canonicalize(&raw)
+                    .ok()
+                    .and_then(|path| path.to_str().map(str::to_owned))
+                    .unwrap_or(raw);
+                weavon_core::shared::text_owned(canonical)
             });
+            if parent.contains('\0') || template.contains('\0') {
+                let candidate = format!(
+                    "{}/{}-0000000000000000",
+                    parent.trim_end_matches('/'),
+                    template
+                );
+                let message = format!(
+                    "{candidate}: createDirectory: invalid argument (POSIX filepaths must not contain internal NUL octets.)"
+                );
+                return Err(crate::runtime::trigger_fatal(lua, message));
+            }
             let directory = host
                 .create_temporary_directory(&parent, &template)
-                .map_err(|e| ghc_error(Some(&parent), "createTempDirectory", &e, false))?;
+                .map_err(|e| {
+                    let candidate = format!(
+                        "{}/{}-{:016x}",
+                        parent.trim_end_matches('/'),
+                        template,
+                        u64::from(std::process::id())
+                    );
+                    let message = ghc_error(Some(&candidate), "createDirectory", &e, false).text();
+                    crate::runtime::trigger_fatal(lua, message)
+                })?;
             text(&directory)
         }
         "remove_tree" => {
             // Pandoc ignores an error of the removal of a temporary directory.
             let directory = path(0, "directory")?;
-            let _ = host.remove_directory(&directory, true);
+            let _ = remove_dir_tree(std::path::Path::new(directory.as_str()));
             Ok(Vec::new())
         }
         "exists" => {
@@ -286,7 +337,18 @@ pub(crate) fn call(
                 None => found(true) != PathKind::Missing,
                 Some("directory") => found(true) == PathKind::Directory,
                 Some("file") => found(true) == PathKind::File,
-                Some("symlink") => found(false) == PathKind::SymbolicLink,
+                Some("symlink") => {
+                    check_nul_posix(&file, Some("pathIsSymbolicLink"))?;
+                    let meta = std::fs::symlink_metadata(file.as_str()).map_err(|e| {
+                        ghc_error(
+                            Some(&file),
+                            "pathIsSymbolicLink:getSymbolicLinkStatus",
+                            &e,
+                            false,
+                        )
+                    })?;
+                    meta.file_type().is_symlink() && std::fs::metadata(file.as_str()).is_ok()
+                }
                 Some(other) => {
                     return Err(PeekError::throw(format!(
                         "Unsupported filesystem object type: {}",
@@ -322,12 +384,17 @@ pub(crate) fn call(
             let output = os
                 .run_process(&program, &arguments, &input, &options, errors)
                 .map_err(|e| {
-                    ghc_error(
+                    let err = ghc_error(
                         Some(&program),
                         &format!("{}: posix_spawnp", operation),
                         &e,
                         false,
-                    )
+                    );
+                    if name == "command" {
+                        crate::runtime::trigger_fatal(lua, err.text())
+                    } else {
+                        err
+                    }
                 })?;
             let code = if output.exit_code == 0 {
                 Value::Boolean(false)
@@ -550,7 +617,11 @@ fn xdg(cx: &Cx, os: &Os, call: &Call) -> Peek<Vec<Value>> {
         }
     })?;
     let file = call.optional(1, "filepath", |v| cx.text(v))?;
-    let home = os.variable_text("HOME").unwrap_or_default();
+    let home = os
+        .variable_text("HOME")
+        .filter(|dir| !dir.is_empty())
+        .or_else(crate::bridge::user_home_dir)
+        .unwrap_or_default();
     let mut variable = |name: &str| os.variable_text(name);
     let single = |name: &str, default: &str, variable: &mut dyn FnMut(&str) -> Option<String>| {
         let base = match variable(name) {
@@ -599,4 +670,89 @@ fn xdg(cx: &Cx, os: &Os, call: &Call) -> Peek<Vec<Value>> {
         _ => single("XDG_STATE_HOME", ".local/state", &mut variable),
     };
     Ok(vec![push::text(lua, &result)?])
+}
+
+/// Checks for interior NUL bytes on POSIX-style path operations (I-LUA-18).
+fn check_nul_posix(path: &str, op: Option<&str>) -> Peek<()> {
+    if path.contains('\0') {
+        let mid = match op {
+            Some(op) => format!("{op}:checkForInteriorNuls"),
+            None => "checkForInteriorNuls".to_string(),
+        };
+        return Err(PeekError::throw(format!(
+            "{path}: {mid}: invalid argument (POSIX filepaths must not contain internal NUL octets.)"
+        )));
+    }
+    Ok(())
+}
+
+/// Checks for interior NUL bytes on binary-file operations (`read_file`/`write_file`, I-LUA-18).
+fn check_nul_binary_file(path: &str) -> Peek<()> {
+    if path.contains('\0') {
+        return Err(PeekError::throw(format!(
+            "{path}: withBinaryFile: invalid argument (FilePaths must not contain internal NUL code units.)"
+        )));
+    }
+    Ok(())
+}
+
+/// Default system temporary directory when `TMPDIR` is unset (I-LUA-19).
+fn default_temp_dir() -> String {
+    #[cfg(unix)]
+    {
+        "/tmp".to_string()
+    }
+    #[cfg(not(unix))]
+    {
+        std::env::temp_dir().to_string_lossy().into_owned()
+    }
+}
+
+/// Removes a directory tree iteratively without following symlinks, retrying
+/// when macOS exFAT AppleDouble `._*` companion files appear during cleanup
+/// (I-LUA-24).
+fn remove_dir_tree(root: &std::path::Path) -> io::Result<()> {
+    let mut last_error = None;
+    for attempt in 0..4 {
+        match std::fs::remove_dir_all(root) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => {
+                sweep_directory_entries(root);
+                last_error = Some(error);
+                if attempt < 3 {
+                    std::thread::yield_now();
+                }
+            }
+        }
+    }
+    if std::fs::symlink_metadata(root).is_err() {
+        return Ok(());
+    }
+    Err(last_error.unwrap_or_else(|| io::Error::other("could not remove directory")))
+}
+
+fn sweep_directory_entries(root: &std::path::Path) {
+    let mut dirs = vec![root.to_path_buf()];
+    let mut to_remove = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_dir() {
+                dirs.push(path);
+            } else {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+        to_remove.push(dir);
+    }
+    for dir in to_remove.into_iter().rev() {
+        let _ = std::fs::remove_dir(&dir);
+    }
 }

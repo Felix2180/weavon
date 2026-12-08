@@ -469,7 +469,9 @@ fn property(call: &Call) -> Peek<Vec<Value>> {
             ensure_cache(call.cx.lua, data)?.raw_set(key, call.argument(2))?;
             Ok(vec![])
         }
-        "set" => Err(thrown("Cannot set unknown property.")),
+        "set" => Err(PeekError::string_error(
+            "Cannot set unknown property.".into(),
+        )),
         _ => {
             let name = if archive { ARCHIVE } else { ENTRY };
             Ok(vec![push::text(

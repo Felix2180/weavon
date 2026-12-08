@@ -261,7 +261,11 @@ fn property(call: &Call) -> Peek<Value> {
     if let Value::String(name) = &key {
         match (&*name.as_bytes(), call.name) {
             (b"t", "get") => return Ok(push::text(call.cx.lua, "SimpleTable")?),
-            (b"t", _) => return Err(PeekError::throw("'t' is a read-only property.".into())),
+            (b"t", _) => {
+                return Err(PeekError::string_error(
+                    "'t' is a read-only property.".into(),
+                ));
+            }
             (b"caption" | b"aligns" | b"widths" | b"headers" | b"rows", "set") => {
                 crate::push::raw_set_value_key(
                     &ensure_cache(call.cx.lua, data)?,
@@ -276,7 +280,9 @@ fn property(call: &Call) -> Peek<Value> {
     if call.name == "get" {
         get_field(call.cx.lua, data, &key)
     } else {
-        Err(PeekError::throw("Cannot set unknown property.".into()))
+        Err(PeekError::string_error(
+            "Cannot set unknown property.".into(),
+        ))
     }
 }
 

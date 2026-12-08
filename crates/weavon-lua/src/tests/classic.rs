@@ -394,10 +394,14 @@ fn repl_recovers_from_syntax_and_runtime_errors() {
         ]
     );
     assert!(lines.iter().any(|line| {
-        line.strip_prefix("table: ").is_some_and(|addr| {
-            addr.starts_with("0x")
-                || (addr.len() >= 8 && addr.bytes().all(|b| b.is_ascii_hexdigit()))
-        })
+        if let Some(rest) = line.strip_prefix("table: ") {
+            let hex = rest.strip_prefix("0x").unwrap_or(rest);
+            !hex.is_empty()
+                && hex.chars().all(|c| c.is_ascii_hexdigit())
+                && (cfg!(windows) || rest.starts_with("0x"))
+        } else {
+            false
+        }
     }));
     assert!(lines.contains(&"nil"));
     let arithmetic = lines

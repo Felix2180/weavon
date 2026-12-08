@@ -503,7 +503,10 @@ fn eval_or_error(runtime: &LuaRuntime, code: &str) -> String {
 #[test]
 fn make_sections_of_flat_headings_stops_at_the_depth_limit() {
     on_small_stack(|| {
-        let runtime = module_state(TEST_LIMITS);
+        let runtime = module_state(RuntimeLimits {
+            max_memory: Some(128 << 20),
+            ..TEST_LIMITS
+        });
         for count in [10_000, 100_000] {
             let code = format!(
                 "local b = {{}} for i = 1, {count} do b[i] = pandoc.Header(i, 'x') end \
@@ -790,4 +793,418 @@ fn template_variables_at_the_depth_limit_pass() {
             assert!(filter_with_deep_variable(128, map).is_err(), "{map}");
         }
     });
+}
+
+fn nested_inlines_doc(chains: usize, depth: usize) -> Pandoc {
+    let mut blocks = Vec::with_capacity(chains);
+    for _ in 0..chains {
+        let mut node = Inline::Str("leaf".into());
+        for _ in 0..depth {
+            node = Inline::Emph(vec![node]);
+        }
+        blocks.push(Block::Para(vec![node]));
+    }
+    Pandoc {
+        meta: Default::default(),
+        blocks,
+    }
+}
+
+fn nested_blocks_doc(chains: usize, depth: usize) -> Pandoc {
+    let mut blocks = Vec::with_capacity(chains);
+    for _ in 0..chains {
+        let mut node = Block::Para(vec![Inline::Str("leaf".into())]);
+        for _ in 0..depth {
+            node = Block::div(Attr::default(), vec![node]);
+        }
+        blocks.push(node);
+    }
+    Pandoc {
+        meta: Default::default(),
+        blocks,
+    }
+}
+
+/// Verifies I-LUA-11: an unchanged deep walk shares copy-on-write
+/// subtrees with zero extra Rust AST allocations, mutating one leaf rebuilds
+/// only the modified path, and runtime stays linear in node count across
+/// a 10x depth increase.
+#[test]
+fn deep_tree_walk_shares_subtrees_and_stays_linear() {
+    // 1. Deterministic proof: walking a 100-deep tree with `return e` allocates
+    //    zero new Rust AST nodes during the walk itself.
+    let runtime = module_state(TEST_LIMITS);
+    let lua = runtime.lua();
+    let cx = crate::peek::Cx {
+        lua,
+        max_depth: 128,
+    };
+    let doc = nested_inlines_doc(40, 100);
+    let mut sdoc = crate::tree::SPandoc::from_ast(lua, &doc).unwrap();
+    let before_walk = lua
+        .app_data_ref::<crate::tree::AstMemory>()
+        .unwrap()
+        .total_allocated_bytes();
+    let filter_val: Value = lua
+        .load("return { Inline = function(e) return e end, Inlines = function(l) return l end, Block = function(b) return b end, Blocks = function(l) return l end }")
+        .eval()
+        .unwrap();
+    let filter = crate::walk::Filter::peek(&filter_val).unwrap();
+    crate::walk::apply_fully(&cx, &filter, &mut sdoc).unwrap();
+    let after_unchanged_walk = lua
+        .app_data_ref::<crate::tree::AstMemory>()
+        .unwrap()
+        .total_allocated_bytes();
+    assert_eq!(
+        after_unchanged_walk, before_walk,
+        "unchanged CoW walk must not allocate new Rust AST nodes"
+    );
+    assert_eq!(sdoc.to_ast(), doc);
+
+    // Mutating 1 leaf in 1 of the 40 deep chains only allocates the 1 modified path,
+    // not the other 39 chains.
+    let mutate_val: Value = lua
+        .load("local done = false; return { Str = function(s) if not done then done = true; s.text = 'changed'; return s end end }")
+        .eval()
+        .unwrap();
+    let mutate = crate::walk::Filter::peek(&mutate_val).unwrap();
+    crate::walk::apply_fully(&cx, &mutate, &mut sdoc).unwrap();
+    let after_one_mutation = lua
+        .app_data_ref::<crate::tree::AstMemory>()
+        .unwrap()
+        .total_allocated_bytes();
+    let path_delta = after_one_mutation - after_unchanged_walk;
+    assert!(
+        path_delta < before_walk / 5,
+        "mutating 1 of 40 chains allocated {path_delta} bytes vs {before_walk} total tree bytes"
+    );
+
+    // 2. Deterministic work-count and allocation linearity across 10x depth
+    //    (same 10,000 nested elements: 1,000 chains x depth 10 vs 100 chains x depth 100).
+    for (name, shallow, deep, filter_code, expected_shallow, expected_deep) in [
+        (
+            "Inline return e",
+            nested_inlines_doc(1_000, 10),
+            nested_inlines_doc(100, 100),
+            "calls = 0; return { Inline = function(e) calls = calls + 1; return e end }",
+            11_000i64,
+            10_100i64,
+        ),
+        (
+            "Block return b",
+            nested_blocks_doc(1_000, 10),
+            nested_blocks_doc(100, 100),
+            "calls = 0; return { Block = function(b) calls = calls + 1; return b end }",
+            11_000i64,
+            10_100i64,
+        ),
+    ] {
+        let measure = |template: &Pandoc| {
+            let rt = module_state(TEST_LIMITS);
+            let lua = rt.lua();
+            let cx = crate::peek::Cx {
+                lua,
+                max_depth: 128,
+            };
+            let mut sdoc = crate::tree::SPandoc::from_ast(lua, template).unwrap();
+            let filter_val: Value = lua.load(filter_code).eval().unwrap();
+            let filter = crate::walk::Filter::peek(&filter_val).unwrap();
+            let alloc_before = lua
+                .app_data_ref::<crate::tree::AstMemory>()
+                .unwrap()
+                .total_allocated_bytes();
+            let steps_before = lua
+                .app_data_ref::<std::rc::Rc<crate::runtime::VmControl>>()
+                .unwrap()
+                .steps_charged();
+            crate::walk::apply_fully(&cx, &filter, &mut sdoc).unwrap();
+            let alloc_delta = lua
+                .app_data_ref::<crate::tree::AstMemory>()
+                .unwrap()
+                .total_allocated_bytes()
+                - alloc_before;
+            let steps_delta = lua
+                .app_data_ref::<std::rc::Rc<crate::runtime::VmControl>>()
+                .unwrap()
+                .steps_charged()
+                - steps_before;
+            let calls: i64 = lua.globals().get("calls").unwrap();
+            assert_eq!(sdoc.to_ast(), *template, "{name}");
+            (alloc_delta, steps_delta, calls)
+        };
+        let (alloc_shallow, steps_shallow, calls_shallow) = measure(&shallow);
+        let (alloc_deep, steps_deep, calls_deep) = measure(&deep);
+        assert_eq!(
+            alloc_shallow, 0,
+            "{name} shallow walk allocated {alloc_shallow}"
+        );
+        assert_eq!(alloc_deep, 0, "{name} deep walk allocated {alloc_deep}");
+        assert_eq!(calls_shallow, expected_shallow, "{name} shallow callbacks");
+        assert_eq!(calls_deep, expected_deep, "{name} deep callbacks");
+        assert!(steps_shallow > 0, "{name} counted no VM steps");
+        let ratio = steps_deep as f64 / steps_shallow as f64;
+        assert!(
+            ratio <= 1.25,
+            "{name}: depth 100 ({steps_deep} steps) vs depth 10 ({steps_shallow} steps), ratio {ratio:.2}"
+        );
+    }
+
+    // 3. Deterministic path-copy scaling: mutating one leaf at depth 100
+    //    allocates linearly in depth (not O(d^2) or O(N)).
+    let measure_leaf_mutation = |template: &Pandoc| {
+        let rt = module_state(TEST_LIMITS);
+        let lua = rt.lua();
+        let cx = crate::peek::Cx {
+            lua,
+            max_depth: 128,
+        };
+        let mut sdoc = crate::tree::SPandoc::from_ast(lua, template).unwrap();
+        let filter_val: Value = lua
+            .load("local done = false; return { Str = function(s) if not done then done = true; s.text = 'changed'; return s end end }")
+            .eval()
+            .unwrap();
+        let filter = crate::walk::Filter::peek(&filter_val).unwrap();
+        let alloc_before = lua
+            .app_data_ref::<crate::tree::AstMemory>()
+            .unwrap()
+            .total_allocated_bytes();
+        crate::walk::apply_fully(&cx, &filter, &mut sdoc).unwrap();
+        lua.app_data_ref::<crate::tree::AstMemory>()
+            .unwrap()
+            .total_allocated_bytes()
+            - alloc_before
+    };
+    let mut_shallow = measure_leaf_mutation(&nested_inlines_doc(1_000, 10));
+    let mut_deep = measure_leaf_mutation(&nested_inlines_doc(100, 100));
+    assert!(mut_shallow > 0, "expected non-zero path copy at depth 10");
+    assert!(
+        mut_deep <= mut_shallow * 15,
+        "depth-100 leaf mutation allocated {mut_deep} bytes vs depth-10 {mut_shallow} bytes (expected <= 15x)"
+    );
+}
+
+/// Verifies I-LUA-07: Rust AST nodes created from Lua count against
+/// `RuntimeLimits::max_memory` and release their accounted bytes on GC.
+#[test]
+fn rust_ast_memory_counts_against_max_memory_and_reclaims_on_gc() {
+    let limits = RuntimeLimits {
+        max_instructions: Some(50_000_000),
+        max_memory: Some(8 << 20),
+    };
+    // Retaining 10,000 `pandoc.Str` nodes backed by the same 4 KB Lua string
+    // uses ~40 MB in Rust AST storage while Lua's own heap stays small; it must
+    // fail with `"not enough memory"` under an 8 MiB limit.
+    let runtime = module_state(limits);
+    let err = eval_or_error(
+        &runtime,
+        "local t = {}; local s = ('x'):rep(4000); \
+         for i = 1, 10000 do t[i] = pandoc.Str(s) end; return #t",
+    );
+    assert!(err.contains("not enough memory"), "{err}");
+
+    // Discarding temporary `pandoc.Str` nodes lets GC reclaim accounted Rust
+    // bytes so allocating >40 MB cumulatively succeeds under an 8 MiB limit.
+    let runtime = module_state(limits);
+    let out = eval_or_error(
+        &runtime,
+        "local s = ('x'):rep(4000); local last; \
+         for i = 1, 10000 do last = pandoc.Str(s) end; return #last.text",
+    );
+    assert_eq!(out, "4000");
+}
+
+#[test]
+fn mediabag_insert_counts_against_max_memory() {
+    let mut env = environment();
+    env.mode = Mode::Sandboxed;
+    env.limits = RuntimeLimits {
+        max_instructions: Some(50_000_000),
+        max_memory: Some(8 << 20),
+    };
+    let mut doc = Pandoc::default();
+    let mut context = Context::pure();
+    let filter = LuaFilter {
+        path: "mem_mediabag.lua",
+        source: b"local s = ('x'):rep(1024 * 1024)\n\
+                  for i = 1, 20 do\n\
+                    pandoc.mediabag.insert('f' .. i, 'text/plain', s .. i)\n\
+                  end\n",
+    };
+    let err = apply_filter(&mut doc, &filter, &env, &mut context)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("not enough memory"), "{err}");
+    assert!(
+        context.media.len() < 10,
+        "expected mediabag to stop under 8 MiB, got {} entries",
+        context.media.len()
+    );
+
+    // Deleting inserted entries reclaims their tracked budget.
+    let mut doc = Pandoc::default();
+    let mut context = Context::pure();
+    let reclaim = LuaFilter {
+        path: "mediabag_reclaim.lua",
+        source: b"local s = ('x'):rep(1024 * 1024)\n\
+                  for i = 1, 20 do\n\
+                    pandoc.mediabag.insert('f', 'text/plain', s)\n\
+                    pandoc.mediabag.delete('f')\n\
+                  end\n",
+    };
+    apply_filter(&mut doc, &reclaim, &env, &mut context).unwrap();
+    assert!(context.media.is_empty());
+}
+
+#[test]
+fn json_decode_streams_within_max_memory() {
+    let limits = RuntimeLimits {
+        max_instructions: Some(50_000_000),
+        max_memory: Some(8 << 20),
+    };
+    let runtime = module_state(limits);
+    // 250,000 integers in JSON (~500 KB string) decodes to a >4 MB Lua array;
+    // 2,000,000 integers (~4 MB string) must trip `"not enough memory"` cleanly
+    // instead of returning nil or allocating an unbounded Rust Vec<Json>.
+    let err = eval_or_error(
+        &runtime,
+        "local s = '[' .. ('1,'):rep(1000000) .. '1]'\n\
+         local t = pandoc.json.decode(s)\n\
+         return t == nil and 'nil' or tostring(#t)",
+    );
+    assert!(err.contains("not enough memory"), "{err}");
+}
+
+#[test]
+fn layout_doubling_stops_within_max_memory() {
+    let limits = RuntimeLimits {
+        max_instructions: Some(50_000_000),
+        max_memory: Some(8 << 20),
+    };
+    let runtime = module_state(limits);
+    let err = eval_or_error(
+        &runtime,
+        "local L = pandoc.layout\n\
+         local d = L.literal('x')\n\
+         for i = 1, 40 do d = L.concat{d, d} end\n\
+         return #L.render(d)",
+    );
+    assert!(
+        err.contains("not enough memory") || err.contains("layout document exceeded size limit"),
+        "{err}"
+    );
+    let used = runtime
+        .lua()
+        .app_data_ref::<crate::tree::AstMemory>()
+        .unwrap()
+        .used_rc()
+        .get();
+    assert!(
+        used <= (8 << 20),
+        "tracked layout bytes exceeded limit: {used}"
+    );
+}
+
+#[test]
+fn lpeg_capture_growth_stops_within_max_memory() {
+    let limits = RuntimeLimits {
+        max_instructions: Some(50_000_000),
+        max_memory: Some(8 << 20),
+    };
+    let runtime = module_state(limits);
+    let err = eval_or_error(
+        &runtime,
+        "local p = lpeg.Ct((lpeg.C(1))^0)\n\
+         local s = ('x'):rep(1024 * 1024)\n\
+         local t = p:match(s)\n\
+         return #t",
+    );
+    assert!(err.contains("not enough memory"), "{err}");
+    assert!(
+        runtime.lua().used_memory() <= (8 << 20),
+        "Lua allocator exceeded 8 MiB: {}",
+        runtime.lua().used_memory()
+    );
+}
+
+#[test]
+fn userdata_str_loop_stops_within_max_memory() {
+    let limits = RuntimeLimits {
+        max_instructions: Some(50_000_000),
+        max_memory: Some(8 << 20),
+    };
+    let runtime = module_state(limits);
+    let err = eval_or_error(
+        &runtime,
+        "local t = {}; local i = 0\n\
+         while true do\n\
+           i = i + 1\n\
+           t[i] = pandoc.Str(('x'):rep(100))\n\
+         end",
+    );
+    assert!(err.contains("not enough memory"), "{err}");
+    let host_used = runtime
+        .lua()
+        .app_data_ref::<crate::tree::AstMemory>()
+        .unwrap()
+        .used_rc()
+        .get();
+    let total = runtime.lua().used_memory().saturating_add(host_used);
+    assert!(
+        total <= (8 << 20),
+        "combined Lua + host memory exceeded 8 MiB: {total}"
+    );
+}
+
+#[test]
+fn host_write_loop_stops_within_sandbox_budget() {
+    struct DummyWriter;
+    impl weavon_core::TextWriter for DummyWriter {
+        fn write(
+            &self,
+            _doc: &Pandoc,
+            _options: &weavon_core::WriterOptions,
+            _context: &mut Context,
+        ) -> weavon_core::Result<weavon_ast::Text> {
+            Ok("<div></div>".into())
+        }
+    }
+    fn dummy_writer(name: &str) -> Option<weavon_core::Writer> {
+        (name == "html").then(|| weavon_core::Writer::Text(std::sync::Arc::new(DummyWriter)))
+    }
+
+    let mut env = environment();
+    env.mode = Mode::Sandboxed;
+    env.writers = dummy_writer;
+    env.limits = RuntimeLimits {
+        max_instructions: Some(5_000_000),
+        max_memory: Some(64 << 20),
+    };
+    let mut doc = Pandoc::default();
+    let mut context = Context::pure();
+    context.limits.max_nesting_depth = 5_000;
+    let filter = LuaFilter {
+        path: "t_inside_write.lua",
+        source: b"local b = {}\n\
+                  for i = 1, 500 do\n\
+                    b[i] = pandoc.Div({})\n\
+                    if i > 1 then b[i].content = {b[i - 1]} end\n\
+                  end\n\
+                  local d = pandoc.Pandoc{b[500]}\n\
+                  while true do pandoc.write(d, 'html') end\n",
+    };
+    let started = std::time::Instant::now();
+    let err = apply_filter(&mut doc, &filter, &env, &mut context)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains(crate::INSTRUCTION_LIMIT_MESSAGE),
+        "expected instruction limit stop, got: {err}"
+    );
+    if std::env::var_os("WEAVON_TIMING").is_some() {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "host write loop took too long: {:?}",
+            started.elapsed()
+        );
+    }
 }

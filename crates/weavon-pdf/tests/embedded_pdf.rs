@@ -2960,24 +2960,83 @@ fn loads_font_packs_only_in_native_mode() {
     assert!(codes(&context).contains(&"W_PDF_GLYPH_MISSING".to_owned()));
 }
 
-#[test]
-fn embeds_a_cff_font_whole_with_a_warning() {
-    let Some(stix) = pack("STIXTwoMath-Regular.otf") else {
-        eprintln!("skipped: STIX Two Math is not in /tmp/weavon-fonts-src");
-        return;
-    };
-    let mut context = context_with_packs(&[("STIXTwoMath-Regular.otf", stix)], true);
+static TEST_CJK: &[u8] = include_bytes!("../../../conformance/fixtures/fonts/weavon-test-cjk.otf");
+static TEST_CJK_VF: &[u8] =
+    include_bytes!("../../../conformance/fixtures/fonts/weavon-test-cjk-vf.otf");
+static TEST_SERIF: &[u8] =
+    include_bytes!("../../../conformance/fixtures/fonts/weavon-test-serif.otf");
+static TEST_OTC: &[u8] = include_bytes!("../../../conformance/fixtures/fonts/weavon-test.otc");
+
+/// Writes `text` with the font file `bytes` as the font of `key` and
+/// returns the PDF and the context.
+fn pdf_with_font(key: &str, bytes: &[u8], text: &str) -> (Vec<u8>, Context) {
+    let mut context = context_with_files(&[("/fonts/test-font", bytes.to_vec())]);
     let pdf = write_embedded_pdf(
-        &doc(&[], vec![para("A \u{2A0C} \u{1D49C}")]),
+        &doc(&[(key, meta_text("/fonts/test-font"))], vec![para(text)]),
         &EmbeddedPdfOptions::default(),
         &mut context,
     )
     .unwrap();
+    (pdf, context)
+}
+
+/// Checks that a PDF embeds its CFF font as a CFF subset, gives the text
+/// back and passes the PDF/A-2u check.
+fn check_cff_subset_pdf(pdf: &[u8], context: &Context, text_in: &str) {
+    check_structure(pdf);
+    assert!(
+        !codes(context).contains(&"W_PDF_FONT_NOT_SUBSET".to_owned()),
+        "{:?}",
+        codes(context)
+    );
+    let body = text(pdf);
+    assert!(body.contains("/FontFile3 ") && body.contains("/Subtype /CIDFontType0C"));
+    assert!(body.contains("/Subtype /CIDFontType0 "));
+    assert!(!body.contains("/Subtype /OpenType"));
+    assert_eq!(extracted_text(pdf), text_in);
+    let report = weavon_pdf::check_pdf_compliance(pdf, weavon_pdf::ComplianceStandard::PdfA2u);
+    assert!(report.passed, "{}", report.format_human());
+    assert!(pdf.len() < 100_000, "{} bytes", pdf.len());
+}
+
+#[test]
+fn each_kind_of_cff_font_embeds_as_a_cff_subset() {
+    for (key, bytes, text_in) in [
+        ("CJKmainfont", TEST_CJK, "中文 日本語 한국어 テスト"),
+        ("CJKmainfont", TEST_CJK_VF, "中文 日本語 한국어 テスト"),
+        ("mainfont", TEST_SERIF, "A quick brown fox. À"),
+        ("mainfont", TEST_OTC, "ABC abc 123"),
+    ] {
+        let (pdf, context) = pdf_with_font(key, bytes, text_in);
+        check_cff_subset_pdf(&pdf, &context, text_in);
+    }
+}
+
+#[test]
+fn a_damaged_cff_font_gives_the_cause_and_the_text_uses_the_core_font() {
+    // An unknown major version of the `CFF ` table: the face parses, but
+    // the subsetter refuses the table.
+    let tables = usize::from(u16::from_be_bytes([TEST_SERIF[4], TEST_SERIF[5]]));
+    let at = (0..tables)
+        .map(|k| &TEST_SERIF[12 + 16 * k..28 + 16 * k])
+        .find(|record| &record[..4] == b"CFF ")
+        .map(|record| u32::from_be_bytes([record[8], record[9], record[10], record[11]]) as usize)
+        .unwrap();
+    let mut bytes = TEST_SERIF.to_vec();
+    bytes[at] = 9;
+    let (pdf, context) = pdf_with_font("mainfont", &bytes, "A quick brown fox.");
     check_structure(&pdf);
+    assert_eq!(codes(&context), ["W_PDF_FONT_DAMAGED"]);
+    assert!(
+        context.diagnostics()[0].message.contains(
+            "cannot embed the font WeavonTestSerif-Regular (table 'CFF ' is not valid: the table has an unknown major version)"
+        ),
+        "{}",
+        context.diagnostics()[0].message
+    );
     let body = text(&pdf);
-    assert!(body.contains("/FontFile3 ") && body.contains("/Subtype /OpenType"));
-    assert!(body.contains("/Subtype /CIDFontType0"));
-    assert!(codes(&context).contains(&"W_PDF_FONT_NOT_SUBSET".to_owned()));
+    assert!(!body.contains("/FontFile3") && body.contains("/FontFile2"));
+    assert_eq!(extracted_text(&pdf), "A quick brown fox.");
 }
 
 #[test]
@@ -6968,33 +7027,30 @@ fn a_damaged_font_collection_warns_and_uses_the_core_fonts() {
 }
 
 #[test]
-fn a_cjk_font_collection_embeds_by_cid_without_missing_glyphs() {
-    // A system CID-keyed CFF collection (macOS Hiragino), when it is on disk.
-    let Some(bytes) = [
+fn a_cjk_system_font_embeds_as_a_small_cff_subset() {
+    // The CID-keyed CFF system fonts, where they are on disk: Hiragino on
+    // macOS, Noto Sans CJK on Linux.
+    let paths = [
         "/System/Library/Fonts/Hiragino Sans GB.ttc",
         "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
-    ]
-    .iter()
-    .find_map(|path| std::fs::read(path).ok()) else {
-        eprintln!("skipped: no Hiragino collection on this system");
-        return;
-    };
-    let mut context = context_with_files(&[("/fonts/hiragino.ttc", bytes)]);
-    let pdf = write_embedded_pdf(
-        &doc(
-            &[("CJKmainfont", meta_text("/fonts/hiragino.ttc"))],
-            vec![para("中文 日本語")],
-        ),
-        &EmbeddedPdfOptions::default(),
-        &mut context,
-    )
-    .unwrap();
-    check_structure(&pdf);
-    // The whole face embeds (CFF is not subset), but no glyph is missing.
-    assert_eq!(codes(&context), ["W_PDF_FONT_NOT_SUBSET"]);
-    let file = String::from_utf8_lossy(&pdf);
-    assert!(file.contains("/CIDFontType0") && file.contains("/FontFile3 "));
-    assert_eq!(extracted_text(&pdf), "中文 日本語");
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+    ];
+    let mut found = 0;
+    for path in paths {
+        let Ok(bytes) = std::fs::read(path) else {
+            continue;
+        };
+        found += 1;
+        let text_in = "中文 日本語";
+        let (pdf, context) = pdf_with_font("CJKmainfont", &bytes, text_in);
+        check_cff_subset_pdf(&pdf, &context, text_in);
+        eprintln!("{path}: {} bytes", pdf.len());
+    }
+    if found == 0 {
+        eprintln!("skipped: no CJK CFF system font on this system");
+    }
 }
 
 /// Extracts `(x, y)` from the first `Td` text line matching `needle` in a

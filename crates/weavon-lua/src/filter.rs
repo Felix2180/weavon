@@ -19,7 +19,7 @@ use crate::push;
 use crate::runtime::{self, LuaRuntime, Mode, RuntimeLimits};
 use crate::simple_table::TableCellLimit;
 use crate::system;
-use crate::walk::{CALL_TRACED, Filter, apply_fully, check_document};
+use crate::walk::{Filter, apply_fully, check_document};
 
 /// One Lua filter file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,9 +167,11 @@ pub fn apply_filter(
     };
     with_state(environment, globals, context, |cx| {
         check_document(cx, doc)?;
+        let mut sdoc = crate::tree::SPandoc::from_ast(cx.lua, doc)?;
         for filter in load_filters(cx, filter, environment.mode)? {
-            apply_fully(cx, &filter, doc)?;
+            apply_fully(cx, &filter, &mut sdoc)?;
         }
+        *doc = sdoc.to_ast();
         Ok(())
     })
     .map_err(|error| {
@@ -179,7 +181,8 @@ pub fn apply_filter(
         if context.compat_mode().is_native() && is_version_check(&message) {
             message.push_str(&version_hint());
         }
-        stopped_or(
+        fatal_or(
+            &error,
             context,
             Error::Filter {
                 filter: weavon_core::shared::text_from(filter.path),
@@ -214,6 +217,28 @@ pub(crate) fn version_hint() -> String {
         weavon_ast::json::show_version(&weavon_ast::API_VERSION),
         weavon_core::PANDOC_VERSION,
     )
+}
+
+/// The GHC `HasCallStack` trailer that Pandoc 3.14 prints after uncaught IO
+/// exceptions (such as a missing `pandoc.system.command` executable).
+const GHC_IO_BACKTRACE: &str = "\nHasCallStack backtrace:\n\
+  \x20\x20collectBacktraces, called at libraries/ghc-internal/src/GHC/Internal/Exception.hs:169:13 in ghc-internal:GHC.Internal.Exception\n\
+  \x20\x20toExceptionWithBacktrace, called at libraries/ghc-internal/src/GHC/Internal/IO.hs:260:11 in ghc-internal:GHC.Internal.IO\n\
+  \x20\x20throwIO, called at libraries/ghc-internal/src/GHC/Internal/IO/Exception.hs:315:19 in ghc-internal:GHC.Internal.IO.Exception\n\
+  \x20\x20ioException, called at libraries/ghc-internal/src/GHC/Internal/IO/Exception.hs:319:20 in ghc-internal:GHC.Internal.IO.Exception\n\n";
+
+/// Returns [`Error::Fatal`] when `error` is a fatal OS/process error, else
+/// [`Error::Cancelled`] / timeout when stopped, else `fallback`.
+pub(crate) fn fatal_or(error: &PeekError, context: &Context, fallback: Error) -> Error {
+    if error.is_fatal() {
+        let message = if context.compat_mode().is_compat() {
+            format!("pandoc: {}{GHC_IO_BACKTRACE}", error.text())
+        } else {
+            error.text()
+        };
+        return Error::Fatal(weavon_core::shared::text_owned(message));
+    }
+    stopped_or(context, fallback)
 }
 
 /// Returns [`Error::Cancelled`] or the deadline error of the context when
@@ -314,10 +339,23 @@ fn run_scoped_op(
         return Ok(MultiValue::new());
     }
     if matches!(op, ScopedOp::Vfs) {
+        crate::runtime::charge_host_work(lua, 1_000)
+            .map_err(|error| mlua::Error::runtime(error.text()))?;
         let mut context = context
             .try_borrow_mut()
             .map_err(|_| mlua::Error::runtime(SANDBOX_BUSY))?;
         return crate::vfs::call(lua, &mut context, arguments);
+    }
+    if matches!(
+        op,
+        ScopedOp::Read
+            | ScopedOp::Write
+            | ScopedOp::Citeproc
+            | ScopedOp::CompileTemplate
+            | ScopedOp::Host
+    ) {
+        crate::runtime::charge_host_work(lua, 1_000)
+            .map_err(|error| mlua::Error::runtime(error.text()))?;
     }
     let arguments = arguments.as_slice();
     let cx = Cx { lua, max_depth };
@@ -351,7 +389,15 @@ fn run_scoped_op(
                 name: "citeproc",
                 arguments,
             };
-            let mut doc = call.pandoc(0, "doc")?;
+            let sdoc = call.spandoc(0, "doc")?;
+            let stats = sdoc.stats();
+            crate::runtime::charge_host_work(
+                lua,
+                10_000u64
+                    .saturating_add((stats.expanded_nodes as u64).saturating_mul(128))
+                    .saturating_add((stats.expanded_bytes as u64).saturating_mul(4)),
+            )?;
+            let mut doc = sdoc.to_ast();
             let process = environment
                 .citeproc
                 .ok_or_else(|| PeekError::throw("pandoc.utils.citeproc is not available".into()))?;
@@ -497,7 +543,10 @@ fn in_scope_dyn(
             let system = make_op(ScopedOp::System)?;
             push::call_void(&native, "system_functions", vec![Value::Function(system)])?;
         }
-        let result = body(&cx).and_then(|()| cx.check_budget());
+        let mut result = body(&cx).and_then(|()| cx.check_budget());
+        if let Some(fatal) = crate::runtime::take_fatal(lua) {
+            result = Err(PeekError::fatal(fatal));
+        }
         if sandboxed {
             // Write each open file while the host is still available. After
             // a failed script, the error of the script is the result.
@@ -624,10 +673,7 @@ fn system_result(lua: &Lua, result: Peek<Vec<Value>>) -> mlua::Result<MultiValue
             out.extend(rest);
             out
         }
-        Err(error) => vec![
-            Value::Boolean(false),
-            Value::String(lua.create_string(error.text())?),
-        ],
+        Err(error) => vec![Value::Boolean(false), error.to_lua_value(lua)?],
     };
     Ok(MultiValue::from_vec(values))
 }
@@ -725,6 +771,7 @@ fn set_globals(
             str_list_words(lua, crate::chunks::state_keys())?,
             getters,
             crate::push::get_function(&native, "state_override")?,
+            crate::push::get_function(&native, "pandoc_error")?,
         ))?;
     set_value(&metatable, "__index", Value::Function(index))?;
     let proxy = lua.create_table()?;
@@ -762,16 +809,10 @@ fn load_filters(cx: &Cx, filter: &LuaFilter, mode: Mode) -> Peek<Vec<Filter>> {
 }
 
 pub(crate) fn run_chunk(cx: &Cx, chunk: Function, env: Table) -> Peek<Vec<Filter>> {
-    let call_traced: Function = cx.lua.named_registry_value(CALL_TRACED)?;
-    let mut results = call_traced.call::<MultiValue>(chunk)?.into_iter();
-    if results.next() != Some(Value::Boolean(true)) {
-        return Err(PeekError::throw(match results.next() {
-            Some(Value::String(message)) => (message.text()).into_string(),
-            _ => "the filter failed with an error that is not a string".to_string(),
-        }));
-    }
+    let results = crate::bridge::pcall_traced(cx.lua, Value::Function(chunk), MultiValue::new())?
+        .map_err(PeekError::throw)?;
     // A file that returns no value defines global functions.
-    let Some(last) = results.last() else {
+    let Some(last) = results.into_iter().last() else {
         return Ok(vec![Filter::peek(&Value::Table(env))?]);
     };
     // Pandoc reads the last value as a list of filters when its raw

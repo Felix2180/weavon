@@ -120,6 +120,7 @@ GATE_WORKFLOWS: dict[str, dict[str, bool]] = {
         "--profile dist": True,
         "--profile msrv": True,
         "--profile bindings": True,
+        "--profile musl": True,
     },
     ".github/workflows/benchmarks.yml": {"--check bench-results": True},
     ".github/workflows/release.yml": {"--profile release": True, "--profile release-build": True},
@@ -1237,6 +1238,50 @@ def check_bench_results(ctx: GateContext) -> Result:
     return PASSED if code == 0 else failed(f"exit code {code} of tools/bench/verify_results.py")
 
 
+MUSL_TARGET = "x86_64-unknown-linux-musl"
+
+
+def check_musl_binary(ctx: GateContext) -> Result:
+    """A static musl weavon: no ELF interpreter, a Lua filter, the sandbox instruction limit, weavon-lua tests."""
+    env = {
+        "CC_x86_64_unknown_linux_musl": "musl-gcc",
+        "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER": "musl-gcc",
+        "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS": "-C target-feature=+crt-static",
+    }
+    if shutil.which("musl-gcc") is None or shutil.which("readelf") is None:
+        return skipped("musl-gcc or readelf is not on PATH")
+    build = ["cargo", "build", "--locked", "--target", MUSL_TARGET, "-p", "weavon-cli", "--bin", "weavon"]
+    code, _ = run_cmd(build, ctx, env=env)
+    if code != 0:
+        return failed(f"exit code {code} of {' '.join(build)}")
+    binary = target_dir(ctx) / MUSL_TARGET / "debug" / "weavon"
+    headers = subprocess.run(["readelf", "-l", str(binary)], capture_output=True, text=True)
+    if headers.returncode != 0:
+        return failed(f"readelf -l {binary} failed: {headers.stderr.strip()}")
+    if "INTERP" in headers.stdout:
+        return failed(f"{binary} has a dynamic ELF interpreter")
+    version = subprocess.run([str(binary), "--version"], capture_output=True, text=True)
+    if not version.stdout.startswith("weavon "):
+        return failed(f"{binary} --version printed {version.stdout[:80]!r}")
+    with tempfile.TemporaryDirectory(prefix="weavon-musl-") as tmp:
+        ok = Path(tmp) / "ok.lua"
+        ok.write_text('function Str(s) return pandoc.Str(s.text .. "!") end\n', encoding="utf-8")
+        run = subprocess.run([str(binary), "-f", "markdown", "-t", "plain", f"--lua-filter={ok}"], input="hello\n", capture_output=True, text=True)
+        if run.stdout.strip() != "hello!":
+            return failed(f"the Lua filter gave {run.stdout.strip()!r}, expected 'hello!'")
+        stop = Path(tmp) / "stop.lua"
+        stop.write_text('while true do utf8.len(("a"):rep(1000000)) end\n', encoding="utf-8")
+        run = subprocess.run(
+            [str(binary), "--compat=native", "--sandbox", "-f", "markdown", "-t", "plain", f"--lua-filter={stop}"],
+            input="hello\n", capture_output=True, text=True,
+        )
+        if run.returncode != 83 or "Lua instruction limit" not in run.stdout + run.stderr:
+            return failed(f"the endless Lua filter exited {run.returncode} without the Lua instruction limit message")
+    test = ["cargo", "test", "--locked", "--target", MUSL_TARGET, "-p", "weavon-lua", "--lib"]
+    code, _ = run_cmd(test, ctx, env=env)
+    return PASSED if code == 0 else failed(f"exit code {code} of {' '.join(test)}")
+
+
 def _host_triple() -> str | None:
     if shutil.which("rustc") is None:
         return None
@@ -1865,6 +1910,7 @@ CHECKS: list[Check] = [
     Check("dist-smoke", check_dist_smoke, ("dist",), "Stripped dist build and CLI smoke tests"),
     Check("binary-size", check_binary_size, ("dist", "release-build"), "Per-target binary size ledger gate"),
     Check("msrv-check", check_msrv_build, ("msrv",), "Compile workspace and native bindings on declared MSRV"),
+    Check("musl-binary", check_musl_binary, ("musl",), "Static musl binary: no ELF interpreter, a Lua filter, the sandbox limit, weavon-lua tests", hosts=("linux",)),
     Check("bindings-native", check_bindings_native, ("bindings",), "Build and test PyO3 and Node N-API native bindings"),
     Check("python-binding", check_python_binding, ("local", "ci"), "Python binding tests with the C ABI library"),
     Check("wasm-node", check_wasm_node, ("local", "ci"), "WebAssembly modules and the Node binding in Node.js"),

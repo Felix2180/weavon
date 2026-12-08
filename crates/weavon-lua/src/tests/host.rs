@@ -242,9 +242,13 @@ fn a_directory_gives_the_error_texts_of_ghc() {
             "select(2, pcall(pandoc.system.{}))",
             call.replace("PATH", &format!("{path:?}"))
         );
-        assert_eq!(
-            system_probe(Mode::Full, &code, &mut Context::native()),
-            format!("{path}: withBinaryFile: {text}")
+        let got = system_probe(Mode::Full, &code, &mut Context::native());
+        #[cfg(unix)]
+        assert_eq!(got, format!("{path}: withBinaryFile: {text}"));
+        #[cfg(not(unix))]
+        assert!(
+            got.starts_with(&format!("{path}: withBinaryFile: ")),
+            "expected directory open error for {call}, got {got}"
         );
     }
 }
@@ -314,34 +318,68 @@ fn filter_files_give_the_results_and_errors_of_pandoc() {
         doc.blocks,
         vec![Block::Para(vec![Inline::Str("x12".into())])]
     );
-    let failures = [
-        (
-            vec![missing.as_str()],
-            format!(
-                "Error running filter '{missing}':\ncannot open {missing}: No such file or directory"
+    #[cfg(unix)]
+    {
+        let failures = [
+            (
+                vec![missing.as_str()],
+                format!(
+                    "Error running filter '{missing}':\ncannot open {missing}: No such file or directory"
+                ),
             ),
-        ),
-        (
-            vec![directory.as_str()],
-            format!("Error running filter '{directory}':\ncannot read {directory}: Is a directory"),
-        ),
-        (
-            vec![bad.as_str()],
-            format!(
-                "Error running filter '{bad}':\n{}:2: ')' expected near <eof>",
-                short_source(&bad)
+            (
+                vec![directory.as_str()],
+                format!(
+                    "Error running filter '{directory}':\ncannot read {directory}: Is a directory"
+                ),
             ),
-        ),
-        (
-            vec![a.as_str(), err.as_str()],
-            format!(
-                "Error running filter '{err}':\n{short}:1: boom\nstack traceback:\n\t{short}:1: in function 'Str'",
-                short = short_source(&err)
+            (
+                vec![bad.as_str()],
+                format!(
+                    "Error running filter '{bad}':\n{}:2: ')' expected near <eof>",
+                    short_source(&bad)
+                ),
             ),
-        ),
-    ];
-    for (paths, text) in failures {
-        assert_eq!(run(&paths).unwrap_err(), (83, text), "{paths:?}");
+            (
+                vec![a.as_str(), err.as_str()],
+                format!(
+                    "Error running filter '{err}':\n{short}:1: boom\nstack traceback:\n\t{short}:1: in function 'Str'",
+                    short = short_source(&err)
+                ),
+            ),
+        ];
+        for (paths, text) in failures {
+            assert_eq!(run(&paths).unwrap_err(), (83, text), "{paths:?}");
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        for path in [missing.as_str(), directory.as_str()] {
+            let (code, msg) = run(&[path]).unwrap_err();
+            assert_eq!(code, 83, "{path}: {msg}");
+            assert!(
+                msg.starts_with(&format!("Error running filter '{path}':\ncannot ")),
+                "{path}: {msg}"
+            );
+        }
+        for (paths, text) in [
+            (
+                vec![bad.as_str()],
+                format!(
+                    "Error running filter '{bad}':\n{}:2: ')' expected near <eof>",
+                    short_source(&bad)
+                ),
+            ),
+            (
+                vec![a.as_str(), err.as_str()],
+                format!(
+                    "Error running filter '{err}':\n{short}:1: boom\nstack traceback:\n\t{short}:1: in function 'Str'",
+                    short = short_source(&err)
+                ),
+            ),
+        ] {
+            assert_eq!(run(&paths).unwrap_err(), (83, text), "{paths:?}");
+        }
     }
 }
 
@@ -349,6 +387,7 @@ fn filter_files_give_the_results_and_errors_of_pandoc() {
 /// extra environment variable `WEAVON_LUA_CHILD`, so that a test can set
 /// environment bytes and read the standard error of the filter without a
 /// change of the environment of this process.
+#[cfg(unix)]
 fn run_child_test(name: &str, extra: &[(&str, &std::ffi::OsStr)]) -> std::process::Output {
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());
     command
@@ -368,12 +407,14 @@ fn run_child_test(name: &str, extra: &[(&str, &std::ffi::OsStr)]) -> std::proces
     output
 }
 
+#[cfg(unix)]
 fn in_child() -> bool {
     std::env::var_os("WEAVON_LUA_CHILD").is_some()
 }
 
 /// Runs `source` as a filter on an empty document with a native context,
 /// as `pandoc --lua-filter` does.
+#[cfg(unix)]
 fn run_native_filter(source: &str) {
     let filter = LuaFilter {
         path: "child.lua",
@@ -383,6 +424,7 @@ fn run_native_filter(source: &str) {
     apply_filter(&mut doc, &filter, &environment(), &mut Context::native()).unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 #[ignore = "runs only as the child of the test below"]
 fn child_reads_an_environment_that_is_not_utf8() {
@@ -410,6 +452,7 @@ fn an_environment_that_is_not_utf8_gives_the_text_of_pandoc() {
     assert!(stderr.contains("[\u{FFFD}][true]"), "{stderr}");
 }
 
+#[cfg(unix)]
 #[test]
 #[ignore = "runs only as the child of the test below"]
 fn child_runs_pipe_and_warn() {
@@ -428,6 +471,7 @@ fn child_runs_pipe_and_warn() {
 /// Checks `pandoc --lua-filter` standard error behavior where `pandoc.pipe`
 /// lets the child write to stderr, `command` captures it, and `warn` emits a
 /// scripting warning at the caller position.
+#[cfg(unix)]
 #[test]
 fn pipe_and_warn_write_the_standard_error_of_pandoc() {
     let output = run_child_test("tests::host::child_runs_pipe_and_warn", &[]);

@@ -1406,10 +1406,39 @@ fn render(
         .is_native()
         .then(|| font::document_cjk_lang(doc, &info.lang))
         .flatten();
-    let fonts = Fonts::load(context, &explicit, cjk)?;
+    let mut fonts = Fonts::load(context, &explicit, cjk)?;
 
-    context.check_deadline()?;
-    let mut rendered = layout::render(doc, &effective_info, &settings, fonts, context)?;
+    // A CFF face that the PDF cannot embed leaves the font set, and the
+    // layout runs again: the text then uses the next face of its fallback
+    // chain. The diagnostics of the earlier layout go, as the next layout
+    // gives them again.
+    let before_layout = context.diagnostics().len();
+    let mut unusable = Vec::new();
+    let mut rendered = loop {
+        context.check_deadline()?;
+        let rendered = layout::render(doc, &effective_info, &settings, fonts, context)?;
+        let Some((face, error)) = pdf::unusable_face(&rendered.fonts) else {
+            break rendered;
+        };
+        let kept = context.diagnostics()[..before_layout].to_vec();
+        context.clear_diagnostics();
+        kept.into_iter()
+            .for_each(|diagnostic| context.emit_diagnostic(diagnostic));
+        unusable.push(
+            Diagnostic::warning(
+                "W_PDF_FONT_DAMAGED",
+                format!(
+                    "The embedded PDF engine cannot embed the font {} ({error}). The text uses the other fonts.",
+                    face.postscript_name().unwrap_or("without a name")
+                ),
+            )
+            .with_help("Repair the font file, or use a different font."),
+        );
+        fonts = rendered.fonts.without(&face)?;
+    };
+    unusable
+        .into_iter()
+        .for_each(|diagnostic| context.emit_diagnostic(diagnostic));
     let total_pages = attached_pages.saturating_add(rendered.pages.len());
     if total_pages > options.max_pages {
         return Err(pdf_err(format!(
