@@ -42,6 +42,19 @@ This file records each notable change to Weavon. The version numbers follow
   such as colons (`#37`, `#38`), Haskell matches known function names ahead of
   type signatures (`#39`), and Lua highlights bare library methods after `:`
   (`#40`).
+- Match Pandoc 3.14 in Lua filter error handling, tracebacks, metadata cycles,
+  and system calls (`#60`). `pandoc` module errors raise `PandocError` userdata,
+  C closures preserve caller frames across tail calls and nested `walk` calls,
+  `pandoc.system.command` and `with_temporary_directory` OS failures exit with
+  code 1 outside `pcall`, POSIX symlink and NUL-byte errors match Pandoc 3.14,
+  environment-less `xdg` and temporary directory helpers resolve user defaults,
+  pre-1970 file timestamps preserve negative Unix seconds, cyclic metadata
+  tables report stack overflow errors, and deep changed-object chains surface
+  inner errors.
+- Share copy-on-write AST subtrees across Lua filter walks, account shared Rust
+  AST memory against `RuntimeLimits::max_memory`, and interrupt long Lua and
+  LPeg C loops (`string.*`, `table.*`, `lpeg`, and `re`) on deadlines,
+  cancellation tokens, and instruction limits (`#60`).
 
 ### Embedded PDF
 
@@ -50,10 +63,19 @@ This file records each notable change to Weavon. The version numbers follow
   of Windows, macOS and Linux, chooses the face of the document's language
   from a CJK collection such as Noto Sans CJK, and keeps an installed font
   pack first. `--sandbox` and `WEAVON_NO_SYSTEM_FONTS=1` disable the search.
-- Match Simplified and Traditional Chinese separately, choose the Regular
-  weight in a collection that also holds lighter or heavier faces, and prefer
-  a subsettable TrueType system font over a CFF collection that embeds whole.
-  Font names are normalized to NFC, so decomposed macOS names match.
+- Match Simplified and Traditional Chinese separately, and choose the Regular
+  weight in a collection that also holds lighter or heavier faces. Font names
+  are normalized to NFC, so decomposed macOS names match.
+- Embed fonts with CFF outlines as subsets: OpenType CFF, CID-keyed CFF (such
+  as Noto Sans CJK and Hiragino), CFF2 variable fonts at their default
+  instance, and faces of `.otc` collections. A short Chinese, Japanese or
+  Korean document with Noto Sans CJK or Hiragino gives a PDF of 16 to 22 KB
+  instead of 5 to 18 MB. A CID-keyed font with a charset that gives two
+  glyphs one CID now also loads.
+- A CFF font that the subsetter refuses no longer goes into the PDF. The
+  warning `W_PDF_FONT_DAMAGED` names the font and the cause, and the text
+  uses the next font. Only a valid font that is too large for the CFF format
+  embeds whole, with `W_PDF_FONT_NOT_SUBSET`.
 
 ## [0.3.0] - 2026-12-07
 

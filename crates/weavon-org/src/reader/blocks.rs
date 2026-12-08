@@ -355,7 +355,17 @@ impl Parser<'_> {
     ) -> Result<Vec<Block>> {
         self.check_depth(depth)?;
         let boundaries = Boundaries::new(lines);
-        self.source_blocks_inner(lines, 0, &boundaries, depth, filter, final_plain, None)
+        // Block bodies and included files are read on their own, outside of
+        // any list item.
+        let item = (
+            std::mem::take(&mut self.item_offset),
+            self.item_parent.take(),
+            std::mem::take(&mut self.moved_columns),
+        );
+        let blocks =
+            self.source_blocks_inner(lines, 0, &boundaries, depth, filter, final_plain, None);
+        (self.item_offset, self.item_parent, self.moved_columns) = item;
+        blocks
     }
 
     #[expect(
@@ -1141,6 +1151,18 @@ fn results_marker(line: &str) -> bool {
     !line.starts_with([' ', '\t'])
         && directive(line)
             .is_some_and(|(key, value)| key.eq_ignore_ascii_case("results") && value.is_empty())
+}
+
+pub(super) fn silent_greater_block(name: &str, args: &str, affiliated: &Affiliated<'_>) -> bool {
+    if name.eq_ignore_ascii_case("comment") || name == "abstract" {
+        return true;
+    }
+    if name.eq_ignore_ascii_case("src") || name.eq_ignore_ascii_case("example") {
+        let kind = name.to_ascii_lowercase();
+        let (attr, _) = code_attributes(&kind, args, affiliated).unwrap_or_default();
+        return matches!(attr.get("exports"), Some("none" | "results"));
+    }
+    false
 }
 
 fn affiliated_lines(lines: &[&str]) -> usize {

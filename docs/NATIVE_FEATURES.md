@@ -164,7 +164,7 @@ weavon -f markdown+x_crossref paper.md --docx-live-fields --citeproc -o paper.do
 
 ## Embedded PDF and CSS Paged Media
 
-In native mode, writing a `.pdf` output file uses Weavon's built-in PDF 1.7 engine (`--pdf-engine=embedded`). Local rendering runs inside the `weavon` process with no TeX installation, no browser, and no external helper program, so it works under `--sandbox` and with an empty `PATH`. When network access is allowed, fetching remote `https://` images uses `curl`. Passing `--sandbox` or `--offline` disables all remote fetches.
+In native mode, writing a `.pdf` output file uses Weavon's built-in PDF 1.7 engine (`--pdf-engine=embedded`). Local rendering runs inside the `weavon` process with no TeX installation, no browser, and no external helper program, so it works under `--sandbox` and with an empty `PATH`. When network access is allowed, fetching remote `https://` images uses `curl`. Passing `--offline` disables all remote fetches; passing `--sandbox` blocks remote image and secondary resource fetches while still allowing command-line input URLs, as in Pandoc.
 
 ### Styling with `--css` and `-V pdf-css`
 
@@ -247,7 +247,7 @@ Select a layout preset with `--pdf-preset` (or `-V pdf-preset`).
 | `resume` | `cv` | US Letter, narrow margins (40 pt), 10 pt, left aligned, no page numbers. |
 | `slides` | `beamer` | 16 by 9 landscape (720 by 405 pt), 20 pt, page break before H1 and H2. |
 
-Bundled Croscore Arimo and Cousine subsets cover Latin text with no extra setup. Install optional SHA-256 verified font packs or pass local `.ttf`, `.otf`, `.ttc`, `.otc` (with an optional `#N` face index), or CID-keyed CFF fonts.
+Bundled Croscore Arimo and Cousine subsets cover Latin text with no extra setup. Install optional SHA-256 verified font packs or pass local `.ttf`, `.otf`, `.ttc`, `.otc` (with an optional `#N` face index) fonts. Each font embeds as a subset, also a CID-keyed CFF font or a CFF2 variable font (at its default instance).
 
 ```sh
 # Install optional font packs into your Weavon user data folder

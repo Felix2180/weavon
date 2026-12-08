@@ -6,15 +6,17 @@
 //! reproducible. The XMP metadata stream stays uncompressed, as PDF/UA
 //! and PDF/A expect.
 //!
-//! Each font is a `Type0` font with the `Identity-H` encoding over a
-//! `CIDFontType2` font with an embedded TrueType subset (`/FontFile2`), the
-//! `/W` widths and a `/ToUnicode` CMap. A CFF font embeds whole as an
-//! OpenType font program (`/FontFile3`). The layout writes the glyph IDs of
-//! the full fonts; the writer maps them to the subset glyph IDs, so the
-//! `/CIDToGIDMap` is `/Identity`. A PDF/A file has the sRGB output intent
-//! and the `pdfaid` XMP properties.
+//! Each font is a `Type0` font with the `Identity-H` encoding, the `/W`
+//! widths and a `/ToUnicode` CMap. A TrueType font embeds as a subset
+//! (`/FontFile2`) of a `CIDFontType2` font with `/CIDToGIDMap /Identity`.
+//! A CFF or CFF2 font embeds as a CID-keyed CFF subset (`/FontFile3` with
+//! `/Subtype /CIDFontType0C`) of a `CIDFontType0` font, where the CID of
+//! each glyph is its subset glyph ID. The layout writes the glyph IDs of
+//! the full fonts; the writer maps them to the subset glyph IDs. A PDF/A
+//! file has the sRGB output intent and the `pdfaid` XMP properties.
 
 use std::fmt::{self, Write as _};
+use std::sync::Arc;
 use weavon_ast::SortCold as _;
 
 use weavon_core::shared::{civil_date, sha256_parts};
@@ -22,7 +24,9 @@ use weavon_core::{Context, Diagnostic};
 
 use crate::{PdfResult as Result, pdf_err};
 use weavon_data::fonts::srgb_v2_icc;
-use weavon_font::{CidSystemInfo, GidMap, GlyphId, subset_truetype, to_unicode_cmap};
+use weavon_font::{
+    CidSystemInfo, FaceData, FontError, GidMap, GlyphId, SubsetFormat, subset, to_unicode_cmap,
+};
 
 use super::DocInfo;
 use super::font::{Face, Fonts};
@@ -963,11 +967,23 @@ fn xmp(info: &DocInfo, lang: &str, seconds: i64, profile: Profile) -> String {
 type GlyphMaps = Vec<(String, GidMap)>;
 
 /// The PDF objects of one embedded font program.
+/// The kind of an embedded font program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Program {
+    /// A TrueType font (`/FontFile2`, `CIDFontType2`).
+    TrueType,
+    /// A bare CFF table (`/FontFile3 /CIDFontType0C`, `CIDFontType0`).
+    Cff,
+    /// A whole OpenType font with CFF outlines (`/FontFile3 /OpenType`,
+    /// `CIDFontType0`).
+    OpenType,
+}
+
 struct FaceObjects {
     program: u32,
     to_unicode: u32,
     widths: String,
-    cff: bool,
+    kind: Program,
     /// The subset prefix and the PostScript name, for example
     /// `ABCDEF+Arimo-Regular`.
     name: String,
@@ -1060,14 +1076,14 @@ fn write_fonts(file: &mut PdfFile, fonts: &Fonts, context: &mut Context) -> Resu
                 objects.cap_height,
                 if bold { 120 } else { 80 },
                 if bold { 700 } else { 400 },
-                if objects.cff { "FontFile3" } else { "FontFile2" },
+                if objects.kind == Program::TrueType { "FontFile2" } else { "FontFile3" },
                 objects.program
             ),
         )?;
-        let (subtype, map) = if objects.cff {
-            ("CIDFontType0", "")
-        } else {
+        let (subtype, map) = if objects.kind == Program::TrueType {
             ("CIDFontType2", " /CIDToGIDMap /Identity")
+        } else {
+            ("CIDFontType0", "")
         };
         file.object_fmt(
             cid,
@@ -1088,11 +1104,42 @@ fn write_fonts(file: &mut PdfFile, fonts: &Fonts, context: &mut Context) -> Resu
     Ok(WrittenFonts { entries, maps })
 }
 
-/// Writes the font program and the `/ToUnicode` CMap of a face. A
-/// TrueType face becomes a subset; a CFF face embeds whole and gives the
-/// warning `W_PDF_FONT_NOT_SUBSET`. A face of a collection embeds as a
-/// standalone font. The glyphs of a CID-keyed CFF face go into the PDF by
-/// CID, from the charset of the font.
+/// Returns the first used CFF face that the PDF cannot embed, with the
+/// cause: the subsetter refuses its glyphs, or the face is too large to
+/// subset and is CID-keyed without one CID for each glyph. The writer then
+/// lays out the document again without the face, so the text uses the next
+/// face of its fallback chain. A CFF face that this function accepts embeds
+/// as a subset, or whole with `W_PDF_FONT_NOT_SUBSET` when it is too
+/// large.
+pub(super) fn unusable_face(fonts: &Fonts) -> Option<(Arc<FaceData>, FontError)> {
+    fonts
+        .faces
+        .iter()
+        .filter(|face| face.data.is_cff() && !face.used.is_empty())
+        .find_map(|face| {
+            let data = face.data.face();
+            match subset(&data, &face.used) {
+                Err(FontError::Overflow(_)) if whole_cff_maps(&data) => None,
+                Err(error) => Some((Arc::clone(&face.data), error)),
+                Ok(_) => None,
+            }
+        })
+}
+
+/// Returns `true` when the content stream can select each glyph of a
+/// whole CFF face: by glyph ID for a name-keyed face, by CID for a
+/// CID-keyed face with one CID for each glyph.
+fn whole_cff_maps(data: &weavon_font::Face<'_>) -> bool {
+    !data.is_cid_keyed_cff() || data.cid_map().is_some()
+}
+
+/// Writes the font program and the `/ToUnicode` CMap of a face. A face
+/// embeds as a subset. [`unusable_face`] accepted each CFF face, so its
+/// subset fails only when it is too large for the CFF format: the face then
+/// embeds whole with the warning `W_PDF_FONT_NOT_SUBSET`. A face of a
+/// collection embeds as a standalone font. The glyphs of a whole CID-keyed
+/// CFF face go into the PDF by CID, from the charset of the font. A
+/// TrueType face that cannot be subset embeds whole.
 fn embed_face(file: &mut PdfFile, face: &Face, context: &mut Context) -> Result<FaceObjects> {
     let data = face.data.face();
     let standalone = || -> Result<Vec<u8>> {
@@ -1123,49 +1170,58 @@ fn embed_face(file: &mut PdfFile, face: &Face, context: &mut Context) -> Result<
         text.sort_cold();
         (widths, to_unicode_cmap(&text))
     };
-    let identity = || coded(&|glyph| glyph.0);
     let cff = face.data.is_cff();
-    let (program, map, widths, cmap) = if cff {
-        context.emit_diagnostic(
-            Diagnostic::warning(
-                "W_PDF_FONT_NOT_SUBSET",
-                format!(
-                    "The font {} has CFF outlines, so the PDF embeds the whole font.",
-                    face.data.postscript_name().unwrap_or("without a name")
-                ),
-            )
-            .with_help("Use a TrueType font to make the PDF smaller."),
-        );
-        match data.cid_map() {
-            // The content stream selects the glyphs of a CID-keyed face by CID.
-            Some(cids) => {
-                let cid = |glyph: GlyphId| cids.get(usize::from(glyph.0)).copied().unwrap_or(0);
-                let map = GidMap::from_sorted(
-                    face.used
-                        .keys()
-                        .map(|glyph| (*glyph, cid(*glyph)))
-                        .collect(),
-                );
-                let (widths, cmap) = coded(&cid);
-                (standalone()?, Some(map), widths, cmap)
-            }
-            None => {
-                let (widths, cmap) = identity();
-                (standalone()?, None, widths, cmap)
+    let (kind, program, map, widths, cmap) = match subset(&data, &face.used) {
+        Ok(subset) => (
+            match subset.format {
+                SubsetFormat::TrueType => Program::TrueType,
+                SubsetFormat::Cff => Program::Cff,
+            },
+            subset.bytes,
+            Some(subset.gid_map),
+            subset.widths,
+            subset.to_unicode_cmap,
+        ),
+        Err(error @ FontError::Overflow(_)) if cff && whole_cff_maps(&data) => {
+            context.emit_diagnostic(
+                Diagnostic::warning(
+                    "W_PDF_FONT_NOT_SUBSET",
+                    format!(
+                        "The font {} cannot be subset ({error}), so the PDF embeds the whole font.",
+                        face.data.postscript_name().unwrap_or("without a name")
+                    ),
+                )
+                .with_help("Use a font with fewer or simpler glyphs to make the PDF smaller."),
+            );
+            match data.cid_map() {
+                // The content stream selects the glyphs of a CID-keyed face by CID.
+                Some(cids) => {
+                    let cid = |glyph: GlyphId| cids.get(usize::from(glyph.0)).copied().unwrap_or(0);
+                    let map = GidMap::from_sorted(
+                        face.used
+                            .keys()
+                            .map(|glyph| (*glyph, cid(*glyph)))
+                            .collect(),
+                    );
+                    let (widths, cmap) = coded(&cid);
+                    (Program::OpenType, standalone()?, Some(map), widths, cmap)
+                }
+                None => {
+                    let (widths, cmap) = coded(&|glyph| glyph.0);
+                    (Program::OpenType, standalone()?, None, widths, cmap)
+                }
             }
         }
-    } else {
-        match subset_truetype(&data, &face.used) {
-            Ok(subset) => (
-                subset.bytes,
-                Some(subset.gid_map),
-                subset.widths,
-                subset.to_unicode_cmap,
-            ),
-            Err(_) => {
-                let (widths, cmap) = identity();
-                (standalone()?, None, widths, cmap)
-            }
+        // `unusable_face` removed each such face before the writer started.
+        Err(error) if cff => {
+            return Err(pdf_err(format!(
+                "the font {} cannot be subset ({error})",
+                face.data.postscript_name().unwrap_or("without a name")
+            )));
+        }
+        Err(_) => {
+            let (widths, cmap) = coded(&|glyph| glyph.0);
+            (Program::TrueType, standalone()?, None, widths, cmap)
         }
     };
     let digest = sha256_parts(&[&program]);
@@ -1188,14 +1244,14 @@ fn embed_face(file: &mut PdfFile, face: &Face, context: &mut Context) -> Result<
     };
     let program_id = file.alloc();
     let to_unicode = file.alloc();
-    if cff {
-        file.flate_stream(program_id, " /Subtype /OpenType", &program)?;
-    } else {
-        file.flate_stream(
+    match kind {
+        Program::Cff => file.flate_stream(program_id, " /Subtype /CIDFontType0C", &program)?,
+        Program::OpenType => file.flate_stream(program_id, " /Subtype /OpenType", &program)?,
+        Program::TrueType => file.flate_stream(
             program_id,
             &format!(" /Length1 {}", program.len()),
             &program,
-        )?;
+        )?,
     }
     file.flate_stream(to_unicode, "", &cmap)?;
     let metrics = data.metrics();
@@ -1217,7 +1273,7 @@ fn embed_face(file: &mut PdfFile, face: &Face, context: &mut Context) -> Result<
         program: program_id,
         to_unicode,
         widths: w_array(&widths, upem),
-        cff,
+        kind,
         name: format!("{tag}+{base}"),
         bbox,
         ascent: scale(i64::from(metrics.ascender)),
@@ -1229,7 +1285,13 @@ fn embed_face(file: &mut PdfFile, face: &Face, context: &mut Context) -> Result<
         })),
         italic_angle: f64::from(metrics.italic_angle),
         map,
-        system_info: cid_system_info(if cff { data.cid_system_info() } else { None }),
+        // A subset uses `Adobe-Identity-0`; a whole CID-keyed face keeps
+        // its character collection.
+        system_info: cid_system_info(if kind == Program::OpenType {
+            data.cid_system_info()
+        } else {
+            None
+        }),
     })
 }
 

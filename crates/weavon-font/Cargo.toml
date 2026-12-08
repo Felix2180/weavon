@@ -14,5 +14,10 @@ weavon-ast.workspace = true
 unicode-bidi = { workspace = true }
 unicode-linebreak = { workspace = true }
 
+[dev-dependencies]
+# An independent font parser: the CFF subset tests compare its outlines of
+# the source font and of the subset. Tests only; not in the binary.
+ttf-parser = { version = "=0.25.1", default-features = false, features = ["std", "variable-fonts"] }
+
 [lints]
 workspace = true
