@@ -165,16 +165,20 @@ pub fn apply_filter(
         script_file: Some(filter.path),
         options: true,
     };
-    with_state(environment, globals, context, |cx| {
-        check_document(cx, doc)?;
-        let mut sdoc = crate::tree::SPandoc::from_ast(cx.lua, doc)?;
-        for filter in load_filters(cx, filter, environment.mode)? {
-            apply_fully(cx, &filter, &mut sdoc)?;
-        }
-        *doc = sdoc.to_ast();
-        Ok(())
-    })
-    .map_err(|error| {
+    let run = if crate::pool::is_enabled() {
+        crate::pool::apply_pooled(doc, filter, environment, globals, context)
+    } else {
+        with_state(environment, globals, context, |cx| {
+            check_document(cx, doc)?;
+            let mut sdoc = crate::tree::SPandoc::from_ast(cx.lua, doc)?;
+            for filter in load_filters(cx, filter, environment.mode)? {
+                apply_fully(cx, &filter, &mut sdoc)?;
+            }
+            *doc = sdoc.to_ast();
+            Ok(())
+        })
+    };
+    run.map_err(|error| {
         let mut message = error.text();
         // Native mode explains a failed version check of
         // `Version:must_be_at_least` with its default message.
@@ -261,15 +265,11 @@ pub(crate) fn with_state<T>(
     in_scope(&runtime, environment, context, body)
 }
 
-/// Makes a Lua state with the `pandoc` module and the globals. The
-/// instruction limit is the lower of the limit of `environment` and
-/// `limits.max_filter_steps`.
-pub(crate) fn new_state(
+/// Computes the effective Lua runtime limits for `environment` and `limits`.
+pub(crate) fn effective_limits(
     environment: &FilterEnvironment,
-    globals: Globals,
     limits: &weavon_core::Limits,
-) -> Peek<LuaRuntime> {
-    let max_depth = limits.max_nesting_depth;
+) -> RuntimeLimits {
     let mut runtime_limits = environment.limits;
     if limits.max_filter_steps != usize::MAX {
         let steps = u64::try_from(limits.max_filter_steps).unwrap_or(u64::MAX);
@@ -279,6 +279,19 @@ pub(crate) fn new_state(
                 .map_or(steps, |instructions| instructions.min(steps)),
         );
     }
+    runtime_limits
+}
+
+/// Makes a Lua state with the `pandoc` module and the globals. The
+/// instruction limit is the lower of the limit of `environment` and
+/// `limits.max_filter_steps`.
+pub(crate) fn new_state(
+    environment: &FilterEnvironment,
+    globals: Globals,
+    limits: &weavon_core::Limits,
+) -> Peek<LuaRuntime> {
+    let max_depth = limits.max_nesting_depth;
+    let runtime_limits = effective_limits(environment, limits);
     let runtime = LuaRuntime::with_limits(environment.mode, runtime_limits)
         .map_err(|error| PeekError::throw(lua_error_text(&error)))?;
     module::install(runtime.lua(), max_depth)?;
@@ -650,7 +663,7 @@ fn opt_text_value(lua: &Lua, value: Option<&str>) -> mlua::Result<Value> {
 
 /// Sets the globals that Pandoc gives a filter.
 #[inline(never)]
-fn set_globals(
+pub(crate) fn set_globals(
     lua: &Lua,
     kind: Globals,
     environment: &FilterEnvironment,

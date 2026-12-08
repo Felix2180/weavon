@@ -178,6 +178,32 @@ pub(crate) fn install(lua: &Lua, max_depth: usize) -> mlua::Result<()> {
     Ok(())
 }
 
+/// Resets per-document runtime bookkeeping stored in `lua`'s app data and
+/// refreshes immutable version globals before reusing a pooled Lua state.
+pub(crate) fn reset_runtime_state(lua: &Lua) -> mlua::Result<()> {
+    if let Some(settings) = lua.app_data_ref::<Settings>() {
+        settings.active_walks.set(0);
+    }
+    if let Some(active) = lua.app_data_ref::<crate::peek::ActiveObjects>() {
+        active.clear();
+    }
+    let globals = lua.globals();
+    push::set_value(
+        &globals,
+        "PANDOC_VERSION",
+        new_object(lua, Node::Version(SVersion::new_lua(lua, vec![3, 14])?))?,
+    )?;
+    push::set_value(
+        &globals,
+        "PANDOC_API_VERSION",
+        new_object(
+            lua,
+            Node::Version(SVersion::new_lua(lua, weavon_ast::API_VERSION.to_vec())?),
+        )?,
+    )?;
+    Ok(())
+}
+
 /// Makes the table that tells the prelude the members of each object type.
 #[inline(never)]
 fn type_tables(lua: &Lua) -> mlua::Result<Table> {

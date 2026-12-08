@@ -8,7 +8,7 @@ use mlua::{HookTriggers, Lua, LuaOptions, StdLib, VmState};
 use weavon_core::{CancelToken, Error};
 
 /// How much of the Lua standard library a script gets.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Mode {
     /// The libraries of Pandoc 3.13: `io`, `os`, `debug` and `package` with
     /// `package.loadlib`. A script has the access of the program itself, as
@@ -39,7 +39,7 @@ pub enum Mode {
 /// Pandoc has no such limits. A limit of `None` means "no limit". The
 /// memory limit counts both the Lua heap and the shared Rust AST nodes
 /// held by userdata objects of the state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RuntimeLimits {
     /// The largest number of Lua VM instructions and instrumented C loop
     /// steps that the state can run.
@@ -181,6 +181,18 @@ impl VmControl {
 
     fn take_fatal(&self) -> Option<String> {
         self.fatal.borrow_mut().take()
+    }
+
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.stopped.get().is_some() || self.fatal.try_borrow().is_ok_and(|slot| slot.is_some())
+    }
+
+    pub(crate) fn reset(&self, budget: Option<u64>) {
+        self.deadline.set(None);
+        *self.cancel.borrow_mut() = None;
+        self.remaining_instructions.set(budget);
+        self.stopped.set(None);
+        *self.fatal.borrow_mut() = None;
     }
 }
 
@@ -335,6 +347,21 @@ impl LuaRuntime {
     /// Returns the `mlua` handle of the state.
     pub fn lua(&self) -> &Lua {
         &self.lua
+    }
+
+    /// Returns `true` when this state stopped on a limit, deadline, cancel, or fatal error.
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.control.is_stopped()
+    }
+
+    /// Resets per-run instruction, deadline, cancel, and memory counters for pool reuse.
+    pub(crate) fn reset_limits(&self, limits: RuntimeLimits) -> mlua::Result<()> {
+        self.control.reset(limits.max_instructions);
+        self.lua.set_app_data(limits);
+        if let Some(bytes) = limits.max_memory {
+            self.lua.set_memory_limit(bytes)?;
+        }
+        Ok(())
     }
 
     /// Runs a chunk of Lua text. `name` is the chunk name that Lua shows in

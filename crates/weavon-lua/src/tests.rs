@@ -3,6 +3,7 @@
 mod classic;
 mod document_limits;
 mod host;
+mod pool;
 mod sandbox;
 
 use mlua::{Function, Value};

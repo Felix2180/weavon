@@ -155,6 +155,65 @@ macro_rules! kinds {
                 other => Err(mlua::Error::runtime(format!("no object type {}", other))),
             }
         }
+
+        /// Returns one lightweight sample userdata per AST object kind so a
+        /// pooled state can snapshot their `mlua` metatables directly.
+        pub(crate) fn sample_objects(lua: &Lua) -> mlua::Result<Vec<Value>> {
+            use crate::tree::{
+                SAttr, SAttributeList, SBlock, SCaption, SCell, SCitation, SInline, SInlineKind,
+                SPandoc, SRow, STableBody, STableFoot, STableHead, SVersion,
+            };
+            use weavon_ast::{
+                Attr, Block, Caption, Cell, Citation, CitationMode, ListAttributes, Pandoc, Row,
+                TableBody, TableFoot, TableHead,
+            };
+
+            let dummy_inline = SInline::new_lua(lua, SInlineKind::Space)?;
+            let dummy_block = SBlock::from_ast(lua, &Block::HorizontalRule)?;
+            let dummy_pandoc = SPandoc::from_ast(lua, &Pandoc::default())?;
+            let dummy_attr = SAttr::new_lua(lua, Attr::default())?;
+            let dummy_attr_list = SAttributeList::new_lua(lua, Vec::new())?;
+            let dummy_citation = SCitation::from_ast(
+                lua,
+                &Citation {
+                    id: Text::default(),
+                    prefix: Vec::new(),
+                    suffix: Vec::new(),
+                    mode: CitationMode::NormalCitation,
+                    note_num: 0,
+                    hash: 0,
+                },
+            )?;
+            let dummy_cell = SCell::from_ast(lua, &Cell::default())?;
+            let dummy_row = SRow::from_ast(lua, &Row::default())?;
+            let dummy_head = STableHead::from_ast(lua, &TableHead::default())?;
+            let dummy_foot = STableFoot::from_ast(lua, &TableFoot::default())?;
+            let dummy_body = STableBody::from_ast(lua, &TableBody::default())?;
+            let dummy_caption = SCaption::from_ast(lua, &Caption::default())?;
+            let dummy_version = SVersion::new_lua(lua, vec![1])?;
+
+            let nodes = [
+                Node::Inline(dummy_inline),
+                Node::Block(dummy_block),
+                Node::Pandoc(dummy_pandoc),
+                Node::Attr(dummy_attr),
+                Node::AttributeList(dummy_attr_list),
+                Node::Citation(dummy_citation),
+                Node::ListAttributes(ListAttributes::default()),
+                Node::Cell(dummy_cell),
+                Node::Row(dummy_row),
+                Node::TableHead(dummy_head),
+                Node::TableFoot(dummy_foot),
+                Node::TableBody(dummy_body),
+                Node::Caption(dummy_caption),
+                Node::Version(dummy_version),
+            ];
+            let mut out = Vec::with_capacity(nodes.len());
+            for node in nodes {
+                out.push(new_object(lua, node)?);
+            }
+            Ok(out)
+        }
     };
 }
 
@@ -512,6 +571,13 @@ type ConvertedEntries = Vec<(usize, Peek<Node>)>;
 pub(crate) struct ActiveObjects {
     addresses: RefCell<Vec<usize>>,
     converted: RefCell<Option<ConvertedEntries>>,
+}
+
+impl ActiveObjects {
+    pub(crate) fn clear(&self) {
+        self.addresses.borrow_mut().clear();
+        *self.converted.borrow_mut() = None;
+    }
 }
 
 #[inline(never)]
