@@ -28,6 +28,7 @@
 //! The crate is empty in a WebAssembly build.
 #![cfg(not(target_arch = "wasm32"))]
 
+mod bridge;
 mod chunks;
 mod clock;
 mod construct;
@@ -69,6 +70,7 @@ mod template;
 #[cfg(test)]
 mod tests;
 mod text;
+mod tree;
 mod utils;
 mod vfs;
 mod walk;
