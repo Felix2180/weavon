@@ -27,6 +27,8 @@ This file records each notable change to Weavon. The version numbers follow
   such as colons (`#37`, `#38`), Haskell matches known function names ahead of
   type signatures (`#39`), and Lua highlights bare library methods after `:`
   (`#40`).
+- Keep AsciiDoc table cells that end in a hard break on their row (`#42`).
+- Write CRLF line endings for `--eol=native` on Windows (`#43`).
 
 ### Embedded PDF
 
