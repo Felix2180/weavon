@@ -8,7 +8,7 @@
 //! `Sync`, so the program uses the script directly and not as a reader or
 //! writer object of `weavon-core`.
 
-use mlua::{Function, MultiValue, Table, Value};
+use mlua::{Function, MultiValue, Value};
 use weavon_ast::SortCold as _;
 use weavon_ast::{Pandoc, Text};
 
@@ -405,32 +405,10 @@ fn traced_value(cx: &Cx, function: Value, arguments: MultiValue) -> Peek<MultiVa
     }))
 }
 
-/// The `Sources` value of a custom reader: a list of tables with the
-/// fields `name` and `text`; `tostring` gives the texts together.
+/// The `Sources` value of a custom reader: a `Sources` list of `Source`
+/// userdata values with `pandoc.List` methods and `__tostring`.
 fn push_sources(cx: &Cx, sources: &Sources) -> Peek<Value> {
-    let lua = cx.lua;
-    let list = lua.create_table()?;
-    for source in &sources.0 {
-        let item = lua.create_table()?;
-        push::set_text(lua, &item, "name", &source.name)?;
-        push::set_text(lua, &item, "text", &source.text)?;
-        list.push(item)?;
-    }
-    let all: String = sources
-        .0
-        .iter()
-        .map(|source| source.text.as_str())
-        .collect();
-    let all = lua.create_string(all)?;
-    let metatable: Table = lua.create_table()?;
-    push::set_value(
-        &metatable,
-        "__tostring",
-        Value::Function(push::const_fn(lua, Value::String(all))?),
-    )?;
-    push::set_text(lua, &metatable, "__name", "Sources")?;
-    list.set_metatable(Some(metatable))?;
-    Ok(Value::Table(list))
+    Ok(crate::source::push_sources(cx.lua, sources)?)
 }
 
 /// The command line of `pandoc lua`, which gives the global `arg`.

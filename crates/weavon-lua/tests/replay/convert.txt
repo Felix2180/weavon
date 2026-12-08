@@ -35,8 +35,6 @@
 # known I-LUA-31 convert-write-plain write plain+gutenberg
 # known I-LUA-31 convert-write-markua write markua {setext_headers = true}
 # known I-ORG-01 convert-final-newline end of org
-# known I-LUA-32 convert-arguments read spec table bad list
-# known I-LUA-32 convert-arguments read list heading
 @@@ doc empty
 {"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[]}
 @@@ doc small

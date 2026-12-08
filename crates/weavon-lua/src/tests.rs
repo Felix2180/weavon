@@ -1309,3 +1309,109 @@ fn long_c_calls_are_interruptible_by_deadline_cancel_and_instructions() {
         "expected Error::Timeout, got {err:?}"
     );
 }
+
+#[test]
+fn read_env_sources_list_extensions_and_custom_reader_sources() {
+    let mut env = environment();
+    env.readers = weavon::formats::reader;
+    env.writers = weavon::formats::writer;
+
+    let mut host = weavon_core::PureHost::default();
+    host.files.insert("disk.tex".into(), b"FROM_DISK".to_vec());
+    host.files.insert("sub/s.tex".into(), b"FROM_SUB".to_vec());
+
+    let code = r#"
+function Pandoc(doc)
+  local results = {}
+  -- 1. read_env virtual map overrides and isolates from disk.
+  local d1 = pandoc.read('\\input{a.tex}', 'latex', nil, {['a.tex'] = 'FROM_MAP'})
+  results[#results + 1] = 'map=' .. pandoc.utils.stringify(d1)
+  local d2 = pandoc.read('\\input{disk.tex}', 'latex', nil, {})
+  results[#results + 1] = 'empty=' .. pandoc.utils.stringify(d2)
+  local d3 = pandoc.read('\\input{disk.tex}', 'latex', nil, {'disk.tex'})
+  results[#results + 1] = 'list=' .. pandoc.utils.stringify(d3)
+  local d4 = pandoc.read('\\input{disk.tex}', 'latex', nil, {['disk.tex'] = 'OVR'})
+  results[#results + 1] = 'ovr=' .. pandoc.utils.stringify(d4)
+  local d5 = pandoc.read('\\input{sub/s.tex}', 'latex', nil, {'sub'})
+  results[#results + 1] = 'dir=' .. pandoc.utils.stringify(d5)
+  local ok_bad, err_bad = pcall(pandoc.read, 'x', 'markdown', nil, {['a.tex'] = true})
+  results[#results + 1] = 'badval=' .. tostring(ok_bad) .. ':' .. tostring(err_bad):match('^[^\n]+')
+
+  -- 2. pandoc.read list of sources: commonmark splits lines, markdown concatenates.
+  local cm = pandoc.read({'# a', 'b'}, 'commonmark')
+  results[#results + 1] = 'cm=' .. #cm.blocks .. ':' .. cm.blocks[1].t .. ':' .. cm.blocks[2].t
+  local md = pandoc.read({'# a', 'b'}, 'markdown')
+  results[#results + 1] = 'md=' .. #md.blocks .. ':' .. pandoc.utils.stringify(md)
+
+  -- 3. Format table extensions list checks default-vs-list diff (I-LUA-32).
+  local ok_n1, err_n1 = pcall(pandoc.read, '[]', {format = 'native', extensions = {'nosuch'}})
+  results[#results + 1] = 'native_bad=' .. tostring(ok_n1) .. ':' .. tostring(err_n1):match('^[^\n]+')
+  local ok_n2 = pcall(pandoc.read, '[]', {format = 'native', extensions = {'auto_identifiers'}})
+  results[#results + 1] = 'native_ok=' .. tostring(ok_n2)
+  local ok_g1, err_g1 = pcall(pandoc.read, 'x', {format = 'gfm', extensions = {'nosuch'}})
+  results[#results + 1] = 'gfm_bad=' .. tostring(ok_g1) .. ':' .. tostring(err_g1):match('^[^\n]+')
+
+  return pandoc.Pandoc{pandoc.Para{pandoc.Str(table.concat(results, ' | '))}}
+end
+"#;
+    let mut doc = Pandoc::default();
+    let mut ctx = Context::new(Box::new(host));
+    let filter = LuaFilter {
+        path: "read_env_test.lua",
+        source: code.as_bytes(),
+    };
+    apply_filter(&mut doc, &filter, &env, &mut ctx).unwrap();
+    let got = match doc.blocks.first() {
+        Some(Block::Para(inlines)) => match inlines.first() {
+            Some(Inline::Str(s)) => s.as_str().to_owned(),
+            other => panic!("unexpected inline: {other:?}"),
+        },
+        other => panic!("unexpected block: {other:?}"),
+    };
+    assert_eq!(
+        got,
+        "map=FROM_MAP | empty= | list=FROM_DISK | ovr=OVR | dir=FROM_SUB | \
+         badval=false:string expected, got boolean | \
+         cm=2:Header:Para | md=1:ab | \
+         native_bad=false:The extension 'auto_identifiers' is not supported for native. | \
+         native_ok=true | \
+         gfm_bad=false:The extension 'auto_identifiers' is not supported for gfm."
+    );
+
+    // 4. Custom reader receives Sources list containing Source userdata with List methods.
+    let reader_src = r#"
+function Reader(input, opts)
+  local names = input:map(function(s) return s.name end)
+  return pandoc.Pandoc{pandoc.Para{pandoc.Str(table.concat({
+    type(input),
+    pandoc.utils.type(input),
+    type(input[1]),
+    pandoc.utils.type(input[1]),
+    names[1],
+    tostring(input[1]),
+    tostring(input),
+  }, '|'))}}
+end
+"#;
+    let script = LuaFilter {
+        path: "reader_sources.lua",
+        source: reader_src.as_bytes(),
+    };
+    let mut reader_ctx = Context::pure();
+    let mut custom = crate::CustomScript::load(&script, env.clone(), &mut reader_ctx).unwrap();
+    let sources = weavon_core::Sources(vec![weavon_core::Source {
+        name: "in.txt".into(),
+        text: "hello\n".into(),
+    }]);
+    let rdoc = custom
+        .read_text(&sources, &env.reader_options, &[], &mut reader_ctx)
+        .unwrap();
+    let rgot = match rdoc.blocks.first() {
+        Some(Block::Para(inlines)) => match inlines.first() {
+            Some(Inline::Str(s)) => s.as_str().to_owned(),
+            other => panic!("unexpected inline: {other:?}"),
+        },
+        other => panic!("unexpected block: {other:?}"),
+    };
+    assert_eq!(rgot, "table|Sources|userdata|Source|in.txt|hello\n|hello\n");
+}

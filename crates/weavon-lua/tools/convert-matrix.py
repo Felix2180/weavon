@@ -715,8 +715,6 @@ KNOWN = (
        ("I-LUA-31", "convert-write-plain", "write plain+gutenberg")]
     + [("I-LUA-31", "convert-write-markua", "write markua {setext_headers = true}"),
        ("I-ORG-01", "convert-final-newline", "end of org")]
-    + [("I-LUA-32", "convert-arguments", "read spec table bad list"),
-       ("I-LUA-32", "convert-arguments", "read list heading")]
 )
 
 

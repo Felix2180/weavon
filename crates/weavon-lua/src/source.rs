@@ -2,13 +2,16 @@
 
 use std::cell::Cell;
 
-use mlua::{UserData, UserDataFields, Value};
-use weavon_core::Source;
+use mlua::{Lua, Table, UserData, UserDataFields, Value};
+use weavon_core::{Source, Sources};
 
 use crate::construct::Call;
 use crate::object::typed_fields;
 use crate::peek::{Cx, Peek, PeekError, described_type, mismatch};
 use crate::push;
+
+/// Registry key for the `Sources` list metatable from the prelude.
+pub(crate) const SOURCES_MT: &str = "weavon.sources_mt";
 
 struct LuaSource(Source);
 
@@ -16,6 +19,22 @@ impl UserData for LuaSource {
     fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
         typed_fields(fields, "Source", &[]);
     }
+}
+
+/// Converts a `Sources` collection into the Lua `Sources` value (a `List`
+/// with `__name = "Sources"` whose elements are `Source` userdata).
+pub(crate) fn push_sources(lua: &Lua, sources: &Sources) -> mlua::Result<Value> {
+    let table = lua.create_table_with_capacity(sources.0.len(), 0)?;
+    for (index, source) in sources.0.iter().enumerate() {
+        push::raw_set_index(
+            &table,
+            index + 1,
+            Value::UserData(lua.create_userdata(LuaSource(source.clone()))?),
+        )?;
+    }
+    let mt: Table = lua.named_registry_value(SOURCES_MT)?;
+    table.set_metatable(Some(mt))?;
+    Ok(Value::Table(table))
 }
 
 fn source(cx: &Cx, value: &Value) -> Peek<Source> {

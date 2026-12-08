@@ -1214,6 +1214,7 @@ do
 end
 local Sources = new_list_metatable('Sources')
 Sources.__tostring = pure_op('source', 'concat')
+native.sources_mt = Sources
 local make_sources = pure_op('source', 'Sources')
 pandoc.types.Sources = function(...)
   return setmetatable(make_sources(...), Sources)

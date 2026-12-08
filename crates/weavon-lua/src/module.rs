@@ -157,6 +157,10 @@ pub(crate) fn install(lua: &Lua, max_depth: usize) -> mlua::Result<()> {
         crate::script::WRITE_CLASSIC,
         push::get_function(&native, "write_classic_pcall")?,
     )?;
+    lua.set_named_registry_value(
+        crate::source::SOURCES_MT,
+        push::get_table(&native, "sources_mt")?,
+    )?;
     let globals = lua.globals();
     push::set_value(
         &globals,
