@@ -29,6 +29,22 @@ impl W<'_> {
     ) -> Result<Text> {
         let mut context = self.meta_context(&doc.meta)?;
         let json = context.0.remove("meta-json");
+        if let Some(meta_json_value) = doc.meta.0.get("meta-json") {
+            let mut single = weavon_ast::Meta::default();
+            single.0.insert("k".into(), meta_json_value.clone());
+            let note_count = self.note_count;
+            let notes_len = self.notes.len();
+            let refs_len = self.refs.len();
+            let messages_len = self.messages.len();
+            let converted = self.meta_context(&single)?.0.remove("k");
+            self.note_count = note_count;
+            self.notes.truncate(notes_len);
+            self.refs.truncate(refs_len);
+            self.messages.truncate(messages_len);
+            if let Some(value) = converted {
+                context.0.insert("meta-json".into(), value);
+            }
+        }
         let title_block = if doc.meta.0.is_empty() {
             None
         } else {
@@ -473,16 +489,24 @@ fn joined(items: &[Val], separator: &str) -> Doc {
     out
 }
 
+/// The text of a single value; lists and maps give empty text.
+fn simple(value: Option<&Val>) -> Doc {
+    match value {
+        Some(Val::Simple(doc)) => doc.clone(),
+        _ => empty(),
+    }
+}
+
 /// The title and the authors on their lines, then the line of the date,
 /// which the reference keeps also when it is empty.
 fn plain_title_block(meta: &TemplateContext) -> Doc {
     let line = |docs: Vec<&Doc>| docs.into_iter().cloned().fold(empty(), |a, b| a + b);
-    let title = line(texts(meta.get("title")));
+    let title = simple(meta.get("title"));
     let authors = match meta.get("author") {
         Some(Val::List(items)) => joined(items, "; "),
         other => line(texts(other)),
     };
-    let date = line(texts(meta.get("date")));
+    let date = simple(meta.get("date"));
     let head = vcat([title, authors].into_iter().filter(|doc| !doc.is_empty()));
     if head.is_empty() {
         // The block is present for each document with metadata.
@@ -497,9 +521,9 @@ fn plain_title_block(meta: &TemplateContext) -> Doc {
 /// line.
 fn pandoc_title_block(meta: &TemplateContext) -> Doc {
     let line = |docs: Vec<&Doc>| vcat(docs.into_iter().cloned());
-    let title = line(texts(meta.get("title")));
+    let title = simple(meta.get("title"));
     let authors = line(texts(meta.get("author")));
-    let date = line(texts(meta.get("date")));
+    let date = simple(meta.get("date"));
     hang(2, literal("% "), title)
         + cr()
         + hang(2, literal("% "), authors)
@@ -507,8 +531,8 @@ fn pandoc_title_block(meta: &TemplateContext) -> Doc {
         + hang(2, literal("% "), date)
 }
 
-/// The YAML lines of a map, in the order of the keys. Empty values give no
-/// line.
+/// The YAML lines of a map, in the order of the keys. Empty maps render as
+/// `key: {}`; other empty values give no line.
 fn yaml_map(map: &TemplateContext) -> Doc {
     let mut lines = Vec::new();
     let mut entries: Vec<_> = map
@@ -521,7 +545,7 @@ fn yaml_map(map: &TemplateContext) -> Doc {
         lines.push(match value {
             Val::List(items) if items.is_empty() => continue,
             Val::List(items) => literal(format!("{key}:")) + cr() + yaml_list(items),
-            Val::Map(inner) if inner.0.is_empty() => continue,
+            Val::Map(inner) if inner.0.is_empty() => literal(format!("{key}: {{}}")),
             Val::Map(inner) => literal(format!("{key}:")) + cr() + nest(2, yaml_map(inner)),
             Val::Simple(doc) if doc.is_empty() => continue,
             Val::Null => continue,
@@ -532,16 +556,17 @@ fn yaml_map(map: &TemplateContext) -> Doc {
 }
 
 fn yaml_list(items: &[Val]) -> Doc {
-    let lines = items.iter().filter_map(|item| {
+    let lines = items.iter().map(|item| {
         let doc = match item {
-            Val::List(inner) if inner.is_empty() => return None,
+            Val::List(inner) if inner.is_empty() => empty(),
             Val::List(inner) => yaml_list(inner),
+            Val::Map(inner) if inner.0.is_empty() => empty(),
             Val::Map(inner) => yaml_map(inner),
-            Val::Simple(doc) if doc.is_empty() => return None,
-            Val::Null => return None,
+            Val::Simple(doc) if doc.is_empty() => empty(),
+            Val::Null => empty(),
             scalar => yaml_scalar(scalar),
         };
-        Some(hang(2, literal("- "), doc))
+        hang(2, literal("- "), doc)
     });
     vcat(lines)
 }
@@ -555,7 +580,7 @@ fn yaml_scalar(value: &Val) -> Doc {
             let text = doc.render(None);
             if text.contains('\n') {
                 literal("|") + cr() + chomp(doc.clone())
-            } else if needs_quotes(&text) {
+            } else if needs_quotes_doc(doc, &text) {
                 double_quotes(doc.map_text(&|part| part.replace('\\', "\\\\").replace('"', "\\\"")))
             } else {
                 doc.clone()
@@ -565,10 +590,33 @@ fn yaml_scalar(value: &Val) -> Doc {
     }
 }
 
-/// Returns `true` when YAML would not read the text as a plain string: it
-/// starts with an indicator character, holds `:` or `#`, or reads as a
-/// Boolean, a null or a hexadecimal or octal number.
-fn needs_quotes(text: &str) -> bool {
+/// Returns `true` when YAML would not read `doc` as a plain string. Indicator
+/// characters and `:`/`#` check the rendered text; reserved words and numbers
+/// match only a single bare text node (no surrounding spaces or split pieces).
+fn needs_quotes_doc(doc: &Doc, rendered: &str) -> bool {
+    if has_yaml_special_chars(rendered) {
+        return true;
+    }
+    let (lead, mid, trail) = weavon_layout::split_edges(doc.clone());
+    if !lead.is_empty() || !trail.is_empty() {
+        return false;
+    }
+    let count = std::cell::Cell::new(0usize);
+    let _ = mid.map_text(&|_| {
+        count.set(count.get() + 1);
+        String::new()
+    });
+    count.get() == 1 && is_yaml_reserved_or_number(rendered)
+}
+
+fn has_yaml_special_chars(text: &str) -> bool {
+    text.contains([':', '#'])
+        || text.starts_with([
+            '-', '?', ',', '[', ']', '{', '}', '&', '*', '!', '|', '>', '\'', '"', '%', '@', '`',
+        ])
+}
+
+fn is_yaml_reserved_or_number(text: &str) -> bool {
     const WORDS: [&str; 10] = [
         "y", "yes", "n", "no", "true", "false", "on", "off", "null", "~",
     ];
@@ -584,13 +632,17 @@ fn needs_quotes(text: &str) -> bool {
         })
     };
     reserved
-        || text.contains([':', '#'])
-        || text.starts_with([
-            '-', '?', ',', '[', ']', '{', '}', '&', '*', '!', '|', '>', '\'', '"', '%', '@', '`',
-        ])
         || number(["0x", "0X"], char::is_ascii_hexdigit)
         || number(["0o", "0O"], |c| ('0'..='7').contains(c))
         || changes_as_number(text)
+}
+
+/// Returns `true` when YAML would not read the text as a plain string: it
+/// starts with an indicator character, holds `:` or `#`, or reads as a
+/// Boolean, a null or a hexadecimal or octal number.
+#[cfg(test)]
+fn needs_quotes(text: &str) -> bool {
+    has_yaml_special_chars(text) || is_yaml_reserved_or_number(text)
 }
 
 /// Returns `true` for a decimal number that the YAML reader of Pandoc does

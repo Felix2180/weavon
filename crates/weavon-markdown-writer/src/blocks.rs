@@ -467,6 +467,21 @@ impl W<'_> {
     }
 
     #[inline(never)]
+    fn html_div_open(&self, attr: &Attr, markdown_attr: bool) -> Doc {
+        let parts = if markdown_attr {
+            let names = Attr::new(attr.id.clone(), attr.classes.clone(), Vec::new());
+            let others = Attr::new(Text::default(), Vec::new(), attr.attributes.clone());
+            let mut parts = self.html_attr_parts(&names);
+            parts.push("markdown=\"1\"".to_owned());
+            parts.extend(self.html_attr_parts(&others));
+            parts
+        } else {
+            self.html_attr_parts(attr)
+        };
+        crate::html::html_open_tag("div", &parts)
+    }
+
+    #[inline(never)]
     fn markua_div_wrap(attr: &Attr, inner: Doc) -> Doc {
         if attr.has_class("blurb") {
             prefixed("B> ", inner) + blankline()
@@ -536,14 +551,9 @@ impl W<'_> {
             && self.has(Extension::MarkdownAttribute)
             && self.has(Extension::RawHtml)
         {
-            let names = Attr::new(attr.id.clone(), attr.classes.clone(), Vec::new());
-            let others = Attr::new(Text::default(), Vec::new(), attr.attributes.clone());
             let inner = self.div_contents(blocks, caption)?;
-            return Ok(literal(format!(
-                "<div{} markdown=\"1\"{}>",
-                self.html_attrs(&names),
-                self.html_attrs(&others)
-            )) + blankline()
+            return Ok(self.html_div_open(attr, true)
+                + blankline()
                 + inner
                 + blankline()
                 + literal("</div>")
@@ -553,7 +563,7 @@ impl W<'_> {
             self.variant == Variant::Commonmark || self.has(Extension::MarkdownInHtmlBlocks);
         if self.has(Extension::NativeDivs) || html_divs && self.has(Extension::RawHtml) {
             let inner = self.div_contents(blocks, caption)?;
-            return Ok(literal(format!("<div{}>", self.html_attrs(attr)))
+            return Ok(self.html_div_open(attr, false)
                 + blankline()
                 + inner
                 + blankline()

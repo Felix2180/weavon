@@ -5,23 +5,26 @@
 use weavon_ast::{Attr, Block, Text};
 use weavon_core::shared::named_entity;
 use weavon_core::{Context, Extension, Result};
-use weavon_layout::{Doc, literal};
+use weavon_layout::{Doc, literal, space};
 
 use crate::W;
 
 impl W<'_> {
     /// Renders blocks with the HTML writer, for example a table that no
     /// Markdown table form can show.
-    pub(crate) fn html_blocks(&self, blocks: &[Block]) -> Result<Doc> {
+    pub(crate) fn html_blocks(&mut self, blocks: &[Block]) -> Result<Doc> {
         self.html_text(blocks).map(literal)
     }
 
     /// Renders blocks with the HTML writer and returns the text.
-    pub(crate) fn html_text(&self, blocks: &[Block]) -> Result<Text> {
+    pub(crate) fn html_text(&mut self, blocks: &[Block]) -> Result<Text> {
         let mut context = Context::pure();
         context.limits.max_nesting_depth = self.max_depth.saturating_sub(self.depth);
         context.limits.max_table_cells = self.max_table_cells;
-        let html = weavon_html::render_blocks(blocks, self.opts, &mut context)?;
+        context.hold_messages();
+        let html = weavon_html::render_blocks(blocks, self.opts, &mut context);
+        self.messages.extend(context.release_messages());
+        let html = html?;
         if self.has(Extension::XMdxSafe) {
             Ok(crate::mdx::sanitize_html(&html))
         } else {
@@ -29,18 +32,25 @@ impl W<'_> {
         }
     }
 
-    /// Returns the attributes in HTML/JSX form, each with a leading space.
-    pub(crate) fn html_attrs(&self, attr: &Attr) -> Text {
-        self.html_attr_parts(attr)
-            .iter()
-            .map(|part| format!(" {part}"))
-            .collect()
-    }
-
     /// Returns each HTML/JSX attribute as `name="value"`.
     pub(crate) fn html_attr_parts(&self, attr: &Attr) -> Vec<String> {
         html_attr_parts_with_class(attr, self.has(Extension::XMdxSafe))
     }
+}
+
+/// Builds an opening HTML tag `<tag a="1" b="2">` where `<tag` stays joined
+/// to the first attribute and line breaks are allowed before later attributes.
+pub(crate) fn html_open_tag(tag: &str, parts: &[String]) -> Doc {
+    let mut open = literal(format!("<{tag}"));
+    for (index, part) in parts.iter().enumerate() {
+        if index == 0 {
+            open += literal(" ");
+        } else {
+            open += space();
+        }
+        open += literal(part.as_str());
+    }
+    open + literal(">")
 }
 
 /// Escapes text for an HTML attribute value or HTML content.
@@ -105,7 +115,6 @@ fn is_html_attribute(key: &str) -> bool {
             | "contenteditable"
             | "spellcheck"
             | "role"
-            | "align"
             | "type"
             | "name"
             | "value"
@@ -130,11 +139,11 @@ fn is_html_attribute(key: &str) -> bool {
             | "cite"
             | "datetime"
             | "open"
-            | "xml:lang"
             | "itemprop"
             | "itemscope"
             | "itemtype"
     ) || key.starts_with("aria-")
+        || key.contains(':')
 }
 
 /// Adds `markdown="1"` to the last tag of raw HTML when that tag is an

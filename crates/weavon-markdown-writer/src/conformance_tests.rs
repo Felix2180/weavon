@@ -20,6 +20,31 @@ fn render(format: &str, doc: Pandoc, mut options: WriterOptions) -> String {
     }
 }
 
+fn render_with_logs(
+    format: &str,
+    doc: Pandoc,
+    mut options: WriterOptions,
+) -> (String, Vec<String>) {
+    let spec = FormatSpec::parse(format);
+    options.extensions = spec.extensions().unwrap();
+    let writer = crate::writer(&spec.name).unwrap();
+    let mut context = Context::pure();
+    let Output::Text(text) = writer.write(&doc, &options, &mut context).unwrap() else {
+        unreachable!("the Markdown writer gives text");
+    };
+    let out = if options.template.is_none() {
+        crate::without_final_line(text).into_string()
+    } else {
+        text.into_string()
+    };
+    let logs = context
+        .log()
+        .iter()
+        .map(|m| m.render().into_string())
+        .collect();
+    (out, logs)
+}
+
 fn document(blocks: Vec<Block>) -> Pandoc {
     Pandoc {
         blocks,
@@ -1505,4 +1530,202 @@ fn delimited_edge_peeling_headings_code_blocks_and_notes_match_pandoc_314() {
         ),
         "²"
     );
+}
+
+#[test]
+fn html_links_tag_wrapping_and_yaml_metadata_match_pandoc_314() {
+    use weavon_ast::{MathType, Meta};
+    // HTML link fallback uses the HTML writer for inner content and forwards logs.
+    let link_doc = document(vec![Block::Para(vec![Inline::link(
+        Attr::new("myid", vec!["cls".into()], vec![("k".into(), "v".into())]),
+        vec![Inline::Emph(vec![text("hi")])],
+        Target::new("https://example.com", "tit"),
+    )])]);
+    assert_eq!(
+        render("gfm", link_doc, WriterOptions::default()),
+        "<a href=\"https://example.com\" id=\"myid\" class=\"cls\" data-k=\"v\"\ntitle=\"tit\"><em>hi</em></a>"
+    );
+    let mut pre = WriterOptions::default();
+    pre.identifier_prefix = "pre-".into();
+    assert_eq!(
+        render(
+            "gfm",
+            document(vec![Block::Para(vec![Inline::link(
+                Attr::new("myid", vec![], vec![]),
+                vec![text("hi")],
+                Target::new("https://example.com", ""),
+            )])]),
+            pre,
+        ),
+        "<a href=\"https://example.com\" id=\"pre-myid\">hi</a>"
+    );
+    // Warnings from HTML link fallback are forwarded; markdown_strict emits twice.
+    let math_link = document(vec![Block::Para(vec![Inline::link(
+        Attr::new("myid", vec![], vec![]),
+        vec![Inline::Math(MathType::InlineMath, "\\badcmd{".into())],
+        Target::new("https://example.com", ""),
+    )])]);
+    let (_, gfm_logs) = render_with_logs("gfm", math_link.clone(), WriterOptions::default());
+    assert_eq!(gfm_logs.len(), 1);
+    let (_, strict_logs) = render_with_logs("markdown_strict", math_link, WriterOptions::default());
+    assert_eq!(strict_logs.len(), 2);
+
+    // HTML div and span tags keep `<tag first-attr` together and wrap between later attributes.
+    let mut col15 = WriterOptions::default();
+    col15.columns = 15;
+    let div_doc = document(vec![Block::div(
+        Attr::new(
+            "myid",
+            vec!["c1".into(), "c2".into()],
+            vec![
+                ("align".into(), "left".into()),
+                ("foo:bar".into(), "1".into()),
+            ],
+        ),
+        vec![para("hi")],
+    )]);
+    assert_eq!(
+        render("gfm", div_doc.clone(), col15.clone()),
+        "<div id=\"myid\"\nclass=\"c1 c2\"\ndata-align=\"left\"\nfoo:bar=\"1\">\n\nhi\n\n</div>"
+    );
+    assert_eq!(
+        render("markdown_mmd", div_doc, col15),
+        "<div id=\"myid\"\nclass=\"c1 c2\"\nmarkdown=\"1\"\ndata-align=\"left\"\nfoo:bar=\"1\">\n\nhi\n\n</div>"
+    );
+    let span_doc = document(vec![Block::Para(vec![
+        text(&"x".repeat(50)),
+        Inline::Space,
+        Inline::span(
+            Attr::new(
+                "myid",
+                vec!["c1".into(), "c2".into()],
+                vec![("k".into(), "v".into())],
+            ),
+            vec![text("hi")],
+        ),
+    ])]);
+    assert_eq!(
+        render("gfm", span_doc, WriterOptions::default()),
+        format!(
+            "{} <span id=\"myid\"\nclass=\"c1 c2\" data-k=\"v\">hi</span>",
+            "x".repeat(50)
+        )
+    );
+
+    // YAML metadata empty maps, empty list items, and scalar quoting.
+    let mut meta = Meta::default();
+    meta.0
+        .insert("empty_map".into(), MetaValue::MetaMap(Default::default()));
+    meta.0.insert(
+        "list".into(),
+        MetaValue::MetaList(vec![
+            MetaValue::MetaString("".into()),
+            MetaValue::MetaList(vec![]),
+            MetaValue::MetaMap(Default::default()),
+            MetaValue::MetaString("x".into()),
+        ]),
+    );
+    meta.0.insert(
+        "lead_dash".into(),
+        MetaValue::MetaInlines(vec![Inline::Space, text("-")]),
+    );
+    meta.0.insert(
+        "lead_dash_sp".into(),
+        MetaValue::MetaInlines(vec![Inline::Space, text("-"), Inline::Space]),
+    );
+    meta.0.insert(
+        "split_true".into(),
+        MetaValue::MetaInlines(vec![text("t"), text("rue")]),
+    );
+    meta.0.insert(
+        "trail_num".into(),
+        MetaValue::MetaInlines(vec![text("1.0"), Inline::Space]),
+    );
+    meta.0
+        .insert("bare_num".into(), MetaValue::MetaInlines(vec![text("1.0")]));
+    let mut standalone = WriterOptions::default();
+    let tpl_src = weavon_data::default_template("markdown").unwrap_or_else(|| unreachable!());
+    let tpl = weavon_templates::Template::compile("markdown", tpl_src, 64, &mut |_| Err("no"))
+        .unwrap_or_else(|_| unreachable!());
+    standalone.template = Some(tpl);
+    let yaml_out = render(
+        "markdown",
+        Pandoc {
+            meta,
+            blocks: vec![para("b")],
+        },
+        standalone.clone(),
+    );
+    assert_eq!(
+        yaml_out,
+        concat!(
+            "---\n",
+            "bare_num: \"1.0\"\n",
+            "empty_map: {}\n",
+            "lead_dash: \" -\"\n",
+            "lead_dash_sp:  -\n",
+            "list:\n",
+            "- \n",
+            "- \n",
+            "- \n",
+            "- x\n",
+            "split_true: true\n",
+            "trail_num: 1.0\n",
+            "---\n\nb\n"
+        )
+    );
+
+    // Title blocks ignore list values for title and date.
+    let mut title_meta = Meta::default();
+    title_meta.0.insert(
+        "title".into(),
+        MetaValue::MetaList(vec![MetaValue::MetaString("T1".into())]),
+    );
+    title_meta.0.insert(
+        "author".into(),
+        MetaValue::MetaList(vec![
+            MetaValue::MetaString("A1".into()),
+            MetaValue::MetaString("A2".into()),
+        ]),
+    );
+    title_meta.0.insert(
+        "date".into(),
+        MetaValue::MetaList(vec![MetaValue::MetaString("D1".into())]),
+    );
+    let title_doc = Pandoc {
+        meta: title_meta,
+        blocks: vec![para("b")],
+    };
+    assert_eq!(
+        render(
+            "markdown-yaml_metadata_block",
+            title_doc.clone(),
+            standalone.clone()
+        ),
+        "% \n% A1\n  A2\n% \n\nb\n"
+    );
+    let mut mj_meta = Meta::default();
+    mj_meta
+        .0
+        .insert("meta-json".into(), MetaValue::MetaString("custom".into()));
+    mj_meta
+        .0
+        .insert("a".into(), MetaValue::MetaString("1".into()));
+    assert_eq!(
+        render(
+            "markdown",
+            Pandoc {
+                meta: mj_meta,
+                blocks: vec![],
+            },
+            standalone
+        ),
+        "---\na: 1\nmeta-json: custom\n---\n\n"
+    );
+    let mut plain_s = WriterOptions::default();
+    let ptpl_src = weavon_data::default_template("plain").unwrap_or_else(|| unreachable!());
+    let ptpl = weavon_templates::Template::compile("plain", ptpl_src, 64, &mut |_| Err("no"))
+        .unwrap_or_else(|_| unreachable!());
+    plain_s.template = Some(ptpl);
+    assert_eq!(render("plain", title_doc, plain_s), "A1; A2\n\n\nb\n");
 }

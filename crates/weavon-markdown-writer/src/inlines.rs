@@ -5,7 +5,6 @@ use weavon_core::{Extension, LogMessage, Result, WrapOption};
 use weavon_layout::{Doc, blankline, cr, empty, literal, space};
 
 use crate::escape::is_interrupting_marker;
-use crate::html::escape_html;
 use weavon_core::shared::{is_haskell_alphanum, stringify};
 
 use crate::{LinkRef, Variant, W};
@@ -872,7 +871,22 @@ impl W<'_> {
         let images = self.images;
         let inner = self.inline_list(content, false)?;
         let has_image = self.images != images;
+        if !self.plain()
+            && self.variant != Variant::Markua
+            && !attr.is_empty()
+            && !self.link_attributes()
+            && self.has(Extension::RawHtml)
+            && !self.opts.reference_links
+        {
+            return self.html_link(attr, content, target);
+        }
         Ok(self.link_with_inner(attr, inner, has_image, target, collapsed))
+    }
+
+    #[inline(never)]
+    fn html_link(&mut self, attr: &Attr, content: &[Inline], target: &Target) -> Result<Doc> {
+        let link = Inline::link(attr.clone(), content.to_vec(), target.clone());
+        self.html_blocks(&[weavon_ast::Block::Plain(vec![link])])
     }
 
     pub(crate) fn markua_attrs(&self, attr: &Attr, alt: &str, title: &str) -> Option<Text> {
@@ -936,24 +950,6 @@ impl W<'_> {
         let original = attr;
         let shown = self.prefixed(attr);
         let attr = &*shown;
-        // A reference link drops the attributes that the format cannot write.
-        if !attr.is_empty()
-            && !self.link_attributes()
-            && self.has(Extension::RawHtml)
-            && !self.opts.reference_links
-        {
-            let mut open = literal(format!("<a href=\"{}\"", escape_html(&target.url)));
-            let mut parts = self.html_attr_parts(attr);
-            if !target.title.is_empty() {
-                parts.push(format!("title=\"{}\"", escape_html(&target.title)));
-            }
-            for part in parts {
-                open += space() + literal(part);
-            }
-            // Pandoc wraps the tag on its own and puts the lines in the text.
-            let open = literal(self.render_alone(open + literal(">")));
-            return open + inner + literal("</a>");
-        }
         let attrs = if !attr.is_empty() && self.link_attributes() {
             attr_text(attr)
         } else {
@@ -1307,6 +1303,11 @@ impl W<'_> {
         literal("`") + inner + literal("`") + attrs
     }
 
+    #[inline(never)]
+    fn html_span_open(&self, attr: &Attr) -> Doc {
+        crate::html::html_open_tag("span", &self.html_attr_parts(attr))
+    }
+
     pub(crate) fn span(&mut self, attr: &Attr, content: &[Inline]) -> Result<Doc> {
         let before = match attr.classes.first().map(Text::as_str) {
             Some("csl-block" | "csl-left-margin" | "csl-indent") if attr.classes.len() == 1 => cr(),
@@ -1355,11 +1356,7 @@ impl W<'_> {
                 + attr_doc(&self.prefixed(attr)));
         }
         if self.has(Extension::NativeSpans) || self.has(Extension::RawHtml) {
-            let mut open = literal("<span");
-            for part in self.html_attr_parts(attr) {
-                open += space() + literal(part);
-            }
-            return Ok(before + open + literal(">") + inner + literal("</span>"));
+            return Ok(before + self.html_span_open(attr) + inner + literal("</span>"));
         }
         Ok(before + inner)
     }
