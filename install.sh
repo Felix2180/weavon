@@ -462,6 +462,8 @@ detect_shell_profile() {
   esac
   if [ -n "${HOME:-}" ]; then
     case "$profile" in
+      # Display a literal tilde in user-facing shell instructions.
+      # shellcheck disable=SC2088
       "$HOME"/*) profile_display="~/${profile#"$HOME/"}" ;;
       *) profile_display="$profile" ;;
     esac
