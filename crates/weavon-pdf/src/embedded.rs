@@ -14,6 +14,7 @@
 //! claims PDF/A-2u: it has a structure tree, marked content, the document
 //! language, the sRGB output intent and XMP metadata.
 
+mod cjk;
 mod css;
 pub(crate) mod font;
 mod hyphen;
@@ -1163,6 +1164,40 @@ fn render(
     {
         settings.expansion = expansion;
     }
+    if let Some(autospace) = sheet.para.text_autospace.or(sheet.body.text_autospace) {
+        settings.text_autospace = autospace;
+    }
+    if let Some(autospace) = flag("text-autospace").and_then(|v| cjk::TextAutospace::parse(&v)) {
+        settings.text_autospace = autospace;
+    }
+    if let Some(trim) = sheet
+        .para
+        .text_spacing_trim
+        .or(sheet.body.text_spacing_trim)
+    {
+        settings.text_spacing_trim = trim;
+    }
+    if let Some(trim) = flag("text-spacing-trim").and_then(|v| cjk::TextSpacingTrim::parse(&v)) {
+        settings.text_spacing_trim = trim;
+    }
+    if let Some(lb) = sheet.para.line_break.or(sheet.body.line_break) {
+        settings.line_break = lb;
+    }
+    if let Some(lb) = flag("line-break").and_then(|v| cjk::parse_line_break(&v)) {
+        settings.line_break = lb;
+    }
+    if let Some(wb) = sheet.para.word_break.or(sheet.body.word_break) {
+        settings.word_break = wb;
+    }
+    if let Some(wb) = flag("word-break").and_then(|v| cjk::parse_word_break(&v)) {
+        settings.word_break = wb;
+    }
+    if let Some(indent) = sheet.para.text_indent.or(sheet.body.text_indent) {
+        settings.text_indent = indent.resolve(options.font_size_pt);
+    }
+    if let Some(em) = sheet.para.text_emphasis.or(sheet.body.text_emphasis) {
+        settings.text_emphasis = em;
+    }
     if let Some(color) = sheet.body.color {
         settings.color = color;
     }
@@ -1828,6 +1863,12 @@ fn settings(
         lang: Some(hyphen::HyphenLang::EnUs),
         protrusion: true,
         expansion: true,
+        text_autospace: cjk::TextAutospace::Normal,
+        text_spacing_trim: cjk::TextSpacingTrim::Normal,
+        line_break: weavon_font::LineBreakStrictness::Normal,
+        word_break: weavon_font::WordBreak::Normal,
+        text_indent: 0.0,
+        text_emphasis: None,
         sheet: css::Sheet::default(),
         table_of_contents: options.table_of_contents,
         toc_depth: options.toc_depth.clamp(1, 6),

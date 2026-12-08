@@ -11,11 +11,16 @@
 //! - Full justification with bounded subtle horizontal glyph expansion
 //!   (`Tz` strictly clamped to `98.0..=102.0`, ±2% max).
 
+use weavon_font::{LineBreakStrictness, WordBreak};
+
+use super::cjk::{
+    self, BoundarySide, CjkClass, CjkGlueKind, PunctMetrics, TextAutospace, TextSpacingTrim,
+};
 use super::hyphen::{self, HyphenLang, Hyphens};
 use super::image::fit;
 use super::layout::{
-    Align, Checkbox, Line, Piece, Seg, SegBox, SegImage, StyleId, Typeset, is_rtl,
-    wrap_with_soft_hyphens,
+    Align, Checkbox, Line, Piece, RubyPiece, Seg, SegBox, SegImage, StyleId, Typeset,
+    grapheme_clusters, is_rtl, wrap_with_soft_hyphens,
 };
 
 /// Penalty representing an impossible break (`+infinity`).
@@ -72,6 +77,16 @@ pub(super) struct BreakConfig {
     pub(super) max_left_protrusion: f64,
     /// Maximum right protrusion permitted by available physical right page margin.
     pub(super) max_right_protrusion: f64,
+    /// Automatic CJK–Latin and CJK–digit spacing policy (`text-autospace`).
+    pub(super) autospace: TextAutospace,
+    /// Fullwidth CJK punctuation compression and line-edge trimming (`text-spacing-trim`).
+    pub(super) spacing_trim: TextSpacingTrim,
+    /// CJK kinsoku strictness (`line-break`).
+    pub(super) line_break: LineBreakStrictness,
+    /// CJK / Hangul word-breaking mode (`word-break`).
+    pub(super) word_break: WordBreak,
+    /// First-line paragraph indentation in points (`text-indent`).
+    pub(super) text_indent: f64,
 }
 
 /// Returns the right-margin protrusion factor (fraction of the character's
@@ -108,6 +123,11 @@ enum BoxPayload {
         expandable: bool,
         left_prot: f64,
         right_prot: f64,
+        /// Natural font advance width in points (equals box width unless trimmed).
+        raw_width: f64,
+        /// Visual x-origin offset in points (negative when leading punctuation
+        /// side-bearing is trimmed).
+        lead_shift: f64,
     },
     Image {
         index: usize,
@@ -117,6 +137,19 @@ enum BoxPayload {
     },
     Math(super::layout::MathPiece),
     Checkbox(Checkbox, StyleId),
+    Ruby(RubyPiece),
+}
+
+/// Classification of one [`KpItem::Glue`] for line construction and
+/// priority-tiered CJK justification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GlueKind {
+    /// Normal inter-word space drawing `" "` in `StyleId`.
+    WordSpace(StyleId),
+    /// Paragraph finishing glue (0 + inf - 0).
+    Finishing,
+    /// CJK inter-character, autospace, or punctuation spacing glue.
+    Cjk(CjkGlueKind),
 }
 
 /// One item in the Knuth–Plass box/glue/penalty stream.
@@ -130,7 +163,7 @@ enum KpItem {
         width: f64,
         stretch: f64,
         shrink: f64,
-        space_style: Option<StyleId>,
+        kind: GlueKind,
     },
     Penalty {
         width: f64,
@@ -244,6 +277,97 @@ struct Node {
     line_no: usize,
 }
 
+/// Returns `true` when `pieces` contains any unambiguous CJK character,
+/// fullwidth CJK punctuation, or ruby annotation.
+pub(super) fn pieces_have_cjk(pieces: &[Piece]) -> bool {
+    pieces.iter().any(|piece| match piece {
+        Piece::Text(text, _) => cjk::has_cjk(text),
+        Piece::Ruby(_) => true,
+        _ => false,
+    })
+}
+
+/// Measures the natural (single-line) and minimum (widest indivisible run)
+/// widths of a table cell's pieces, applying CJK autospace, punctuation
+/// compression, line-edge trimming, and kinsoku boundaries when CJK text is
+/// present.
+pub(super) fn measure_cell_bounds(
+    pieces: &[Piece],
+    config: BreakConfig,
+    ts: &mut Typeset,
+) -> (f64, f64) {
+    if !pieces_have_cjk(pieces) {
+        let lines = super::layout::wrap(pieces, f64::INFINITY, ts);
+        let natural = lines.iter().map(|line| line.width).fold(0.0, f64::max);
+        let minimum = super::layout::widest_word(pieces, ts);
+        return (natural, minimum);
+    }
+    let mut max_natural = 0.0f64;
+    let mut max_minimum = 0.0f64;
+    let mut start = 0usize;
+    for (idx, piece) in pieces.iter().enumerate() {
+        if matches!(piece, Piece::Break) {
+            let sub = pieces.get(start..idx).unwrap_or_default();
+            let (nat, min_w) = measure_cjk_subparagraph_bounds(sub, config, ts);
+            max_natural = max_natural.max(nat);
+            max_minimum = max_minimum.max(min_w);
+            start = idx + 1;
+        }
+    }
+    let tail = pieces.get(start..).unwrap_or_default();
+    if !tail.is_empty() {
+        let (nat, min_w) = measure_cjk_subparagraph_bounds(tail, config, ts);
+        max_natural = max_natural.max(nat);
+        max_minimum = max_minimum.max(min_w);
+    }
+    (max_natural, max_minimum)
+}
+
+fn measure_cjk_subparagraph_bounds(
+    pieces: &[Piece],
+    config: BreakConfig,
+    ts: &mut Typeset,
+) -> (f64, f64) {
+    if let Some(BuiltItems { items, .. }) = build_items_cjk(pieces, config, ts) {
+        // Trim finishing glue + forced break penalty when measuring natural width.
+        let content_end = items.len().saturating_sub(2);
+        let slice = items.get(..content_end).unwrap_or_default();
+        let mut natural = 0.0f64;
+        let mut max_run = 0.0f64;
+        let mut cur_run = 0.0f64;
+        for (idx, item) in slice.iter().enumerate() {
+            match *item {
+                KpItem::Box { width, .. } => {
+                    natural += width;
+                    cur_run += width;
+                }
+                KpItem::Glue { width, .. } => {
+                    natural += width;
+                    let legal_break =
+                        idx > 0 && matches!(slice.get(idx - 1), Some(KpItem::Box { .. }));
+                    if legal_break {
+                        max_run = max_run.max(cur_run);
+                        cur_run = 0.0;
+                    } else {
+                        cur_run += width;
+                    }
+                }
+                KpItem::Penalty { penalty, .. } => {
+                    if penalty < INF_PENALTY {
+                        max_run = max_run.max(cur_run);
+                        cur_run = 0.0;
+                    }
+                }
+            }
+        }
+        return (natural, max_run.max(cur_run));
+    }
+    let lines = super::layout::wrap(pieces, f64::INFINITY, ts);
+    let natural = lines.iter().map(|line| line.width).fold(0.0, f64::max);
+    let minimum = super::layout::widest_word(pieces, ts);
+    (natural, minimum)
+}
+
 /// Wraps a paragraph's `pieces` using Knuth–Plass optimal line breaking,
 /// hyphenation, and microtypography. Falls back cleanly to greedy UAX #14
 /// wrapping if any sub-paragraph cannot be feasibly broken (for example, an
@@ -257,6 +381,13 @@ pub(super) fn break_paragraph(
     if !config.width.is_finite() || config.width <= 0.0 {
         return wrap_with_soft_hyphens(pieces, config.width, allow_soft_hyphens, ts);
     }
+
+    // Clamp first-line indentation safely so narrow columns never collapse.
+    let clamped_indent = if config.text_indent.is_finite() && config.text_indent > 0.0 {
+        config.text_indent.min((config.width * 0.45).max(0.0))
+    } else {
+        0.0
+    };
 
     // In degenerate ultra-narrow columns (< 6 em, e.g. 36pt clamped columns),
     // avoid justifying or automatically chopping short words; keep ragged-left
@@ -274,19 +405,32 @@ pub(super) fn break_paragraph(
             },
             protrusion: false,
             expansion: false,
+            text_indent: clamped_indent,
             ..config
         }
     } else {
-        config
+        BreakConfig {
+            text_indent: clamped_indent,
+            ..config
+        }
     };
 
     let mut work_budget = MAX_KP_WORK_BUDGET;
     let mut out = Vec::new();
     let mut start = 0usize;
+    let mut is_first_sub = true;
     for (idx, piece) in pieces.iter().enumerate() {
         if matches!(piece, Piece::Break) {
             let sub = pieces.get(start..idx).unwrap_or_default();
-            let mut sub_lines = break_subparagraph(sub, config, &mut work_budget, ts);
+            let sub_cfg = if is_first_sub {
+                config
+            } else {
+                BreakConfig {
+                    text_indent: 0.0,
+                    ..config
+                }
+            };
+            let mut sub_lines = break_subparagraph(sub, sub_cfg, &mut work_budget, ts);
             if sub_lines.is_empty() {
                 sub_lines.push(Line::default());
             }
@@ -295,11 +439,20 @@ pub(super) fn break_paragraph(
             }
             out.extend(sub_lines);
             start = idx + 1;
+            is_first_sub = false;
         }
     }
     let tail = pieces.get(start..).unwrap_or_default();
     if !tail.is_empty() {
-        out.extend(break_subparagraph(tail, config, &mut work_budget, ts));
+        let sub_cfg = if is_first_sub {
+            config
+        } else {
+            BreakConfig {
+                text_indent: 0.0,
+                ..config
+            }
+        };
+        out.extend(break_subparagraph(tail, sub_cfg, &mut work_budget, ts));
     }
     out
 }
@@ -324,11 +477,18 @@ fn break_subparagraph(
         return wrap_with_soft_hyphens(pieces, config.width, allow_soft_hyphens, ts);
     }
 
+    let is_cjk = pieces_have_cjk(pieces);
+    let built = if is_cjk {
+        build_items_cjk(pieces, config, ts)
+    } else {
+        build_items(pieces, config, ts)
+    };
     let Some(BuiltItems {
         items,
         anchors,
         has_rtl,
-    }) = build_items(pieces, config, ts)
+        has_cjk_items,
+    }) = built
     else {
         return wrap_with_soft_hyphens(pieces, config.width, allow_soft_hyphens, ts);
     };
@@ -387,6 +547,7 @@ fn break_subparagraph(
             &items,
             &prefix,
             eff_config,
+            has_cjk_items,
             allow_auto,
             max_r,
             emergency,
@@ -398,7 +559,11 @@ fn break_subparagraph(
         return wrap_with_soft_hyphens(pieces, config.width, allow_soft_hyphens, ts);
     };
 
-    build_lines(&items, &prefix, &breaks, &anchors, eff_config, has_rtl, ts)
+    if has_cjk_items {
+        build_lines_cjk(&items, &prefix, &breaks, &anchors, eff_config, has_rtl, ts)
+    } else {
+        build_lines(&items, &prefix, &breaks, &anchors, eff_config, has_rtl, ts)
+    }
 }
 
 /// Scans forward from `start` through the current whitespace-delimited token
@@ -427,7 +592,7 @@ fn scan_token_forbids_auto_hyphen(
                     min_new_boxes += 1;
                 }
             }
-            Piece::Image(_) | Piece::Math(_) | Piece::Checkbox(..) => {
+            Piece::Image(_) | Piece::Math(_) | Piece::Checkbox(..) | Piece::Ruby(_) => {
                 min_new_boxes += 1;
             }
             Piece::Soft | Piece::Anchor(_) | Piece::Space(_) | Piece::Break => {}
@@ -440,12 +605,14 @@ fn scan_token_forbids_auto_hyphen(
     Some((end, forbids))
 }
 
-/// Output of [`build_items`]: the Knuth–Plass item stream, anchor attachment
-/// points, and whether any box contains RTL text.
+/// Output of [`build_items`] / [`build_items_cjk`]: the Knuth–Plass item
+/// stream, anchor attachment points, an RTL flag, and whether CJK glue /
+/// punctuation rules are active.
 struct BuiltItems {
     items: Vec<KpItem>,
     anchors: Vec<(usize, String)>,
     has_rtl: bool,
+    has_cjk_items: bool,
 }
 
 /// Converts a `Piece::Break`-free slice into a Knuth–Plass item stream plus
@@ -637,6 +804,17 @@ fn build_items(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> Optio
                 });
                 has_box = true;
             }
+            Piece::Ruby(ruby) => {
+                if let Some(space_style) = pending_space.take() {
+                    push_space_glue(&mut items, space_style, ts);
+                }
+                items.push(KpItem::Box {
+                    width: ruby.width,
+                    expandable_width: 0.0,
+                    payload: BoxPayload::Ruby(ruby.clone()),
+                });
+                has_box = true;
+            }
         }
         if items.len() > MAX_KP_ITEMS {
             return None;
@@ -655,6 +833,7 @@ fn build_items(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> Optio
             items,
             anchors,
             has_rtl,
+            has_cjk_items: false,
         });
     }
 
@@ -663,7 +842,7 @@ fn build_items(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> Optio
         width: 0.0,
         stretch: INF_STRETCH,
         shrink: 0.0,
-        space_style: None,
+        kind: GlueKind::Finishing,
     });
     items.push(KpItem::Penalty {
         width: 0.0,
@@ -681,7 +860,576 @@ fn build_items(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> Optio
         items,
         anchors,
         has_rtl,
+        has_cjk_items: false,
     })
+}
+
+/// Converts a CJK-bearing `Piece::Break`-free slice into a Knuth–Plass item
+/// stream with stretchable/shrinkable inter-character glue (`kanjiskip`),
+/// automatic CJK–Latin/digit spacing (`text-autospace`), adjacent fullwidth
+/// punctuation compression and line-edge trimming (`text-spacing-trim`), and
+/// full CLReq/JLReq/KLReq kinsoku rules across inline boundaries.
+fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> Option<BuiltItems> {
+    // Fast linear pre-check so adversarial 100,000-char CJK paragraphs bail
+    // out before building an oversized item stream.
+    let mut est_atoms = 0usize;
+    for piece in pieces {
+        match piece {
+            Piece::Text(text, _) => est_atoms += text.chars().count(),
+            Piece::Image(_) | Piece::Math(_) | Piece::Checkbox(..) | Piece::Ruby(_) => {
+                est_atoms += 1;
+            }
+            Piece::Space(_) | Piece::Soft | Piece::Break | Piece::Anchor(_) => {}
+        }
+        if est_atoms * 2 > MAX_KP_ITEMS {
+            return None;
+        }
+    }
+
+    let cap = (est_atoms * 2 + 4).min(MAX_KP_ITEMS + 2);
+    let mut items: Vec<KpItem> = Vec::with_capacity(cap);
+    let mut anchors: Vec<(usize, String)> = Vec::new();
+    let mut has_rtl = false;
+    let mut prev_side: Option<BoundarySide> = None;
+    let mut pending_space: Option<StyleId> = None;
+    let mut pending_soft = false;
+
+    for piece in pieces {
+        if items.len() > MAX_KP_ITEMS {
+            return None;
+        }
+        match piece {
+            Piece::Anchor(id) => anchors.push((items.len(), id.clone())),
+            Piece::Space(style) => {
+                if prev_side.is_some() && pending_space.is_none() {
+                    pending_space = Some(*style);
+                    pending_soft = false;
+                }
+            }
+            Piece::Soft => {
+                if prev_side.is_some() && pending_space.is_none() {
+                    pending_soft = true;
+                }
+            }
+            Piece::Break => {}
+            Piece::Text(raw_text, style_id) => {
+                let (clean, soft_offsets) = hyphen::strip_soft_hyphens(raw_text);
+                if clean.is_empty() {
+                    continue;
+                }
+                if clean.chars().any(is_rtl) {
+                    has_rtl = true;
+                }
+                let style = ts.style(*style_id).clone();
+                let size = style.font_size();
+                let font = style.font();
+                let expandable = !style.mono;
+                let is_sup_sub = style.rise.abs() > 0.05 && style.scale < 0.85;
+                let forbids_auto = clean.contains("://")
+                    || clean.contains("www.")
+                    || clean.contains(['@', '/', '\\', '_']);
+
+                if style.mono && !cjk::has_cjk(&clean) {
+                    let first_ch = clean.chars().next().unwrap_or(' ');
+                    let last_ch = clean.chars().next_back().unwrap_or(' ');
+                    let first_class = mono_edge_class(first_ch);
+                    let last_class = mono_edge_class(last_ch);
+                    emit_cjk_transition(
+                        &mut items,
+                        prev_side,
+                        BoundarySide {
+                            ch: first_ch,
+                            class: first_class,
+                            trim: 0.0,
+                            size,
+                            is_sup_sub,
+                        },
+                        &mut pending_space,
+                        &mut pending_soft,
+                        config,
+                        ts,
+                    );
+                    push_text_box(&mut items, &clean, *style_id, expandable, ts);
+                    prev_side = Some(BoundarySide {
+                        ch: last_ch,
+                        class: last_class,
+                        trim: 0.0,
+                        size,
+                        is_sup_sub,
+                    });
+                    continue;
+                }
+
+                // Walk grapheme clusters, splitting CJK atoms individually and
+                // keeping contiguous non-CJK words intact for Latin hyphenation.
+                let clusters = grapheme_clusters(&clean);
+                let mut ci = 0usize;
+                while ci < clusters.len() {
+                    if items.len() > MAX_KP_ITEMS {
+                        return None;
+                    }
+                    let cluster = clusters[ci];
+                    let first_ch = cluster.chars().next().unwrap_or(' ');
+                    if cjk::is_cjk_atom(first_ch) {
+                        let class = cjk::classify_char(first_ch);
+                        let mut pm = if cluster.chars().count() == 1 && class.is_fullwidth_punct() {
+                            cjk::measure_punct(
+                                first_ch,
+                                class,
+                                font,
+                                size,
+                                config.spacing_trim,
+                                ts.fonts_mut(),
+                            )
+                        } else {
+                            let w = ts.measure(cluster, *style_id);
+                            PunctMetrics {
+                                raw_width: w,
+                                left_trim: 0.0,
+                                right_trim: 0.0,
+                            }
+                        };
+                        if prev_side.is_none()
+                            && pm.left_trim > 0.0
+                            && !config.spacing_trim.trims_para_start()
+                        {
+                            pm.left_trim = 0.0;
+                        }
+                        emit_cjk_transition(
+                            &mut items,
+                            prev_side,
+                            BoundarySide {
+                                ch: first_ch,
+                                class,
+                                trim: pm.left_trim,
+                                size,
+                                is_sup_sub,
+                            },
+                            &mut pending_space,
+                            &mut pending_soft,
+                            config,
+                            ts,
+                        );
+                        let ink_w = pm.ink_width();
+                        items.push(KpItem::Box {
+                            width: ink_w,
+                            expandable_width: if expandable { ink_w } else { 0.0 },
+                            payload: BoxPayload::Text {
+                                text: cluster.to_owned(),
+                                style: *style_id,
+                                expandable,
+                                left_prot: 0.0,
+                                right_prot: 0.0,
+                                raw_width: pm.raw_width,
+                                lead_shift: -pm.left_trim,
+                            },
+                        });
+                        prev_side = Some(BoundarySide {
+                            ch: first_ch,
+                            class,
+                            trim: pm.right_trim,
+                            size,
+                            is_sup_sub,
+                        });
+                        ci += 1;
+                    } else {
+                        let run_start_ptr = cluster.as_ptr() as usize;
+                        let base_ptr = clean.as_ptr() as usize;
+                        let run_byte_start = run_start_ptr.saturating_sub(base_ptr);
+                        let mut run_byte_end = run_byte_start + cluster.len();
+                        ci += 1;
+                        while ci < clusters.len() {
+                            let next_c = clusters[ci].chars().next().unwrap_or(' ');
+                            if cjk::is_cjk_atom(next_c) {
+                                break;
+                            }
+                            run_byte_end += clusters[ci].len();
+                            ci += 1;
+                        }
+                        let run = clean.get(run_byte_start..run_byte_end).unwrap_or("");
+                        if run.is_empty() {
+                            continue;
+                        }
+                        let r_first = run.chars().next().unwrap_or(' ');
+                        let r_last = run.chars().next_back().unwrap_or(' ');
+                        let r_first_class = if style.mono {
+                            mono_edge_class(r_first)
+                        } else {
+                            cjk::classify_char(r_first)
+                        };
+                        let r_last_class = if style.mono {
+                            mono_edge_class(r_last)
+                        } else {
+                            cjk::classify_char(r_last)
+                        };
+                        emit_cjk_transition(
+                            &mut items,
+                            prev_side,
+                            BoundarySide {
+                                ch: r_first,
+                                class: r_first_class,
+                                trim: 0.0,
+                                size,
+                                is_sup_sub,
+                            },
+                            &mut pending_space,
+                            &mut pending_soft,
+                            config,
+                            ts,
+                        );
+
+                        // Apply soft-hyphen or automatic hyphenation to Latin runs
+                        // inside mixed CJK documents (e.g. English terms in papers).
+                        let rel_soft: Vec<usize> = soft_offsets
+                            .iter()
+                            .copied()
+                            .filter(|&o| o > run_byte_start && o < run_byte_end)
+                            .map(|o| o - run_byte_start)
+                            .collect();
+                        let allow_auto = config.hyphens == Hyphens::Auto
+                            && !style.mono
+                            && !style.caps
+                            && style.scale >= 0.85
+                            && rel_soft.is_empty()
+                            && !forbids_auto;
+                        let hyph_lang = config.lang.or(Some(HyphenLang::EnUs));
+                        let (breaks, is_auto) = if !rel_soft.is_empty() {
+                            if config.hyphens == Hyphens::None {
+                                (Vec::new(), false)
+                            } else {
+                                (rel_soft, false)
+                            }
+                        } else if allow_auto {
+                            (
+                                hyphen::opportunities(run, &[], hyph_lang, Hyphens::Auto),
+                                true,
+                            )
+                        } else {
+                            (Vec::new(), false)
+                        };
+                        let hyphen_w = if breaks.is_empty() {
+                            0.0
+                        } else {
+                            ts.measure("-", *style_id)
+                        };
+                        let hyphen_rp = hyphen_w * right_protrusion_factor('-');
+                        let mut prev_off = 0usize;
+                        for &offset in &breaks {
+                            if offset <= prev_off
+                                || offset >= run.len()
+                                || !run.is_char_boundary(offset)
+                            {
+                                continue;
+                            }
+                            push_text_box(
+                                &mut items,
+                                run.get(prev_off..offset).unwrap_or(""),
+                                *style_id,
+                                expandable,
+                                ts,
+                            );
+                            items.push(KpItem::Penalty {
+                                width: hyphen_w,
+                                penalty: HYPHEN_PENALTY,
+                                flagged: true,
+                                auto_hyphen: is_auto,
+                                insert_hyphen: Some(*style_id),
+                                hyphen_right_prot: hyphen_rp,
+                            });
+                            if items.len() > MAX_KP_ITEMS {
+                                return None;
+                            }
+                            prev_off = offset;
+                        }
+                        push_text_box(
+                            &mut items,
+                            run.get(prev_off..).unwrap_or(""),
+                            *style_id,
+                            expandable,
+                            ts,
+                        );
+                        prev_side = Some(BoundarySide {
+                            ch: r_last,
+                            class: r_last_class,
+                            trim: 0.0,
+                            size,
+                            is_sup_sub,
+                        });
+                    }
+                }
+            }
+            Piece::Image(image) => {
+                let size = ts.style(image.style).font_size();
+                emit_cjk_transition(
+                    &mut items,
+                    prev_side,
+                    BoundarySide {
+                        ch: '\u{FFFC}',
+                        class: CjkClass::Other,
+                        trim: 0.0,
+                        size,
+                        is_sup_sub: false,
+                    },
+                    &mut pending_space,
+                    &mut pending_soft,
+                    config,
+                    ts,
+                );
+                let (w, h) = fit(
+                    (image.width, image.height),
+                    config.width,
+                    image.inline_cap(),
+                );
+                items.push(KpItem::Box {
+                    width: w,
+                    expandable_width: 0.0,
+                    payload: BoxPayload::Image {
+                        index: image.index,
+                        height: h,
+                        alt: image.alt.clone(),
+                        style: image.style,
+                    },
+                });
+                prev_side = Some(BoundarySide {
+                    ch: '\u{FFFC}',
+                    class: CjkClass::Other,
+                    trim: 0.0,
+                    size,
+                    is_sup_sub: false,
+                });
+            }
+            Piece::Math(math) => {
+                let size = ts.style(math.style).font_size();
+                let side = BoundarySide {
+                    ch: 'x',
+                    class: CjkClass::Alpha,
+                    trim: 0.0,
+                    size,
+                    is_sup_sub: false,
+                };
+                emit_cjk_transition(
+                    &mut items,
+                    prev_side,
+                    side,
+                    &mut pending_space,
+                    &mut pending_soft,
+                    config,
+                    ts,
+                );
+                items.push(KpItem::Box {
+                    width: math.width,
+                    expandable_width: 0.0,
+                    payload: BoxPayload::Math(*math),
+                });
+                prev_side = Some(side);
+            }
+            Piece::Checkbox(kind, style_id) => {
+                let size = ts.style(*style_id).font_size();
+                let side = BoundarySide {
+                    ch: '\u{2610}',
+                    class: CjkClass::Other,
+                    trim: 0.0,
+                    size,
+                    is_sup_sub: false,
+                };
+                emit_cjk_transition(
+                    &mut items,
+                    prev_side,
+                    side,
+                    &mut pending_space,
+                    &mut pending_soft,
+                    config,
+                    ts,
+                );
+                items.push(KpItem::Box {
+                    width: Checkbox::advance(size),
+                    expandable_width: 0.0,
+                    payload: BoxPayload::Checkbox(*kind, *style_id),
+                });
+                prev_side = Some(side);
+            }
+            Piece::Ruby(ruby) => {
+                let size = ts.style(ruby.style).font_size();
+                let first_ch = ruby.base.chars().next().unwrap_or('漢');
+                let last_ch = ruby.base.chars().next_back().unwrap_or('漢');
+                emit_cjk_transition(
+                    &mut items,
+                    prev_side,
+                    BoundarySide {
+                        ch: first_ch,
+                        class: CjkClass::Ideograph,
+                        trim: 0.0,
+                        size,
+                        is_sup_sub: false,
+                    },
+                    &mut pending_space,
+                    &mut pending_soft,
+                    config,
+                    ts,
+                );
+                items.push(KpItem::Box {
+                    width: ruby.width,
+                    expandable_width: 0.0,
+                    payload: BoxPayload::Ruby(ruby.clone()),
+                });
+                prev_side = Some(BoundarySide {
+                    ch: last_ch,
+                    class: CjkClass::Ideograph,
+                    trim: 0.0,
+                    size,
+                    is_sup_sub: false,
+                });
+            }
+        }
+        if items.len() > MAX_KP_ITEMS {
+            return None;
+        }
+    }
+
+    while matches!(
+        items.last(),
+        Some(KpItem::Glue { .. } | KpItem::Penalty { .. })
+    ) {
+        items.pop();
+    }
+    if items.is_empty() {
+        return Some(BuiltItems {
+            items,
+            anchors,
+            has_rtl,
+            has_cjk_items: true,
+        });
+    }
+
+    items.push(KpItem::Glue {
+        width: 0.0,
+        stretch: INF_STRETCH,
+        shrink: 0.0,
+        kind: GlueKind::Finishing,
+    });
+    items.push(KpItem::Penalty {
+        width: 0.0,
+        penalty: NEG_INF_PENALTY,
+        flagged: false,
+        auto_hyphen: false,
+        insert_hyphen: None,
+        hyphen_right_prot: 0.0,
+    });
+    if items.len() > MAX_KP_ITEMS {
+        return None;
+    }
+
+    Some(BuiltItems {
+        items,
+        anchors,
+        has_rtl,
+        has_cjk_items: true,
+    })
+}
+
+fn mono_edge_class(c: char) -> CjkClass {
+    let class = cjk::classify_char(c);
+    if class == CjkClass::Other && c.is_ascii_graphic() {
+        CjkClass::Alpha
+    } else {
+        class
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "boundary transition connects previous box, next box, pending whitespace, and config"
+)]
+fn emit_cjk_transition(
+    items: &mut Vec<KpItem>,
+    prev_side: Option<BoundarySide>,
+    next_side: BoundarySide,
+    pending_space: &mut Option<StyleId>,
+    pending_soft: &mut bool,
+    config: BreakConfig,
+    ts: &mut Typeset,
+) {
+    if let Some(space_style) = pending_space.take() {
+        push_space_glue(items, space_style, ts);
+        *pending_soft = false;
+        return;
+    }
+    let Some(prev) = prev_side else {
+        *pending_soft = false;
+        return;
+    };
+    let trans = cjk::pair_transition(
+        prev,
+        next_side,
+        config.autospace,
+        config.spacing_trim,
+        config.line_break,
+        config.word_break,
+    );
+    if !trans.breakable {
+        if let Some(g) = trans.glue {
+            items.push(KpItem::Penalty {
+                width: 0.0,
+                penalty: INF_PENALTY,
+                flagged: false,
+                auto_hyphen: false,
+                insert_hyphen: None,
+                hyphen_right_prot: 0.0,
+            });
+            items.push(KpItem::Glue {
+                width: g.width,
+                stretch: g.stretch,
+                shrink: g.shrink,
+                kind: GlueKind::Cjk(g.kind),
+            });
+        } else if *pending_soft && !prev.class.is_cjk() && !next_side.class.is_cjk() {
+            let after_hyphen = matches!(prev.ch, '-' | '\u{2010}');
+            items.push(KpItem::Penalty {
+                width: 0.0,
+                penalty: if after_hyphen {
+                    EXPLICIT_HYPHEN_PENALTY
+                } else {
+                    SOFT_PENALTY
+                },
+                flagged: after_hyphen,
+                auto_hyphen: false,
+                insert_hyphen: None,
+                hyphen_right_prot: 0.0,
+            });
+        }
+    } else if let Some(g) = trans.glue {
+        if trans.penalty > 0 {
+            items.push(KpItem::Penalty {
+                width: 0.0,
+                penalty: trans.penalty,
+                flagged: false,
+                auto_hyphen: false,
+                insert_hyphen: None,
+                hyphen_right_prot: 0.0,
+            });
+        }
+        items.push(KpItem::Glue {
+            width: g.width,
+            stretch: g.stretch,
+            shrink: g.shrink,
+            kind: GlueKind::Cjk(g.kind),
+        });
+    } else if *pending_soft {
+        let after_hyphen = matches!(prev.ch, '-' | '\u{2010}');
+        items.push(KpItem::Penalty {
+            width: 0.0,
+            penalty: if after_hyphen {
+                EXPLICIT_HYPHEN_PENALTY
+            } else {
+                SOFT_PENALTY
+            },
+            flagged: after_hyphen,
+            auto_hyphen: false,
+            insert_hyphen: None,
+            hyphen_right_prot: 0.0,
+        });
+    }
+    *pending_soft = false;
 }
 
 fn push_space_glue(items: &mut Vec<KpItem>, style: StyleId, ts: &mut Typeset) {
@@ -690,7 +1438,7 @@ fn push_space_glue(items: &mut Vec<KpItem>, style: StyleId, ts: &mut Typeset) {
         width: sw,
         stretch: sw * 0.5,
         shrink: sw * (1.0 / 3.0),
-        space_style: Some(style),
+        kind: GlueKind::WordSpace(style),
     });
 }
 
@@ -729,6 +1477,8 @@ fn push_text_box(
             expandable,
             left_prot,
             right_prot,
+            raw_width: w,
+            lead_shift: 0.0,
         },
     });
 }
@@ -812,10 +1562,15 @@ fn fitness_class(r: f64) -> u8 {
 /// finishing forced break `items.len() - 1`), or `None` if no feasible break
 /// sequence exists under `(allow_auto, max_r, emergency_stretch)` or if
 /// `work_budget` is exhausted.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Knuth-Plass DP pass needs items, prefix sums, config, mode, tolerances, and work budget"
+)]
 fn solve_dp(
     items: &[KpItem],
     prefix: &Prefix,
     config: BreakConfig,
+    has_cjk_items: bool,
     allow_auto: bool,
     max_r: f64,
     emergency_stretch: f64,
@@ -899,9 +1654,25 @@ fn solve_dp(
             let exp_w = prefix.exp.get(b).copied().unwrap_or(0.0)
                 - prefix.exp.get(start).copied().unwrap_or(0.0);
             let right_prot = line_right_protrusion(items, prefix, start, b, is_final, config);
-            let target_w = config.width + a.next_left_prot + right_prot;
+            let line_w = if a.line_no == 0 && config.text_indent > 0.0 {
+                (config.width - config.text_indent).max(1.0)
+            } else {
+                config.width
+            };
+            let left_prot = if a.line_no == 0 && config.text_indent > 0.0 {
+                0.0
+            } else {
+                a.next_left_prot
+            };
+            let target_w = line_w + left_prot + right_prot;
 
-            let exp_budget = if config.expansion && config.align == Align::Justify {
+            let exp_budget_stretch =
+                if !has_cjk_items && config.expansion && config.align == Align::Justify {
+                    MAX_EXPANSION * exp_w
+                } else {
+                    0.0
+                };
+            let exp_budget_shrink = if config.expansion && config.align == Align::Justify {
                 MAX_EXPANSION * exp_w
             } else {
                 0.0
@@ -917,14 +1688,14 @@ fn solve_dp(
                 }
             } else if config.align == Align::Justify {
                 if actual_w < target_w {
-                    let avail_stretch = y + exp_budget + emergency_stretch;
+                    let avail_stretch = y + exp_budget_stretch + emergency_stretch;
                     if avail_stretch > 1e-6 {
                         (target_w - actual_w) / avail_stretch
                     } else {
                         INF_RATIO
                     }
                 } else if actual_w > target_w {
-                    let avail_shrink = z + exp_budget;
+                    let avail_shrink = z + exp_budget_shrink;
                     if avail_shrink > 1e-6 {
                         (target_w - actual_w) / avail_shrink
                     } else {
@@ -940,7 +1711,7 @@ fn solve_dp(
                     -INF_RATIO
                 } else {
                     let ragged_slack =
-                        (3.0 * config.base_size).max(config.width * 0.25) + emergency_stretch;
+                        (3.0 * config.base_size).max(line_w * 0.25) + emergency_stretch;
                     (target_w - actual_w) / ragged_slack
                 }
             };
@@ -949,12 +1720,12 @@ fn solve_dp(
             // allowing for right-margin protrusion at a future break) or we
             // hit a forced break.
             let shrink_allowance = if config.align == Align::Justify {
-                z + exp_budget
+                z + exp_budget_shrink
             } else {
                 0.0
             };
-            let overfull_beyond_slack = actual_w - shrink_allowance
-                > config.width + a.next_left_prot + max_right_prot_slack + 0.01;
+            let overfull_beyond_slack =
+                actual_w - shrink_allowance > line_w + left_prot + max_right_prot_slack + 0.01;
             if !is_final && !overfull_beyond_slack {
                 next_active.push(a_idx);
             }
@@ -1103,7 +1874,16 @@ fn build_lines(
         line.join_without_space =
             !is_final && matches!(items.get(brk), Some(KpItem::Penalty { .. }));
 
-        let left_prot = line_left_protrusion(items, start, config);
+        let indent = if line_idx == 0 {
+            config.text_indent
+        } else {
+            0.0
+        };
+        let left_prot = if indent > 0.0 {
+            0.0
+        } else {
+            line_left_protrusion(items, start, config)
+        };
         let right_prot = line_right_protrusion(items, prefix, start, brk, is_final, config);
         let justify = config.align == Align::Justify && !is_final;
         let line_items = items.get(start..end).unwrap_or_default();
@@ -1117,15 +1897,12 @@ fn build_lines(
                         push_payload(&mut line, payload, *width, ts);
                     }
                     KpItem::Glue {
-                        space_style: Some(style),
+                        kind: GlueKind::WordSpace(style),
                         ..
                     } => {
                         line.push(Seg::text(" ".to_owned(), *style, ts));
                     }
-                    KpItem::Glue {
-                        space_style: None, ..
-                    }
-                    | KpItem::Penalty { .. } => {}
+                    KpItem::Glue { .. } | KpItem::Penalty { .. } => {}
                 }
             }
             if let Some(style) = insert_hyphen {
@@ -1134,6 +1911,7 @@ fn build_lines(
             // Re-measure merged text segments for exact width accounting.
             recompute_line_width(&mut line, ts);
             line.left_protrusion = left_prot;
+            line.indent = indent;
             line.tz = 100.0;
             line.justified = false;
             lines.push(line);
@@ -1150,7 +1928,7 @@ fn build_lines(
                     push_justified_payload(&mut raw_segs, payload, *width);
                 }
                 KpItem::Glue {
-                    space_style: Some(style),
+                    kind: GlueKind::WordSpace(style),
                     ..
                 } => {
                     let sw = ts.measure(" ", *style);
@@ -1159,6 +1937,8 @@ fn build_lines(
                             text: " ".to_owned(),
                             style: *style,
                             width: sw,
+                            raw_width: sw,
+                            lead_shift: 0.0,
                             extra_advance: 0.0,
                             expandable: !ts.style(*style).mono,
                             boxed: None,
@@ -1167,10 +1947,7 @@ fn build_lines(
                         true,
                     ));
                 }
-                KpItem::Glue {
-                    space_style: None, ..
-                }
-                | KpItem::Penalty { .. } => {}
+                KpItem::Glue { .. } | KpItem::Penalty { .. } => {}
             }
         }
         if let Some(style) = insert_hyphen {
@@ -1185,6 +1962,7 @@ fn build_lines(
         for (mut seg, is_space) in raw_segs {
             if seg.boxed.is_none() {
                 seg.width = ts.measure(&seg.text, seg.style);
+                seg.raw_width = seg.width;
             }
             if is_space {
                 let base_sw = seg.width;
@@ -1197,6 +1975,7 @@ fn build_lines(
                 {
                     prev.text.push(' ');
                     prev.width = ts.measure(&prev.text, prev.style);
+                    prev.raw_width = prev.width;
                     *prev_has_space = true;
                     // Store natural space width as proportional weight.
                     if let Some((_, _, weight)) = segs.last_mut() {
@@ -1226,7 +2005,7 @@ fn build_lines(
             .map(|(s, _, _)| s.width)
             .sum();
         let natural_w = w_exp + w_fixed;
-        let target_w = config.width + left_prot + right_prot;
+        let target_w = (config.width - indent).max(1.0) + left_prot + right_prot;
         let delta = target_w - natural_w;
 
         // Compute bounded horizontal glyph expansion `Tz` (strictly 98.0..=102.0).
@@ -1279,6 +2058,7 @@ fn build_lines(
         }
 
         line.left_protrusion = left_prot;
+        line.indent = indent;
         line.tz = tz;
         line.segs = segs.into_iter().map(|(seg, _, _)| seg).collect();
         lines.push(line);
@@ -1287,59 +2067,424 @@ fn build_lines(
     lines
 }
 
-fn push_payload(line: &mut Line, payload: &BoxPayload, width: f64, ts: &mut Typeset) {
+/// One glue slot attached to the trailing edge of a segment in [`build_lines_cjk`].
+#[derive(Clone, Copy)]
+struct CjkLineGlue {
+    natural: f64,
+    stretch: f64,
+    shrink: f64,
+    kind: GlueKind,
+}
+
+/// Converts Knuth–Plass break indices of a CJK-bearing paragraph into [`Line`]s
+/// with exact autospace, adjacent punctuation compression, line-edge trimming,
+/// and CLReq §3.4.2 / JLReq §3.8.2–3.8.3 / KLReq §2.6 priority-tiered
+/// justification.
+fn build_lines_cjk(
+    items: &[KpItem],
+    prefix: &Prefix,
+    breaks: &[usize],
+    anchors: &[(usize, String)],
+    config: BreakConfig,
+    _has_rtl: bool,
+    ts: &mut Typeset,
+) -> Vec<Line> {
+    let mut lines = Vec::with_capacity(breaks.len());
+    let mut line_start_search = 0usize;
+    let mut anchor_cursor = 0usize;
+
+    for (line_idx, &brk) in breaks.iter().enumerate() {
+        let is_final = line_idx + 1 == breaks.len();
+        let start = prefix
+            .next_box
+            .get(line_start_search.min(items.len()))
+            .copied()
+            .unwrap_or(items.len());
+        line_start_search = brk + 1;
+
+        let mut line = Line::default();
+        while let Some((idx, name)) = anchors.get(anchor_cursor) {
+            if *idx > brk && !is_final {
+                break;
+            }
+            line.anchors.push(name.clone());
+            anchor_cursor += 1;
+        }
+        if start >= items.len() || brk < start {
+            if !line.anchors.is_empty() {
+                lines.push(line);
+            }
+            continue;
+        }
+
+        let mut end = brk;
+        while end > start
+            && matches!(
+                items.get(end - 1),
+                Some(KpItem::Glue { .. } | KpItem::Penalty { .. })
+            )
+        {
+            end -= 1;
+        }
+
+        let insert_hyphen = match items.get(brk) {
+            Some(KpItem::Penalty {
+                insert_hyphen: Some(style),
+                ..
+            }) => Some(*style),
+            _ => None,
+        };
+        line.join_without_space = !is_final
+            && matches!(
+                items.get(brk),
+                Some(
+                    KpItem::Penalty { .. }
+                        | KpItem::Glue {
+                            kind: GlueKind::Cjk(_),
+                            ..
+                        }
+                )
+            );
+
+        let indent = if line_idx == 0 {
+            config.text_indent
+        } else {
+            0.0
+        };
+        let left_prot = if indent > 0.0 {
+            0.0
+        } else {
+            line_left_protrusion(items, start, config)
+        };
+        let right_prot = line_right_protrusion(items, prefix, start, brk, is_final, config);
+        let justify = config.align == Align::Justify && !is_final;
+        let line_items = items.get(start..end).unwrap_or_default();
+
+        // Collect every box and its following glue slot on this line.
+        let mut entries: Vec<(Seg, Option<CjkLineGlue>)> = Vec::with_capacity(line_items.len());
+        for item in line_items {
+            match item {
+                KpItem::Box { payload, width, .. } => {
+                    entries.push((payload_to_seg(payload, *width, ts), None));
+                }
+                KpItem::Glue {
+                    width,
+                    stretch,
+                    shrink,
+                    kind,
+                } => match *kind {
+                    GlueKind::WordSpace(style) => {
+                        let sw = ts.measure(" ", style);
+                        entries.push((
+                            Seg {
+                                text: " ".to_owned(),
+                                style,
+                                width: sw,
+                                raw_width: sw,
+                                lead_shift: 0.0,
+                                extra_advance: 0.0,
+                                expandable: !ts.style(style).mono,
+                                boxed: None,
+                                discretionary_hyphen: false,
+                            },
+                            Some(CjkLineGlue {
+                                natural: 0.0,
+                                stretch: *stretch,
+                                shrink: *shrink,
+                                kind: GlueKind::WordSpace(style),
+                            }),
+                        ));
+                    }
+                    GlueKind::Cjk(ck) => {
+                        if let Some((_, slot)) = entries.last_mut() {
+                            match slot {
+                                Some(existing) => {
+                                    existing.natural += *width;
+                                    existing.stretch += *stretch;
+                                    existing.shrink += *shrink;
+                                }
+                                None => {
+                                    *slot = Some(CjkLineGlue {
+                                        natural: *width,
+                                        stretch: *stretch,
+                                        shrink: *shrink,
+                                        kind: GlueKind::Cjk(ck),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    GlueKind::Finishing => {}
+                },
+                KpItem::Penalty { .. } => {}
+            }
+        }
+        if let Some(style) = insert_hyphen {
+            entries.push((Seg::discretionary_hyphen(style, ts), None));
+        }
+
+        if !justify {
+            for (mut seg, glue) in entries {
+                if let Some(g) = glue {
+                    seg.extra_advance += g.natural;
+                }
+                line.push(seg);
+            }
+            line.has_cjk_spacing = line.segs.iter().any(|s| {
+                s.lead_shift.abs() > 1e-6
+                    || s.extra_advance.abs() > 1e-6
+                    || (s.raw_width - s.width).abs() > 1e-6
+            });
+            line.width = line.segs.iter().map(|s| s.width + s.extra_advance).sum();
+            line.left_protrusion = left_prot;
+            line.indent = indent;
+            line.tz = 100.0;
+            line.justified = false;
+            lines.push(line);
+            continue;
+        }
+
+        let target_w = (config.width - indent).max(1.0) + left_prot + right_prot;
+        let w_exp: f64 = entries
+            .iter()
+            .filter(|(s, _)| s.boxed.is_none() && s.expandable)
+            .map(|(s, _)| s.width)
+            .sum();
+        let w_fixed: f64 = entries
+            .iter()
+            .filter(|(s, _)| s.boxed.is_some() || !s.expandable)
+            .map(|(s, _)| s.width)
+            .sum();
+        let glue_natural: f64 = entries
+            .iter()
+            .filter_map(|(_, g)| *g)
+            .map(|g| g.natural)
+            .sum();
+        let total_stretch: f64 = entries
+            .iter()
+            .filter_map(|(_, g)| *g)
+            .map(|g| g.stretch)
+            .sum();
+        let total_shrink: f64 = entries
+            .iter()
+            .filter_map(|(_, g)| *g)
+            .map(|g| g.shrink)
+            .sum();
+        let natural_w = w_exp + w_fixed + glue_natural;
+        let delta = target_w - natural_w;
+
+        // Avoid distorting square CJK glyphs whenever glues can absorb `delta`.
+        // Fall back to bounded Tz compression (98..=100) only when an overfull
+        // line exceeds all available glue shrink.
+        let tz = if config.expansion && w_exp > 1.0 && delta < -total_shrink - 0.01 {
+            let need_compress = delta + total_shrink;
+            let raw = 100.0 * (1.0 + need_compress / w_exp);
+            let rounded = (raw.clamp(MIN_TZ, 100.0) * 100.0).round() / 100.0;
+            if (rounded - 100.0).abs() < 0.05 {
+                100.0
+            } else {
+                rounded
+            }
+        } else {
+            100.0
+        };
+        let tz_factor = tz / 100.0;
+        let scaled_natural_w = w_exp * tz_factor + w_fixed + glue_natural;
+        let mut rem = target_w - scaled_natural_w;
+
+        let mut adjusts = vec![0.0f64; entries.len()];
+        let has_elastic = (rem > 0.0 && total_stretch > 1e-6)
+            || (rem < 0.0 && total_shrink > 1e-6)
+            || rem.abs() <= 1e-6;
+
+        if rem > 1e-6 && total_stretch > 1e-6 {
+            // Tier 1: freed width from adjacent punctuation compression relaxes first.
+            distribute_glue_tier(&entries, &mut adjusts, &mut rem, true, |k| {
+                matches!(k, GlueKind::Cjk(CjkGlueKind::PunctCompressed))
+            });
+            // Tier 2: word spaces, CJK–Latin autospace, and outer punctuation space.
+            distribute_glue_tier(&entries, &mut adjusts, &mut rem, true, |k| {
+                matches!(
+                    k,
+                    GlueKind::WordSpace(_)
+                        | GlueKind::Cjk(CjkGlueKind::Autospace | CjkGlueKind::PunctOuter)
+                )
+            });
+            // Tier 3: inter-character CJK glue (`kanjiskip`).
+            distribute_glue_tier(&entries, &mut adjusts, &mut rem, true, |k| {
+                matches!(k, GlueKind::Cjk(CjkGlueKind::InterChar))
+            });
+            // Overflow beyond r = 1.0: distribute proportionally across all stretchable glues.
+            if rem > 1e-6 {
+                let scale = rem / total_stretch;
+                for ((_, g), adj) in entries.iter().zip(&mut adjusts) {
+                    if let Some(g) = g
+                        && g.stretch > 0.0
+                    {
+                        *adj += g.stretch * scale;
+                    }
+                }
+            }
+        } else if rem < -1e-6 && total_shrink > 1e-6 {
+            // Tier 1: outer and compressed fullwidth punctuation spaces shrink first (JLReq §3.8.2).
+            distribute_glue_tier(&entries, &mut adjusts, &mut rem, false, |k| {
+                matches!(
+                    k,
+                    GlueKind::Cjk(CjkGlueKind::PunctOuter | CjkGlueKind::PunctCompressed)
+                )
+            });
+            // Tier 2: word spaces and CJK–Latin autospace.
+            distribute_glue_tier(&entries, &mut adjusts, &mut rem, false, |k| {
+                matches!(
+                    k,
+                    GlueKind::WordSpace(_) | GlueKind::Cjk(CjkGlueKind::Autospace)
+                )
+            });
+            // Tier 3: inter-character CJK glue.
+            distribute_glue_tier(&entries, &mut adjusts, &mut rem, false, |k| {
+                matches!(k, GlueKind::Cjk(CjkGlueKind::InterChar))
+            });
+            if rem < -1e-6 {
+                let scale = rem / total_shrink;
+                for ((_, g), adj) in entries.iter().zip(&mut adjusts) {
+                    if let Some(g) = g
+                        && g.shrink > 0.0
+                    {
+                        *adj += g.shrink * scale;
+                    }
+                }
+            }
+        }
+
+        for ((mut seg, glue), adj) in entries.into_iter().zip(adjusts) {
+            if let Some(g) = glue {
+                seg.extra_advance += g.natural + adj;
+            }
+            line.push(seg);
+        }
+
+        line.justified = has_elastic;
+        line.has_cjk_spacing = true;
+        line.left_protrusion = left_prot;
+        line.indent = indent;
+        line.tz = tz;
+        line.width = if has_elastic {
+            target_w
+        } else {
+            scaled_natural_w
+        };
+        lines.push(line);
+    }
+
+    lines
+}
+
+fn distribute_glue_tier(
+    entries: &[(Seg, Option<CjkLineGlue>)],
+    adjusts: &mut [f64],
+    rem: &mut f64,
+    stretch: bool,
+    matches_kind: impl Fn(GlueKind) -> bool,
+) {
+    if rem.abs() <= 1e-9 {
+        return;
+    }
+    let cap: f64 = entries
+        .iter()
+        .filter_map(|(_, g)| *g)
+        .filter(|g| matches_kind(g.kind))
+        .map(|g| if stretch { g.stretch } else { g.shrink })
+        .sum();
+    if cap <= 1e-9 {
+        return;
+    }
+    let take = if stretch {
+        (*rem).min(cap)
+    } else {
+        (*rem).max(-cap)
+    };
+    let ratio = take / cap;
+    for ((_, g), adj) in entries.iter().zip(adjusts.iter_mut()) {
+        if let Some(g) = g
+            && matches_kind(g.kind)
+        {
+            let w = if stretch { g.stretch } else { g.shrink };
+            if w > 0.0 {
+                *adj += w * ratio;
+            }
+        }
+    }
+    *rem -= take;
+}
+
+fn payload_to_seg(payload: &BoxPayload, width: f64, ts: &Typeset) -> Seg {
     match payload {
         BoxPayload::Text {
             text,
             style,
             expandable,
+            raw_width,
+            lead_shift,
             ..
-        } => {
-            line.push(Seg {
-                text: text.clone(),
-                style: *style,
-                width,
-                extra_advance: 0.0,
-                expandable: *expandable,
-                boxed: None,
-                discretionary_hyphen: false,
-            });
-        }
+        } => Seg {
+            text: text.clone(),
+            style: *style,
+            width,
+            raw_width: *raw_width,
+            lead_shift: *lead_shift,
+            extra_advance: 0.0,
+            expandable: *expandable,
+            boxed: None,
+            discretionary_hyphen: false,
+        },
         BoxPayload::Image {
             index,
             height,
             alt,
             style,
-        } => {
-            line.push(Seg {
-                text: String::new(),
-                style: *style,
-                width,
-                extra_advance: 0.0,
-                expandable: false,
-                boxed: Some(SegBox::Image(SegImage {
-                    index: *index,
-                    height: *height,
-                    alt: alt.clone(),
-                })),
-                discretionary_hyphen: false,
-            });
-        }
-        BoxPayload::Math(math) => {
-            line.push(Seg {
-                text: String::new(),
-                style: math.style,
-                width,
-                extra_advance: 0.0,
-                expandable: false,
-                boxed: Some(SegBox::Math(*math)),
-                discretionary_hyphen: false,
-            });
-        }
-        BoxPayload::Checkbox(kind, style) => {
-            line.push(Seg::checkbox(*kind, *style, ts));
-        }
+        } => Seg {
+            text: String::new(),
+            style: *style,
+            width,
+            raw_width: width,
+            lead_shift: 0.0,
+            extra_advance: 0.0,
+            expandable: false,
+            boxed: Some(SegBox::Image(SegImage {
+                index: *index,
+                height: *height,
+                alt: alt.clone(),
+            })),
+            discretionary_hyphen: false,
+        },
+        BoxPayload::Math(math) => Seg {
+            text: String::new(),
+            style: math.style,
+            width,
+            raw_width: width,
+            lead_shift: 0.0,
+            extra_advance: 0.0,
+            expandable: false,
+            boxed: Some(SegBox::Math(*math)),
+            discretionary_hyphen: false,
+        },
+        BoxPayload::Checkbox(kind, style) => Seg::checkbox(*kind, *style, ts),
+        BoxPayload::Ruby(ruby) => Seg {
+            text: ruby.base.clone(),
+            style: ruby.style,
+            width,
+            raw_width: width,
+            lead_shift: 0.0,
+            extra_advance: 0.0,
+            expandable: false,
+            boxed: Some(SegBox::Ruby(ruby.clone())),
+            discretionary_hyphen: false,
+        },
     }
+}
+
+fn push_payload(line: &mut Line, payload: &BoxPayload, width: f64, ts: &mut Typeset) {
+    line.push(payload_to_seg(payload, width, ts));
 }
 
 fn push_justified_payload(out: &mut Vec<(Seg, bool)>, payload: &BoxPayload, width: f64) {
@@ -1348,16 +2493,23 @@ fn push_justified_payload(out: &mut Vec<(Seg, bool)>, payload: &BoxPayload, widt
             text,
             style,
             expandable,
+            raw_width,
+            lead_shift,
             ..
         } => {
-            if let Some((last, false)) = out.last_mut()
+            if *lead_shift == 0.0
+                && (*raw_width - width).abs() < 1e-6
+                && let Some((last, false)) = out.last_mut()
                 && last.boxed.is_none()
                 && !last.discretionary_hyphen
+                && last.lead_shift == 0.0
+                && (last.raw_width - last.width).abs() < 1e-6
                 && last.style == *style
                 && last.expandable == *expandable
             {
                 last.text.push_str(text);
                 last.width += width;
+                last.raw_width += *raw_width;
                 return;
             }
             out.push((
@@ -1365,6 +2517,8 @@ fn push_justified_payload(out: &mut Vec<(Seg, bool)>, payload: &BoxPayload, widt
                     text: text.clone(),
                     style: *style,
                     width,
+                    raw_width: *raw_width,
+                    lead_shift: *lead_shift,
                     extra_advance: 0.0,
                     expandable: *expandable,
                     boxed: None,
@@ -1384,6 +2538,8 @@ fn push_justified_payload(out: &mut Vec<(Seg, bool)>, payload: &BoxPayload, widt
                     text: String::new(),
                     style: *style,
                     width,
+                    raw_width: width,
+                    lead_shift: 0.0,
                     extra_advance: 0.0,
                     expandable: false,
                     boxed: Some(SegBox::Image(SegImage {
@@ -1402,6 +2558,8 @@ fn push_justified_payload(out: &mut Vec<(Seg, bool)>, payload: &BoxPayload, widt
                     text: String::new(),
                     style: math.style,
                     width,
+                    raw_width: width,
+                    lead_shift: 0.0,
                     extra_advance: 0.0,
                     expandable: false,
                     boxed: Some(SegBox::Math(*math)),
@@ -1413,6 +2571,22 @@ fn push_justified_payload(out: &mut Vec<(Seg, bool)>, payload: &BoxPayload, widt
         BoxPayload::Checkbox(kind, style) => {
             out.push((Seg::checkbox_with_width(*kind, *style, width), false));
         }
+        BoxPayload::Ruby(ruby) => {
+            out.push((
+                Seg {
+                    text: ruby.base.clone(),
+                    style: ruby.style,
+                    width,
+                    raw_width: width,
+                    lead_shift: 0.0,
+                    extra_advance: 0.0,
+                    expandable: false,
+                    boxed: Some(SegBox::Ruby(ruby.clone())),
+                    discretionary_hyphen: false,
+                },
+                false,
+            ));
+        }
     }
 }
 
@@ -1421,6 +2595,7 @@ fn recompute_line_width(line: &mut Line, ts: &mut Typeset) {
     for seg in &mut line.segs {
         if seg.boxed.is_none() {
             seg.width = ts.measure(&seg.text, seg.style);
+            seg.raw_width = seg.width;
         }
         total += seg.width + seg.extra_advance;
     }
@@ -1452,6 +2627,7 @@ mod tests {
             scale: 1.0,
             rise: 0.0,
             link: None,
+            emphasis: None,
         };
         let id = ts.intern(&style)?;
         Ok((ts, id))
@@ -1500,6 +2676,11 @@ mod tests {
                 expansion: false,
                 max_left_protrusion: 40.0,
                 max_right_protrusion: 40.0,
+                autospace: TextAutospace::Normal,
+                spacing_trim: TextSpacingTrim::Normal,
+                line_break: LineBreakStrictness::Normal,
+                word_break: WordBreak::Normal,
+                text_indent: 0.0,
             },
             &mut ts,
         );
@@ -1535,6 +2716,11 @@ mod tests {
                 expansion: true,
                 max_left_protrusion: 40.0,
                 max_right_protrusion: 40.0,
+                autospace: TextAutospace::Normal,
+                spacing_trim: TextSpacingTrim::Normal,
+                line_break: LineBreakStrictness::Normal,
+                word_break: WordBreak::Normal,
+                text_indent: 0.0,
             },
             &mut ts,
         );
@@ -1550,6 +2736,11 @@ mod tests {
                 expansion: true,
                 max_left_protrusion: 40.0,
                 max_right_protrusion: 40.0,
+                autospace: TextAutospace::Normal,
+                spacing_trim: TextSpacingTrim::Normal,
+                line_break: LineBreakStrictness::Normal,
+                word_break: WordBreak::Normal,
+                text_indent: 0.0,
             },
             &mut ts,
         );
@@ -1588,6 +2779,11 @@ mod tests {
                 expansion: true,
                 max_left_protrusion: 40.0,
                 max_right_protrusion: 40.0,
+                autospace: TextAutospace::Normal,
+                spacing_trim: TextSpacingTrim::Normal,
+                line_break: LineBreakStrictness::Normal,
+                word_break: WordBreak::Normal,
+                text_indent: 0.0,
             },
             &mut ts,
         );
@@ -1651,6 +2847,11 @@ mod tests {
                 expansion: true,
                 max_left_protrusion: 40.0,
                 max_right_protrusion: 40.0,
+                autospace: TextAutospace::Normal,
+                spacing_trim: TextSpacingTrim::Normal,
+                line_break: LineBreakStrictness::Normal,
+                word_break: WordBreak::Normal,
+                text_indent: 0.0,
             },
             &mut ts,
         );
@@ -1682,6 +2883,11 @@ mod tests {
             expansion: true,
             max_left_protrusion: 40.0,
             max_right_protrusion: 40.0,
+            autospace: TextAutospace::Normal,
+            spacing_trim: TextSpacingTrim::Normal,
+            line_break: LineBreakStrictness::Normal,
+            word_break: WordBreak::Normal,
+            text_indent: 0.0,
         };
         let t0 = Instant::now();
         assert!(
@@ -1715,7 +2921,16 @@ mod tests {
             .expect("6000 1-char words fit under MAX_KP_ITEMS");
         let prefix = Prefix::build(&items);
         let mut budget = MAX_KP_WORK_BUDGET;
-        let solved = solve_dp(&items, &prefix, wide_cfg, false, 10.0, 0.0, &mut budget);
+        let solved = solve_dp(
+            &items,
+            &prefix,
+            wide_cfg,
+            false,
+            false,
+            10.0,
+            0.0,
+            &mut budget,
+        );
         assert!(
             solved.is_none() && budget == 0,
             "pathological active-node fan-out must exhaust work budget and return None"
@@ -1751,6 +2966,11 @@ mod tests {
                 expansion: true,
                 max_left_protrusion: 0.0,
                 max_right_protrusion: 0.0,
+                autospace: TextAutospace::Normal,
+                spacing_trim: TextSpacingTrim::Normal,
+                line_break: LineBreakStrictness::Normal,
+                word_break: WordBreak::Normal,
+                text_indent: 0.0,
             },
             &mut ts,
         );
@@ -1791,6 +3011,11 @@ mod tests {
                 expansion: false,
                 max_left_protrusion: 0.0,
                 max_right_protrusion: 0.0,
+                autospace: TextAutospace::Normal,
+                spacing_trim: TextSpacingTrim::Normal,
+                line_break: LineBreakStrictness::Normal,
+                word_break: WordBreak::Normal,
+                text_indent: 0.0,
             },
             &mut ts,
         );
@@ -1811,6 +3036,552 @@ mod tests {
         assert!(
             joined.contains("reuse"),
             "unbroken soft hyphen in `re\\u{{00AD}}use` must render cleanly as `reuse`: {joined:?}"
+        );
+        Ok(())
+    }
+
+    fn build_synthetic_cjk_ttf(chars: &str, centered_tc: bool) -> Vec<u8> {
+        let mut uniq: Vec<char> = chars.chars().filter(|c| !c.is_ascii()).collect();
+        uniq.sort_unstable();
+        uniq.dedup();
+        let n = (1 + uniq.len()) as u16;
+
+        let make_rect = |x0: i16, y0: i16, x1: i16, y1: i16| -> Vec<u8> {
+            let pts = [(x0, y0), (x0, y1), (x1, y1), (x1, y0)];
+            let mut g = Vec::new();
+            g.extend(1i16.to_be_bytes());
+            for v in [x0, y0, x1, y1] {
+                g.extend(v.to_be_bytes());
+            }
+            g.extend(3u16.to_be_bytes());
+            g.extend(0u16.to_be_bytes());
+            g.extend([1u8; 4]);
+            let mut px = 0i16;
+            for &(x, _) in &pts {
+                g.extend((x - px).to_be_bytes());
+                px = x;
+            }
+            let mut py = 0i16;
+            for &(_, y) in &pts {
+                g.extend((y - py).to_be_bytes());
+                py = y;
+            }
+            g
+        };
+
+        let mut glyf = Vec::new();
+        let mut loca = Vec::new();
+        let mut hmtx = Vec::new();
+        let mut push_glyph = |adv: u16, x0: i16, y0: i16, x1: i16, y1: i16| {
+            loca.extend((glyf.len() as u32).to_be_bytes());
+            glyf.extend(make_rect(x0, y0, x1, y1));
+            while glyf.len() % 4 != 0 {
+                glyf.push(0);
+            }
+            hmtx.extend(adv.to_be_bytes());
+            hmtx.extend(x0.to_be_bytes());
+        };
+        push_glyph(500, 50, 0, 450, 700); // GID 0: .notdef
+        for &c in &uniq {
+            let cls = cjk::classify_char(c);
+            let (x0, x1) = match cls {
+                CjkClass::OpenPunct => (500, 920),
+                CjkClass::Stop | CjkClass::Comma | CjkClass::ColonSemi if centered_tc => (360, 640),
+                CjkClass::ClosePunct
+                | CjkClass::Stop
+                | CjkClass::Comma
+                | CjkClass::ColonSemi
+                | CjkClass::Dividing => (60, 460),
+                CjkClass::MiddleDot => (380, 620),
+                _ => (50, 950),
+            };
+            push_glyph(1000, x0, 0, x1, 800);
+        }
+        loca.extend((glyf.len() as u32).to_be_bytes());
+
+        // Format 12 cmap: one group per char for exact 1:1 GID mapping.
+        let mut sub = Vec::new();
+        sub.extend(12u16.to_be_bytes());
+        sub.extend(0u16.to_be_bytes());
+        let sub_len = (16 + uniq.len() * 12) as u32;
+        sub.extend(sub_len.to_be_bytes());
+        sub.extend(0u32.to_be_bytes());
+        sub.extend((uniq.len() as u32).to_be_bytes());
+        for (i, &c) in uniq.iter().enumerate() {
+            let cp = u32::from(c);
+            sub.extend(cp.to_be_bytes());
+            sub.extend(cp.to_be_bytes());
+            sub.extend(((i + 1) as u32).to_be_bytes());
+        }
+        let mut cmap = Vec::new();
+        cmap.extend([0u16, 1, 3, 10].iter().flat_map(|v| v.to_be_bytes()));
+        cmap.extend(12u32.to_be_bytes());
+        cmap.extend(sub);
+
+        let mut head = vec![0u8; 54];
+        head[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        head[12..16].copy_from_slice(&0x5F0F_3CF5u32.to_be_bytes());
+        head[18..20].copy_from_slice(&1000u16.to_be_bytes());
+        head[36..38].copy_from_slice(&0i16.to_be_bytes());
+        head[38..40].copy_from_slice(&(-120i16).to_be_bytes());
+        head[40..42].copy_from_slice(&1000i16.to_be_bytes());
+        head[42..44].copy_from_slice(&880i16.to_be_bytes());
+        head[50..52].copy_from_slice(&1u16.to_be_bytes());
+
+        let mut hhea = vec![0u8; 36];
+        hhea[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        hhea[4..6].copy_from_slice(&880i16.to_be_bytes());
+        hhea[6..8].copy_from_slice(&(-120i16).to_be_bytes());
+        hhea[34..36].copy_from_slice(&n.to_be_bytes());
+
+        let mut maxp = vec![0u8; 32];
+        maxp[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        maxp[4..6].copy_from_slice(&n.to_be_bytes());
+
+        let mut os2 = vec![0u8; 96];
+        os2[0..2].copy_from_slice(&4u16.to_be_bytes());
+        os2[4..6].copy_from_slice(&400u16.to_be_bytes());
+        os2[68..70].copy_from_slice(&880i16.to_be_bytes());
+        os2[70..72].copy_from_slice(&(-120i16).to_be_bytes());
+        os2[74..76].copy_from_slice(&880u16.to_be_bytes());
+        os2[76..78].copy_from_slice(&120u16.to_be_bytes());
+
+        let mut post = vec![0u8; 32];
+        post[0..4].copy_from_slice(&0x0003_0000u32.to_be_bytes());
+
+        let mut tables: Vec<([u8; 4], Vec<u8>)> = vec![
+            (*b"OS/2", os2),
+            (*b"cmap", cmap),
+            (*b"glyf", glyf),
+            (*b"head", head),
+            (*b"hhea", hhea),
+            (*b"hmtx", hmtx),
+            (*b"loca", loca),
+            (*b"maxp", maxp),
+            (*b"post", post),
+        ];
+        tables.sort_by_key(|(tag, _)| *tag);
+        let num_tables = tables.len() as u16;
+        let mut out = Vec::new();
+        out.extend(0x0001_0000u32.to_be_bytes());
+        out.extend(num_tables.to_be_bytes());
+        out.extend(128u16.to_be_bytes());
+        out.extend(3u16.to_be_bytes());
+        out.extend(((num_tables * 16).saturating_sub(128)).to_be_bytes());
+        let mut offset = 12usize + tables.len() * 16;
+        let mut body = Vec::new();
+        for (tag, data) in tables {
+            let len = data.len() as u32;
+            let mut sum = 0u32;
+            for chunk in data.chunks(4) {
+                let mut b = [0u8; 4];
+                b[..chunk.len()].copy_from_slice(chunk);
+                sum = sum.wrapping_add(u32::from_be_bytes(b));
+            }
+            out.extend(tag);
+            out.extend(sum.to_be_bytes());
+            out.extend((offset as u32).to_be_bytes());
+            out.extend(len.to_be_bytes());
+            body.extend(&data);
+            while body.len() % 4 != 0 {
+                body.push(0);
+            }
+            offset = 12 + num_tables as usize * 16 + body.len();
+        }
+        out.extend(body);
+        out
+    }
+
+    fn cjk_test_typeset(chars: &str, centered_tc: bool) -> Result<(Typeset, StyleId)> {
+        use crate::embedded::font::{FontFile, Role};
+        use weavon_core::{CompatMode, PureHost};
+
+        let mut host = PureHost::default();
+        host.files.insert(
+            "/fonts/synth_cjk.ttf".into(),
+            build_synthetic_cjk_ttf(chars, centered_tc),
+        );
+        let mut ctx = Context::new(Box::new(host)).with_compat(CompatMode::Native);
+        let fonts = Fonts::load(
+            &mut ctx,
+            &[(
+                Role::Fallback,
+                FontFile {
+                    path: "/fonts/synth_cjk.ttf".into(),
+                    index: None,
+                    lang: None,
+                },
+            )],
+            None,
+        )?;
+        let mut ts = Typeset::new(fonts);
+        let style = RunStyle {
+            size: 10.0,
+            bold: false,
+            italic: false,
+            mono: false,
+            caps: false,
+            color: TEXT,
+            underline: false,
+            strike: false,
+            bg: None,
+            scale: 1.0,
+            rise: 0.0,
+            link: None,
+            emphasis: None,
+        };
+        let id = ts.intern(&style)?;
+        Ok((ts, id))
+    }
+
+    fn cjk_cfg(width: f64) -> BreakConfig {
+        BreakConfig {
+            width,
+            base_size: 10.0,
+            align: Align::Justify,
+            hyphens: Hyphens::Auto,
+            lang: Some(HyphenLang::EnUs),
+            protrusion: false,
+            expansion: true,
+            max_left_protrusion: 0.0,
+            max_right_protrusion: 0.0,
+            autospace: TextAutospace::Normal,
+            spacing_trim: TextSpacingTrim::Normal,
+            line_break: LineBreakStrictness::Normal,
+            word_break: WordBreak::Normal,
+            text_indent: 0.0,
+        }
+    }
+
+    #[test]
+    fn cjk_spaceless_justified_uses_knuth_plass_not_greedy_and_hits_measure() -> Result<()> {
+        let text = "中文排版系统在无空格段落中通过汉字之间的可伸缩弹性间距实现均匀两端对齐，\
+                    不再退化为贪心断行，也不会通过横向拉伸方块字形来勉强填满行宽，\
+                    同时严格遵守行首行尾禁则并保持整段视觉节奏平稳清晰。";
+        let (mut ts, id) = cjk_test_typeset(text, false)?;
+        let pieces = vec![Piece::Text(text.to_owned(), id)];
+        // Measure = 154pt (15.4 em, NOT an integer multiple of 10pt!).
+        // Without CJK inter-char glue, 15 chars = 150pt cannot expand to 154pt
+        // under 2% Tz (max 153pt) and would fall back to unjustified greedy wrap.
+        let measure = 154.0;
+        let lines = break_paragraph(&pieces, cjk_cfg(measure), &mut ts);
+        assert!(lines.len() >= 5, "expected multi-line CJK paragraph");
+        for (idx, line) in lines[..lines.len() - 1].iter().enumerate() {
+            assert!(
+                line.justified,
+                "line {idx} fell back to unjustified greedy wrapping: {:?}",
+                line_text(line)
+            );
+            assert!(
+                (line.width - measure).abs() < 0.02,
+                "line {idx} width {:.3}pt != measure {measure}pt: {:?}",
+                line.width,
+                line_text(line)
+            );
+            assert!(
+                (line.tz - 100.0).abs() < 0.01,
+                "line {idx} distorted square CJK glyphs with Tz={}",
+                line.tz
+            );
+            let actual_sum: f64 = line.segs.iter().map(|s| s.width + s.extra_advance).sum();
+            assert!(
+                (actual_sum - measure).abs() < 0.02,
+                "line {idx} summed segment advance {actual_sum:.3}pt != {measure}pt"
+            );
+            assert!(
+                line.join_without_space,
+                "CJK line break must set join_without_space"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cjk_autospace_rules_edges_punct_spaces_supsub_and_hangul() -> Result<()> {
+        let sample = "中文Rust开发2026年，中文 Rust 2026，中文，ABC中文123한국어PDF를2026년에";
+        let (mut ts, id) = cjk_test_typeset(sample, false)?;
+        let mut sup_style = ts.style(id).clone();
+        sup_style.scale = 0.7;
+        sup_style.rise = 4.0;
+        let sup_id = ts.intern(&sup_style)?;
+
+        let cfg = BreakConfig {
+            align: Align::Left,
+            ..cjk_cfg(500.0)
+        };
+        let measure_single = |pieces: &[Piece], ts: &mut Typeset| -> Line {
+            let lines = break_paragraph(pieces, cfg, ts);
+            assert_eq!(lines.len(), 1);
+            lines.into_iter().next().expect("single line")
+        };
+
+        // 1. Mid-line CJK <-> Latin and CJK <-> digit get 0.25em = 2.5pt.
+        let l1 = measure_single(&[Piece::Text("中文Rust2026年".into(), id)], &mut ts);
+        let seg_文 = l1.segs.iter().find(|s| s.text == "文").expect("文");
+        assert!(
+            (seg_文.extra_advance - 2.5).abs() < 0.01,
+            "expected 2.5pt autospace between 文 and Rust, got {}",
+            seg_文.extra_advance
+        );
+        let seg_2026 = l1
+            .segs
+            .iter()
+            .find(|s| s.text == "Rust2026")
+            .expect("Rust2026");
+        assert!(
+            (seg_2026.extra_advance - 2.5).abs() < 0.01,
+            "expected 2.5pt autospace between 2026 and 年, got {}",
+            seg_2026.extra_advance
+        );
+
+        // 2. Explicit source space suppresses autospace (no double gap).
+        let l2 = measure_single(
+            &[
+                Piece::Text("中文".into(), id),
+                Piece::Space(id),
+                Piece::Text("Rust".into(), id),
+            ],
+            &mut ts,
+        );
+        assert!(
+            l2.segs.iter().all(|s| s.extra_advance.abs() < 1e-6),
+            "explicit space must not add extra autospace: {:?}",
+            l2.segs
+                .iter()
+                .map(|s| (&s.text, s.extra_advance))
+                .collect::<Vec<_>>()
+        );
+        let expected_w2 = ts.measure("中文", id) + ts.measure(" ", id) + ts.measure("Rust", id);
+        assert!(
+            (l2.width - expected_w2).abs() < 0.02,
+            "explicit space width mismatch: got {:.3}, expected {:.3}",
+            l2.width,
+            expected_w2
+        );
+
+        // 3. Adjacent to fullwidth punctuation: no autospace added on top of punct space.
+        let l3 = measure_single(&[Piece::Text("中文，ABC".into(), id)], &mut ts);
+        let seg_comma = l3.segs.iter().find(|s| s.text == "，").expect("，");
+        assert!(
+            (seg_comma.extra_advance - 5.0).abs() < 0.01,
+            "comma outer space should be 0.5em (5.0pt), not 7.5pt: {}",
+            seg_comma.extra_advance
+        );
+
+        // 4. Superscript footnote marker after CJK gets NO autospace.
+        let l4 = measure_single(
+            &[
+                Piece::Text("中文".into(), id),
+                Piece::Text("1".into(), sup_id),
+            ],
+            &mut ts,
+        );
+        assert!(
+            l4.segs.iter().all(|s| s.extra_advance.abs() < 1e-6),
+            "superscript footnote marker must not receive autospace: {:?}",
+            l4.segs
+                .iter()
+                .map(|s| (&s.text, s.extra_advance))
+                .collect::<Vec<_>>()
+        );
+
+        // 5. Korean Hangul <-> Latin/digit gets NO autospace (KLReq & CSS Text 4).
+        let l5 = measure_single(&[Piece::Text("한국어PDF를2026년에".into(), id)], &mut ts);
+        for seg in &l5.segs {
+            assert!(
+                seg.extra_advance.abs() < 1e-6,
+                "Hangul transition `{}` must not insert autospace, got {}",
+                seg.text,
+                seg.extra_advance
+            );
+        }
+
+        // 6. Line break between CJK and Latin discards autospace glue at line edges.
+        let narrow = BreakConfig {
+            align: Align::Left,
+            ..cjk_cfg(25.0)
+        };
+        let wrapped = break_paragraph(&[Piece::Text("中文Rust".into(), id)], narrow, &mut ts);
+        assert_eq!(wrapped.len(), 2);
+        let end_seg = wrapped[0].segs.last().expect("last seg on line 0");
+        assert!(
+            end_seg.extra_advance.abs() < 1e-6,
+            "discarded autospace at line end must be 0, got {}",
+            end_seg.extra_advance
+        );
+        assert!(wrapped[1].segs[0].lead_shift.abs() < 1e-6);
+        Ok(())
+    }
+
+    #[test]
+    fn cjk_punctuation_compression_freed_stretch_and_line_edge_trimming() -> Result<()> {
+        let sample = "中文（「测试」），下一句。「引言」中文中文中文中文。";
+        let (mut ts, id) = cjk_test_typeset(sample, false)?;
+
+        // 1. Natural single-line measurement: adjacent punctuation compresses!
+        let left_cfg = BreakConfig {
+            align: Align::Left,
+            ..cjk_cfg(500.0)
+        };
+        let lines = break_paragraph(
+            &[Piece::Text("中文（「测试」），下一句。".into(), id)],
+            left_cfg,
+            &mut ts,
+        );
+        assert_eq!(lines.len(), 1);
+        let line = &lines[0];
+        // Uncompressed 13 chars = 130pt.
+        // Compressed:
+        //   中(10) 文(10) + outer 5 + （(5) + comp 0 + 「(5) + 测(10) 试(10)
+        //   + 」(5) + comp 0 + ）(5) + comp 0 + ，(5) + outer 5 + 下(10) 一(10) 句(10) + 。(5)
+        //   = 110pt (1.5em saved from （「, 」）, ）, plus 0.5em trailing trim on 。).
+        assert!(
+            (line.width - 110.0).abs() < 0.05,
+            "expected compressed width 110.0pt (vs 130pt uncompressed), got {:.3}pt",
+            line.width
+        );
+
+        // 2. Freed width acts as Tier-1 stretch glue during justification BEFORE
+        //    inter-character glue stretches.
+        //    Line 0 natural width with 4 chars after `，` = 55 + 40 = 95pt;
+        //    at measure = 98pt, delta = +3pt is absorbed entirely by the three
+        //    Tier-1 PunctCompressed pairs (`（「`, `」）`, `），`, +1pt each) while
+        //    Tier-3 inter-character CJK gaps stay at 0pt!
+        let just_text = "中（「测」），文中文中文中文中文中文中文。";
+        let measure = 98.0;
+        let jlines = break_paragraph(
+            &[Piece::Text(just_text.into(), id)],
+            cjk_cfg(measure),
+            &mut ts,
+        );
+        assert!(jlines.len() >= 2);
+        let line0 = &jlines[0];
+        assert!(line0.justified && (line0.width - measure).abs() < 0.02);
+        let open_paren = line0.segs.iter().find(|s| s.text == "（").expect("（");
+        assert!(
+            (open_paren.extra_advance - 1.0).abs() < 0.05,
+            "compressed pair （「 must absorb Tier-1 stretch (+1.0pt) from freed width, got {}",
+            open_paren.extra_advance
+        );
+        let inter_char_stretched = line0
+            .segs
+            .iter()
+            .any(|s| s.text == "文" && s.extra_advance > 0.01);
+        assert!(
+            !inter_char_stretched,
+            "Tier-3 inter-character CJK glue must stay 0pt while Tier-1 freed punctuation width covers slack"
+        );
+
+        // 3. Wrapped line start `「` trims lead_shift = -5.0pt flush to left margin,
+        //    and line-end `。` trims trailing half-em so ink sits flush at right margin.
+        let wrap_sample = "中文中文中文。「新行引言」结束。";
+        let wlines = break_paragraph(
+            &[Piece::Text(wrap_sample.into(), id)],
+            BreakConfig {
+                align: Align::Left,
+                ..cjk_cfg(70.0)
+            },
+            &mut ts,
+        );
+        assert!(wlines.len() >= 2, "expected break after 。 before 「");
+        let last_l0 = wlines[0].segs.last().expect("line 0 end");
+        assert_eq!(last_l0.text, "。");
+        assert!(
+            (last_l0.width - 5.0).abs() < 0.01 && last_l0.extra_advance.abs() < 0.01,
+            "line-end 。 must trim trailing half-em to 5.0pt: width={} extra={}",
+            last_l0.width,
+            last_l0.extra_advance
+        );
+        let first_l1 = &wlines[1].segs[0];
+        assert_eq!(first_l1.text, "「");
+        assert!(
+            (first_l1.lead_shift + 5.0).abs() < 0.01 && (first_l1.width - 5.0).abs() < 0.01,
+            "wrapped line-start 「 must trim left half-em (lead_shift=-5.0): shift={} width={}",
+            first_l1.lead_shift,
+            first_l1.width
+        );
+
+        // 4. Paragraph-start `「`: fullwidth in SpaceFirst mode, trimmed in Normal / TrimStart mode.
+        let para_open = vec![Piece::Text("「引言」测试。".into(), id)];
+        let space_first_p = break_paragraph(
+            &para_open,
+            BreakConfig {
+                spacing_trim: TextSpacingTrim::SpaceFirst,
+                ..left_cfg
+            },
+            &mut ts,
+        );
+        assert!(
+            space_first_p[0].segs[0].lead_shift.abs() < 1e-6,
+            "SpaceFirst mode preserves fullwidth 「 at paragraph start"
+        );
+        let normal_p = break_paragraph(&para_open, left_cfg, &mut ts);
+        assert!(
+            (normal_p[0].segs[0].lead_shift + 5.0).abs() < 0.01,
+            "Normal mode trims 「 at paragraph start"
+        );
+
+        // 5. Traditional Chinese centered punctuation trims <= 0.25em per side.
+        let (mut tc_ts, tc_id) = cjk_test_typeset("繁體中文，測試。", true)?;
+        let tc_lines = break_paragraph(
+            &[Piece::Text("繁體中文，測試。".into(), tc_id)],
+            left_cfg,
+            &mut tc_ts,
+        );
+        let tc_comma = tc_lines[0]
+            .segs
+            .iter()
+            .find(|s| s.text == "，")
+            .expect("，");
+        assert!(
+            tc_comma.lead_shift < -1.5 && tc_comma.lead_shift >= -2.51,
+            "TC centered ， should have balanced ~0.25em left trim, got lead_shift={}",
+            tc_comma.lead_shift
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn cjk_text_indent_and_word_break_keep_all() -> Result<()> {
+        let text = "中文首行缩进两字宽测试段落，其余各行回到版心左边界对齐。";
+        let (mut ts, id) = cjk_test_typeset(text, false)?;
+        let lines = break_paragraph(
+            &[Piece::Text(text.into(), id)],
+            BreakConfig {
+                text_indent: 20.0,
+                ..cjk_cfg(100.0)
+            },
+            &mut ts,
+        );
+        assert!(lines.len() >= 3);
+        assert!((lines[0].indent - 20.0).abs() < 0.01);
+        assert!((lines[0].width - 80.0).abs() < 0.05);
+        assert!(lines[1].indent.abs() < 1e-6);
+        assert!((lines[1].width - 100.0).abs() < 0.05);
+
+        // word-break: keep-all prevents mid-word Korean syllable splits.
+        let ko = "대한민국 한글레이아웃 테스트";
+        let (mut ko_ts, ko_id) = cjk_test_typeset(ko, false)?;
+        let pieces = vec![
+            Piece::Text("대한민국".into(), ko_id),
+            Piece::Space(ko_id),
+            Piece::Text("한글레이아웃".into(), ko_id),
+            Piece::Space(ko_id),
+            Piece::Text("테스트".into(), ko_id),
+        ];
+        let keep_lines = break_paragraph(
+            &pieces,
+            BreakConfig {
+                align: Align::Left,
+                word_break: WordBreak::KeepAll,
+                ..cjk_cfg(75.0)
+            },
+            &mut ko_ts,
+        );
+        let rendered: Vec<String> = keep_lines.iter().map(line_text).collect();
+        assert!(
+            rendered.iter().any(|l| l.trim() == "한글레이아웃"),
+            "word-break: keep-all must keep 한글레이아웃 intact across lines: {rendered:?}"
         );
         Ok(())
     }

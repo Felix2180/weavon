@@ -267,6 +267,7 @@ pub(super) struct Fonts {
     pub(super) variants: Vec<Variant>,
     by_variant: Vec<((usize, bool, bool), usize)>,
     widths: [HashMap<String, f64>; 8],
+    box_metrics: HashMap<(u8, char), Option<(f64, f64, Option<f64>)>>,
     missing: Vec<char>,
     complex: Vec<&'static str>,
     /// The number of resource names after `F6`.
@@ -475,6 +476,7 @@ impl Fonts {
             variants: Vec::new(),
             by_variant: Vec::new(),
             widths: Default::default(),
+            box_metrics: HashMap::new(),
             missing: Vec::new(),
             complex: Vec::new(),
             extra_names: 0,
@@ -580,6 +582,41 @@ impl Fonts {
     /// Returns `true` when a face of the fallback chain of `font` has `c`.
     pub(super) fn covers(&self, c: char, font: Font) -> bool {
         self.stacks[font.family()].0.resolve_char(c).is_some()
+    }
+
+    /// Returns `(advance_em, left_blank_em, right_blank_em)` for `c` in `font`
+    /// using the font's `hmtx` advance/lsb and (for TrueType) `glyf` bbox.
+    /// Cached per `(font_family, char)` for O(1) repeated lookups.
+    pub(super) fn char_box_metrics(
+        &mut self,
+        c: char,
+        font: Font,
+    ) -> Option<(f64, f64, Option<f64>)> {
+        let key = (font.family() as u8, c);
+        if let Some(&cached) = self.box_metrics.get(&key) {
+            return cached;
+        }
+        let (stack, order) = &self.stacks[font.family()];
+        let computed = stack.resolve_char(c).and_then(|(stack_idx, gid)| {
+            let face_idx = *order.get(stack_idx)?;
+            let face_entry = self.faces.get(face_idx)?;
+            let data = face_entry.data.face();
+            let upem = f64::from(data.units_per_em().max(1));
+            let adv = f64::from(data.advance(gid)) / upem;
+            if let Some(rect) = data.bbox(gid) {
+                let left = (f64::from(rect.x_min) / upem).max(0.0);
+                let right = (adv - f64::from(rect.x_max) / upem).max(0.0);
+                Some((adv, left, Some(right)))
+            } else {
+                let left = (f64::from(data.lsb(gid)) / upem).max(0.0);
+                Some((adv, left, None))
+            }
+        });
+        if self.box_metrics.len() >= 4096 {
+            self.box_metrics.clear();
+        }
+        self.box_metrics.insert(key, computed);
+        computed
     }
 
     /// Returns the width, the ascent and the descent of a text at size 1.
