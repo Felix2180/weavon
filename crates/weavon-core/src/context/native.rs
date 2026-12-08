@@ -17,13 +17,30 @@ use super::{
 };
 
 fn timestamp(time: std::time::SystemTime) -> Timestamp {
-    let since_epoch = time
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    Timestamp {
-        unix_seconds: i64::try_from(since_epoch.as_secs()).unwrap_or(i64::MAX),
-        nanoseconds: since_epoch.subsec_nanos(),
-        utc_offset_minutes: 0,
+    match time.duration_since(std::time::UNIX_EPOCH) {
+        Ok(since_epoch) => Timestamp {
+            unix_seconds: i64::try_from(since_epoch.as_secs()).unwrap_or(i64::MAX),
+            nanoseconds: since_epoch.subsec_nanos(),
+            utc_offset_minutes: 0,
+        },
+        Err(error) => {
+            let before_epoch = error.duration();
+            let secs = i64::try_from(before_epoch.as_secs()).unwrap_or(i64::MAX);
+            let subsec = before_epoch.subsec_nanos();
+            if subsec == 0 {
+                Timestamp {
+                    unix_seconds: secs.saturating_neg(),
+                    nanoseconds: 0,
+                    utc_offset_minutes: 0,
+                }
+            } else {
+                Timestamp {
+                    unix_seconds: secs.saturating_neg().saturating_sub(1),
+                    nanoseconds: 1_000_000_000 - subsec,
+                    utc_offset_minutes: 0,
+                }
+            }
+        }
     }
 }
 
@@ -704,5 +721,42 @@ impl Host for ConfiguredNativeHost {
         fn run_process_with(&mut self, request: &ProcessRequest<'_>) -> io::Result<ProcessOutput>;
         fn run_process_until(&mut self, request: &ProcessRequest<'_>, deadline: Option<std::time::Instant>, cancel: Option<&crate::CancelToken>) -> io::Result<ProcessOutput>;
         fn create_temporary_directory(&mut self, parent: &str, template: &str) -> io::Result<Text>;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    #[test]
+    fn timestamp_preserves_pre_1970_whole_and_fractional_seconds() {
+        let exact = UNIX_EPOCH - Duration::from_secs(1);
+        assert_eq!(
+            timestamp(exact),
+            Timestamp {
+                unix_seconds: -1,
+                nanoseconds: 0,
+                utc_offset_minutes: 0,
+            }
+        );
+        let frac = UNIX_EPOCH - Duration::new(0, 750_000_000);
+        assert_eq!(
+            timestamp(frac),
+            Timestamp {
+                unix_seconds: -1,
+                nanoseconds: 250_000_000,
+                utc_offset_minutes: 0,
+            }
+        );
+        let year_1965 = UNIX_EPOCH - Duration::from_secs(157_668_955);
+        assert_eq!(
+            timestamp(year_1965),
+            Timestamp {
+                unix_seconds: -157_668_955,
+                nanoseconds: 0,
+                utc_offset_minutes: 0,
+            }
+        );
     }
 }

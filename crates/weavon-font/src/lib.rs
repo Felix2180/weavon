@@ -7,8 +7,8 @@
 //!   them.
 //! - [`Collection`] lists the faces of a font collection (`.ttc`, `.otc`)
 //!   and selects a face by [`FaceStyle`].
-//! - [`subset_truetype`] writes a compact TrueType subset with the PDF
-//!   `/ToUnicode` CMap and `/W` widths.
+//! - [`subset`] writes a compact TrueType or CID-keyed CFF subset with the
+//!   PDF `/ToUnicode` CMap and `/W` widths.
 //! - [`reorder_bidi`], [`line_break_opportunities`] and [`shape`] prepare
 //!   text for layout.
 //!
@@ -16,6 +16,7 @@
 
 #![forbid(unsafe_code)]
 
+mod cff;
 mod collection;
 mod error;
 mod face;
@@ -33,7 +34,7 @@ pub use face::{CidSystemInfo, Face, GlyphId, OutlineFormat, PathSink, Rect, VMet
 pub use facedata::FaceData;
 pub use nfc::normalize_nfc;
 pub use shape::{FontStack, ShapedGlyph, ShapedRun, mirror_bidi_char, shape};
-pub use subset::{GidMap, GlyphSet, SubsetFont, subset_truetype, to_unicode_cmap};
+pub use subset::{GidMap, GlyphSet, SubsetFont, SubsetFormat, subset, to_unicode_cmap};
 pub use text::{
     BidiRun, BreakOpportunity, Direction, line_break_opportunities, needs_complex_shaper,
     paragraph_direction, reorder_bidi,
