@@ -53,62 +53,77 @@ input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Par
 
 [[case]]
 id = "str-lone-high"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Str\",\"c\":\"\\ud83d\"}]}]}"
 
 [[case]]
 id = "str-lone-low"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Str\",\"c\":\"\\ude00\"}]}]}"
 
 [[case]]
 id = "str-high-then-text"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Str\",\"c\":\"\\ud83dx\"}]}]}"
 
 [[case]]
 id = "str-high-then-escape"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Str\",\"c\":\"\\ud83d\\u0041\"}]}]}"
 
 [[case]]
 id = "str-low-then-high"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Str\",\"c\":\"\\ude00\\ud83d\"}]}]}"
 
 [[case]]
 id = "str-two-high"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Str\",\"c\":\"\\ud83d\\ud83d\"}]}]}"
 
 [[case]]
 id = "str-high-then-n"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Str\",\"c\":\"\\ud83d\\n\"}]}]}"
 
 [[case]]
 id = "str-invalid-escape-q"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Str\",\"c\":\"\\q\"}]}]}"
 
 [[case]]
 id = "str-invalid-escape-x"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Str\",\"c\":\"\\x41\"}]}]}"
 
 [[case]]
 id = "str-invalid-escape-U"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Str\",\"c\":\"\\U0041\"}]}]}"
 
 [[case]]
 id = "str-invalid-escape-quote"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Str\",\"c\":\"\\'\"}]}]}"
 
 [[case]]
 id = "str-short-u"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Str\",\"c\":\"\\u12\"}]}]}"
 
 [[case]]
 id = "str-bad-hex"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Str\",\"c\":\"\\u12g4\"}]}]}"
 
 [[case]]
 id = "str-escape-space"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Str\",\"c\":\"\\ \"}]}]}"
 
 [[case]]
 id = "str-escape-a"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Str\",\"c\":\"\\a\"}]}]}"
 
 [[case]]
@@ -133,14 +148,17 @@ input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Par
 
 [[case]]
 id = "raw-control-in-string"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Str\",\"c\":\"a\u0001b\"}]}]}"
 
 [[case]]
 id = "raw-newline-in-string"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Str\",\"c\":\"a\nb\"}]}]}"
 
 [[case]]
 id = "escaped-raw-newline"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Str\",\"c\":\"a\\\nb\"}]}]}"
 
 [[case]]
@@ -149,10 +167,12 @@ input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{\"\\u0061\\n\":{\"t\":\"Me
 
 [[case]]
 id = "key-invalid-escape"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{\"\\q\":{\"t\":\"MetaBool\",\"c\":true}},\"blocks\":[]}"
 
 [[case]]
 id = "key-lone-surrogate"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{\"\\ud800\":{\"t\":\"MetaBool\",\"c\":true}},\"blocks\":[]}"
 
 [[case]]
@@ -165,8 +185,10 @@ input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Par
 
 [[case]]
 id = "invalid-escape-before-syntax-error"
+reader_error = true
 input = "[\"\\q\" x"
 
 [[case]]
 id = "invalid-escape-in-ignored-key"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,22],\"x\":\"\\q\"}"

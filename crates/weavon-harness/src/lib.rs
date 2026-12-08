@@ -272,6 +272,25 @@ impl Session {
         }
     }
 
+    /// Returns why a unit cannot run, for a unit whose `stdin` is `None`.
+    fn skip_cause(&self, unit: &Unit) -> String {
+        let read_id = unit.read_unit_id();
+        match self
+            .expected
+            .get(&unit.file_key)
+            .and_then(|file| file.units.get(&read_id))
+        {
+            Some(read) => format!(
+                "the oracle exits with code {} for the read unit {}/{read_id}, so it has no document tree",
+                read.exit, unit.file_key
+            ),
+            None => format!(
+                "the read unit {}/{read_id} has no stored oracle result",
+                unit.file_key
+            ),
+        }
+    }
+
     /// Returns the stored oracle result of a unit when it belongs to the current input of the unit.
     fn current(&self, unit: &Unit, stdin: &[u8]) -> Option<&Outcome> {
         self.stored(unit)

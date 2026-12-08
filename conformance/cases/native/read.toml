@@ -160,6 +160,7 @@ input = "Table (\"\",[],[]) (Caption Nothing []) [(AlignDefault,ColWidth 1E-2),(
 
 [[case]]
 id = "binary-literal"
+reader_error = true
 input = "Header 0b11 (\"\",[],[]) []"
 
 [[case]]
@@ -340,142 +341,177 @@ input = "Str \"a\tb\""
 
 [[case]]
 id = "err-empty"
+reader_error = true
 input = ""
 
 [[case]]
 id = "err-garbage"
+reader_error = true
 input = "garbage"
 
 [[case]]
 id = "err-trailing"
+reader_error = true
 input = "[Para [Str \"x\"]] trailing"
 
 [[case]]
 id = "err-trailing-comma"
+reader_error = true
 input = "[Str \"x\",]"
 
 [[case]]
 id = "err-comment"
+reader_error = true
 input = "Str \"x\" -- comment"
 
 [[case]]
 id = "err-unknown-constructor"
+reader_error = true
 input = "Foo [Str \"x\"]"
 
 [[case]]
 id = "err-arity"
+reader_error = true
 input = "Str \"a\" \"b\""
 
 [[case]]
 id = "err-missing-parens"
+reader_error = true
 input = "BlockQuote [Para Str \"x\"]"
 
 [[case]]
 id = "err-caption-no-parens"
+reader_error = true
 input = "Table (\"\",[],[]) Caption Nothing [] [] (TableHead (\"\",[],[]) []) [] (TableFoot (\"\",[],[]) [])"
 
 [[case]]
 id = "err-meta-no-record"
+reader_error = true
 input = "Pandoc (Meta (fromList [])) []"
 
 [[case]]
 id = "err-unterminated-string"
+reader_error = true
 input = "Str \"abc"
 
 [[case]]
 id = "err-bad-escape"
+reader_error = true
 input = "Str \"\\q\""
 
 [[case]]
 id = "err-escape-too-large"
+reader_error = true
 input = "Str \"\\1114112\""
 
 [[case]]
 id = "err-int-fraction"
+reader_error = true
 input = "Header 1.5 (\"\",[],[]) []"
 
 [[case]]
 id = "err-double-minus"
+reader_error = true
 input = "Header --1 (\"\",[],[]) []"
 
 [[case]]
 id = "err-minus-parens"
+reader_error = true
 input = "Header -(1) (\"\",[],[]) []"
 
 [[case]]
 id = "err-record-order"
+reader_error = true
 input = "Cite [Citation {citationPrefix = [], citationId = \"k\", citationSuffix = [], citationMode = AuthorInText, citationNoteNum = 3, citationHash = 0}] []"
 
 [[case]]
 id = "err-record-missing"
+reader_error = true
 input = "Cite [Citation {citationId = \"k\"}] []"
 
 [[case]]
 id = "err-unbalanced"
+reader_error = true
 input = "[Para [Str \"x\"]"
 
 [[case]]
 id = "err-string-not-text"
+reader_error = true
 input = "Str x"
 
 [[case]]
 id = "err-char-literal"
+reader_error = true
 input = "Str 'x'"
 
 [[case]]
 id = "err-semicolon"
+reader_error = true
 input = "[Space; Space]"
 
 [[case]]
 id = "err-mixed-list"
+reader_error = true
 input = "[Para [], Str \"x\"]"
 
 [[case]]
 id = "err-json"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[]}"
 
 [[case]]
 id = "err-wrong-tuple"
+reader_error = true
 input = "CodeBlock (\"\",[]) \"x\""
 
 [[case]]
 id = "err-unit"
+reader_error = true
 input = "()"
 
 [[case]]
 id = "err-int-exponent"
+reader_error = true
 input = "Header 1e3 (\"\",[],[]) []"
 
 [[case]]
 id = "err-control-lower"
+reader_error = true
 input = "Str \"\\^a\""
 
 [[case]]
 id = "err-hex-too-large"
+reader_error = true
 input = "Str \"\\x110000\""
 
 [[case]]
 id = "err-metavalue-alone"
+reader_error = true
 input = "MetaBool True"
 
 [[case]]
 id = "err-empty-char"
+reader_error = true
 input = "Str ['']"
 
 [[case]]
 id = "err-char-in-string-list"
+reader_error = true
 input = "Str ['a',\"b\"]"
 
 [[case]]
 id = "err-record-unknown-field"
+reader_error = true
 input = "Pandoc (Meta {meta = fromList []}) []"
 
 [[case]]
 id = "err-lowercase-constructor"
+reader_error = true
 input = "para [Str \"x\"]"
 
 [[case]]
 id = "err-two-values"
+reader_error = true
 input = "[Space] [Space]"
 
 [[case]]

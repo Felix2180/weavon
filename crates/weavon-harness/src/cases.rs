@@ -17,6 +17,7 @@ struct CaseFile {
     #[serde(default)]
     args: Vec<String>,
     capture_files: Option<CaptureFiles>,
+    reader_error: Option<bool>,
     #[serde(default, rename = "case")]
     cases: Vec<CaseDef>,
 }
@@ -34,6 +35,8 @@ struct CaseDef {
     #[serde(default)]
     files: BTreeMap<String, String>,
     capture_files: Option<CaptureFiles>,
+    /// The reader rejects the input, so the case has no write units.
+    reader_error: Option<bool>,
     #[serde(default)]
     covers: Vec<String>,
 }
@@ -88,6 +91,9 @@ pub struct Unit {
     pub to: Option<String>,
     /// The capabilities that the unit covers, for example `ext:smart`.
     pub covers: Vec<String>,
+    /// The case says that the reader rejects the input. Such a case has no
+    /// write units, and its read unit fails when the oracle accepts the input.
+    pub reader_error: bool,
 }
 
 impl Unit {
@@ -279,6 +285,7 @@ fn expand_case(
         .collect();
     let extra_args: Vec<String> = case.args.clone().unwrap_or_else(|| file.args.clone());
     let capture_files = case.capture_files.as_ref().or(file.capture_files.as_ref());
+    let reader_error = case.reader_error.or(file.reader_error).unwrap_or(false);
     if let Some(capture) = capture_files {
         for path in &capture.zip {
             if path.contains('\\')
@@ -323,6 +330,7 @@ fn expand_case(
             from: from.map(base_format),
             to: to.map(base_format),
             covers,
+            reader_error,
         }
     };
 
@@ -362,14 +370,16 @@ fn expand_case(
         None,
     ));
     for to in targets {
-        units.push(make(
-            &format!("write:{to}"),
-            UnitKind::Write,
-            with_extra(&["-f", "json", "-t", to]),
-            Stdin::OracleTree,
-            None,
-            Some(to),
-        ));
+        if !reader_error {
+            units.push(make(
+                &format!("write:{to}"),
+                UnitKind::Write,
+                with_extra(&["-f", "json", "-t", to]),
+                Stdin::OracleTree,
+                None,
+                Some(to),
+            ));
+        }
         units.push(make(
             &format!("e2e:{to}"),
             UnitKind::EndToEnd,
@@ -780,6 +790,7 @@ cmd = ["--version"]
             from: None,
             to: None,
             covers: Vec::new(),
+            reader_error: false,
         }
     }
 
@@ -801,6 +812,7 @@ cmd = ["--version"]
             from: None,
             to: None,
             covers: Vec::new(),
+            reader_error: false,
         };
         let base = unit(&["-f", "json"], &[("a", "1")]).fingerprint(b"in");
         assert_eq!(base.len(), 16);

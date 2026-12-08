@@ -724,9 +724,10 @@ fn verify_oracle_runs_the_oracle_only_for_results_that_it_did_not_confirm() {
 
 #[cfg(unix)]
 #[test]
-fn a_write_unit_is_skipped_when_the_oracle_has_no_tree() {
+fn a_skipped_unit_fails_the_gate_and_names_its_cause() {
     let fixture = Fixture::new("skip");
-    // The reader fails for input with `x`, so case `b` has no document tree.
+    // The reader fails for input with `x`, so case `b` has no document tree
+    // and its write unit cannot run.
     let oracle = fixture.program(
             "oracle",
             "if [ \"$1\" = --version ]; then echo 'fake 1'; exit 0; fi\nif [ \"$2\" = markdown ] && grep -q x; then echo bad >&2; exit 64; fi\ncat",
@@ -737,19 +738,56 @@ fn a_write_unit_is_skipped_when_the_oracle_has_no_tree() {
     assert_eq!(stored.units["b#read"].exit, 64);
 
     let baseline = fixture.baseline();
-    let extra = [
+    let mut extra = vec![
         "--baseline",
         baseline.to_str().unwrap(),
         "--update-baseline",
     ];
-    assert!(run(fixture.session("run", &extra, &oracle, &oracle)).unwrap());
+    assert!(run(fixture.session("run", &extra, &oracle, &oracle)).is_err());
+    assert!(!baseline.exists());
     let statuses = fixture.report_statuses();
     assert_eq!(statuses["s/f/b#write:html"], "skipped");
     assert_eq!(statuses["s/f/b#read"], "pass");
-    assert!(
-        !load_baseline(&baseline)
-            .unwrap()
-            .contains("s/f/b#write:html")
+
+    write_json(
+        &baseline,
+        &BaselineFile {
+            passing: Vec::new(),
+        },
+    )
+    .unwrap();
+    extra.pop();
+    assert!(!run(fixture.session("run", &extra, &oracle, &oracle)).unwrap());
+    let check = check_baseline(&fixture.root, &oracle, Duration::from_secs(20)).unwrap();
+    assert!(check.regressions.is_empty());
+    assert_eq!(
+        check.skipped,
+        [
+            "s/f/b#write:html (skipped: the oracle exits with code 64 for the read unit s/f/b#read, so it has no document tree)"
+        ]
+    );
+
+    // `reader_error` states that the reader rejects the input: the case has
+    // no write unit, so no unit is skipped.
+    fixture.cases("from = \"markdown\"\nto = [\"html\"]\n[[case]]\nid = \"a\"\ninput = \"abc\\n\"\n[[case]]\nid = \"b\"\ninput = \"xyz\\n\"\nreader_error = true\n");
+    extra.push("--update-baseline");
+    assert!(run(fixture.session("run", &extra, &oracle, &oracle)).unwrap());
+    extra.pop();
+    let statuses = fixture.report_statuses();
+    assert!(!statuses.contains_key("s/f/b#write:html"));
+    assert_eq!(statuses["s/f/b#e2e:html"], "pass");
+
+    // A wrong `reader_error` fails, because it would remove write units.
+    fixture.cases("from = \"markdown\"\nto = [\"html\"]\nreader_error = true\n[[case]]\nid = \"a\"\ninput = \"abc\\n\"\n[[case]]\nid = \"b\"\ninput = \"xyz\\n\"\n");
+    assert!(!run(fixture.session("run", &extra, &oracle, &oracle)).unwrap());
+    assert_eq!(fixture.report_statuses()["s/f/a#read"], "no_result");
+    let check = check_baseline(&fixture.root, &oracle, Duration::from_secs(20)).unwrap();
+    assert_eq!(
+        check.regressions,
+        [
+            "s/f/a#read (no result: the case has reader_error, but the oracle reads the input. Remove reader_error from the case)",
+            "s/f/a#write:html (the suite has no such unit)"
+        ]
     );
 }
 
@@ -1003,6 +1041,13 @@ fn record_refuses_weavon_as_the_oracle() {
     }
     let declared = super::oracle::DeclaredOracle::load(&fixture.root).unwrap();
     assert_eq!(declared.version, "fake 1");
+
+    // A path with the name in another line of Pandoc is not Weavon.
+    let pandoc = fixture.program(
+        "oracle",
+        "if [ \"$1\" = --version ]; then printf 'fake 1\\nUser data directory: /work/Weavon/data\\n'; exit 0; fi\ncat",
+    );
+    assert!(record(fixture.session("record", &[], &pandoc, &pandoc)).unwrap());
 }
 
 #[cfg(unix)]

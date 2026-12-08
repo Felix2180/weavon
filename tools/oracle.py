@@ -48,7 +48,9 @@ def checked_oracle(program: str | None) -> str:
         env={**os.environ, "GHCRTS": "-M3g"},
         check=False,
     )
-    if "weavon" in result.stdout.lower():
+    # Weavon prints a line `Weavon VERSION (compatible with Pandoc ...)`. Other
+    # lines of Pandoc can hold a path that contains the name.
+    if any(line.lower().startswith("weavon ") for line in result.stdout.splitlines()):
         raise SystemExit(f"{program} is Weavon, not Pandoc.")
     version = result.stdout.splitlines()[0] if result.stdout else ""
     digest = hashlib.sha256(pathlib.Path(program).read_bytes()).hexdigest()

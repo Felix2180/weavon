@@ -45,7 +45,12 @@ fn checked_oracle(session: &Session) -> Result<(Program, String), String> {
     )?;
     let stdout = String::from_utf8_lossy(&outcome.stdout_bytes()).into_owned();
     let binary = oracle.binary.display().to_string();
-    if stdout.to_lowercase().contains("weavon") {
+    // Weavon prints a line `Weavon VERSION (compatible with Pandoc ...)`. Other
+    // lines of Pandoc can hold a path that contains the name.
+    if stdout
+        .lines()
+        .any(|line| line.to_lowercase().starts_with("weavon "))
+    {
         return Err(format!(
             "{binary} is Weavon, not Pandoc. Set WEAVON_ORACLE_PANDOC or --oracle to the Pandoc binary."
         ));

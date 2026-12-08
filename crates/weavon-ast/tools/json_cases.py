@@ -3,7 +3,7 @@
 
 Usage: json_cases.py WORKTREE_ROOT. Then run `weavon-harness record --filter json/`.
 """
-import json, random, struct, sys, os
+import json, random, struct, sys, os, tomllib
 
 ROOT = sys.argv[1]
 OUT = os.path.join(ROOT, "conformance/cases/json")
@@ -44,7 +44,22 @@ def tstr(s):
     return s
 
 
+def reader_errors(path):
+    """Returns the ids of the cases of `path` that have `reader_error = true`.
+
+    The harness marks a case with `reader_error` when the oracle rejects its
+    input, so that the case has no write units. A new run keeps the marks.
+    """
+    try:
+        with open(path, "rb") as f:
+            cases = tomllib.load(f).get("case", [])
+    except FileNotFoundError:
+        return set()
+    return {case["id"] for case in cases if case.get("reader_error")}
+
+
 def write(name, comment, cases, extra=""):
+    marked = reader_errors(os.path.join(OUT, name))
     ids = set()
     lines = ["# " + comment, 'from = "json"', 'to = ["json"]', extra, ""]
     for case in cases:
@@ -54,6 +69,8 @@ def write(name, comment, cases, extra=""):
         ids.add(cid)
         lines.append("[[case]]")
         lines.append("id = %s" % tstr(cid))
+        if cid in marked:
+            lines.append("reader_error = true")
         if "cmd" in case:
             lines.append("cmd = [%s]" % ", ".join(tstr(a) for a in case["cmd"]))
             lines.append("[case.files]")

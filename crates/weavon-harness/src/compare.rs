@@ -282,6 +282,7 @@ mod tests {
             from: None,
             to: to.map(str::to_owned),
             covers: Vec::new(),
+            reader_error: false,
         }
     }
 

@@ -17,4 +17,10 @@ fn each_unit_of_the_baseline_passes() {
         check.units,
         check.regressions.join("\n")
     );
+    assert!(
+        check.skipped.is_empty(),
+        "{} units were skipped. Each unit must run:\n{}",
+        check.skipped.len(),
+        check.skipped.join("\n")
+    );
 }
