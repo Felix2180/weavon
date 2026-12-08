@@ -243,11 +243,21 @@ impl Html<'_> {
             self.out.text_sized("<table>", 7);
             Vec::new()
         } else {
-            let (mut table_attrs, later) = self.warn_later(|w| w.attrs(&table.attr));
-            if has_widths && total_width > 0.0 && total_width < 1.0 {
-                let percent = (total_width * 100.0).floor() as i64;
-                table_attrs.push(("style".to_owned(), format!("width:{percent}%;")));
-            }
+            let (mut table_attrs, later) = self.warn_later(|w| {
+                if has_widths
+                    && total_width > 0.0
+                    && total_width < 1.0
+                    && table.attr.get("style").is_none()
+                {
+                    let percent = (total_width * 100.0).floor() as i64;
+                    let mut attr = table.attr.clone();
+                    attr.attributes
+                        .insert(0, ("style".into(), format!("width:{percent}%;").into()));
+                    w.attrs(&attr)
+                } else {
+                    w.attrs(&table.attr)
+                }
+            });
             table_attrs.extend(extra);
             self.open("table", &table_attrs);
             later
