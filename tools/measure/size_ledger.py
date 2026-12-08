@@ -102,7 +102,7 @@ def classify_symbol(sym: str) -> str:
                 return name
             return name
     if s.startswith("R"):
-        m = re.search(r"(weavon_[a-z0-9_]+|weavon|core|alloc|std|hashbrown|zlib_rs|mlua|zip|quick_xml|serde_json)", s)
+        m = re.search(r"(weavon_[a-z0-9_]+|weavon|core|alloc|std|hashbrown|zlib_rs|mlua|zip|serde_json)", s)
         if m:
             return m.group(1)
     if s.startswith(("lua", "lpeg", "lp_", "mlua")):
