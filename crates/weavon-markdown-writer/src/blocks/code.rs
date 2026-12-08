@@ -64,9 +64,12 @@ impl W<'_> {
     }
 
     pub(crate) fn code_block(&self, attr: &Attr, text: &str) -> Doc {
-        let text = text.strip_suffix('\n').unwrap_or(text);
         let fence_char = match self.code_form(attr) {
             CodeForm::Indented => {
+                let text = text.trim_end_matches('\n');
+                if text.is_empty() {
+                    return empty();
+                }
                 let pad = " ".repeat(crate::run_length(self.opts.tab_stop));
                 let lines: Vec<String> = text
                     .split('\n')
@@ -81,6 +84,7 @@ impl W<'_> {
                 return literal(lines.join("\n")) + blankline();
             }
             CodeForm::BirdTrack => {
+                let text = text.strip_suffix('\n').unwrap_or(text);
                 let lines: Vec<String> = text
                     .split_terminator('\n')
                     .map(|line| {

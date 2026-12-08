@@ -1374,3 +1374,135 @@ fn markua_writer_matches_pandoc_314_rules() {
         "B> body\nB>\nB> cap"
     );
 }
+
+#[test]
+fn delimited_edge_peeling_headings_code_blocks_and_notes_match_pandoc_314() {
+    // Line breaks and multi-spaces peeled outside delimiters.
+    assert_eq!(
+        write(
+            "markdown",
+            vec![Block::Para(vec![
+                text("p"),
+                Inline::Strong(vec![text("a"), Inline::LineBreak]),
+                text("q"),
+            ])]
+        ),
+        "p**a\\**\nq"
+    );
+    assert_eq!(
+        write(
+            "markdown",
+            vec![Block::Para(vec![
+                text("p"),
+                Inline::Superscript(vec![Inline::LineBreak]),
+                text("q"),
+            ])]
+        ),
+        "p^\\^\nq"
+    );
+    assert_eq!(
+        write(
+            "markdown",
+            vec![Block::DefinitionList(vec![(
+                vec![Inline::Strong(vec![Inline::Space, Inline::SoftBreak])],
+                vec![vec![]],
+            )])]
+        ),
+        "  ****\n\n: "
+    );
+    // Heading spaces, LineBreak hoisting, level 0, and mmd_header_identifiers.
+    assert_eq!(
+        write(
+            "markdown",
+            vec![
+                Block::header(1, Attr::default(), vec![Inline::Emph(vec![Inline::Space])]),
+                Block::header(
+                    3,
+                    Attr::default(),
+                    vec![Inline::Underline(vec![Inline::LineBreak])],
+                ),
+                Block::header(0, Attr::default(), vec![text("hi")]),
+            ]
+        ),
+        "#  **\n\n###  []{.underline}\n\n hi"
+    );
+    assert_eq!(
+        write(
+            "markdown+mmd_header_identifiers",
+            vec![
+                Block::header(
+                    5,
+                    Attr::new("", vec![], vec![("alt".into(), "x".into())]),
+                    vec![],
+                ),
+                Block::header(
+                    5,
+                    Attr::new("myid", vec!["c".into()], vec![]),
+                    vec![text("hi")],
+                ),
+            ]
+        ),
+        "#####  []\n\n##### hi [myid]"
+    );
+    let mut pre = WriterOptions::default();
+    pre.identifier_prefix = "p-".into();
+    assert_eq!(
+        render(
+            "markdown_mmd",
+            document(vec![Block::header(
+                1,
+                Attr::new("myid", vec![], vec![]),
+                vec![text("Hi")],
+            )]),
+            pre,
+        ),
+        "# Hi [myid]"
+    );
+    assert_eq!(
+        write(
+            "commonmark",
+            vec![Block::header(
+                1,
+                Attr::default(),
+                vec![Inline::Strong(vec![Inline::LineBreak])],
+            )]
+        ),
+        "**\\**\n====="
+    );
+    // Fenced code block preserves newlines; indented code block trims empty/trailing newlines.
+    assert_eq!(
+        write(
+            "markdown",
+            vec![
+                Block::code_block(Attr::new("", vec!["py".into()], vec![]), "\n".into()),
+                Block::code_block(Attr::default(), "\n\n".into()),
+            ]
+        ),
+        "``` py\n\n```"
+    );
+    // Note marker padding and continuation indent follow tab_stop.
+    let mut tab8 = WriterOptions::default();
+    tab8.tab_stop = 8;
+    assert_eq!(
+        render(
+            "markdown",
+            document(vec![Block::Para(vec![
+                text("a"),
+                Inline::Note(vec![para("x"), para("y")]),
+            ])]),
+            tab8,
+        ),
+        "a[^1]\n\n[^1]:   x\n\n        y"
+    );
+    // Subscript under --ascii skips Unicode subscript mapping as Pandoc does.
+    let mut ascii = WriterOptions::default();
+    ascii.prefer_ascii = true;
+    assert_eq!(
+        render(
+            "plain",
+            document(vec![Block::Para(vec![Inline::Subscript(vec![text("2")])])]),
+            ascii,
+        ),
+        "²"
+    );
+}

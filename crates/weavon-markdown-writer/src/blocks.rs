@@ -73,6 +73,32 @@ fn callout_view(attr: &Attr) -> Option<Box<Callout>> {
     Callout::from_block(&Block::div(attr.clone(), Vec::new())).map(Box::new)
 }
 
+/// Returns `true` when `inlines` contains a `LineBreak` at any inline depth
+/// (outside `Note` bodies).
+fn has_line_break(inlines: &[Inline]) -> bool {
+    let mut stack: Vec<&[Inline]> = vec![inlines];
+    while let Some(list) = stack.pop() {
+        for inline in list {
+            match inline {
+                Inline::LineBreak => return true,
+                Inline::Emph(c)
+                | Inline::Underline(c)
+                | Inline::Strong(c)
+                | Inline::Strikeout(c)
+                | Inline::Superscript(c)
+                | Inline::Subscript(c)
+                | Inline::SmallCaps(c)
+                | Inline::Quoted(_, c) => stack.push(c),
+                Inline::Link(b) | Inline::Image(b) => stack.push(&b.1),
+                Inline::Span(b) => stack.push(&b.1),
+                Inline::Cite(b) => stack.push(&b.1),
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
 /// The marker of a GitHub alert for the first class of a div.
 fn alert_kind(class: &str) -> Option<&'static str> {
     Some(match class {
@@ -354,14 +380,14 @@ impl W<'_> {
     }
 
     fn header(&mut self, level: i64, attr: &Attr, inlines: &[Inline]) -> Result<Doc> {
-        if self.variant == Variant::Commonmark
+        let has_lb = self.variant == Variant::Commonmark
             && (1..=2).contains(&level)
-            && inlines.iter().any(|i| matches!(i, Inline::LineBreak))
-        {
+            && has_line_break(inlines);
+        if has_lb {
             self.in_heading = true;
             let text = self.inline_list(inlines, false);
             self.in_heading = false;
-            let text = text?.render(None);
+            let text = nowrap(text?).render(None);
             let width = text.lines().map(real_length).max().unwrap_or(1);
             let mark = if level == 1 { "=" } else { "-" };
             return Ok(literal(text) + cr() + literal(mark.repeat(width)) + blankline());
@@ -373,29 +399,30 @@ impl W<'_> {
         let contents = self.inline_list(inlines, true);
         self.upper = upper;
         self.in_heading = false;
-        let contents = contents?.render(None);
+        let contents = nowrap(contents?);
         if gutenberg && level == 1 {
-            return Ok(blanklines(3) + literal(contents) + blanklines(2));
+            return Ok(blanklines(3) + contents + blanklines(2));
         }
         if gutenberg && level == 2 {
-            return Ok(blanklines(2) + literal(contents) + blankline());
+            return Ok(blanklines(2) + contents + blankline());
         }
         if self.plain() {
-            return Ok(literal(contents) + blankline());
+            return Ok(contents + blankline());
         }
         if self.variant == Variant::Markua {
             if self.opts.setext_headers && (1..=2).contains(&level) {
                 let suffix = self.markua_attrs(attr, "", "").unwrap_or_default();
                 let mark = if level == 1 { "=" } else { "-" };
-                let width = real_length(&contents);
-                return Ok(literal(format!("{contents}{suffix}"))
+                let width = real_length(&contents.render(None));
+                return Ok(contents
+                    + literal(suffix)
                     + cr()
                     + literal(mark.repeat(width))
                     + blankline());
             }
             let attributes = self.markua_attrs(attr, "", "").map_or_else(empty, literal) + cr();
             let hashes = "#".repeat(crate::run_length(level));
-            return Ok(attributes + literal(format!("{hashes} {contents}")) + blankline());
+            return Ok(attributes + literal(format!("{hashes} ")) + contents + blankline());
         }
         let gfm_ids = self.has(Extension::GfmAutoIdentifiers);
         let auto = (self.has(Extension::AutoIdentifiers) || gfm_ids).then(|| {
@@ -411,29 +438,32 @@ impl W<'_> {
             shown.id.clear();
         }
         let attr_ext = self.has(Extension::HeaderAttributes) || self.has(Extension::Attributes);
-        let suffix = if attr_ext && !shown.is_empty() {
-            format!(" {}", attr_text(&shown))
-        } else if self.has(Extension::MmdHeaderIdentifiers) && show_id {
+        let suffix = if self.has(Extension::MmdHeaderIdentifiers) && !shown.is_empty() {
             format!(" [{}]", attr.id)
+        } else if attr_ext && !shown.is_empty() {
+            format!(" {}", attr_text(&shown))
         } else {
             String::new()
         };
         if self.opts.setext_headers && (1..=2).contains(&level) {
             let mark = if level == 1 { "=" } else { "-" };
-            let width = real_length(&contents);
-            return Ok(literal(format!("{contents}{suffix}"))
+            let width = real_length(&contents.render(None));
+            return Ok(contents
+                + literal(suffix)
                 + cr()
                 + literal(mark.repeat(width))
                 + blankline());
         }
         if self.has(Extension::LiterateHaskell) {
             // Literate Haskell does not allow `#` in column 1.
-            self.messages
-                .push(LogMessage::AtxHeadingInLhs(level, Text::new(&contents)));
-            return Ok(literal(contents) + blankline());
+            self.messages.push(LogMessage::AtxHeadingInLhs(
+                level,
+                Text::from(contents.render(None)),
+            ));
+            return Ok(contents + blankline());
         }
-        let hashes = "#".repeat(crate::run_length(level).max(1));
-        Ok(literal(format!("{hashes} {contents}{suffix}")) + blankline())
+        let hashes = "#".repeat(crate::run_length(level));
+        Ok(literal(format!("{hashes} ")) + contents + literal(suffix) + blankline())
     }
 
     #[inline(never)]

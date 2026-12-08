@@ -178,15 +178,6 @@ fn lines(text: &str) -> Doc {
     out
 }
 
-fn is_space(inline: &Inline) -> bool {
-    matches!(inline, Inline::Space | Inline::SoftBreak)
-}
-
-/// The first (`first`) or the last element of a list.
-fn edge(list: &[Inline], first: bool) -> Option<&Inline> {
-    if first { list.first() } else { list.last() }
-}
-
 /// Returns `true` when the element ends a line or a word for the purpose of
 /// line-start escapes.
 fn is_separator(inline: Option<&Inline>) -> bool {
@@ -206,7 +197,6 @@ impl W<'_> {
     /// element is at the start of a line.
     pub(crate) fn inline_list(&mut self, inlines: &[Inline], line_start: bool) -> Result<Doc> {
         self.enter()?;
-        let (cut_first, cut_last) = std::mem::take(&mut self.cut_list);
         let mut out = empty();
         let mut at_start = line_start;
         // The index of the next inline to render; a CriticMarkup form can
@@ -221,10 +211,6 @@ impl W<'_> {
                 _ => inline,
             };
             let next = inlines.get(index + 1);
-            self.cut_edges = (
-                cut_first && index == 0,
-                cut_last && index + 1 == inlines.len(),
-            );
             if let Some((old, new)) = self.critic_substitution(inline, next) {
                 skip = index + 2;
                 at_start = false;
@@ -299,7 +285,6 @@ impl W<'_> {
             };
             out += doc;
         }
-        self.cut_edges = (false, false);
         self.leave();
         Ok(out)
     }
@@ -308,7 +293,7 @@ impl W<'_> {
     /// that can interrupt a paragraph at the start of a line.
     fn space_before(&self, next: Option<&Inline>, after: Option<&Inline>) -> Doc {
         if self.in_heading {
-            return literal(" ");
+            return space();
         }
         match (next, after) {
             (Some(Inline::Str(text)), Some(Inline::Space | Inline::SoftBreak))
@@ -325,7 +310,11 @@ impl W<'_> {
             return literal("\\") + cr();
         }
         if self.in_heading {
-            return literal(if self.in_script { "\\ " } else { " " });
+            return if self.in_script {
+                literal("\\ ")
+            } else {
+                space()
+            };
         }
         if self.plain() || self.variant == Variant::Markua || self.has(Extension::HardLineBreaks) {
             return cr();
@@ -474,163 +463,18 @@ impl W<'_> {
         })
     }
 
-    /// Renders content between delimiters. Spaces at the ends of the
-    /// content, also inside nested emphasis, go outside the delimiters, and
-    /// empty content gives nothing.
+    /// Renders content between delimiters. Outer breakable spaces and line
+    /// breaks go outside non-HTML delimiters, and empty content gives nothing.
     fn delimited(&mut self, content: &[Inline], open: &str, close: &str) -> Result<Doc> {
-        // The results that this element stores are for lists inside its
-        // content, so they stay valid only while the content is written.
-        let mark = self.edge_memo.len();
-        let result = self.delimited_content(content, open, close);
-        self.edge_memo.truncate(mark);
-        self.edge_index.truncate(mark);
-        result
-    }
-
-    fn delimited_content(&mut self, content: &[Inline], open: &str, close: &str) -> Result<Doc> {
-        let (cut_lead, cut_trail) = std::mem::take(&mut self.cut_edges);
         if content.is_empty() {
             return Ok(empty());
         }
-        // HTML tags keep the spaces inside.
-        if self.in_script || open.starts_with('<') {
-            let inner = self.inline_list(content, false)?;
+        let inner = self.inline_list(content, false)?;
+        if open.starts_with('<') {
             return Ok(literal(open) + inner + literal(close));
         }
-        let start = content
-            .iter()
-            .position(|i| !is_space(i))
-            .unwrap_or(content.len());
-        let end = content
-            .iter()
-            .rposition(|i| !is_space(i))
-            .map_or(start, |e| e + 1);
-        let inner_list = content.get(start..end).unwrap_or(&[]);
-        let lead = self.edge_space(content, true) && !cut_lead;
-        let trail = self.edge_space(content, false) && !cut_trail;
-        if inner_list.is_empty() {
-            // Content of spaces only gives the two delimiters.
-            return Ok(if lead {
-                space() + literal(format!("{open}{close}"))
-            } else {
-                literal(format!("{open}{close}"))
-            });
-        }
-        self.cut_list = (
-            self.edge_space(inner_list, true),
-            self.edge_space(inner_list, false),
-        );
-        let inner = self.inline_list(inner_list, false)?;
-        let mut out = if lead { space() } else { empty() };
-        out += literal(open) + inner + literal(close);
-        if trail {
-            out += space();
-        }
-        Ok(out)
-    }
-
-    /// The content of an element whose edge spaces go outside its
-    /// delimiters.
-    fn hoisting_content<'i>(&self, inline: &'i Inline) -> Option<&'i [Inline]> {
-        match inline {
-            Inline::Emph(inner) | Inline::Strong(inner) => Some(inner),
-            Inline::Strikeout(inner)
-                if self.has(Extension::Strikeout)
-                    || !self.has(Extension::RawHtml)
-                    || self.plain() =>
-            {
-                Some(inner)
-            }
-            Inline::Underline(inner)
-                if self.plain()
-                    || self.has(Extension::BracketedSpans)
-                    || !(self.has(Extension::NativeSpans) || self.has(Extension::RawHtml)) =>
-            {
-                Some(inner)
-            }
-            _ => None,
-        }
-    }
-
-    /// Returns `true` when a space goes before (`first`) or after the
-    /// delimited `content`. Content of spaces only gives a space before.
-    fn edge_space(&mut self, content: &[Inline], first: bool) -> bool {
-        match edge(content, first) {
-            Some(i) if is_space(i) => true,
-            Some(i) => match self.hoisting_content(i) {
-                Some(inner) => self.edge_chain(inner, first),
-                None => false,
-            },
-            None => false,
-        }
-    }
-
-    /// The result of [`Self::edge_space`] for a list inside delimited
-    /// content: a walk down the chain of elements whose edge spaces go
-    /// outside. Each list of the chain has the same result, and the walk
-    /// stores it for each one, so that the nested elements do not walk the
-    /// chain again.
-    fn edge_chain(&mut self, start: &[Inline], first: bool) -> bool {
-        let mut walked = Vec::new();
-        let mut list = start;
-        let result = loop {
-            let key = (list.as_ptr() as usize, list.len(), first);
-            let hash = self.hash_value(key);
-            if let Some(idx) = self.edge_index.find(hash, |i| self.edge_memo[i].0 == key) {
-                break self.edge_memo[idx].1;
-            }
-            // A chain deeper than the nesting limit fails later.
-            if walked.len() > self.max_depth {
-                break false;
-            }
-            walked.push((key, hash));
-            #[cfg(test)]
-            {
-                self.edge_steps += 1;
-            }
-            if !first && list.iter().all(is_space) {
-                break false;
-            }
-            match edge(list, first) {
-                Some(i) if is_space(i) => break true,
-                Some(i) => match self.hoisting_content(i) {
-                    Some(inner) => list = inner,
-                    None => break false,
-                },
-                None => break false,
-            }
-        };
-        for (key, hash) in walked {
-            if let Some(idx) = self.edge_index.find(hash, |i| self.edge_memo[i].0 == key) {
-                self.edge_memo[idx].1 = result;
-            } else {
-                self.edge_memo.push((key, result));
-                self.edge_index.push(hash);
-            }
-        }
-        result
-    }
-
-    /// The plain walk that [`Self::edge_space`] replaces, for the tests.
-    #[cfg(test)]
-    fn edge_space_scan(&self, content: &[Inline], first: bool) -> bool {
-        let mut list = content;
-        // A chain deeper than the nesting limit fails later, so the walk
-        // can stop there.
-        for _ in 0..=self.max_depth.saturating_sub(self.depth) {
-            if !first && list.iter().all(is_space) && !std::ptr::eq(list, content) {
-                return false;
-            }
-            match if first { list.first() } else { list.last() } {
-                Some(i) if is_space(i) => return true,
-                Some(i) => match self.hoisting_content(i) {
-                    Some(inner) => list = inner,
-                    None => return false,
-                },
-                None => return false,
-            }
-        }
-        false
+        let (lead, mid, trail) = weavon_layout::split_edges(inner);
+        Ok(lead + (literal(open) + mid + literal(close)) + trail)
     }
 
     /// Returns the attributes with the identifier prefix of the options
@@ -667,15 +511,14 @@ impl W<'_> {
             let mark = if superscript { "^" } else { "~" };
             self.delimited(content, mark, mark)
         } else if native {
-            self.inline_list(content, false).map(|inner| {
-                if self.has(extension) {
-                    let mark = if superscript { "^" } else { "~" };
-                    literal(mark) + inner + literal(mark)
-                } else {
-                    let tag = if superscript { "sup" } else { "sub" };
-                    literal(format!("<{tag}>")) + inner + literal(format!("</{tag}>"))
-                }
-            })
+            if self.has(extension) {
+                let mark = if superscript { "^" } else { "~" };
+                self.delimited(content, mark, mark)
+            } else {
+                let tag = if superscript { "sup" } else { "sub" };
+                self.inline_list(content, false)
+                    .map(|inner| literal(format!("<{tag}>")) + inner + literal(format!("</{tag}>")))
+            }
         } else {
             self.unicode_script_doc(content, superscript)
         };
@@ -691,7 +534,9 @@ impl W<'_> {
         } else {
             subscript_char
         };
-        if let Some(converted) = self.unicode_script(content, map, self.depth) {
+        if !self.opts.prefer_ascii
+            && let Some(converted) = self.unicode_script(content, map, self.depth)
+        {
             return self.inline_list(&converted, false);
         }
         let text = self.inline_list(content, false)?.render(None);
@@ -1638,93 +1483,6 @@ mod tests {
 
     use crate::{Variant, W};
 
-    const FORMATS: [(&str, Variant); 4] = [
-        ("markdown", Variant::Markdown),
-        ("markdown_strict", Variant::Markdown),
-        ("gfm", Variant::Commonmark),
-        ("plain", Variant::Plain),
-    ];
-
-    fn options(format: &str) -> WriterOptions {
-        let mut options = WriterOptions::default();
-        options.extensions = default_extensions(format);
-        options
-    }
-
-    /// A random inline list: spaces, words and the elements whose edge
-    /// spaces can go outside, with a linear congruential generator.
-    fn random_list(seed: &mut u64, depth: usize) -> Vec<Inline> {
-        fn next(seed: &mut u64, n: u64) -> u64 {
-            *seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-            (*seed >> 33) % n
-        }
-        let length = next(seed, 4);
-        let mut out = Vec::new();
-        for _ in 0..length {
-            let kind = next(seed, if depth == 0 { 3 } else { 8 });
-            out.push(match kind {
-                0 => Inline::Space,
-                1 => Inline::SoftBreak,
-                2 => Inline::Str("w".into()),
-                _ => {
-                    let inner = random_list(seed, depth - 1);
-                    match kind {
-                        3 => Inline::Emph(inner),
-                        4 => Inline::Strong(inner),
-                        5 => Inline::Strikeout(inner),
-                        6 => Inline::Underline(inner),
-                        _ => Inline::span(Attr::default(), inner),
-                    }
-                }
-            });
-        }
-        out
-    }
-
-    /// Each list of the tree, also without its outer spaces.
-    fn lists<'a>(list: &'a [Inline], out: &mut Vec<&'a [Inline]>) {
-        out.push(list);
-        let start = list.iter().position(|i| !super::is_space(i));
-        let end = list.iter().rposition(|i| !super::is_space(i));
-        if let (Some(start), Some(end)) = (start, end) {
-            out.push(&list[start..=end]);
-        }
-        for inline in list {
-            let inner = match inline {
-                Inline::Emph(inner)
-                | Inline::Strong(inner)
-                | Inline::Strikeout(inner)
-                | Inline::Underline(inner) => inner,
-                Inline::Span(b) => &b.1,
-                _ => continue,
-            };
-            lists(inner, out);
-        }
-    }
-
-    #[test]
-    fn the_stored_edge_spaces_equal_the_plain_walk() {
-        let mut seed = 7;
-        let mut compared = 0;
-        for _ in 0..2000 {
-            let tree = random_list(&mut seed, 5);
-            let mut all = Vec::new();
-            lists(&tree, &mut all);
-            for (format, variant) in FORMATS {
-                let options = options(format);
-                let mut w = W::new(&options, variant, 128);
-                for list in &all {
-                    for first in [true, false] {
-                        let plain = w.edge_space_scan(list, first);
-                        assert_eq!(w.edge_space(list, first), plain, "{format} {list:?}");
-                        compared += 1;
-                    }
-                }
-            }
-        }
-        assert!(compared > 100_000, "{compared}");
-    }
-
     /// Nested emphasis, `n` levels of `Emph` and `Strong` in turn, with a
     /// space at each end of the innermost text.
     fn nested(n: usize) -> Vec<Inline> {
@@ -1740,7 +1498,7 @@ mod tests {
     }
 
     #[test]
-    fn the_edge_space_walk_is_linear_in_the_depth() {
+    fn deeply_nested_delimited_inlines_render_linearly() {
         std::thread::Builder::new()
             .stack_size(1 << 28)
             .spawn(|| {
@@ -1748,14 +1506,15 @@ mod tests {
                     let list = nested(n);
                     let options = options("markdown");
                     let mut w = W::new(&options, Variant::Markdown, 2 * n + 10);
-                    let text = w.inline_list(&list, true).map(|doc| doc.render(None));
+                    let text = w
+                        .inline_list(&list, true)
+                        .map(|doc| weavon_layout::nowrap(doc).render(None));
                     assert!(
-                        text.is_ok_and(|t| t.trim().starts_with("**") && t.contains('x')),
+                        text.is_ok_and(|t| t.starts_with(" **")
+                            && t.ends_with("** ")
+                            && t.contains('x')),
                         "{n}"
                     );
-                    // Each list of the chain is walked once for each side.
-                    assert!(w.edge_steps <= 2 * n + 2, "{n}: {} steps", w.edge_steps);
-                    assert!(w.edge_memo.is_empty() && w.edge_index.is_empty());
                     std::mem::forget(list);
                 }
             })
@@ -1845,40 +1604,10 @@ mod tests {
         assert!(result.is_err_and(|e| e.to_string().contains("nested too deeply")));
     }
 
-    #[test]
-    fn deeply_nested_strong_edge_memo_lookup_is_linear() {
-        std::thread::Builder::new()
-            .stack_size(1 << 28)
-            .spawn(|| {
-                let mut counts = Vec::new();
-                for n in [1_000usize, 4_000usize] {
-                    let mut inner = vec![Inline::Space, Inline::Str("x".into()), Inline::Space];
-                    for _ in 0..n {
-                        inner = vec![Inline::Strong(inner)];
-                    }
-                    let options = options("markdown");
-                    let mut w = W::new(&options, Variant::Markdown, 2 * n + 10);
-                    let text = w.inline_list(&inner, true).expect("render").render(None);
-                    assert!(text.trim().starts_with("**") && text.contains('x'), "{n}");
-                    let probes = w.edge_index.probes.get();
-                    assert!(
-                        probes <= 12 * n + 64,
-                        "expected linear probes for n={n}, got {probes}"
-                    );
-                    assert!(w.edge_memo.is_empty() && w.edge_index.is_empty());
-                    counts.push(probes);
-                    std::mem::forget(inner);
-                }
-                // 4x input must scale linearly, nowhere near 16x quadratic.
-                assert!(
-                    counts[1] <= counts[0].max(1) * 6,
-                    "edge_memo probes grew super-linearly: {} -> {}",
-                    counts[0],
-                    counts[1]
-                );
-            })
-            .map(|thread| thread.join().is_ok())
-            .map_or_else(|_| unreachable!("the thread starts"), |ok| assert!(ok));
+    fn options(format: &str) -> WriterOptions {
+        let mut options = WriterOptions::default();
+        options.extensions = default_extensions(format);
+        options
     }
 
     #[test]

@@ -233,11 +233,6 @@ impl HashIndex {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn is_empty(&self) -> bool {
-        self.next.is_empty()
-    }
-
     pub(crate) fn find(&self, hash: u64, mut matches: impl FnMut(usize) -> bool) -> Option<usize> {
         let len = self.heads.len();
         if len == 0 {
@@ -277,24 +272,6 @@ impl HashIndex {
             self.next[id] = self.heads[bucket];
             self.heads[bucket] = id;
         }
-    }
-
-    pub(crate) fn truncate(&mut self, len: usize) {
-        if len >= self.next.len() {
-            return;
-        }
-        if len == 0 {
-            self.clear();
-            return;
-        }
-        let mask = self.heads.len() - 1;
-        for id in (len..self.next.len()).rev() {
-            let bucket = (self.hashes[id] as usize) & mask;
-            debug_assert_eq!(self.heads[bucket], id);
-            self.heads[bucket] = self.next[id];
-        }
-        self.next.truncate(len);
-        self.hashes.truncate(len);
     }
 
     pub(crate) fn clear(&mut self) {
@@ -368,29 +345,14 @@ pub(crate) struct W<'a> {
     pub next_ref_number: u64,
     /// The number of enclosing list items.
     pub list_level: usize,
-    /// For the next inline list: drop the outer spaces of its first and of
-    /// its last element, because the enclosing emphasis writes them.
-    pub cut_list: (bool, bool),
-    /// For the next delimited element: drop its leading and trailing space.
-    pub cut_edges: (bool, bool),
     /// The automatic identifiers of the headings written so far.
     pub heading_ids: weavon_core::shared::IdentifierSet,
-    /// The edge-space results of lists inside the delimited elements that
-    /// are being written, by address, length and side of the list, stored in
-    /// insertion order so that each delimited element removes its own entries
-    /// via LIFO `truncate`.
-    pub edge_memo: Vec<((usize, usize, bool), bool)>,
-    /// Hash index over [`Self::edge_memo`].
-    pub edge_index: HashIndex,
     /// True while rendering the body of a CriticMarkup `{==…==}` comment
     /// highlight, so an inner partial `.mark` span stays `[…]{.mark}` instead
     /// of emitting nested `{==…==}` delimiters.
     pub in_critic_highlight: bool,
     /// `true` for [`write_round_trip_markdown`].
     pub round_trip: bool,
-    /// The number of lists that the edge-space walk visited.
-    #[cfg(test)]
-    pub edge_steps: usize,
     /// The number of note contents that the writer copied.
     #[cfg(test)]
     pub note_copies: usize,
@@ -431,15 +393,9 @@ impl<'a> W<'a> {
             pending_targets: Vec::new(),
             pending_target_index: HashIndex::new(),
             next_ref_number: 1,
-            cut_list: (false, false),
-            cut_edges: (false, false),
             heading_ids: weavon_core::shared::IdentifierSet::new(),
-            edge_memo: Vec::new(),
-            edge_index: HashIndex::new(),
             in_critic_highlight: false,
             round_trip: false,
-            #[cfg(test)]
-            edge_steps: 0,
             #[cfg(test)]
             note_copies: 0,
         }
@@ -640,12 +596,14 @@ impl<'a> W<'a> {
             if (self.has(Extension::Footnotes) || self.variant == Variant::Markua) && !self.plain()
             {
                 let marker = format!("[^{}{number}]:", self.opts.identifier_prefix);
+                let tab = crate::run_length(self.opts.tab_stop);
                 if rendered.is_empty() {
                     literal(marker) + cr()
                 } else if starts_inline {
-                    hang(4, literal(marker) + literal(" "), rendered)
+                    let pad = tab.saturating_sub(marker.chars().count()).max(1);
+                    hang(tab, literal(marker) + literal(" ".repeat(pad)), rendered)
                 } else {
-                    literal(marker) + cr() + nest(4, rendered)
+                    literal(marker) + cr() + nest(tab, rendered)
                 }
             } else {
                 let marker = literal(format!("[{}{number}]", self.opts.identifier_prefix));
@@ -666,9 +624,12 @@ impl<'a> W<'a> {
         // the line (the references have an indent of 2).
         let full = line_width(self.opts)
             .is_some_and(|width| 2 + weavon_layout::real_length(&label) >= width);
-        let url = literal(url_text(&reference.target.url));
+        let url_str = url_text(&reference.target.url);
+        let url = literal(url_str.clone());
         let mut line = if full {
             literal(label) + cr() + nest(2, url)
+        } else if url_str.is_empty() {
+            literal(label)
         } else {
             literal(label) + literal(" ") + url
         };
