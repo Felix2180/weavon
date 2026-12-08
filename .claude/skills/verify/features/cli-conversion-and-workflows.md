@@ -5,7 +5,7 @@ Weavon's command line converts documents between formats, runs as a drop-in `pan
 ## Sub-features
 
 - `cli-convert` writes standalone HTML with MathML from Markdown with YAML front matter.
-- `cli-compat` speaks Pandoc 3.14 when invoked through a `pandoc` symlink or `--compat=pandoc-3.14`.
+- `cli-compat` speaks Pandoc 3.14 when invoked through a `pandoc` symlink or `--compat=pandoc`.
 - `cli-lint` passes clean Markdown with exit code 0 and reports structured JSON findings with exit code 1 on heading skips and missing alt text.
 - `cli-fmt` rewrites Markdown into canonical form.
 - `cli-audit` reports degraded or dropped elements before conversion.
@@ -18,7 +18,7 @@ Weavon's command line converts documents between formats, runs as a drop-in `pan
 ## How to get to it (user POV)
 
 - Run `weavon <input> -o <output>` in a terminal.
-- Invoke the binary through a `pandoc` symlink or pass `--compat=pandoc-3.14`.
+- Invoke the binary through a `pandoc` symlink or pass `--compat=pandoc`.
 - Run `weavon lint`, `weavon fmt`, `weavon audit`, `weavon chunk`, `weavon extract`, `weavon redact`, `weavon init`, `weavon build`, or `weavon merge`.
 
 ## Driving it with verify-weavon

@@ -117,7 +117,7 @@ export QUARTO_PANDOC="$HOME/.local/bin/pandoc"
 export RSTUDIO_PANDOC="$HOME/.local/bin"
 ```
 
-The installers make the same link for you with `install.sh --as-pandoc` on Linux and macOS and `install.ps1 -AsPandoc` on Windows.
+On Linux and macOS, `install.sh --as-pandoc` makes the link for you. On Windows, run `weavon setup --as-pandoc` after `install.ps1`.
 
 ## Python and pypandoc
 

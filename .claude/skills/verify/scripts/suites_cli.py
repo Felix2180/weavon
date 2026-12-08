@@ -282,13 +282,13 @@ def suite_pdf(paths: dict[str, Path | None], work_dir: Path, evidence_dir: Path)
         "embedded-pdf-ua1-watermark-bates",
         ok,
         f"exit={r3.returncode}, bytes={len(raw3)}",
-        command="weavon sample.md --pdf-watermark=DRAFT --pdf-bates=EX-0001 --pdf-standard=ua-1 --pdf-check=pdfua-1 -o stamped-ua1.pdf",
+        command="weavon sample.md --pdf-watermark=DRAFT --pdf-bates=EX-0001 --pdf-standard=pdfua-1 --pdf-check=pdfua-1 -o stamped-ua1.pdf",
         evidence=[ev3],
     )
 
     pdf_compat = rec.work_dir / "compat.pdf"
     r4 = run_cmd(
-        [str(bin_path), "--compat=pandoc-3.14", str(sample), "-o", str(pdf_compat)],
+        [str(bin_path), "--compat=pandoc", str(sample), "-o", str(pdf_compat)],
         env={"PATH": "/usr/bin:/bin"},
     )
     ev4 = rec.save_text("compat-pdf.txt", f"exit={r4.returncode}\n{r4.stdout}\n{r4.stderr}")
@@ -297,7 +297,7 @@ def suite_pdf(paths: dict[str, Path | None], work_dir: Path, evidence_dir: Path)
         "compat-mode-requires-external-pdf-engine",
         ok,
         f"exit={r4.returncode}, stderr={r4.stderr.strip()!r}",
-        command="PATH=/usr/bin:/bin weavon --compat=pandoc-3.14 sample.md -o compat.pdf",
+        command="PATH=/usr/bin:/bin weavon --compat=pandoc sample.md -o compat.pdf",
         evidence=[ev4],
     )
 

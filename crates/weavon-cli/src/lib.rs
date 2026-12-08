@@ -279,7 +279,7 @@ enum ServerDispatch<'a> {
 /// `weavon-server` and the `server` subcommand, the mode comes from
 /// `--compat`, then `WEAVON_COMPAT` (`variable`), then the program name, as
 /// for a conversion. So `weavon server` serves the native routes and
-/// `pandoc server` and `weavon --compat=pandoc-3.13 server` do not.
+/// `pandoc server` and `weavon --compat=pandoc server` do not.
 #[cfg(feature = "server")]
 fn server_dispatch<'a>(
     program: &str,

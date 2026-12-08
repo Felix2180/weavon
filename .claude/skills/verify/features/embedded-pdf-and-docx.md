@@ -26,7 +26,7 @@ Preconditions:
 
 - **Run PDF suite.** Execute `.claude/skills/verify/scripts/verify-weavon drive pdf`. All 4 checks report `PASS`, and `<evidence-dir>/pdf/basic.pdf`, `pdfa-2u-check.txt`, `pdfua-1-check.txt`, and `compat-pdf.txt` are saved.
 - **Verify embedded PDF bytes and compliance.** Confirm `basic.pdf` starts with `%PDF-1.7` and ends with `%%EOF`. Confirm `--pdf-check=pdfa-2u` and `--pdf-check=pdfua-1` print `PASS` and exit 0.
-- **Verify compat PDF boundary.** Running `PATH=/usr/bin:/bin weavon --compat=pandoc-3.14 sample.md -o compat.pdf` exits with code 47, names `pdflatex` on stderr, and creates no output file.
+- **Verify compat PDF boundary.** Running `PATH=/usr/bin:/bin weavon --compat=pandoc sample.md -o compat.pdf` exits with code 47, names `pdflatex` on stderr, and creates no output file.
 - **Run DOCX suite.** Execute `.claude/skills/verify/scripts/verify-weavon drive docx`. All 4 checks report `PASS`, and `<evidence-dir>/docx/roundtrip.md`, `redline-document.xml`, and `diff.criticmarkup.md` are saved.
 - **Verify DOCX tracked changes.** Inspect `word/document.xml` inside `redline.docx` for both `<w:ins` and `<w:del` containing the old (`99.93%`) and new (`99.99%`) values.
 
