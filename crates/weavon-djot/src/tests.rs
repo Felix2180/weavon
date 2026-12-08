@@ -97,6 +97,50 @@ fn writer_alternates_bullet_markers_like_pandoc() {
 }
 
 #[test]
+fn writer_always_writes_the_figure_caption_div() {
+    let figure = |blocks| {
+        Block::Figure(Box::new((
+            Attr::default(),
+            weavon_ast::Caption::default(),
+            blocks,
+        )))
+    };
+    let cases = [
+        (
+            vec![figure(vec![Block::Plain(vec![plain("a")])])],
+            "::::\na\n\n{.caption}\n:::\n:::\n\n::::\n",
+        ),
+        (vec![figure(vec![])], "::::\n{.caption}\n:::\n:::\n\n::::\n"),
+        (
+            vec![Block::Div(Box::new((
+                Attr::default(),
+                vec![figure(vec![Block::Plain(vec![plain("a")])])],
+            )))],
+            ":::::\n::::\na\n\n{.caption}\n:::\n:::\n\n::::\n\n:::::\n",
+        ),
+        // A caption that holds an empty block is not an empty caption.
+        (
+            vec![Block::Figure(Box::new((
+                Attr::default(),
+                weavon_ast::Caption {
+                    short: None,
+                    long: vec![Block::Para(vec![])],
+                },
+                vec![Block::Plain(vec![plain("a")])],
+            )))],
+            "::::\na\n\n{.caption}\n:::\n\n:::\n\n::::\n",
+        ),
+    ];
+    for (blocks, expected) in cases {
+        let doc = Pandoc {
+            blocks,
+            ..Pandoc::default()
+        };
+        assert_eq!(write(&doc, &mut Context::pure()).unwrap(), expected);
+    }
+}
+
+#[test]
 fn writer_writes_table_captions_as_inline_text() {
     let text = |text: &str| Block::Plain(vec![plain(text)]);
     let table = |caption: Vec<Block>| {

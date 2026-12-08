@@ -229,7 +229,11 @@ impl<'a> Render<'a> {
                 } else {
                     let saved = self.fence;
                     self.fence = 2;
-                    let contents = self.blocks(children, next)?;
+                    let contents = if children.is_empty() {
+                        None
+                    } else {
+                        Some(self.blocks(children, next)?)
+                    };
                     self.div(attr, contents, saved)
                 }
             }
@@ -238,28 +242,32 @@ impl<'a> Render<'a> {
                 let saved = self.fence;
                 self.fence = 2;
                 let body = self.blocks(children, next)?;
-                let contents = if caption.long.is_empty() {
-                    body
+                let inner = self.fence;
+                self.fence = 2;
+                let caption = if caption.long.is_empty() {
+                    None
                 } else {
-                    let saved = self.fence;
-                    self.fence = 2;
-                    let caption = self.blocks(&caption.long, next)?;
-                    let caption = self.div(
-                        &Attr::new("", vec![weavon_core::shared::text_from("caption")], vec![]),
-                        caption,
-                        saved,
-                    );
-                    body.above_blank(caption)
+                    Some(self.blocks(&caption.long, next)?)
                 };
-                self.div(attr, contents, saved)
+                let caption = self.div(
+                    &Attr::new("", vec![weavon_core::shared::text_from("caption")], vec![]),
+                    caption,
+                    inner,
+                );
+                self.div(attr, Some(body.above_blank(caption)), saved)
             }
         })
     }
 
-    fn div(&mut self, attr: &Attr, contents: Doc, old: usize) -> Doc {
+    /// Writes a fenced div. `contents` is `None` for a div without blocks,
+    /// whose fences Pandoc writes on adjacent lines.
+    fn div(&mut self, attr: &Attr, contents: Option<Doc>, old: usize) -> Doc {
         let width = self.fence + 1;
         self.fence = old.saturating_add(width.saturating_sub(2));
         let fence = layout::literal(":".repeat(width));
+        let Some(contents) = contents else {
+            return block_attr(attr).above(fence.clone()).above(fence);
+        };
         block_attr(attr)
             .above(fence.clone())
             .above(contents)
