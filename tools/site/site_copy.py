@@ -281,6 +281,8 @@ BETTER_PANDOC = {
     ],
 }
 
+_PANDOC_VERSION_VERIFY = f"pandoc --version\npandoc {D.PANDOC_VERSION}\nWeavon {D.WEAVON_VERSION} (compatible with Pandoc {D.PANDOC_VERSION})"
+
 PANDOC_REPLACEMENT = {
     "title": "Migrate from Pandoc to Weavon without changing scripts",
     "description": f"Replace Pandoc with Weavon {V} and keep your scripts. Link pandoc to weavon and it runs in Pandoc {P} compat mode with the same options and output.",
@@ -297,7 +299,7 @@ PANDOC_REPLACEMENT = {
 <h2 id="how-title">How compat mode activates</h2>
 <p class="prose">Under the name <code>pandoc</code>, or with <code>--compat=pandoc-{P}</code>, Weavon behaves as Pandoc {P}. It reads no extra config file and makes no extra network request.</p>
 <p class="prose small muted">The old value <code>--compat=pandoc-3.13</code> still works as an alias, so your v0.2.0 scripts keep working.</p>
-{_swap(("Link pandoc to Weavon", "weavon setup --as-pandoc"), ("Verify the link", f"pandoc --version\npandoc {D.PANDOC_VERSION}\nWeavon {D.WEAVON_VERSION} (compatible with Pandoc {D.PANDOC_VERSION})"))}
+{_swap(("Link pandoc to Weavon", "weavon setup --as-pandoc"), ("Verify the link", _PANDOC_VERSION_VERIFY))}
 </section>
 <section id="same" aria-labelledby="same-title">
 <h2 id="same-title">What stays the same</h2>
@@ -675,6 +677,8 @@ LLM_RAG = {
     ],
 }
 
+_TEXLIVE_INSTALL = "apt-get install texlive-xetex\npandoc report.md -o report.pdf"
+
 PDF_NO_LATEX = {
     "title": "Convert Markdown to PDF without LaTeX using Weavon",
     "description": f"Convert Markdown to PDF without installing TeX Live, LaTeX, or headless Chrome. Weavon {V} writes PDF 1.7, PDF/A-2u, and PDF/UA-1 in one {WEAVON_MB} Rust binary.",
@@ -686,7 +690,7 @@ PDF_NO_LATEX = {
     "body": f"""<section id="why" aria-labelledby="why-title">
 <h2 id="why-title">Skip gigabytes of TeX Live</h2>
 <p class="prose">Traditional Pandoc PDF builds install hundreds of megabytes of TeX packages or a headless browser. Weavon embeds a pure-Rust PDF engine inside the same [[weavon_mb]] binary.</p>
-{_swap(("Pandoc plus TeX Live", "apt-get install texlive-xetex\npandoc report.md -o report.pdf"), ("Weavon alone", "weavon report.md --pdf-engine=embedded --pdf-preset=report -o report.pdf"))}
+{_swap(("Pandoc plus TeX Live", _TEXLIVE_INSTALL), ("Weavon alone", "weavon report.md --pdf-engine=embedded --pdf-preset=report -o report.pdf"))}
 </section>
 <section id="compare-engines" aria-labelledby="compare-engines-title">
 <h2 id="compare-engines-title">PDF engine tradeoffs</h2>
@@ -963,7 +967,7 @@ const pdf = weavon.convertBytes({{ input: "# Report", from: "markdown", to: "pdf
     ("chunk", "Splits documents into RAG JSON Lines chunks with heading paths."),
     ("lint", "Checks accessibility and DocOps rules and returns human text, JSON, or SARIF."),
     ("sniffFormat", "Detects the document format from its leading bytes."),
-    ("compat mode", f"Pass `compat: \"pandoc-{P}\"` for byte-identical Pandoc output."),
+    ("compat mode", f'Pass `compat: "pandoc-{P}"` for byte-identical Pandoc output.'),
 ])}
 </section>
 <section id="steps" aria-labelledby="steps-title">
