@@ -38,12 +38,14 @@ fn block_inlines(out: &mut Vec<Inline>, block: &Block, depth: usize) -> Option<(
         Block::Plain(inlines) | Block::Para(inlines) => append(out, inlines.clone()),
         Block::Header(b) => append(out, b.2.clone()),
         Block::LineBlock(lines) => {
+            let mut joined = Vec::new();
             for (index, line) in lines.iter().enumerate() {
                 if index > 0 {
-                    append(out, vec![Inline::LineBreak]);
+                    joined.push(Inline::LineBreak);
                 }
-                append(out, line.clone());
+                joined.extend(line.iter().cloned());
             }
+            append(out, joined);
         }
         Block::CodeBlock(b) => {
             let (attr, text) = &**b;
@@ -185,5 +187,23 @@ mod tests {
         }
         assert!(blocks_to_inlines(std::slice::from_ref(&block), 5).is_none());
         assert!(blocks_to_inlines(std::slice::from_ref(&block), 6).is_some());
+    }
+
+    #[test]
+    fn line_block_joins_lines_without_merging_boundaries() {
+        let blocks = [Block::LineBlock(vec![
+            vec![s("a"), Inline::SoftBreak],
+            vec![Inline::Space, s("b")],
+        ])];
+        assert_eq!(
+            blocks_to_inlines(&blocks, 10).unwrap(),
+            vec![
+                s("a"),
+                Inline::SoftBreak,
+                Inline::LineBreak,
+                Inline::Space,
+                s("b"),
+            ]
+        );
     }
 }

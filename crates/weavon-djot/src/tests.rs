@@ -174,6 +174,53 @@ fn writer_writes_table_captions_as_inline_text() {
 }
 
 #[test]
+fn writer_keeps_soft_break_before_line_block_break_in_caption() {
+    let table = |caption: Vec<Block>| {
+        Block::Table(Box::new(weavon_ast::Table {
+            caption: weavon_ast::Caption {
+                short: None,
+                long: caption,
+            },
+            col_specs: vec![Default::default()],
+            bodies: vec![weavon_ast::TableBody {
+                body: vec![weavon_ast::Row {
+                    cells: vec![weavon_ast::Cell {
+                        content: vec![Block::Plain(vec![plain("a")])],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }))
+    };
+    let cases = [
+        (
+            vec![Block::LineBlock(vec![
+                vec![plain("a"), Inline::SoftBreak],
+                vec![plain("b")],
+            ])],
+            "| a |\n\n^ a \\\n  b\n",
+        ),
+        (
+            vec![Block::LineBlock(vec![
+                vec![plain("a"), Inline::SoftBreak],
+                vec![],
+            ])],
+            "| a |\n\n^ a \\\n",
+        ),
+    ];
+    for (caption, expected) in cases {
+        let doc = Pandoc {
+            blocks: vec![table(caption)],
+            ..Pandoc::default()
+        };
+        assert_eq!(write(&doc, &mut Context::pure()).unwrap(), expected);
+    }
+}
+
+#[test]
 fn inline_attributes_and_delimiters() {
     let doc = read(
         "word{.w} [_em_]{.span} **strong** {+new+} `x`{=html}",
