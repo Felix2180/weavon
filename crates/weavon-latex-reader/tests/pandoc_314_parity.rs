@@ -964,6 +964,17 @@ mod tests {
                 "[]\n",
             );
         }
+        // A line end before the failure is a complete first element.
+        assert_err(
+            "latex",
+            "\\begin{quote}\n}\n\\end{quote}\n",
+            "Error at (line 2, column 1):\nunexpected }\nexpecting \\end{quote}\n}\n^\n",
+        );
+        assert_err(
+            "latex",
+            "\\begin{quote}\n\\end{word}\n\\end{quote}\n",
+            "Error at (line 2, column 11):\nexpecting \\end{quote}\n\\end{word}\n          ^\n",
+        );
         for body in [
             "\\emph{x\\hyperref{}}",
             "{\\hyperref{}}",

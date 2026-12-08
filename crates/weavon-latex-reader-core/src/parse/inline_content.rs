@@ -857,6 +857,9 @@ impl<'a, 'c> Parser<'a, 'c> {
                     self.bumps += pos - self.position;
                     self.position = pos;
                     self.expansion_call = None;
+                    // A space, a line end or a comment is a complete first
+                    // element of an environment body.
+                    self.mark_body_progress();
                 }
             } else if self.spans.is_some() {
                 self.finish_span_round(span_round.take(), blocks);
