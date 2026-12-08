@@ -1,7 +1,7 @@
 //! Where the closing delimiter goes when formatted text ends in a hard
 //! break or a space.
 //!
-//! Both modes put the delimiter before a trailing space, as Pandoc 3.14
+//! Both modes put the delimiter before a trailing space, as <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->
 //! does: `**a** y`. Before a trailing hard break, Pandoc mode also puts the
 //! delimiter first, `**a +**`, and Asciidoctor then prints ` +` literally
 //! and loses the break. Native mode keeps the break at the end of the

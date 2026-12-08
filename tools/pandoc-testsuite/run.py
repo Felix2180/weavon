@@ -60,8 +60,10 @@ class Runner:
             "LANG": "en_US.UTF-8",
             "LC_ALL": "en_US.UTF-8",
             "TZ": "UTC",
-            # ADR 28: Weavon runs in Pandoc 3.13 compat mode. Pandoc ignores the variable.
+            # facts:history-start
+            # ADR 28: Weavon runs in Pandoc 3.13 compat mode for the recorded 3.13 external test suite.
             "WEAVON_COMPAT": "pandoc-3.13",
+            # facts:history-end
         }
         if ghcrts:
             self.env["GHCRTS"] = ghcrts

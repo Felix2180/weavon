@@ -313,12 +313,14 @@ fn property(call: &Call) -> Peek<Value> {
         return if call.name == "get" {
             Ok(Value::Nil)
         } else {
-            Err(PeekError::throw("Cannot set unknown property.".into()))
+            Err(PeekError::string_error(
+                "Cannot set unknown property.".into(),
+            ))
         };
     };
     if call.name == "set" {
         if data.is::<LuaChunkedDoc>() {
-            return Err(PeekError::throw(format!(
+            return Err(PeekError::string_error(format!(
                 "'{}' is a read-only property.",
                 name
             )));

@@ -1,13 +1,13 @@
 //! The command-line program of Weavon.
 //!
-//! The program accepts the options of Pandoc 3.14. The steps are: resolve
+//! The program accepts the options of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. The steps are: resolve
 //! the conversion mode ([`native::resolve_mode`]), parse the arguments
 //! ([`opts`]), apply them to the [`settings::Settings`] ([`cli`],
 //! [`defaults`]), then run an information command ([`info`]) or the
 //! conversion ([`convert`]).
 //!
 //! Compat mode (ADR 28) keeps each option, message, exit code and output of
-//! Pandoc 3.14. Native mode adds the native options ([`native`]),
+//! <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. Native mode adds the native options ([`native`]),
 //! `weavon.yaml`, "did you mean?" hints and the subcommands of
 //! [`subcommands`].
 
@@ -473,7 +473,7 @@ pub fn pandoc_data_dirs_raw() -> Option<String> {
 }
 
 /// Returns the absolute directories listed in `PANDOC_DATA_DIRS`, in order.
-/// Empty entries and relative paths are ignored, matching Pandoc 3.14.
+/// Empty entries and relative paths are ignored, matching <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 pub fn pandoc_data_dirs() -> Vec<String> {
     let Some(raw) = std::env::var_os("PANDOC_DATA_DIRS") else {
         return Vec::new();
@@ -883,14 +883,11 @@ fn native_settings_with_origin(
 }
 
 /// Returns the host of a conversion without `--sandbox`: the real system,
-/// with the network in native mode unless the run is offline. Each
+/// with the network policy and native SSRF guard of the conversion. Each
 /// conversion has its own host, so the policy of one conversion does not
 /// change another.
-pub(crate) fn native_host(settings: &Settings) -> weavon::ConfiguredNativeHost {
-    weavon::ConfiguredNativeHost::new(weavon::NetworkPolicy::for_mode(
-        settings.native.mode,
-        settings.native.offline,
-    ))
+pub(crate) fn native_host(settings: &Settings, inputs: &[String]) -> weavon::ConfiguredNativeHost {
+    weavon::ConfiguredNativeHost::for_mode(settings.native.mode, settings.native.offline, inputs)
 }
 
 /// Returns `true` when the command line turns on the sandbox: the last

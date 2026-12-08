@@ -4,19 +4,23 @@
 //! This is a port of the property tables of `pandoc-lua-marshal` 0.3.2.1.
 
 use mlua::{Lua, Value};
-use weavon_ast::{Block, Inline, Table, Target};
+use weavon_ast::Target;
 
-use crate::object::{Node, block_tag, inline_tag, new_object};
-use crate::peek::{Cx, DefinitionItem, Peek, PeekError};
+use crate::object::{Node, new_object};
+use crate::peek::{Cx, Peek, PeekError, SDefinitionItem};
 use crate::push;
+use crate::tree::{
+    SAttr, SAttributeList, SBlock, SBlockKind, SCaption, SCell, SCitation, SInline, SInlineKind,
+    SPandoc, SRow, STable, STableBody, STableFoot, STableHead,
+};
 
 /// The content of an element, which has one of five forms.
 enum Content {
-    Blocks(Vec<Block>),
-    Inlines(Vec<Inline>),
-    Lines(Vec<Vec<Inline>>),
-    DefItems(Vec<DefinitionItem>),
-    ListItems(Vec<Vec<Block>>),
+    Blocks(Vec<SBlock>),
+    Inlines(Vec<SInline>),
+    Lines(Vec<Vec<SInline>>),
+    DefItems(Vec<SDefinitionItem>),
+    ListItems(Vec<Vec<SBlock>>),
 }
 
 // A content of the wrong form gives an empty list and no error. The Haskell
@@ -24,51 +28,56 @@ enum Content {
 // of a list is the empty list. So Pandoc never shows the text "expected
 // Inlines, got ...", and Weavon does the same.
 impl Content {
-    fn inlines(self) -> Vec<Inline> {
+    fn inlines(self) -> Vec<SInline> {
         match self {
             Content::Inlines(inlines) => inlines,
             _ => Vec::new(),
         }
     }
 
-    fn note_blocks(self) -> Vec<Block> {
+    fn note_blocks(self) -> Vec<SBlock> {
         match self {
             Content::Blocks(blocks) => blocks,
             _ => Vec::new(),
         }
     }
 
-    fn blocks(self) -> Vec<Block> {
+    fn blocks(self, cx: &Cx) -> Peek<Vec<SBlock>> {
         match self {
-            Content::Blocks(blocks) => blocks,
-            Content::Inlines(inlines) if !inlines.is_empty() => vec![Block::Plain(inlines)],
-            _ => Vec::new(),
+            Content::Blocks(blocks) => Ok(blocks),
+            Content::Inlines(inlines) if !inlines.is_empty() => {
+                Ok(vec![SBlock::new(cx, SBlockKind::Plain(inlines))?])
+            }
+            _ => Ok(Vec::new()),
         }
     }
 
-    fn lines(self) -> Vec<Vec<Inline>> {
+    fn lines(self) -> Vec<Vec<SInline>> {
         match self {
             Content::Lines(lines) => lines,
             _ => Vec::new(),
         }
     }
 
-    fn def_items(self) -> Vec<DefinitionItem> {
+    fn def_items(self) -> Vec<SDefinitionItem> {
         match self {
             Content::DefItems(items) => items,
             _ => Vec::new(),
         }
     }
 
-    fn list_items(self) -> Vec<Vec<Block>> {
+    fn list_items(self, cx: &Cx) -> Peek<Vec<Vec<SBlock>>> {
         match self {
-            Content::Blocks(blocks) => blocks.into_iter().map(|block| vec![block]).collect(),
-            Content::Lines(lines) => lines
-                .into_iter()
-                .map(|line| vec![Block::Plain(line)])
-                .collect(),
-            Content::ListItems(items) => items,
-            _ => Vec::new(),
+            Content::Blocks(blocks) => Ok(blocks.into_iter().map(|block| vec![block]).collect()),
+            Content::Lines(lines) => {
+                let mut out = Vec::with_capacity(lines.len());
+                for line in lines {
+                    out.push(vec![SBlock::new(cx, SBlockKind::Plain(line))?]);
+                }
+                Ok(out)
+            }
+            Content::ListItems(items) => Ok(items),
+            _ => Ok(Vec::new()),
         }
     }
 }
@@ -77,23 +86,23 @@ impl Content {
 /// converts wins.
 fn peek_content(cx: &Cx, value: &Value) -> Peek<Content> {
     let failed = |result: &Peek<Content>| matches!(result, Err(err) if err.is_failure());
-    let mut result = cx.inlines_fuzzy(value).map(Content::Inlines);
+    let mut result = cx.sinlines_fuzzy(value).map(Content::Inlines);
     if failed(&result) {
         result = cx
-            .list(value, |item| cx.inlines_fuzzy(item))
+            .list(value, |item| cx.sinlines_fuzzy(item))
             .map(Content::Lines);
     }
     if failed(&result) {
-        result = cx.blocks_fuzzy(value).map(Content::Blocks);
+        result = cx.sblocks_fuzzy(value).map(Content::Blocks);
     }
     if failed(&result) {
         result = cx
-            .list(value, |item| cx.blocks_fuzzy(item))
+            .list(value, |item| cx.sblocks_fuzzy(item))
             .map(Content::ListItems);
     }
     if failed(&result) {
         result = cx
-            .list(value, |item| cx.definition_item(item))
+            .list(value, |item| cx.sdefinition_item(item))
             .map(Content::DefItems);
     }
     result
@@ -104,144 +113,180 @@ fn peek_content(cx: &Cx, value: &Value) -> Peek<Content> {
 pub(crate) fn get_property(lua: &Lua, node: &Node, key: &str) -> mlua::Result<Value> {
     let absent = Ok(Value::Nil);
     match node {
-        Node::Inline(inline) => match (key, inline) {
-            ("tag", _) => push::text(lua, inline_tag(inline)),
-            ("attr", Inline::Code(b)) => push::attr(lua, &b.0),
-            ("attr", Inline::Image(b) | Inline::Link(b)) => push::attr(lua, &b.0),
-            ("attr", Inline::Span(b)) => push::attr(lua, &b.0),
-            ("caption", Inline::Image(b)) => push::inlines(lua, &b.1),
-            ("citations", Inline::Cite(b)) => push::list(lua, &b.0, push::citation),
-            ("content", Inline::Cite(b)) => push::inlines(lua, &b.1),
-            ("content", Inline::Link(b)) => push::inlines(lua, &b.1),
-            ("content", Inline::Span(b)) => push::inlines(lua, &b.1),
-            ("content", Inline::Emph(content))
-            | ("content", Inline::Quoted(_, content))
-            | ("content", Inline::SmallCaps(content))
-            | ("content", Inline::Strikeout(content))
-            | ("content", Inline::Strong(content))
-            | ("content", Inline::Subscript(content))
-            | ("content", Inline::Superscript(content))
-            | ("content", Inline::Underline(content)) => push::inlines(lua, content),
-            ("content", Inline::Note(content)) => push::blocks(lua, content),
-            ("format", Inline::RawInline(b)) => push::text(lua, b.0.as_str()),
-            ("mathtype", Inline::Math(math_type, _)) => {
+        Node::Inline(inline) => match (key, inline.kind()) {
+            ("tag", _) => push::text(lua, inline.tag()),
+            ("attr", SInlineKind::Code(attr, _))
+            | ("attr", SInlineKind::Image(attr, _, _) | SInlineKind::Link(attr, _, _))
+            | ("attr", SInlineKind::Span(attr, _)) => push::attr(lua, attr),
+            ("caption", SInlineKind::Image(_, caption, _)) => push::sinlines(lua, caption),
+            ("citations", SInlineKind::Cite(citations, _)) => {
+                push::list(lua, citations, push::scitation)
+            }
+            ("content", SInlineKind::Cite(_, content))
+            | ("content", SInlineKind::Link(_, content, _))
+            | ("content", SInlineKind::Span(_, content))
+            | ("content", SInlineKind::Emph(content))
+            | ("content", SInlineKind::Quoted(_, content))
+            | ("content", SInlineKind::SmallCaps(content))
+            | ("content", SInlineKind::Strikeout(content))
+            | ("content", SInlineKind::Strong(content))
+            | ("content", SInlineKind::Subscript(content))
+            | ("content", SInlineKind::Superscript(content))
+            | ("content", SInlineKind::Underline(content)) => push::sinlines(lua, content),
+            ("content", SInlineKind::Note(content)) => push::sblocks(lua, content),
+            ("format", SInlineKind::RawInline(format, _)) => push::text(lua, format.0.as_str()),
+            ("mathtype", SInlineKind::Math(math_type, _)) => {
                 push::text(lua, push::math_type_name(*math_type))
             }
-            ("quotetype", Inline::Quoted(quote_type, _)) => {
+            ("quotetype", SInlineKind::Quoted(quote_type, _)) => {
                 push::text(lua, push::quote_type_name(*quote_type))
             }
-            ("src", Inline::Image(b)) => push::text(lua, &b.2.url),
-            ("target", Inline::Link(b)) => push::text(lua, &b.2.url),
-            ("title", Inline::Image(b) | Inline::Link(b)) => push::text(lua, &b.2.title),
-            ("text", Inline::Code(b)) => push::text(lua, &b.1),
-            ("text", Inline::RawInline(b)) => push::text(lua, &b.1),
-            ("text", Inline::Math(_, text)) | ("text", Inline::Str(text)) => push::text(lua, text),
+            ("src", SInlineKind::Image(_, _, target)) => push::text(lua, &target.url),
+            ("target", SInlineKind::Link(_, _, target)) => push::text(lua, &target.url),
+            ("title", SInlineKind::Image(_, _, target) | SInlineKind::Link(_, _, target)) => {
+                push::text(lua, &target.title)
+            }
+            ("text", SInlineKind::Code(_, text))
+            | ("text", SInlineKind::RawInline(_, text))
+            | ("text", SInlineKind::Math(_, text))
+            | ("text", SInlineKind::Str(text)) => push::text(lua, text),
             _ => absent,
         },
-        Node::Block(block) => match (key, block) {
-            ("tag", _) => push::text(lua, block_tag(block)),
-            ("attr", Block::CodeBlock(b)) => push::attr(lua, &b.0),
-            ("attr", Block::Div(b)) => push::attr(lua, &b.0),
-            ("attr", Block::Figure(b)) => push::attr(lua, &b.0),
-            ("attr", Block::Header(b)) => push::attr(lua, &b.1),
-            ("attr", Block::Table(table)) => push::attr(lua, &table.attr),
-            ("bodies", Block::Table(table)) => push::list(lua, &table.bodies, push::table_body),
-            ("caption", Block::Figure(b)) => push::caption(lua, &b.1),
-            ("caption", Block::Table(table)) => push::caption(lua, &table.caption),
-            ("colspecs", Block::Table(table)) => push::list(lua, &table.col_specs, push::col_spec),
-            ("content", Block::Para(content)) | ("content", Block::Plain(content)) => {
-                push::inlines(lua, content)
+        Node::Block(block) => match (key, block.kind()) {
+            ("tag", _) => push::text(lua, block.tag()),
+            ("attr", SBlockKind::CodeBlock(attr, _))
+            | ("attr", SBlockKind::Div(attr, _))
+            | ("attr", SBlockKind::Figure(attr, _, _))
+            | ("attr", SBlockKind::Header(_, attr, _)) => push::attr(lua, attr),
+            ("attr", SBlockKind::Table(table)) => push::attr(lua, &table.attr),
+            ("bodies", SBlockKind::Table(table)) => {
+                push::list(lua, &table.bodies, push::stable_body)
             }
-            ("content", Block::Header(b)) => push::inlines(lua, &b.2),
-            ("content", Block::BlockQuote(content)) => push::blocks(lua, content),
-            ("content", Block::Div(b)) => push::blocks(lua, &b.1),
-            ("content", Block::Figure(b)) => push::blocks(lua, &b.2),
-            ("content", Block::LineBlock(lines)) => {
-                push::list(lua, lines, |lua, line| push::inlines(lua, line))
+            ("caption", SBlockKind::Figure(_, caption, _)) => push::scaption(lua, caption),
+            ("caption", SBlockKind::Table(table)) => push::scaption(lua, &table.caption),
+            ("colspecs", SBlockKind::Table(table)) => {
+                push::list(lua, &table.col_specs, push::col_spec)
             }
-            ("content", Block::BulletList(items)) => {
-                push::list(lua, items, |lua, item| push::blocks(lua, item))
+            ("content", SBlockKind::Para(content))
+            | ("content", SBlockKind::Plain(content))
+            | ("content", SBlockKind::Header(_, _, content)) => push::sinlines(lua, content),
+            ("content", SBlockKind::BlockQuote(content))
+            | ("content", SBlockKind::Div(_, content))
+            | ("content", SBlockKind::Figure(_, _, content)) => push::sblocks(lua, content),
+            ("content", SBlockKind::LineBlock(lines)) => {
+                push::list(lua, lines, |lua, line| push::sinlines(lua, line))
             }
-            ("content", Block::OrderedList(b)) => {
-                push::list(lua, &b.1, |lua, item| push::blocks(lua, item))
+            ("content", SBlockKind::BulletList(items))
+            | ("content", SBlockKind::OrderedList(_, items)) => {
+                push::list(lua, items, |lua, item| push::sblocks(lua, item))
             }
-            ("content", Block::DefinitionList(items)) => {
-                push::list(lua, items, push::definition_item)
+            ("content", SBlockKind::DefinitionList(items)) => {
+                push::list(lua, items, push::sdefinition_item)
             }
-            ("foot", Block::Table(table)) => push::table_foot(lua, &table.foot),
-            ("format", Block::RawBlock(b)) => push::text(lua, b.0.as_str()),
-            ("head", Block::Table(table)) => push::table_head(lua, &table.head),
-            ("level", Block::Header(b)) => push::integer(lua, b.0),
-            ("listAttributes", Block::OrderedList(b)) => push::list_attributes(lua, &b.0),
-            ("text", Block::CodeBlock(b)) => push::text(lua, &b.1),
-            ("text", Block::RawBlock(b)) => push::text(lua, &b.1),
+            ("foot", SBlockKind::Table(table)) => push::stable_foot(lua, &table.foot),
+            ("format", SBlockKind::RawBlock(format, _)) => push::text(lua, format.0.as_str()),
+            ("head", SBlockKind::Table(table)) => push::stable_head(lua, &table.head),
+            ("level", SBlockKind::Header(level, _, _)) => push::integer(lua, *level),
+            ("listAttributes", SBlockKind::OrderedList(attrs, _)) => {
+                push::list_attributes(lua, attrs)
+            }
+            ("text", SBlockKind::CodeBlock(_, text)) | ("text", SBlockKind::RawBlock(_, text)) => {
+                push::text(lua, text)
+            }
             _ => absent,
         },
         Node::Pandoc(doc) => match key {
-            "blocks" => push::blocks(lua, &doc.blocks),
-            "meta" => push::meta(lua, &doc.meta),
+            "blocks" => push::sblocks(lua, &doc.data().blocks),
+            "meta" => push::smeta(lua, &doc.data().meta),
             _ => absent,
         },
-        Node::Attr(attr) => match key {
-            "identifier" => push::text(lua, &attr.id),
-            "classes" => push::list(lua, &attr.classes, |lua, class| push::text(lua, class)),
-            "attributes" => new_object(lua, Node::AttributeList(attr.attributes.clone())),
-            "tag" => push::text(lua, "Attr"),
-            _ => absent,
-        },
-        Node::Citation(citation) => match key {
-            "id" => push::text(lua, &citation.id),
-            "mode" => push::text(lua, push::citation_mode_name(citation.mode)),
-            "prefix" => push::inlines(lua, &citation.prefix),
-            "suffix" => push::inlines(lua, &citation.suffix),
-            "note_num" => push::integer(lua, citation.note_num),
-            "hash" => push::integer(lua, citation.hash),
-            _ => absent,
-        },
+        Node::Attr(attr) => {
+            let attr = attr.get();
+            match key {
+                "identifier" => push::text(lua, &attr.id),
+                "classes" => push::list(lua, &attr.classes, |lua, class| push::text(lua, class)),
+                "attributes" => new_object(
+                    lua,
+                    Node::AttributeList(SAttributeList::new_lua(lua, attr.attributes.clone())?),
+                ),
+                "tag" => push::text(lua, "Attr"),
+                _ => absent,
+            }
+        }
+        Node::Citation(citation) => {
+            let citation = citation.data();
+            match key {
+                "id" => push::text(lua, &citation.id),
+                "mode" => push::text(lua, push::citation_mode_name(citation.mode)),
+                "prefix" => push::sinlines(lua, &citation.prefix),
+                "suffix" => push::sinlines(lua, &citation.suffix),
+                "note_num" => push::integer(lua, citation.note_num),
+                "hash" => push::integer(lua, citation.hash),
+                _ => absent,
+            }
+        }
         Node::ListAttributes(attributes) => match key {
             "start" => push::integer(lua, attributes.start),
             "style" => push::text(lua, push::number_style_name(attributes.style)),
             "delimiter" => push::text(lua, push::number_delim_name(attributes.delim)),
             _ => absent,
         },
-        Node::Cell(cell) => match key {
-            "attr" => push::attr(lua, &cell.attr),
-            "alignment" => push::text(lua, push::alignment_name(cell.align)),
-            "row_span" => push::integer(lua, cell.row_span),
-            "col_span" => push::integer(lua, cell.col_span),
-            "contents" => push::blocks(lua, &cell.content),
-            _ => absent,
-        },
-        Node::Row(row) => match key {
-            "attr" => push::attr(lua, &row.attr),
-            "cells" => push::list(lua, &row.cells, push::cell),
-            _ => absent,
-        },
-        Node::TableHead(head) => match key {
-            "attr" => push::attr(lua, &head.attr),
-            "rows" => push::list(lua, &head.rows, push::row),
-            _ => absent,
-        },
-        Node::TableFoot(foot) => match key {
-            "attr" => push::attr(lua, &foot.attr),
-            "rows" => push::list(lua, &foot.rows, push::row),
-            _ => absent,
-        },
-        Node::TableBody(body) => match key {
-            "attr" => push::attr(lua, &body.attr),
-            "row_head_columns" => push::integer(lua, body.row_head_columns),
-            "head" => push::list(lua, &body.head, push::row),
-            "body" => push::list(lua, &body.body, push::row),
-            _ => absent,
-        },
-        Node::Caption(caption) => match key {
-            "short" => match &caption.short {
-                Some(short) => push::inlines(lua, short),
-                None => absent,
-            },
-            "long" => push::blocks(lua, &caption.long),
-            _ => absent,
-        },
+        Node::Cell(cell) => {
+            let cell = cell.data();
+            match key {
+                "attr" => push::attr(lua, &cell.attr),
+                "alignment" => push::text(lua, push::alignment_name(cell.align)),
+                "row_span" => push::integer(lua, cell.row_span),
+                "col_span" => push::integer(lua, cell.col_span),
+                "contents" => push::sblocks(lua, &cell.content),
+                _ => absent,
+            }
+        }
+        Node::Row(row) => {
+            let row = row.data();
+            match key {
+                "attr" => push::attr(lua, &row.attr),
+                "cells" => push::list(lua, &row.cells, push::scell),
+                _ => absent,
+            }
+        }
+        Node::TableHead(head) => {
+            let head = head.data();
+            match key {
+                "attr" => push::attr(lua, &head.attr),
+                "rows" => push::list(lua, &head.rows, push::srow),
+                _ => absent,
+            }
+        }
+        Node::TableFoot(foot) => {
+            let foot = foot.data();
+            match key {
+                "attr" => push::attr(lua, &foot.attr),
+                "rows" => push::list(lua, &foot.rows, push::srow),
+                _ => absent,
+            }
+        }
+        Node::TableBody(body) => {
+            let body = body.data();
+            match key {
+                "attr" => push::attr(lua, &body.attr),
+                "row_head_columns" => push::integer(lua, body.row_head_columns),
+                "head" => push::list(lua, &body.head, push::srow),
+                "body" => push::list(lua, &body.body, push::srow),
+                _ => absent,
+            }
+        }
+        Node::Caption(caption) => {
+            let caption = caption.data();
+            match key {
+                "short" => match &caption.short {
+                    Some(short) => push::sinlines(lua, short),
+                    None => absent,
+                },
+                "long" => push::sblocks(lua, &caption.long),
+                _ => absent,
+            }
+        }
         Node::AttributeList(_) | Node::Version(_) => absent,
     }
 }
@@ -264,291 +309,248 @@ fn force<T>(result: Peek<T>) -> Peek<T> {
     result.map_err(PeekError::thrown)
 }
 
-fn set_inline(cx: &Cx, inline: Inline, key: &str, value: &Value) -> Peek<Inline> {
-    match key {
+fn set_inline(cx: &Cx, inline: SInline, key: &str, value: &Value) -> Peek<SInline> {
+    let kind = match key {
         "attr" => {
             let attr = force(cx.attr(value))?;
-            match inline {
-                Inline::Code(b) => {
-                    let (_, text) = *b;
-                    Ok(Inline::code(attr, text))
+            match inline.kind() {
+                SInlineKind::Code(_, text) => SInlineKind::Code(attr, text.clone()),
+                SInlineKind::Image(_, caption, target) => {
+                    SInlineKind::Image(attr, caption.clone(), target.clone())
                 }
-                Inline::Image(b) => {
-                    let (_, caption, target) = *b;
-                    Ok(Inline::image(attr, caption, target))
+                SInlineKind::Link(_, content, target) => {
+                    SInlineKind::Link(attr, content.clone(), target.clone())
                 }
-                Inline::Link(b) => {
-                    let (_, content, target) = *b;
-                    Ok(Inline::link(attr, content, target))
-                }
-                Inline::Span(b) => {
-                    let (_, content) = *b;
-                    Ok(Inline::span(attr, content))
-                }
-                _ => unavailable(key),
+                SInlineKind::Span(_, content) => SInlineKind::Span(attr, content.clone()),
+                _ => return unavailable(key),
             }
         }
         "caption" => {
-            let caption = force(cx.inlines_fuzzy(value))?;
-            match inline {
-                Inline::Image(b) => {
-                    let (attr, _, target) = *b;
-                    Ok(Inline::image(attr, caption, target))
+            let caption = force(cx.sinlines_fuzzy(value))?;
+            match inline.kind() {
+                SInlineKind::Image(attr, _, target) => {
+                    SInlineKind::Image(attr.clone(), caption, target.clone())
                 }
-                _ => unavailable(key),
+                _ => return unavailable(key),
             }
         }
         "citations" => {
-            let citations = force(cx.list(value, |item| cx.citation(item)))?;
-            match inline {
-                Inline::Cite(b) => {
-                    let (_, content) = *b;
-                    Ok(Inline::cite(citations, content))
-                }
-                _ => unavailable(key),
+            let citations = force(cx.list(value, |item| cx.scitation(item)))?;
+            match inline.kind() {
+                SInlineKind::Cite(_, content) => SInlineKind::Cite(citations, content.clone()),
+                _ => return unavailable(key),
             }
         }
         "content" => {
             let content = force(peek_content(cx, value))?;
-            match inline {
-                Inline::Cite(b) => {
-                    let (citations, _) = *b;
-                    Ok(Inline::cite(citations, content.inlines()))
+            match inline.kind() {
+                SInlineKind::Cite(citations, _) => {
+                    SInlineKind::Cite(citations.clone(), content.inlines())
                 }
-                Inline::Emph(_) => Ok(Inline::Emph(content.inlines())),
-                Inline::Link(b) => {
-                    let (attr, _, target) = *b;
-                    Ok(Inline::link(attr, content.inlines(), target))
+                SInlineKind::Emph(_) => SInlineKind::Emph(content.inlines()),
+                SInlineKind::Link(attr, _, target) => {
+                    SInlineKind::Link(attr.clone(), content.inlines(), target.clone())
                 }
-                Inline::Quoted(quote_type, _) => Ok(Inline::Quoted(quote_type, content.inlines())),
-                Inline::SmallCaps(_) => Ok(Inline::SmallCaps(content.inlines())),
-                Inline::Span(b) => {
-                    let (attr, _) = *b;
-                    Ok(Inline::span(attr, content.inlines()))
+                SInlineKind::Quoted(quote_type, _) => {
+                    SInlineKind::Quoted(*quote_type, content.inlines())
                 }
-                Inline::Strikeout(_) => Ok(Inline::Strikeout(content.inlines())),
-                Inline::Strong(_) => Ok(Inline::Strong(content.inlines())),
-                Inline::Subscript(_) => Ok(Inline::Subscript(content.inlines())),
-                Inline::Superscript(_) => Ok(Inline::Superscript(content.inlines())),
-                Inline::Underline(_) => Ok(Inline::Underline(content.inlines())),
-                Inline::Note(_) => Ok(Inline::Note(content.note_blocks())),
-                _ => unavailable(key),
+                SInlineKind::SmallCaps(_) => SInlineKind::SmallCaps(content.inlines()),
+                SInlineKind::Span(attr, _) => SInlineKind::Span(attr.clone(), content.inlines()),
+                SInlineKind::Strikeout(_) => SInlineKind::Strikeout(content.inlines()),
+                SInlineKind::Strong(_) => SInlineKind::Strong(content.inlines()),
+                SInlineKind::Subscript(_) => SInlineKind::Subscript(content.inlines()),
+                SInlineKind::Superscript(_) => SInlineKind::Superscript(content.inlines()),
+                SInlineKind::Underline(_) => SInlineKind::Underline(content.inlines()),
+                SInlineKind::Note(_) => SInlineKind::Note(content.note_blocks()),
+                _ => return unavailable(key),
             }
         }
         "format" => {
             let format = force(cx.format(value))?;
-            match inline {
-                Inline::RawInline(b) => {
-                    let (_, text) = *b;
-                    Ok(Inline::raw_inline(format, text))
-                }
-                _ => unavailable(key),
+            match inline.kind() {
+                SInlineKind::RawInline(_, text) => SInlineKind::RawInline(format, text.clone()),
+                _ => return unavailable(key),
             }
         }
         "mathtype" => {
             let math_type = force(cx.math_type(value))?;
-            match inline {
-                Inline::Math(_, text) => Ok(Inline::Math(math_type, text)),
-                _ => unavailable(key),
+            match inline.kind() {
+                SInlineKind::Math(_, text) => SInlineKind::Math(math_type, text.clone()),
+                _ => return unavailable(key),
             }
         }
         "quotetype" => {
             let quote_type = force(cx.quote_type(value))?;
-            match inline {
-                Inline::Quoted(_, content) => Ok(Inline::Quoted(quote_type, content)),
-                _ => unavailable(key),
+            match inline.kind() {
+                SInlineKind::Quoted(_, content) => SInlineKind::Quoted(quote_type, content.clone()),
+                _ => return unavailable(key),
             }
         }
         "src" => {
             let url = force(cx.text(value))?;
-            match inline {
-                Inline::Image(b) => {
-                    let (attr, caption, target) = *b;
-                    Ok(Inline::image(attr, caption, Target::new(url, target.title)))
-                }
-                _ => unavailable(key),
+            match inline.kind() {
+                SInlineKind::Image(attr, caption, target) => SInlineKind::Image(
+                    attr.clone(),
+                    caption.clone(),
+                    Target::new(url, target.title.clone()),
+                ),
+                _ => return unavailable(key),
             }
         }
         "target" => {
             let url = force(cx.text(value))?;
-            match inline {
-                Inline::Link(b) => {
-                    let (attr, content, target) = *b;
-                    Ok(Inline::link(attr, content, Target::new(url, target.title)))
-                }
-                _ => unavailable(key),
+            match inline.kind() {
+                SInlineKind::Link(attr, content, target) => SInlineKind::Link(
+                    attr.clone(),
+                    content.clone(),
+                    Target::new(url, target.title.clone()),
+                ),
+                _ => return unavailable(key),
             }
         }
         "title" => {
             let title = force(cx.text(value))?;
-            match inline {
-                Inline::Image(b) => {
-                    let (attr, caption, target) = *b;
-                    Ok(Inline::image(attr, caption, Target::new(target.url, title)))
-                }
-                Inline::Link(b) => {
-                    let (attr, content, target) = *b;
-                    Ok(Inline::link(attr, content, Target::new(target.url, title)))
-                }
-                _ => unavailable(key),
+            match inline.kind() {
+                SInlineKind::Image(attr, caption, target) => SInlineKind::Image(
+                    attr.clone(),
+                    caption.clone(),
+                    Target::new(target.url.clone(), title),
+                ),
+                SInlineKind::Link(attr, content, target) => SInlineKind::Link(
+                    attr.clone(),
+                    content.clone(),
+                    Target::new(target.url.clone(), title),
+                ),
+                _ => return unavailable(key),
             }
         }
         "text" => {
             let text = force(cx.text(value))?;
-            match inline {
-                Inline::Code(b) => {
-                    let (attr, _) = *b;
-                    Ok(Inline::code(attr, text))
-                }
-                Inline::Math(math_type, _) => Ok(Inline::Math(math_type, text)),
-                Inline::RawInline(b) => {
-                    let (format, _) = *b;
-                    Ok(Inline::raw_inline(format, text))
-                }
-                Inline::Str(_) => Ok(Inline::Str(text)),
-                _ => unavailable(key),
+            match inline.kind() {
+                SInlineKind::Code(attr, _) => SInlineKind::Code(attr.clone(), text),
+                SInlineKind::Math(math_type, _) => SInlineKind::Math(*math_type, text),
+                SInlineKind::RawInline(format, _) => SInlineKind::RawInline(format.clone(), text),
+                SInlineKind::Str(_) => SInlineKind::Str(text),
+                _ => return unavailable(key),
             }
         }
-        _ => Ok(inline),
-    }
+        _ => return Ok(inline),
+    };
+    SInline::new(cx, kind)
 }
 
 /// Applies `change` to the table of a block. Each other block has no such
 /// property.
-fn set_table(block: Block, key: &str, change: impl FnOnce(&mut Table)) -> Peek<Block> {
-    match block {
-        Block::Table(mut table) => {
-            change(&mut table);
-            Ok(Block::Table(table))
+fn set_table(cx: &Cx, block: &SBlock, key: &str, change: impl FnOnce(&mut STable)) -> Peek<SBlock> {
+    match block.kind() {
+        SBlockKind::Table(table) => {
+            let mut updated = (**table).clone();
+            change(&mut updated);
+            SBlock::new(cx, SBlockKind::Table(Box::new(updated)))
         }
         _ => unavailable(key),
     }
 }
 
-fn set_block(cx: &Cx, block: Block, key: &str, value: &Value) -> Peek<Block> {
-    match key {
+fn set_block(cx: &Cx, block: SBlock, key: &str, value: &Value) -> Peek<SBlock> {
+    let kind = match key {
         "attr" => {
             let attr = force(cx.attr(value))?;
-            match block {
-                Block::CodeBlock(b) => {
-                    let (_, text) = *b;
-                    Ok(Block::code_block(attr, text))
+            match block.kind() {
+                SBlockKind::CodeBlock(_, text) => SBlockKind::CodeBlock(attr, text.clone()),
+                SBlockKind::Div(_, content) => SBlockKind::Div(attr, content.clone()),
+                SBlockKind::Figure(_, caption, content) => {
+                    SBlockKind::Figure(attr, caption.clone(), content.clone())
                 }
-                Block::Div(b) => {
-                    let (_, content) = *b;
-                    Ok(Block::div(attr, content))
+                SBlockKind::Header(level, _, content) => {
+                    SBlockKind::Header(*level, attr, content.clone())
                 }
-                Block::Figure(b) => {
-                    let (_, caption, content) = *b;
-                    Ok(Block::figure(attr, caption, content))
-                }
-                Block::Header(b) => {
-                    let (level, _, content) = *b;
-                    Ok(Block::header(level, attr, content))
-                }
-                other => set_table(other, key, |table| table.attr = attr),
+                _ => return set_table(cx, &block, key, |table| table.attr = attr),
             }
         }
         "bodies" => {
-            let bodies = force(cx.list(value, |item| cx.table_body_fuzzy(item)))?;
-            set_table(block, key, |table| table.bodies = bodies)
+            let bodies = force(cx.list(value, |item| cx.stable_body_fuzzy(item)))?;
+            return set_table(cx, &block, key, |table| table.bodies = bodies);
         }
         "caption" => {
-            let caption = force(cx.caption_fuzzy(value))?;
-            match block {
-                Block::Figure(b) => {
-                    let (attr, _, content) = *b;
-                    Ok(Block::figure(attr, caption, content))
+            let caption = force(cx.scaption_fuzzy(value))?;
+            match block.kind() {
+                SBlockKind::Figure(attr, _, content) => {
+                    SBlockKind::Figure(attr.clone(), caption, content.clone())
                 }
-                other => set_table(other, key, |table| table.caption = caption),
+                _ => return set_table(cx, &block, key, |table| table.caption = caption),
             }
         }
         "colspecs" => {
             let col_specs = force(cx.list(value, |item| cx.col_spec(item)))?;
-            set_table(block, key, |table| table.col_specs = col_specs)
+            return set_table(cx, &block, key, |table| table.col_specs = col_specs);
         }
         "content" => {
             let content = force(peek_content(cx, value))?;
-            match block {
-                Block::Para(_) => Ok(Block::Para(content.inlines())),
-                Block::Plain(_) => Ok(Block::Plain(content.inlines())),
-                Block::Header(b) => {
-                    let (level, attr, _) = *b;
-                    Ok(Block::header(level, attr, content.inlines()))
+            match block.kind() {
+                SBlockKind::Para(_) => SBlockKind::Para(content.inlines()),
+                SBlockKind::Plain(_) => SBlockKind::Plain(content.inlines()),
+                SBlockKind::Header(level, attr, _) => {
+                    SBlockKind::Header(*level, attr.clone(), content.inlines())
                 }
-                Block::BlockQuote(_) => Ok(Block::BlockQuote(content.blocks())),
-                Block::Div(b) => {
-                    let (attr, _) = *b;
-                    Ok(Block::div(attr, content.blocks()))
+                SBlockKind::BlockQuote(_) => SBlockKind::BlockQuote(content.blocks(cx)?),
+                SBlockKind::Div(attr, _) => SBlockKind::Div(attr.clone(), content.blocks(cx)?),
+                SBlockKind::Figure(attr, caption, _) => {
+                    SBlockKind::Figure(attr.clone(), caption.clone(), content.blocks(cx)?)
                 }
-                Block::Figure(b) => {
-                    let (attr, caption, _) = *b;
-                    Ok(Block::figure(attr, caption, content.blocks()))
+                SBlockKind::LineBlock(_) => SBlockKind::LineBlock(content.lines()),
+                SBlockKind::BulletList(_) => SBlockKind::BulletList(content.list_items(cx)?),
+                SBlockKind::OrderedList(attributes, _) => {
+                    SBlockKind::OrderedList(*attributes, content.list_items(cx)?)
                 }
-                Block::LineBlock(_) => Ok(Block::LineBlock(content.lines())),
-                Block::BulletList(_) => Ok(Block::BulletList(content.list_items())),
-                Block::OrderedList(b) => {
-                    let (attributes, _) = *b;
-                    Ok(Block::ordered_list(attributes, content.list_items()))
-                }
-                Block::DefinitionList(_) => Ok(Block::DefinitionList(content.def_items())),
-                _ => unavailable(key),
+                SBlockKind::DefinitionList(_) => SBlockKind::DefinitionList(content.def_items()),
+                _ => return unavailable(key),
             }
         }
         "foot" => {
-            let foot = force(cx.table_foot(value))?;
-            set_table(block, key, |table| table.foot = foot)
+            let foot = force(cx.stable_foot(value))?;
+            return set_table(cx, &block, key, |table| table.foot = foot);
         }
         "format" => {
             let format = force(cx.format(value))?;
-            match block {
-                Block::RawBlock(b) => {
-                    let (_, text) = *b;
-                    Ok(Block::raw_block(format, text))
-                }
-                _ => unavailable(key),
+            match block.kind() {
+                SBlockKind::RawBlock(_, text) => SBlockKind::RawBlock(format, text.clone()),
+                _ => return unavailable(key),
             }
         }
         "head" => {
-            let head = force(cx.table_head(value))?;
-            set_table(block, key, |table| table.head = head)
+            let head = force(cx.stable_head(value))?;
+            return set_table(cx, &block, key, |table| table.head = head);
         }
         "level" => {
             let level = force(cx.integral(value))?;
-            match block {
-                Block::Header(b) => {
-                    let (_, attr, content) = *b;
-                    Ok(Block::header(level, attr, content))
+            match block.kind() {
+                SBlockKind::Header(_, attr, content) => {
+                    SBlockKind::Header(level, attr.clone(), content.clone())
                 }
-                _ => unavailable(key),
+                _ => return unavailable(key),
             }
         }
         "listAttributes" => {
             let attributes = force(cx.list_attributes(value))?;
-            match block {
-                Block::OrderedList(b) => {
-                    let (_, items) = *b;
-                    Ok(Block::ordered_list(attributes, items))
+            match block.kind() {
+                SBlockKind::OrderedList(_, items) => {
+                    SBlockKind::OrderedList(attributes, items.clone())
                 }
-                _ => unavailable(key),
+                _ => return unavailable(key),
             }
         }
         "text" => {
             let text = force(cx.text(value))?;
-            match block {
-                Block::CodeBlock(b) => {
-                    let (attr, _) = *b;
-                    Ok(Block::code_block(attr, text))
-                }
-                Block::RawBlock(b) => {
-                    let (format, _) = *b;
-                    Ok(Block::raw_block(format, text))
-                }
-                _ => unavailable(key),
+            match block.kind() {
+                SBlockKind::CodeBlock(attr, _) => SBlockKind::CodeBlock(attr.clone(), text),
+                SBlockKind::RawBlock(format, _) => SBlockKind::RawBlock(format.clone(), text),
+                _ => return unavailable(key),
             }
         }
-        _ => Ok(block),
-    }
+        _ => return Ok(block),
+    };
+    SBlock::new(cx, kind)
 }
 
 /// Puts a cached property value into the base of an object.
@@ -559,34 +561,37 @@ pub(crate) fn set_property(cx: &Cx, node: Node, key: &str, value: &Value) -> Pee
     match node {
         Node::Inline(inline) => set_inline(cx, inline, key, value).map(Node::Inline),
         Node::Block(block) => set_block(cx, block, key, value).map(Node::Block),
-        Node::Pandoc(mut doc) => {
+        Node::Pandoc(doc) => {
+            let mut data = doc.data().clone();
             match key {
-                "blocks" => doc.blocks = force(cx.blocks_fuzzy(value))?,
-                "meta" => doc.meta = force(cx.meta(value))?,
-                _ => {}
+                "blocks" => data.blocks = force(cx.sblocks_fuzzy(value))?,
+                "meta" => data.meta = force(cx.smeta(value))?,
+                _ => return Ok(Node::Pandoc(doc)),
             }
-            Ok(Node::Pandoc(doc))
+            Ok(Node::Pandoc(SPandoc::new(cx, data)?))
         }
-        Node::Attr(mut attr) => {
+        Node::Attr(attr) => {
+            let mut updated = attr.get().clone();
             match key {
-                "identifier" => attr.id = force(cx.text(value))?,
-                "classes" => attr.classes = force(cx.list(value, |item| cx.text(item)))?,
-                "attributes" => attr.attributes = force(cx.attribute_list(value))?,
-                _ => {}
+                "identifier" => updated.id = force(cx.text(value))?,
+                "classes" => updated.classes = force(cx.list(value, |item| cx.text(item)))?,
+                "attributes" => updated.attributes = force(cx.attribute_list(value))?,
+                _ => return Ok(Node::Attr(attr)),
             }
-            Ok(Node::Attr(attr))
+            Ok(Node::Attr(SAttr::new(cx, updated)?))
         }
-        Node::Citation(mut citation) => {
+        Node::Citation(citation) => {
+            let mut data = citation.data().clone();
             match key {
-                "id" => citation.id = force(cx.text(value))?,
-                "mode" => citation.mode = force(cx.citation_mode(value))?,
-                "prefix" => citation.prefix = force(cx.inlines_fuzzy(value))?,
-                "suffix" => citation.suffix = force(cx.inlines_fuzzy(value))?,
-                "note_num" => citation.note_num = force(cx.integral(value))?,
-                "hash" => citation.hash = force(cx.integral(value))?,
-                _ => {}
+                "id" => data.id = force(cx.text(value))?,
+                "mode" => data.mode = force(cx.citation_mode(value))?,
+                "prefix" => data.prefix = force(cx.sinlines_fuzzy(value))?,
+                "suffix" => data.suffix = force(cx.sinlines_fuzzy(value))?,
+                "note_num" => data.note_num = force(cx.integral(value))?,
+                "hash" => data.hash = force(cx.integral(value))?,
+                _ => return Ok(Node::Citation(citation)),
             }
-            Ok(Node::Citation(citation))
+            Ok(Node::Citation(SCitation::new(cx, data)?))
         }
         Node::ListAttributes(mut attributes) => {
             match key {
@@ -597,63 +602,69 @@ pub(crate) fn set_property(cx: &Cx, node: Node, key: &str, value: &Value) -> Pee
             }
             Ok(Node::ListAttributes(attributes))
         }
-        Node::Cell(mut cell) => {
+        Node::Cell(cell) => {
+            let mut data = cell.data().clone();
             match key {
-                "attr" => cell.attr = force(cx.attr(value))?,
-                "alignment" => cell.align = force(cx.alignment(value))?,
-                "row_span" => cell.row_span = force(cx.integral(value))?,
-                "col_span" => cell.col_span = force(cx.integral(value))?,
-                "contents" => cell.content = force(cx.blocks_fuzzy(value))?,
-                _ => {}
+                "attr" => data.attr = force(cx.attr(value))?,
+                "alignment" => data.align = force(cx.alignment(value))?,
+                "row_span" => data.row_span = force(cx.integral(value))?,
+                "col_span" => data.col_span = force(cx.integral(value))?,
+                "contents" => data.content = force(cx.sblocks_fuzzy(value))?,
+                _ => return Ok(Node::Cell(cell)),
             }
-            Ok(Node::Cell(cell))
+            Ok(Node::Cell(SCell::new(cx, data)?))
         }
-        Node::Row(mut row) => {
+        Node::Row(row) => {
+            let mut data = row.data().clone();
             match key {
-                "attr" => row.attr = force(cx.attr(value))?,
-                "cells" => row.cells = force(cx.list(value, |item| cx.cell_fuzzy(item)))?,
-                _ => {}
+                "attr" => data.attr = force(cx.attr(value))?,
+                "cells" => data.cells = force(cx.list(value, |item| cx.scell_fuzzy(item)))?,
+                _ => return Ok(Node::Row(row)),
             }
-            Ok(Node::Row(row))
+            Ok(Node::Row(SRow::new(cx, data)?))
         }
-        Node::TableHead(mut head) => {
+        Node::TableHead(head) => {
+            let mut data = head.data().clone();
             match key {
-                "attr" => head.attr = force(cx.attr(value))?,
-                "rows" => head.rows = force(cx.rows(value))?,
-                _ => {}
+                "attr" => data.attr = force(cx.attr(value))?,
+                "rows" => data.rows = force(cx.srows(value))?,
+                _ => return Ok(Node::TableHead(head)),
             }
-            Ok(Node::TableHead(head))
+            Ok(Node::TableHead(STableHead::new(cx, data)?))
         }
-        Node::TableFoot(mut foot) => {
+        Node::TableFoot(foot) => {
+            let mut data = foot.data().clone();
             match key {
-                "attr" => foot.attr = force(cx.attr(value))?,
-                "rows" => foot.rows = force(cx.rows(value))?,
-                _ => {}
+                "attr" => data.attr = force(cx.attr(value))?,
+                "rows" => data.rows = force(cx.srows(value))?,
+                _ => return Ok(Node::TableFoot(foot)),
             }
-            Ok(Node::TableFoot(foot))
+            Ok(Node::TableFoot(STableFoot::new(cx, data)?))
         }
-        Node::TableBody(mut body) => {
+        Node::TableBody(body) => {
+            let mut data = body.data().clone();
             match key {
-                "attr" => body.attr = force(cx.attr(value))?,
-                "row_head_columns" => body.row_head_columns = force(cx.integral(value))?,
-                "head" => body.head = force(cx.rows(value))?,
-                "body" => body.body = force(cx.rows(value))?,
-                _ => {}
+                "attr" => data.attr = force(cx.attr(value))?,
+                "row_head_columns" => data.row_head_columns = force(cx.integral(value))?,
+                "head" => data.head = force(cx.srows(value))?,
+                "body" => data.body = force(cx.srows(value))?,
+                _ => return Ok(Node::TableBody(body)),
             }
-            Ok(Node::TableBody(body))
+            Ok(Node::TableBody(STableBody::new(cx, data)?))
         }
-        Node::Caption(mut caption) => {
+        Node::Caption(caption) => {
+            let mut data = caption.data().clone();
             match key {
                 "short" => {
-                    caption.short = match value {
+                    data.short = match value {
                         Value::Nil => None,
-                        other => Some(force(cx.inlines_fuzzy(other))?),
+                        other => Some(force(cx.sinlines_fuzzy(other))?),
                     }
                 }
-                "long" => caption.long = force(cx.blocks_fuzzy(value))?,
-                _ => {}
+                "long" => data.long = force(cx.sblocks_fuzzy(value))?,
+                _ => return Ok(Node::Caption(caption)),
             }
-            Ok(Node::Caption(caption))
+            Ok(Node::Caption(SCaption::new(cx, data)?))
         }
         other @ (Node::AttributeList(_) | Node::Version(_)) => Ok(other),
     }

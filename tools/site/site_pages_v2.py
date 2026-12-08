@@ -14,6 +14,13 @@ P = D.PANDOC_VERSION
 CW = D.COMPETITOR_WEAVON
 CP = D.COMPETITOR_PANDOC
 RUN = D.COMPETITOR_METHOD["date"]
+_WALL_BY_NAME = {name: (w_ms, p_ms, w_rss, p_rss) for name, w_ms, p_ms, w_rss, p_rss in D.WALL_ROWS}
+_JH_W, _, _, _ = _WALL_BY_NAME["JSON to HTML"]
+_JL_W, _, _, _ = _WALL_BY_NAME["JSON to LaTeX"]
+_LATEX_W, _, _, _ = _WALL_BY_NAME["LaTeX to JSON"]
+_DOCX_W, _DOCX_P, _DOCX_WR, _DOCX_PR = _WALL_BY_NAME["DOCX (106 KB) to JSON"]
+_DOCX_SPEED = f"{_DOCX_P / _DOCX_W:.1f}"
+_DOCX_RSS_RATIO = f"{_DOCX_PR / _DOCX_WR:.1f}"
 
 GRAPH_ARTICLE = ["TechArticle", "BreadcrumbList", "FAQPage"]
 GRAPH_HOWTO = ["TechArticle", "HowTo", "BreadcrumbList", "FAQPage"]
@@ -45,7 +52,7 @@ def build_v2_articles(helpers: dict) -> dict[str, dict]:
     ("equal-ok", "[[units_pct]]", "[[units_pass]] of [[units_total]] conformance units equal"),
     ("shield", "[[crates_forbid]] of [[crates]]", "Workspace crates forbid unsafe code"),
 ])}
-<p class="prose">Weavon compiles 56 native readers (52 in compat mode), 83 native writers (77 in compat mode), Lua 5.4.8, LPeg 1.1.0, CSL 1.0.2, and all 194 syntax definitions into one [[weavon_mb]] binary.</p>
+<p class="prose">Weavon compiles {D.NATIVE_INPUT_FORMATS} native readers ({D._REPO["inputFormats"]["total"]} in compat mode), {D.NATIVE_OUTPUT_FORMATS} native writers ({D._REPO["outputFormats"]["total"]} in compat mode), Lua 5.4.8, LPeg 1.1.0, CSL 1.0.2, and all {D.HIGHLIGHT_LANGUAGES} syntax definitions into one [[weavon_mb]] binary.</p>
 </section>
 <section id="architecture" aria-labelledby="architecture-title">
 <h2 id="architecture-title">Built in Rust for memory safety and speed</h2>
@@ -62,7 +69,7 @@ def build_v2_articles(helpers: dict) -> dict[str, dict]:
 <h2 id="when-pandoc-title">When to keep Haskell Pandoc</h2>
 <ul class="caveats">
 <li>You require exact GPL Pandoc data files such as <code>default.csl</code> or Pandoc office reference styles without passing <code>--csl</code> or <code>--reference-doc</code>.</li>
-<li>You depend on the 46 deliberate conformance differences or the 2 partial input formats (<code>json</code>, <code>mdoc</code>).</li>
+<li>You depend on the {D.CONFORMANCE["deliberate"]} deliberate conformance differences or the {D._REPO["inputFormats"]["partial"]} partial input formats (<code>json</code>, <code>mdoc</code>).</li>
 <li>You compile custom Haskell filters directly against the upstream Pandoc library.</li>
 </ul>
 </section>
@@ -88,12 +95,13 @@ def build_v2_articles(helpers: dict) -> dict[str, dict]:
         },
         "faqs": [
             ("Is Weavon a port of Pandoc's Haskell source code?", f"No. Weavon was built with AI coding tools from the Pandoc manual, documented interfaces, and black-box Pandoc {P} tests, with companion library notices in `THIRD_PARTY_NOTICES.md`."),
-            (f"How compatible is Weavon with Pandoc {P}?", f"[[units_pass]] of [[units_total]] conformance units match Pandoc {P} output, warnings, and exit codes ([[units_pct]]). 46 units differ on purpose because of GPL data files or oracle crashes."),
+            (f"How compatible is Weavon with Pandoc {P}?", f"[[units_pass]] of [[units_total]] conformance units match Pandoc {P} output, warnings, and exit codes ([[units_pct]]). {D.CONFORMANCE['deliberate']} units differ on purpose because of GPL data files or oracle crashes."),
             ("How much smaller is the Rust binary than Pandoc?", f"The stripped ARM64 Weavon {V} binary is [[weavon_mb]] ([[weavon_mib]]), which is [[size_ratio]] times smaller than the [[pandoc_mb]] Pandoc {P} release binary."),
             ("Does Weavon use unsafe Rust?", "[[crates_forbid]] of [[crates]] workspace crates set `#![forbid(unsafe_code)]`. Only the three FFI and WebAssembly boundary crates (`weavon-c`, `weavon-lua`, `weavon-wasm`) use audited `unsafe` blocks."),
         ],
     }
 
+# facts:history-start
     vs_carta = {
         "title": "Weavon vs Carta 0.0.16 head-to-head comparison",
         "description": f"The {RUN} Apple Silicon run of Weavon {CW} and Carta 0.0.16 on 11 conversion workloads, peak RSS, binary size, and Pandoc {CP} byte parity.",
@@ -133,7 +141,7 @@ def build_v2_articles(helpers: dict) -> dict[str, dict]:
 <thead><tr><th scope="col">Area</th><th scope="col">Weavon {V}</th><th scope="col">Carta 0.0.16</th></tr></thead>
 <tbody>
 <tr><th scope="row">Install footprint</th><td>[[weavon_mb]] single stripped binary, zero extra files</td><td>11.52 MB binary plus 4.85 MB required <code>syntax/</code> folder (16.37 MB)</td></tr>
-<tr><th scope="row">Highlight languages</th><td>194 built-in languages compressed inside the binary</td><td>External KDE XML files loaded from <code>syntax/</code></td></tr>
+<tr><th scope="row">Highlight languages</th><td>[[highlight_langs]] built-in languages compressed inside the binary</td><td>External KDE XML files loaded from <code>syntax/</code></td></tr>
 <tr><th scope="row">Embedded PDF</th><td>Pure-Rust PDF 1.7 with Croscore fonts, presets, PDF/A-2u, PDF/UA-1</td><td>Requires external PDF engine</td></tr>
 <tr><th scope="row">Native tools</th><td>MCP, LSP, live preview, extract, redact, diff, chunk, lint, WASM filters</td><td>Converter focused on Pandoc CLI workflows</td></tr>
 </tbody></table></div>
@@ -141,7 +149,7 @@ def build_v2_articles(helpers: dict) -> dict[str, dict]:
 <section id="where-carta-wins" aria-labelledby="where-carta-wins-title">
 <h2 id="where-carta-wins-title">Where Carta is the better choice</h2>
 <ul class="caveats">
-<li>In the {RUN} run, highlighted JSON to HTML (10.93 ms vs 13.95 ms) and highlighted JSON to LaTeX (13.21 ms vs 14.41 ms) ran 1.2 to 3.0 ms faster in Carta than in Weavon {CW} because <code>weavon-highlight</code> compiled with <code>opt-level = "z"</code> for binary size, and Carta writes math spans instead of MathML by default. In Weavon {V} ({D.WALL_METHOD["date"]}), hot and cold crate splitting lowered those same workloads to 8.39 ms and 8.53 ms while shrinking the binary to [[weavon_mb]].</li>
+<li>In the {RUN} run, highlighted JSON to HTML (10.93 ms vs 13.95 ms) and highlighted JSON to LaTeX (13.21 ms vs 14.41 ms) ran 1.2 to 3.0 ms faster in Carta than in Weavon {CW} because <code>weavon-highlight</code> compiled with <code>opt-level = "z"</code> for binary size, and Carta writes math spans instead of MathML by default. In Weavon {V} ({D.WALL_METHOD["date"]}), hot and cold crate splitting lowered those same workloads to {_JH_W:.2f} ms and {_JL_W:.2f} ms while shrinking the binary to [[weavon_mb]].</li>
 <li>Carta keeps syntax XML files unpacked on disk in a separate <code>syntax/</code> directory, which is convenient if you prefer editing those XML files directly instead of passing <code>--syntax-definition</code>.</li>
 <li>If you want to benchmark multiple Rust converters against your own documents, run both side by side and diff the output with <code>cmp</code>.</li>
 </ul>
@@ -152,8 +160,8 @@ def build_v2_articles(helpers: dict) -> dict[str, dict]:
     ("./pandoc-vs-weavon.html", "Pandoc vs Weavon", f"Full side-by-side comparison with Pandoc {P}."),
 ])}""",
         "faqs": [
-            ("Why was Carta faster on highlighted JSON to HTML and JSON to LaTeX in v0.2.0?", f"In v{CW}, `weavon-highlight` used `opt-level = \"z\"` and Carta skipped MathML. In v{V} ({D.WALL_METHOD['date']}), hot and cold crates cut those to 8.39 ms and 8.53 ms inside [[weavon_mb]]."),
-            ("Does Weavon need an external syntax directory like Carta?", "No. Weavon compresses all 194 built-in syntax definitions inside the single [[weavon_mb]] binary and unpacks them on first use."),
+            ("Why was Carta faster on highlighted JSON to HTML and JSON to LaTeX in v0.2.0?", f"In v{CW}, `weavon-highlight` used `opt-level = \"z\"` and Carta skipped MathML. In v{V} ({D.WALL_METHOD['date']}), hot and cold crates cut those to {_JH_W:.2f} ms and {_JL_W:.2f} ms inside [[weavon_mb]]."),
+            ("Does Weavon need an external syntax directory like Carta?", "No. Weavon compresses all [[highlight_langs]] built-in syntax definitions inside the single [[weavon_mb]] binary and unpacks them on first use."),
             ("Which converter uses less memory?", f"In the {RUN} run, Weavon {CW} uses lower peak RSS than Carta 0.0.16 on all 11 measured workloads, from 1.08x lower on JSON to HTML to 3.35x lower on DOCX to JSON (35.9 MiB vs 120.1 MiB)."),
             (f"Which converter matches Pandoc {CP} bytes more often?", f"Weavon {CW} matches Pandoc {CP} byte for byte in all 11 timed cases, while default Carta 0.0.16 matches in 4 of 11 cases."),
         ],
@@ -166,14 +174,14 @@ def build_v2_articles(helpers: dict) -> dict[str, dict]:
         "crumb": "Weavon vs ferrodoc",
         "graph": GRAPH_ARTICLE,
         "art": "speed",
-        "answer": f"In the {RUN} run, Weavon {CW} beats ferrodoc 1.0.1 on speed and peak memory in all 6 measured workloads while shipping all 129 Pandoc formats, Lua 5.4, embedded PDF, and MCP.",
+        "answer": f"In the {RUN} run, Weavon {CW} beats ferrodoc 1.0.1 on speed and peak memory in all 6 measured workloads while shipping all {D._REPO['inputFormats']['total'] + D._REPO['outputFormats']['total']} Pandoc formats, Lua 5.4, embedded PDF, and MCP.",
         "body": f"""<section id="results" aria-labelledby="results-title">
 <h2 id="results-title">Six measured core workloads on Apple Silicon</h2>
 {_tiles([
     ("gauge", "6 of 6", "Measured workloads where Weavon beats ferrodoc"),
     ("memory", "6 of 6", "Measured workloads with lower peak RSS in Weavon"),
     ("equal-ok", "6 vs 3", f"Byte-equal Pandoc {CP} outputs across those 6 cases"),
-    ("size", "[[weavon_mb]] vs 4.92 MB", f"Full 129-format Weavon {V} vs narrower subset binary"),
+    ("size", "[[weavon_mb]] vs 4.92 MB", f"Full {D._REPO['inputFormats']['total'] + D._REPO['outputFormats']['total']}-format Weavon {V} vs narrower subset binary"),
 ])}
 <p class="prose">These rows come from the {RUN} run of Weavon {CW}, ferrodoc 1.0.1, and Pandoc {CP}. The results of Weavon {V} against Pandoc {P} are on the <a href="./benchmarks.html#wall-time">benchmarks page</a>.</p>
 <div class="table-scroll"><table id="ferrodoc-table"><caption class="sr-only">Quiet Apple Silicon ARM64 medians for Weavon {CW} and ferrodoc 1.0.1 on the 6 workloads measured in the {RUN} run.</caption>
@@ -194,8 +202,8 @@ def build_v2_articles(helpers: dict) -> dict[str, dict]:
 <tbody>
 <tr><th scope="row">Stripped ARM64 binary</th><td>[[weavon_mb]] ([[weavon_mib]])</td><td>4.92 MB (4.69 MiB)</td></tr>
 <tr><th scope="row">Cold start (--version), {RUN} run</th><td>2.65 ms, 2.5 MiB RSS for Weavon {CW}</td><td>2.20 ms, 2.3 MiB RSS</td></tr>
-<tr><th scope="row">LaTeX reader</th><td>Included (17.26 ms for 1 MB)</td><td>Not supported</td></tr>
-<tr><th scope="row">Lua 5.4 and citeproc</th><td>Included (468 of 468 Lua APIs, CSL 1.0.2)</td><td>Omitted</td></tr>
+<tr><th scope="row">LaTeX reader</th><td>Included ({_LATEX_W:.2f} ms for 1 MB)</td><td>Not supported</td></tr>
+<tr><th scope="row">Lua 5.4 and citeproc</th><td>Included ([[lua_equal]] of [[lua_total]] Lua APIs, CSL 1.0.2)</td><td>Omitted</td></tr>
 <tr><th scope="row">Embedded PDF, Office, server</th><td>All built into the single binary</td><td>Omitted</td></tr>
 </tbody></table></div>
 </section>
@@ -214,29 +222,31 @@ def build_v2_articles(helpers: dict) -> dict[str, dict]:
 ])}""",
         "faqs": [
             ("Why is ferrodoc smaller on disk than Weavon?", "ferrodoc 1.0.1 is 4.92 MB because it omits the LaTeX reader, Lua 5.4.8, citeproc, embedded PDF, Office writers, MCP, LSP, and HTTP server. Weavon includes all of them in [[weavon_mb]]."),
-            ("Does ferrodoc convert LaTeX input?", f"No. ferrodoc 1.0.1 has no LaTeX reader, while Weavon {V} parses 1 MB of LaTeX to Pandoc JSON in 17.26 ms."),
+            ("Does ferrodoc convert LaTeX input?", f"No. ferrodoc 1.0.1 has no LaTeX reader, while Weavon {V} parses 1 MB of LaTeX to Pandoc JSON in {_LATEX_W:.2f} ms."),
             ("Which tool is faster on CommonMark and JSON conversions?", f"In the {RUN} run, Weavon {CW} is 1.15x to 3.11x faster than ferrodoc 1.0.1 across all 6 measured workloads and uses lower peak RSS in every case."),
             ("Does ferrodoc emit Pandoc MathML?", "No. ferrodoc writes math as HTML spans with no MathML option, while Weavon matches the MathML bytes of Pandoc."),
         ],
     }
 
+# facts:history-end
+
     docx_to_md = {
         "title": "Convert Word DOCX to Markdown fast in Rust with Weavon",
-        "description": f"Weavon reads a 106 KB Word DOCX file in 22.19 ms, 60.2x faster than Pandoc {P}, and writes Markdown with lossless round-trip, tracked changes, and Git diffs.",
+        "description": f"Weavon reads a 106 KB Word DOCX file in {_DOCX_W:.2f} ms, {_DOCX_SPEED}x faster than Pandoc {P}, and writes Markdown with lossless round-trip, tracked changes, and Git diffs.",
         "h1": "Convert Word DOCX to Markdown with a fast Rust reader",
         "crumb": "DOCX to Markdown",
         "graph": GRAPH_HOWTO,
         "art": "diff",
-        "answer": f"Weavon {V} reads a 106 KB Word DOCX file into the Pandoc document tree in 22.19 ms and 15.2 MiB RSS, 60.2 times faster than Pandoc {P}, and writes Markdown from that tree.",
+        "answer": f"Weavon {V} reads a 106 KB Word DOCX file into the Pandoc document tree in {_DOCX_W:.2f} ms and {_DOCX_WR:.1f} MiB RSS, {_DOCX_SPEED} times faster than Pandoc {P}, and writes Markdown from that tree.",
         "body": f"""<section id="speed" aria-labelledby="speed-title">
 <h2 id="speed-title">Fast DOCX parsing with low memory use</h2>
 {_tiles([
-    ("gauge", "22.19 ms", "106 KB DOCX to JSON median, Pandoc needs 1,336.57 ms"),
-    ("memory", "15.2 MiB", "Peak RSS, Pandoc needs 360.3 MiB"),
-    ("bolt", "60.2x", f"Faster than Pandoc {P} with identical bytes"),
+    ("gauge", f"{_DOCX_W:.2f} ms", f"106 KB DOCX to JSON median, Pandoc needs {_DOCX_P:,.2f} ms"),
+    ("memory", f"{_DOCX_WR:.1f} MiB", f"Peak RSS, Pandoc needs {_DOCX_PR:.1f} MiB"),
+    ("bolt", f"{_DOCX_SPEED}x", f"Faster than Pandoc {P} with identical bytes"),
     ("diff", "Lossless", "Round-trip DOCX and PPTX preservation"),
 ])}
-<p class="prose">Weavon reads styles, tables, footnotes, comments, and embedded media directly from OOXML in pure Rust. The benchmark reads the file to Pandoc JSON with 23.7 times less peak memory than Pandoc {P}.</p>
+<p class="prose">Weavon reads styles, tables, footnotes, comments, and embedded media directly from OOXML in pure Rust. The benchmark reads the file to Pandoc JSON with {_DOCX_RSS_RATIO} times less peak memory than Pandoc {P}.</p>
 </section>
 <section id="track-changes" aria-labelledby="track-changes-title">
 <h2 id="track-changes-title">Tracked changes, lossless round-trip, and Git diffs</h2>
@@ -277,7 +287,7 @@ def build_v2_articles(helpers: dict) -> dict[str, dict]:
             ],
         },
         "faqs": [
-            ("How fast is Weavon at reading DOCX files?", f"On the 106 KB DOCX to JSON benchmark on Apple M1, Weavon {V} takes 22.19 ms and 15.2 MiB peak RSS compared with 1,336.57 ms and 360.3 MiB for Pandoc {P}, 60.2 times faster."),
+            ("How fast is Weavon at reading DOCX files?", f"On the 106 KB DOCX to JSON benchmark on Apple M1, Weavon {V} takes {_DOCX_W:.2f} ms and {_DOCX_WR:.1f} MiB peak RSS compared with {_DOCX_P:,.2f} ms and {_DOCX_PR:.1f} MiB for Pandoc {P}, {_DOCX_SPEED} times faster."),
             ("Does Weavon support Word tracked changes?", "Yes. Pass `--track-changes=accept`, `--track-changes=reject`, or `--track-changes=all` when reading DOCX, or use `weavon diff` to generate new tracked changes."),
             ("Can Weavon diff Word files inside Git?", "Yes. Run `weavon git-setup` to configure Git textconv filters for DOCX, PPTX, and PDF files automatically."),
             ("Does Weavon work with Python or Node for batch DOCX conversion?", "Yes. Install `pip install weavon` (or build the optional Node.js N-API native addon) to convert DOCX files in process with zero subprocesses."),
@@ -358,7 +368,7 @@ weavon extract scan.pdf --ocr "tesseract stdin stdout" -o scan.md</code></pre>
 <tbody>
 <tr><th scope="row">Runtime</th><td>Single [[weavon_mb]] stripped Rust binary, 1 macOS dylib</td><td>Python runtime plus pip dependencies</td></tr>
 <tr><th scope="row">Cold start</th><td>[[cold_weavon]]</td><td>Python interpreter plus library import time</td></tr>
-<tr><th scope="row">Document formats</th><td>56 native readers (52 compat), 83 native writers (77 compat), full Pandoc AST</td><td>Office, PDF, HTML, audio, images, ZIP via Python plugins</td></tr>
+<tr><th scope="row">Document formats</th><td>{D.NATIVE_INPUT_FORMATS} native readers ({D._REPO["inputFormats"]["total"]} compat), {D.NATIVE_OUTPUT_FORMATS} native writers ({D._REPO["outputFormats"]["total"]} compat), full Pandoc AST</td><td>Office, PDF, HTML, audio, images, ZIP via Python plugins</td></tr>
 <tr><th scope="row">URL and HTML cleanup</th><td><code>weavon extract URL --allow-network --main-content</code></td><td>Built-in HTTP and BeautifulSoup converters</td></tr>
 <tr><th scope="row">RAG chunking</th><td>Built-in <code>weavon chunk</code> with heading paths</td><td>External chunker needed</td></tr>
 <tr><th scope="row">PII and secret redaction</th><td>Built-in deterministic <code>weavon redact</code> plus EXIF scrub</td><td>External redaction tool needed</td></tr>
@@ -420,7 +430,7 @@ weavon chunk safe.md --max-tokens 512 -o chunks.jsonl</code></pre>
         "body": f"""<section id="tools" aria-labelledby="tools-title">
 <h2 id="tools-title">Eight local document tools in one MCP server</h2>
 {_cmds([
-    ("convert", "Convert between 56 input formats and 83 output formats in native mode (52 and 77 in compat mode), including embedded PDF."),
+    ("convert", f"Convert between {D.NATIVE_INPUT_FORMATS} input formats and {D.NATIVE_OUTPUT_FORMATS} output formats in native mode ({D._REPO['inputFormats']['total']} and {D._REPO['outputFormats']['total']} in compat mode), including embedded PDF."),
     ("extract", "Extract Office, PDF, HTML, or allowed URLs to clean Markdown or chunks."),
     ("chunk", "Split long documents into heading-aware JSON Lines retrieval chunks."),
     ("diff", "Compare two document versions semantically into redlines or JSON."),

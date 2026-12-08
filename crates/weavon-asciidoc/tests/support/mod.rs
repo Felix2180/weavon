@@ -1,4 +1,4 @@
-//! Helpers for tests that compare AsciiDoc output with Pandoc 3.14. Each
+//! Helpers for tests that compare AsciiDoc output with <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. Each
 //! expected string in those tests was produced by running the Pandoc 3.14
 //! binary on the same input.
 

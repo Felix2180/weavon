@@ -11,7 +11,8 @@ use crate::filter::{load_chunk, open_error, run_chunk};
 use crate::host::Host;
 use crate::peek::{Peek, PeekError, mismatch};
 use crate::push;
-use crate::walk::{apply_fully, check_document};
+use crate::tree::SPandoc;
+use crate::walk::{apply_fully, check_document, check_spandoc};
 
 pub(crate) fn call(host: &Host, call: &Call) -> Peek<Vec<Value>> {
     host.require_full(if call.name == "run_lua_filter" {
@@ -20,16 +21,21 @@ pub(crate) fn call(host: &Host, call: &Call) -> Peek<Vec<Value>> {
         "pandoc.utils.run_json_filter"
     })?;
     let cx = call.cx;
-    let mut doc = call.pandoc(0, "doc")?;
-    let path = call.text(1, "filter")?;
-    check_document(cx, &doc)?;
     if call.name == "run_lua_filter" {
+        let mut doc = call.spandoc(0, "doc")?;
+        let path = call.text(1, "filter")?;
+        check_spandoc(cx, &doc)?;
         run_lua(host, call, &mut doc, &path)?;
+        check_spandoc(cx, &doc)?;
+        Ok(vec![push::spandoc(cx.lua, &doc)?])
     } else {
-        doc = run_json(host, call, &doc, &path)?;
+        let doc = call.pandoc(0, "doc")?;
+        let path = call.text(1, "filter")?;
+        check_document(cx, &doc)?;
+        let doc = run_json(host, call, &doc, &path)?;
+        check_document(cx, &doc)?;
+        Ok(vec![push::pandoc(cx.lua, &doc)?])
     }
-    check_document(cx, &doc)?;
-    Ok(vec![push::pandoc(cx.lua, &doc)?])
 }
 
 const MAX_FILTER_DEPTH: usize = 32;
@@ -67,7 +73,7 @@ impl Drop for FilterGuard {
     }
 }
 
-fn run_lua(host: &Host, call: &Call, doc: &mut Pandoc, path: &str) -> Peek<()> {
+fn run_lua(host: &Host, call: &Call, doc: &mut SPandoc, path: &str) -> Peek<()> {
     let cx = call.cx;
     let lua = cx.lua;
     let _guard = FilterGuard::enter(lua)?;

@@ -32,12 +32,12 @@ Weavon converts *Markdown* with inline math $E = mc^2$.
 
 | Metric | Value |
 | --- | --- |
-| Parity | 99.93% |
+| Parity | 98.50% |
 
 Contact alice@example.com for details.
 """
 
-SAMPLE_MD_V2 = SAMPLE_MD.replace("99.93%", "99.99%")
+SAMPLE_MD_V2 = SAMPLE_MD.replace("98.50%", "99.99%")
 
 
 def dylib_name() -> str:
