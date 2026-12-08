@@ -1,12 +1,22 @@
+#[cfg(unix)]
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
+#[cfg(unix)]
 use std::time::Duration;
 
+#[cfg(unix)]
 use super::cases::{self, Outcome};
+#[cfg(unix)]
 use super::oracle::{record, verify_oracle};
-use super::run::{BaselineFile, RunOutcome, load_baseline, run, run_units, show};
-use super::{Selection, Session, check_baseline, parse_config, write_json};
+use super::run::{BaselineFile, load_baseline};
+#[cfg(unix)]
+use super::run::{RunOutcome, run, run_units, show};
+use super::{Selection, parse_config, write_json};
+#[cfg(unix)]
+use super::{Session, check_baseline};
 
 fn args(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| (*s).to_owned()).collect()
@@ -113,10 +123,13 @@ fn a_baseline_that_is_missing_or_not_valid_is_an_error() {
 }
 
 /// A temporary repository root with case files, an inventory and programs that are shell scripts.
+/// Unix-only because the fixture creates executable `#!/bin/sh` scripts with POSIX mode bits.
+#[cfg(unix)]
 struct Fixture {
     root: PathBuf,
 }
 
+#[cfg(unix)]
 impl Fixture {
     fn new(name: &str) -> Fixture {
         let root =
@@ -198,6 +211,7 @@ impl Fixture {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
@@ -506,6 +520,8 @@ fn a_changed_or_removed_case_does_not_pass_against_old_results() {
 }
 
 /// `conversion` is the shell code of a converter that gives no result. Its `--version` works.
+/// Unix-only because it spawns `#!/bin/sh` fixtures that deliver POSIX signals (`kill -9`/`-STOP`).
+#[cfg(unix)]
 fn assert_no_result_is_never_recorded_and_never_passes(
     name: &str,
     conversion: &str,
@@ -541,6 +557,8 @@ fn assert_no_result_is_never_recorded_and_never_passes(
     assert_eq!(fixture.report_statuses()["s/f/a#read"], "no_result");
 }
 
+// Unix-only because the fixture script simulates a killed worker with `#!/bin/sh` and `kill -KILL $$`.
+#[cfg(unix)]
 #[test]
 fn a_unit_with_no_result_can_pass_on_the_retry() {
     let fixture = Fixture::new("retry");

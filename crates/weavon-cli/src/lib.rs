@@ -149,7 +149,7 @@ pub fn try_fast_version() -> Option<i32> {
     let display_program = if mode.is_native() { "weavon" } else { program };
     let dir = default_user_data_dir();
     let text = info::version_text(display_program, &dir);
-    Some(exit_code(write_stdout(text.as_bytes()).map(|()| 0), None))
+    Some(exit_code(write_stdout_text(&text).map(|()| 0), None))
 }
 
 /// Returns `"pandoc"` or `"weavon"` for the `--version` fast path, or `None`
@@ -206,7 +206,7 @@ pub fn main_with_args(args: Vec<String>) -> i32 {
             let display_program = if mode.is_native() { "weavon" } else { &program };
             let dir = default_user_data_dir();
             let text = info::version_text(display_program, &dir);
-            return exit_code(write_stdout(text.as_bytes()).map(|()| 0), None);
+            return exit_code(write_stdout_text(&text).map(|()| 0), None);
         }
         return run(&args);
     }
@@ -216,10 +216,10 @@ pub fn main_with_args(args: Vec<String>) -> i32 {
         match server_dispatch(&program, rest, variable.as_deref()) {
             Some(ServerDispatch::Cgi(arguments)) => {
                 let result = if version_requested(arguments) {
-                    write_stdout(
-                        info::version_text(server_program(&program), &default_user_data_dir())
-                            .as_bytes(),
-                    )
+                    write_stdout_text(&info::version_text(
+                        server_program(&program),
+                        &default_user_data_dir(),
+                    ))
                 } else {
                     weavon_server::run_cgi().map_err(|error| Error::App(error.to_string().into()))
                 };
@@ -338,15 +338,16 @@ fn run_server(program: &str, mode: CompatMode, arguments: &[String]) -> i32 {
         Ok(ServerCliAction::Run(config)) => weavon_server::run_server(&config.with_compat(mode)),
         Ok(ServerCliAction::Help(text)) => {
             if mode.is_native() {
-                write_stdout(native_server_help(program).as_bytes())
+                write_stdout_text(&native_server_help(program))
             } else {
-                write_stdout(text.as_bytes())
+                write_stdout_text(&text)
             }
         }
         // Pandoc prints the text of `pandoc --version`.
-        Ok(ServerCliAction::Version(_)) => write_stdout(
-            info::version_text(server_program(program), &default_user_data_dir()).as_bytes(),
-        ),
+        Ok(ServerCliAction::Version(_)) => write_stdout_text(&info::version_text(
+            server_program(program),
+            &default_user_data_dir(),
+        )),
         Err(error) => {
             let _ = write!(std::io::stderr(), "{error}");
             return error.exit_code();
@@ -607,25 +608,25 @@ fn apply_actions(
 
 fn run_help_subcommand(arguments: &[String]) -> Result<i32> {
     let Some(topic) = arguments.first().map(String::as_str) else {
-        write_stdout(info::native_help().as_bytes())?;
+        write_stdout_text(&info::native_help())?;
         return Ok(0);
     };
     if matches!(topic, "--all" | "all") {
-        write_stdout(info::native_help_all().as_bytes())?;
+        write_stdout_text(&info::native_help_all())?;
         return Ok(0);
     }
     if matches!(topic, "help" | "-h" | "--help") {
-        write_stdout(b"Usage: weavon help [COMMAND | --all]\n\n")?;
-        write_stdout(info::native_help().as_bytes())?;
+        write_stdout_text("Usage: weavon help [COMMAND | --all]\n\n")?;
+        write_stdout_text(&info::native_help())?;
         return Ok(0);
     }
     if topic == "convert" {
-        write_stdout(CONVERT_HELP.as_bytes())?;
+        write_stdout_text(CONVERT_HELP)?;
         return Ok(0);
     }
     #[cfg(feature = "server")]
     if topic == "server" {
-        write_stdout(native_server_help("weavon").as_bytes())?;
+        write_stdout_text(&native_server_help("weavon"))?;
         return Ok(0);
     }
     if let Some(command) = subcommands::Subcommand::from_name(topic) {
@@ -674,12 +675,15 @@ fn run_checked(
 ) -> Result<i32> {
     if version_requested(rest) {
         let display_program = if mode.is_native() { "weavon" } else { program };
-        write_stdout(info::version_text(display_program, &default_user_data_dir()).as_bytes())?;
+        write_stdout_text(&info::version_text(
+            display_program,
+            &default_user_data_dir(),
+        ))?;
         return Ok(0);
     }
     if mode.is_native() {
         if rest.is_empty() && std::io::stdin().is_terminal() {
-            write_stdout(info::native_help().as_bytes())?;
+            write_stdout_text(&info::native_help())?;
             return Ok(0);
         }
         if let Some((name, arguments)) = rest.split_first() {
@@ -718,12 +722,18 @@ fn run_info(command: &cli::InfoCommand, program: &str, settings: &Settings) -> R
         .data_dir
         .clone()
         .unwrap_or_else(default_user_data_dir);
-    write_stdout(&info::run(
-        command,
-        program,
-        &data_dir,
-        settings.native.mode,
-    )?)
+    let bytes = info::run(command, program, &data_dir, settings.native.mode)?;
+    let bytes = if info::command_uses_native_eol(command, &bytes) {
+        info::apply_native_eol(bytes, cfg!(windows))
+    } else {
+        bytes
+    };
+    write_stdout(&bytes)
+}
+
+fn write_stdout_text(text: &str) -> Result<()> {
+    let bytes = info::apply_native_eol(text.as_bytes().to_vec(), cfg!(windows));
+    write_stdout(&bytes)
 }
 
 /// Runs a conversion in native mode: the native options, `weavon.yaml`,

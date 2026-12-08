@@ -613,3 +613,58 @@ fn eol_native_applies_to_streamed_json_and_json_passthrough_stdout_and_file() {
         }
     }
 }
+
+#[test]
+fn info_commands_match_pandoc_3_14_line_endings() {
+    let work = Work::new("info-eol");
+    // Probed against Pandoc 3.14 on Windows: -D, --list-*, --version, --help,
+    // and text --print-default-data-file emit CRLF on Windows (ignoring --eol)
+    // and LF on Unix, while --print-highlight-style always emits LF bytes.
+    let crlf_cases: &[&[&str]] = &[
+        &["--compat=pandoc-3.14", "--version"],
+        &["--compat=pandoc-3.14", "--help"],
+        &["--compat=pandoc-3.14", "--list-input-formats"],
+        &["--compat=pandoc-3.14", "--list-output-formats"],
+        &["--compat=pandoc-3.14", "--list-extensions"],
+        &["--compat=pandoc-3.14", "--list-extensions=markdown"],
+        &["--compat=pandoc-3.14", "--list-highlight-languages"],
+        &["--compat=pandoc-3.14", "--list-highlight-styles"],
+        &["--compat=pandoc-3.14", "--eol=lf", "--list-input-formats"],
+        &["--compat=pandoc-3.14", "--eol=crlf", "--list-input-formats"],
+        &["--compat=pandoc-3.14", "-D", "html"],
+        &["--compat=pandoc-3.14", "-D", "plain"],
+        &["--compat=pandoc-3.14", "--eol=lf", "-D", "html"],
+        &["--compat=pandoc-3.14", "--eol=crlf", "-D", "html"],
+        &[
+            "--compat=pandoc-3.14",
+            "--print-default-data-file=templates/default.html5",
+        ],
+    ];
+    for args in crlf_cases {
+        let out = run_stdin(&work, args, "", |_| {});
+        assert_eq!(out.code, 0, "{args:?}: {}", out.stderr);
+        let bytes = out.stdout.as_bytes();
+        let crlf = bytes.windows(2).filter(|w| *w == b"\r\n").count();
+        let lf = bytes.iter().filter(|&&b| b == b'\n').count();
+        assert!(lf > 0, "{args:?} produced no newlines");
+        if cfg!(windows) {
+            assert_eq!(crlf, lf, "{args:?} must emit CRLF on Windows");
+        } else {
+            assert_eq!(crlf, 0, "{args:?} must emit LF on Unix");
+        }
+    }
+
+    let style = run_stdin(
+        &work,
+        &["--compat=pandoc-3.14", "--print-highlight-style=kate"],
+        "",
+        |_| {},
+    );
+    assert_eq!(style.code, 0, "{}", style.stderr);
+    let style_bytes = style.stdout.as_bytes();
+    assert!(style_bytes.contains(&b'\n'));
+    assert!(
+        !style_bytes.windows(2).any(|w| w == b"\r\n"),
+        "--print-highlight-style must emit LF bytes even on Windows"
+    );
+}

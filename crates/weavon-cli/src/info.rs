@@ -422,6 +422,50 @@ pub fn run(
     Ok(text.into_bytes())
 }
 
+/// Converts LF newlines to CRLF when `windows` is true, leaving existing CRLF
+/// sequences intact. Matches Pandoc 3.14 Windows stdout behavior for text info
+/// commands (`--version`, `--help`, `-D`, `--list-*`, and text default data
+/// files), which emit CRLF on Windows regardless of `--eol`.
+pub(crate) fn apply_native_eol(bytes: Vec<u8>, windows: bool) -> Vec<u8> {
+    if !windows || !bytes.contains(&b'\n') {
+        return bytes;
+    }
+    let extra = bytes.iter().filter(|&&b| b == b'\n').count();
+    let mut out = Vec::with_capacity(bytes.len() + extra);
+    let mut prev = 0u8;
+    for byte in bytes {
+        if byte == b'\n' && prev != b'\r' {
+            out.push(b'\r');
+        }
+        out.push(byte);
+        prev = byte;
+    }
+    out
+}
+
+/// Returns whether an info command uses OS-native line endings on stdout.
+///
+/// Probed against Pandoc 3.14 on Windows: `--version`, `--help`, `-D`,
+/// `--list-*`, and text `--print-default-data-file` write CRLF on Windows
+/// (ignoring `--eol`), whereas `--print-highlight-style` writes LF bytes.
+pub(crate) fn command_uses_native_eol(command: &InfoCommand, bytes: &[u8]) -> bool {
+    match command {
+        InfoCommand::Help
+        | InfoCommand::HelpAll
+        | InfoCommand::Version
+        | InfoCommand::ListInputFormats
+        | InfoCommand::ListOutputFormats
+        | InfoCommand::ListExtensions(_)
+        | InfoCommand::ListHighlightLanguages
+        | InfoCommand::ListHighlightStyles
+        | InfoCommand::PrintDefaultTemplate(_) => true,
+        InfoCommand::PrintDefaultDataFile(_) => {
+            !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok()
+        }
+        InfoCommand::PrintHighlightStyle(_) | InfoCommand::Completion(_) => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -627,5 +671,40 @@ mod tests {
         assert_eq!(hash_lines(input_formats()), 0x993a_dcb9_dc7a_fe42);
         assert_eq!(output_formats().count(), 77);
         assert_eq!(hash_lines(output_formats()), 0xc997_6759_cc72_97ae);
+    }
+
+    #[test]
+    fn info_native_eol_matches_pandoc_windows_rules() {
+        assert_eq!(apply_native_eol(b"a\nb\n".to_vec(), false), b"a\nb\n");
+        assert_eq!(apply_native_eol(b"a\nb\n".to_vec(), true), b"a\r\nb\r\n");
+        assert_eq!(apply_native_eol(b"a\r\nb\n".to_vec(), true), b"a\r\nb\r\n");
+        for cmd in [
+            InfoCommand::Help,
+            InfoCommand::Version,
+            InfoCommand::ListInputFormats,
+            InfoCommand::ListOutputFormats,
+            InfoCommand::ListExtensions(None),
+            InfoCommand::ListHighlightLanguages,
+            InfoCommand::ListHighlightStyles,
+            InfoCommand::PrintDefaultTemplate("html".to_owned()),
+        ] {
+            assert!(command_uses_native_eol(&cmd, b"line\n"), "{cmd:?}");
+        }
+        assert!(command_uses_native_eol(
+            &InfoCommand::PrintDefaultDataFile("templates/default.html5".to_owned()),
+            b"<html>\n</html>\n"
+        ));
+        assert!(!command_uses_native_eol(
+            &InfoCommand::PrintDefaultDataFile("reference.docx".to_owned()),
+            b"PK\x03\x04\x00\n"
+        ));
+        assert!(!command_uses_native_eol(
+            &InfoCommand::PrintHighlightStyle("kate".to_owned()),
+            b"{\n}\n"
+        ));
+        assert!(!command_uses_native_eol(
+            &InfoCommand::Completion(Shell::Bash),
+            b"#!/bin/sh\n"
+        ));
     }
 }
