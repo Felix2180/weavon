@@ -50,6 +50,9 @@ This file records each notable change to Weavon. The version numbers follow
 
 ### CLI and onboarding
 
+- Point unknown input and output format errors in native mode to
+  `weavon --list-input-formats` and `weavon --list-output-formats` alongside
+  any near-match suggestion.
 - Print the Weavon version for `weavon version` in native mode when no file
   named `version` exists in the working directory.
 - Skip rendered sibling outputs (such as `.html` and `.docx` next to `.md`)

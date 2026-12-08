@@ -211,7 +211,26 @@ fn native_mode_gives_did_you_mean_hints() {
     let run = work.run(&["-t", "docux"], "x");
     assert_eq!(
         (run.code, run.stderr.as_str()),
-        (22, "Unknown output format 'docux'\nDid you mean 'docx'?\n")
+        (
+            22,
+            "Unknown output format 'docux'\nDid you mean 'docx'? Run 'weavon --list-output-formats' to see supported formats.\n"
+        )
+    );
+    let run = work.run(&["-f", "bogus"], "x");
+    assert_eq!(
+        (run.code, run.stderr.as_str()),
+        (
+            21,
+            "Unknown input format 'bogus'\nRun 'weavon --list-input-formats' to see supported formats.\n"
+        )
+    );
+    let run = work.run(&["-t", "bogus"], "x");
+    assert_eq!(
+        (run.code, run.stderr.as_str()),
+        (
+            22,
+            "Unknown output format 'bogus'\nRun 'weavon --list-output-formats' to see supported formats.\n"
+        )
     );
     let run = work.run(&["-f", "markdown+fenced-divs"], "x");
     assert_eq!(run.code, 23);

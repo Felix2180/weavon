@@ -141,8 +141,24 @@ pub fn error_hint(error: &Error, args: &[String]) -> Option<String> {
     if matches!(error, Error::PdfProgramNotFound(_)) {
         return Some(PDF_ENGINE_HINT.to_owned());
     }
-    let near = error_suggestion(error, args)?;
-    Some(weavon_data::concat3("Did you mean '", &near, "'?"))
+    match error {
+        Error::UnknownReader(_) => Some(match error_suggestion(error, args) {
+            Some(near) => format!(
+                "Did you mean '{near}'? Run 'weavon --list-input-formats' to see supported formats."
+            ),
+            None => "Run 'weavon --list-input-formats' to see supported formats.".to_owned(),
+        }),
+        Error::UnknownWriter(_) => Some(match error_suggestion(error, args) {
+            Some(near) => format!(
+                "Did you mean '{near}'? Run 'weavon --list-output-formats' to see supported formats."
+            ),
+            None => "Run 'weavon --list-output-formats' to see supported formats.".to_owned(),
+        }),
+        _ => {
+            let near = error_suggestion(error, args)?;
+            Some(weavon_data::concat3("Did you mean '", &near, "'?"))
+        }
+    }
 }
 
 /// Returns the text in an argument from the extension name up to the next
@@ -180,11 +196,23 @@ mod tests {
         };
         assert_eq!(
             hint(Error::UnknownWriter("docux".into()), &[]).as_deref(),
-            Some("Did you mean 'docx'?")
+            Some(
+                "Did you mean 'docx'? Run 'weavon --list-output-formats' to see supported formats."
+            )
+        );
+        assert_eq!(
+            hint(Error::UnknownWriter("bogus".into()), &[]).as_deref(),
+            Some("Run 'weavon --list-output-formats' to see supported formats.")
         );
         assert_eq!(
             hint(Error::UnknownReader("obsidain".into()), &[]).as_deref(),
-            Some("Did you mean 'obsidian'?")
+            Some(
+                "Did you mean 'obsidian'? Run 'weavon --list-input-formats' to see supported formats."
+            )
+        );
+        assert_eq!(
+            hint(Error::UnknownReader("bogus".into()), &[]).as_deref(),
+            Some("Run 'weavon --list-input-formats' to see supported formats.")
         );
         let extension = Error::UnsupportedExtension {
             extension: "fenced".into(),
