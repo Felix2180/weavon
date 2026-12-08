@@ -11,8 +11,8 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use weavon::{
-    AddressPolicy, ConfiguredNativeHost, Error, FetchRequest, Host, NetworkPolicy, PANDOC_VERSION,
-    Result, WEAVON_VERSION,
+    AddressPolicy, ConfiguredNativeHost, Error, FetchRequest, Host, NetworkPolicy, Result,
+    WEAVON_VERSION,
 };
 use weavon_data::fonts::{FONT_PACK_GROUPS, FONT_PACKS, FontPackSpec};
 
