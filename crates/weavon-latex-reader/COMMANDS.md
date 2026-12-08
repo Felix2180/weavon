@@ -5,6 +5,9 @@ The order is the estimated frequency in real documents. A state
 counts the probe contexts that give the bytes of Pandoc 3.14:
 equal (all), not started (not all, and no string in the reader sources
 names it), partial (some), different (none).
+The scope is 15 fixed contexts. Each context has the name with one
+fixed argument list, usually `{word}`. Other arguments and other
+contexts are not in these counts.
 
 Counts: equal 351, partial 0, different 0, not started 0, not probed 0
 

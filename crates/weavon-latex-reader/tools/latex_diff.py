@@ -1168,6 +1168,9 @@ def cmd_table_live(contexts):
         "counts the probe contexts that give the bytes of Pandoc 3.14:",
         "equal (all), not started (not all, and no string in the reader sources",
         "names it), partial (some), different (none).",
+        "The scope is 15 fixed contexts. Each context has the name with one",
+        "fixed argument list, usually `{word}`. Other arguments and other",
+        "contexts are not in these counts.",
         "",
         "Counts: "
         + ", ".join(
@@ -1217,6 +1220,9 @@ def write_table():
         "counts the probe contexts that give the bytes of Pandoc 3.14:",
         "equal (all), not started (not all, and no string in the reader sources",
         "names it), partial (some), different (none).",
+        "The scope is 15 fixed contexts. Each context has the name with one",
+        "fixed argument list, usually `{word}`. Other arguments and other",
+        "contexts are not in these counts.",
         "",
         "Counts: " + ", ".join(f"{state} {counts[state]}" for state in
                                ["equal", "partial", "different", "not started", "not probed"]),
