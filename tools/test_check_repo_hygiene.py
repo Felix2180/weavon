@@ -3,11 +3,15 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
+import json
 import shutil
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_repo_hygiene as hygiene  # noqa: E402
@@ -351,6 +355,262 @@ class RepoHygieneTests(unittest.TestCase):
             any("crates/weavon-demo/src/lib.rs:3:" in f and "embed the generated data" in f for f in findings),
             findings,
         )
+
+
+def write(root: Path, rel: str, text: str) -> None:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def run_main(*argv: str) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = hygiene.main(list(argv))
+    return code, out.getvalue(), err.getvalue()
+
+
+class RustCountTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="weavon-counts-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.root = make_clean_repo(self.tmp)
+
+    def counts(self, rule: str) -> dict[str, int]:
+        hits = hygiene.collect_findings(self.root, [rule])[rule]
+        self.assertIsNotNone(hits)
+        return dict(hygiene.count_by_crate(hits))
+
+    def test_file_of_1001_lines_counts_and_1000_lines_pass(self) -> None:
+        write(self.root, "crates/weavon-demo/src/big.rs", "fn f() {}\n" * 1001)
+        write(self.root, "crates/weavon-demo/src/ok.rs", "fn f() {}\n" * 1000)
+        self.assertEqual(self.counts("file-lines"), {"weavon-demo": 1})
+
+    def test_test_lines_generated_marker_and_data_dir_do_not_count(self) -> None:
+        body = "fn f() {}\n" * 600
+        write(self.root, "crates/weavon-demo/src/inline.rs", f"{body}#[cfg(test)]\nmod checks {{\n{body}}}\n")
+        write(self.root, "crates/weavon-demo/src/named.rs", f"{body}mod tests {{\n{body}}}\n")
+        write(self.root, "crates/weavon-demo/src/tests.rs", "fn f() {}\n" * 1500)
+        write(self.root, "crates/weavon-demo/src/gen.rs", "// @generated\n" + "fn f() {}\n" * 1500)
+        write(self.root, "crates/weavon-demo/data/table.rs", "fn f() {}\n" * 1500)
+        self.assertEqual(self.counts("file-lines"), {})
+
+    def test_cfg_test_child_module_file_is_a_test_file(self) -> None:
+        write(self.root, "crates/weavon-demo/src/lib.rs", "pub fn ok() {}\n#[cfg(test)]\nmod checks;\n")
+        write(self.root, "crates/weavon-demo/src/checks.rs", "fn f() {}\n" * 1500)
+        self.assertEqual(self.counts("file-lines"), {})
+
+    def test_lexer_ignores_braces_in_strings_chars_and_comments(self) -> None:
+        write(
+            self.root,
+            "crates/weavon-demo/src/lex.rs",
+            'fn a() -> &\'static str { r#"} #[cfg(test)] mod x {"# }\n'
+            "fn b() -> char { '{' }\n"
+            "/* nested /* } */ still comment } */\n"
+            'fn c() -> &\'static str { "\\" } mod tests {" }\n'
+            + "fn f() {}\n" * 1001,
+        )
+        self.assertEqual(self.counts("file-lines"), {"weavon-demo": 1})
+
+    def test_test_file_of_2001_lines_counts(self) -> None:
+        write(self.root, "crates/weavon-demo/tests/long.rs", "fn f() {}\n" * 2001)
+        write(self.root, "crates/weavon-demo/tests/fine.rs", "fn f() {}\n" * 2000)
+        self.assertEqual(self.counts("test-file-lines"), {"weavon-demo": 1})
+
+    def function_of(self, lines: int, body: str = "    let x = 1;\n") -> str:
+        return "fn long() {\n" + body * (lines - 2) + "}\n"
+
+    def test_function_above_200_lines_counts_and_test_functions_do_not(self) -> None:
+        write(self.root, "crates/weavon-demo/src/a.rs", self.function_of(201))
+        write(self.root, "crates/weavon-demo/src/b.rs", self.function_of(200))
+        write(self.root, "crates/weavon-demo/src/c.rs", "#[cfg(test)]\nmod tests {\n" + self.function_of(300) + "}\n")
+        self.assertEqual(self.counts("fn-lines"), {"weavon-demo": 1})
+        self.assertEqual(self.counts("flat-match"), {})
+
+    def test_flat_match_function_moves_from_fn_lines_to_flat_match(self) -> None:
+        arms = "".join(f"        Kind::K{i} => handle_{i}(x),\n" for i in range(210))
+        flat = f"fn dispatch(x: u8) -> u8 {{\n    match kind(x) {{\n{arms}    }}\n}}\n"
+        write(self.root, "crates/weavon-demo/src/flat.rs", flat)
+        long_arm = "        Kind::Z => {\n            let a = 1;\n            let b = 2;\n            a + b\n        }\n"
+        mixed = flat.replace("    }\n}\n", long_arm + "    }\n}\n")
+        write(self.root, "crates/weavon-demo/src/mixed.rs", mixed)
+        self.assertEqual(self.counts("flat-match"), {"weavon-demo": 1})
+        self.assertEqual(self.counts("fn-lines"), {"weavon-demo": 1})
+
+    def test_allow_without_reason_counts_outside_tests_only(self) -> None:
+        write(
+            self.root,
+            "crates/weavon-demo/src/lib.rs",
+            "#[allow(dead_code)]\nfn a() {}\n"
+            '#[allow(dead_code, reason = "kept for the C ABI")]\nfn b() {}\n'
+            "#![allow(clippy::unwrap_used)]\n"
+            "#[cfg(test)]\nmod tests {\n    #[allow(dead_code)]\n    fn c() {}\n}\n",
+        )
+        write(self.root, "crates/weavon-demo/tests/t.rs", "#![allow(clippy::unwrap_used)]\n")
+        self.assertEqual(self.counts("allow-reason"), {"weavon-demo": 2})
+
+    def test_ignore_without_reason_counts(self) -> None:
+        write(
+            self.root,
+            "crates/weavon-demo/tests/t.rs",
+            '#[test]\n#[ignore]\nfn a() { assert!(true); }\n#[test]\n#[ignore = "needs the oracle"]\nfn b() { assert!(true); }\n',
+        )
+        self.assertEqual(self.counts("ignore-reason"), {"weavon-demo": 1})
+
+    def test_helper_copy_counts_the_same_name_in_two_crates(self) -> None:
+        for crate in ("weavon-demo", "weavon-other"):
+            write(self.root, f"crates/{crate}/src/lib.rs", "pub(crate) struct BoxError(Box<u8>);\nfn app_err(m: &str) -> u8 { 1 }\n")
+        write(self.root, "crates/weavon-demo/src/solo.rs", "fn app_err_solo() {}\nfn stringify() {}\n")
+        self.assertEqual(self.counts("helper-copy"), {"weavon-demo": 2, "weavon-other": 2})
+
+    def test_helper_copy_counts_markup_escapers_and_same_body_shape(self) -> None:
+        escaper = 'fn {name}(s: &str) -> String {{\n    s.replace("&", "&amp;")\n     .replace("<", "&lt;")\n}}\n'
+        latex = 'fn escape(s: &str) -> String {\n    s.replace("\\\\", "x")\n}\n'
+        write(self.root, "crates/weavon-demo/src/a.rs", escaper.format(name="escape_text") + latex)
+        write(self.root, "crates/weavon-other/src/a.rs", escaper.format(name="escape_text") + latex)
+        shape = "fn {name}(a: u32, b: u32) -> u32 {{\n" + "".join(f"    let v{i} = a * {i} + b - {i};\n" for i in range(12)) + "    v0 + v1\n}}\n"
+        write(self.root, "crates/weavon-demo/src/b.rs", shape.format(name="first"))
+        write(self.root, "crates/weavon-other/src/b.rs", shape.format(name="second"))
+        write(self.root, "crates/weavon-other/src/c.rs", "fn tiny(a: u32) -> u32 {\n    a\n}\n" * 1)
+        self.assertEqual(self.counts("helper-copy"), {"weavon-demo": 2, "weavon-other": 2})
+
+    def test_test_without_assertion_counts(self) -> None:
+        write(
+            self.root,
+            "crates/weavon-demo/tests/t.rs",
+            "fn check(x: u8) { assert_eq!(x, 1); }\n"
+            "fn wrap(x: u8) { check(x); }\n"
+            "#[test]\nfn silent() { let _ = 1 + 1; }\n"
+            "#[test]\nfn asserts() { assert!(true); }\n"
+            "#[test]\nfn through_helper() { wrap(1); }\n"
+            "#[test]\n#[should_panic]\nfn panics() { let _ = 1; }\n"
+            "#[test]\nfn propagates() -> Result<(), u8> { Err(1)?; Ok(()) }\n",
+        )
+        hits = hygiene.collect_findings(self.root, ["test-assert"])["test-assert"]
+        self.assertEqual([text for _, text in hits], ["crates/weavon-demo/tests/t.rs:4: test silent has no assertion"])
+
+    def test_format_name_compared_as_string_counts(self) -> None:
+        write(self.root, "crates/weavon-data/data/cold/cli_info_input_formats.txt", "html\nmarkdown\n")
+        write(
+            self.root,
+            "crates/weavon-demo/src/lib.rs",
+            'fn a(f: &str) -> bool { f == "html" }\n'
+            'fn b(f: &str) -> u8 { match f { "md" | "markdown" => 1, "other" => 2, _ => 0 } }\n'
+            'fn c(f: &str) -> bool { f != "other" }\n'
+            'fn d() -> &\'static str { "html" }\n'
+            '#[cfg(test)]\nmod tests {\n    fn e(f: &str) -> bool { f == "html" }\n}\n',
+        )
+        self.assertEqual(self.counts("format-string"), {"weavon-demo": 2})
+
+    def test_tool_without_reader_counts(self) -> None:
+        write(self.root, "tools/orphan.py", "print(1)\n")
+        write(self.root, "tools/read_by_doc.py", "print(1)\n")
+        write(self.root, "tools/read_by_import.py", "print(1)\n")
+        write(self.root, "tools/user.py", "import read_by_import\n")
+        write(self.root, "tools/test_user.py", "import user\n")
+        write(self.root, "docs/TOOLS.md", "Run `python3 tools/read_by_doc.py`.\n")
+        write(self.root, "crates/weavon-demo/tools/gen.py", "print(1)\n")
+        write(self.root, "crates/weavon-demo/tools/fixtures/input.py", "print(1)\n")
+        self.assertEqual(self.counts("tool-reader"), {"weavon-demo": 1, "(repo)": 1})
+
+    def test_layer_link_is_not_wired_without_the_adr_script_and_calls_it_when_present(self) -> None:
+        self.assertIsNone(hygiene.collect_findings(self.root, ["layer-link"])["layer-link"])
+        write(self.root, "tools/adr/check_crates.py", "import sys\nprint('a -> b')\nprint('c -> d')\nsys.exit(1)\n")
+        self.assertEqual(self.counts("layer-link"), {"(repo)": 2})
+        write(self.root, "tools/adr/check_crates.py", "print('fine')\n")
+        self.assertEqual(self.counts("layer-link"), {})
+
+    def test_unused_dependency_counts_without_machete(self) -> None:
+        write(
+            self.root,
+            "crates/weavon-demo/Cargo.toml",
+            '[package]\nname = "weavon-demo"\nversion = "0.3.0"\n\n'
+            '[dependencies]\nused-dep = "1"\nserde = "1"\nopt-dep = { version = "1", optional = true }\n'
+            '\n[features]\nextra = ["dep:opt-dep"]\n',
+        )
+        write(self.root, "crates/weavon-demo/src/lib.rs", "pub fn f() { used_dep::run(); }\n")
+        with mock.patch.object(hygiene.shutil, "which", return_value=None):
+            self.assertEqual(self.counts("unused-dep"), {"weavon-demo": 1})
+
+    def test_machete_output_is_parsed_per_crate(self) -> None:
+        output = "cargo-machete found the following unused dependencies in /x:\nweavon-ast -- ./crates/weavon-ast/Cargo.toml:\n\tcompact_str\n\tflate2\n"
+        self.assertEqual([crate for crate, _ in hygiene.parse_machete(output)], ["weavon-ast", "weavon-ast"])
+
+    def test_host_call_counts_lower_layers_outside_the_allowlist(self) -> None:
+        call = "pub fn f() { let _ = std::fs::read(\"x\"); }\n"
+        write(self.root, "crates/weavon-demo/src/lib.rs", call + "use std::{fs, io};\n#[cfg(test)]\nmod tests {\n    fn t() { std::env::args(); }\n}\n")
+        write(self.root, "crates/weavon-demo/build.rs", call)
+        write(self.root, "crates/weavon-demo/examples/e.rs", call)
+        write(self.root, "crates/weavon-cli/src/lib.rs", call)
+        write(self.root, "crates/weavon-core/src/context/files.rs", call)
+        self.assertEqual(self.counts("host-call"), {"weavon-demo": 2})
+
+    def test_count_prints_each_rule_and_a_total(self) -> None:
+        write(self.root, "crates/weavon-demo/src/big.rs", "fn f() {}\n" * 1001)
+        code, out, _ = run_main("--root", str(self.root), "--count")
+        self.assertEqual(code, 0)
+        lines = out.splitlines()
+        for rule in hygiene.RUST_RULES:
+            self.assertTrue(any(line.startswith(f"{rule} * ") for line in lines), rule)
+        self.assertIn("file-lines weavon-demo 1", lines)
+        self.assertIn("layer-link * not-wired", lines)
+        self.assertEqual(lines[-1], "total 1")
+
+    def test_count_limits_to_named_rules_and_crates(self) -> None:
+        write(self.root, "crates/weavon-demo/src/big.rs", "fn f() {}\n" * 1001)
+        write(self.root, "crates/weavon-other/src/big.rs", "fn f() {}\n" * 1001)
+        code, out, _ = run_main("--root", str(self.root), "--count", "--rule", "file-lines", "--crate", "weavon-other", "--crate", "weavon-clean")
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            out.splitlines(),
+            ["file-lines weavon-clean 0", "file-lines weavon-other 1", "file-lines * 1", "total 1"],
+        )
+
+    def write_baseline(self, data: dict) -> Path:
+        path = self.root / hygiene.DEFAULT_BASELINE_REL
+        write(self.root, hygiene.DEFAULT_BASELINE_REL, json.dumps(data))
+        return path
+
+    def test_planted_file_of_1001_lines_fails_the_ratchet(self) -> None:
+        self.write_baseline({"checks": {}, "counts": {"file-lines": {}}})
+        self.assertEqual(run_main("--root", str(self.root), "--rule", "file-lines")[0], 0)
+        write(self.root, "crates/weavon-demo/src/big.rs", "fn f() {}\n" * 1001)
+        code, _, err = run_main("--root", str(self.root), "--rule", "file-lines")
+        self.assertEqual(code, 1)
+        self.assertIn("count for 'weavon-demo' is 1, baseline is 0", err)
+        self.assertIn("crates/weavon-demo/src/big.rs:1:", err)
+
+    def test_count_below_the_baseline_passes_and_reports_the_slack(self) -> None:
+        self.write_baseline({"checks": {}, "counts": {"file-lines": {"weavon-demo": 3}}})
+        write(self.root, "crates/weavon-demo/src/big.rs", "fn f() {}\n" * 1001)
+        code, out, _ = run_main("--root", str(self.root), "--rule", "file-lines")
+        self.assertEqual(code, 0)
+        self.assertIn("1 count baselines can be lowered with --tighten", out)
+
+    def test_tighten_lowers_removes_and_seeds_but_never_raises(self) -> None:
+        write(self.root, "crates/weavon-demo/src/big.rs", "fn f() {}\n" * 1001)
+        write(self.root, "crates/weavon-other/src/big.rs", "fn f() {}\n" * 1001)
+        path = self.write_baseline(
+            {
+                "checks": {},
+                "counts": {"file-lines": {"weavon-demo": 4, "weavon-other": 0, "weavon-gone": 2}},
+            }
+        )
+        code, _, _ = run_main("--root", str(self.root), "--rule", "file-lines", "--rule", "ignore-reason", "--tighten")
+        self.assertEqual(code, 0)
+        counts = json.loads(path.read_text(encoding="utf-8"))["counts"]
+        self.assertEqual(counts["file-lines"], {"weavon-demo": 1, "weavon-other": 0})
+        self.assertEqual(counts["ignore-reason"], {})
+
+    def test_tighten_lowers_the_older_exact_groups(self) -> None:
+        write(self.root, "site/page.html", "<p>Pandoc 3.13</p>\n")
+        path = self.write_baseline(
+            {"checks": {"pandoc-version": {"site/": {"count": 2, "owner": "o"}, "docs/": {"count": 1, "owner": "o"}}}}
+        )
+        code, _, _ = run_main("--root", str(self.root), "--only", "pandoc-version", "--tighten")
+        self.assertEqual(code, 0)
+        groups = json.loads(path.read_text(encoding="utf-8"))["checks"]["pandoc-version"]
+        self.assertEqual(groups, {"site/": {"count": 1, "owner": "o"}})
 
 
 if __name__ == "__main__":
