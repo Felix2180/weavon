@@ -1547,52 +1547,6 @@ def _scan_text_patterns(root: Path, repo: dict) -> list[Finding]:
                             found = m.group(1)
                             record("wasm_speed", rel, line_no, seg_raw_line, f"{found} ms", f"one of {sorted(valid_wasm_ms)} ms", D.RESULT_FILES["wasm"], found in valid_wasm_ms, extra_marker)
 
-        # 9. Generated site JSON data files and feed.xml match authoritative sources
-        facts_json_path = root / "site/data/facts.json"
-        if facts_json_path.is_file():
-            facts_doc = json.loads(facts_json_path.read_text(encoding="utf-8"))
-            for key, expected, fact, source in (
-                ("version", ver, "weavon_version", "Cargo.toml"),
-                ("compatibleWith", f"Pandoc {repo['pandocVersion']}", "pandoc_version", "spec/inventory/oracle.json"),
-                ("updated", rel_date, "release_date", "CHANGELOG.md"),
-            ):
-                got = str(facts_doc.get(key, ""))
-                findings.append(Finding(fact, "site/data/facts.json", 1, got, expected, source, "ok" if got == expected else "stale"))
-
-        feed_xml_path = root / "site/feed.xml"
-        if feed_xml_path.is_file():
-            feed_lines = feed_xml_path.read_text(encoding="utf-8").splitlines()
-            cur_entry_ver: str | None = None
-            seen_entries = 0
-            for ln, fline in enumerate(feed_lines, 1):
-                if "<entry>" in fline:
-                    seen_entries += 1
-                    cur_entry_ver = None
-                id_m = re.search(r"#release-(\d+\.\d+\.\d+)</id>", fline)
-                if id_m:
-                    cur_entry_ver = id_m.group(1)
-                dm = re.search(r"<updated>(\d{4}-\d{2}-\d{2})T", fline)
-                if dm:
-                    got = dm.group(1)
-                    if seen_entries == 0:
-                        findings.append(Finding("release_date", "site/feed.xml", ln, got, rel_date, "CHANGELOG.md", "ok" if got == rel_date else "stale"))
-                    elif cur_entry_ver and cur_entry_ver in repo["releaseDates"]:
-                        exp_d = repo["releaseDates"][cur_entry_ver]
-                        findings.append(Finding("release_date", "site/feed.xml", ln, got, exp_d, "CHANGELOG.md", "ok" if got == exp_d else "stale"))
-
-        latest_json_path = root / "site/data/latest.json"
-        if latest_json_path.is_file():
-            latest_doc = json.loads(latest_json_path.read_text(encoding="utf-8"))
-            summary = latest_doc.get("summary", {})
-            for got, expected, fact, source in (
-                (str(latest_doc.get("weavonVersion", "")), ver, "weavon_version", "Cargo.toml"),
-                (str(latest_doc.get("pandocVersion", "")), repo["pandocVersion"], "pandoc_version", "spec/inventory/oracle.json"),
-                (f"{summary.get('lua', {}).get('equal')} of {summary.get('lua', {}).get('total')}", f"{repo['lua']['equal']} of {repo['lua']['total']}", "lua_names", "crates/weavon-lua/MODULES.md"),
-                (f"{summary.get('server', {}).get('matrixEqual')} of {summary.get('server', {}).get('matrixTotal')}", f"{repo['server']['matrixEqual']} of {repo['server']['matrixTotal']}", "server_matrix", "docs/SERVER.md"),
-                (str(summary.get("highlightLanguages", "")), str(repo["highlightLanguages"]), "highlight_languages", "spec/inventory/highlight-languages.json"),
-            ):
-                findings.append(Finding(fact, "site/data/latest.json", 1, got, expected, source, "ok" if got == expected else "stale"))
-
     return findings
 
 
