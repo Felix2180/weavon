@@ -1,11 +1,11 @@
 //! Regression tests for the writer defects of the v0.3.0 audit, in Pandoc
-//! 3.13 compat mode: spans with an identifier (Typst, AsciiDoc, Org, ODT),
+//! compat mode: spans with an identifier (Typst, AsciiDoc, Org, ODT),
 //! small capitals (FB2), HTML attributes (MediaWiki, Textile), nested lists
 //! (Textile), notes in table captions (CommonMark and Markdown), titles
 //! (Texinfo), notes (DokuWiki) and figures (TEI).
 //!
 //! `tools/math-parity/make_audit_golden.py` writes the expected results with
-//! Pandoc 3.13 into `tests/data/audit/golden.json`.
+//! the declared oracle into `tests/data/audit/golden.json`.
 
 #![allow(
     clippy::expect_used,
@@ -19,10 +19,11 @@ use serde_json::Value;
 
 #[test]
 fn audited_writers_match_pandoc() {
-    let cases: Vec<Value> = serde_json::from_str(include_str!("data/audit/golden.json"))
+    let golden: Value = serde_json::from_str(include_str!("data/audit/golden.json"))
         .expect("the golden file is JSON");
+    let cases = golden["cases"].as_array().expect("cases");
     let mut failures = Vec::new();
-    for case in &cases {
+    for case in cases {
         let name = case["name"].as_str().expect("name");
         let args: Vec<&str> = case["args"]
             .as_array()
@@ -33,8 +34,8 @@ fn audited_writers_match_pandoc() {
         let mut child = Command::new(env!("CARGO_BIN_EXE_weavon"))
             .args(["-f", "markdown"])
             .args(&args)
-            // ADR 28: the expected results are the results of Pandoc 3.13.
-            .env("WEAVON_COMPAT", "pandoc-3.13")
+            // ADR 28: the expected results are the results of Pandoc 3.14.
+            .env("WEAVON_COMPAT", "pandoc-3.14")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -88,14 +89,14 @@ fn native(args: &[&str], input: &str) -> String {
 #[test]
 fn native_mode_keeps_the_span_anchors() {
     // Native mode keeps the label on the span in Typst and writes an
-    // AsciiDoc anchor for an empty span; compat mode follows Pandoc 3.13.
+    // AsciiDoc anchor for an empty span; compat mode follows Pandoc.
     assert_eq!(
         native(&["-t", "typst"], "a [y]{#x} b\n"),
         "a \u{200b}y<x> b\n"
     );
     assert_eq!(native(&["-t", "asciidoc"], "c []{#e} d\n"), "c [[e]] d\n");
     // Native mode keeps the Org anchor of an empty span with classes or
-    // attributes; Pandoc 3.13 drops it.
+    // attributes; Pandoc drops it.
     assert_eq!(
         native(&["-t", "org"], "a []{#e .c} b []{#f k=v} c\n"),
         "a <<e>> b <<f>> c\n"

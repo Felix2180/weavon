@@ -1,14 +1,14 @@
-//! The math torture suite: differential parity of TeX math with Pandoc 3.13.
+//! The math torture suite: differential parity of TeX math with Pandoc.
 //!
 //! `tests/data/math/cases.txt` holds the Markdown cases: delimiters, currency
 //! signs, fractions, roots, scripts, environments, fonts, accents, macros and
-//! malformed TeX. `tools/math-parity/make_golden.py` runs Pandoc 3.13 on each
+//! malformed TeX. `tools/math-parity/make_golden.py` runs the oracle on each
 //! case for each target and writes `tests/data/math/golden.json`. The targets
 //! are each HTML math method (MathML, plain, MathJax, KaTeX, WebTeX,
 //! GladTeX), LaTeX, Typst, Markdown, the native AST, the round trips through
 //! LaTeX and HTML back to Markdown, and the math parts of ODT and EPUB.
 //!
-//! This test runs Weavon in Pandoc 3.13 compat mode on the same cases and
+//! This test runs Weavon in Pandoc compat mode on the same cases and
 //! compares the exit code, the standard output and the standard error.
 //! `tests/data/math/known-differences.txt` lists the differences that stay,
 //! each with a reason. A listed difference that no longer occurs also fails
@@ -51,8 +51,8 @@ fn weavon(args: &[String], input: &[u8], compat: bool) -> (i64, Vec<u8>, String)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if compat {
-        // ADR 28: the expected results are the results of Pandoc 3.13.
-        command.env("WEAVON_COMPAT", "pandoc-3.13");
+        // ADR 28: the expected results are the results of Pandoc 3.14.
+        command.env("WEAVON_COMPAT", "pandoc-3.14");
     } else {
         command.env("WEAVON_COMPAT", "native");
     }

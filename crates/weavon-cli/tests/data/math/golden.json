@@ -1,4 +1,5 @@
 {
+ "oracle": "pandoc 3.14",
  "targets": {
   "native": [
    [
@@ -892,7 +893,7 @@
      "code": 0,
      "stdout": [
       "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><msqrt><msqrt><msqrt><mi>a</mi></msqrt></msqrt></msqrt><annotation encoding=\"StarMath 5.0\">sqrt {sqrt {sqrt {a}}}\n%% TeX: \\sqrt{\\sqrt{\\sqrt{a}}}</annotation></semantics></math>\n",
-      "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mroot><mroot><mrow><mi>x</mi><mo>+</mo><mn>1</mn></mrow><mi>m</mi></mroot><mi>n</mi></mroot><annotation encoding=\"StarMath 5.0\">nroot {n} {nroot {m} {{x + 1}}}\n%% TeX: \\sqrt[n]{\\sqrt[m]{x+1}}</annotation></semantics></math>\n",
+      "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mroot><mroot><mrow><mi>x</mi><mo>+</mo><mn>1</mn></mrow><mi>m</mi></mroot><mi>n</mi></mroot><annotation encoding=\"StarMath 5.0\">nroot {n} {nroot {m} {x + 1}}\n%% TeX: \\sqrt[n]{\\sqrt[m]{x+1}}</annotation></semantics></math>\n",
       "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mroot><mi>x</mi><mn>3</mn></mroot><annotation encoding=\"StarMath 5.0\">nroot {3} {x}\n%% TeX: \\sqrt[3]{x}</annotation></semantics></math>\n",
       "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><msqrt><mn>2</mn></msqrt><annotation encoding=\"StarMath 5.0\">sqrt {2}\n%% TeX: \\sqrt{2}</annotation></semantics></math>\n"
      ],
@@ -983,13 +984,13 @@
     "odt-formulas": {
      "code": 0,
      "stdout": [
-      "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><msup><mi>f</mi><mrow><mo stretchy=\"false\" form=\"prefix\">(</mo><mi>n</mi><mo stretchy=\"false\" form=\"postfix\">)</mo></mrow></msup><annotation encoding=\"StarMath 5.0\">f^{{(n)}}\n%% TeX: f^{(n)}</annotation></semantics></math>\n",
+      "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><msup><mi>f</mi><mrow><mo stretchy=\"false\" form=\"prefix\">(</mo><mi>n</mi><mo stretchy=\"false\" form=\"postfix\">)</mo></mrow></msup><annotation encoding=\"StarMath 5.0\">f^{(n)}\n%% TeX: f^{(n)}</annotation></semantics></math>\n",
       "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><msup><mi>x</mi><mo>″</mo></msup><annotation encoding=\"StarMath 5.0\">x&#39;&#39;\n%% TeX: x&#39;&#39;</annotation></semantics></math>\n",
       "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><msup><mi>x</mi><mo>′</mo></msup><annotation encoding=\"StarMath 5.0\">x&#39;\n%% TeX: x&#39;</annotation></semantics></math>\n",
       "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mrow><msup><mrow></mrow><mn>14</mn></msup><mi>C</mi></mrow><annotation encoding=\"StarMath 5.0\">{}^14 C\n%% TeX: {}^{14}C</annotation></semantics></math>\n",
       "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><msup><mi>a</mi><msup><mi>b</mi><mi>c</mi></msup></msup><annotation encoding=\"StarMath 5.0\">a^{b^c}\n%% TeX: a^{b^{c}}</annotation></semantics></math>\n",
-      "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><msub><mi>x</mi><mrow><mi>i</mi><mo>,</mo><mi>j</mi></mrow></msub><annotation encoding=\"StarMath 5.0\">x_{{i, j}}\n%% TeX: x_{i,j}</annotation></semantics></math>\n",
-      "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><msup><mi>x</mi><mrow><mn>2</mn><mi>n</mi></mrow></msup><annotation encoding=\"StarMath 5.0\">x^{{2n}}\n%% TeX: x^{2n}</annotation></semantics></math>\n",
+      "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><msub><mi>x</mi><mrow><mi>i</mi><mo>,</mo><mi>j</mi></mrow></msub><annotation encoding=\"StarMath 5.0\">x_{i, j}\n%% TeX: x_{i,j}</annotation></semantics></math>\n",
+      "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><msup><mi>x</mi><mrow><mn>2</mn><mi>n</mi></mrow></msup><annotation encoding=\"StarMath 5.0\">x^{2n}\n%% TeX: x^{2n}</annotation></semantics></math>\n",
       "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><msubsup><mi>x</mi><mi>i</mi><mn>2</mn></msubsup><annotation encoding=\"StarMath 5.0\">x_i^2\n%% TeX: x_i^2</annotation></semantics></math>\n",
       "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><msub><mi>x</mi><mi>i</mi></msub><annotation encoding=\"StarMath 5.0\">x_i\n%% TeX: x_i</annotation></semantics></math>\n",
       "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><msup><mi>x</mi><mn>2</mn></msup><annotation encoding=\"StarMath 5.0\">x^2\n%% TeX: x^2</annotation></semantics></math>\n"
@@ -1267,9 +1268,9 @@
     "odt-formulas": {
      "code": 0,
      "stdout": [
-      "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mrow><msubsup><mo>∑</mo><mrow><mi>k</mi><mo>=</mo><mn>0</mn></mrow><mrow><mi>n</mi><mo>−</mo><mn>1</mn></mrow></msubsup><msub><mi>a</mi><mi>k</mi></msub></mrow><annotation encoding=\"StarMath 5.0\">sum_{{k = 0}}^{{n - 1}} a_k\n%% TeX: \\sum_{k=0}^{n-1} a_k</annotation></semantics></math>\n",
-      "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><msup><mi>e</mi><mrow><mi>−</mi><msup><mi>x</mi><mn>2</mn></msup><mi>/</mi><mn>2</mn></mrow></msup><annotation encoding=\"StarMath 5.0\">e^{{- x^2 / 2}}\n%% TeX: e^{-x^2/2}</annotation></semantics></math>\n",
-      "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><msubsup><mi>T</mi><mrow><mi>i</mi><mi>j</mi></mrow><mrow><mi>k</mi><mi>l</mi></mrow></msubsup><annotation encoding=\"StarMath 5.0\">T_{{ij}}^{{kl}}\n%% TeX: T_{ij}^{kl}</annotation></semantics></math>\n",
+      "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mrow><msubsup><mo>∑</mo><mrow><mi>k</mi><mo>=</mo><mn>0</mn></mrow><mrow><mi>n</mi><mo>−</mo><mn>1</mn></mrow></msubsup><msub><mi>a</mi><mi>k</mi></msub></mrow><annotation encoding=\"StarMath 5.0\">sum_{k = 0}^{n - 1} a_k\n%% TeX: \\sum_{k=0}^{n-1} a_k</annotation></semantics></math>\n",
+      "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><msup><mi>e</mi><mrow><mi>−</mi><msup><mi>x</mi><mn>2</mn></msup><mi>/</mi><mn>2</mn></mrow></msup><annotation encoding=\"StarMath 5.0\">e^{- x^2 / 2}\n%% TeX: e^{-x^2/2}</annotation></semantics></math>\n",
+      "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><msubsup><mi>T</mi><mrow><mi>i</mi><mi>j</mi></mrow><mrow><mi>k</mi><mi>l</mi></mrow></msubsup><annotation encoding=\"StarMath 5.0\">T_{ij}^{kl}\n%% TeX: T_{ij}^{kl}</annotation></semantics></math>\n",
       "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><msub><mi>x</mi><mtext mathvariant=\"normal\">max</mtext></msub><annotation encoding=\"StarMath 5.0\">x_&quot;max&quot;\n%% TeX: x_{\\text{max}}</annotation></semantics></math>\n"
      ],
      "stderr": ""
@@ -2564,7 +2565,7 @@
       "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><munderover><mo>∫</mo><mi>a</mi><mi>b</mi></munderover><annotation encoding=\"StarMath 5.0\">int from a to b\n%% TeX: \\int\\limits_a^b</annotation></semantics></math>\n",
       "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mrow><msub><mo>∮</mo><mi>C</mi></msub><mi>F</mi><mo>⋅</mo><mi>d</mi><mi>r</mi></mrow><annotation encoding=\"StarMath 5.0\">∮_C F cdot dr\n%% TeX: \\oint_C F \\cdot dr</annotation></semantics></math>\n",
       "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mrow><msub><mo>∬</mo><mi>D</mi></msub><mi>f</mi></mrow><annotation encoding=\"StarMath 5.0\">∬_D f\n%% TeX: \\iint_D f</annotation></semantics></math>\n",
-      "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mrow><msubsup><mo>∫</mo><mn>0</mn><mi>∞</mi></msubsup><msup><mi>e</mi><mrow><mi>−</mi><mi>x</mi></mrow></msup><mspace width=\"0.167em\"></mspace><mi>d</mi><mi>x</mi></mrow><annotation encoding=\"StarMath 5.0\">int_0^infinity e^{{- x}} dx\n%% TeX: \\int_0^\\infty e^{-x}\\,dx</annotation></semantics></math>\n"
+      "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mrow><msubsup><mo>∫</mo><mn>0</mn><mi>∞</mi></msubsup><msup><mi>e</mi><mrow><mi>−</mi><mi>x</mi></mrow></msup><mspace width=\"0.167em\"></mspace><mi>d</mi><mi>x</mi></mrow><annotation encoding=\"StarMath 5.0\">int_0^infinity e^{- x} dx\n%% TeX: \\int_0^\\infty e^{-x}\\,dx</annotation></semantics></math>\n"
      ],
      "stderr": ""
     },
@@ -2653,7 +2654,7 @@
     "odt-formulas": {
      "code": 0,
      "stdout": [
-      "<?xml version='1.0' ?>\n<math display=\"block\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mrow><munderover><mo>∑</mo><mrow><mi>i</mi><mo>=</mo><mn>1</mn></mrow><mi>n</mi></munderover><mi>i</mi><mo>=</mo><mfrac><mrow><mi>n</mi><mo stretchy=\"false\" form=\"prefix\">(</mo><mi>n</mi><mo>+</mo><mn>1</mn><mo stretchy=\"false\" form=\"postfix\">)</mo></mrow><mn>2</mn></mfrac><mo>,</mo><mspace width=\"1.0em\"></mspace><munder><mo>∏</mo><mi>p</mi></munder><mfrac><mn>1</mn><mrow><mn>1</mn><mo>−</mo><msup><mi>p</mi><mrow><mi>−</mi><mi>s</mi></mrow></msup></mrow></mfrac></mrow><annotation encoding=\"StarMath 5.0\">sum from i = 1 to n i = {{n(n + 1)} over 2}, ~ prod from p {1 over {1 - p^{{- s}}}}\n%% TeX: \\sum_{i=1}^n i = \\frac{n(n+1)}{2}, \\quad \\prod_{p} \\frac{1}{1-p^{-s}}</annotation></semantics></math>\n"
+      "<?xml version='1.0' ?>\n<math display=\"block\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mrow><munderover><mo>∑</mo><mrow><mi>i</mi><mo>=</mo><mn>1</mn></mrow><mi>n</mi></munderover><mi>i</mi><mo>=</mo><mfrac><mrow><mi>n</mi><mo stretchy=\"false\" form=\"prefix\">(</mo><mi>n</mi><mo>+</mo><mn>1</mn><mo stretchy=\"false\" form=\"postfix\">)</mo></mrow><mn>2</mn></mfrac><mo>,</mo><mspace width=\"1.0em\"></mspace><munder><mo>∏</mo><mi>p</mi></munder><mfrac><mn>1</mn><mrow><mn>1</mn><mo>−</mo><msup><mi>p</mi><mrow><mi>−</mi><mi>s</mi></mrow></msup></mrow></mfrac></mrow><annotation encoding=\"StarMath 5.0\">sum from i = 1 to n i = {{n(n + 1)} over 2}, ~ prod from p {1 over {1 - p^{- s}}}\n%% TeX: \\sum_{i=1}^n i = \\frac{n(n+1)}{2}, \\quad \\prod_{p} \\frac{1}{1-p^{-s}}</annotation></semantics></math>\n"
      ],
      "stderr": ""
     },
@@ -2740,8 +2741,8 @@
      "code": 0,
      "stdout": [
       "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mrow><msub><mrow><mi mathvariant=\"normal\">max</mi><mo>&#8289;</mo></mrow><mi>i</mi></msub><msub><mi>x</mi><mi>i</mi></msub></mrow><annotation encoding=\"StarMath 5.0\">func max_i x_i\n%% TeX: \\max_{i} x_i</annotation></semantics></math>\n",
-      "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mrow><msub><mrow><mi mathvariant=\"normal\">limsup</mi><mo>&#8289;</mo></mrow><mrow><mi>n</mi><mo>→</mo><mi>∞</mi></mrow></msub><msub><mi>a</mi><mi>n</mi></msub></mrow><annotation encoding=\"StarMath 5.0\">func limsup_{{n toward infinity}} a_n\n%% TeX: \\limsup_{n\\to\\infty} a_n</annotation></semantics></math>\n",
-      "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mrow><msub><mrow><mi mathvariant=\"normal\">lim</mi><mo>&#8289;</mo></mrow><mrow><mi>x</mi><mo>→</mo><mn>0</mn></mrow></msub><mfrac><mrow><mrow><mi mathvariant=\"normal\">sin</mi><mo>&#8289;</mo></mrow><mi>x</mi></mrow><mi>x</mi></mfrac><mo>=</mo><mn>1</mn></mrow><annotation encoding=\"StarMath 5.0\">func lim_{{x toward 0}}size*0.7 {{sin x} over x} = 1\n%% TeX: \\lim_{x \\to 0} \\frac{\\sin x}{x} = 1</annotation></semantics></math>\n"
+      "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mrow><msub><mrow><mi mathvariant=\"normal\">limsup</mi><mo>&#8289;</mo></mrow><mrow><mi>n</mi><mo>→</mo><mi>∞</mi></mrow></msub><msub><mi>a</mi><mi>n</mi></msub></mrow><annotation encoding=\"StarMath 5.0\">func limsup_{n toward infinity} a_n\n%% TeX: \\limsup_{n\\to\\infty} a_n</annotation></semantics></math>\n",
+      "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mrow><msub><mrow><mi mathvariant=\"normal\">lim</mi><mo>&#8289;</mo></mrow><mrow><mi>x</mi><mo>→</mo><mn>0</mn></mrow></msub><mfrac><mrow><mrow><mi mathvariant=\"normal\">sin</mi><mo>&#8289;</mo></mrow><mi>x</mi></mrow><mi>x</mi></mfrac><mo>=</mo><mn>1</mn></mrow><annotation encoding=\"StarMath 5.0\">func lim_{x toward 0}size*0.7 {{sin x} over x} = 1\n%% TeX: \\lim_{x \\to 0} \\frac{\\sin x}{x} = 1</annotation></semantics></math>\n"
      ],
      "stderr": ""
     },
@@ -3097,10 +3098,10 @@
       "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mover><mi>e</mi><mo accent=\"true\">́</mo></mover><annotation encoding=\"StarMath 5.0\">\\acute{e}\n%% TeX: \\acute{e}</annotation></semantics></math>\n",
       "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mover><mi>u</mi><mo accent=\"true\">̆</mo></mover><annotation encoding=\"StarMath 5.0\">breve u\n%% TeX: \\breve{u}</annotation></semantics></math>\n",
       "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mover><mi>c</mi><mo accent=\"true\">̌</mo></mover><annotation encoding=\"StarMath 5.0\">check c\n%% TeX: \\check{c}</annotation></semantics></math>\n",
-      "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mover><mrow><mi>a</mi><mi>b</mi><mi>c</mi></mrow><mo accent=\"true\">̃</mo></mover><annotation encoding=\"StarMath 5.0\">tilde {{abc}}\n%% TeX: \\widetilde{abc}</annotation></semantics></math>\n",
-      "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mover><mrow><mi>x</mi><mi>y</mi><mi>z</mi></mrow><mo accent=\"true\">̂</mo></mover><annotation encoding=\"StarMath 5.0\">hat {{xyz}}\n%% TeX: \\widehat{xyz}</annotation></semantics></math>\n",
+      "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mover><mrow><mi>a</mi><mi>b</mi><mi>c</mi></mrow><mo accent=\"true\">̃</mo></mover><annotation encoding=\"StarMath 5.0\">tilde {abc}\n%% TeX: \\widetilde{abc}</annotation></semantics></math>\n",
+      "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mover><mrow><mi>x</mi><mi>y</mi><mi>z</mi></mrow><mo accent=\"true\">̂</mo></mover><annotation encoding=\"StarMath 5.0\">hat {xyz}\n%% TeX: \\widehat{xyz}</annotation></semantics></math>\n",
       "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><munder><mi>x</mi><mo accent=\"true\">_</mo></munder><annotation encoding=\"StarMath 5.0\">underline x\n%% TeX: \\underline{x}</annotation></semantics></math>\n",
-      "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mover><mrow><mi>A</mi><mi>B</mi></mrow><mo accent=\"true\">¯</mo></mover><annotation encoding=\"StarMath 5.0\">overline {{AB}}\n%% TeX: \\overline{AB}</annotation></semantics></math>\n",
+      "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mover><mrow><mi>A</mi><mi>B</mi></mrow><mo accent=\"true\">¯</mo></mover><annotation encoding=\"StarMath 5.0\">overline {AB}\n%% TeX: \\overline{AB}</annotation></semantics></math>\n",
       "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mover><mi>y</mi><mo accent=\"true\">̈</mo></mover><annotation encoding=\"StarMath 5.0\">ddot y\n%% TeX: \\ddot{y}</annotation></semantics></math>\n",
       "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mover><mi>x</mi><mo accent=\"true\">̇</mo></mover><annotation encoding=\"StarMath 5.0\">dot x\n%% TeX: \\dot{x}</annotation></semantics></math>\n",
       "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mover><mi>n</mi><mo accent=\"true\">̃</mo></mover><annotation encoding=\"StarMath 5.0\">tilde n\n%% TeX: \\tilde{n}</annotation></semantics></math>\n",
@@ -3213,7 +3214,7 @@
       "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mi mathvariant=\"script\">ℒ</mi><annotation encoding=\"StarMath 5.0\">nitalic ℒ\n%% TeX: \\mathcal{L}</annotation></semantics></math>\n",
       "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mrow><mi mathvariant=\"italic\">𝑑</mi><mi mathvariant=\"italic\">𝑖</mi><mi mathvariant=\"italic\">𝑓</mi><mi mathvariant=\"italic\">𝑓</mi></mrow><annotation encoding=\"StarMath 5.0\">ital {diff}\n%% TeX: \\mathit{diff}</annotation></semantics></math>\n",
       "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mi mathvariant=\"bold-italic\">𝒗</mi><annotation encoding=\"StarMath 5.0\">bold nitalic v\n%% TeX: \\mathbf{v}</annotation></semantics></math>\n",
-      "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mrow><mi mathvariant=\"normal\">d</mi><mi>x</mi></mrow><annotation encoding=\"StarMath 5.0\">nitalic dx\n%% TeX: \\mathrm{d}x</annotation></semantics></math>\n",
+      "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mrow><mi mathvariant=\"normal\">d</mi><mi>x</mi></mrow><annotation encoding=\"StarMath 5.0\">nitalic d x\n%% TeX: \\mathrm{d}x</annotation></semantics></math>\n",
       "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mrow><mrow><mtext mathvariant=\"normal\">if </mtext><mspace width=\"0.333em\"></mspace></mrow><mi>x</mi></mrow><annotation encoding=\"StarMath 5.0\">&quot;if &quot;x\n%% TeX: \\text{if } x</annotation></semantics></math>\n"
      ],
      "stderr": ""
@@ -3568,7 +3569,7 @@
      "code": 0,
      "stdout": [
       "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mrow><mo minsize=\"120%\" maxsize=\"120%\" stretchy=\"true\" form=\"prefix\">(</mo><mi>x</mi><mo minsize=\"120%\" maxsize=\"120%\" stretchy=\"true\" form=\"postfix\">)</mo></mrow><annotation encoding=\"StarMath 5.0\">(x)\n%% TeX: \\bigl( x \\bigr)</annotation></semantics></math>\n",
-      "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><msub><mrow><mfrac><mrow><mi>d</mi><mi>f</mi></mrow><mrow><mi>d</mi><mi>x</mi></mrow></mfrac><mo stretchy=\"true\" form=\"postfix\">|</mo></mrow><mrow><mi>x</mi><mo>=</mo><mn>0</mn></mrow></msub><annotation encoding=\"StarMath 5.0\">{left none size*0.7 {{df} over {dx}} right rline}_{{x = 0}}\n%% TeX: \\left. \\frac{df}{dx} \\right|_{x=0}</annotation></semantics></math>\n",
+      "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><msub><mrow><mfrac><mrow><mi>d</mi><mi>f</mi></mrow><mrow><mi>d</mi><mi>x</mi></mrow></mfrac><mo stretchy=\"true\" form=\"postfix\">|</mo></mrow><mrow><mi>x</mi><mo>=</mo><mn>0</mn></mrow></msub><annotation encoding=\"StarMath 5.0\">{left none size*0.7 {{df} over {dx}} right rline}_{x = 0}\n%% TeX: \\left. \\frac{df}{dx} \\right|_{x=0}</annotation></semantics></math>\n",
       "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mrow><mo stretchy=\"true\" form=\"prefix\">⟨</mo><mi>z</mi><mo stretchy=\"true\" form=\"postfix\">⟩</mo></mrow><annotation encoding=\"StarMath 5.0\">left langle z right rangle\n%% TeX: \\left\\langle z \\right\\rangle</annotation></semantics></math>\n",
       "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mrow><mo stretchy=\"true\" form=\"prefix\">{</mo><mi>y</mi><mo stretchy=\"true\" form=\"postfix\">}</mo></mrow><annotation encoding=\"StarMath 5.0\">left lbrace y right rbrace\n%% TeX: \\left\\{ y \\right\\}</annotation></semantics></math>\n",
       "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mrow><mo stretchy=\"true\" form=\"prefix\">[</mo><mi>x</mi><mo stretchy=\"true\" form=\"postfix\">]</mo></mrow><annotation encoding=\"StarMath 5.0\">left [ x right ]\n%% TeX: \\left[ x \\right]</annotation></semantics></math>\n",
@@ -5137,8 +5138,8 @@
     "odt-formulas": {
      "code": 0,
      "stdout": [
-      "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><munder><munder><mrow><mi>x</mi><mo>+</mo><mi>y</mi></mrow><mo accent=\"true\">⏟</mo></munder><mi>m</mi></munder><annotation encoding=\"StarMath 5.0\">{x + y} underbrace m\n%% TeX: \\underbrace{x+y}_{m}</annotation></semantics></math>\n",
-      "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mover><mover><mrow><mi>a</mi><mo>+</mo><mi>b</mi></mrow><mo accent=\"true\">⏞</mo></mover><mi>n</mi></mover><annotation encoding=\"StarMath 5.0\">{a + b} overbrace n\n%% TeX: \\overbrace{a+b}^{n}</annotation></semantics></math>\n",
+      "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><munder><munder><mrow><mi>x</mi><mo>+</mo><mi>y</mi></mrow><mo accent=\"true\">⏟</mo></munder><mi>m</mi></munder><annotation encoding=\"StarMath 5.0\">{{x + y} underbrace m}\n%% TeX: \\underbrace{x+y}_{m}</annotation></semantics></math>\n",
+      "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mover><mover><mrow><mi>a</mi><mo>+</mo><mi>b</mi></mrow><mo accent=\"true\">⏞</mo></mover><mi>n</mi></mover><annotation encoding=\"StarMath 5.0\">{{a + b} overbrace n}\n%% TeX: \\overbrace{a+b}^{n}</annotation></semantics></math>\n",
       "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><munder><mrow><mrow><mi mathvariant=\"normal\">arg</mi><mo>&#8289;</mo></mrow><mi mathvariant=\"normal\">min</mi></mrow><mi>x</mi></munder><annotation encoding=\"StarMath 5.0\">{func arg func min}_x\n%% TeX: \\underset{x}{\\arg\\min}</annotation></semantics></math>\n",
       "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mover><mo>=</mo><mo accent=\"false\">!</mo></mover><annotation encoding=\"StarMath 5.0\">\\overset{!}{=}\n%% TeX: \\overset{!}{=}</annotation></semantics></math>\n",
       "<?xml version='1.0' ?>\n<math display=\"inline\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mover><mo>=</mo><mtext mathvariant=\"normal\">def</mtext></mover><annotation encoding=\"StarMath 5.0\">\\overset{\\text{def}}{=}\n%% TeX: \\stackrel{\\text{def}}{=}</annotation></semantics></math>\n"
@@ -6817,7 +6818,7 @@
     "odt-formulas": {
      "code": 0,
      "stdout": [
-      "<?xml version='1.0' ?>\n<math display=\"block\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mrow><mfrac><mn>1</mn><msqrt><mrow><mn>2</mn><mi>π</mi><msup><mi>σ</mi><mn>2</mn></msup></mrow></msqrt></mfrac><mrow><mi mathvariant=\"normal\">exp</mi><mo>&#8289;</mo></mrow><mrow><mo stretchy=\"true\" form=\"prefix\">(</mo><mi>−</mi><mfrac><mrow><mo stretchy=\"false\" form=\"prefix\">(</mo><mi>x</mi><mo>−</mo><mi>μ</mi><msup><mo stretchy=\"false\" form=\"postfix\">)</mo><mn>2</mn></msup></mrow><mrow><mn>2</mn><msup><mi>σ</mi><mn>2</mn></msup></mrow></mfrac><mo stretchy=\"true\" form=\"postfix\">)</mo></mrow><mo>+</mo><munderover><mo>∑</mo><mrow><mi>n</mi><mo>=</mo><mn>0</mn></mrow><mo accent=\"false\">∞</mo></munderover><mfrac><mrow><msup><mi>f</mi><mrow><mo stretchy=\"false\" form=\"prefix\">(</mo><mi>n</mi><mo stretchy=\"false\" form=\"postfix\">)</mo></mrow></msup><mo stretchy=\"false\" form=\"prefix\">(</mo><mi>a</mi><mo stretchy=\"false\" form=\"postfix\">)</mo></mrow><mrow><mi>n</mi><mi>!</mi></mrow></mfrac><mo stretchy=\"false\" form=\"prefix\">(</mo><mi>x</mi><mo>−</mo><mi>a</mi><msup><mo stretchy=\"false\" form=\"postfix\">)</mo><mi>n</mi></msup></mrow><annotation encoding=\"StarMath 5.0\">{1 over sqrt {{2%ipi %isigma^2}}}exp left ( -{{(x - %imu )^2} over {2%isigma^2}} right ) + sum from n = 0 to infinity {{f^{{(n)}}(a)} over {n ! }}(x - a)^n\n%% TeX: \\frac{1}{\\sqrt{2\\pi\\sigma^2}} \\exp\\left( -\\frac{(x-\\mu)^2}{2\\sigma^2} \\right) + \\sum_{n=0}^{\\infty} \\frac{f^{(n)}(a)}{n!} (x-a)^n</annotation></semantics></math>\n"
+      "<?xml version='1.0' ?>\n<math display=\"block\" xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mrow><mfrac><mn>1</mn><msqrt><mrow><mn>2</mn><mi>π</mi><msup><mi>σ</mi><mn>2</mn></msup></mrow></msqrt></mfrac><mrow><mi mathvariant=\"normal\">exp</mi><mo>&#8289;</mo></mrow><mrow><mo stretchy=\"true\" form=\"prefix\">(</mo><mi>−</mi><mfrac><mrow><mo stretchy=\"false\" form=\"prefix\">(</mo><mi>x</mi><mo>−</mo><mi>μ</mi><msup><mo stretchy=\"false\" form=\"postfix\">)</mo><mn>2</mn></msup></mrow><mrow><mn>2</mn><msup><mi>σ</mi><mn>2</mn></msup></mrow></mfrac><mo stretchy=\"true\" form=\"postfix\">)</mo></mrow><mo>+</mo><munderover><mo>∑</mo><mrow><mi>n</mi><mo>=</mo><mn>0</mn></mrow><mo accent=\"false\">∞</mo></munderover><mfrac><mrow><msup><mi>f</mi><mrow><mo stretchy=\"false\" form=\"prefix\">(</mo><mi>n</mi><mo stretchy=\"false\" form=\"postfix\">)</mo></mrow></msup><mo stretchy=\"false\" form=\"prefix\">(</mo><mi>a</mi><mo stretchy=\"false\" form=\"postfix\">)</mo></mrow><mrow><mi>n</mi><mi>!</mi></mrow></mfrac><mo stretchy=\"false\" form=\"prefix\">(</mo><mi>x</mi><mo>−</mo><mi>a</mi><msup><mo stretchy=\"false\" form=\"postfix\">)</mo><mi>n</mi></msup></mrow><annotation encoding=\"StarMath 5.0\">{1 over sqrt {2%ipi %isigma^2}}exp left ( -{{(x - %imu )^2} over {2%isigma^2}} right ) + sum from n = 0 to infinity {{f^{(n)}(a)} over {n ! }}(x - a)^n\n%% TeX: \\frac{1}{\\sqrt{2\\pi\\sigma^2}} \\exp\\left( -\\frac{(x-\\mu)^2}{2\\sigma^2} \\right) + \\sum_{n=0}^{\\infty} \\frac{f^{(n)}(a)}{n!} (x-a)^n</annotation></semantics></math>\n"
      ],
      "stderr": ""
     },
@@ -6925,12 +6926,12 @@
     "html": {
      "code": 0,
      "stdout": "<p><span class=\"math display\">$$\\begin{matrix} a &amp; b$$</span></p>\n",
-     "stderr": "[WARNING] Could not convert TeX math \\begin{matrix} a & b, rendering as TeX:\n  begin{matrix} a & b\n                     ^\n  unexpected eof\n  expecting \"&\", \"\\\\\\\\\", white space or \"\\\\end\"\n"
+     "stderr": "[WARNING] Could not convert TeX math \\begin{matrix} a & b, rendering as TeX:\n  begin{matrix} a & b\n                     ^\n  unexpected eof\n  expecting \"&\", \"\\\\\\\\\", \"\\\\cr\", white space or \"\\\\end\"\n"
     },
     "html-plain": {
      "code": 0,
      "stdout": "<p><span class=\"math display\">$$\\begin{matrix} a &amp; b$$</span></p>\n",
-     "stderr": "[WARNING] Could not convert TeX math \\begin{matrix} a & b, rendering as TeX:\n  begin{matrix} a & b\n                     ^\n  unexpected eof\n  expecting \"&\", \"\\\\\\\\\", white space or \"\\\\end\"\n"
+     "stderr": "[WARNING] Could not convert TeX math \\begin{matrix} a & b, rendering as TeX:\n  begin{matrix} a & b\n                     ^\n  unexpected eof\n  expecting \"&\", \"\\\\\\\\\", \"\\\\cr\", white space or \"\\\\end\"\n"
     },
     "html-mathjax": {
      "code": 0,
@@ -6960,7 +6961,7 @@
     "typst": {
      "code": 0,
      "stdout": "\\$\\$\\\\begin{matrix} a & b\\$\\$\n",
-     "stderr": "[WARNING] Could not convert TeX math \\begin{matrix} a & b, rendering as TeX:\n  begin{matrix} a & b\n                     ^\n  unexpected eof\n  expecting \"&\", \"\\\\\\\\\", white space or \"\\\\end\"\n"
+     "stderr": "[WARNING] Could not convert TeX math \\begin{matrix} a & b, rendering as TeX:\n  begin{matrix} a & b\n                     ^\n  unexpected eof\n  expecting \"&\", \"\\\\\\\\\", \"\\\\cr\", white space or \"\\\\end\"\n"
     },
     "markdown": {
      "code": 0,
@@ -6985,12 +6986,12 @@
     "odt-formulas": {
      "code": 0,
      "stdout": [],
-     "stderr": "[WARNING] Could not convert TeX math \\begin{matrix} a & b, rendering as TeX:\n  begin{matrix} a & b\n                     ^\n  unexpected eof\n  expecting \"&\", \"\\\\\\\\\", white space or \"\\\\end\"\n"
+     "stderr": "[WARNING] Could not convert TeX math \\begin{matrix} a & b, rendering as TeX:\n  begin{matrix} a & b\n                     ^\n  unexpected eof\n  expecting \"&\", \"\\\\\\\\\", \"\\\\cr\", white space or \"\\\\end\"\n"
     },
     "epub-math": {
      "code": 0,
      "stdout": [],
-     "stderr": "[WARNING] Could not convert TeX math \\begin{matrix} a & b, rendering as TeX:\n  begin{matrix} a & b\n                     ^\n  unexpected eof\n  expecting \"&\", \"\\\\\\\\\", white space or \"\\\\end\"\n"
+     "stderr": "[WARNING] Could not convert TeX math \\begin{matrix} a & b, rendering as TeX:\n  begin{matrix} a & b\n                     ^\n  unexpected eof\n  expecting \"&\", \"\\\\\\\\\", \"\\\\cr\", white space or \"\\\\end\"\n"
     }
    }
   },
