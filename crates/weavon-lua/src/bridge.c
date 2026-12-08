@@ -13,6 +13,10 @@
 #include "lauxlib.h"
 #include <stdlib.h>
 #include <string.h>
+#if !defined(_WIN32)
+#include <pwd.h>
+#include <unistd.h>
+#endif
 
 static int weavon_c_dispatch(lua_State *L) {
   int nargs = lua_gettop(L);
@@ -295,4 +299,30 @@ int weavon_make_getenv(lua_State *L) {
   lua_pushvalue(L, 1);
   lua_pushcclosure(L, weavon_getenv_impl, 1);
   return 1;
+}
+
+/* Resolves the current user's home directory from the OS passwd database when
+ * HOME is absent from the environment (I-LUA-19). Returns the byte length
+ * written (excluding the trailing NUL), or -1 if unavailable. */
+int weavon_user_home(char *out, size_t cap) {
+#if !defined(_WIN32)
+  struct passwd pwd;
+  struct passwd *res = NULL;
+  char tmp[4096];
+  if (getpwuid_r(getuid(), &pwd, tmp, sizeof(tmp), &res) != 0 || res == NULL || res->pw_dir == NULL) {
+    return -1;
+  }
+  {
+    size_t len = strlen(res->pw_dir);
+    if (len == 0 || len + 1 > cap) {
+      return -1;
+    }
+    memcpy(out, res->pw_dir, len + 1);
+    return (int)len;
+  }
+#else
+  (void)out;
+  (void)cap;
+  return -1;
+#endif
 }

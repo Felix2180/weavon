@@ -21,6 +21,26 @@ mod ffi {
         -> std::ffi::c_int;
         pub(super) fn weavon_make_getenv(state: *mut mlua::ffi::lua_State) -> std::ffi::c_int;
     }
+
+    unsafe extern "C" {
+        pub(super) fn weavon_user_home(out: *mut std::ffi::c_char, cap: usize) -> std::ffi::c_int;
+    }
+}
+
+/// Resolves the current user's home directory from the OS user database when
+/// `HOME` is absent from the active Lua environment (I-LUA-19).
+#[allow(unsafe_code)]
+pub(crate) fn user_home_dir() -> Option<String> {
+    let mut buf = [0u8; 4096];
+    // SAFETY: `buf` is a writable stack buffer of length `buf.len()`, and
+    // `weavon_user_home` writes at most `cap - 1` bytes plus a trailing NUL
+    // and returns the byte count or `-1`.
+    let len = unsafe { ffi::weavon_user_home(buf.as_mut_ptr().cast(), buf.len()) };
+    if len <= 0 {
+        return None;
+    }
+    let bytes = buf.get(..usize::try_from(len).ok()?)?;
+    Some(crate::peek::text_from_bytes(bytes).into_string())
 }
 
 /// Wraps one audited `src/bridge.c` function as a Lua C function.

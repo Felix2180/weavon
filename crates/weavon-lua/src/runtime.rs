@@ -345,6 +345,32 @@ fn stop(lua: &Lua, message: &'static str) -> mlua::Result<VmState> {
     Err(mlua::Error::runtime(message))
 }
 
+/// Recorded fatal error on a Lua state (I-LUA-15, exit code 1, uncatchable by `pcall`).
+struct FatalError(std::cell::RefCell<Option<String>>);
+
+/// Records a fatal error on `lua` and installs a 1-instruction stop hook so
+/// that Lua code cannot continue past a `pcall` around the failing call.
+pub(crate) fn trigger_fatal(lua: &Lua, message: String) -> crate::peek::PeekError {
+    let already_set = lua
+        .app_data_ref::<FatalError>()
+        .is_some_and(|fatal| fatal.0.borrow().is_some());
+    if !already_set {
+        lua.set_app_data(FatalError(std::cell::RefCell::new(Some(message.clone()))));
+        let hook_message = message.clone();
+        let _ = lua.current_thread().set_hook(
+            HookTriggers::new().every_nth_instruction(1),
+            move |_lua, _debug| Err(mlua::Error::runtime(hook_message.clone())),
+        );
+    }
+    crate::peek::PeekError::fatal(message)
+}
+
+/// Takes any fatal error recorded on `lua`.
+pub(crate) fn take_fatal(lua: &Lua) -> Option<String> {
+    lua.remove_app_data::<FatalError>()
+        .and_then(|fatal| fatal.0.into_inner())
+}
+
 /// Returns the message of a Lua error as the Lua interpreter gives it,
 /// without the prefix that `mlua` adds for the error kind.
 pub(crate) fn message(error: &mlua::Error) -> String {

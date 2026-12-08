@@ -911,3 +911,159 @@ end
     };
     apply_filter(&mut doc, &filter, &environment(), &mut Context::pure()).unwrap();
 }
+
+#[test]
+fn system_command_and_tmpdir_failures_are_fatal_exit_1_even_in_pcall() {
+    let cases: [(&str, &str); 3] = [
+        (
+            "pcall(pandoc.system.command, '/no/such/prog_xyz', {})",
+            "readCreateProcessWithExitCode: posix_spawnp: does not exist",
+        ),
+        (
+            "pcall(pandoc.system.command, 'true', {}, '', {cwd = '/no/such/cwd_xyz'})",
+            "readCreateProcessWithExitCode: posix_spawnp: does not exist",
+        ),
+        (
+            "pcall(pandoc.system.with_temporary_directory, '/no/such/parent_xyz', 't', function() end)",
+            "createDirectory: does not exist (No such file or directory)",
+        ),
+    ];
+    for (source, expected) in cases {
+        let mut doc = Pandoc::default();
+        let filter = LuaFilter {
+            path: "fatal.lua",
+            source: source.as_bytes(),
+        };
+        let err =
+            apply_filter(&mut doc, &filter, &environment(), &mut Context::pure()).unwrap_err();
+        assert_eq!(err.exit_code(), 1, "{source}: got {err:?}");
+        assert!(matches!(err, Error::Fatal(_)), "{source}: got {err:?}");
+        assert!(err.to_string().contains(expected), "{source}: got {err}");
+    }
+    // Code after a `pcall` wrapping a fatal failure must not continue executing.
+    let mut doc = Pandoc::default();
+    let filter = LuaFilter {
+        path: "fatal-stop.lua",
+        source: br#"
+            local ran_after = false
+            pcall(pandoc.system.command, '/no/such/prog_xyz', {})
+            ran_after = true
+            error('reached after fatal: ' .. tostring(ran_after))
+        "#,
+    };
+    let err = apply_filter(&mut doc, &filter, &environment(), &mut Context::pure()).unwrap_err();
+    assert_eq!(err.exit_code(), 1);
+    assert!(!err.to_string().contains("reached after fatal"), "{err}");
+    // `pandoc.pipe` missing program stays a catchable PandocError (not fatal).
+    let mut doc = Pandoc::default();
+    let filter = LuaFilter {
+        path: "pipe-catch.lua",
+        source: br#"
+            local ok, err = pcall(pandoc.pipe, '/no/such/prog_xyz', {}, '')
+            assert(not ok and pandoc.utils.type(err) == 'PandocError')
+            assert(tostring(err):find('createProcess: posix_spawnp: does not exist', 1, true))
+        "#,
+    };
+    apply_filter(&mut doc, &filter, &environment(), &mut Context::pure()).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn system_filesystem_symlinks_nul_envless_and_pre1970_match_pandoc_3_14() {
+    use std::os::unix::fs::symlink;
+
+    let base = std::path::PathBuf::from(format!("/tmp/weavon-lua-sys-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("real_dir")).unwrap();
+    std::fs::write(base.join("real_file"), b"hello").unwrap();
+    std::fs::write(base.join("real_dir/child"), b"x").unwrap();
+    symlink(base.join("real_file"), base.join("link_file")).unwrap();
+    symlink(base.join("real_dir"), base.join("link_dir")).unwrap();
+    symlink(base.join("does_not_exist"), base.join("link_broken")).unwrap();
+    symlink(base.join("link_loop_b"), base.join("link_loop_a")).unwrap();
+    symlink(base.join("link_loop_a"), base.join("link_loop_b")).unwrap();
+    // Create a file with a pre-1970 timestamp (1965-01-02T03:04:05Z).
+    let pre1970 = base.join("pre1970");
+    std::fs::write(&pre1970, b"old").unwrap();
+    let touch_ok = std::process::Command::new("touch")
+        .env("TZ", "UTC")
+        .args(["-t", "196501020304.05"])
+        .arg(&pre1970)
+        .status()
+        .is_ok_and(|s| s.success());
+    assert!(touch_ok, "touch failed to set pre-1970 mtime");
+
+    let base_str = base.to_str().unwrap();
+    let script = format!(
+        r#"
+local base = {base_str:?}
+local P = pandoc.path
+local S = pandoc.system
+
+-- I-LUA-16: path.exists(p, 'symlink')
+assert(P.exists(base .. '/link_file', 'symlink') == true)
+assert(P.exists(base .. '/link_dir', 'symlink') == true)
+assert(P.exists(base .. '/link_broken', 'symlink') == false)
+assert(P.exists(base .. '/link_loop_a', 'symlink') == false)
+assert(P.exists(base .. '/real_file', 'symlink') == false)
+assert(P.exists(base .. '/real_dir', 'symlink') == false)
+local ok, err = pcall(P.exists, base .. '/missing', 'symlink')
+assert(not ok and pandoc.utils.type(err) == 'PandocError')
+assert(tostring(err):find('pathIsSymbolicLink:getSymbolicLinkStatus: does not exist', 1, true), tostring(err))
+local ok2, err2 = pcall(P.exists, 'a\0b', 'symlink')
+assert(not ok2 and pandoc.utils.type(err2) == 'PandocError')
+assert(tostring(err2):find('pathIsSymbolicLink:checkForInteriorNuls: invalid argument (POSIX filepaths must not contain internal NUL octets.)', 1, true), tostring(err2))
+assert(P.exists('a\0b') == false)
+
+-- I-LUA-17: remove_directory recursive refuses file/symlink without deleting them
+for _, target in ipairs {{ '/real_file', '/link_dir', '/link_broken' }} do
+  local ok_r, err_r = pcall(S.remove_directory, base .. target, true)
+  assert(not ok_r and pandoc.utils.type(err_r) == 'PandocError')
+  assert(tostring(err_r):find('removeDirectoryRecursive: inappropriate type (not a directory)', 1, true), tostring(err_r))
+end
+assert(P.exists(base .. '/real_file', 'file') == true)
+assert(P.exists(base .. '/link_dir', 'symlink') == true)
+assert(P.exists(base .. '/real_dir/child', 'file') == true)
+local ok_m, err_m = pcall(S.remove_directory, base .. '/missing_dir', true)
+assert(not ok_m and pandoc.utils.type(err_m) == 'PandocError')
+assert(tostring(err_m):find('removeDirectoryRecursive:getSymbolicLinkStatus: does not exist', 1, true), tostring(err_m))
+
+-- I-LUA-18: interior NUL byte messages
+local ok_rf, err_rf = pcall(S.read_file, 'a\0b')
+assert(not ok_rf and tostring(err_rf) == 'a\0b: withBinaryFile: invalid argument (FilePaths must not contain internal NUL code units.)', tostring(err_rf))
+local ok_md, err_md = pcall(S.make_directory, 'a\0b')
+assert(not ok_md and tostring(err_md) == 'a\0b: checkForInteriorNuls: invalid argument (POSIX filepaths must not contain internal NUL octets.)', tostring(err_md))
+local ok_ls, err_ls = pcall(S.list_directory, 'a\0b')
+assert(not ok_ls and tostring(err_ls) == 'a\0b: getDirectoryContents:checkForInteriorNuls: invalid argument (POSIX filepaths must not contain internal NUL octets.)', tostring(err_ls))
+local ok_tm, err_tm = pcall(S.times, 'a\0b')
+assert(not ok_tm and tostring(err_tm) == 'a\0b: getModificationTime:checkForInteriorNuls: invalid argument (POSIX filepaths must not contain internal NUL octets.)', tostring(err_tm))
+
+-- I-LUA-19: env-less xdg and with_temporary_directory
+S.with_environment({{}}, function()
+  local cfg = S.xdg('config')
+  assert(cfg ~= '/.config' and cfg:sub(-8) == '/.config', cfg)
+  local seen
+  S.with_temporary_directory('weavon_envless', function(d)
+    seen = d
+    assert(P.exists(d, 'directory'))
+    -- Simulate AppleDouble ._ companion file inside temp dir (I-LUA-24).
+    S.write_file(d .. '/._companion', 'appledouble')
+  end)
+  assert(not P.exists(seen), 'temp dir should be removed: ' .. seen)
+end)
+
+-- I-LUA-25: pre-1970 timestamps
+local mtime, atime = S.times(base .. '/pre1970')
+assert(mtime == '1965-01-02T03:04:05Z', 'got mtime=' .. tostring(mtime))
+assert(atime == '1965-01-02T03:04:05Z', 'got atime=' .. tostring(atime))
+"#
+    );
+    let mut doc = Pandoc::default();
+    let filter = LuaFilter {
+        path: "sys-parity.lua",
+        source: script.as_bytes(),
+    };
+    let result = apply_filter(&mut doc, &filter, &environment(), &mut Context::pure());
+    let _ = std::fs::remove_dir_all(&base);
+    result.unwrap();
+}

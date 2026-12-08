@@ -179,7 +179,8 @@ pub fn apply_filter(
         if context.compat_mode().is_native() && is_version_check(&message) {
             message.push_str(&version_hint());
         }
-        stopped_or(
+        fatal_or(
+            &error,
             context,
             Error::Filter {
                 filter: weavon_core::shared::text_from(filter.path),
@@ -214,6 +215,15 @@ pub(crate) fn version_hint() -> String {
         weavon_ast::json::show_version(&weavon_ast::API_VERSION),
         weavon_core::PANDOC_VERSION,
     )
+}
+
+/// Returns [`Error::Fatal`] when `error` is a fatal OS/process error, else
+/// [`Error::Cancelled`] / timeout when stopped, else `fallback`.
+pub(crate) fn fatal_or(error: &PeekError, context: &Context, fallback: Error) -> Error {
+    if error.is_fatal() {
+        return Error::Fatal(weavon_core::shared::text_owned(error.text()));
+    }
+    stopped_or(context, fallback)
 }
 
 /// Returns [`Error::Cancelled`] or the deadline error of the context when
@@ -497,7 +507,10 @@ fn in_scope_dyn(
             let system = make_op(ScopedOp::System)?;
             push::call_void(&native, "system_functions", vec![Value::Function(system)])?;
         }
-        let result = body(&cx).and_then(|()| cx.check_budget());
+        let mut result = body(&cx).and_then(|()| cx.check_budget());
+        if let Some(fatal) = crate::runtime::take_fatal(lua) {
+            result = Err(PeekError::fatal(fatal));
+        }
         if sandboxed {
             // Write each open file while the host is still available. After
             // a failed script, the error of the script is the result.

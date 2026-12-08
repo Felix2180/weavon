@@ -17,7 +17,7 @@ use weavon_core::{
 };
 
 use crate::filter::{
-    FilterEnvironment, Globals, LuaFilter, in_scope, load_chunk, new_state, open_error, stopped_or,
+    FilterEnvironment, Globals, LuaFilter, fatal_or, in_scope, load_chunk, new_state, open_error,
     with_state,
 };
 use crate::peek::{Cx, LuaText, Peek, PeekError};
@@ -80,7 +80,8 @@ impl CustomScript {
             Ok(())
         })
         .map_err(|error| {
-            stopped_or(
+            fatal_or(
+                &error,
                 context,
                 Error::Lua(weavon_core::shared::text_owned(error.text())),
             )
@@ -345,7 +346,8 @@ impl CustomScript {
 
     fn run<T>(&self, context: &mut Context, body: impl FnOnce(&Cx) -> Peek<T>) -> Result<T, Error> {
         in_scope(&self.runtime, &self.environment, context, body).map_err(|error| {
-            stopped_or(
+            fatal_or(
+                &error,
                 context,
                 Error::Lua(weavon_core::shared::text_owned(error.text())),
             )
@@ -476,7 +478,8 @@ pub fn run_script(
         Ok(())
     })
     .map_err(|error| {
-        stopped_or(
+        fatal_or(
+            &error,
             context,
             Error::Lua(weavon_core::shared::text_owned(error.text())),
         )

@@ -37,6 +37,8 @@ enum PeekErrorKind {
     /// A plain Lua string error that is final (no caller tries a different form or adds a context),
     /// such as unknown or read-only property errors in `__newindex`.
     StringError(String),
+    /// A fatal OS/process error that stops the program with exit code 1 even inside `pcall`.
+    Fatal(String),
 }
 
 /// Why a Lua value did not convert (boxed so `Peek<T>` stays compact on stack).
@@ -61,9 +63,24 @@ impl PeekError {
         PeekError(Box::new(PeekErrorKind::StringError(message)))
     }
 
+    /// Makes a fatal error that stops the script with exit code 1.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn fatal(message: String) -> Self {
+        PeekError(Box::new(PeekErrorKind::Fatal(message)))
+    }
+
+    /// Returns `true` when this error is a fatal process/OS failure (exit code 1).
+    pub(crate) fn is_fatal(&self) -> bool {
+        matches!(self.0.as_ref(), PeekErrorKind::Fatal(_))
+    }
+
     /// Returns `true` when this error is raised as a `PandocError` userdata in Lua.
     pub(crate) fn is_pandoc_error(&self) -> bool {
-        matches!(self.0.as_ref(), PeekErrorKind::Thrown(_))
+        matches!(
+            self.0.as_ref(),
+            PeekErrorKind::Thrown(_) | PeekErrorKind::Fatal(_)
+        )
     }
 
     /// Converts this error into the Lua error value (`PandocError` userdata or string).
@@ -121,7 +138,9 @@ impl PeekError {
     #[inline(never)]
     pub(crate) fn text(&self) -> String {
         match self.0.as_ref() {
-            PeekErrorKind::Thrown(message) | PeekErrorKind::StringError(message) => message.clone(),
+            PeekErrorKind::Thrown(message)
+            | PeekErrorKind::StringError(message)
+            | PeekErrorKind::Fatal(message) => message.clone(),
             PeekErrorKind::Failure { message, context } => {
                 let mut text = message.clone();
                 for item in context {
