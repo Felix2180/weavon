@@ -929,10 +929,7 @@ impl Fonts {
         }
         let family = font.family();
         let (stack, order) = &self.stacks[family];
-        let mut chars: Vec<char> = run
-            .chars()
-            .filter(|&c| is_han_run_char(c))
-            .collect();
+        let mut chars: Vec<char> = run.chars().filter(|&c| is_han_run_char(c)).collect();
         chars.sort_unstable();
         chars.dedup();
         let mut default_pos: Option<usize> = None;

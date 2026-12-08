@@ -1468,13 +1468,19 @@ fn render(
         effective_info.title = None;
     }
 
-    let doc_text = collect_document_text(
-        doc,
-        &effective_info,
-        &options,
-        watermark.as_deref(),
-        bates_raw.as_deref(),
-    );
+    // Only native mode searches the system fonts for the text, so only
+    // native mode walks the document for it.
+    let doc_text = if context.compat_mode().is_native() {
+        collect_document_text(
+            doc,
+            &effective_info,
+            &options,
+            watermark.as_deref(),
+            bates_raw.as_deref(),
+        )
+    } else {
+        String::new()
+    };
     let mut fonts = Fonts::load_for_text(context, &explicit, cjk, &doc_text)?;
     fonts.set_cjk_runs(!font::is_cjk_lang_tag(&info.lang));
 

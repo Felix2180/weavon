@@ -744,3 +744,98 @@ fn sandbox_and_no_system_fonts_never_read_system_fonts_and_always_warn() {
         );
     }
 }
+
+/// Decompresses every FlateDecode stream in `pdf` that is a `/ToUnicode`
+/// CMap.
+fn to_unicode_cmaps(pdf: &[u8]) -> Vec<String> {
+    let mut cmaps = Vec::new();
+    let mut pos = 0usize;
+    while let Some(rel) = find_subslice(&pdf[pos..], b"stream\n") {
+        let start = pos + rel + 7;
+        let Some(end_rel) = find_subslice(&pdf[start..], b"\nendstream") else {
+            break;
+        };
+        let mut decoded = String::new();
+        if ZlibDecoder::new(&pdf[start..start + end_rel])
+            .read_to_string(&mut decoded)
+            .is_ok()
+            && decoded.contains("begincmap")
+        {
+            cmaps.push(decoded.to_ascii_uppercase());
+        }
+        pos = start + end_rel + 10;
+    }
+    cmaps
+}
+
+/// A document without `lang` has a Japanese paragraph and a Chinese
+/// paragraph. The Japanese system face comes first in the chain and has all
+/// characters of the Chinese paragraph except `这`. The Chinese paragraph
+/// must take the Chinese face for each character, not the Japanese face for
+/// most characters and the Chinese face for `这`.
+#[test]
+fn a_cjk_run_without_lang_keeps_one_face() {
+    let dir = if cfg!(target_os = "macos") {
+        "/Library/Fonts"
+    } else if cfg!(target_os = "windows") {
+        "C:/Windows/Fonts"
+    } else {
+        "/usr/share/fonts"
+    };
+    let japanese: Vec<char> = "日本語の文章です。是一段文本".chars().collect();
+    let chinese: Vec<char> = "日本語文章这是一段文本。".chars().collect();
+    let mut host = PureHost::default();
+    host.files.insert(
+        format!("{dir}/a-jp.ttf").into(),
+        build_synthetic_ttf(
+            &japanese,
+            "AJapaneseTest",
+            "AJapaneseTest-Regular",
+            400,
+            Some(false),
+            500,
+            800,
+        ),
+    );
+    host.files.insert(
+        format!("{dir}/b-zh.ttf").into(),
+        build_synthetic_ttf(
+            &chinese,
+            "BChineseTest",
+            "BChineseTest-Regular",
+            400,
+            Some(false),
+            500,
+            800,
+        ),
+    );
+    let mut ctx = Context::new(Box::new(host)).with_compat(CompatMode::Native);
+    let doc = Pandoc {
+        meta: Meta(BTreeMap::new()),
+        blocks: vec![
+            Block::Para(vec![Inline::Str("日本語の文章です。".into())]),
+            Block::Para(vec![Inline::Str("这是一段文本。".into())]),
+        ],
+    };
+    let pdf = write_embedded_pdf(&doc, &EmbeddedPdfOptions::default(), &mut ctx).unwrap();
+    let text = String::from_utf8_lossy(&pdf);
+    assert!(text.contains("AJapaneseTest") && text.contains("BChineseTest"));
+    assert!(
+        !ctx.diagnostics()
+            .iter()
+            .any(|d| d.code == "W_PDF_GLYPH_MISSING"),
+        "{:?}",
+        ctx.diagnostics()
+    );
+    // `这` (U+8FD9) and `是` (U+662F) are in the `/ToUnicode` CMap of one font.
+    let cmaps = to_unicode_cmaps(&pdf);
+    let with_zhe: Vec<&String> = cmaps.iter().filter(|c| c.contains("8FD9")).collect();
+    assert_eq!(with_zhe.len(), 1, "{cmaps:?}");
+    assert!(with_zhe[0].contains("662F"), "{cmaps:?}");
+    assert!(
+        !cmaps
+            .iter()
+            .any(|c| c.contains("662F") && !c.contains("8FD9")),
+        "{cmaps:?}"
+    );
+}
