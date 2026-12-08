@@ -1,10 +1,10 @@
 # Known issues and divergences
 
-Each entry gives the difference from Pandoc 3.14, its reason, and its state.
+Each entry gives the difference from <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->, its reason, and its state.
 
-## Complete accounting of the 46 non-passing baseline units
+## Complete accounting of the <!-- fact:conformance_deliberate -->46<!-- /fact --> non-passing baseline units
 
-Of the 66,119 non-skipped units in `conformance/expected/`, `spec/baseline.json` records 66,073 passing units (99.93%). Every one of the remaining 46 units is an intentional difference in one of four categories.
+Of the <!-- fact:conformance_total -->66,119<!-- /fact --> non-skipped units in `conformance/expected/`, `spec/baseline.json` records <!-- fact:conformance_passing -->66,073<!-- /fact --> passing units (<!-- fact:conformance_pct -->99.93%<!-- /fact -->). Every one of the remaining <!-- fact:conformance_deliberate -->46<!-- /fact --> units is an intentional difference in one of four categories.
 
 ### 1. Omitted GHC `HasCallStack` backtraces (15 units, `I-CLI-06`)
 

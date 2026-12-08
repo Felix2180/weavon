@@ -89,7 +89,7 @@ def parse_distinct_json_list(path: Path, label: str) -> list[str]:
 
 def parse_lua_modules(path: Path) -> dict[str, int]:
     """Strictly parses and validates every table row in `crates/weavon-lua/MODULES.md`."""
-    text = path.read_text(encoding="utf-8")
+    text = re.sub(r"<!--.*?-->", "", path.read_text(encoding="utf-8"), flags=re.S)
     lines = text.splitlines()
     header_idx: int | None = None
     for idx, line in enumerate(lines):
@@ -344,7 +344,7 @@ def parse_server_record(path: Path, summary_path: Path | None = None) -> dict:
     server_checks = int(summary["checks"])
     server_checks_equal = int(summary["checksEqual"])
 
-    text = path.read_text(encoding="utf-8")
+    text = re.sub(r"<!--.*?-->", "", path.read_text(encoding="utf-8"), flags=re.S)
     match = _SERVER_LINE_RE.search(text)
     if not match:
         raise ValueError(f"{path}: missing recorded server parity sentence")
@@ -751,8 +751,8 @@ DIFFERENCES = [
     ("Default citation style", "The built-in style and locales are Weavon's own work. Some citations can differ from Pandoc's default.csl.", "Use `--csl` with the style that you need."),
     ("DOCX, ODT, FODT, and PPTX styles", "Weavon writes its own default styles, because the reference documents of Pandoc are GPL. The output bytes differ.", "Use `--reference-doc` with your reference document."),
     ("EPUB stylesheet", "Weavon uses its own default stylesheet.", "Use `--css`."),
-    ("Translated labels", "Weavon has its own labels (for example Abstract) for 107 language tags. Some labels differ from Pandoc.", "Put translation files in `DATADIR/translations/`."),
-    ("Syntax highlighting", "Weavon uses 62 KDE language definitions (plus the shared Alerts helper) and 132 Rust definitions written for Weavon.", "Use `--syntax-definition FILE.xml` to add custom languages."),
+    ("Translated labels", f"Weavon has its own labels (for example Abstract) for {TRANSLATED_LANGUAGE_TAGS} language tags. Some labels differ from Pandoc.", "Put translation files in `DATADIR/translations/`."),
+    ("Syntax highlighting", f"Weavon uses {HIGHLIGHT_KDE_DEFS} KDE language definitions (plus the shared Alerts helper) and {HIGHLIGHT_RUST_DEFS} Rust definitions written for Weavon.", "Use `--syntax-definition FILE.xml` to add custom languages."),
     ("`--print-default-data-file`", "Templates and some built-in data are available. Pandoc translation files are not.", "Get other files from the Pandoc distribution."),
     ("Shell completion", "Weavon makes its own completion scripts.", "None."),
     ("Limits", "Weavon stops with an error at limits for nesting depth, input size, table size, and archive size. Pandoc can use all memory or run without end on such input.", "None for normal documents."),
@@ -761,6 +761,7 @@ DIFFERENCES = [
     ("Embedded PDF and PDF input", "The embedded engine supports a subset of LaTeX. The PDF reader needs an external OCR (optical character recognition) command for scanned pages.", "Use `lualatex` for unsupported LaTeX or `weavon extract --ocr CMD` for scans."),
 ]
 
+# facts:history-start
 # Paired v0.2.0 medians from the 2026-12-04 quiet Apple Silicon run (ms, peak RSS MiB).
 # Paired with WALL_ROWS (v0.3.0) so post-dist updates only touch WALL_ROWS and BINARY_SIZES.
 V020_WALL_BY_SLUG = {
@@ -791,40 +792,61 @@ V010_WALL_BY_SLUG = {
     "latex-json": (24.47, 36.5),
     "docx-json": (53.83, 32.8),
 }
+# facts:history-end
 
 _WALL_SPEEDS = [p / w for _, w, p, _, _ in WALL_ROWS]
 _V02_SPEEDUPS = [V020_WALL_BY_SLUG[slug][0] / w for slug, (_, w, _, _, _) in zip(WALL_SLUGS, WALL_ROWS)]
 _MD_V03_MS = next(w for slug, (_, w, _, _, _) in zip(WALL_SLUGS, WALL_ROWS) if slug == "md-html")
 _DOCX_V03_MS = next(w for slug, (_, w, _, _, _) in zip(WALL_SLUGS, WALL_ROWS) if slug == "docx-json")
+_CONF_PCT = f"{100 * CONFORMANCE['passing'] / CONFORMANCE['total']:.2f}%"
 
-# Release comparison between v0.2.0 and v0.3.0 in plain language.
+# Release comparison between previous and current release in plain language.
 # Lead with substantial improvements, additions, and fixes; place speed and size at the end.
-# Tuple: (area, v0.2.0, v0.3.0).
 V02_VS_V03_ROWS = [
-    ("Pandoc target", "Pandoc 3.13 (65,891 of 65,937 units, 99.93%)", "Pandoc 3.14 (66,073 of 66,119 units, 99.93%, 0 regressions) with `--compat=pandoc-3.13` kept as an alias"),
+    (
+        "Pandoc target",
+        # facts:history-start
+        "Pandoc 3.13 (65,891 of 65,937 units, 99.93%)",
+        # facts:history-end
+        f"Pandoc {PANDOC_VERSION} ({CONFORMANCE['passing']:,} of {CONFORMANCE['total']:,} units, {_CONF_PCT}, {CONFORMANCE['regressions']} regressions) with `--compat=pandoc-3.13` kept as an alias",
+    ),
     ("Embedded PDF engine", "Croscore fonts, presets, SVG vectors, basic layout", "CSS Paged Media, Knuth-Plass line breaking, hyphenation, microtypography, colored code highlighting, SVG `<text>` and `<tspan>` hardening, `.ttc` font collections, CID CFF CJK fonts, prepend and append, watermarks, Bates numbers, and built-in PDF/A-2u and PDF/UA-1 checks"),
     ("PDF reading and redaction", "Tagged PDF and basic tables, basic redaction", "Layout-aware academic multi-column PDF reader with PDF/UA `/WritingMode` RTL and LTR fidelity and `weavon redact --verify`"),
     ("Document workflows", "Batch build, watch, diff, chunk, MCP, LSP, HTML books", "Persistent `.weavon-cache`, `weavon merge` mail merge, live Word citation fields, CriticMarkup round-trips, Notion, Confluence, and Google Docs HTML import, `x_charts`, expanded Mermaid diagrams, `weavon audit` loss reports, book `syntax-definitions` and `.columns` CSS, cross-chapter `weavon lint`, grid-table code formatting in `weavon fmt`, and bidirectional preview scroll sync"),
     ("Filters and source spans", "Lua 5.4, JSON 1.23, sandboxed WebAssembly filters", "Bidirectional 1.22 JSON filter support (`--filter-api=1.22`) and exact source spans for lint and LSP"),
     ("CLI, multilingual, and fixes", "Flat help output, baseline script handling", "Grouped `weavon --help` with typo hints, `weavon build` `dist/` defaults, proxy and `--from DIR` font setup, CJK, RTL, Thai, Devanagari, and emoji ZWJ hardening, `\\tag*` math, 41-language LaTeX `babel`, chained abbreviations, stricter `--sandbox` for Typst and Org includes, LSP, MCP, and RST crash fixes, lossless WebP, PPTX SVG cache, PDF gradient fixes, and macOS APFS `ENOATTR` resilience"),
-    ("Bindings, releases, and Rust", "5 release targets, Rust 1.99, Python ctypes, Node.js WASM", "7 release targets with static Linux musl, Rust 1.88 MSRV, crates.io publishing, `manylinux_2_28` and `sdist` PyPI packages, C ABI cancel and timeouts, WASM `convertWithLog` and Pandoc options, Python and Node.js timeouts, and `weavon/ast`"),
-    ("Speed vs Pandoc", "15.3x to 49.7x faster across 11 workloads", f"{min(_WALL_SPEEDS):.1f}x to {max(_WALL_SPEEDS):.1f}x faster across 11 workloads, and up to {max(_V02_SPEEDUPS):.2f}x faster than v0.2.0"),
+    (
+        "Bindings, releases, and Rust",
+        # facts:history-start
+        "5 release targets, Rust 1.99, Python ctypes, Node.js WASM",
+        # facts:history-end
+        f"{RELEASE_TARGETS} release targets with static Linux musl, Rust {MSRV} MSRV, crates.io publishing, `manylinux_2_28` and `sdist` PyPI packages, C ABI cancel and timeouts, WASM `convertWithLog` and Pandoc options, Python and Node.js timeouts, and `weavon/ast`",
+    ),
+    (
+        "Speed vs Pandoc",
+        # facts:history-start
+        "15.3x to 49.7x faster across 11 workloads",
+        # facts:history-end
+        f"{min(_WALL_SPEEDS):.1f}x to {max(_WALL_SPEEDS):.1f}x faster across {len(WALL_ROWS)} workloads, and up to {max(_V02_SPEEDUPS):.2f}x faster than v0.2.0",
+    ),
     (
         "Stripped ARM64 binary",
+        # facts:history-start
         "9.26 MB (9,256,784 B)",
+        # facts:history-end
         f"{HEADLINE_BINARY_BYTES / 1e6:.2f} MB ({HEADLINE_BINARY_BYTES:,} B), "
         f"{100 * (BINARY_BYTES['weavon-0.2.0'] - HEADLINE_BINARY_BYTES) / BINARY_BYTES['weavon-0.2.0']:.1f}% smaller with 10 hot and cold split crates",
     ),
 ]
 
-# Short feature highlights for v0.3.0 cards on the homepage and release summaries.
+# Short feature highlights for release cards on the homepage and release summaries.
 # Lead with substantial improvements, additions, and bug fixes; finish with speed and binary size.
 # Tuple: (icon, title, summary).
 V03_HIGHLIGHTS = [
-    ("equal-ok", "Pandoc 3.14 parity at 99.93%", "Matches 66,073 of 66,119 test units with 0 regressions. Every remaining difference is an intentional GPL exclusion or an upstream Haskell crash."),
+    ("equal-ok", f"Pandoc {PANDOC_VERSION} parity at {_CONF_PCT}", f"Matches {CONFORMANCE['passing']:,} of {CONFORMANCE['total']:,} test units with {CONFORMANCE['regressions']} regressions. Every remaining difference is an intentional GPL exclusion or an upstream Haskell crash."),
     ("pdf", "Print-grade embedded PDF and reading", "Adds CSS Paged Media, Knuth-Plass line breaking, colored code highlighting, SVG `<text>` hardening, `.ttc` font collections, CJK and RTL fixes, PDF merge, watermarks, Bates numbers, PDF/A and PDF/UA checks, and academic multi-column PDF reading."),
     ("layers", "Books, mail merge, charts, and audits", "Adds persistent incremental builds, book `syntax-definitions` and flexbox columns, cross-chapter `weavon lint`, `weavon fmt` grid-table code blocks, `weavon merge`, live Word citation fields, CriticMarkup, Notion, Confluence, and Google Docs import, `x_charts`, expanded Mermaid diagrams, `weavon audit`, and verified PDF redaction."),
-    ("filter", "Legacy 1.22 filters, WASM logs, and Rust 1.88", "Adds bidirectional 1.22 JSON filters, WASM `convertWithLog` and Pandoc options, exact LSP and lint spans, `manylinux_2_28` PyPI wheels, Rust 1.88 support, crates.io installs, C, Python, and Node.js timeouts, and static musl binaries."),
+    ("filter", f"Legacy 1.22 filters, WASM logs, and Rust {MSRV}", f"Adds bidirectional 1.22 JSON filters, WASM `convertWithLog` and Pandoc options, exact LSP and lint spans, `manylinux_2_28` PyPI wheels, Rust {MSRV} support, crates.io installs, C, Python, and Node.js timeouts, and static musl binaries."),
     ("check", "CLI ergonomics, multilingual, and fixes", "Adds grouped `weavon --help` with typo suggestions, `weavon build` `dist/` defaults, proxy and offline `--from DIR` font setup, CJK, Korean, Arabic, Hebrew, Thai, Devanagari, and emoji ZWJ hardening, stricter `--sandbox` include checks, and community fixes for WebP, PPTX, SVG gradients, Excel, LSP, MCP, RST, and APFS."),
     (
         "gauge",
@@ -834,10 +856,11 @@ V03_HIGHLIGHTS = [
     (
         "size",
         f"Smaller {HEADLINE_BINARY_BYTES / 1e6:.2f} MB single binary",
-        f"Hot and cold crate splitting and compact tables shrink the shipped macOS ARM64 binary by {(BINARY_BYTES['weavon-0.2.0'] - HEADLINE_BINARY_BYTES) / 1000:.0f} KB from 9.26 MB while keeping all formats, syntax highlighting, and PDF engines built in.",
+        f"Hot and cold crate splitting and compact tables shrink the shipped macOS ARM64 binary by {(BINARY_BYTES['weavon-0.2.0'] - HEADLINE_BINARY_BYTES) / 1000:.0f} KB from {BINARY_BYTES['weavon-0.2.0'] / 1e6:.2f} MB while keeping all formats, syntax highlighting, and PDF engines built in.",
     ),
 ]
 
+# facts:history-start
 # The v0.3.0 PDF engine run (`tools/bench/pdf_engines.py --runs 11 --warmup 2`).
 # Typst was not installed on this host, so the Typst rows come from the earlier
 # five-engine run in `PDF_ENGINES_EARLIER`.
@@ -1067,6 +1090,7 @@ COMPETITOR_NOTES = [
     "Against ferrodoc 1.0.1 across the 6 measured workloads, Weavon v0.2.0 is faster and uses lower peak RSS in all 6 of 6 cases while matching Pandoc 3.13 byte for byte in all 6 (ferrodoc matches 3 of 6 and has no LaTeX reader).",
     "On cold start (--version), Weavon v0.2.0 takes 2.65 ms and 2.5 MiB RSS against 2.74 ms for Carta 0.0.16 and 29.94 ms for Pandoc 3.13, while ferrodoc 1.0.1 starts in 2.20 ms (2.3 MiB) because it omits the LaTeX reader, Lua 5.4, citeproc, PDF, Office, and the HTTP server.",
 ]
+# facts:history-end
 
 # CLI subcommands (checked against `weavon --help`).
 COMMANDS = [

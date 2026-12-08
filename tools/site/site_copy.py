@@ -221,7 +221,7 @@ BETTER_PANDOC = {
     "answer": f"Weavon {V} keeps the Pandoc {P} command line and adds multi-target books, `weavon extract`, `weavon redact`, `weavon mcp`, `weavon lsp`, and embedded PDF.",
     "body": f"""<section id="compat" aria-labelledby="compat-title">
 <h2 id="compat-title">Keep every Pandoc command</h2>
-<p class="prose">Weavon reads 56 input formats and writes 83 output formats in native mode (52 and 77 in compat mode). Compat mode turns every native feature off so your output stays untouched.</p>
+<p class="prose">Weavon reads {D.NATIVE_INPUT_FORMATS} input formats and writes {D.NATIVE_OUTPUT_FORMATS} output formats in native mode ({D._REPO["inputFormats"]["total"]} and {D._REPO["outputFormats"]["total"]} in compat mode). Compat mode turns every native feature off so your output stays untouched.</p>
 {_checks(["Lua 5.4, JSON, and sandboxed `.wasm` filters", "Templates and defaults files", "`--citeproc` and CSL 1.0.2 styles", "[[units_pct]] of conformance units equal"])}
 </section>
 <section id="workflows" aria-labelledby="workflows-title">
@@ -368,14 +368,14 @@ FASTER_PANDOC = {
 </section>
 <section id="results" aria-labelledby="results-title">
 <h2 id="results-title">Wall time on 1 MB text and 106 KB DOCX</h2>
-<p class="prose">Each bar shows the Apple Silicon ARM64 median for Weavon {V} against Pandoc {P}, with byte-equal output in all 11 workloads.</p>
+<p class="prose">Each bar shows the Apple Silicon ARM64 median for Weavon {V} against Pandoc {P}, with byte-equal output in all {len(D.WALL_ROWS)} workloads.</p>
 <!--bars-->
 </section>
 <section id="why" aria-labelledby="why-title">
 <h2 id="why-title">Why it runs faster</h2>
 {_cards([
     ("terminal", "Single dylib startup", None, "A stripped [[weavon_mb]] Rust binary links only `/usr/lib/libSystem.B.dylib` and starts in [[cold_weavon]].", None),
-    ("package", "Deferred data", None, "Abbreviations, translations, and all 194 syntax tables unpack only when needed.", None),
+    ("package", "Deferred data", None, f"Abbreviations, translations, and all {D.HIGHLIGHT_LANGUAGES} syntax tables unpack only when needed.", None),
     ("code", "In-process bindings", None, "Python ctypes wheels (optional PyO3), Node.js WebAssembly (optional N-API), and browser WASM skip subprocess startup.", "./pandoc-python-node-bindings.html"),
     ("layers", "Parallel batches", None, "690 conversions across 4 jobs finish in 1.64 s compared with 34.00 s.", "./better-pandoc.html#workflows"),
 ])}
@@ -433,7 +433,7 @@ BEST_ALTERNATIVE = {
 <h2 id="criteria-title">Questions to ask first</h2>
 {_cards([
     ("equal", "Must the output match Pandoc?", None, "One changed byte can break downstream scripts and snapshot tests.", None),
-    ("layers", "Which formats do you need?", None, "Pandoc reads 52 formats and writes 77. Single-format libraries cover one pair.", None),
+    ("layers", "Which formats do you need?", None, f"Pandoc reads {D._REPO['inputFormats']['total']} formats and writes {D._REPO['outputFormats']['total']}. Single-format libraries cover one pair.", None),
     ("filter", "Do you run filters?", None, "Lua, JSON, and sandboxed WebAssembly filters operate on the Pandoc AST.", "./pandoc-lua-filters-rust.html"),
     ("shield", "Which licence can you ship?", None, "Pandoc is GPL, while some products require MIT or Apache-2.0.", None),
     ("pdf", "Can you install TeX?", None, "LaTeX PDF pipelines pull in gigabytes of TeX Live packages.", "./markdown-to-pdf-without-latex.html"),
@@ -446,7 +446,7 @@ BEST_ALTERNATIVE = {
 <thead><tr><th scope="col">Question</th><th scope="col">Weavon {V}</th></tr></thead>
 <tbody>
 <tr><th scope="row">Output parity</th><td>[[units_pass]] of [[units_total]] conformance units equal to Pandoc {P} ([[units_pct]])</td></tr>
-<tr><th scope="row">Formats</th><td>[[in_pass]] of [[in_total]] input formats, [[out_pass]] of [[out_total]] output formats, and 194 of 194 highlight languages</td></tr>
+<tr><th scope="row">Formats</th><td>[[in_pass]] of [[in_total]] input formats, [[out_pass]] of [[out_total]] output formats, and {D.HIGHLIGHT_LANGUAGES} of {D.HIGHLIGHT_LANGUAGES} highlight languages</td></tr>
 <tr><th scope="row">Filters</th><td>Lua 5.4 with LPeg 1.1.0, sandboxed <code>.wasm</code> filters, and JSON filters</td></tr>
 <tr><th scope="row">Licence</th><td>MIT or Apache-2.0, at your option</td></tr>
 <tr><th scope="row">PDF without TeX</th><td><code>--pdf-engine=embedded</code> with bundled Croscore fonts, presets, SVG vectors, PDF/A-2u, and PDF/UA-1</td></tr>
@@ -486,7 +486,7 @@ VERSUS = {
     "answer": f"Both accept the same command line and write the same bytes for most documents, and Weavon {V} ships as one [[weavon_mb]] stripped Rust binary.",
     "body": f"""<section id="chart" aria-labelledby="chart-title">
 <h2 id="chart-title">Speed, memory, size, and parity</h2>
-<p class="prose">Weavon {V} is [[speed_span]] faster than Pandoc {P}, uses [[rss_min]] to [[rss_max]] times lower peak RSS, and matches Pandoc {P} bytes in all 11 workloads (measured on {D.WALL_METHOD["date"]}).</p>
+<p class="prose">Weavon {V} is [[speed_span]] faster than Pandoc {P}, uses [[rss_min]] to [[rss_max]] times lower peak RSS, and matches Pandoc {P} bytes in all {len(D.WALL_ROWS)} workloads (measured on {D.WALL_METHOD["date"]}).</p>
 <!--svg-speedup-->
 <!--bars-->
 </section>
@@ -543,10 +543,10 @@ VERSUS = {
 ])}""",
     "faqs": [
         ("What is the main difference between Pandoc and Weavon?", "Pandoc is written in Haskell under the GPL. Weavon is an independent Rust implementation under MIT or Apache-2.0, built with AI coding tools against the Pandoc manual and black-box oracle tests."),
-        ("Which formats do Pandoc and Weavon support?", f"Weavon reads 56 input and 83 output formats in native mode (52 and 77 in Pandoc {P} compat mode). In compat mode, 50 input and 75 output formats pass in full."),
-        ("Which program is faster?", f"Weavon. Across 11 workloads (1 MB text and JSON, 106 KB DOCX), it is [[speed_span]] faster in median wall time, starting in [[cold_weavon]] compared with [[cold_pandoc]] for Pandoc {P}."),
+        ("Which formats do Pandoc and Weavon support?", f"Weavon reads {D.NATIVE_INPUT_FORMATS} input and {D.NATIVE_OUTPUT_FORMATS} output formats in native mode ({D._REPO['inputFormats']['total']} and {D._REPO['outputFormats']['total']} in Pandoc {P} compat mode). In compat mode, {D._REPO['inputFormats']['passing']} input and {D._REPO['outputFormats']['passing']} output formats pass in full."),
+        ("Which program is faster?", f"Weavon. Across {len(D.WALL_ROWS)} workloads (1 MB text and JSON, 106 KB DOCX), it is [[speed_span]] faster in median wall time, starting in [[cold_weavon]] compared with [[cold_pandoc]] for Pandoc {P}."),
         ("Which program is smaller?", f"Weavon. The stripped ARM64 dist binary is [[weavon_mb]] ([[weavon_mib]]), which is [[size_ratio]] times smaller than Pandoc {P} ([[pandoc_mb]]) and {V02_DELTA_KB} smaller than Weavon {CW}."),
-        ("What does Pandoc include that Weavon omits?", "Pandoc ships its own GPL data files such as `default.csl`, office reference documents, `epub.css`, and translation files. Weavon ships its own replacements for them and highlights all 194 built-in Pandoc languages."),
+        ("What does Pandoc include that Weavon omits?", f"Pandoc ships its own GPL data files such as `default.csl`, office reference documents, `epub.css`, and translation files. Weavon ships its own replacements for them and highlights all {D.HIGHLIGHT_LANGUAGES} built-in Pandoc languages."),
         ("Can I keep Pandoc and Weavon on one machine?", "Yes. Install Weavon as `weavon` while keeping `pandoc`, and run `weavon setup --as-pandoc` only when you are ready."),
     ],
 }
@@ -635,7 +635,7 @@ LLM_RAG = {
     ("--main-content and --clean", "Keeps the main article and strips navigation bars, raw HTML, and layout wrappers."),
     ("-t llm-markdown", "Applies article cleanup and relative link resolution in one output format."),
 ])}
-<p class="prose">The same pipeline reads DOCX, ODT, EPUB, LaTeX, PDF, and all 56 native input formats.</p>
+<p class="prose">The same pipeline reads DOCX, ODT, EPUB, LaTeX, PDF, and all {D.NATIVE_INPUT_FORMATS} native input formats.</p>
 </section>
 <section id="chunks" aria-labelledby="chunks-title">
 <h2 id="chunks-title">Chunks with heading context</h2>

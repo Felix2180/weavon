@@ -8,7 +8,7 @@ Weavon converts a document in three steps, as Pandoc does.
 
 ## Workspace crates (61)
 
-The workspace members are in [`Cargo.toml`](../Cargo.toml). Each crate link opens its manifest and dependency list. All crates except `weavon-harness` are published on crates.io (60 of 61).
+The workspace members are in [`Cargo.toml`](../Cargo.toml). Each crate link opens its manifest and dependency list. All crates except `weavon-harness` are published on crates.io (<!-- fact:crates_published_of -->60 of 61<!-- /fact -->).
 
 ### Core and library
 
@@ -155,7 +155,7 @@ the conversion pipeline toward 1.0.
 
 - **Dual conversion modes (ADR 28).** `--compat=pandoc-3.14` (alias
   `--compat=pandoc-3.13`) and `pandoc` symlink invocations preserve strict
-  Pandoc 3.14 compatibility, while default
+  <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> compatibility, while default
   native mode delivers lossless DOCX round-trips (styles, comments, tracked
   changes, and merged table cells), an improved PPTX writer, and universal
   source spans across every reader.
@@ -370,8 +370,8 @@ embedded PDF engine, and `all-formats` adds all formats.
    export, and copies the result out. After a trap, the instance refuses
    later calls.
 
-With the `dist` profile, the module with the `pdf` feature is 5.80 MB, or
-2.58 MB with gzip. The `pdf` feature has the PDF writer and the PDF reader
+With the `dist` profile, the module with the `pdf` feature is <!-- fact:wasm.pdf_dist_wasm.raw_mb -->5.97 MB<!-- /fact -->, or
+<!-- fact:wasm.pdf_dist_wasm.gzip_mb -->2.58 MB<!-- /fact --> with gzip. The `pdf` feature has the PDF writer and the PDF reader
 (ADR 32).
 
 ## PDF reader

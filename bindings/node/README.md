@@ -8,7 +8,7 @@ The published npm package ships the Weavon WebAssembly module (`weavon_wasm.wasm
 
 The default npm WebAssembly bundle supports Markdown (and its dialects), HTML, Pandoc JSON and PDF (both reading and writing PDF 1.7 with the built-in engine, with no TeX install). Diff outputs in the default bundle include `criticmarkup`, `html`, `markdown`, `json` and `pdf`.
 
-The full format matrix (DOCX, LaTeX, EPUB, PPTX, ODT, RST, Org, Typst, 56 input formats, and 83 output formats) is available through the native Node-API addon, a custom WebAssembly build compiled with extra Cargo features such as `--features all-formats`, or the `weavon` CLI.
+The full format matrix (DOCX, LaTeX, EPUB, PPTX, ODT, RST, Org, Typst, <!-- fact:native_inputs -->56<!-- /fact --> input formats, and <!-- fact:native_outputs -->83<!-- /fact --> output formats) is available through the native Node-API addon, a custom WebAssembly build compiled with extra Cargo features such as `--features all-formats`, or the `weavon` CLI.
 
 ## Install and load
 
@@ -42,7 +42,7 @@ const pdf = weavon.convertBytes({ input: "# Report", to: "pdf" });
 weavon.sniffFormat(bytes); // "html", "pdf", or null for plain text and Markdown
 ```
 
-`sniffFormat` returns `null` when no file signature matches, including plain text and Markdown, and `convert` defaults to `markdown` in that case. `compat: "pandoc-3.14"` gives output that is byte-identical to Pandoc 3.14. `"pandoc-3.13"` is an alias of `"pandoc-3.14"`, so older code keeps working.
+`sniffFormat` returns `null` when no file signature matches, including plain text and Markdown, and `convert` defaults to `markdown` in that case. `compat: "pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact -->"` gives output that is byte-identical to <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. `"pandoc-3.13"` is an alias of `"pandoc-3.14"`, so older code keeps working.
 
 ## Limits
 

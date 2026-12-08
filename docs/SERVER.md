@@ -19,7 +19,7 @@ pandoc-server.cgi
 
 You can also pass `--compat=pandoc-3.14` (or its alias `--compat=pandoc-3.13`) to `weavon server` to disable the native routes while keeping the `weavon` binary name.
 
-Native mode listens on `127.0.0.1`, so only the local computer can connect. Compat mode keeps the Pandoc 3.14 behaviour and listens on all network interfaces (`0.0.0.0`).
+Native mode listens on `127.0.0.1`, so only the local computer can connect. Compat mode keeps the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> behaviour and listens on all network interfaces (`0.0.0.0`).
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -31,7 +31,7 @@ Native mode listens on `127.0.0.1`, so only the local computer can connect. Comp
 
 ## Endpoints
 
-Compat mode serves the Pandoc 3.14 HTTP and CGI interface. In the full server matrix recorded for v0.2.0, 67,813 of 67,828 units match Pandoc 3.13 (99.98%), and the other 15 units are deliberate differences documented in [ISSUES.md](ISSUES.md) (`I-JSON-01`, `I-SERVER-04`, and `I-CLI-09`), with 25 of 25 parity groups equal over both HTTP and CGI and 120 of 120 contract cases passing.
+Compat mode serves the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> HTTP and CGI interface. In the full server matrix recorded for <!-- facts:history-start -->v0.2.0<!-- facts:history-end -->, <!-- fact:server_matrix_of -->67,813 of 67,828<!-- /fact --> units match <!-- facts:history-start -->Pandoc 3.13<!-- facts:history-end --> (<!-- fact:server_matrix_pct -->99.98%<!-- /fact -->), and the other <!-- fact:server_deliberate -->15<!-- /fact --> units are deliberate differences documented in [ISSUES.md](ISSUES.md) (`I-JSON-01`, `I-SERVER-04`, and `I-CLI-09`), with <!-- fact:server_groups_of -->25 of 25<!-- /fact --> parity groups equal over both HTTP and CGI and <!-- fact:server_contracts_of -->120 of 120<!-- /fact --> contract cases passing.
 
 | Route | Mode | Behaviour |
 | --- | --- | --- |
@@ -62,7 +62,7 @@ Each request runs with a cooperative `CancelToken` tied to the `--timeout` deadl
 
 Choose the build profile that fits how you operate `weavon server` in production.
 
-- **Supervisor fail-fast (`--profile dist`).** The prebuilt `dist` CLI binary and the published `ghcr.io/weavon/weavon` container image are compiled with `panic = "abort"` (saving about 2.2 MB, giving an 8.98 MB shipped macOS ARM64 binary at 8,979,200 bytes). On an unexpected internal error, the panic hook prints a diagnostic and exits with code 62. Run the `dist` binary or `ghcr.io/weavon/weavon` with `--restart` or behind a process supervisor such as `systemd` or Kubernetes so any fatal internal error restarts a fresh worker immediately.
+- **Supervisor fail-fast (`--profile dist`).** The prebuilt `dist` CLI binary and the published `ghcr.io/weavon/weavon` container image are compiled with `panic = "abort"` (saving about 2.2 MB, giving an <!-- fact:binary_size_mb -->8.98 MB<!-- /fact --> shipped macOS ARM64 binary at <!-- fact:binary_size_bytes -->8,979,200 bytes<!-- /fact -->). On an unexpected internal error, the panic hook prints a diagnostic and exits with code 62. Run the `dist` binary or `ghcr.io/weavon/weavon` with `--restart` or behind a process supervisor such as `systemd` or Kubernetes so any fatal internal error restarts a fresh worker immediately.
 - **In-process HTTP 500 recovery (`--profile dist-lib` or `--release`).** If you want worker threads to catch an unexpected panic in process with `catch_unwind` and return HTTP 500 without restarting the server process, build `weavon-cli` with `--profile dist-lib` or `--release`, or build the Docker image from source with `docker build --build-arg WEAVON_SOURCE=source .`, which keeps `panic = "unwind"`.
 
 ```sh

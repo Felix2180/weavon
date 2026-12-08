@@ -1,12 +1,12 @@
 # Working on Weavon
 
-Weavon is an independent Rust document converter licensed under `MIT OR Apache-2.0`. It is a drop-in replacement for Pandoc 3.14 with a native mode that adds features. This file tells an AI coding tool or a new contributor how to set up, where things are, which rules apply, and how to prove a change.
+Weavon is an independent Rust document converter licensed under `MIT OR Apache-2.0`. It is a drop-in replacement for <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> with a native mode that adds features. This file tells an AI coding tool or a new contributor how to set up, where things are, which rules apply, and how to prove a change.
 
 Read [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) before you change code. [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md) has the full merge gate, and [`docs/README.md`](docs/README.md) is the index of all documents and tools.
 
 ## Setup
 
-- **Toolchain.** `rust-toolchain.toml` pins Rust 1.99.1 with `rustfmt`, `clippy`, and `llvm-tools` (the minimum supported Rust version is 1.88, checked by the CI job `msrv`). Source builds also need a C compiler, and the Unix harness calls `/usr/bin/perl`. Repository scripts and checks require Python 3.11 or later.
+- **Toolchain.** `rust-toolchain.toml` pins Rust <!-- fact:rust_toolchain -->1.99.1<!-- /fact --> with `rustfmt`, `clippy`, and `llvm-tools` (the minimum supported Rust version is <!-- fact:msrv -->1.88<!-- /fact -->, checked by the CI job `msrv`). Source builds also need a C compiler, and the Unix harness calls `/usr/bin/perl`. Repository scripts and checks require Python 3.11 or later.
 - **First build.** Run `./init.sh --quick`. It installs the `commit-msg` hook when Git `core.hooksPath` is unset, and builds the workspace. When `core.hooksPath` is set, copy `scripts/hooks/commit-msg` into that directory and make it executable. `./init.sh` without an option also runs the tests and the conformance baseline.
 - **Machine settings.** `init.sh` reads the file that `WEAVON_ENV_FILE` names, or `.local/env.sh` when it exists. Put settings such as `CARGO_HOME` there. Git ignores `.local/`.
 - **Limited memory.** A full build and test run needs much memory. On a machine with 16 GB, set `CARGO_BUILD_JOBS=2` and `RUST_TEST_THREADS=3`. On macOS, run a heavy or hostile input through `tools/measure/bin/limit-run MAX_MB SECONDS COMMAND`.
@@ -15,11 +15,11 @@ Read [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) before you change code. [`do
 
 | Path | Content |
 | --- | --- |
-| `crates/` | The 61 workspace crates. `weavon-cli` is the program, `weavon` is the library, and `weavon-harness` is the conformance test tool. [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) lists each crate. |
+| `crates/` | The <!-- fact:crates -->61<!-- /fact --> workspace crates. `weavon-cli` is the program, `weavon` is the library, and `weavon-harness` is the conformance test tool. [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) lists each crate. |
 | `crates/CRATE/tools/` | Generators and checks that belong to one crate |
 | `crates/CRATE/fuzz/` | Fuzz targets of one crate. They are not workspace members. |
 | `conformance/` | Differential test cases (`cases/`), stored oracle results (`expected/`), and input files (`fixtures/`). See [`conformance/README.md`](conformance/README.md). |
-| `spec/` | `baseline.json` (each conformance unit that must pass), `capabilities.json`, the Pandoc 3.14 feature inventory in `inventory/`, and harness settings |
+| `spec/` | `baseline.json` (each conformance unit that must pass), `capabilities.json`, the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> feature inventory in `inventory/`, and harness settings |
 | `scripts/` | `gate.sh` (the workspace gate that CI runs), `fuzz.sh`, and the `commit-msg` hook |
 | `tools/` | Measurement, verification, and site tools for the whole workspace |
 | `bindings/` | The Python package and the Node.js package |
@@ -32,18 +32,18 @@ Read [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) before you change code. [`do
 
 ## Repository boundaries
 
-- **Strict black-box provenance.** Never read, translate, or copy from Pandoc's Haskell source code, Pandoc test files, or copyleft data. Verify compatibility only by running the Pandoc 3.14 binary as a black box, alongside format specifications and permissively licensed companion libraries. Maintainer merges must pass `python3 -I tools/measure/licence_scan.py scan` with zero hits. The scan needs a hash index that is not in the repository, so only maintainers can run it.
+- **Strict black-box provenance.** Never read, translate, or copy from Pandoc's Haskell source code, Pandoc test files, or copyleft data. Verify compatibility only by running the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> binary as a black box, alongside format specifications and permissively licensed companion libraries. Maintainer merges must pass `python3 -I tools/measure/licence_scan.py scan` with zero hits. The scan needs a hash index that is not in the repository, so only maintainers can run it.
 - **No unsafe Rust.** The workspace sets `#![forbid(unsafe_code)]`. Only audited FFI and ABI boundary files in `weavon-lua`, `weavon-c`, and `weavon-wasm` override that lint to `deny`, and every unsafe block requires a `SAFETY` comment.
 - **Untrusted input safety.** Never use `unwrap()`, `expect()`, `panic!()`, `todo!()`, or `unimplemented!()` on reachable input paths. Enforce `context.limits`, archive caps, recursion depth limits, and deadlines before allocating.
 - **System access through `Context` and `Host`.** Readers and writers never call `std::fs`, `std::env`, `std::time`, or `std::process` directly so `--sandbox`, `weavon-c`, `weavon-server`, and WebAssembly stay intact.
-- **Keep compat mode and native mode separate.** Never change `--compat=pandoc-3.14` (or `argv[0] == pandoc`) output without verifying byte parity against Pandoc 3.14. Native-only extensions use the `x_` prefix and stay off in compat mode.
+- **Keep compat mode and native mode separate.** Never change `--compat=pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact -->` (or `argv[0] == pandoc`) output without verifying byte parity against <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. Native-only extensions use the `x_` prefix and stay off in compat mode.
 
 ## The Pandoc oracle
 
-Pandoc 3.14 is only the test oracle. The tests compare the output of Weavon with the output of Pandoc, and the `weavon` program never calls Pandoc.
+<!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> is only the test oracle. The tests compare the output of Weavon with the output of Pandoc, and the `weavon` program never calls Pandoc.
 
 - **You do not need Pandoc for the tests.** `conformance/expected/` stores the oracle results, so `cargo test` and CI run without a Pandoc binary.
-- **You need Pandoc to add or record a case.** Download the Pandoc 3.14 release binary and set `WEAVON_ORACLE_PANDOC` to its path. The harness finds the oracle only through this variable or `--oracle`, so a `pandoc` link on the `PATH` never replaces it. `spec/inventory/oracle.json` records the version and the SHA-256 of the binary behind the stored results.
+- **You need Pandoc to add or record a case.** Download the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> release binary and set `WEAVON_ORACLE_PANDOC` to its path. The harness finds the oracle only through this variable or `--oracle`, so a `pandoc` link on the `PATH` never replaces it. `spec/inventory/oracle.json` records the version and the SHA-256 of the binary behind the stored results.
 - **Cap the oracle heap.** Set `GHCRTS="-M3g"`. When Pandoc exits with code 251 (`Heap exhausted`), the oracle reached its own limit and the result is not a Weavon failure.
 - **The oracle defines compat behaviour.** When the output of the oracle surprises you, keep the case.
 
@@ -94,7 +94,7 @@ Group related cases in one TOML file in `conformance/cases/`. Take edge cases fr
 ## Records to update with a change
 
 - **`CHANGELOG.md`.** Add each change that a user can see to the `[Unreleased]` section.
-- **`docs/ISSUES.md`.** Add a row for each difference from Pandoc 3.14 that stays. Close the row when you correct the difference, then run `python3 -I tools/issues_tidy.py --check`. Do not change a row identifier, because code comments and tests name it.
+- **`docs/ISSUES.md`.** Add a row for each difference from <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> that stays. Close the row when you correct the difference, then run `python3 -I tools/issues_tidy.py --check`. Do not change a row identifier, because code comments and tests name it.
 - **Reused work.** Before you reuse a crate, a library, or a data file, check the licence, add a row to `docs/PRIOR_ART.md`, add a record to `docs/ADR.md`, add the attribution to `THIRD_PARTY_NOTICES.md`, and store the licence text in `third_party/licences/`.
 - **A new crate.** Add it to the workspace members in the root `Cargo.toml` and to the crate list in `docs/ARCHITECTURE.md`. Add a new fuzz crate to the `exclude` list.
 - **A moved file.** Search for the old path in `THIRD_PARTY_NOTICES.md`, `docs/`, and the `NOTICE.md` file of the crate, and correct each hit.

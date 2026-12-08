@@ -580,10 +580,10 @@ def binary_coverage_svg() -> str:
         col = "var(--press)" if key == "weavon" else "var(--bar-rival)"
         if key == "weavon":
             marker = f'<circle cx="{px:.1f}" cy="{py:.1f}" r="8" fill="{col}" stroke="var(--paper)" stroke-width="2.5"/>'
-            sub = f"{mb:.2f} MB, 52 readers, 77 writers, {eq} of {total} exact"
+            sub = f"{mb:.2f} MB, {D._REPO['inputFormats']['total']} readers, {D._REPO['outputFormats']['total']} writers, {eq} of {total} exact"
         elif key == "pandoc":
             marker = f'<rect x="{px - 6.5:.1f}" y="{py - 6.5:.1f}" width="13" height="13" rx="3" fill="{col}" stroke="var(--paper)" stroke-width="2"/>'
-            sub = f"{mb:.1f} MB, 52 readers, 77 writers, reference"
+            sub = f"{mb:.1f} MB, {D._REPO['inputFormats']['total']} readers, {D._REPO['outputFormats']['total']} writers, reference"
         else:
             marker = f'<circle cx="{px:.1f}" cy="{py:.1f}" r="6.5" fill="{col}" stroke="var(--paper)" stroke-width="2"/>'
             extra = ", no LaTeX reader" if key == "ferrodoc" else ", +4.85 MB syntax dir"
@@ -649,7 +649,7 @@ def workload_speedup_svg(compact: bool = False) -> str:
         '<figure class="svg-card">'
         '<div class="svg-scroll">'
         f'<svg class="bench-svg" viewBox="0 0 {width} {height}" role="img" aria-labelledby="svg-spd-title svg-spd-desc">'
-        f'<title id="svg-spd-title">Weavon {D.WEAVON_VERSION} speedup over Pandoc {D.PANDOC_VERSION} across 11 workloads</title>'
+        f'<title id="svg-spd-title">Weavon {D.WEAVON_VERSION} speedup over Pandoc {D.PANDOC_VERSION} across {len(D.WALL_ROWS)} workloads</title>'
         f'<desc id="svg-spd-desc">Linear horizontal bar chart showing Weavon {D.WEAVON_VERSION} median wall-time speedup over Pandoc {D.PANDOC_VERSION} from {min(speedups()):.1f}x to {max(speedups()):.1f}x on Apple Silicon ARM64.</desc>'
         f'{"".join(grid)}'
         f'<line x1="{x0:.0f}" y1="{top_pad - 6:.0f}" x2="{x0:.0f}" y2="{y1:.0f}" class="svg-axis"/>'
@@ -1127,7 +1127,7 @@ def facts_json(repo: dict | None = None) -> dict:
             {"claim": f"{t['corpus_pass']} of {t['corpus_total']} real-document conversions ({t['corpus_docs']} documents, {t['corpus_formats']} output formats) are equal.", "source": "spec/corpus.json"},
             {"claim": f"{t['server_groups_equal']} of {t['server_groups']} server parity groups are equal over HTTP and CGI. The full server matrix has {t['server_equal']} of {t['server_total']} equal units, and the {t['server_deliberate']} other units are deliberate, as recorded for {srv['recordedFor']} against {srv['oracle']}.", "source": "docs/SERVER.md"},
             {"claim": f"{t['lua_equal']} of {t['lua_total']} Pandoc Lua API names match.", "source": "crates/weavon-lua/MODULES.md"},
-            {"claim": f"On quiet Apple M1 medians across 11 workloads (1 MB inputs, 106 KB DOCX) on {D.WALL_METHOD['date']}, Weavon {ver} is {t['speed_span']} faster than Pandoc {pandoc_ver}, uses {t['rss_min']} to {t['rss_max']} times lower peak RSS, and writes byte-identical output in all 11 cases.", "source": "docs/BENCHMARKS.md"},
+            {"claim": f"On quiet Apple M1 medians across {len(D.WALL_ROWS)} workloads (1 MB inputs, 106 KB DOCX) on {D.WALL_METHOD['date']}, Weavon {ver} is {t['speed_span']} faster than Pandoc {pandoc_ver}, uses {t['rss_min']} to {t['rss_max']} times lower peak RSS, and writes byte-identical output in all {len(D.WALL_ROWS)} cases.", "source": "docs/BENCHMARKS.md"},
             {"claim": f"The stripped macOS ARM64 dist binary of Weavon {ver} is {D.BINARY_BYTES['weavon']:,} bytes ({t['weavon_mb']}, {t['weavon_mib']}), {D.BINARY_BYTES['weavon-0.2.0'] - D.BINARY_BYTES['weavon']:,} bytes ({100 * (D.BINARY_BYTES['weavon-0.2.0'] - D.BINARY_BYTES['weavon']) / D.BINARY_BYTES['weavon-0.2.0']:.1f}%) smaller than v0.2.0, {t['size_ratio']} times smaller than Pandoc {pandoc_ver} ({t['pandoc_mb']}), and links only /usr/lib/libSystem.B.dylib on macOS.", "source": "docs/BENCHMARKS.md"},
             {"claim": f"On cold start (--version), Weavon {ver} takes {t['cold_weavon']} and {D.COLD_START['weavonRssMiB']:g} MiB RSS, and Pandoc {pandoc_ver} takes {t['cold_pandoc']} and {D.COLD_START['pandocRssMiB']:g} MiB.", "source": "docs/BENCHMARKS.md"},
             {"claim": "In the 2026-12-04 run with Carta 0.0.16 and Pandoc 3.13, Weavon 0.2.0 is faster than Carta on 9 of 11 workloads, uses lower peak RSS on all 11 of 11, and matches Pandoc 3.13 byte for byte in all 11 cases. Default Carta matches 4 cases and is 1.2 to 3.0 ms faster on highlighted json-html and json-latex.", "source": "docs/BENCHMARKS.md"},
@@ -2000,14 +2000,14 @@ def benchmarks_body(data: dict) -> str:
 </details>
 </section>
 <section id="v02-vs-v03" aria-labelledby="v02-vs-v03-title">
-<h2 id="v02-vs-v03-title">What changed from v0.2.0 to v0.3.0</h2>
-<p class="prose">Version 0.3.0 adds Pandoc 3.14 parity, CSS Paged Media PDF with colored code highlighting, mail merge, 1.22 filters, WASM warning logs, and Rust 1.88. It runs {v02_speed_span} faster than v0.2.0 in a {weavon_size["bytes"] / 1e6:.2f} MB binary.</p>
+<h2 id="v02-vs-v03-title">What changed from v0.2.0 to v{D.WEAVON_VERSION}</h2>
+<p class="prose">Version {D.WEAVON_VERSION} adds Pandoc {D.PANDOC_VERSION} parity, CSS Paged Media PDF with colored code highlighting, mail merge, 1.22 filters, WASM warning logs, and Rust {D.MSRV}. It runs {v02_speed_span} faster than v0.2.0 in a {weavon_size["bytes"] / 1e6:.2f} MB binary.</p>
 {v02_v03_delta}
 <details class="fold"><summary>Feature, fix, and platform changes</summary>
-{table("bench-v02-v03-changes", "Side-by-side feature, parity, fix, and platform changes between Weavon v0.2.0 and v0.3.0.", [("Area", False), ("Weavon 0.2.0", False), ("Weavon 0.3.0", False)], v02_v03_change_rows)}
+{table("bench-v02-v03-changes", f"Side-by-side feature, parity, fix, and platform changes between Weavon v0.2.0 and v{D.WEAVON_VERSION}.", [("Area", False), ("Weavon 0.2.0", False), (f"Weavon {D.WEAVON_VERSION}", False)], v02_v03_change_rows)}
 </details>
 <details class="fold"><summary>Every workload, with Pandoc {D.PANDOC_VERSION}</summary>
-{table("bench-v02-v03", "Weavon v0.2.0 against Weavon v0.3.0 and Pandoc 3.14 median wall times across 11 workloads.", [("Conversion", False), ("Weavon 0.2.0", True), ("Weavon 0.3.0", True), ("v0.3 vs v0.2", True), ("Pandoc 3.14", True), ("v0.3 vs Pandoc", True)], v02_v03_rows)}
+{table("bench-v02-v03", f"Weavon v0.2.0 against Weavon v{D.WEAVON_VERSION} and Pandoc {D.PANDOC_VERSION} median wall times across {len(D.WALL_ROWS)} workloads.", [("Conversion", False), ("Weavon 0.2.0", True), (f"Weavon {D.WEAVON_VERSION}", True), ("v0.3 vs v0.2", True), (f"Pandoc {D.PANDOC_VERSION}", True), ("v0.3 vs Pandoc", True)], v02_v03_rows)}
 </details>
 </section>
 <section id="compare" aria-labelledby="compare-title">
@@ -2022,7 +2022,7 @@ def benchmarks_body(data: dict) -> str:
 </section>
 <section id="corpus" aria-labelledby="corpus-title">
 <h2 id="corpus-title">Real-document corpus</h2>
-{table("bench-corpus", "The real-document corpus of 230 documents and 3 output formats, with 690 conversions in each pass.", [("Mode", False), ("Jobs", True), ("Program", False), ("CPU seconds", True), ("Elapsed wall seconds", True), ("Documents per second", True), ("Max peak MiB", True), ("Equal outputs", True)], corpus_rows)}
+{table("bench-corpus", f"The real-document corpus of {D.CORPUS['documents']} documents and {D.CORPUS['formats']} output formats, with {D.CORPUS['total']} conversions in each pass.", [("Mode", False), ("Jobs", True), ("Program", False), ("CPU seconds", True), ("Elapsed wall seconds", True), ("Documents per second", True), ("Max peak MiB", True), ("Equal outputs", True)], corpus_rows)}
 <details class="fold"><summary>How the corpus counts errors</summary>
 <p class="prose small muted">{escape(rel["corpusNote"])}</p>
 </details>
@@ -2498,6 +2498,7 @@ def sitemap_xml() -> str:
     return f'<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n{urls}</urlset>\n'
 
 
+# facts:history-start
 # Earlier feed entries. Their text stays as it was on the day of publication.
 FEED_HISTORY = f"""  <entry>
     <title>Weavon 0.2.0</title>
@@ -2516,6 +2517,7 @@ FEED_HISTORY = f"""  <entry>
     <summary>{escape("Weavon now lives at weavon.org with an embedded browser WebAssembly workbench, light and dark themes, 11-workload v0.2.0 benchmarks, and eight new comparison and protocol guides.")}</summary>
   </entry>
 """
+# facts:history-end
 
 
 def feed_xml() -> str:
@@ -2693,12 +2695,15 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true", help="exit 1 when a generated file differs or a repo fact is stale")
     parser.add_argument("--check-facts", action="store_true", help="check all tracked repository files against authoritative fact sources")
+    parser.add_argument("--update-facts", action="store_true", help="rewrite all bound fact spans in tracked files from their sources")
     parser.add_argument("--require-recorded", action="store_true", help="fail when any result file still has measured_by='unrecorded run, replace' (for release gate)")
     parser.add_argument("--list-facts", action="store_true", help="list every place that states each fact")
     parser.add_argument("--fact", help="filter --list-facts output to one fact name")
     parser.add_argument("--root", type=Path, default=ROOT, help="repository root for --check-facts or --list-facts")
     parser.add_argument("--png", action="store_true", help="render site/assets/og-card.png with headless Chrome")
     args = parser.parse_args()
+    if args.update_facts:
+        return check_facts.main(["--root", str(args.root), "--rewrite"])
     if args.list_facts or args.check_facts:
         cli_args = ["--root", str(args.root)]
         if args.list_facts:

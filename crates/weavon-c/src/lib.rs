@@ -57,7 +57,7 @@ pub const WEAVON_ERR_TIMEOUT: i32 = 6;
 
 /// The Weavon behaviour, with the native extensions and steps.
 pub const WEAVON_MODE_NATIVE: i32 = 0;
-/// Output compatible with Pandoc 3.14.
+/// Output compatible with <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 pub const WEAVON_MODE_COMPAT_PANDOC_3_14: i32 = 1;
 /// Backward-compatible alias for [`WEAVON_MODE_COMPAT_PANDOC_3_14`].
 pub const WEAVON_MODE_COMPAT_PANDOC_3_13: i32 = 1;
