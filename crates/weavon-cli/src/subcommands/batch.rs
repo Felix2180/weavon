@@ -88,6 +88,29 @@ fn is_document_extension(ext: &str) -> bool {
     )
 }
 
+/// Returns `true` for rendered output extensions that are often generated
+/// beside a markup source file (for example `notes.html` or `notes.docx`
+/// alongside `notes.md`).
+fn is_rendered_output_extension(ext: &str) -> bool {
+    matches!(
+        ext,
+        "docx" | "epub" | "htm" | "html" | "odt" | "rtf" | "xhtml"
+    )
+}
+
+/// Returns the lowercased relative path without its final extension, used to
+/// match sibling files that would write to the same output stem.
+fn relative_stem_key(relative: &str) -> Option<String> {
+    let slash = relative.rfind('/').map_or(0, |idx| idx + 1);
+    let name = &relative[slash..];
+    let (stem, _) = name.rsplit_once('.')?;
+    let mut key = String::with_capacity(slash + stem.len());
+    key.push_str(&relative[..slash]);
+    key.push_str(stem);
+    key.make_ascii_lowercase();
+    Some(key)
+}
+
 /// One file of the batch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Job {
@@ -1619,6 +1642,7 @@ enum AssetReservation {
 /// copied local assets so parallel workers never overwrite one another.
 #[derive(Default)]
 struct OutputPlanner {
+    book_mode: bool,
     inputs_by_path: Vec<(String, String, PathBuf)>,
     inputs_by_id: Vec<(FileIdentity, String, PathBuf)>,
     outputs_by_path: Vec<(String, String)>,
@@ -1627,6 +1651,13 @@ struct OutputPlanner {
 }
 
 impl OutputPlanner {
+    fn for_book() -> Self {
+        Self {
+            book_mode: true,
+            ..Self::default()
+        }
+    }
+
     fn register_input(&mut self, role: String, path: &Path) {
         let resolved = resolve_real_path(path).unwrap_or_else(|_| path.to_path_buf());
         let key = resolved.to_string_lossy().to_lowercase();
@@ -1691,8 +1722,13 @@ impl OutputPlanner {
                 })
             })
         {
+            let guidance = if self.book_mode {
+                "Rename a target or set distinct `output-file` values in weavon.yaml."
+            } else {
+                "Rename an input file, or pass explicit input paths or a glob (for example: weavon build '*.md')."
+            };
             return Err(crate::opt_err_fmt(format_args!(
-                "weavon build: colliding outputs — {prev} and {role} both write to '{}'. Rename an input or set distinct `output-file` values.",
+                "weavon build: colliding outputs — {prev} and {role} both write to '{}'. {guidance}",
                 resolved.display()
             )));
         }
@@ -1799,7 +1835,7 @@ fn plan_target_outputs(
         .count();
 
     let mut plans = Vec::with_capacity(targets.len());
-    let mut planner = OutputPlanner::default();
+    let mut planner = OutputPlanner::for_book();
     for path in input_paths {
         planner.register_input("an input file".to_owned(), path);
     }
@@ -3707,9 +3743,20 @@ fn expand_inputs(inputs: &[String], output_dir: &Path, target_extension: &str) -
                 .into_iter()
                 .filter(|relative| has_document_extension(relative))
                 .collect();
+            let source_stems: HashSet<String> = docs
+                .iter()
+                .filter(|relative| {
+                    file_extension(relative)
+                        .is_some_and(|ext| !is_rendered_output_extension(&ext.to_ascii_lowercase()))
+                })
+                .filter_map(|relative| relative_stem_key(relative))
+                .collect();
+            let output_dir_str = output_dir.to_string_lossy();
             for relative in docs {
                 let full = join(input, &relative);
-                let is_target_ext = file_extension(&relative)
+                let ext_lower = file_extension(&relative).map(str::to_ascii_lowercase);
+                let is_target_ext = ext_lower
+                    .as_deref()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case(target_extension));
                 // Only skip files that are demonstrably prior Weavon build outputs
                 // (never dropping authored files whose output path would collide).
@@ -3721,6 +3768,20 @@ fn expand_inputs(inputs: &[String], output_dir: &Path, target_extension: &str) -
                     )
                 {
                     continue;
+                }
+                // When a folder holds a markup source alongside rendered outputs of
+                // the same stem (for example `notes.md` with `notes.html` and
+                // `notes.docx`), skip those rendered siblings unless writing to
+                // `output_dir` would overwrite them in place.
+                if ext_lower
+                    .as_deref()
+                    .is_some_and(is_rendered_output_extension)
+                    && relative_stem_key(&relative).is_some_and(|stem| source_stems.contains(&stem))
+                {
+                    let planned = output_path(&output_dir_str, &relative, target_extension);
+                    if lexical_path(&full) != lexical_path(&planned) {
+                        continue;
+                    }
                 }
                 jobs.push(Job {
                     input: full,
@@ -5057,5 +5118,64 @@ mod tests {
             font_warnings.is_empty(),
             "unexpected font policy warnings: {font_warnings:?}"
         );
+    }
+
+    #[test]
+    fn folder_walk_skips_rendered_siblings_of_sources_and_batch_collisions_name_real_options() {
+        let dir = std::env::temp_dir().join(format!("weavon-sn028-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let src = dir.join("qs");
+        let dist = src.join("dist");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("notes.md"), "# Hello\n\nSome *text*.\n").unwrap();
+        std::fs::write(src.join("notes.html"), "<h1>Hello</h1>\n").unwrap();
+        std::fs::write(src.join("notes.docx"), b"PK\x03\x04fake").unwrap();
+
+        // Separate output dir: rendered siblings (`notes.html`, `notes.docx`) next to `notes.md`
+        // are skipped so `weavon build .` succeeds cleanly.
+        let mut settings = Settings::default();
+        settings.native.output_dir = Some(dist.to_string_lossy().into_owned());
+        let code = run_conversion_batch(settings, vec![src.to_string_lossy().into_owned()])
+            .expect("Quick Start folder build should succeed");
+        assert_eq!(code, 0);
+        let html = std::fs::read_to_string(dist.join("notes.html")).unwrap();
+        assert!(html.contains("<em>text</em>"), "{html}");
+
+        // Real collision between two markup sources (`notes.md` and `notes.rst`) fails
+        // with exit 6 and names real CLI options instead of `output-file`.
+        let collide = dir.join("collide");
+        let collide_out = dir.join("collide-out");
+        std::fs::create_dir_all(&collide).unwrap();
+        std::fs::write(collide.join("notes.md"), "# Markdown\n").unwrap();
+        std::fs::write(collide.join("notes.rst"), "RST\n===\n").unwrap();
+        let mut settings = Settings::default();
+        settings.native.output_dir = Some(collide_out.to_string_lossy().into_owned());
+        let err = run_conversion_batch(settings, vec![collide.to_string_lossy().into_owned()])
+            .unwrap_err();
+        assert_eq!(err.exit_code(), 6);
+        let msg = err.to_string();
+        assert!(msg.contains("colliding outputs"), "{msg}");
+        assert!(
+            !msg.contains("output-file"),
+            "batch collision must not cite nonexistent output-file: {msg}"
+        );
+        assert!(msg.contains("weavon build '*.md'"), "{msg}");
+
+        // In-place build still protects hand-authored HTML sibling from overwrite.
+        let inplace = dir.join("inplace");
+        std::fs::create_dir_all(&inplace).unwrap();
+        std::fs::write(inplace.join("guide.md"), "# New\n").unwrap();
+        std::fs::write(inplace.join("guide.html"), "<h1>Hand Authored</h1>\n").unwrap();
+        let mut settings = Settings::default();
+        settings.native.output_dir = Some(inplace.to_string_lossy().into_owned());
+        let err = run_conversion_batch(settings, vec![inplace.to_string_lossy().into_owned()])
+            .unwrap_err();
+        assert_eq!(err.exit_code(), 6);
+        assert_eq!(
+            std::fs::read_to_string(inplace.join("guide.html")).unwrap(),
+            "<h1>Hand Authored</h1>\n"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

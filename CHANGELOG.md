@@ -40,6 +40,12 @@ This file records each notable change to Weavon. The version numbers follow
   a subsettable TrueType system font over a CFF collection that embeds whole.
   Font names are normalized to NFC, so decomposed macOS names match.
 
+### CLI and onboarding
+
+- Skip rendered sibling outputs (such as `.html` and `.docx` next to `.md`)
+  when `weavon build .` walks a folder into a separate output directory, and
+  report real CLI options instead of `output-file` on batch output collisions.
+
 ## [0.3.0] - 2026-12-07
 
 This release moves compatibility mode to Pandoc 3.14, adds major embedded PDF,
