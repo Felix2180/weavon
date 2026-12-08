@@ -19,6 +19,17 @@ import tempfile
 from collections import defaultdict
 from pathlib import Path
 
+# Recorded v0.3.0 stripped dist release binary sizes (bytes).
+TARGET_GATES: dict[str, int] = {
+    "aarch64-apple-darwin": 8_995_752,
+    "x86_64-apple-darwin": 11_821_952,
+    "aarch64-unknown-linux-gnu": 9_195_640,
+    "aarch64-unknown-linux-musl": 9_076_176,
+    "x86_64-unknown-linux-gnu": 11_938_760,
+    "x86_64-unknown-linux-musl": 11_821_032,
+    "x86_64-pc-windows-msvc": 12_153_856,
+}
+
 SECTION_RE = re.compile(r"^\s*Section\s+(\S+):\s+(\d+)")
 SEGMENT_RE = re.compile(r"^Segment\s+(\S+):\s+(\d+)")
 MAP_SYM_RE = re.compile(r"^0x[0-9a-fA-F]+\s+0x([0-9a-fA-F]+)\s+\[\s*\d+\]\s+(.+)$")
@@ -55,8 +66,9 @@ def stripped_codesigned_size(binary: Path) -> int:
     with tempfile.TemporaryDirectory(prefix="weavon-size-") as tmp:
         copy = Path(tmp) / binary.name
         shutil.copy2(binary, copy)
-        subprocess.run(["strip", str(copy)], check=False, capture_output=True)
-        if sys.platform == "darwin":
+        if sys.platform != "win32" and shutil.which("strip"):
+            subprocess.run(["strip", str(copy)], check=False, capture_output=True)
+        if sys.platform == "darwin" and shutil.which("codesign"):
             subprocess.run(
                 ["codesign", "-s", "-", "-f", str(copy)],
                 check=False,
@@ -119,9 +131,16 @@ def main() -> int:
     parser.add_argument("binary", type=Path, help="Path to the built weavon binary")
     parser.add_argument("--map", type=Path, help="Optional ld64 -Wl,-map file")
     parser.add_argument("--gate", type=int, help="Fail if stripped size exceeds BYTES")
+    parser.add_argument(
+        "--target",
+        choices=sorted(TARGET_GATES),
+        help="Use the recorded v0.3.0 binary size gate for TARGET",
+    )
     parser.add_argument("--json", action="store_true", help="Emit JSON output")
     parser.add_argument("--tsv", type=Path, help="Write per-crate TSV ledger when --map is given")
     args = parser.parse_args()
+
+    gate_bytes = args.gate if args.gate is not None else (TARGET_GATES[args.target] if args.target else None)
 
     if not args.binary.is_file():
         print(f"error: binary not found: {args.binary}", file=sys.stderr)
@@ -164,16 +183,16 @@ def main() -> int:
             for k, v in list(crates.items())[:20]:
                 print(f"  {k:28s} {v:>10,} B")
 
-    if args.gate is not None and stripped_bytes > args.gate:
-        over = stripped_bytes - args.gate
+    if gate_bytes is not None and stripped_bytes > gate_bytes:
+        over = stripped_bytes - gate_bytes
         print(
-            f"FAIL: stripped size {stripped_bytes:,} B exceeds gate {args.gate:,} B (+{over:,} B)",
+            f"FAIL: stripped size {stripped_bytes:,} B exceeds gate {gate_bytes:,} B (+{over:,} B)",
             file=sys.stderr,
         )
         return 1
-    if args.gate is not None:
-        margin = args.gate - stripped_bytes
-        print(f"PASS: stripped size {stripped_bytes:,} B is within gate {args.gate:,} B (-{margin:,} B margin)")
+    if gate_bytes is not None:
+        margin = gate_bytes - stripped_bytes
+        print(f"PASS: stripped size {stripped_bytes:,} B is within gate {gate_bytes:,} B (-{margin:,} B margin)")
     return 0
 
 

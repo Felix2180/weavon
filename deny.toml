@@ -1,3 +1,10 @@
+[graph]
+all-features = true
+
+[advisories]
+yanked = "deny"
+ignore = []
+
 [licenses]
 allow = [
     "MIT",
@@ -8,3 +15,15 @@ allow = [
     "MIT-0",
     "Unicode-3.0",
 ]
+confidence-threshold = 0.8
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+highlight = "all"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
