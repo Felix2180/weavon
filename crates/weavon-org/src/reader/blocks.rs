@@ -359,8 +359,19 @@ impl Boundaries {
 }
 
 impl Parser<'_> {
+    /// Reads the blocks of a document or of the body of a block. Inside a
+    /// bullet or ordered list item, text that a list follows directly is plain.
     pub(super) fn blocks(&mut self, lines: &[&str], depth: usize) -> Result<Vec<Block>> {
-        self.source_blocks(lines, depth, depth == 0 && self.select_active, false)
+        let mut tightness = ItemTightness::default();
+        let mut blocks = self.source_blocks(
+            lines,
+            depth,
+            depth == 0 && self.select_active,
+            false,
+            self.in_plain_item.then_some((&mut tightness, 0)),
+        )?;
+        tightness.plain_before_lists(&mut blocks);
+        Ok(blocks)
     }
 
     /// Reads the blocks of a list item from `lines[start..]` and updates
@@ -390,6 +401,7 @@ impl Parser<'_> {
         depth: usize,
         filter: bool,
         final_plain: bool,
+        tightness: Option<(&mut ItemTightness, usize)>,
     ) -> Result<Vec<Block>> {
         self.check_depth(depth)?;
         let boundaries = Boundaries::new(lines);
@@ -402,7 +414,7 @@ impl Parser<'_> {
         );
         let blank_after = std::mem::replace(&mut self.blank_after, true);
         let blocks =
-            self.source_blocks_inner(lines, 0, &boundaries, depth, filter, final_plain, None);
+            self.source_blocks_inner(lines, 0, &boundaries, depth, filter, final_plain, tightness);
         (self.item_offset, self.item_parent, self.moved_columns) = item;
         self.blank_after = blank_after;
         blocks

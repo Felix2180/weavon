@@ -667,7 +667,7 @@ impl Parser<'_> {
             self.active_includes.push(current);
             self.collect(&lines, depth + 1);
             let select = self.has_select_tags(&lines);
-            let result = self.source_blocks(&lines, depth + 1, select, true);
+            let result = self.source_blocks(&lines, depth + 1, select, true, None);
             self.active_includes.pop();
             self.source = old_source;
             self.heading_shift = old_shift;
