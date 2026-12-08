@@ -40,6 +40,14 @@ This file records each notable change to Weavon. The version numbers follow
   a subsettable TrueType system font over a CFF collection that embeds whole.
   Font names are normalized to NFC, so decomposed macOS names match.
 
+### Changed
+
+- `weavon build --clean` now always deletes planned build outputs instead of
+  cleaning markup in batch mode. Pass `--clean-markup` to clean markup; passing
+  `--clean` with LLM or markup-cleaning flags (`-t llm-markdown`,
+  `--main-content`, `--emit-llms-txt`, `--base-url`, or a profile with
+  `clean: true`) now stops with an error naming `--clean-markup`.
+
 ### CLI and onboarding
 
 - Skip rendered sibling outputs (such as `.html` and `.docx` next to `.md`)

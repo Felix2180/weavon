@@ -629,7 +629,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
                 out.push(arg.clone());
                 continue;
             }
-            if !after_sep && arg == "--clean-output" {
+            if !after_sep && matches!(arg.as_str(), "--clean" | "--clean-output") {
                 continue;
             }
             out.push(arg.clone());
@@ -660,7 +660,26 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
                     output_dir,
                 )?;
             }
-            run_conversion_batch_inner(*settings, positional, cli.clean_output)
+            if cli.clean {
+                let to_lower = settings.to.as_deref().map(str::to_ascii_lowercase);
+                let markup_context = cli.clean_markup
+                    || settings.native.clean
+                    || settings.native.main_content
+                    || settings.native.emit_llms_txt
+                    || settings.native.base_url.is_some()
+                    || to_lower.as_deref().is_some_and(|t| {
+                        t == "llm-markdown"
+                            || t.starts_with("llm-markdown+")
+                            || t.starts_with("llm-markdown-")
+                    });
+                if markup_context {
+                    return Err(crate::opt_err(
+                        "weavon build: '--clean' now deletes build outputs instead of cleaning markup.\n\
+                         hint: pass '--clean-markup' to clean markup, or '--clean-output' to delete build outputs.",
+                    ));
+                }
+            }
+            run_conversion_batch_inner(*settings, positional, cli.clean || cli.clean_output)
         }
     }
 }
@@ -5175,6 +5194,85 @@ mod tests {
             std::fs::read_to_string(inplace.join("guide.html")).unwrap(),
             "<h1>Hand Authored</h1>\n"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_clean_deletes_outputs_and_rejects_markup_cleaning_contexts_with_hint() {
+        let dir = std::env::temp_dir().join(format!("weavon-sn044-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let docs = dir.join("docs");
+        let out = dir.join("out");
+        let llm_out = dir.join("llm-out");
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::create_dir_all(&llm_out).unwrap();
+        std::fs::write(docs.join("page.md"), "# Title\n\nBody text.\n").unwrap();
+        std::fs::write(out.join("page.html"), "STALE\n").unwrap();
+        std::fs::write(llm_out.join("page.md"), "KEEP_EXISTING\n").unwrap();
+
+        // 1. Plain batch build with `--clean` removes prior planned output and rebuilds.
+        let args_ok: Vec<String> = [
+            docs.to_string_lossy().into_owned(),
+            "--output-dir".into(),
+            out.to_string_lossy().into_owned(),
+            "--clean".into(),
+        ]
+        .into();
+        let code = run(&args_ok).expect("batch --clean should succeed for plain HTML build");
+        assert_eq!(code, 0);
+        let rebuilt = std::fs::read_to_string(out.join("page.html")).unwrap();
+        assert!(
+            rebuilt.contains("Title") && rebuilt != "STALE\n",
+            "{rebuilt}"
+        );
+
+        // 2. Batch build with `-t llm-markdown --clean` stops with a hint naming `--clean-markup`
+        //    and does not delete existing output.
+        let args_llm: Vec<String> = [
+            docs.to_string_lossy().into_owned(),
+            "-t".into(),
+            "llm-markdown".into(),
+            "--output-dir".into(),
+            llm_out.to_string_lossy().into_owned(),
+            "--clean".into(),
+        ]
+        .into();
+        let err = run(&args_llm).unwrap_err();
+        assert_eq!(err.exit_code(), 6);
+        let msg = err.to_string();
+        assert!(msg.contains("--clean-markup"), "{msg}");
+        assert_eq!(
+            std::fs::read_to_string(llm_out.join("page.md")).unwrap(),
+            "KEEP_EXISTING\n"
+        );
+
+        // 3. Batch build with `--main-content --clean` also stops with `--clean-markup` hint.
+        let args_mc: Vec<String> = [
+            docs.to_string_lossy().into_owned(),
+            "--main-content".into(),
+            "--output-dir".into(),
+            out.to_string_lossy().into_owned(),
+            "--clean".into(),
+        ]
+        .into();
+        let err_mc = run(&args_mc).unwrap_err();
+        assert_eq!(err_mc.exit_code(), 6);
+        assert!(err_mc.to_string().contains("--clean-markup"), "{err_mc}");
+
+        // 4. Explicit `--clean-markup` succeeds in batch mode.
+        let args_markup: Vec<String> = [
+            docs.to_string_lossy().into_owned(),
+            "-t".into(),
+            "llm-markdown".into(),
+            "--output-dir".into(),
+            llm_out.to_string_lossy().into_owned(),
+            "--clean-markup".into(),
+        ]
+        .into();
+        let code_markup = run(&args_markup).expect("batch --clean-markup should succeed");
+        assert_eq!(code_markup, 0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

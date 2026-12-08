@@ -21,9 +21,8 @@ Options:
       --optimize-assets    Deduplicate and optimize images into DIR/assets/.
       --max-image-width N  Max width in pixels for image downscaling (default: 1600).
       --profile NAME       Use a profile of weavon.yaml.
-      --clean-output       Remove previously planned output files before building.
-      --clean-markup       Clean markup for LLM and retrieval output (batch mode).
-      --clean              Legacy alias: --clean-output in book mode, --clean-markup in batch mode.
+      --clean, --clean-output  Remove previously planned output files before building.
+      --clean-markup           Clean markup for LLM and retrieval output (batch mode).
       --main-content       Keep only the main article of HTML input.
       --base-url URL       Resolve relative links and images against URL.
       --cache-dir DIR      Persistent build cache folder (default: .weavon-cache).
