@@ -18,51 +18,31 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Install the Rust toolchain from rust-toolchain.toml
-        run: rustup show
-      - name: Run the merge gate checks
-        run: scripts/gate.sh
-      - name: Build and test the C ABI with its static library
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Install the Rust toolchain from rust-toolchain.toml and wasm32 target
         run: |
-          cargo build --locked -p weavon-c
-          cargo test --locked -p weavon-c
-      - name: Check the Cargo feature sets of weavon
-        run: |
-          cargo check --locked -p weavon --no-default-features
-          cargo check --locked -p weavon --no-default-features --features format-markdown
-          cargo check --locked -p weavon --no-default-features --features format-html
-          cargo check --locked -p weavon --no-default-features --features reader-pdf
-      - name: Lint the CLI without default features
-        run: cargo clippy --locked -p weavon-cli --no-default-features -- -D warnings
-      - name: Verify server-only CLI build does not pull in weavon-lua
-        run: |
-          tree="$(cargo tree --locked -p weavon-cli --no-default-features --features server -e normal)"
-          printf '%s\n' "$tree"
-          if printf '%s\n' "$tree" | grep -q 'weavon-lua'; then
-            echo "weavon-cli with --no-default-features --features server must not pull in weavon-lua"
-            exit 1
-          fi
-      - name: Check the WebAssembly module for wasm32 and test it with all formats
-        env:
-          # With --target, the flags apply to the wasm32 crates only.
-          RUSTFLAGS: -D warnings
-        run: |
+          rustup show
           rustup target add wasm32-unknown-unknown
-          cargo check --locked -p weavon-wasm --target wasm32-unknown-unknown
-          cargo check --locked -p weavon-wasm --features pdf --target wasm32-unknown-unknown
-      - name: Test the WebAssembly module with all formats
-        run: cargo test --locked -p weavon-wasm --features all-formats
+      - uses: Swatinem/rust-cache@401aff9a7a08acb9d27b64936a90db81024cff97 # v2.8.2
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        with:
+          tool: cargo-deny,cargo-audit
+      - name: Run the unified CI gate
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 -B scripts/gate.py --profile ci
       - name: Test the Python binding with the C ABI library
         env:
           PYTHONDONTWRITEBYTECODE: "1"
           WEAVON_LIB_PATH: target/debug/libweavon_c.so
-        run: python3 -m unittest discover -s bindings/python/tests -v
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 22
+        run: python3 -B -m unittest discover -s bindings/python/tests -v
       - name: Test the WebAssembly modules and the Node binding in Node.js
         run: |
-          rustup target add wasm32-unknown-unknown
           wasm=target/wasm32-unknown-unknown/release/weavon_wasm.wasm
           cargo build --locked --release -p weavon-wasm --target wasm32-unknown-unknown
           node crates/weavon-wasm/tests/smoke.mjs "$wasm"
@@ -71,14 +51,7 @@ jobs:
           WEAVON_WASM_PATH="$wasm" node --test bindings/node/tests/test_node.mjs
           # Node 22 does not accept a folder after --test, so each test names its file.
           WEAVON_WASM_PATH="$wasm" node --test bindings/node/tests/test_vite.mjs
-      - name: Test the installers and the ecosystem files
-        env:
-          PYTHONDONTWRITEBYTECODE: "1"
-          WEAVON_BIN: ${{ github.workspace }}/target/debug/weavon
-        run: |
-          cargo build --locked -p weavon-cli --bin weavon
-          python3 -B -m unittest tools/measure/test_installers.py
-          python3 -B -m unittest tools/measure/test_ecosystem.py
+          WEAVON_WASM_PATH="$wasm" node --test bindings/node/tests/test_ast_and_loader.mjs
       - name: Test the VS Code extension against the weavon program
         env:
           WEAVON_BIN: ${{ github.workspace }}/target/debug/weavon
@@ -99,29 +72,79 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
       - name: Install the Rust toolchain from rust-toolchain.toml
         run: rustup show
       - uses: Swatinem/rust-cache@401aff9a7a08acb9d27b64936a90db81024cff97 # v2.8.2
-      - name: Run the merge gate checks
+      - name: Run the unified platform gate
         if: runner.os != 'Windows'
-        run: scripts/gate.sh
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 -B scripts/gate.py --profile platform
       - name: Verify macOS libweavon_c.dylib install name uses @rpath
         if: runner.os == 'macOS'
         run: |
-          cargo build --locked -p weavon-c
           install_id="$(otool -D target/debug/libweavon_c.dylib | tail -n 1)"
           if [ "$install_id" != "@rpath/libweavon_c.dylib" ]; then
             echo "Unexpected install name on target/debug/libweavon_c.dylib: $install_id"
             exit 1
           fi
-      - name: Build and test the CLI on Windows
+      - name: Probe Pandoc 3.14 Windows output for -D and --list-* (temporary)
         if: runner.os == 'Windows'
+        shell: pwsh
         run: |
-          cargo build --locked -p weavon-cli
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo build --locked -p weavon-c
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p weavon-core -p weavon-cli --lib
+          python - <<'PY'
+          import hashlib, subprocess, tempfile, urllib.request, zipfile
+          from pathlib import Path
+          url = "https://github.com/jgm/pandoc/releases/download/3.14/pandoc-3.14-windows-x86_64.zip"
+          want = "0144b96e8c7b023fd382ec5ef5bdc475e873f1019d6fa72502492df2c9a94a3b"
+          with tempfile.TemporaryDirectory() as tmp:
+              z = Path(tmp) / "pandoc.zip"
+              urllib.request.urlretrieve(url, z)
+              got = hashlib.sha256(z.read_bytes()).hexdigest()
+              assert got == want, f"sha mismatch {got}"
+              with zipfile.ZipFile(z) as zf:
+                  zf.extractall(tmp)
+              exe = next(Path(tmp).rglob("pandoc.exe"))
+              cases = [
+                  ["--version"],
+                  ["--help"],
+                  ["--list-input-formats"],
+                  ["--list-output-formats"],
+                  ["--list-extensions"],
+                  ["--list-extensions=markdown"],
+                  ["--list-highlight-languages"],
+                  ["--list-highlight-styles"],
+                  ["--eol=lf", "--list-input-formats"],
+                  ["--eol=crlf", "--list-input-formats"],
+                  ["-D", "html"],
+                  ["-D", "plain"],
+                  ["-D", "latex"],
+                  ["--eol=lf", "-D", "html"],
+                  ["--eol=crlf", "-D", "html"],
+                  ["--print-default-data-file=templates/default.html5"],
+                  ["--print-highlight-style=kate"],
+                  ["-f", "markdown", "-t", "html"],
+                  ["-f", "markdown", "-t", "json"],
+                  ["-f", "markdown", "-t", "json", "-o", str(Path(tmp) / "out.json")],
+                  ["-f", "json", "-t", "json"],
+              ]
+              for args in cases:
+                  stdin = b'{"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[{"t":"Para","c":[{"t":"Str","c":"hi"}]}]}\n' if args[:2] == ["-f", "json"] else b"# Hi\n\nworld\n"
+                  p = subprocess.run([str(exe), *args], input=stdin, capture_output=True)
+                  data = (Path(tmp) / "out.json").read_bytes() if "-o" in args else p.stdout
+                  crlf = data.count(b"\r\n")
+                  lf_only = data.count(b"\n") - crlf
+                  tail = data[-12:]
+                  print(f"PROBE {args!r}: rc={p.returncode} len={len(data)} crlf={crlf} lf_only={lf_only} tail={tail!r}")
+          PY
+      - name: Run the unified Windows gate
+        if: runner.os == 'Windows'
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python -B scripts/gate.py --profile windows
 
   dist-check:
     runs-on: ubuntu-latest
@@ -129,16 +152,16 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
       - name: Install the Rust toolchain from rust-toolchain.toml
         run: rustup show
       - uses: Swatinem/rust-cache@401aff9a7a08acb9d27b64936a90db81024cff97 # v2.8.2
-      - name: Build and smoke-test the dist profile binary
-        run: |
-          cargo build --locked --profile dist -p weavon-cli --bin weavon
-          ./target/dist/weavon --version | grep -q '^weavon '
-          bash -c 'exec -a pandoc ./target/dist/weavon --version' | grep -q '^pandoc 3\.14$'
-          printf '# Hello\n\n**world**\n' | ./target/dist/weavon -f markdown -t html \
-            | grep -qF '<h1 id="hello">Hello</h1>'
+      - name: Run the unified dist gate
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 -B scripts/gate.py --profile dist
 
   msrv:
     runs-on: ubuntu-latest
@@ -146,7 +169,34 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Check the minimum supported Rust version
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: Swatinem/rust-cache@401aff9a7a08acb9d27b64936a90db81024cff97 # v2.8.2
+      - name: Install the declared MSRV toolchain and run the unified MSRV gate
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
         run: |
-          rustup toolchain install 1.88 --profile minimal
-          cargo +1.88 check --workspace --locked
+          msrv="$(python3 -c 'import tomllib; print(tomllib.loads(open("Cargo.toml", encoding="utf-8").read())["workspace"]["package"]["rust-version"])')"
+          rustup toolchain install "$msrv" --profile minimal
+          python3 -B scripts/gate.py --profile msrv
+
+  bindings:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Install the Rust toolchain from rust-toolchain.toml
+        run: rustup show
+      - uses: Swatinem/rust-cache@401aff9a7a08acb9d27b64936a90db81024cff97 # v2.8.2
+      - name: Run the unified native bindings gate
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 -B scripts/gate.py --profile bindings

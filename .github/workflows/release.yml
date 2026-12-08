@@ -19,49 +19,29 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - name: Install the Rust toolchain from rust-toolchain.toml
+        run: rustup show
+      - uses: Swatinem/rust-cache@401aff9a7a08acb9d27b64936a90db81024cff97 # v2.8.2
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: Verify release tag matches package manifests
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        with:
+          tool: cargo-deny,cargo-audit
+      - name: Run the unified release gate
         env:
-          TAG: ${{ github.ref_name }}
+          PYTHONDONTWRITEBYTECODE: "1"
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          python3 - <<'PY'
-          import json, os, re, sys, tomllib
-          from pathlib import Path
-
-          tag = os.environ.get("TAG", "").strip()
-          if not re.fullmatch(r"v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", tag):
-              sys.exit(f"Release tag '{tag}' must match vX.Y.Z or vX.Y.Z-prerelease.")
-          expected = tag[1:]
-
-          cargo = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))
-          pyproject = tomllib.loads(Path("bindings/python/pyproject.toml").read_text(encoding="utf-8"))
-          node_pkg = json.loads(Path("bindings/node/package.json").read_text(encoding="utf-8"))
-          vscode_pkg = json.loads(Path("plugins/vscode/package.json").read_text(encoding="utf-8"))
-
-          manifests = {
-              "Cargo.toml [workspace.package]": cargo["workspace"]["package"]["version"],
-              "bindings/python/pyproject.toml [project]": pyproject["project"]["version"],
-              "bindings/node/package.json": node_pkg["version"],
-              "bindings/python/native/Cargo.toml [package]": tomllib.loads(
-                  Path("bindings/python/native/Cargo.toml").read_text(encoding="utf-8")
-              )["package"]["version"],
-              "bindings/node/native/Cargo.toml [package]": tomllib.loads(
-                  Path("bindings/node/native/Cargo.toml").read_text(encoding="utf-8")
-              )["package"]["version"],
-              "plugins/vscode/package.json": vscode_pkg["version"],
-          }
-
-          for name, version in manifests.items():
-              print(f"{name}: {version}")
-              if version != expected:
-                  sys.exit(
-                      f"Version mismatch in {name}: expected '{expected}' (from tag '{tag}'), found '{version}'."
-                  )
-          print(f"Verified all manifests match release tag {tag}.")
-          PY
+          python3 -B scripts/gate.py --profile release --tag "$RELEASE_TAG" \
+            --write-notes target/release-notes.md
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-notes
+          path: target/release-notes.md
+          if-no-files-found: error
 
   build:
     needs: [verify-version]
@@ -146,6 +126,12 @@ jobs:
           export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}/registry/src/= --remap-path-prefix=${GITHUB_WORKSPACE:-$(pwd)}=w"
           cargo build --locked --profile dist --target "$TARGET" -p weavon-cli --bin weavon
           bin="target/$TARGET/dist/weavon"
+          if [[ "$TARGET" == *-pc-windows-msvc ]]; then
+            bin="target/$TARGET/dist/weavon.exe"
+          fi
+          py_bin="python3"
+          command -v "$py_bin" >/dev/null 2>&1 || py_bin="python"
+          "$py_bin" -B scripts/gate.py --check binary-size --binary "$bin" --target "$TARGET"
           if [[ "$TARGET" == *-apple-darwin ]]; then
             [[ "$(otool -l "$bin")" == *LC_DYLD_CHAINED_FIXUPS* ]] \
               || { echo "$bin has no chained fixups"; exit 1; }
@@ -415,8 +401,13 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
+          pattern: weavon-*
           path: artifacts
           merge-multiple: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-notes
+          path: notes
       # One file with the checksum of each archive, for `sha256sum -c`.
       - name: Combine the checksums
         run: |
@@ -430,6 +421,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          test -s notes/release-notes.md || { echo "verified release notes missing"; exit 1; }
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" artifacts/* --clobber
           else
@@ -438,7 +430,5 @@ jobs:
               flags+=(--prerelease)
             fi
             gh release create "$GITHUB_REF_NAME" artifacts/* --verify-tag \
-              --title "$GITHUB_REF_NAME" --notes-from-tag "${flags[@]}" \
-              || gh release create "$GITHUB_REF_NAME" artifacts/* --verify-tag \
-                --title "$GITHUB_REF_NAME" --generate-notes "${flags[@]}"
+              --title "$GITHUB_REF_NAME" --notes-file notes/release-notes.md "${flags[@]}"
           fi
