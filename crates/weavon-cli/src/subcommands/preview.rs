@@ -1064,15 +1064,13 @@ mod tests {
         let (mut server, _) = listener.accept().unwrap();
         let started = Instant::now();
         let err = read_request_head(&mut server, started + Duration::from_millis(120)).unwrap_err();
-        if std::env::var_os("WEAVON_TIMING").is_some() {
-            assert!(
-                matches!(
-                    err.kind(),
-                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-                ),
-                "expected timeout, got {err:?}"
-            );
-        }
+        assert!(
+            matches!(
+                err.kind(),
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+            ),
+            "expected timeout, got {err:?}"
+        );
         if std::env::var_os("WEAVON_TIMING").is_some() {
             assert!(
                 started.elapsed() < Duration::from_secs(2),

@@ -705,20 +705,12 @@ mod tests {
     fn the_wasmtime_fallback_has_hard_limits() {
         use std::time::{Duration, Instant};
         let now = Instant::now();
-        if std::env::var_os("WEAVON_TIMING").is_some() {
-            assert_eq!(wasm::timeout(None, now), Duration::from_secs(30));
-        }
+        assert_eq!(wasm::timeout(None, now), Duration::from_secs(30));
         let soon = now + Duration::from_millis(1500);
-        if std::env::var_os("WEAVON_TIMING").is_some() {
-            assert_eq!(wasm::timeout(Some(soon), now), Duration::from_millis(1500));
-        }
+        assert_eq!(wasm::timeout(Some(soon), now), Duration::from_millis(1500));
         let late = now + Duration::from_secs(600);
-        if std::env::var_os("WEAVON_TIMING").is_some() {
-            assert_eq!(wasm::timeout(Some(late), now), Duration::from_secs(30));
-        }
-        if std::env::var_os("WEAVON_TIMING").is_some() {
-            assert_eq!(wasm::timeout(Some(now), now), Duration::from_millis(1));
-        }
+        assert_eq!(wasm::timeout(Some(late), now), Duration::from_secs(30));
+        assert_eq!(wasm::timeout(Some(now), now), Duration::from_millis(1));
         let variables = [("PANDOC_VERSION", "3.14".to_owned())];
         let arguments = wasm::arguments(
             "f.wasm",

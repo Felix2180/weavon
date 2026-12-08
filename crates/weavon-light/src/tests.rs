@@ -307,11 +307,13 @@ fn check_scaling(format: &str, pattern: &str, large: usize, check: impl Fn(&Pand
         "{format}: {short:?} for {} repeats, {long:?} for {large} repeats.",
         large / 4
     );
-    assert!(long < Duration::from_secs(1), "{format}: {long:?}");
-    assert!(
-        long < short * 10 + Duration::from_millis(30),
-        "{format}: {short:?}, {long:?}"
-    );
+    if std::env::var_os("WEAVON_TIMING").is_some() {
+        assert!(long < Duration::from_secs(1), "{format}: {long:?}");
+        assert!(
+            long < short * 10 + Duration::from_millis(30),
+            "{format}: {short:?}, {long:?}"
+        );
+    }
 }
 
 #[test]

@@ -1265,6 +1265,30 @@ class RepositoryPlantedFaultTests(GateTestCase):
             )
             self.assertPasses(check.run(gate.GateContext(root=root, profile="ci", log_path=root / "log")))
 
+    @planted_fault("wallclock-tests")
+    def test_planted_fault_side_effect_in_the_timing_block(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-wallclock-") as tmp:
+            root = Path(tmp)
+            (root / "tools").mkdir()
+            shutil.copy2(gate.ROOT / "tools/wallclock_tests.py", root / "tools/wallclock_tests.py")
+            src = root / "crates/planted/src"
+            src.mkdir(parents=True)
+            (src / "lib.rs").write_text(
+                "#[test]\nfn full_queue() {\n    let (tx, rx) = std::sync::mpsc::sync_channel(1);\n"
+                "    if std::env::var_os(\"WEAVON_TIMING\").is_some() {\n"
+                "        assert!(tx.try_send(1).is_ok());\n    }\n    dispatch(rx);\n}\n",
+                encoding="utf-8",
+            )
+            check = gate.CHECKS_BY_NAME["wallclock-tests"]
+            reason = self.assertFails(check.run(gate.GateContext(root=root, profile="ci", log_path=root / "log")))
+            self.assertIn("wallclock_tests.py", reason)
+            (src / "lib.rs").write_text(
+                "#[test]\nfn full_queue() {\n    let (tx, rx) = std::sync::mpsc::sync_channel(1);\n"
+                "    assert!(tx.try_send(1).is_ok());\n    dispatch(rx);\n}\n",
+                encoding="utf-8",
+            )
+            self.assertPasses(check.run(gate.GateContext(root=root, profile="ci", log_path=root / "log")))
+
     @planted_fault("bench-results")
     def test_planted_fault_benchmark_result_without_fields(self) -> None:
         with tempfile.TemporaryDirectory(prefix="weavon-bench-") as tmp:

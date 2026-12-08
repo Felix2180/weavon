@@ -651,9 +651,7 @@ mod tests {
         let script = format!("sleep 30 & echo $! > '{pid_file}'; sleep 30");
         let arguments = [Text::from("-c"), Text::from(script)];
         let error = host.run_process("sh", &arguments, b"").unwrap_err();
-        if std::env::var_os("WEAVON_TIMING").is_some() {
-            assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-        }
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         if std::env::var_os("WEAVON_TIMING").is_some() {
             assert!(
                 start.elapsed() < Duration::from_secs(10),
@@ -680,9 +678,7 @@ mod tests {
         // Without a deadline, a short process ends normally.
         host.set_deadline(None);
         let output = host.run_process("sh", &["-c".into(), "echo x".into()], b"");
-        if std::env::var_os("WEAVON_TIMING").is_some() {
-            assert_eq!(output.unwrap().stdout, b"x\n");
-        }
+        assert_eq!(output.unwrap().stdout, b"x\n");
     }
 
     #[cfg(unix)]

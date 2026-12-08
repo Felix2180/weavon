@@ -136,12 +136,10 @@ fn remove_final_newline_drops_one_break() {
 #[test]
 fn render_stops_at_an_expired_deadline() {
     let doc = literal("one") + space() + literal("two");
-    if std::env::var_os("WEAVON_TIMING").is_some() {
-        assert_eq!(
-            doc.render_limited_until(Some(4), 128, Some(std::time::Instant::now())),
-            None
-        );
-    }
+    assert_eq!(
+        doc.render_limited_until(Some(4), 128, Some(std::time::Instant::now())),
+        None
+    );
     assert_eq!(
         doc.render_limited_until(Some(4), 128, None).as_deref(),
         Some("one\ntwo")

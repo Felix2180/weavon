@@ -12,13 +12,24 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import wallclock_tests  # noqa: E402
 
 
-def findings(source: str) -> list[str]:
+def scan(source: str) -> list[wallclock_tests.Finding]:
     with tempfile.TemporaryDirectory(prefix="weavon-wallclock-") as tmp:
         root = Path(tmp)
         src = root / "crates/demo/src"
         src.mkdir(parents=True)
         (src / "lib.rs").write_text(source, encoding="utf-8")
-        return [finding.name for finding in wallclock_tests.scan(root)]
+        return wallclock_tests.scan(root)
+
+
+def findings(source: str) -> list[str]:
+    return [finding.name for finding in scan(source) if finding.kind == "time"]
+
+
+def guard_findings(source: str) -> list[str]:
+    return [finding.name for finding in scan(source) if finding.kind == "guard"]
+
+
+GUARD = "    if std::env::var_os(\"WEAVON_TIMING\").is_some() {\n"
 
 
 class WallclockScanTests(unittest.TestCase):
@@ -77,6 +88,43 @@ class WallclockScanTests(unittest.TestCase):
     def test_function_that_is_not_a_test_is_not_a_finding(self) -> None:
         self.assertEqual(findings(
             "fn bench() {\n    let s = Instant::now();\n    assert!(s.elapsed() < Duration::from_secs(1));\n}\n"
+        ), [])
+
+    def test_time_that_a_closure_returns(self) -> None:
+        self.assertEqual(findings(
+            "#[test]\nfn a() {\n    let run = |n| {\n        let s = Instant::now();\n        work(n);\n        s.elapsed()\n    };\n"
+            "    let small = run(1);\n    let large = run(8);\n    assert!(large < small * 10);\n}\n"
+        ), ["a"])
+
+    def test_tuple_position_of_a_returned_time(self) -> None:
+        source = (
+            "fn timed(b: &[u8]) -> (Result<Doc>, Duration) {\n    let s = Instant::now();\n    (read(b), s.elapsed())\n}\n"
+            "#[test]\nfn a() {\n    let (result, elapsed) = timed(b\"x\");\n    let kept = result.unwrap().len();\nASSERT\n}\n"
+        )
+        self.assertEqual(findings(source.replace("ASSERT", "    assert!(kept < 10);")), [])
+        self.assertEqual(findings(source.replace("ASSERT", "    assert!(elapsed < Duration::from_secs(1));")), ["a"])
+
+    def test_time_as_a_call_argument_is_not_a_measured_time(self) -> None:
+        self.assertEqual(findings(
+            "#[test]\nfn a() {\n    let far = Instant::now() + Duration::from_secs(120);\n"
+            "    assert!(deadline(far).remaining() <= Duration::from_secs(1));\n"
+            "    assert_eq!(render(Some(Instant::now())), None);\n}\n"
+        ), [])
+
+    def test_guarded_assertion_without_a_time_is_a_finding(self) -> None:
+        self.assertEqual(guard_findings(
+            "#[test]\nfn a() {\n    let (tx, rx) = sync_channel(1);\n" + GUARD +
+            "        assert!(tx.try_send(Connection { accepted: Instant::now() }).is_ok());\n    }\n    dispatch(rx);\n}\n"
+        ), ["a"])
+        self.assertEqual(guard_findings(
+            "#[test]\nfn a() {\n    let s = Instant::now();\n" + GUARD +
+            "        assert_eq!(budget.step(), Err(Deadline));\n    }\n}\n"
+        ), ["a"])
+
+    def test_guarded_time_limit_is_not_a_guard_finding(self) -> None:
+        self.assertEqual(guard_findings(
+            "#[test]\nfn a() {\n    let s = Instant::now();\n    work();\n    let took = s.elapsed();\n" + GUARD +
+            "        assert!(took.as_secs_f64() < 2.0, \"{took:?}\");\n        assert!(Instant::now() < deadline);\n    }\n}\n"
         ), [])
 
     def test_repository_has_no_finding(self) -> None:

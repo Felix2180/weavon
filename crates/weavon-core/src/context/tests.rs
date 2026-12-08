@@ -306,9 +306,7 @@ fn a_timeout_does_not_wait_for_a_grandchild_that_holds_the_pipes() {
     let error = NativeHost
         .run_process_until(&request, Some(deadline), None)
         .unwrap_err();
-    if std::env::var_os("WEAVON_TIMING").is_some() {
-        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-    }
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     if std::env::var_os("WEAVON_TIMING").is_some() {
         assert!(
             started.elapsed() < std::time::Duration::from_secs(5),
@@ -327,9 +325,7 @@ fn a_timeout_does_not_wait_for_a_grandchild_that_holds_the_pipes() {
     let error = NativeHost
         .run_process_until(&request, None, Some(&cancel))
         .unwrap_err();
-    if std::env::var_os("WEAVON_TIMING").is_some() {
-        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
-    }
+    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
     if std::env::var_os("WEAVON_TIMING").is_some() {
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }

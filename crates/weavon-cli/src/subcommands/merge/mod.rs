@@ -1769,9 +1769,7 @@ mod tests {
             Instant::now(),
         )
         .unwrap();
-        if std::env::var_os("WEAVON_TIMING").is_some() {
-            assert_eq!(code, 1, "worker panic must produce non-zero exit code");
-        }
+        assert_eq!(code, 1, "worker panic must produce non-zero exit code");
 
         // Mutex for slot 2 is poisoned without storing a RowResult.
         let poisoned_slot: Arc<Mutex<Option<RowResult>>> = Arc::new(Mutex::new(None));
@@ -1799,22 +1797,18 @@ mod tests {
             Instant::now(),
         )
         .unwrap();
-        if std::env::var_os("WEAVON_TIMING").is_some() {
-            assert_eq!(
-                code_poisoned, 1,
-                "poisoned slot must produce non-zero exit code"
-            );
-        }
+        assert_eq!(
+            code_poisoned, 1,
+            "poisoned slot must produce non-zero exit code"
+        );
 
         // Even if the results slice has fewer items than planned, exit code is 1.
         let partial_ok = vec![make_ok(0), make_ok(1)];
         let code_partial =
             emit_summary(&partial_ok, 3, "out", false, false, Instant::now()).unwrap();
-        if std::env::var_os("WEAVON_TIMING").is_some() {
-            assert_eq!(
-                code_partial, 1,
-                "incomplete result set must not return exit code 0"
-            );
-        }
+        assert_eq!(
+            code_partial, 1,
+            "incomplete result set must not return exit code 0"
+        );
     }
 }

@@ -20,9 +20,14 @@ The scan:
 4. Each `#[test]` function that is time-asserting is a finding. An assertion
    inside the WEAVON_TIMING block does not count, and neither does a lower
    bound such as `started.elapsed() >= Duration::from_millis(900)`.
+5. Each assertion inside the WEAVON_TIMING block must compare a measured time.
+   Any other assertion in the block is a finding, because the default run
+   skips it and also skips its side effects: an `assert!(tx.try_send(x).is_ok())`
+   in the block leaves the channel empty, and the test can then wait forever.
 
-Usage: wallclock_tests.py [--root DIR] [--list]
-Exit code: 0 when no test outside the timing profile asserts on a time, else 1.
+Usage: wallclock_tests.py [--root DIR] [--list] [--guards]
+Exit code: 0 when no test outside the timing profile asserts on a time and
+each guarded assertion compares a measured time, else 1.
 """
 
 from __future__ import annotations
@@ -124,31 +129,72 @@ def functions(code: str) -> list[Function]:
     return found
 
 
-def time_bindings(body: str, duration_fns: set[str]) -> set[str]:
-    """Local names bound to a measured time, also through other time names."""
-    names: set[str] = set()
-    lets = list(re.finditer(r"\blet\s+(?:mut\s+)?(\(?[A-Za-z_][\w,\s]*\)?)\s*(?::[^=]+)?=\s*([^;]+);", body))
-    for _ in range(3):
-        for match in lets:
-            value = match.group(2)
-            if not (
-                MEASURED.search(value)
-                or any(re.search(rf"\b{re.escape(fn)}\s*\(", value) for fn in duration_fns)
-                or any(re.search(rf"\b{re.escape(name)}\b", value) for name in names)
-            ):
-                continue
-            for name in re.findall(r"[A-Za-z_]\w*", match.group(1)):
-                if name != "mut":
-                    names.add(name)
-    return names
-
-
-def asserts_on_time(body: str, time_names: set[str], timed_calls: set[str]) -> bool:
+def time_reader(time_names: set[str]) -> re.Pattern[str]:
     words = MEASURED.pattern
     if time_names:
         words += "|" + "|".join(rf"\b{re.escape(name)}\b" for name in sorted(time_names))
-    reads_time = re.compile(words)
-    guarded = [(m.end() - 1, matching(body, m.end() - 1)) for m in TIMING_GUARD.finditer(body)]
+    return re.compile(words)
+
+
+def top_level_parts(text: str, separator: re.Pattern[str]) -> list[str]:
+    """Splits `text` at each match of `separator` outside brackets."""
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        elif depth == 0 and (match := separator.match(text, index)):
+            parts.append(text[start:index])
+            start = index = match.end()
+            continue
+        index += 1
+    parts.append(text[start:])
+    return parts
+
+
+COMMA = re.compile(r",")
+LOGIC = re.compile(r"&&|\|\|")
+# `<` or `>` as a comparison, not in `->`, `=>`, `::<`, `<<` or `>>`.
+COMPARISON = re.compile(r"(?<![-=<>:])[<>]=?(?![<>])")
+
+
+def compares_a_time(macro: str, args: str, reads_time: re.Pattern[str]) -> bool:
+    """True when an `assert!` condition compares a measured time with a bound."""
+    if "_eq" in macro or "_ne" in macro:
+        return False
+    condition = top_level_parts(args[1:-1], COMMA)[0]
+    # Only a direct operand counts: in `f(far).remaining() <= limit` the
+    # measured time `far` is an argument, and the comparison is on `remaining`.
+    return any(
+        COMPARISON.search(clause) and reads_time.search(outside_brackets(clause))
+        for clause in top_level_parts(condition, LOGIC)
+    )
+
+
+def outside_brackets(text: str) -> str:
+    """Blanks the text inside each bracket pair and keeps the brackets."""
+    out: list[str] = []
+    depth = 0
+    for char in text:
+        if char in ")]}":
+            depth -= 1
+        out.append(char if depth == 0 or char in "()[]{}" else " ")
+        if char in "([{":
+            depth += 1
+    return "".join(out)
+
+
+def guarded_spans(body: str) -> list[tuple[int, int]]:
+    return [(m.end() - 1, matching(body, m.end() - 1)) for m in TIMING_GUARD.finditer(body)]
+
+
+def asserts_on_time(body: str, reads_time: re.Pattern[str], timed_calls: set[str]) -> bool:
+    guarded = guarded_spans(body)
     for match in ASSERT.finditer(body):
         if any(start < match.start() < end for start, end in guarded):
             continue
@@ -157,7 +203,7 @@ def asserts_on_time(body: str, time_names: set[str], timed_calls: set[str]) -> b
         # loaded machine too: a busy machine only makes the wait longer.
         if LOWER_BOUND.fullmatch(args):
             continue
-        if reads_time.search(args):
+        if compares_a_time(match.group(), args, reads_time):
             return True
     for match in re.finditer(r"\bif\s+([^{]+)\{", body):
         if re.match(GUARD_CONDITION, match.group(1)) or any(start < match.start() < end for start, end in guarded):
@@ -174,13 +220,112 @@ class Finding:
     path: str
     line: int
     name: str
+    # "time": a test outside the timing profile asserts on a time.
+    # "guard": the WEAVON_TIMING block holds an assertion that compares no time.
+    kind: str = "time"
 
 
-def scan_file(path: Path, rel: str) -> list[Finding]:
-    code = strip_comments_and_strings(path.read_text(encoding="utf-8", errors="replace"))
+@dataclass(frozen=True)
+class GuardedAssert:
+    path: str
+    line: int
+    name: str
+    condition: str
+    compares_time: bool
+
+
+SEMICOLON = re.compile(r";")
+LET = re.compile(r"\blet\s+(?:mut\s+)?(?P<pattern>\([^=]*?\)|[A-Za-z_]\w*)\s*(?::[^=]+)?=(?!=)")
+
+
+def timed_returns(code: str, funcs: list[Function]) -> dict[str, int | None]:
+    """Functions that return a measured time: None for a `Duration`, else its tuple position."""
+    found: dict[str, int | None] = {}
+    for f in funcs:
+        start = code.find(f.params)
+        returns = code[start + len(f.params): code.find(f.body, start)]
+        if not MEASURED.search(f.body) or "Duration" not in returns:
+            continue
+        kind = returns.split("->", 1)[-1].strip()
+        if kind.startswith("("):
+            items = top_level_parts(kind[1:kind.rfind(")")], COMMA)
+            found[f.name] = next((i for i, item in enumerate(items) if "Duration" in item), None)
+        else:
+            found[f.name] = None
+    return found
+
+
+def measured_names(f: Function, returns: dict[str, int | None]) -> set[str]:
+    """Local names that hold a measured time. A time that is only a call argument does not count."""
+    calls = dict(returns)
+    names: set[str] = set()
+    if not f.is_test:
+        for p in re.finditer(r"([A-Za-z_]\w*)\s*:\s*(?:std::time::)?(?:Duration|Instant)\b", f.params):
+            names.add(p.group(1))
+        for p in re.finditer(r"([A-Za-z_]\w*)\s*:\s*(?:impl\s+|&\s*dyn\s+)?Fn(?:Mut|Once)?\s*\([^)]*\)\s*->\s*(?:std::time::)?Duration\b", f.params):
+            calls[p.group(1)] = None
+    bindings = [
+        (m.group("pattern"), top_level_parts(f.body[m.end():], SEMICOLON)[0].strip())
+        for m in LET.finditer(f.body)
+    ]
+
+    def direct(value: str) -> bool:
+        if re.match(r"(?:move\s+)?\|", value):
+            value = value[value.index("|", value.index("|") + 1) + 1:]
+            return bool(time_reader(names).search(value)) or any(
+                re.search(rf"(?<![.\w]){re.escape(name)}\s*\(", value) for name in calls)
+        top = outside_brackets(value)
+        return bool(time_reader(names).search(top)) or any(
+            re.search(rf"(?<![.\w]){re.escape(name)}\s*\(", top) and calls[name] is None for name in calls)
+
+    for _ in range(3):
+        for pattern, value in bindings:
+            if pattern.startswith("("):
+                items = [item.strip().removeprefix("mut ").strip() for item in top_level_parts(pattern[1:-1], COMMA)]
+                if value.startswith("(") and matching(value, 0) == len(value) - 1:
+                    for item, part in zip(items, top_level_parts(value[1:-1], COMMA)):
+                        if direct(part.strip()):
+                            names.add(item)
+                    continue
+                call = re.match(r"([A-Za-z_]\w*)\s*\(", value)
+                if call and calls.get(call.group(1), None) is not None and calls[call.group(1)] < len(items):
+                    names.add(items[calls[call.group(1)]])
+            elif direct(value):
+                if re.match(r"(?:move\s+)?\|", value):
+                    calls[pattern] = None
+                else:
+                    names.add(pattern)
+    return {name for name in names if name != "_"}
+
+
+def guarded_asserts(source: str, code: str, funcs: list[Function], rel: str) -> list[GuardedAssert]:
+    found: list[GuardedAssert] = []
+    returns = timed_returns(code, funcs)
+    for f in funcs:
+        spans = guarded_spans(f.body)
+        if not spans:
+            continue
+        reads_time = time_reader(measured_names(f, returns))
+        offset = code.find(f.body)
+        for start, end in spans:
+            for match in ASSERT.finditer(f.body, start, end):
+                close = matching(f.body, match.end() - 1)
+                args = f.body[match.end() - 1: close + 1]
+                at = offset + match.start()
+                text = source[at: offset + close + 1]
+                found.append(GuardedAssert(
+                    rel, code.count("\n", 0, at) + 1, f.name, " ".join(text.split()),
+                    compares_a_time(match.group(), args, reads_time),
+                ))
+    return found
+
+
+def scan_file(path: Path, rel: str, guards: list[GuardedAssert] | None = None) -> list[Finding]:
+    source = path.read_text(encoding="utf-8", errors="replace")
+    code = strip_comments_and_strings(source)
     funcs = functions(code)
     # Functions that return a measured time, for example `fn time(f) -> Duration`.
-    duration_fns = {f.name for f in funcs if MEASURED.search(f.body) and "Duration" in code[code.find(f.params):code.find(f.body)]}
+    returns = timed_returns(code, funcs)
     timed: set[str] = set()
     changed = True
     while changed:
@@ -188,35 +333,29 @@ def scan_file(path: Path, rel: str) -> list[Finding]:
         for f in funcs:
             if f.name in timed:
                 continue
-            names: set[str] = set()
-            local_fns = set(duration_fns)
-            if not f.is_test:
-                # A helper such as `assert_within(elapsed: Duration, limit: Duration)`
-                # or `grows_linearly(run: impl Fn(usize) -> Duration)`.
-                for p in re.finditer(r"([A-Za-z_]\w*)\s*:\s*(?:std::time::)?(?:Duration|Instant)\b", f.params):
-                    names.add(p.group(1))
-                for p in re.finditer(r"([A-Za-z_]\w*)\s*:\s*(?:impl\s+|&\s*dyn\s+)?Fn(?:Mut|Once)?\s*\([^)]*\)\s*->\s*(?:std::time::)?Duration\b", f.params):
-                    local_fns.add(p.group(1))
-            names |= time_bindings(f.body, local_fns)
+            reads_time = time_reader(measured_names(f, returns))
             helpers = {g.name for g in funcs if g.name in timed and not g.is_test} - {f.name}
-            if asserts_on_time(f.body, names, helpers):
+            if asserts_on_time(f.body, reads_time, helpers):
                 timed.add(f.name)
                 changed = True
+    in_block = guarded_asserts(source, code, funcs, rel)
+    if guards is not None:
+        guards.extend(in_block)
     return [
         Finding(rel, f.line, f.name)
         for f in funcs
         if f.is_test and f.name in timed
-    ]
+    ] + [Finding(rel, g.line, g.name, "guard") for g in in_block if not g.compares_time]
 
 
-def scan(root: Path) -> list[Finding]:
+def scan(root: Path, guards: list[GuardedAssert] | None = None) -> list[Finding]:
     findings: list[Finding] = []
     for folder in sorted(root.glob("crates/*")):
         for sub in ("src", "tests", "benches"):
             for path in sorted((folder / sub).rglob("*.rs")):
                 if path.name.startswith("._"):
                     continue
-                findings.extend(scan_file(path, path.relative_to(root).as_posix()))
+                findings.extend(scan_file(path, path.relative_to(root).as_posix(), guards))
     return findings
 
 
@@ -224,13 +363,24 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument("--list", action="store_true", help="print each finding")
+    parser.add_argument("--guards", action="store_true", help="print each assertion in a WEAVON_TIMING block")
     args = parser.parse_args(argv)
-    findings = scan(args.root)
+    guards: list[GuardedAssert] = []
+    findings = scan(args.root, guards)
+    if args.guards:
+        for g in guards:
+            print(f"{'time' if g.compares_time else 'NO-TIME'}\t{g.path}:{g.line}\t{g.name}\t{g.condition}")
     if args.list or findings:
         for finding in findings:
-            print(f"{finding.path}:{finding.line}: {finding.name}")
-    files = len({f.path for f in findings})
-    print(f"wallclock-tests: {len(findings)} tests in {files} files assert on a wall-clock time", file=sys.stderr)
+            if finding.kind == "guard":
+                print(f"{finding.path}:{finding.line}: {finding.name}: the WEAVON_TIMING block holds an assertion that compares no measured time; move it out of the block")
+            else:
+                print(f"{finding.path}:{finding.line}: {finding.name}")
+    timed = [f for f in findings if f.kind == "time"]
+    wrong = len(findings) - len(timed)
+    files = len({f.path for f in timed})
+    print(f"wallclock-tests: {len(timed)} tests in {files} files assert on a wall-clock time; "
+          f"{wrong} guarded assertions compare no time", file=sys.stderr)
     return 1 if findings else 0
 
 

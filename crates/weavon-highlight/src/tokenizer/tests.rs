@@ -520,19 +520,15 @@ fn a_passed_deadline_stops_before_the_first_line() {
     let reg = registry("", &format!("{NORMAL}</context>")).unwrap();
     let syntax = reg.get("Tiny").unwrap();
     let passed = Some(Instant::now());
-    if std::env::var_os("WEAVON_TIMING").is_some() {
-        assert_eq!(
-            highlight_with_deadline(&reg, syntax, "a\nb", 64, passed),
-            Err(HighlightError::DeadlinePassed)
-        );
-    }
+    assert_eq!(
+        highlight_with_deadline(&reg, syntax, "a\nb", 64, passed),
+        Err(HighlightError::DeadlinePassed)
+    );
     let later = Instant::now().checked_add(std::time::Duration::from_secs(3600));
-    if std::env::var_os("WEAVON_TIMING").is_some() {
-        assert_eq!(
-            highlight_with_deadline(&reg, syntax, "a\nb", 64, later),
-            tokenize(&reg, syntax, "a\nb", 64).map_err(HighlightError::Failed)
-        );
-    }
+    assert_eq!(
+        highlight_with_deadline(&reg, syntax, "a\nb", 64, later),
+        tokenize(&reg, syntax, "a\nb", 64).map_err(HighlightError::Failed)
+    );
 }
 
 #[test]
