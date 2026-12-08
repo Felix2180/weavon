@@ -2040,3 +2040,37 @@ fn a_drawer_line_ends_a_paragraph_also_without_its_end() -> Result<()> {
         ),
     ])
 }
+
+#[test]
+fn a_block_on_the_line_of_a_footnote_label_keeps_the_definition_open() -> Result<()> {
+    assert_pandoc_blocks(&[
+        (
+            "z[fn:1]\n\n[fn:1] #+begin_quote\nq\n\n\nr\n#+end_quote\ns",
+            "[ Para [ Str \"z\" , Note [ BlockQuote [ Para [ Str \"q\" ] , Para [ Str \"r\" ] ] , Para [ Str \"s\" ] ] ] ]",
+        ),
+        (
+            "z[fn:1]\n\n[fn:1] #+begin_quote\nq\n\n\nr\n#+end_quote",
+            "[ Para [ Str \"z\" , Note [ BlockQuote [ Para [ Str \"q\" ] , Para [ Str \"r\" ] ] ] ] ]",
+        ),
+        (
+            "z[fn:1]\n\n[fn:1] #+begin_src c\nq\n\n\nr\n#+end_src\ns",
+            "[ Para [ Str \"z\" , Note [ CodeBlock ( \"\" , [ \"c\" ] , [] ) \"q\\n\\n\\nr\\n\" , Para [ Str \"s\" ] ] ] ]",
+        ),
+        (
+            "z[fn:1]\n\n[fn:1] :d:\nx\n\n\ny\n:end:\ns",
+            "[ Para [ Str \"z\" , Note [ Div ( \"\" , [ \"D\" , \"drawer\" ] , [] ) [ Para [ Str \"x\" ] , Para [ Str \"y\" ] ] , Para [ Str \"s\" ] ] ] ]",
+        ),
+        (
+            "z[fn:1]\n\n[fn:1] \\begin{x}\nq\n\n\nr\n\\end{x}\ns",
+            "[ Para [ Str \"z\" , Note [ RawBlock (Format \"latex\") \"\\\\begin{x}\\nq\\n\\n\\nr\\n\\\\end{x}\\n\" , Para [ Str \"s\" ] ] ] ]",
+        ),
+        (
+            "z[fn:1]\n\n[fn:1] #+begin_quote\nq\n#+end_quote\n\ns",
+            "[ Para [ Str \"z\" , Note [ BlockQuote [ Para [ Str \"q\" ] ] ] ] , Para [ Str \"s\" ] ]",
+        ),
+        (
+            "z[fn:1]\n\n[fn:1] #+begin_quote\nq\n#+end_quote\n\n\ns",
+            "[ Para [ Str \"z\" , Note [ BlockQuote [ Para [ Str \"q\" ] ] ] ] , Para [ Str \"s\" ] ]",
+        ),
+    ])
+}

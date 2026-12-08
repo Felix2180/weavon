@@ -239,7 +239,9 @@ impl Parser<'_> {
                 index = end + 1;
                 continue;
             }
-            if let Some(end) = boundaries.opaque_end(index) {
+            if note_definition(line).is_none()
+                && let Some(end) = boundaries.opaque_end(index)
+            {
                 index = end + 1;
                 continue;
             }

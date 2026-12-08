@@ -202,6 +202,8 @@ impl Boundaries {
                 .position(|&b| b != b' ' && b != b'\t')
                 .unwrap_or(bytes.len());
             let trimmed = weavon_core::shared::str_from(line, start).trim();
+            // The text after a footnote label can start a block.
+            let trimmed = note_definition(trimmed).map_or(trimmed, |(_, body)| body.trim());
             if trimmed.is_empty() {
                 continue;
             }
@@ -314,14 +316,15 @@ impl Boundaries {
             indent,
             on_marker_line: true,
         };
-        let mut list = lines
+        let body = lines
             .get(start)
             .and_then(|line| note_definition(line))
-            .and_then(|(_, body)| marker(body, fancy))
-            .map(|item| marker_line(item.indent));
-        let mut index = start + 1;
-        while let Some(line) = lines.get(index) {
-            if heading(line).is_some() || note_definition(line).is_some() {
+            .map_or("", |(_, body)| body);
+        let mut list: Option<OpenList> = None;
+        let mut index = start;
+        while let Some(&source) = lines.get(index) {
+            let line = if index == start { body } else { source };
+            if index > start && (heading(line).is_some() || note_definition(line).is_some()) {
                 break;
             }
             let blank = blank_lines(index);
