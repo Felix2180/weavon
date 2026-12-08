@@ -2,10 +2,10 @@ name: Publish
 
 # Top-level publishing workflow for PyPI, npm, crates.io, and the VS Code
 # Marketplace. Tag pushes (`v*`) run the registries whose repository variable
-# is "true" (PUBLISH_PYPI, PUBLISH_NPM, PUBLISH_CRATES, PUBLISH_VSCODE) and
-# skip prerelease tags containing "-". Manual runs (`workflow_dispatch`) run
-# only the selected registries. Each run, also a dry run, needs an exact vX.Y.Z
-# tag and passes the same publish gate.
+# is "true" (PUBLISH_PYPI, PUBLISH_NPM, PUBLISH_CRATES, PUBLISH_VSCODE). A
+# prerelease tag (with "-") does not start the workflow. Manual runs
+# (`workflow_dispatch`) run only the selected registries. Each run, also a dry
+# run, needs an exact vX.Y.Z tag and passes the same publish gate.
 #
 # PyPI and npm use Trusted Publishing through OpenID Connect, which requires
 # publish.yml to run as a top-level workflow (never via workflow_call).
@@ -16,7 +16,8 @@ name: Publish
 
 on:
   push:
-    tags: ['v*']
+    # A prerelease tag (for example v0.3.0-rc.1) never starts this workflow.
+    tags: ['v*', '!v*-*']
   workflow_dispatch:
     inputs:
       tag:
@@ -60,9 +61,6 @@ env:
 
 jobs:
   verify-version:
-    # Prerelease tag pushes (for example v0.3.0-rc.1) never publish to stable
-    # registries; skip cleanly instead of failing.
-    if: ${{ github.event_name == 'workflow_dispatch' || !contains(github.ref_name, '-') }}
     runs-on: ubuntu-latest
     outputs:
       sha: ${{ steps.verify.outputs.sha }}
@@ -83,10 +81,9 @@ jobs:
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         with:
           tool: cargo-deny,cargo-audit
-      - name: Run the unified publish gate
+      - name: Choose the tag and the commit
         id: verify
         env:
-          PYTHONDONTWRITEBYTECODE: "1"
           INPUT_TAG: ${{ inputs.tag }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
@@ -114,9 +111,14 @@ jobs:
             echo "Unsupported event '$EVENT_NAME'."
             exit 1
           fi
-          # A dry run gets the verdict of a real run: the same gate, the same tag.
-          python3 -B scripts/gate.py --profile publish --tag "$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "sha=$head" >> "$GITHUB_OUTPUT"
+      # A dry run gets the verdict of a real run: the same gate, the same tag.
+      - name: Run the unified publish gate
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+          RELEASE_TAG: ${{ steps.verify.outputs.tag }}
+        run: python3 -B scripts/gate.py --profile publish --tag "$RELEASE_TAG"
 
   build-python-wheels:
     needs: [verify-version]

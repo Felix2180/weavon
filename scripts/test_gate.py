@@ -110,6 +110,59 @@ class WorkflowAuditTests(GateTestCase):
                     reason = self.assertFails(reason)
                     self.assertIn(rel, reason)
 
+    def _audit_with(self, rel: str, edit) -> str:
+        with tempfile.TemporaryDirectory(prefix="weavon-wf-struct-") as tmp:
+            root = Path(tmp)
+            self._seed_workflows(root)
+            path = root / rel
+            text = path.read_text(encoding="utf-8")
+            changed = edit(text)
+            self.assertNotEqual(changed, text, "the planted fault did not change the workflow")
+            path.write_text(changed, encoding="utf-8")
+            return self.assertFails(gate.check_workflow_gate_audit(gate.GateContext(root=root, profile="ci")))
+
+    def test_planted_fault_gate_step_turned_off_by_if_fails(self) -> None:
+        step = "      - name: Run the unified pages gate\n"
+        reason = self._audit_with(".github/workflows/pages.yml", lambda t: t.replace(step, step + "        if: false\n"))
+        self.assertIn("must not have `if:`", reason)
+
+    def test_planted_fault_gate_step_with_continue_on_error_fails(self) -> None:
+        step = "      - name: Run the unified pages gate\n"
+        reason = self._audit_with(
+            ".github/workflows/pages.yml", lambda t: t.replace(step, step + "        continue-on-error: true\n")
+        )
+        self.assertIn("must not have `continue-on-error:`", reason)
+
+    def test_planted_fault_gate_step_in_a_job_turned_off_by_if_fails(self) -> None:
+        job = "  build:\n    runs-on: ubuntu-latest\n"
+        reason = self._audit_with(".github/workflows/pages.yml", lambda t: t.replace(job, "  build:\n    if: false\n    runs-on: ubuntu-latest\n"))
+        self.assertIn("the job of the required gate call '--profile pages' must not have `if:`", reason)
+        reason = self._audit_with(
+            ".github/workflows/pages.yml",
+            lambda t: t.replace(job, "  build:\n    continue-on-error: true\n    runs-on: ubuntu-latest\n"),
+        )
+        self.assertIn("the job of a gate step must not have `continue-on-error:`", reason)
+
+    def test_planted_fault_gate_call_hidden_in_a_longer_script_fails(self) -> None:
+        call = "        run: python3 -B scripts/gate.py --profile pages\n"
+        reason = self._audit_with(
+            ".github/workflows/pages.yml",
+            lambda t: t.replace(call, "        run: |\n          python3 -B scripts/gate.py --profile pages || true\n"),
+        )
+        self.assertIn("a gate step must run only", reason)
+
+    def test_planted_fault_gate_call_in_a_comment_does_not_count(self) -> None:
+        call = "        run: python3 -B scripts/gate.py --profile pages\n"
+        reason = self._audit_with(
+            ".github/workflows/pages.yml",
+            lambda t: t.replace(call, "        # python3 -B scripts/gate.py --profile pages\n        run: echo skipped\n"),
+        )
+        self.assertIn("missing required gate call '--profile pages'", reason)
+
+    def test_planted_fault_unreadable_yaml_fails(self) -> None:
+        reason = self._audit_with(".github/workflows/pages.yml", lambda t: t.replace("jobs:\n", "jobs: &anchor\n", 1))
+        self.assertIn("cannot read the workflow", reason)
+
     def test_planted_fault_unchecked_generate_notes_in_release_fails(self) -> None:
         with tempfile.TemporaryDirectory(prefix="weavon-wf-notes-") as tmp:
             root = Path(tmp)
@@ -167,7 +220,7 @@ class WorkflowAuditTests(GateTestCase):
                 "${{ github.workflow }}-${{ github.ref }}",
             ):
                 with self.subTest(group=wrong):
-                    ci.write_text(original.replace(gate.CONCURRENCY_GROUP, wrong), encoding="utf-8")
+                    ci.write_text(original.replace(gate.workflow_audit.CONCURRENCY_GROUP, wrong), encoding="utf-8")
                     reason = self.assertFails(gate.check_workflow_gate_audit(gate.GateContext(root=root, profile="ci")))
                     self.assertIn("concurrency group must be exactly", reason)
 

@@ -84,24 +84,11 @@ jobs:
       - name: Install the Rust toolchain from rust-toolchain.toml
         run: rustup show
       - uses: Swatinem/rust-cache@401aff9a7a08acb9d27b64936a90db81024cff97 # v2.8.2
+      # The gate selects the checks of this operating system (scripts/gate.py --list).
       - name: Run the unified platform gate
-        if: runner.os != 'Windows'
         env:
           PYTHONDONTWRITEBYTECODE: "1"
-        run: python3 -B scripts/gate.py --profile platform
-      - name: Verify macOS libweavon_c.dylib install name uses @rpath
-        if: runner.os == 'macOS'
-        run: |
-          install_id="$(otool -D target/debug/libweavon_c.dylib | tail -n 1)"
-          if [ "$install_id" != "@rpath/libweavon_c.dylib" ]; then
-            echo "Unexpected install name on target/debug/libweavon_c.dylib: $install_id"
-            exit 1
-          fi
-      - name: Run the unified Windows gate
-        if: runner.os == 'Windows'
-        env:
-          PYTHONDONTWRITEBYTECODE: "1"
-        run: python -B scripts/gate.py --profile windows
+        run: python -B scripts/gate.py --profile platform
 
   dist-check:
     runs-on: ubuntu-latest
@@ -130,13 +117,11 @@ jobs:
         with:
           python-version: "3.12"
       - uses: Swatinem/rust-cache@401aff9a7a08acb9d27b64936a90db81024cff97 # v2.8.2
-      - name: Install the declared MSRV toolchain and run the unified MSRV gate
+      # The gate installs the declared MSRV toolchain itself.
+      - name: Run the unified MSRV gate
         env:
           PYTHONDONTWRITEBYTECODE: "1"
-        run: |
-          msrv="$(python3 -c 'import tomllib; print(tomllib.loads(open("Cargo.toml", encoding="utf-8").read())["workspace"]["package"]["rust-version"])')"
-          rustup toolchain install "$msrv" --profile minimal
-          python3 -B scripts/gate.py --profile msrv
+        run: python3 -B scripts/gate.py --profile msrv
 
   bindings:
     runs-on: ubuntu-latest

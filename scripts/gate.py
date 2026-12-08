@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -33,6 +34,9 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT / "tools") not in sys.path:
     sys.path.insert(0, str(ROOT / "tools"))
 import paths as repo_paths  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import workflow_audit  # noqa: E402
 PYTHON = sys.executable
 
 ORACLE_REFERENCE = re.compile(
@@ -99,43 +103,25 @@ RELEASE_FORBIDDEN_CHARS = {
     "\u201d": "curly quote",
 }
 
+# The callers of this gate. Each YAML workflow must hold each listed gate call as
+# an unconditional step (scripts/workflow_audit.py checks the structure).
 GATE_WORKFLOWS = {
     "scripts/gate.sh": ("scripts/gate.py",),
     "tools/measure/gate.py": ("scripts/gate.py", "unified_gate"),
     ".github/workflows/ci.yml": (
-        "scripts/gate.py",
         "--profile ci",
         "--profile platform",
-        "--profile windows",
         "--profile dist",
         "--profile msrv",
         "--profile bindings",
     ),
-    ".github/workflows/release.yml": (
-        "scripts/gate.py",
-        "--profile release",
-        "--check binary-size",
-    ),
-    ".github/workflows/publish.yml": (
-        "scripts/gate.py",
-        "--profile publish",
-    ),
-    ".github/workflows/pages.yml": (
-        "scripts/gate.py",
-        "--profile pages",
-    ),
+    ".github/workflows/release.yml": ("--profile release",),
+    ".github/workflows/publish.yml": ("--profile publish",),
+    ".github/workflows/pages.yml": ("--profile pages",),
 }
 
 # In these profiles, in CI (the CI environment variable) and with --require-tools,
 # a check that did not run fails the gate.
-# Each push gets its own group (its commit), so GitHub never drops a pending
-# run of main. A new push to a pull request cancels the older run of that pull request.
-CONCURRENCY_GROUP = (
-    "${{ github.workflow }}-${{ github.event_name == 'pull_request' "
-    "&& format('pr-{0}', github.event.pull_request.number) || github.sha }}"
-)
-CONCURRENCY_CANCEL = "${{ github.event_name == 'pull_request' }}"
-
 STRICT_PROFILES = {"ci", "release", "publish", "security"}
 
 
@@ -194,12 +180,24 @@ class GateContext:
         return self.profile == "publish"
 
 
+ALL_HOSTS = ("linux", "macos", "windows")
+
+
+def host_os() -> str:
+    """The operating system of this machine: linux, macos or windows."""
+    system = platform.system().lower()
+    return {"darwin": "macos"}.get(system, system)
+
+
 @dataclass(frozen=True)
 class Check:
     name: str
     run: Callable[[GateContext], Result]
     profiles: tuple[str, ...]
     summary: str
+    # The operating systems where the check runs. A profile on a different
+    # system does not select the check, and the gate prints that it is not for this host.
+    hosts: tuple[str, ...] = ALL_HOSTS
 
 
 def evaluate(check: Check, ctx: GateContext) -> Result:
@@ -414,41 +412,22 @@ def check_workflow_gate_audit(ctx: GateContext) -> Result:
         if not path.is_file():
             missing.append(f"{rel_path}: file missing")
             continue
-        text = path.read_text(encoding="utf-8")
-        if rel_path == "tools/measure/gate.py":
-            if not any(tok in text for tok in tokens):
-                missing.append(f"{rel_path}: does not delegate to scripts/gate.py")
+        if rel_path.endswith((".yml", ".yaml")):
+            missing.extend(workflow_audit.audit_workflow(ctx.root, rel_path, tokens))
             continue
-        for token in tokens:
-            if token not in text:
-                missing.append(f"{rel_path}: missing required gate call {token!r}")
+        text = path.read_text(encoding="utf-8")
+        if not all(tok in text for tok in tokens):
+            missing.append(f"{rel_path}: does not delegate to scripts/gate.py")
     release_path = ctx.root / ".github/workflows/release.yml"
-    if release_path.is_file():
-        release_text = release_path.read_text(encoding="utf-8")
-        if "--generate-notes" in release_text:
-            missing.append(".github/workflows/release.yml: must not fall back to unchecked --generate-notes")
+    if release_path.is_file() and "--generate-notes" in release_path.read_text(encoding="utf-8"):
+        missing.append(".github/workflows/release.yml: must not fall back to unchecked --generate-notes")
     wf_dir = ctx.root / ".github/workflows"
     if wf_dir.is_dir():
         for wf in sorted(wf_dir.iterdir()):
-            if wf.name.startswith("._") or wf.suffix not in {".yml", ".yaml"} or not wf.is_file():
-                continue
-            wf_text = wf.read_text(encoding="utf-8")
-            if not re.search(r"(?m)^\s+pull_request(?:_target)?\s*:", wf_text):
-                continue
             rel = wf.relative_to(ctx.root).as_posix()
-            block_match = re.search(r"(?ms)^concurrency:\s*\n((?:[ \t]+.*\n?)*)", wf_text)
-            if not block_match:
-                missing.append(f"{rel}: pull_request workflow must define a concurrency group")
+            if wf.name.startswith("._") or wf.suffix not in {".yml", ".yaml"} or rel in GATE_WORKFLOWS:
                 continue
-            block = block_match.group(1)
-            group_match = re.search(r"(?m)^\s+group:\s*(.+?)\s*$", block)
-            group = group_match.group(1) if group_match else None
-            if group != CONCURRENCY_GROUP:
-                missing.append(f"{rel}: the concurrency group must be exactly {CONCURRENCY_GROUP!r}, got {group!r}")
-            cancel_match = re.search(r"(?m)^\s+cancel-in-progress:\s*(.+?)\s*$", block)
-            cancel = cancel_match.group(1) if cancel_match else None
-            if cancel != CONCURRENCY_CANCEL:
-                missing.append(f"{rel}: cancel-in-progress must be exactly {CONCURRENCY_CANCEL!r}, got {cancel!r}")
+            missing.extend(workflow_audit.audit_workflow(ctx.root, rel, ()))
     if missing:
         for item in missing:
             note(ctx, f"FAIL {item}")
@@ -509,6 +488,8 @@ def check_msrv_build(ctx: GateContext) -> Result:
         return metadata
     msrv = declared_msrv(ctx.root)
     commands = [
+        # rustup does nothing when the toolchain is already installed.
+        ["rustup", "toolchain", "install", msrv, "--profile", "minimal"],
         ["cargo", f"+{msrv}", "check", "--workspace", "--all-targets", "--locked"],
         ["cargo", f"+{msrv}", "check", "--locked", "-p", "weavon", "--no-default-features"],
     ]
@@ -1132,8 +1113,18 @@ def check_dist_smoke(ctx: GateContext) -> Result:
     return PASSED
 
 
+def release_binary(ctx: GateContext) -> Path:
+    """The dist binary: --binary, else target/<--target>/dist/weavon, else target/dist/weavon."""
+    if ctx.binary is not None:
+        return ctx.binary
+    if ctx.target:
+        suffix = ".exe" if "-windows-" in ctx.target else ""
+        return repo_paths.cargo_target_dir(root=ctx.root) / ctx.target / "dist" / f"weavon{suffix}"
+    return repo_paths.cargo_binary("weavon", "dist", root=ctx.root)
+
+
 def check_binary_size(ctx: GateContext) -> Result:
-    binary = ctx.binary or repo_paths.cargo_binary("weavon", "dist", root=ctx.root)
+    binary = release_binary(ctx)
     target = ctx.target or _host_triple()
     if not binary.is_file():
         return failed(f"binary not found for size gate: {binary}")
@@ -1213,28 +1204,28 @@ def check_bindings_native(ctx: GateContext) -> Result:
 
 # Single canonical check registry. Adding a check is one entry here.
 CHECKS: list[Check] = [
-    Check("workflow-gate-audit", check_workflow_gate_audit, ("local", "ci", "platform", "windows", "pages", "release", "publish", "measure"), "All workflows invoke the unified gate"),
-    Check("rust-fmt", cmd_check(["cargo", "fmt", "--all", "--", "--check"]), ("local", "ci", "platform", "windows", "measure"), "Rust formatting"),
+    Check("workflow-gate-audit", check_workflow_gate_audit, ("local", "ci", "platform", "pages", "release", "publish", "measure"), "All workflows invoke the unified gate"),
+    Check("rust-fmt", cmd_check(["cargo", "fmt", "--all", "--", "--check"]), ("local", "ci", "platform", "measure"), "Rust formatting"),
     # The licence index is private to the maintainer machine, so CI does not list this check.
     Check("licence-scan", check_licence_scan, ("local", "maintainer", "measure"), "Copyleft shingle scan"),
-    Check("no-oracle-call", check_no_oracle_call, ("local", "ci", "windows", "release", "publish", "measure"), "No Pandoc oracle calls in library crates"),
-    Check("msrv-metadata", check_msrv_metadata, ("local", "ci", "windows", "msrv", "release", "publish", "measure"), "Single-source MSRV metadata consistency"),
+    Check("no-oracle-call", check_no_oracle_call, ("local", "ci", "platform", "release", "publish", "measure"), "No Pandoc oracle calls in library crates"),
+    Check("msrv-metadata", check_msrv_metadata, ("local", "ci", "platform", "msrv", "release", "publish", "measure"), "Single-source MSRV metadata consistency"),
     Check("release-manifests", check_release_manifests, ("local", "ci", "release", "publish", "measure"), "Package manifest versions and internal workspace pins"),
     Check("notices-check", cmd_check([PYTHON, "-B", "tools/check_notices.py"]), ("local", "ci", "release", "publish", "measure"), "Crate third-party NOTICE.md coverage"),
     Check("cargo-deny", check_cargo_deny, ("local", "ci", "release", "publish", "security", "measure"), "Dependency advisories, licences, bans, and sources"),
     Check("cargo-audit", check_cargo_audit, ("local", "ci", "release", "publish", "security", "measure"), "RustSec advisory audit"),
-    Check("issues-tidy", cmd_check([PYTHON, "-B", "tools/issues_tidy.py", "--check"]), ("local", "ci", "platform", "windows", "release", "publish", "measure"), "docs/ISSUES.md table sorting and closed rows"),
-    Check("site-build", cmd_check([PYTHON, "-B", "tools/site/build_site.py", "--check"]), ("local", "ci", "platform", "windows", "pages", "release", "publish", "measure"), "site/ matches site generator output"),
+    Check("issues-tidy", cmd_check([PYTHON, "-B", "tools/issues_tidy.py", "--check"]), ("local", "ci", "platform", "release", "publish", "measure"), "docs/ISSUES.md table sorting and closed rows"),
+    Check("site-build", cmd_check([PYTHON, "-B", "tools/site/build_site.py", "--check"]), ("local", "ci", "platform", "pages", "release", "publish", "measure"), "site/ matches site generator output"),
     Check("facts-check", check_facts, ("local", "release", "publish", "measure"), "Single-source repository facts"),
     Check("site-assets", check_site_assets, ("ci", "pages"), "Hosted site assets, CNAME, JS syntax, and IndexNow"),
     Check("site-wasm", check_site_wasm, ("pages",), "The site WebAssembly module is a WebAssembly file"),
-    Check("site-seo", cmd_check([PYTHON, "-B", "-m", "unittest", "tools/measure/test_site_seo.py"], env={"PYTHONDONTWRITEBYTECODE": "1"}), ("local", "ci", "platform", "windows", "pages", "release", "publish", "measure"), "Static site SEO and integrity suite"),
+    Check("site-seo", cmd_check([PYTHON, "-B", "-m", "unittest", "tools/measure/test_site_seo.py"], env={"PYTHONDONTWRITEBYTECODE": "1"}), ("local", "ci", "platform", "pages", "release", "publish", "measure"), "Static site SEO and integrity suite"),
     Check("release-notes", check_release_notes, ("release", "publish"), "Annotated tag release notes and CHANGELOG checks"),
     Check("oracle-stamps", check_oracle_stamps, ("release", "publish"), "Stored oracle records match spec/inventory/oracle.json"),
-    Check("rust-clippy", cmd_check(["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--quiet", "--", "-D", "warnings"]), ("local", "ci", "platform", "windows", "measure"), "Clippy lints across workspace"),
-    Check("rust-doc", cmd_check(["cargo", "doc", "--workspace", "--no-deps", "--locked", "--quiet"], env={"RUSTDOCFLAGS": "-D warnings"}), ("local", "ci", "platform", "measure"), "Rustdoc warnings check"),
-    Check("c-abi-build", cmd_check(["cargo", "build", "--locked", "--quiet", "-p", "weavon-c"]), ("local", "ci", "platform", "windows", "measure"), "Build weavon-c staticlib for C ABI tests"),
-    Check("rust-tests", check_rust_tests, ("local", "ci", "platform", "windows"), "Workspace tests and conformance baseline"),
+    Check("rust-clippy", cmd_check(["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--quiet", "--", "-D", "warnings"]), ("local", "ci", "platform", "measure"), "Clippy lints across workspace"),
+    Check("rust-doc", cmd_check(["cargo", "doc", "--workspace", "--no-deps", "--locked", "--quiet"], env={"RUSTDOCFLAGS": "-D warnings"}), ("local", "ci", "platform", "measure"), "Rustdoc warnings check", hosts=("linux", "macos")),
+    Check("c-abi-build", cmd_check(["cargo", "build", "--locked", "--quiet", "-p", "weavon-c"]), ("local", "ci", "platform", "measure"), "Build weavon-c staticlib for C ABI tests"),
+    Check("rust-tests", check_rust_tests, ("local", "ci", "platform"), "Workspace tests and conformance baseline"),
     Check("cargo-features", check_cargo_features, ("ci",), "All 11 Cargo feature sets and server isolation"),
     Check("wasm-check", check_wasm, ("ci",), "WebAssembly wasm32 build and all-formats tests"),
     Check("docs-fmt", check_docs_fmt, ("local", "ci", "release"), "weavon fmt --check and AST round-trip on repo docs"),
@@ -1250,8 +1241,13 @@ CHECKS_BY_NAME: dict[str, Check] = {check.name: check for check in CHECKS}
 ALL_PROFILES: tuple[str, ...] = tuple(sorted({p for c in CHECKS for p in c.profiles}))
 
 
-def checks_for_profile(profile: str) -> list[Check]:
-    return [check for check in CHECKS if profile in check.profiles]
+def checks_for_profile(profile: str, host: str | None = None) -> list[Check]:
+    """The checks of `profile`; with `host`, only the checks that run on that system."""
+    return [
+        check
+        for check in CHECKS
+        if profile in check.profiles and (host is None or host in check.hosts)
+    ]
 
 
 def _duration(seconds: float) -> str:
@@ -1278,10 +1274,22 @@ def main(argv: list[str] | None = None) -> int:
     if args.list:
         for check in CHECKS:
             profiles = ", ".join(check.profiles)
-            print(f"{check.name:22s} [{profiles}]  {check.summary}")
+            hosts = "" if check.hosts == ALL_HOSTS else f" (only {', '.join(check.hosts)})"
+            print(f"{check.name:22s} [{profiles}]{hosts}  {check.summary}")
         return 0
 
-    selected = [CHECKS_BY_NAME[name] for name in args.checks] if args.checks else checks_for_profile(args.profile)
+    host = host_os()
+    if args.checks:
+        selected = [CHECKS_BY_NAME[name] for name in args.checks]
+        for check in selected:
+            if host not in check.hosts:
+                print(f"gate: FAIL at {check.name}: the check runs only on {', '.join(check.hosts)}, not on {host}", file=sys.stderr)
+                return 1
+    else:
+        selected = checks_for_profile(args.profile, host)
+        for check in checks_for_profile(args.profile):
+            if check not in selected:
+                print(f"gate [{args.profile}]: not for this host ({host}): {check.name} runs only on {', '.join(check.hosts)}", flush=True)
     ctx = GateContext(
         root=ROOT,
         profile=args.profile,
