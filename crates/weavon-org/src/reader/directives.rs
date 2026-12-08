@@ -4,7 +4,7 @@ use std::path::{Component, Path};
 
 use crate::CrateResult as Result;
 use weavon_ast::{Attr, Block, Format, Inline, MetaValue, Text};
-use weavon_core::{LogMessage, SourcePos};
+use weavon_core::{Extension, LogMessage, SourcePos};
 
 use super::blocks::{
     Boundaries, block_mark, comment, fixed, heading, heading_tags, note_definition,
@@ -246,7 +246,10 @@ impl Parser<'_> {
             if let Some((name, value)) = directive(line) {
                 self.global_keyword(&name.to_ascii_lowercase(), value);
             } else if let Some((label, first)) = note_definition(line) {
-                let end = boundaries.note_end(lines, index + 1);
+                let end = boundaries.note_end(lines, index, self.enabled(Extension::FancyLists));
+                let blank =
+                    |index: usize| lines.get(index).is_none_or(|line| line.trim().is_empty());
+                let blank_or_end_after = blank(end) || blank(end - 1);
                 let mut body = first.to_owned();
                 index += 1;
                 while index < end {
@@ -266,15 +269,26 @@ impl Parser<'_> {
                         directive(line).filter(|(key, _)| document_directive(key))
                     {
                         self.global_keyword(&name.to_ascii_lowercase(), value);
+                        // A comment keeps the place of the keyword, which is
+                        // not a blank line.
+                        body.extend(line.chars().take_while(|&c| c == ' ' || c == '\t'));
+                        body.push('#');
                     } else {
                         body.push_str(line);
                     }
                     index += 1;
                 }
                 if let Some((_, slot)) = self.notes.iter_mut().find(|(k, _)| k == label) {
-                    *slot = Footnote::Blocks(body);
+                    *slot = Footnote::Blocks {
+                        body,
+                        blank_or_end_after,
+                    };
                 } else {
-                    self.notes.push((label.into(), Footnote::Blocks(body)));
+                    let note = Footnote::Blocks {
+                        body,
+                        blank_or_end_after,
+                    };
+                    self.notes.push((label.into(), note));
                 }
                 continue;
             } else if let Some((_, title)) = heading(line) {
@@ -676,7 +690,10 @@ impl Parser<'_> {
             self.active_includes.push(current);
             self.collect(&lines, depth + 1);
             let select = self.has_select_tags(&lines);
-            let result = self.source_blocks(&lines, depth + 1, select, true);
+            // The included lines run on into the lines after the keyword.
+            let blank_or_end_after = std::mem::replace(&mut self.blank_or_end_after, false);
+            let result = self.source_blocks(&lines, depth + 1, select, true, None);
+            self.blank_or_end_after = blank_or_end_after;
             self.active_includes.pop();
             self.source = old_source;
             self.heading_shift = old_shift;

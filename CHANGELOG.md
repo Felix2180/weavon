@@ -106,6 +106,8 @@ This file records each notable change to Weavon. The version numbers follow
   and `weavon watch` runs, with compiled filter chunks and full reset of
   globals, metatables, `package.loaded`, registry entries, open files,
   `PANDOC_STATE`, option tables, and resource counters between documents (`#66`).
+- Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the Org reader for lists in footnotes,
+  definition items, blocks in list items, and indented LaTeX environments.
 
 ### Embedded PDF
 

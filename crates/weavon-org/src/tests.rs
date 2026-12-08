@@ -1554,3 +1554,267 @@ fn results_marker_requires_no_leading_indent() -> Result<()> {
     );
     Ok(())
 }
+
+fn assert_pandoc_blocks(cases: &[(&str, &str)]) -> Result<()> {
+    let Some(Reader::Text(native)) = weavon_native::reader("native") else {
+        return Err(Error::App("Missing native reader.".into()));
+    };
+    let Some(Reader::Text(org)) = reader("org") else {
+        return Err(Error::App("Missing Org reader.".into()));
+    };
+    // The command line reads with 72 columns, which sets table column widths.
+    let mut options = ReaderOptions::default();
+    options.extensions = default_extensions("org");
+    options.columns = 72;
+    for (input, expected) in cases {
+        let expected = native.read(
+            &Sources::from_text(*expected),
+            &ReaderOptions::default(),
+            &mut Context::pure(),
+        )?;
+        let actual = org.read(&Sources::from_text(*input), &options, &mut Context::pure())?;
+        assert_eq!(actual.blocks, expected.blocks, "{input:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn two_blank_lines_split_a_definition_list_into_plain_definitions() -> Result<()> {
+    assert_pandoc_blocks(&[
+        (
+            "- t :: a\n\n\n- u :: d",
+            "[ DefinitionList [ ( [ Str \"t\" ] , [ [ Plain [ Str \"a\" ] ] ] ) ] , DefinitionList [ ( [ Str \"u\" ] , [ [ Plain [ Str \"d\" ] ] ] ) ] ]",
+        ),
+        (
+            "- t :: a\n\n- u :: d",
+            "[ DefinitionList [ ( [ Str \"t\" ] , [ [ Para [ Str \"a\" ] ] ] ) , ( [ Str \"u\" ] , [ [ Plain [ Str \"d\" ] ] ] ) ] ]",
+        ),
+    ])
+}
+
+#[test]
+fn a_list_keeps_a_footnote_definition_open_after_two_blank_lines() -> Result<()> {
+    assert_pandoc_blocks(&[
+        (
+            "text[fn:1]\n\n[fn:1] n\n- a\n  b\n\n\n  c\n- d",
+            "[ Para [ Str \"text\" , Note [ Para [ Str \"n\" ] , BulletList [ [ Para [ Str \"a\" , SoftBreak , Str \"b\" ] , Para [ Str \"c\" ] ] , [ Para [ Str \"d\" ] ] ] ] ] ]",
+        ),
+        (
+            "z[fn:1]\n\n[fn:1] - a\n\n\nq",
+            "[ Para [ Str \"z\" , Note [ BulletList [ [ Plain [ Str \"a\" ] ] ] , Para [ Str \"q\" ] ] ] ]",
+        ),
+        (
+            "z[fn:1]\n\n[fn:1] - a\n\n\n  c\n\n\nd",
+            "[ Para [ Str \"z\" , Note [ BulletList [ [ Plain [ Str \"a\" ] ] ] , Para [ Str \"c\" ] ] ] , Para [ Str \"d\" ] ]",
+        ),
+        (
+            "z[fn:1]\n\n[fn:1] - a\n\n\n\nq",
+            "[ Para [ Str \"z\" , Note [ BulletList [ [ Plain [ Str \"a\" ] ] ] ] ] , Para [ Str \"q\" ] ]",
+        ),
+        (
+            "z[fn:1]\n\n[fn:1] - a\n  - k\n\n\n\nq",
+            "[ Para [ Str \"z\" , Note [ BulletList [ [ Plain [ Str \"a\" ] , BulletList [ [ Plain [ Str \"k\" ] ] ] ] ] , Para [ Str \"q\" ] ] ] ]",
+        ),
+        (
+            "z[fn:1]\n\n[fn:1] - a\n  #+begin_quote\n  q\n  #+end_quote\n\n  c\n\n\nd",
+            "[ Para [ Str \"z\" , Note [ BulletList [ [ Para [ Str \"a\" ] , BlockQuote [ Para [ Str \"q\" ] ] , Para [ Str \"c\" ] ] ] , Para [ Str \"d\" ] ] ] ]",
+        ),
+        (
+            "z[fn:1]\n\n[fn:1] - a\n#+begin_quote\nq\n#+end_quote\n\nw",
+            "[ Para [ Str \"z\" , Note [ BulletList [ [ Plain [ Str \"a\" ] ] ] , BlockQuote [ Para [ Str \"q\" ] ] ] ] , Para [ Str \"w\" ] ]",
+        ),
+        (
+            "z[fn:1]\n\n[fn:1] n\n+---+\n| a |\n+---+\n\n\nq\n\n\nr",
+            "[ Para [ Str \"z\" , Note [ Para [ Str \"n\" ] , Table ( \"\" , [] , [] ) (Caption Nothing []) [ ( AlignDefault , ColWidth 5.555555555555555e-2 ) ] (TableHead ( \"\" , [] , [] ) []) [ TableBody ( \"\" , [] , [] ) (RowHeadColumns 0) [] [ Row ( \"\" , [] , [] ) [ Cell ( \"\" , [] , [] ) AlignDefault (RowSpan 1) (ColSpan 1) [ Plain [ Str \"a\" ] ] ] ] ] (TableFoot ( \"\" , [] , [] ) []) , Para [ Str \"q\" ] ] ] , Para [ Str \"r\" ] ]",
+        ),
+        (
+            "z[fn:1]\n\n[fn:1] n\n\n\nq",
+            "[ Para [ Str \"z\" , Note [ Para [ Str \"n\" ] ] ] , Para [ Str \"q\" ] ]",
+        ),
+        (
+            "z[fn:1]\n\n[fn:1] - a\n#+title: T\n- b",
+            "[ Para [ Str \"z\" , Note [ BulletList [ [ Plain [ Str \"a\" ] ] ] , BulletList [ [ Plain [ Str \"b\" ] ] ] ] ] ]",
+        ),
+        (
+            "z[fn:1]\n\n[fn:1] - a\n  #+title: T\n\n\n  c",
+            "[ Para [ Str \"z\" , Note [ BulletList [ [ Para [ Str \"a\" ] , Para [ Str \"c\" ] ] ] ] ] ]",
+        ),
+    ])
+}
+
+#[test]
+fn the_last_definition_keeps_a_second_paragraph_after_a_block() -> Result<()> {
+    assert_pandoc_blocks(&[
+        (
+            "- a :: b\n  : x\n  c",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ Para [ Str \"b\" ] , CodeBlock ( \"\" , [] , [] ) \"x\\n\" , Para [ Str \"c\" ] ] ] ) ] ]",
+        ),
+        (
+            "- a ::\n  : x\n  c",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ CodeBlock ( \"\" , [] , [] ) \"x\\n\" , Plain [ Str \"c\" ] ] ] ) ] ]",
+        ),
+        (
+            "- a :: b\n  : x\n  c\n- d :: e",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ Para [ Str \"b\" ] , CodeBlock ( \"\" , [] , [] ) \"x\\n\" , Plain [ Str \"c\" ] ] ] ) , ( [ Str \"d\" ] , [ [ Plain [ Str \"e\" ] ] ] ) ] ]",
+        ),
+        (
+            "- o\n  - a :: b\n    - n\n    c",
+            "[ BulletList [ [ Plain [ Str \"o\" ] , DefinitionList [ ( [ Str \"a\" ] , [ [ Plain [ Str \"b\" ] , BulletList [ [ Plain [ Str \"n\" ] ] ] , Plain [ Str \"c\" ] ] ] ) ] ] ] ]",
+        ),
+    ])
+}
+
+#[test]
+fn the_last_definition_keeps_a_second_paragraph_after_a_blank_line() -> Result<()> {
+    assert_pandoc_blocks(&[
+        (
+            "- a :: b\n\n  c",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ Para [ Str \"b\" ] , Para [ Str \"c\" ] ] ] ) ] ]",
+        ),
+        (
+            "- a :: b\n\n  c\n- d :: e",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ Para [ Str \"b\" ] , Plain [ Str \"c\" ] ] ] ) , ( [ Str \"d\" ] , [ [ Plain [ Str \"e\" ] ] ] ) ] ]",
+        ),
+        (
+            "- a ::\n\n  c\n\nz",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ Plain [ Str \"c\" ] ] ] ) ] , Para [ Str \"z\" ] ]",
+        ),
+        (
+            "- a ::\n\n  c\n\n- d :: e",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ Para [ Str \"c\" ] ] ] ) , ( [ Str \"d\" ] , [ [ Plain [ Str \"e\" ] ] ] ) ] ]",
+        ),
+        (
+            "- a :: b\n\n  c\ng",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ Para [ Str \"b\" ] , Plain [ Str \"c\" ] ] ] ) ] , Para [ Str \"g\" ] ]",
+        ),
+        (
+            "- o\n  - a :: b\n\n    c\n- p",
+            "[ BulletList [ [ Plain [ Str \"o\" ] , DefinitionList [ ( [ Str \"a\" ] , [ [ Para [ Str \"b\" ] , Plain [ Str \"c\" ] ] ] ) ] ] , [ Plain [ Str \"p\" ] ] ] ]",
+        ),
+        (
+            "- o\n  - a :: b\n\n    c",
+            "[ BulletList [ [ Plain [ Str \"o\" ] , DefinitionList [ ( [ Str \"a\" ] , [ [ Para [ Str \"b\" ] , Para [ Str \"c\" ] ] ] ) ] ] ] ]",
+        ),
+        (
+            "z[fn:1]\n\n[fn:1] - a :: b\n\n  c\n[fn:2] m",
+            "[ Para [ Str \"z\" , Note [ DefinitionList [ ( [ Str \"a\" ] , [ [ Para [ Str \"b\" ] , Plain [ Str \"c\" ] ] ] ) ] ] ] ]",
+        ),
+        (
+            "z[fn:1]\n\n[fn:1] - a :: b\n\n  c\n\n[fn:2] m",
+            "[ Para [ Str \"z\" , Note [ DefinitionList [ ( [ Str \"a\" ] , [ [ Para [ Str \"b\" ] , Para [ Str \"c\" ] ] ] ) ] ] ] ]",
+        ),
+        (
+            "z[fn:1]\n\n[fn:1] - a :: b\n\n  c\n#+title: T\nm",
+            "[ Para [ Str \"z\" , Note [ DefinitionList [ ( [ Str \"a\" ] , [ [ Para [ Str \"b\" ] , Plain [ Str \"c\" ] ] ] ) ] , Para [ Str \"m\" ] ] ] ]",
+        ),
+    ])
+}
+
+#[test]
+fn a_latex_environment_starts_without_its_indentation() -> Result<()> {
+    assert_pandoc_blocks(&[
+        (
+            "- a :: b\n  \\begin{x}\n  y\n  \\end{x}",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ Para [ Str \"b\" ] , RawBlock (Format \"latex\") \"\\\\begin{x}\\n y\\n \\\\end{x}\\n\" ] ] ) ] ]",
+        ),
+        (
+            "- a\n    \\begin{x}\n       y\n    \\end{x}",
+            "[ BulletList [ [ Para [ Str \"a\" ] , RawBlock (Format \"latex\") \"\\\\begin{x}\\n      y\\n   \\\\end{x}\\n\" ] ] ]",
+        ),
+        (
+            "    \\begin{x}\n    y\n    \\end{x}",
+            "[ RawBlock (Format \"latex\") \"\\\\begin{x}\\n    y\\n    \\\\end{x}\\n\" ]",
+        ),
+    ])
+}
+
+#[test]
+fn text_before_a_list_is_plain_in_a_block_in_a_list_item() -> Result<()> {
+    assert_pandoc_blocks(&[
+        (
+            "- o\n  #+begin_quote\n  t\n  - m\n  #+end_quote\n\n- p",
+            "[ BulletList [ [ Para [ Str \"o\" ] , BlockQuote [ Plain [ Str \"t\" ] , BulletList [ [ Plain [ Str \"m\" ] ] ] ] ] , [ Para [ Str \"p\" ] ] ] ]",
+        ),
+        (
+            "- o\n  :d:\n  t\n  - m\n  :end:",
+            "[ BulletList [ [ Para [ Str \"o\" ] , Div ( \"\" , [ \"D\" , \"drawer\" ] , [] ) [ Plain [ Str \"t\" ] , BulletList [ [ Plain [ Str \"m\" ] ] ] ] ] ] ]",
+        ),
+        (
+            "- o\n  #+begin_quote\n  #+begin_center\n  t\n  - m\n  u\n  - k\n  v\n  #+end_center\n  #+end_quote",
+            "[ BulletList [ [ Para [ Str \"o\" ] , BlockQuote [ Div ( \"\" , [ \"center\" ] , [] ) [ Plain [ Str \"t\" ] , BulletList [ [ Plain [ Str \"m\" ] ] ] , Plain [ Str \"u\" ] , BulletList [ [ Plain [ Str \"k\" ] ] ] , Para [ Str \"v\" ] ] ] ] ] ]",
+        ),
+        (
+            "- o\n  #+begin_quote\n  t\n\n  - m\n  #+end_quote",
+            "[ BulletList [ [ Para [ Str \"o\" ] , BlockQuote [ Para [ Str \"t\" ] , BulletList [ [ Plain [ Str \"m\" ] ] ] ] ] ] ]",
+        ),
+        (
+            "- o :: p\n  #+begin_quote\n  t\n  - m\n  #+end_quote",
+            "[ DefinitionList [ ( [ Str \"o\" ] , [ [ Para [ Str \"p\" ] , BlockQuote [ Para [ Str \"t\" ] , BulletList [ [ Plain [ Str \"m\" ] ] ] ] ] ] ) ] ]",
+        ),
+        (
+            "#+begin_quote\nt\n- m\n#+end_quote",
+            "[ BlockQuote [ Para [ Str \"t\" ] , BulletList [ [ Plain [ Str \"m\" ] ] ] ] ]",
+        ),
+    ])
+}
+
+#[test]
+fn an_included_definition_runs_on_into_the_next_line() -> Result<()> {
+    let mut host = PureHost::default();
+    host.files
+        .insert("d.org".into(), b"- a :: b\n\n  c\n".to_vec());
+    let mut context = Context::new(Box::new(host));
+    let doc = read("#+include: \"d.org\"\nz", &mut context)?;
+    assert!(
+        matches!(
+            doc.blocks.as_slice(),
+            [Block::DefinitionList(items), Block::Para(_)]
+                if matches!(items[0].1[0].as_slice(), [Block::Para(_), Block::Plain(_)])
+        ),
+        "{:?}",
+        doc.blocks
+    );
+    Ok(())
+}
+
+#[test]
+fn a_comment_after_a_results_keyword_is_not_a_result() -> Result<()> {
+    assert_pandoc_blocks(&[
+        (
+            "#+begin_src c\ns\n#+end_src\n#+RESULTS:\n# c\n: r",
+            "[ CodeBlock ( \"\" , [ \"c\" ] , [] ) \"s\\n\" , CodeBlock ( \"\" , [] , [] ) \"r\\n\" ]",
+        ),
+        (
+            "#+begin_src c\ns\n#+end_src\n#+RESULTS:\nr\n# c\nu",
+            "[ CodeBlock ( \"\" , [ \"c\" ] , [] ) \"s\\n\" , Para [ Str \"u\" ] ]",
+        ),
+        (
+            "z[fn:1]\n\n[fn:1] #+begin_src c :exports both\n#+end_src\n#+RESULTS:\n#+title: T\n#+begin_src c :exports both\n#+end_src\n#+RESULTS:",
+            "[ Para [ Str \"z\" , Note [ CodeBlock ( \"\" , [ \"c\" ] , [ ( \"exports\" , \"both\" ) ] ) \"\" , CodeBlock ( \"\" , [ \"c\" ] , [ ( \"exports\" , \"both\" ) ] ) \"\" ] ] ]",
+        ),
+    ])
+}
+
+#[test]
+fn text_before_an_included_list_stays_a_paragraph() -> Result<()> {
+    for input in [
+        "- a\n  #+include: \"l.org\"",
+        "- o\n  #+begin_quote\n  a\n  #+include: \"l.org\"\n  #+end_quote",
+    ] {
+        let mut host = PureHost::default();
+        host.files.insert("l.org".into(), b"- m\n".to_vec());
+        let doc = read(input, &mut Context::new(Box::new(host)))?;
+        let [Block::BulletList(items)] = doc.blocks.as_slice() else {
+            return Err(Error::App(format!("{input:?}: {:?}", doc.blocks).into()));
+        };
+        let blocks = match items[0].as_slice() {
+            [_, Block::BlockQuote(quoted)] => quoted,
+            blocks => blocks,
+        };
+        assert!(
+            matches!(blocks, [Block::Para(_), Block::BulletList(_)]),
+            "{input:?}: {blocks:?}"
+        );
+    }
+    Ok(())
+}

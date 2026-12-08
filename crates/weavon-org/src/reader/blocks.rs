@@ -172,6 +172,12 @@ fn lookup_pos(entries: &[(usize, usize)], pos: usize) -> Option<usize> {
         .map(|i| entries[i].1)
 }
 
+/// The list that is open while `Boundaries::note_end` reads a definition.
+struct OpenList {
+    indent: usize,
+    on_marker_line: bool,
+}
+
 pub(super) struct Boundaries {
     ends: Vec<(usize, usize)>,
     drawers: Vec<Option<usize>>,
@@ -293,23 +299,63 @@ impl Boundaries {
         })
     }
 
-    pub(super) fn note_end(&self, lines: &[&str], mut index: usize) -> usize {
+    /// Returns the index after the footnote definition that starts at
+    /// `lines[start]`. In Pandoc, two blank lines end a definition, unless a
+    /// list or a grid table before them takes them. A list takes all of them,
+    /// but only two after an item that is its marker line alone.
+    pub(super) fn note_end(&self, lines: &[&str], start: usize, fancy: bool) -> usize {
+        let blank_lines = |index| {
+            let rest = lines.get(index..).unwrap_or_default();
+            rest.iter()
+                .take_while(|line| line.trim().is_empty())
+                .count()
+        };
+        let marker_line = |indent| OpenList {
+            indent,
+            on_marker_line: true,
+        };
+        let mut list = lines
+            .get(start)
+            .and_then(|line| note_definition(line))
+            .and_then(|(_, body)| marker(body, fancy))
+            .map(|item| marker_line(item.indent));
+        let mut index = start + 1;
         while let Some(line) = lines.get(index) {
-            if heading(line).is_some()
-                || note_definition(line).is_some()
-                || (line.trim().is_empty()
-                    && lines
-                        .get(index + 1)
-                        .is_some_and(|line| line.trim().is_empty()))
-            {
+            if heading(line).is_some() || note_definition(line).is_some() {
                 break;
+            }
+            let blank = blank_lines(index);
+            if blank > 0 {
+                if blank > 1 {
+                    match &list {
+                        None => break,
+                        Some(open) if open.on_marker_line && blank > 2 => break,
+                        Some(open) if open.on_marker_line => list = None,
+                        Some(_) => {}
+                    }
+                }
+                index += blank;
+                continue;
+            }
+            let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
+            list = match list {
+                Some(open) if indent > open.indent => Some(OpenList {
+                    on_marker_line: false,
+                    ..open
+                }),
+                _ => marker(line, fancy).map(|item| marker_line(item.indent)),
+            };
+            if let Some(count) = grid_table_len(lines.get(index..).unwrap_or_default()) {
+                index += count;
+                index += blank_lines(index);
+                continue;
             }
             if let Some(end) = self
                 .block_end(index)
                 .or_else(|| lookup_pos(&self.dynamic, index))
             {
                 index = end + 1;
-                if lines.get(index).is_some_and(|line| line.trim().is_empty()) {
+                if list.is_none() && blank_lines(index) > 0 {
                     break;
                 }
                 continue;
@@ -321,8 +367,23 @@ impl Boundaries {
 }
 
 impl Parser<'_> {
+    /// Reads the blocks of a document or of the body of a block. In Pandoc,
+    /// text that a list follows directly is plain in such a body when the body
+    /// is inside a bullet or ordered list item.
     pub(super) fn blocks(&mut self, lines: &[&str], depth: usize) -> Result<Vec<Block>> {
-        self.source_blocks(lines, depth, depth == 0 && self.select_active, false)
+        let mut tightness = ItemTightness::default();
+        let blank_or_end_after = std::mem::replace(&mut self.blank_or_end_after, true);
+        let blocks = self.source_blocks(
+            lines,
+            depth,
+            depth == 0 && self.select_active,
+            false,
+            self.in_plain_item.then_some((&mut tightness, 0)),
+        );
+        self.blank_or_end_after = blank_or_end_after;
+        let mut blocks = blocks?;
+        tightness.plain_before_lists(&mut blocks);
+        Ok(blocks)
     }
 
     /// Reads the blocks of a list item from `lines[start..]` and updates
@@ -352,6 +413,7 @@ impl Parser<'_> {
         depth: usize,
         filter: bool,
         final_plain: bool,
+        tightness: Option<(&mut ItemTightness, usize)>,
     ) -> Result<Vec<Block>> {
         self.check_depth(depth)?;
         let boundaries = Boundaries::new(lines);
@@ -363,7 +425,7 @@ impl Parser<'_> {
             std::mem::take(&mut self.moved_columns),
         );
         let blocks =
-            self.source_blocks_inner(lines, 0, &boundaries, depth, filter, final_plain, None);
+            self.source_blocks_inner(lines, 0, &boundaries, depth, filter, final_plain, tightness);
         (self.item_offset, self.item_parent, self.moved_columns) = item;
         blocks
     }
@@ -457,7 +519,7 @@ impl Parser<'_> {
                 continue;
             }
             if note_definition(line).is_some() {
-                let end = boundaries.note_end(lines, index + 1);
+                let end = boundaries.note_end(lines, index, self.enabled(Extension::FancyLists));
                 index += 1;
                 while index < end {
                     if let Some((key, value)) = directive(lines.get(index).copied().unwrap_or(""))
@@ -584,7 +646,14 @@ impl Parser<'_> {
                 continue;
             }
             if let Some((key, value)) = directive(line) {
-                output.extend(self.keyword(line, key, value, depth, index + 1)?);
+                let blocks = self.keyword(line, key, value, depth, index + 1)?;
+                if key.eq_ignore_ascii_case("include")
+                    && !blocks.is_empty()
+                    && let Some((ref mut tightness, _)) = tightness
+                {
+                    tightness.separate();
+                }
+                output.extend(blocks);
                 index += 1;
                 continue;
             }
@@ -673,9 +742,10 @@ impl Parser<'_> {
             {
                 if self.setting("tex", "t") != "nil" {
                     let text = lines[index..=end].join("\n");
+                    let text = text.trim_start_matches([' ', '\t']);
                     output.push(Block::raw_block(
                         Format::new("latex"),
-                        weavon_core::shared::text_owned(weavon_data::concat2(&text, "\n")),
+                        weavon_core::shared::text_owned(weavon_data::concat2(text, "\n")),
                     ));
                 }
                 index = end + 1;
@@ -1209,6 +1279,7 @@ fn result_end(lines: &[&str], boundaries: &Boundaries, start: usize, fancy: bool
                 .iter()
                 .take_while(|line| {
                     !line.trim().is_empty()
+                        && !comment(line)
                         && directive(line).is_none()
                         && heading(line).is_none()
                         && marker(line, fancy).is_none()
