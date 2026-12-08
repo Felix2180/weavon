@@ -1269,7 +1269,7 @@ mod tests {
             "must never open justification space before comma in 」,"
         );
 
-        // Close + Open (」「): 1 half-em kept, 1 half-em freed as stretch, breakable.
+        // Close + Open (」「): 1 half-em kept, Tier-1 stretch capped at 0.25em.
         let open = BoundarySide {
             ch: '「',
             class: CjkClass::OpenPunct,
@@ -1289,7 +1289,7 @@ mod tests {
         let g2 = t2.glue.unwrap();
         assert_eq!(g2.kind, CjkGlueKind::PunctCompressed);
         assert!((g2.width - 6.0).abs() < 1e-6);
-        assert!((g2.stretch - 6.0).abs() < 1e-6);
+        assert!((g2.stretch - 3.0).abs() < 1e-6);
         assert!((g2.shrink - 6.0).abs() < 1e-6);
     }
 

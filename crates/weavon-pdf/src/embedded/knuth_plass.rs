@@ -896,6 +896,7 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
         }
     }
 
+    let has_cjk_fallback = ts.fonts_mut().has_cjk_fallback();
     let cap = (est_atoms * 2 + 4).min(MAX_KP_ITEMS + 2);
     let mut items: Vec<KpItem> = Vec::with_capacity(cap);
     let mut anchors: Vec<(usize, String)> = Vec::new();
@@ -1043,7 +1044,7 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
                                 right_prot: 0.0,
                                 raw_width: pm.raw_width,
                                 lead_shift: -pm.left_trim,
-                                prefer_cjk_font: true,
+                                prefer_cjk_font: has_cjk_fallback,
                             },
                         });
                         prev_side = Some(BoundarySide {
