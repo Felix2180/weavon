@@ -33,12 +33,12 @@ fn pandoc_mode_pairs_left_to_right() {
         (
             r#"Str "x", Strong [Str "s"], Emph [Str "E"]"#,
             "x**s**_E_\n",
-            "x**s**__E__\n",
+            "x**s**_E_\n",
         ),
         (
             r#"Strong [Str "s"], Emph [Str "E"]"#,
             "**s**__E__\n",
-            "**s**__E__\n",
+            "**s**_E_\n",
         ),
         (
             r#"Strong [Str "s"], Strong [Str "t"], Strong [Str "u"]"#,
@@ -48,7 +48,7 @@ fn pandoc_mode_pairs_left_to_right() {
         (
             r#"Str "x", Superscript [Str "s"], Span ("q",[],[]) [Str "b"]"#,
             "x^s^[#q]#b#\n",
-            "x^s^[#q]##b##\n",
+            "x^s^[#q]#b#\n",
         ),
     ] {
         check(&from_native(inlines), pandoc, native);
@@ -109,12 +109,12 @@ fn html_after_a_superscript() {
     check(
         &from_html("<p>x<sup>a</sup><span id=\"q\">b</span></p>"),
         "x^a^[#q]#b#\n",
-        "x^a^[#q]##b##\n",
+        "x^a^[#q]#b#\n",
     );
     check(
         &from_html("<p>x<b>a</b><i>b</i></p>"),
         "x**a**_b_\n",
-        "x**a**__b__\n",
+        "x**a**_b_\n",
     );
 }
 
@@ -164,12 +164,12 @@ fn pandoc_mode_links_and_images_separate_at_end_only() {
         (
             r#"Image ("",[],[]) [Str "x"] ("a.png",""), Emph [Str "F"]"#,
             "image:a.png[x]_F_\n",
-            "image:a.png[x]__F__\n",
+            "image:a.png[x]_F_\n",
         ),
         (
             r#"Image ("",[],[]) [Str "x"] ("a.png",""), Strong [Str "S"]"#,
             "image:a.png[x]*S*\n",
-            "image:a.png[x]**S**\n",
+            "image:a.png[x]*S*\n",
         ),
         (
             r#"Image ("",[],[]) [Str "x"] ("a.png",""), Str "a", Emph [Str "F"]"#,
@@ -179,7 +179,7 @@ fn pandoc_mode_links_and_images_separate_at_end_only() {
         (
             r#"Emph [Str "E"], Image ("",[],[]) [Str "x"] ("a.png",""), Emph [Str "F"]"#,
             "__E__image:a.png[x]_F_\n",
-            "__E__image:a.png[x]__F__\n",
+            "__E__image:a.png[x]_F_\n",
         ),
     ] {
         check(&from_native(inlines), pandoc, native);

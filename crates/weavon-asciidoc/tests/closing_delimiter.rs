@@ -50,7 +50,7 @@ fn trailing_break_or_space_in_strong() {
         (
             r#"Str "x", Strong [Str "a", Strong [Str "b", LineBreak]], Str "y""#,
             "x**a**b +****\ny\n",
-            "x**a**b +\n****y\n",
+            "x**a*b +\n***y\n",
         ),
     ] {
         check(&from_native(inlines), pandoc, native);
@@ -68,17 +68,17 @@ fn every_formatting_delimiter_moves_in_pandoc_mode() {
         (
             "<p>x<s>a<br></s>y</p>",
             "x[line-through]#a +#\ny\n",
-            "x[line-through]#a +\n#y\n",
+            "x[line-through]##a +\n##y\n",
         ),
         (
             "<p>x<u>a<br></u>y</p>",
             "x[.underline]#a +#\ny\n",
-            "x[.underline]#a +\n#y\n",
+            "x[.underline]##a +\n##y\n",
         ),
         (
             "<p>x<span class=\"smallcaps\">a<br></span>y</p>",
             "x[smallcaps]#a +#\ny\n",
-            "x[smallcaps]#a +\n#y\n",
+            "x[smallcaps]##a +\n##y\n",
         ),
     ] {
         check(&from_html(html), pandoc, native);

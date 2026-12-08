@@ -12,6 +12,14 @@ This file records each notable change to Weavon. The version numbers follow
 - Package self-contained third-party `NOTICE.md` files in all split and ported
   crates.
 
+### AsciiDoc
+
+- In native mode, the AsciiDoc writer selects the constrained mark (`_a_`)
+  only where Asciidoctor reads it, and the unconstrained mark (`__a__`) in
+  other places. Formats next to a combining mark, `{plus}`, `;`, `:`, a macro
+  such as `image:` or a format of another kind now show as formats in
+  Asciidoctor. `tools/asciidoc-grid/grid.py` checks this in CI.
+
 ### Pandoc 3.14 compatibility
 
 - Match Pandoc 3.14 in TeX math scripts and symbols. Unbraced superscripts
