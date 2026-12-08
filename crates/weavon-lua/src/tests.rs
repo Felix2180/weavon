@@ -935,7 +935,11 @@ fn system_command_and_tmpdir_failures_are_fatal_exit_1_even_in_pcall() {
         ),
         (
             "pcall(pandoc.system.command, 'true', {}, '', {cwd = '/no/such/cwd_xyz'})",
-            "readCreateProcessWithExitCode: posix_spawnp: does not exist",
+            if cfg!(unix) {
+                "readCreateProcessWithExitCode: posix_spawnp: does not exist"
+            } else {
+                "readCreateProcessWithExitCode: posix_spawnp: "
+            },
         ),
         (
             "pcall(pandoc.system.with_temporary_directory, '/no/such/parent_xyz', 't', function() end)",

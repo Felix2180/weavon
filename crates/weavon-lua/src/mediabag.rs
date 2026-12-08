@@ -24,6 +24,7 @@ fn media_item_bytes(path: &str, mime: &str, contents_len: usize) -> usize {
     path.len()
         .saturating_add(mime.len())
         .saturating_add(contents_len)
+        .saturating_add(contents_len / 5)
         .saturating_add(64)
 }
 

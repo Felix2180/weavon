@@ -271,6 +271,12 @@ fn generate_instrumented_c(lua_dir: &Path, lpeg_dir: &Path, out: &Path) -> std::
         "      weavon_poll_interrupt((L)); \\\n",
         "    } \\\n",
         "  } while (0)\n",
+        "#define WEAVON_POLL_LIGHT(L) \\\n",
+        "  do { \\\n",
+        "    if (((++weavon_poll_counter) & 1023u) == 0u) { \\\n",
+        "      weavon_charge_work((L), 16u); \\\n",
+        "    } \\\n",
+        "  } while (0)\n",
         "#endif\n",
     );
     std::fs::write(out.join("weavon_poll.h"), poll_h)?;
@@ -285,7 +291,7 @@ fn generate_instrumented_c(lua_dir: &Path, lpeg_dir: &Path, out: &Path) -> std::
         ),
         (
             "  if (start <= end)\n    lua_pushlstring(L, s + start - 1, (end - start) + 1);\n",
-            "  if (start <= end) {\n    size_t sublen = (end - start) + 1;\n    if (sublen >= 1024u) {\n      weavon_charge_work(L, (unsigned int)(sublen > 100000000u ? 100000000u : sublen));\n    }\n    lua_pushlstring(L, s + start - 1, sublen);\n  }\n",
+            "  if (start <= end) {\n    size_t sublen = (end - start) + 1;\n    if (sublen >= 4096u) {\n      size_t cost = sublen >> 6;\n      weavon_charge_work(L, (unsigned int)(cost > 100000000u ? 100000000u : cost));\n    }\n    lua_pushlstring(L, s + start - 1, sublen);\n  }\n",
         ),
         (
             "  for (i = 0; i < l; i++)\n    p[i] = s[l - i - 1];\n",
@@ -301,11 +307,11 @@ fn generate_instrumented_c(lua_dir: &Path, lpeg_dir: &Path, out: &Path) -> std::
         ),
         (
             "    size_t totallen = (size_t)n * l + (size_t)(n - 1) * lsep;\n    luaL_Buffer b;\n",
-            "    size_t totallen = (size_t)n * l + (size_t)(n - 1) * lsep;\n    luaL_Buffer b;\n    if (totallen >= 1024u) {\n      weavon_charge_work(L, (unsigned int)(totallen > 100000000u ? 100000000u : totallen));\n    }\n",
+            "    size_t totallen = (size_t)n * l + (size_t)(n - 1) * lsep;\n    luaL_Buffer b;\n    if (l > 64u && totallen >= 4096u) {\n      size_t cost = totallen >> 6;\n      weavon_charge_work(L, (unsigned int)(cost > 100000000u ? 100000000u : cost));\n    }\n",
         ),
         (
             "    while (n-- > 1) {  /* first n-1 copies (followed by separator) */\n",
-            "    while (n-- > 1) {  /* first n-1 copies (followed by separator) */\n      WEAVON_POLL(L);\n",
+            "    while (n-- > 1) {  /* first n-1 copies (followed by separator) */\n      WEAVON_POLL_LIGHT(L);\n",
         ),
         (
             "  for (i=0; i<n; i++)\n    lua_pushinteger(L, uchar(s[posi+i-1]));\n",
