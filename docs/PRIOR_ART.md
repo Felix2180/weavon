@@ -67,7 +67,7 @@ the repository; the behaviour was found with the oracle.
 | Layout engine | `doclayout` 0.6 | BSD-3-Clause | Port | `crates/weavon-layout`, `crates/weavon-layout-core` | ADR 3 |
 | Template language | `doctemplates` 0.11.1 | BSD-3-Clause | Port | `crates/weavon-templates` | ADR 4 |
 | Error texts of the template parser | `parsec` 3.1.17.0 | BSD-2-Clause | Port of the error-merge rules | `crates/weavon-templates/src/parsec.rs` | ADR 4 |
-| Default templates and the dzslides template | Pandoc 3.13 `data/templates`, `data/dzslides` | BSD-3-Clause option; WTFPL | Data, unchanged | `crates/weavon-data` | ADR 5 |
+| Default templates and the dzslides template | Pandoc 3.13 `data/templates`, `data/dzslides` <!-- history --> | BSD-3-Clause option; WTFPL | Data, unchanged | `crates/weavon-data` | ADR 5 |
 | Number formatting of `show` for `Double`, `Char`, `String` | GHC 9.12.2 (`GHC.Internal.Float`) | BSD-3-Clause (GHC licence) | Port | `crates/weavon-ast-core/src/json/haskell.rs` | ADR 6 |
 | DocBook XML entity mappings | [W3C combined XML entity set](https://www.w3.org/2003/entities/2007/w3centities-f.ent) | W3C permissive derivative-work grant | Data | `crates/weavon-xmlformats/src/entities.rs` | ADR 22 |
 | Typst symbol and emoji mappings (2,457 entries) | [`typst/codex` v0.1.1](https://github.com/typst/codex/tree/v0.1.1) | [Apache-2.0](https://github.com/typst/codex/blob/v0.1.1/LICENSE) | Data | `crates/weavon-typst/src/reader/symbols.rs` | ADR 23 |
@@ -78,7 +78,7 @@ the repository; the behaviour was found with the oracle.
 | JSON error texts | `aeson` 2.2 | BSD-3-Clause | Observed | `crates/weavon-ast/src/json/` | none (no reuse) |
 | Layout rules of the native writer | `pretty-show` 1.10, `pretty` 1.1.3 | MIT; BSD-3-Clause | Observed | `crates/weavon-native` | none (no reuse) |
 | Default abbreviation list | none: 76 entries found with 3,926,072 oracle probes | not applicable | Observed | `crates/weavon-core/src/shared/` | none (no reuse) |
-| HTML tag tokenizer and tag renderer | `tagsoup` 0.14.8 (the version of the Stackage snapshot `lts-24.51` that Pandoc 3.13 builds with) | BSD-3-Clause | Port | `crates/weavon-tagsoup/src/tokens.rs`, `crates/weavon-tagsoup-core/src/lib.rs` | ADR 13 |
+| HTML tag tokenizer and tag renderer | `tagsoup` 0.14.8 (the version of the Stackage snapshot `lts-24.51` that Pandoc 3.13 builds with) <!-- history --> | BSD-3-Clause | Port | `crates/weavon-tagsoup/src/tokens.rs`, `crates/weavon-tagsoup-core/src/lib.rs` | ADR 13 |
 | Join rules of an inline list, grid rules of a table | `pandoc-types` 1.23.1 (`Text.Pandoc.Builder`) | BSD-3-Clause | Port | `crates/weavon-html-reader/src/text.rs`, `crates/weavon-html-reader-cold/src/table.rs`, `crates/weavon-markdown/src/yaml.rs` | ADR 13 |
 | Tree rules of the HTML reader | none: found with oracle probes | not applicable | Observed | `crates/weavon-html-reader/src/parse.rs`, `src/table.rs` | ADR 13 |
 | Rules of the HTML writer (elements, attributes, sections, notes, tables) | none: found with oracle probes | not applicable | Observed | `crates/weavon-html/src/` | none (no reuse) |
@@ -96,7 +96,7 @@ the repository; the behaviour was found with the oracle.
 | CSL processor: types, style parser, locale parser, locale merge, evaluation, output | `citeproc` 0.14.1.1 (Hackage, SHA-256 `e5a353f975c32169979b4c9e158d3edb9e57a5f653fab8ff0505a2067e2b1b4b`) | BSD-2-Clause | Port | `crates/weavon-citeproc/` | ADR 17 |
 | BCP 47 language tag (`Lang`, `parseLang`, `renderLang`) | `unicode-collation` 0.1.3.7 `src/Text/Collate/Lang.hs` (code only; no data file) | BSD-2-Clause | Port | `crates/weavon-citeproc/` | ADR 17 |
 | Candidate command names for the TeX math probes (names only, 1,013 names) | KaTeX 0.16.11, `dist/katex.js` of the npm package | MIT | Data: `crates/weavon-math/tools/katex-names.txt`; the tables of `src/symbols.rs` hold oracle results for these names | `crates/weavon-math/` | ADR 14 |
-| CommonMark and GFM reader: delimiter run matching, the path rule of `rebase_relative_paths` with its URI scheme list, the footnote, definition list and attribute block rules | `commonmark` 0.3.1, `commonmark-extensions` 0.2.7.3, `commonmark-pandoc` 0.3.0.2 (Hackage release archives; the versions of the `stack.yaml` of Pandoc 3.13) | BSD-3-Clause | Port of rules and one data table; the list is in `crates/weavon-commonmark/NOTICE.md` and `crates/weavon-commonmark-cold/NOTICE.md` | `crates/weavon-commonmark/`, `crates/weavon-commonmark-cold/` | ADR 12 |
+| CommonMark and GFM reader: delimiter run matching, the path rule of `rebase_relative_paths` with its URI scheme list, the footnote, definition list and attribute block rules | `commonmark` 0.3.1, `commonmark-extensions` 0.2.7.3, `commonmark-pandoc` 0.3.0.2 (Hackage release archives; the versions of the `stack.yaml` of Pandoc 3.13) <!-- history --> | BSD-3-Clause | Port of rules and one data table; the list is in `crates/weavon-commonmark/NOTICE.md` and `crates/weavon-commonmark-cold/NOTICE.md` | `crates/weavon-commonmark/`, `crates/weavon-commonmark-cold/` | ADR 12 |
 
 The versions below come from [`Cargo.lock`](../Cargo.lock).
 
@@ -123,7 +123,7 @@ move its row to a table above. Compatible means compatible with
 `MIT OR Apache-2.0` under the list of licences in "The rule".
 
 Libraries that Pandoc is built from (a port keeps the behaviour of the
-oracle). The version is the version in `stack.yaml` of Pandoc 3.13 or in its
+oracle). The version is the version in `stack.yaml` of Pandoc 3.13 or in its <!-- history -->
 snapshot `lts-24.51`, inside the bounds of `pandoc.cabal`:
 
 | Need | Candidate and checked release | Licence (licence file) | Compatible | Note |

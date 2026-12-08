@@ -95,7 +95,7 @@ installed on this host.
 
 The earlier five-engine comparison that also included Typst 0.15.1 is in
 [Embedded PDF vs Typst and Tectonic](#embedded-pdf-vs-typst-and-tectonic)
-(measured on 2026-12-05 with pre-v0.3.0 build `b8fc1f9` and Pandoc 3.13).
+(measured on 2026-12-05 with pre-v0.3.0 build `b8fc1f9` and Pandoc 3.13). <!-- history -->
 
 ## Weavon v0.2.0
 
@@ -527,7 +527,7 @@ because `--expect-equal` finds the deliberate differences above.
 | `tools/bench/pdf_engines.py` | Benchmarks `weavon --pdf-engine=embedded` against locally installed Typst and Tectonic engines. |
 | `tools/bench/report.py` | Writes the Markdown tables of the release results. |
 | `benchmarks/launch.toml` | The benchmarks of the release measurement. |
-| `benchmarks/results/` | The first baselines, `main.json` (Weavon) and `oracle.json` (Pandoc 3.13), and the release results `0.1.0-*.json`. |
+| `benchmarks/results/` | The first baselines, `main.json` (Weavon) and `oracle.json` (Pandoc 3.13), and the release results `0.1.0-*.json`. <!-- history --> |
 
 The tools use Python 3.11 or later and only the standard library. `make_slow.py`
 also needs a C compiler (`cc`).

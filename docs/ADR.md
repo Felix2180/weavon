@@ -83,7 +83,7 @@ They were written afterwards from the merge records of that time (now in the Git
 - **Context.** Standalone output (`-s`) needs the default template of each
   format, byte for byte.
 - **Decision.** `weavon-data` holds the 62 files of `data/templates` and the
-  dzslides template of Pandoc 3.13, unchanged.
+  dzslides template of Pandoc 3.13, unchanged. <!-- history -->
 - **Why.** The `COPYRIGHT` file of Pandoc gives these files a BSD-3-Clause
   option. New templates could not be byte-identical.
 - **Licence.** BSD-3-Clause (templates), WTFPL (dzslides);
@@ -298,7 +298,7 @@ This entry records the previous parser.
 
 ## ADR 11: Lua 5.4 uses `mlua` 0.12.2 and Lua 5.4.8 built by Weavon (2026-11-10)
 
-- **Context.** Pandoc 3.13 embeds Lua 5.4.8 for filters, custom readers
+- **Context.** Pandoc 3.13 embeds Lua 5.4.8 for filters, custom readers <!-- history -->
   and writers, and `pandoc lua`. The Haskell package `lua` 2.3.4 compiles
   it with `-DLUA_USE_MACOSX` on macOS, `-DLUA_USE_LINUX` and `-Wl,-E` on
   Linux, and `-DLUA_USE_POSIX` and `-Wl,-E` on FreeBSD (`lua.cabal`). It
@@ -413,7 +413,7 @@ This entry records the previous parser.
     of restricted mode; a binary chunk; a loop inside `pcall`.
 
 ## ADR 12: The CommonMark reader ports the rules of `commonmark-hs` (2026-11-10)
-- **Context.** Pandoc 3.13 reads `commonmark`, `gfm` and `commonmark_x` with
+- **Context.** Pandoc 3.13 reads `commonmark`, `gfm` and `commonmark_x` with <!-- history -->
   the libraries `commonmark` 0.3.1, `commonmark-extensions` 0.2.7.3 and
   `commonmark-pandoc` 0.3.0.2. The first version of `weavon-commonmark` came
   from black-box tests. Five review rounds found new differences each time.
@@ -451,7 +451,7 @@ The tokenizer and tag renderer now live in [`weavon-tagsoup`](../crates/weavon-t
   end, a character reference without `;`).
 - **Decision.** `weavon-html-reader` ports the tokenizer, the tag renderer
   and the function `canonicalizeTags` of `tagsoup` 0.14.8, the version of
-  the Stackage snapshot `lts-24.51` that Pandoc 3.13 builds with. It ports
+  the Stackage snapshot `lts-24.51` that Pandoc 3.13 builds with. It ports <!-- history -->
   two small parts of `Text.Pandoc.Builder` of `pandoc-types` 1.23.1: the
   join rules of an inline list and the grid rules of a table. The tree
   rules above the tokens are new code from oracle probes, because the
@@ -502,7 +502,7 @@ No record has the number 15. The next record after ADR 14 is ADR 16.
 ## ADR 16: The Lua document types are a port of `pandoc-lua-marshal` 0.3.2.1 without its GPL files (2026-11-11)
 
 - **Context.** `pandoc-lua-marshal` 0.3.2.1 defines the Pandoc document
-  types in Lua for Pandoc 3.13. The `LICENSE` file of the package is MIT.
+  types in Lua for Pandoc 3.13. The `LICENSE` file of the package is MIT. <!-- history -->
   Three of its files have the header "License: GNU GPL, version 2 or
   above": `src/Text/Pandoc/Lua/Walk.hs`, `SpliceList.hs` and `Topdown.hs`.
   They hold the tree walk of a filter. An AI coding agent printed them
@@ -547,7 +547,7 @@ No record has the number 15. The next record after ADR 14 is ADR 16.
 In v0.2.0, `weavon_core::shared::xml_scan` and `crates/weavon-citeproc/src/xml.rs`
 replaced `quick-xml` (matching ADR 10).
 
-- **Context.** `--citeproc` must give the bytes of Pandoc 3.13, which uses
+- **Context.** `--citeproc` must give the bytes of Pandoc 3.13, which uses <!-- history -->
   the Haskell library `citeproc` 0.14.1.1. The CSL test suite has no
   licence grant. The 60 upstream CSL locale files and `default.csl`
   are CC BY-SA 3.0.
@@ -616,7 +616,7 @@ replaced `quick-xml` (matching ADR 10).
 
 ## ADR 19: `lpeg` and `re` are the unchanged LPeg 1.1.0 release (2026-11-14)
 
-- **Context.** Pandoc 3.13 gives each Lua state the C library LPeg and its
+- **Context.** Pandoc 3.13 gives each Lua state the C library LPeg and its <!-- history -->
   Lua module `re`: the globals `lpeg` and `re`, `package.loaded`, and a
   fifth entry of `package.searchers` that loads both again (probed;
   `lpeg.version` is `LPeg 1.1.0`). Filters of real use call both. No Rust
@@ -756,7 +756,7 @@ and the [local licence](../third_party/licences/typst-codex.txt).
 - **Consequences.** Check token output against the oracle. The crate has
   132 original Rust definitions embedded in `clean-syntaxes.zlib`. With the
   62 KDE language definitions (plus the shared Alerts helper), all 194 of 194
-  Pandoc 3.13 built-in languages highlight, the registry has 0 unresolved
+  Pandoc 3.14 built-in languages highlight, the registry has 0 unresolved
   embedded targets, and the replay has 0 differences across 13,986 cases. The
   local licence scan found zero reportable matches in the original definition
   files against the six available index parts. A separate check against KDE
