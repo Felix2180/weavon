@@ -157,7 +157,11 @@ impl Parser<'_> {
                 }
                 position += 1;
             }
-            let mut blocks = self.item_blocks(&child, depth + 1)?;
+            let outer = self.in_plain_item;
+            self.in_plain_item |= !definitions;
+            let blocks = self.item_blocks(&child, depth + 1);
+            self.in_plain_item = outer;
+            let mut blocks = blocks?;
             if let Some(checkbox) = checkbox {
                 if let Some(Block::Para(text) | Block::Plain(text)) = blocks.first_mut() {
                     text.splice(

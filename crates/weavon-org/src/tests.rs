@@ -719,6 +719,103 @@ fn footnote_ends_after_begin_end_block_followed_by_blank_line() -> Result<()> {
 }
 
 #[test]
+fn table_line_after_a_nested_list_starts_a_paragraph() -> Result<()> {
+    // Describes the blocks of the first item after its nested list. Whether
+    // a paragraph is `Para` or `Plain` depends on list tightness, so both
+    // read as `text`.
+    fn after_nested(blocks: &[Block]) -> Vec<String> {
+        let items = match blocks {
+            [Block::BulletList(items), ..] => items,
+            [Block::OrderedList(list), ..] => &list.1,
+            [Block::BlockQuote(blocks)] => return after_nested(blocks),
+            _ => return vec![format!("{blocks:?}")],
+        };
+        let item = items.first().map_or(&[][..], Vec::as_slice);
+        let start = item
+            .iter()
+            .position(|block| {
+                matches!(
+                    block,
+                    Block::BulletList(_) | Block::OrderedList(_) | Block::DefinitionList(_)
+                )
+            })
+            .map_or(item.len(), |index| index + 1);
+        item[start..]
+            .iter()
+            .map(|block| match block {
+                Block::Para(text) | Block::Plain(text) => format!("text {}", stringify(text)),
+                Block::Table(table) => format!("table {}", table.attr.id),
+                Block::RawBlock(raw) => format!("raw {}", raw.1),
+                Block::BulletList(_) => "list".into(),
+                other => format!("{other:?}"),
+            })
+            .collect()
+    }
+    for (input, expected) in [
+        ("- a\n  - b\n  | t |\n- d", &["text | t |"][..]),
+        ("- a\n  - b\n\n  | t |\n- d", &["text | t |"]),
+        (
+            "- a\n  - b\n  | t |\n  | u |\n- d",
+            &["text | t |", "table "],
+        ),
+        ("- a\n  - b\n  | t |\n  c\n- d", &["text | t | c"]),
+        ("- a\n  - b\n  |t\n- d", &["text |t"]),
+        ("- a\n  - b\n    - c\n  | t |\n- d", &["text | t |"]),
+        ("1. a\n   - b\n   | t |\n2. d", &["text | t |"]),
+        ("- a\n  1. b\n  | t |\n- d", &["text | t |"]),
+        ("- a\n  - b :: c\n  | t |\n- d", &["text | t |"]),
+        (
+            "- a\n  - b\n  | t |\n  - c\n  | u |\n- d",
+            &["text | t |", "list", "text | u |"],
+        ),
+        (
+            "- a\n  - b\n  #+name: x\n  | t |\n- d",
+            &["raw #+name: x", "table "],
+        ),
+        (
+            "- a\n  - b\n  #+name: x\n  #+name: y\n  | t |\n- d",
+            &["raw #+name: x", "table y"],
+        ),
+        (
+            "- a\n  - b\n  #+name: x\n  c\n- d",
+            &["raw #+name: x", "text c"],
+        ),
+        (
+            "#+begin_quote\n- a\n  - b\n  | t |\n#+end_quote",
+            &["text | t |"],
+        ),
+        // A paragraph, a fixed-width line or a rule in between, or a nested
+        // list that is not in a bullet or ordered list item, keeps the table.
+        ("- a\n  - b\n  c\n\n  | t |\n- d", &["text c", "table "]),
+        (
+            "- a\n  - b\n  : y\n  | t |\n- d",
+            &[
+                "CodeBlock((Attr { id: \"\", classes: [], attributes: [] }, \"y\\n\"))",
+                "table ",
+            ],
+        ),
+        (
+            "- a\n  - b\n  -----\n  | t |\n- d",
+            &["HorizontalRule", "table "],
+        ),
+    ] {
+        let doc = read(input, &mut Context::pure())?;
+        assert_eq!(after_nested(&doc.blocks), expected, "{input:?}");
+    }
+    let doc = read("- a :: x\n  - b\n  | t |\n- d", &mut Context::pure())?;
+    assert!(
+        matches!(
+            doc.blocks.first(),
+            Some(Block::DefinitionList(items))
+                if matches!(items[0].1[0].as_slice(), [_, Block::BulletList(_), Block::Table(_)])
+        ),
+        "{:?}",
+        doc.blocks
+    );
+    Ok(())
+}
+
+#[test]
 fn org_table_with_empty_header_row_omits_header_and_rule() -> weavon_core::Result<()> {
     use weavon_ast::{
         Alignment, Attr, Caption, Cell, ColSpec, ColWidth, Meta, Row, Table, TableBody, TableFoot,
