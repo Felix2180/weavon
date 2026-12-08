@@ -308,6 +308,7 @@ static WEAVON_TLS int weavon_in_poll = 0;
 extern size_t weavon_check_interrupt_rs(void *ctrl, unsigned int steps, char *buf, size_t cap);
 extern int weavon_is_stopped_rs(void *ctrl);
 extern size_t weavon_stopped_message_rs(void *ctrl, char *buf, size_t cap);
+extern int weavon_check_alloc_rs(void *ctrl, size_t lua_used, size_t extra_bytes);
 extern void weavon_ctrl_drop_rs(void *ctrl);
 
 static int weavon_ctrl_key = 0;
@@ -403,4 +404,152 @@ void weavon_charge_work(lua_State *L, unsigned int steps) {
 
 void weavon_poll_interrupt(lua_State *L) {
   weavon_charge_work(L, 1024u);
+}
+
+/* Single GC-owned capture array for LPeg (`growcap` / `getcaptures`), keeping
+ * Lua's allocator in sync while freeing previous generations immediately and
+ * bounding peak realloc memory (`lua_gc_bytes + old_bytes + new_bytes + host_used`)
+ * against `RuntimeLimits::max_memory`. */
+typedef struct WeavonCapBox {
+  void *ptr;
+  size_t bytes;
+} WeavonCapBox;
+
+static int weavon_capbox_mt_key = 0;
+
+static size_t weavon_lua_gc_bytes(lua_State *L) {
+  int kb = lua_gc(L, LUA_GCCOUNT, 0);
+  int b = lua_gc(L, LUA_GCCOUNTB, 0);
+  if (kb < 0) {
+    kb = 0;
+  }
+  if (b < 0) {
+    b = 0;
+  }
+  return (size_t)kb * 1024u + (size_t)b;
+}
+
+static int weavon_capbox_gc(lua_State *L) {
+  WeavonCapBox *box = (WeavonCapBox *)lua_touserdata(L, 1);
+  if (box != NULL && box->ptr != NULL) {
+    void *ud = NULL;
+    lua_Alloc allocf = lua_getallocf(L, &ud);
+    if (allocf != NULL) {
+      allocf(ud, box->ptr, box->bytes, 0);
+    }
+    box->ptr = NULL;
+    box->bytes = 0;
+  }
+  return 0;
+}
+
+static void weavon_push_capbox_mt(lua_State *L) {
+  if (lua_rawgetp(L, LUA_REGISTRYINDEX, &weavon_capbox_mt_key) != LUA_TTABLE) {
+    lua_pop(L, 1);
+    lua_createtable(L, 0, 1);
+    lua_pushcfunction(L, weavon_capbox_gc);
+    lua_setfield(L, -2, "__gc");
+    lua_pushvalue(L, -1);
+    lua_rawsetp(L, LUA_REGISTRYINDEX, &weavon_capbox_mt_key);
+  }
+}
+
+void *weavon_lpeg_growcap(
+    lua_State *L,
+    void *capture,
+    size_t old_copy_bytes,
+    size_t new_bytes,
+    int caplist_idx
+) {
+  void *ctrl = weavon_get_ctrl(L);
+  void *ud = NULL;
+  lua_Alloc allocf = lua_getallocf(L, &ud);
+  int is_box = (lua_type(L, caplist_idx) == LUA_TUSERDATA);
+  WeavonCapBox *box = is_box ? (WeavonCapBox *)lua_touserdata(L, caplist_idx) : NULL;
+  size_t old_box_bytes = (box != NULL) ? box->bytes : 0u;
+  void *new_ptr = NULL;
+
+  if (allocf == NULL) {
+    luaL_error(L, "not enough memory");
+  }
+  if (ctrl != NULL) {
+    size_t lua_used = weavon_lua_gc_bytes(L) + old_box_bytes;
+    if (!weavon_check_alloc_rs(ctrl, lua_used, new_bytes)) {
+      lua_gc(L, LUA_GCCOLLECT, 0);
+      lua_gc(L, LUA_GCCOLLECT, 0);
+      lua_used = weavon_lua_gc_bytes(L) + old_box_bytes;
+      if (!weavon_check_alloc_rs(ctrl, lua_used, new_bytes)) {
+        luaL_error(L, "not enough memory");
+      }
+    }
+  }
+
+  if (box != NULL) {
+    new_ptr = allocf(ud, box->ptr, box->bytes, new_bytes);
+    if (new_ptr == NULL) {
+      lua_gc(L, LUA_GCCOLLECT, 0);
+      lua_gc(L, LUA_GCCOLLECT, 0);
+      if (ctrl != NULL
+          && !weavon_check_alloc_rs(ctrl, weavon_lua_gc_bytes(L) + box->bytes, new_bytes)) {
+        luaL_error(L, "not enough memory");
+      }
+      new_ptr = allocf(ud, box->ptr, box->bytes, new_bytes);
+      if (new_ptr == NULL) {
+        luaL_error(L, "not enough memory");
+      }
+    }
+    box->ptr = new_ptr;
+    box->bytes = new_bytes;
+    return new_ptr;
+  }
+
+  luaL_checkstack(L, 4, "stack overflow");
+  box = (WeavonCapBox *)lua_newuserdatauv(L, sizeof(WeavonCapBox), 0);
+  box->ptr = NULL;
+  box->bytes = 0;
+  weavon_push_capbox_mt(L);
+  lua_setmetatable(L, -2);
+  lua_replace(L, caplist_idx);
+
+  new_ptr = allocf(ud, NULL, 0, new_bytes);
+  if (new_ptr == NULL) {
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    if (ctrl != NULL && !weavon_check_alloc_rs(ctrl, weavon_lua_gc_bytes(L), new_bytes)) {
+      luaL_error(L, "not enough memory");
+    }
+    new_ptr = allocf(ud, NULL, 0, new_bytes);
+    if (new_ptr == NULL) {
+      luaL_error(L, "not enough memory");
+    }
+  }
+  if (old_copy_bytes > 0) {
+    memcpy(new_ptr, capture, old_copy_bytes);
+  }
+  box->ptr = new_ptr;
+  box->bytes = new_bytes;
+  return new_ptr;
+}
+
+void *weavon_lpeg_caplist(lua_State *L, int caplist_idx) {
+  if (lua_type(L, caplist_idx) == LUA_TUSERDATA) {
+    WeavonCapBox *box = (WeavonCapBox *)lua_touserdata(L, caplist_idx);
+    return (box != NULL) ? box->ptr : NULL;
+  }
+  return lua_touserdata(L, caplist_idx);
+}
+
+void weavon_lpeg_caplist_free(lua_State *L, int caplist_idx) {
+  if (lua_type(L, caplist_idx) == LUA_TUSERDATA) {
+    WeavonCapBox *box = (WeavonCapBox *)lua_touserdata(L, caplist_idx);
+    if (box != NULL && box->ptr != NULL) {
+      void *ud = NULL;
+      lua_Alloc allocf = lua_getallocf(L, &ud);
+      if (allocf != NULL) {
+        allocf(ud, box->ptr, box->bytes, 0);
+      }
+      box->ptr = NULL;
+      box->bytes = 0;
+    }
+  }
 }

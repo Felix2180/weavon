@@ -37,8 +37,12 @@ pub enum Mode {
 /// The resource limits of a Lua state.
 ///
 /// Pandoc has no such limits. A limit of `None` means "no limit". The
-/// memory limit counts both the Lua heap and the shared Rust AST nodes
-/// held by userdata objects of the state.
+/// memory limit counts the Lua heap together with host allocations caused by
+/// the script (shared Rust AST nodes, mediabag entries, layout documents, and
+/// LPeg capture buffers). In `--sandbox` mode on the command line, scripts
+/// run with 500 million work steps (VM instructions, C loops, and host calls;
+/// exit code 83), 256 MiB of combined Lua and host memory (exit code 83), and
+/// a 30-second wall-clock deadline (exit code 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RuntimeLimits {
     /// The largest number of Lua VM instructions and instrumented C loop
@@ -102,6 +106,8 @@ pub(crate) struct VmControl {
     remaining_instructions: Cell<Option<u64>>,
     stopped: Cell<Option<&'static str>>,
     fatal: RefCell<Option<String>>,
+    max_memory: Cell<Option<usize>>,
+    host_used: RefCell<Option<Rc<Cell<usize>>>>,
 }
 
 impl VmControl {
@@ -112,7 +118,29 @@ impl VmControl {
             remaining_instructions: Cell::new(None),
             stopped: Cell::new(None),
             fatal: RefCell::new(None),
+            max_memory: Cell::new(None),
+            host_used: RefCell::new(None),
         }
+    }
+
+    fn set_memory(&self, limit: Option<usize>, host_used: Rc<Cell<usize>>) {
+        self.max_memory.set(limit);
+        *self.host_used.borrow_mut() = Some(host_used);
+    }
+
+    /// Returns `true` when `lua_used + host_used + extra_bytes` fits inside
+    /// `max_memory` (or when no memory limit is set).
+    pub(crate) fn check_alloc(&self, lua_used: usize, extra_bytes: usize) -> bool {
+        let Some(limit) = self.max_memory.get() else {
+            return true;
+        };
+        let host = self
+            .host_used
+            .try_borrow()
+            .ok()
+            .and_then(|slot| slot.as_ref().map(|c| c.get()))
+            .unwrap_or(0);
+        lua_used.saturating_add(host).saturating_add(extra_bytes) <= limit
     }
 
     fn set_max_instructions(&self, budget: Option<u64>) {
@@ -294,6 +322,9 @@ impl LuaRuntime {
             lua.set_app_data(NoFinalizers);
         }
         let control = Rc::new(VmControl::new());
+        let ast_memory = crate::tree::AstMemory::new(limits.max_memory);
+        control.set_memory(limits.max_memory, ast_memory.used_rc());
+        lua.set_app_data(ast_memory);
         lua.set_app_data(Rc::clone(&control));
         crate::bridge::install_control(&lua, Rc::clone(&control)).map_err(|e| to_error(&e))?;
         lua.set_app_data(limits);
@@ -420,6 +451,21 @@ fn set_instruction_hook(lua: &Lua, control: Rc<VmControl>) -> mlua::Result<()> {
 pub(crate) fn check_stopped(lua: &Lua) -> crate::peek::Peek<()> {
     if let Some(control) = lua.app_data_ref::<Rc<VmControl>>()
         && let Some(msg) = control.stopped_message()
+    {
+        return if control.has_fatal() {
+            Err(crate::peek::PeekError::fatal(msg))
+        } else {
+            Err(crate::peek::PeekError::throw(msg))
+        };
+    }
+    Ok(())
+}
+
+/// Charges `steps` of host-side work against `VmControl` and checks fatal
+/// errors, cancellation, deadline, and instruction budget.
+pub(crate) fn charge_host_work(lua: &Lua, steps: u64) -> crate::peek::Peek<()> {
+    if let Some(control) = lua.app_data_ref::<Rc<VmControl>>()
+        && let Some(msg) = control.tick(steps)
     {
         return if control.has_fatal() {
             Err(crate::peek::PeekError::fatal(msg))

@@ -942,3 +942,197 @@ fn rust_ast_memory_counts_against_max_memory_and_reclaims_on_gc() {
     );
     assert_eq!(out, "4000");
 }
+
+#[test]
+fn mediabag_insert_counts_against_max_memory() {
+    let mut env = environment();
+    env.mode = Mode::Sandboxed;
+    env.limits = RuntimeLimits {
+        max_instructions: Some(50_000_000),
+        max_memory: Some(8 << 20),
+    };
+    let mut doc = Pandoc::default();
+    let mut context = Context::pure();
+    let filter = LuaFilter {
+        path: "mem_mediabag.lua",
+        source: b"local s = ('x'):rep(1024 * 1024)\n\
+                  for i = 1, 20 do\n\
+                    pandoc.mediabag.insert('f' .. i, 'text/plain', s .. i)\n\
+                  end\n",
+    };
+    let err = apply_filter(&mut doc, &filter, &env, &mut context)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("not enough memory"), "{err}");
+    assert!(
+        context.media.len() < 10,
+        "expected mediabag to stop under 8 MiB, got {} entries",
+        context.media.len()
+    );
+
+    // Deleting inserted entries reclaims their tracked budget.
+    let mut doc = Pandoc::default();
+    let mut context = Context::pure();
+    let reclaim = LuaFilter {
+        path: "mediabag_reclaim.lua",
+        source: b"local s = ('x'):rep(1024 * 1024)\n\
+                  for i = 1, 20 do\n\
+                    pandoc.mediabag.insert('f', 'text/plain', s)\n\
+                    pandoc.mediabag.delete('f')\n\
+                  end\n",
+    };
+    apply_filter(&mut doc, &reclaim, &env, &mut context).unwrap();
+    assert!(context.media.is_empty());
+}
+
+#[test]
+fn json_decode_streams_within_max_memory() {
+    let limits = RuntimeLimits {
+        max_instructions: Some(50_000_000),
+        max_memory: Some(8 << 20),
+    };
+    let runtime = module_state(limits);
+    // 250,000 integers in JSON (~500 KB string) decodes to a >4 MB Lua array;
+    // 2,000,000 integers (~4 MB string) must trip `"not enough memory"` cleanly
+    // instead of returning nil or allocating an unbounded Rust Vec<Json>.
+    let err = eval_or_error(
+        &runtime,
+        "local s = '[' .. ('1,'):rep(1000000) .. '1]'\n\
+         local t = pandoc.json.decode(s)\n\
+         return t == nil and 'nil' or tostring(#t)",
+    );
+    assert!(err.contains("not enough memory"), "{err}");
+}
+
+#[test]
+fn layout_doubling_stops_within_max_memory() {
+    let limits = RuntimeLimits {
+        max_instructions: Some(50_000_000),
+        max_memory: Some(8 << 20),
+    };
+    let runtime = module_state(limits);
+    let err = eval_or_error(
+        &runtime,
+        "local L = pandoc.layout\n\
+         local d = L.literal('x')\n\
+         for i = 1, 40 do d = L.concat{d, d} end\n\
+         return #L.render(d)",
+    );
+    assert!(
+        err.contains("not enough memory") || err.contains("layout document exceeded size limit"),
+        "{err}"
+    );
+    let used = runtime
+        .lua()
+        .app_data_ref::<crate::tree::AstMemory>()
+        .unwrap()
+        .used_rc()
+        .get();
+    assert!(
+        used <= (8 << 20),
+        "tracked layout bytes exceeded limit: {used}"
+    );
+}
+
+#[test]
+fn lpeg_capture_growth_stops_within_max_memory() {
+    let limits = RuntimeLimits {
+        max_instructions: Some(50_000_000),
+        max_memory: Some(8 << 20),
+    };
+    let runtime = module_state(limits);
+    let err = eval_or_error(
+        &runtime,
+        "local p = lpeg.Ct((lpeg.C(1))^0)\n\
+         local s = ('x'):rep(1024 * 1024)\n\
+         local t = p:match(s)\n\
+         return #t",
+    );
+    assert!(err.contains("not enough memory"), "{err}");
+    assert!(
+        runtime.lua().used_memory() <= (8 << 20),
+        "Lua allocator exceeded 8 MiB: {}",
+        runtime.lua().used_memory()
+    );
+}
+
+#[test]
+fn userdata_str_loop_stops_within_max_memory() {
+    let limits = RuntimeLimits {
+        max_instructions: Some(50_000_000),
+        max_memory: Some(8 << 20),
+    };
+    let runtime = module_state(limits);
+    let err = eval_or_error(
+        &runtime,
+        "local t = {}; local i = 0\n\
+         while true do\n\
+           i = i + 1\n\
+           t[i] = pandoc.Str(('x'):rep(100))\n\
+         end",
+    );
+    assert!(err.contains("not enough memory"), "{err}");
+    let host_used = runtime
+        .lua()
+        .app_data_ref::<crate::tree::AstMemory>()
+        .unwrap()
+        .used_rc()
+        .get();
+    let total = runtime.lua().used_memory().saturating_add(host_used);
+    assert!(
+        total <= (8 << 20),
+        "combined Lua + host memory exceeded 8 MiB: {total}"
+    );
+}
+
+#[test]
+fn host_write_loop_stops_within_sandbox_budget() {
+    struct DummyWriter;
+    impl weavon_core::TextWriter for DummyWriter {
+        fn write(
+            &self,
+            _doc: &Pandoc,
+            _options: &weavon_core::WriterOptions,
+            _context: &mut Context,
+        ) -> weavon_core::Result<weavon_ast::Text> {
+            Ok("<div></div>".into())
+        }
+    }
+    fn dummy_writer(name: &str) -> Option<weavon_core::Writer> {
+        (name == "html").then(|| weavon_core::Writer::Text(std::sync::Arc::new(DummyWriter)))
+    }
+
+    let mut env = environment();
+    env.mode = Mode::Sandboxed;
+    env.writers = dummy_writer;
+    env.limits = RuntimeLimits {
+        max_instructions: Some(5_000_000),
+        max_memory: Some(64 << 20),
+    };
+    let mut doc = Pandoc::default();
+    let mut context = Context::pure();
+    context.limits.max_nesting_depth = 5_000;
+    let filter = LuaFilter {
+        path: "t_inside_write.lua",
+        source: b"local b = {}\n\
+                  for i = 1, 500 do\n\
+                    b[i] = pandoc.Div({})\n\
+                    if i > 1 then b[i].content = {b[i - 1]} end\n\
+                  end\n\
+                  local d = pandoc.Pandoc{b[500]}\n\
+                  while true do pandoc.write(d, 'html') end\n",
+    };
+    let started = std::time::Instant::now();
+    let err = apply_filter(&mut doc, &filter, &env, &mut context)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains(crate::INSTRUCTION_LIMIT_MESSAGE),
+        "expected instruction limit stop, got: {err}"
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "host write loop took too long: {:?}",
+        started.elapsed()
+    );
+}

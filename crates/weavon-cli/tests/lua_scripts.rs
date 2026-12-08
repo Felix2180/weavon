@@ -693,3 +693,43 @@ expecting \"\\n\", \"\\r\\n\", \"\\r\", \"$--\", \"$\", \"${\" or \"$$\"\n\
         "pandoc: no-such-cmd-zz: readCreateProcessWithExitCode: posix_spawnp: does not exist ("
     ));
 }
+
+#[test]
+fn sandbox_write_loop_on_deep_div_stops_within_budget() {
+    let folder = Folder::new("lua-sandbox-write-loop");
+    std::fs::write(
+        folder.0.join("t_inside_write.lua"),
+        "local b = {}\n\
+         for i = 1, 3000 do\n\
+           b[i] = pandoc.Div({})\n\
+           if i > 1 then b[i].content = {b[i - 1]} end\n\
+         end\n\
+         local d = pandoc.Pandoc{b[3000]}\n\
+         while true do pandoc.write(d, 'html') end\n",
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    let (rc, _stdout, stderr) = folder.run(
+        &[
+            "--compat=native",
+            "--sandbox",
+            "-f",
+            "native",
+            "-t",
+            "native",
+            "--lua-filter",
+            "t_inside_write.lua",
+        ],
+        "[]\n",
+    );
+    assert_eq!(rc, 83, "expected Lua error exit 83, got {rc}: {stderr}");
+    assert!(
+        stderr.contains("Lua instruction limit"),
+        "expected instruction limit message, got: {stderr}"
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(15),
+        "sandbox write loop took too long: {:?}",
+        started.elapsed()
+    );
+}

@@ -558,11 +558,21 @@ fn method(cx: &Cx, type_name: &str, name: &str, arguments: &[Value]) -> Peek<Val
     match name {
         "clone" => {}
         "show" => {
+            let stats = node.stats();
+            crate::runtime::charge_host_work(
+                lua,
+                1_000u64.saturating_add((stats.expanded_nodes as u64).saturating_mul(64)),
+            )?;
             let text = show_node(&node, cx.max_depth).unwrap_or_default();
             return Ok(push::text(lua, &text)?);
         }
         "normalize" => {
             if let Node::Pandoc(doc) = &mut node {
+                let stats = doc.stats();
+                crate::runtime::charge_host_work(
+                    lua,
+                    1_000u64.saturating_add((stats.expanded_nodes as u64).saturating_mul(64)),
+                )?;
                 let mut ast = doc.to_ast();
                 crate::normalize::normalize(&mut ast);
                 *doc = SPandoc::from_ast(lua, &ast)?;

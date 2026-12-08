@@ -78,6 +78,10 @@ impl AstMemory {
         }
     }
 
+    pub(crate) fn used_rc(&self) -> Rc<Cell<usize>> {
+        Rc::clone(&self.used)
+    }
+
     #[cfg(test)]
     pub(crate) fn total_allocated_bytes(&self) -> usize {
         self.total_allocated.get()
@@ -89,6 +93,12 @@ impl AstMemory {
 pub(crate) struct AstAlloc {
     used: Rc<Cell<usize>>,
     bytes: usize,
+}
+
+impl AstAlloc {
+    pub(crate) fn bytes(&self) -> usize {
+        self.bytes
+    }
 }
 
 impl Drop for AstAlloc {
@@ -109,15 +119,19 @@ fn memory_tracker(lua: &Lua) -> AstMemory {
     mem
 }
 
-/// Accounts `bytes` of new Rust AST heap allocation against `max_memory`.
-/// Triggers Lua GC twice before failing with Lua's standard `"not enough memory"`.
-pub(crate) fn alloc_lua(lua: &Lua, bytes: usize) -> mlua::Result<Option<AstAlloc>> {
+/// Checks that `lua.used_memory() + host_used + extra_bytes` fits inside
+/// `max_memory`, collecting Lua garbage twice before failing with Lua's
+/// standard `"not enough memory"`.
+pub(crate) fn check_can_alloc_lua(lua: &Lua, extra_bytes: usize) -> mlua::Result<()> {
     let tracker = memory_tracker(lua);
     if let Some(limit) = tracker.limit {
-        let exceeds =
-            |used: usize| lua.used_memory().saturating_add(used).saturating_add(bytes) > limit;
+        let exceeds = |used: usize| {
+            lua.used_memory()
+                .saturating_add(used)
+                .saturating_add(extra_bytes)
+                > limit
+        };
         if exceeds(tracker.used.get()) {
-            // Reclaim unreachable Lua userdata holding `Rc`s to Rust AST nodes.
             let _ = lua.gc_collect();
             let _ = lua.gc_collect();
             if exceeds(tracker.used.get()) {
@@ -125,6 +139,30 @@ pub(crate) fn alloc_lua(lua: &Lua, bytes: usize) -> mlua::Result<Option<AstAlloc
             }
         }
     }
+    Ok(())
+}
+
+/// Checks `check_can_alloc_lua` inside a `Peek` conversion.
+pub(crate) fn check_can_alloc_peek(cx: &Cx, extra_bytes: usize) -> Peek<()> {
+    check_can_alloc_lua(cx.lua, extra_bytes).map_err(|err| match err {
+        mlua::Error::MemoryError(msg) => PeekError::string_error(msg),
+        other => other.into(),
+    })
+}
+
+/// Returns the remaining bytes available under `max_memory` (Lua + host), or
+/// `None` when no memory limit is set.
+pub(crate) fn remaining_memory(lua: &Lua) -> Option<usize> {
+    let tracker = memory_tracker(lua);
+    let limit = tracker.limit?;
+    Some(limit.saturating_sub(lua.used_memory().saturating_add(tracker.used.get())))
+}
+
+/// Accounts `bytes` of new Rust AST/host heap allocation against `max_memory`.
+/// Triggers Lua GC twice before failing with Lua's standard `"not enough memory"`.
+pub(crate) fn alloc_lua(lua: &Lua, bytes: usize) -> mlua::Result<Option<AstAlloc>> {
+    check_can_alloc_lua(lua, bytes)?;
+    let tracker = memory_tracker(lua);
     tracker.used.set(tracker.used.get().saturating_add(bytes));
     #[cfg(test)]
     tracker
@@ -136,12 +174,25 @@ pub(crate) fn alloc_lua(lua: &Lua, bytes: usize) -> mlua::Result<Option<AstAlloc
     }))
 }
 
-/// Accounts `bytes` of new Rust AST allocation inside a `Peek` conversion.
+/// Accounts `bytes` of new Rust AST/host allocation inside a `Peek` conversion.
 pub(crate) fn alloc_peek(cx: &Cx, bytes: usize) -> Peek<Option<AstAlloc>> {
     alloc_lua(cx.lua, bytes).map_err(|err| match err {
         mlua::Error::MemoryError(msg) => PeekError::string_error(msg),
         other => other.into(),
     })
+}
+
+/// Per-`Rc` allocation overhead: 16-byte `RcBox` counts plus malloc bucket rounding.
+const RC_OVERHEAD: usize = 32;
+
+/// Heap bytes occupied by a `Text` (`CompactString`: inline up to 24 bytes,
+/// heap-allocated buffer + malloc rounding above 24 bytes).
+fn text_heap_bytes(text: &Text) -> usize {
+    if text.len() > 24 {
+        text.len().saturating_add(32)
+    } else {
+        0
+    }
 }
 
 fn attr_counts(attr: &Attr) -> (usize, usize) {
@@ -160,7 +211,15 @@ fn attr_counts(attr: &Attr) -> (usize, usize) {
 }
 
 fn attr_heap_bytes(attr: &Attr) -> usize {
-    let (_, text_bytes) = attr_counts(attr);
+    let mut text_bytes = text_heap_bytes(&attr.id);
+    for class in &attr.classes {
+        text_bytes = text_bytes.saturating_add(text_heap_bytes(class));
+    }
+    for (k, v) in &attr.attributes {
+        text_bytes = text_bytes
+            .saturating_add(text_heap_bytes(k))
+            .saturating_add(text_heap_bytes(v));
+    }
     size_of::<Attr>()
         .saturating_add(text_bytes)
         .saturating_add(attr.classes.capacity().saturating_mul(size_of::<Text>()))
@@ -229,7 +288,9 @@ impl PartialEq for SAttr {
 
 impl SAttr {
     pub(crate) fn new_lua(lua: &Lua, attr: Attr) -> mlua::Result<Self> {
-        let bytes = size_of::<TrackedInner<Attr>>().saturating_add(attr_heap_bytes(&attr));
+        let bytes = RC_OVERHEAD
+            .saturating_add(size_of::<TrackedInner<Attr>>())
+            .saturating_add(attr_heap_bytes(&attr));
         let alloc = alloc_lua(lua, bytes)?;
         Ok(Self(Rc::new(TrackedInner {
             value: attr,
@@ -244,7 +305,9 @@ impl SAttr {
             expanded_nodes: nodes,
             expanded_bytes: bytes,
         })?;
-        let heap = size_of::<TrackedInner<Attr>>().saturating_add(attr_heap_bytes(&attr));
+        let heap = RC_OVERHEAD
+            .saturating_add(size_of::<TrackedInner<Attr>>())
+            .saturating_add(attr_heap_bytes(&attr));
         let alloc = alloc_peek(cx, heap)?;
         Ok(Self(Rc::new(TrackedInner {
             value: attr,
@@ -406,7 +469,7 @@ impl PartialEq for SInline {
 }
 
 fn inline_stats_and_heap(kind: &SInlineKind) -> (Stats, usize) {
-    let base_heap = size_of::<SInlineInner>();
+    let base_heap = RC_OVERHEAD.saturating_add(size_of::<SInlineInner>());
     match kind {
         SInlineKind::Str(text) | SInlineKind::Math(_, text) => (
             Stats {
@@ -414,7 +477,7 @@ fn inline_stats_and_heap(kind: &SInlineKind) -> (Stats, usize) {
                 expanded_nodes: 2,
                 expanded_bytes: text.len(),
             },
-            base_heap.saturating_add(text.len()),
+            base_heap.saturating_add(text_heap_bytes(text)),
         ),
         SInlineKind::Code(attr, text) => {
             let (an, ab) = attr_counts(attr);
@@ -426,7 +489,7 @@ fn inline_stats_and_heap(kind: &SInlineKind) -> (Stats, usize) {
                 },
                 base_heap
                     .saturating_add(attr_heap_bytes(attr))
-                    .saturating_add(text.len()),
+                    .saturating_add(text_heap_bytes(text)),
             )
         }
         SInlineKind::RawInline(fmt, text) => (
@@ -436,8 +499,8 @@ fn inline_stats_and_heap(kind: &SInlineKind) -> (Stats, usize) {
                 expanded_bytes: fmt.0.len().saturating_add(text.len()),
             },
             base_heap
-                .saturating_add(fmt.0.len())
-                .saturating_add(text.len()),
+                .saturating_add(text_heap_bytes(&fmt.0))
+                .saturating_add(text_heap_bytes(text)),
         ),
         SInlineKind::Space | SInlineKind::SoftBreak | SInlineKind::LineBreak => (
             Stats {
@@ -1382,7 +1445,7 @@ fn block_lists_stats_and_heap(lists: &[Vec<SBlock>]) -> (ListStats, usize) {
 }
 
 fn block_stats_and_heap(kind: &SBlockKind) -> (Stats, usize) {
-    let base_heap = size_of::<SBlockInner>();
+    let base_heap = RC_OVERHEAD.saturating_add(size_of::<SBlockInner>());
     match kind {
         SBlockKind::Plain(items) | SBlockKind::Para(items) => {
             let ls = inlines_stats(items);
@@ -1424,7 +1487,7 @@ fn block_stats_and_heap(kind: &SBlockKind) -> (Stats, usize) {
                 },
                 base_heap
                     .saturating_add(attr_heap_bytes(attr))
-                    .saturating_add(text.len()),
+                    .saturating_add(text_heap_bytes(text)),
             )
         }
         SBlockKind::RawBlock(fmt, text) => (
@@ -1434,8 +1497,8 @@ fn block_stats_and_heap(kind: &SBlockKind) -> (Stats, usize) {
                 expanded_bytes: fmt.0.len().saturating_add(text.len()),
             },
             base_heap
-                .saturating_add(fmt.0.len())
-                .saturating_add(text.len()),
+                .saturating_add(text_heap_bytes(&fmt.0))
+                .saturating_add(text_heap_bytes(text)),
         ),
         SBlockKind::BlockQuote(items) => {
             let ls = blocks_stats(items);

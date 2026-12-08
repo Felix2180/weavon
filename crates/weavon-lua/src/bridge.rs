@@ -120,6 +120,27 @@ pub extern "C" fn weavon_stopped_message_rs(
     result.unwrap_or(0)
 }
 
+/// Returns `1` when `lua_used + host_used + extra_bytes` fits inside
+/// `RuntimeLimits::max_memory` (or when no memory limit is set), else `0`.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn weavon_check_alloc_rs(
+    ctrl: *mut c_void,
+    lua_used: usize,
+    extra_bytes: usize,
+) -> std::ffi::c_int {
+    if ctrl.is_null() {
+        return 1;
+    }
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: `ctrl` is an active `Rc<VmControl>` pointer owned by Lua's
+        // registry userdata until `__gc` runs on `lua_close`.
+        let control = unsafe { &*(ctrl as *const VmControl) };
+        std::ffi::c_int::from(control.check_alloc(lua_used, extra_bytes))
+    }));
+    result.unwrap_or(1)
+}
+
 /// Releases the `Rc<VmControl>` reference owned by Lua's registry userdata on `lua_close`.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
