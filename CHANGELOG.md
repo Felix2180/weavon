@@ -681,6 +681,7 @@ Some formats, options, and default data give different results from Pandoc
 3.13. The [README](README.md) lists the differences that users can see, and
 [`docs/ISSUES.md`](docs/ISSUES.md) lists all known differences.
 
+[Unreleased]: https://github.com/weavon/weavon/compare/v0.3.0...HEAD
 [0.3.0]: https://github.com/weavon/weavon/releases/tag/v0.3.0
 [0.2.0]: https://github.com/weavon/weavon/releases/tag/v0.2.0
 [0.1.0]: https://github.com/weavon/weavon/releases/tag/v0.1.0

@@ -2,7 +2,7 @@
 
 This document describes Weavon 1.0, the product that we aim to release. We start from the announcement that we want to post on release day and work backwards from it. As a result, each subsystem, public interface, security boundary, licence decision, and verification suite exists to keep a promise that the announcement makes.
 
-The current state of the implementation is in [`PROGRESS.md`](../PROGRESS.md), and the changes of each release are in [`CHANGELOG.md`](../CHANGELOG.md).
+The [README](../README.md#differences-from-pandoc) gives the current state of the implementation, and [`CHANGELOG.md`](../CHANGELOG.md) gives the changes of each release.
 
 ## Target announcement
 

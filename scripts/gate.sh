@@ -1,8 +1,8 @@
 #!/bin/sh
 # Runs the mechanical checks of the merge gate: format, lints, documentation,
 # tests and the conformance harness against the baseline.
-# The gate also needs mutation tests, coverage, fuzzing, benchmarks and two
-# reviews. See docs/CONTRIBUTING.md.
+# The full merge gate in docs/CONTRIBUTING.md also asks for mutation tests,
+# coverage, fuzzing, benchmarks and independent review of major changes.
 #
 # Usage: scripts/gate.sh                 the checks
 #        scripts/gate.sh --update-spec   the checks, and when they pass, write
