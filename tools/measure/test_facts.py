@@ -642,6 +642,50 @@ class TestSingleSourceFacts(unittest.TestCase):
         finally:
             adr_path.write_text(orig_adr, encoding="utf-8")
 
+    def test_item7_live_site_verifier_and_pages_deploy_step(self) -> None:
+        """Item 7: pages.yml verifies llms.txt, index.html, and data/latest.json after deploy; verifier passes on match and fails on diff."""
+        import functools
+        import http.server
+        import threading
+
+        import verify_live_site  # noqa: E402
+
+        pages = (ROOT / ".github/workflows/pages.yml").read_text(encoding="utf-8")
+        self.assertIn("tools/site/verify_live_site.py", pages)
+        self.assertIn("https://weavon.org", pages)
+        self.assertLess(pages.index("actions/deploy-pages"), pages.index("verify_live_site.py"))
+
+        with tempfile.TemporaryDirectory(prefix="weavon-live-test-") as td:
+            served = Path(td) / "served"
+            built = Path(td) / "built"
+            for rel, body in (
+                ("llms.txt", "Weavon 0.3.0 8.98 MB\n"),
+                ("index.html", "<!doctype html><title>Weavon</title>\n"),
+                ("data/latest.json", '{"weavonVersion":"0.3.0"}\n'),
+            ):
+                for base in (served, built):
+                    p = base / rel
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_text(body, encoding="utf-8")
+
+            class QuietHandler(http.server.SimpleHTTPRequestHandler):
+                def log_message(self, format: str, *args: object) -> None:
+                    return
+
+            handler = functools.partial(QuietHandler, directory=str(served))
+            server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+            port = server.server_address[1]
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                base_url = f"http://127.0.0.1:{port}"
+                self.assertEqual(verify_live_site.main(["--base-url", base_url, "--site-dir", str(built), "--attempts", "1", "--delay", "0"]), 0)
+                (served / "llms.txt").write_text("Weavon 0.3.0 stale 9.32 MB\n", encoding="utf-8")
+                self.assertEqual(verify_live_site.main(["--base-url", base_url, "--site-dir", str(built), "--attempts", "1", "--delay", "0"]), 1)
+            finally:
+                server.shutdown()
+                server.server_close()
+
     def test_ci_pages_and_gate_wire_site_and_facts_checks(self) -> None:
         """PR 45 defect 4: PR CI, Pages trigger paths, and gate.sh cover generator inputs and outputs."""
         gate = (ROOT / "scripts/gate.sh").read_text(encoding="utf-8")
