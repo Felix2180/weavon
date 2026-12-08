@@ -685,11 +685,15 @@ def process_bound_spans(
 # and the generated test cases (`generate_grammar_test_cases`) are built from
 # `QUANTITY_GRAMMAR` so coverage and tests stay in lockstep.
 _ONES_W = r"(?:one|two|three|four|five|six|seven|eight|nine)"
+_ONES_GE2_W = r"(?:two|three|four|five|six|seven|eight|nine)"
 _TEENS_W = r"(?:ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen)"
 _TENS_W = r"(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)"
 _WORD_NUM_99 = rf"(?:{_TENS_W}(?:[-\s]+{_ONES_W})?|{_TEENS_W}|{_ONES_W})"
+_WORD_NUM_99_GE2 = rf"(?:{_TENS_W}(?:[-\s]+{_ONES_W})?|{_TEENS_W}|{_ONES_GE2_W})"
 _WORD_NUM_999 = rf"(?:{_ONES_W}\s+hundred(?:(?:\s+and)?\s+{_WORD_NUM_99})?|{_WORD_NUM_99})"
+_WORD_NUM_999_GE2 = rf"(?:{_ONES_W}\s+hundred(?:(?:\s+and)?\s+{_WORD_NUM_99})?|{_WORD_NUM_99_GE2})"
 _WORD_NUM = rf"(?:{_WORD_NUM_999}\s+thousand(?:(?:,?\s+(?:and\s+)?)?{_WORD_NUM_999})?|{_WORD_NUM_999})"
+_WORD_NUM_GE2 = rf"(?:{_WORD_NUM_999}\s+thousand(?:(?:,?\s+(?:and\s+)?)?{_WORD_NUM_999})?|{_WORD_NUM_999_GE2})"
 
 QUANTITY_GRAMMAR: dict[str, object] = {
     "digit_number_forms": (
@@ -813,10 +817,19 @@ def _compile_quantity_grammar(
     """Compiles the regex patterns used by Pass 2 from `QUANTITY_GRAMMAR`."""
     digit_alts = "|".join(pat for _, pat, _ in grammar["digit_number_forms"])
     num_re = rf"(?:{digit_alts})"
-    nb = r"(?<![A-Za-z0-9_-])"
+    nb = r"(?<![A-Za-z0-9_.-])"
     units_cs = "(?:" + "|".join(re.escape(u) for u in grammar["unit_symbols_cs"]) + ")"
     unit_words = "(?i:" + "|".join(re.escape(u) for u in sorted(grammar["unit_words"], key=len, reverse=True)) + ")"
+    unit_words_scaled = "(?i:" + "|".join(
+        re.escape(u) for u in sorted(grammar["unit_words"], key=len, reverse=True) if u != "byte"
+    ) + ")"
+    unit_words_after = "(?i:" + "|".join(
+        re.escape(u) for u in sorted(grammar["unit_words"], key=len, reverse=True) if u not in ("byte", "second")
+    ) + ")"
     nouns = "(?i:" + "|".join(re.escape(n) for n in sorted(grammar["fact_nouns"], key=len, reverse=True)) + ")"
+    plural_nouns = "(?i:" + "|".join(
+        re.escape(n) for n in sorted(grammar["fact_nouns"], key=len, reverse=True) if n.endswith("s")
+    ) + ")"
     stops = "|".join(grammar["mod_stop_words"])
     mod_word = rf"(?!(?i:{stops})\b)[A-Za-z][A-Za-z0-9_-]*"
     rel_words = "(?i:" + "|".join(grammar["release_words"]) + ")"
@@ -828,12 +841,12 @@ def _compile_quantity_grammar(
     # Named product/tool versions (case-insensitive, space or hyphen, optional `v`)
     for name, ver_pat, _ in grammar["named_versions"]:
         parts.append(rf"(?<![A-Za-z0-9_.-])(?i:{re.escape(name)})[\s-]+v?{ver_pat}\b")
-    # Standalone vX.Y.Z and `version v?X.Y(.Z)`
+    # Standalone vX.Y.Z and `version v?X.Y(.Z)` (excluding hyphenated `--version` / `pandoc-api-version`)
     parts.append(rf"{nb}v\d+\.\d+\.\d+\b")
-    parts.append(rf"\b(?i:version)\s+v?\d+\.\d+(?:\.\d+)?\b")
-    # Ratios (`X of Y`, digits or number words)
+    parts.append(rf"(?<![A-Za-z0-9_-])(?i:version)\s+v?\d+\.\d+(?:\.\d+)?\b(?!,\s*January\s+2004)")
+    # Ratios (`X of Y`, digits or spelled numbers >= 2)
     parts.append(rf"{nb}{num_re}\s+of\s+{num_re}\b")
-    parts.append(rf"\b(?i:{_WORD_NUM})\s+of\s+(?i:{_WORD_NUM})\b")
+    parts.append(rf"\b(?i:{_WORD_NUM_GE2})\s+of\s+(?i:{_WORD_NUM_GE2})\b")
     # Numbers + symbol units (`%`, `x` with comparison, short units, `s`)
     parts.append(rf"{nb}{num_re}\s*%")
     parts.append(rf"\b(?i:{_WORD_NUM})\s*%")
@@ -841,20 +854,21 @@ def _compile_quantity_grammar(
     parts.append(rf"\b{comp_before}\s+(?:\S+\s+){{0,2}}(?!0+x\b){num_re}x\b(?![0-9A-Fa-f])")
     parts.append(rf"(?:{nb}{num_re}|\b(?i:{_WORD_NUM}))\s+(?i:times)\s+{comp_after}\b")
     parts.append(rf"{nb}{num_re}\s*{units_cs}\b")
-    parts.append(rf"\b(?i:{_WORD_NUM})\s+{units_cs}\b")
+    parts.append(rf"\b(?i:{_WORD_NUM_GE2})\s+{units_cs}\b")
     parts.append(rf"{nb}\d+(?:\.\d+)?\s+s\b")
     # Numbers or spelled words before/after written-out unit words
-    parts.append(rf"{nb}{num_re}\s+{unit_words}\b")
-    parts.append(rf"\b(?i:{_WORD_NUM})\s+{unit_words}\b")
-    parts.append(rf"\b{unit_words}\s+{num_re}\b")
-    parts.append(rf"\b{unit_words}\s+(?i:{_WORD_NUM})\b")
+    parts.append(rf"{nb}(?!0\s+byte\b){num_re}\s+{unit_words}\b")
+    parts.append(rf"\b(?i:{_WORD_NUM})\s+{unit_words_scaled}\b")
+    parts.append(rf"\b(?i:{_WORD_NUM_GE2})\s+(?i:byte)\b")
+    parts.append(rf"\b{unit_words_after}\s+{num_re}\b")
+    parts.append(rf"\b{unit_words_after}\s+(?i:{_WORD_NUM_GE2})\b")
     # Numbers or spelled words before/after fact nouns (and parenthesized forms)
-    parts.append(rf"{nb}{num_re}\s+(?:{mod_word}\s+){{0,2}}{nouns}\b")
-    parts.append(rf"\b(?i:{_WORD_NUM})\s+(?:{mod_word}\s+){{0,2}}{nouns}\b")
-    parts.append(rf"\b{nouns}\s+(?:{mod_word}\s+){{0,1}}{num_re}\b")
-    parts.append(rf"\b{nouns}\s+(?:{mod_word}\s+){{0,1}}(?i:{_WORD_NUM})\b")
+    parts.append(rf"(?<!\bBCP\s){nb}{num_re}\s+(?:{mod_word}\s+){{0,2}}{nouns}(?!/)\b")
+    parts.append(rf"\b(?i:{_WORD_NUM_GE2})\s+(?:{mod_word}\s+){{0,2}}{nouns}(?!/)\b")
+    parts.append(rf"\b{plural_nouns}\s+(?:{mod_word}\s+){{0,1}}{num_re}\b")
+    parts.append(rf"\b{plural_nouns}\s+(?i:{_WORD_NUM_GE2})\b")
     parts.append(rf"\b{nouns}\s*\(\s*(?:{num_re}|(?i:{_WORD_NUM}))\s*\)")
-    parts.append(rf"(?:{nb}{num_re}|\b(?i:{_WORD_NUM}))\s*\(\s*(?:{mod_word}\s+){{0,2}}{nouns}\s*\)")
+    parts.append(rf"(?:{nb}{num_re}|\b(?i:{_WORD_NUM}))\s*\(\s*(?:{mod_word}\s+){{0,2}}{nouns}(?!/)\s*\)")
     # Release dates next to release words (before or after)
     parts.append(rf"\b{rel_words}\s+(?:{rel_conn}:?\s+){{0,2}}\d{{4}}-\d{{2}}-\d{{2}}\b")
     parts.append(rf"\b\d{{4}}-\d{{2}}-\d{{2}}\s+{rel_words}\b")
@@ -901,7 +915,10 @@ def generate_grammar_test_cases(repo: dict) -> list[tuple[str, str]]:
     for word in QUANTITY_GRAMMAR["unit_words"]:
         cases.append((f"unit_word_num:{word}", f"A run uses 25 {word} on this input."))
         cases.append((f"unit_word_spelled:{word}", f"A run uses twenty {word} on this input."))
-        cases.append((f"unit_word_after:{word}", f"Measured {word} twenty on this input."))
+        if word not in ("byte", "second"):
+            cases.append((f"unit_word_after:{word}", f"Measured {word} twenty on this input."))
+    cases.append(("unit_word_one:megabyte", "The archive holds one megabyte of data."))
+    cases.append(("unit_word_one:second", "The conversion takes one second on macOS."))
 
     for name, _, sample in QUANTITY_GRAMMAR["digit_number_forms"]:
         cases.append((f"num_before_noun:{name}", f"The build checks {sample} crates in total."))
@@ -1211,6 +1228,10 @@ def _scan_table_bare_numbers(
     return hits, covered_cells
 
 
+_GH_THIRD_PARTY_PIN_RE = re.compile(r"uses:\s+(?!weavon/)[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}\s+#\s*v\d+\.\d+\.\d+\b")
+_APACHE_V2_RE = re.compile(r"Apache License,\s+Version 2\.0\b")
+
+
 def scan_unbound_quantities(
     rel: str,
     raw_text: str,
@@ -1275,6 +1296,9 @@ def scan_unbound_quantities(
         cleaned = normalize_for_quantity_scan(scan_str)
         if not _QTY_PREFILTER_RE.search(cleaned):
             continue
+        if _GH_THIRD_PARTY_PIN_RE.search(cleaned) or _APACHE_V2_RE.search(cleaned):
+            cleaned = _GH_THIRD_PARTY_PIN_RE.sub("", cleaned)
+            cleaned = _APACHE_V2_RE.sub("", cleaned)
         m = QTY_RE.search(cleaned)
         if not m:
             continue
