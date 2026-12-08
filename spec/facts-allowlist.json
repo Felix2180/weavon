@@ -1371,6 +1371,18 @@
     },
     {
       "path": "crates/weavon-cli/src/convert/input.rs",
+      "text": "/// (64 MiB) so an endless or oversized response cannot exhaust memory.",
+      "class": "not-a-fact",
+      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-cli/src/convert/input.rs",
+      "text": "/// Compatibility mode keeps surrounding quotes verbatim (matching Pandoc 3.14,",
+      "class": "record",
+      "reason": "recorded Pandoc 3.14 oracle provenance or compatibility note in Rust comment"
+    },
+    {
+      "path": "crates/weavon-cli/src/convert/input.rs",
       "text": "/// Reads up to `max_bytes` from `reader`, reading at most `max_bytes + 1` bytes",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -1879,6 +1891,30 @@
       "branch": "fix/pandoc-3.14-proof"
     },
     {
+      "path": "crates/weavon-cli/tests/url_inputs.rs",
+      "text": "// 72 MiB of zeros compresses to ~72 KiB, exceeding the 64 MiB decoded cap.",
+      "class": "not-a-fact",
+      "reason": "site or measurement test assertion or fixture"
+    },
+    {
+      "path": "crates/weavon-cli/tests/url_inputs.rs",
+      "text": "// Advertises a 100 MB body (above the 64 MiB HTTP cap) without",
+      "class": "not-a-fact",
+      "reason": "site or measurement test assertion or fixture"
+    },
+    {
+      "path": "crates/weavon-cli/tests/url_inputs.rs",
+      "text": "// Body exceeding the 64 MiB HTTP cap stops with exit 61.",
+      "class": "not-a-fact",
+      "reason": "site or measurement test assertion or fixture"
+    },
+    {
+      "path": "crates/weavon-cli/tests/url_inputs.rs",
+      "text": "// Gzip bomb stops at 64 MiB decoded cap in compat, native -f, and native single-URL clipper.",
+      "class": "not-a-fact",
+      "reason": "site or measurement test assertion or fixture"
+    },
+    {
       "path": "crates/weavon-cli/tests/v03_brutal_pdf_stress.rs",
       "text": "//! End-to-end brutal stress tests for v0.3.0 embedded PDF, multilingual CJK/RTL/Math",
       "class": "history",
@@ -1893,6 +1929,12 @@
     },
     {
       "path": "crates/weavon-cli/tests/wave2b3.rs",
+      "text": "//    URL like Pandoc 3.14 and must NEVER invoke the native clipper.",
+      "class": "record",
+      "reason": "recorded Pandoc 3.14 oracle provenance or compatibility note in Rust comment"
+    },
+    {
+      "path": "crates/weavon-cli/tests/wave2b3.rs",
       "text": "// --list-extensions=gfm still must NOT show auto_identifiers (matches Pandoc 3.13).",
       "class": "pending",
       "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
@@ -1900,9 +1942,9 @@
     },
     {
       "path": "crates/weavon-cli/tests/wave2b3.rs",
-      "text": "// 2. Compat mode (--compat=pandoc-3.13 and argv[0] == \"pandoc\") must NEVER invoke native clipper.",
-      "class": "not-a-fact",
-      "reason": "backward-compatible --compat=pandoc-3.13 CLI/API alias string or test"
+      "text": "// 2. Compat mode (--compat=pandoc-3.14 and argv[0] == \"pandoc\") fetches the",
+      "class": "record",
+      "reason": "recorded Pandoc 3.14 oracle provenance or compatibility note in Rust comment"
     },
     {
       "path": "crates/weavon-cli/tests/wave2b3.rs",
@@ -1923,13 +1965,6 @@
       "text": "/// Minimal valid 1x1 red RGBA PNG image (67 bytes).",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-cli/tests/wave2b3.rs",
-      "text": "/// Oracle (Pandoc 3.13): white space inside the delimiters names the same",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
     },
     {
       "path": "crates/weavon-cli/tests/wave5_books.rs",
@@ -2010,9 +2045,15 @@
     },
     {
       "path": "crates/weavon-core/src/context.rs",
-      "text": "/// 300 seconds and 10 redirects.",
+      "text": "/// 300 seconds, a 30-second idle timeout, and 10 redirects.",
       "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (300 seconds)"
+      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-core/src/context.rs",
+      "text": "/// Default idle/no-data timeout matching Pandoc 3.14's 30-second response",
+      "class": "record",
+      "reason": "recorded Pandoc 3.14 oracle provenance or compatibility note in Rust comment"
     },
     {
       "path": "crates/weavon-core/src/context.rs",
@@ -2043,6 +2084,18 @@
       "text": "/// stops after `max_bytes + 1` bytes.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-core/src/context/net.rs",
+      "text": "// /slow sends 6 bytes over 1.8s (> 1s idle timeout) and must succeed!",
+      "class": "not-a-fact",
+      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-core/src/context/net.rs",
+      "text": "/// (compatibility mode, matching Pandoc 3.14).",
+      "class": "record",
+      "reason": "recorded Pandoc 3.14 oracle provenance or compatibility note in Rust comment"
     },
     {
       "path": "crates/weavon-core/src/context/net.rs",
@@ -7856,12 +7909,6 @@
     },
     {
       "path": "docs/SERVER.md",
-      "text": "- **Supervisor fail-fast (`--profile dist`).** The prebuilt `dist` CLI binary and the published `ghcr.io/weavon/weavon` container image are compiled with `panic = \"abort\"` (saving about 2.2 MB, giving an <!-- fact:binary_size_mb -->8.98 MB<!-- /fact --> shipped macOS ARM64 binary at <!-- fact:binary_size_bytes -->8,979,200 bytes<!-- /fact -->). On an unexpected internal error, the panic hook prints a diagnostic and exits with code 62. Run the `dist` binary or `ghcr.io/weavon/weavon` with `--restart` or behind a process supervisor such as `systemd` or Kubernetes so any fatal internal error restarts a fresh worker immediately.",
-      "class": "not-a-fact",
-      "reason": "documentation example, parser/resource limit, or specification note"
-    },
-    {
-      "path": "docs/SERVER.md",
       "text": "Each request runs with a cooperative `CancelToken` tied to the `--timeout` deadline and server shutdown. Default byte limits cap incoming request bodies at 16 MiB and outgoing response bodies at 32 MiB. Readers enforce nesting depth, input size, table size, and archive expansion limits so hostile uploads return an error instead of exhausting memory.",
       "class": "not-a-fact",
       "reason": "documentation example, parser/resource limit, or specification note"
@@ -8530,18 +8577,6 @@
     },
     {
       "path": "tools/measure/test_site_seo.py",
-      "text": "\"faster-pandoc.html\": (\"ferrodoc 1.0.1 runs in 2.20 ms\", \"Carta 0.0.16\"),",
-      "class": "not-a-fact",
-      "reason": "site or measurement test assertion or fixture"
-    },
-    {
-      "path": "tools/measure/test_site_seo.py",
-      "text": "\"weavon-vs-ferrodoc.html\": (\"Where ferrodoc is the better choice\", \"4.92 MB\"),",
-      "class": "not-a-fact",
-      "reason": "site or measurement test assertion or fixture"
-    },
-    {
-      "path": "tools/measure/test_site_seo.py",
       "text": "for caveat in (\"weavon setup --fonts\", \"46 units differ on purpose\", \"15 other units are deliberate\",",
       "class": "not-a-fact",
       "reason": "site or measurement test assertion or fixture"
@@ -8614,91 +8649,13 @@
     },
     {
       "path": "tools/site/build_site.py",
-      "text": "\"\"\"Inline SVG scatter plot of 1 MB CommonMark to JSON time vs peak RSS (all 4 tools measured).\"\"\"",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/build_site.py",
-      "text": "\"deltaBytes\": D.BINARY_BYTES[\"weavon-0.2.0\"] - D.BINARY_BYTES[\"weavon\"],",
-      "class": "history",
-      "reason": "historical v0.2.0 baseline binary key in site generator or benchmark data"
-    },
-    {
-      "path": "tools/site/build_site.py",
-      "text": "\"v020Bytes\": D.BINARY_BYTES[\"weavon-0.2.0\"],",
-      "class": "history",
-      "reason": "historical v0.2.0 baseline binary key in site generator or benchmark data"
-    },
-    {
-      "path": "tools/site/build_site.py",
-      "text": "'<title id=\"svg-eff-title\">1 MB CommonMark to JSON median time against peak memory</title>'",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/build_site.py",
-      "text": "(\"out\", \"HTTP 200 application/pdf (28.4 KB)\"),",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/build_site.py",
-      "text": "(\"out\", f\"Wrote paper.html in 23.2 ms (byte-equal to Pandoc {D.PANDOC_VERSION})\"),",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/build_site.py",
-      "text": "(\"size\", f'{weavon_size[\"bytes\"] / 1e6:.2f} MB', f\"Weavon {D.WEAVON_VERSION} stripped binary, {v02_delta_pct:.1f}% smaller than v0.2.0\"),",
-      "class": "history",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/build_site.py",
       "text": "<h2 id=\"v02-vs-v03-title\">What changed from v0.2.0 to v{D.WEAVON_VERSION}</h2>",
       "class": "history",
       "reason": "site generator template or historical benchmark copy"
     },
     {
       "path": "tools/site/build_site.py",
-      "text": "<h2 id=\"wall-time-title\">Wall time on 1 MB text and 106 KB DOCX</h2>",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/build_site.py",
-      "text": "<p class=\"prose small muted\">On the same report, a pre-v{D.WEAVON_VERSION} build took {fmt_ms(pdf_typst[\"weavon-embedded\"][\"medianMs\"])}, native Typst took {fmt_ms(pdf_typst[\"typst\"][\"medianMs\"])}, and Pandoc 3.13 with Typst took {fmt_ms(pdf_typst[\"pandoc-typst\"][\"medianMs\"])}. {escape(pdf_earlier[\"method\"][\"note\"])}</p>",
-      "class": "record",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/build_site.py",
-      "text": "<p class=\"prose\">The published macOS ARM64 v{D.WEAVON_VERSION} release binary is {fmt_int(weavon_size[\"bytes\"])} bytes ({weavon_size[\"bytes\"] / 1e6:.2f} MB, {weavon_size[\"mib\"]:.2f} MiB). It is {fmt_int(v02_delta)} bytes smaller than v0.2.0 and links only <code>/usr/lib/libSystem.B.dylib</code> on macOS.</p>",
-      "class": "history",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/build_site.py",
-      "text": "<p class=\"prose\">Version {D.WEAVON_VERSION} adds Pandoc {D.PANDOC_VERSION} parity, CSS Paged Media PDF with colored code highlighting, mail merge, 1.22 filters, WASM warning logs, and Rust {D.MSRV}. It runs {v02_speed_span} faster than v0.2.0 in a {weavon_size[\"bytes\"] / 1e6:.2f} MB binary.</p>",
-      "class": "history",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/build_site.py",
-      "text": "<p class=\"prose\">With the pdf feature, the v{D.WEAVON_VERSION} WebAssembly bundle is {wasm_pdf[\"gzipBytes\"] / 2**20:.2f} MiB gzipped. In {escape(D.WASM_SPEED[\"runtime\"])}, the shipped {escape(D.WASM_SPEED[\"release\"])} npm package converted 100 KB Markdown to HTML in {D.WASM_SPEED[\"markdownToHtmlMinMs\"]:.2f} ms ({D.WASM_SPEED[\"commonmarkToHtmlMinMs\"]:.2f} ms for CommonMark).</p>",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/build_site.py",
       "text": "<p class=\"prose\">{escape(rm[\"load\"])} Each benchmark has at least 15 timed runs of each program in alternating order. The input <code>doc-xN</code> repeats one Markdown section N times, and the tool reports a ratio with its 95% confidence interval only when the two outputs are equal.</p>",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/build_site.py",
-      "text": "extra = \", no LaTeX reader\" if key == \"ferrodoc\" else \", +4.85 MB syntax dir\"",
       "class": "not-a-fact",
       "reason": "site generator template or historical benchmark copy"
     },
@@ -8716,45 +8673,8 @@
     },
     {
       "path": "tools/site/build_site.py",
-      "text": "f'<desc id=\"svg-eff-desc\">Scatter plot comparing Weavon {D.COMPETITOR_WEAVON}, Carta 0.0.16, ferrodoc 1.0.1, and Pandoc {D.COMPETITOR_PANDOC} on 1 MB CommonMark to JSON wall time and peak RSS, measured on {D.COMPETITOR_METHOD[\"date\"]}.</desc>'",
-      "class": "history",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/build_site.py",
       "text": "pct = \"100%\" if equal == total else f\"{100 * share:.2f}%\"",
       "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/build_site.py",
-      "text": "v02_delta = D.BINARY_BYTES[\"weavon-0.2.0\"] - weavon_size[\"bytes\"]",
-      "class": "history",
-      "reason": "historical v0.2.0 baseline binary key in site generator or benchmark data"
-    },
-    {
-      "path": "tools/site/build_site.py",
-      "text": "v02_delta_pct = 100.0 * v02_delta / D.BINARY_BYTES[\"weavon-0.2.0\"]",
-      "class": "history",
-      "reason": "historical v0.2.0 baseline binary key in site generator or benchmark data"
-    },
-    {
-      "path": "tools/site/build_site.py",
-      "text": "{\"claim\": \"In the 2026-12-04 run with Carta 0.0.16 and Pandoc 3.13, Weavon 0.2.0 is faster than Carta on 9 of 11 workloads, uses lower peak RSS on all 11 of 11, and matches Pandoc 3.13 byte for byte in all 11 cases. Default Carta matches 4 cases and is 1.2 to 3.0 ms faster on highlighted json-html and json-latex.\", \"source\": \"docs/BENCHMARKS.md\"},",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "tools/site/build_site.py",
-      "text": "{\"claim\": f\"On quiet Apple M1 medians across {len(D.WALL_ROWS)} workloads (1 MB inputs, 106 KB DOCX) on {D.WALL_METHOD['date']}, Weavon {ver} is {t['speed_span']} faster than Pandoc {pandoc_ver}, uses {t['rss_min']} to {t['rss_max']} times lower peak RSS, and writes byte-identical output in all {len(D.WALL_ROWS)} cases.\", \"source\": \"docs/BENCHMARKS.md\"},",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/build_site.py",
-      "text": "{\"claim\": f\"The stripped macOS ARM64 dist binary of Weavon {ver} is {D.BINARY_BYTES['weavon']:,} bytes ({t['weavon_mb']}, {t['weavon_mib']}), {D.BINARY_BYTES['weavon-0.2.0'] - D.BINARY_BYTES['weavon']:,} bytes ({100 * (D.BINARY_BYTES['weavon-0.2.0'] - D.BINARY_BYTES['weavon']) / D.BINARY_BYTES['weavon-0.2.0']:.1f}%) smaller than v0.2.0, {t['size_ratio']} times smaller than Pandoc {pandoc_ver} ({t['pandoc_mb']}), and links only /usr/lib/libSystem.B.dylib on macOS.\", \"source\": \"docs/BENCHMARKS.md\"},",
-      "class": "history",
       "reason": "site generator template or historical benchmark copy"
     },
     {
@@ -8765,19 +8685,7 @@
     },
     {
       "path": "tools/site/build_site.py",
-      "text": "{table(\"bench-process\", \"Median of 15 paired library calls and command-line runs on 1 MB inputs.\", [(\"Conversion\", False), (\"In one process\", True), (\"Command line\", True)], proc_rows)}",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/build_site.py",
       "text": "{table(\"bench-release\", \"Release 0.1.0 conversion benchmarks, with CPU time in ms and peak memory in MiB.\", [(\"Benchmark\", False), (\"Input bytes\", True), (\"Weavon median CPU\", True), (\"Pandoc median CPU\", True), (\"Weavon to Pandoc ratio (95% CI)\", True), (\"Weavon peak MiB, median and max\", True), (\"Pandoc peak MiB, median and max\", True), (\"Equal output\", False)], conv_rows)}",
-      "class": "history",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/build_site.py",
-      "text": "{table(\"bench-v02-v03\", f\"Weavon v0.2.0 against Weavon v{D.WEAVON_VERSION} and Pandoc {D.PANDOC_VERSION} median wall times across {len(D.WALL_ROWS)} workloads.\", [(\"Conversion\", False), (\"Weavon 0.2.0\", True), (f\"Weavon {D.WEAVON_VERSION}\", True), (\"v0.3 vs v0.2\", True), (f\"Pandoc {D.PANDOC_VERSION}\", True), (\"v0.3 vs Pandoc\", True)], v02_v03_rows)}",
       "class": "history",
       "reason": "site generator template or historical benchmark copy"
     },
@@ -8789,19 +8697,7 @@
     },
     {
       "path": "tools/site/site_copy.py",
-      "text": "\"answer\": f\"Every v{V} median comes from one Apple Silicon machine, and Weavon writes identical bytes to Pandoc {P} in all 11 conversion workloads.\",",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_copy.py",
       "text": "\"answer\": f\"Weavon passes [[units_pass]] of [[units_total]] conformance units against Pandoc {P} ([[units_pct]]). 46 units differ on purpose, and 0 units regress.\",",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_copy.py",
-      "text": "\"description\": f\"Weavon {V} converts 1 MB documents [[speed_span]] faster than Pandoc {P} on Apple Silicon ARM64 and uses [[rss_min]] to [[rss_max]] times less peak memory.\",",
       "class": "not-a-fact",
       "reason": "site generator template or historical benchmark copy"
     },
@@ -8825,32 +8721,8 @@
     },
     {
       "path": "tools/site/site_copy.py",
-      "text": "(\"How much faster is Weavon than Pandoc?\", f\"On Apple Silicon medians (1 MB text and JSON, 106 KB DOCX), Weavon {V} is [[speed_span]] faster than Pandoc {P}. Markdown to HTML without highlighting takes {_MDN_W:.2f} ms vs {_MDN_P:,.2f} ms.\"),",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_copy.py",
-      "text": "(\"Which program is faster?\", f\"Weavon. Across {len(D.WALL_ROWS)} workloads (1 MB text and JSON, 106 KB DOCX), it is [[speed_span]] faster in median wall time, starting in [[cold_weavon]] compared with [[cold_pandoc]] for Pandoc {P}.\"),",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_copy.py",
       "text": "(\"gauge\", \"5.51 ms\", \"Lua filter startup CPU in release 0.1.0, Pandoc 3.13 needs 21.49 ms\"),",
       "class": "record",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_copy.py",
-      "text": "(\"gauge\", f\"{_MDN_W:.2f} ms\", f\"1 MB Markdown no highlight, Pandoc {P} needs {_MDN_P:,.2f} ms\"),",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_copy.py",
-      "text": "(\"gauge\", f'{D.WASM_SPEED[\"markdownToHtmlMinMs\"]:.2f} ms', f'100 KB Markdown in Node.js with {D.WASM_SPEED[\"release\"]}'),",
-      "class": "not-a-fact",
       "reason": "site generator template or historical benchmark copy"
     },
     {
@@ -8873,26 +8745,8 @@
     },
     {
       "path": "tools/site/site_copy.py",
-      "text": "(\"memory\", f\"{_HTML_WR:.1f} MiB\", f\"1 MB HTML to JSON RSS, Pandoc {P} needs {_HTML_PR:.1f} MiB\"),",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_copy.py",
       "text": "(\"shield\", \"64 MiB\", \"Sandboxed C ABI buffer limit\"),",
       "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_copy.py",
-      "text": "(f\"How does Weavon {V} compare with v{CW}?\", f\"Version {V} cuts the stripped binary by {V02_DELTA_KB} to [[weavon_mb]]. CommonMark to JSON takes {_CM_W:.2f} ms, against 28.51 ms for v{CW} in the {RUN} run on the same machine.\"),",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_copy.py",
-      "text": "(f\"Where was Carta faster than Weavon {CW}?\", f\"On {RUN}, Carta 0.0.16 was 3.02 ms faster on highlighted `json-html` (10.93 vs 13.95 ms, skipping MathML by default) and 1.20 ms faster on highlighted `json-latex` (13.21 vs 14.41 ms) because `weavon-highlight` compiles with `opt-level = \\\"z\\\"` for size.\"),",
-      "class": "history",
       "reason": "site generator template or historical benchmark copy"
     },
     {
@@ -8900,30 +8754,6 @@
       "text": "- Compat mode starts when you run the program as pandoc through a link, or when you give --compat=pandoc-{P}. Weavon then behaves as Pandoc {P} and the native features are off. The older value --compat=pandoc-3.13 is an alias of --compat=pandoc-{P}. Compat mode reads no configuration file and makes no network request that Pandoc would not make.",
       "class": "not-a-fact",
       "reason": "backward-compatible --compat=pandoc-3.13 CLI/API alias string or test"
-    },
-    {
-      "path": "tools/site/site_copy.py",
-      "text": "- In the same {RUN} run against ferrodoc 1.0.1 across the 6 measured core workloads, Weavon {CW} was faster and used lower peak RSS on all 6 of 6 while matching Pandoc {CP} on all 6 (ferrodoc matched 3 and has no LaTeX reader).",
-      "class": "history",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_copy.py",
-      "text": "- In the {RUN} run against Carta 0.0.16, Weavon {CW} was faster on 9 of 11 workloads, used lower peak RSS on all 11 of 11 (1.08x to 3.35x lower), and matched Pandoc {CP} byte for byte on all 11 (Carta matched 4 default). Carta was 1.2 to 3.0 ms faster on highlighted `json-html` and `json-latex` because `weavon-highlight` compiles with `opt-level = \"z\"` for binary size.",
-      "class": "history",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_copy.py",
-      "text": "- On Apple M1 on {D.PDF_ENGINES_METHOD['date']} (`tools/bench/pdf_engines.py`), Weavon {V} embedded PDF compiles an 8-section Markdown report in {_PDF_W_MS:.2f} ms ({_PDF_W_RSS:.1f} MiB RSS), compared with {_PDF_PT_MS:,.2f} ms in Pandoc {P} with Tectonic on the same Markdown input, or {_PDF_T_MS:.2f} ms in native Tectonic 0.17.0 (`.tex`). In an earlier run on 2026-12-05 with a build before v{V} and Pandoc 3.13, Pandoc with Typst took 261.98 ms and native Typst 0.15.1 (`.typ`) took 132.93 ms.",
-      "class": "record",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_copy.py",
-      "text": "- On Apple Silicon ARM64 11-workload medians (1 MB inputs, 106 KB DOCX), Weavon {V} is [[speed_span]] faster than Pandoc {P} and uses [[rss_min]] to [[rss_max]] times lower peak RSS ([[rss_weavon]] vs [[rss_pandoc]]). All 11 outputs are byte-identical with `--compat=pandoc-{P}`.",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
     },
     {
       "path": "tools/site/site_copy.py",
@@ -8939,18 +8769,6 @@
     },
     {
       "path": "tools/site/site_copy.py",
-      "text": "- [Weavon vs Carta]({D.SITE_URL}/weavon-vs-carta.html) compares Weavon with Carta 0.0.16 across 11 workloads.",
-      "class": "history",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_copy.py",
-      "text": "- [Weavon vs ferrodoc]({D.SITE_URL}/weavon-vs-ferrodoc.html) compares Weavon with ferrodoc 1.0.1 across 6 workloads and explains the scope tradeoffs.",
-      "class": "history",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_copy.py",
       "text": "- [[units_pass]] of [[units_total]] conformance units are equal to Pandoc {P} ([[units_pct]]), and [[byte_identical]] of them are byte-identical. [[deliberate_units]] units differ on purpose, and 0 units regress.",
       "class": "not-a-fact",
       "reason": "site generator template or historical benchmark copy"
@@ -8960,24 +8778,6 @@
       "text": "<h2 id=\"outputs-title\">Six redline output formats</h2>",
       "class": "not-a-fact",
       "reason": "site generator template prose (Six redline output formats)"
-    },
-    {
-      "path": "tools/site/site_copy.py",
-      "text": "<h2 id=\"results-title\">Wall time on 1 MB text and 106 KB DOCX</h2>",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_copy.py",
-      "text": "<li>In the same {RUN} run, ferrodoc 1.0.1 runs in 2.20 ms on cold start (<code>--version</code>) compared with 2.65 ms for Weavon {CW} because ferrodoc omits the LaTeX reader, Lua 5.4.8, citeproc, PDF, Office, and the HTTP server.</li>",
-      "class": "history",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_copy.py",
-      "text": "<li>In the {RUN} run, Weavon {CW} beats Carta 0.0.16 on 9 of 11 workloads and lowers peak RSS on all 11 of 11, while Carta is 1.2 to 3.0 ms faster on highlighted JSON to HTML and JSON to LaTeX because <code>weavon-highlight</code> compiles with <code>opt-level = \"z\"</code> for binary size.</li>",
-      "class": "history",
-      "reason": "site generator template or historical benchmark copy"
     },
     {
       "path": "tools/site/site_copy.py",
@@ -9005,91 +8805,13 @@
     },
     {
       "path": "tools/site/site_copy.py",
-      "text": "<tr><th scope=\"row\">Byte-equal to Pandoc {CP}</th><td>11 of 11 cases</td><td>4 of 11 default</td><td>3 of 6 measured (no LaTeX reader)</td></tr>",
+      "text": "Weavon defaults to MathML for HTML math to match Pandoc 3.11 and later, and passing `--math-method=plain` to Weavon emits legacy `<span>` math for comparisons with Pandoc 3.10 or earlier.",
       "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_copy.py",
-      "text": "<tr><th scope=\"row\">Cold start (--version)</th><td>2.65 ms, 2.5 MiB</td><td>2.74 ms, 3.4 MiB</td><td>2.20 ms, 2.3 MiB</td></tr>",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_copy.py",
-      "text": "<tr><th scope=\"row\">DOCX (106 KB) to JSON</th><td>{_DOCX_P:,.2f} ms, {_DOCX_PR:.1f} MiB</td><td>{_DOCX_W:.2f} ms, {_DOCX_WR:.1f} MiB ({_DOCX_P / _DOCX_W:.1f}x faster)</td></tr>",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_copy.py",
-      "text": "<tr><th scope=\"row\">Markdown to HTML, 1 MB</th><td>{_MD_P:,.2f} ms, {_MD_PR:.1f} MiB</td><td>{_MD_W:.2f} ms, {_MD_WR:.1f} MiB ({_MD_P / _MD_W:.1f}x faster)</td></tr>",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_copy.py",
-      "text": "<tr><th scope=\"row\">Peak RSS</th><td>Lowest on 11 of 11 vs Carta, 6 of 6 vs ferrodoc</td><td>1.08x to 3.35x higher than Weavon</td><td>1.05x to 1.75x higher than Weavon</td></tr>",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_copy.py",
-      "text": "<tr><th scope=\"row\">Speed</th><td>Fastest on 9 of 11 vs Carta, 6 of 6 vs ferrodoc</td><td>1.2 to 3.0 ms faster on highlighted json-html and json-latex</td><td>1.15x to 3.11x slower on 6 measured cases</td></tr>",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_copy.py",
-      "text": "<tr><th scope=\"row\">Stripped binary size</th><td>9.26 MB in v{CW} ({WEAVON_MB} in v{V})</td><td>11.52 MB binary (16.37 MB with syntax folder)</td><td>4.92 MB (omits LaTeX reader, Lua, citeproc, Office, PDF, server)</td></tr>",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_copy.py",
-      "text": "In that run, Weavon {CW} beats Carta 0.0.16 on 9 of 11 workloads, uses lower peak RSS on all 11 of 11 (1.08x to 3.35x lower), and matches Pandoc {CP} byte for byte in all 11 cases (Carta matches 4 default). Carta 0.0.16 is 3.02 ms faster on highlighted `json-html` (10.93 vs 13.95 ms, skipping MathML by default) and 1.20 ms faster on highlighted `json-latex` (13.21 vs 14.41 ms) because `weavon-highlight` compiles with `opt-level = \"z\"` for binary size. Against ferrodoc 1.0.1 on the 6 measured core workloads, Weavon {CW} is faster and uses lower peak RSS on all 6 of 6 while matching Pandoc {CP} on all 6 (ferrodoc matches 3 and has no LaTeX reader).",
-      "class": "history",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_copy.py",
-      "text": "On Apple M1 (`tools/bench/pdf_engines.py`, measured {bench[\"pdfEngines\"][\"method\"][\"date\"]}), Weavon {V} embedded PDF compiles an 8-section Markdown report in {_PDF_W_MS:.2f} ms ({_PDF_W_RSS:.1f} MiB RSS), compared with {_PDF_PT_MS:,.2f} ms in Pandoc {P} with Tectonic ({_PDF_PT_RSS:.1f} MiB) on the same Markdown input, or {_PDF_T_MS:.2f} ms in native Tectonic 0.17.0 (`.tex`, {_PDF_T_RSS:.1f} MiB). Typst was not installed for that run. In an earlier run on 2026-12-05 with a build before v{V} and Pandoc 3.13, Weavon took 32.59 ms, Pandoc with Typst took 261.98 ms (113.0 MiB), and native Typst 0.15.1 (`.typ`, 57.0 MiB) took 132.93 ms.",
-      "class": "record",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_copy.py",
-      "text": "On Apple Silicon ARM64 medians on {D.MEASURED_DATE} across 11 workloads (1 MB inputs, 106 KB DOCX), Weavon {V} is [[speed_span]] faster than Pandoc {P} and uses [[rss_min]] to [[rss_max]] times lower peak RSS, with byte-equal output in all 11 cases. Other programs ran during the run, with a load average of 5.12 to 4.09 on 8 cores.",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_copy.py",
-      "text": "The `weavon-wasm` crate builds a browser module with an ES module wrapper in `crates/weavon-wasm/js/weavon.mjs` and zero npm dependencies. The operations are `convert`, `convertBytes`, `convertWithLog`, `convertBytesWithLog`, `diff`, `chunk`, `lint`, `sniffFormat`, and `version`. With the `dist` profile, the v{V} core bundle is {WASM_CORE_GZ_BYTES} ({WASM_CORE_GZ}) gzipped ({WASM_CORE_RAW} raw). Adding `--features pdf` gives {WASM_PDF_GZ_BYTES} ({WASM_PDF_GZ}) gzipped ({WASM_PDF_RAW} raw). The shipped {D.WASM_SPEED['release']} npm package converted 100 KB Markdown to HTML in {D.WASM_SPEED['markdownToHtmlMinMs']:.2f} ms ({D.WASM_SPEED['commonmarkToHtmlMinMs']:.2f} ms for CommonMark) in {D.WASM_SPEED['runtime']}. The playground at {D.SITE_URL}/playground.html runs it locally.",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_copy.py",
-      "text": "The benchmarked stripped Weavon {V} `dist` macOS ARM64 binary is {WEAVON_BYTES:,} bytes ([[weavon_mb]], [[weavon_mib]]), {V02_DELTA_BYTES:,} bytes ({V02_DELTA_PCT}) smaller than v{CW} ({V02_BYTES:,} bytes), [[size_ratio]] times smaller than Pandoc {P} ({D.BINARY_BYTES['pandoc']:,} bytes), and links only `/usr/lib/libSystem.B.dylib` on macOS. Published v{RB} CI release binaries across all {D.RELEASE_TARGETS} targets are {RELEASE_PLATFORM_SUMMARY}, with compressed downloads from {RELEASE_ARCHIVE_RANGE}. Weavon defaults to MathML for HTML math to match Pandoc 3.11 and later, and passing `--math-method=plain` to Weavon emits legacy `<span>` math for comparisons with Pandoc 3.10 or earlier.",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_copy.py",
-      "text": "V02_BYTES = D.BINARY_BYTES[\"weavon-0.2.0\"]",
-      "class": "history",
-      "reason": "historical v0.2.0 baseline binary key in site generator or benchmark data"
+      "reason": "Pandoc 3.11 and 3.10 name the release that changed the HTML math default, not a measured number"
     },
     {
       "path": "tools/site/site_copy.py",
       "text": "_DOCX_W, _DOCX_P, _DOCX_WR, _DOCX_PR = _WALL_BY_NAME[\"DOCX (106 KB) to JSON\"]",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_data.py",
-      "text": "\"inputSize\": \"1 MB\",",
       "class": "not-a-fact",
       "reason": "site generator template or historical benchmark copy"
     },
@@ -9113,57 +8835,9 @@
     },
     {
       "path": "tools/site/site_data.py",
-      "text": "- the quiet Apple M1 run for v0.3.0 on 2026-12-07 (`WALL_ROWS`, `COLD_START`,",
-      "class": "record",
-      "reason": "recorded 2026-12-07 Apple M1 benchmark run provenance"
-    },
-    {
-      "path": "tools/site/site_data.py",
-      "text": "- the quiet Apple Silicon run for v0.2.0 on 2026-12-04 (`COMPETITOR_*`,",
-      "class": "history",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_data.py",
-      "text": "Carta 0.0.16, ferrodoc 1.0.1, and Pandoc 3.13. Weavon v0.3.0 was not part",
-      "class": "record",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_data.py",
-      "text": "`V010_WALL_BY_SLUG`), which ran Weavon v0.2.0 alongside Weavon v0.1.0,",
-      "class": "history",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_data.py",
-      "text": "`dist` Weavon v0.3.0 binary against Pandoc 3.14,",
-      "class": "record",
-      "reason": "recorded past run, probe, or generated output provenance against Pandoc 3.14"
-    },
-    {
-      "path": "tools/site/site_data.py",
-      "text": "f\"Hot and cold crate splitting and compact tables shrink the shipped macOS ARM64 binary by {(BINARY_BYTES['weavon-0.2.0'] - HEADLINE_BINARY_BYTES) / 1000:.0f} KB from {BINARY_BYTES['weavon-0.2.0'] / 1e6:.2f} MB while keeping all formats, syntax highlighting, and PDF engines built in.\",",
-      "class": "history",
-      "reason": "historical v0.2.0 baseline binary key in site generator or benchmark data"
-    },
-    {
-      "path": "tools/site/site_data.py",
       "text": "f\"Pandoc {PANDOC_VERSION} ({CONFORMANCE['passing']:,} of {CONFORMANCE['total']:,} units, {_CONF_PCT}, {CONFORMANCE['regressions']} regressions) with `--compat=pandoc-3.13` kept as an alias\",",
       "class": "not-a-fact",
       "reason": "backward-compatible --compat=pandoc-3.13 CLI/API alias string or test"
-    },
-    {
-      "path": "tools/site/site_data.py",
-      "text": "f\"{100 * (BINARY_BYTES['weavon-0.2.0'] - HEADLINE_BINARY_BYTES) / BINARY_BYTES['weavon-0.2.0']:.1f}% smaller with 10 hot and cold split crates\",",
-      "class": "history",
-      "reason": "historical v0.2.0 baseline binary key in site generator or benchmark data"
-    },
-    {
-      "path": "tools/site/site_data.py",
-      "text": "f\"{min(_WALL_SPEEDS):.1f}x to {max(_WALL_SPEEDS):.1f}x faster across {len(WALL_ROWS)} workloads, and up to {max(_V02_SPEEDUPS):.2f}x faster than v0.2.0\",",
-      "class": "history",
-      "reason": "site generator template or historical benchmark copy"
     },
     {
       "path": "tools/site/site_data.py",
@@ -9203,49 +8877,7 @@
     },
     {
       "path": "tools/site/site_home.py",
-      "text": "<h3 class=\"v3-k\">Median wall time, v0.2.0 to v0.3.0</h3>",
-      "class": "history",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_home.py",
       "text": "SAMPLE_MD = \"# Hello, weavon\\n\\nPandoc **compatible**. Written in *Rust*.\\n\\n- 56 native readers\\n- 83 native writers\\n\\n> PDF without TeX.\"",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_home.py",
-      "text": "v02_bytes, v03_bytes = D.BINARY_BYTES[\"weavon-0.2.0\"], D.BINARY_BYTES[\"weavon\"]",
-      "class": "history",
-      "reason": "historical v0.2.0 baseline binary key in site generator or benchmark data"
-    },
-    {
-      "path": "tools/site/site_pages_v2.py",
-      "text": "\"answer\": f\"Weavon {V} reads a 106 KB Word DOCX file into the Pandoc document tree in {_DOCX_W:.2f} ms and {_DOCX_WR:.1f} MiB RSS, {_DOCX_SPEED} times faster than Pandoc {P}, and writes Markdown from that tree.\",",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_pages_v2.py",
-      "text": "\"description\": f\"Weavon reads a 106 KB Word DOCX file in {_DOCX_W:.2f} ms, {_DOCX_SPEED}x faster than Pandoc {P}, and writes Markdown with lossless round-trip, tracked changes, and Git diffs.\",",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_pages_v2.py",
-      "text": "(\"How fast is Weavon at reading DOCX files?\", f\"On the 106 KB DOCX to JSON benchmark on Apple M1, Weavon {V} takes {_DOCX_W:.2f} ms and {_DOCX_WR:.1f} MiB peak RSS compared with {_DOCX_P:,.2f} ms and {_DOCX_PR:.1f} MiB for Pandoc {P}, {_DOCX_SPEED} times faster.\"),",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_pages_v2.py",
-      "text": "(\"gauge\", \"[[speed_min]]x to [[speed_max]]x\", f\"Faster than Pandoc {P} (1 MB text, 106 KB DOCX)\"),",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_pages_v2.py",
-      "text": "(\"gauge\", f\"{_DOCX_W:.2f} ms\", f\"106 KB DOCX to JSON median, Pandoc needs {_DOCX_P:,.2f} ms\"),",
       "class": "not-a-fact",
       "reason": "site generator template or historical benchmark copy"
     },
