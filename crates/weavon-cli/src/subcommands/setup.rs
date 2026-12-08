@@ -743,7 +743,7 @@ fn classify(path: &Path) -> Existing {
 /// Returns the target of a new link in `dir`. A link next to the program
 /// uses the bare file name, as `install.sh` does, so the pair can move as
 /// one folder.
-#[cfg(not(windows))]
+#[cfg(any(not(windows), test))]
 fn link_target(program: &Path, dir: &Path) -> PathBuf {
     let same_folder = match (
         std::fs::canonicalize(folder_of(program)),

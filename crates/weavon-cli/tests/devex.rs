@@ -189,6 +189,7 @@ fn completions_rejects_a_bad_shell_and_a_missing_shell() {
 #[test]
 fn compat_mode_reads_completions_as_an_input_file() {
     let work = Work::new("compat");
+    #[cfg_attr(not(unix), expect(unused_mut))]
     let mut runs = vec![
         run(
             &work,
