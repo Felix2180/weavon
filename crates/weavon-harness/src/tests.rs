@@ -1,19 +1,19 @@
-#[cfg(unix)]
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use super::Session;
 #[cfg(unix)]
 use super::cases::{self, Outcome};
+#[cfg(unix)]
+use super::check_baseline;
 #[cfg(unix)]
 use super::oracle::{record, verify_oracle};
 use super::run::{BaselineFile, load_baseline};
 #[cfg(unix)]
 use super::run::{RunOutcome, run, run_units, show};
 use super::{Selection, parse_config, write_json};
-#[cfg(unix)]
-use super::{Session, check_baseline};
 
 fn args(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| (*s).to_owned()).collect()
@@ -144,14 +144,16 @@ fn a_baseline_that_is_missing_or_not_valid_is_an_error() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A temporary repository root with case files, an inventory and programs that are shell scripts.
-/// Unix-only because the fixture creates executable `#!/bin/sh` scripts with POSIX mode bits.
-#[cfg(unix)]
+/// A temporary repository root with case files, an inventory and programs.
+/// A program is a `#!/bin/sh` script on Unix and a `.cmd` batch file on Windows,
+/// so a body is written in the language of the platform.
 struct Fixture {
     root: PathBuf,
 }
 
-#[cfg(unix)]
+// Most tests that use a program body are Unix tests, so some helpers have no
+// caller on Windows.
+#[cfg_attr(not(unix), allow(dead_code))]
 impl Fixture {
     fn new(name: &str) -> Fixture {
         let root =
@@ -174,6 +176,7 @@ impl Fixture {
         fs::write(self.root.join("conformance/cases/s/f.toml"), text).unwrap();
     }
 
+    #[cfg(unix)]
     fn program(&self, name: &str, body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let path = self.root.join(name);
@@ -182,14 +185,27 @@ impl Fixture {
         path
     }
 
-    /// A converter that prints its standard input. `--version` prints a version line.
-    fn echo(&self, name: &str) -> PathBuf {
-        self.program(
-            name,
-            "if [ \"$1\" = --version ]; then echo 'fake 1'; exit 0; fi\ncat",
+    #[cfg(windows)]
+    fn program(&self, name: &str, body: &str) -> PathBuf {
+        let path = self.root.join(format!("{name}.cmd"));
+        fs::write(
+            &path,
+            format!("@echo off\r\n{}\r\n", body.replace('\n', "\r\n")),
         )
+        .unwrap();
+        path
     }
 
+    /// A converter that prints its standard input. `--version` prints a version line.
+    fn echo(&self, name: &str) -> PathBuf {
+        #[cfg(unix)]
+        let body = "if [ \"$1\" = --version ]; then echo 'fake 1'; exit 0; fi\ncat";
+        #[cfg(windows)]
+        let body = "if \"%~1\"==\"--version\" (echo fake 1& exit /b 0)\nfindstr \"^\"";
+        self.program(name, body)
+    }
+
+    #[cfg(unix)]
     fn changed(&self, name: &str) -> PathBuf {
         self.program(name, "tr a A")
     }
@@ -233,7 +249,6 @@ impl Fixture {
     }
 }
 
-#[cfg(unix)]
 impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
@@ -273,7 +288,7 @@ cmd = ["--reference-doc=conformance/fixtures/docs/reference.docx"]
     assert_eq!(actual.stdout_bytes(), [0x50, 0x4b, 0xff, 0, 0xfe]);
 }
 
-#[cfg(unix)]
+/// The harness refuses the argument before it starts the program, on each platform.
 #[test]
 fn rejects_fixture_arguments_that_escape_the_repository() {
     let fixture = Fixture::new("fixture-escape");
@@ -284,6 +299,15 @@ fn rejects_fixture_arguments_that_escape_the_repository() {
         "--reference-doc=conformance/fixtures/../secret.docx",
         "../conformance/fixtures/input.bin",
         "/conformance/fixtures/input.bin",
+        // Windows path forms: a parent folder, a drive, a UNC share, mixed separators.
+        "..\\conformance\\fixtures\\input.bin",
+        "--reference-doc=conformance\\fixtures\\..\\..\\secret.docx",
+        "C:\\conformance\\fixtures\\input.bin",
+        "C:/conformance/fixtures/input.bin",
+        "c:conformance/fixtures/input.bin",
+        "\\\\server\\share\\conformance\\fixtures\\input.bin",
+        "//server/share/conformance/fixtures/input.bin",
+        "conformance/fixtures\\..\\..\\secret.docx",
     ] {
         unit.args = args(&[arg]);
         let error = session
