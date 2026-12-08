@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "captioned-table#read": {
       "key": "4c7b2daf4ad7295b",

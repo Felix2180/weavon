@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "reg-01-important-first-line-ends-with#read": {
       "key": "14401b95c55ac784",

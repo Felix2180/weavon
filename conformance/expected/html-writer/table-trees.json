@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "tree-caption-para#e2e:html": {
       "key": "0cbb0ae4f223ed07",

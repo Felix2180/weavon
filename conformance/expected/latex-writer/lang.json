@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "div-ar#e2e:latex": {
       "key": "611e01d07e5eb1d7",

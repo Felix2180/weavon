@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "inline-walls-001#read": {
       "key": "92891a1a13b31d81",

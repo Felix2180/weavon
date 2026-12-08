@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "ascii-bad#cmd": {
       "key": "cdeb7a2aa4b53e5b",

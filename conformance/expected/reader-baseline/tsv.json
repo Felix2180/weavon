@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "crlf-filter#read": {
       "key": "4880c069d2087e1a",

@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "backslash-at-eof#read": {
       "key": "dbb2a1eea8b15c2e",
