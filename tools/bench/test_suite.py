@@ -441,9 +441,9 @@ class InputReproducibilityTests(unittest.TestCase):
         weavon = pdf_engines.find_executable(
             os.environ.get("WEAVON_BIN"),
             [
-                ROOT / "target" / "debug" / "weavon",
-                ROOT / "target" / "release" / "weavon",
-                ROOT / "target" / "dist" / "weavon",
+                bench_suite.repo_paths.cargo_binary("weavon", "debug", root=ROOT),
+                bench_suite.repo_paths.cargo_binary("weavon", "release", root=ROOT),
+                bench_suite.repo_paths.cargo_binary("weavon", "dist", root=ROOT),
             ],
             "weavon",
         )
