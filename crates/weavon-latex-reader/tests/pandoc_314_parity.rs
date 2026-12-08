@@ -453,4 +453,183 @@ mod tests {
             "[ CodeBlock\n    ( \"\"\n    , [ \"rust\" , \"numberLines\" ]\n    , [ ( \"linenos\" , \"true\" ) , ( \"startFrom\" , \"5\" ) ]\n    )\n    \"fn f() {}\"\n]\n",
         );
     }
+
+    #[test]
+    fn group3_macros_error_positions_and_depth_limit() {
+        assert_err(
+            "latex",
+            "\\newcommand{\\myouter}{\\end{word}}\\myouter\n",
+            "Error at (line 1, column 34):\nunexpected Tok (line 1, column 34) (CtrlSeq \"myouter\") \"\\\\myouter\"\nexpecting end of input\nMacro not found\n\\newcommand{\\myouter}{\\end{word}}\\myouter\n                                 ^\n",
+        );
+        assert_err(
+            "latex",
+            "\\newcommand{\\myouter}{\\end{word}}\n\\myouter\n",
+            "Error at (line 2, column 1):\nunexpected Tok (line 2, column 1) (CtrlSeq \"myouter\") \"\\\\myouter\"\nexpecting end of input\n\\myouter\n^\n",
+        );
+        assert_err(
+            "latex",
+            "\\newcommand{\\x}{\\section|}\\x\n",
+            "Error at (line 1, column 27):\nunexpected Tok (line 1, column 27) (CtrlSeq \"x\") \"\\\\x\"\nexpecting end of input\nMacro not found\n\\newcommand{\\x}{\\section|}\\x\n                          ^\n",
+        );
+        assert_err(
+            "latex",
+            "\\newcommand{\\x}{\\section|}\n\\x\n",
+            "Error at (line 2, column 1):\nunexpected Tok (line 2, column 1) (CtrlSeq \"x\") \"\\\\x\"\nexpecting end of input\n\\x\n^\n",
+        );
+        assert_err(
+            "latex",
+            "\\def\\x{\\label|}\n\\x\n",
+            "Error at (line 2, column 1):\nunexpected Tok (line 2, column 1) (CtrlSeq \"x\") \"\\\\x\"\nexpecting end of input\n\\x\n^\n",
+        );
+        assert_ok(
+            "latex",
+            "\\newcommand{\\x}{\\textbf}\\x\\x{m}{n}\n",
+            "[ Para\n    [ Strong [ Strong [ Str \"m\" ] ]\n    , Span ( \"\" , [] , [] ) [ Str \"n\" ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\newcommand{\\x}{\\emph}\\x\\x{m}{n}\n",
+            "[ Para\n    [ Emph [ Emph [ Str \"m\" ] ]\n    , Span ( \"\" , [] , [] ) [ Str \"n\" ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\newcommand{\\x}{\\textbf}\\x\\'e\n",
+            "[ Para [ Strong [ Str \"\\233\" ] ] ]\n",
+        );
+        assert_err(
+            "latex",
+            "\\newcommand{\\x}{\\textbf}\\x\n",
+            "Error at (line 2, column 2):\nunexpected end of input\n\n ^\n",
+        );
+        assert_ok(
+            "latex",
+            "\\newenvironment{e}{a}{b}\\begin{e}x\n",
+            "[ Para [ Str \"ax\" ] ]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\NewDocumentEnvironment{e}{}{a}{b}\\begin{e}x\n",
+            "[ Para [ Str \"ax\" ] ]\n",
+        );
+        let mut chain19 = String::new();
+        for i in 0..19u8 {
+            let cur = char::from(b'A' + i);
+            let next = char::from(b'B' + i);
+            chain19.push_str(&format!("\\newcommand{{\\m{cur}}}{{\\m{next}}}"));
+        }
+        chain19.push_str("\\newcommand{\\mT}{ok}\\mA\n");
+        assert_ok("latex", &chain19, "[ Para [ Str \"ok\" ] ]\n");
+
+        let mut chain20 = String::new();
+        for i in 0..20u8 {
+            let cur = char::from(b'A' + i);
+            let next = char::from(b'B' + i);
+            chain20.push_str(&format!("\\newcommand{{\\m{cur}}}{{\\m{next}}}"));
+        }
+        chain20.push_str("\\newcommand{\\mU}{ok}\\mA\n");
+        let (code, stdout, stderr) = eval("latex", &chain20, false, false, &[]);
+        assert_eq!(
+            (code, stdout.as_str(), stderr.as_str()),
+            (91, "", "Loop encountered in expanding macro mU\n")
+        );
+    }
+
+    #[test]
+    fn group3_footnotes_math_def_delimiters_and_conditionals() {
+        assert_err(
+            "latex",
+            "Text\\footnote{\\documentclass{word}} end.\n",
+            "Error at (line 2, column 2):\nunexpected end of input\nexpecting \\begin{document}\n\n ^\n",
+        );
+        assert_err(
+            "latex",
+            "Text\\footnote{\\begin{document}{word}\nbody text\n\\end{document}} end.\n",
+            "Error at (line 4, column 2):\nunexpected end of input\n\n ^\n",
+        );
+        assert_err(
+            "latex",
+            "a\\footnote{\\begin{document}x}b\n",
+            "Error at (line 1, column 29):\nunexpected }\nexpecting \\end{document}\na\\footnote{\\begin{document}x}b\n                            ^\n",
+        );
+        assert_ok(
+            "latex",
+            "$\\newif\\ifword \\wordtrue\\ifword yes\\fi$\n",
+            "[ Para\n    [ Math\n        InlineMath \"\\\\newif\\\\ifword \\\\wordtrue\\\\ifword yes\\\\fi\"\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "Text\\footnote{\\expandafter{word}} end.\n",
+            "[ Para\n    [ Str \"Text\"\n    , Note [ Para [ Str \"word\" ] ]\n    , Space\n    , Str \"end.\"\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "Text\\footnote{\\xspace{word}} end.\n",
+            "[ Para\n    [ Str \"Text\"\n    , Note [ Para [ Str \"word\" ] ]\n    , Space\n    , Str \"end.\"\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\newcommand{\\x}[2]{#1}$\\x{a}$ b\n",
+            "[ Para [ Math InlineMath \"\\\\x{a}\" , Space , Str \"b\" ] ]\n",
+        );
+        assert_err(
+            "latex",
+            "\\newcommand{\\x}[2]{#1}\\(\\x{a}\\) b\n",
+            "Error at (line 2, column 2):\nunexpected end of input\n\n ^\n",
+        );
+        assert_err(
+            "latex",
+            "\\newcommand{\\x}[2]{#1}\\[\\x{a}\\] b\n",
+            "Error at (line 2, column 2):\nunexpected end of input\n\n ^\n",
+        );
+        assert_err(
+            "latex",
+            "\\def\\x#1 #2.{<#1|#2>}\\x a b.\n",
+            "Error at (line 1, column 9):\nunexpected  \n\\def\\x#1 #2.{<#1|#2>}\\x a b.\n        ^\n",
+        );
+        assert_err(
+            "latex",
+            "\\def\\x#1\\foo#2.{<#1|#2>}\\x a\\foo b.\n",
+            "Error at (line 1, column 13):\nunexpected Tok (line 1, column 13) (Arg 2) \"#2\"\nexpecting end of input\n\\def\\x#1\\foo#2.{<#1|#2>}\\x a\\foo b.\n            ^\n",
+        );
+        assert_err(
+            "latex",
+            "\\def\\x#1\\foo{#1}\\x a\\foo\n",
+            "Error at (line 1, column 14):\nunexpected #1\n\\def\\x#1\\foo{#1}\\x a\\foo\n             ^\n",
+        );
+        assert_ok(
+            "latex",
+            "\\def\\x\\textbf\\x{hi}\n",
+            "[ Para [ Strong [ Str \"hi\" ] ] ]\n",
+        );
+        assert_err(
+            "latex",
+            "hello #1\n",
+            "Error at (line 1, column 7):\nunexpected Tok (line 1, column 7) (Arg 1) \"#1\"\nexpecting end of input\nhello #1\n      ^\n",
+        );
+        assert_err(
+            "latex",
+            "{#1}\n",
+            "Error at (line 1, column 2):\nunexpected #1\n{#1}\n ^\n",
+        );
+        assert_ok(
+            "latex",
+            "\\iffalse\\verb|%\\fi|\\fi ok\n",
+            "[ Para [ Code ( \"\" , [] , [] ) \"%\\\\fi\" , Str \"ok\" ] ]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\iffalse\\verb|\\fi|\\fi ok\n",
+            "[ Para [ Str \"|ok\" ] ]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\iffalse\\verb|\\else|yes\\fi ok\n",
+            "[ Para [ Str \"|yesok\" ] ]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\iffalse\\verb|%|\n\\fi ok\n",
+            "[ Para [ Str \"ok\" ] ]\n",
+        );
+    }
 }

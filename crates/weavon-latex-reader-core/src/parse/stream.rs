@@ -130,12 +130,14 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
 
     /// Takes the active macro expansion call or builds one from the next token.
-    pub fn take_call_origin(&mut self) -> Option<(Tok, Origin)> {
+    pub fn take_call_origin(&mut self) -> Option<(Tok, Origin, bool)> {
         let origin = self.expansion_call.take();
         origin.or_else(|| {
+            let after_nc =
+                self.pending.is_empty() && self.after_newcommand_at == Some(self.position);
             self.peek_raw()
                 .copied()
-                .map(|tok| (tok, self.tok_origin(&tok)))
+                .map(|tok| (tok, self.tok_origin(&tok), after_nc))
         })
     }
 

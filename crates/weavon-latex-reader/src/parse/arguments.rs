@@ -9,9 +9,9 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
     pub(super) fn argument_blocks(&mut self) -> R<Vec<Block>> {
         self.skip_spaces();
         if self.peek_raw().is_some_and(|tok| tok.kind() == Kind::Open) {
-            let whole = self.whole_group_ahead();
             self.bump();
-            let blocks = if whole {
+            self.skip_stream_noops();
+            let blocks = if self.whole_group_after(0) {
                 self.group(|parser| parser.argument_blocks())?
             } else {
                 self.group(|parser| parser.blocks(End::Close))?
@@ -116,8 +116,8 @@ impl<'a, 'c> ColdRef<'_, 'a, 'c> {
             }
         }
         let Some(mut tok) = tokens.next() else {
-            if let Some((call, origin)) = &self.expansion_call {
-                return Err(self.macro_not_found(call, *origin, false));
+            if let Some((call, origin, with_note)) = &self.expansion_call {
+                return Err(self.macro_not_found(call, *origin, false, *with_note));
             }
             return self.ends_inside("unexpected ()");
         };
@@ -128,8 +128,8 @@ impl<'a, 'c> ColdRef<'_, 'a, 'c> {
             if !self.tok_text(tok).contains("\n\n") && tokens.next().is_none() {
                 return self.ends_inside("unexpected ()");
             }
-            if let Some((call, origin)) = &self.expansion_call {
-                return Err(self.macro_not_found(call, *origin, true));
+            if let Some((call, origin, with_note)) = &self.expansion_call {
+                return Err(self.macro_not_found(call, *origin, true, *with_note));
             }
             // Pandoc stops at the line after the first blank line.
             let (line, _) = self.tok_position(tok);
@@ -166,8 +166,8 @@ impl<'a, 'c> ColdRef<'_, 'a, 'c> {
         if self.expands(tok) || (matches!(tok.kind(), Kind::Par) && !grammar.spaces_only) {
             return Ok(());
         }
-        if let Some((call, origin)) = &self.expansion_call {
-            return Err(self.macro_not_found(call, *origin, false));
+        if let Some((call, origin, with_note)) = &self.expansion_call {
+            return Err(self.macro_not_found(call, *origin, false, *with_note));
         }
         let tok_text = self.tok_first_text(tok);
         let mut shown = match tok.kind() {
@@ -197,8 +197,8 @@ impl<'a, 'c> ColdRef<'_, 'a, 'c> {
             while tokens.next_if(blank).is_some() {}
         }
         let Some(tok) = tokens.next() else {
-            if let Some((call, origin)) = &self.expansion_call {
-                return Err(self.macro_not_found(call, *origin, false));
+            if let Some((call, origin, with_note)) = &self.expansion_call {
+                return Err(self.macro_not_found(call, *origin, false, *with_note));
             }
             return self.ends_inside("unexpected ()");
         };
@@ -209,14 +209,14 @@ impl<'a, 'c> ColdRef<'_, 'a, 'c> {
             if !self.tok_text(tok).contains("\n\n") && tokens.next().is_none() {
                 return self.ends_inside("unexpected ()");
             }
-            if let Some((call, origin)) = &self.expansion_call {
-                return Err(self.macro_not_found(call, *origin, true));
+            if let Some((call, origin, with_note)) = &self.expansion_call {
+                return Err(self.macro_not_found(call, *origin, true, *with_note));
             }
             let (line, _) = self.tok_position(tok);
             return self.stop_at(line + 2, 1, "unexpected ()");
         }
-        if let Some((call, origin)) = &self.expansion_call {
-            return Err(self.macro_not_found(call, *origin, false));
+        if let Some((call, origin, with_note)) = &self.expansion_call {
+            return Err(self.macro_not_found(call, *origin, false, *with_note));
         }
         let tok_text = self.tok_first_text(tok);
         let mut shown = match tok.kind() {

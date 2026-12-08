@@ -747,6 +747,10 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         loop {
             self.round(&mut rounds)?;
             let Some(kind) = self.peek_kind()? else {
+                if self.group_level > 0 {
+                    return self
+                        .ends_inside("unexpected end of input\nexpecting \\begin{document}");
+                }
                 return Ok(());
             };
             if kind == Kind::Word {

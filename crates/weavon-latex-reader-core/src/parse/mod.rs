@@ -28,7 +28,10 @@ use crate::scope::Scoped;
 use crate::tokens::{Kind, KindTag, MAX_SPAN_BYTES, SpanLimit, TextPool, Tok, tokenize};
 
 /// The expansion depth at which Weavon stops a macro as a loop.
-pub const MAX_EXPANSION_DEPTH: u32 = 100;
+/// The deepest macro expansion chain Pandoc 3.14 permits before reporting a loop.
+pub const MAX_EXPANSION_DEPTH: u32 = 20;
+/// The deepest conditional nesting inside expanded tokens.
+pub const MAX_CONDITIONAL_DEPTH: u32 = 100;
 /// The longest optional argument of `\cites` that the lookahead accepts.
 pub const MAX_OPTION_TOKENS: usize = 256;
 /// Macro expansion token budget per input token.
@@ -118,6 +121,15 @@ pub enum Until {
     Quote(QuoteType),
     /// At the `]` of an optional argument.
     Bracket,
+}
+
+/// Position of a matching `\else` or `\fi` in the source token stream.
+#[derive(Clone, Copy, Debug)]
+pub struct CondMark {
+    pub index: usize,
+    /// When the marker occurred inside a `\verb|...|` token, the byte offset
+    /// inside that token's text immediately after the keyword.
+    pub verb_tail: Option<usize>,
 }
 
 /// The state of a figure or a table environment.
@@ -339,7 +351,8 @@ pub struct Parser<'a, 'c> {
     pub pending: Vec<Tok>,
     pub pending_origins: Vec<(usize, Origin)>,
     pub last_origin: Option<Origin>,
-    pub expansion_call: Option<(Tok, Origin)>,
+    pub expansion_call: Option<(Tok, Origin, bool)>,
+    pub after_newcommand_at: Option<usize>,
     pub fi_profile: Vec<(i64, i64)>,
     pub profile_valid: usize,
     pub macros: Scoped<Macro>,
@@ -404,7 +417,7 @@ pub struct Parser<'a, 'c> {
     pub file_contents: HashMap<Text, Text>,
     pub flags: Scoped<bool>,
     pub toggles: Scoped<bool>,
-    pub conditionals: std::cell::OnceCell<HashMap<usize, (Option<usize>, usize)>>,
+    pub conditionals: std::cell::OnceCell<HashMap<usize, (Option<CondMark>, CondMark)>>,
     pub skips: HashMap<usize, usize>,
     pub quote_kinds: Vec<QuoteType>,
     pub titlecase_exclusions: HashSet<Text>,
@@ -452,6 +465,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             pending_origins: Vec::new(),
             last_origin: None,
             expansion_call: None,
+            after_newcommand_at: None,
             fi_profile: Vec::new(),
             profile_valid: 0,
             macros: Scoped::default(),

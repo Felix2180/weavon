@@ -105,7 +105,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
     /// `MAX_EXPANSION_DEPTH` stops with the depth error.
     pub(super) fn conditional(&mut self, value: bool, depth: u32) -> R<bool> {
         if self.pending.is_empty() {
-            return Ok(self.conditional_in_input(value));
+            return self.conditional_in_input(value);
         }
         if !self.fi_in_pending() {
             return Ok(false);
@@ -113,7 +113,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         let Some((else_at, fi_at)) = self.branches_ahead() else {
             return Ok(false);
         };
-        if depth + 1 > MAX_EXPANSION_DEPTH {
+        if depth + 1 > MAX_CONDITIONAL_DEPTH {
             return Err(Stop::TooDeep);
         }
         let origin = self.pending_origins.last().map(|&(_, pos)| pos);
@@ -149,40 +149,71 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
     /// A conditional of the input itself: the branches stay in place, and a
     /// jump in `skips` passes over the branch that is not chosen. So nested
     /// conditionals copy no tokens.
-    fn conditional_in_input(&mut self, value: bool) -> bool {
+    fn conditional_in_input(&mut self, value: bool) -> R<bool> {
         let at = self.raw_position();
         let conditionals = self
             .conditionals
             .get_or_init(|| match_conditionals(&self.tokens, self.input, &self.pool));
-        let Some(&(else_at, fi_at)) = conditionals.get(&at) else {
-            return false;
+        let Some(&(else_mark, fi_mark)) = conditionals.get(&at) else {
+            return Ok(false);
         };
-        let mut after_fi = fi_at + 1;
-        while self
-            .tokens
-            .get(after_fi)
-            .is_some_and(|tok| tok.kind() == Kind::Space)
-        {
-            after_fi += 1;
+        let mut after_fi = fi_mark.index + 1;
+        if fi_mark.verb_tail.is_none() {
+            while self
+                .tokens
+                .get(after_fi)
+                .is_some_and(|tok| tok.kind() == Kind::Space)
+            {
+                after_fi += 1;
+            }
+            self.mark_conditional_break(fi_mark.index);
         }
         self.mark_conditional_break(at);
-        self.mark_conditional_break(fi_at);
-        if let Some(else_at) = else_at {
-            self.mark_conditional_break(else_at);
+        if let Some(else_mark) = else_mark
+            && else_mark.verb_tail.is_none()
+        {
+            self.mark_conditional_break(else_mark.index);
         }
         self.bump();
-        match (value, else_at) {
+        match (value, else_mark) {
             (true, _) => {
-                self.skips.insert(else_at.unwrap_or(fi_at), after_fi);
+                let stop_at = else_mark.unwrap_or(fi_mark);
+                self.skips.insert(stop_at.index, after_fi);
             }
-            (false, Some(else_at)) => {
-                self.position = else_at + 1;
-                self.skips.insert(fi_at, after_fi);
+            (false, Some(else_mark)) => {
+                self.position = else_mark.index + 1;
+                if let Some(tail_off) = else_mark.verb_tail {
+                    self.push_verb_tail(else_mark.index, tail_off)?;
+                }
+                self.skips.insert(fi_mark.index, after_fi);
             }
-            (false, None) => self.position = after_fi,
+            (false, None) => {
+                self.position = after_fi;
+                if let Some(tail_off) = fi_mark.verb_tail {
+                    self.push_verb_tail(fi_mark.index, tail_off)?;
+                }
+            }
         }
         self.skip_word_spaces();
-        true
+        Ok(true)
+    }
+
+    fn push_verb_tail(&mut self, index: usize, tail_off: usize) -> R<()> {
+        let Some(&tok) = self.tokens.get(index) else {
+            return Ok(());
+        };
+        let tail = self
+            .tok_text(&tok)
+            .get(tail_off..)
+            .unwrap_or("")
+            .trim_start_matches([' ', '\t'])
+            .to_owned();
+        if !tail.is_empty() {
+            let lhs = self.extensions.contains(Extension::LiterateHaskell);
+            let rest = tokenize_into_arena(&tail, &mut self.pool, lhs)?;
+            self.unread(rest);
+        }
+        Ok(())
     }
 
     fn mark_conditional_break(&mut self, at: usize) {
@@ -285,22 +316,103 @@ pub(super) fn match_conditionals(
     tokens: &[Tok],
     input: &str,
     pool: &TextPool,
-) -> HashMap<usize, (Option<usize>, usize)> {
-    let mut open: Vec<(usize, Option<usize>)> = Vec::new();
+) -> HashMap<usize, (Option<CondMark>, CondMark)> {
+    let mut open: Vec<(usize, Option<CondMark>)> = Vec::new();
     let mut matches = HashMap::new();
+    let mut in_verb_comment = false;
     for (index, tok) in tokens.iter().enumerate() {
+        if in_verb_comment {
+            if matches!(tok.kind(), Kind::Newline | Kind::Par) {
+                in_verb_comment = false;
+            }
+            continue;
+        }
+        if !open.is_empty()
+            && let Kind::Verb { trim_start, .. } = tok.kind()
+            && trim_start > 0
+        {
+            let text = tok.text(input, pool);
+            let bytes = text.as_bytes();
+            let mut i = 0usize;
+            while i < bytes.len() {
+                match bytes[i] {
+                    b'%' => {
+                        in_verb_comment = true;
+                        break;
+                    }
+                    b'\\' => {
+                        i += 1;
+                        let start = i;
+                        while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+                            i += 1;
+                        }
+                        if i == start {
+                            if i < bytes.len() {
+                                i += text[i..].chars().next().map_or(1, char::len_utf8);
+                            }
+                            continue;
+                        }
+                        let word = &text[start..i];
+                        match word {
+                            "fi" => {
+                                if let Some((cond_start, else_at)) = open.pop()
+                                    && cond_start != usize::MAX
+                                {
+                                    matches.insert(
+                                        cond_start,
+                                        (
+                                            else_at,
+                                            CondMark {
+                                                index,
+                                                verb_tail: Some(i),
+                                            },
+                                        ),
+                                    );
+                                }
+                            }
+                            "else" => {
+                                if let Some((_, else_at @ None)) = open.last_mut() {
+                                    *else_at = Some(CondMark {
+                                        index,
+                                        verb_tail: Some(i),
+                                    });
+                                }
+                            }
+                            _ if word.starts_with("if") => open.push((usize::MAX, None)),
+                            _ => {}
+                        }
+                    }
+                    _ => i += 1,
+                }
+            }
+            continue;
+        }
         let Some(word) = tok.word(input, pool) else {
             continue;
         };
         match word {
             "fi" => {
-                if let Some((start, else_at)) = open.pop() {
-                    matches.insert(start, (else_at, index));
+                if let Some((start, else_at)) = open.pop()
+                    && start != usize::MAX
+                {
+                    matches.insert(
+                        start,
+                        (
+                            else_at,
+                            CondMark {
+                                index,
+                                verb_tail: None,
+                            },
+                        ),
+                    );
                 }
             }
             "else" => {
                 if let Some((_, else_at @ None)) = open.last_mut() {
-                    *else_at = Some(index);
+                    *else_at = Some(CondMark {
+                        index,
+                        verb_tail: None,
+                    });
                 }
             }
             _ if word.starts_with("if") => open.push((index, None)),

@@ -1725,12 +1725,21 @@ impl<'a, 'c> Parser<'a, 'c> {
             out.push(Inline::raw_inline(Format::new("latex"), raw));
             return Ok(());
         }
-        if let Some(&tok) = self.peek_raw()
-            && tok.kind() == Kind::Word
-        {
-            let source = self.tok_text_cow(&tok);
-            let name = source.strip_prefix('\\').unwrap_or(&source);
-            return self.inline_word(tok, &source, name, out, until);
+        if let Some(&tok) = self.peek_raw() {
+            if tok.kind() == Kind::Word {
+                let source = self.tok_text_cow(&tok);
+                let name = source.strip_prefix('\\').unwrap_or(&source);
+                return self.inline_word(tok, &source, name, out, until);
+            }
+            if let Kind::Param(n @ 1..) = tok.kind() {
+                if self.field.is_some() {
+                    return Err(self.error_at(&tok, "unexpected macro parameter"));
+                }
+                if self.group_level > 0 {
+                    return Err(self.error_at(&tok, &format!("unexpected #{n}")));
+                }
+                return Err(self.unexpected());
+            }
         }
         let Some(tok) = self.bump() else {
             return Ok(());
