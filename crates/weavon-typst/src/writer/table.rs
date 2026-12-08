@@ -153,12 +153,7 @@ impl Renderer<'_> {
                 let mut body = if let [Block::Plain(xs)] = cell.content.as_slice() {
                     self.inline_run(xs, depth, false)?
                 } else {
-                    let rendered = self.blocks(&cell.content, depth)?;
-                    if matches!(cell.content.last(), Some(Block::Para(_))) {
-                        rendered + blankline()
-                    } else {
-                        rendered
-                    }
+                    self.cell_blocks(&cell.content, depth)?
                 };
                 if !rules.is_empty() {
                     body = literal(rules).above(body);
