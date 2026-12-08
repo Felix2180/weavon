@@ -234,6 +234,7 @@ impl Renderer<'_> {
             if let Some(prior) = previous {
                 docs.push(
                     if matches!(prior, Block::Plain(_) | Block::Header(..) | Block::Div(..))
+                        || matches!(prior, Block::RawBlock(..))
                         || matches!(prior, Block::CodeBlock(..))
                             && matches!(block, Block::CodeBlock(..))
                             && matches!(self.options.highlight_method, HighlightMethod::Style(_))
@@ -263,7 +264,7 @@ impl Renderer<'_> {
                 }
                 hcat(docs)
             }
-            Block::HorizontalRule => literal("#divider()"),
+            Block::HorizontalRule => blankline() + literal("#divider()"),
             Block::RawBlock(b) if b.0.0 == "typst" => literal(&b.1),
             Block::RawBlock(..) => empty(),
             Block::Header(b) => {
