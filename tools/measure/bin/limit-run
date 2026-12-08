@@ -32,6 +32,7 @@ import sys
 import time
 
 LIBPROC = "/usr/lib/libproc.dylib"
+PROC_ROOT = "/proc"
 RUSAGE_INFO_V2 = 2
 MAX_PIDS = 4096
 POLL_SECONDS = 0.05
@@ -53,7 +54,7 @@ class RusageInfoV2(ctypes.Structure):
     ]
 
 
-class Processes:
+class DarwinProcesses:
     """libproc reads of own processes. Each read error except a gone process raises OSError."""
 
     def __init__(self) -> None:
@@ -88,6 +89,77 @@ class Processes:
                     todo.append(child)
         found.update(self._list(self.lib.proc_listpgrppids, root))
         return found
+
+
+class LinuxProcesses:
+    """Linux procfs reads of own processes. Each read error except a gone process raises OSError."""
+
+    def __init__(self, proc_root: str | None = None) -> None:
+        self.root = PROC_ROOT if proc_root is None else proc_root
+        self.page_size = os.sysconf("SC_PAGE_SIZE")
+        if not os.path.isdir(self.root):
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), self.root)
+        # Validate that our own statm is readable before starting the command.
+        with open(os.path.join(self.root, str(os.getpid()), "statm"), "r", encoding="ascii") as handle:
+            if len(handle.read().split()) < 2:
+                raise OSError(errno.EINVAL, f"unexpected statm format in {self.root}")
+
+    def footprint(self, pid: int) -> int:
+        """The resident memory of `pid` in bytes; 0 when the process is gone."""
+        path = os.path.join(self.root, str(pid), "statm")
+        try:
+            with open(path, "r", encoding="ascii") as handle:
+                parts = handle.read().split()
+        except (FileNotFoundError, ProcessLookupError):
+            return 0
+        if len(parts) < 2:
+            return 0
+        return int(parts[1]) * self.page_size
+
+    def members(self, root: int) -> set[int]:
+        """`root`, its descendants, and the other members of the process group `root`."""
+        children: dict[int, list[int]] = {}
+        in_pgrp: set[int] = set()
+        for entry in os.listdir(self.root):
+            if not entry.isdigit():
+                continue
+            pid = int(entry)
+            try:
+                with open(os.path.join(self.root, entry, "stat"), "r", encoding="ascii", errors="replace") as handle:
+                    raw = handle.read()
+            except (FileNotFoundError, ProcessLookupError, PermissionError):
+                continue
+            _, sep, rest = raw.rpartition(")")
+            if not sep:
+                continue
+            fields = rest.split()
+            if len(fields) < 3:
+                continue
+            try:
+                ppid = int(fields[1])
+                pgrp = int(fields[2])
+            except ValueError:
+                continue
+            children.setdefault(ppid, []).append(pid)
+            if pgrp == root:
+                in_pgrp.add(pid)
+        found = {root} | in_pgrp
+        todo = list(found)
+        while todo:
+            parent = todo.pop()
+            for child in children.get(parent, ()):
+                if child not in found:
+                    found.add(child)
+                    todo.append(child)
+        return found
+
+
+def Processes():
+    if sys.platform == "darwin":
+        return DarwinProcesses()
+    if sys.platform.startswith("linux"):
+        return LinuxProcesses()
+    raise OSError(errno.ENOTSUP, f"unsupported platform: {sys.platform}")
 
 
 def kill_all(group: int, pids: set[int]) -> None:

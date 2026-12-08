@@ -617,8 +617,8 @@ class SecondReviewTests(unittest.TestCase):
 
 
 ESCAPED_CHILD = (
-    "import subprocess,sys,time;"
-    "subprocess.Popen([sys.executable,'-c','import time;time.sleep(3)'],start_new_session=True);"
+    "import subprocess,time;"
+    f"subprocess.Popen([{sys.executable!r},'-c','import time;time.sleep(3)'],start_new_session=True);"
     "time.sleep(30)"
 )
 
@@ -641,8 +641,8 @@ class ThirdReviewTests(unittest.TestCase):
         self.assertLess(elapsed, 1)
 
     def test_r2_01_open_pipes_after_a_normal_end_are_a_tool_error(self):
-        script = ("import subprocess,sys;"
-                  "subprocess.Popen([sys.executable,'-c','import time;time.sleep(3)'],start_new_session=True)")
+        script = ("import subprocess;"
+                  f"subprocess.Popen([{sys.executable!r},'-c','import time;time.sleep(3)'],start_new_session=True)")
         with mock.patch.object(run, "CLEANUP_SECONDS", 0.1):
             started = time.monotonic()
             result = run.execute(sys.executable, ["-c", script], self.dir, run.HOME, 10)
@@ -733,7 +733,11 @@ class ExecuteCaseTests(unittest.TestCase):
         self.assertLess(elapsed, 2)
 
     def test_6_time_limit_with_a_child_in_the_same_group(self):
-        script = "import subprocess,sys,time;subprocess.Popen([sys.executable,'-c','import time;time.sleep(30)']);time.sleep(30)"
+        script = (
+            "import subprocess,time;"
+            f"subprocess.Popen([{sys.executable!r},'-c','import time;time.sleep(30)']);"
+            "time.sleep(30)"
+        )
         result, elapsed = self.python(script, 0.3)
         self.assertTrue(result.timed_out)
         self.assertLess(elapsed, 2)
