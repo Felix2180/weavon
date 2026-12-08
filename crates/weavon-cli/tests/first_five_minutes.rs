@@ -753,3 +753,71 @@ fn config_filters_warning_pdf_standards_and_doc_consistency() {
         );
     }
 }
+
+#[test]
+fn subcommand_and_version_words_ignore_same_named_directories() {
+    let work = Work::new("subcommand-dirs");
+    let words = [
+        "version",
+        "help",
+        "convert",
+        "server",
+        "init",
+        "build",
+        "watch",
+        "chunk",
+        "diff",
+        "lint",
+        "fmt",
+        "inspect",
+        "doctor",
+        "setup",
+        "completions",
+        "mcp",
+        "lsp",
+        "preview",
+        "extract",
+        "redact",
+        "git-setup",
+        "merge",
+        "audit",
+    ];
+    for word in words {
+        fs::create_dir_all(work.0.join(word)).unwrap();
+    }
+
+    // `weavon version` with a directory named `version` prints version, not a directory read error.
+    let ver = work.run(&["version"]);
+    assert_eq!(ver.code, 0, "stderr: {}", ver.stderr);
+    assert!(ver.stdout.starts_with("weavon "), "{}", ver.stdout);
+    assert!(!ver.stderr.contains("is a directory"), "{}", ver.stderr);
+
+    // `weavon help` with a directory named `help` prints help.
+    let help = work.run(&["help"]);
+    assert_eq!(help.code, 0, "stderr: {}", help.stderr);
+    assert!(help.stdout.contains("Usage:\n  weavon"), "{}", help.stdout);
+
+    // Every other subcommand word with a directory of the same name still dispatches cleanly.
+    for word in &words[2..] {
+        let res = work.run(&[word, "--help"]);
+        assert_eq!(res.code, 0, "weavon {word} --help failed: {}", res.stderr);
+        assert!(
+            !res.stderr.contains("is a directory"),
+            "weavon {word} --help stderr: {}",
+            res.stderr
+        );
+    }
+}
+
+#[test]
+fn unknown_compat_value_lists_pandoc_and_native_first() {
+    let work = Work::new("unknown-compat");
+    let res = work.run(&["--compat=bogus"]);
+    assert_eq!(res.code, 6, "{}", res.stderr);
+    assert!(
+        res.stderr
+            .contains("The values are pandoc, native, weavon, pandoc-3.14 and pandoc-3.13."),
+        "{}",
+        res.stderr
+    );
+}

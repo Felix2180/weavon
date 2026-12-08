@@ -275,7 +275,7 @@ pub fn resolve_mode(
 fn parse_mode(value: &str, origin: &str) -> Result<CompatMode> {
     CompatMode::parse(value).ok_or_else(|| {
         crate::opt_err_fmt(format_args!(
-            "Unknown {origin} value '{value}'. The values are pandoc-3.14, pandoc-3.13, pandoc, native and weavon."
+            "Unknown {origin} value '{value}'. The values are pandoc, native, weavon, pandoc-3.14 and pandoc-3.13."
         ))
     })
 }
