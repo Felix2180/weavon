@@ -423,6 +423,41 @@ class TestSingleSourceFacts(unittest.TestCase):
         self.assertIn("bindings/python/pyproject.toml", stale_paths)
         self.assertIn("packaging/scoop/weavon.json", stale_paths)
 
+    def test_table_bare_number_and_bracketed_noun_number_fail(self) -> None:
+        """Bare numeric cells in triggered tables and bracketed noun/number forms fail."""
+        cases = [
+            ("planted_table_row_readme", "README.md", "| Binary size (MB) | 9.31 |"),
+            ("planted_bracketed_arch", "docs/ARCHITECTURE.md", "The workspace holds sixty crates (60)."),
+            (
+                "md_table_unit_header",
+                "docs/INTEGRATIONS.md",
+                "| Target | Size (MB) |\n| --- | ---: |\n| macOS | 9.31 |",
+            ),
+            (
+                "md_table_bound_other_row",
+                "docs/INTEGRATIONS.md",
+                "| Metric | Value |\n| --- | ---: |\n| Crates | <!-- fact:crates -->61<!-- /fact --> |\n| Extra | 42 |",
+            ),
+            (
+                "html_table_unit_header",
+                "docs/INTEGRATIONS.md",
+                "<table><tr><th>Metric</th><th>Size (MB)</th></tr><tr><td>Weavon</td><td>9.31</td></tr></table>",
+            ),
+            ("bracketed_formats", "docs/INTEGRATIONS.md", "Native formats (56) and units (66,119) pass."),
+            ("bracketed_num_first", "docs/INTEGRATIONS.md", "Total 60 (crates) published."),
+        ]
+        for label, rel, planted in cases:
+            with self.subTest(case=label):
+                path = self.tmp_root / rel
+                original = path.read_text(encoding="utf-8")
+                try:
+                    path.write_text(original.rstrip("\n") + "\n\n" + planted + "\n", encoding="utf-8")
+                    _, findings = check_facts.check_repo(self.tmp_root)
+                    stale = [f for f in findings if f.status == "stale" and f.path == rel]
+                    self.assertTrue(stale, msg=f"{label}: expected failure in {rel} for {planted!r}")
+                finally:
+                    path.write_text(original, encoding="utf-8")
+
     # -------------------------------------------------------------------------
     # PR 45 inventory & generator defect tests
     # -------------------------------------------------------------------------
