@@ -50,6 +50,10 @@ This file records each notable change to Weavon. The version numbers follow
 
 ### CLI and onboarding
 
+- Add automatic shell `PATH` registration to `install.sh` (with
+  `--no-modify-path` and `WEAVON_NO_MODIFY_PATH=1` opt-outs) and shorten the
+  Windows PowerShell drop-in command to
+  `irm https://weavon.org/install.ps1 | iex; weavon setup --as-pandoc`.
 - Standardize `--pdf-standard` and `--pdf-check` help text, diagnostics, and
   documentation on `pdfa-2u`, `pdfa-2b`, and `pdfua-1` while continuing to
   accept the short `a-2u`, `a-2b`, and `ua-1` spellings.

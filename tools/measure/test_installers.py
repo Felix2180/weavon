@@ -161,12 +161,43 @@ class InstallShTest(unittest.TestCase):
         self.assertEqual(self.server.server.paths, [archive, f"{archive}.sha256"])
         self.assertIn("checked the SHA-256 checksum", result.stdout)
         self.assertIn(f"installed weavon 0.1.0 to {self.bin}/weavon", result.stdout)
-        self.assertIn(f"{self.bin} is not on your PATH", result.stdout)
-        self.assertIn(f"echo 'export PATH=\"{self.bin}:$PATH\"' >> ~/.zshrc", result.stdout)
+        zshrc = self.home / ".zshrc"
+        self.assertTrue(zshrc.is_file(), "install.sh should add install dir to ~/.zshrc")
+        self.assertIn(f'export PATH="{self.bin}:$PATH"', zshrc.read_text())
+        self.assertIn(f"added {self.bin} to PATH in {zshrc}", result.stdout)
         self.assertIn("weavon doctor", result.stdout)
         self.assertNotIn("\033[", result.stdout)
         self.assertEqual(self.leftovers(), [])
         self.assertFalse((self.bin / "pandoc").exists())
+
+    def test_no_modify_path_and_idempotent_profile_updates(self):
+        write_release(self.release, UNIX_TARGET)
+        no_mod = self.run_installer("--no-modify-path")
+        self.assertEqual(no_mod.returncode, 0, no_mod.stderr)
+        zshrc = self.home / ".zshrc"
+        self.assertFalse(zshrc.exists(), "--no-modify-path must not touch ~/.zshrc")
+        self.assertIn(f"{self.bin} is not on your PATH", no_mod.stdout)
+        self.assertIn(f"echo 'export PATH=\"{self.bin}:$PATH\"' >> ~/.zshrc", no_mod.stdout)
+
+        env_no_mod = self.run_installer(extra={"WEAVON_NO_MODIFY_PATH": "1"})
+        self.assertEqual(env_no_mod.returncode, 0, env_no_mod.stderr)
+        self.assertFalse(zshrc.exists(), "WEAVON_NO_MODIFY_PATH=1 must not touch ~/.zshrc")
+
+        first = self.run_installer()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        content_first = zshrc.read_text()
+        self.assertEqual(content_first.count(str(self.bin)), 1)
+
+        second = self.run_installer()
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(zshrc.read_text(), content_first, "profile update must be idempotent")
+        self.assertIn("already adds", second.stdout)
+
+        fish_run = self.run_installer(extra={"SHELL": "/usr/bin/fish"})
+        self.assertEqual(fish_run.returncode, 0, fish_run.stderr)
+        fish_cfg = self.home / ".config" / "fish" / "config.fish"
+        self.assertTrue(fish_cfg.is_file())
+        self.assertIn(f"fish_add_path '{self.bin}'", fish_cfg.read_text())
 
     def test_a_version_without_v_and_a_second_install_work(self):
         write_release(self.release, UNIX_TARGET)
@@ -239,8 +270,8 @@ class InstallShTest(unittest.TestCase):
         result = subprocess.run(["sh", str(INSTALL_SH), "--help"], capture_output=True,
                                 text=True, check=False)
         self.assertEqual(result.returncode, 0)
-        for word in ("--version TAG", "--dir DIR", "--as-pandoc", "--force", "--uninstall",
-                     "WEAVON_RELEASE_BASE_URL"):
+        for word in ("--version TAG", "--dir DIR", "--as-pandoc", "--force", "--no-modify-path",
+                     "--uninstall", "WEAVON_RELEASE_BASE_URL"):
             self.assertIn(word, result.stdout)
         bad = self.run_installer("--colour")
         self.assertNotEqual(bad.returncode, 0)

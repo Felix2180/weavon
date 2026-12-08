@@ -90,7 +90,7 @@ second line in its place to also add a `pandoc` command.
 
 ```powershell
 irm https://weavon.org/install.ps1 | iex
-& ([scriptblock]::Create((irm https://weavon.org/install.ps1))) -AsPandoc
+irm https://weavon.org/install.ps1 | iex; weavon setup --as-pandoc
 ```
 
 The installers download the prebuilt program of the latest release from the
