@@ -1202,6 +1202,7 @@ fn includes_stay_in_the_root_folder() {
 }
 
 /// Runs the program and stops it after `seconds`.
+#[cfg(unix)]
 fn run_with_timeout(work: &Work, args: &[&str], seconds: u64) -> Option<i32> {
     let mut child = Command::new(WEAVON)
         .args(args)

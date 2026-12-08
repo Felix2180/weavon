@@ -304,17 +304,34 @@ impl Program {
             .args(args)
             .current_dir(work_dir)
             .env_clear()
-            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
             .env("HOME", work_dir.join(".home"))
             .env("LANG", "en_US.UTF-8")
             .env("LC_ALL", "en_US.UTF-8")
             .env("TZ", "UTC")
             .env("SOURCE_DATE_EPOCH", SOURCE_DATE_EPOCH)
-            // ADR 28: Weavon runs in Pandoc 3.13 compat mode. Pandoc ignores the variable.
+            // ADR 28: Weavon runs in Pandoc 3.14 compat mode. Pandoc ignores the variable.
             .env("WEAVON_COMPAT", "pandoc-3.14")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        #[cfg(unix)]
+        command.env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+        #[cfg(not(unix))]
+        {
+            for key in [
+                "PATH",
+                "SYSTEMROOT",
+                "WINDIR",
+                "TEMP",
+                "TMP",
+                "COMSPEC",
+                "PATHEXT",
+            ] {
+                if let Some(value) = std::env::var_os(key) {
+                    command.env(key, value);
+                }
+            }
+        }
         if let Some(options) = self.ghcrts {
             command.env("GHCRTS", options);
         }
