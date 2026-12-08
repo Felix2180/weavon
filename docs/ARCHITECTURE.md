@@ -6,7 +6,7 @@ Weavon converts a document in three steps, as Pandoc does.
 2. Filters and transformations change the tree.
 3. A **writer** renders the tree in the output format.
 
-## Workspace crates (61)
+## Workspace crates (<!-- fact:crates -->61<!-- /fact -->)
 
 The workspace members are in [`Cargo.toml`](../Cargo.toml). Each crate link opens its manifest and dependency list. All crates except `weavon-harness` are published on crates.io (<!-- fact:crates_published_of -->60 of 61<!-- /fact -->).
 

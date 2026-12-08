@@ -683,9 +683,22 @@ QTY_RE = re.compile(
     rf"|{_NB}\d+(?:\.\d+)?\s+s\b"
     rf"|{_NB}{_NUM}\s+(?:{_MOD_WORD}\s+){{0,2}}{_NOUNS}\b"
     rf"|\b{_NOUNS}\s+(?:{_MOD_WORD}\s+){{0,1}}{_NUM}\b"
+    rf"|\b{_NOUNS}\s*\(\s*{_NUM}\s*\)"
+    rf"|{_NB}{_NUM}\s*\(\s*(?:{_MOD_WORD}\s+){{0,2}}{_NOUNS}\s*\)"
     rf"|\b(?i:released?)\s+\d{{4}}-\d{{2}}-\d{{2}}\b"
     rf")"
 )
+
+_TABLE_CUE_RE = re.compile(
+    rf"(?:(?<![A-Za-z0-9_])(?:{_UNITS_CS}|%)(?![A-Za-z0-9_])|\b{_NOUNS}\b)"
+)
+_BARE_NUM_CELL_RE = re.compile(
+    rf"^{_NUM}(?:\s*(?:{_UNITS_CS}|%|x|s))?(?:\s*/\s*{_NUM}(?:\s*(?:{_UNITS_CS}|%|x|s))?)?$"
+)
+_MD_SEP_ROW_RE = re.compile(r"^\|(?:\s*:?-{3,}:?\s*\|)+\s*$")
+_HTML_TABLE_RE = re.compile(r"<table\b[^>]*>.*?</table>", re.I | re.S)
+_HTML_TR_RE = re.compile(r"<tr\b[^>]*>.*?</tr>", re.I | re.S)
+_HTML_CELL_RE = re.compile(r"<(th|td)\b[^>]*>(.*?)</\1>", re.I | re.S)
 
 _BLOCK_TAG_RE = re.compile(r"</?(?:td|th|tr|p|li|div|dt|dd|br)\b[^>]*>", re.I)
 _INLINE_TAG_RE = re.compile(r"<[^>]+>")
@@ -810,6 +823,131 @@ def load_allowlist(root: Path) -> tuple[dict[tuple[str, str], AllowlistEntry], l
     return entries, errors
 
 
+def _clean_cell(cell: str) -> str:
+    return normalize_for_quantity_scan(cell).strip()
+
+
+def _cell_unbound_bare_number(cleaned: str) -> str | None:
+    """Returns the bare numeric token if `cleaned` is a bare numeric cell (or half-bound pair)."""
+    if not cleaned:
+        return None
+    if _BARE_NUM_CELL_RE.match(cleaned):
+        return cleaned
+    if "/" in cleaned and "«FACT»" in cleaned:
+        parts = [p.strip() for p in cleaned.split("/")]
+        if all(p == "«FACT»" or _BARE_NUM_CELL_RE.match(p) for p in parts if p):
+            for p in parts:
+                if _BARE_NUM_CELL_RE.match(p):
+                    return p
+    return None
+
+
+def _scan_table_bare_numbers(
+    raw_lines: list[str],
+    masked_text: str,
+) -> tuple[list[tuple[int, str, str]], int]:
+    """Finds bare numeric cells in triggered Markdown and HTML tables.
+
+    A table row is checked when its table has a bound fact span in another row,
+    its header names a unit or fact noun, or another cell in the same row names
+    a unit or fact noun. Returns `(hits, covered_cell_count)` where each hit is
+    `(1-based line_no, raw_line, cell_value)`.
+    """
+    hits: list[tuple[int, str, str]] = []
+    covered_cells = 0
+    masked_lines = masked_text.splitlines()
+
+    # 1. Markdown pipe tables
+    n = len(masked_lines)
+    i = 0
+    while i < n:
+        stripped = masked_lines[i].strip()
+        if not (stripped.startswith("|") and stripped.endswith("|") and stripped.count("|") >= 3):
+            i += 1
+            continue
+        block: list[tuple[int, str, str, list[str]]] = []
+        while i < n:
+            st = masked_lines[i].strip()
+            if not (st.startswith("|") and st.endswith("|") and st.count("|") >= 3):
+                break
+            ln = i + 1
+            raw_ln = raw_lines[i] if i < len(raw_lines) else ""
+            cells = [_clean_cell(c) for c in st[1:-1].split("|")]
+            block.append((ln, st, raw_ln, cells))
+            i += 1
+
+        has_header = len(block) >= 2 and bool(_MD_SEP_ROW_RE.match(block[1][1]))
+        header_cells = block[0][3] if has_header else []
+        data_rows = block[2:] if has_header else block
+        table_has_bound = any("«FACT»" in c for _, _, _, cells in block for c in cells)
+        cue_cols = {
+            idx for idx, c in enumerate(header_cells) if _TABLE_CUE_RE.search(c)
+        } if has_header else set()
+
+        for ln, st, raw_ln, cells in data_rows:
+            if _MD_SEP_ROW_RE.match(st):
+                continue
+            standalone_cue = (not has_header) and any(
+                _TABLE_CUE_RE.search(c)
+                for c in cells
+                if _cell_unbound_bare_number(c) is None
+            )
+            for idx, c in enumerate(cells):
+                col_checked = table_has_bound or (idx in cue_cols) or standalone_cue
+                if not col_checked:
+                    continue
+                if "«FACT»" in c:
+                    covered_cells += 1
+                bare = _cell_unbound_bare_number(c)
+                if bare is not None:
+                    covered_cells += 1
+                    hits.append((ln, raw_ln, bare))
+
+    # 2. HTML <table> blocks
+    if "<table" in masked_text.lower():
+        for tm in _HTML_TABLE_RE.finditer(masked_text):
+            t_html = tm.group(0)
+            t_start = tm.start()
+            table_has_bound = "«FACT»" in t_html
+            parsed_rows: list[tuple[int, list[tuple[str, str]]]] = []
+            for rm in _HTML_TR_RE.finditer(t_html):
+                ln = _line_number_at(masked_text, t_start + rm.start())
+                cells = [
+                    (cm.group(1).lower(), _clean_cell(cm.group(2)))
+                    for cm in _HTML_CELL_RE.finditer(rm.group(0))
+                ]
+                if cells:
+                    parsed_rows.append((ln, cells))
+            cue_cols: set[int] = set()
+            has_th = False
+            for _, cells in parsed_rows:
+                for idx, (tag, c) in enumerate(cells):
+                    if tag == "th":
+                        has_th = True
+                        if _TABLE_CUE_RE.search(c):
+                            cue_cols.add(idx)
+            for ln, cells in parsed_rows:
+                raw_ln = raw_lines[ln - 1] if 1 <= ln <= len(raw_lines) else ""
+                standalone_cue = (not has_th) and any(
+                    _TABLE_CUE_RE.search(c)
+                    for _, c in cells
+                    if _cell_unbound_bare_number(c) is None
+                )
+                for idx, (tag, c) in enumerate(cells):
+                    if tag != "td":
+                        continue
+                    if not (table_has_bound or (idx in cue_cols) or standalone_cue):
+                        continue
+                    if "«FACT»" in c:
+                        covered_cells += 1
+                    bare = _cell_unbound_bare_number(c)
+                    if bare is not None:
+                        covered_cells += 1
+                        hits.append((ln, raw_ln, bare))
+
+    return hits, covered_cells
+
+
 def scan_unbound_quantities(
     rel: str,
     raw_text: str,
@@ -820,28 +958,22 @@ def scan_unbound_quantities(
     """Pass 2: finds every quantity outside bound spans and history blocks."""
     findings: list[Finding] = []
     is_rust = rel.endswith(".rs")
+    raw_lines = raw_text.splitlines()
+    matched_lines: set[int] = set()
 
     if is_rust:
-        raw_lines = raw_text.splitlines()
         candidates = [
             (ln, comment_text, raw_lines[ln - 1] if 1 <= ln <= len(raw_lines) else "")
             for ln, comment_text, _ in _extract_rust_comments(masked_text)
         ]
     else:
-        raw_lines = raw_text.splitlines()
         masked_lines = masked_text.splitlines()
         candidates = [
             (ln, masked_lines[ln - 1], raw_lines[ln - 1] if ln <= len(raw_lines) else "")
             for ln in range(1, len(masked_lines) + 1)
         ]
 
-    for ln, scan_str, raw_line in candidates:
-        if not any(ch.isdigit() for ch in scan_str):
-            continue
-        cleaned = normalize_for_quantity_scan(scan_str)
-        m = QTY_RE.search(cleaned)
-        if not m:
-            continue
+    def record_hit(ln: int, raw_line: str, found: str) -> None:
         allow_key = (rel, raw_line.strip())
         entry = allowlist.get(allow_key)
         if entry is not None:
@@ -852,18 +984,18 @@ def scan_unbound_quantities(
                     path=rel,
                     line=ln,
                     status="allowlist",
-                    found=m.group(0),
+                    found=found,
                     expected=entry.reason,
                 )
             )
-            continue
+            return
         findings.append(
             Finding(
                 fact="unbound_quantity",
                 path=rel,
                 line=ln,
                 status="stale",
-                found=m.group(0),
+                found=found,
                 expected=(
                     "bind value with <!-- fact:KEY -->...<!-- /fact --> "
                     f"or add exact line + reason to {ALLOWLIST_REL}"
@@ -871,6 +1003,25 @@ def scan_unbound_quantities(
                 note=raw_line.strip()[:120],
             )
         )
+
+    for ln, scan_str, raw_line in candidates:
+        if not any(ch.isdigit() for ch in scan_str):
+            continue
+        cleaned = normalize_for_quantity_scan(scan_str)
+        m = QTY_RE.search(cleaned)
+        if not m:
+            continue
+        matched_lines.add(ln)
+        record_hit(ln, raw_line, m.group(0))
+
+    if not is_rust and ("|" in masked_text or "<table" in masked_text.lower()):
+        table_hits, _ = _scan_table_bare_numbers(raw_lines, masked_text)
+        for ln, raw_line, cell_val in table_hits:
+            if ln in matched_lines:
+                continue
+            matched_lines.add(ln)
+            record_hit(ln, raw_line, cell_val)
+
     return findings
 
 
