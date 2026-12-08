@@ -1105,3 +1105,109 @@ fn org_table_with_empty_header_row_omits_header_and_rule() -> weavon_core::Resul
     assert_eq!(out, "| 1 | 2 |");
     Ok(())
 }
+
+#[test]
+fn writer_emits_case_insensitive_special_div_blocks() -> Result<()> {
+    use weavon_ast::{Attr, Meta};
+    for (class, expected) in [
+        ("NOTE", "#+begin_NOTE\nd\n#+end_NOTE"),
+        ("Note", "#+begin_Note\nd\n#+end_Note"),
+        ("TIP", "#+begin_TIP\nd\n#+end_TIP"),
+        ("IMPORTANT", "#+begin_IMPORTANT\nd\n#+end_IMPORTANT"),
+        ("CAUTION", "#+begin_CAUTION\nd\n#+end_CAUTION"),
+        ("WARNING", "#+begin_WARNING\nd\n#+end_WARNING"),
+        ("Center", "#+begin_Center\nd\n#+end_Center"),
+        ("Quote", "#+begin_Quote\nd\n#+end_Quote"),
+        ("CUSTOM", "d"),
+    ] {
+        let doc = Pandoc {
+            meta: Meta::default(),
+            blocks: vec![Block::div(
+                Attr::new("", vec![class.into()], vec![]),
+                vec![Block::Para(vec![Inline::Str("d".into())])],
+            )],
+        };
+        let out = crate::writer::write(&doc, &WriterOptions::default(), &mut Context::pure())?;
+        assert_eq!(out, expected, "{class}");
+    }
+    Ok(())
+}
+
+#[test]
+fn checkbox_parses_without_trailing_space() -> Result<()> {
+    for (input, mark, text) in [
+        ("- [ ]a", "\u{2610}", "a"),
+        ("- [X]b", "\u{2612}", "b"),
+        ("- [-]c", "\u{2610}", "c"),
+        ("1. [ ]a", "\u{2610}", "a"),
+    ] {
+        let doc = read(input, &mut Context::pure())?;
+        let items = match doc.blocks.first() {
+            Some(Block::BulletList(items)) => items,
+            Some(Block::OrderedList(list)) => &list.1,
+            other => {
+                return Err(Error::App(
+                    format!("Expected list for {input:?}, got {other:?}").into(),
+                ));
+            }
+        };
+        assert!(
+            matches!(
+                items[0].first(),
+                Some(Block::Plain(inlines) | Block::Para(inlines))
+                    if matches!(
+                        inlines.as_slice(),
+                        [Inline::Str(m), Inline::Space, Inline::Str(t)]
+                            if m.as_str() == mark && t.as_str() == text
+                    )
+            ),
+            "{input:?}: {:?}",
+            doc.blocks
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn results_marker_requires_no_leading_indent() -> Result<()> {
+    let unindented = read(
+        "#+begin_src python :exports results\n1\n#+end_src\n#+RESULTS:\n: 1\n",
+        &mut Context::pure(),
+    )?;
+    assert!(
+        matches!(unindented.blocks.as_slice(), [Block::CodeBlock(..)]),
+        "{:?}",
+        unindented.blocks
+    );
+
+    let indented = read(
+        "  #+begin_src python :exports results\n  1\n  #+end_src\n  #+RESULTS:\n  : 1\n",
+        &mut Context::pure(),
+    )?;
+    assert!(
+        matches!(
+            indented.blocks.as_slice(),
+            [Block::RawBlock(raw), Block::CodeBlock(..)] if raw.1 == "#+RESULTS:"
+        ),
+        "{:?}",
+        indented.blocks
+    );
+
+    let in_list = read(
+        "- \n  #+begin_src python :exports results\n  1\n  #+end_src\n  #+RESULTS:\n  res\n",
+        &mut Context::pure(),
+    )?;
+    assert!(
+        matches!(
+            in_list.blocks.as_slice(),
+            [Block::BulletList(items)]
+                if matches!(
+                    items[0].as_slice(),
+                    [Block::RawBlock(raw), Block::Plain(_) | Block::Para(_)] if raw.1 == "#+RESULTS:"
+                )
+        ),
+        "{:?}",
+        in_list.blocks
+    );
+    Ok(())
+}
