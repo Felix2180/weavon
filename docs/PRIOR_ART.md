@@ -65,8 +65,8 @@ the repository; the behaviour was found with the oracle.
 
 | Material | Upstream and version | Licence | Use | Where | Decision |
 | --- | --- | --- | --- | --- | --- |
-| Document model: type names and JSON form | `pandoc-types` 1.23.1.2 | BSD-3-Clause | Reimplemented from its documented interface | `crates/weavon-ast` | ADR 2 |
-| Layout engine | `doclayout` 0.6 | BSD-3-Clause | Port | `crates/weavon-layout` | ADR 3 |
+| Document model: type names and JSON form | `pandoc-types` 1.23.1.2 | BSD-3-Clause | Reimplemented from its documented interface | `crates/weavon-ast`, `crates/weavon-ast-core` | ADR 2 |
+| Layout engine | `doclayout` 0.6 | BSD-3-Clause | Port | `crates/weavon-layout`, `crates/weavon-layout-core` | ADR 3 |
 | Template language | `doctemplates` 0.11.1 | BSD-3-Clause | Port | `crates/weavon-templates` | ADR 4 |
 | Error texts of the template parser | `parsec` 3.1.17.0 | BSD-2-Clause | Port of the error-merge rules | `crates/weavon-templates/src/parsec.rs` | ADR 4 |
 | Default templates and the dzslides template | Pandoc 3.13 `data/templates`, `data/dzslides` | BSD-3-Clause option; WTFPL | Data, unchanged | `crates/weavon-data` | ADR 5 |
@@ -76,15 +76,15 @@ the repository; the behaviour was found with the oracle.
 | HTML entity table | `commonmark` 0.3.1 of `commonmark-hs` | BSD-3-Clause | Data | `crates/weavon-core/src/shared/tables.rs` | ADR 7 |
 | ASCII table of CommonMark identifiers | `commonmark-extensions` 0.2.7.3 | BSD-3-Clause | Data | same file | ADR 7 |
 | Emoji tables | `emojis` 0.1.5; GitHub `gemoji` data | BSD-3-Clause; MIT | Data | same file; `crates/weavon-layout-core/src/tables.rs` | ADR 7 |
-| Character classes, decompositions, NFC tables | Unicode Character Database 15.1.0, 16.0.0, 18.0.0 | Unicode-3.0 | Generated tables | `crates/weavon-core/src/shared/`, `crates/weavon-ast/src/json/categories.rs` | ADR 7 |
+| Character classes, decompositions, NFC tables | Unicode Character Database 15.1.0, 16.0.0, 18.0.0 | Unicode-3.0 | Generated tables | `crates/weavon-core/src/shared/`, `crates/weavon-ast/src/json/categories.rs`, `crates/weavon-ast-core/src/ucd.rs`, `crates/weavon-ast-core/src/case_fold.rs` | ADR 7 |
 | JSON error texts | `aeson` 2.2 | BSD-3-Clause | Observed | `crates/weavon-ast/src/json/` | none (no reuse) |
 | Layout rules of the native writer | `pretty-show` 1.10, `pretty` 1.1.3 | MIT; BSD-3-Clause | Observed | `crates/weavon-native` | none (no reuse) |
 | Default abbreviation list | none: 76 entries found with 3,926,072 oracle probes | not applicable | Observed | `crates/weavon-core/src/shared/` | none (no reuse) |
-| HTML tag tokenizer and tag renderer | `tagsoup` 0.14.8 (the version of the Stackage snapshot `lts-24.51` that Pandoc 3.13 builds with) | BSD-3-Clause | Port | `crates/weavon-tagsoup/src/tokens.rs` | ADR 13 |
-| Join rules of an inline list, grid rules of a table | `pandoc-types` 1.23.1 (`Text.Pandoc.Builder`) | BSD-3-Clause | Port | `crates/weavon-html-reader/src/text.rs`, `src/table.rs` | ADR 13 |
+| HTML tag tokenizer and tag renderer | `tagsoup` 0.14.8 (the version of the Stackage snapshot `lts-24.51` that Pandoc 3.13 builds with) | BSD-3-Clause | Port | `crates/weavon-tagsoup/src/tokens.rs`, `crates/weavon-tagsoup-core/src/lib.rs` | ADR 13 |
+| Join rules of an inline list, grid rules of a table | `pandoc-types` 1.23.1 (`Text.Pandoc.Builder`) | BSD-3-Clause | Port | `crates/weavon-html-reader/src/text.rs`, `crates/weavon-html-reader-cold/src/table.rs`, `crates/weavon-markdown/src/yaml.rs` | ADR 13 |
 | Tree rules of the HTML reader | none: found with oracle probes | not applicable | Observed | `crates/weavon-html-reader/src/parse.rs`, `src/table.rs` | ADR 13 |
 | Rules of the HTML writer (elements, attributes, sections, notes, tables) | none: found with oracle probes | not applicable | Observed | `crates/weavon-html/src/` | none (no reuse) |
-| Syntax highlighting engine | `skylighting-core` 0.15, `skylighting-format-blaze-html` 0.1.2.2, `skylighting-format-latex` 0.1 | BSD-3-Clause | Port | `crates/weavon-highlight/src/` | ADR 20 |
+| Syntax highlighting engine | `skylighting-core` 0.15, `skylighting-format-blaze-html` 0.1.2.2, `skylighting-format-latex` 0.1 | BSD-3-Clause | Port | `crates/weavon-highlight/src/`, `crates/weavon-highlight-core/src/` | ADR 20 |
 | 63 permissive KDE syntax XML files (62 language definitions plus the shared Alerts helper) | `skylighting-core` 0.15 `xml/` (from KDE syntax-highlighting) | MIT, BSD-3-Clause, NCSA, WTFPL (per file) | Data | `crates/weavon-highlight/data/syntax-definitions.txt` | ADR 20 |
 | Skip offset for regular expression rules | KSyntaxHighlighting 6.8.0 (`src/lib/abstracthighlighter.cpp`, `src/lib/rule.cpp`) | MIT (SPDX header of both files) | Studied, not used | none | ADR 20 |
 | Document labels and LaTeX language aliases | Linguistic knowledge, standard captions, and Babel and Polyglossia documentation | MIT OR Apache-2.0 | Weavon-written data | [`terms.tsv`](../crates/weavon-data/data/terms.tsv), [`babel_aliases.tsv`](../crates/weavon-data/data/babel_aliases.tsv) | ADR 24 |
@@ -98,7 +98,7 @@ the repository; the behaviour was found with the oracle.
 | CSL processor: types, style parser, locale parser, locale merge, evaluation, output | `citeproc` 0.14.1.1 (Hackage, SHA-256 `e5a353f975c32169979b4c9e158d3edb9e57a5f653fab8ff0505a2067e2b1b4b`) | BSD-2-Clause | Port | `crates/weavon-citeproc/` | ADR 17 |
 | BCP 47 language tag (`Lang`, `parseLang`, `renderLang`) | `unicode-collation` 0.1.3.7 `src/Text/Collate/Lang.hs` (code only; no data file) | BSD-2-Clause | Port | `crates/weavon-citeproc/` | ADR 17 |
 | Candidate command names for the TeX math probes (names only, 1,013 names) | KaTeX 0.16.11, `dist/katex.js` of the npm package | MIT | Data: `crates/weavon-math/tools/katex-names.txt`; the tables of `src/symbols.rs` hold oracle results for these names | `crates/weavon-math/` | ADR 14 |
-| CommonMark and GFM reader: delimiter run matching, the path rule of `rebase_relative_paths` with its URI scheme list, the footnote, definition list and attribute block rules | `commonmark` 0.3.1, `commonmark-extensions` 0.2.7.3, `commonmark-pandoc` 0.3.0.2 (Hackage release archives; the versions of the `stack.yaml` of Pandoc 3.13) | BSD-3-Clause | Port of rules and one data table; the list is in `crates/weavon-commonmark/NOTICE.md` | `crates/weavon-commonmark/` | ADR 12 |
+| CommonMark and GFM reader: delimiter run matching, the path rule of `rebase_relative_paths` with its URI scheme list, the footnote, definition list and attribute block rules | `commonmark` 0.3.1, `commonmark-extensions` 0.2.7.3, `commonmark-pandoc` 0.3.0.2 (Hackage release archives; the versions of the `stack.yaml` of Pandoc 3.13) | BSD-3-Clause | Port of rules and one data table; the list is in `crates/weavon-commonmark/NOTICE.md` and `crates/weavon-commonmark-cold/NOTICE.md` | `crates/weavon-commonmark/`, `crates/weavon-commonmark-cold/` | ADR 12 |
 
 The versions below come from [`Cargo.lock`](../Cargo.lock).
 
@@ -113,7 +113,7 @@ The versions below come from [`Cargo.lock`](../Cargo.lock).
 | `serde_json` | 1.0.154 | MIT OR Apache-2.0 | Run time, test tool, and tests | `weavon-cli`, `weavon-docx`, `weavon-highlight`, `weavon-ipynb`, `weavon-server`, `weavon-harness`, and tests in 26 crates |
 | `toml` | 1.2.1+spec-1.1.0 | MIT OR Apache-2.0 | Test tool and tests | `weavon-harness`. Tests in `weavon-commonmark`, `weavon-html-reader`, `weavon-latex`, `weavon-markdown`, `weavon-markdown-writer`, and `weavon-native`. |
 | `cc` | 1.11.1 | MIT OR Apache-2.0 | Build | `weavon-lua` builds Lua 5.4.8 and LPeg 1.1.0. |
-| `compact_str` | 0.10.0 | MIT | Run time | `weavon-ast` (`Text` small-string storage; ADR 35) |
+| `compact_str` | 0.10.0 | MIT | Run time | `weavon-ast`, `weavon-ast-core` (`Text` small-string storage; ADR 35) |
 
 ## Candidates to study
 
@@ -181,7 +181,7 @@ LaTeX reader is GPL and is not permitted):
 | LaTeX syntax tree in Rust | `texlab` 5.21.0, crate `syntax` | GPL-3.0 (https://raw.githubusercontent.com/latex-lsp/texlab/v5.21.0/LICENSE) | No | Not opened. |
 | TeX engine in Rust | `tectonic` 0.15.0 | MIT (https://raw.githubusercontent.com/tectonic-typesetting/tectonic/tectonic%400.15.0/LICENSE) | Yes | Not used. A full TeX engine typesets; the reader needs the token level and the rules of the oracle. |
 | TeX math | `pulldown-latex` 0.8.0 (see the table above) | MIT | Yes | Not used. The reader keeps math as TeX source, as the oracle does. |
-| Join rules of an inline list | `pandoc-types` 1.23.1 (`Text.Pandoc.Builder`, the `Inlines` monoid) | BSD-3-Clause (https://hackage.haskell.org/package/pandoc-types-1.23.1/src/LICENSE) | Yes | Ported in `crates/weavon-latex-reader-core/src/inlines.rs` (the same port as ADR 13 makes for the HTML reader); notice in `crates/weavon-latex-reader/NOTICE.md`. |
+| Join rules of an inline list | `pandoc-types` 1.23.1 (`Text.Pandoc.Builder`, the `Inlines` monoid) | BSD-3-Clause (https://hackage.haskell.org/package/pandoc-types-1.23.1/src/LICENSE) | Yes | Ported in `crates/weavon-latex-reader-core/src/inlines.rs` (the same port as ADR 13 makes for the HTML reader); notices in `crates/weavon-latex-reader-core/NOTICE.md` and `crates/weavon-latex-reader/NOTICE.md`. |
 
 Parsers that are useful for differential tests and for study, but whose
 trees differ from the oracle: `pulldown-cmark` (MIT), `comrak`

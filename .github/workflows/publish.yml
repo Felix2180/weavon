@@ -666,6 +666,8 @@ jobs:
           persist-credentials: false
       - name: Install the Rust toolchain from rust-toolchain.toml
         run: rustup show
+      - name: Verify crate third-party notices
+        run: python3 -B tools/check_notices.py
       # `cargo publish --workspace` orders the crates by their dependencies
       # and skips each crate with `publish = false`. A dry run checks each
       # crate against the crates that the run would publish before it.

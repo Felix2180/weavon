@@ -71,6 +71,12 @@ jobs:
           WEAVON_WASM_PATH="$wasm" node --test bindings/node/tests/test_node.mjs
           # Node 22 does not accept a folder after --test, so each test names its file.
           WEAVON_WASM_PATH="$wasm" node --test bindings/node/tests/test_vite.mjs
+      - name: Verify crate third-party notices
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          python3 -B tools/check_notices.py
+          python3 -B -m unittest tools/test_check_notices.py
       - name: Test the installers and the ecosystem files
         env:
           PYTHONDONTWRITEBYTECODE: "1"
