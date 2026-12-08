@@ -7,7 +7,7 @@
 //! the warning `LogMessage::CouldNotConvertTexMath(tex, detail)` of
 //! `weavon-core` with [`MathError::detail`].
 //!
-//! The rules come from the output of Pandoc 3.14. See `tools/probe.py` and
+//! The rules come from the output of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. See `tools/probe.py` and
 //! `tests/oracle.tsv`.
 
 #![forbid(unsafe_code)]

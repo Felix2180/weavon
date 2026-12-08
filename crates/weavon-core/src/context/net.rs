@@ -62,7 +62,7 @@ pub enum AddressPolicy {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum NetworkGuard {
     /// Permit any address unless a caller requests a stricter [`AddressPolicy`]
-    /// (compatibility mode, matching Pandoc 3.14).
+    /// (compatibility mode, matching <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->).
     #[default]
     AllowAny,
     /// Native-mode SSRF guard: permit only public addresses on every hop,

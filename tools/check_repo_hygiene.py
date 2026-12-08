@@ -89,6 +89,16 @@ OLD_NAME_RE = re.compile(r"randoc|\bvertir\b", re.IGNORECASE)
 # `/Users/` followed by a quote is a bare prefix literal that a tool uses to find such paths, not a path.
 LOCAL_PATH_RE = re.compile(r"env/env\.sh|env/research|/Volumes/|/Users/(?!NAME/|[\"'])")
 HISTORY_MARKER = "<!-- history -->"
+# The facts check (`tools/site/build_site.py --check`) marks history blocks with these markers.
+FACTS_HISTORY_START = "facts:history-start"
+FACTS_HISTORY_END = "facts:history-end"
+
+# The facts check and its tests quote lines of other tracked files. Each quoted line is
+# checked in its own file, so a hit here would count the same line two times.
+FACTS_CHECK_FILES = {
+    "spec/facts-allowlist.json",
+    "tools/measure/test_facts.py",
+}
 DEFAULT_BASELINE_REL = "tools/repo-hygiene-baseline.json"
 
 CHANGELOG_HISTORY_HEADING_RE = re.compile(r"^##\s+\[?v?0\.[12]\.\d+")
@@ -236,11 +246,25 @@ def read_text_lines(path: Path) -> list[str] | None:
     return raw.decode("utf-8", errors="replace").splitlines()
 
 
+def facts_history_indexes(lines: list[str]) -> set[int]:
+    """Return the indexes of lines inside `facts:history-start` ... `facts:history-end` blocks."""
+    indexes: set[int] = set()
+    inside = False
+    for idx, line in enumerate(lines):
+        if FACTS_HISTORY_START in line:
+            inside = True
+        if inside:
+            indexes.add(idx)
+        if FACTS_HISTORY_END in line:
+            inside = False
+    return indexes
+
+
 def check_pandoc_version(root: Path) -> list[str]:
     """Check 1: no `3.13` as the current target in tracked files and `//!` comments."""
     findings: list[str] = []
     for rel in list_tracked_files(root):
-        if rel in SELF_CHECK_FILES or rel in PANDOC_313_ALIAS_FILES:
+        if rel in SELF_CHECK_FILES or rel in PANDOC_313_ALIAS_FILES or rel in FACTS_CHECK_FILES:
             continue
         if HISTORICAL_BENCH_RE.match(rel):
             continue
@@ -249,6 +273,7 @@ def check_pandoc_version(root: Path) -> list[str]:
             continue
 
         is_rs = rel.endswith(".rs")
+        facts_history = facts_history_indexes(lines)
         in_changelog_history = False
         in_issues_closed = False
         in_benchmarks_history = False
@@ -262,7 +287,7 @@ def check_pandoc_version(root: Path) -> list[str]:
             if rel == "docs/BENCHMARKS.md" and line.startswith("## "):
                 in_benchmarks_history = bool(BENCHMARKS_HISTORY_HEADING_RE.match(line))
 
-            if in_changelog_history or in_issues_closed or in_benchmarks_history:
+            if in_changelog_history or in_issues_closed or in_benchmarks_history or idx in facts_history:
                 continue
 
             if is_rs:
@@ -299,11 +324,12 @@ def check_old_name(root: Path) -> list[str]:
         lines = read_text_lines(root / rel)
         if lines is None:
             continue
+        facts_history = facts_history_indexes(lines)
         in_changelog_history = False
         for lineno, line in enumerate(lines, 1):
             if rel == "CHANGELOG.md" and CHANGELOG_HISTORY_HEADING_RE.match(line):
                 in_changelog_history = True
-            if in_changelog_history:
+            if in_changelog_history or (lineno - 1) in facts_history:
                 continue
             if HISTORY_MARKER in line:
                 continue
@@ -317,7 +343,7 @@ def check_local_paths(root: Path) -> list[str]:
     """Check 3: no `env/env.sh`, `env/research`, `/Volumes/`, `/Users/` paths in tracked files."""
     findings: list[str] = []
     for rel in list_tracked_files(root):
-        if rel in SELF_CHECK_FILES:
+        if rel in SELF_CHECK_FILES or rel in FACTS_CHECK_FILES:
             continue
         lines = read_text_lines(root / rel)
         if lines is None:

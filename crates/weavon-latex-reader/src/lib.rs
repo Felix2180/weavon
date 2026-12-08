@@ -1,5 +1,5 @@
 //! The `latex` reader: LaTeX text to the document tree, with the results of
-//! Pandoc 3.14.
+//! <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 //!
 //! The module `tokens` splits the input into TeX tokens. The module `parse`
 //! expands the macros of the input (`latex_macros`) and builds the tree with
