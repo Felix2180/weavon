@@ -1,6 +1,6 @@
 use weavon_ast::{Alignment, Block, Cell, ColWidth, Row, Table};
 use weavon_core::LogMessage;
-use weavon_layout::{Doc, empty, literal, vcat};
+use weavon_layout::{Doc, blankline, chomp, cr, empty, hcat, hsep, literal, vcat, vsep};
 
 use super::Renderer;
 
@@ -100,36 +100,54 @@ impl Renderer<'_> {
             literal(weavon_data::concat3("[", &attributes, "]")),
             literal(&fence),
         ];
-        self.table_rows(
+        let mut head_rows = self.table_rows(
             table,
             &table.head.rows.iter().collect::<Vec<_>>(),
             list,
             level,
             marker,
             Section::Head,
-            &mut output,
         );
+        let head_row = if head_rows.is_empty() {
+            None
+        } else {
+            Some(head_rows.remove(0))
+        };
+        let mut body_rows = head_rows;
         for body in &table.bodies {
             let rows = body.head.iter().chain(&body.body).collect::<Vec<_>>();
-            self.table_rows(
-                table,
-                &rows,
-                list,
-                level,
-                marker,
-                Section::Body,
-                &mut output,
-            );
+            body_rows.extend(self.table_rows(table, &rows, list, level, marker, Section::Body));
         }
-        self.table_rows(
+        let mut foot_rows = self.table_rows(
             table,
             &table.foot.rows.iter().collect::<Vec<_>>(),
             list,
             level,
             marker,
             Section::Foot,
-            &mut output,
         );
+        let foot_row = foot_rows.pop();
+        body_rows.extend(foot_rows);
+        let is_wide = self.width().is_some_and(|columns| {
+            head_row
+                .iter()
+                .chain(&body_rows)
+                .chain(&foot_row)
+                .any(|row| row.offset() > columns)
+        });
+        if let Some(row) = head_row {
+            output.push(row);
+        }
+        if !body_rows.is_empty() {
+            output.push(if is_wide {
+                vsep(body_rows)
+            } else {
+                vcat(body_rows)
+            });
+        }
+        if let Some(row) = foot_row {
+            output.push(row);
+        }
         output.push(literal(fence));
         vcat(output)
     }
@@ -143,41 +161,25 @@ impl Renderer<'_> {
         level: usize,
         marker: char,
         section: Section,
-        output: &mut Vec<Doc>,
-    ) {
+    ) -> Vec<Doc> {
         let rows = visible_rows(rows, table.col_specs.len(), section);
-        let mut occupied = vec![0; table.col_specs.len()];
-        for (index, row) in rows.iter().enumerate() {
-            output.push(literal(self.row(
-                row,
-                index,
-                &mut occupied,
-                list,
-                level,
-                marker,
-            )));
-        }
+        rows.iter()
+            .map(|row| self.row(row, list, level, marker))
+            .collect()
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn row(
         &mut self,
         cells: &[Placement<'_>],
-        index: usize,
-        occupied: &mut [usize],
         list: super::blocks::ListDepth,
         level: usize,
         marker: char,
-    ) -> String {
-        let mut output = String::new();
-        let mut col = 0;
+    ) -> Doc {
+        let mut rendered = Vec::with_capacity(cells.len());
         for cell in cells {
             let rows = cell.rows;
             let cols = cell.cols;
-            while occupied.get(col).is_some_and(|until| *until > index) {
-                col += 1;
-            }
-            let (align, complex, mut content) = if let Some(cell) = cell.content {
+            let (align, complex, content) = if let Some(cell) = cell.content {
                 let complex = !cell.content.is_empty()
                     && !matches!(cell.content.as_slice(), [Block::Plain(_) | Block::Para(_)])
                     && !(level > 0
@@ -188,12 +190,11 @@ impl Renderer<'_> {
                 (
                     cell.align,
                     complex,
-                    self.blocks(&cell.content, list, level + 1).render(None),
+                    chomp(self.blocks(&cell.content, list, level + 1)),
                 )
             } else {
-                (Alignment::AlignDefault, false, String::new())
+                (Alignment::AlignDefault, false, empty())
             };
-            content.truncate(content.trim_end_matches('\n').len());
             let mut prefix = String::new();
             if cols > 1 {
                 prefix.push_str(&cols.to_string());
@@ -208,31 +209,15 @@ impl Renderer<'_> {
             if complex {
                 prefix.push('a');
             }
-            if !output.is_empty() {
-                if output.ends_with('\n') {
-                    output.push('\n');
-                } else {
-                    output.push(' ');
-                }
-            }
             prefix.push(marker);
-            output.push_str(&prefix);
-            if complex {
-                output.push('\n');
-                output.push_str(&content);
-                output.push('\n');
+            let cell_doc = if complex {
+                hcat([literal(prefix), cr(), content, blankline()])
             } else {
-                output.push_str(&content);
-            }
-            for until in occupied.iter_mut().skip(col).take(cols) {
-                *until = index.saturating_add(rows);
-            }
-            col = col.saturating_add(cols);
+                hcat([literal(prefix), content])
+            };
+            rendered.push(cell_doc);
         }
-        if output.ends_with('\n') {
-            output.push('\n');
-        }
-        output
+        hsep(rendered)
     }
 }
 
