@@ -411,7 +411,7 @@ const REVEAL_DEFAULTS: &[(&str, &str)] = &[
 /// Pandoc 3.13 output. Written inside a flush region so template indentation
 /// applies to the `<script>` and `</script>` tags without indenting inner
 /// script lines (I-CLI-51). Whether a literal of this size can stay is
-/// decision D7 of `PROGRESS.md` (`docs/ISSUES.md`, I-HTML-36).
+/// decision D7 (`docs/ISSUES.md`, I-HTML-36).
 const KATEX_SCRIPT_BODY: &str = r#"document.addEventListener("DOMContentLoaded", function () {
  var mathElements = document.getElementsByClassName("math");
  var macros = [];
