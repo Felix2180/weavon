@@ -855,7 +855,7 @@ fn sandbox_write_loop_on_deep_div_stops_within_budget() {
 
 #[test]
 fn native_sandbox_hides_host_paths_env_vars_and_non_input_files_while_compat_matches_pandoc() {
-    let folder = TempDir::new("lua-sandbox-isolation");
+    let folder = Folder::new("lua-sandbox-isolation");
     let secret_sub = folder.0.join("secret_sub");
     let data_dir = folder.0.join("data");
     std::fs::create_dir_all(&secret_sub).unwrap();
