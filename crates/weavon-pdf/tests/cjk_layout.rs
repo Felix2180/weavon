@@ -2970,17 +2970,41 @@ fn non_cjk_latin_documents_are_byte_identical_and_100k_cjk_is_bounded() {
     };
 
     let baseline_dir = std::env::var("WEAVON_LATIN_BASELINE_DIR").unwrap_or_default();
-    for (name, doc) in [
-        ("latin_prose", prose),
-        ("latin_academic", academic),
-        ("latin_two_col", two_col),
-        ("latin_table", with_table),
-    ] {
+    let expected_hashes = [
+        (
+            "latin_prose",
+            prose,
+            "ca69c6dbfc558cc389848bbf9bf0557d1d3a8a82869e1f7b6d1b4a922b1df6bd",
+        ),
+        (
+            "latin_academic",
+            academic,
+            "ac28e13bfa2abb809159ba5f11dfef3fa797ee959a76d54d4aaa0171678f4b36",
+        ),
+        (
+            "latin_two_col",
+            two_col,
+            "ee8fd5bb73fa7f757ccc9c95c4623d3dda7c6347d46edac2518d114cff1b3719",
+        ),
+        (
+            "latin_table",
+            with_table,
+            "a296a98ea974de6eb919074132ae4fb997374d0f62814c7dfe21ac62366ccfc9",
+        ),
+    ];
+    for (name, doc, expected_sha256) in expected_hashes {
         let pdf1 =
             write_embedded_pdf(&doc, &EmbeddedPdfOptions::default(), &mut make_ctx()).unwrap();
         let pdf2 =
             write_embedded_pdf(&doc, &EmbeddedPdfOptions::default(), &mut make_ctx()).unwrap();
         assert_eq!(pdf1, pdf2, "{name} must be byte-deterministic");
+        let actual_sha256 = sha256_hex(&pdf1);
+        assert_eq!(
+            actual_sha256,
+            expected_sha256,
+            "{name} diverged from recorded main Latin baseline SHA-256 (len={})",
+            pdf1.len()
+        );
         if !baseline_dir.is_empty() {
             let base_path = Path::new(&baseline_dir).join(format!("{name}.pdf"));
             let baseline = std::fs::read(&base_path)
@@ -3588,5 +3612,308 @@ fn item13_endnotes_heading_uses_translated_term_from_terms_tsv() {
                 "{lang}: English 'Notes' heading should not appear: {lines:?}"
             );
         }
+    }
+}
+
+/// Minimal FIPS 180-4 SHA-256 digest formatted as lowercase hex for CI baseline checks.
+fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a_2f98,
+        0x7137_4491,
+        0xb5c0_fbcf,
+        0xe9b5_dba5,
+        0x3956_c25b,
+        0x59f1_11f1,
+        0x923f_82a4,
+        0xab1c_5ed5,
+        0xd807_aa98,
+        0x1283_5b01,
+        0x2431_85be,
+        0x550c_7dc3,
+        0x72be_5d74,
+        0x80de_b1fe,
+        0x9bdc_06a7,
+        0xc19b_f174,
+        0xe49b_69c1,
+        0xefbe_4786,
+        0x0fc1_9dc6,
+        0x240c_a1cc,
+        0x2de9_2c6f,
+        0x4a74_84aa,
+        0x5cb0_a9dc,
+        0x76f9_88da,
+        0x983e_5152,
+        0xa831_c66d,
+        0xb003_27c8,
+        0xbf59_7fc7,
+        0xc6e0_0bf3,
+        0xd5a7_9147,
+        0x06ca_6351,
+        0x1429_2967,
+        0x27b7_0a85,
+        0x2e1b_2138,
+        0x4d2c_6dfc,
+        0x5338_0d13,
+        0x650a_7354,
+        0x766a_0abb,
+        0x81c2_c92e,
+        0x9272_2c85,
+        0xa2bf_e8a1,
+        0xa81a_664b,
+        0xc24b_8b70,
+        0xc76c_51a3,
+        0xd192_e819,
+        0xd699_0624,
+        0xf40e_3585,
+        0x106a_a070,
+        0x19a4_c116,
+        0x1e37_6c08,
+        0x2748_774c,
+        0x34b0_bcb5,
+        0x391c_0cb3,
+        0x4ed8_aa4a,
+        0x5b9c_ca4f,
+        0x682e_6ff3,
+        0x748f_82ee,
+        0x78a5_636f,
+        0x84c8_7814,
+        0x8cc7_0208,
+        0x90be_fffa,
+        0xa450_6ceb,
+        0xbef9_a3f7,
+        0xc671_78f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09_e667,
+        0xbb67_ae85,
+        0x3c6e_f372,
+        0xa54f_f53a,
+        0x510e_527f,
+        0x9b05_688c,
+        0x1f83_d9ab,
+        0x5be0_cd19,
+    ];
+    let bit_len = (data.len() as u64) * 8;
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for (i, bytes) in chunk.chunks_exact(4).enumerate() {
+            w[i] = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (slot, delta) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *slot = slot.wrapping_add(delta);
+        }
+    }
+    let mut hex = String::with_capacity(64);
+    for word in h {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{word:08x}");
+    }
+    hex
+}
+
+#[test]
+fn item6_mutation_killers_prove_indivisible_pairs_emphasis_coords_and_kanjiskip_stretch() {
+    // 1. Indivisible pairs (`——`, `……`) must never split across a line boundary.
+    //    Kills mutation: `is_indivisible_pair` returning `false`.
+    let dash_breaks = weavon_font::line_break_opportunities("甲——乙");
+    let mid_dash = "甲—".len();
+    assert!(
+        !dash_breaks.iter().any(|b| b.offset == mid_dash),
+        "UAX #14 must forbid breaking inside ——: {dash_breaks:?}"
+    );
+    let ellip_breaks = weavon_font::line_break_opportunities("甲……乙");
+    let mid_ellip = "甲…".len();
+    assert!(
+        !ellip_breaks.iter().any(|b| b.offset == mid_ellip),
+        "UAX #14 must forbid breaking inside ……: {ellip_breaks:?}"
+    );
+    // Place `——` and `……` directly across the 46.8-em Letter content width
+    // (468pt = 46.8 chars at 10pt): 45 Han chars + `——` places the first `—` at
+    // char 46 (460pt, fits) and the second `—` at char 47 (470pt, overflows),
+    // so breaking inside `——` would split them if `is_indivisible_pair` failed.
+    let prefix45 = "一二三四五六七八九十甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉戌亥天地玄黄宇宙洪荒日月盈昃辰";
+    assert_eq!(prefix45.chars().count(), 45);
+    let dash_para = format!("{prefix45}——戊己庚辛壬癸一二三四五六七八九十");
+    let ellip_para = format!("{prefix45}……戊己庚辛壬癸一二三四五六七八九十");
+    let corpus1 = format!("{dash_para}{ellip_para}");
+    let mut m1 = Meta::default();
+    m1.0.insert("lang".into(), MetaValue::MetaString("zh-CN".into()));
+    let d1 = Pandoc {
+        meta: m1,
+        blocks: vec![
+            Block::Para(vec![Inline::Str(dash_para.into())]),
+            Block::Para(vec![Inline::Str(ellip_para.into())]),
+        ],
+    };
+    let (pdf1, _) =
+        render_with_synth_font(&d1, &corpus1, false, Some("body { text-align: left; }"));
+    let pages1 = inspect_pdf_pages(&pdf1);
+    for line in &pages1[0].0 {
+        let t = line.text();
+        assert!(
+            !(t.ends_with('—') && !t.ends_with("——")),
+            "indivisible pair —— was split at end of line: {t:?}"
+        );
+        assert!(
+            !(t.starts_with('—') && !t.starts_with("——")),
+            "indivisible pair —— was split at start of line: {t:?}"
+        );
+        assert!(
+            !(t.ends_with('…') && !t.ends_with("……")),
+            "indivisible pair …… was split at end of line: {t:?}"
+        );
+        assert!(
+            !(t.starts_with('…') && !t.starts_with("……")),
+            "indivisible pair …… was split at start of line: {t:?}"
+        );
+    }
+
+    // 2. Emphasis marks must sit directly over each emphasized glyph (within
+    //    [baseline + 0.85*size, baseline + 1.15*size]).
+    //    Kills mutation: moving emphasis marks by 0.6 em.
+    let emph_text = "強調語句";
+    let mut m2 = Meta::default();
+    m2.0.insert("lang".into(), MetaValue::MetaString("ja-JP".into()));
+    let mut span_attr = Attr::default();
+    span_attr
+        .attributes
+        .push(("style".into(), "text-emphasis: filled dot".into()));
+    let d2 = Pandoc {
+        meta: m2,
+        blocks: vec![Block::Para(vec![Inline::Span(Box::new((
+            span_attr,
+            vec![Inline::Str(emph_text.into())],
+        )))])],
+    };
+    let (pdf2, _) = render_with_synth_font(&d2, emph_text, false, None);
+    let pages2 = inspect_pdf_pages(&pdf2);
+    let emph_line = &pages2[0].0[0];
+    assert_eq!(emph_line.glyphs.len(), 4);
+    let baseline = emph_line.y;
+    let size = emph_line.glyphs[0].font_size;
+    let mut mark_coords: Vec<(f64, f64)> = Vec::new();
+    for stream in page_content_streams(&inflate_pdf_objects(&pdf2)) {
+        for raw_line in stream.lines() {
+            let line = raw_line.trim();
+            if line.starts_with("q ") && line.contains(" c ") && line.ends_with('Q') {
+                if let Some((before_m, _)) = line.split_once(" m ") {
+                    let nums: Vec<f64> = before_m
+                        .split_whitespace()
+                        .filter_map(|t| t.parse::<f64>().ok())
+                        .collect();
+                    if nums.len() >= 2 {
+                        let mx = nums[nums.len() - 2];
+                        let my = nums[nums.len() - 1];
+                        mark_coords.push((mx, my));
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(
+        mark_coords.len(),
+        4,
+        "expected 4 emphasis dot vector paths, got {mark_coords:?}"
+    );
+    for (g, &(mx, my)) in emph_line.glyphs.iter().zip(&mark_coords) {
+        let dy = my - baseline;
+        assert!(
+            dy >= size * 0.85 && dy <= size * 1.15,
+            "emphasis mark y offset {dy:.2}pt outside [0.85em, 1.15em] (size={size}): baseline={baseline:.2}, my={my:.2}"
+        );
+        let glyph_cx = g.x + g.width_pt * 0.5;
+        assert!(
+            (mx - (glyph_cx + size * 0.095)).abs() <= 1.2,
+            "emphasis mark x={mx:.2} not aligned with glyph {:?} center {glyph_cx:.2}",
+            g.text
+        );
+    }
+
+    // 3. Kanjiskip inter-character stretch must justify a punctuation-free,
+    //    space-free Han paragraph to exact measure (content width 163.0pt at
+    //    10pt: 17 chars = 170pt exceeds max shrink+Tz of 6.6pt, so line 1 must
+    //    hold 16 chars = 160pt and stretch +3.0pt across 15 kanjiskip gaps).
+    //    Kills mutation: setting kanjiskip stretch to 0.
+    let pure_han =
+        "现代中文排版引擎在处理连续汉字段落时应当通过汉字之间的弹性间距实现平稳均匀的两端对齐";
+    let mut m3 = Meta::default();
+    m3.0.insert("lang".into(), MetaValue::MetaString("zh-CN".into()));
+    m3.0.insert(
+        "CJKmainfont".into(),
+        MetaValue::MetaString("/fonts/synth.ttf".into()),
+    );
+    let d3 = Pandoc {
+        meta: m3,
+        blocks: vec![Block::Para(vec![Inline::Str(pure_han.into())])],
+    };
+    let mut host3 = PureHost::default();
+    host3.files.insert(
+        "/fonts/synth.ttf".into(),
+        build_synthetic_cjk_ttf(pure_han, false),
+    );
+    let mut ctx3 = Context::new(Box::new(host3)).with_compat(CompatMode::Native);
+    ctx3.set_source_date_epoch(Some(1_700_000_000));
+    let opts3 = EmbeddedPdfOptions {
+        font_size_pt: 10.0,
+        margin_pt: 224.5,
+        css: Some("body { text-align: justify; }".to_owned()),
+        ..EmbeddedPdfOptions::default()
+    };
+    let pdf3 = write_embedded_pdf(&d3, &opts3, &mut ctx3).unwrap();
+    let pages3 = inspect_pdf_pages(&pdf3);
+    assert!(pages3[0].0.len() >= 2, "expected multi-line Han paragraph");
+    let l1 = &pages3[0].0[0];
+    let last_g = l1.glyphs.last().unwrap();
+    let right_edge = last_g.x + last_g.width_pt;
+    assert!(
+        (right_edge - 387.5).abs() <= 0.6,
+        "spaceless punctuation-free Han line did not justify via kanjiskip stretch: right_edge={right_edge:.2}pt (want 387.5pt)"
+    );
+    let step = l1.glyphs[1].x - l1.glyphs[0].x;
+    assert!(
+        step > 10.10 && step < 10.40,
+        "expected kanjiskip-stretched step ~10.20pt, got {step:.2}pt"
+    );
+    for g in &l1.glyphs {
+        assert!(
+            (g.tz - 100.0).abs() < 0.01,
+            "kanjiskip line distorted Tz={}",
+            g.tz
+        );
     }
 }
