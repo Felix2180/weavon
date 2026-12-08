@@ -518,7 +518,7 @@ fn light_writers_match_pandoc_on_block_edge_spaces_and_breaks() {
                 vec![Inline::Space, Inline::Str("x".into())],
             )],
         ),
-        "=  x\n#h#"
+        "=  x\n#h#\n"
     );
 
     // Muse escapes leading block space with <verbatim></verbatim> and keeps <br> inline on single-line blocks.
@@ -527,7 +527,7 @@ fn light_writers_match_pandoc_on_block_edge_spaces_and_breaks() {
             "muse",
             vec![Block::Para(vec![Inline::Space, Inline::Str("x".into())])],
         ),
-        "<verbatim></verbatim> x"
+        "<verbatim></verbatim> x\n"
     );
     assert_eq!(
         run(
@@ -537,7 +537,7 @@ fn light_writers_match_pandoc_on_block_edge_spaces_and_breaks() {
                 vec![Inline::Str("b".into())],
             ])],
         ),
-        "> <br>x\n> b"
+        "> <br>x\n> b\n"
     );
 
     // T2t trims trailing spaces in list items, avoids hang indent on line breaks, and joins line blocks with \\.
@@ -549,7 +549,7 @@ fn light_writers_match_pandoc_on_block_edge_spaces_and_breaks() {
                 Inline::Space,
             ])]])],
         ),
-        "- ☐"
+        "- ☐\n"
     );
     assert_eq!(
         run(
@@ -559,7 +559,7 @@ fn light_writers_match_pandoc_on_block_edge_spaces_and_breaks() {
                 Inline::Str("x".into()),
             ])]])],
         ),
-        "- \\\\\nx"
+        "- \\\\\nx\n"
     );
     assert_eq!(
         run(
@@ -604,7 +604,7 @@ fn light_writers_match_pandoc_on_block_edge_spaces_and_breaks() {
                 vec![Inline::LineBreak, Inline::Str("x".into())],
             )],
         ),
-        format!("{}\n\nx{}*h*", "=".repeat(72), " ".repeat(69))
+        format!("{}\n\nx{}*h*\n", "=".repeat(72), " ".repeat(69))
     );
     let make_table = |body_block: Block| {
         vec![Block::Table(Box::new(weavon_ast::Table {
@@ -640,7 +640,7 @@ fn light_writers_match_pandoc_on_block_edge_spaces_and_breaks() {
                 Inline::Str("x".into())
             ])),
         ),
-        "[TABLE]"
+        "[TABLE]\n"
     );
     assert_eq!(
         run(
@@ -650,7 +650,7 @@ fn light_writers_match_pandoc_on_block_edge_spaces_and_breaks() {
                 Inline::Str("x".into()),
             ])),
         ),
-        "    h ~\n\n    x"
+        "    h ~\n\n    x\n"
     );
 }
 
@@ -676,5 +676,8 @@ fn textile_code_block_at_the_end_keeps_the_pandoc_line_ends() {
         render(vec![code(vec!["python".into()], "a\n  b\n")]),
         "bc(python). a\n  b\n\n\n"
     );
-    assert_eq!(render(vec![code(vec![], "a\n\n")]), "<pre>\na\n\n\n</pre>");
+    assert_eq!(
+        render(vec![code(vec![], "a\n\n")]),
+        "<pre>\na\n\n\n</pre>\n"
+    );
 }

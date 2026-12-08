@@ -1294,11 +1294,7 @@ fn checkbox_without_text_round_trips_without_a_trailing_space() -> Result<()> {
     ] {
         let mut context = Context::pure();
         let doc = read(input, &mut context)?;
-        assert_eq!(
-            write(&doc, &options, &mut context)?,
-            expected.trim_end(),
-            "{input:?}"
-        );
+        assert_eq!(write(&doc, &options, &mut context)?, expected, "{input:?}");
     }
     Ok(())
 }
