@@ -266,17 +266,28 @@ impl Parser<'_> {
                     first.same_list(next) && (!definitions || definition(next.text).is_some())
                 });
             if definitions {
+                // Only a paragraph that is the last block of the definition can
+                // be plain. It stays a paragraph when blank lines or lines
+                // without output separate it from a next item.
                 let internal_blank = child.iter().skip(1).any(|line| line.is_empty());
-                let keep_last = (blank > 0 || pending_blank) && (next_item || internal_blank);
+                let silent_after = tightness
+                    .trailing_para_end
+                    .is_some_and(|end| end < child.len());
+                let keep_last = ((blank > 0 || pending_blank) && (next_item || internal_blank))
+                    || (silent_after && next_item);
                 if !keep_last
                     && let Some(last @ Block::Para(_)) = blocks.last_mut()
                     && let Block::Para(text) = last
                 {
                     *last = Block::Plain(std::mem::take(text));
                 }
-                if !keep_last && !internal_blank {
-                    for block in &mut blocks {
-                        if let Block::Para(text) = block {
+                // Inside a bullet or ordered list item, text that a list
+                // follows directly is plain too.
+                if self.in_plain_item {
+                    for &index in &tightness.paras_before_list {
+                        if let Some(block) = blocks.get_mut(index)
+                            && let Block::Para(text) = block
+                        {
                             *block = Block::Plain(std::mem::take(text));
                         }
                     }
@@ -404,6 +415,8 @@ impl Parser<'_> {
 pub(super) struct ItemTightness {
     loose: bool,
     trailing_para_end: Option<usize>,
+    block_count: usize,
+    paras_before_list: Vec<usize>,
 }
 
 impl ItemTightness {
@@ -411,11 +424,14 @@ impl ItemTightness {
         let Some(first) = blocks.first() else {
             return;
         };
-        if let Some(para_end) = self.trailing_para_end
-            && (start > para_end || !is_list_block(first))
-        {
-            self.loose = true;
+        if let Some(para_end) = self.trailing_para_end {
+            if start > para_end || !is_list_block(first) {
+                self.loose = true;
+            } else {
+                self.paras_before_list.push(self.block_count - 1);
+            }
         }
+        self.block_count += blocks.len();
         self.trailing_para_end = matches!(blocks.last(), Some(Block::Para(_))).then_some(end);
     }
 
