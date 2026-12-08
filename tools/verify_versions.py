@@ -79,23 +79,45 @@ def check_manifests_and_pins(
                 f"expected '{expected_pin}', found '{dep_ver}'."
             )
 
-    # Check member manifests for any hardcoded internal dependency versions.
-    for member in cargo.get("workspace", {}).get("members", []):
-        member_toml = root / member / "Cargo.toml"
-        if not member_toml.is_file():
-            continue
-        member_data = tomllib.loads(member_toml.read_text(encoding="utf-8"))
+    def check_dep_table(manifest_label: str, table_label: str, table: dict) -> None:
+        for dep_name, spec in table.items():
+            if not (dep_name == "weavon" or dep_name.startswith("weavon-")):
+                continue
+            if isinstance(spec, str):
+                dep_ver = spec
+            elif isinstance(spec, dict) and "version" in spec:
+                dep_ver = spec["version"]
+            else:
+                continue
+            expected_pin = f"={target}" if is_split_crate(dep_name) else target
+            if dep_ver != expected_pin:
+                errors.append(
+                    f"Internal pin mismatch in {manifest_label} [{table_label}.{dep_name}]: "
+                    f"expected '{expected_pin}', found '{dep_ver}'."
+                )
+
+    def check_crate_manifest(manifest_rel: str) -> None:
+        manifest_path = root / manifest_rel
+        if not manifest_path.is_file():
+            return
+        data = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
         for table_name in ("dependencies", "dev-dependencies", "build-dependencies"):
-            for dep_name, spec in member_data.get(table_name, {}).items():
-                if not (dep_name == "weavon" or dep_name.startswith("weavon-")):
-                    continue
-                if isinstance(spec, dict) and "version" in spec:
-                    expected_pin = f"={target}" if is_split_crate(dep_name) else target
-                    if spec["version"] != expected_pin:
-                        errors.append(
-                            f"Internal pin mismatch in {member}/Cargo.toml [{table_name}.{dep_name}]: "
-                            f"expected '{expected_pin}', found '{spec['version']}'."
-                        )
+            check_dep_table(manifest_rel, table_name, data.get(table_name, {}))
+        for target_cfg, target_table in data.get("target", {}).items():
+            if not isinstance(target_table, dict):
+                continue
+            for table_name in ("dependencies", "dev-dependencies", "build-dependencies"):
+                check_dep_table(
+                    manifest_rel,
+                    f"target.{target_cfg}.{table_name}",
+                    target_table.get(table_name, {}),
+                )
+
+    # Check member and native binding manifests for hardcoded internal dependency versions.
+    for member in cargo.get("workspace", {}).get("members", []):
+        check_crate_manifest(f"{member}/Cargo.toml")
+    check_crate_manifest("bindings/python/native/Cargo.toml")
+    check_crate_manifest("bindings/node/native/Cargo.toml")
 
     return target, errors
 

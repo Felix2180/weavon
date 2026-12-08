@@ -111,6 +111,30 @@ class VerifyVersionsTests(unittest.TestCase):
         _, errors = verify_versions.check_manifests_and_pins(root, allow_prerelease=False)
         self.assertTrue(any("prerelease manifest version" in e for e in errors), errors)
 
+    def test_planted_plain_string_dep_version_in_crate_manifest_fails(self) -> None:
+        root = make_workspace(self.tmp, "0.3.0")
+        (root / "crates/weavon-ast/Cargo.toml").write_text(
+            '[package]\nname = "weavon-ast"\nversion.workspace = true\n\n'
+            '[dependencies]\nweavon-core = "0.1.0"\n',
+            encoding="utf-8",
+        )
+        _, errors = verify_versions.check_manifests_and_pins(root, expected="0.3.0", tag="v0.3.0")
+        self.assertTrue(any("crates/weavon-ast/Cargo.toml [dependencies.weavon-core]" in e for e in errors), errors)
+
+    def test_planted_target_dev_dependency_pin_in_crate_manifest_fails(self) -> None:
+        root = make_workspace(self.tmp, "0.3.0")
+        (root / "crates/weavon-ast/Cargo.toml").write_text(
+            '[package]\nname = "weavon-ast"\nversion.workspace = true\n\n'
+            "[target.'cfg(windows)'.dev-dependencies]\n"
+            'weavon-core = { path = "../weavon-core", version = "0.1.0" }\n',
+            encoding="utf-8",
+        )
+        _, errors = verify_versions.check_manifests_and_pins(root, expected="0.3.0", tag="v0.3.0")
+        self.assertTrue(
+            any("target.cfg(windows).dev-dependencies.weavon-core" in e for e in errors),
+            errors,
+        )
+
     def test_real_repository_passes(self) -> None:
         self.assertEqual(verify_versions.main(["--root", str(verify_versions.ROOT)]), 0)
 

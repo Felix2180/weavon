@@ -29,6 +29,11 @@ AI_EMAIL_RE = re.compile(
     re.IGNORECASE,
 )
 
+NOREPLY_OR_BOT_EMAIL_RE = re.compile(
+    r"<[^>]*(?:noreply|no-reply|\[bot\]|(?<![A-Za-z0-9])bot@)[^>]*>",
+    re.IGNORECASE,
+)
+
 AI_AUTHOR_NAME_RE = re.compile(
     r"^(?:"
     r"claude(?:\s+(?:code|opus|sonnet|haiku|fable|\d[\w.-]*))?|"
@@ -80,6 +85,8 @@ def is_ai_co_author(line: str) -> bool:
     value = match.group(1)
     if AI_EMAIL_RE.search(value):
         return True
+    if not NOREPLY_OR_BOT_EMAIL_RE.search(value):
+        return False
     name = re.sub(r"\s*<[^>]*>\s*$", "", value).strip()
     return bool(AI_AUTHOR_NAME_RE.match(name))
 
@@ -107,7 +114,6 @@ def split_comments(lines: list[str]) -> tuple[list[str], list[str]]:
         if lines[end - 1].startswith("#"):
             end -= 1
             continue
-        # Only consume blank lines that sit inside a trailing comment block.
         probe = end - 1
         while probe > 0 and lines[probe - 1].strip() == "":
             probe -= 1
@@ -133,26 +139,31 @@ def split_paragraphs(lines: list[str]) -> list[list[str]]:
     return paragraphs
 
 
-def filter_message(text: str) -> str:
+def filter_message(text: str) -> tuple[str, bool]:
+    """Filter AI attribution trailers. Returns (filtered_text, removed_any)."""
     had_trailing_newline = text.endswith("\n")
     lines = text.splitlines()
     body_lines, comment_lines = split_comments(lines)
 
-    # Trim trailing blank lines on the message portion before locating the trailer block.
     while body_lines and body_lines[-1].strip() == "":
         body_lines.pop()
 
     paragraphs = split_paragraphs(body_lines)
+    removed = False
     if len(paragraphs) > 1:
-        # Walk backwards through trailing trailer paragraphs, stopping at the first body paragraph.
         idx = len(paragraphs) - 1
         while idx >= 1 and all(is_trailer_line(line) for line in paragraphs[idx]):
             kept = [line for line in paragraphs[idx] if not is_ai_attribution(line)]
+            if len(kept) != len(paragraphs[idx]):
+                removed = True
             if kept:
                 paragraphs[idx] = kept
             else:
                 paragraphs.pop(idx)
             idx -= 1
+
+    if not removed:
+        return text, False
 
     rebuilt: list[str] = []
     for i, para in enumerate(paragraphs):
@@ -166,11 +177,11 @@ def filter_message(text: str) -> str:
         rebuilt.extend(comment_lines)
 
     if not rebuilt:
-        return ""
+        return "", True
     result = "\n".join(rebuilt)
     if had_trailing_newline or not comment_lines:
         result += "\n"
-    return result
+    return result, True
 
 
 def main(argv: list[str]) -> int:
@@ -178,9 +189,13 @@ def main(argv: list[str]) -> int:
         print("usage: commit-msg MESSAGE_FILE", file=sys.stderr)
         return 2
     path = Path(argv[1])
-    original = path.read_text(encoding="utf-8", errors="surrogateescape")
-    updated = filter_message(original)
-    path.write_text(updated, encoding="utf-8", errors="surrogateescape")
+    raw = path.read_bytes()
+    original = raw.decode("utf-8", errors="surrogateescape")
+    updated, removed = filter_message(original)
+    if not removed:
+        path.write_bytes(raw)
+        return 0
+    path.write_bytes(updated.encode("utf-8", errors="surrogateescape"))
     return 0
 
 
