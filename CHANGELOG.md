@@ -102,7 +102,8 @@ This file records each notable change to Weavon. The version numbers follow
   make. A file that changed after Weavon wrote it stays, and each refusal says
   whether Weavon did not write the file or the file changed. The next build
   records the outputs of an interrupted build, and no build writes through a
-  symbolic link.
+  symbolic link. `weavon build -o FILE` now stops with a hint to use
+  `--output-dir`.
 
 ## [0.3.0] - 2026-12-07
 

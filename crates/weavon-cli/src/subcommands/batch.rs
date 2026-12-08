@@ -622,6 +622,17 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
             }
         }
     }
+    let output_file_arg = arguments.iter().take_while(|arg| *arg != "--").find(|arg| {
+        *arg == "-o"
+            || *arg == "--output"
+            || arg.starts_with("--output=")
+            || (arg.starts_with("-o") && !arg.starts_with("--"))
+    });
+    if let Some(arg) = output_file_arg {
+        return Err(crate::opt_err_fmt(format_args!(
+            "weavon build: '{arg}' names one output file, but 'weavon build' writes one file for each input into an output folder.\nhint: use '--output-dir DIR' to choose the folder, or 'weavon INPUT -o FILE' to convert one file."
+        )));
+    }
     let forwarded_args: Vec<String> = {
         let mut out = Vec::with_capacity(arguments.len());
         let mut after_sep = false;

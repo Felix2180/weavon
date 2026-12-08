@@ -1181,6 +1181,14 @@ fn build_keeps_outputs_of_parent_inputs_inside_the_output_folder() {
     assert!(work.0.join("p/out/docs/a.html").is_file());
     assert!(!work.0.join("other/o.html").exists());
     assert!(!work.0.join("docs/a.html").exists());
+
+    // '-o' names one file; 'weavon build' says so instead of ignoring it.
+    let res = work.run_with(&["build", "../docs/a.md", "-o", "page.html"], None, |cmd| {
+        cmd.current_dir(work.0.join("p"));
+    });
+    assert_eq!(res.code, 6, "{}", res.stderr);
+    assert!(res.stderr.contains("'--output-dir DIR'"), "{}", res.stderr);
+    assert!(!work.0.join("p/page.html").exists());
 }
 
 #[test]
