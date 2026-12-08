@@ -202,6 +202,19 @@ impl Renderer<'_> {
         self.block_layout(blocks, depth).map(|(body, _)| body)
     }
 
+    /// Like [`Self::blocks`], but keeps the break that follows the last
+    /// block, as Pandoc does inside a table cell: a line break after a
+    /// heading, and a blank line after a block that is not inline text, raw
+    /// Typst or a div.
+    fn cell_blocks(&mut self, blocks: &[Block], depth: usize) -> Result<Doc> {
+        let (body, last) = self.block_layout(blocks, depth)?;
+        Ok(match last {
+            None | Some(Block::Plain(_) | Block::RawBlock(..) | Block::Div(..)) => body,
+            Some(Block::Header(..)) => hcat([body, cr()]),
+            Some(_) => hcat([body, blankline()]),
+        })
+    }
+
     fn block_layout<'a>(
         &mut self,
         blocks: &'a [Block],

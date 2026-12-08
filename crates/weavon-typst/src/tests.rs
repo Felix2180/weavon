@@ -640,6 +640,55 @@ fn write_blocks(blocks: Vec<Block>) -> Result<String> {
     super::writer::write(&doc, &options, &mut Context::pure()).map_err(Into::into)
 }
 
+#[test]
+fn writer_keeps_the_break_after_the_last_block_of_a_cell() -> Result<()> {
+    let text = |text: &str| vec![Inline::Str(text.into())];
+    let cases = [
+        (vec![Block::Plain(text("x"))], "[x],"),
+        (vec![Block::Para(text("y"))], "[y\n\n    ],"),
+        (
+            vec![
+                Block::Plain(text("x")),
+                Block::BulletList(vec![vec![Block::Plain(text("a"))]]),
+            ],
+            "[x\n    - a\n\n    ],",
+        ),
+        (
+            vec![Block::Header(Box::new((2, Attr::default(), text("h"))))],
+            "[== h\n    ],",
+        ),
+        (
+            vec![Block::RawBlock(Box::new((
+                Format("typst".into()),
+                "#r".into(),
+            )))],
+            "[#r],",
+        ),
+    ];
+    for (content, expected) in cases {
+        let table = Table {
+            col_specs: vec![ColSpec::default()],
+            bodies: vec![TableBody {
+                body: vec![Row {
+                    cells: vec![Cell {
+                        content,
+                        ..Cell::default()
+                    }],
+                    ..Row::default()
+                }],
+                ..TableBody::default()
+            }],
+            ..Table::default()
+        };
+        let out = write_blocks(vec![Block::Table(Box::new(table))])?;
+        assert!(
+            out.contains(&format!("\n    {expected}\n")),
+            "{expected:?} in {out:?}"
+        );
+    }
+    Ok(())
+}
+
 fn write_equation(id: &str) -> Result<String> {
     write_blocks(vec![Block::Para(vec![Inline::Math(
         MathType::DisplayMath,
