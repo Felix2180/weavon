@@ -5,22 +5,105 @@
 mod support;
 
 use support::check;
-use weavon_ast::Pandoc;
+use weavon_ast::{
+    Alignment, Attr, Block, Caption, Cell, ColSpec, ColWidth, Inline, Pandoc, Row, Table,
+    TableBody, TableFoot, TableHead,
+};
 use weavon_core::WrapOption;
 
-fn from_native_blocks(blocks: &str) -> Pandoc {
-    let block = weavon_native::read_block(blocks, 64).unwrap();
+fn plain_cell(align: Alignment, row_span: i32, col_span: i32, words: &[&str]) -> Cell {
+    let mut inlines = Vec::new();
+    for (idx, word) in words.iter().enumerate() {
+        if idx > 0 {
+            inlines.push(Inline::Space);
+        }
+        inlines.push(Inline::Str((*word).into()));
+    }
+    Cell {
+        attr: Attr::default(),
+        align,
+        row_span,
+        col_span,
+        content: if inlines.is_empty() {
+            Vec::new()
+        } else {
+            vec![Block::Plain(inlines)]
+        },
+    }
+}
+
+fn row(cells: Vec<Cell>) -> Row {
+    Row {
+        attr: Attr::default(),
+        cells,
+    }
+}
+
+fn col_specs(aligns: &[Alignment]) -> Vec<ColSpec> {
+    aligns
+        .iter()
+        .map(|&align| ColSpec {
+            align,
+            width: ColWidth::ColWidthDefault,
+        })
+        .collect()
+}
+
+fn doc_with_table(aligns: &[Alignment], head: Vec<Row>, body: Vec<Row>, foot: Vec<Row>) -> Pandoc {
     Pandoc {
-        blocks: vec![block],
+        blocks: vec![Block::Table(Box::new(Table {
+            attr: Attr::default(),
+            caption: Caption::default(),
+            col_specs: col_specs(aligns),
+            head: TableHead {
+                attr: Attr::default(),
+                rows: head,
+            },
+            bodies: vec![TableBody {
+                attr: Attr::default(),
+                row_head_columns: 0,
+                head: Vec::new(),
+                body,
+            }],
+            foot: TableFoot {
+                attr: Attr::default(),
+                rows: foot,
+            },
+        }))],
         ..Pandoc::default()
     }
 }
 
 #[test]
 fn short_rows_do_not_pad_trailing_empty_cells() {
-    let table = r#"Table ("",[],[]) (Caption Nothing []) [(AlignLeft, ColWidthDefault), (AlignCenter, ColWidthDefault), (AlignRight, ColWidthDefault)] (TableHead ("",[],[]) [Row ("",[],[]) [Cell ("",[],[]) AlignDefault (RowSpan 1) (ColSpan 1) [Plain [Str "H1"]]]]) [TableBody ("",[],[]) (RowHeadColumns 0) [] [Row ("",[],[]) [Cell ("",[],[]) AlignDefault (RowSpan 1) (ColSpan 1) [Plain [Str "a"]], Cell ("",[],[]) AlignDefault (RowSpan 1) (ColSpan 1) [Plain [Str "b"]], Cell ("",[],[]) AlignDefault (RowSpan 1) (ColSpan 1) [Plain [Str "c"]]], Row ("",[],[]) [Cell ("",[],[]) AlignDefault (RowSpan 1) (ColSpan 1) [Plain [Str "d"]]], Row ("",[],[]) []]] (TableFoot ("",[],[]) [Row ("",[],[]) [Cell ("",[],[]) AlignDefault (RowSpan 1) (ColSpan 1) [Plain [Str "F1"]], Cell ("",[],[]) AlignDefault (RowSpan 1) (ColSpan 1) [Plain [Str "F2"]]]])"#;
+    let doc = doc_with_table(
+        &[
+            Alignment::AlignLeft,
+            Alignment::AlignCenter,
+            Alignment::AlignRight,
+        ],
+        vec![row(vec![plain_cell(
+            Alignment::AlignDefault,
+            1,
+            1,
+            &["H1"],
+        )])],
+        vec![
+            row(vec![
+                plain_cell(Alignment::AlignDefault, 1, 1, &["a"]),
+                plain_cell(Alignment::AlignDefault, 1, 1, &["b"]),
+                plain_cell(Alignment::AlignDefault, 1, 1, &["c"]),
+            ]),
+            row(vec![plain_cell(Alignment::AlignDefault, 1, 1, &["d"])]),
+            row(Vec::new()),
+        ],
+        vec![row(vec![
+            plain_cell(Alignment::AlignDefault, 1, 1, &["F1"]),
+            plain_cell(Alignment::AlignDefault, 1, 1, &["F2"]),
+        ])],
+    );
     check(
-        &from_native_blocks(table),
+        &doc,
         WrapOption::WrapNone,
         "[cols=\"<,^,>\",options=\"header,footer\",]\n|===\n|H1\n|a |b |c\n|d\n| | |\n|F1 |F2\n|===\n",
     );
@@ -28,9 +111,31 @@ fn short_rows_do_not_pad_trailing_empty_cells() {
 
 #[test]
 fn table_cells_wrap_under_wrap_auto() {
-    let table = r#"Table ("",[],[]) (Caption Nothing []) [(AlignLeft, ColWidthDefault), (AlignCenter, ColWidthDefault)] (TableHead ("",[],[]) []) [TableBody ("",[],[]) (RowHeadColumns 0) [] [Row ("",[],[]) [Cell ("",[],[]) AlignLeft (RowSpan 1) (ColSpan 1) [Plain [Str "This",Space,Str "is",Space,Str "a",Space,Str "fairly",Space,Str "long",Space,Str "table",Space,Str "cell",Space,Str "that",Space,Str "might",Space,Str "wrap."]], Cell ("",[],[]) AlignCenter (RowSpan 1) (ColSpan 1) [Plain [Str "Another",Space,Str "long",Space,Str "centered",Space,Str "cell",Space,Str "with",Space,Str "many",Space,Str "words."]]]]] (TableFoot ("",[],[]) [])"#;
+    let doc = doc_with_table(
+        &[Alignment::AlignLeft, Alignment::AlignCenter],
+        Vec::new(),
+        vec![row(vec![
+            plain_cell(
+                Alignment::AlignLeft,
+                1,
+                1,
+                &[
+                    "This", "is", "a", "fairly", "long", "table", "cell", "that", "might", "wrap.",
+                ],
+            ),
+            plain_cell(
+                Alignment::AlignCenter,
+                1,
+                1,
+                &[
+                    "Another", "long", "centered", "cell", "with", "many", "words.",
+                ],
+            ),
+        ])],
+        Vec::new(),
+    );
     check(
-        &from_native_blocks(table),
+        &doc,
         WrapOption::WrapAuto,
         "[cols=\"<,^\",]\n|===\n<|This is a fairly\nlong table cell that\nmight wrap.\n^|Another long\ncentered cell with\nmany words.\n|===\n",
     );
@@ -86,15 +191,39 @@ fn non_image_figure_does_not_emit_caption_or_anchor() {
 
 #[test]
 fn row_spans_exceeding_row_count_are_not_clamped() {
-    let huge = r#"Table ("",[],[]) (Caption Nothing []) [(AlignCenter, ColWidthDefault), (AlignRight, ColWidthDefault)] (TableHead ("",[],[]) []) [TableBody ("",[],[]) (RowHeadColumns 0) [] [Row ("",[],[]) [Cell ("",[],[]) AlignCenter (RowSpan 99999) (ColSpan 99999) [Plain [Str "huge"]]]]] (TableFoot ("",[],[]) [])"#;
+    let huge = doc_with_table(
+        &[Alignment::AlignCenter, Alignment::AlignRight],
+        Vec::new(),
+        vec![row(vec![plain_cell(
+            Alignment::AlignCenter,
+            99999,
+            99999,
+            &["huge"],
+        )])],
+        Vec::new(),
+    );
     check(
-        &from_native_blocks(huge),
+        &huge,
         WrapOption::WrapNone,
         "[cols=\"^,>\",]\n|===\n99999.99999+^|huge\n|===\n",
     );
-    let head_split = r#"Table ("",[],[]) (Caption Nothing []) [(AlignDefault, ColWidthDefault), (AlignDefault, ColWidthDefault), (AlignDefault, ColWidthDefault), (AlignDefault, ColWidthDefault)] (TableHead ("",[],[]) [Row ("",[],[]) [Cell ("",[],[]) AlignDefault (RowSpan 3) (ColSpan 1) [Plain [Str "H1"]], Cell ("",[],[]) AlignDefault (RowSpan 1) (ColSpan 1) [Plain [Str "H2"]], Cell ("",[],[]) AlignDefault (RowSpan 2) (ColSpan 1) [Plain [Str "H3"]], Cell ("",[],[]) AlignDefault (RowSpan 1) (ColSpan 1) [Plain [Str "H4"]]], Row ("",[],[]) [Cell ("",[],[]) AlignDefault (RowSpan 1) (ColSpan 1) [Plain [Str "R2C1"]]], Row ("",[],[]) [Cell ("",[],[]) AlignDefault (RowSpan 1) (ColSpan 1) [Plain [Str "R3C1"]]]]) [TableBody ("",[],[]) (RowHeadColumns 0) [] []] (TableFoot ("",[],[]) [])"#;
+    let head_split = doc_with_table(
+        &[Alignment::AlignDefault; 4],
+        vec![
+            row(vec![
+                plain_cell(Alignment::AlignDefault, 3, 1, &["H1"]),
+                plain_cell(Alignment::AlignDefault, 1, 1, &["H2"]),
+                plain_cell(Alignment::AlignDefault, 2, 1, &["H3"]),
+                plain_cell(Alignment::AlignDefault, 1, 1, &["H4"]),
+            ]),
+            row(vec![plain_cell(Alignment::AlignDefault, 1, 1, &["R2C1"])]),
+            row(vec![plain_cell(Alignment::AlignDefault, 1, 1, &["R3C1"])]),
+        ],
+        Vec::new(),
+        Vec::new(),
+    );
     check(
-        &from_native_blocks(head_split),
+        &head_split,
         WrapOption::WrapNone,
         "[cols=\",,,\",options=\"header\",]\n|===\n|H1 |H2 |H3 |H4\n.2+| |R2C1 |\n|R3C1\n|===\n",
     );
