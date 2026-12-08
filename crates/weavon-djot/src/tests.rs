@@ -97,6 +97,30 @@ fn writer_alternates_bullet_markers_like_pandoc() {
 }
 
 #[test]
+fn writer_leaves_no_space_after_the_marker_of_an_empty_heading() {
+    let header = |level, id: &str, nodes| {
+        Block::Header(Box::new((level, Attr::new(id, vec![], vec![]), nodes)))
+    };
+    let cases = [
+        (vec![header(1, "", vec![])], "#\n"),
+        (vec![header(1, "", vec![plain("")])], "#\n"),
+        (vec![header(2, "h", vec![])], "{#h}\n##\n"),
+        (
+            vec![Block::BulletList(vec![vec![header(1, "", vec![])]])],
+            "- #\n",
+        ),
+        (vec![header(1, "", vec![plain("a")])], "# a\n"),
+    ];
+    for (blocks, expected) in cases {
+        let doc = Pandoc {
+            blocks,
+            ..Pandoc::default()
+        };
+        assert_eq!(write(&doc, &mut Context::pure()).unwrap(), expected);
+    }
+}
+
+#[test]
 fn writer_always_writes_the_figure_caption_div() {
     let figure = |blocks| {
         Block::Figure(Box::new((

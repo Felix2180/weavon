@@ -291,9 +291,12 @@ impl<'a> Render<'a> {
             return Err(size_error());
         }
         let body = self.inlines(nodes, depth)?;
-        Ok(block_attr(&attr).above(
-            layout::literal(weavon_data::concat2(&"#".repeat(level), " ")) + layout::nowrap(body),
-        ))
+        let marker = "#".repeat(level);
+        if body.is_empty() {
+            return Ok(block_attr(&attr).above(layout::literal(marker)));
+        }
+        Ok(block_attr(&attr)
+            .above(layout::literal(weavon_data::concat2(&marker, " ")) + layout::nowrap(body)))
     }
 
     fn list(
