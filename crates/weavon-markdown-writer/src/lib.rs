@@ -645,12 +645,7 @@ impl<'a> W<'a> {
                 } else if starts_inline {
                     hang(4, literal(marker) + literal(" "), rendered)
                 } else {
-                    let gap = if self.variant == Variant::Markua {
-                        blankline()
-                    } else {
-                        cr()
-                    };
-                    literal(marker) + gap + nest(4, rendered)
+                    literal(marker) + cr() + nest(4, rendered)
                 }
             } else {
                 let marker = literal(format!("[{}{number}]", self.opts.identifier_prefix));

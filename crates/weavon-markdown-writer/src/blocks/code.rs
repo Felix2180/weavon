@@ -127,8 +127,10 @@ impl W<'_> {
             }
         };
         let attributes = if self.variant == Variant::Markua {
-            self.markua_attrs(attr, "", "")
-                .map_or_else(empty, |attrs| literal(attrs) + cr())
+            blankline()
+                + self
+                    .markua_attrs(attr, "", "")
+                    .map_or_else(empty, |attrs| literal(attrs) + cr())
         } else {
             empty()
         };

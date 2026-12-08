@@ -89,7 +89,7 @@ impl W<'_> {
             return ascii_text(text, self.opts.prefer_ascii);
         }
         if self.variant == Variant::Markua {
-            return Text::from(text.replace("//", "~/~/"));
+            return Text::from(text.replace("--", "~-~-").replace("//", "~/~/"));
         }
         let commonmark = self.variant == Variant::Commonmark;
         let escapable = commonmark || self.has(Extension::AllSymbolsEscapable);
@@ -235,7 +235,24 @@ impl W<'_> {
     /// `text` is the escaped text of the first `Str` of a line. `alone` is
     /// `true` when a space or the end of the line follows it.
     pub(crate) fn escape_line_start(&self, raw: &str, escaped: Text, alone: bool) -> Text {
-        if matches!(self.variant, Variant::Plain | Variant::Markua) {
+        if self.plain() {
+            return escaped;
+        }
+        if self.variant == Variant::Markua {
+            if !self.in_heading
+                && alone
+                && (ordered_marker(raw).is_some()
+                    || raw
+                        .strip_prefix("(@")
+                        .and_then(|r| r.strip_suffix(')'))
+                        .is_some_and(|label| {
+                            label
+                                .chars()
+                                .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+                        }))
+            {
+                return Text::default();
+            }
             return escaped;
         }
         if raw.starts_with(":::") && self.has(Extension::FencedDivs) {

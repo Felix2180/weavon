@@ -1262,3 +1262,115 @@ fn preserved_soft_break_escapes_heading_openers_like_pandoc_314() {
         "intro\n- item"
     );
 }
+
+#[test]
+fn markua_writer_matches_pandoc_314_rules() {
+    // Aside and blurb divs (blurb takes precedence over aside).
+    assert_eq!(
+        write(
+            "markua",
+            vec![
+                Block::div(
+                    Attr::new("i", vec!["aside".into()], vec![]),
+                    vec![para("a"), para("b")],
+                ),
+                Block::div(
+                    Attr::new("", vec!["aside".into(), "blurb".into()], vec![]),
+                    vec![para("c")],
+                ),
+            ]
+        ),
+        "A> a\nA>\nA> b\n\nB> c"
+    );
+    // Double-dash escaping and line-start ordered marker dropping.
+    assert_eq!(
+        write(
+            "markua",
+            vec![
+                para("a--b --- //"),
+                Block::Para(vec![text("1."), Inline::Space, text("kept")]),
+            ]
+        ),
+        "a~-~-b ~-~-- ~/~/\n\nkept"
+    );
+    // Spans, inline code attributes, and quoted title/alt/caption keys.
+    assert_eq!(
+        write(
+            "markua",
+            vec![
+                Block::Para(vec![
+                    Inline::span(Attr::new("s1", vec!["c".into()], vec![]), vec![text("sp")]),
+                    Inline::Space,
+                    Inline::code(
+                        Attr::new("c1", vec!["py".into()], vec![("title".into(), "ti".into())]),
+                        "x".into(),
+                    ),
+                ]),
+                Block::code_block(
+                    Attr::new(
+                        "",
+                        vec!["py".into()],
+                        vec![("caption".into(), "cap".into())]
+                    ),
+                    "code".into(),
+                ),
+            ]
+        ),
+        "`sp`{id: s1, class: c} `x`{id: c1, class: py, title: \"ti\"}\n\n{class: py, caption: \"cap\"}\n```\ncode\n```"
+    );
+    // Display math uses 3 backticks; inline math before digits needs no HTML comment.
+    assert_eq!(
+        write(
+            "markua",
+            vec![Block::Para(vec![
+                Inline::Math(weavon_ast::MathType::InlineMath, "x".into()),
+                text("5"),
+                Inline::Math(weavon_ast::MathType::DisplayMath, "```\na\n```".into()),
+            ])]
+        ),
+        "`x`$5\n\n{format: latex}\n```\n```\na\n```\n```"
+    );
+    // Setext headers, empty setext header, and TOC bullets.
+    let mut setext = WriterOptions::default();
+    setext.setext_headers = true;
+    assert_eq!(
+        render(
+            "markua",
+            document(vec![
+                Block::header(1, Attr::new("h1", vec![], vec![]), vec![text("Hi")]),
+                Block::header(1, Attr::new("h2", vec![], vec![]), vec![]),
+            ]),
+            setext,
+        ),
+        "Hi{id: h1}\n==\n\n{id: h2}"
+    );
+    // Image reference links and figure with blurb class.
+    let mut reflinks = WriterOptions::default();
+    reflinks.reference_links = true;
+    assert_eq!(
+        render(
+            "markua",
+            document(vec![Block::Plain(vec![Inline::image(
+                Attr::default(),
+                vec![],
+                Target::new("f.png", ""),
+            )])]),
+            reflinks,
+        ),
+        "![](f.png)\n\n  [1]: f.png"
+    );
+    assert_eq!(
+        write(
+            "markua",
+            vec![Block::figure(
+                Attr::new("", vec!["blurb".into()], vec![]),
+                Caption {
+                    short: None,
+                    long: vec![Block::Plain(vec![text("cap")])],
+                },
+                vec![para("body")],
+            )]
+        ),
+        "B> body\nB>\nB> cap"
+    );
+}

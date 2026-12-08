@@ -391,7 +391,12 @@ impl W<'_> {
             if entries.get(*index).is_some_and(|next| next.depth > depth) {
                 body += self.toc_items(entries, index, depth + 1)?;
             }
-            items.push(hang(2, literal("- "), body));
+            let bullet = if self.variant == Variant::Markua {
+                "* "
+            } else {
+                "- "
+            };
+            items.push(hang(2, literal(bullet), body));
         }
         // A table of contents without entries is a blank line, as an
         // empty list in Pandoc.

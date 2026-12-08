@@ -270,10 +270,15 @@ impl W<'_> {
         }
         // Pandoc starts a definition list with a blank line, which shows at
         // the start of a quote, a list item or a note.
-        Ok(if self.has(Extension::DefinitionLists) || self.plain() {
-            blankline() + out
-        } else {
-            out
-        })
+        Ok(
+            if self.has(Extension::DefinitionLists)
+                || self.plain()
+                || self.variant == Variant::Markua
+            {
+                blankline() + out
+            } else {
+                out
+            },
+        )
     }
 }

@@ -279,7 +279,7 @@ impl W<'_> {
             let digit_after = matches!(inline, Inline::Math(..))
                 && matches!(next, Some(Inline::Str(s))
                     if s.is_empty() || s.starts_with(|c: char| c.is_ascii_digit()));
-            let doc = if !digit_after {
+            let doc = if !digit_after || self.variant == Variant::Markua {
                 doc
             } else if self.has(Extension::RawAttribute) {
                 doc + literal("`<!-- -->`{=html}")
@@ -784,6 +784,9 @@ impl W<'_> {
         let ticks = "`".repeat(longest_run(text, '`') + 1);
         let pad = if text.contains('`') { " " } else { "" };
         let out = literal(format!("{ticks}{pad}{text}{pad}{ticks}"));
+        if self.variant == Variant::Markua {
+            return out + self.markua_attrs(attr, "", "").map_or_else(empty, literal);
+        }
         if !attr.is_empty()
             && (self.has(Extension::InlineCodeAttributes) || self.has(Extension::Attributes))
         {
@@ -796,10 +799,16 @@ impl W<'_> {
         let display = kind == MathType::DisplayMath;
         if self.variant == Variant::Markua {
             return Ok(if display {
+                let text = text.strip_suffix('\n').unwrap_or(text);
                 blankline()
                     + literal("{format: latex}")
                     + cr()
-                    + self.code_block(&Attr::default(), text)
+                    + literal("```")
+                    + cr()
+                    + literal(text)
+                    + cr()
+                    + literal("```")
+                    + blankline()
             } else {
                 literal(format!("`{text}`$"))
             });
@@ -1037,7 +1046,11 @@ impl W<'_> {
             parts.push(format!("title: \"{title}\""));
         }
         for (key, value) in &attr.attributes {
-            parts.push(format!("{key}: {value}"));
+            if matches!(key.as_str(), "alt" | "title" | "caption") {
+                parts.push(format!("{key}: \"{value}\""));
+            } else {
+                parts.push(format!("{key}: {value}"));
+            }
         }
         (!parts.is_empty()).then(|| format!("{{{}}}", parts.join(", ")).into())
     }
@@ -1266,6 +1279,9 @@ impl W<'_> {
             let alt = self
                 .image_label(|w| w.inline_list(content, false))?
                 .render(None);
+            if self.opts.reference_links {
+                self.add_reference(&alt, false, target, attr, "");
+            }
             let attributes = self
                 .markua_attrs(attr, &alt, &target.title)
                 .map_or_else(empty, |attrs| literal(attrs) + cr());
@@ -1440,6 +1456,12 @@ impl W<'_> {
         Ok(literal("{~~") + old + literal("~>") + new + literal("~~}"))
     }
 
+    #[inline(never)]
+    fn wrap_markua_span(&self, attr: &Attr, inner: Doc) -> Doc {
+        let attrs = self.markua_attrs(attr, "", "").map_or_else(empty, literal);
+        literal("`") + inner + literal("`") + attrs
+    }
+
     pub(crate) fn span(&mut self, attr: &Attr, content: &[Inline]) -> Result<Doc> {
         let before = match attr.classes.first().map(Text::as_str) {
             Some("csl-block" | "csl-left-margin" | "csl-indent") if attr.classes.len() == 1 => cr(),
@@ -1463,6 +1485,10 @@ impl W<'_> {
                 return Ok(literal(format!(":{name}:")));
             }
             return self.inline_list(content, false);
+        }
+        if self.variant == Variant::Markua {
+            let inner = self.inline_list(content, false)?;
+            return Ok(self.wrap_markua_span(attr, inner));
         }
         if self.has(Extension::Mark)
             && attr.id.is_empty()

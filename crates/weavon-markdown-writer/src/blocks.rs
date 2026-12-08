@@ -384,10 +384,17 @@ impl W<'_> {
             return Ok(literal(contents) + blankline());
         }
         if self.variant == Variant::Markua {
-            let attributes = self
-                .markua_attrs(attr, "", "")
-                .map_or_else(empty, |attrs| literal(attrs) + cr());
-            let hashes = "#".repeat(crate::run_length(level).max(1));
+            if self.opts.setext_headers && (1..=2).contains(&level) {
+                let suffix = self.markua_attrs(attr, "", "").unwrap_or_default();
+                let mark = if level == 1 { "=" } else { "-" };
+                let width = real_length(&contents);
+                return Ok(literal(format!("{contents}{suffix}"))
+                    + cr()
+                    + literal(mark.repeat(width))
+                    + blankline());
+            }
+            let attributes = self.markua_attrs(attr, "", "").map_or_else(empty, literal) + cr();
+            let hashes = "#".repeat(crate::run_length(level));
             return Ok(attributes + literal(format!("{hashes} {contents}")) + blankline());
         }
         let gfm_ids = self.has(Extension::GfmAutoIdentifiers);
@@ -413,7 +420,7 @@ impl W<'_> {
         };
         if self.opts.setext_headers && (1..=2).contains(&level) {
             let mark = if level == 1 { "=" } else { "-" };
-            let width = real_length(&contents).max(1);
+            let width = real_length(&contents);
             return Ok(literal(format!("{contents}{suffix}"))
                 + cr()
                 + literal(mark.repeat(width))
@@ -429,9 +436,24 @@ impl W<'_> {
         Ok(literal(format!("{hashes} {contents}{suffix}")) + blankline())
     }
 
+    #[inline(never)]
+    fn markua_div_wrap(attr: &Attr, inner: Doc) -> Doc {
+        if attr.has_class("blurb") {
+            prefixed("B> ", inner) + blankline()
+        } else if attr.has_class("aside") {
+            prefixed("A> ", inner) + blankline()
+        } else {
+            inner
+        }
+    }
+
     fn div(&mut self, attr: &Attr, blocks: &[Block], caption: Option<&[Block]>) -> Result<Doc> {
         if self.plain() {
             return self.div_contents(blocks, caption);
+        }
+        if self.variant == Variant::Markua {
+            let inner = self.div_contents(blocks, caption)?;
+            return Ok(Self::markua_div_wrap(attr, inner));
         }
         if self.dialect != crate::Dialect::Standard
             && let Some(callout) = callout_view(attr)
@@ -614,7 +636,10 @@ impl W<'_> {
         }
         let mut out = self.block_list(blocks)?;
         if !self.has(Extension::ImplicitFigures) && !caption.long.is_empty() {
-            out += blankline() + self.block_list(&caption.long)?;
+            out = out.above_blank(self.block_list(&caption.long)?);
+        }
+        if self.variant == Variant::Markua {
+            return Ok(Self::markua_div_wrap(attr, out + blankline()));
         }
         Ok(out + blankline())
     }
