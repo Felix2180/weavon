@@ -127,20 +127,29 @@ programs, and `--compat=pandoc-3.14` serve only the Pandoc routes.
 ## Embedded PDF engine
 
 `weavon-pdf` writes PDF 1.7 directly from the AST with
-`--pdf-engine=embedded` (native mode only). The engine has three parts.
+`--pdf-engine=embedded` (native mode only). The engine has four main parts.
 
-1. `embedded/layout.rs` walks the AST one time. It wraps text with the
-   glyph widths of the standard fonts and writes the drawing operators of
-   each page. Fills go to a background layer and text goes to a foreground
-   layer. `embedded/tags.rs` puts each piece of content in a marked-content
-   sequence and builds the PDF/UA structure tree. `embedded/image.rs` loads
-   JPEG and PNG images within limits on size, decoded bytes, and attempts.
-2. `embedded/pdf.rs` writes the objects, the page tree, the image objects
+1. `embedded/font.rs`, `embedded/system_fonts.rs`, and `weavon-font` load
+   bundled Croscore fonts plus system or user-supplied TrueType, OpenType,
+   TrueType Collection (`.ttc`), and CID CFF fonts, compute glyph metrics, and
+   embed font subsets.
+2. `embedded/layout.rs`, `embedded/knuth_plass.rs`, `embedded/hyphen.rs`,
+   `embedded/css.rs`, and `embedded/math.rs` walk the AST, apply CSS Paged
+   Media rules, break lines with Knuth-Plass and hyphenation, lay out math and
+   tables, and emit page drawing operators. Fills go to a background layer and
+   text goes to a foreground layer. `embedded/tags.rs` puts each piece of
+   content in a marked-content sequence and builds the PDF/UA structure tree.
+   `embedded/image.rs` loads JPEG, PNG, and SVG images within limits on size,
+   decoded bytes, and attempts.
+3. `embedded/pdf.rs` writes the objects, the page tree, the image objects
    with their `/SMask` soft masks, the link annotations, the `/Outlines`
    tree, the structure tree, the XMP metadata, the cross-reference table,
    and the trailer. Content and image streams use Flate compression.
-3. `embedded.rs` reads the settings (`papersize`, `margin`, `fontsize`,
-   `pagestyle`) from the template variables and the metadata.
+   `embedded/page_import.rs` handles `--pdf-prepend` and `--pdf-append` page
+   merging.
+4. `embedded.rs` and `embedded/presets.rs` read the settings (`papersize`,
+   `margin`, `fontsize`, `pagestyle`, and preset styles) from template
+   variables and document metadata.
 
 The engine runs no program and reads only the host clock, so it works with
 a sandboxed host. `SOURCE_DATE_EPOCH` fixes the dates and the file
@@ -148,47 +157,47 @@ identifier. The layout checks the deadline and the cancel token, the page
 limit, and the output limit while it runs. The crate has
 `#![forbid(unsafe_code)]`.
 
-## Target 1.0 architecture
+## Native architecture (ADRs 28 to 34)
 
 ADRs 28 through 34 in [`ADR.md`](ADR.md) define the seven areas that extend
-the conversion pipeline toward 1.0.
+the conversion pipeline beyond Pandoc compatibility. Most of this architecture
+shipped across `v0.1.0` through `v0.3.0`; remaining items are noted below.
 
-- **Dual conversion modes (ADR 28).** `--compat=pandoc-3.14` (alias
+- **Dual conversion modes (ADR 28, shipped).** `--compat=pandoc-3.14` (alias
   `--compat=pandoc-3.13`) and `pandoc` symlink invocations preserve strict
-  Pandoc 3.14 compatibility, while default
-  native mode delivers lossless DOCX round-trips (styles, comments, tracked
-  changes, and merged table cells), an improved PPTX writer, and universal
-  source spans across every reader.
-- **Typed AST and native filters (ADR 29).** Rust, Python, Node, and WASM
-  bindings expose the typed AST and in-process native filter callbacks plus
-  WASM filter modules, eliminating JSON-over-stdio serialization.
-- **Sandboxed Lua and bounded expansion (ADR 30).** Lua 5.4 and `lpeg` run
-  behind the `Host` virtual filesystem (`io.open` and `mediabag` emulation)
+  Pandoc 3.14 compatibility, while default native mode delivers DOCX styles,
+  comments, tracked changes, merged table cells, PPTX writing, and source spans
+  across readers.
+- **Typed AST and native filters (ADR 29, shipped).** Rust, Python, Node, and
+  WASM bindings expose the typed AST and in-process native filter callbacks
+  plus sandboxed WASM filter modules (`weavon-wasm-filter`).
+- **Sandboxed Lua and bounded expansion (ADR 30, shipped).** Lua 5.4 and `lpeg`
+  run behind the `Host` virtual filesystem (`io.open` and `mediabag` emulation)
   with CPU and memory caps while preserving Quarto and R Markdown API parity,
   paired with step limits on LaTeX macro expansion and filters.
-- **Embedded PDF engine and built-in media rendering (ADR 31).** An AST-direct
-  PDF backend with bundled permissive Unicode and math fonts, CJK and
-  right-to-left shaping, tagged PDF/UA and PDF/A output, explicit diagnostics
-  for unsupported `\usepackage` preambles and TikZ fallback, built-in SVG
+- **Embedded PDF engine and built-in media rendering (ADR 31, shipped).** An
+  AST-direct PDF backend with bundled Croscore fonts, system and downloadable
+  font packs, tagged PDF/UA-1 and PDF/A-2u output, explicit diagnostics for
+  unsupported `\usepackage` preambles and TikZ fallback, built-in SVG
   rasterization, and convert-time MathML and SVG math.
-- **Modular features, WASM chunks, and shared batch state (ADR 32).** Granular
-  Cargo features and lazy-loaded WASM chunks keep the core browser bundle
-  under 4 MB, while parallel batch, book-project, and watch modes share parsed
-  `.bib` files, CSL styles, templates, and pre-warmed Lua states with
-  content-hash incremental caching.
-- **Original MIT assets and normalized archive checks (ADR 33).** Original
-  MIT templates and `reference.docx`, `reference.pptx`, and `reference.odt`
-  files ship out of the box, and DOCX, PPTX, ODT, and EPUB verification
-  compares normalized XML trees and archive entries instead of raw compressed
-  `zlib` byte streams.
-- **Native developer workflows (ADR 34).** A shared `weavon::Pipeline` reads
-  one `CompatMode` value at the command-line boundary. A `SpanTable` side
-  table holds source spans by node path without a change to the Pandoc AST
-  types; the Markdown, CommonMark, LaTeX, HTML and Typst readers fill it
-  when the caller asks for spans. Spanned
-  diagnostics, project configuration, transclusion, batch mode, `weavon fmt`,
-  `weavon lint`, `weavon diff`, LLM output, dialect presets, and citation
-  lockfiles use these two parts. Compat mode turns each of these features off.
+- **Modular features, WASM builds, and shared batch state (ADR 32, mostly
+  shipped).** Granular Cargo features, modular `weavon-wasm` browser builds
+  (under the 4 MB core gzipped budget), and shared parsed `.bib` files, CSL
+  styles, templates, and `.weavon-cache` incremental caching are shipped.
+  Lazy-loaded WASM chunks remain future 1.0 work.
+- **Original MIT assets and normalized archive checks (ADR 33, shipped).**
+  Original MIT templates and default office package parts ship out of the box,
+  and DOCX, PPTX, ODT, and EPUB verification compares normalized XML trees and
+  archive entries instead of raw compressed `zlib` byte streams.
+- **Native developer workflows (ADR 34, shipped).** A shared `weavon::Pipeline`
+  reads one `CompatMode` value at the command-line boundary. A `SpanTable` side
+  table holds source spans by node path without changing Pandoc AST types; the
+  Markdown, CommonMark, LaTeX, HTML, and Typst readers fill it when requested.
+  Spanned diagnostics, project configuration (`weavon.yaml`), transclusion,
+  batch mode, `weavon fmt`, `weavon lint`, `weavon diff`, `weavon chunk`,
+  `weavon extract`, `weavon redact`, `weavon merge`, `weavon audit`,
+  `weavon lsp`, `weavon mcp`, LLM output, dialect presets, and citation
+  lockfiles build on these parts. Compat mode turns each native feature off.
 
 ## Shared contracts
 
@@ -304,6 +313,7 @@ default feature `all-formats` turns on all of them.
 | `format-wiki` | Wiki formats |
 | `format-markup` | Native, roff, POD, AsciiDoc, Djot, light formats, and the additional writers |
 | `citeproc` | CSL citation processing |
+| `reader-pdf` | Born-digital PDF reader (opt-in; not included in `all-formats`) |
 
 `cargo check -p weavon --no-default-features` builds the library with no
 format crate. CI (continuous integration) checks the feature sets.
