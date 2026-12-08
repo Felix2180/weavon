@@ -1637,6 +1637,14 @@ fn a_list_keeps_a_footnote_definition_open_after_two_blank_lines() -> Result<()>
             "z[fn:1]\n\n[fn:1] n\n\n\nq",
             "[ Para [ Str \"z\" , Note [ Para [ Str \"n\" ] ] ] , Para [ Str \"q\" ] ]",
         ),
+        (
+            "z[fn:1]\n\n[fn:1] - a\n#+title: T\n- b",
+            "[ Para [ Str \"z\" , Note [ BulletList [ [ Plain [ Str \"a\" ] ] ] , BulletList [ [ Plain [ Str \"b\" ] ] ] ] ] ]",
+        ),
+        (
+            "z[fn:1]\n\n[fn:1] - a\n  #+title: T\n\n\n  c",
+            "[ Para [ Str \"z\" , Note [ BulletList [ [ Para [ Str \"a\" ] , Para [ Str \"c\" ] ] ] ] ] ]",
+        ),
     ])
 }
 
@@ -1700,6 +1708,10 @@ fn the_last_definition_keeps_a_second_paragraph_after_a_blank_line() -> Result<(
         (
             "z[fn:1]\n\n[fn:1] - a :: b\n\n  c\n\n[fn:2] m",
             "[ Para [ Str \"z\" , Note [ DefinitionList [ ( [ Str \"a\" ] , [ [ Para [ Str \"b\" ] , Para [ Str \"c\" ] ] ] ) ] ] ] ]",
+        ),
+        (
+            "z[fn:1]\n\n[fn:1] - a :: b\n\n  c\n#+title: T\nm",
+            "[ Para [ Str \"z\" , Note [ DefinitionList [ ( [ Str \"a\" ] , [ [ Para [ Str \"b\" ] , Plain [ Str \"c\" ] ] ] ) ] , Para [ Str \"m\" ] ] ] ]",
         ),
     ])
 }

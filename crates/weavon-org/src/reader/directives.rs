@@ -269,6 +269,10 @@ impl Parser<'_> {
                         directive(line).filter(|(key, _)| document_directive(key))
                     {
                         self.global_keyword(&name.to_ascii_lowercase(), value);
+                        // A comment keeps the place of the keyword, which is
+                        // not a blank line.
+                        body.extend(line.chars().take_while(|&c| c == ' ' || c == '\t'));
+                        body.push('#');
                     } else {
                         body.push_str(line);
                     }
