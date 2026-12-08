@@ -186,6 +186,16 @@ class CheckNoticesTests(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="weavon-notices-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
+    def test_missing_cargo_prints_one_line_and_exits_with_the_tool_missing_code(self) -> None:
+        import io
+        from contextlib import redirect_stderr
+
+        err = io.StringIO()
+        with mock.patch.object(check_notices.shutil, "which", return_value=None), redirect_stderr(err):
+            code = check_notices.main(["--root", str(check_notices.ROOT)])
+        self.assertEqual(code, check_notices.EXIT_TOOL_MISSING)
+        self.assertEqual(err.getvalue(), "notice-check: cargo is not on PATH, so the crate packages were not checked\n")
+
     def test_valid_fixture_passes(self) -> None:
         root = make_fixture(self.tmp)
         with (

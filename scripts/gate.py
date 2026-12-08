@@ -279,6 +279,11 @@ def run_cmd(
     return proc.returncode, ""
 
 
+# The exit code of a check script that could not run because a tool is missing
+# (the automake convention for a skipped test). The gate reports it as SKIP.
+EXIT_TOOL_MISSING = 77
+
+
 def cmd_check(
     argv: list[str],
     *,
@@ -286,6 +291,8 @@ def cmd_check(
 ) -> Callable[[GateContext], Result]:
     def _run(ctx: GateContext) -> Result:
         code, _ = run_cmd(argv, ctx, env=env)
+        if code == EXIT_TOOL_MISSING:
+            return skipped(f"{' '.join(argv)[:160]} reports a missing tool (exit {EXIT_TOOL_MISSING})")
         return PASSED if code == 0 else failed(f"exit code {code} of {' '.join(argv)[:160]}")
 
     return _run
