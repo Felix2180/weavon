@@ -18,7 +18,7 @@ use super::font::{Font, Fonts, Rgb};
 use super::pdf::{push_parts, push_pdf_op, push_pdf_op_sp, text_string};
 
 /// Lays out TeX math for the embedded PDF engine, normalizing `\mathbf` so
-/// bold identifiers render in upright bold roman (`Font::Bold`) rather than
+/// bold identifiers render in upright bold roman (`Font::BOLD`) rather than
 /// bold-italic while preserving `\mathbfit`, `\boldsymbol`, and `\bm`.
 pub(super) fn layout_tex(
     tex: &str,
@@ -129,15 +129,15 @@ impl MathMetrics for FaceMetrics<'_> {
 /// Returns the text style of a math font.
 fn font_for(font: MathFont) -> Font {
     match font {
-        MathFont::Italic => Font::Oblique,
-        MathFont::Bold => Font::Bold,
-        MathFont::BoldItalic => Font::BoldOblique,
-        MathFont::Mono => Font::Mono,
+        MathFont::Italic => Font::OBLIQUE,
+        MathFont::Bold => Font::BOLD,
+        MathFont::BoldItalic => Font::BOLD_OBLIQUE,
+        MathFont::Mono => Font::MONO,
         MathFont::Roman
         | MathFont::Sans
         | MathFont::Script
         | MathFont::Fraktur
-        | MathFont::DoubleStruck => Font::Regular,
+        | MathFont::DoubleStruck => Font::REGULAR,
     }
 }
 

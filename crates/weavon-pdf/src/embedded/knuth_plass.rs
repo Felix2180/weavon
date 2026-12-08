@@ -1784,7 +1784,7 @@ fn emit_cjk_transition(
         && let Some(chws_em) = ts.fonts_mut().pair_chws_em(
             prev.ch,
             next_side.ch,
-            super::font::Font::Regular,
+            super::font::Font::REGULAR,
             cjk::is_shared_cjk_punct(prev.ch),
         )
         && chws_em < 0.0
@@ -3357,6 +3357,7 @@ mod tests {
         let fonts = Fonts::load(&mut ctx, &[], None)?;
         let mut ts = Typeset::new(fonts);
         let style = RunStyle {
+            cjk: 0,
             size: 11.0,
             bold: false,
             italic: false,
@@ -3962,6 +3963,7 @@ mod tests {
         )?;
         let mut ts = Typeset::new(fonts);
         let style = RunStyle {
+            cjk: 0,
             size: 10.0,
             bold: false,
             italic: false,

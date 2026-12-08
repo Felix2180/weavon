@@ -7,6 +7,7 @@ mod args;
 mod assets;
 mod audit;
 pub mod batch;
+mod check;
 mod chunk;
 mod completions;
 mod diff;
@@ -70,6 +71,8 @@ pub enum Subcommand {
     Merge,
     /// `weavon audit`: the conversion loss and fidelity report.
     Audit,
+    /// `weavon check`: document font, glyph, and PDF compliance checks.
+    Check,
 }
 
 /// The `server` command. The program dispatches it before the other
@@ -78,7 +81,7 @@ pub(crate) const SERVER: (&str, &str) = ("server", "Run the HTTP conversion serv
 
 impl Subcommand {
     /// Each subcommand.
-    pub const ALL: [Subcommand; 19] = [
+    pub const ALL: [Subcommand; 20] = [
         Subcommand::Init,
         Subcommand::Build,
         Subcommand::Watch,
@@ -98,6 +101,7 @@ impl Subcommand {
         Subcommand::GitSetup,
         Subcommand::Merge,
         Subcommand::Audit,
+        Subcommand::Check,
     ];
 
     /// Returns the word of the subcommand.
@@ -122,12 +126,16 @@ impl Subcommand {
             Subcommand::GitSetup => "git-setup",
             Subcommand::Merge => "merge",
             Subcommand::Audit => "audit",
+            Subcommand::Check => "check",
         }
     }
 
     /// Returns the one-line summary of the subcommand for `--help` and the
     /// completion scripts.
     pub fn summary(self) -> &'static str {
+        if self == Subcommand::Check {
+            return "Check missing glyphs, fonts, and PDF compliance";
+        }
         crate::cold_text::get(crate::cold_text::SUBCOMMAND_SUMMARIES)
             .lines()
             .nth(self as usize)
@@ -161,6 +169,7 @@ impl Subcommand {
             Subcommand::Redact => ct::get(ct::USAGE_REDACT),
             Subcommand::GitSetup => ct::get(ct::USAGE_GIT_SETUP),
             Subcommand::Audit => ct::get(ct::USAGE_AUDIT),
+            Subcommand::Check => check::USAGE,
         }
     }
 }
@@ -201,5 +210,6 @@ pub fn run(command: Subcommand, arguments: &[String]) -> Result<i32> {
         Subcommand::GitSetup => git_setup::run(arguments),
         Subcommand::Merge => merge::run(arguments),
         Subcommand::Audit => audit::run(arguments),
+        Subcommand::Check => check::run(arguments),
     }
 }

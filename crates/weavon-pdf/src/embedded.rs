@@ -17,6 +17,7 @@
 mod cjk;
 mod css;
 pub(crate) mod font;
+mod font_index;
 mod hyphen;
 mod image;
 mod image_decode;
@@ -1431,8 +1432,8 @@ fn render(
         .or_else(|| lookup("pdf-bates").into_iter().next())
         .map(|text| text.trim().to_owned())
         .filter(|text| !text.is_empty());
-    let bates = match bates_raw {
-        Some(raw) => Some(BatesSpec::parse(&raw).ok_or_else(|| {
+    let bates = match bates_raw.as_deref() {
+        Some(raw) => Some(BatesSpec::parse(raw).ok_or_else(|| {
             pdf_err(format!(
                 "Invalid pdf-bates specification '{raw}': expected a trailing integer such as CASE-000001."
             ))
@@ -1517,7 +1518,21 @@ fn render(
         effective_info.title = None;
     }
 
-    let mut fonts = Fonts::load(context, &explicit, cjk)?;
+    // Only native mode searches the system fonts for the text, so only
+    // native mode walks the document for it.
+    let doc_text = if context.compat_mode().is_native() {
+        collect_document_text(
+            doc,
+            &effective_info,
+            &options,
+            watermark.as_deref(),
+            bates_raw.as_deref(),
+        )
+    } else {
+        String::new()
+    };
+    let mut fonts = Fonts::load_for_text(context, &explicit, cjk, &doc_text)?;
+    fonts.set_cjk_runs(!font::is_cjk_lang_tag(&info.lang));
 
     // A CFF face that the PDF cannot embed leaves the font set, and the
     // layout runs again: the text then uses the next face of its fallback
@@ -1686,6 +1701,72 @@ fn render(
     Ok(bytes)
 }
 
+/// Collects all visible text strings from the AST, document metadata, headers,
+/// footers, watermarks, and Bates stamps so the font loader can resolve
+/// multi-script system fallback faces on demand for uncovered grapheme clusters.
+fn collect_document_text(
+    doc: &Pandoc,
+    info: &DocInfo,
+    options: &EmbeddedPdfOptions,
+    watermark: Option<&str>,
+    bates: Option<&str>,
+) -> String {
+    use weavon_ast::walk::{Visitor, query};
+    struct Collector {
+        out: String,
+    }
+    impl Collector {
+        fn push(&mut self, text: &str) {
+            if !text.is_empty() {
+                if !self.out.is_empty() {
+                    self.out.push(' ');
+                }
+                self.out.push_str(text);
+            }
+        }
+    }
+    impl Visitor for Collector {
+        fn inline(&mut self, inline: &weavon_ast::Inline) {
+            match inline {
+                weavon_ast::Inline::Str(text) => self.push(text.as_str()),
+                weavon_ast::Inline::Code(content) => self.push(content.1.as_str()),
+                weavon_ast::Inline::Math(_, text) => self.push(text.as_str()),
+                _ => {}
+            }
+        }
+        fn block(&mut self, block: &Block) {
+            if let Block::CodeBlock(content) = block {
+                self.push(content.1.as_str());
+            }
+        }
+    }
+    let mut collector = Collector { out: String::new() };
+    for text in [
+        info.title.as_deref(),
+        info.subtitle.as_deref(),
+        info.date.as_deref(),
+        info.abstract_override.as_deref(),
+        info.abstract_title.as_deref(),
+        info.toc_title.as_deref(),
+        options.header_left.as_deref(),
+        options.header_right.as_deref(),
+        options.footer_left.as_deref(),
+        options.footer_right.as_deref(),
+        watermark,
+        bates,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        collector.push(text);
+    }
+    for author in &info.authors {
+        collector.push(author);
+    }
+    query(doc, &mut collector);
+    collector.out
+}
+
 /// Measures stamp text at size 1 using direction-aware BiDi shaping.
 fn measure_stamp_text(fonts: &mut Fonts, text: &str, font: Font) -> f64 {
     if !text.chars().any(layout::is_rtl) {
@@ -1782,7 +1863,7 @@ fn build_page_stamps(
 
     let mut overlays = Vec::with_capacity(boxes.len());
     let wm_unit_width =
-        watermark.map(|text| measure_stamp_text(&mut rendered.fonts, text, Font::Bold));
+        watermark.map(|text| measure_stamp_text(&mut rendered.fonts, text, Font::BOLD));
     for (global_idx, (rect, rotate)) in boxes.into_iter().enumerate() {
         let mut ops = String::new();
         let (disp_w, disp_h, [a, b, c, d, e, f]) = display_to_user_transform(rect, rotate);
@@ -1822,7 +1903,7 @@ fn build_page_stamps(
                 &mut rendered.fonts,
                 &mut ops,
                 text,
-                Font::Bold,
+                Font::BOLD,
                 font_size,
                 [0.45, 0.45, 0.48],
                 (-text_w * 0.5, -font_size * 0.35),
@@ -1833,7 +1914,7 @@ fn build_page_stamps(
             let label = spec
                 .format_page(global_idx)
                 .ok_or_else(|| pdf_err("The Bates page counter overflowed u64."))?;
-            let unit_w = measure_stamp_text(&mut rendered.fonts, &label, Font::Mono);
+            let unit_w = measure_stamp_text(&mut rendered.fonts, &label, Font::MONO);
             let margin_l = 18.0_f64.min(disp_w * 0.05);
             let margin_r = 36.0_f64.min(disp_w * 0.1);
             let max_w = (disp_w - margin_l - margin_r).max(36.0);
@@ -1880,7 +1961,7 @@ fn build_page_stamps(
                     &mut rendered.fonts,
                     &mut ops,
                     &label,
-                    Font::Mono,
+                    Font::MONO,
                     size,
                     [0.25, 0.25, 0.28],
                     (0.0, 0.0),
@@ -1890,7 +1971,7 @@ fn build_page_stamps(
                     &mut rendered.fonts,
                     &mut ops,
                     &label,
-                    Font::Mono,
+                    Font::MONO,
                     size,
                     [0.25, 0.25, 0.28],
                     (bx, by),

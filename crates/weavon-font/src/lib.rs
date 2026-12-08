@@ -21,6 +21,7 @@ mod collection;
 mod error;
 mod face;
 mod facedata;
+mod fallback;
 mod nfc;
 mod otl;
 mod reader;
@@ -30,8 +31,13 @@ mod text;
 
 pub use collection::{Collection, FaceStyle};
 pub use error::{FontError, FontLimits};
-pub use face::{CidSystemInfo, Face, GlyphId, OutlineFormat, PathSink, Rect, VMetrics};
+pub use face::{
+    CidSystemInfo, CoverageSummary, Face, GlyphId, OutlineFormat, PathSink, Rect, VMetrics,
+};
 pub use facedata::FaceData;
+pub use fallback::{
+    FallbackChain, FallbackEntry, FallbackTier, ScriptId, grapheme_clusters, is_cluster_visible,
+};
 pub use nfc::normalize_nfc;
 pub use shape::{FontStack, ShapedGlyph, ShapedRun, mirror_bidi_char, shape};
 pub use subset::{GidMap, GlyphSet, SubsetFont, SubsetFormat, subset, to_unicode_cmap};
