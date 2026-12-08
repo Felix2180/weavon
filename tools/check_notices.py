@@ -15,13 +15,149 @@ ROOT = Path(__file__).resolve().parents[1]
 SKIP_DIR_PARTS = {"target", "fuzz", "tests", "tools"}
 SOURCE_SUFFIXES = {".rs", ".c", ".h", ".lua", ".txt", ".tsv"}
 
+# Case-insensitive markers for ported, translated, reimplemented, or derived upstream code/data.
 PORT_MARKER_RE = re.compile(
-    r"Ported from|Data from `|third_party/licences/|see `NOTICE\.md`|"
-    r"Text\.Pandoc\.Builder|GHC\.Internal\.Float|skylighting-core 0\.15|"
-    r"doclayout`? 0\.6|commonmark-extensions`? 0\.2\.7\.3|Commonmark/Extensions/",
+    r"(?:^|\n)[ \t]*(?://!?|--|#)[ \t]*(?:ported|derived|adapted|copied|translated|reimplemented)\s+from\b|"
+    r"\b(?:ported|adapted|translated|reimplemented)\s+from\b|"
+    r"\ba\s+port\s+of\b|"
+    r"\bdata\s+from\s+(?:`|github\b)|"
+    r"third_party/licences/|"
+    r"see\s+`notice\.md`|"
+    r"text\.pandoc\.builder|"
+    r"ghc\.internal\.float|"
+    r"skylighting-core\s+0\.15|"
+    r"doclayout`?\s+0\.6|"
+    r"commonmark-extensions`?\s+0\.2\.7\.3|"
+    r"commonmark/extensions/",
+    re.IGNORECASE,
 )
 
 OUTSIDE_LINK_RE = re.compile(r"\]\(\.\./(?:\.\./third_party/|weavon-)")
+
+# Three distinctive body phrases per licence family: (opening line, last condition, disclaimer).
+LICENCE_BODY_RULES: dict[str, tuple[str, str, str]] = {
+    "BSD-3-Clause": (
+        "redistribution and use in source and binary forms",
+        "endorse or promote products derived from this software",
+        "in no event shall",
+    ),
+    "BSD-2-Clause": (
+        "redistribution and use in source and binary forms",
+        "redistributions in binary form must reproduce",
+        "in no event shall",
+    ),
+    "MIT": (
+        "permission is hereby granted, free of charge",
+        "the above copyright notice and this permission notice shall be included",
+        "without warranty of any kind",
+    ),
+    "Apache-2.0": (
+        "terms and conditions for use, reproduction, and distribution",
+        "you may reproduce and distribute copies of the work",
+        "disclaimer of warranty",
+    ),
+    "Unicode": (
+        "permission is hereby granted, free of charge, to any person obtaining a copy of data files",
+        "this copyright and permission notice appear with all copies",
+        'the data files and software are provided "as is"',
+    ),
+    "NCSA": (
+        "permission is hereby granted, free of charge, to any person obtaining a copy",
+        "endorse or promote products derived from this software",
+        "without warranty of any kind",
+    ),
+    "WTFPL": (
+        "do what the fuck you want to public license",
+        "changing it is allowed as long as the name is changed",
+        "you just do what the fuck you want to",
+    ),
+    "W3C": (
+        "copyright 1998 - 2011 w3c",
+        "you are granted a license to use, reproduce",
+        "create derivative works of this document",
+    ),
+}
+
+# Patterns for licences with body rules.
+SUPPORTED_LICENCE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("BSD-3-Clause", re.compile(r"\bBSD-3-Clause\b", re.IGNORECASE)),
+    ("BSD-2-Clause", re.compile(r"\bBSD-2-Clause\b", re.IGNORECASE)),
+    ("Apache-2.0", re.compile(r"\bApache-2\.0\b|Apache License,?\s+Version 2\.0", re.IGNORECASE)),
+    ("Unicode", re.compile(r"\bUnicode(?:-3\.0|\s+License\s+v3)\b", re.IGNORECASE)),
+    ("W3C", re.compile(r"\bW3C\b", re.IGNORECASE)),
+    ("WTFPL", re.compile(r"\bWTFPL\b", re.IGNORECASE)),
+    ("NCSA", re.compile(r"\bNCSA\b", re.IGNORECASE)),
+    ("MIT", re.compile(r"\bMIT\b")),
+]
+
+# Licences that have no body rule in LICENCE_BODY_RULES and must fail if named as active.
+UNSUPPORTED_LICENCE_RE = re.compile(
+    r"\b(?:"
+    r"A?L?GPL(?:-[0-9.]+(?:-or-later|-only)?)?|"
+    r"MPL(?:-[0-9.]+)?|"
+    r"LPPL(?:-[0-9.a-z]+)?|"
+    r"OFL(?:-[0-9.]+)?|"
+    r"CC-BY(?:-SA)?-[0-9.]+|"
+    r"CDLA-[A-Za-z0-9.-]+|"
+    r"Artistic(?:-[0-9.]+(?:-Perl)?)?|"
+    r"EPL-[0-9.]+|"
+    r"EUPL-[0-9.]+|"
+    r"ISC|"
+    r"Zlib(?!-compressed)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+FENCED_BLOCK_RE = re.compile(r"```.*?```", re.DOTALL)
+WEAVON_DUAL_LICENCE_RE = re.compile(r"MIT\s+OR\s+Apache-2\.0", re.IGNORECASE)
+DUAL_ELECTED_NOTE_RE = re.compile(
+    r"\((?:dual-licensed[^)]*Weavon uses[^)]*|elected from[^)]*)\)",
+    re.IGNORECASE,
+)
+NEGATED_SENTENCE_RE = re.compile(
+    r"\b(?:contains no material from|was not read|not used|does not contain|not included)\b",
+    re.IGNORECASE,
+)
+
+
+def extract_prose_licences(text: str) -> tuple[set[str], set[str]]:
+    """Extract (supported_families, unsupported_licences) named as active in prose."""
+    supported: set[str] = set()
+    unsupported: set[str] = set()
+
+    # Join wrapped lines within each paragraph (keep table/bullet rows distinct) so
+    # multi-line negative disclaimers like "... are GPL and are\nnot used." stay intact.
+    blocks: list[str] = []
+    buf: list[str] = []
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped:
+            if buf:
+                blocks.append(" ".join(buf))
+                buf = []
+        elif stripped.startswith(("|", "- ", "* ", "#")):
+            if buf:
+                blocks.append(" ".join(buf))
+                buf = []
+            buf.append(stripped)
+        else:
+            buf.append(stripped)
+    if buf:
+        blocks.append(" ".join(buf))
+
+    for block in blocks:
+        for sentence in re.split(r"(?<=[.!?])\s+", block):
+            if NEGATED_SENTENCE_RE.search(sentence):
+                continue
+            cleaned = WEAVON_DUAL_LICENCE_RE.sub("", sentence)
+            cleaned = DUAL_ELECTED_NOTE_RE.sub("", cleaned)
+            for family, pattern in SUPPORTED_LICENCE_PATTERNS:
+                if pattern.search(cleaned):
+                    supported.add(family)
+            for match in UNSUPPORTED_LICENCE_RE.finditer(cleaned):
+                unsupported.add(match.group(0))
+
+    return supported, unsupported
 
 
 def is_publishable(crate_dir: Path) -> bool:
@@ -34,7 +170,7 @@ def is_publishable(crate_dir: Path) -> bool:
 
 
 def crates_from_root_notices(root: Path) -> tuple[dict[str, set[str]], list[str]]:
-    """Return {crate_name: set_of_licence_files} from THIRD_PARTY_NOTICES.md and path errors."""
+    """Return {crate_name: required_licence_families} from THIRD_PARTY_NOTICES.md and path errors."""
     notices_path = root / "THIRD_PARTY_NOTICES.md"
     if not notices_path.is_file():
         return {}, ["THIRD_PARTY_NOTICES.md is missing"]
@@ -48,7 +184,7 @@ def crates_from_root_notices(root: Path) -> tuple[dict[str, set[str]], list[str]
         cols = [c.strip() for c in line.strip("|").split("|")]
         if len(cols) < 5 or cols[0] == "Material" or set(cols[0]) <= {"-", " "}:
             continue
-        material, _source, _licence, where, licence_col = cols[:5]
+        material, _source, licence_name, where, licence_col = cols[:5]
 
         # Skip pure Cargo dependency rows (not copied into crate source packages).
         if re.search(r"\(dependenc(?:y|ies)", material, re.IGNORECASE):
@@ -64,33 +200,32 @@ def crates_from_root_notices(root: Path) -> tuple[dict[str, set[str]], list[str]
                     f"THIRD_PARTY_NOTICES.md:{lineno}: missing licence file third_party/licences/{lic_file}"
                 )
 
-        # Verify explicit paths in the Where column exist.
         for token in re.findall(r"`([^`]+)`", where):
             if "/" in token and not token.startswith("http"):
                 target = root / token
                 if not target.exists():
                     errors.append(f"THIRD_PARTY_NOTICES.md:{lineno}: path does not exist: {token}")
 
-        # Extract every crate referenced in the Where column, skipping crates that only re-export
-        # or hold URLs/digests without shipping upstream code or data.
+        families, _ = extract_prose_licences(licence_name)
+
         crate_matches = list(re.finditer(r"crates/([a-z0-9_-]+)(?:/[^\s`,)]*)?", where))
         for match in crate_matches:
             crate_name = match.group(1)
-            suffix = where[match.end() : match.end() + 24]
-            if "(re-export)" in suffix or "(URLs and digests only)" in suffix:
+            suffix = where[match.end() : match.end() + 64]
+            if "(re-export)" in suffix or "URLs and digests only" in suffix:
                 continue
             crate_dir = root / "crates" / crate_name
             if not crate_dir.is_dir():
                 errors.append(f"THIRD_PARTY_NOTICES.md:{lineno}: unknown crate {crate_name}")
                 continue
             if is_publishable(crate_dir):
-                covered.setdefault(crate_name, set()).update(lic_files)
+                covered.setdefault(crate_name, set()).update(families)
 
     return covered, errors
 
 
 def crates_from_source_markers(root: Path) -> set[str]:
-    """Find publishable crates whose packaged source files declare ported or third-party material."""
+    """Find publishable crates whose packaged source files declare ported or derived material."""
     found: set[str] = set()
     crates_dir = root / "crates"
     if not crates_dir.is_dir():
@@ -128,19 +263,48 @@ def cargo_package_list(root: Path, crate_name: str) -> list[str]:
     return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
 
 
-def check_notice_contents(crate_name: str, notice_path: Path) -> list[str]:
+def has_complete_licence_body(normalized_text: str, family: str) -> bool:
+    phrases = LICENCE_BODY_RULES[family]
+    return all(phrase in normalized_text for phrase in phrases)
+
+
+def check_notice_contents(
+    crate_name: str,
+    notice_path: Path,
+    required_licences: set[str] | None = None,
+) -> list[str]:
     errors: list[str] = []
     if not notice_path.is_file():
         return [f"{crate_name}: missing {notice_path.name}"]
     text = notice_path.read_text(encoding="utf-8")
-    if len(text.strip()) < 80:
-        errors.append(f"{crate_name}: NOTICE.md is too short to hold a copyright notice and licence text")
     if OUTSIDE_LINK_RE.search(text):
         errors.append(
             f"{crate_name}: NOTICE.md links outside the crate package; embed the licence text directly"
         )
-    if not re.search(r"copyright|permission|redistribution|license|licence|wtfpl", text, re.IGNORECASE):
-        errors.append(f"{crate_name}: NOTICE.md lacks copyright or licence text")
+
+    prose = FENCED_BLOCK_RE.sub("", text)
+    prose_supported, prose_unsupported = extract_prose_licences(prose)
+    for unknown_lic in sorted(prose_unsupported):
+        errors.append(
+            f"{crate_name}: NOTICE.md names licence {unknown_lic} which has no body check rule"
+        )
+
+    expected_families = set(required_licences or set()) | prose_supported
+    normalized = re.sub(r"\s+", " ", text).lower()
+
+    if expected_families:
+        for family in sorted(expected_families):
+            if not has_complete_licence_body(normalized, family):
+                errors.append(
+                    f"{crate_name}: NOTICE.md names {family} but omits required {family} licence clauses/disclaimer"
+                )
+    else:
+        if not any(
+            has_complete_licence_body(normalized, family)
+            for family in LICENCE_BODY_RULES
+        ):
+            errors.append(f"{crate_name}: NOTICE.md lacks a complete upstream licence body")
+
     return errors
 
 
@@ -153,7 +317,11 @@ def check_notices(root: Path, run_cargo: bool = True) -> tuple[list[str], list[s
     for crate_name in all_crates:
         crate_dir = root / "crates" / crate_name
         notice_path = crate_dir / "NOTICE.md"
-        crate_errors = check_notice_contents(crate_name, notice_path)
+        crate_errors = check_notice_contents(
+            crate_name,
+            notice_path,
+            required_licences=covered.get(crate_name, set()),
+        )
         errors.extend(crate_errors)
         if crate_errors:
             continue

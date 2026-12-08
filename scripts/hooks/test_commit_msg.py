@@ -13,21 +13,27 @@ ROOT = Path(__file__).resolve().parents[2]
 HOOK = ROOT / "scripts/hooks/commit-msg"
 
 
-def run_hook(message: str, locale: str | None = None) -> str:
-    with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False) as tmp:
-        tmp.write(message)
+def run_hook_bytes(payload: bytes, locale: str | None = None) -> bytes:
+    with tempfile.NamedTemporaryFile("wb", delete=False) as tmp:
+        tmp.write(payload)
         path = Path(tmp.name)
     try:
         env = os.environ.copy()
         if locale is not None:
             env["LC_ALL"] = locale
             env["LANG"] = locale
-        proc = subprocess.run([str(HOOK), str(path)], env=env, capture_output=True, text=True)
+        proc = subprocess.run([str(HOOK), str(path)], env=env, capture_output=True)
         if proc.returncode != 0:
-            raise AssertionError(f"hook exited {proc.returncode}: {proc.stderr}")
-        return path.read_text(encoding="utf-8")
+            raise AssertionError(
+                f"hook exited {proc.returncode}: {proc.stderr.decode('utf-8', errors='replace')}"
+            )
+        return path.read_bytes()
     finally:
         path.unlink(missing_ok=True)
+
+
+def run_hook(message: str, locale: str | None = None) -> str:
+    return run_hook_bytes(message.encode("utf-8"), locale).decode("utf-8")
 
 
 class CommitMsgHookTests(unittest.TestCase):
@@ -54,6 +60,44 @@ class CommitMsgHookTests(unittest.TestCase):
             for locale in ("C", "en_US.UTF-8"):
                 self.assertEqual(run_hook(message, locale), message, f"line={line!r} locale={locale}")
 
+    def test_human_co_authors_with_first_names_preserved(self) -> None:
+        message = (
+            "feat(cli): add option\n"
+            "\n"
+            "Co-authored-by: Claude <claude@example.fr>\n"
+            "Co-authored-by: Devin <devin@example.org>\n"
+            "Co-authored-by: Claude <12345+claude@users.noreply.github.com>\n"
+            "Co-authored-by: Devin <4567+devin@users.noreply.github.com>\n"
+            "Co-authored-by: Ada Lovelace <ada@anthropic.com>\n"
+            "Co-authored-by: Jane Roe <jane@openai.com>\n"
+            "Co-Authored-By: Claude Monet <c.monet@example.org>\n"
+            "Co-authored-by: dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>\n"
+        )
+        for locale in ("C", "en_US.UTF-8"):
+            self.assertEqual(run_hook(message, locale), message, f"locale={locale}")
+
+    def test_cherry_pick_parenthesized_url_and_copilot_swe_agent_removed(self) -> None:
+        message = (
+            "fix(cli): backport option\n"
+            "\n"
+            "Generated with Claude Code (https://claude.com/claude-code)\n"
+            "Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>\n"
+            "Co-authored-by: Claude Opus 5.5 <12345+claude@users.noreply.github.com>\n"
+            "(cherry picked from commit 0123456789abcdef0123456789abcdef01234567)\n"
+        )
+        expected = (
+            "fix(cli): backport option\n"
+            "\n"
+            "(cherry picked from commit 0123456789abcdef0123456789abcdef01234567)\n"
+        )
+        for locale in ("C", "en_US.UTF-8"):
+            self.assertEqual(run_hook(message, locale), expected, f"locale={locale}")
+
+    def test_message_without_attribution_preserves_exact_bytes(self) -> None:
+        payload = b"fix(cli): keep line endings\r\n\r\n\r\n   \r\nBody line.\r\n"
+        for locale in ("C", "en_US.UTF-8"):
+            self.assertEqual(run_hook_bytes(payload, locale), payload, f"locale={locale}")
+
     def test_ai_trailers_removed_across_tools(self) -> None:
         message = (
             "fix(pdf): clamp table column widths\n"
@@ -68,6 +112,7 @@ class CommitMsgHookTests(unittest.TestCase):
             "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n"
             "Co-Authored-By: Gemini CLI <gemini@google.com>\n"
             "Co-Authored-By: Codex <noreply@openai.com>\n"
+            "Co-Authored-By: Devin AI <devin-ai-integration[bot]@users.noreply.github.com>\n"
         )
         expected = (
             "fix(pdf): clamp table column widths\n"
@@ -86,7 +131,7 @@ class CommitMsgHookTests(unittest.TestCase):
             "🤖 Generated with [Claude Code](https://claude.com/claude-code)\n"
             "\n"
             "Signed-off-by: Alice Smith <alice@example.org>\n"
-            "Co-Authored-By: Claude Monet <c.monet@example.org>\n"
+            "Co-authored-by: Claude <claude@example.fr>\n"
             "Co-Authored-By: Claude <noreply@anthropic.com>\n"
         )
         expected = (
@@ -95,7 +140,7 @@ class CommitMsgHookTests(unittest.TestCase):
             "Body paragraph.\n"
             "\n"
             "Signed-off-by: Alice Smith <alice@example.org>\n"
-            "Co-Authored-By: Claude Monet <c.monet@example.org>\n"
+            "Co-authored-by: Claude <claude@example.fr>\n"
         )
         for locale in ("C", "en_US.UTF-8"):
             self.assertEqual(run_hook(message, locale), expected, f"locale={locale}")
