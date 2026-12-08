@@ -72,6 +72,8 @@ scripts/gate.sh
 - When you change `site/`, `tools/site/`, `README.md`, `install.sh`, or `install.ps1`, also run `python3 -B -m unittest tools/measure/test_facts.py tools/measure/test_site_seo.py`.
 - When you change an installer, the GitHub Action, the `Dockerfile`, `packaging/`, or `plugins/`, also run `python3 -m unittest tools/measure/test_installers.py tools/measure/test_ecosystem.py`.
 - To prove a change against the compiled program, the servers, the C ABI, or the bindings, use [`.claude/skills/verify/SKILL.md`](.claude/skills/verify/SKILL.md). Its driver is `.claude/skills/verify/scripts/verify-weavon`, and any tool can run it.
+- To prove that a refactor keeps the behaviour, run `scripts/same-behaviour.sh BASE HEAD`. Add `--parts` or `--crates` to limit the run. The last line is `same-behaviour: 0 differences` when the behaviour is the same.
+- To count the cleanup rules, run `python3 tools/check_repo_hygiene.py --count`. Add `--rule NAME` or `--crate NAME` to limit the output. When a change lowers a count, run the same script with `--tighten` and commit the lower baseline.
 
 ## Conformance harness
 
