@@ -600,3 +600,96 @@ end"#;
         );
     }
 }
+
+#[test]
+fn compat_mode_matches_pandoc_3_14_traceback_template_and_command_bytes() {
+    let folder = Folder::new("lua-compat-3-14");
+    std::fs::write(
+        folder.0.join("traceback_print.lua"),
+        "print((select(2, xpcall(function() local x = nil; return x.y end, debug.traceback))))\n",
+    )
+    .unwrap();
+    let (rc, stdout, stderr) = folder.run(
+        &[
+            "--compat=pandoc-3.14",
+            "-f",
+            "native",
+            "-t",
+            "native",
+            "--lua-filter",
+            "traceback_print.lua",
+        ],
+        "[]\n",
+    );
+    assert_eq!((rc, stderr), (0, String::new()));
+    assert_eq!(
+        stdout,
+        "traceback_print.lua:1: attempt to index a nil value (local 'x')\n\
+stack traceback:\n\
+\ttraceback_print.lua:1: in function <traceback_print.lua:1>\n\
+\t[C]: in function 'xpcall'\n\
+\ttraceback_print.lua:1: in main chunk\n\
+[]\n"
+    );
+
+    std::fs::write(
+        folder.0.join("tpl_bad.lua"),
+        "print(pcall(pandoc.template.compile, \"$if(x)$\"))\n",
+    )
+    .unwrap();
+    let (rc, stdout, stderr) = folder.run(
+        &[
+            "--compat=pandoc-3.14",
+            "-f",
+            "native",
+            "-t",
+            "native",
+            "--lua-filter",
+            "tpl_bad.lua",
+        ],
+        "[]\n",
+    );
+    assert_eq!((rc, stderr), (0, String::new()));
+    assert_eq!(
+        stdout,
+        "false\t\"templates/default\" (line 1, column 8):\n\
+unexpected end of input\n\
+expecting \"\\n\", \"\\r\\n\", \"\\r\", \"$--\", \"$\", \"${\" or \"$$\"\n\
+[]\n"
+    );
+
+    std::fs::write(
+        folder.0.join("s_cmd_missing.lua"),
+        "print(pcall(pandoc.system.command, \"no-such-cmd-zz\", {}))\n",
+    )
+    .unwrap();
+    let (rc, stdout, stderr) = folder.run(
+        &[
+            "--compat=pandoc-3.14",
+            "-f",
+            "native",
+            "-t",
+            "native",
+            "--lua-filter",
+            "s_cmd_missing.lua",
+        ],
+        "[]\n",
+    );
+    assert_eq!((rc, stdout), (1, String::new()));
+    #[cfg(unix)]
+    assert_eq!(
+        stderr,
+        concat!(
+            "pandoc: no-such-cmd-zz: readCreateProcessWithExitCode: posix_spawnp: does not exist (No such file or directory)\n",
+            "HasCallStack backtrace:\n",
+            "  collectBacktraces, called at libraries/ghc-internal/src/GHC/Internal/Exception.hs:169:13 in ghc-internal:GHC.Internal.Exception\n",
+            "  toExceptionWithBacktrace, called at libraries/ghc-internal/src/GHC/Internal/IO.hs:260:11 in ghc-internal:GHC.Internal.IO\n",
+            "  throwIO, called at libraries/ghc-internal/src/GHC/Internal/IO/Exception.hs:315:19 in ghc-internal:GHC.Internal.IO.Exception\n",
+            "  ioException, called at libraries/ghc-internal/src/GHC/Internal/IO/Exception.hs:319:20 in ghc-internal:GHC.Internal.IO.Exception\n\n\n",
+        )
+    );
+    #[cfg(not(unix))]
+    assert!(stderr.starts_with(
+        "pandoc: no-such-cmd-zz: readCreateProcessWithExitCode: posix_spawnp: does not exist ("
+    ));
+}

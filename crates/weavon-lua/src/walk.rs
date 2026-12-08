@@ -20,7 +20,7 @@ use mlua::{Function, MultiValue, ObjectLike, Value};
 use weavon_ast::{Block, Caption, Inline, Meta, MetaValue, Pandoc, Row};
 
 use crate::object::{Node, cache_of, with_node};
-use crate::peek::{Cx, LuaText, Peek, PeekError, depth_message, lua_type_name};
+use crate::peek::{Cx, Peek, PeekError, depth_message, lua_type_name};
 use crate::push;
 use crate::tree::{
     SBlock, SBlockKind, SCaption, SCaptionData, SCell, SCellData, SCitation, SCitationData,
@@ -28,10 +28,6 @@ use crate::tree::{
     STableBody, STableBodyData, STableFoot, STableHead, STableSectionData, Stats, blocks_stats,
     inlines_stats,
 };
-
-/// The registry name of the Lua function that calls a function with a
-/// traceback handler (`call_traced` of the prelude).
-pub(crate) const CALL_TRACED: &str = "weavon.call_traced";
 
 /// How a filter walks the tree: the field `traverse` of the filter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -399,21 +395,16 @@ fn check_block_at(cx: &Cx, block: &SBlock, level: usize) -> Peek<()> {
 /// and whether the walk enters the result: a second result `false` stops
 /// it.
 fn call(cx: &Cx, function: &Function, argument: Value) -> Peek<(Value, bool)> {
-    let call_traced: Function = cx.lua.named_registry_value(CALL_TRACED)?;
-    let mut results = call_traced
-        .call::<MultiValue>((function.clone(), argument))?
-        .into_iter();
-    match results.next() {
-        Some(Value::Boolean(true)) => {
-            let first = results.next().unwrap_or(Value::Nil);
-            let descend = !matches!(results.next(), Some(Value::Boolean(false)));
-            Ok((first, descend))
-        }
-        _ => Err(PeekError::throw(match results.next() {
-            Some(Value::String(message)) => (message.text()).into_string(),
-            _ => "the filter failed with an error that is not a string".to_string(),
-        })),
-    }
+    let mut results = crate::bridge::pcall_traced(
+        cx.lua,
+        Value::Function(function.clone()),
+        MultiValue::from_iter([argument]),
+    )?
+    .map_err(PeekError::throw)?
+    .into_iter();
+    let first = results.next().unwrap_or(Value::Nil);
+    let descend = !matches!(results.next(), Some(Value::Boolean(false)));
+    Ok((first, descend))
 }
 
 enum SpliceResult<T> {

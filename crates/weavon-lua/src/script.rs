@@ -22,7 +22,6 @@ use crate::filter::{
 };
 use crate::peek::{Cx, LuaText, Peek, PeekError};
 use crate::runtime::LuaRuntime;
-use crate::walk::CALL_TRACED;
 use crate::{options, push};
 
 /// Reads a script file of at most `max_bytes` bytes, with the error text
@@ -368,20 +367,7 @@ fn traced(cx: &Cx, function: &Function, arguments: MultiValue) -> Peek<MultiValu
 }
 
 fn traced_value(cx: &Cx, function: Value, arguments: MultiValue) -> Peek<MultiValue> {
-    let call_traced: Function = cx.lua.named_registry_value(CALL_TRACED)?;
-    let mut values = vec![function];
-    values.extend(arguments);
-    let mut results = call_traced
-        .call::<MultiValue>(MultiValue::from_iter(values))?
-        .into_iter();
-    if results.next() == Some(Value::Boolean(true)) {
-        return Ok(results.collect());
-    }
-    Err(PeekError::throw(match results.next() {
-        Some(Value::String(message)) => (message.text()).into_string(),
-        Some(other) => (cx.text(&other).unwrap_or_default()).into_string(),
-        None => String::new(),
-    }))
+    crate::bridge::pcall_traced(cx.lua, function, arguments)?.map_err(PeekError::throw)
 }
 
 /// The `Sources` value of a custom reader: a list of tables with the
