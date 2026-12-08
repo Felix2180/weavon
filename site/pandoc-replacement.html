@@ -91,8 +91,8 @@
 </section>
 <section id="how" aria-labelledby="how-title">
 <h2 id="how-title">How compat mode activates</h2>
-<p class="prose">Under the name <code>pandoc</code>, or with <code>--compat=pandoc-3.14</code>, Weavon behaves as Pandoc 3.14. It reads no extra config file and makes no extra network request.</p>
-<p class="prose small muted">The old value <code>--compat=pandoc-3.13</code> still works as an alias, so your v0.2.0 scripts keep working.</p>
+<p class="prose">Under the name <code>pandoc</code>, or with <code>--compat=pandoc</code>, Weavon behaves as Pandoc 3.14. It reads no extra config file and makes no extra network request.</p>
+<p class="prose small muted">Versioned <code>--compat</code> aliases from earlier releases also remain accepted, so your v0.2.0 scripts keep working.</p>
 <div class="swap"><figure class="swap-before"><figcaption>Link pandoc to Weavon</figcaption><pre><code>weavon setup --as-pandoc</code></pre></figure><figure class="swap-after"><figcaption>Verify the link</figcaption><pre><code>pandoc --version
 pandoc 3.14
 Weavon 0.3.0 (compatible with Pandoc 3.14)</code></pre></figure></div>

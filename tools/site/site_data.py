@@ -808,7 +808,7 @@ V02_VS_V03_ROWS = [
         # facts:history-start
         "Pandoc 3.13 (65,891 of 65,937 units, 99.93%)",
         # facts:history-end
-        f"Pandoc {PANDOC_VERSION} ({CONFORMANCE['passing']:,} of {CONFORMANCE['total']:,} units, {_CONF_PCT}, {CONFORMANCE['regressions']} regressions) with `--compat=pandoc-3.13` kept as an alias",
+        f"Pandoc {PANDOC_VERSION} ({CONFORMANCE['passing']:,} of {CONFORMANCE['total']:,} units, {_CONF_PCT}, {CONFORMANCE['regressions']} regressions) via `--compat=pandoc`",
     ),
     ("Embedded PDF engine", "Croscore fonts, presets, SVG vectors, basic layout", "CSS Paged Media, Knuth-Plass line breaking, hyphenation, microtypography, colored code highlighting, SVG `<text>` and `<tspan>` hardening, `.ttc` font collections, CID CFF CJK fonts, prepend and append, watermarks, Bates numbers, and built-in PDF/A-2u and PDF/UA-1 checks"),
     ("PDF reading and redaction", "Tagged PDF and basic tables, basic redaction", "Layout-aware academic multi-column PDF reader with PDF/UA `/WritingMode` RTL and LTR fidelity and `weavon redact --verify`"),

@@ -317,7 +317,7 @@ fn native_help_leads_with_the_quick_start_and_compat_help_is_unchanged() {
     assert!(native.stdout.lines().count() <= 45, "{}", native.stdout);
     let native_stdout = native.stdout.replace("\r\n", "\n");
     for line in [
-        "  weavon notes.md -o notes.html",
+        "  weavon notes.md -s -o notes.html",
         "  weavon notes.md -o notes.pdf",
         "  weavon build docs --output-dir site",
         "  weavon setup --as-pandoc",
@@ -506,7 +506,8 @@ fn setup_links_pandoc_and_unlinks_only_its_own_link() {
         linked.stdout,
         format!(
             "Created {}, which runs weavon as pandoc.\n\
-             Drop-in mode is on. The command pandoc now runs Weavon in Pandoc {} mode.\n",
+             Drop-in mode is on. The command pandoc now runs Weavon in Pandoc {} mode.\n\
+             PDF note: 'pandoc notes.md -o notes.pdf' keeps Pandoc's pdflatex default; run 'weavon notes.md -o notes.pdf' to use the built-in PDF engine with no TeX.\n",
             pandoc.display(),
             weavon::PANDOC_VERSION
         )

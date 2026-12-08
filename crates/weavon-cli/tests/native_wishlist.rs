@@ -205,14 +205,33 @@ fn native_mode_gives_did_you_mean_hints() {
     assert_eq!(run.code, 6);
     assert_eq!(
         run.stderr,
-        "Unknown option --tabel-of-contents.\nDid you mean '--table-of-contents'?\nTry weavon --help for more information.\n"
+        "Unknown option --tabel-of-contents.\nDid you mean '--table-of-contents'?\nTry weavon --help-all or weavon help convert for more information.\n"
     );
     let run = work.run(&["--embed-resourcez"], "");
     assert!(run.stderr.contains("Did you mean '--embed-resources'?"));
     let run = work.run(&["-t", "docux"], "x");
     assert_eq!(
         (run.code, run.stderr.as_str()),
-        (22, "Unknown output format 'docux'\nDid you mean 'docx'?\n")
+        (
+            22,
+            "Unknown output format 'docux'\nDid you mean 'docx'? Run 'weavon --list-output-formats' to see supported formats.\n"
+        )
+    );
+    let run = work.run(&["-f", "bogus"], "x");
+    assert_eq!(
+        (run.code, run.stderr.as_str()),
+        (
+            21,
+            "Unknown input format 'bogus'\nRun 'weavon --list-input-formats' to see supported formats.\n"
+        )
+    );
+    let run = work.run(&["-t", "bogus"], "x");
+    assert_eq!(
+        (run.code, run.stderr.as_str()),
+        (
+            22,
+            "Unknown output format 'bogus'\nRun 'weavon --list-output-formats' to see supported formats.\n"
+        )
     );
     let run = work.run(&["-f", "markdown+fenced-divs"], "x");
     assert_eq!(run.code, 23);
@@ -1912,7 +1931,7 @@ fn server_help_names_the_native_routes_only_in_native_mode() {
         "/healthz",
         "/metrics",
         "/v1/convert",
-        "--compat=pandoc-3.14",
+        "--compat=pandoc",
     ] {
         assert!(native.stdout.contains(text), "{text}");
     }
@@ -2071,7 +2090,7 @@ fn native_docx_and_pdf_flags_work_and_compat_mode_rejects_them() {
         assert_eq!(fail.code, 6, "{bad}: {}", fail.stderr);
         if bad.starts_with("--pdf-standard=") && !bad.contains(',') {
             assert!(
-                fail.stderr.contains("none, a-2b, a-2u, ua-1"),
+                fail.stderr.contains("none, pdfa-2b, pdfa-2u, pdfua-1"),
                 "{bad}: {}",
                 fail.stderr
             );

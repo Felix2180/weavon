@@ -13,18 +13,16 @@ HTML, LaTeX, DOCX, EPUB, Typst, and embedded PDF.
 ## Quick start
 
 ```rust
-use weavon::{Context, ReaderOptions, Sources, WriterOptions};
-
-let reader = weavon::formats::text_reader("json").unwrap();
-let writer = weavon::formats::writer("json").unwrap();
-let mut context = Context::pure();
-let input = r#"{"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[]}"#;
-let doc = reader
-    .read(&Sources::from_text(input), &ReaderOptions::default(), &mut context)
-    .unwrap();
-let output = writer.write(&doc, &WriterOptions::default(), &mut context).unwrap();
-assert_eq!(output.into_bytes(), input.as_bytes());
+fn main() -> weavon::Result<()> {
+    let html = weavon::convert("# Hello", "markdown", "html")?;
+    assert_eq!(html, "<h1 id=\"hello\">Hello</h1>");
+    Ok(())
+}
 ```
+
+Use `weavon::convert_bytes` for binary output formats such as `docx` or `epub`,
+and `weavon::pipeline::convert_bytes` when you need custom reader, writer, or
+compatibility options.
 
 ## Cargo features
 

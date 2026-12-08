@@ -149,7 +149,7 @@ GRAPH_HOWTO = ["TechArticle", "HowTo", "BreadcrumbList", "FAQPage"]
 INSTALL_SH = f"curl -fsSL {D.SITE_URL}/install.sh | sh"
 INSTALL_AS_PANDOC = f"curl -fsSL {D.SITE_URL}/install.sh | sh -s -- --as-pandoc"
 INSTALL_PS1 = f"irm {D.SITE_URL}/install.ps1 | iex"
-INSTALL_PS1_PANDOC = f"& ([scriptblock]::Create((irm {D.SITE_URL}/install.ps1))) -AsPandoc"
+INSTALL_PS1_PANDOC = f"irm {D.SITE_URL}/install.ps1 | iex; weavon setup --as-pandoc"
 CARGO_BINSTALL = "cargo binstall weavon-cli"
 CARGO_BINSTALL_PANDOC = f"{CARGO_BINSTALL} && weavon setup --as-pandoc"
 CARGO_INSTALL = "cargo install --locked weavon-cli"
@@ -160,7 +160,7 @@ BREW_INSTALL = "brew install weavon/tap/weavon"
 BREW_INSTALL_PANDOC = f"{BREW_INSTALL} && weavon setup --as-pandoc"
 SCOOP_INSTALL = "scoop bucket add weavon https://github.com/weavon/scoop-bucket\nscoop install weavon/weavon"
 ACTION_STEP = f"- uses: weavon/weavon@v{D.WEAVON_VERSION}\n  with:\n    as-pandoc: true"
-DOCKER_RUN = 'docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" ghcr.io/weavon/weavon notes.md -o notes.pdf --pdf-engine=embedded'
+DOCKER_RUN = 'docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" ghcr.io/weavon/weavon notes.md -o notes.pdf'
 PRE_COMMIT = f"repos:\n  - repo: https://github.com/weavon/weavon\n    rev: v{D.WEAVON_VERSION}\n    hooks:\n      - id: weavon-lint\n      - id: weavon-fmt"
 VSCODE_INSTALL = f"cd plugins/vscode\nnpx @vscode/vsce package\ncode --install-extension weavon-{D.WEAVON_VERSION}.vsix"
 NEOVIM_SPEC = """{
@@ -273,7 +273,7 @@ BETTER_PANDOC = {
     },
     "faqs": [
         ("What does native mode add to the Pandoc command line?", "Native mode adds `weavon init --template`, multi-target `weavon build`, `weavon preview`, `weavon extract`, `weavon redact`, `weavon git-setup`, `weavon mcp`, `weavon lsp`, sandboxed `.wasm` filters, and embedded PDF."),
-        ("Do native features change Pandoc compatibility?", f"No, because native features switch off in compat mode. Run the binary as `pandoc` or pass `--compat=pandoc-{P}` to match Pandoc {P}."),
+        ("Do native features change Pandoc compatibility?", f"No, because native features switch off in compat mode. Run the binary as `pandoc` or pass `--compat=pandoc` to match Pandoc {P}."),
         ("What is a native extension?", "A native extension uses the prefix `x_`, such as `x_crossref`, `x_diagrams`, or `x_include`. Pandoc has no extension with that prefix, so names never conflict."),
         ("Can Weavon include live spreadsheet data in books?", "Yes. `x_include` imports live CSV, TSV, XLSX, and JSON tables directly into multi-target book and report builds."),
         ("How does Weavon check documents in CI?", "`weavon lint` checks 10 accessibility and DocOps rules and writes SARIF 2.1.0. `weavon fmt --check` fails when a Markdown file needs formatting."),
@@ -297,8 +297,8 @@ PANDOC_REPLACEMENT = {
 </section>
 <section id="how" aria-labelledby="how-title">
 <h2 id="how-title">How compat mode activates</h2>
-<p class="prose">Under the name <code>pandoc</code>, or with <code>--compat=pandoc-{P}</code>, Weavon behaves as Pandoc {P}. It reads no extra config file and makes no extra network request.</p>
-<p class="prose small muted">The old value <code>--compat=pandoc-3.13</code> still works as an alias, so your v0.2.0 scripts keep working.</p>
+<p class="prose">Under the name <code>pandoc</code>, or with <code>--compat=pandoc</code>, Weavon behaves as Pandoc {P}. It reads no extra config file and makes no extra network request.</p>
+<p class="prose small muted">Versioned <code>--compat</code> aliases from earlier releases also remain accepted, so your v0.2.0 scripts keep working.</p>
 {_swap(("Link pandoc to Weavon", "weavon setup --as-pandoc"), ("Verify the link", _PANDOC_VERSION_VERIFY))}
 </section>
 <section id="same" aria-labelledby="same-title">
@@ -415,7 +415,7 @@ FASTER_PANDOC = {
         ("How much faster is Weavon than Pandoc?", f"On Apple Silicon medians (1 MB text and JSON, 106 KB DOCX), Weavon {V} is [[speed_span]] faster than Pandoc {P}. Markdown to HTML without highlighting takes {_MDN_W:.2f} ms vs {_MDN_P:,.2f} ms."),
         ("Why is Weavon faster than Pandoc?", f"Weavon starts in [[cold_weavon]] compared with [[cold_pandoc]] for Pandoc {P}, defers abbreviations, translations, and syntax tables until needed, and runs batch builds in parallel."),
         ("Does Weavon use less memory than Pandoc?", f"Yes, by [[rss_min]] to [[rss_max]] times across the 11 Apple Silicon benchmarks. Peak RSS is [[rss_weavon]] for Weavon and [[rss_pandoc]] for Pandoc {P}."),
-        ("Is the output identical when Weavon is faster?", f"Yes. In all 11 timed cases, `--compat=pandoc-{P}` produces the exact same bytes as Pandoc {P}."),
+        ("Is the output identical when Weavon is faster?", f"Yes. In all 11 timed cases, `--compat=pandoc` produces the exact same bytes as Pandoc {P}."),
         (f"Where was Carta faster than Weavon {CW}?", f"On {RUN}, Carta 0.0.16 was 3.02 ms faster on highlighted `json-html` (10.93 vs 13.95 ms, skipping MathML by default) and 1.20 ms faster on highlighted `json-latex` (13.21 vs 14.41 ms) because `weavon-highlight` compiles with `opt-level = \"z\"` for size."),
         (f"How does Weavon {V} compare with v{CW}?", f"Version {V} cuts the stripped binary by {V02_DELTA_KB} to [[weavon_mb]]. CommonMark to JSON takes {_CM_W:.2f} ms, against 28.51 ms for v{CW} in the {RUN} run on the same machine."),
     ],
@@ -797,7 +797,7 @@ weavon guide.md --filter rewrite.wasm -o guide.html</code></pre>
         "tools": ["Weavon"],
         "steps": [
             {"id": "step-run", "name": "Run your Lua filter", "text": "Invoke Weavon with the same `--lua-filter` flag that Pandoc uses.", "code": "weavon doc.md --lua-filter filter.lua -o out.html"},
-            {"id": "step-compat", "name": "Check exact Pandoc parity", "text": f"Pass `--compat=pandoc-{P}` to verify byte-identical output against Pandoc.", "code": f"weavon --compat=pandoc-{P} doc.md --lua-filter filter.lua -o weavon.html"},
+            {"id": "step-compat", "name": "Check exact Pandoc parity", "text": "Pass `--compat=pandoc` to verify byte-identical output against Pandoc.", "code": "weavon --compat=pandoc doc.md --lua-filter filter.lua -o weavon.html"},
             {"id": "step-wasm", "name": "Run a sandboxed WASM filter", "text": "Load a `.wasm` filter inside Weavon's fuel and memory sandbox.", "code": "weavon doc.md --filter filter.wasm -o out.html"},
         ],
     },
@@ -928,7 +928,7 @@ curl --data-binary @paper.md "http://localhost:3030/v1/convert?to=pdf" -o paper.
         ("Is weavon server compatible with pandoc-server?", "Yes. [[server_groups_equal]] of [[server_groups]] parity groups match over both HTTP and CGI, and [[server_equal]] of [[server_total]] server matrix units matched [[server_oracle]] ([[server_pct]]) when this was recorded for [[server_recorded_for]]."),
         ("Does weavon server support Lua filters safely?", "Yes. The server runs Lua 5.4 filters inside a sandboxed virtual environment with memory and execution bounds on `POST /v1/convert`."),
         ("How do native `/v1` routes differ from pandoc-server?", "`/v1/convert`, `/v1/chunk`, and `/v1/lint` take raw bytes, while `/v1/diff` takes JSON (`old`, `new`, optional `to`). `/v1/convert` and `/v1/diff` default to HTML and CriticMarkup respectively and can return PDF when requested, `/v1/chunk` returns JSON Lines, and `/v1/lint` returns diagnostics."),
-        ("How do I turn off native routes for strict Pandoc parity?", f"Pass `--compat=pandoc-{P}` or invoke the binary as `pandoc-server`, which disables all native routes."),
+        ("How do I turn off native routes for strict Pandoc parity?", "Pass `--compat=pandoc` or invoke the binary as `pandoc-server`, which disables all native routes."),
     ],
 }
 
@@ -1116,7 +1116,7 @@ cargo build --release -p weavon-cli</code></pre>
         "steps": [
             {"id": "step-install", "name": "Install Weavon", "text": f"On macOS or Linux, run `{INSTALL_SH}`. On Windows, run `{INSTALL_PS1}` in PowerShell.", "short": "Run on macOS or Linux, or select Windows above.", "code": INSTALL_SH},
             {"id": "step-check", "name": "Check the binary", "text": "Print the version.", "code": "weavon --version"},
-            {"id": "step-link", "name": "Use Weavon as pandoc", "text": f"Run the installer with `--as-pandoc`, or run `weavon setup --as-pandoc`. Under this name, Weavon behaves as Pandoc {P}.", "code": INSTALL_AS_PANDOC},
+            {"id": "step-link", "name": "Use Weavon as pandoc", "text": f"Run the installer with `--as-pandoc`, or run `weavon setup --as-pandoc`. Under this name, `pandoc` behaves as Pandoc {P} with `pdflatex` for PDF, while `weavon` uses the built-in PDF engine.", "code": INSTALL_AS_PANDOC},
             {"id": "step-verify", "name": "Verify the pandoc link", "text": f"The first line is `pandoc {P}`, and the second line names Weavon.", "code": "pandoc --version"},
         ],
     },
@@ -1208,7 +1208,7 @@ LLMS_TXT = f"""# Weavon
 - [[in_pass]] of [[in_total]] input formats and [[out_pass]] of [[out_total]] output formats pass, and so do [[ext_pass]] of [[ext_total]] extensions and [[opt_pass]] of [[opt_total]] options. No entry fails.
 - [[crates_forbid]] of [[crates]] workspace crates enforce `#![forbid(unsafe_code)]` (only `weavon-c`, `weavon-lua`, and `weavon-wasm` use audited FFI boundary code).
 - Syntax highlighting covers all [[highlight_langs]] of [[highlight_langs]] Pandoc built-in languages using [[highlight_kde]] KDE language definitions (plus the shared Alerts helper) and [[highlight_rust]] Rust definitions written for Weavon, with 0 differences across [[highlight_replay]] replay cases.
-- On Apple Silicon ARM64 11-workload medians (1 MB inputs, 106 KB DOCX), Weavon {V} is [[speed_span]] faster than Pandoc {P} and uses [[rss_min]] to [[rss_max]] times lower peak RSS ([[rss_weavon]] vs [[rss_pandoc]]). All 11 outputs are byte-identical with `--compat=pandoc-{P}`.
+- On Apple Silicon ARM64 11-workload medians (1 MB inputs, 106 KB DOCX), Weavon {V} is [[speed_span]] faster than Pandoc {P} and uses [[rss_min]] to [[rss_max]] times lower peak RSS ([[rss_weavon]] vs [[rss_pandoc]]). All 11 outputs are byte-identical with `--compat=pandoc`.
 - Cold start (`--version`) takes [[cold_weavon]] and {COLD_W_RSS} for Weavon {V}, and [[cold_pandoc]] and {COLD_P_RSS} for Pandoc {P}.
 - In the {RUN} run against Carta 0.0.16, Weavon {CW} was faster on 9 of 11 workloads, used lower peak RSS on all 11 of 11 (1.08x to 3.35x lower), and matched Pandoc {CP} byte for byte on all 11 (Carta matched 4 default). Carta was 1.2 to 3.0 ms faster on highlighted `json-html` and `json-latex` because `weavon-highlight` compiles with `opt-level = "z"` for binary size.
 - In the same {RUN} run against ferrodoc 1.0.1 across the 6 measured core workloads, Weavon {CW} was faster and used lower peak RSS on all 6 of 6 while matching Pandoc {CP} on all 6 (ferrodoc matched 3 and has no LaTeX reader).
@@ -1328,7 +1328,7 @@ The output formats are {outputs}.
 
 ## Compat mode and native mode
 
-- Compat mode starts when you run the program as pandoc through a link, or when you give --compat=pandoc-{P}. Weavon then behaves as Pandoc {P} and the native features are off. The older value --compat=pandoc-3.13 is an alias of --compat=pandoc-{P}. Compat mode reads no configuration file and makes no network request that Pandoc would not make.
+- Compat mode starts when you run the program as pandoc through a link, or when you give --compat=pandoc. Weavon then behaves as Pandoc {P} and the native features are off. Versioned --compat aliases remain accepted for older scripts. Compat mode reads no configuration file and makes no network request that Pandoc would not make.
 - Native mode starts when you run the program as weavon. Weavon accepts the same command line and adds native workflows. Each native extension has the prefix x_.
 
 ## Native subcommands and features

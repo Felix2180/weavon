@@ -30,7 +30,7 @@ result.
 
 <!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact --> runs <!-- fact:speed_range -->24.0x to 119.0x<!-- /fact --> as fast as <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> on these <!-- fact:wall_count -->11<!-- /fact --> workloads
 and uses <!-- fact:rss_range -->8.3x to 27.1x<!-- /fact --> lower peak RSS, with <!-- fact:wall_of -->11 of 11<!-- /fact --> outputs byte-identical to
-<!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> under `--compat=pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact -->`. Measured on <!-- fact:release_date -->2026-12-07<!-- /fact --> on Apple M1
+<!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> under `--compat=pandoc`. Measured on <!-- fact:release_date -->2026-12-07<!-- /fact --> on Apple M1
 (Darwin 27.0.0, arm64, 1m load 5.12 to 4.09, 21 timed Weavon runs and 7
 interleaved <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> runs after 2 warm-ups). Cold start (`--version`) takes
 <!-- fact:cold_start_ms -->5.04 ms<!-- /fact --> and <!-- fact:cold_start_rss_mib -->2.8 MiB<!-- /fact --> RSS for Weavon against <!-- fact:pandoc_cold_start_ms -->34.28 ms<!-- /fact --> and <!-- fact:pandoc_cold_start_rss_mib -->36.8 MiB<!-- /fact --> for <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.

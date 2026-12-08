@@ -14,7 +14,7 @@
 
 ```sh
 # Convert Markdown to HTML, Word, and PDF. The PDF needs no TeX installation.
-weavon notes.md -o notes.html
+weavon notes.md -s -o notes.html
 weavon notes.md -o notes.docx
 weavon notes.md -o notes.pdf
 ```
@@ -32,7 +32,7 @@ of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> (<!-- fact:conformance_
 one of the remaining <!-- fact:conformance_deliberate -->46<!-- /fact --> units (the other <!-- fact:conformance_deliberate_pct -->0.07%<!-- /fact -->) is an intentional difference
 where Weavon leaves out GPL-licensed Pandoc files or returns a clean result
 instead of reproducing an upstream Haskell crash or stack trace.** Run the binary
-as `pandoc` (or pass `--compat=pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact -->`) to mirror <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->, or run it
+as `pandoc` (or pass `--compat=pandoc`) to mirror <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->, or run it
 as `weavon` to unlock native features like a built-in PDF engine with no TeX,
 HTML books, RAG chunking, semantic diff and Word redlines, redaction, mail
 merge, an MCP and HTTP server, exact source spans, bidirectional `1.22` JSON
@@ -52,7 +52,7 @@ every item.
 
 | Area | <!-- facts:history-start -->Weavon v0.2.0<!-- facts:history-end --> | <!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact --> |
 | --- | --- | --- |
-| Pandoc target | <!-- facts:history-start -->Pandoc 3.13 (65,891 of 65,937 units, 99.93%)<!-- facts:history-end --> | <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> (<!-- fact:conformance_of -->66,073 of 66,119<!-- /fact --> units, <!-- fact:conformance_pct -->99.93%<!-- /fact -->, 0 regressions), with `--compat=pandoc-3.13` kept as an alias |
+| Pandoc target | <!-- facts:history-start -->Pandoc 3.13 (65,891 of 65,937 units, 99.93%)<!-- facts:history-end --> | <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> (<!-- fact:conformance_of -->66,073 of 66,119<!-- /fact --> units, <!-- fact:conformance_pct -->99.93%<!-- /fact -->, 0 regressions) via `--compat=pandoc` |
 | Embedded PDF engine | Croscore fonts, presets, SVG vectors, basic layout | CSS Paged Media, Knuth-Plass line breaking, hyphenation, microtypography, `.ttc` font collections, CID CFF CJK and RTL hardening, PDF merge (`--pdf-prepend`, `--pdf-append`), watermarks, Bates numbers, and built-in PDF/A-2u and PDF/UA-1 checks |
 | PDF reader and redaction | Tagged PDF and basic tables | Layout-aware academic multi-column PDF reader and `weavon redact --verify` |
 | Publishing and workflows | Batch build, watch, diff, chunk, MCP, LSP, HTML books | Persistent `.weavon-cache`, `weavon merge` mail merge, live Word citation fields (`--docx-live-fields`), CriticMarkup round-trips, Notion (`-f notion`), Confluence (`-f confluence`), and Google Docs HTML import, `x_charts`, expanded Mermaid diagrams, `weavon audit` loss reports, and bidirectional preview scroll sync |
@@ -90,7 +90,7 @@ second line in its place to also add a `pandoc` command.
 
 ```powershell
 irm https://weavon.org/install.ps1 | iex
-& ([scriptblock]::Create((irm https://weavon.org/install.ps1))) -AsPandoc
+irm https://weavon.org/install.ps1 | iex; weavon setup --as-pandoc
 ```
 
 The installers download the prebuilt program of the latest release from the
@@ -165,7 +165,7 @@ namespace on Docker Hub is not related to this project. The image has no shell
 and no TeX, and it still writes PDF with the built-in engine.
 
 ```sh
-docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" ghcr.io/weavon/weavon notes.md -o notes.html
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" ghcr.io/weavon/weavon notes.md -o notes.pdf
 ```
 
 ### Use Weavon as `pandoc`
@@ -183,7 +183,10 @@ Windows, in the folder that `install.ps1` uses). Use `--dir PATH` to pick
 another folder. An unrelated `pandoc` program stays in place unless you add
 `--force`. `weavon setup --unlink` removes the link, but only when the link
 points to Weavon. Plain `weavon setup` prints the drop-in status and the
-commands for drop-in mode, font packs, and shell completions.
+commands for drop-in mode, font packs, and shell completions. Under the name
+`pandoc`, `pandoc notes.md -o notes.pdf` keeps Pandoc's `pdflatex` default and
+requires TeX; run `weavon notes.md -o notes.pdf` to use the built-in PDF engine
+without TeX.
 
 <details>
 <summary>Build from source and install shell completions</summary>
@@ -213,8 +216,8 @@ Weavon takes the same arguments as Pandoc, so the commands you already know
 work as they are.
 
 ```sh
-# Convert Markdown to HTML.
-weavon notes.md -o notes.html
+# Convert Markdown to a complete HTML page.
+weavon notes.md -s -o notes.html
 
 # Write a PDF with no TeX installation.
 weavon notes.md -o notes.pdf
@@ -248,14 +251,14 @@ select the mode.
 
 | | Native mode | Pandoc compatibility mode |
 | --- | --- | --- |
-| How to start it | Run `weavon`. | Run the program as `pandoc`, or pass `--compat=pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact -->`. |
+| How to start it | Run `weavon`. | Run the program as `pandoc`, or pass `--compat=pandoc`. |
 | Behavior | Accepts the Pandoc command line and adds the native commands and `x_` extensions. | Behaves as <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. Native features are off. |
 | Configuration | Reads `weavon.yaml` from the input folder or a parent folder. | Reads no configuration file. |
 | PDF output | Uses the embedded engine when you give no `--pdf-engine`. | Uses `pdflatex` when you give no `--pdf-engine`, as Pandoc does. |
 | HTML math | MathML by default. | MathML by default, as in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. |
 
-`--compat=pandoc-3.13` is an alias of `--compat=pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact -->`, so scripts
-from <!-- facts:history-start -->v0.2.0<!-- facts:history-end --> keep working. In compatibility mode, the first line of
+Versioned `--compat` aliases from earlier releases also remain accepted, so
+scripts from <!-- facts:history-start -->v0.2.0<!-- facts:history-end --> keep working. In compatibility mode, the first line of
 `pandoc --version` is `pandoc <!-- fact:pandoc_version_num -->3.14<!-- /fact -->`, and the second line names Weavon.
 Compatibility mode makes no network request that Pandoc does not make.
 
@@ -353,7 +356,7 @@ memory that the operating system keeps for the process. Text workloads use
 
 <!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact --> runs <!-- fact:speed_range -->24.0x to 119.0x<!-- /fact --> as fast as <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> on these <!-- fact:wall_count -->11<!-- /fact --> workloads,
 uses <!-- fact:rss_range -->8.3x to 27.1x<!-- /fact --> lower peak RSS, and writes byte-identical output in all <!-- fact:wall_count -->11<!-- /fact -->
-cases under `--compat=pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact -->`. On cold start (`--version`), Weavon takes
+cases under `--compat=pandoc`. On cold start (`--version`), Weavon takes
 <!-- fact:cold_start_ms -->5.04 ms<!-- /fact --> and <!-- fact:cold_start_rss_mib -->2.8 MiB<!-- /fact --> RSS against <!-- fact:pandoc_cold_start_ms -->34.28 ms<!-- /fact --> and <!-- fact:pandoc_cold_start_rss_mib -->36.8 MiB<!-- /fact --> for <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 
 The shipped macOS ARM64 `dist` binary is <!-- fact:binary_size_bytes -->8,979,200 bytes<!-- /fact -->
@@ -541,7 +544,7 @@ gives the design.
   (`{"old": "...", "new": "...", "to": "html"}`) and returns the diff output
   directly. With `to=pdf`, the server writes
   PDF in the process. A request deadline or a server stop cancels the
-  conversion job. `--compat=pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact -->` turns off the native routes, and
+  conversion job. `--compat=pandoc` turns off the native routes, and
   `pandoc-server` always behaves as <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. See
   [`docs/SERVER.md`](docs/SERVER.md) for routes, limits, and production build
   profiles.

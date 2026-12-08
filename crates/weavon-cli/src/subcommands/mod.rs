@@ -21,6 +21,7 @@ mod lint;
 mod lsp;
 mod mcp;
 mod merge;
+mod output_record;
 mod preview;
 pub mod redact;
 mod setup;

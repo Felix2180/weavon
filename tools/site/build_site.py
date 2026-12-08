@@ -1132,7 +1132,7 @@ def facts_json(repo: dict | None = None) -> dict:
             {"claim": f"On cold start (--version), Weavon {ver} takes {t['cold_weavon']} and {D.COLD_START['weavonRssMiB']:g} MiB RSS, and Pandoc {pandoc_ver} takes {t['cold_pandoc']} and {D.COLD_START['pandocRssMiB']:g} MiB.", "source": "docs/BENCHMARKS.md"},
             {"claim": "In the 2026-12-04 run with Carta 0.0.16 and Pandoc 3.13, Weavon 0.2.0 is faster than Carta on 9 of 11 workloads, uses lower peak RSS on all 11 of 11, and matches Pandoc 3.13 byte for byte in all 11 cases. Default Carta matches 4 cases and is 1.2 to 3.0 ms faster on highlighted json-html and json-latex.", "source": "docs/BENCHMARKS.md"},
             {"claim": f"{t['crates_forbid']} of {t['crates']} workspace crates enforce #![forbid(unsafe_code)], and only weavon-c, weavon-lua, and weavon-wasm hold audited unsafe code at a boundary. {t['crates_published']} crates are published on crates.io.", "source": "README.md"},
-            {"claim": f"Weavon {ver} targets Pandoc {pandoc_ver} in compat mode and keeps --compat=pandoc-3.13 as an alias. It adds CSS Paged Media and built-in PDF/A-2u and PDF/UA-1 structural compliance checks in the embedded PDF engine, live Word fields, Notion (-f notion), Confluence (-f confluence), and Google Docs (-f html) import, x_charts, weavon merge, weavon audit, cancellation in the bindings, crates.io packages, and static Linux musl binaries.", "source": "CHANGELOG.md"},
+            {"claim": f"Weavon {ver} targets Pandoc {pandoc_ver} in compat mode (--compat=pandoc). It adds CSS Paged Media and built-in PDF/A-2u and PDF/UA-1 structural compliance checks in the embedded PDF engine, live Word fields, Notion (-f notion), Confluence (-f confluence), and Google Docs (-f html) import, x_charts, weavon merge, weavon audit, cancellation in the bindings, crates.io packages, and static Linux musl binaries.", "source": "CHANGELOG.md"},
         ],
         "pages": [canonical(page) for page in PAGES],
         "data": {
@@ -1630,7 +1630,7 @@ def software(repo: dict | None = None) -> dict:
         "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
         "publisher": {"@id": ORG_ID},
         "featureList": [
-            f"Pandoc {repo['pandocVersion']} compatible command line (compat mode, with --compat=pandoc-3.13 as an alias)",
+            f"Pandoc {repo['pandocVersion']} compatible command line (--compat=pandoc)",
             f"{in_fmt['nativeTotal']} input formats and {out_fmt['nativeTotal']} output formats in native mode ({in_fmt['total']} and {out_fmt['total']} in Pandoc {repo['pandocVersion']} compat mode)",
             f"{repo['highlightLanguages']} built-in syntax highlighting languages",
             f"Lua 5.4 filters ({lua['equal']} of {lua['total']} APIs) and pure-Rust sandboxed WebAssembly filters",

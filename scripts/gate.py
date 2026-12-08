@@ -982,6 +982,18 @@ def check_cargo_features(ctx: GateContext) -> Result:
     combos.append(
         ["cargo", "clippy", "--locked", "-p", "weavon-cli", "--no-default-features", "--", "-D", "warnings"]
     )
+    combos.append(
+        [
+            "cargo",
+            "test",
+            "--locked",
+            "-p",
+            "weavon",
+            "--features",
+            "reader-pdf",
+            "convert_bytes_handles_1000_random_and_truncated_inputs_per_binary_format",
+        ]
+    )
     for argv in combos:
         code, _ = run_cmd(argv, ctx)
         if code != 0:
@@ -1131,6 +1143,17 @@ def check_ecosystem_tests(ctx: GateContext) -> Result:
         if code != 0:
             return failed(f"{script} failed (exit {code})")
     return PASSED
+
+
+def check_install_ps1(ctx: GateContext) -> Result:
+    """install.ps1 installs and uninstalls the weavon binary from a local release (Windows)."""
+    binary, err = ensure_weavon_binary(ctx)
+    if err or binary is None:
+        return failed(err or "no weavon binary")
+    env = {"PYTHONDONTWRITEBYTECODE": "1", "WEAVON_BIN": str(binary.resolve())}
+    argv = [PYTHON, "-B", "-m", "unittest", "-v", "tools/measure/test_installers.py", "-k", "InstallPs1Test"]
+    code, _ = run_cmd(argv, ctx, env=env)
+    return PASSED if code == 0 else failed(f"install.ps1 install test failed (exit {code})")
 
 
 def check_tool_tests(ctx: GateContext) -> Result:
@@ -1908,6 +1931,7 @@ CHECKS: list[Check] = [
     Check("bench-results", check_bench_results, ("local", "ci", "measure"), "Benchmark result files: fields, medians, inputs, and a measured commit in the history"),
     Check("wallclock-tests", cmd_check([PYTHON, "-B", "tools/wallclock_tests.py"]), ("local", "quick", "ci", "platform", "measure"), "No test outside the timing profile asserts on a wall-clock time"),
     Check("timing-tests", cmd_check(["cargo", "test", "--workspace", "--locked", "--quiet", "--", "--test-threads=1"], env={"WEAVON_TIMING": "1"}), ("timing",), "Real time limits of the tests, one test at a time (run on a quiet machine)"),
+    Check("install-ps1", check_install_ps1, ("platform",), "install.ps1 installs and uninstalls a local release", hosts=("windows",)),
     Check("tool-tests", check_tool_tests, ("local", "ci", "release", "publish", "measure"), "Python tool unit tests"),
     Check("dist-smoke", check_dist_smoke, ("dist",), "Stripped dist build and CLI smoke tests"),
     Check("binary-size", check_binary_size, ("dist", "release-build"), "Per-target binary size ledger gate"),

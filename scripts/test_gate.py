@@ -762,7 +762,7 @@ class SiteAssetsAndSizeLedgerTests(GateTestCase):
         with mock.patch.object(
             gate,
             "run_cmd",
-            side_effect=[(0, "")] * (len(gate.EXPECTED_WEAVON_FEATURES) + 2)
+            side_effect=[(0, "")] * (len(gate.EXPECTED_WEAVON_FEATURES) + 3)
             + [(0, "weavon-cli v0.3.0\n└── weavon-lua v0.3.0\n")],
         ):
             reason = gate.check_cargo_features(gate.GateContext(root=gate.ROOT, profile="ci"))
@@ -806,6 +806,14 @@ class SiteAssetsAndSizeLedgerTests(GateTestCase):
             check = gate.CHECKS_BY_NAME["site-recorded"]
             reason = self.assertFails(check.run(gate.GateContext(root=root, profile="release")))
             self.assertIn("exit code 1", reason)
+
+    @planted_fault("install-ps1")
+    def test_install_ps1_fails_when_the_install_test_fails(self) -> None:
+        binary = (gate.ROOT / "README.md", None)
+        with mock.patch.object(gate, "ensure_weavon_binary", return_value=binary), \
+                mock.patch.object(gate, "run_cmd", return_value=(1, "")):
+            reason = self.assertFails(gate.check_install_ps1(gate.GateContext(profile="platform")))
+        self.assertIn("install.ps1 install test failed", reason)
 
     @planted_fault("repo-hygiene")
     def test_repo_hygiene_fails_on_a_finding(self) -> None:

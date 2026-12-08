@@ -125,7 +125,7 @@ Common options:
       --pdf-engine=ENG  PDF engine: embedded (default), typst, xelatex, lualatex, pdflatex
       --clean           Clean markup for LLM and retrieval output
       --profile=NAME    Apply a profile from weavon.yaml
-      --compat=MODE     Select native or pandoc-3.14 compatibility mode
+      --compat=MODE     Select native or pandoc compatibility mode
 
 Run 'weavon --help-all' for the complete list of native and Pandoc options.
 ";
@@ -279,7 +279,7 @@ enum ServerDispatch<'a> {
 /// `weavon-server` and the `server` subcommand, the mode comes from
 /// `--compat`, then `WEAVON_COMPAT` (`variable`), then the program name, as
 /// for a conversion. So `weavon server` serves the native routes and
-/// `pandoc server` and `weavon --compat=pandoc-3.14 server` do not.
+/// `pandoc server` and `weavon --compat=pandoc server` do not.
 #[cfg(feature = "server")]
 fn server_dispatch<'a>(
     program: &str,
@@ -632,9 +632,13 @@ fn check_parsed(parsed: &opts::Parsed, mode: CompatMode) -> Result<()> {
             message.push_str(&weavon_data::concat2(&hint, "\n"));
         }
     }
-    let program = if mode.is_native() { "weavon" } else { "pandoc" };
+    let help_hint = if mode.is_native() {
+        "Try weavon --help-all or weavon help convert for more information."
+    } else {
+        "Try pandoc --help for more information."
+    };
     Err(Error::Option(
-        weavon_data::concat4(&message, "Try ", program, " --help for more information.").into(),
+        weavon_data::concat2(&message, help_hint).into(),
     ))
 }
 
@@ -666,6 +670,12 @@ fn run_help_subcommand(arguments: &[String]) -> Result<i32> {
         write_stdout_text(&info::native_help())?;
         return Ok(0);
     }
+    if topic == "version" {
+        write_stdout(
+            b"Usage: weavon version\n\nPrints the Weavon version, features, and default user data directory.\nIf a regular file named 'version' exists in the current directory, weavon converts that file instead.\nUse 'weavon --version' to always print the version.\n",
+        )?;
+        return Ok(0);
+    }
     if topic == "convert" {
         write_stdout_text(CONVERT_HELP)?;
         return Ok(0);
@@ -694,7 +704,7 @@ fn check_mistyped_subcommand(positional: &[String]) -> Result<()> {
     if first == "-"
         || convert::is_http_url(first)
         || first.contains(['.', '/', '\\'])
-        || std::path::Path::new(first).exists()
+        || std::path::Path::new(first).is_file()
     {
         return Ok(());
     }
@@ -735,6 +745,10 @@ fn run_checked(
         if let Some((name, arguments)) = rest.split_first() {
             if name == "help" {
                 return run_help_subcommand(arguments);
+            }
+            if name == "version" && arguments.is_empty() && !std::path::Path::new(name).is_file() {
+                write_stdout(info::version_text("weavon", &default_user_data_dir()).as_bytes())?;
+                return Ok(0);
             }
             if name == "convert" {
                 if arguments.is_empty() && std::io::stdin().is_terminal()
@@ -1201,5 +1215,31 @@ mod tests {
         ] {
             assert_eq!(fast_version_program(special), None, "{special}");
         }
+    }
+
+    #[test]
+    fn native_version_word_prints_version_when_no_file_exists() {
+        assert!(!std::path::Path::new("version").exists());
+        let code = run_checked("weavon", CompatMode::Native, false, &args(&["version"])).unwrap();
+        assert_eq!(code, 0);
+        let compat_err =
+            run_checked("weavon", CompatMode::Pandoc3_14, true, &args(&["version"])).unwrap_err();
+        assert_eq!(compat_err.exit_code(), 1);
+    }
+
+    #[test]
+    fn unknown_option_points_to_help_all_in_native_mode_and_stays_pandoc_in_compat() {
+        let parsed = opts::parse_with_native(&args(&["--unknown-flag"]), native::native_options());
+        let native_err = check_parsed(&parsed, CompatMode::Native).unwrap_err();
+        assert_eq!(
+            native_err.to_string(),
+            "Unknown option --unknown-flag.\nTry weavon --help-all or weavon help convert for more information."
+        );
+        let compat_parsed = opts::parse(&args(&["--clean"]));
+        let compat_err = check_parsed(&compat_parsed, CompatMode::Pandoc3_14).unwrap_err();
+        assert_eq!(
+            compat_err.to_string(),
+            "Unknown option --clean.\nTry pandoc --help for more information."
+        );
     }
 }

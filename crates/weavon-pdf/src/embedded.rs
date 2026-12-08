@@ -966,7 +966,7 @@ fn render(
                             format!(
                                 "The embedded PDF engine does not support the standard {name}."
                             ),
-                            "Use a-2b, a-2u or ua-1.",
+                            "Use pdfa-2b, pdfa-2u or pdfua-1.",
                         );
                     }
                     standard
@@ -983,7 +983,7 @@ fn render(
     if has_attachments {
         if explicit_standards && standards.contains(&PdfStandard::Ua1) {
             return Err(pdf_err(
-                "PDF/UA-1 (--pdf-standard=ua-1) cannot be combined with --pdf-prepend or --pdf-append because imported pages do not preserve full /StructTreeRoot and /ParentTree remapping.",
+                "PDF/UA-1 (--pdf-standard=pdfua-1) cannot be combined with --pdf-prepend or --pdf-append because imported pages do not preserve full /StructTreeRoot and /ParentTree remapping.",
             ));
         }
         if !explicit_standards {
@@ -1516,7 +1516,7 @@ fn render(
                         "The document does not satisfy PDF/UA-1 checks ({}); omitting the PDF/UA-1 claim from XMP metadata.",
                         reasons.join("; ")
                     ),
-                    "Start headings at H1 without skipping levels, provide alt text for figures, and verify with --pdf-check=ua-1.",
+                    "Start headings at H1 without skipping levels, provide alt text for figures, and verify with --pdf-check=pdfua-1.",
                 );
             }
         }

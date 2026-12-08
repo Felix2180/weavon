@@ -275,7 +275,7 @@ pub fn resolve_mode(
 fn parse_mode(value: &str, origin: &str) -> Result<CompatMode> {
     CompatMode::parse(value).ok_or_else(|| {
         crate::opt_err_fmt(format_args!(
-            "Unknown {origin} value '{value}'. The values are pandoc-3.14, pandoc-3.13, pandoc, native and weavon."
+            "Unknown {origin} value '{value}'. The values are pandoc, native, weavon, pandoc-3.14 and pandoc-3.13."
         ))
     })
 }
@@ -589,7 +589,7 @@ pub(crate) fn parse_pdf_check(value: &str) -> Result<PdfCheckTarget> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
         return Err(crate::opt_err(
-            "Unknown --pdf-check value ''. Expected one of: pdfa-2u (a-2u), pdfa-2b (a-2b), pdfua-1 (ua-1), or all.",
+            "Unknown --pdf-check value ''. Expected one of: pdfa-2u, pdfa-2b, pdfua-1, or all.",
         ));
     }
     let mut want_a2b = false;
@@ -612,7 +612,7 @@ pub(crate) fn parse_pdf_check(value: &str) -> Result<PdfCheckTarget> {
             }
             None => {
                 return Err(crate::opt_err_fmt(format_args!(
-                    "Unknown --pdf-check value '{raw}'. The values are pdfa-2u (a-2u), pdfa-2b (a-2b), pdfua-1 (ua-1) and all."
+                    "Unknown --pdf-check value '{raw}'. The values are pdfa-2u, pdfa-2b, pdfua-1 and all."
                 )));
             }
         }
@@ -633,7 +633,7 @@ pub(crate) fn parse_pdf_standard(value: &str) -> Result<String> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
         return Err(crate::opt_err(
-            "Unknown --pdf-standard value ''. Expected one of: none, a-2b, a-2u, ua-1.",
+            "Unknown --pdf-standard value ''. Expected one of: none, pdfa-2b, pdfa-2u, pdfua-1.",
         ));
     }
     let mut tokens = Vec::new();
@@ -646,7 +646,7 @@ pub(crate) fn parse_pdf_standard(value: &str) -> Result<String> {
         }
         let Some(canonical) = normalize_pdf_standard_token(&token) else {
             return Err(crate::opt_err_fmt(format_args!(
-                "Unknown --pdf-standard value '{token}'. Expected one of: none, a-2b, a-2u, ua-1 (or pdfa-2b, pdfa-2u, pdfua-1)."
+                "Unknown --pdf-standard value '{token}'. Expected one of: none, pdfa-2b, pdfa-2u, pdfua-1."
             )));
         };
         tokens.push(canonical);
@@ -662,7 +662,7 @@ pub(crate) fn parse_pdf_standard(value: &str) -> Result<String> {
         }
         if !PDF_STANDARD_TOKENS.contains(token) {
             return Err(crate::opt_err_fmt(format_args!(
-                "Unknown --pdf-standard value '{token}'. Expected one of: none, a-2b, a-2u, ua-1."
+                "Unknown --pdf-standard value '{token}'. Expected one of: none, pdfa-2b, pdfa-2u, pdfua-1."
             )));
         }
     }
@@ -862,8 +862,16 @@ mod tests {
             assert!(apply(&mut native, &bad).is_err(), "{name}={val}");
         }
         let err = parse_pdf_standard("x-4").unwrap_err().to_string();
-        assert!(err.contains("none, a-2b, a-2u, ua-1"), "{err}");
+        assert!(err.contains("none, pdfa-2b, pdfa-2u, pdfua-1"), "{err}");
+        let check_err = parse_pdf_check("bogus").unwrap_err().to_string();
+        assert!(
+            check_err.contains("pdfa-2u, pdfa-2b, pdfua-1 and all"),
+            "{check_err}"
+        );
         assert_eq!(parse_pdf_standard("none").unwrap(), "none");
+        assert_eq!(parse_pdf_standard("pdfa-2b").unwrap(), "a-2b");
+        assert_eq!(parse_pdf_standard("pdfa-2u").unwrap(), "a-2u");
+        assert_eq!(parse_pdf_standard("pdfua-1").unwrap(), "ua-1");
         assert_eq!(parse_pdf_standard("a-2b").unwrap(), "a-2b");
         assert_eq!(parse_pdf_standard("a-2u").unwrap(), "a-2u");
         assert_eq!(parse_pdf_standard("ua-1").unwrap(), "ua-1");

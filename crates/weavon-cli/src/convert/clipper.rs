@@ -5,7 +5,7 @@
 //! the content type, extracts HTML articles with readability (`--main-content`),
 //! preserves OpenGraph and JSON-LD metadata, resolves relative URLs against the
 //! final URL, and fetches referenced images into `context.media` under strict
-//! SSRF and size limits. Compat mode (`--compat=pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact -->` and
+//! SSRF and size limits. Compat mode (`--compat=pandoc` and
 //! `argv[0] == "pandoc"`) never invokes this module.
 //!
 //! The page and each image get the same SSRF (server-side request forgery)

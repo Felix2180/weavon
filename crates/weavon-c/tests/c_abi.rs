@@ -1058,3 +1058,76 @@ fn the_header_compiles_as_strict_c99() {
     let stdout = String::from_utf8(run.stdout).unwrap();
     assert_eq!(stdout, format!("ok {}\n", weavon::WEAVON_VERSION));
 }
+
+/// Extracts the C quick start from `crates/weavon-c/README.md`, compiles it
+/// with strict C99 flags, links against `libweavon_c.a`, and verifies output.
+#[test]
+fn readme_quickstart_compiles_and_runs_as_strict_c99() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let readme = std::fs::read_to_string(manifest_dir.join("README.md")).unwrap();
+    let start = readme
+        .find("```c\n")
+        .expect("crates/weavon-c/README.md must contain a ```c code block")
+        + "```c\n".len();
+    let end = readme[start..]
+        .find("\n```")
+        .expect("unterminated ```c code block")
+        + start;
+    let source_text = &readme[start..end];
+
+    if !cc_available() {
+        eprintln!("cc is not on PATH: the C99 quick start check did not run.");
+        return;
+    }
+    let include = manifest_dir.join("include");
+    let work = Path::new(env!("CARGO_TARGET_TMPDIR")).join("weavon-c-readme");
+    std::fs::create_dir_all(&work).unwrap();
+    let source = work.join("main.c");
+    std::fs::write(&source, format!("{source_text}\n")).unwrap();
+    let object = work.join("main.o");
+    let compile = Command::new("cc")
+        .args(["-std=c99", "-Wall", "-Wextra", "-Werror", "-pedantic", "-c"])
+        .arg("-I")
+        .arg(&include)
+        .arg(&source)
+        .arg("-o")
+        .arg(&object)
+        .output()
+        .unwrap();
+    assert!(
+        compile.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let library = build_dir().join("libweavon_c.a");
+    if !library.is_file() {
+        eprintln!(
+            "{} does not exist: run `cargo build -p weavon-c` before `cargo test` to link and execute the C quick start.",
+            library.display()
+        );
+        return;
+    }
+    let program = work.join("convert");
+    let mut link = Command::new("cc");
+    link.arg(&object).arg(&library).arg("-o").arg(&program);
+    if cfg!(target_os = "macos") {
+        link.args(["-liconv", "-lm"]);
+    } else {
+        link.args(["-lgcc_s", "-lutil", "-lrt", "-lpthread", "-ldl", "-lm"]);
+    }
+    let linked = link.output().unwrap();
+    assert!(
+        linked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&linked.stderr)
+    );
+    let run = Command::new(&program).output().unwrap();
+    assert!(
+        run.status.success(),
+        "exit {:?}: {}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stdout = String::from_utf8(run.stdout).unwrap();
+    assert_eq!(stdout, "<h1 id=\"hello\">Hello</h1>\n");
+}

@@ -241,7 +241,7 @@ jobs:
           for lib in "${libs[@]}"; do
             cp "target/$TARGET/dist-lib/$lib" "$cname/lib/"
           done
-          cp LICENSE-MIT LICENSE-APACHE README.md THIRD_PARTY_NOTICES.md \
+          cp LICENSE-MIT LICENSE-APACHE crates/weavon-c/README.md THIRD_PARTY_NOTICES.md \
             target/THIRD_PARTY_LICENSES.html "$cname/"
           cp -R third_party/licences/* "$cname/third_party/licences/"
           if [[ "$RUNNER_OS" == Windows ]]; then

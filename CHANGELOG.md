@@ -72,6 +72,64 @@ This file records each notable change to Weavon. The version numbers follow
   uses the next font. Only a valid font that is too large for the CFF format
   embeds whole, with `W_PDF_FONT_NOT_SUBSET`.
 
+### Deprecated
+
+- `weavon build --clean` is deprecated because it deletes planned outputs in
+  book mode and cleans markup in batch mode. It keeps its v0.3.0 behaviour and
+  prints a deprecation warning naming `--clean-output` and `--clean-markup`.
+
+### CLI and onboarding
+
+- Add a tested C99 quick start in `crates/weavon-c/README.md` and bundle it in
+  `weavon-c` release archives.
+- Add top-level `weavon::convert` and `weavon::convert_bytes` convenience
+  functions and a tested quick start in `crates/weavon/README.md`.
+- Standardize documentation, `weavon doctor`, and CLI help on `--compat=pandoc`
+  and use one consistent Docker command (`notes.md -o notes.pdf` without the
+  redundant `--pdf-engine=embedded`) across `README.md`, `docs/INTEGRATIONS.md`,
+  and `site/install.html`.
+- Use `-s` in the README and `weavon --help` HTML quick-start examples so they
+  write a complete HTML page with `<meta charset="utf-8">`, and document in
+  `weavon setup --as-pandoc`, `README.md`, and the install page that `pandoc`
+  keeps Pandoc's `pdflatex` default while `weavon` uses the built-in PDF engine.
+- Add automatic shell `PATH` registration to `install.sh` (with
+  `--no-modify-path` and `WEAVON_NO_MODIFY_PATH=1` opt-outs) and shorten the
+  Windows PowerShell drop-in command to
+  `irm https://weavon.org/install.ps1 | iex; weavon setup --as-pandoc`.
+- Standardize `--pdf-standard` and `--pdf-check` help text, diagnostics, and
+  documentation on `pdfa-2u`, `pdfa-2b`, and `pdfua-1` while continuing to
+  accept the short `a-2u`, `a-2b`, and `ua-1` spellings.
+- Print concrete next commands in `weavon setup` and `weavon setup --as-pandoc`
+  when a Homebrew `pandoc` or an earlier writable `PATH` directory is detected
+  (including `brew unlink pandoc && weavon setup --as-pandoc`).
+- Report `filters` (the key written in `weavon.yaml`) instead of `lua-filters`
+  when an untrusted project file lists `.lua` entries under `filters:`.
+- Point unknown option errors in native mode to `weavon --help-all` and
+  `weavon help convert` instead of `weavon --help`, and note in `weavon --help`
+  that `--compat=pandoc` disables native options and subcommands.
+- Point unknown input and output format errors in native mode to
+  `weavon --list-input-formats` and `weavon --list-output-formats` alongside
+  any near-match suggestion.
+- Print the Weavon version for `weavon version` in native mode when no file
+  named `version` exists in the working directory.
+- Skip rendered sibling outputs (such as `.html` and `.docx` next to `.md`)
+  when `weavon build .` walks a folder into a separate output directory, print
+  a stderr notice naming each skipped file, and report real CLI options instead
+  of `output-file` on batch output collisions.
+- Protect existing untracked files from being overwritten or deleted by
+  `weavon build` (and `--clean-output`) unless `--force` is passed. Generated
+  outputs are recorded by SHA-256 in `.weavon-generated`; output folders made
+  by v0.3.0 (marked with `.weavon-output` and holding no source files) are
+  adopted once with a notice and recorded in `.weavon-generated` on the first
+  build.
+- `weavon build` removes the output of a source file that you deleted, and
+  `--clean-output` also removes each recorded output that the build does not
+  make. A file that changed after Weavon wrote it stays, and each refusal says
+  whether Weavon did not write the file or the file changed. The next build
+  records the outputs of an interrupted build, and no build writes through a
+  symbolic link. `weavon build -o FILE` now stops with a hint to use
+  `--output-dir`.
+
 ## [0.3.0] - 2026-12-07
 
 This release moves compatibility mode to <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->, adds major embedded PDF,

@@ -46,6 +46,7 @@ use weavon_yaml::Entrance;
 
 use super::assets::{self, AssetOptimizer, AssetReadPolicy};
 use super::document::{native_context, note};
+use super::output_record::{Existing, OutputRecord, Prune, recover_interrupted_build};
 use crate::settings::Settings;
 
 /// The largest default number of threads.
@@ -88,6 +89,28 @@ fn is_document_extension(ext: &str) -> bool {
     )
 }
 
+/// Returns `true` for rendered output extensions that are often generated
+/// beside a markup source file (for example `notes.html` or `notes.docx`
+/// alongside `notes.md`).
+fn is_rendered_output_extension(ext: &str) -> bool {
+    matches!(
+        ext,
+        "docx" | "epub" | "htm" | "html" | "odt" | "rtf" | "xhtml"
+    )
+}
+
+/// Returns the lowercased relative path without its final extension, used to
+/// match sibling files that would write to the same output stem.
+fn relative_stem_key(relative: &str) -> Option<String> {
+    let slash = relative.rfind('/').map_or(0, |idx| idx + 1);
+    let name = &relative[slash..];
+    let (stem, _) = name.rsplit_once('.')?;
+    let mut key = String::with_capacity(slash + stem.len());
+    key.push_str(&relative[..slash]);
+    key.push_str(stem);
+    Some(key.to_lowercase())
+}
+
 /// One file of the batch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Job {
@@ -117,6 +140,7 @@ struct BookCli {
     clean: bool,
     clean_output: bool,
     clean_markup: bool,
+    force: bool,
     sandbox: bool,
     offline: bool,
     pdf_preset: Option<String>,
@@ -214,6 +238,7 @@ fn scan_build_args(arguments: &[String]) -> Result<BookCli> {
                     cli.clean_markup = true;
                     cli.has_legacy_flags = true;
                 }
+                "force" => cli.force = true,
                 "sandbox" => {
                     cli.sandbox = !inline.is_some_and(|v| v.eq_ignore_ascii_case("false"));
                 }
@@ -597,6 +622,17 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
             }
         }
     }
+    let output_file_arg = arguments.iter().take_while(|arg| *arg != "--").find(|arg| {
+        *arg == "-o"
+            || *arg == "--output"
+            || arg.starts_with("--output=")
+            || (arg.starts_with("-o") && !arg.starts_with("--"))
+    });
+    if let Some(arg) = output_file_arg {
+        return Err(crate::opt_err_fmt(format_args!(
+            "weavon build: '{arg}' names one output file, but 'weavon build' writes one file for each input into an output folder.\nhint: use '--output-dir DIR' to choose the folder, or 'weavon INPUT -o FILE' to convert one file."
+        )));
+    }
     let forwarded_args: Vec<String> = {
         let mut out = Vec::with_capacity(arguments.len());
         let mut after_sep = false;
@@ -606,7 +642,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
                 out.push(arg.clone());
                 continue;
             }
-            if !after_sep && arg == "--clean-output" {
+            if !after_sep && matches!(arg.as_str(), "--clean-output" | "--force") {
                 continue;
             }
             out.push(arg.clone());
@@ -637,7 +673,12 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
                     output_dir,
                 )?;
             }
-            run_conversion_batch_inner(*settings, positional, cli.clean_output)
+            if cli.clean {
+                note(
+                    "[WARNING] weavon build: '--clean' is deprecated; use '--clean-markup' to clean markup or '--clean-output' to delete build outputs.",
+                );
+            }
+            run_conversion_batch_inner(*settings, positional, cli.clean_output, cli.force)
         }
     }
 }
@@ -732,7 +773,7 @@ fn run_multi_target_book(cli: &BookCli, config: ResolvedConfig, trusted: bool) -
 
     // Pre-compute and validate ALL destination paths (targets + search indices) for containment
     // and zero collisions (including against input files) BEFORE assembling or spawning workers.
-    let (plans, planner) = plan_target_outputs(
+    let (plans, planner, named_book_outputs) = plan_target_outputs(
         &output_dir,
         &approved_output_root,
         &config,
@@ -777,9 +818,25 @@ fn run_multi_target_book(cli: &BookCli, config: ResolvedConfig, trusted: bool) -
         &book_dep_hash,
     )?;
 
-    if cli.clean || cli.clean_output {
+    let planned_book_outputs: Vec<PathBuf> = plans
+        .iter()
+        .flat_map(|p| std::iter::once(p.output_path.clone()).chain(p.search_path.clone()))
+        .collect();
+    recover_interrupted_build(&approved_output_root);
+    let mut record = OutputRecord::load(&approved_output_root);
+    record.check_planned(&named_book_outputs, &input_paths, cli.force)?;
+
+    if cli.clean {
+        note(
+            "[WARNING] weavon build: '--clean' is deprecated; use '--clean-output' to delete build outputs or '--clean-markup' to clean markup.",
+        );
+    }
+    let clean_output = cli.clean || cli.clean_output;
+    record.prune(&planned_book_outputs, prune_rule(clean_output))?;
+    if clean_output {
         clean_book_outputs(&input_paths, &plans)?;
     }
+    let journal = record.begin(&planned_book_outputs)?;
 
     std::fs::create_dir_all(&approved_output_root).map_err(|error| {
         weavon::error::io_error(
@@ -872,6 +929,12 @@ fn run_multi_target_book(cli: &BookCli, config: ResolvedConfig, trusted: bool) -
                 persistent_cache.as_deref(),
             )
             .map_err(|err| err.to_string());
+            if outcome.is_ok() {
+                journal.written(&plan.output_path, None);
+                if let Some(search_path) = &plan.search_path {
+                    journal.written(search_path, None);
+                }
+            }
             if outcome.is_err() && !keep_going {
                 stop.store(true, Ordering::Relaxed);
             }
@@ -885,10 +948,17 @@ fn run_multi_target_book(cli: &BookCli, config: ResolvedConfig, trusted: bool) -
 
     let mut built = 0usize;
     let mut failed = 0usize;
+    let mut written_book_outputs = Vec::new();
     for (plan, slot) in plans.iter().zip(results) {
         match slot.into_inner().ok().flatten() {
             Some(Ok(_out_path)) => {
                 built += 1;
+                written_book_outputs.push(plan.output_path.clone());
+                if let Some(search_path) = &plan.search_path
+                    && search_path.is_file()
+                {
+                    written_book_outputs.push(search_path.clone());
+                }
             }
             Some(Err(err)) => {
                 failed += 1;
@@ -904,6 +974,10 @@ fn run_multi_target_book(cli: &BookCli, config: ResolvedConfig, trusted: bool) -
     if built > 0 {
         mark_weavon_output_dir(&approved_output_root, Some(&canonical_project_root));
     }
+    for path in &written_book_outputs {
+        record.record_written(path, None);
+    }
+    record.finish();
     if let Some(summary) = asset_summary {
         note(&summary);
     }
@@ -1626,6 +1700,7 @@ enum AssetReservation {
 /// copied local assets so parallel workers never overwrite one another.
 #[derive(Default)]
 struct OutputPlanner {
+    book_mode: bool,
     inputs_by_path: Vec<(String, String, PathBuf)>,
     inputs_by_id: Vec<(FileIdentity, String, PathBuf)>,
     outputs_by_path: Vec<(String, String)>,
@@ -1634,6 +1709,13 @@ struct OutputPlanner {
 }
 
 impl OutputPlanner {
+    fn for_book() -> Self {
+        Self {
+            book_mode: true,
+            ..Self::default()
+        }
+    }
+
     fn register_input(&mut self, role: String, path: &Path) {
         let resolved = resolve_real_path(path).unwrap_or_else(|_| path.to_path_buf());
         let key = resolved.to_string_lossy().to_lowercase();
@@ -1698,8 +1780,13 @@ impl OutputPlanner {
                 })
             })
         {
+            let guidance = if self.book_mode {
+                "Rename a target or set distinct `output-file` values in weavon.yaml."
+            } else {
+                "Rename an input file, or pass explicit input paths or a glob (for example: weavon build '*.md')."
+            };
             return Err(crate::opt_err_fmt(format_args!(
-                "weavon build: colliding outputs — {prev} and {role} both write to '{}'. Rename an input or set distinct `output-file` values.",
+                "weavon build: colliding outputs — {prev} and {role} both write to '{}'. {guidance}",
                 resolved.display()
             )));
         }
@@ -1796,7 +1883,7 @@ fn plan_target_outputs(
     targets: &[TargetConfig],
     chapters: &[String],
     input_paths: &[PathBuf],
-) -> Result<(Vec<TargetPlan>, OutputPlanner)> {
+) -> Result<(Vec<TargetPlan>, OutputPlanner, Vec<PathBuf>)> {
     let is_multi_chapter = chapters.len() > 1;
     let html_search_count = targets
         .iter()
@@ -1806,7 +1893,9 @@ fn plan_target_outputs(
         .count();
 
     let mut plans = Vec::with_capacity(targets.len());
-    let mut planner = OutputPlanner::default();
+    // The paths as the user names them: a link at an output path stays a link.
+    let mut named_outputs = Vec::with_capacity(targets.len());
+    let mut planner = OutputPlanner::for_book();
     for path in input_paths {
         planner.register_input("an input file".to_owned(), path);
     }
@@ -1834,6 +1923,7 @@ fn plan_target_outputs(
             approved_output_root,
             &weavon_data::concat3("target '", &(target.format), "' output-file"),
         )?;
+        named_outputs.push(dest.clone());
 
         let enable_search = is_html_target(&target.format)
             && target.search.or(config.search).unwrap_or(is_multi_chapter);
@@ -1859,6 +1949,7 @@ fn plan_target_outputs(
                 approved_output_root,
                 &weavon_data::concat3("target '", &(target.format), "' search index"),
             )?;
+            named_outputs.push(search_dest);
             (Some(resolved_search), Some(fetch_name))
         } else {
             (None, None)
@@ -1871,7 +1962,7 @@ fn plan_target_outputs(
             search_fetch_name,
         });
     }
-    Ok((plans, planner))
+    Ok((plans, planner, named_outputs))
 }
 
 /// Cleans previous planned target outputs when `--clean` is passed in book mode.
@@ -3214,13 +3305,14 @@ pub(super) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 /// An input that does not exist, or no input, gives [`Error::Option`]. A
 /// failed file does not give an error: it gives exit code 1.
 pub fn run_conversion_batch(settings: Settings, inputs: Vec<String>) -> Result<i32> {
-    run_conversion_batch_inner(settings, inputs, false)
+    run_conversion_batch_inner(settings, inputs, false, false)
 }
 
 fn run_conversion_batch_inner(
     settings: Settings,
     inputs: Vec<String>,
     clean_output: bool,
+    force: bool,
 ) -> Result<i32> {
     // The workers run at the same time, so each would overwrite the one
     // report file of the others.
@@ -3242,7 +3334,8 @@ fn run_conversion_batch_inner(
         .unwrap_or_else(|| FormatSpec::parse(&to))
         .name;
     let extension = output_extension(&format);
-    let jobs = expand_inputs(&inputs, Path::new(&output_dir), extension)?;
+    recover_interrupted_build(&approved_output_root);
+    let jobs = expand_inputs(&inputs, Path::new(&output_dir), extension, force)?;
     if jobs.is_empty() {
         return Err(crate::opt_err(
             "weavon: the batch has no input files.\nhint: pass a file, folder, or glob, for example: weavon build .",
@@ -3262,6 +3355,8 @@ fn run_conversion_batch_inner(
         }
     }
     let mut planned_outputs: Vec<PathBuf> = Vec::with_capacity(outputs.len() + 2);
+    // The paths as the user names them: a link at an output path stays a link.
+    let mut named_outputs: Vec<PathBuf> = outputs.iter().map(PathBuf::from).collect();
     for (job, out) in jobs.iter().zip(&outputs) {
         let resolved = planner.register_output(
             weavon_data::concat3("output for '", &(job.input), "'"),
@@ -3281,11 +3376,16 @@ fn run_conversion_batch_inner(
                 index_name,
             )?;
             planned_outputs.push(resolved);
+            named_outputs.push(index_path);
         }
     }
+    let mut record = OutputRecord::load(&approved_output_root);
+    record.check_planned(&named_outputs, &protected_inputs, force)?;
+    record.prune(&planned_outputs, prune_rule(clean_output))?;
     if clean_output {
         clean_planned_paths(&protected_inputs, &planned_outputs)?;
     }
+    let journal = record.begin(&planned_outputs)?;
     let allowed_asset_roots = batch_allowed_asset_roots(&settings, &inputs);
     let threads = settings
         .native
@@ -3352,6 +3452,10 @@ fn run_conversion_batch_inner(
                 persistent_cache.as_ref(),
                 build_dep_hash.as_deref(),
             );
+            if done.error.is_none() {
+                stop_for_test("WEAVON_TEST_STOP_BEFORE_HASH_LINE");
+                journal.written(&planned_outputs[index], Some(Path::new(&job.input)));
+            }
             if done.error.is_some() && !settings.native.keep_going {
                 stop.store(true, Ordering::Relaxed);
             }
@@ -3370,7 +3474,7 @@ fn run_conversion_batch_inner(
             Some(Done { error: None, llms }) => {
                 converted += 1;
                 entries.extend(llms);
-                written_outputs.push(planned_out.clone());
+                written_outputs.push((planned_out.clone(), Some(PathBuf::from(&job.input))));
             }
             Some(Done {
                 error: Some(error), ..
@@ -3381,18 +3485,21 @@ fn run_conversion_batch_inner(
             None => {}
         }
     }
-    if converted > 0 {
-        let manifest_input_roots = batch_input_roots(&inputs);
-        mark_weavon_output_dir(&approved_output_root, None);
-        record_generated_outputs(
-            &approved_output_root,
-            &manifest_input_roots,
-            &written_outputs,
-        );
-    }
     if settings.native.emit_llms_txt {
         write_llms_txt(&output_dir, &entries)?;
+        journal.written(&approved_output_root.join("llms.txt"), None);
+        journal.written(&approved_output_root.join("llms-full.txt"), None);
+        written_outputs.push((approved_output_root.join("llms.txt"), None));
+        written_outputs.push((approved_output_root.join("llms-full.txt"), None));
     }
+    if converted > 0 {
+        mark_weavon_output_dir(&approved_output_root, None);
+    }
+    for (path, source) in &written_outputs {
+        record.record_written(path, source.as_deref());
+    }
+    stop_for_test("WEAVON_TEST_STOP_BEFORE_RECORD");
+    record.finish();
     if let Some(summary) = optimizer.as_deref().and_then(|o| o.stats().summary_line()) {
         note(&summary);
     }
@@ -3682,9 +3789,14 @@ pub(super) fn output_extension(format: &str) -> &str {
 
 /// Expands the inputs to files. A folder gives its document files; a glob
 /// pattern gives the files that match it.
-fn expand_inputs(inputs: &[String], output_dir: &Path, target_extension: &str) -> Result<Vec<Job>> {
+fn expand_inputs(
+    inputs: &[String],
+    output_dir: &Path,
+    target_extension: &str,
+    force: bool,
+) -> Result<Vec<Job>> {
     let skip = resolve_real_path(output_dir).ok();
-    let generated_manifest = skip.as_deref().and_then(load_generated_manifest);
+    let record = skip.as_deref().map(OutputRecord::load);
     let mut jobs = Vec::new();
     // The file inputs, by job index. They keep their path below the
     // longest common folder of all file inputs.
@@ -3714,19 +3826,49 @@ fn expand_inputs(inputs: &[String], output_dir: &Path, target_extension: &str) -
                 .into_iter()
                 .filter(|relative| has_document_extension(relative))
                 .collect();
+            let mut source_by_stem: HashMap<String, String> = HashMap::new();
+            for relative in &docs {
+                if file_extension(relative)
+                    .is_some_and(|ext| !is_rendered_output_extension(&ext.to_ascii_lowercase()))
+                    && let Some(stem) = relative_stem_key(relative)
+                {
+                    source_by_stem
+                        .entry(stem)
+                        .or_insert_with(|| join(input, relative));
+                }
+            }
+            let output_dir_str = output_dir.to_string_lossy();
             for relative in docs {
                 let full = join(input, &relative);
-                let is_target_ext = file_extension(&relative)
+                let ext_lower = file_extension(&relative).map(str::to_ascii_lowercase);
+                let is_target_ext = ext_lower
+                    .as_deref()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case(target_extension));
-                // Only skip files that are demonstrably prior Weavon build outputs
-                // (never dropping authored files whose output path would collide).
+                let planned = output_path(&output_dir_str, &relative, target_extension);
+                let in_place = lexical_path(&full) == lexical_path(&planned);
+                // Skip prior Weavon build outputs already tracked in this output dir
+                // during in-place rebuilds so they are not re-read as inputs.
                 if is_target_ext
-                    && is_generated_weavon_output(
-                        Path::new(&full),
-                        skip.as_deref(),
-                        generated_manifest.as_ref(),
-                    )
+                    && in_place
+                    && is_generated_weavon_output(Path::new(&full), record.as_ref())
                 {
+                    continue;
+                }
+                // When a folder holds a markup source alongside rendered outputs of
+                // the same stem (for example `notes.md` with `notes.html` and
+                // `notes.docx`), skip those rendered siblings unless writing to
+                // `output_dir` would overwrite them in place, and always report
+                // each skipped file on stderr.
+                if ext_lower
+                    .as_deref()
+                    .is_some_and(is_rendered_output_extension)
+                    && let Some(source) =
+                        relative_stem_key(&relative).and_then(|stem| source_by_stem.get(&stem))
+                    && (force || !in_place)
+                {
+                    note(&format!(
+                        "skipped '{full}' because source '{source}' writes to the same output; pass '{full}' as an explicit input to convert it"
+                    ));
                     continue;
                 }
                 jobs.push(Job {
@@ -3754,149 +3896,34 @@ fn expand_inputs(inputs: &[String], output_dir: &Path, target_extension: &str) -
     Ok(jobs)
 }
 
-const GENERATED_MANIFEST: &str = ".weavon-generated";
-
-#[derive(Debug, Clone)]
-struct ManifestEntry {
-    path: String,
-    hash: String,
-}
-
-#[derive(Debug, Default)]
-struct GeneratedManifest {
-    entries: HashMap<String, ManifestEntry>,
-}
-
-fn manifest_lookup_key(stored_path: &str) -> String {
-    let normalized = stored_path.replace('\\', "/");
-    #[cfg(any(target_os = "macos", windows))]
-    {
-        normalized.to_lowercase()
-    }
-    #[cfg(not(any(target_os = "macos", windows)))]
-    {
-        normalized
+/// True when `path` is an earlier Weavon output. With a record, only a file
+/// that the record lists with its current hash counts.
+fn is_generated_weavon_output(path: &Path, record: Option<&OutputRecord>) -> bool {
+    match record {
+        Some(record) if record.found() => {
+            matches!(record.state_of(path), Ok(Existing::Unchanged))
+        }
+        _ => is_generated_weavon_html(path),
     }
 }
 
-fn manifest_stored_path(output_root: &Path, resolved: &Path) -> String {
-    match resolved.strip_prefix(output_root) {
-        Ok(rel) if !rel.as_os_str().is_empty() => rel.to_string_lossy().replace('\\', "/"),
-        _ => resolved.to_string_lossy().into_owned(),
+/// Ends a debug build at a named point, so the command tests can model a
+/// build that stops there. A release build has no such point.
+fn stop_for_test(variable: &str) {
+    #[cfg(debug_assertions)]
+    if std::env::var_os(variable).is_some() {
+        std::process::exit(70);
     }
+    #[cfg(not(debug_assertions))]
+    let _ = variable;
 }
 
-fn manifest_entry_path(output_root: &Path, stored_path: &str) -> PathBuf {
-    let path = Path::new(stored_path);
-    if path.is_absolute() {
-        path.to_path_buf()
+fn prune_rule(clean_output: bool) -> Prune {
+    if clean_output {
+        Prune::NotPlanned
     } else {
-        output_root.join(path)
+        Prune::SourceGone
     }
-}
-
-fn load_generated_manifest(output_root: &Path) -> Option<GeneratedManifest> {
-    let manifest_path = output_root.join(GENERATED_MANIFEST);
-    let meta = std::fs::symlink_metadata(&manifest_path).ok()?;
-    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > (1 << 20) {
-        // Fail closed when a manifest path exists but cannot be trusted or read,
-        // so builds do not fall back to overwriting files by HTML generator tag.
-        return Some(GeneratedManifest {
-            entries: HashMap::new(),
-        });
-    }
-    let Ok(text) = std::fs::read_to_string(&manifest_path) else {
-        return Some(GeneratedManifest {
-            entries: HashMap::new(),
-        });
-    };
-    let mut entries = HashMap::new();
-    for line in text.lines() {
-        if let Some((hash, raw_path)) = line.split_once('\t')
-            && hash.len() == 64
-            && !raw_path.is_empty()
-        {
-            let stored = if Path::new(raw_path).is_absolute() {
-                manifest_stored_path(output_root, Path::new(raw_path))
-            } else {
-                raw_path.replace('\\', "/")
-            };
-            let key = manifest_lookup_key(&stored);
-            entries.insert(
-                key,
-                ManifestEntry {
-                    path: stored,
-                    hash: hash.to_owned(),
-                },
-            );
-        }
-    }
-    Some(GeneratedManifest { entries })
-}
-
-fn record_generated_outputs(
-    output_root: &Path,
-    input_roots: &[PathBuf],
-    written_outputs: &[PathBuf],
-) {
-    let overlaps_input = input_roots.iter().any(|root| {
-        output_root == root || output_root.starts_with(root) || root.starts_with(output_root)
-    });
-    if !overlaps_input || written_outputs.is_empty() {
-        return;
-    }
-    let manifest_path = output_root.join(GENERATED_MANIFEST);
-    if let Ok(meta) = std::fs::symlink_metadata(&manifest_path)
-        && meta.file_type().is_symlink()
-    {
-        return;
-    }
-    let mut entries = load_generated_manifest(output_root)
-        .map(|manifest| manifest.entries)
-        .unwrap_or_default();
-    entries.retain(|_, entry| {
-        let target = manifest_entry_path(output_root, &entry.path);
-        hash_file_content(&target).is_some_and(|current_hash| current_hash == entry.hash)
-    });
-    for out in written_outputs {
-        let resolved = resolve_real_path(out).unwrap_or_else(|_| out.clone());
-        if let Some(hash) = hash_file_content(&resolved) {
-            let stored = manifest_stored_path(output_root, &resolved);
-            let key = manifest_lookup_key(&stored);
-            entries.insert(key, ManifestEntry { path: stored, hash });
-        }
-    }
-    let mut sorted: Vec<(&str, &ManifestEntry)> =
-        entries.iter().map(|(k, v)| (k.as_str(), v)).collect();
-    sorted.sort_cold_by_key(|&(k, _)| k);
-    let mut body = String::new();
-    for (_, entry) in sorted {
-        let _ = writeln!(body, "{}\t{}", entry.hash, entry.path);
-    }
-    if body.len() <= (1 << 20) {
-        let _ = write_bytes_atomic(&manifest_path, body.as_bytes());
-    }
-}
-
-fn is_generated_weavon_output(
-    path: &Path,
-    output_root: Option<&Path>,
-    manifest: Option<&GeneratedManifest>,
-) -> bool {
-    if let Some(manifest) = manifest {
-        let Ok(resolved) = resolve_real_path(path) else {
-            return false;
-        };
-        let stored = match output_root {
-            Some(root) => manifest_stored_path(root, &resolved),
-            None => resolved.to_string_lossy().into_owned(),
-        };
-        let key = manifest_lookup_key(&stored);
-        return manifest.entries.get(&key).is_some_and(|entry| {
-            hash_file_content(&resolved).as_deref() == Some(entry.hash.as_str())
-        });
-    }
-    is_generated_weavon_html(path)
 }
 
 fn is_generated_weavon_html(path: &Path) -> bool {
@@ -5064,5 +5091,138 @@ mod tests {
             font_warnings.is_empty(),
             "unexpected font policy warnings: {font_warnings:?}"
         );
+    }
+
+    #[test]
+    fn folder_walk_skips_rendered_siblings_of_sources_and_batch_collisions_name_real_options() {
+        let dir = std::env::temp_dir().join(format!("weavon-sn028-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let src = dir.join("qs");
+        let dist = src.join("dist");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("notes.md"), "# Hello\n\nSome *text*.\n").unwrap();
+        std::fs::write(src.join("notes.html"), "<h1>Hello</h1>\n").unwrap();
+        std::fs::write(src.join("notes.docx"), b"PK\x03\x04fake").unwrap();
+
+        // Separate output dir: rendered siblings (`notes.html`, `notes.docx`) next to `notes.md`
+        // are skipped so `weavon build .` succeeds cleanly.
+        let mut settings = Settings::default();
+        settings.native.output_dir = Some(dist.to_string_lossy().into_owned());
+        settings.native.no_cache = true;
+        let code = run_conversion_batch(settings, vec![src.to_string_lossy().into_owned()])
+            .expect("Quick Start folder build should succeed");
+        assert_eq!(code, 0);
+        let html = std::fs::read_to_string(dist.join("notes.html")).unwrap();
+        assert!(html.contains("<em>text</em>"), "{html}");
+
+        // Real collision between two markup sources (`notes.md` and `notes.rst`) fails
+        // with exit 6 and names real CLI options instead of `output-file`.
+        let collide = dir.join("collide");
+        let collide_out = dir.join("collide-out");
+        std::fs::create_dir_all(&collide).unwrap();
+        std::fs::write(collide.join("notes.md"), "# Markdown\n").unwrap();
+        std::fs::write(collide.join("notes.rst"), "RST\n===\n").unwrap();
+        let mut settings = Settings::default();
+        settings.native.output_dir = Some(collide_out.to_string_lossy().into_owned());
+        let err = run_conversion_batch(settings, vec![collide.to_string_lossy().into_owned()])
+            .unwrap_err();
+        assert_eq!(err.exit_code(), 6);
+        let msg = err.to_string();
+        assert!(msg.contains("colliding outputs"), "{msg}");
+        assert!(
+            !msg.contains("output-file"),
+            "batch collision must not cite nonexistent output-file: {msg}"
+        );
+        assert!(msg.contains("weavon build '*.md'"), "{msg}");
+
+        // In-place build still protects hand-authored HTML sibling from overwrite.
+        let inplace = dir.join("inplace");
+        std::fs::create_dir_all(&inplace).unwrap();
+        std::fs::write(inplace.join("guide.md"), "# New\n").unwrap();
+        std::fs::write(inplace.join("guide.html"), "<h1>Hand Authored</h1>\n").unwrap();
+        let mut settings = Settings::default();
+        settings.native.output_dir = Some(inplace.to_string_lossy().into_owned());
+        let err = run_conversion_batch(settings, vec![inplace.to_string_lossy().into_owned()])
+            .unwrap_err();
+        assert_eq!(err.exit_code(), 6);
+        assert_eq!(
+            std::fs::read_to_string(inplace.join("guide.html")).unwrap(),
+            "<h1>Hand Authored</h1>\n"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_clean_matches_v030_and_supports_explicit_clean_flags() {
+        let dir = std::env::temp_dir().join(format!("weavon-sn044-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let docs = dir.join("docs");
+        let out_clean = dir.join("out-clean");
+        let out_markup = dir.join("out-markup");
+        let out_delete = dir.join("out-delete");
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::write(
+            docs.join("page.md"),
+            "# Title {#myid .myclass}\n\n[Hello]{.badge} *world*\n",
+        )
+        .unwrap();
+
+        // 1. Batch `--clean` cleans markup (v0.3.0 parity) for HTML output.
+        let args_clean: Vec<String> = [
+            docs.to_string_lossy().into_owned(),
+            "--output-dir".into(),
+            out_clean.to_string_lossy().into_owned(),
+            "--clean".into(),
+            "--no-cache".into(),
+        ]
+        .into();
+        assert_eq!(run(&args_clean).unwrap(), 0);
+        assert_eq!(
+            std::fs::read_to_string(out_clean.join("page.html"))
+                .unwrap()
+                .replace("\r\n", "\n"),
+            "<h1>Title</h1>\n<p>Hello <em>world</em></p>\n"
+        );
+
+        // 2. Batch `--clean-markup` produces identical cleaned markup.
+        let args_markup: Vec<String> = [
+            docs.to_string_lossy().into_owned(),
+            "--output-dir".into(),
+            out_markup.to_string_lossy().into_owned(),
+            "--clean-markup".into(),
+            "--no-cache".into(),
+        ]
+        .into();
+        assert_eq!(run(&args_markup).unwrap(), 0);
+        assert_eq!(
+            std::fs::read_to_string(out_markup.join("page.html"))
+                .unwrap()
+                .replace("\r\n", "\n"),
+            "<h1>Title</h1>\n<p>Hello <em>world</em></p>\n"
+        );
+
+        // 3. Batch `--clean-output` deletes and rebuilds planned output without stripping markup.
+        let args_first: Vec<String> = [
+            docs.to_string_lossy().into_owned(),
+            "--output-dir".into(),
+            out_delete.to_string_lossy().into_owned(),
+            "--no-cache".into(),
+        ]
+        .into();
+        assert_eq!(run(&args_first).unwrap(), 0);
+        let args_clean_out: Vec<String> = [
+            docs.to_string_lossy().into_owned(),
+            "--output-dir".into(),
+            out_delete.to_string_lossy().into_owned(),
+            "--clean-output".into(),
+            "--no-cache".into(),
+        ]
+        .into();
+        assert_eq!(run(&args_clean_out).unwrap(), 0);
+        let html = std::fs::read_to_string(out_delete.join("page.html")).unwrap();
+        assert!(html.contains("class=\"myclass\""), "{html}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

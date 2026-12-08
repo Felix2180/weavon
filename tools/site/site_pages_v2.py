@@ -62,7 +62,7 @@ def build_v2_articles(helpers: dict) -> dict[str, dict]:
     "Links only `/usr/lib/libSystem.B.dylib` on macOS ARM64",
     "Bounded parser limits stop runaway memory on untrusted input",
     "Embedded PDF engine, MCP, LSP, and WASM filters in native mode",
-    f"Drop-in `--compat=pandoc-{P}` mode keeps existing Makefiles working",
+    "Drop-in `--compat=pandoc` mode keeps existing Makefiles working",
 ])}
 </section>
 <section id="when-pandoc" aria-labelledby="when-pandoc-title">
@@ -89,7 +89,7 @@ def build_v2_articles(helpers: dict) -> dict[str, dict]:
             "tools": ["A terminal"],
             "steps": [
                 {"id": "step-install", "name": "Install Weavon", "text": "Install the stripped Rust binary with one shell command.", "code": INSTALL_SH},
-                {"id": "step-cmp", "name": "Verify byte equality", "text": "Run both converters on your own Markdown file and compare with `cmp`.", "code": f"cmp <(pandoc README.md -t html) <(weavon --compat=pandoc-{P} README.md -t html) && echo same"},
+                {"id": "step-cmp", "name": "Verify byte equality", "text": "Run both converters on your own Markdown file and compare with `cmp`.", "code": "cmp <(pandoc README.md -t html) <(weavon --compat=pandoc README.md -t html) && echo same"},
                 {"id": "step-link", "name": "Enable drop-in mode", "text": "Link `pandoc` to `weavon` when you are ready for scripts to switch.", "code": "weavon setup --as-pandoc"},
             ],
         },
