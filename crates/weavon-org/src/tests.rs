@@ -2218,3 +2218,29 @@ fn a_table_that_starts_a_block_body_in_a_bullet_item_is_text() -> Result<()> {
         ),
     ])
 }
+
+#[test]
+fn a_results_line_in_a_block_in_a_list_item_keeps_its_result() -> Result<()> {
+    assert_pandoc_blocks(&[
+        (
+            "- o\n  #+begin_quote\n  #+begin_src c :exports both\n  s\n  #+end_src\n  #+RESULTS:\n  t\n  - m\n  #+end_quote",
+            "[ BulletList [ [ Para [ Str \"o\" ] , BlockQuote [ CodeBlock ( \"\" , [ \"c\" ] , [ ( \"exports\" , \"both\" ) ] ) \"s\\n\" , Plain [ Str \"t\" ] , BulletList [ [ Plain [ Str \"m\" ] ] ] ] ] ] ]",
+        ),
+        (
+            "- o\n  #+begin_quote\n  #+begin_src c :exports both\n  s\n  #+end_src\n  #+RESULTS:\n  t\n  #+end_quote",
+            "[ BulletList [ [ Para [ Str \"o\" ] , BlockQuote [ CodeBlock ( \"\" , [ \"c\" ] , [ ( \"exports\" , \"both\" ) ] ) \"s\\n\" , Para [ Str \"t\" ] ] ] ] ]",
+        ),
+        (
+            "- o\n  #+begin_quote\n  #+begin_src c :exports both\n  s\n  #+end_src\n  #+RESULTS:\n  : r\n  - m\n  #+end_quote",
+            "[ BulletList [ [ Para [ Str \"o\" ] , BlockQuote [ CodeBlock ( \"\" , [ \"c\" ] , [ ( \"exports\" , \"both\" ) ] ) \"s\\n\" , CodeBlock ( \"\" , [] , [] ) \"r\\n\" , BulletList [ [ Plain [ Str \"m\" ] ] ] ] ] ] ]",
+        ),
+        (
+            "- o\n  #+begin_quote\n  #+begin_src c :exports both\n  s\n  #+end_src\n  #+RESULTS:\n  #+end_quote",
+            "[ BulletList [ [ Para [ Str \"o\" ] , BlockQuote [ CodeBlock ( \"\" , [ \"c\" ] , [ ( \"exports\" , \"both\" ) ] ) \"s\\n\" ] ] ] ]",
+        ),
+        (
+            "- o\n  #+begin_src c :exports both\n  s\n  #+end_src\n  #+RESULTS:\n  t\n  - m",
+            "[ BulletList [ [ Para [ Str \"o\" ] , CodeBlock ( \"\" , [ \"c\" ] , [ ( \"exports\" , \"both\" ) ] ) \"s\\n\" , RawBlock (Format \"org\") \"#+RESULTS:\" , Para [ Str \"t\" ] , BulletList [ [ Plain [ Str \"m\" ] ] ] ] ] ]",
+        ),
+    ])
+}
