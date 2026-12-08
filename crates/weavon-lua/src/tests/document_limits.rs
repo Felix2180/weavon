@@ -530,23 +530,34 @@ fn make_sections_of_flat_headings_stops_at_the_depth_limit() {
 }
 
 #[test]
-fn make_sections_limits_the_distance_of_a_heading_level() {
+fn make_sections_handles_heading_levels_beyond_one_thousand_within_memory_limit() {
     let runtime = module_state(TEST_LIMITS);
     let code = |level: i64| {
         format!(
             "local s = pandoc.utils.make_sections(true, nil, \
              {{pandoc.Header(1, 'a'), pandoc.Header({level}, 'b')}}) \
-             return #s[1].content[2].content[1].attributes.number"
+             return s[1].content[2].content[1].attributes.number"
         )
     };
-    // The distance 999 gives a number with 1000 parts.
-    assert_eq!(eval_or_error(&runtime, &code(1000)), "1999");
-    let text = eval_or_error(&runtime, &code(1001));
+    let expected = |level: usize| format!("1{}.1", ".0".repeat(level - 2));
+    assert_eq!(eval_or_error(&runtime, &code(1000)), expected(1000));
+    assert_eq!(eval_or_error(&runtime, &code(1001)), expected(1001));
+    assert_eq!(eval_or_error(&runtime, &code(5000)), expected(5000));
+    let multi = eval_or_error(
+        &runtime,
+        "local s = pandoc.utils.make_sections(true, nil, \
+         {pandoc.Header(1, 'a'), pandoc.Header(1001, 'b'), \
+          pandoc.Header(1001, 'c'), pandoc.Header(2, 'd')}) \
+         return s[1].content[3].content[1].attributes.number:sub(-6) .. '|' .. \
+                s[1].content[4].content[1].attributes.number",
+    );
+    assert_eq!(multi, ".0.0.2|1.1");
+    // A huge gap still respects the Lua state's memory limit instead of
+    // allocating without bound.
+    let huge = eval_or_error(&runtime, &code(50_000_000));
     assert!(
-        text.contains(
-            "a heading of level 1001 is more than 1000 levels below the lowest heading level 1"
-        ),
-        "{text}"
+        huge.contains("memory") || huge.contains("not enough memory"),
+        "{huge}"
     );
     // Without numbers, no counter exists and each level passes.
     let text = eval_or_error(

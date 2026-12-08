@@ -8,7 +8,7 @@ use mlua::Value;
 use weavon_ast::{Block, Inline};
 use weavon_core::shared::{
     auto_identifier,
-    sections::{make_sections, slide_level},
+    sections::{make_sections_with_budget, slide_level},
 };
 use weavon_core::{Extension, Extensions};
 
@@ -35,8 +35,13 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Value> {
                 other => cx.integral(other).map(Some),
             })?;
             let blocks = call.required(2, "blocks", |v| cx.list(v, |b| cx.block(b)))?;
-            let sections = make_sections(blocks, number, base, cx.max_depth)
-                .map_err(|error| PeekError::throw(error.to_string()))?;
+            let max_number_bytes = lua
+                .app_data_ref::<crate::runtime::RuntimeLimits>()
+                .and_then(|limits| limits.max_memory)
+                .map(|limit| limit.saturating_sub(lua.used_memory()));
+            let sections =
+                make_sections_with_budget(blocks, number, base, cx.max_depth, max_number_bytes)
+                    .map_err(|error| PeekError::throw(error.to_string()))?;
             check_blocks(cx, &sections)?;
             Ok(push::blocks(lua, &sections)?)
         }
