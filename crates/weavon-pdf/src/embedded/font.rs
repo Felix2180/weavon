@@ -356,9 +356,6 @@ impl Fonts {
             }
             _ => Vec::new(),
         };
-        // A TrueType system font keeps the PDF subsettable, so it wins over a
-        // CFF collection that embeds whole. The first CFF candidate stays as
-        // a fallback for a machine without a TrueType font for the language.
         let (system, mut system_faces) = match choose_system_font(context, &discovered) {
             Some((file, faces)) => (vec![file], Some(faces)),
             None => (Vec::new(), None),
@@ -1184,30 +1181,19 @@ fn fallback_files(
     files
 }
 
-/// Returns the first discovered font file that loads, with its faces. A
-/// TrueType face wins because it subsets; the first CFF collection is kept
-/// only when every candidate is CFF. Discovery is opportunistic, so a file
-/// that does not load gives no warning.
+/// Returns the first discovered font file that loads, with its faces.
+/// Discovery is opportunistic, so a file that does not load gives no
+/// warning.
 fn choose_system_font(
     context: &mut Context,
     files: &[FontFile],
 ) -> Option<(FontFile, LoadedFaces)> {
-    let mut cff = None;
-    for file in files {
-        let Ok(faces) = read_faces(context, Role::Fallback, file, false, true) else {
-            continue;
-        };
-        if faces.is_empty() {
-            continue;
-        }
-        if faces.iter().all(|(_, face)| !face.is_cff()) {
-            return Some((file.clone(), faces));
-        }
-        if cff.is_none() {
-            cff = Some((file.clone(), faces));
-        }
-    }
-    cff
+    files.iter().find_map(|file| {
+        read_faces(context, Role::Fallback, file, false, true)
+            .ok()
+            .filter(|faces| !faces.is_empty())
+            .map(|faces| (file.clone(), faces))
+    })
 }
 
 /// The CJK language of a document, which selects the first font pack and

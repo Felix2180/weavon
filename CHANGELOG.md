@@ -35,10 +35,14 @@ This file records each notable change to Weavon. The version numbers follow
   of Windows, macOS and Linux, chooses the face of the document's language
   from a CJK collection such as Noto Sans CJK, and keeps an installed font
   pack first. `--sandbox` and `WEAVON_NO_SYSTEM_FONTS=1` disable the search.
-- Match Simplified and Traditional Chinese separately, choose the Regular
-  weight in a collection that also holds lighter or heavier faces, and prefer
-  a subsettable TrueType system font over a CFF collection that embeds whole.
-  Font names are normalized to NFC, so decomposed macOS names match.
+- Match Simplified and Traditional Chinese separately, and choose the Regular
+  weight in a collection that also holds lighter or heavier faces. Font names
+  are normalized to NFC, so decomposed macOS names match.
+- Embed fonts with CFF outlines as subsets: OpenType CFF, CID-keyed CFF (such
+  as Noto Sans CJK and Hiragino), CFF2 variable fonts at their default
+  instance, and faces of `.otc` collections. A short Chinese, Japanese or
+  Korean document with a system font gives a PDF of about 9 KB instead of 20
+  to 55 MB.
 
 ## [0.3.0] - 2026-12-07
 
