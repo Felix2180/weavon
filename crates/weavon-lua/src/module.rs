@@ -3,7 +3,7 @@
 use std::cell::Cell;
 
 use mlua::{Lua, MultiValue, Table, Value, Variadic};
-use weavon_ast::{Attr, Block, Inline, MetaValue, Pandoc, Text};
+use weavon_ast::{Block, Inline, MetaValue, Pandoc, Row, Text};
 use weavon_core::shared::{stringify, stringify_blocks, stringify_meta};
 
 use crate::construct::{Call, construct, version};
@@ -14,7 +14,6 @@ use crate::object::{
 use crate::peek::{Cx, LuaText, Peek, PeekError, is_none_or_nil, mismatch, none, retrieving};
 use crate::properties::get_property;
 use crate::push::{self, METATABLE_PREFIX};
-use crate::runtime;
 use crate::show::{show_blocks, show_inlines, show_node};
 use crate::utils;
 use crate::walk::{CALL_TRACED, Filter, Subject, apply_fully, check_node, walk_blocks_and_inlines};
@@ -81,6 +80,25 @@ pub(crate) fn install(lua: &Lua, max_depth: usize) -> mlua::Result<()> {
         ),
     )?;
     lua.set_named_registry_value(NATIVE, native.clone())?;
+    crate::bridge::install(lua, &native)?;
+    push::set_value(
+        &native,
+        "pandoc_error",
+        Value::Function(lua.create_function(|lua, value: Value| {
+            if let Value::UserData(ref ud) = value
+                && ud.is::<crate::log::LuaError>()
+            {
+                return Ok(value);
+            }
+            let text = match value {
+                Value::String(s) => s,
+                other => lua.create_string(other.to_string()?)?,
+            };
+            Ok(Value::UserData(
+                lua.create_userdata(crate::log::LuaError(text))?,
+            ))
+        })?),
+    )?;
     push::set_value(
         &native,
         "call",
@@ -94,7 +112,7 @@ pub(crate) fn install(lua: &Lua, max_depth: usize) -> mlua::Result<()> {
                 }
                 Err(error) => {
                     results.push(Value::Boolean(false));
-                    results.push(Value::String(lua.create_string(error.text())?));
+                    results.push(error.to_lua_value(lua)?);
                 }
             }
             Ok(MultiValue::from_vec(results))
@@ -202,37 +220,6 @@ fn type_tables(lua: &Lua) -> mlua::Result<Table> {
     Ok(types)
 }
 
-/// The message handler of a filter function: the message of the error and
-/// the traceback of Lua, from the caller of the function that raised the
-/// error, without the frames of the prelude.
-fn traceback(lua: &Lua, error: Value) -> mlua::Result<String> {
-    let message = match &error {
-        Value::String(text) => text.text(),
-        Value::Error(error) => weavon_ast::Text::from(runtime::message(error)),
-        other => weavon_ast::Text::from(other.to_string()?),
-    };
-    let full = lua.traceback(Some(&message), 3)?.text();
-    let Some(frames) = full.strip_prefix(message.as_str()) else {
-        return Ok(full.into_string());
-    };
-    let prelude_frame = format!("\t{}:", PRELUDE_NAME);
-    let lines: Vec<&str> = frames.split('\n').collect();
-    let is_prelude = |line: &str| line.starts_with(&prelude_frame);
-    let mut kept = Vec::new();
-    let mut after_prelude = false;
-    for (index, line) in lines.iter().enumerate() {
-        let next_is_prelude = lines.get(index + 1).is_some_and(|next| is_prelude(next));
-        let drop = is_prelude(line)
-            || (after_prelude && *line == "\t(...tail calls...)")
-            || (line.starts_with("\t[C]: ") && next_is_prelude);
-        after_prelude = is_prelude(line);
-        if !drop {
-            kept.push(*line);
-        }
-    }
-    Ok(format!("{}{}", message, kept.join("\n")))
-}
-
 fn argument(arguments: &[Value], index: usize) -> Value {
     arguments.get(index).cloned().unwrap_or_else(none)
 }
@@ -272,24 +259,33 @@ fn dispatch(cx: &Cx, arguments: &[Value]) -> Peek<Vec<Value>> {
             Value::UserData(object) => one(Value::Table(ensure_cache(lua, &object)?)),
             other => Err(mismatch("userdata", &other)),
         },
-        "traceback" => {
-            let text = traceback(lua, argument(rest, 0))?;
-            one(push::text(lua, &text)?)
-        }
         "repl_terminal" => one(Value::Boolean(crate::repl::is_terminal())),
         "repl_banner" => {
             crate::repl::banner_stdout(lua);
             Ok(Vec::new())
         }
-        "error_tostring" => match argument(rest, 0) {
-            Value::UserData(ud) => {
-                let err = ud
-                    .borrow::<crate::log::LuaError>()
-                    .map_err(|_| mismatch("PandocError", &Value::UserData(ud.clone())))?;
-                one(Value::String(err.0.clone()))
+        "error" => {
+            let op = name_argument(rest, 0)?;
+            match op.as_str() {
+                "get" => one(Value::Nil),
+                "set" => Err(PeekError::string_error(
+                    "Cannot set unknown property.".into(),
+                )),
+                "tostring" => match argument(rest, 1) {
+                    Value::UserData(ud) => {
+                        let err = ud
+                            .borrow::<crate::log::LuaError>()
+                            .map_err(|_| mismatch("PandocError", &Value::UserData(ud.clone())))?;
+                        one(Value::String(err.0.clone()))
+                    }
+                    other => Err(mismatch("PandocError", &other)),
+                },
+                other => Err(PeekError::throw(format!(
+                    "internal error: unknown error operation {}",
+                    other
+                ))),
             }
-            other => Err(mismatch("PandocError", &other)),
-        },
+        }
         "construct" => {
             let name = name_argument(rest, 0)?;
             let call = Call {
@@ -348,6 +344,24 @@ fn dispatch(cx: &Cx, arguments: &[Value]) -> Peek<Vec<Value>> {
         "tostring" => {
             let value = argument(rest, 0);
             let type_name = node_type_name(&value).unwrap_or("");
+            if type_name == "ListAttributes"
+                && let Value::UserData(ref data) = value
+            {
+                return one(push::text(
+                    lua,
+                    &format!("ListAttributes: {:p}", data.to_pointer()),
+                )?);
+            }
+            if type_name == "Version" {
+                let call = Call {
+                    cx,
+                    name: "",
+                    arguments: rest,
+                };
+                let parts = call.required(0, "version", |v| version(cx, v))?;
+                let text = show_node(&Node::Version(parts), cx.max_depth).unwrap_or_default();
+                return one(push::text(lua, &text)?);
+            }
             let node = cx.object(type_name, &value).map_err(PeekError::thrown)?;
             let text = show_node(&node, cx.max_depth).unwrap_or_default();
             one(push::text(lua, &text)?)
@@ -723,30 +737,75 @@ fn versions(cx: &Cx, arguments: &[Value]) -> Peek<Vec<Value>> {
             Ok(vec![new_object(lua, Node::Version(parts))?])
         }
         "compare" => {
-            let left = version(cx, &first).map_err(PeekError::thrown)?;
-            let right = version(cx, &argument(arguments, 2)).map_err(PeekError::thrown)?;
+            let call = Call {
+                cx,
+                name: "",
+                arguments: arguments.get(1..).unwrap_or_default(),
+            };
+            let left = call.required(0, "v1", |v| version(cx, v))?;
+            let right = call.required(1, "v2", |v| version(cx, v))?;
             Ok(vec![Value::Integer(match left.cmp(&right) {
                 std::cmp::Ordering::Less => -1,
                 std::cmp::Ordering::Equal => 0,
                 std::cmp::Ordering::Greater => 1,
             })])
         }
-        "len" | "list" | "index" => {
-            let parts = version(cx, &first).map_err(PeekError::thrown)?;
-            match operation.as_str() {
-                "len" => Ok(vec![Value::Integer(parts.len() as i64)]),
-                "list" => {
-                    let values = parts.into_iter().map(Value::Integer).collect();
-                    Ok(vec![Value::Table(push::seq(lua, values)?)])
-                }
-                _ => {
-                    let index = match argument(arguments, 2) {
-                        Value::Integer(index) => usize::try_from(index.wrapping_sub(1)).ok(),
+        "set" => {
+            let Value::UserData(ref userdata) = first else {
+                return Err(mismatch("Version", &first).thrown());
+            };
+            let cache = match cache_of(userdata) {
+                Some(cache) => cache,
+                None => {
+                    let parts = with_node(&first, |node| match node {
+                        Node::Version(parts) => Some(parts.clone()),
                         _ => None,
-                    };
-                    let part = index.and_then(|index| parts.get(index));
-                    Ok(vec![part.map_or(Value::Nil, |part| Value::Integer(*part))])
+                    })
+                    .flatten()
+                    .ok_or_else(|| mismatch("Version", &first).thrown())?;
+                    let cache = ensure_cache(lua, userdata)?;
+                    for (index, part) in parts.into_iter().enumerate() {
+                        push::raw_set_index(&cache, index + 1, Value::Integer(part))?;
+                    }
+                    cache
                 }
+            };
+            let key = argument(arguments, 2);
+            let value = argument(arguments, 3);
+            push::raw_set_value_key(&cache, key, value)?;
+            Ok(Vec::new())
+        }
+        "index" => {
+            let key = argument(arguments, 2);
+            if let Value::UserData(ref userdata) = first
+                && let Some(cache) = cache_of(userdata)
+            {
+                return Ok(vec![push::raw_get_value_key(&cache, key)?]);
+            }
+            let parts = version(cx, &first).map_err(PeekError::thrown)?;
+            let index = match key {
+                Value::Integer(index) => usize::try_from(index.wrapping_sub(1)).ok(),
+                Value::Number(_) => cx
+                    .integral(&key)
+                    .ok()
+                    .and_then(|index| usize::try_from(index.wrapping_sub(1)).ok()),
+                _ => None,
+            };
+            let part = index.and_then(|index| parts.get(index));
+            Ok(vec![part.map_or(Value::Nil, |part| Value::Integer(*part))])
+        }
+        "len" | "list" => {
+            let call = Call {
+                cx,
+                name: "",
+                arguments: arguments.get(1..).unwrap_or_default(),
+            };
+            let parts = call.required(0, "version", |v| version(cx, v))?;
+            if operation == "len" {
+                Ok(vec![Value::Integer(parts.len() as i64)])
+            } else {
+                let values = parts.into_iter().map(Value::Integer).collect();
+                Ok(vec![Value::Table(push::seq(lua, values)?)])
             }
         }
         other => Err(PeekError::throw(format!(
@@ -767,19 +826,46 @@ fn stringify_value(cx: &Cx, value: &Value) -> Peek<String> {
         Some(Node::Block(block)) => Ok((stringify_blocks(&[block])).into_string()),
         Some(Node::Pandoc(doc)) => Ok(stringify_document(&doc)),
         Some(Node::Cell(cell)) => Ok((stringify_blocks(&cell.content)).into_string()),
-        Some(Node::Citation(_) | Node::Attr(_)) => Ok(String::new()),
-        Some(_) => Err(PeekError::throw(
-            "Cannot get Attr from TypeUserdata".to_string(),
-        )),
-        None if is_none_or_nil(value) || matches!(value, Value::Function(_) | Value::Thread(_)) => {
-            // The last form that Pandoc tries is an attribute set.
-            cx.attr(value).map(|_: Attr| String::new())
+        Some(Node::Citation(citation)) => {
+            let mut text = (stringify(&citation.prefix)).into_string();
+            text.push_str(&stringify(&citation.suffix));
+            Ok(text)
+        }
+        Some(Node::Caption(caption)) => {
+            let mut text = caption
+                .short
+                .as_deref()
+                .map_or_else(String::new, |inlines| (stringify(inlines)).into_string());
+            text.push_str(&stringify_blocks(&caption.long));
+            Ok(text)
+        }
+        Some(Node::TableHead(head)) => Ok(stringify_rows(&head.rows)),
+        Some(Node::TableFoot(foot)) => Ok(stringify_rows(&foot.rows)),
+        Some(Node::Attr(_) | Node::ListAttributes(_)) => Ok(String::new()),
+        Some(_) => Err(mismatch("table", value).thrown()),
+        None if is_none_or_nil(value)
+            || matches!(
+                value,
+                Value::Function(_) | Value::Thread(_) | Value::UserData(_)
+            ) =>
+        {
+            Err(mismatch("table", value).thrown())
         }
         None => {
             let meta = cx.meta_value(value, 1).map_err(PeekError::thrown)?;
             Ok((stringify_meta(&meta)).into_string())
         }
     }
+}
+
+fn stringify_rows(rows: &[Row]) -> String {
+    let mut text = String::new();
+    for row in rows {
+        for cell in &row.cells {
+            text.push_str(&stringify_blocks(&cell.content));
+        }
+    }
+    text
 }
 
 /// The text of a document as `stringify` of Pandoc gives it: the inlines and

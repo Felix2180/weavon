@@ -226,7 +226,11 @@ pub(crate) fn call(call: &Call) -> Peek<Value> {
     let text = |index, name| call.text(index, name);
     let doc = match call.name {
         "get" => return Ok(Value::Nil),
-        "set" => return Err(PeekError::throw("Cannot set unknown property.".into())),
+        "set" => {
+            return Err(PeekError::string_error(
+                "Cannot set unknown property.".into(),
+            ));
+        }
         "__eq" => return Ok(Value::Boolean(equal(&call.argument(0), &call.argument(1)))),
         "literal" => layout::literal(text(0, "text")?),
         "after_break" => layout::after_break(&text(0, "text")?),
@@ -372,7 +376,7 @@ mod tests {
             for i = 1, 10 do
                 local ok, doc = pcall(layout.nest, layout.literal('x'), 2 ^ 16)
                 if not ok then
-                    assert(doc:find('layout document exceeded size limit', 1, true))
+                    assert(tostring(doc):find('layout document exceeded size limit', 1, true))
                     assert(i > 1)
                     return
                 end

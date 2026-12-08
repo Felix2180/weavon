@@ -32,8 +32,11 @@ enum PeekErrorKind {
         /// The contexts, innermost first.
         context: Vec<String>,
     },
-    /// A Lua error. No caller tries a different form or adds a context.
+    /// A Lua `PandocError` userdata error. No caller tries a different form or adds a context.
     Thrown(String),
+    /// A plain Lua string error that is final (no caller tries a different form or adds a context),
+    /// such as unknown or read-only property errors in `__newindex`.
+    StringError(String),
 }
 
 /// Why a Lua value did not convert (boxed so `Peek<T>` stays compact on stack).
@@ -44,11 +47,37 @@ pub(crate) struct PeekError(Box<PeekErrorKind>);
 pub(crate) type Peek<T> = Result<T, PeekError>;
 
 impl PeekError {
-    /// Makes a final Lua error.
+    /// Makes a final Lua `PandocError` error.
     #[cold]
     #[inline(never)]
     pub(crate) fn throw(message: String) -> Self {
         PeekError(Box::new(PeekErrorKind::Thrown(message)))
+    }
+
+    /// Makes a final plain Lua string error.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn string_error(message: String) -> Self {
+        PeekError(Box::new(PeekErrorKind::StringError(message)))
+    }
+
+    /// Returns `true` when this error is raised as a `PandocError` userdata in Lua.
+    pub(crate) fn is_pandoc_error(&self) -> bool {
+        matches!(self.0.as_ref(), PeekErrorKind::Thrown(_))
+    }
+
+    /// Converts this error into the Lua error value (`PandocError` userdata or string).
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn to_lua_value(&self, lua: &Lua) -> mlua::Result<Value> {
+        let text = lua.create_string(self.text())?;
+        if self.is_pandoc_error() {
+            Ok(Value::UserData(
+                lua.create_userdata(crate::log::LuaError(text))?,
+            ))
+        } else {
+            Ok(Value::String(text))
+        }
     }
 
     /// Makes a failure with no context.
@@ -92,7 +121,7 @@ impl PeekError {
     #[inline(never)]
     pub(crate) fn text(&self) -> String {
         match self.0.as_ref() {
-            PeekErrorKind::Thrown(message) => message.clone(),
+            PeekErrorKind::Thrown(message) | PeekErrorKind::StringError(message) => message.clone(),
             PeekErrorKind::Failure { message, context } => {
                 let mut text = message.clone();
                 for item in context {

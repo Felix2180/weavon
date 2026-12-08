@@ -432,6 +432,8 @@ fn main() -> std::io::Result<()> {
     let _ = LPEG_SOURCES;
     build.include(lpeg);
     build.file(&lpeg_one);
+    println!("cargo:rerun-if-changed=src/bridge.c");
+    build.file("src/bridge.c");
     optimize_for_size(&mut build);
     // rustc puts the archive directly after the rlib of this crate, before
     // the rlib of `mlua-sys`. A single-pass linker such as GNU `ld` then

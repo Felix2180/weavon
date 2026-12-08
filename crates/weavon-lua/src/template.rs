@@ -83,10 +83,7 @@ pub(crate) fn userdata(lua: &Lua, template: Template) -> mlua::Result<Value> {
 
 impl UserData for LuaTemplate {
     fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
-        fields.add_meta_field_with("__tostring", |lua| {
-            lua.load("local f=string.format return function(s) return f('Template: %p', s) end")
-                .eval::<Value>()
-        });
+        crate::object::typed_fields(fields, "Template", &[]);
     }
 }
 
@@ -123,6 +120,23 @@ impl ContextBudget {
 pub(crate) fn call(call: &Call, name: &str) -> Peek<Value> {
     let cx = call.cx;
     match name {
+        "get" => Ok(Value::Nil),
+        "set" => Err(PeekError::string_error(
+            "Cannot set unknown property.".into(),
+        )),
+        "tostring" => {
+            let value = call.argument(0);
+            let Value::UserData(data) = value else {
+                return Err(mismatch("Template", &value));
+            };
+            if !data.is::<LuaTemplate>() {
+                return Err(mismatch("Template", &Value::UserData(data)));
+            }
+            Ok(push::text(
+                cx.lua,
+                &format!("Template: {:p}", data.to_pointer()),
+            )?)
+        }
         "apply" => {
             let template = call.required(0, "template", |v| extract_template(cx, v))?;
             let context = call.required(1, "context", |v| context(cx, v))?;
@@ -418,6 +432,7 @@ mod tests {
     #[test]
     fn compiled_templates_share_a_live_budget_and_gc_releases_it() {
         let lua = Lua::new();
+        crate::module::install(&lua, 128).unwrap();
         let tpl = Template::compile("test", "a test", 16, &mut |_| {
             Err::<String, _>("no partials")
         })

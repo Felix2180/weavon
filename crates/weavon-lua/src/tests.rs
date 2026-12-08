@@ -766,3 +766,148 @@ fn the_filter_step_limit_of_the_context_caps_the_instruction_limit() {
         "{error}"
     );
 }
+
+#[test]
+fn tail_calls_to_pandoc_functions_and_walk_preserve_caller_frames() {
+    let doc_base = Pandoc {
+        meta: Default::default(),
+        blocks: vec![Block::Para(vec![Inline::Str("x".into())])],
+    };
+    let cases = [
+        (
+            "tail-ctor.lua",
+            "function Pandoc() return pandoc.Str() end",
+            "tail-ctor.lua:1: in function 'Pandoc'",
+        ),
+        (
+            "tail-getmetatable.lua",
+            "function Pandoc() return getmetatable() end",
+            "bad argument #1 to 'getmetatable' (value expected)",
+        ),
+        (
+            "nested-walk.lua",
+            "function Pandoc(d) return d:walk({ Str = function() error('stop here') end }) end",
+            "\t[C]: in ?\n\t[C]: in method 'walk'\n\tnested-walk.lua:1: in function 'Pandoc'\nstack traceback:\n\tnested-walk.lua:1: in function 'Pandoc'",
+        ),
+    ];
+    for (path, source, expected) in cases {
+        let mut doc = doc_base.clone();
+        let filter = LuaFilter {
+            path,
+            source: source.as_bytes(),
+        };
+        let err = apply_filter(&mut doc, &filter, &environment(), &mut Context::pure())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(expected), "{path}: got:\n{err}");
+    }
+    // Tail-call `getmetatable()` must not invent an extra line location on error (I-LUA-02).
+    let mut doc = doc_base.clone();
+    let filter = LuaFilter {
+        path: "tail-gmt.lua",
+        source: b"function Pandoc() return getmetatable() end",
+    };
+    let err = apply_filter(&mut doc, &filter, &environment(), &mut Context::pure())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains(
+            "tail-gmt.lua:1: bad argument #1 to 'getmetatable' (value expected)\nstack traceback:\n\ttail-gmt.lua:1: in function 'Pandoc'"
+        ),
+        "{err}"
+    );
+}
+
+#[test]
+fn pandoc_error_types_and_userdata_parity_match_pandoc_3_14() {
+    let script = r#"
+function Pandoc(doc)
+  local function assert_err(label, fn, expected_type, expected_ptype, expected_sub)
+    local ok, err = pcall(fn)
+    assert(not ok, label .. ': expected error')
+    assert(type(err) == expected_type, label .. ': type=' .. type(err))
+    assert(pandoc.utils.type(err) == expected_ptype, label .. ': ptype=' .. pandoc.utils.type(err))
+    assert(tostring(err):find(expected_sub, 1, true), label .. ': msg=' .. tostring(err))
+  end
+
+  -- I-LUA-10: PandocError userdata vs plain string errors
+  assert_err('Attr(123)', function() pandoc.Attr(123) end, 'userdata', 'PandocError', 'Cannot create Attr from TypeNumber')
+  assert_err('Str()', function() pandoc.Str() end, 'string', 'string', 'string expected, got no value')
+  assert_err('Str.foo=1', function() pandoc.Str('a').foo = 1 end, 'string', 'string', 'Cannot set unknown property.')
+  assert_err('Str.tag=1', function() pandoc.Str('a').tag = 'x' end, 'string', 'string', "'tag' is a read-only property.")
+  assert_err('RO set', function() PANDOC_READER_OPTIONS.columns = 1 end, 'userdata', 'PandocError', 'This ReaderOptions value is read-only.')
+  assert_err('RO tostring', function() return tostring(PANDOC_READER_OPTIONS) end, 'string', 'string', 'ReaderOptions expected, got ReaderOptions (read-only)')
+  assert_err('ro.nope=1', function() local r = pandoc.ReaderOptions{}; r.nope = 1 end, 'string', 'string', 'Cannot set unknown property.')
+  assert_err('RO ctor nope', function() pandoc.ReaderOptions{nope=1} end, 'userdata', 'PandocError', 'Cannot set unknown property.')
+  assert_err('STATE nope', function() return PANDOC_STATE.nope end, 'userdata', 'PandocError', 'Unknown key')
+  assert_err('STATE table', function() return PANDOC_STATE[{}] end, 'userdata', 'PandocError', 'string expected, got table')
+  assert_err('cli bad', function() pandoc.cli.parse_options({'--nope'}) end, 'userdata', 'PandocError', 'Cannot process info option:')
+  assert_err('cli list item', function() pandoc.cli.parse_options({{}}) end, 'string', 'string', 'while retrieving arguments for function parse_options')
+  assert_err('stringify nil', function() pandoc.utils.stringify(nil) end, 'userdata', 'PandocError', 'table expected, got nil')
+  assert_err('stringify Version', function() pandoc.utils.stringify(pandoc.types.Version('1')) end, 'userdata', 'PandocError', 'table expected, got Version')
+  assert_err('doc.nope=1', function() pandoc.layout.empty.nope = 1 end, 'string', 'string', 'Cannot set unknown property.')
+  assert_err('log.silence()', function() pandoc.log.silence() end, 'userdata', 'PandocError', 'attempt to index a nil value')
+
+  -- PandocError userdata properties
+  local _, pe = pcall(pandoc.Attr, 123)
+  assert(getmetatable(pe) == true)
+  assert(pe.nope == nil)
+  assert_err('pe.nope=1', function() pe.nope = 1 end, 'string', 'string', 'Cannot set unknown property.')
+
+  -- I-LUA-20: with_environment / with_working_directory / with_temporary_directory wrap errors in PandocError
+  assert_err('with_env', function() pandoc.system.with_environment({}, function() error('boom') end) end, 'userdata', 'PandocError', 'boom')
+  assert_err('with_wd', function() pandoc.system.with_working_directory('.', function() error('boom') end) end, 'userdata', 'PandocError', 'boom')
+  assert_err('with_tmp', function() pandoc.system.with_temporary_directory('t', function() error('boom') end) end, 'userdata', 'PandocError', 'boom')
+
+  -- I-LUA-26: os.getenv inside with_environment preserves C function name 'getenv'
+  pandoc.system.with_environment({ FOO = 'bar' }, function()
+    assert(os.getenv('FOO') == 'bar')
+    assert_err('getenv no arg', function() return os.getenv() end, 'string', 'string', "bad argument #1 to 'getenv' (string expected, got no value)")
+    assert_err('getenv table', function() return os.getenv({}) end, 'string', 'string', "bad argument #1 to 'getenv' (string expected, got table)")
+  end)
+
+  -- Template userdata properties
+  local tpl = pandoc.template.compile('hello')
+  assert(pandoc.utils.type(tpl) == 'Template')
+  assert(getmetatable(tpl) == true)
+  assert(tpl.nope == nil)
+  assert_err('tpl.nope=1', function() tpl.nope = 1 end, 'string', 'string', 'Cannot set unknown property.')
+  assert(tostring(tpl):match('^Template: 0x'))
+
+  -- Version mutable integer indices
+  local v = pandoc.types.Version('1.2.3')
+  v[1] = 9
+  v[4] = 8
+  assert(tostring(v) == '9.2.3.8' and #v == 4)
+  assert(v == pandoc.types.Version('9.2.3.8'))
+  v[2] = nil
+  assert(tostring(v) == '9' and #v == 1)
+  local v2 = pandoc.types.Version('1.2')
+  v2[1] = 'x'
+  assert(v2[1] == 'x' and v2[2] == 2)
+  assert_err('v2 tostring', function() return tostring(v2) end, 'string', 'string', 'Integral expected, got string')
+  assert_err('v.foo=1', function() v.foo = 1 end, 'string', 'string', 'Cannot set unknown property.')
+
+  -- package.loaded scaffolding entries & cli.default_options JSON array metatable
+  assert(package.loaded['pandoc.scaffolding.Writer'] == pandoc.scaffolding.Writer)
+  assert(package.loaded['pandoc.scaffolding.Writer.Block'] == pandoc.scaffolding.Writer.Block)
+  assert(package.loaded['pandoc.scaffolding.Writer.Inline'] == pandoc.scaffolding.Writer.Inline)
+  assert(pandoc.utils.type(pandoc.cli.default_options.css) == 'HsLua JSON array')
+  assert(getmetatable(pandoc.cli.default_options.metadata) == nil)
+
+  -- utils.stringify on Caption, Citation, TableHead, TableFoot, ListAttributes
+  assert(pandoc.utils.stringify(pandoc.Caption({pandoc.Para{pandoc.Str'long'}}, {pandoc.Str'short'})) == 'shortlong')
+  assert(pandoc.utils.stringify(pandoc.Citation('id', 'NormalCitation', {pandoc.Str'pre'}, {pandoc.Str'suf'})) == 'presuf')
+  assert(pandoc.utils.stringify(pandoc.TableHead{pandoc.Row{pandoc.Cell{pandoc.Para{pandoc.Str'h'}}}}) == 'h')
+  assert(pandoc.utils.stringify(pandoc.ListAttributes()) == '')
+
+  return doc
+end
+"#;
+    let mut doc = Pandoc::default();
+    let filter = LuaFilter {
+        path: "parity.lua",
+        source: script.as_bytes(),
+    };
+    apply_filter(&mut doc, &filter, &environment(), &mut Context::pure()).unwrap();
+}

@@ -357,6 +357,20 @@ impl Cx<'_> {
         let Value::UserData(userdata) = value else {
             return base();
         };
+        if type_name == "Version" {
+            if let Some(cache) = cache_of(userdata) {
+                let mut parts = Vec::new();
+                for index in 1.. {
+                    let item = crate::push::raw_get_index(&cache, index)?;
+                    if item.is_nil() {
+                        break;
+                    }
+                    parts.push(self.integral(&item)?);
+                }
+                return Ok(Node::Version(parts));
+            }
+            return base();
+        }
         let Some(cache) = cache_of(userdata).filter(|cache| !cache.is_empty()) else {
             return base();
         };

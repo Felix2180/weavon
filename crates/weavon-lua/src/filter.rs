@@ -612,10 +612,7 @@ fn system_result(lua: &Lua, result: Peek<Vec<Value>>) -> mlua::Result<MultiValue
             out.extend(rest);
             out
         }
-        Err(error) => vec![
-            Value::Boolean(false),
-            Value::String(lua.create_string(error.text())?),
-        ],
+        Err(error) => vec![Value::Boolean(false), error.to_lua_value(lua)?],
     };
     Ok(MultiValue::from_vec(values))
 }
@@ -713,6 +710,7 @@ fn set_globals(
             str_list_words(lua, crate::chunks::state_keys())?,
             getters,
             crate::push::get_function(&native, "state_override")?,
+            crate::push::get_function(&native, "pandoc_error")?,
         ))?;
     set_value(&metatable, "__index", Value::Function(index))?;
     let proxy = lua.create_table()?;
