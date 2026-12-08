@@ -1,4 +1,4 @@
-//! Differential tests for Pandoc 3.14 document conversion.
+//! Differential tests for <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> document conversion.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 

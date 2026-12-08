@@ -1141,7 +1141,7 @@ do
 end
 
 -- `pandoc.utils.documentation`: the text of `docs.lua` for each function
--- and module that Pandoc 3.14 documents. The format is that of
+-- and module that <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> documents. The format is that of
 -- `pandoc.write` (default `ansi`), or `blocks` for a Blocks value. Another
 -- value gives the PandocError "Undocumented object", as in Pandoc. The
 -- lookup reads the current fields, because Rust installs some functions,

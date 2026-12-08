@@ -170,7 +170,7 @@ fn writer_fields(options: &WriterOptions) -> Vec<(&'static str, Field<'_>)> {
             "email_obfuscation",
             text(name_of(&OBFUSCATION_METHODS, &options.email_obfuscation)),
         ),
-        // Pandoc 3.14 keeps one value for both names.
+        // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> keeps one value for both names.
         (EPUB_CHAPTER_LEVEL, Integer(options.split_level)),
         ("epub_fonts", Texts(&options.epub_fonts)),
         ("epub_metadata", optional_text(&options.epub_metadata)),

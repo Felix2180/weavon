@@ -71,7 +71,7 @@ pub(crate) fn without_system_access<T>(
     result
 }
 
-/// The default format of both functions in Pandoc 3.14 (probed; the
+/// The default format of both functions in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> (probed; the
 /// manual says `html` for `pandoc.write`).
 const DEFAULT_FORMAT: &str = "markdown";
 

@@ -1052,7 +1052,7 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
                 }
             })
         {
-            // Pandoc 3.14 reuses the layout ID for each text shape in the slot.
+            // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> reuses the layout ID for each text shape in the slot.
             let id = placeholder.id;
             let xml = placeholder.draw(paras, bounds, kind == Some(""));
             self.animations
@@ -1183,7 +1183,7 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
         let position = frame.transform("p");
         let first = usize::from(!table.head.rows.is_empty());
         let frame_properties = if imported {
-            // Pandoc 3.14 uses ID 6 for each table frame.
+            // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> uses ID 6 for each table frame.
             r#"<p:cNvPr id="6" name="Content Placeholder 5" /><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1" /></p:cNvGraphicFramePr>"#.to_owned()
         } else {
             weavon_data::concat5(
@@ -1344,7 +1344,7 @@ impl<'a, 'b, 'c> Builder<'a, 'b, 'c> {
                 ..area
             };
             if imported {
-                // Pandoc 3.14 uses the group ID 1 for each table caption.
+                // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> uses the group ID 1 for each table caption.
                 let position = bounds.transform("a");
                 let run = make_run(
                     &caption,

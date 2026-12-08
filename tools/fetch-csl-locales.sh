@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install the optional Citation Style Language (CSL) data of Pandoc 3.14.
+# Install the optional Citation Style Language (CSL) data of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 set -eu
 
 usage() {

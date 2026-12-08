@@ -28,7 +28,7 @@ fn convert(input: &str) -> std::io::Result<std::process::Output> {
 
 #[test]
 fn a_document_at_the_depth_limit_converts() {
-    // Pandoc 3.14 gives the same bytes. 16383 block quotes use 32768 JSON levels.
+    // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> gives the same bytes. 16383 block quotes use 32768 JSON levels.
     let input = nested_block_quotes(16_383);
     let output = convert(&input).unwrap();
     assert!(

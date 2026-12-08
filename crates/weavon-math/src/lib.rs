@@ -280,7 +280,7 @@ pub fn to_inlines(_kind: MathType, tex: &str, max_depth: usize) -> Result<Vec<In
 
 // The shared parser and the renderers use the call stack of the caller.
 // They stop at 512 levels: 256 nested groups, as each group counts two
-// levels. Pandoc 3.14 converts 200 nested groups. `math_torture` checks that
+// levels. <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> converts 200 nested groups. `math_torture` checks that
 // the deepest formula of each form within this limit fits in a 2 MiB thread
 // stack in a debug build, for each renderer.
 const WRITER_DEPTH_LIMIT: usize = 512;

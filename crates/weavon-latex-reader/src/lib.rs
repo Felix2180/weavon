@@ -512,7 +512,7 @@ mod tests {
         }
     }
 
-    /// Pandoc 3.14 stops with a parse error when a command that needs an
+    /// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> stops with a parse error when a command that needs an
     /// argument group, or a definition that needs a name, has another token.
     #[test]
     fn a_missing_argument_group_is_the_parse_error_of_pandoc() {
@@ -627,7 +627,7 @@ mod tests {
     }
 
     /// A declaration in a table cell ends at the end of the cell, as in
-    /// Pandoc 3.14. Before, it read the rest of the document into the cell.
+    /// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. Before, it read the rest of the document into the cell.
     #[test]
     fn a_declaration_ends_at_the_end_of_a_cell() {
         let tree = convert(

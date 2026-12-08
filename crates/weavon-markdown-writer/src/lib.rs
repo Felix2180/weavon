@@ -81,7 +81,7 @@ pub fn writer(format: &str) -> Option<Writer> {
 /// Renders a document as a Pandoc Markdown fragment in the forms that the
 /// Markdown reader reads back to the same document tree (for `weavon fmt`).
 ///
-/// The output differs from the `markdown` writer of Pandoc 3.14 in three
+/// The output differs from the `markdown` writer of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in three
 /// places. Curly quotes in text stay curly, so that they do not become
 /// quoted text. Two ordered lists with different number styles have no
 /// separator comment. Two `Plain` blocks in a list item have a blank line

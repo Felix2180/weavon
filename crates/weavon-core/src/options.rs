@@ -142,11 +142,11 @@ pub struct ReaderOptions {
     pub output_format: Option<Text>,
     /// `true` turns on the native behaviour of a reader (ADR 34 item 1).
     /// The caller sets it from the conversion mode, so a reader never reads
-    /// the mode. The default is `false`, the behaviour of Pandoc 3.14.
+    /// the mode. The default is `false`, the behaviour of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
     pub native_features: bool,
     /// `true` keeps the source text of each plain YAML scalar in metadata,
     /// so `version: 3.10` stays `3.10` and does not become `3.1`. The
-    /// default is `false`, the behaviour of Pandoc 3.14.
+    /// default is `false`, the behaviour of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
     pub preserve_yaml_types: bool,
 }
 
@@ -202,7 +202,7 @@ pub enum HtmlMathMethod {
     WebTex(Text),
     /// GladTeX markup.
     GladTex,
-    /// MathML. This is the default of Pandoc 3.14.
+    /// MathML. This is the default of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
     #[default]
     MathMl,
     /// MathJax. The text is the script URL.
@@ -427,7 +427,7 @@ pub struct WriterOptions {
     pub link_images: bool,
     /// `true` turns on the native behaviour of a writer (ADR 34 item 1).
     /// The caller sets it from the conversion mode, so a writer never reads
-    /// the mode. The default is `false`, the behaviour of Pandoc 3.14.
+    /// the mode. The default is `false`, the behaviour of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
     pub native_features: bool,
 }
 
@@ -538,7 +538,7 @@ mod tests {
 
     #[test]
     fn the_default_reader_options_hold_the_abbreviation_list() {
-        // Pandoc 3.14 joins `Mr.` to the next word and does not join `mr.`.
+        // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> joins `Mr.` to the next word and does not join `mr.`.
         let options = ReaderOptions::default();
         assert!(options.abbreviations.contains("Mr."));
         assert!(options.abbreviations.contains("e.g."));

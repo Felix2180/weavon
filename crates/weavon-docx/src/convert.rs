@@ -359,7 +359,7 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
     if !references.is_empty() {
         meta.insert("references", MetaValue::MetaList(references));
     }
-    // Pandoc 3.14 joins the parts of a change before it removes the
+    // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> joins the parts of a change before it removes the
     // bookmarks that no link uses.
     if has_tracked_changes {
         join_change_spans(&mut blocks);
@@ -775,7 +775,7 @@ impl<'a, 'b> Converter<'a, 'b> {
     /// Returns true when the reader keeps the spaces and line breaks at the
     /// start and end of a heading and of a leading metadata paragraph
     /// (`Title`, `Author` and so on), and keeps such a paragraph when it has
-    /// nothing else. Pandoc 3.14 does this; it trims only body paragraphs.
+    /// nothing else. <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> does this; it trims only body paragraphs.
     /// Native mode trims all of them.
     fn keep_heading_edges(&self) -> bool {
         !self.context.compat_mode().is_native()

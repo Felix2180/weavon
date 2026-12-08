@@ -283,7 +283,7 @@ fn parity_i_cli_54_gfm_lua_writer_options_includes_auto_identifiers() {
     );
     assert_eq!(run.code, 0, "stderr={}", run.stderr);
 
-    // --list-extensions=gfm still must NOT show auto_identifiers (matches Pandoc 3.14).
+    // --list-extensions=gfm still must NOT show auto_identifiers (matches <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->).
     let list = work.run_compat(&["--list-extensions=gfm"], "");
     assert_eq!(list.code, 0, "stderr={}", list.stderr);
     assert!(
@@ -384,7 +384,7 @@ end
     assert_eq!(native.code, 0, "stderr={}", native.stderr);
     assert_eq!(native.stdout.trim(), "SANDBOXED");
 
-    // Compat mode with --sandbox keeps Mode::Full (matching Pandoc 3.14).
+    // Compat mode with --sandbox keeps Mode::Full (matching <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->).
     let compat = work.run_compat(
         &["--sandbox", "doc.md", "-L", "probe.lua", "-t", "plain"],
         "",

@@ -408,7 +408,7 @@ mod tests {
 
     #[test]
     fn roman_numerals_follow_the_grammar_of_the_reader() {
-        // Values and refusals of the Pandoc 3.14 reader.
+        // Values and refusals of the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> reader.
         for (text, value) in [
             ("IV", 4),
             ("IIII", 4),

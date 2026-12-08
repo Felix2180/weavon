@@ -272,27 +272,48 @@ class TestSingleSourceFacts(unittest.TestCase):
         self.assertIn("docs/BENCHMARKS.md", stale_paths, msg=stale)
 
     # -------------------------------------------------------------------------
-    # Point 2 & Point 4: Allowlist unused-entry failure & fix/pandoc-3.14-proof
+    # Point 2 & Point 4: Allowlist unused-entry failure & pending branch entries
     # -------------------------------------------------------------------------
 
-    def test_point2_and_point4_allowlist_unused_entry_and_pandoc_branch_entries(self) -> None:
-        """Point 2 + Point 4: exact allowlist entries exist for fix/pandoc-3.14-proof and fail when those lines change."""
-        full_allow = json.loads((ROOT / check_facts.ALLOWLIST_REL).read_text(encoding="utf-8"))
-        branch_entries = [
-            e for e in full_allow["entries"]
-            if e["reason"] == "owned by branch fix/pandoc-3.14-proof"
-        ]
-        branch_paths = {e["path"] for e in branch_entries}
-        self.assertIn("tools/math-parity/make_audit_golden.py", branch_paths)
-        self.assertIn("tools/fetch-csl-locales.sh", branch_paths)
+    _DEMO_BRANCH = "fix/demo-pending"
+    _DEMO_LINE = "The demo oracle is Pandoc 3.13."
 
-        # Simulate fix/pandoc-3.14-proof updating tools/fetch-csl-locales.sh -> unused allowlist entry MUST fail.
+    def _plant_pending_entry(self) -> None:
+        """Adds an old-version line to README.md and a pending allowlist entry for it."""
+        self._mutate_file("README.md", lambda text: text + "\n" + self._DEMO_LINE + "\n")
+
+        def add_entry(text: str) -> str:
+            doc = json.loads(text)
+            doc["entries"].append({
+                "path": "README.md",
+                "text": self._DEMO_LINE,
+                "class": "pending",
+                "reason": f"owned by branch {self._DEMO_BRANCH}",
+                "branch": self._DEMO_BRANCH,
+            })
+            return json.dumps(doc, indent=2) + "\n"
+
+        self._mutate_file(check_facts.ALLOWLIST_REL, add_entry)
+
+    def test_point2_and_point4_allowlist_unused_entry_and_pandoc_branch_entries(self) -> None:
+        """Point 2 + Point 4: a pending branch entry holds its line and fails when that line changes."""
+        self._plant_pending_entry()
+        _, findings = check_facts.check_repo(self.tmp_root)
+        self.assertFalse(
+            [f for f in findings if f.status == "stale" and f.path == "README.md"],
+            msg=findings,
+        )
+
+        # The branch updates the line, so the allowlist entry is unused and MUST fail.
         self._mutate_file(
-            "tools/fetch-csl-locales.sh",
-            lambda text: text.replace("Pandoc 3.13", "<!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->"),
+            "README.md",
+            lambda text: text.replace(
+                self._DEMO_LINE,
+                "The demo oracle is <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.",
+            ),
         )
         _, findings = check_facts.check_repo(self.tmp_root)
-        unused = [f for f in findings if f.status == "stale" and f.fact == "allowlist" and f.path == "tools/fetch-csl-locales.sh"]
+        unused = [f for f in findings if f.status == "stale" and f.fact == "allowlist" and f.path == "README.md"]
         self.assertTrue(unused, msg=findings)
         self.assertIn("remove unused allowlist entry", unused[0].expected)
 
@@ -508,6 +529,7 @@ class TestSingleSourceFacts(unittest.TestCase):
 
     def test_item3_allowlist_classes_release_gate_and_merged_branch(self) -> None:
         """Allowlist classes are validated, release gate rejects pending, and merged pending branch fails normal check."""
+        self._plant_pending_entry()
         # 1. Normal CLI check prints pending count
         proc = self._run_cli("--check-facts", "--root", str(self.tmp_root))
         self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
@@ -555,10 +577,10 @@ class TestSingleSourceFacts(unittest.TestCase):
             self.assertTrue(check_facts._is_branch_merged_into_main(groot, "fix/demo-merged"))
 
         # And check_repo fails normal check when a pending branch is marked merged
-        _, findings = check_facts.check_repo(self.tmp_root, merged_branches={"fix/pandoc-3.14-proof"})
+        _, findings = check_facts.check_repo(self.tmp_root, merged_branches={self._DEMO_BRANCH})
         merged_stale = [f for f in findings if f.status == "stale" and f.fact == "allowlist_pending"]
         self.assertTrue(merged_stale, msg="expected allowlist_pending failure for merged branch")
-        self.assertIn("fix/pandoc-3.14-proof", merged_stale[0].found)
+        self.assertIn(self._DEMO_BRANCH, merged_stale[0].found)
 
     def test_item5_unified_counts_match_across_cli_modes_and_allowlist_file(self) -> None:
         """--check-facts, --list-facts, --update-facts, and spec/facts-allowlist.json report one consistent set of counts."""

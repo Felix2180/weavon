@@ -58,7 +58,7 @@ fn embed(html: &str, mut fetcher: Fetcher<'_>) -> Result<String> {
             let (processed, added) =
                 css::process(css.as_bytes(), &Base::Document, None, &mut fetcher)?;
             fetcher.charge(added)?;
-            // Pandoc 3.14 permits closing tags in the CSS of an existing style element.
+            // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> permits closing tags in the CSS of an existing style element.
             *css = weavon_ast::Text::from(to_text(&processed)?);
         } else if let Some(key) = match name.as_str() {
             "link" => Some("href"),

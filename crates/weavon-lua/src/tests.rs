@@ -53,7 +53,7 @@ show("path", package.path)
 show("cpath", package.cpath)
 "###;
 
-/// The output of `pandoc lua build_probe2.lua` with Pandoc 3.14.
+/// The output of `pandoc lua build_probe2.lua` with <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 const BUILD_PROBE_ORACLE: &str = r###"version Lua 5.4
 compat nil nil nil nil nil nil nil
 removed nil nil nil nil nil

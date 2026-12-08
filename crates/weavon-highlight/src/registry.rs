@@ -1259,7 +1259,7 @@ impl Registry {
     }
 
     /// Highlights the code of a `CodeBlock` or `Code` element with the
-    /// classes `classes`, as Pandoc 3.14 does. `max_depth` is the largest
+    /// classes `classes`, as <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> does. `max_depth` is the largest
     /// size of the context stack.
     ///
     /// - The first class that names a language selects the syntax. The
@@ -1349,7 +1349,7 @@ impl Registry {
     }
 
     /// The names that `--list-highlight-languages` prints: the lower-case
-    /// short names, sorted. Pandoc 3.14 leaves out `alert` (the `Alerts`
+    /// short names, sorted. <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> leaves out `alert` (the `Alerts`
     /// syntax), although a code block with the class `alert` highlights;
     /// the list does the same.
     ///
@@ -1400,7 +1400,7 @@ fn parse_bytes(path: &str, bytes: &[u8]) -> Result<Syntax, String> {
     parse_definition(path, text)
 }
 
-/// The message of Pandoc 3.14 for a definition file that is not UTF-8.
+/// The message of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> for a definition file that is not UTF-8.
 ///
 /// ```text
 /// Cannot decode byte '\xff': Data.Text.Internal.Encoding: Invalid UTF-8 stream
@@ -1482,7 +1482,7 @@ mod tests {
         assert!(too_large.is_err_and(|e| e.contains("larger than")));
     }
 
-    /// Pandoc 3.14 stops for a byte that is not UTF-8, also in a comment.
+    /// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> stops for a byte that is not UTF-8, also in a comment.
     #[test]
     fn a_definition_must_be_utf8() {
         let mut bad = b"<!-- \xff -->\n".to_vec();

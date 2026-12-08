@@ -427,12 +427,6 @@
       "reason": "binding or editor plugin API example, limit, or dependency version"
     },
     {
-      "path": "crates/weavon-archive/src/image.rs",
-      "text": "// (2). Pandoc 3.14 divides integers, so 59 dots per",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
       "path": "crates/weavon-archive/src/mime.rs",
       "text": "//! MIME types observed with Pandoc 3.13 `--embed-resources`.",
       "class": "record",
@@ -533,24 +527,6 @@
       "text": "/// entries larger than 1 MiB. `None` disables the ratio check.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-asciidoc/tests/oracle_parity.rs",
-      "text": "//! Compares AsciiDoc conversions with Pandoc 3.14.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-asciidoc/tests/sup_sub_spaces.rs",
-      "text": "/// Pandoc 3.14 output with `--wrap=none`, the same for all three dialects.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-asciidoc/tests/sup_sub_spaces.rs",
-      "text": "/// The AST that Pandoc 3.14 reads from this HTML (`-f html+raw_html`):",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
     {
       "path": "crates/weavon-asciidoc/tests/support/mod.rs",
@@ -733,18 +709,6 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-ast-core/src/ucd.rs",
-      "text": "//! [`general_category_15_1`] where the output must agree with Pandoc 3.14,",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-ast-core/src/ucd.rs",
-      "text": "/// the tables of GHC that Pandoc 3.14 uses.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
       "path": "crates/weavon-ast/src/diff.rs",
       "text": "/// search holds at most this number squared entries (4 MiB).",
       "class": "not-a-fact",
@@ -770,21 +734,9 @@
     },
     {
       "path": "crates/weavon-ast/src/json.rs",
-      "text": "// Pandoc 3.14 prints these messages after \"JSON parse error: Error in $: \".",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-ast/src/json.rs",
       "text": "// The expected string is from `pandoc -f json -t json` (Pandoc 3.13).",
       "class": "record",
       "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-ast/src/json.rs",
-      "text": "// The outputs of Pandoc 3.14 for the cases in conformance/cases/json/nodes.toml.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
     {
       "path": "crates/weavon-ast/src/json/api.rs",
@@ -817,34 +769,10 @@
       "reason": "Pandoc JSON AST API protocol version (1.22/1.23), not Weavon or Pandoc CLI version"
     },
     {
-      "path": "crates/weavon-ast/src/json/categories.rs",
-      "text": "//! general categories of [`crate::ucd`]: Pandoc 3.14 uses the Unicode 15.1",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
       "path": "crates/weavon-ast/src/json/decode.rs",
       "text": "// Each expected form is from Pandoc 3.13.",
       "class": "record",
       "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-ast/src/json/decode.rs",
-      "text": "// Each expected text is from a Pandoc 3.14 error message for a Header level.",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-ast/src/json/decode.rs",
-      "text": "// Pandoc 3.14 writes these column widths as \"+inf\" and \"-inf\".",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-ast/src/json/fast_tests.rs",
-      "text": "// The outputs of Pandoc 3.14 for the JSON cases of the conformance suite.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
     {
       "path": "crates/weavon-ast/src/json/parse.rs",
@@ -902,12 +830,6 @@
     },
     {
       "path": "crates/weavon-ast/src/type_tests.rs",
-      "text": "// Pandoc 3.14 writes a raw block with the format `HTML` or `Html` in HTML",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-ast/src/type_tests.rs",
       "text": "/// The depths that the crate documentation gives as safe on a 2 MB stack.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -921,12 +843,6 @@
     {
       "path": "crates/weavon-ast/tools/ucd_table.py",
       "text": "Pandoc 3.14 uses the Unicode 15.1 tables of GHC, so the table keeps both",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-bibtex/tests/oracle_parity.rs",
-      "text": "//! Black-box comparisons with Pandoc 3.14. The command catalog reads Markdown only.",
       "class": "record",
       "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
@@ -986,12 +902,6 @@
     },
     {
       "path": "crates/weavon-c/tests/c_abi.rs",
-      "text": "// 77 Pandoc 3.14 CLI output formats minus \"pdf\" (C ABI sandbox has no external PDF engine).",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-c/tests/c_abi.rs",
       "text": "// A C host thread can have a stack of 256 KiB. The work runs on a",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -1007,18 +917,6 @@
       "text": "// that a 1 ms timeout and a cross-thread cancel trigger reliably.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-citeproc/src/collate/nordic.rs",
-      "text": "//! Nordic collation rules checked against the Pandoc 3.14 bibliography order.",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-citeproc/src/csljson.rs",
-      "text": "//! These rules come from the oracle only (Pandoc 3.14, `-f csljson` and",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
     },
     {
       "path": "crates/weavon-citeproc/src/filter.rs",
@@ -1063,12 +961,6 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-citeproc/tests/document.rs",
-      "text": "//! document that Pandoc 3.14 gave with `--citeproc`",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
       "path": "crates/weavon-citeproc/tests/document_limits.rs",
       "text": "//! on a thread with a 2 MB stack (standing order 21b).",
       "class": "not-a-fact",
@@ -1087,22 +979,10 @@
       "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
     },
     {
-      "path": "crates/weavon-citeproc/tests/output.rs",
-      "text": "//! elements, with the citation inlines that Pandoc 3.14 gave",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
       "path": "crates/weavon-citeproc/tests/replay.rs",
       "text": "// The program runs on a thread with a 1 GiB stack (docs/ARCHITECTURE.md).",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-citeproc/tests/text_case.rs",
-      "text": "//! inlines of the citation that Pandoc 3.14 gave (`tools/text_case.lua`, with",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
     },
     {
       "path": "crates/weavon-citeproc/tools/collation_tables.py",
@@ -1289,100 +1169,10 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-cli/src/convert/resource_tests.rs",
-      "text": "// 1. Standard dir, `./dir`, trailing slash, and `.` match Pandoc 3.14 AST & log rules.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-cli/src/convert/resource_tests.rs",
-      "text": "// Each result is the answer of Pandoc 3.14 for `--syntax-highlighting=a.theme`.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-cli/src/convert/resource_tests.rs",
-      "text": "// Pandoc 3.14 with `-f markdown+east_asian_line_breaks`: `中\\n中`, `*中*\\n中`",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-cli/src/convert/resource_tests.rs",
-      "text": "// The check and the writers read a theme in one way: Pandoc 3.14",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-cli/src/convert/resource_tests.rs",
-      "text": "/// Pandoc 3.14 with `--sandbox`: `SOURCE_DATE_EPOCH` gives no",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-cli/src/convert/tests.rs",
-      "text": "// Pandoc 3.14 gives a paragraph for both limits of a 64-bit integer.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-cli/src/convert/tests.rs",
-      "text": "// Pandoc 3.14 reads each other first character as part of a format name.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-cli/src/convert/tests.rs",
-      "text": "// Pandoc 3.14, template `$header-includes$|$include-before$|$include-after$`",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-cli/src/convert/tests.rs",
-      "text": "// Pandoc 3.14: `ab\\xe2\\x82(` offset 4, `ab\\xc3(` offset 3, `ab\\xe2` offset 2, `a\\x80b` offset 1.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-cli/src/convert/tests.rs",
-      "text": "// The text of `--log` of Pandoc 3.14 for the same messages.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-cli/src/convert/tests.rs",
-      "text": "// `encodeLogMessages` of Pandoc 3.14 puts type, verbosity, contents,",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-cli/src/defaults.rs",
-      "text": "// A map without `type` is an error in Pandoc 3.14.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-cli/src/defaults.rs",
-      "text": "// Pandoc 3.14 puts the mark of an empty value after the `:` that ends",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
       "path": "crates/weavon-cli/src/defaults.rs",
       "text": "/// the nesting limit without overflowing a 2 MB stack.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-cli/src/filter.rs",
-      "text": "// Compat mode starts it as a program, as Pandoc 3.14 does.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-cli/src/filter.rs",
-      "text": "// Pandoc 3.14 for `--typst-input=b=1 --typst-input=a=2 --typst-input=b=3`.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
     {
       "path": "crates/weavon-cli/src/lib.rs",
@@ -1445,41 +1235,11 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-cli/src/template.rs",
-      "text": "// Expected values: Pandoc 3.14 with `-t plain --template=t.tpl`.",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-cli/src/template.rs",
-      "text": "// Pandoc 3.14 permits white space inside the delimiters, as in",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-cli/src/template.rs",
-      "text": "// White space inside the delimiters, as Pandoc 3.14 permits.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
       "path": "crates/weavon-cli/tests/args.rs",
       "text": "// ADR 28: the expected results are the results of Pandoc 3.13.",
       "class": "pending",
       "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
       "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-cli/tests/args.rs",
-      "text": "// Pandoc 3.14 gives the metadata value \"a\\u{fffd}b\" and exit code 0.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-cli/tests/args.rs",
-      "text": "// Pandoc 3.14: exit 21 and `Unknown input format '\\u{fffd}'`.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
     {
       "path": "crates/weavon-cli/tests/audit_compat.rs",
@@ -1500,53 +1260,11 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-cli/tests/importers_and_assets.rs",
-      "text": "//! - Native Google Docs HTML normalization vs `--compat=pandoc-3.14` invariance",
-      "class": "record",
-      "reason": "test or example that names the Pandoc 3.14 oracle through a versioned compat value"
-    },
-    {
       "path": "crates/weavon-cli/tests/json_depth.rs",
       "text": "// ADR 28: the expected results are the results of Pandoc 3.13.",
       "class": "pending",
       "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
       "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-cli/tests/json_depth.rs",
-      "text": "// Pandoc 3.14 gives the same bytes. 16383 block quotes use 32768 JSON levels.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-cli/tests/levels.rs",
-      "text": "// ADR 28: the expected results are the results of Pandoc 3.14.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-cli/tests/levels.rs",
-      "text": "//! Replays the level matrix of Pandoc 3.14 (`tests/data/levels.json`, made",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-cli/tests/log_json.rs",
-      "text": "//! order and their JSON form must be the same as the log of Pandoc 3.14.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-cli/tests/log_json.rs",
-      "text": "/// Builds the expected `--log` JSON of Pandoc 3.14 for `in.md`, optionally",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-cli/tests/lua_options.rs",
-      "text": "// ADR 28: the expected results are the results of Pandoc 3.14.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
     {
       "path": "crates/weavon-cli/tests/lua_scripts.rs",
@@ -1561,42 +1279,6 @@
       "class": "pending",
       "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
       "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-cli/tests/math_parity.rs",
-      "text": "// ADR 28: the expected results are the results of Pandoc 3.14.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-cli/tests/native_wishlist.rs",
-      "text": "// 1. Compat mode (--compat=pandoc-3.14, WEAVON_COMPAT=pandoc-3.14, argv[0]=\"pandoc\")",
-      "class": "record",
-      "reason": "test or example that names the Pandoc 3.14 oracle through a versioned compat value"
-    },
-    {
-      "path": "crates/weavon-cli/tests/native_wishlist.rs",
-      "text": "// 5. Pandoc 3.14 compat mode rejects `+x_charts` with exit code 23 and leaves blocks untouched.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-cli/tests/native_wishlist.rs",
-      "text": "// Compat mode keeps the Pandoc 3.14 error for each way to name PDF input.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-cli/tests/native_wishlist.rs",
-      "text": "/// The error of Pandoc 3.14 for PDF input.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-cli/tests/native_wishlist.rs",
-      "text": "/// `DIR`. Pandoc 3.14 makes the folder `DIR` with the files, and writes a",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
     {
       "path": "crates/weavon-cli/tests/pdf.rs",
@@ -1622,30 +1304,6 @@
       "text": "/// Joins single fonts into a font collection (`ttcf` version 1.0). The",
       "class": "not-a-fact",
       "reason": "TrueType/OpenType font table specification version (version 1.0)"
-    },
-    {
-      "path": "crates/weavon-cli/tests/resources.rs",
-      "text": "// ADR 28: the expected results are the results of Pandoc 3.14.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-cli/tests/resources.rs",
-      "text": "//! Replays the resource matrix of Pandoc 3.14 (`tests/data/resources.json`,",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-cli/tests/server_cgi.rs",
-      "text": "/// starts, and Pandoc 3.14 `pandoc-server.cgi` decodes it once more. The",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-cli/tests/source_spans.rs",
-      "text": "// Compat mode keeps the error of Pandoc 3.14.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
     {
       "path": "crates/weavon-cli/tests/url_inputs.rs",
@@ -1678,24 +1336,6 @@
       "reason": "historical v0.3.0 stress-test milestone header"
     },
     {
-      "path": "crates/weavon-cli/tests/wasm_filter.rs",
-      "text": "// Pandoc 3.14 cannot run the module as a program: a filter error.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-cli/tests/wave2b3.rs",
-      "text": "// --list-extensions=gfm still must NOT show auto_identifiers (matches Pandoc 3.14).",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-cli/tests/wave2b3.rs",
-      "text": "// Compat mode with --sandbox keeps Mode::Full (matching Pandoc 3.14).",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
       "path": "crates/weavon-cli/tests/wave2b3.rs",
       "text": "//! Integration tests for Wave 2B-3: Pandoc 3.14 CLI parity fixes (I-CLI-10,",
       "class": "record",
@@ -1714,18 +1354,6 @@
       "reason": "Rust code comment describing single item or test/algorithm property (Two HTML targets)"
     },
     {
-      "path": "crates/weavon-cli/tests/writer_capabilities.rs",
-      "text": "// ADR 28: the expected results are the results of Pandoc 3.14.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-cli/tests/writer_capabilities.rs",
-      "text": "//! Replays the standalone matrix of Pandoc 3.14 (`tests/data/writer-capabilities.json`,",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
       "path": "crates/weavon-cli/tools/cli_diff.py",
       "text": "stop_at = time.time() + options.minutes * 60",
       "class": "not-a-fact",
@@ -1738,40 +1366,10 @@
       "reason": "tool, binding, or test timeout, repetition count, or diagnostic wording (60 seconds)"
     },
     {
-      "path": "crates/weavon-commonmark-cold/src/rebase.rs",
-      "text": "/// The expected values come from Pandoc 3.14 (`conformance/cases/commonmark/rebase.toml`,",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
       "path": "crates/weavon-commonmark/src/blocks.rs",
       "text": "// Boxed to keep `Node` 16 bytes smaller for paragraphs and other leaves without blanks.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-commonmark/src/case_tests.rs",
-      "text": "/// Pandoc 3.14 gives a table with 201 body rows and then one paragraph for this input:",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-commonmark/src/convert.rs",
-      "text": "/// Pandoc 3.14 / I-SHARED-05), and then registers implicit heading",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-commonmark/src/lib.rs",
-      "text": "// I-SHARED-05: Pandoc 3.14 assigns heading IDs before implicit heading",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-commonmark/src/lib.rs",
-      "text": "/// Pandoc 3.14 gives `sub/j` (case `rebase/r5-lines-after-attr-group`). The lines of",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
     {
       "path": "crates/weavon-core/src/compat.rs",
@@ -1834,24 +1432,6 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-core/src/error.rs",
-      "text": "// Pandoc 3.14 adds a line for `-f pdf`, `-f PDF` and `-f pdf+smart`.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-core/src/error.rs",
-      "text": "/// The Pandoc manual does not list this error. Pandoc 3.14 exits with 20.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-core/src/error.rs",
-      "text": "/// verified against Pandoc 3.14. Verify each other message",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
       "path": "crates/weavon-core/src/extensions.rs",
       "text": "// Pandoc 3.14 accepts `-f MARKDOWN+SMART` and prints `Unknown input format 'nosuch'` for `-f NOSUCH`.",
       "class": "record",
@@ -1906,126 +1486,6 @@
       "reason": "recorded past run, probe, or generated output provenance against Pandoc 3.14"
     },
     {
-      "path": "crates/weavon-core/src/logging.rs",
-      "text": "/// `DuplicateLinkReference` is verified against Pandoc 3.14. Verify each other",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-core/src/options.rs",
-      "text": "// Pandoc 3.14 joins `Mr.` to the next word and does not join `mr.`.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-core/src/options.rs",
-      "text": "/// MathML. This is the default of Pandoc 3.14.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-core/src/options.rs",
-      "text": "/// default is `false`, the behaviour of Pandoc 3.14.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-core/src/options.rs",
-      "text": "/// the mode. The default is `false`, the behaviour of Pandoc 3.14.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-core/src/shared/emoji.rs",
-      "text": "// Pandoc 3.14, `-f gfm`: `# 🇫🇷 x` gives `fr-x`, and `# 👍🏽` keeps no alias for the skin tone.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-core/src/shared/entities.rs",
-      "text": "// Pandoc 3.14, `-f markdown`: `&#xD800;` and `&#1114112;` give U+FFFD.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-core/src/shared/entities.rs",
-      "text": "/// Markdown writer of Pandoc 3.14. An ASCII character, and a character",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-core/src/shared/identifiers.rs",
-      "text": "// Pandoc 3.14, `-f gfm`: `# :satisfied:` gives `satisfied`, `# :thumbsup: z` gives",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-core/src/shared/identifiers.rs",
-      "text": "// Pandoc 3.14, `-f markdown`: U+1C89 is new in Unicode 16.0 and goes; U+0131 gives `i`.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-core/src/shared/identifiers.rs",
-      "text": "// Pandoc 3.14, `-f markdown`: `# x`, `# x`, `# y {#x}` warns `Duplicate identifier 'x'`.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-core/src/shared/identifiers.rs",
-      "text": "// Pandoc 3.14: \"# Use `👍` $👍$ r👍\" and \"# [x]{.emoji data-emoji=😆} f\".",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-core/src/shared/identifiers.rs",
-      "text": "//! The rules come from the oracle. Pandoc 3.14 uses the Unicode 15.1 tables",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-core/src/shared/identifiers.rs",
-      "text": "/// // Pandoc 3.14, `-f commonmark_x`: `# x`, `# x`, `# y {#x}`, `# z {#x-1}`, `# x`",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-core/src/shared/identifiers.rs",
-      "text": "/// The class of a general category of Unicode 15.1, the version of Pandoc 3.14.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-core/src/shared/meta_context.rs",
-      "text": "//! The template context of a document, with the rules of Pandoc 3.14.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-core/src/shared/meta_context.rs",
-      "text": "/// Pandoc 3.14 (`pandoc lua`, `$date-meta$` of `pandoc.write` with a",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-core/src/shared/mod.rs",
-      "text": "//! Utilities that two or more format crates need, with the results of Pandoc 3.14.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-core/src/shared/nfc.rs",
-      "text": "// Pandoc 3.14, `-f commonmark`: marks of Unicode 17.0 and 18.0.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-core/src/shared/nfc.rs",
-      "text": "//! The CommonMark reader of Pandoc 3.14 normalizes its input to NFC before it",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
       "path": "crates/weavon-core/src/shared/nfc.rs",
       "text": "/// assert_eq!(nfc(\"\\u{212B}\"), \"\\u{C5}\");",
       "class": "not-a-fact",
@@ -2036,30 +1496,6 @@
       "text": "//! The 268 schemes come from black-box autolink probes of Pandoc 3.13.",
       "class": "record",
       "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-core/src/shared/schemes.rs",
-      "text": "//! URI schemes accepted by Pandoc 3.14.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-core/src/shared/text.rs",
-      "text": "// Pandoc 3.14, `-f markdown+gfm_auto_identifiers`: `[x]{.emoji data-emoji=foo}` gives `foo`,",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-core/src/shared/text.rs",
-      "text": "// pandoc.utils.stringify of Pandoc 3.14.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-core/src/shared/text.rs",
-      "text": "//! The rules come from the oracle (`pandoc.utils.stringify` of Pandoc 3.14):",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
     {
       "path": "crates/weavon-core/src/sniff.rs",
@@ -2118,18 +1554,6 @@
     {
       "path": "crates/weavon-data/NOTICE.md",
       "text": "COPYRIGHT of Pandoc 3.13 says: \"Released under the Do What the Fuck You Want",
-      "class": "record",
-      "reason": "third-party licence attribution or upstream provenance record"
-    },
-    {
-      "path": "crates/weavon-data/NOTICE.md",
-      "text": "Pandoc 3.14. The `L-<tag>` rows in the",
-      "class": "record",
-      "reason": "third-party licence attribution or upstream provenance record"
-    },
-    {
-      "path": "crates/weavon-data/NOTICE.md",
-      "text": "The specification records Pandoc 3.14 output for synthetic inputs.",
       "class": "record",
       "reason": "third-party licence attribution or upstream provenance record"
     },
@@ -2254,24 +1678,6 @@
       "reason": "hex color formatting helper doc comment"
     },
     {
-      "path": "crates/weavon-data/src/lib.rs",
-      "text": "/// The format name must be exact. Pandoc 3.14 does not accept a format with",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-docx/src/collab_tests.rs",
-      "text": "// Compat mode drops the loose marks, as Pandoc 3.14 does, and keeps the",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-docx/src/collab_tests.rs",
-      "text": "// Pandoc 3.14 does not track divs or paragraph marks, and adds no date.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
       "path": "crates/weavon-docx/src/collab_tests.rs",
       "text": "//! output of Pandoc 3.13.",
       "class": "pending",
@@ -2279,89 +1685,11 @@
       "branch": "fix/pandoc-3.14-proof"
     },
     {
-      "path": "crates/weavon-docx/src/convert.rs",
-      "text": "// Pandoc 3.14 joins the parts of a change before it removes the",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-docx/src/convert.rs",
-      "text": "/// nothing else. Pandoc 3.14 does this; it trims only body paragraphs.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-docx/src/convert/blocks.rs",
-      "text": "// `trim_para_edges` gives an empty list. Pandoc 3.14 keeps such",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-docx/src/convert/document.rs",
-      "text": "// Only Pandoc 3.14 mode prunes anchors, and Pandoc keeps heading edges.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-docx/src/convert/document.rs",
-      "text": "/// Joins the parts of one tracked change, as Pandoc 3.14 does. Word puts a",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-docx/src/convert/fields.rs",
-      "text": "/// The suffix of a citation item as Pandoc 3.14 makes it: a comma, the",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-docx/src/convert/formatting.rs",
-      "text": "/// Wraps `out[floor..]` in Pandoc 3.14's nesting order (innermost -> outermost),",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-docx/src/convert/tables.rs",
-      "text": "// Exact Pandoc 3.14 ColWidth formula, over the whole grid:",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-docx/src/csl.rs",
-      "text": "// Pandoc 3.14 gives a `Cite` with no citations for an empty list.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-docx/src/csl.rs",
-      "text": "// Pandoc 3.14 rules do not read the URIs.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
       "path": "crates/weavon-docx/src/csl.rs",
       "text": "// The values of Pandoc 3.13 (oracle): an integer wraps in a 64-bit",
       "class": "pending",
       "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
       "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-docx/src/csl.rs",
-      "text": "/// Reads the strings of a `uris` array. Pandoc 3.14 does not read it.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-docx/src/csl.rs",
-      "text": "/// Shows a JSON number as text, as Pandoc 3.14 shows an `id` or a",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-docx/src/csl.rs",
-      "text": "/// The rules of Pandoc 3.14. The keywords are case-sensitive. A value",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
     {
       "path": "crates/weavon-docx/src/lib.rs",
@@ -2380,12 +1708,6 @@
       "text": "// Deep XML nesting fails cleanly at max_nesting_depth on a 2 MB stack.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-docx/src/live_fields_tests.rs",
-      "text": "// Compat mode writes the change spans as Pandoc 3.14 does, and the",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
     {
       "path": "crates/weavon-docx/src/live_fields_tests.rs",
@@ -2420,148 +1742,16 @@
       "branch": "fix/pandoc-3.14-proof"
     },
     {
-      "path": "crates/weavon-docx/src/reader_tests.rs",
-      "text": "/// Pandoc 3.14 keeps an empty heading and an empty leading metadata",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-docx/src/reader_tests.rs",
-      "text": "/// Pandoc 3.14 keeps the edge spaces of a heading and keeps an empty",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-docx/src/reader_tests.rs",
-      "text": "/// Pandoc 3.14 keeps the edge spaces of the leading metadata paragraphs and",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-docx/src/writer/collab.rs",
-      "text": "//! Compat mode writes each `insertion` or `deletion` span as Pandoc 3.14",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-docx/src/writer/collab.rs",
-      "text": "/// Compat mode keeps the value as it is, as Pandoc 3.14 does.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-docx/src/writer/collab.rs",
-      "text": "/// Pandoc 3.14 counts each kind from 1, apart from the other IDs.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-docx/src/writer/collab.rs",
-      "text": "/// The author of a tracked change with no `author` pair, as in Pandoc 3.14.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
       "path": "crates/weavon-docx/src/writer/media.rs",
       "text": "/// Other units keep 5 decimals.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-docx/src/writer/media.rs",
-      "text": "/// Returns `cx` and `cy` as Pandoc 3.14 computes them in its DOCX writer.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-docx/src/writer/media.rs",
-      "text": "/// Returns the size and resolution of an image as Pandoc 3.14 reads them.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-docx/src/writer/media.rs",
-      "text": "/// The size in pixels and the resolution that Pandoc 3.14 reads.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-docx/src/writer/media.rs",
-      "text": "/// The text width in points that Pandoc 3.14 uses for images when the",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-docx/src/writer/media.rs",
-      "text": "/// The width and height attributes of an image in Pandoc 3.14: a missing or",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-docx/src/writer/package.rs",
-      "text": "/// Returns the text width in points as Pandoc 3.14 reads it: from the first",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-docx/src/writer/package.rs",
-      "text": "/// Returns the text width in points that Pandoc 3.14 uses for images.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-docx/src/writer/package.rs",
-      "text": "/// The text width in points that Pandoc 3.14 uses for images, from the",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-docx/src/writer/tables.rs",
-      "text": "// Pandoc 3.14 gives all columns the same width when one width is 0",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-docx/src/writer/tables.rs",
-      "text": "/// Returns the width in twips of a grid column as Pandoc 3.14 writes it: a",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
       "path": "crates/weavon-docx/src/writer/tests.rs",
       "text": "// 0.2% / 3 has the scientific form 6.666666666666667e-2%, so Pandoc",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-docx/src/writer/tests.rs",
-      "text": "/// In a figure with `n` blocks, Pandoc 3.14 scales each image by `1 / n`: a",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-docx/src/writer/tests.rs",
-      "text": "/// Pandoc 3.14 adds the `SourceCode` paragraph style that a reference lacks",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-docx/src/writer/tests.rs",
-      "text": "/// Pandoc 3.14 sizes table columns for a text width of 7920 twips and",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-docx/src/writer/tests.rs",
-      "text": "/// Pandoc 3.14 takes the text width for images from the first `w:sectPr` of",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-docx/src/writer/tests.rs",
-      "text": "/// Pandoc 3.14 writes the section of its default reference document with",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
     {
       "path": "crates/weavon-docx/src/writer/tests.rs",
@@ -2589,24 +1779,6 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-docx/tests/writer_oracle_parity.rs",
-      "text": "// Pandoc 3.14 keeps the `SourceCode` style of the reference unchanged and",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-docx/tests/writer_oracle_parity.rs",
-      "text": "//! Compare DOCX output with the Pandoc 3.14 executable.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-embed/src/lib.rs",
-      "text": "// Pandoc 3.14 permits closing tags in the CSS of an existing style element.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
       "path": "crates/weavon-epub/src/tree.rs",
       "text": "/// Bounds recursive calls to shared tree and HTML functions on a 2 MiB stack.",
       "class": "not-a-fact",
@@ -2617,12 +1789,6 @@
       "text": "/// Writes 16 bytes as a `urn:uuid:` with the version bits and the RFC 9562",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-epub/tests/oracle_parity.rs",
-      "text": "//! Runs EPUB comparisons against the Pandoc 3.14 executable.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
     {
       "path": "crates/weavon-font/src/cff/tests.rs",
@@ -2758,12 +1924,6 @@
     },
     {
       "path": "crates/weavon-harness/src/exec.rs",
-      "text": "// ADR 28: Weavon runs in Pandoc 3.14 compat mode. Pandoc ignores the variable.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-harness/src/exec.rs",
       "text": "/// Far below the 20 s bound and the 30 s sleep, and far above the start time of a shell.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -2861,12 +2021,6 @@
     },
     {
       "path": "crates/weavon-highlight/src/html.rs",
-      "text": "/// The options that Pandoc 3.14 gives to skylighting for a highlighted",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-highlight/src/html.rs",
       "text": "/// assert!(css.starts_with(\"html { -webkit-text-size-adjust: 100%; }\\n\"));",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -2909,24 +2063,6 @@
     },
     {
       "path": "crates/weavon-highlight/src/registry.rs",
-      "text": "/// Pandoc 3.14 stops for a byte that is not UTF-8, also in a comment.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-highlight/src/registry.rs",
-      "text": "/// The message of Pandoc 3.14 for a definition file that is not UTF-8.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-highlight/src/registry.rs",
-      "text": "/// classes `classes`, as Pandoc 3.14 does. `max_depth` is the largest",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-highlight/src/registry.rs",
       "text": "/// largest file of skylighting has about 300 KB.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -2936,12 +2072,6 @@
       "text": "/// loaded into one registry (64 MiB).",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-highlight/src/registry.rs",
-      "text": "/// short names, sorted. Pandoc 3.14 leaves out `alert` (the `Alerts`",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
     {
       "path": "crates/weavon-highlight/src/style.rs",
@@ -3026,88 +2156,10 @@
       "reason": "tool, binding, or test timeout, repetition count, or diagnostic wording (60 seconds)"
     },
     {
-      "path": "crates/weavon-html-reader-cold/src/special.rs",
-      "text": "// Pandoc 3.14 with `html+raw_tex`: the raw TeX part of `\\ref` with a",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-html-reader-cold/src/special.rs",
-      "text": "// Pandoc 3.14, `<ol start=\"VALUE\">`: the start number, or 1 for `None`.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-html-reader-cold/src/special.rs",
-      "text": "// Pandoc 3.14: an apostrophe inside a nested quotation does not close the",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-html-reader-cold/src/special.rs",
-      "text": "// end, so each command fails. Pandoc 3.14 gives one `Str`.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-html-reader-cold/src/special.rs",
-      "text": "// rejects. Pandoc 3.14 gives one `Str` for each count.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-html-reader-cold/src/table.rs",
-      "text": "// Each expected value is the row head that Pandoc 3.14 gives for the",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-html-reader-cold/src/table.rs",
-      "text": "// Pandoc 3.14: `<table><tr><td rowspan=\"3\">a</td><td>b</td></tr><tr></tr>",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-html-reader-cold/src/table.rs",
-      "text": "// no grid. Pandoc 3.14 gives an empty `TableBody` for each.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-html-reader-cold/src/uri.rs",
-      "text": "// Pandoc 3.14: an empty segment before `..` is the segment that goes.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-html-reader/src/lib.rs",
-      "text": "// Each expected value below is the result of Pandoc 3.14 for the same input.",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-html-reader/src/lib.rs",
-      "text": "// Pandoc 3.14 compat mode: 100% untouched Pandoc output even when native_features is set.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
       "path": "crates/weavon-html-reader/src/lib.rs",
       "text": "/// Runs `test` on a thread with a 2 MB stack, as a library user has.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-html-reader/src/parse.rs",
-      "text": "//! The tree rules above the tokens. Each rule was found with Pandoc 3.14 as",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-html-reader/src/table.rs",
-      "text": "//! Tables. The grammar was found with Pandoc 3.14 as a black box.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
     {
       "path": "crates/weavon-html-reader/tools/differential.py",
@@ -3140,32 +2192,8 @@
       "reason": "source code, header, or tool constant, limit, or example"
     },
     {
-      "path": "crates/weavon-html/src/attributes.rs",
-      "text": "// Generated by `tools/attributes.py` from the output of Pandoc 3.14. Do not edit.",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
       "path": "crates/weavon-html/src/digests.json",
       "text": "\"oracle\": \"pandoc 3.14\",",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-html/src/highlight.rs",
-      "text": "//! `weavon-highlight`, as Pandoc 3.14 does with skylighting.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-html/src/html/tests.rs",
-      "text": "// Pandoc 3.14 with `--citeproc -M link-citations=true`: `-t html` gives",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-html/src/html/tests.rs",
-      "text": "/// Pandoc 3.14 joins the blocks of a caption with no separator before it",
       "class": "record",
       "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
@@ -3176,28 +2204,10 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-html/src/html/tests.rs",
-      "text": "/// output of Pandoc 3.14.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-html/src/option_tests.rs",
-      "text": "//! Unit tests with expected texts and warnings from Pandoc 3.14.",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
       "path": "crates/weavon-html/src/parity_tests.rs",
       "text": "//! Wave 9 parity cases with expected texts from Pandoc 3.13: raw TeX math",
       "class": "record",
       "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-html/src/parity_tests.rs",
-      "text": "/// Pandoc 3.14 looks up the term for a document without an abstract and",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
     {
       "path": "crates/weavon-html/src/shared.rs",
@@ -3207,45 +2217,15 @@
     },
     {
       "path": "crates/weavon-html/src/shared.rs",
-      "text": "// Pandoc 3.14 with --columns=5: \"aaa   bbbZ\" does not break; \" lead\" and \"trail \" break.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-html/src/shared.rs",
       "text": "/// A length from an image attribute such as `width=\"50%\"`.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
       "path": "crates/weavon-html/src/shared.rs",
-      "text": "/// Parses a length as Pandoc 3.14 does: digits, an optional fraction",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-html/src/shared.rs",
       "text": "/// Returns the CSS form of the length, for example `50.0%` or `2.5in`.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-html/src/shared.rs",
-      "text": "/// for a finite `f64` is no length. Pandoc 3.14 writes `Infinity` for",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-html/src/shared.rs",
-      "text": "/// prefix, as in Pandoc 3.14: a name of the HTML5 attribute list, or a name",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-html/src/standalone.rs",
-      "text": "/// Default values of the Reveal.js configuration fields in Pandoc 3.14.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
     {
       "path": "crates/weavon-html/src/standalone.rs",
@@ -3256,45 +2236,9 @@
     },
     {
       "path": "crates/weavon-html/src/standalone.rs",
-      "text": "/// Replays `src/standalone.jsonl` (`tools/standalone.py`): Pandoc 3.14",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-html/src/standalone.rs",
       "text": "/// Writes on a thread with a 2 MB stack and the default limits, with a",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-html/src/table.rs",
-      "text": "// Pandoc 3.14 writes this body as \"r\" (rowspan 3), \"y\" (colspan 2),",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-html/src/table.rs",
-      "text": "/// Pandoc 3.14 replaces an own `align` pair of an aligned HTML4 cell, and",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-html/src/table.rs",
-      "text": "/// Pandoc 3.14 writes an aligned cell with these styles as",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-html/tests/highlight_and_math.rs",
-      "text": "//! Checks highlighted blocks and TeX fallback warnings against Pandoc 3.14.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-html/tests/slides_oracle_parity.rs",
-      "text": "//! Compares HTML slide decks with the Pandoc 3.14 executable.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
     {
       "path": "crates/weavon-html/tools/attributes.py",
@@ -3387,12 +2331,6 @@
       "reason": "source code, header, or tool constant, limit, or example"
     },
     {
-      "path": "crates/weavon-ipynb/src/tests.rs",
-      "text": "// Pandoc 3.14 gives these number strings for the same JSON tokens.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
       "path": "crates/weavon-latex-reader-core/src/tokens.rs",
       "text": "/// (`< 2 GiB`, keeping the high bit reserved for `ARENA_BIT`).",
       "class": "not-a-fact",
@@ -3418,27 +2356,9 @@
     },
     {
       "path": "crates/weavon-latex-reader/src/lib.rs",
-      "text": "/// Pandoc 3.14 stops with a parse error when a command that needs an",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-latex-reader/src/lib.rs",
-      "text": "/// Pandoc 3.14. Before, it read the rest of the document into the cell.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-latex-reader/src/lib.rs",
       "text": "/// Runs `test` on a thread with a 2 MB stack, as a library user has.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-latex-reader/src/raw.rs",
-      "text": "//! Pandoc 3.14 reads it: the extent of a command or an environment, the",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
     {
       "path": "crates/weavon-latex-reader/tools/latex_diff.py",
@@ -3465,12 +2385,6 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-latex/src/lib.rs",
-      "text": "// Compat mode leaves MediaBag untouched and emits \\includesvg as Pandoc 3.14 does.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
       "path": "crates/weavon-latex/src/md5.rs",
       "text": "/// The bytes after the last full block of 64 bytes.",
       "class": "not-a-fact",
@@ -3481,12 +2395,6 @@
       "text": "/// Parses a dimension such as `50%`, `3cm` or `300`.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-latex/src/shared.rs",
-      "text": "/// The grammar is the one of Pandoc 3.14: digits, an optional fraction (`.`",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
     {
       "path": "crates/weavon-latex/src/standalone.rs",
@@ -3531,34 +2439,10 @@
       "reason": "source code, header, or tool constant, limit, or example"
     },
     {
-      "path": "crates/weavon-layout/src/oracle_tests.rs",
-      "text": "//! `tests/vectors.lua` makes that file with Pandoc 3.14.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
       "path": "crates/weavon-layout/src/render.rs",
       "text": "// The boxes keep an item at 32 bytes; the layout engine moves many items.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-layout/src/tests.rs",
-      "text": "/// Expected values from `pandoc.layout` in Pandoc 3.14.",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-layout/src/tests.rs",
-      "text": "/// Expected values from `pandoc.template` (`$x$|`) in Pandoc 3.14.",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-layout/src/tests.rs",
-      "text": "/// Expected values match `pandoc.layout` in Pandoc 3.14 for the same 10000",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
     },
     {
       "path": "crates/weavon-layout/src/tests.rs",
@@ -3571,12 +2455,6 @@
       "text": "/// Runs `f` on a thread with a 2 MB stack.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-layout/src/tests.rs",
-      "text": "/// `lowercase` pipes in Pandoc 3.14.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
     {
       "path": "crates/weavon-layout/src/tests.rs",
@@ -3607,54 +2485,6 @@
       "text": "'مرحبا\\u{64B}', 'Ελληνικά', 'Привет\\u{483}', '\\u{3099}\\u{309A}', '〇〆',",
       "class": "not-a-fact",
       "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-layout/tests/vectors.lua",
-      "text": "-- Writes the test vectors of weavon-layout. Run it with Pandoc 3.14:",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-light/src/opml.rs",
-      "text": "// Pandoc 3.14 puts the metadata text in the template as it is, so",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-light/src/tests.rs",
-      "text": "/// is not well-formed XML. Compat mode keeps the Pandoc 3.14 output.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-light/src/write/blocks.rs",
-      "text": "// Pandoc 3.14 applies the HTML5 writer rule: other names get a `data-` prefix.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-light/src/write/blocks.rs",
-      "text": "// Pandoc 3.14 keeps the space after the marker of an empty",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-light/src/write/blocks.rs",
-      "text": "// Pandoc 3.14 writes a blank line after a nested list when another",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-light/src/write/blocks.rs",
-      "text": "/// Returns true when Pandoc 3.14 writes the list as HTML and not as Textile",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-light/tests/oracle_parity.rs",
-      "text": "//! Compares the lightweight formats with Pandoc 3.14.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
     {
       "path": "crates/weavon-lua/build.rs",
@@ -3699,18 +2529,6 @@
       "reason": "C bridge buffer capacity comment (cap - 1 bytes)"
     },
     {
-      "path": "crates/weavon-lua/src/convert.rs",
-      "text": "/// The default format of both functions in Pandoc 3.14 (probed; the",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-lua/src/docs.lua",
-      "text": "-- The set of names is the set that Pandoc 3.14 documents (oracle probe:",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
       "path": "crates/weavon-lua/src/docs.lua",
       "text": "['pandoc.template.meta_to_context'] = { 'pandoc.template.meta_to_context(meta, blocks_writer, inlines_writer)', 'Converts metadata to template values with the two writer functions.' },",
       "class": "not-a-fact",
@@ -3729,24 +2547,6 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-lua/src/options.rs",
-      "text": "// Pandoc 3.14 keeps one value for both names.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-lua/src/options/access.rs",
-      "text": "/// and no URL. In compatibility mode it gives the error of Pandoc 3.14.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-lua/src/prelude.lua",
-      "text": "-- and module that Pandoc 3.14 documents. The format is that of",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
       "path": "crates/weavon-lua/src/prelude.lua",
       "text": "-- black-box probes of Pandoc 3.13. Each element calls the global function",
       "class": "pending",
@@ -3758,12 +2558,6 @@
       "text": "/// 1 GiB of memory. Restricted and sandboxed mode permit 500 million",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-lua/src/runtime.rs",
-      "text": "/// The libraries of Pandoc 3.14: `io`, `os`, `debug` and `package` with",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
     {
       "path": "crates/weavon-lua/src/runtime.rs",
@@ -3782,12 +2576,6 @@
       "text": "/// [`TemplateContext`] (16 MiB).",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-lua/src/tests.rs",
-      "text": "/// The output of `pandoc lua build_probe2.lua` with Pandoc 3.14.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
     {
       "path": "crates/weavon-lua/src/tests/classic.rs",
@@ -3818,18 +2606,6 @@
       "text": "/// The largest file that one read of a script loads: 32 MiB, half the",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-lua/src/walk.rs",
-      "text": "//! Sources: the traversal rules of `doc/lua-filters.md` of Pandoc 3.14, the",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-lua/tests/replay.rs",
-      "text": "//! Replays the recorded results of Pandoc 3.14 for a set of Lua filters.",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
     },
     {
       "path": "crates/weavon-lua/tools/convert-matrix.py",
@@ -3936,54 +2712,6 @@
       "branch": "fix/pandoc-3.14-proof"
     },
     {
-      "path": "crates/weavon-markdown-writer/src/conformance_tests.rs",
-      "text": "// Pandoc 3.14 doubles the notes at each level of labels inside labels",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-markdown-writer/src/conformance_tests.rs",
-      "text": "// the outer label: 5 levels give the 32 copies of Pandoc 3.14.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-markdown-writer/src/conformance_tests.rs",
-      "text": "//! Regression cases checked against Pandoc 3.14.",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-markdown-writer/src/escape.rs",
-      "text": "// Values and refusals of the Pandoc 3.14 reader.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-markdown-writer/src/lib.rs",
-      "text": "/// The output differs from the `markdown` writer of Pandoc 3.14 in three",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-markdown-writer/src/tables.rs",
-      "text": "// Pandoc 3.14 writes the caption before the cells, so the notes of",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-markdown-writer/tests/limits.rs",
-      "text": "// not a copy of the deep tree. Expected texts: Pandoc 3.14 for 3 levels.",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-markdown-writer/tests/parity.rs",
-      "text": "//! inputs with the output of Pandoc 3.14 and the first line of each warning.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
       "path": "crates/weavon-markdown-writer/tools/mdw_tool.py",
       "text": "\"img-width\": ([Plain(fimg(\"cap\", attr=A(\"\", [], [(\"width\", \"80%\")])))], \"cap\"),",
       "class": "not-a-fact",
@@ -4018,12 +2746,6 @@
       "text": "//! Rule 21b: deep input on a thread with a 2 MB stack gives a limited",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-markdown/src/native.rs",
-      "text": "//! reader gives the same output as Pandoc 3.14.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
     {
       "path": "crates/weavon-markdown/src/perf_tests.rs",
@@ -4069,28 +2791,10 @@
       "branch": "fix/pandoc-3.14-proof"
     },
     {
-      "path": "crates/weavon-markdown/src/yaml.rs",
-      "text": "//! converts the node tree to metadata values with the rules of Pandoc 3.14.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
       "path": "crates/weavon-markdown/tools/differ.py",
       "text": "lambda: f\"![{w()}]({w()}.png){{width=50%}}\",",
       "class": "not-a-fact",
       "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-math/src/eqn_symbols.rs",
-      "text": "//! Symbol spellings observed in Pandoc 3.14 output.",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-math/src/lib.rs",
-      "text": "// levels. Pandoc 3.14 converts 200 nested groups. `math_torture` checks that",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
     {
       "path": "crates/weavon-math/src/lib.rs",
@@ -4117,36 +2821,6 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-math/src/parse/groups.rs",
-      "text": "// In a cell after `&`, Pandoc 3.14 expects only the end of the cell.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-math/src/render.rs",
-      "text": "// Pandoc 3.14 starts each line of the TeX with the comment mark.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-math/src/typst.rs",
-      "text": "// `\\setminus` is a backslash: Pandoc 3.14 escapes it with no spaces.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-math/src/typst_symbols.rs",
-      "text": "//! Symbol spellings observed in Pandoc 3.14 output.",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-math/tests/math_torture.rs",
-      "text": "// Pandoc 3.14 converts 200 nested groups. Each group counts two levels,",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
       "path": "crates/weavon-math/tests/math_torture.rs",
       "text": "// limit must convert on a 2 MiB stack with each renderer, and one more",
       "class": "not-a-fact",
@@ -4154,39 +2828,9 @@
     },
     {
       "path": "crates/weavon-math/tests/math_torture.rs",
-      "text": "// sign and a bare `$` is an error, as in Pandoc 3.14.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-math/tests/math_torture.rs",
-      "text": "//! output with Pandoc 3.14; this file checks the failure modes.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-math/tests/math_torture.rs",
-      "text": "//! proportion to the input. Deep groups convert as in Pandoc 3.14, which has",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-math/tests/math_torture.rs",
       "text": "/// Runs `check` on a thread with a 2 MiB stack, the smallest stack that the",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-math/tests/math_torture.rs",
-      "text": "/// The renderers that must match Pandoc 3.14, with their names.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-math/tests/starmath.rs",
-      "text": "// Each expected value is the StarMath annotation of Pandoc 3.14.",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
     },
     {
       "path": "crates/weavon-math/tools/probe.py",
@@ -4267,124 +2911,16 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-odt/src/writer/inline.rs",
-      "text": "// Pandoc 3.14 writes one point bookmark for a span without content.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
       "path": "crates/weavon-odt/src/writer/package_tests.rs",
       "text": "// Each expected value is the output of Pandoc 3.13 for the same input.",
       "class": "record",
       "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
     },
     {
-      "path": "crates/weavon-odt/src/writer/package_tests.rs",
-      "text": "// Pandoc 3.14 measures an SVG image at `--dpi`: a 100px image at 150",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-odt/src/writer/package_tests.rs",
-      "text": "// Pandoc 3.14 output.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-odt/src/writer/resources.rs",
-      "text": "// Pandoc 3.14 drops the fraction of the dots per inch: 3780 dots per metre give 96, not 96.012.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-odt/src/writer/resources.rs",
-      "text": "// Pandoc 3.14 measures an SVG image at `--dpi`.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-odt/src/writer/resources.rs",
-      "text": "// Pandoc 3.14 writes the height for a percentage width with at",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-odt/src/writer/resources.rs",
-      "text": "/// 420 points, as Pandoc 3.14 gives.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-odt/src/writer/resources.rs",
-      "text": "/// Parses a length as Pandoc 3.14 does. A number without a unit counts",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-odt/src/writer/resources.rs",
-      "text": "/// `styles.xml`, as Pandoc 3.14 computes it: `fo:page-width` less",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-odt/src/writer/resources.rs",
-      "text": "/// attributes and the natural size of the image in points, as Pandoc 3.14 does.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-odt/tests/oracle_parity.rs",
-      "text": "//! Compares ODT output with the Pandoc 3.14 executable when both use the",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-office/src/pptx/reader/rich.rs",
-      "text": "//! Compat mode keeps the flat text of Pandoc 3.14 (see `paragraph_text` in",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-office/src/pptx/writer/drawing.rs",
-      "text": "// Pandoc 3.14 reuses the layout ID for each text shape in the slot.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-office/src/pptx/writer/drawing.rs",
-      "text": "// Pandoc 3.14 uses ID 6 for each table frame.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-office/src/pptx/writer/drawing.rs",
-      "text": "// Pandoc 3.14 uses the group ID 1 for each table caption.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-office/src/tests.rs",
-      "text": "/// integral number as `10.0`. Compat mode keeps the Pandoc 3.14 text.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
       "path": "crates/weavon-org/src/oracle_cases.rs",
       "text": "// Generated from Pandoc 3.13 output for the inputs below. Do not edit by hand.",
       "class": "record",
       "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-org/src/writer/inlines.rs",
-      "text": "// An empty span with an id is an anchor. Pandoc 3.14 writes it",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-org/tests/oracle_parity.rs",
-      "text": "//! Compares Org conversions with Pandoc 3.14.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
     {
       "path": "crates/weavon-pdf/NOTICE.md",
@@ -4681,48 +3217,6 @@
       "reason": "source code, header, or tool constant, limit, or example"
     },
     {
-      "path": "crates/weavon-pod/tests/oracle_parity.rs",
-      "text": "//! Black-box comparisons with Pandoc 3.14. These tests run the reader in process.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-roff/tests/oracle_parity.rs",
-      "text": "// Pandoc 3.14 exits with an internal parser error for these final sections.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-roff/tests/oracle_parity.rs",
-      "text": "//! Compare roff conversions with Pandoc 3.14 and the recorded baseline.",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-server/src/convert.rs",
-      "text": "/// Pandoc 3.14 `pandoc-server` ends a Markdown fragment with a line end",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-server/src/convert.rs",
-      "text": "/// Pandoc 3.14 `pandoc-server` gives no line end after the `@end float`",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-server/src/convert.rs",
-      "text": "/// Pandoc 3.14 `pandoc-server` reads Markdown with the same result with",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-server/src/convert.rs",
-      "text": "/// Pandoc 3.14 `pandoc-server` returns the raw CommonMark writer output,",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
       "path": "crates/weavon-server/src/http.rs",
       "text": "/// Review Neon 1.3.1: a client that pauses for more than one second",
       "class": "not-a-fact",
@@ -4733,12 +3227,6 @@
       "text": "/// at 32 MiB and requires a positive value when Lua filters are enabled.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-server/src/lib.rs",
-      "text": "/// the Pandoc 3.14 routes. [`CompatMode::Native`] also serves `/healthz`,",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
     {
       "path": "crates/weavon-server/src/lib.rs",
@@ -4763,12 +3251,6 @@
       "text": "/// A WebSocket client. The lock keeps the frames of two writers apart.",
       "class": "not-a-fact",
       "reason": "Rust code comment describing single item or test/algorithm property (two writers)"
-    },
-    {
-      "path": "crates/weavon-server/src/routes.rs",
-      "text": "/// Pandoc 3.14 `pandoc-server` sends this value, with a hyphen after",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
     {
       "path": "crates/weavon-server/src/sse.rs",
@@ -4796,27 +3278,9 @@
     },
     {
       "path": "crates/weavon-server/tests/loopback.rs",
-      "text": "// Review Neon 1.3.1: Pandoc 3.14 `pandoc-server --timeout 10` accepts a",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-server/tests/loopback.rs",
       "text": "// pause of 3.5 seconds in a request. Only the request deadline ends the wait.",
       "class": "not-a-fact",
       "reason": "Rust code comment describing algorithm, limit, offset, or unit test (3.5 seconds)"
-    },
-    {
-      "path": "crates/weavon-server/tests/loopback.rs",
-      "text": "/// `I-SERVER-02`: Pandoc 3.14 `pandoc-server` keeps an `HTTP/1.1` connection",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-tabular/tests/oracle_parity.rs",
-      "text": "//! Black-box comparisons with Pandoc 3.14. These tests run the reader in process.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
     {
       "path": "crates/weavon-tagsoup-core/src/lib.rs",
@@ -4844,12 +3308,6 @@
     },
     {
       "path": "crates/weavon-tagsoup/src/tokens.rs",
-      "text": "// Pandoc 3.14 prints this text for `<dfn><button rowspan=\"2\" data-k=\"v\"></button></dfn>`.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-tagsoup/src/tokens.rs",
       "text": "// The expected values come from Pandoc 3.13 with `-f html+raw_html`.",
       "class": "record",
       "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
@@ -4865,24 +3323,6 @@
       "text": "/// most 255 bytes, even on a single-line multi-megabyte input.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-tail-writers/src/texinfo.rs",
-      "text": "// Pandoc 3.14 writes the title inlines with the Texinfo writer, for",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-tail-writers/src/texinfo.rs",
-      "text": "/// end after it. Pandoc 3.14 ends a document at the `@end float` of a",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-tail-writers/tests/oracle_parity.rs",
-      "text": "//! Differential tests for Pandoc 3.14 document conversion.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
     {
       "path": "crates/weavon-templates/fuzz/fuzz_targets/render.rs",
@@ -4937,18 +3377,6 @@
       "text": "//! Typst symbol and emoji names from typst/codex v0.1.1 (Apache-2.0).",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-typst/src/writer.rs",
-      "text": "// element before it. Pandoc 3.14 writes it only for the first",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-typst/tests/oracle_parity.rs",
-      "text": "//! Compares Typst conversions with Pandoc 3.14.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
     {
       "path": "crates/weavon-vector/src/lib.rs",
@@ -5192,12 +3620,6 @@
     },
     {
       "path": "crates/weavon-wasm/tests/smoke.mjs",
-      "text": "// Pandoc 3.14 wraps the line before the MathML element.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-wasm/tests/smoke.mjs",
       "text": "check(\"convert in compat mode matches Pandoc 3.14\", () => {",
       "class": "record",
       "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
@@ -5209,88 +3631,10 @@
       "reason": "test or example that names the Pandoc 3.14 oracle through a versioned compat value"
     },
     {
-      "path": "crates/weavon-wiki/src/writer.rs",
-      "text": "// Pandoc 3.14 applies the HTML5 writer rule: other names get a `data-` prefix.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-wiki/src/writer/inlines.rs",
-      "text": "// Pandoc 3.14 writes a blank line before a rule in a list.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-wiki/src/writer/inlines.rs",
-      "text": "/// in Pandoc 3.14. Pandoc joins the blocks of the note with a newline",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-wiki/tests/oracle_parity.rs",
-      "text": "//! Checks wiki readers and writers against the Pandoc 3.14 oracle.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-xmlformats/src/write/fb2.rs",
-      "text": "// Pandoc 3.14 writes no keywords. Native mode writes the items of a",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-xmlformats/src/write/inlines.rs",
-      "text": "// FB2 has no small capitals: Pandoc 3.14 writes the text in capitals.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-xmlformats/src/write/inlines.rs",
-      "text": "// Pandoc 3.14 writes each valid length in CSS form, for example",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
       "path": "crates/weavon-xmlformats/src/write/inlines.rs",
       "text": "// `50.0%` or `7px`, and drops an invalid length. Weavon also",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-xmlformats/src/write/languages.rs",
-      "text": "//! The language of a TEI code block, as Pandoc 3.14 chooses it.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-xmlformats/tests/formats.rs",
-      "text": "// Pandoc 3.14 writes each digit of a large finite length.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-xmlformats/tests/formats.rs",
-      "text": "/// (`alphabetagamma`). Pandoc 3.14 writes no keywords, so compat mode now",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-xmlformats/tests/oracle_parity.rs",
-      "text": "//! Compares the XML formats with Pandoc 3.14 without loading Haskell sources.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-yaml/src/parser.rs",
-      "text": "//! markers. It gives the error texts of Pandoc 3.14.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-yaml/src/resolve.rs",
-      "text": "//! text form of numbers that Pandoc 3.14 prints.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
     {
       "path": "crates/weavon-yaml/src/resolve.rs",
@@ -5303,18 +3647,6 @@
       "text": "/// number of 19999 hexadecimal digits takes 0.036 s and 49 such numbers",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-yaml/tests/alias_at_start.rs",
-      "text": "// Pandoc 3.14 gives `unexpected '-'` at the same line and column for each text.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "crates/weavon-yaml/tests/replay.rs",
-      "text": "//! Replays YAML texts against the results of Pandoc 3.14.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
     {
       "path": "crates/weavon/src/cache/persistent.rs",
@@ -5395,12 +3727,6 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon/src/fmt/tests.rs",
-      "text": "/// the Markdown writer of Pandoc 3.14 does not read back to the same tree.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
       "path": "crates/weavon/src/json_format.rs",
       "text": "// Review finding opus F-08. The expected result is from Pandoc 3.13.",
       "class": "record",
@@ -5419,12 +3745,6 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon/src/pipeline.rs",
-      "text": "// Pandoc 3.14 does. So `-f PDF` and `-f pdf+smart` both give `pdf`.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
       "path": "crates/weavon/src/rag/tests.rs",
       "text": "// Each chunk holds a copy of the 200 KB title. With no limit, 5,000",
       "class": "not-a-fact",
@@ -5441,12 +3761,6 @@
       "text": "/// zero-width obfuscation characters (`U+200B`, `U+200C`, `U+200D`, `U+FEFF`).",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon/tests/native_pipeline.rs",
-      "text": "// Pandoc 3.14 prints the format without extensions and in lowercase,",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
     {
       "path": "crates/weavon/tests/v03_brutal_stress.rs",
@@ -5795,12 +4109,6 @@
       "text": "| `workloads` | Ordered list covering `cold-start`, the <!-- fact:wall_count -->11<!-- /fact --> conversion workloads (`cm-json` through `docx-json`), the 3 five-engine PDF workloads (`pdf-cold-start`, `pdf-short-note`, `pdf-tech-report`), and the 3 WASM speed workloads (`wasm-instantiate`, `wasm-md-html`, `wasm-cm-html`). |",
       "class": "not-a-fact",
       "reason": "fixed benchmark schema PDF and WASM workload counts on line whose conversion workload count is bound"
-    },
-    {
-      "path": "docs/CITATIONS.md",
-      "text": "XML files used with Pandoc 3.14, run the",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
     },
     {
       "path": "docs/CONTRIBUTING.md",
@@ -7420,12 +5728,6 @@
     },
     {
       "path": "tools/fetch-csl-locales.sh",
-      "text": "# Install the optional Citation Style Language (CSL) data of Pandoc 3.14.",
-      "class": "record",
-      "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
-    },
-    {
-      "path": "tools/fetch-csl-locales.sh",
       "text": "'Style source: Pandoc 3.14, data/default.csl (Chicago author-date).' \\",
       "class": "record",
       "reason": "Pandoc 3.14 oracle compatibility note, kept as a record when branch fix/pandoc-3.14-proof merged"
@@ -8127,12 +6429,6 @@
       "reason": "Pandoc oracle provenance, compatibility note, or test fixture that names the oracle version"
     },
     {
-      "path": "crates/weavon-lua/src/peek/document_values.rs",
-      "text": "/// else a list of table bodies. Pandoc 3.14 gives \"all choices failed\"",
-      "class": "record",
-      "reason": "Pandoc oracle provenance, compatibility note, or test fixture that names the oracle version"
-    },
-    {
       "path": "crates/weavon-lua/src/repl.rs",
       "text": "/// The banner of `pandoc lua -v` and `pandoc lua -i` (Pandoc 3.14).",
       "class": "record",
@@ -8491,6 +6787,12 @@
       "text": "Weavon defaults to MathML for HTML math to match Pandoc 3.11 and later, and passing `--math-method=plain` to Weavon emits legacy `<span>` math for comparisons with Pandoc 3.10 or earlier.",
       "class": "not-a-fact",
       "reason": "code comment, test fixture, or tool constant (Pandoc 3.11)"
+    },
+    {
+      "path": "crates/weavon-html-reader/src/lib.rs",
+      "text": "// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> compat mode: 100% untouched Pandoc output even when native_features is set.",
+      "class": "not-a-fact",
+      "reason": "code comment, test fixture, or tool constant (100%)"
     }
   ],
   "classes": [

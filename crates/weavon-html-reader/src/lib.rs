@@ -997,7 +997,7 @@ mod tests {
         assert!(blocks(&ordinary).starts_with(r#"[{"t":"Table""#));
     }
 
-    // Each expected value below is the result of Pandoc 3.14 for the same input.
+    // Each expected value below is the result of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> for the same input.
 
     #[test]
     fn row_head_sums_of_the_largest_spans_do_not_overflow() {
@@ -1763,7 +1763,7 @@ mod gdocs_integration_tests {
         assert!(!native_json.contains("cmnt"), "{native_json}");
         assert!(!native_json.contains(r#""c0""#), "{native_json}");
 
-        // Pandoc 3.14 compat mode: 100% untouched Pandoc output even when native_features is set.
+        // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> compat mode: 100% untouched Pandoc output even when native_features is set.
         let mut compat_ctx = Context::pure().with_compat(CompatMode::Pandoc3_14);
         let compat_doc = read_html(gdocs, "", &native_opts, &mut compat_ctx)
             .ok()

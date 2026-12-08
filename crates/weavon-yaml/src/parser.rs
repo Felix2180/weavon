@@ -2,7 +2,7 @@
 //!
 //! The parser reads block mappings and sequences, plain, quoted and block
 //! scalars, flow collections, comments, anchors, aliases, tags and document
-//! markers. It gives the error texts of Pandoc 3.14.
+//! markers. It gives the error texts of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 
 mod block;
 mod flow;

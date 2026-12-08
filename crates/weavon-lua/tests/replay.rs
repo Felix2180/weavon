@@ -1,4 +1,4 @@
-//! Replays the recorded results of Pandoc 3.14 for a set of Lua filters.
+//! Replays the recorded results of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> for a set of Lua filters.
 //!
 //! `tests/replay/cases.txt` holds the documents and the filters.
 //! `tests/replay/expected.txt` holds the result of the oracle for each run;

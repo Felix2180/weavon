@@ -265,7 +265,7 @@ pub(super) fn apply_identifiers_and_bookmarks(
         false
     };
     if collapsed_any || pruned_any {
-        // Only Pandoc 3.14 mode prunes anchors, and Pandoc keeps heading edges.
+        // Only <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> mode prunes anchors, and Pandoc keeps heading edges.
         trim_all_block_edges(blocks, true);
     }
 }
@@ -340,7 +340,7 @@ pub(super) fn drop_unmatched_comment_ends(doc: &mut Pandoc) {
     weavon_ast::walk::walk_mut(doc, &mut Ends(starts.0));
 }
 
-/// Joins the parts of one tracked change, as Pandoc 3.14 does. Word puts a
+/// Joins the parts of one tracked change, as <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> does. Word puts a
 /// change inside a hyperlink, and splits a change into elements with the
 /// same author and date. Thus `[{++link++}](url)` becomes `{++[link](url)++}`,
 /// and two adjacent `insertion` or `deletion` spans with the same attributes

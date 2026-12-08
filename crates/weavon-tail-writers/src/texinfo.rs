@@ -84,7 +84,7 @@ pub(super) fn write(
         }
     }
 
-    // Pandoc 3.14 writes the title inlines with the Texinfo writer, for
+    // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> writes the title inlines with the Texinfo writer, for
     // example ``q'' for a quotation. A title without inlines gives `Top`.
     let title = match doc.meta.get("title") {
         Some(MetaValue::MetaInlines(items)) => items.clone(),
@@ -448,7 +448,7 @@ impl Renderer<'_> {
     }
 
     /// Returns a table, and `true` when the document can end with a line
-    /// end after it. Pandoc 3.14 ends a document at the `@end float` of a
+    /// end after it. <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> ends a document at the `@end float` of a
     /// captioned table.
     fn table_with_caption(&mut self, table: &Table, caption: Option<Doc>) -> (Doc, bool) {
         let mut rows = Vec::new();
