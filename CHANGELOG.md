@@ -18,6 +18,19 @@ This file records each notable change to Weavon. The version numbers follow
 
 ### <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> compatibility
 
+- Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the AsciiDoc writer for short table rows, omitting
+  trailing empty `|` cells instead of padding them to the column count.
+- Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the AsciiDoc writer for table cell wrapping under
+  `--wrap=auto` and `--columns`, separating body rows with a blank line when
+  any row exceeds the column width.
+- Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the AsciiDoc writer for list items starting with a
+  table or other non-paragraph block, emitting `{blank}` and `+` list
+  continuations.
+- Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the AsciiDoc writer for non-image `Figure` blocks,
+  rendering their inner blocks without adding the figure caption or anchor.
+- Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the AsciiDoc writer for table cell `RowSpan` values,
+  preserving spans exceeding the row count and emitting split continuation
+  cells across multi-row headers and footers.
 - Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in TeX math scripts and symbols. Unbraced superscripts
   and subscripts now consume one token (`x^23` sets `2` as the exponent), and
   `upgreek` letters, `\fint`, and amsmath spacing aliases such as `\thinspace`,
