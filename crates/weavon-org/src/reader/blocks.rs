@@ -713,9 +713,10 @@ impl Parser<'_> {
             {
                 if self.setting("tex", "t") != "nil" {
                     let text = lines[index..=end].join("\n");
+                    let text = text.trim_start_matches([' ', '\t']);
                     output.push(Block::raw_block(
                         Format::new("latex"),
-                        weavon_core::shared::text_owned(weavon_data::concat2(&text, "\n")),
+                        weavon_core::shared::text_owned(weavon_data::concat2(text, "\n")),
                     ));
                 }
                 index = end + 1;

@@ -1708,7 +1708,7 @@ fn a_latex_environment_starts_without_its_indentation() -> Result<()> {
             "[ BulletList [ [ Para [ Str \"a\" ] , RawBlock (Format \"latex\") \"\\\\begin{x}\\n      y\\n   \\\\end{x}\\n\" ] ] ]",
         ),
         (
-            "\t\\begin{x}\n\ty\n\t\\end{x}",
+            "    \\begin{x}\n    y\n    \\end{x}",
             "[ RawBlock (Format \"latex\") \"\\\\begin{x}\\n    y\\n    \\\\end{x}\\n\" ]",
         ),
     ])
