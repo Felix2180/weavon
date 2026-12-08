@@ -250,7 +250,7 @@ impl<'a, 'd> State<'a, 'd> {
                     html_attribute(&mut opening, "class", &attr.classes.join(" "));
                 }
                 for (name, value) in &attr.attributes {
-                    // Pandoc 3.13 applies the HTML5 writer rule: other names get a `data-` prefix.
+                    // Pandoc 3.14 applies the HTML5 writer rule: other names get a `data-` prefix.
                     if weavon_html::shared::is_html5_attribute(name) {
                         html_attribute(&mut opening, name, value);
                     } else {
@@ -489,7 +489,7 @@ impl<'a, 'd> State<'a, 'd> {
                 }
             }
             if blocks.is_empty() {
-                // Pandoc 3.13 keeps the space after the marker of an empty
+                // Pandoc 3.14 keeps the space after the marker of an empty
                 // Textile item.
                 item = if self.format == Textile {
                     literal(prefix.as_str())
@@ -730,7 +730,7 @@ impl<'a, 'd> State<'a, 'd> {
         let out = out
             .replace("</ol></li>", "</ol>\n</li>")
             .replace("</ul></li>", "</ul>\n</li>");
-        // Pandoc 3.13 writes a blank line after a nested list when another
+        // Pandoc 3.14 writes a blank line after a nested list when another
         // block of the same item follows it.
         let lines: Vec<&str> = out.split('\n').collect();
         let mut spaced = String::with_capacity(out.len());
@@ -849,7 +849,7 @@ fn list_marker(attr: weavon_ast::ListAttributes, value: i64, format: Format) -> 
     }
 }
 
-/// Returns true when Pandoc 3.13 writes the list as HTML and not as Textile
+/// Returns true when Pandoc 3.14 writes the list as HTML and not as Textile
 /// list markup. Each item of a Textile list is empty, one paragraph, one
 /// list, or one paragraph and one list, and each nested list at any depth
 /// must be a Textile list too.

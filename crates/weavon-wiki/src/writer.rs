@@ -907,7 +907,7 @@ fn html_attr(attr: &Attr) -> String {
         );
     }
     for (key, value) in &attr.attributes {
-        // Pandoc 3.13 applies the HTML5 writer rule: other names get a `data-` prefix.
+        // Pandoc 3.14 applies the HTML5 writer rule: other names get a `data-` prefix.
         let prefix = if is_html5_attribute(key) { "" } else { "data-" };
         weavon_data::push_slices(
             &mut out,

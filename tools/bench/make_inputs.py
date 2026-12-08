@@ -71,7 +71,7 @@ def markdown(scale):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--oracle", required=True, help="path of Pandoc 3.13")
+    parser.add_argument("--oracle", required=True, help="path of Pandoc 3.14")
     parser.add_argument("--out-dir", type=pathlib.Path, default=INPUTS, help="directory for generated inputs")
     args = parser.parse_args()
     out = args.out_dir

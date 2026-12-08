@@ -1,4 +1,4 @@
-//! Utilities that two or more format crates need, with the results of Pandoc 3.13.
+//! Utilities that two or more format crates need, with the results of Pandoc 3.14.
 //!
 //! - The plain text of a tree: [`stringify()`], [`stringify_blocks`], [`stringify_meta`].
 //! - Automatic identifiers: [`auto_identifier`] and [`IdentifierSet`] (Pandoc

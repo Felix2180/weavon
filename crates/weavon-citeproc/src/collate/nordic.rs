@@ -1,4 +1,4 @@
-//! Nordic collation rules checked against the Pandoc 3.13 bibliography order.
+//! Nordic collation rules checked against the Pandoc 3.14 bibliography order.
 
 use std::collections::VecDeque;
 

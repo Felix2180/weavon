@@ -1,7 +1,7 @@
 //! Whole documents through the citation filter against the oracle.
 //! `tests/replay/document.txt` holds, for each case, a style, the input
 //! document (Pandoc JSON from the oracle's Markdown reader) and the
-//! document that Pandoc 3.13 gave with `--citeproc`
+//! document that Pandoc 3.14 gave with `--citeproc`
 //! (`tools/document_cases.py`). The cases cover sorting, disambiguation,
 //! collapse, cite positions in a note style, the bibliography, links,
 //! locators, `nocite` and inline references.

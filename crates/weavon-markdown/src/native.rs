@@ -2,7 +2,7 @@
 //! embeds, block references and tags, and CriticMarkup.
 //!
 //! Each construct needs its `x_` extension. With no `x_` extension, the
-//! reader gives the same output as Pandoc 3.13.
+//! reader gives the same output as Pandoc 3.14.
 
 use weavon_ast::callout::{Callout, CalloutCollapse, CalloutKind};
 use weavon_ast::{Attr, Block, Inline, Pandoc, Target, Text};

@@ -35,7 +35,7 @@ ISC, Zlib, Unicode-3.0, CC0-1.0, Unlicense. Check each other licence with
 Material that Weavon cannot reuse:
 
 - **Pandoc itself** (GPL-2.0-or-later): its Haskell source, its tests and its
-  data files without a permissive option. Pandoc 3.13 stays the oracle: a
+  data files without a permissive option. Pandoc 3.14 stays the oracle: a
   black box that only tests run. Weavon never calls it.
 - **`texmath`** (GPL-2.0-or-later), the TeX math library of Pandoc.
 - **`pandoc-lua-engine`, `pandoc-server`, `skylighting`** (the package with

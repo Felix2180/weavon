@@ -1,6 +1,6 @@
 //! The rendering of CSL output against the oracle. `tests/replay/output.txt`
 //! holds styles whose citation layout has only `text value` and `group`
-//! elements, with the citation inlines that Pandoc 3.13 gave
+//! elements, with the citation inlines that Pandoc 3.14 gave
 //! (`tools/output.lua`). The test builds the output tree as evaluation does
 //! for these elements, renders it and applies the last steps of `citeproc`.
 

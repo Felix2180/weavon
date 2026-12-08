@@ -1008,7 +1008,7 @@ fn compat_mode_writes_change_spans_as_pandoc_does() {
         )),
         "{xml}"
     );
-    // Pandoc 3.13 does not track divs or paragraph marks, and adds no date.
+    // Pandoc 3.14 does not track divs or paragraph marks, and adds no date.
     assert!(
         xml.contains(r#"<w:t xml:space="preserve">old</w:t>"#),
         "{xml}"
@@ -1133,7 +1133,7 @@ fn google_docs_comment_marks_outside_paragraphs_join_the_next_paragraph() {
         run("b"),
         end(1),
     );
-    // Compat mode drops the loose marks, as Pandoc 3.13 does, and keeps the
+    // Compat mode drops the loose marks, as Pandoc 3.14 does, and keeps the
     // end of comment 1 with no start.
     let compat = read_google(&body, CompatMode::Pandoc3_14, TrackChanges::AllChanges);
     assert!(span_texts(&compat, "comment-start").is_empty());

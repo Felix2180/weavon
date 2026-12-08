@@ -319,7 +319,7 @@ impl Parser {
             let cell = if stop == Stop::Cell {
                 let later = !row.is_empty();
                 match self.list(Stop::Cell) {
-                    // In a cell after `&`, Pandoc 3.13 expects only the end of the cell.
+                    // In a cell after `&`, Pandoc 3.14 expects only the end of the cell.
                     Err(failure)
                         if later && failure.message().ends_with(&expecting(Expect::Cell)) =>
                     {

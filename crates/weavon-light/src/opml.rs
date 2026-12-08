@@ -606,7 +606,7 @@ pub(crate) fn write(
     let Some(template) = &options.template else {
         return Ok(weavon_core::shared::text_owned(output));
     };
-    // Pandoc 3.13 puts the metadata text in the template as it is, so
+    // Pandoc 3.14 puts the metadata text in the template as it is, so
     // `title: R&D` gives XML that is not well-formed. Native mode escapes it.
     let native = options.native_features;
     let text = |plain: weavon_ast::Text| {

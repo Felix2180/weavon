@@ -883,7 +883,7 @@ def write_table():
         "",
         "Made by `tools/latex_diff.py table` from the probe results. Do not edit.",
         "The order is the estimated frequency in real documents. A state",
-        "counts the probe contexts that give the bytes of Pandoc 3.13:",
+        "counts the probe contexts that give the bytes of Pandoc 3.14:",
         "equal (all), not started (not all, and no string of src/parse.rs",
         "names it), partial (some), different (none).",
         "",

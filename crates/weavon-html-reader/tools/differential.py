@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Differential test of the Weavon HTML reader against Pandoc 3.13.
+"""Differential test of the Weavon HTML reader against Pandoc 3.14.
 
 The tool runs both readers on the same inputs and prints the difference
 classes by signature. A signature is the path of element names to the
@@ -20,7 +20,7 @@ A case file holds cases that a line `%%%%` separates. A first line
 `@FORMAT` gives the format, for example `@html+raw_html`.
 
 The oracle runs in one process for each batch of 400 inputs (`pandoc lua`),
-with a time limit of 60 seconds. Set WEAVON_ORACLE_PANDOC to the Pandoc 3.13 program.
+with a time limit of 60 seconds. Set WEAVON_ORACLE_PANDOC to the Pandoc 3.14 program.
 Use `-v` to print each different case.
 """
 

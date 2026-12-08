@@ -2,7 +2,7 @@
 //!
 //! The name table is the table of `commonmark` 0.3.1 (`Commonmark.Entity`,
 //! BSD-3-Clause, from TagSoup). The Markdown and CommonMark readers of Pandoc
-//! 3.13 decode references with this table.
+//! 3.14 decode references with this table.
 
 use std::sync::OnceLock;
 
@@ -92,7 +92,7 @@ pub fn named_entity(name: &str) -> Option<&'static str> {
 /// [`named_entity`] whose text is the character alone. Of two names of
 /// equal length, the first in byte order without case wins, then the first
 /// in byte order: `die` for U+00A8, not `Dot`. These are the names of the
-/// Markdown writer of Pandoc 3.13. An ASCII character, and a character
+/// Markdown writer of Pandoc 3.14. An ASCII character, and a character
 /// without a name, gives `None`.
 ///
 /// ```
@@ -248,7 +248,7 @@ mod tests {
         assert_eq!(named_entity("zwnj;;"), None);
     }
 
-    // Pandoc 3.13, `-f markdown`: `&#xD800;` and `&#1114112;` give U+FFFD.
+    // Pandoc 3.14, `-f markdown`: `&#xD800;` and `&#1114112;` give U+FFFD.
     #[test]
     fn invalid_code_points_give_the_replacement_character() {
         assert_eq!(numeric_entity("D800", true), Some('\u{FFFD}'));

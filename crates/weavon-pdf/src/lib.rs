@@ -94,7 +94,7 @@ pub use reader::{
 pub use staging::PdfHost;
 
 /// The `--pdf-engine` value of the embedded engine in native mode. Pandoc
-/// 3.13 does not know it, so compat mode rejects it.
+/// 3.14 does not know it, so compat mode rejects it.
 pub const EMBEDDED_ENGINE: &str = "embedded";
 
 use staging::Staging;

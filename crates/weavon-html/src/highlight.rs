@@ -1,5 +1,5 @@
 //! Syntax highlighting of `CodeBlock` and `Code` elements with
-//! `weavon-highlight`, as Pandoc 3.13 does with skylighting.
+//! `weavon-highlight`, as Pandoc 3.14 does with skylighting.
 
 use crate::Version;
 use crate::html::{Attrs, Html};

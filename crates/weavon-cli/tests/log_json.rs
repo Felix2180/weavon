@@ -1,5 +1,5 @@
 //! End-to-end tests of the `--log` file for issue #3: the records, their
-//! order and their JSON form must be the same as the log of Pandoc 3.13.
+//! order and their JSON form must be the same as the log of Pandoc 3.14.
 
 #![allow(clippy::expect_used, reason = "test fixtures panic on broken setup")]
 
@@ -27,7 +27,7 @@ fn json_escape(text: &str) -> String {
         .replace('\n', "\\n")
 }
 
-/// Builds the expected `--log` JSON of Pandoc 3.13 for `in.md`, optionally
+/// Builds the expected `--log` JSON of Pandoc 3.14 for `in.md`, optionally
 /// including the `NoTitleElement` record after `NoLangSpecified`.
 fn expected_pandoc_log(include_no_title: bool) -> String {
     let no_lang = json_escape(&weavon::LogMessage::NoLangSpecified.text());

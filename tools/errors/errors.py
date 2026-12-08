@@ -1,4 +1,4 @@
-"""Compare exit code probes and conversion logs with Pandoc 3.13."""
+"""Compare exit code probes and conversion logs with Pandoc 3.14."""
 
 import argparse
 import hashlib

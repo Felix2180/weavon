@@ -73,7 +73,7 @@ impl Renderer<'_> {
                 };
                 let body = self.inlines(body, in_link, in_table).render(None);
                 // Asciidoctor does not see `^a b^` as a superscript, but it
-                // does see `^a<U+00A0>b^`. Pandoc 3.13 keeps the plain
+                // does see `^a<U+00A0>b^`. Pandoc 3.14 keeps the plain
                 // spaces, so the substitution is native-only.
                 let body = if self.options.native_features {
                     body.replace(' ', "\u{a0}")

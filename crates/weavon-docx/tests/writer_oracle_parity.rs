@@ -1,4 +1,4 @@
-//! Compare DOCX output with the Pandoc 3.13 executable.
+//! Compare DOCX output with the Pandoc 3.14 executable.
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
@@ -234,7 +234,7 @@ fn uses_reference_from_host_and_checks_response_size() {
     let mut archive = Archive::open(&output, ArchiveLimits::default()).unwrap();
     assert!(archive.contains("word/header1.xml"));
     let styles = String::from_utf8(read_part(&mut archive, "word/styles.xml")).unwrap();
-    // Pandoc 3.13 keeps the `SourceCode` style of the reference unchanged and
+    // Pandoc 3.14 keeps the `SourceCode` style of the reference unchanged and
     // adds the token styles of the theme.
     assert!(styles.contains(
         r#"<w:style w:type="paragraph" w:styleId="SourceCode"><w:name w:val="Source Code" /></w:style>"#
@@ -358,7 +358,7 @@ fn ast(bytes: &[u8]) -> Pandoc {
 }
 
 #[test]
-#[ignore = "Requires Pandoc 3.13."]
+#[ignore = "Requires Pandoc 3.14."]
 fn same_reference_xml_and_json_round_trip() {
     let scratch = Scratch::new("parity");
     let dir = &scratch.0;
@@ -484,7 +484,7 @@ fn same_reference_xml_and_json_round_trip() {
 }
 
 #[test]
-#[ignore = "Requires Pandoc 3.13 and its command test folder."]
+#[ignore = "Requires Pandoc 3.14 and its command test folder."]
 fn discovered_command_cases() {
     let suite =
         PathBuf::from(std::env::var_os("WEAVON_PANDOC_SRC").expect("Set WEAVON_PANDOC_SRC."))
@@ -573,7 +573,7 @@ fn discovered_command_cases() {
 }
 
 #[test]
-#[ignore = "Requires Pandoc 3.13."]
+#[ignore = "Requires Pandoc 3.14."]
 fn repaired_tables_and_figure_layout_match_oracle() {
     use weavon_ast::{
         Alignment, Attr, Caption, Cell, ColSpec, ColWidth, Row, Table, TableBody, TableHead, Target,
@@ -809,7 +809,7 @@ fn compare_entries(
 }
 
 #[test]
-#[ignore = "Requires Pandoc 3.13."]
+#[ignore = "Requires Pandoc 3.14."]
 fn shared_reference_entries_match_oracle() {
     let scratch = Scratch::new("entries");
     let dir = &scratch.0;
@@ -963,7 +963,7 @@ fn shared_reference_entries_match_oracle() {
 /// The DOCX units of the writer baseline of the conformance harness: each
 /// archive must match the oracle entry by entry, `word/settings.xml` included.
 #[test]
-#[ignore = "Requires Pandoc 3.13."]
+#[ignore = "Requires Pandoc 3.14."]
 fn writer_baseline_harness_units_match_oracle() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let cases =
@@ -1020,7 +1020,7 @@ fn writer_baseline_harness_units_match_oracle() {
 }
 
 #[test]
-#[ignore = "Requires Pandoc 3.13."]
+#[ignore = "Requires Pandoc 3.14."]
 fn bibliography_inline_runs_match_oracle() {
     let scratch = Scratch::new("bibliography-inlines");
     let source = r##"
@@ -1071,7 +1071,7 @@ fn bibliography_inline_runs_match_oracle() {
 /// for each span, a `w:id` count for each kind, the author `unknown`, the
 /// `date` pair as it is, and `w:delText` in deleted runs and notes.
 #[test]
-#[ignore = "Requires Pandoc 3.13."]
+#[ignore = "Requires Pandoc 3.14."]
 fn tracked_change_spans_match_oracle() {
     let scratch = Scratch::new("tracked-spans");
     let source = r#"[a]{.insertion author="X"} [b]{.deletion}

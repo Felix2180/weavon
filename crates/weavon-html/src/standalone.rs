@@ -358,7 +358,7 @@ impl Html<'_> {
     }
 }
 
-/// Default values of the Reveal.js configuration fields in Pandoc 3.13.
+/// Default values of the Reveal.js configuration fields in Pandoc 3.14.
 const REVEAL_DEFAULTS: &[(&str, &str)] = &[
     ("autoPlayMedia", "null"),
     ("autoSlide", "0"),
@@ -823,7 +823,7 @@ mod tests {
         );
     }
 
-    /// Replays `src/standalone.jsonl` (`tools/standalone.py`): Pandoc 3.13
+    /// Replays `src/standalone.jsonl` (`tools/standalone.py`): Pandoc 3.14
     /// `pandoc.write` with a template, for metadata forms, bodies, options and
     /// both formats.
     #[test]

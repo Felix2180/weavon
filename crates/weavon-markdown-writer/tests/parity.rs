@@ -1,5 +1,5 @@
 //! Replays `tests/parity_cases.jsonl` (`tools/parity_cases.py`): original
-//! inputs with the output of Pandoc 3.13 and the first line of each warning.
+//! inputs with the output of Pandoc 3.14 and the first line of each warning.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use serde_json::Value;

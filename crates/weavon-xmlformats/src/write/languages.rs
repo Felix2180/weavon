@@ -1,4 +1,4 @@
-//! The language of a TEI code block, as Pandoc 3.13 chooses it.
+//! The language of a TEI code block, as Pandoc 3.14 chooses it.
 //!
 //! Each class gives a language: a highlighting language name stays as
 //! written, and a file extension gives the lower-case name of its language.

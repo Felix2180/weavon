@@ -692,7 +692,10 @@ impl Parser {
                 .collect();
             self.pos += len;
             self.skip_space();
-            return self.fail_expect(&format!("unexpected control sequence \\{name}"), Expect::Space);
+            return self.fail_expect(
+                &format!("unexpected control sequence \\{name}"),
+                Expect::Space,
+            );
         }
         match self.peek() {
             None => self.fail_expect("unexpected eof", Expect::Script),

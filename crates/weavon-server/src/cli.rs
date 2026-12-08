@@ -107,7 +107,7 @@ fn push_option<'a>(
 
 /// Parses server options after the executable name or the `server` subcommand.
 ///
-/// The options and the messages are those of `pandoc-server` 3.13, and the
+/// The options and the messages are those of `pandoc-server` 3.14, and the
 /// server listens on all network interfaces (`0.0.0.0`).
 pub fn parse_server_args(args: &[String]) -> Result<ServerCliAction, ServerArgError> {
     parse(args, false)

@@ -363,7 +363,7 @@ fn symbol(text: &str) -> String {
         return "'".repeat(primes);
     }
     match text {
-        // `\setminus` is a backslash: Pandoc 3.13 escapes it with no spaces.
+        // `\setminus` is a backslash: Pandoc 3.14 escapes it with no spaces.
         "(" | ")" | "[" | "]" | "|" | "," | ";" | "/" | "$" | "#" | "_" | "^" | "\\" => {
             format!("\\{text}")
         }

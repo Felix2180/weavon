@@ -7,7 +7,7 @@ use weavon_core::{Extension, Extensions, ReaderOptions};
 use super::formatting::{trim_para_edges, trim_para_edges_in_place};
 
 /// Moves the leading metadata paragraphs (`Title`, `Author` and so on) into
-/// the metadata. With `keep_heading_edges` (Pandoc 3.13 mode), their edge
+/// the metadata. With `keep_heading_edges` (Pandoc 3.14 mode), their edge
 /// spaces stay, as the edge spaces of headings do.
 pub(super) fn extract_metadata(blocks: &mut Vec<Block>, keep_heading_edges: bool) -> Meta {
     let mut meta = Meta::default();
@@ -71,7 +71,7 @@ pub(super) fn extract_metadata(blocks: &mut Vec<Block>, keep_heading_edges: bool
 
 /// Removes the spaces and line breaks at the start and end of each
 /// paragraph, also in nested blocks. Headings keep them when
-/// `keep_heading_edges` is true (Pandoc 3.13 mode).
+/// `keep_heading_edges` is true (Pandoc 3.14 mode).
 pub(super) fn trim_all_block_edges(blocks: &mut [Block], keep_heading_edges: bool) {
     for block in blocks.iter_mut() {
         match block {
@@ -265,7 +265,7 @@ pub(super) fn apply_identifiers_and_bookmarks(
         false
     };
     if collapsed_any || pruned_any {
-        // Only Pandoc 3.13 mode prunes anchors, and Pandoc keeps heading edges.
+        // Only Pandoc 3.14 mode prunes anchors, and Pandoc keeps heading edges.
         trim_all_block_edges(blocks, true);
     }
 }
@@ -340,7 +340,7 @@ pub(super) fn drop_unmatched_comment_ends(doc: &mut Pandoc) {
     weavon_ast::walk::walk_mut(doc, &mut Ends(starts.0));
 }
 
-/// Joins the parts of one tracked change, as Pandoc 3.13 does. Word puts a
+/// Joins the parts of one tracked change, as Pandoc 3.14 does. Word puts a
 /// change inside a hyperlink, and splits a change into elements with the
 /// same author and date. Thus `[{++link++}](url)` becomes `{++[link](url)++}`,
 /// and two adjacent `insertion` or `deletion` spans with the same attributes

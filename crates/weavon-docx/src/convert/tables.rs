@@ -320,7 +320,7 @@ impl<'a, 'b> Converter<'a, 'b> {
             }
         }
 
-        // Exact Pandoc 3.13 ColWidth formula, over the whole grid:
+        // Exact Pandoc 3.14 ColWidth formula, over the whole grid:
         // fracs = [w / (page_width - 10*(n-1))], normalized by sum(fracs) if sum(fracs) > 1.0.
         // The table keeps the first `max_cols` of them; a zero width is the default.
         let col_widths: Vec<ColWidth> = if !grid_widths.is_empty() && grid_widths_valid {

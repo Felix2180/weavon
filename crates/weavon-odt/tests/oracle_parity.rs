@@ -1,4 +1,4 @@
-//! Compares ODT output with the Pandoc 3.13 executable when both use the
+//! Compares ODT output with the Pandoc 3.14 executable when both use the
 //! same project-owned reference document.
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
@@ -158,7 +158,7 @@ fn archive(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
 }
 
 #[test]
-#[ignore = "Requires Pandoc 3.13."]
+#[ignore = "Requires Pandoc 3.14."]
 fn shared_reference_entries_match_oracle() {
     let scratch = Scratch::new("entries");
     let dir = &scratch.0;
