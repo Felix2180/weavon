@@ -83,3 +83,19 @@ fn non_image_figure_does_not_emit_caption_or_anchor() {
         ".Cap\n[#f1]\nimage::a.png[alt]\n",
     );
 }
+
+#[test]
+fn row_spans_exceeding_row_count_are_not_clamped() {
+    let huge = r#"Table ("",[],[]) (Caption Nothing []) [(AlignCenter, ColWidthDefault), (AlignRight, ColWidthDefault)] (TableHead ("",[],[]) []) [TableBody ("",[],[]) (RowHeadColumns 0) [] [Row ("",[],[]) [Cell ("",[],[]) AlignCenter (RowSpan 99999) (ColSpan 99999) [Plain [Str "huge"]]]]] (TableFoot ("",[],[]) [])"#;
+    check(
+        &from_native_blocks(huge),
+        WrapOption::WrapNone,
+        "[cols=\"^,>\",]\n|===\n99999.99999+^|huge\n|===\n",
+    );
+    let head_split = r#"Table ("",[],[]) (Caption Nothing []) [(AlignDefault, ColWidthDefault), (AlignDefault, ColWidthDefault), (AlignDefault, ColWidthDefault), (AlignDefault, ColWidthDefault)] (TableHead ("",[],[]) [Row ("",[],[]) [Cell ("",[],[]) AlignDefault (RowSpan 3) (ColSpan 1) [Plain [Str "H1"]], Cell ("",[],[]) AlignDefault (RowSpan 1) (ColSpan 1) [Plain [Str "H2"]], Cell ("",[],[]) AlignDefault (RowSpan 2) (ColSpan 1) [Plain [Str "H3"]], Cell ("",[],[]) AlignDefault (RowSpan 1) (ColSpan 1) [Plain [Str "H4"]]], Row ("",[],[]) [Cell ("",[],[]) AlignDefault (RowSpan 1) (ColSpan 1) [Plain [Str "R2C1"]]], Row ("",[],[]) [Cell ("",[],[]) AlignDefault (RowSpan 1) (ColSpan 1) [Plain [Str "R3C1"]]]]) [TableBody ("",[],[]) (RowHeadColumns 0) [] []] (TableFoot ("",[],[]) [])"#;
+    check(
+        &from_native_blocks(head_split),
+        WrapOption::WrapNone,
+        "[cols=\",,,\",options=\"header\",]\n|===\n|H1 |H2 |H3 |H4\n.2+| |R2C1 |\n|R3C1\n|===\n",
+    );
+}

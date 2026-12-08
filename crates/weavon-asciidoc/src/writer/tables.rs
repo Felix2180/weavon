@@ -234,7 +234,8 @@ struct Placement<'a> {
     rows: usize,
 }
 
-// First place the original cells. Then shorten row spans when rows disappear.
+// First place the original cells. Then shorten row spans when rows disappear
+// and split spans that cross the single-row header or footer boundary.
 fn visible_rows<'a>(rows: &[&'a Row], width: usize, section: Section) -> Vec<Vec<Placement<'a>>> {
     let mut occupied = vec![0_usize; width];
     let mut placed = Vec::new();
@@ -262,52 +263,70 @@ fn visible_rows<'a>(rows: &[&'a Row], width: usize, section: Section) -> Vec<Vec
             placed.push((index, cells));
         }
     }
-    let end = placed
-        .len()
-        .saturating_sub(usize::from(section == Section::Foot));
-    let mut output = Vec::with_capacity(placed.len());
-    let mut spans = vec![(0, 0, 0); width];
-    let mut original_spans = vec![0_usize; width];
+    let total = placed.len();
+    let last = total.saturating_sub(1);
+    let mut output = Vec::with_capacity(total);
+    let mut spans = vec![0_usize; width];
+    let mut pending: Vec<Vec<(usize, usize, usize)>> = vec![Vec::new(); total];
     for (row, (original, cells)) in placed.into_iter().enumerate() {
         let mut result = Vec::new();
         let mut col = 0;
+        let conts = std::mem::take(&mut pending[row]);
         if cells.is_empty() {
-            fill_gaps(&mut result, &spans, &mut col, width, row);
-        } else {
-            for (start, cell, original_end) in cells {
-                fill_gaps(&mut result, &spans, &mut col, start, row);
-                let cols = cell.col_span.max(1) as usize;
-                let span_end = if section == Section::Head {
-                    row + 1
-                } else {
-                    count[original_end].min(end).max(count[original] + 1)
-                };
-                result.push(Placement {
-                    content: Some(cell),
-                    cols,
-                    rows: span_end - row,
-                });
-                for span in spans.iter_mut().skip(start).take(cols) {
-                    *span = (span_end, start, cols);
-                }
-                for orig in original_spans.iter_mut().skip(start).take(cols) {
-                    *orig = original_end;
-                }
-                col = start.saturating_add(cols);
-            }
-            while col < width && original_spans[col] > original && spans[col].0 <= row {
-                let (_, start, size) = spans[col];
-                let cols = if col == start {
-                    size.max(1).min(width - col)
-                } else {
-                    1
-                };
+            for _ in 0..width {
                 result.push(Placement {
                     content: None,
                     rows: 1,
-                    cols,
+                    cols: 1,
                 });
-                col += cols;
+            }
+        } else {
+            for (start, cell, clamped_end) in cells {
+                fill_gaps(&mut result, &mut spans, &conts, &mut col, start, row);
+                let cols = cell.col_span.max(1) as usize;
+                let raw_rows = cell.row_span.max(1) as usize;
+                let dropped = (clamped_end - original) - (count[clamped_end] - count[original]);
+                let adjusted = raw_rows.saturating_sub(dropped).max(1);
+                let (emitted_rows, active_until) =
+                    if section == Section::Head && row == 0 && total > 1 && adjusted > 1 {
+                        pending[1].push((start, cols, adjusted - 1));
+                        (1, 1)
+                    } else if section == Section::Foot
+                        && row < last
+                        && total > 1
+                        && row.saturating_add(adjusted) > last
+                    {
+                        pending[last].push((start, cols, 1));
+                        (adjusted.saturating_sub(1).max(1), last)
+                    } else {
+                        (adjusted, row.saturating_add(adjusted))
+                    };
+                result.push(Placement {
+                    content: Some(cell),
+                    cols,
+                    rows: emitted_rows,
+                });
+                for until in spans.iter_mut().skip(start).take(cols) {
+                    *until = active_until;
+                }
+                col = start.saturating_add(cols);
+            }
+            while let Some(&(_, cont_cols, cont_rows)) =
+                conts.iter().find(|&&(start, _, _)| start == col)
+            {
+                if spans.get(col).is_some_and(|&until| until > row) {
+                    break;
+                }
+                result.push(Placement {
+                    content: None,
+                    rows: cont_rows,
+                    cols: cont_cols,
+                });
+                let until = row.saturating_add(cont_rows);
+                for slot in spans.iter_mut().skip(col).take(cont_cols) {
+                    *slot = until;
+                }
+                col = col.saturating_add(cont_cols);
             }
         }
         output.push(result);
@@ -317,28 +336,38 @@ fn visible_rows<'a>(rows: &[&'a Row], width: usize, section: Section) -> Vec<Vec
 
 fn fill_gaps(
     output: &mut Vec<Placement<'_>>,
-    spans: &[(usize, usize, usize)],
+    spans: &mut [usize],
+    conts: &[(usize, usize, usize)],
     col: &mut usize,
     end: usize,
     row: usize,
 ) {
     while *col < end && *col < spans.len() {
-        let (until, start, size) = spans[*col];
-        if until > row {
+        if spans[*col] > row {
             *col += 1;
             continue;
         }
-        let cols = if *col == start {
-            size.max(1).min(end - *col)
+        if let Some(&(_, cont_cols, cont_rows)) = conts.iter().find(|&&(start, _, _)| start == *col)
+        {
+            let cols = cont_cols.min(end - *col).max(1);
+            output.push(Placement {
+                content: None,
+                rows: cont_rows,
+                cols,
+            });
+            let until = row.saturating_add(cont_rows);
+            for slot in spans.iter_mut().skip(*col).take(cols) {
+                *slot = until;
+            }
+            *col += cols;
         } else {
-            1
-        };
-        output.push(Placement {
-            content: None,
-            rows: 1,
-            cols,
-        });
-        *col += cols;
+            output.push(Placement {
+                content: None,
+                rows: 1,
+                cols: 1,
+            });
+            *col += 1;
+        }
     }
 }
 

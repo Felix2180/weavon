@@ -17,6 +17,9 @@ This file records each notable change to Weavon. The version numbers follow
   continuations.
 - Match Pandoc 3.14 in the AsciiDoc writer for non-image `Figure` blocks,
   rendering their inner blocks without adding the figure caption or anchor.
+- Match Pandoc 3.14 in the AsciiDoc writer for table cell `RowSpan` values,
+  preserving spans exceeding the row count and emitting split continuation
+  cells across multi-row headers and footers.
 - Match Pandoc 3.14 in TeX math scripts and symbols. Unbraced superscripts
   and subscripts now consume one token (`x^23` sets `2` as the exponent), and
   `upgreek` letters, `\fint`, and amsmath spacing aliases such as `\thinspace`,
