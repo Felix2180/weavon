@@ -414,16 +414,18 @@ pub(super) fn has_cjk(text: &str) -> bool {
     !text.is_ascii() && text.chars().any(is_unambiguous_cjk)
 }
 
+/// Returns `true` for punctuation marks shared between Latin and CJK scripts
+/// that must resolve from CJK fallback faces inside CJK paragraphs so two-em
+/// dashes (`——`), vertically centered ellipses (`……`), fullwidth curly quotes
+/// (`“”`, `‘’`), and CJK middle dots (`·`) match the CJK baseline and pitch.
+pub(super) fn is_shared_cjk_punct(c: char) -> bool {
+    matches!(c, '“' | '”' | '‘' | '’' | '—' | '―' | '…' | '‥' | '·' | '‧')
+}
+
 /// Returns `true` when `c` is an ideograph/kana/Hangul/symbol that should be
 /// split into individual character boxes inside a CJK Knuth-Plass stream.
 pub(super) fn is_cjk_atom(c: char) -> bool {
-    if is_unambiguous_cjk(c) {
-        return true;
-    }
-    matches!(
-        c,
-        '“' | '”' | '‘' | '’' | '—' | '―' | '…' | '‥' | '⋯' | '·' | '‧'
-    )
+    is_unambiguous_cjk(c) || is_shared_cjk_punct(c) || c == '⋯'
 }
 
 /// Trimmable empty side-bearings of one fullwidth punctuation character in points.
@@ -461,7 +463,12 @@ pub(super) fn measure_punct(
 ) -> PunctMetrics {
     let mut buf = [0u8; 4];
     let s = c.encode_utf8(&mut buf);
-    let raw_width = fonts.measure(s, font) * size;
+    let prefer_cjk = is_shared_cjk_punct(c);
+    let raw_width = if prefer_cjk {
+        fonts.measure_prefer_cjk(s, font) * size
+    } else {
+        fonts.measure(s, font) * size
+    };
     if !trim_mode.enabled() || !class.is_fullwidth_punct() {
         return PunctMetrics {
             raw_width,
@@ -469,7 +476,9 @@ pub(super) fn measure_punct(
             right_trim: 0.0,
         };
     }
-    let Some((adv_em, left_blank_em, right_blank_opt)) = fonts.char_box_metrics(c, font) else {
+    let Some((adv_em, left_blank_em, right_blank_opt)) =
+        fonts.char_box_metrics_with_cjk_pref(c, font, prefer_cjk)
+    else {
         return PunctMetrics {
             raw_width,
             left_trim: 0.0,
@@ -819,7 +828,10 @@ fn punctuation_pair_glue(
             let freed = p_trim.min(n_trim);
             return PairGlue {
                 width: kept,
-                stretch: freed,
+                // Cap Tier-1 expansion at 0.25em so a single `、（` pair on a
+                // line cannot open into a wide hole before outer punctuation
+                // spaces (Tier 2) share the remaining stretch evenly.
+                stretch: freed.min(0.25 * em),
                 shrink: kept,
                 kind: CjkGlueKind::PunctCompressed,
             };

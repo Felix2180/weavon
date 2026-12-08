@@ -391,6 +391,12 @@ pub(super) struct Fonts {
     pub(super) faces: Vec<Face>,
     /// For each family: the stack and the face index of each stack entry.
     stacks: [(FontStack, Vec<usize>); 3],
+    /// Optional CJK-first stacks (fallback faces ahead of Latin primary/core
+    /// faces) used for shared punctuation (`——`, `……`, `“”`, `‘’`, `·`) inside
+    /// CJK paragraphs so those marks use the CJK font's centered baseline and
+    /// fullwidth metrics instead of Latin Arimo/Times glyphs. `None` when the
+    /// document loads no fallback faces (keeping Latin-only PDFs untouched).
+    cjk_stacks: Option<[(FontStack, Vec<usize>); 3]>,
     pub(super) variants: Vec<Variant>,
     by_variant: Vec<((usize, bool, bool), usize)>,
     widths: [HashMap<String, f64>; 8],
@@ -632,7 +638,7 @@ impl Fonts {
             chain(&[main_bold, main], &[1, 0], &fallbacks_bold),
             chain(&[mono], &[2, 0], &[]),
         ];
-        let stacks = orders.map(|order| {
+        let build_stack = |order: Vec<usize>| {
             let mut stack = FontStack::new();
             for &index in &order {
                 if let Some(face) = faces.get(index) {
@@ -640,10 +646,32 @@ impl Fonts {
                 }
             }
             (stack, order)
-        });
+        };
+        let stacks = orders.map(&build_stack);
+        let cjk_stacks = if fallbacks.is_empty() && fallbacks_bold.is_empty() {
+            None
+        } else {
+            let cjk_chain =
+                |extra_fb: &[usize], first: &[Option<usize>], core: &[usize]| -> Vec<usize> {
+                    extra_fb
+                        .iter()
+                        .copied()
+                        .chain(fallbacks.iter().copied())
+                        .chain(first.iter().flatten().copied())
+                        .chain(core.iter().copied())
+                        .collect()
+                };
+            let cjk_orders = [
+                cjk_chain(&[], &[main], &[0]),
+                cjk_chain(&fallbacks_bold, &[main_bold, main], &[1, 0]),
+                cjk_chain(&[], &[mono], &[2, 0]),
+            ];
+            Some(cjk_orders.map(&build_stack))
+        };
         Ok(Fonts {
             faces,
             stacks,
+            cjk_stacks,
             variants: Vec::new(),
             by_variant: Vec::new(),
             widths: Default::default(),
@@ -698,8 +726,28 @@ impl Fonts {
         font: Font,
         dir: Direction,
     ) -> (Vec<Placed>, Vec<char>, Cow<'a, str>) {
+        self.place_with_cjk_pref(text, font, dir, false)
+    }
+
+    fn stack_for(&self, font: Font, prefer_cjk: bool) -> &(FontStack, Vec<usize>) {
+        if prefer_cjk && let Some(cjk) = &self.cjk_stacks {
+            &cjk[font.family()]
+        } else {
+            &self.stacks[font.family()]
+        }
+    }
+
+    /// Places the glyphs of a text in visual order after NFC normalization,
+    /// optionally resolving shared punctuation from CJK fallback faces first.
+    fn place_with_cjk_pref<'a>(
+        &self,
+        text: &'a str,
+        font: Font,
+        dir: Direction,
+        prefer_cjk: bool,
+    ) -> (Vec<Placed>, Vec<char>, Cow<'a, str>) {
         let norm = normalize_nfc(text);
-        let (stack, order) = &self.stacks[font.family()];
+        let (stack, order) = self.stack_for(font, prefer_cjk);
         let shaped = shape(&norm, stack, dir);
         let primary = order.first().copied().unwrap_or(0);
         let mut placed = Vec::with_capacity(shaped.glyphs.len());
@@ -757,17 +805,19 @@ impl Fonts {
 
     /// Returns `(advance_em, left_blank_em, right_blank_em)` for `c` in `font`
     /// using the font's `hmtx` advance/lsb and (for TrueType) `glyf` bbox.
-    /// Cached per `(font_family, char)` for O(1) repeated lookups.
-    pub(super) fn char_box_metrics(
+    /// Cached per `(font_family, prefer_cjk, char)` for O(1) repeated lookups.
+    pub(super) fn char_box_metrics_with_cjk_pref(
         &mut self,
         c: char,
         font: Font,
+        prefer_cjk: bool,
     ) -> Option<(f64, f64, Option<f64>)> {
-        let key = (font.family() as u8, c);
+        let prefer = prefer_cjk && self.cjk_stacks.is_some();
+        let key = ((font.family() as u8) | if prefer { 8 } else { 0 }, c);
         if let Some(&cached) = self.box_metrics.get(&key) {
             return cached;
         }
-        let (stack, order) = &self.stacks[font.family()];
+        let (stack, order) = self.stack_for(font, prefer);
         let computed = stack.resolve_char(c).and_then(|(stack_idx, gid)| {
             let face_idx = *order.get(stack_idx)?;
             let face_entry = self.faces.get(face_idx)?;
@@ -788,6 +838,16 @@ impl Fonts {
         }
         self.box_metrics.insert(key, computed);
         computed
+    }
+
+    /// Returns the width of a text at size 1, resolving shared CJK punctuation
+    /// from CJK fallback faces first when fallback faces are loaded.
+    pub(super) fn measure_prefer_cjk(&mut self, text: &str, font: Font) -> f64 {
+        if self.cjk_stacks.is_none() {
+            return self.measure(text, font);
+        }
+        let (placed, _, _) = self.place_with_cjk_pref(text, font, Direction::Ltr, true);
+        placed.iter().map(|glyph| glyph.advance + glyph.kern).sum()
     }
 
     /// Returns the width, the ascent and the descent of a text at size 1.
@@ -833,7 +893,17 @@ impl Fonts {
 
     /// Shapes a text, records its glyphs and returns the glyph runs.
     pub(super) fn runs(&mut self, text: &str, font: Font, dir: Direction) -> Vec<GlyphRun> {
-        let (placed, missing, norm) = self.place(text, font, dir);
+        self.runs_with_cjk_pref(text, font, dir, false)
+    }
+
+    fn runs_with_cjk_pref(
+        &mut self,
+        text: &str,
+        font: Font,
+        dir: Direction,
+        prefer_cjk: bool,
+    ) -> Vec<GlyphRun> {
+        let (placed, missing, norm) = self.place_with_cjk_pref(text, font, dir, prefer_cjk);
         for c in missing {
             if !c.is_control()
                 && !is_format(c)
@@ -931,7 +1001,27 @@ impl Fonts {
         dir: Direction,
         stretch: f64,
     ) {
-        self.show_inner(out, text, None, font, size, color, at, dir, stretch);
+        self.show_inner(out, text, None, font, size, color, at, dir, stretch, false);
+    }
+
+    /// Writes a text object like [`Fonts::show`], resolving shared CJK marks
+    /// (`——`, `……`, `“”`, `‘’`, `·`) from the CJK fallback faces first.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one text object needs each value"
+    )]
+    pub(super) fn show_prefer_cjk(
+        &mut self,
+        out: &mut String,
+        text: &str,
+        font: Font,
+        size: f64,
+        color: Rgb,
+        at: (f64, f64),
+        dir: Direction,
+        stretch: f64,
+    ) {
+        self.show_inner(out, text, None, font, size, color, at, dir, stretch, true);
     }
 
     /// Writes a text object that renders `text` visually while wrapping each
@@ -954,7 +1044,18 @@ impl Fonts {
         dir: Direction,
         stretch: f64,
     ) {
-        self.show_inner(out, text, Some(actual), font, size, color, at, dir, stretch);
+        self.show_inner(
+            out,
+            text,
+            Some(actual),
+            font,
+            size,
+            color,
+            at,
+            dir,
+            stretch,
+            false,
+        );
     }
 
     #[expect(
@@ -972,8 +1073,9 @@ impl Fonts {
         (x, y): (f64, f64),
         dir: Direction,
         stretch: f64,
+        prefer_cjk: bool,
     ) {
-        let runs = self.runs(text, font, dir);
+        let runs = self.runs_with_cjk_pref(text, font, dir, prefer_cjk);
         if runs.is_empty() {
             return;
         }

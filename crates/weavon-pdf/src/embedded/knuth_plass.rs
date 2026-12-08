@@ -128,6 +128,9 @@ enum BoxPayload {
         /// Visual x-origin offset in points (negative when leading punctuation
         /// side-bearing is trimmed).
         lead_shift: f64,
+        /// `true` for CJK atoms so shared marks (`——`, `……`, `“”`, `‘’`, `·`)
+        /// resolve from CJK fallback faces ahead of Latin primary faces.
+        prefer_cjk_font: bool,
     },
     Image {
         index: usize,
@@ -977,7 +980,18 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
                     }
                     let cluster = clusters[ci];
                     let first_ch = cluster.chars().next().unwrap_or(' ');
-                    if cjk::is_cjk_atom(first_ch) {
+                    let is_latin_apostrophe = first_ch == '’'
+                        && ci > 0
+                        && ci + 1 < clusters.len()
+                        && clusters[ci - 1]
+                            .chars()
+                            .last()
+                            .is_some_and(|c| c.is_ascii_alphanumeric())
+                        && clusters[ci + 1]
+                            .chars()
+                            .next()
+                            .is_some_and(|c| c.is_ascii_alphanumeric());
+                    if cjk::is_cjk_atom(first_ch) && !is_latin_apostrophe {
                         let class = cjk::classify_char(first_ch);
                         let mut pm = if cluster.chars().count() == 1 && class.is_fullwidth_punct() {
                             cjk::measure_punct(
@@ -989,7 +1003,7 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
                                 ts.fonts_mut(),
                             )
                         } else {
-                            let w = ts.measure(cluster, *style_id);
+                            let w = ts.measure_prefer_cjk(cluster, *style_id);
                             PunctMetrics {
                                 raw_width: w,
                                 left_trim: 0.0,
@@ -1029,6 +1043,7 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
                                 right_prot: 0.0,
                                 raw_width: pm.raw_width,
                                 lead_shift: -pm.left_trim,
+                                prefer_cjk_font: true,
                             },
                         });
                         prev_side = Some(BoundarySide {
@@ -1047,7 +1062,17 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
                         ci += 1;
                         while ci < clusters.len() {
                             let next_c = clusters[ci].chars().next().unwrap_or(' ');
-                            if cjk::is_cjk_atom(next_c) {
+                            let next_is_latin_apos = next_c == '’'
+                                && ci + 1 < clusters.len()
+                                && clusters[ci - 1]
+                                    .chars()
+                                    .last()
+                                    .is_some_and(|c| c.is_ascii_alphanumeric())
+                                && clusters[ci + 1]
+                                    .chars()
+                                    .next()
+                                    .is_some_and(|c| c.is_ascii_alphanumeric());
+                            if cjk::is_cjk_atom(next_c) && !next_is_latin_apos {
                                 break;
                             }
                             run_byte_end += clusters[ci].len();
@@ -1482,6 +1507,7 @@ fn push_text_box(
             right_prot,
             raw_width: w,
             lead_shift: 0.0,
+            prefer_cjk_font: false,
         },
     });
 }
@@ -1946,6 +1972,7 @@ fn build_lines(
                             expandable: !ts.style(*style).mono,
                             boxed: None,
                             discretionary_hyphen: false,
+                            prefer_cjk_font: false,
                         },
                         true,
                     ));
@@ -2189,6 +2216,7 @@ fn build_lines_cjk(
                                 expandable: !ts.style(style).mono,
                                 boxed: None,
                                 discretionary_hyphen: false,
+                                prefer_cjk_font: false,
                             },
                             Some(CjkLineGlue {
                                 natural: 0.0,
@@ -2397,6 +2425,7 @@ fn push_cjk_seg(line: &mut Line, seg: Seg, ts: &mut Typeset) {
         && (last.raw_width - last.width).abs() < 1e-6
         && (seg.raw_width - seg.width).abs() < 1e-6
         && last.expandable == seg.expandable
+        && last.prefer_cjk_font == seg.prefer_cjk_font
         && let (Some(a), Some(b)) = (last.text.chars().next_back(), seg.text.chars().next())
     {
         let mut pair = [0u8; 8];
@@ -2405,9 +2434,19 @@ fn push_cjk_seg(line: &mut Line, seg: Seg, ts: &mut Typeset) {
         let pair_str = std::str::from_utf8(&pair[..a_len + b_len]).unwrap_or("");
         let mut a_buf = [0u8; 4];
         let mut b_buf = [0u8; 4];
-        let w_pair = ts.measure(pair_str, seg.style);
-        let w_sum = ts.measure(a.encode_utf8(&mut a_buf), seg.style)
-            + ts.measure(b.encode_utf8(&mut b_buf), seg.style);
+        let (w_pair, w_sum) = if seg.prefer_cjk_font {
+            (
+                ts.measure_prefer_cjk(pair_str, seg.style),
+                ts.measure_prefer_cjk(a.encode_utf8(&mut a_buf), seg.style)
+                    + ts.measure_prefer_cjk(b.encode_utf8(&mut b_buf), seg.style),
+            )
+        } else {
+            (
+                ts.measure(pair_str, seg.style),
+                ts.measure(a.encode_utf8(&mut a_buf), seg.style)
+                    + ts.measure(b.encode_utf8(&mut b_buf), seg.style),
+            )
+        };
         if (w_pair - w_sum).abs() < 1e-4 {
             line.push(seg);
             return;
@@ -2463,6 +2502,7 @@ fn payload_to_seg(payload: &BoxPayload, width: f64, ts: &Typeset) -> Seg {
             expandable,
             raw_width,
             lead_shift,
+            prefer_cjk_font,
             ..
         } => Seg {
             text: text.clone(),
@@ -2474,6 +2514,7 @@ fn payload_to_seg(payload: &BoxPayload, width: f64, ts: &Typeset) -> Seg {
             expandable: *expandable,
             boxed: None,
             discretionary_hyphen: false,
+            prefer_cjk_font: *prefer_cjk_font,
         },
         BoxPayload::Image {
             index,
@@ -2494,6 +2535,7 @@ fn payload_to_seg(payload: &BoxPayload, width: f64, ts: &Typeset) -> Seg {
                 alt: alt.clone(),
             })),
             discretionary_hyphen: false,
+            prefer_cjk_font: false,
         },
         BoxPayload::Math(math) => Seg {
             text: String::new(),
@@ -2505,6 +2547,7 @@ fn payload_to_seg(payload: &BoxPayload, width: f64, ts: &Typeset) -> Seg {
             expandable: false,
             boxed: Some(SegBox::Math(*math)),
             discretionary_hyphen: false,
+            prefer_cjk_font: false,
         },
         BoxPayload::Checkbox(kind, style) => Seg::checkbox(*kind, *style, ts),
         BoxPayload::Ruby(ruby) => Seg {
@@ -2517,6 +2560,7 @@ fn payload_to_seg(payload: &BoxPayload, width: f64, ts: &Typeset) -> Seg {
             expandable: false,
             boxed: Some(SegBox::Ruby(ruby.clone())),
             discretionary_hyphen: false,
+            prefer_cjk_font: false,
         },
     }
 }
@@ -2533,6 +2577,7 @@ fn push_justified_payload(out: &mut Vec<(Seg, bool)>, payload: &BoxPayload, widt
             expandable,
             raw_width,
             lead_shift,
+            prefer_cjk_font,
             ..
         } => {
             if *lead_shift == 0.0
@@ -2544,6 +2589,7 @@ fn push_justified_payload(out: &mut Vec<(Seg, bool)>, payload: &BoxPayload, widt
                 && (last.raw_width - last.width).abs() < 1e-6
                 && last.style == *style
                 && last.expandable == *expandable
+                && last.prefer_cjk_font == *prefer_cjk_font
             {
                 last.text.push_str(text);
                 last.width += width;
@@ -2561,6 +2607,7 @@ fn push_justified_payload(out: &mut Vec<(Seg, bool)>, payload: &BoxPayload, widt
                     expandable: *expandable,
                     boxed: None,
                     discretionary_hyphen: false,
+                    prefer_cjk_font: *prefer_cjk_font,
                 },
                 false,
             ));
@@ -2586,6 +2633,7 @@ fn push_justified_payload(out: &mut Vec<(Seg, bool)>, payload: &BoxPayload, widt
                         alt: alt.clone(),
                     })),
                     discretionary_hyphen: false,
+                    prefer_cjk_font: false,
                 },
                 false,
             ));
@@ -2602,6 +2650,7 @@ fn push_justified_payload(out: &mut Vec<(Seg, bool)>, payload: &BoxPayload, widt
                     expandable: false,
                     boxed: Some(SegBox::Math(*math)),
                     discretionary_hyphen: false,
+                    prefer_cjk_font: false,
                 },
                 false,
             ));
@@ -2621,6 +2670,7 @@ fn push_justified_payload(out: &mut Vec<(Seg, bool)>, payload: &BoxPayload, widt
                     expandable: false,
                     boxed: Some(SegBox::Ruby(ruby.clone())),
                     discretionary_hyphen: false,
+                    prefer_cjk_font: false,
                 },
                 false,
             ));
@@ -2632,7 +2682,11 @@ fn recompute_line_width(line: &mut Line, ts: &mut Typeset) {
     let mut total = 0.0;
     for seg in &mut line.segs {
         if seg.boxed.is_none() {
-            seg.width = ts.measure(&seg.text, seg.style);
+            seg.width = if seg.prefer_cjk_font {
+                ts.measure_prefer_cjk(&seg.text, seg.style)
+            } else {
+                ts.measure(&seg.text, seg.style)
+            };
             seg.raw_width = seg.width;
         }
         total += seg.width + seg.extra_advance;

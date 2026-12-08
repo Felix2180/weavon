@@ -2080,6 +2080,134 @@ fn fault3_cjk_fallback_matches_latin_font_class_for_all_four_languages_body_bold
     );
 }
 
+#[test]
+fn fault4_shared_cjk_dashes_ellipses_and_quotes_use_cjk_font() {
+    let ja_text = "さらに——二倍ダーシや……二倍三点リーダーは“引用”と「括弧」で日本語フォントを使い、don’tはラテン文字のまま保持する。";
+    let mut host = PureHost::default();
+    let font_bytes = find_system_font(&["/System/Library/Fonts/ヒラギノ明朝 ProN.ttc"])
+        .unwrap_or_else(|| build_synthetic_cjk_ttf(ja_text, false));
+    host.files.insert("/fonts/cjk.ttc".into(), font_bytes);
+    let mut meta = Meta(BTreeMap::from([
+        ("lang".into(), MetaValue::MetaString("ja-JP".into())),
+        ("fontsize".into(), MetaValue::MetaString("10pt".into())),
+        (
+            "CJKmainfont".into(),
+            MetaValue::MetaString("/fonts/cjk.ttc".into()),
+        ),
+    ]));
+    if let Some(times) = find_system_font(&["/System/Library/Fonts/Times.ttc"]) {
+        host.files.insert("/fonts/times.ttc".into(), times);
+        meta.0.insert(
+            "mainfont".into(),
+            MetaValue::MetaString("/fonts/times.ttc".into()),
+        );
+    }
+    let doc = Pandoc {
+        meta,
+        blocks: vec![Block::Para(vec![Inline::Str(ja_text.into())])],
+    };
+    let mut ctx = Context::new(Box::new(host)).with_compat(CompatMode::Native);
+    ctx.set_source_date_epoch(Some(1_700_000_000));
+    let pdf = write_embedded_pdf(&doc, &EmbeddedPdfOptions::default(), &mut ctx).unwrap();
+    let pages = inspect_pdf_pages(&pdf);
+    let glyphs: Vec<&PlacedGlyph> = pages
+        .iter()
+        .flat_map(|(lines, _)| lines.iter().flat_map(|l| l.glyphs.iter()))
+        .collect();
+    let cjk_bf = glyphs
+        .iter()
+        .find(|g| g.text == "二")
+        .map(|g| g.base_font.clone())
+        .expect("kanji glyph");
+    let latin_bf = glyphs
+        .iter()
+        .find(|g| g.text == "d")
+        .map(|g| g.base_font.clone())
+        .expect("latin glyph");
+    assert_ne!(
+        cjk_bf, latin_bf,
+        "test requires distinct Latin and CJK fonts"
+    );
+    for mark in ["—", "…", "“", "”"] {
+        let g = glyphs
+            .iter()
+            .find(|g| g.text == mark)
+            .unwrap_or_else(|| panic!("missing mark {mark:?}"));
+        assert_eq!(
+            g.base_font, cjk_bf,
+            "shared CJK mark {mark:?} rendered in {} instead of CJK font {cjk_bf}",
+            g.base_font
+        );
+        if matches!(mark, "—" | "…") {
+            assert!(
+                g.width_pt >= 9.5,
+                "shared CJK mark {mark:?} expected fullwidth >= 9.5pt, got {:.2}pt",
+                g.width_pt
+            );
+        }
+    }
+    // English contraction apostrophe `don’t` must remain in the Latin font.
+    let apos = glyphs
+        .iter()
+        .find(|g| g.text == "’")
+        .expect("contraction apostrophe");
+    assert_eq!(
+        apos.base_font, latin_bf,
+        "English contraction apostrophe should stay in Latin font {latin_bf}, got {}",
+        apos.base_font
+    );
+
+    // Simplified Chinese curly quotes `“”` also resolve in the CJK font at fullwidth 1.0em.
+    let sc_text = "中文正文中的“引号”与——破折号应使用中文字体。";
+    let mut sc_host = PureHost::default();
+    let sc_bytes = find_system_font(&[
+        "/System/Library/Fonts/STHeiti Medium.ttc",
+        "/System/Library/Fonts/Supplemental/Songti.ttc",
+    ])
+    .unwrap_or_else(|| build_synthetic_cjk_ttf(sc_text, false));
+    sc_host.files.insert("/fonts/sc.ttc".into(), sc_bytes);
+    let sc_doc = Pandoc {
+        meta: Meta(BTreeMap::from([
+            ("lang".into(), MetaValue::MetaString("zh-CN".into())),
+            ("fontsize".into(), MetaValue::MetaString("10pt".into())),
+            (
+                "CJKmainfont".into(),
+                MetaValue::MetaString("/fonts/sc.ttc".into()),
+            ),
+        ])),
+        blocks: vec![Block::Para(vec![Inline::Str(sc_text.into())])],
+    };
+    let mut sc_ctx = Context::new(Box::new(sc_host)).with_compat(CompatMode::Native);
+    sc_ctx.set_source_date_epoch(Some(1_700_000_000));
+    let sc_pdf = write_embedded_pdf(&sc_doc, &EmbeddedPdfOptions::default(), &mut sc_ctx).unwrap();
+    let sc_pages = inspect_pdf_pages(&sc_pdf);
+    let sc_glyphs: Vec<&PlacedGlyph> = sc_pages
+        .iter()
+        .flat_map(|(lines, _)| lines.iter().flat_map(|l| l.glyphs.iter()))
+        .collect();
+    let sc_cjk_bf = sc_glyphs
+        .iter()
+        .find(|g| g.text == "中")
+        .map(|g| g.base_font.clone())
+        .expect("sc hanzi");
+    for mark in ["“", "”", "—"] {
+        let g = sc_glyphs
+            .iter()
+            .find(|g| g.text == mark)
+            .unwrap_or_else(|| panic!("missing sc mark {mark:?}"));
+        assert_eq!(
+            g.base_font, sc_cjk_bf,
+            "SC mark {mark:?} rendered in {} instead of CJK font {sc_cjk_bf}",
+            g.base_font
+        );
+        assert!(
+            g.width_pt >= 9.5,
+            "SC mark {mark:?} expected fullwidth >= 9.5pt, got {:.2}pt",
+            g.width_pt
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Gap 6: Four original complex real-world documents (zh-CN, zh-TW, ja-JP, ko-KR)
 // ---------------------------------------------------------------------------
@@ -2363,16 +2491,25 @@ fn gap6_complex_cjk_documents_zh_cn_zh_tw_ja_jp_ko_kr_real_and_synthetic() {
         ],
     };
 
-    // Run each document with a real system font if present, otherwise synthetic TTF.
-    type ComplexCase<'a> = (&'a str, &'a Pandoc, &'a [&'a str], bool, Option<&'a str>);
+    // Run each document with paired real system fonts (sans+sans or serif+serif)
+    // when present, otherwise synthetic TTF.
+    type ComplexCase<'a> = (
+        &'a str,
+        &'a Pandoc,
+        Option<&'a [&'a str]>,
+        &'a [&'a str],
+        bool,
+        Option<&'a str>,
+    );
     let cases: [ComplexCase<'_>; 5] = [
         (
             "zh_cn_business_report.pdf",
             &sc_doc,
+            None, // Default sans Arimo paired with sans CJK Heiti
             &[
-                "/System/Library/Fonts/Supplemental/Songti.ttc",
                 "/System/Library/Fonts/STHeiti Medium.ttc",
-                "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
+                "/System/Library/Fonts/Hiragino Sans GB.ttc",
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
             ],
             false,
             Some("body { text-align: justify; }"),
@@ -2380,9 +2517,13 @@ fn gap6_complex_cjk_documents_zh_cn_zh_tw_ja_jp_ko_kr_real_and_synthetic() {
         (
             "zh_tw_academic_paper.pdf",
             &tc_doc,
+            Some(&[
+                "/System/Library/Fonts/Times.ttc",
+                "/System/Library/Fonts/Supplemental/Georgia.ttf",
+            ]), // Serif Latin paired with serif CJK Songti TC (Regular + Bold)
             &[
                 "/System/Library/Fonts/Supplemental/Songti.ttc",
-                "/System/Library/Fonts/STHeiti Medium.ttc",
+                "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
             ],
             true,
             Some("body { text-align: justify; }"),
@@ -2390,10 +2531,13 @@ fn gap6_complex_cjk_documents_zh_cn_zh_tw_ja_jp_ko_kr_real_and_synthetic() {
         (
             "ja_jp_punctuation_pressure.pdf",
             &ja_doc,
+            Some(&[
+                "/System/Library/Fonts/Times.ttc",
+                "/System/Library/Fonts/Supplemental/Georgia.ttf",
+            ]), // Serif Latin paired with serif CJK Hiragino Mincho ProN (W3 + W6)
             &[
                 "/System/Library/Fonts/ヒラギノ明朝 ProN.ttc",
-                "/System/Library/Fonts/Hiragino Sans GB.ttc",
-                "/System/Library/Fonts/STHeiti Medium.ttc",
+                "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
             ],
             false,
             Some("body { text-align: justify; } p { text-indent: 1em; }"),
@@ -2401,9 +2545,10 @@ fn gap6_complex_cjk_documents_zh_cn_zh_tw_ja_jp_ko_kr_real_and_synthetic() {
         (
             "ko_kr_technical_brief.pdf",
             &ko_doc,
+            None, // Default sans Arimo paired with sans CJK Apple SD Gothic Neo (Regular + Bold)
             &[
-                "/System/Library/Fonts/Supplemental/AppleMyungjo.ttf",
                 "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+                "/System/Library/Fonts/Supplemental/AppleGothic.ttf",
             ],
             false,
             Some("body { text-align: justify; word-break: keep-all; }"),
@@ -2411,18 +2556,29 @@ fn gap6_complex_cjk_documents_zh_cn_zh_tw_ja_jp_ko_kr_real_and_synthetic() {
         (
             "portrait_wide_merged_table.pdf",
             &wide_doc,
+            None, // Default sans Arimo paired with sans CJK Heiti
             &[
-                "/System/Library/Fonts/Supplemental/Songti.ttc",
                 "/System/Library/Fonts/STHeiti Medium.ttc",
+                "/System/Library/Fonts/Hiragino Sans GB.ttc",
             ],
             false,
             Some("body { text-align: justify; }"),
         ),
     ];
 
-    for (filename, document, font_candidates, centered_tc, css) in cases {
+    for (filename, document, latin_candidates, font_candidates, centered_tc, css) in cases {
         let mut host = PureHost::default();
         let mut d = document.clone();
+        if let Some(latin_paths) = latin_candidates
+            && let Some(latin_bytes) = find_system_font(latin_paths)
+        {
+            host.files
+                .insert("/fonts/latin_real.ttc".into(), latin_bytes);
+            d.meta.0.insert(
+                "mainfont".into(),
+                MetaValue::MetaString("/fonts/latin_real.ttc".into()),
+            );
+        }
         let using_real_font = if let Some(bytes) = find_system_font(font_candidates) {
             host.files.insert("/fonts/cjk_real.ttc".into(), bytes);
             d.meta.0.insert(

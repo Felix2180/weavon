@@ -425,6 +425,15 @@ impl Typeset {
     }
 
     #[inline(never)]
+    pub(super) fn measure_prefer_cjk(&mut self, text: &str, id: StyleId) -> f64 {
+        let Some(style) = self.styles.get(usize::from(id.0)) else {
+            return 0.0;
+        };
+        let (font, size) = (style.font(), style.font_size());
+        self.fonts.measure_prefer_cjk(text, font) * size
+    }
+
+    #[inline(never)]
     pub(super) fn measure_uncached(&self, text: &str, id: StyleId) -> f64 {
         let Some(style) = self.styles.get(usize::from(id.0)) else {
             return 0.0;
@@ -574,6 +583,9 @@ pub(super) struct Seg {
     /// `-` visually while mapping to `U+00AD` via `/ActualText` (ISO 32000-1
     /// §14.8.2.2.3).
     pub(super) discretionary_hyphen: bool,
+    /// `true` for CJK atoms in a CJK paragraph so shared marks (`——`, `……`,
+    /// `“”`, `‘’`, `·`) resolve from the CJK fallback face before Latin faces.
+    pub(super) prefer_cjk_font: bool,
 }
 
 impl Seg {
@@ -590,6 +602,7 @@ impl Seg {
             expandable,
             boxed: None,
             discretionary_hyphen: false,
+            prefer_cjk_font: false,
         }
     }
 
@@ -606,6 +619,7 @@ impl Seg {
             expandable,
             boxed: None,
             discretionary_hyphen: true,
+            prefer_cjk_font: false,
         }
     }
 
@@ -625,6 +639,7 @@ impl Seg {
             expandable: false,
             boxed: Some(SegBox::Checkbox(kind)),
             discretionary_hyphen: false,
+            prefer_cjk_font: false,
         }
     }
 }
@@ -687,6 +702,7 @@ impl Line {
             && (last.raw_width - last.width).abs() < 1e-6
             && (seg.raw_width - seg.width).abs() < 1e-6
             && last.expandable == seg.expandable
+            && last.prefer_cjk_font == seg.prefer_cjk_font
         {
             last.text.push_str(&seg.text);
             last.width += seg.width;
@@ -713,7 +729,7 @@ impl Line {
         let interline_gap = (lh - base * 0.98).max(0.0);
         for seg in &self.segs {
             if let Some(SegBox::Ruby(ruby)) = &seg.boxed {
-                let need = ruby.ruby_size * 0.88;
+                let need = ruby.ruby_size * 0.85;
                 extra.0 = extra.0.max((need - interline_gap).max(0.0));
             }
             if let Some(em) = ts.style(seg.style).emphasis {
@@ -1977,6 +1993,32 @@ impl<'d> Layout<'d, '_> {
             .show(&mut page.fg, text, font, size, color, at, dir, 1.0);
     }
 
+    /// Writes a text object into the foreground like [`Layout::show_text`],
+    /// resolving shared CJK marks from the CJK fallback faces first.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one text object needs each value"
+    )]
+    fn show_text_prefer_cjk(
+        &mut self,
+        mark: Mark,
+        text: &str,
+        font: Font,
+        size: f64,
+        color: Rgb,
+        at: (f64, f64),
+        dir: Direction,
+    ) {
+        let index = self.page;
+        let Some(page) = self.pages.get_mut(index) else {
+            return;
+        };
+        self.tags.mark(&mut page.fg, index, mark);
+        self.ts
+            .fonts
+            .show_prefer_cjk(&mut page.fg, text, font, size, color, at, dir, 1.0);
+    }
+
     /// Writes a text object into the foreground of the current page, wrapping
     /// its glyph run in `/Span << /ActualText ... >> BDC ... EMC` when outside
     /// artifact content.
@@ -2038,6 +2080,7 @@ impl<'d> Layout<'d, '_> {
         y: f64,
         tz: f64,
         cjk_precise: bool,
+        prefer_cjk: bool,
     ) {
         let index = self.page;
         let Some(page) = self.pages.get_mut(index) else {
@@ -2048,16 +2091,29 @@ impl<'d> Layout<'d, '_> {
         let mut rendered: Vec<String> = Vec::with_capacity(pieces.len());
         for (text, x, lead_shift, _, _) in pieces {
             let mut buf = String::new();
-            self.ts.fonts.show(
-                &mut buf,
-                text,
-                font,
-                size,
-                color,
-                (*x + *lead_shift, y),
-                Direction::Ltr,
-                1.0,
-            );
+            if prefer_cjk {
+                self.ts.fonts.show_prefer_cjk(
+                    &mut buf,
+                    text,
+                    font,
+                    size,
+                    color,
+                    (*x + *lead_shift, y),
+                    Direction::Ltr,
+                    1.0,
+                );
+            } else {
+                self.ts.fonts.show(
+                    &mut buf,
+                    text,
+                    font,
+                    size,
+                    color,
+                    (*x + *lead_shift, y),
+                    Direction::Ltr,
+                    1.0,
+                );
+            }
             rendered.push(buf);
         }
 
@@ -2580,7 +2636,7 @@ impl<'d> Layout<'d, '_> {
                 }
                 let style_id = layout.ts.intern(&acc.base_style)?;
                 let base_width = layout.ts.measure(&base, style_id);
-                let ruby_size = (acc.base_style.font_size() * 0.45).max(4.0);
+                let ruby_size = (acc.base_style.font_size() * 0.42).max(4.0);
                 let ruby_width =
                     layout.ts.fonts.measure(&annotation, acc.base_style.font()) * ruby_size;
                 let width = base_width.max(ruby_width);
@@ -3567,6 +3623,7 @@ impl<'d> Layout<'d, '_> {
                         || n_dir != Direction::Ltr
                         || n_seg.style != seg.style
                         || n_seg.expandable != seg.expandable
+                        || n_seg.prefer_cjk_font != seg.prefer_cjk_font
                     {
                         break;
                     }
@@ -3591,6 +3648,8 @@ impl<'d> Layout<'d, '_> {
                         let full_range = g_range.len() == g_seg.text.len();
                         let g_width = if full_range {
                             g_seg.width
+                        } else if g_seg.prefer_cjk_font {
+                            self.ts.measure_prefer_cjk(g_part, g_seg.style)
                         } else {
                             self.ts.measure(g_part, g_seg.style)
                         };
@@ -3645,6 +3704,7 @@ impl<'d> Layout<'d, '_> {
                         y,
                         want_tz,
                         line.has_cjk_spacing,
+                        seg.prefer_cjk_font,
                     );
                     if let Some(emphasis) = style.emphasis {
                         let mut em_ops = String::new();
@@ -3707,6 +3767,8 @@ impl<'d> Layout<'d, '_> {
             let part = str_range(&seg.text, range.start, range.end);
             let width = if range.len() == seg.text.len() {
                 seg.width
+            } else if seg.prefer_cjk_font {
+                self.ts.measure_prefer_cjk(part, seg.style)
             } else {
                 self.ts.measure(part, seg.style)
             };
@@ -3784,7 +3846,7 @@ impl<'d> Layout<'d, '_> {
                 Some(SegBox::Ruby(ruby)) => {
                     let base_x = cursor + ((ruby.width - ruby.base_width) * 0.5).max(0.0);
                     let ruby_x = cursor + ((ruby.width - ruby.ruby_width) * 0.5).max(0.0);
-                    let ruby_y = y + size * 0.88;
+                    let ruby_y = y + size * 0.84;
                     self.show_text(
                         mark,
                         &ruby.base,
@@ -3816,6 +3878,16 @@ impl<'d> Layout<'d, '_> {
                             mark,
                             part,
                             "\u{00AD}",
+                            style.font(),
+                            size,
+                            style.color,
+                            (draw_x, y),
+                            dir,
+                        );
+                    } else if seg.prefer_cjk_font {
+                        self.show_text_prefer_cjk(
+                            mark,
+                            part,
                             style.font(),
                             size,
                             style.color,
@@ -9742,6 +9814,7 @@ pub(super) fn wrap_with_soft_hyphens(
                             alt: image.alt.clone(),
                         })),
                         discretionary_hyphen: false,
+                        prefer_cjk_font: false,
                     },
                 );
             }
@@ -9757,6 +9830,7 @@ pub(super) fn wrap_with_soft_hyphens(
                     expandable: false,
                     boxed: Some(SegBox::Math(*math)),
                     discretionary_hyphen: false,
+                    prefer_cjk_font: false,
                 },
             ),
             Piece::Checkbox(kind, style) => {
@@ -9775,6 +9849,7 @@ pub(super) fn wrap_with_soft_hyphens(
                         expandable: false,
                         boxed: Some(SegBox::Ruby(ruby.clone())),
                         discretionary_hyphen: false,
+                        prefer_cjk_font: false,
                     },
                 );
             }
@@ -10032,6 +10107,7 @@ fn push_char_broken_segs(
                         expandable: seg.expandable,
                         boxed: None,
                         discretionary_hyphen: false,
+                        prefer_cjk_font: seg.prefer_cjk_font,
                     });
                 }
                 line.join_without_space = true;
@@ -10061,6 +10137,7 @@ fn push_char_broken_segs(
                 expandable: seg.expandable,
                 boxed: None,
                 discretionary_hyphen: false,
+                prefer_cjk_font: seg.prefer_cjk_font,
             });
         }
     }
