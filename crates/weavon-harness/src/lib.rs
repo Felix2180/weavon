@@ -43,7 +43,7 @@ Options:
   --all               record and verify-oracle: run the oracle again for each unit.
   --register-oracle   record: declare the oracle program as the official oracle in
                       spec/inventory/oracle.json (its version and SHA-256), then record.
-  --weavon PATH       The Weavon program. Default: target/debug/weavon.
+  --weavon PATH       The Weavon program. Default: target/debug/weavon (weavon.exe on Windows).
   --oracle PATH       The oracle program. Default: the WEAVON_ORACLE_PANDOC environment variable.
   --baseline FILE     run: fail when a unit in FILE does not pass.
   --update-baseline   run: write the passing units to the baseline file.
@@ -233,11 +233,11 @@ impl Session {
     fn weavon(&self) -> Result<Program, String> {
         let binary = match &self.config.weavon {
             Some(path) => path.clone(),
-            None => {
-                let target = std::env::var("CARGO_TARGET_DIR")
-                    .map_or_else(|_| self.config.root.join("target"), PathBuf::from);
-                target.join("debug").join("weavon")
-            }
+            None => default_weavon(
+                &self.config.root,
+                std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from),
+                std::env::consts::EXE_SUFFIX,
+            ),
         };
         let binary = fs::canonicalize(&binary).map_err(|e| {
             format!(
@@ -381,6 +381,16 @@ pub fn cli_main(args: &[String]) -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+/// The debug build of Weavon under the Cargo target directory `target`, or
+/// under `root/target` when `target` is `None`. `suffix` is the executable
+/// suffix of the platform: `.exe` on Windows, empty elsewhere.
+fn default_weavon(root: &Path, target: Option<PathBuf>, suffix: &str) -> PathBuf {
+    target
+        .unwrap_or_else(|| root.join("target"))
+        .join("debug")
+        .join(format!("weavon{suffix}"))
 }
 
 #[cfg(test)]
