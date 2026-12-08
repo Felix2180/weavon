@@ -3,7 +3,7 @@ use weavon_ast::{Block, Inline, ListAttributes, ListNumberDelim, ListNumberStyle
 use weavon_core::Extension;
 
 use super::Parser;
-use super::blocks::{Boundaries, comment};
+use super::blocks::Boundaries;
 
 #[derive(Clone, Copy)]
 pub(super) struct Marker<'a> {
@@ -156,8 +156,8 @@ impl Parser<'_> {
                 }
                 position += 1;
             }
-            let mut paragraph_ends = Vec::new();
-            let mut blocks = self.item_blocks(&child, depth + 1, &mut paragraph_ends)?;
+            let mut tightness = ItemTightness::default();
+            let mut blocks = self.item_blocks(&child, depth + 1, &mut tightness)?;
             if let Some(checkbox) = checkbox {
                 if let Some(Block::Para(text) | Block::Plain(text)) = blocks.first_mut() {
                     text.splice(
@@ -197,9 +197,7 @@ impl Parser<'_> {
                     }
                 }
             } else {
-                loose |= paragraph_ends
-                    .iter()
-                    .any(|&end| paragraph_loosens_list(&child, end, blank > 0, next_item, fancy));
+                loose |= tightness.loosens_list(child.len(), blank == 1, blank < 2 && next_item);
             }
             items.push(blocks);
             if blank == 2 {
@@ -241,14 +239,14 @@ impl Parser<'_> {
 }
 
 impl Parser<'_> {
-    /// Reads the blocks of a list item and adds the end line of each of its
-    /// paragraphs to `paragraph_ends`. The text on the line of the marker
+    /// Reads the blocks of a list item and records whether any paragraph at
+    /// this level makes the list loose. The text on the line of the marker
     /// always starts a paragraph.
     fn item_blocks(
         &mut self,
         lines: &[&str],
         depth: usize,
-        paragraph_ends: &mut Vec<usize>,
+        tightness: &mut ItemTightness,
     ) -> Result<Vec<Block>> {
         self.check_depth(depth)?;
         let boundaries = Boundaries::new(lines);
@@ -259,41 +257,56 @@ impl Parser<'_> {
             let text = self.inlines(&lines.get(..end).unwrap_or_default().join("\n"), depth + 1)?;
             if !text.is_empty() {
                 blocks.push(Block::Para(text));
-                paragraph_ends.push(end);
+                tightness.push_blocks(0, end, &blocks);
             }
         }
         if end < lines.len() {
-            blocks.extend(self.item_blocks_from(lines, end, &boundaries, depth, paragraph_ends)?);
+            blocks.extend(self.item_blocks_from(lines, end, &boundaries, depth, tightness)?);
         }
         Ok(blocks)
     }
 }
 
-/// Tells whether a paragraph of a list item makes its list loose. The
-/// paragraph ends before `lines[end]`, where `lines` are the lines of the item.
+/// Tracks whether a paragraph at the current level of a list item makes its
+/// list loose.
 ///
-/// A paragraph makes the list loose when blank or comment lines separate it
-/// from more content of the item, or from a next item of the same list, or
-/// when a block other than a list follows it directly. `trailing_blank` says
-/// whether blank lines follow the item, and `next_item` whether the list goes
-/// on after them.
-fn paragraph_loosens_list(
-    lines: &[&str],
-    end: usize,
-    trailing_blank: bool,
-    next_item: bool,
-    fancy: bool,
-) -> bool {
-    let rest = lines.get(end..).unwrap_or_default();
-    let gap = rest
-        .iter()
-        .take_while(|line| line.trim().is_empty() || comment(line))
-        .count();
-    match rest.get(gap) {
-        None => next_item && (gap > 0 || trailing_blank),
-        Some(_) if gap > 0 => true,
-        Some(line) => marker(line, fancy).is_none(),
+/// A paragraph loosens the list when another emitted block follows it after a
+/// gap (blank line, comment, or silent block), when a non-list block follows it
+/// directly, or when it is the item's last emitted block and either trailing
+/// lines in the item or a single blank line separate it from a next item of the
+/// same list.
+#[derive(Default)]
+pub(super) struct ItemTightness {
+    loose: bool,
+    trailing_para_end: Option<usize>,
+}
+
+impl ItemTightness {
+    pub(super) fn push_blocks(&mut self, start: usize, end: usize, blocks: &[Block]) {
+        let Some(first) = blocks.first() else {
+            return;
+        };
+        if let Some(para_end) = self.trailing_para_end
+            && (start > para_end || !is_list_block(first))
+        {
+            self.loose = true;
+        }
+        self.trailing_para_end = matches!(blocks.last(), Some(Block::Para(_))).then_some(end);
     }
+
+    fn loosens_list(&self, line_count: usize, trailing_blank: bool, next_item: bool) -> bool {
+        self.loose
+            || self
+                .trailing_para_end
+                .is_some_and(|end| next_item && (end < line_count || trailing_blank))
+    }
+}
+
+fn is_list_block(block: &Block) -> bool {
+    matches!(
+        block,
+        Block::BulletList(_) | Block::OrderedList(_) | Block::DefinitionList(_)
+    )
 }
 
 fn definition(text: &str) -> Option<(&str, &str)> {

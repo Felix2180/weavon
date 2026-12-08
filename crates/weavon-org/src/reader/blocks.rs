@@ -7,7 +7,7 @@ use weavon_core::shared::auto_identifier;
 
 use super::Parser;
 use super::directives::{Affiliated, attributes, block_parameters, directive, words};
-use super::lists::marker;
+use super::lists::{ItemTightness, marker};
 use super::tables::grid_table_len;
 use crate::shared::code_line;
 
@@ -325,15 +325,15 @@ impl Parser<'_> {
         self.source_blocks(lines, depth, depth == 0 && self.select_active, false)
     }
 
-    /// Reads the blocks of a list item from `lines[start..]` and adds the end
-    /// line of each paragraph at this level to `paragraph_ends`.
+    /// Reads the blocks of a list item from `lines[start..]` and updates
+    /// `tightness` for paragraphs at this level.
     pub(super) fn item_blocks_from(
         &mut self,
         lines: &[&str],
         start: usize,
         boundaries: &Boundaries,
         depth: usize,
-        paragraph_ends: &mut Vec<usize>,
+        tightness: &mut ItemTightness,
     ) -> Result<Vec<Block>> {
         self.source_blocks_inner(
             lines,
@@ -342,7 +342,7 @@ impl Parser<'_> {
             depth,
             false,
             false,
-            Some(paragraph_ends),
+            Some((tightness, 0)),
         )
     }
 
@@ -360,7 +360,7 @@ impl Parser<'_> {
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "the list reader needs the paragraph ends of this level only"
+        reason = "the list reader needs tightness tracking for blocks at this level only"
     )]
     fn source_blocks_inner(
         &mut self,
@@ -370,7 +370,7 @@ impl Parser<'_> {
         depth: usize,
         filter: bool,
         final_plain: bool,
-        mut paragraph_ends: Option<&mut Vec<usize>>,
+        mut tightness: Option<(&mut ItemTightness, usize)>,
     ) -> Result<Vec<Block>> {
         self.check_depth(depth)?;
         let mut output = Vec::new();
@@ -381,7 +381,16 @@ impl Parser<'_> {
             .then(|| lines.iter().position(|line| !comment(line)))
             .flatten();
         let mut selected = selection.is_none();
+        let mut step_start = start_index;
+        let mut step_len = 0;
         while let Some(&line) = lines.get(index) {
+            if let Some((ref mut tightness, base)) = tightness
+                && output.len() > step_len
+            {
+                tightness.push_blocks(base + step_start, base + index, &output[step_len..]);
+            }
+            step_start = index;
+            step_len = output.len();
             if let Some((level, title)) = heading(line) {
                 if excluded.is_some_and(|old| level > old) {
                     index += 1;
@@ -502,23 +511,43 @@ impl Parser<'_> {
                 index = end + 1;
                 output.extend(parsed);
                 if name.eq_ignore_ascii_case("src")
-                    && let Some((start, finish)) = result_range(
+                    && let Some((res_start, res_finish)) = result_range(
                         lines,
                         boundaries,
                         index,
                         self.enabled(Extension::FancyLists),
                     )
                 {
+                    if let Some((ref mut tightness, base)) = tightness
+                        && output.len() > step_len
+                    {
+                        tightness.push_blocks(base + step_start, base + index, &output[step_len..]);
+                    }
                     let attr = code_attributes("src", args, &affiliated).map(|(attr, _)| attr);
                     if matches!(
                         attr.as_ref().and_then(|attr| attr.get("exports")),
                         Some("results" | "both")
                     ) {
-                        output.extend(
-                            self.blocks(lines.get(start..finish).unwrap_or_default(), depth + 1)?,
-                        );
+                        let result_lines = lines.get(res_start..res_finish).unwrap_or_default();
+                        let result_blocks = if let Some((ref mut tightness, base)) = tightness {
+                            let result_boundaries = Boundaries::new(result_lines);
+                            self.source_blocks_inner(
+                                result_lines,
+                                0,
+                                &result_boundaries,
+                                depth + 1,
+                                false,
+                                false,
+                                Some((tightness, base + res_start)),
+                            )?
+                        } else {
+                            self.blocks(result_lines, depth + 1)?
+                        };
+                        output.extend(result_blocks);
                     }
-                    index = finish;
+                    index = res_finish;
+                    step_start = index;
+                    step_len = output.len();
                 }
                 continue;
             }
@@ -643,15 +672,17 @@ impl Parser<'_> {
             let paragraph = lines.get(start..index).unwrap_or_default().join("\n");
             let inlines = self.inlines(&paragraph, depth + 1)?;
             if !inlines.is_empty() {
-                if let Some(ends) = paragraph_ends.as_deref_mut() {
-                    ends.push(index);
-                }
                 output.push(if final_plain && index == lines.len() {
                     Block::Plain(inlines)
                 } else {
                     Block::Para(inlines)
                 });
             }
+        }
+        if let Some((ref mut tightness, base)) = tightness
+            && output.len() > step_len
+        {
+            tightness.push_blocks(base + step_start, base + index, &output[step_len..]);
         }
         let maximum = self.setting("H", "3").parse().unwrap_or(3);
         let mut blocks = output.into_iter().peekable();
