@@ -233,12 +233,26 @@ def doc(blocks, meta=None):
 
 # ---------------------------------------------------------------- random trees
 
+ALL_VARIANTS = "markdown,gfm,commonmark,commonmark_x,markdown_strict,markdown_mmd,markdown_phpextra,markua"
+READABLE_VARIANTS = {
+    "markdown", "gfm", "commonmark", "commonmark_x",
+    "markdown_strict", "markdown_mmd", "markdown_phpextra", "markdown_github",
+}
+
 WORDS = [
     "alpha", "beta", "gamma", "delta", "word", "text", "river", "stone", "lamp", "cloud",
     "*", "_", "`", "#", "+", "-", "1.", "2)", ">", "|", "<", "&", "$", "^", "~", "@", "[", "]",
     "!", "\\", "'", '"', "a*b", "x_y", "<b>", "&amp;", "$9", "^up", "~sub", "@key", "[x]", "![i]",
     "#tag", "1986.", "--", "...", "a\u00a0b", "\u00a0", "end*", "*start", "q\"", "it's",
     "http://e.x/p", "{.c}", ":::", "```", "~~~", "a|b", "\\*",
+]
+
+RICH_WORDS = WORDS + [
+    "", " ", "  ", "##", "10.", "123456789.", "1234567890.", "a.", "A.", "A)", "(1)", "(a)",
+    "iv.", "IV.", "V.", "I.", "IIIII.", "(@)", "(@ex)", "%", "=", ":", "==mark==", "a_b_c",
+    "&copy;", "&#65;", "&nosuch;", "~~s~~", "---", "a//b", "~/~/", "caf\u00e9", "\u4e2d",
+    "\U0001f600", "a\u2014b", "\u2018q\u2019", "\u201cq\u201d", "\u2026", "[^1]:", "[r]:",
+    "<div>", "  lead", "trail ", "5", "0", "(x)", "a:b", "a`b", "x\\n", "a\tb",
 ]
 
 LONG = "lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore"
@@ -251,13 +265,25 @@ INLINE_TYPES = [
     "Str", "Emph", "Underline", "Strong", "Strikeout", "Superscript", "Subscript", "SmallCaps", "Quoted",
     "Cite", "Code", "Space", "SoftBreak", "LineBreak", "Math", "RawInline", "Link", "Image", "Note", "Span",
 ]
+META_TYPES = ["MetaBool", "MetaString", "MetaInlines", "MetaBlocks", "MetaList", "MetaMap"]
 STYLES = ["DefaultStyle", "Example", "Decimal", "LowerRoman", "UpperRoman", "LowerAlpha", "UpperAlpha"]
 DELIMS = ["DefaultDelim", "Period", "OneParen", "TwoParens"]
 ALIGNS = ["AlignLeft", "AlignRight", "AlignCenter", "AlignDefault"]
-RAWFMTS = ["html", "tex", "latex", "markdown", "rst", "openxml"]
+RAWFMTS = ["html", "html5", "tex", "latex", "markdown", "commonmark", "gfm", "markua", "plain", "rst", "openxml"]
+
+YAML_STRINGS = [
+    "", " ", " :", " : ", "plain", "true", "false", "null", "yes", "no", "on", "off", "~",
+    "007", "1.0", "1.10", "0x10", "0o7", "- a", "a: b", "a # b", "line1\nline2",
+    "line1\n\nline2", "a \"q\" \\b", "'sq'", "@at", "%pct", "!bang", "&amp", "{x}", "[x]",
+    "caf\u00e9", "2020-01-02", "1:20", "a\n", "  lead",
+]
+
+TASK_MARKS = ["\u2610", "\u2612", "\u274f", "\u2713"]
 
 
 class Gen:
+    """Legacy generator matching the original seed-7 baseline."""
+
     def __init__(self, rng, no_math=False):
         self.r = rng
         self.no_math = no_math
@@ -313,7 +339,7 @@ class Gen:
         if t == "Math":
             return {"t": "Math", "c": [{"t": r.choice(["InlineMath", "DisplayMath"])}, r.choice(["x^2", "a $ b", "\\frac{1}{2}", " y "])]}
         if t == "RawInline":
-            return RawI(r.choice(RAWFMTS), r.choice(["<b>", "\\emph{x}", "*m*", "`r`"]))
+            return RawI(r.choice(RAWFMTS[:6]), r.choice(["<b>", "\\emph{x}", "*m*", "`r`"]))
         if t == "Link":
             url = r.choice(["http://e.x/a", "mailto:p@e.x", "#frag", "a b.html", "/p(1)"])
             text = r.choice([sub(), [Str(url)], [Str(url.replace("mailto:", ""))]])
@@ -347,7 +373,7 @@ class Gen:
         if t == "CodeBlock":
             return CodeBlock(r.choice(["x = 1", "```\nin\n```", "~~~~\n", "  lead\n\ttab", ""]), self.attr())
         if t == "RawBlock":
-            return RawB(r.choice(RAWFMTS), r.choice(["<div>x</div>", "\\begin{x}\n\\end{x}", "# raw"]))
+            return RawB(r.choice(RAWFMTS[:6]), r.choice(["<div>x</div>", "\\begin{x}\n\\end{x}", "# raw"]))
         if t == "BlockQuote":
             return BQ(*self.blocks(depth - 1))
         if t == "OrderedList":
@@ -395,6 +421,291 @@ class Gen:
                      rowhead=r.choice([0, 0, 1]))
 
 
+class RichGen:
+    """Comprehensive generator covering all AST nodes, metadata, empty/whitespace
+    edge cases, escaping positions, wrap boundaries, tables, and attributes."""
+
+    def __init__(self, rng, no_math=False):
+        self.r = rng
+        self.no_math = no_math
+
+    def word(self):
+        r = self.r
+        k = r.random()
+        if k < 0.06:
+            return LONG
+        if k < 0.12:
+            # Long line containing wrap-boundary markers
+            parts = [r.choice(["alpha", "beta", "verylongwordhere", "stone", "river"]) for _ in range(5)]
+            parts.insert(r.randint(1, len(parts)), r.choice(["-", "+", "*", ">", "1.", "1)", "2.", "A.", "IV.", "V.", "#"]))
+            return " ".join(parts)
+        return r.choice(RICH_WORDS)
+
+    def attr(self, kind="any"):
+        r = self.r
+        if r.random() < 0.45:
+            return NA
+        ident = r.choice(["", "x1", "sec-2", "h_1", "a:b"])
+        if kind == "div":
+            pool = ["", "c", "note", "tip", "warning", "caution", "important", "title",
+                    "sourceCode", "aside", "blurb", "discussion", "exercise", "information",
+                    "question", "error", "figure", "caption", "cell", "markdown"]
+        elif kind == "code":
+            pool = ["", "python", "haskell", "literate", "sourceCode", "rust", "unknownlang", "numberLines"]
+        elif kind == "header":
+            pool = ["", "unnumbered", "unlisted", "c"]
+        elif kind == "span":
+            pool = ["", "c", "emoji", "mark", "smallcaps", "underline", "csl-block",
+                    "csl-left-margin", "csl-indent", "index"]
+        elif kind == "link":
+            pool = ["", "uri", "email", "wikilink", "c"]
+        else:
+            pool = ["", "c", "uri", "smallcaps", "underline", "emoji", "wide", "haskell", "mark"]
+        classes = r.sample(pool, r.randint(0, min(2, len(pool))))
+        kv_pool = [
+            ("k", "v"), ("k", ""), ("data-emoji", "smile"), ("width", "50%"), ("height", "2in"),
+            ("title", 'a "q" \\b'), ("style", "color:red"), ("lang", "en"), ("aria-label", "lbl"),
+            ("alt", "altx"), ("start", "3"),
+        ]
+        kvs = r.sample(kv_pool, r.randint(0, 2))
+        return A(ident, classes, kvs)
+
+    def text(self):
+        return " ".join(self.word() for _ in range(self.r.randint(1, 3)))
+
+    def inlines(self, depth, n=None, allow_empty=True):
+        r = self.r
+        if allow_empty and r.random() < 0.08:
+            return r.choice([[], [SP], [SP, SP], [SB], [LB], [Str(" ")], [Str("")]])
+        n = r.randint(1, 5) if n is None else n
+        out = []
+        if r.random() < 0.15:
+            out.append(r.choice([SP, SB]))
+        for _ in range(n):
+            out.append(self.inline(depth))
+            if r.random() < 0.6:
+                out.append(r.choice([SP, SP, SP, SB]))
+        if r.random() < 0.15:
+            out.append(r.choice([SP, SB]))
+        return out
+
+    def inline(self, depth):
+        r = self.r
+        if depth <= 0 or r.random() < 0.30:
+            return r.choice([
+                Str(self.word()), Str(self.word()), Str(self.word()),
+                SP, SB, LB, Code(r.choice(["x", "", " ", "a`b", "``", " sp ", "<t>", "a|b"]), NA),
+            ])
+        t = r.choice(INLINE_TYPES)
+        if self.no_math and t == "Math":
+            t = "Str"
+        sub = lambda: self.inlines(depth - 1)
+        if t in ("Emph", "Underline", "Strong", "Strikeout", "Superscript", "Subscript", "SmallCaps"):
+            if t in ("Superscript", "Subscript") and r.random() < 0.4:
+                return {"t": t, "c": r.choice([
+                    [Str("123")], [Str("2+3")], [Str("1"), SP, Str("2")], [Str("x")],
+                    [Emph(Str("1")), Code("2")], [Span(A("", ["k"]), Str("4"))], [],
+                ])}
+            return {"t": t, "c": sub()}
+        if t == "Quoted":
+            return {"t": "Quoted", "c": [{"t": r.choice(["SingleQuote", "DoubleQuote"])}, sub()]}
+        if t == "Cite":
+            mode = r.choice(["AuthorInText", "SuppressAuthor", "NormalCitation"])
+            keys = ["doe", "a:b", "x.y_z", "*", "*foo", "a b", "a--b", "123", "foo://bar"]
+            cs = [
+                cit(r.choice(keys), mode if idx == 0 else r.choice(["NormalCitation", "SuppressAuthor"]),
+                    r.choice(["", "see", "cf. "]), r.choice(["", ", p. 2", " p. 3", "; ch. 1"]))
+                for idx in range(r.randint(1, 2))
+            ]
+            return Cite(cs, r.choice([Str("[@cite]"), sub()]))
+        if t == "Code":
+            return Code(r.choice(["x", "", " ", "a`b", "``", " sp ", "`lead", "trail`", "<t>", "a|b", "a\nb"]), self.attr("code"))
+        if t == "Math":
+            tex = r.choice(["x^2", "a + b", "\\alpha", "\\beta^{1+4}", "\\frac{1}{2}", " y ", "a\nb", ""])
+            return {"t": "Math", "c": [{"t": r.choice(["InlineMath", "DisplayMath"])}, tex]}
+        if t == "RawInline":
+            return RawI(r.choice(RAWFMTS), r.choice(["<b>", "<i>x</i>", "\\emph{x}", "*m*", "`r`", "", "<!-- c -->", "<a href='u'>"]))
+        if t == "Link":
+            url = r.choice([
+                "http://e.x/a", "https://e.x/a%20b", "mailto:p@e.x", "#frag",
+                "a b.html", "/p(1)", "http://e.x/x^y", "", "page",
+            ])
+            text = r.choice([sub(), [Str(url)], [Str(url.replace("mailto:", ""))], [Str("https://e.x/a b")], []])
+            return Link(text, url, r.choice(["", "ti", 'a "q"', "a\nb"]), self.attr("link"))
+        if t == "Image":
+            url = r.choice(["i.png", "a b.jpg", "http://e.x/i.png", ""])
+            return Image(r.choice([sub(), [Str(url)], []]), url, r.choice(["", "ti", "fig:cap", 'a "q"']), self.attr("link"))
+        if t == "Note":
+            return Note(*self.blocks(depth - 1, r.randint(0, 2)))
+        if t == "Span":
+            return Span(self.attr("span"), *sub())
+        return Str(self.word())
+
+    def items(self, depth):
+        r = self.r
+        out = []
+        for _ in range(r.randint(1, 3)):
+            if r.random() < 0.12:
+                out.append([])
+            else:
+                out.append(self.blocks(depth - 1, r.randint(1, 2)))
+        return out
+
+    def blocks(self, depth, n=None):
+        n = self.r.randint(1, 4) if n is None else n
+        return [self.block(depth) for _ in range(n)]
+
+    def block(self, depth):
+        r = self.r
+        if depth <= 0:
+            return r.choice([Para(self.inlines(0)), Plain(self.inlines(0)), HR])
+        t = r.choice(BLOCK_TYPES)
+        if t == "Plain":
+            return {"t": "Plain", "c": self.inlines(depth)}
+        if t == "Para":
+            return {"t": "Para", "c": self.inlines(depth, r.randint(1, 10))}
+        if t == "LineBlock":
+            lines = [r.choice([[], [SP], self.inlines(depth - 1)]) for _ in range(r.randint(1, 3))]
+            return {"t": "LineBlock", "c": lines}
+        if t == "CodeBlock":
+            code = r.choice([
+                "x = 1", "```\nin\n```", "~~~~\n", "  ````  \nx", "  lead\n\ttab", "", "\n",
+                "a\n\nb\n", "line1\nline2",
+            ])
+            return CodeBlock(code, self.attr("code"))
+        if t == "RawBlock":
+            raw = r.choice([
+                "<div>x</div>", "<div>\n\n</div>", "<aside>", "<div a='1'>\n\nb\n</div>",
+                "<i>\n\n", "\\begin{x}\n\\end{x}", "# raw", "", "raw\n\n", "<!-- c -->",
+            ])
+            return RawB(r.choice(RAWFMTS), raw)
+        if t == "BlockQuote":
+            return BQ(*self.blocks(depth - 1, r.randint(0, 2)))
+        if t == "OrderedList":
+            return {
+                "t": "OrderedList",
+                "c": [[r.choice([1, 0, 3, 10, 27, 99]), {"t": r.choice(STYLES)}, {"t": r.choice(DELIMS)}], self.items(depth)],
+            }
+        if t == "BulletList":
+            its = self.items(depth)
+            if r.random() < 0.4 and its:
+                mark = Str(r.choice(TASK_MARKS))
+                ctor = Plain if r.random() < 0.6 else Para
+                tail_kind = r.random()
+                if tail_kind < 0.2:
+                    first = ctor(mark)
+                elif tail_kind < 0.4:
+                    first = ctor(mark, SP)
+                elif tail_kind < 0.6:
+                    first = ctor(mark, SP, SP, *self.inlines(0))
+                else:
+                    first = ctor(mark, SP, *self.inlines(0))
+                its[0] = [first] + its[0][1:]
+            return {"t": "BulletList", "c": its}
+        if t == "DefinitionList":
+            entries = []
+            for _ in range(r.randint(1, 2)):
+                term = self.inlines(depth - 1)
+                defs = [self.blocks(depth - 1, r.randint(0, 2)) for _ in range(r.randint(1, 2))]
+                entries.append([term, defs])
+            return {"t": "DefinitionList", "c": entries}
+        if t == "Header":
+            return {"t": "Header", "c": [r.randint(1, 6), self.attr("header"), self.inlines(depth - 1)]}
+        if t == "HorizontalRule":
+            return HR
+        if t == "Table":
+            return self.table(depth)
+        if t == "Figure":
+            k = r.random()
+            if k < 0.35:
+                cap = self.inlines(0)
+                return Fig(self.attr("div"), [Plain(cap)], Plain(Image(cap, "f.png", r.choice(["", "fig:", "ti"]), self.attr("link"))))
+            if k < 0.65:
+                cap = self.inlines(0)
+                alt = self.inlines(0)
+                return Fig(self.attr("div"), [Plain(cap)], Plain(Image(alt, "f.png", r.choice(["", "fig:t", "ti"]), self.attr("link"))))
+            cap_blocks = r.choice([[], [Plain(self.inlines(0))], [Para(self.inlines(0)), Para(self.inlines(0))]])
+            return Fig(self.attr("div"), cap_blocks, *self.blocks(depth - 1, r.randint(0, 2)))
+        # Div (including alert and sourceCode shapes)
+        k = r.random()
+        if k < 0.12:
+            kind = r.choice(["note", "tip", "warning", "caution", "important"])
+            return Div(A("", [kind]), Div(A("", ["title"]), Para("Title")), *self.blocks(depth - 1, r.randint(1, 2)))
+        if k < 0.2:
+            return Div(A("cb1", ["sourceCode"]), CodeBlock("print(1)", A("", ["sourceCode", "python"])))
+        return Div(self.attr("div"), *self.blocks(depth - 1, r.randint(0, 2)))
+
+    def table(self, depth):
+        r = self.r
+        ncols = r.randint(1, 4)
+
+        def make_cell(rs=1, cs=1):
+            k = r.random()
+            if k < 0.45:
+                return cell([Plain(self.inlines(0))], r.choice(ALIGNS), rs, cs)
+            if k < 0.65:
+                return cell([Para(self.inlines(0))], r.choice(ALIGNS), rs, cs)
+            if k < 0.85:
+                return cell(self.blocks(max(depth - 2, 0), r.randint(1, 2)), r.choice(ALIGNS), rs, cs)
+            return cell("", r.choice(ALIGNS), rs, cs)
+
+        head_rows = r.choice([0, 1, 1, 2])
+        head = [[make_cell() for _ in range(ncols)] for _ in range(head_rows)]
+        nbody = r.randint(0, 3)
+        body = [[make_cell() for _ in range(ncols)] for _ in range(nbody)]
+        if body and ncols > 1 and r.random() < 0.2:
+            body[0] = [make_cell(cs=2)] + body[0][2:]
+        if len(body) > 1 and r.random() < 0.15:
+            body[0][0] = make_cell(rs=2)
+            body[1] = body[1][1:]
+        foot = [[make_cell() for _ in range(ncols)]] if r.random() < 0.18 else []
+        wk = r.random()
+        if wk < 0.4:
+            widths = None
+        elif wk < 0.75:
+            widths = [round(1.0 / ncols, 3)] * ncols
+        else:
+            widths = [r.choice([None, 0.15, 0.3, 0.5]) for _ in range(ncols)]
+        ck = r.random()
+        if ck < 0.45:
+            cap = None
+        elif ck < 0.8:
+            cap = [Plain(self.inlines(0))]
+        else:
+            cap = [Para(self.inlines(0)), Para(self.inlines(0))]
+        return Table(
+            head, body, [r.choice(ALIGNS) for _ in range(ncols)], widths, cap, foot,
+            rowhead=r.choice([0, 0, 1]) if ncols > 1 else 0,
+            attr=self.attr("div"),
+        )
+
+    def meta_val(self, depth):
+        r = self.r
+        if depth <= 0:
+            t = r.choice(["MetaBool", "MetaString", "MetaInlines"])
+        else:
+            t = r.choice(META_TYPES)
+        if t == "MetaBool":
+            return {"t": "MetaBool", "c": r.choice([True, False])}
+        if t == "MetaString":
+            return {"t": "MetaString", "c": r.choice(YAML_STRINGS)}
+        if t == "MetaInlines":
+            return {"t": "MetaInlines", "c": self.inlines(max(depth - 1, 0), r.randint(0, 3))}
+        if t == "MetaBlocks":
+            return {"t": "MetaBlocks", "c": self.blocks(max(depth - 1, 0), r.randint(0, 2))}
+        if t == "MetaList":
+            return {"t": "MetaList", "c": [self.meta_val(depth - 1) for _ in range(r.randint(0, 3))]}
+        keys = r.sample(["a", "b", "k1", "DOI", "x"], r.randint(0, 3))
+        return {"t": "MetaMap", "c": {k: self.meta_val(depth - 1) for k in keys}}
+
+    def meta(self):
+        r = self.r
+        if r.random() < 0.55:
+            return {}
+        keys = r.sample(["title", "author", "date", "lang", "DOI", "flag", "items", "nested", "empty"], r.randint(1, 4))
+        return {k: self.meta_val(2) for k in keys}
+
+
 def count_nodes(value):
     if isinstance(value, dict):
         return (1 if "t" in value else 0) + sum(count_nodes(v) for v in value.values())
@@ -403,15 +714,51 @@ def count_nodes(value):
     return 0
 
 
-def make_tree(seed, ident, no_math=False, small=False):
+def make_tree(seed, ident, no_math=False, small=False, legacy=False):
     rng = random.Random("%s:%s" % (seed, ident))
+    cls = Gen if legacy else RichGen
     if not small:
-        return doc(Gen(rng, no_math).blocks(3, rng.randint(2, 6)))
-    # A small tree: depth 2 and at most 6 nodes. Draw again until one fits.
+        g = cls(rng, no_math)
+        meta = {} if legacy else g.meta()
+        return doc(g.blocks(3, rng.randint(1 if not legacy else 2, 6)), meta=meta)
     while True:
-        blocks = Gen(rng, no_math).blocks(2, rng.randint(1, 2))
+        g = cls(rng, no_math)
+        blocks = g.blocks(2, rng.randint(1, 2))
         if count_nodes(blocks) <= 6:
             return doc(blocks)
+
+
+def make_opts(seed, ident, fmt, vary_options=False):
+    if not vary_options:
+        return {}
+    rng = random.Random("opts:%s:%s:%s" % (seed, ident, fmt))
+    opts = {}
+    wrap = rng.choice(["auto", "auto", "none", "preserve"])
+    if wrap != "auto":
+        opts["wrap"] = wrap
+    cols = rng.choice([72, 72, 20, 40, 100])
+    if cols != 72:
+        opts["columns"] = cols
+    tab = rng.choice([4, 4, 4, 2, 8])
+    if tab != 4:
+        opts["tab_stop"] = tab
+    if rng.random() < 0.25:
+        opts["standalone"] = True
+    if rng.random() < 0.2:
+        opts["reference_links"] = True
+    if rng.random() < 0.2:
+        opts["refloc"] = rng.choice(["block", "section"])
+    if rng.random() < 0.15:
+        opts["ascii"] = True
+    if rng.random() < 0.15:
+        opts["setext"] = True
+    if rng.random() < 0.12:
+        opts["id_prefix"] = "p-"
+    if opts.get("standalone") and rng.random() < 0.25:
+        opts["toc"] = True
+        if rng.random() < 0.4:
+            opts["number_sections"] = True
+    return opts
 
 
 GEN_WORDS = sorted({w for w in WORDS + LONG.split() if w.isalpha()}, key=len, reverse=True)
@@ -444,6 +791,208 @@ def node_types(value, seen):
     return seen
 
 
+# ---------------------------------------------------------------- persistent workers
+
+LUA_WORKER = r"""
+local templates = {}
+local function get_template(fmt)
+  local base = fmt:match("^([^+-]+)")
+  if not templates[base] then
+    templates[base] = pandoc.template.compile(pandoc.template.default(base))
+  end
+  return templates[base]
+end
+
+local function build_opts(fmt, o)
+  local cfg = {}
+  if o then
+    if o.wrap == "none" then cfg.wrap_text = "wrap-none"
+    elseif o.wrap == "preserve" then cfg.wrap_text = "wrap-preserve"
+    elseif o.wrap == "auto" then cfg.wrap_text = "wrap-auto" end
+    if o.columns then cfg.columns = o.columns end
+    if o.tab_stop then cfg.tab_stop = o.tab_stop end
+    if o.toc_depth then cfg.toc_depth = o.toc_depth end
+    if o.dpi then cfg.dpi = o.dpi end
+    if o.refloc then cfg.reference_location = o.refloc end
+    if o.ascii then cfg.prefer_ascii = true end
+    if o.toc then cfg.table_of_contents = true end
+    if o.reference_links then cfg.reference_links = true end
+    if o.setext then cfg.setext_headers = true end
+    if o.number_sections then cfg.number_sections = true end
+    if o.list_tables then cfg.list_tables = true end
+    if o.id_prefix then cfg.identifier_prefix = o.id_prefix end
+    if o.top_level_division then cfg.top_level_division = "top-level-" .. o.top_level_division end
+    if o.standalone then cfg.template = get_template(fmt) end
+  end
+  return pandoc.WriterOptions(cfg)
+end
+
+while true do
+  local line = io.read("*l")
+  if not line then break end
+  local req = pandoc.json.decode(line)
+  local ok, res = pcall(function()
+    if req.op == "roundtrip" then
+      local da = pandoc.read(req.a, req.fmt)
+      local db = pandoc.read(req.b, req.fmt)
+      local ja = pandoc.write(da, "json")
+      local jb = pandoc.write(db, "json")
+      return { equal = (ja == jb) }
+    end
+    local doc = pandoc.read(req.doc, "json")
+    local opts = build_opts(req.fmt, req.opts)
+    local out
+    local msgs = pandoc.log.silence(function()
+      out = pandoc.write(doc, req.fmt, opts)
+    end)
+    if not (req.opts and req.opts.standalone) and not out:match("\n$") then
+      out = out .. "\n"
+    end
+    local warns = {}
+    for i = #msgs, 1, -1 do
+      local jm = pandoc.json.decode(pandoc.json.encode(msgs[i]))
+      if jm.verbosity == "WARNING" or jm.verbosity == "ERROR" then
+        local pretty = jm.pretty:gsub("\n", "\n  ")
+        table.insert(warns, "[" .. jm.verbosity .. "] " .. pretty .. "\n")
+      end
+    end
+    return { out = out, err = table.concat(warns) }
+  end)
+  if ok then
+    io.write(pandoc.json.encode(res) .. "\n")
+  else
+    io.write(pandoc.json.encode({ error = tostring(res) }) .. "\n")
+  end
+  io.flush()
+end
+"""
+
+
+class JsonLineWorker:
+    def __init__(self, cmd):
+        self.cmd = cmd
+        self.proc = None
+
+    def _ensure(self):
+        if self.proc is None or self.proc.poll() is not None:
+            self.proc = subprocess.Popen(
+                self.cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+            )
+
+    def call(self, payload):
+        self._ensure()
+        try:
+            self.proc.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
+            self.proc.stdin.flush()
+            line = self.proc.stdout.readline()
+            if not line:
+                err = self.proc.stderr.read() if self.proc.stderr else ""
+                self.close()
+                return {"error": err or "worker closed"}
+            return json.loads(line)
+        except Exception as exc:
+            self.close()
+            return {"error": str(exc)}
+
+    def close(self):
+        if self.proc is not None:
+            try:
+                self.proc.stdin.close()
+            except Exception:
+                pass
+            try:
+                self.proc.wait(timeout=5)
+            except Exception:
+                self.proc.kill()
+                self.proc.wait()
+            self.proc = None
+
+
+def opts_to_cli(opts):
+    out = []
+    if not opts:
+        return out
+    if opts.get("standalone"):
+        out.append("-s")
+    if "wrap" in opts:
+        out.append("--wrap=" + opts["wrap"])
+    if "columns" in opts:
+        out.append("--columns=" + str(opts["columns"]))
+    if "tab_stop" in opts:
+        out.append("--tab-stop=" + str(opts["tab_stop"]))
+    if "toc_depth" in opts:
+        out.append("--toc-depth=" + str(opts["toc_depth"]))
+    if "dpi" in opts:
+        out.append("--dpi=" + str(opts["dpi"]))
+    if "refloc" in opts:
+        out.append("--reference-location=" + opts["refloc"])
+    if opts.get("ascii"):
+        out.append("--ascii")
+    if opts.get("toc"):
+        out.append("--toc")
+    if opts.get("reference_links"):
+        out.append("--reference-links")
+    if opts.get("setext"):
+        out.append("--markdown-headings=setext")
+    if opts.get("number_sections"):
+        out.append("--number-sections")
+    if opts.get("list_tables"):
+        out.append("--list-tables")
+    if "id_prefix" in opts:
+        out.append("--id-prefix=" + opts["id_prefix"])
+    if "top_level_division" in opts:
+        out.append("--top-level-division=" + opts["top_level_division"])
+    return out
+
+
+class Evaluator:
+    """Runs oracle + Weavon via persistent workers (or CLI fallback)."""
+
+    def __init__(self, oracle, runner=None, weavon=None, cli_oracle=False):
+        self.oracle = oracle
+        self.runner = runner
+        self.weavon = weavon
+        self.cli_oracle = cli_oracle
+        self.oracle_w = None if cli_oracle else JsonLineWorker([oracle, "lua", "-e", LUA_WORKER])
+        self.weavon_w = JsonLineWorker([runner]) if runner else None
+
+    def run_oracle(self, tree_str, fmt, opts):
+        if self.cli_oracle:
+            return run([self.oracle, "-f", "json", "-t", fmt] + opts_to_cli(opts), tree_str)
+        res = self.oracle_w.call({"doc": tree_str, "fmt": fmt, "opts": opts or {}})
+        if "error" in res:
+            return (1, "", res["error"])
+        return (0, res.get("out", ""), res.get("err", ""))
+
+    def run_weavon(self, tree_str, fmt, opts):
+        if self.weavon_w is None:
+            return run([self.weavon, "-f", "json", "-t", fmt] + opts_to_cli(opts), tree_str)
+        res = self.weavon_w.call({"doc": tree_str, "fmt": fmt, "opts": opts or {}})
+        if "error" in res:
+            return (1, "", res["error"])
+        return (0, res.get("out", ""), res.get("err", ""))
+
+    def roundtrip_equal(self, fmt, oracle_out, weavon_out):
+        base = fmt.split("+")[0].split("-")[0]
+        if base not in READABLE_VARIANTS:
+            return True
+        if oracle_out == weavon_out:
+            return True
+        if self.oracle_w is not None:
+            res = self.oracle_w.call({"op": "roundtrip", "fmt": fmt, "a": oracle_out, "b": weavon_out})
+            return bool(res.get("equal", False))
+        a = run([self.oracle, "-f", fmt, "-t", "json"], oracle_out)
+        b = run([self.oracle, "-f", fmt, "-t", "json"], weavon_out)
+        return a[0] == 0 and b[0] == 0 and a[1] == b[1]
+
+    def close(self):
+        if self.oracle_w:
+            self.oracle_w.close()
+        if self.weavon_w:
+            self.weavon_w.close()
+
+
 # ---------------------------------------------------------------- diff
 
 
@@ -459,61 +1008,112 @@ def run(cmd, tree):
 
 def extension_names(oracle, fmt):
     p = subprocess.run([oracle, "--list-extensions=" + fmt], capture_output=True, text=True)
-    return [line[1:] for line in p.stdout.split() if line[:1] in "+-"]
+    # Skip reader-only extensions that have no writer meaning or reject on -t
+    skip = {"sourcepos", "rebase_relative_paths", "abbreviations", "latex_macros",
+            "ignore_line_breaks", "east_asian_line_breaks", "old_dashes",
+            "lists_without_preceding_blankline", "blank_before_blockquote",
+            "blank_before_header", "spaced_reference_links", "short_subsuperscripts",
+            "angle_brackets_escapable", "autolink_bare_uris", "implicit_header_references",
+            "ascii_identifiers", "inline_notes", "mmd_link_attributes"}
+    return [line[1:] for line in p.stdout.split() if line[:1] in "+-" and line[1:] not in skip]
 
 
 def format_spec(seed, ident, fmt, exts):
     if not exts:
         return fmt
     rng = random.Random("ext:%s:%s:%s" % (seed, ident, fmt))
-    return fmt + "".join(rng.choice("+-") + rng.choice(exts) for _ in range(20))
+    k = rng.randint(1, min(4, len(exts)))
+    chosen = rng.sample(exts, k)
+    return fmt + "".join(rng.choice("+-") + e for e in chosen)
+
+
+def resolve_runner(args):
+    if getattr(args, "runner", None):
+        return args.runner, None
+    default_runner = "target/debug/examples/markdown_runner"
+    if not getattr(args, "weavon", None) and os.path.exists(default_runner):
+        return default_runner, None
+    if getattr(args, "weavon", None) and os.path.exists(args.weavon):
+        return None, args.weavon
+    if os.path.exists(default_runner):
+        return default_runner, None
+    return None, getattr(args, "weavon", "target/debug/weavon")
 
 
 def cmd_diff(args):
     oracle = os.environ.get("WEAVON_ORACLE_PANDOC", "pandoc")
     formats = args.formats.split(",")
     exts = {f: extension_names(oracle, f.split("+")[0].split("-")[0]) if args.ext_changes else [] for f in formats}
+    runner, weavon = resolve_runner(args)
 
-    mk = lambda ident: make_tree(args.seed, ident, args.no_math, args.small)
+    mk = lambda ident: make_tree(args.seed, ident, args.no_math, args.small, args.legacy)
     if args.show is not None:
         tree = mk(args.show)
-        print(json.dumps(json.loads(tree), indent=1, ensure_ascii=False))
-        for f in formats:
-            spec = format_spec(args.seed, args.show, f, exts[f])
-            o = run([oracle, "-f", "json", "-t", spec], tree)
-            r = run([args.weavon, "-f", "json", "-t", spec], tree)
-            for name, res in (("oracle", o), ("weavon", r)):
-                print("==== %s %s (exit %d)" % (name, spec, res[0]))
-                print(res[1] + (("---- stderr\n" + res[2]) if res[2] else ""), end="")
+        ev = Evaluator(oracle, runner=runner, weavon=weavon, cli_oracle=args.cli_oracle)
+        try:
+            print(json.dumps(json.loads(tree), indent=1, ensure_ascii=False))
+            for f in formats:
+                spec = format_spec(args.seed, args.show, f, exts[f])
+                opts = make_opts(args.seed, args.show, f, args.vary_options)
+                o = ev.run_oracle(tree, spec, opts)
+                r = ev.run_weavon(tree, spec, opts)
+                for name, res in (("oracle", o), ("weavon", r)):
+                    print("==== %s %s opts=%s (exit %d)" % (name, spec, opts, res[0]))
+                    print(res[1] + (("---- stderr\n" + res[2]) if res[2] else ""), end="")
+        finally:
+            ev.close()
         return 0
 
-    def job(ident):
-        tree = mk(ident)
-        out = {}
-        for f in formats:
-            spec = format_spec(args.seed, ident, f, exts[f])
-            o = run([oracle, "-f", "json", "-t", spec], tree)
-            if args.oracle_only:
-                out[f] = o[0] != 0 and o[2].strip()
-            elif o[0] == 251 or "Heap exhausted" in o[2]:
-                out[f] = False
-            else:
-                r = run([args.weavon, "-f", "json", "-t", spec], tree)
-                out[f] = o != r and signature(o, r)
-        return ident, tree, out
+    ids_all = list(range(args.count))
+    chunks = [ids_all[i::args.jobs] for i in range(max(1, args.jobs))]
+
+    def worker_fn(chunk):
+        ev = Evaluator(oracle, runner=runner, weavon=weavon, cli_oracle=args.cli_oracle)
+        local_bad = {f: [] for f in formats}
+        local_rt_bad = {f: [] for f in formats}
+        local_seen = set()
+        try:
+            for ident in chunk:
+                tree = mk(ident)
+                node_types(json.loads(tree), local_seen)
+                for f in formats:
+                    spec = format_spec(args.seed, ident, f, exts[f])
+                    opts = make_opts(args.seed, ident, f, args.vary_options)
+                    o = ev.run_oracle(tree, spec, opts)
+                    if args.oracle_only:
+                        if o[0] != 0 and o[2].strip():
+                            local_bad[f].append((ident, o[2].strip()))
+                        continue
+                    if o[0] == 251 or "Heap exhausted" in o[2]:
+                        continue
+                    r = ev.run_weavon(tree, spec, opts)
+                    if o != r:
+                        local_bad[f].append((ident, signature(o, r)))
+                    if args.roundtrip and o[0] == 0 and r[0] == 0:
+                        if not ev.roundtrip_equal(spec, o[1], r[1]):
+                            local_rt_bad[f].append(ident)
+        finally:
+            ev.close()
+        return local_bad, local_rt_bad, local_seen
 
     bad = {f: [] for f in formats}
+    rt_bad = {f: [] for f in formats}
     seen = set()
-    with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        for ident, tree, out in pool.map(job, range(args.count)):
-            node_types(json.loads(tree), seen)
-            for f, d in out.items():
-                if d:
-                    bad[f].append((ident, d))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
+        for lbad, lrt, lseen in pool.map(worker_fn, chunks):
+            seen |= lseen
+            for f in formats:
+                bad[f].extend(lbad[f])
+                rt_bad[f].extend(lrt[f])
+
     label = "oracle rejects" if args.oracle_only else "differ"
     for f in formats:
         ids = [str(i) for i, _ in sorted(bad[f])]
-        print("%-16s %4d/%d %s%s" % (f, len(ids), args.count, label, (" first: " + " ".join(ids[:8])) if ids else ""))
+        rt_msg = ("  rt_differ=%d" % len(rt_bad[f])) if args.roundtrip else ""
+        print("%-18s %5d/%d %s%s%s" % (
+            f, len(ids), args.count, label, rt_msg,
+            (" first: " + " ".join(ids[:8])) if ids else "",
+        ))
         if args.oracle_only:
             for _, msg in sorted(bad[f])[:3]:
                 print("    " + msg.splitlines()[0])
@@ -528,9 +1128,10 @@ def cmd_diff(args):
         print("top signatures (count, first tree, format: oracle line | weavon line):")
         for key, n in counts.most_common(30):
             print("%5d  #%-4s %s" % (n, example[key], key))
-    missing = [t for t in BLOCK_TYPES + INLINE_TYPES if t not in seen]
+    expected_types = BLOCK_TYPES + INLINE_TYPES + ([] if args.legacy or args.small else META_TYPES)
+    missing = [t for t in expected_types if t not in seen]
     print("node types not generated: " + (" ".join(missing) if missing else "none"))
-    return 1 if any(bad.values()) or missing else 0
+    return 1 if any(bad.values()) or any(rt_bad.values()) or missing else 0
 
 
 # ---------------------------------------------------------------- reduce
@@ -576,16 +1177,168 @@ def all_lists(value, out):
     return out
 
 
+def all_nodes(value, out):
+    if isinstance(value, dict):
+        if "t" in value:
+            out.append(value)
+        for v in value.values():
+            all_nodes(v, out)
+    elif isinstance(value, list):
+        for v in value:
+            all_nodes(v, out)
+    return out
+
+
 def kind_of(node):
     return "block" if node["t"] in BLOCK_TYPES else "inline"
 
 
-def reduce_tree(tree, differs):
-    """Greedy reduction: delete nodes and items, or replace a node by its children, while the outputs differ."""
+def _shrink_attr(attr, differs):
+    changed = False
+    if attr[0]:
+        old = attr[0]
+        attr[0] = ""
+        if differs():
+            changed = True
+        else:
+            attr[0] = old
+    for idx in (1, 2):
+        i = len(attr[idx]) - 1
+        while i >= 0:
+            old = attr[idx].pop(i)
+            if differs():
+                changed = True
+            else:
+                attr[idx].insert(i, old)
+            i -= 1
+    return changed
+
+
+def _shrink_table(node, differs):
+    changed = False
+    c = node["c"]
+    # [attr, caption, colspecs, head, bodies, foot]
+    if _shrink_attr(c[0], differs):
+        changed = True
+    # caption
+    if c[1][1]:
+        old = c[1][1]
+        c[1][1] = []
+        if differs():
+            changed = True
+        else:
+            c[1][1] = old
+    # foot
+    if c[5][1]:
+        old = c[5][1]
+        c[5][1] = []
+        if differs():
+            changed = True
+        else:
+            c[5][1] = old
+    # head rows
+    i = len(c[3][1]) - 1
+    while i >= 0:
+        old = c[3][1].pop(i)
+        if differs():
+            changed = True
+        else:
+            c[3][1].insert(i, old)
+        i -= 1
+    # body rows and rowhead
+    for body in c[4]:
+        if body[1] != 0:
+            old = body[1]
+            body[1] = 0
+            if differs():
+                changed = True
+            else:
+                body[1] = old
+        for rowlist in (body[2], body[3]):
+            i = len(rowlist) - 1
+            while i >= 0:
+                old = rowlist.pop(i)
+                if differs():
+                    changed = True
+                else:
+                    rowlist.insert(i, old)
+                i -= 1
+    # Simplify widths and aligns
+    for spec in c[2]:
+        if spec[1]["t"] != "ColWidthDefault":
+            old = spec[1]
+            spec[1] = {"t": "ColWidthDefault"}
+            if differs():
+                changed = True
+            else:
+                spec[1] = old
+        if spec[0]["t"] != "AlignDefault":
+            old = spec[0]
+            spec[0] = {"t": "AlignDefault"}
+            if differs():
+                changed = True
+            else:
+                spec[0] = old
+    # Simplify cells (reset content to [] or Plain("x"), reset spans)
+    all_rows = list(c[3][1]) + [r for b in c[4] for r in b[2] + b[3]] + list(c[5][1])
+    for r_obj in all_rows:
+        for cell_obj in r_obj[1]:
+            if cell_obj[4]:
+                old = cell_obj[4]
+                for repl in ([], [Plain(Str("x"))]):
+                    if repl == old:
+                        continue
+                    cell_obj[4] = repl
+                    if differs():
+                        changed = True
+                        break
+                    cell_obj[4] = old
+            if cell_obj[2] != 1:
+                old = cell_obj[2]
+                cell_obj[2] = 1
+                if differs():
+                    changed = True
+                else:
+                    cell_obj[2] = old
+            if cell_obj[3] != 1:
+                old = cell_obj[3]
+                cell_obj[3] = 1
+                if differs():
+                    changed = True
+                else:
+                    cell_obj[3] = old
+    return changed
+
+
+def _shrink_meta(meta, differs):
+    changed = False
+    for k in list(meta.keys()):
+        old = meta.pop(k)
+        if differs():
+            changed = True
+        else:
+            meta[k] = old
+    return changed
+
+
+def reduce_tree(tree, differs, opts=None):
+    """Delta reduction: shrink options, metadata, lists, tables, attributes, and leaf text."""
+    def check():
+        return differs(tree) if opts is None else differs(tree, opts)
+
+    # 1. Shrink options first if provided
+    if opts:
+        for k in list(opts.keys()):
+            old = opts.pop(k)
+            if not check():
+                opts[k] = old
+
     changed = True
     while changed:
         changed = False
-        for _, lst in all_lists(tree, []):
+        if tree.get("meta") and _shrink_meta(tree["meta"], check):
+            changed = True
+        for kind, lst in all_lists(tree, []):
             i = len(lst) - 1
             while i >= 0:
                 if i >= len(lst):
@@ -599,11 +1352,43 @@ def reduce_tree(tree, differs):
                             candidates.append(list(sub))
                 for repl in candidates:
                     lst[i:i + 1] = repl
-                    if lst and differs(tree):
+                    if check():
                         changed = True
                         break
                     lst[i:i + len(repl)] = [old]
                 i -= 1
+        # Shrink attributes, tables, figures, and leaf strings
+        for node in all_nodes(tree, []):
+            t = node["t"]
+            c = node.get("c")
+            if t == "Table":
+                if _shrink_table(node, check):
+                    changed = True
+            elif t == "Figure":
+                if _shrink_attr(c[0], check):
+                    changed = True
+                if c[1][1]:
+                    old = c[1][1]
+                    c[1][1] = []
+                    if check():
+                        changed = True
+                    else:
+                        c[1][1] = old
+            elif t in ("Div", "CodeBlock", "Code", "Span", "Link", "Image"):
+                if isinstance(c, list) and c and isinstance(c[0], list) and len(c[0]) == 3:
+                    if _shrink_attr(c[0], check):
+                        changed = True
+            elif t == "Header":
+                if _shrink_attr(c[1], check):
+                    changed = True
+            elif t == "Str" and len(c) > 1 and c != "x":
+                old = c
+                for repl in ("x", ""):
+                    node["c"] = repl
+                    if check():
+                        changed = True
+                        break
+                    node["c"] = old
     return tree
 
 
@@ -622,34 +1407,54 @@ def skeleton(value):
 def cmd_reduce(args):
     oracle = os.environ.get("WEAVON_ORACLE_PANDOC", "pandoc")
     fmt = args.format
+    runner, weavon = resolve_runner(args)
+    exts = extension_names(oracle, fmt.split("+")[0].split("-")[0]) if args.ext_changes else []
 
-    def outputs_differ(tree):
-        text = json.dumps(tree, ensure_ascii=False)
-        o = run([oracle, "-f", "json", "-t", fmt], text)
-        if o[0] == 251 or "Heap exhausted" in o[2]:
-            return False
-        return o != run([args.weavon, "-f", "json", "-t", fmt], text)
+    ids_all = list(range(args.count))
+    chunks = [ids_all[i::args.jobs] for i in range(max(1, args.jobs))]
 
-    def job(ident):
-        tree = json.loads(make_tree(args.seed, ident, args.no_math, args.small))
-        if not outputs_differ(tree):
-            return ident, None
-        return ident, reduce_tree(tree, outputs_differ)
+    def worker_fn(chunk):
+        ev = Evaluator(oracle, runner=runner, weavon=weavon, cli_oracle=args.cli_oracle)
+        results = []
+        try:
+            for ident in chunk:
+                spec = format_spec(args.seed, ident, fmt, exts)
+                opts = make_opts(args.seed, ident, fmt, args.vary_options)
+                tree = json.loads(make_tree(args.seed, ident, args.no_math, args.small, args.legacy))
+
+                def outputs_differ(tr, op=opts):
+                    text = json.dumps(tr, ensure_ascii=False)
+                    o = ev.run_oracle(text, spec, op)
+                    if o[0] == 251 or "Heap exhausted" in o[2]:
+                        return False
+                    return o != ev.run_weavon(text, spec, op)
+
+                if not outputs_differ(tree, opts):
+                    continue
+                reduced = reduce_tree(tree, outputs_differ, opts)
+                results.append((ident, spec, opts, reduced))
+        finally:
+            ev.close()
+        return results
 
     counts = collections.Counter()
     example = {}
     with open(args.out, "w", encoding="utf-8") as fh, \
-            concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        for ident, tree in pool.map(job, range(args.count)):
-            if tree is None:
-                continue
-            sk = skeleton(tree["blocks"])
-            counts[sk] += 1
-            example.setdefault(sk, ident)
-            fh.write(json.dumps({"id": ident, "skeleton": sk, "tree": tree}, ensure_ascii=False) + "\n")
-            fh.flush()
+            concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
+        for batch in pool.map(worker_fn, chunks):
+            for ident, spec, opts, tree in batch:
+                sk = skeleton(tree["blocks"])
+                if tree.get("meta"):
+                    sk = "META+" + sk
+                counts[sk] += 1
+                example.setdefault(sk, ident)
+                fh.write(json.dumps(
+                    {"id": ident, "fmt": spec, "opts": opts, "skeleton": sk, "tree": tree},
+                    ensure_ascii=False,
+                ) + "\n")
+                fh.flush()
     print("%s: %d of %d trees differ" % (fmt, sum(counts.values()), args.count))
-    for sk, n in counts.most_common():
+    for sk, n in counts.most_common(40):
         print("%5d  #%-4s %s" % (n, example[sk], sk[:150]))
     return 0
 
@@ -1822,9 +2627,14 @@ def main():
     d = sub.add_parser("diff", help="compare the oracle with Weavon on random trees")
     d.add_argument("--seed", default="1")
     d.add_argument("--count", type=int, default=100)
-    d.add_argument("--formats", default="markdown,gfm,commonmark,commonmark_x,markdown_strict,plain")
+    d.add_argument("--formats", default=ALL_VARIANTS)
     d.add_argument("--ext-changes", action="store_true")
-    d.add_argument("--weavon", default="target/debug/weavon")
+    d.add_argument("--vary-options", action="store_true", help="vary wrap, columns, standalone, toc, and other options")
+    d.add_argument("--roundtrip", action="store_true", help="check oracle round-trip AST equality on readable variants")
+    d.add_argument("--legacy", action="store_true", help="use the original legacy tree generator")
+    d.add_argument("--runner", help="path to markdown_runner persistent example binary")
+    d.add_argument("--weavon", help="path to weavon CLI binary")
+    d.add_argument("--cli-oracle", action="store_true", help="spawn pandoc CLI per tree instead of persistent lua worker")
     d.add_argument("--show", type=int)
     d.add_argument("--oracle-only", action="store_true")
     d.add_argument("--jobs", type=int, default=2)
@@ -1835,7 +2645,12 @@ def main():
     r.add_argument("--seed", default="7")
     r.add_argument("--count", type=int, default=200)
     r.add_argument("--format", default="markdown")
-    r.add_argument("--weavon", default="target/debug/weavon")
+    r.add_argument("--ext-changes", action="store_true")
+    r.add_argument("--vary-options", action="store_true")
+    r.add_argument("--legacy", action="store_true")
+    r.add_argument("--runner", help="path to markdown_runner persistent example binary")
+    r.add_argument("--weavon", help="path to weavon CLI binary")
+    r.add_argument("--cli-oracle", action="store_true")
     r.add_argument("--jobs", type=int, default=2)
     r.add_argument("--no-math", action="store_true")
     r.add_argument("--small", action="store_true")
