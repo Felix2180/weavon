@@ -479,7 +479,11 @@ impl Cx<'_> {
 
     /// Reads a list: a table whose items are at the indices 1 to its raw
     /// length.
-    pub(crate) fn list<T>(&self, value: &Value, item: impl Fn(&Value) -> Peek<T>) -> Peek<Vec<T>> {
+    pub(crate) fn list<T>(
+        &self,
+        value: &Value,
+        mut item: impl FnMut(&Value) -> Peek<T>,
+    ) -> Peek<Vec<T>> {
         let mut items = Vec::new();
         self.for_each_list_item(value, &mut |element| {
             items.push(item(element)?);
@@ -553,8 +557,8 @@ impl Cx<'_> {
     fn key_value_pairs<K, V>(
         &self,
         value: &Value,
-        key: impl Fn(&Value) -> Peek<K>,
-        item: impl Fn(&Value) -> Peek<V>,
+        mut key: impl FnMut(&Value) -> Peek<K>,
+        mut item: impl FnMut(&Value) -> Peek<V>,
     ) -> Peek<Vec<(K, V)>> {
         let mut pairs = Vec::new();
         self.for_each_pair(value, &mut |k, v| {
@@ -566,7 +570,11 @@ impl Cx<'_> {
         Ok(pairs)
     }
 
-    fn map<V>(&self, value: &Value, item: impl Fn(&Value) -> Peek<V>) -> Peek<BTreeMap<Text, V>> {
+    fn map<V>(
+        &self,
+        value: &Value,
+        item: impl FnMut(&Value) -> Peek<V>,
+    ) -> Peek<BTreeMap<Text, V>> {
         let pairs = self.key_value_pairs(value, |key| self.text(key), item);
         retrieving("Map", pairs).map(|pairs| {
             let mut out = BTreeMap::new();

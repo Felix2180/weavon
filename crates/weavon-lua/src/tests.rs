@@ -1067,3 +1067,52 @@ assert(atime == '1965-01-02T03:04:05Z', 'got atime=' .. tostring(atime))
     let _ = std::fs::remove_dir_all(&base);
     result.unwrap();
 }
+
+#[test]
+fn cyclic_meta_and_deep_changed_object_inner_errors_match_pandoc_3_14() {
+    let script = r#"
+-- I-LUA-12: cyclic Meta tables fail with Pandoc's stack overflow error
+local m1 = {}
+m1.self = m1
+local ok1, err1 = pcall(pandoc.Meta, m1)
+assert(not ok1 and pandoc.utils.type(err1) == 'PandocError')
+assert(tostring(err1) == 'stack overflow (retrieving key-value pairs)', tostring(err1))
+
+local a, b = {}, {}
+a.b = b
+b.a = a
+local ok2, err2 = pcall(pandoc.Meta, { root = a })
+assert(not ok2 and pandoc.utils.type(err2) == 'PandocError')
+assert(tostring(err2) == 'stack overflow (retrieving key-value pairs)', tostring(err2))
+
+local l1 = {}
+l1[1] = l1
+local ok3, err3 = pcall(pandoc.Meta, { list = l1 })
+assert(not ok3 and pandoc.utils.type(err3) == 'PandocError')
+assert(tostring(err3) == 'stack overflow (retrieving a list)', tostring(err3))
+
+-- Non-cyclic shared table (DAG) in Meta still succeeds
+local shared = { k = 'v' }
+local meta = pandoc.Meta { first = shared, second = shared }
+assert(meta.first.k == 'v' and meta.second.k == 'v')
+
+-- I-LUA-21: chain > 24 changed objects surfaces the exact inner error
+local root = pandoc.Div {}
+local cur = root
+for _ = 1, 30 do
+  local nxt = pandoc.Div {}
+  cur.content = { nxt }
+  cur = nxt
+end
+cur.content = { 5 }
+local ok4, err4 = pcall(tostring, root)
+assert(not ok4 and pandoc.utils.type(err4) == 'PandocError')
+assert(tostring(err4) == 'table expected, got number', tostring(err4))
+"#;
+    let mut doc = Pandoc::default();
+    let filter = LuaFilter {
+        path: "cycle-chain.lua",
+        source: script.as_bytes(),
+    };
+    apply_filter(&mut doc, &filter, &environment(), &mut Context::pure()).unwrap();
+}

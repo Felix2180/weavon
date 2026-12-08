@@ -387,15 +387,17 @@ impl Cx<'_> {
                 .and_then(|list| {
                     list.binary_search_by_key(&address, |&(a, _)| a)
                         .ok()
-                        .and_then(|i| list.get(i).map(|(_, n)| n))
+                        .and_then(|i| list.get(i).map(|(_, result)| result))
                 })
-                .map(|node| self.clone_node(node))
-                .transpose()?;
+                .map(|result| match result {
+                    Ok(node) => self.clone_node(node),
+                    Err(error) => Err(error.clone()),
+                });
             (done, converted.is_none())
         };
         drop(active);
         if let Some(done) = done {
-            return Ok(done);
+            return done;
         }
         let node = base()?;
         if outermost {
@@ -407,16 +409,18 @@ impl Cx<'_> {
             let _conversion = ConversionCache::install(self.lua);
             for value in &order {
                 if let Some(type_name) = node_type_name(value) {
-                    // The error, if any, comes again from the outer conversion.
+                    // Errors are cached per inner object in `converted` so an outer
+                    // chain deeper than MAX_ACTIVE_OBJECTS still surfaces the exact
+                    // inner error without triggering the recursion bound (I-LUA-21).
                     let _ = self.object(type_name, value);
                     self.check_budget()?;
                 }
             }
             return self.apply_cache(node, address, &cache);
         }
-        let node = self.apply_cache(node, address, &cache)?;
-        store_converted(self.lua, address, node.clone());
-        Ok(node)
+        let result = self.apply_cache(node, address, &cache);
+        store_converted(self.lua, address, result.clone());
+        result
     }
 
     fn apply_cache(&self, mut node: Node, address: usize, cache: &Table) -> Peek<Node> {
@@ -503,10 +507,12 @@ const CONVERTERS: [&str; 2] = ["__toinline", "__toblock"];
 /// conversions read now, outermost first. It finds an object that contains
 /// itself. `converted` holds the result of each inner object while the
 /// outermost conversion runs.
+type ConvertedEntries = Vec<(usize, Peek<Node>)>;
+
 #[derive(Default)]
 pub(crate) struct ActiveObjects {
     addresses: RefCell<Vec<usize>>,
-    converted: RefCell<Option<Vec<(usize, Node)>>>,
+    converted: RefCell<Option<ConvertedEntries>>,
 }
 
 #[inline(never)]
@@ -515,23 +521,23 @@ fn active_objects(lua: &Lua) -> Option<mlua::AppDataRef<'_, ActiveObjects>> {
 }
 
 #[inline(never)]
-fn store_converted(lua: &Lua, address: usize, node: Node) {
+fn store_converted(lua: &Lua, address: usize, result: Peek<Node>) {
     if let Some(active) = active_objects(lua)
         && let Some(list) = active.converted.borrow_mut().as_mut()
     {
         match list.binary_search_by_key(&address, |&(a, _)| a) {
             Ok(i) => {
                 if let Some(slot) = list.get_mut(i) {
-                    slot.1 = node;
+                    slot.1 = result;
                 }
             }
-            Err(i) => list.insert(i, (address, node)),
+            Err(i) => list.insert(i, (address, result)),
         }
     }
 }
 
 #[inline(never)]
-fn set_converted(lua: &Lua, value: Option<Vec<(usize, Node)>>) {
+fn set_converted(lua: &Lua, value: Option<ConvertedEntries>) {
     if let Some(active) = active_objects(lua) {
         *active.converted.borrow_mut() = value;
     }

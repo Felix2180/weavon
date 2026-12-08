@@ -298,7 +298,7 @@ pub(crate) fn meta_value(lua: &Lua, value: &MetaValue) -> mlua::Result<Value> {
         MetaValue::MetaInlines(items) => inlines(lua, items),
         MetaValue::MetaList(items) => list(lua, items, meta_value),
         MetaValue::MetaMap(map) => {
-            let table = lua.create_table()?;
+            let table = lua.create_table_with_capacity(0, map.len())?;
             for (key, item) in map {
                 table.raw_set(key.as_str(), meta_value(lua, item)?)?;
             }
@@ -310,7 +310,7 @@ pub(crate) fn meta_value(lua: &Lua, value: &MetaValue) -> mlua::Result<Value> {
 
 /// Makes the table of the document metadata, with the metatable `Meta`.
 pub(crate) fn meta(lua: &Lua, meta: &Meta) -> mlua::Result<Value> {
-    let table = lua.create_table()?;
+    let table = lua.create_table_with_capacity(0, meta.0.len())?;
     for (key, item) in &meta.0 {
         table.raw_set(key.as_str(), meta_value(lua, item)?)?;
     }

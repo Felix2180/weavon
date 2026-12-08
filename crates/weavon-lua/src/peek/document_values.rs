@@ -323,11 +323,21 @@ impl Cx<'_> {
     }
 
     pub(crate) fn meta_value(&self, value: &Value, depth: usize) -> Peek<MetaValue> {
+        let mut seen = Vec::new();
+        self.meta_value_seen(value, depth, &mut seen)
+    }
+
+    fn meta_value_seen(
+        &self,
+        value: &Value,
+        depth: usize,
+        seen: &mut Vec<usize>,
+    ) -> Peek<MetaValue> {
         if depth > self.max_depth {
             return Err(PeekError::throw(depth_message(self.max_depth)));
         }
         self.charge(1, 0)?;
-        let read = || match value {
+        let mut read = || match value {
             Value::Boolean(flag) => Ok(MetaValue::MetaBool(*flag)),
             Value::String(text) => self.lua_text(text).map(MetaValue::MetaString),
             Value::Integer(number) => {
@@ -345,12 +355,28 @@ impl Cx<'_> {
                 || self.block(value).map(|x| MetaValue::MetaBlocks(vec![x])),
             ),
             Value::Table(table) => {
-                let items = |item: &Value| self.meta_value(item, depth + 1);
-                match metatable_name(table).as_deref() {
+                let ptr = table.to_pointer() as usize;
+                let mt = metatable_name(table);
+                let is_list = matches!(mt.as_deref(), Some("Inlines" | "Blocks" | "List"))
+                    || table.raw_len() > 0;
+                if seen.contains(&ptr) {
+                    let message = if is_list {
+                        "stack overflow (retrieving a list)"
+                    } else {
+                        "stack overflow (retrieving key-value pairs)"
+                    };
+                    return Err(PeekError::throw(message.to_string()));
+                }
+                seen.push(ptr);
+                let result = match mt.as_deref() {
                     Some("Inlines") => self.inlines_fuzzy(value).map(MetaValue::MetaInlines),
                     Some("Blocks") => self.blocks_fuzzy(value).map(MetaValue::MetaBlocks),
-                    Some("List") => self.list(value, items).map(MetaValue::MetaList),
-                    _ if table.raw_len() == 0 => self.map(value, items).map(MetaValue::MetaMap),
+                    Some("List") => self
+                        .list(value, |item| self.meta_value_seen(item, depth + 1, seen))
+                        .map(MetaValue::MetaList),
+                    _ if table.raw_len() == 0 => self
+                        .map(value, |item| self.meta_value_seen(item, depth + 1, seen))
+                        .map(MetaValue::MetaMap),
                     _ => {
                         let inlines = self
                             .list(value, |item| self.inline(item))
@@ -359,9 +385,14 @@ impl Cx<'_> {
                             self.list(value, |item| self.block(item))
                                 .map(MetaValue::MetaBlocks)
                         });
-                        or_else(result, || self.list(value, items).map(MetaValue::MetaList))
+                        or_else(result, || {
+                            self.list(value, |item| self.meta_value_seen(item, depth + 1, seen))
+                                .map(MetaValue::MetaList)
+                        })
                     }
-                }
+                };
+                seen.pop();
+                result
             }
             _ => Err(PeekError::failure("could not get meta value")),
         };
@@ -371,7 +402,15 @@ impl Cx<'_> {
     /// Reads the metadata of a document: a table with string keys.
     pub(crate) fn meta(&self, value: &Value) -> Peek<Meta> {
         let _scope = self.begin_conversion();
-        retrieving("Meta", self.map(value, |item| self.meta_value(item, 1))).map(Meta)
+        let mut seen = Vec::new();
+        if let Value::Table(table) = value {
+            seen.push(table.to_pointer() as usize);
+        }
+        retrieving(
+            "Meta",
+            self.map(value, |item| self.meta_value_seen(item, 1, &mut seen)),
+        )
+        .map(Meta)
     }
 
     /// Reads a `Pandoc` object.
