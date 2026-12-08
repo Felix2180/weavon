@@ -40,7 +40,10 @@ def make_fixture(base: Path) -> Path:
     (crate / "NOTICE.md").write_text(
         "# Third-party notices for `weavon-demo`\n\n"
         "Copyright 2024 Example Author. All rights reserved.\n"
-        "Redistribution and use in source and binary forms, with or without modification, are permitted.\n",
+        "Redistribution and use in source and binary forms, with or without modification, are permitted.\n"
+        "Redistributions in binary form must reproduce the above copyright notice.\n"
+        "Neither the name of Example Author may be used to endorse or promote products derived from this software.\n"
+        "THIS SOFTWARE IS PROVIDED AS IS. IN NO EVENT SHALL THE COPYRIGHT OWNER BE LIABLE.\n",
         encoding="utf-8",
     )
     return base
@@ -73,7 +76,7 @@ class CheckNoticesTests(unittest.TestCase):
             encoding="utf-8",
         )
         _, errors = check_notices.check_notices(root, run_cargo=False)
-        self.assertTrue(any("omits the BSD licence body" in e for e in errors), errors)
+        self.assertTrue(any("BSD-3-Clause" in e for e in errors), errors)
 
     def test_planted_unlisted_split_crate_with_derived_from_marker_fails(self) -> None:
         root = make_fixture(self.tmp)
@@ -97,11 +100,88 @@ class CheckNoticesTests(unittest.TestCase):
             _, errors = check_notices.check_notices(root, run_cargo=True)
         self.assertTrue(any("does not include NOTICE.md" in e for e in errors), errors)
 
+    def test_planted_one_sentence_bsd_quote_fails(self) -> None:
+        root = make_fixture(self.tmp)
+        (root / "crates/weavon-demo/NOTICE.md").write_text(
+            "# Notice for `weavon-demo`\n\n"
+            "BSD-3-Clause: Redistribution and use in source and binary forms.\n",
+            encoding="utf-8",
+        )
+        _, errors = check_notices.check_notices(root, run_cargo=False)
+        self.assertTrue(any("BSD-3-Clause" in e for e in errors), errors)
+
+    def test_planted_truncated_bsd3_without_clause3_and_disclaimer_fails(self) -> None:
+        root = make_fixture(self.tmp)
+        (root / "crates/weavon-demo/NOTICE.md").write_text(
+            "# Notice for `weavon-demo`\n\n"
+            "BSD-3-Clause\n\n"
+            "```text\n"
+            "Copyright 2024 Example Author.\n"
+            "Redistribution and use in source and binary forms, with or without modification, are permitted:\n"
+            "* Redistributions of source code must retain the above copyright notice.\n"
+            "* Redistributions in binary form must reproduce the above copyright notice.\n"
+            "```\n",
+            encoding="utf-8",
+        )
+        _, errors = check_notices.check_notices(root, run_cargo=False)
+        self.assertTrue(any("BSD-3-Clause" in e for e in errors), errors)
+
+    def test_planted_translated_from_gpl_comment_without_notice_fails(self) -> None:
+        root = make_fixture(self.tmp)
+        crate = root / "crates/weavon-trans"
+        (crate / "src").mkdir(parents=True)
+        (crate / "Cargo.toml").write_text(
+            '[package]\nname = "weavon-trans"\nversion = "0.3.0"\nedition = "2024"\n',
+            encoding="utf-8",
+        )
+        (crate / "src/lib.rs").write_text(
+            "// Translated from upstream (GPL-2.0-or-later)\npub fn f() {}\n",
+            encoding="utf-8",
+        )
+        checked, errors = check_notices.check_notices(root, run_cargo=False)
+        self.assertIn("weavon-trans", checked)
+        self.assertTrue(any("weavon-trans: missing NOTICE.md" in e for e in errors), errors)
+
+    def test_planted_lua_reimplemented_from_without_notice_fails(self) -> None:
+        root = make_fixture(self.tmp)
+        crate = root / "crates/weavon-reimpl"
+        (crate / "src").mkdir(parents=True)
+        (crate / "Cargo.toml").write_text(
+            '[package]\nname = "weavon-reimpl"\nversion = "0.3.0"\nedition = "2024"\n',
+            encoding="utf-8",
+        )
+        (crate / "src/helper.lua").write_text(
+            "-- reimplemented from Text/Pandoc/Shared.hs\nreturn {}\n",
+            encoding="utf-8",
+        )
+        checked, errors = check_notices.check_notices(root, run_cargo=False)
+        self.assertIn("weavon-reimpl", checked)
+        self.assertTrue(any("weavon-reimpl: missing NOTICE.md" in e for e in errors), errors)
+
+    def test_planted_notice_naming_gpl_with_only_bsd_body_fails(self) -> None:
+        root = make_fixture(self.tmp)
+        (root / "crates/weavon-demo/NOTICE.md").write_text(
+            "# Notice for `weavon-demo`\n\n"
+            "- Ported code under GPL-2.0-or-later and BSD-3-Clause.\n\n"
+            "```text\n"
+            "Copyright 2024 Example Author.\n"
+            "Redistribution and use in source and binary forms, with or without modification, are permitted.\n"
+            "Redistributions in binary form must reproduce the above copyright notice.\n"
+            "The names of the contributors may not be used to endorse or promote products derived from this software.\n"
+            "THIS SOFTWARE IS PROVIDED AS IS. IN NO EVENT SHALL THE COPYRIGHT OWNER BE LIABLE.\n"
+            "```\n",
+            encoding="utf-8",
+        )
+        _, errors = check_notices.check_notices(root, run_cargo=False)
+        self.assertTrue(any("GPL-2.0-or-later" in e for e in errors), errors)
+
     def test_planted_outside_link_in_notice_fails(self) -> None:
         root = make_fixture(self.tmp)
         (root / "crates/weavon-demo/NOTICE.md").write_text(
             "# Notice\n\nCopyright 2024 Example Author.\n"
             "Redistribution and use in source and binary forms.\n"
+            "The names of the contributors may not be used to endorse or promote products derived from this software.\n"
+            "IN NO EVENT SHALL THE COPYRIGHT OWNER BE LIABLE.\n"
             "See [licence](../../third_party/licences/example.txt).\n",
             encoding="utf-8",
         )

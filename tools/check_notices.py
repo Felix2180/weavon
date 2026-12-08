@@ -15,10 +15,10 @@ ROOT = Path(__file__).resolve().parents[1]
 SKIP_DIR_PARTS = {"target", "fuzz", "tests", "tools"}
 SOURCE_SUFFIXES = {".rs", ".c", ".h", ".lua", ".txt", ".tsv"}
 
-# Case-insensitive markers for ported or derived upstream code and data in packaged sources.
+# Case-insensitive markers for ported, translated, reimplemented, or derived upstream code/data.
 PORT_MARKER_RE = re.compile(
-    r"(?:^|\n)[ \t]*//!?[ \t]*(?:ported|derived|adapted|copied)\s+from\b|"
-    r"\b(?:ported|adapted)\s+from\b|"
+    r"(?:^|\n)[ \t]*(?://!?|--|#)[ \t]*(?:ported|derived|adapted|copied|translated|reimplemented)\s+from\b|"
+    r"\b(?:ported|adapted|translated|reimplemented)\s+from\b|"
     r"\ba\s+port\s+of\b|"
     r"\bdata\s+from\s+(?:`|github\b)|"
     r"third_party/licences/|"
@@ -34,39 +34,130 @@ PORT_MARKER_RE = re.compile(
 
 OUTSIDE_LINK_RE = re.compile(r"\]\(\.\./(?:\.\./third_party/|weavon-)")
 
-# Distinctive body phrases required for each licence family in use.
-LICENCE_BODY_MARKERS: dict[str, str] = {
-    "BSD": "redistribution and use in source and binary forms",
-    "MIT": "permission is hereby granted, free of charge",
-    "Apache-2.0": "terms and conditions for use, reproduction, and distribution",
-    "Unicode": "permission is hereby granted, free of charge, to any person obtaining a copy of data files",
-    "W3C": "you are granted a license to use, reproduce and create derivative works",
-    "WTFPL": "you just do what the fuck you want to",
-    "OFL-1.1": "sil open font license",
+# Three distinctive body phrases per licence family: (opening line, last condition, disclaimer).
+LICENCE_BODY_RULES: dict[str, tuple[str, str, str]] = {
+    "BSD-3-Clause": (
+        "redistribution and use in source and binary forms",
+        "endorse or promote products derived from this software",
+        "in no event shall",
+    ),
+    "BSD-2-Clause": (
+        "redistribution and use in source and binary forms",
+        "redistributions in binary form must reproduce",
+        "in no event shall",
+    ),
+    "MIT": (
+        "permission is hereby granted, free of charge",
+        "the above copyright notice and this permission notice shall be included",
+        "without warranty of any kind",
+    ),
+    "Apache-2.0": (
+        "terms and conditions for use, reproduction, and distribution",
+        "you may reproduce and distribute copies of the work",
+        "disclaimer of warranty",
+    ),
+    "Unicode": (
+        "permission is hereby granted, free of charge, to any person obtaining a copy of data files",
+        "this copyright and permission notice appear with all copies",
+        'the data files and software are provided "as is"',
+    ),
+    "NCSA": (
+        "permission is hereby granted, free of charge, to any person obtaining a copy",
+        "endorse or promote products derived from this software",
+        "without warranty of any kind",
+    ),
+    "WTFPL": (
+        "do what the fuck you want to public license",
+        "changing it is allowed as long as the name is changed",
+        "you just do what the fuck you want to",
+    ),
+    "W3C": (
+        "copyright 1998 - 2011 w3c",
+        "you are granted a license to use, reproduce",
+        "create derivative works of this document",
+    ),
 }
 
-LICENCE_NAME_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("BSD", re.compile(r"\bBSD(?:-[23]-Clause)?\b", re.IGNORECASE)),
+# Patterns for licences with body rules.
+SUPPORTED_LICENCE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("BSD-3-Clause", re.compile(r"\bBSD-3-Clause\b", re.IGNORECASE)),
+    ("BSD-2-Clause", re.compile(r"\bBSD-2-Clause\b", re.IGNORECASE)),
     ("Apache-2.0", re.compile(r"\bApache-2\.0\b|Apache License,?\s+Version 2\.0", re.IGNORECASE)),
     ("Unicode", re.compile(r"\bUnicode(?:-3\.0|\s+License\s+v3)\b", re.IGNORECASE)),
     ("W3C", re.compile(r"\bW3C\b", re.IGNORECASE)),
     ("WTFPL", re.compile(r"\bWTFPL\b", re.IGNORECASE)),
-    ("OFL-1.1", re.compile(r"\bOFL-1\.1\b|SIL Open Font License", re.IGNORECASE)),
+    ("NCSA", re.compile(r"\bNCSA\b", re.IGNORECASE)),
     ("MIT", re.compile(r"\bMIT\b")),
 ]
 
+# Licences that have no body rule in LICENCE_BODY_RULES and must fail if named as active.
+UNSUPPORTED_LICENCE_RE = re.compile(
+    r"\b(?:"
+    r"A?L?GPL(?:-[0-9.]+(?:-or-later|-only)?)?|"
+    r"MPL(?:-[0-9.]+)?|"
+    r"LPPL(?:-[0-9.a-z]+)?|"
+    r"OFL(?:-[0-9.]+)?|"
+    r"CC-BY(?:-SA)?-[0-9.]+|"
+    r"CDLA-[A-Za-z0-9.-]+|"
+    r"Artistic(?:-[0-9.]+(?:-Perl)?)?|"
+    r"EPL-[0-9.]+|"
+    r"EUPL-[0-9.]+|"
+    r"ISC|"
+    r"Zlib(?!-compressed)"
+    r")\b",
+    re.IGNORECASE,
+)
+
 FENCED_BLOCK_RE = re.compile(r"```.*?```", re.DOTALL)
 WEAVON_DUAL_LICENCE_RE = re.compile(r"MIT\s+OR\s+Apache-2\.0", re.IGNORECASE)
+DUAL_ELECTED_NOTE_RE = re.compile(
+    r"\((?:dual-licensed[^)]*Weavon uses[^)]*|elected from[^)]*)\)",
+    re.IGNORECASE,
+)
+NEGATED_SENTENCE_RE = re.compile(
+    r"\b(?:contains no material from|was not read|not used|does not contain|not included)\b",
+    re.IGNORECASE,
+)
 
 
-def licence_families_from_text(text: str) -> set[str]:
-    """Extract required third-party licence families named in a text, ignoring Weavon's own dual licence."""
-    cleaned = WEAVON_DUAL_LICENCE_RE.sub("", text)
-    families: set[str] = set()
-    for family, pattern in LICENCE_NAME_PATTERNS:
-        if pattern.search(cleaned):
-            families.add(family)
-    return families
+def extract_prose_licences(text: str) -> tuple[set[str], set[str]]:
+    """Extract (supported_families, unsupported_licences) named as active in prose."""
+    supported: set[str] = set()
+    unsupported: set[str] = set()
+
+    # Join wrapped lines within each paragraph (keep table/bullet rows distinct) so
+    # multi-line negative disclaimers like "... are GPL and are\nnot used." stay intact.
+    blocks: list[str] = []
+    buf: list[str] = []
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped:
+            if buf:
+                blocks.append(" ".join(buf))
+                buf = []
+        elif stripped.startswith(("|", "- ", "* ", "#")):
+            if buf:
+                blocks.append(" ".join(buf))
+                buf = []
+            buf.append(stripped)
+        else:
+            buf.append(stripped)
+    if buf:
+        blocks.append(" ".join(buf))
+
+    for block in blocks:
+        for sentence in re.split(r"(?<=[.!?])\s+", block):
+            if NEGATED_SENTENCE_RE.search(sentence):
+                continue
+            cleaned = WEAVON_DUAL_LICENCE_RE.sub("", sentence)
+            cleaned = DUAL_ELECTED_NOTE_RE.sub("", cleaned)
+            for family, pattern in SUPPORTED_LICENCE_PATTERNS:
+                if pattern.search(cleaned):
+                    supported.add(family)
+            for match in UNSUPPORTED_LICENCE_RE.finditer(cleaned):
+                unsupported.add(match.group(0))
+
+    return supported, unsupported
 
 
 def is_publishable(crate_dir: Path) -> bool:
@@ -115,7 +206,7 @@ def crates_from_root_notices(root: Path) -> tuple[dict[str, set[str]], list[str]
                 if not target.exists():
                     errors.append(f"THIRD_PARTY_NOTICES.md:{lineno}: path does not exist: {token}")
 
-        families = licence_families_from_text(licence_name)
+        families, _ = extract_prose_licences(licence_name)
 
         crate_matches = list(re.finditer(r"crates/([a-z0-9_-]+)(?:/[^\s`,)]*)?", where))
         for match in crate_matches:
@@ -172,6 +263,11 @@ def cargo_package_list(root: Path, crate_name: str) -> list[str]:
     return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
 
 
+def has_complete_licence_body(normalized_text: str, family: str) -> bool:
+    phrases = LICENCE_BODY_RULES[family]
+    return all(phrase in normalized_text for phrase in phrases)
+
+
 def check_notice_contents(
     crate_name: str,
     notice_path: Path,
@@ -187,19 +283,27 @@ def check_notice_contents(
         )
 
     prose = FENCED_BLOCK_RE.sub("", text)
-    expected_families = set(required_licences or set()) | licence_families_from_text(prose)
+    prose_supported, prose_unsupported = extract_prose_licences(prose)
+    for unknown_lic in sorted(prose_unsupported):
+        errors.append(
+            f"{crate_name}: NOTICE.md names licence {unknown_lic} which has no body check rule"
+        )
+
+    expected_families = set(required_licences or set()) | prose_supported
     normalized = re.sub(r"\s+", " ", text).lower()
 
     if expected_families:
         for family in sorted(expected_families):
-            marker = LICENCE_BODY_MARKERS.get(family)
-            if marker and marker not in normalized:
+            if not has_complete_licence_body(normalized, family):
                 errors.append(
-                    f"{crate_name}: NOTICE.md names {family} but omits the {family} licence body"
+                    f"{crate_name}: NOTICE.md names {family} but omits required {family} licence clauses/disclaimer"
                 )
     else:
-        if not any(marker in normalized for marker in LICENCE_BODY_MARKERS.values()):
-            errors.append(f"{crate_name}: NOTICE.md lacks full upstream licence text")
+        if not any(
+            has_complete_licence_body(normalized, family)
+            for family in LICENCE_BODY_RULES
+        ):
+            errors.append(f"{crate_name}: NOTICE.md lacks a complete upstream licence body")
 
     return errors
 
