@@ -621,7 +621,9 @@ impl<'a, 'c> Parser<'a, 'c> {
                 } else {
                     QuoteType::SingleQuote
                 };
-                open_quotes.push((qkind, self.take_inlines(), 0));
+                // An empty buffer allocates nothing: a run of open quotes uses
+                // memory in proportion to the input.
+                open_quotes.push((qkind, Inlines::default(), 0));
                 continue;
             }
             if kind == Kind::Other('\'') && self.code_text == 0 {
