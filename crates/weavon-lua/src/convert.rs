@@ -408,6 +408,10 @@ fn populate_env_path(
             files.insert(normalize_env_path(path), bytes);
             Ok(())
         }
+        Ok(PathKind::Missing) => Err(crate::runtime::trigger_fatal(
+            cx.lua,
+            format!("{path}: withBinaryFile: does not exist (No such file or directory)"),
+        )),
         Ok(_) => Ok(()),
         Err(error) => {
             if error.kind() == std::io::ErrorKind::NotFound {

@@ -1415,6 +1415,19 @@ end
         other => panic!("unexpected block: {other:?}"),
     };
     assert_eq!(rgot, "table|Sources|userdata|Source|in.txt|hello\n|hello\n");
+
+    // A missing host file in read_env triggers a fatal error even inside pcall.
+    let missing_filter = LuaFilter {
+        path: "read_env_missing.lua",
+        source: b"function Pandoc(doc) pcall(pandoc.read, 'x', 'latex', nil, {'no_such_file_xyz.tex'}); return doc end",
+    };
+    let mut doc2 = Pandoc::default();
+    let mut ctx2 = Context::pure();
+    let err = apply_filter(&mut doc2, &missing_filter, &env, &mut ctx2).unwrap_err();
+    assert!(
+        matches!(err, weavon_core::Error::Fatal(ref msg) if msg.contains("no_such_file_xyz.tex: withBinaryFile: does not exist")),
+        "expected fatal missing-file error, got {err:?}"
+    );
 }
 
 #[test]
