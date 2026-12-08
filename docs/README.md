@@ -112,6 +112,7 @@ first.
 | `tools/bench/` | Performance benchmark runner that compares Weavon with Pandoc |
 | `tools/harness-verdicts/` | Determinism checker that compares parallel harness runs |
 | `tools/commonmark-cases/` | Generators for the CommonMark rule cases, the delimiter run matrix, and the oracle matrices, and a random differential run |
+| `tools/asciidoc-grid/` | Judge of the inline marks of the native AsciiDoc writer, with Asciidoctor 2.0.26 as the judge (CI runs it) |
 | `tools/math-parity/` | Writers of the golden files for the math parity tests |
 | `tools/site/` | Site generator (`build_site.py`, with `--check` for CI) and the IndexNow notifier |
 | `tools/fetch-csl-locales.sh` | Installs the optional upstream CSL style and locale files into a data directory |

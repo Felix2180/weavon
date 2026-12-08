@@ -95,6 +95,16 @@ jobs:
           python3 -B -m unittest tools/measure/test_ecosystem.py
           python3 -B tools/bench/verify_results.py
           python3 -B -m unittest discover -s tools/bench -p "test_suite.py" -v
+      - name: Judge the inline marks of the AsciiDoc writer with Asciidoctor
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+          WEAVON_ASCIIDOCTOR_VERSION: "2.0.26"
+        run: |
+          gem fetch asciidoctor -v 2.0.26
+          echo "16e3accf1fc206bbd6335848649d7fd65f31d2daa60d85af13d47a8ee4b071c1  asciidoctor-2.0.26.gem" | sha256sum -c -
+          gem install --user-install --local --no-document asciidoctor-2.0.26.gem
+          rm asciidoctor-2.0.26.gem
+          python3 -B tools/asciidoc-grid/grid.py --weavon target/debug/weavon --known tools/asciidoc-grid/known-failures.tsv --quiet
       - name: Test the VS Code extension against the weavon program
         env:
           WEAVON_BIN: ${{ github.workspace }}/target/debug/weavon
