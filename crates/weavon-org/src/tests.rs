@@ -1894,3 +1894,45 @@ fn a_block_body_loses_its_smallest_indentation() -> Result<()> {
         ),
     ])
 }
+
+#[test]
+fn a_latex_environment_line_ends_a_paragraph_also_without_its_end() -> Result<()> {
+    assert_pandoc_blocks(&[
+        (
+            "a\n\\begin{x}\ny",
+            "[ Para [ Str \"a\" ] , Para [ Str \"\\\\begin{x}\" , SoftBreak , Str \"y\" ] ]",
+        ),
+        (
+            "a\n\\begin{x}",
+            "[ Para [ Str \"a\" ] , Para [ Str \"\\\\begin{x}\" ] ]",
+        ),
+        (
+            "a\n\\begin{x}\ny\n\\end{w}",
+            "[ Para [ Str \"a\" ] , Para [ Str \"\\\\begin{x}\" , SoftBreak , Str \"y\" , SoftBreak , Str \"\\\\end{w}\" ] ]",
+        ),
+        (
+            "- a\n  \\begin{x}\ny\n\\end{x}",
+            "[ BulletList [ [ Para [ Str \"a\" ] , Para [ Str \"\\\\begin{x}\" ] ] ] , Para [ Str \"y\" , SoftBreak , Str \"\\\\end{x}\" ] ]",
+        ),
+        (
+            "- a\n  \\begin{x}\n  y\n\\end{x}\nz",
+            "[ BulletList [ [ Para [ Str \"a\" ] , Para [ Str \"\\\\begin{x}\" , SoftBreak , Str \"y\" ] ] ] , Para [ Str \"\\\\end{x}\" , SoftBreak , Str \"z\" ] ]",
+        ),
+        (
+            "- a :: b\n  \\begin{x}\ny\n\\end{x}",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ Para [ Str \"b\" ] , Plain [ Str \"\\\\begin{x}\" ] ] ] ) ] , Para [ Str \"y\" , SoftBreak , Str \"\\\\end{x}\" ] ]",
+        ),
+        (
+            "- o\n  - a\n    \\begin{x}\ny\n\\end{x}",
+            "[ BulletList [ [ Plain [ Str \"o\" ] , BulletList [ [ Para [ Str \"a\" ] , Para [ Str \"\\\\begin{x}\" ] ] ] ] ] , Para [ Str \"y\" , SoftBreak , Str \"\\\\end{x}\" ] ]",
+        ),
+        (
+            "#+begin_quote\na\n\\begin{x}\ny\n#+end_quote\n\\end{x}",
+            "[ BlockQuote [ Para [ Str \"a\" ] , Para [ Str \"\\\\begin{x}\" , SoftBreak , Str \"y\" ] ] , Para [ Str \"\\\\end{x}\" ] ]",
+        ),
+        (
+            "a\n\\begin{equation}\ny",
+            "[ Para [ Str \"a\" , SoftBreak , Str \"\\\\begin{equation}\" , SoftBreak , Str \"y\" ] ]",
+        ),
+    ])
+}

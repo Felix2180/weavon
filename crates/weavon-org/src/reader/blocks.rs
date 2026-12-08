@@ -870,7 +870,7 @@ impl Parser<'_> {
                 || fixed(line).is_some()
                 || rule(line)
                 || boundaries.drawers[index].is_some()
-                || (!verbatim && lookup_pos(&boundaries.latex, index).is_some())
+                || (!verbatim && latex_env(line).is_some_and(|env| !math_environment(env)))
             {
                 break;
             }
