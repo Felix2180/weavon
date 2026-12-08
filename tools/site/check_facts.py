@@ -1110,6 +1110,8 @@ def _check_structured_manifests(root: Path, repo: dict) -> list[Finding]:
                 exp = vtag if found.startswith("v") else ver
                 check_val("weavon_version", rel, ln, found, exp)
     for wf in sorted((root / "packaging/winget").glob("*.yaml")):
+        if wf.name.startswith("._"):
+            continue
         rel = wf.relative_to(root).as_posix()
         for ln, line in enumerate(wf.read_text(encoding="utf-8").splitlines(), 1):
             m = re.match(r"^PackageVersion:\s*(\S+)\s*$", line)
