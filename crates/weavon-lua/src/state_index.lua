@@ -1,4 +1,4 @@
-local state, names, getters, override = ...
+local state, names, getters, override, pandoc_error = ...
 local known = {}
 for _, name in ipairs(names) do known[name] = true end
 local error, pairs, type, setmetatable, getmetatable = error, pairs, type, setmetatable, getmetatable
@@ -10,9 +10,9 @@ local function copy(value)
 end
 return function(_, key)
   if type(key) ~= 'string' and type(key) ~= 'number' then
-    error('string expected, got ' .. type(key), 0)
+    error(pandoc_error('string expected, got ' .. type(key)), 0)
   end
-  if not known[key] then error('Unknown key', 0) end
+  if not known[key] then error(pandoc_error('Unknown key'), 0) end
   local getter = getters[key]
   if getter then return getter() end
   local value = override(key)

@@ -10,25 +10,20 @@
 -- of `hslua-objectorientation` 2.5.0 (MIT).
 local native = ...
 local call = native.call
+local c_wrap, c_slot_wrap, pandoc_error = native.c_wrap, native.c_slot_wrap, native.pandoc_error
 local error, type, rawget, rawset, rawequal, select, tostring, setmetatable, getmetatable =
   error, type, rawget, rawset, rawequal, select, tostring, setmetatable, getmetatable
-local xpcall, next, pairs, ipairs = xpcall, next, pairs, ipairs
+local next, pairs, ipairs = next, pairs, ipairs
 local math_type, string_format = math.type, string.format
 
-local function check(ok, ...)
-  if ok then return ... end
-  error((...), 0)
-end
-
--- Returns a Lua function that runs the Rust operation `op`.
+-- Returns a C function that runs the Rust operation `op`.
 local function operation(op)
-  return function(...) return check(call(op, ...)) end
+  return c_wrap(call, op)
 end
 
 local typename = operation('typename')
 local cache = operation('cache')
 local userdata_name = operation('userdata_name')
-local traceback = operation('traceback')
 
 local protected_names = {}
 
@@ -239,12 +234,10 @@ setmetatable(List, { __call = List.new })
 
 local function new_element_list_metatable(name)
   local mt = new_list_metatable(name)
-  local walk, clone, show = operation('list_walk'), operation('list_clone'), operation('list_show')
-  mt.walk = function(list, filter) return walk(name, list, filter) end
-  mt.clone = function(list) return clone(name, list) end
-  mt.__tostring = function(list) return show(name, list) end
-  local json = operation('json')
-  mt.__tojson = function(list) return json('list_tojson', name, list) end
+  mt.walk = c_wrap(call, 'list_walk', name)
+  mt.clone = c_wrap(call, 'list_clone', name)
+  mt.__tostring = c_wrap(call, 'list_show', name)
+  mt.__tojson = c_wrap(call, 'json', 'list_tojson', name)
   return mt
 end
 
@@ -259,14 +252,16 @@ native.metatables.CommonStateInterface = { __name = 'CommonStateInterface' }
 -- Objects
 --
 local TYPES = native.types
-local method = operation('method')
 for type_name, spec in pairs(TYPES) do
+  protected_names[type_name] = true
   local methods = {}
   for _, name in ipairs(spec.method_names) do
-    methods[name] = function(...) return method(type_name, name, ...) end
+    methods[name] = c_wrap(call, 'method', type_name, name)
   end
   spec.methods = methods
 end
+protected_names.AttributeList = true
+protected_names.Version = true
 
 local get = operation('get')
 local attributes = operation('attributes')
@@ -312,7 +307,10 @@ end
 function metamethods.__newindex(self, key, value)
   local type_name = typename(self)
   if type_name == 'AttributeList' then return attributes('newindex', self, key, value) end
-  if type_name == 'Version' then error('Cannot modify read-only object.', 0) end
+  if type_name == 'Version' then
+    if type(key) == 'number' then return version('set', self, key, value) end
+    error('Cannot set unknown property.', 0)
+  end
   local spec = TYPES[type_name]
   local alias = spec.aliases[key]
   if alias then
@@ -332,14 +330,10 @@ function metamethods.__newindex(self, key, value)
   error('Cannot set unknown property.', 0)
 end
 
-local eq, show, concat = operation('eq'), operation('tostring'), operation('concat')
+local concat = operation('concat')
 
-function metamethods.__eq(first, second) return eq(first, second) end
-
-function metamethods.__tostring(self)
-  if typename(self) == 'ListAttributes' then return string_format('ListAttributes: %p', self) end
-  return show(self)
-end
+metamethods.__eq = operation('eq')
+metamethods.__tostring = operation('tostring')
 
 function metamethods.__concat(first, second)
   if typename(first) ~= 'Pandoc' and typename(second) ~= 'Pandoc' then
@@ -424,18 +418,12 @@ end
 
 native.metamethods = metamethods
 
--- Calls `fn` and adds a traceback to the message of its error.
-function native.call_traced(fn, ...)
-  return xpcall(fn, traceback, ...)
-end
-
 --
 -- The module `pandoc`
 --
 local pandoc = {}
-local construct = operation('construct')
 for _, name in ipairs(native.constructors) do
-  pandoc[name] = function(...) return construct(name, ...) end
+  pandoc[name] = c_wrap(call, 'construct', name)
 end
 for _, name in ipairs(native.constants) do
   pandoc[name] = name
@@ -456,7 +444,7 @@ local BLOCK_KINDS = {
 for kind, names in pairs { Inline = INLINE_KINDS, Block = BLOCK_KINDS } do
   local constructors = {}
   for _, name in ipairs(names) do
-    constructors[name] = function(...) return construct(name, ...) end
+    constructors[name] = c_wrap(call, 'construct', name)
   end
   pandoc[kind] = { constructor = constructors }
 end
@@ -472,11 +460,10 @@ local function type_of(value)
   return type(value)
 end
 
-local walk = operation('walk')
-pandoc.walk_block = function(element, filter) return walk('Block', element, filter) end
-pandoc.walk_inline = function(element, filter) return walk('Inline', element, filter) end
+pandoc.walk_block = c_wrap(call, 'walk', 'Block')
+pandoc.walk_inline = c_wrap(call, 'walk', 'Inline')
 
-local new_version = function(specifier) return version('construct', specifier) end
+local new_version = c_wrap(call, 'version', 'construct')
 
 pandoc.utils = {
   stringify = operation('stringify'),
@@ -494,24 +481,21 @@ local function missing_function(name)
   return function() error(missing(name), 2) end
 end
 
-local utils_call = operation('utils')
 for _, name in ipairs { 'blocks_to_inlines', 'make_sections', 'normalize_date', 'sha1', 'to_roman_numeral' } do
-  pandoc.utils[name] = function(...) return utils_call(name, ...) end
+  pandoc.utils[name] = c_wrap(call, 'utils', name)
 end
 pandoc.sha1 = pandoc.utils.sha1
 
 -- `pandoc.path` and `pandoc.text`: ports of `hslua-module-path` 1.2.0 and
 -- `hslua-module-text` 1.2.0 (MIT).
 local function module_of(op, names)
-  local run = operation(op)
   local module = {}
   for _, name in ipairs(names) do
-    module[name] = function(...) return run(name, ...) end
+    module[name] = c_wrap(call, op, name)
   end
-  return module, run
+  return module
 end
-local path_run
-pandoc.path, path_run = module_of('path', {
+pandoc.path = module_of('path', {
   'directory', 'filename', 'is_absolute', 'is_relative', 'join', 'make_relative', 'normalize',
   'split', 'split_extension', 'split_search_path',
 })
@@ -519,8 +503,8 @@ pandoc.path.separator = '/'
 pandoc.path.search_path_separator = ':'
 function pandoc.path.treat_strings_as_paths()
   local string_mt = getmetatable('')
-  string_mt.__add = function(...) return path_run('add_extension', ...) end
-  string_mt.__div = function(...) return path_run('combine', ...) end
+  string_mt.__add = c_wrap(call, 'path', 'add_extension')
+  string_mt.__div = c_wrap(call, 'path', 'combine')
   for _, name in ipairs {
     'directory', 'filename', 'is_absolute', 'is_relative', 'normalize', 'split',
     'split_extension', 'split_search_path',
@@ -546,14 +530,9 @@ pandoc.path.exists = refused('pandoc.path.exists')
 -- Defining the Lua wrappers once ensures scripts that cache `local read = pandoc.read`,
 -- `local write = pandoc.write`, `local w = warn`, or `pandoc.system.*` at load time
 -- never invoke a destructed scoped callback on a later `Reader`/`Writer`/`Template` call.
+local slots = {}
 local active_report
-local active_read
-local active_citeproc
-local active_compile
 local document_installed = false
-local active_write
-local active_system
-local active_host
 local warn_installed = false
 local convert_installed = false
 local system_installed = false
@@ -583,30 +562,30 @@ function native.install_warn(report)
   end
 end
 function native.convert_functions(read, write, readers, writers)
-  active_read = read
-  active_write = write
+  slots.read = read
+  slots.write = write
   pandoc.readers = readers
   pandoc.writers = writers
   if convert_installed then return end
   convert_installed = true
-  pandoc.read = function(...) return check(active_read(...)) end
-  pandoc.write = function(...) return check(active_write(...)) end
+  pandoc.read = c_slot_wrap(slots, 'read')
+  pandoc.write = c_slot_wrap(slots, 'write')
 end
 function native.document_functions(citeproc, compile_template)
-  active_citeproc = citeproc
-  active_compile = compile_template
+  slots.citeproc = citeproc
+  slots.compile = compile_template
   if document_installed then return end
   document_installed = true
-  pandoc.utils.citeproc = function(...) return check(active_citeproc(...)) end
-  pandoc.template.compile = function(...) return check(active_compile(...)) end
+  pandoc.utils.citeproc = c_slot_wrap(slots, 'citeproc')
+  pandoc.template.compile = c_slot_wrap(slots, 'compile')
 end
 function native.system_functions(system_call)
-  active_system = system_call
+  slots.system = system_call
   if system_installed then return end
   system_installed = true
   local system = pandoc.system
   local pack, unpack, select, type, setmetatable = table.pack, table.unpack, select, type, setmetatable
-  local function op(name) return function(...) return check(active_system(name, ...)) end end
+  local function op(name) return c_slot_wrap(slots, 'system', name) end
   local filepath_list = {}
   for key, value in pairs(pandoc.List) do filepath_list[key] = value end
   filepath_list.__name = 'FilePath list'
@@ -631,7 +610,7 @@ function native.system_functions(system_call)
   local function finally(restore, callback, ...)
     local results = pack(pcall(callback, ...))
     restore()
-    if not results[1] then error(results[2], 0) end
+    if not results[1] then error(pandoc_error(tostring(results[2])), 0) end
     return unpack(results, 2, results.n)
   end
   function system.with_working_directory(...)
@@ -644,12 +623,8 @@ function native.system_functions(system_call)
   -- and `io.popen` and `os.execute` give it to the shell.
   local getenv_of = op('getenv')
   local shell_command = op('shell_command')
-  local stock_getenv, stock_popen, stock_execute = os.getenv, io.popen, os.execute
-  local function replaced_getenv(...)
-    local name = ...
-    if type(name) ~= 'string' and type(name) ~= 'number' then return stock_getenv(...) end
-    return getenv_of(name)
-  end
+  local stock_popen, stock_execute = io.popen, os.execute
+  local replaced_getenv = native.make_getenv(getenv_of)
   -- `shell_command` gives nil on Windows: `cmd.exe` reads quotes, `&`, `|`
   -- and `%NAME%` in the command text, so the environment cannot go there.
   -- Then `run_shell` gives the environment to the process. `io.popen`
@@ -743,9 +718,10 @@ function native.system_functions(system_call)
       return 'Error running ' .. e.command .. ' (error code ' .. e.error_code .. '): ' .. output
     end,
   }
+  local run_pipe = op('pipe')
   function pandoc.pipe(...)
     local command = ...
-    local code, output = check(active_system('pipe', ...))
+    local code, output = run_pipe(...)
     if code then
       error(setmetatable({ command = command, error_code = code, output = output }, pipe_error), 0)
     end
@@ -753,15 +729,15 @@ function native.system_functions(system_call)
   end
 end
 function native.host_functions(host)
-  active_host = host
+  slots.host = host
 end
 
 local function host_op(module, name)
-  return function(...) return check(active_host(module, name, ...)) end
+  return c_slot_wrap(slots, 'host', module, name)
 end
 
 local function pure_op(module, name)
-  return function(...) return check(call(module, name, ...)) end
+  return c_wrap(call, module, name)
 end
 
 local function operations(op, module, names)
@@ -775,8 +751,9 @@ local function typed(name, spec)
   local module = spec.module
   local methods = operations(op, module, spec.methods or {})
   local get = op(module, 'get')
+  local index = spec.methods and function(self, key) return methods[key] or get(self, key) end or get
   local mt = {
-    __index = function(self, key) return methods[key] or get(self, key) end,
+    __index = index,
     __newindex = op(module, 'set'),
     __tostring = op(module, 'tostring'),
   }
@@ -825,7 +802,8 @@ typed('Doc', {
   module = 'layout', methods = doc_methods, pairs_order = doc_methods,
   ops = { '__concat', '__add', '__div', '__idiv', '__eq' },
 })
-typed('PandocError', { module = 'log' })
+typed('PandocError', { module = 'error' })
+typed('Template', { module = 'template' })
 typed('LogMessage', { module = 'log', host = true, ops = { '__tojson' } })
 typed('zip.Archive', {
   module = 'zip', host = true, methods = { 'bytestring', 'extract' },
@@ -862,14 +840,13 @@ pandoc.log = operations(host_op, 'log', { 'info', 'warn' })
 native.state_log = host_op('log', 'list')
 do
   local hold, release = host_op('log', 'hold'), host_op('log', 'release')
-  local wrap = host_op('log', 'error')
   local pack, unpack, pcall = table.pack, table.unpack, pcall
   function pandoc.log.silence(...)
-    if select('#', ...) == 0 then error('attempt to index a nil value', 0) end
+    if select('#', ...) == 0 then error(pandoc_error('attempt to index a nil value'), 0) end
     hold()
     local results = pack(pcall(...))
     local messages = release()
-    if not results[1] then error(wrap(tostring(results[2])), 0) end
+    if not results[1] then error(pandoc_error(tostring(results[2])), 0) end
     return messages, unpack(results, 2, results.n)
   end
 end
@@ -939,7 +916,6 @@ end
 do
   local globals_table = _ENV
   local concat, sort = table.concat, table.sort
-  local wrap = host_op('log', 'error')
   local invoke
 
   -- Gets the global function `name`, then the arguments from `produce`,
@@ -1144,7 +1120,7 @@ do
       retrieval_error(expected, described(options), 'writer_options', 'write_classic')
     end
     local ok, result = pcall(write, doc, options)
-    if not ok then error(wrap(tostring(result)), 0) end
+    if not ok then error(pandoc_error(tostring(result)), 0) end
     return result
   end
 end
@@ -1160,7 +1136,6 @@ do
   local names = {}
   for name in pairs(docs) do names[#names + 1] = name end
   table.sort(names)
-  local wrap = host_op('log', 'error')
 
   local function resolve(name)
     local value = pandoc
@@ -1216,7 +1191,7 @@ do
         .. '\n\twhile retrieving arguments for function documentation', 0)
     end
     local name = name_of(object)
-    if not name then error(wrap('Undocumented object'), 0) end
+    if not name then error(pandoc_error('Undocumented object'), 0) end
     local blocks = pandoc.Blocks(document(name))
     if format == 'blocks' then return blocks end
     return pandoc.write(pandoc.Pandoc(blocks), format or 'ansi')
@@ -1231,9 +1206,8 @@ end
 typed('Source', { module = 'source', pairs_order = { 'name', 'text' } })
 -- `pandoc.template`: `compile` and `apply` (row I-LUA-27). Compiled
 -- templates are opaque `userdata` (`LuaTemplate`) preserving resolved partials.
-local template_call = operation('template')
 pandoc.template = {
-  apply = function(template, context) return template_call('apply', template, context) end,
+  apply = pure_op('template', 'apply'),
   default = host_op('template', 'default'),
   get = host_op('template', 'get'),
   meta_to_context = pure_op('template', 'meta_to_context'),
@@ -1248,7 +1222,7 @@ do
         local name = value.tag
         local render = self[name]
         if not render then
-          error(("No render function for %s value '%s';\ndefine a function `Writer.%s.%s` that returns a string or Doc."):format(kind, name, kind, name), 0)
+          error(pandoc_error(("No render function for %s value '%s';\ndefine a function `Writer.%s.%s` that returns a string or Doc."):format(kind, name, kind, name)), 0)
         end
         return layout.literal('') .. render(value)
       end,
@@ -1291,12 +1265,11 @@ end
 
 do
   local run = host_op('state', 'with_state')
-  local wrap = host_op('log', 'error')
   local pack, unpack, pcall = table.pack, table.unpack, pcall
   native.state_override = host_op('state', 'get')
   function pandoc.with_state(opts, callback)
     local result = pack(run(opts, pcall, callback))
-    if not result[1] then error(wrap(tostring(result[2])), 0) end
+    if not result[1] then error(pandoc_error(tostring(result[2])), 0) end
     return unpack(result, 2, result.n)
   end
 end
@@ -1311,18 +1284,9 @@ end
 local globals = _G
 globals.pandoc = pandoc
 -- Pandoc protects the metatable of each object with `__metatable = true`.
--- `mlua` does not permit that field, so the global function gives the
--- same result.
-globals.getmetatable = function(...)
-  if select('#', ...) == 0 then
-    error("bad argument #1 to 'getmetatable' (value expected)", 2)
-  end
-  local value = ...
-  if typename(value) or typed_name(value) then
-    return true
-  end
-  return getmetatable(...)
-end
+-- `mlua` does not permit that field, so a C wrapper gives the same result
+-- and preserves argument-error locations on tail calls (I-LUA-02).
+globals.getmetatable = native.make_getmetatable(protected_names)
 globals.PANDOC_READER_OPTIONS = missing_module('PANDOC_READER_OPTIONS')
 globals.PANDOC_WRITER_OPTIONS = missing_module('PANDOC_WRITER_OPTIONS')
 
@@ -1334,6 +1298,9 @@ if type(package) == 'table' and type(package.loaded) == 'table' then
   loaded['pandoc.utils'] = pandoc.utils
   loaded['pandoc.types'] = pandoc.types
   loaded['pandoc.scaffolding'] = pandoc.scaffolding
+  loaded['pandoc.scaffolding.Writer'] = pandoc.scaffolding.Writer
+  loaded['pandoc.scaffolding.Writer.Block'] = pandoc.scaffolding.Writer.Block
+  loaded['pandoc.scaffolding.Writer.Inline'] = pandoc.scaffolding.Writer.Inline
   loaded['pandoc.path'] = pandoc.path
   loaded['pandoc.text'] = pandoc.text
   loaded['pandoc.json'] = pandoc.json
