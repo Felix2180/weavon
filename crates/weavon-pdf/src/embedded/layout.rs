@@ -139,6 +139,8 @@ pub(super) struct Settings {
     pub(super) hyphens: Hyphens,
     /// Document hyphenation language resolved from BCP-47 `lang`.
     pub(super) lang: Option<HyphenLang>,
+    /// Localized heading for the endnotes section (`None` defaults to `"Notes"`).
+    pub(super) notes_title: Option<String>,
     /// Optical margin alignment (hanging punctuation).
     pub(super) protrusion: bool,
     /// Bounded subtle horizontal glyph expansion (`Tz` in 98..=102).
@@ -8843,7 +8845,8 @@ impl<'d> Layout<'d, '_> {
         let mut style = self.style(size);
         style.bold = true;
         let mut pieces = Vec::new();
-        self.words(&mut pieces, "Notes", &style)?;
+        let heading = self.s.notes_title.as_deref().unwrap_or("Notes");
+        self.words(&mut pieces, heading, &style)?;
         self.tagged("P", |layout| {
             layout.paragraph(&pieces, x, w, size, lh, Align::Left, size * 0.4)
         })?;

@@ -390,6 +390,73 @@ impl EmbeddedPdfOptions {
     }
 }
 
+/// Resolves the localized heading for the endnotes section from the active
+/// translation table or `weavon-data`'s Pandoc term tables (`terms.tsv`).
+///
+/// English documents without a custom override return `None` so the default
+/// `"Notes"` heading stays byte-identical.
+fn translated_notes_title(lang: &str, context: &mut Context) -> Option<String> {
+    let trimmed = lang.trim();
+    let is_english = trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("en")
+        || trimmed
+            .get(..3)
+            .is_some_and(|p| p.eq_ignore_ascii_case("en-") || p.eq_ignore_ascii_case("en_"));
+    if let Some(table) = context.translations_loaded()
+        && let Some(val) = table.get("Note")
+        && !val.is_empty()
+        && !(is_english && val.as_str() == "Note")
+    {
+        return Some(val.as_str().to_owned());
+    }
+    if is_english {
+        return None;
+    }
+    let norm = trimmed.replace('_', "-");
+    let parts: Vec<&str> = norm.split('-').filter(|s| !s.is_empty()).collect();
+    let base = *parts.first()?;
+    let script = parts
+        .iter()
+        .skip(1)
+        .find(|s| s.len() == 4 && s.bytes().all(|b| b.is_ascii_alphabetic()))
+        .copied();
+    let region = parts
+        .iter()
+        .skip(1)
+        .find(|s| {
+            (s.len() == 2 && s.bytes().all(|b| b.is_ascii_alphabetic()))
+                || (s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .copied();
+    let mut candidates: Vec<String> = Vec::with_capacity(4);
+    candidates.push(norm.clone());
+    if let Some(sc) = script {
+        candidates.push(format!("{base}-{sc}"));
+    } else if base.eq_ignore_ascii_case("zh") {
+        let likely = match region {
+            Some(r)
+                if r.eq_ignore_ascii_case("TW")
+                    || r.eq_ignore_ascii_case("HK")
+                    || r.eq_ignore_ascii_case("MO") =>
+            {
+                "zh-Hant"
+            }
+            _ => "zh-Hans",
+        };
+        candidates.push(likely.to_owned());
+    }
+    candidates.push(base.to_owned());
+    for tag in candidates {
+        if let Some(table) = weavon_data::terms::term_table(&tag)
+            && let Some(&(_, value)) = table.iter().find(|&&(k, _)| k == "Note")
+            && !value.is_empty()
+        {
+            return Some(value.to_owned());
+        }
+    }
+    None
+}
+
 /// The document data for the title block and the PDF metadata.
 #[derive(Clone, Debug, Default)]
 struct DocInfo {
@@ -1112,6 +1179,7 @@ fn render(
     settings.macros = preamble.macros.clone();
     settings.preamble = preamble.source.clone();
     settings.lang = hyphen::HyphenLang::from_bcp47(&info.lang);
+    settings.notes_title = translated_notes_title(&info.lang, context);
     settings.dir = flag("dir")
         .as_deref()
         .and_then(css::parse_direction)
@@ -1943,6 +2011,7 @@ fn settings(
         dir: None,
         hyphens: hyphen::Hyphens::Auto,
         lang: Some(hyphen::HyphenLang::EnUs),
+        notes_title: None,
         protrusion: true,
         expansion: true,
         text_autospace: cjk::TextAutospace::Normal,
