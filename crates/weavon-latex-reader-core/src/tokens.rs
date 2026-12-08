@@ -1057,7 +1057,7 @@ impl<'a> Tokenizer<'a, '_> {
                             break;
                         }
                     }
-                    let at_end = after_spaces >= len;
+                    let at_end = !track_groups && after_spaces >= len;
                     let tag = if breaks == 0 && !at_end && !prev_escaped_nl {
                         KindTag::Newline
                     } else {
@@ -1416,8 +1416,13 @@ impl<'a> Tokenizer<'a, '_> {
         if bytes.get(opt_cur) == Some(&b'[') {
             let opt_start = opt_cur + 1;
             let mut opt_end = None;
+            let mut brace_depth = 0usize;
             for (chars_seen, (offset, ch)) in self.input[opt_start..].char_indices().enumerate() {
-                if ch == ']' {
+                if ch == '{' {
+                    brace_depth += 1;
+                } else if ch == '}' {
+                    brace_depth = brace_depth.saturating_sub(1);
+                } else if ch == ']' && brace_depth == 0 {
                     opt_end = Some(opt_start + offset);
                     break;
                 }
@@ -1434,7 +1439,14 @@ impl<'a> Tokenizer<'a, '_> {
                     .split(',')
                     .filter_map(|pair| pair.split_once('='))
                     .find(|(key, _)| key.trim() == "language")
-                    .map(|(_, value)| listings_language(value.trim()));
+                    .map(|(_, value)| {
+                        let trimmed = value.trim();
+                        let unbraced = trimmed
+                            .strip_prefix('{')
+                            .and_then(|rest| rest.strip_suffix('}'))
+                            .unwrap_or(trimmed);
+                        listings_language(unbraced)
+                    });
             }
             cur = self.skip_spaces_and_single_newline_from(opt_end + 1);
         } else if name == "mintinline" && opt_cur != cur {
@@ -1622,10 +1634,90 @@ impl<'a> Tokenizer<'a, '_> {
 }
 
 pub fn listings_language(value: &str) -> Text {
-    match value {
-        "C" => "objectivec".into(),
-        _ => value.chars().flat_map(char::to_lowercase).collect(),
-    }
+    let mapped = match value {
+        "ABAP" => "abap",
+        "ACSL" => "acsl",
+        "Ada" => "ada",
+        "Algol" => "algol",
+        "Ant" => "ant",
+        "Assembler" => "gnuassembler",
+        "Awk" => "awk",
+        "Basic" => "purebasic",
+        "C" => "objectivec",
+        "C++" => "c++",
+        "Caml" => "ocaml",
+        "Clean" => "clean",
+        "Cobol" => "cobol",
+        "Delphi" => "delphi",
+        "Eiffel" => "eiffel",
+        "Elan" => "elan",
+        "Euphoria" => "euphoria",
+        "Fortran" => "fortran",
+        "GAP" => "gap",
+        "GCL" => "gcl",
+        "Gnuplot" => "gnuplot",
+        "Go" => "go",
+        "Haskell" => "haskell",
+        "HTML" => "html",
+        "IDL" => "idl",
+        "Java" => "java",
+        "JVMIS" => "jvmis",
+        "Lingo" => "lingo",
+        "Lisp" => "commonlisp",
+        "LLVM" => "llvm",
+        "Logo" => "logo",
+        "Lua" => "lua",
+        "make" => "makefile",
+        "Mathematica" => "mathematica",
+        "Matlab" => "matlab",
+        "Mercury" => "mercury",
+        "MetaPost" => "metapost",
+        "Miranda" => "miranda",
+        "Mizar" => "mizar",
+        "ML" => "ml",
+        "Modula-2" => "modula2",
+        "MuPAD" => "mupad",
+        "NASTRAN" => "nastran",
+        "Oberon-2" => "oberon2",
+        "OCL" => "ocl",
+        "Octave" => "octave",
+        "OORexx" => "oorexx",
+        "Oz" => "oz",
+        "Pascal" => "pascal",
+        "Perl" => "perl",
+        "PHP" => "php",
+        "PL/I" => "pli",
+        "Plasm" => "plasm",
+        "PostScript" => "postscript",
+        "POV" => "pov",
+        "Prolog" => "prolog",
+        "Promela" => "promela",
+        "PSTricks" => "pstricks",
+        "Python" => "python",
+        "R" => "r",
+        "Reduce" => "reduce",
+        "Rexx" => "rexx",
+        "RSL" => "rsl",
+        "Ruby" => "ruby",
+        "S" => "s",
+        "SAS" => "sas",
+        "Scala" => "scala",
+        "Scilab" => "scilab",
+        "SHELXL" => "shelxl",
+        "Simula" => "simula",
+        "SPARQL" => "sparql",
+        "SQL" => "sql",
+        "Swift" => "swift",
+        "TeX" => "latex",
+        "VBScript" => "vbscript",
+        "Verilog" => "verilog",
+        "VHDL" => "vhdl",
+        "VRML" => "vrml",
+        "XML" => "xml",
+        "XSLT" => "xslt",
+        _ => value,
+    };
+    mapped.into()
 }
 
 #[cfg(test)]

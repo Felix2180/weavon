@@ -228,8 +228,13 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             Ok(Some(_)) => self.bracket_inlines(),
             _ => Ok(None),
         };
+        self.skip_spaces();
+        let has_keys_group = self.peek_raw().is_some_and(|tok| tok.kind() == Kind::Open);
         let keys = self.citation_keys_text()?;
         let rest = self.stop_record();
+        if !has_keys_group && keys.is_empty() {
+            return Ok(());
+        }
         let mut raw = Text::with_capacity(source.len() + rest.len());
         raw.push_str(source);
         raw.push_str(&rest);

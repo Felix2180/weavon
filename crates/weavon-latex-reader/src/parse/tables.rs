@@ -443,9 +443,6 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                     self.bump();
                     rule = true;
                 }
-                "endfoot" | "endlastfoot" if is_longtable => {
-                    self.bump();
-                }
                 "cline" => {
                     self.bump();
                     return Ok(true);

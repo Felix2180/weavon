@@ -128,10 +128,9 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 Ok(())
             }
             "textcolor" | "colorbox" | "MakeUppercase" | "uppercase" | "MakeLowercase"
-            | "lowercase" | "MakeTitlecase" | "NoCaseChange" | "SI" | "qty" | "si" | "num"
-            | "ang" | "SIlist" | "SIrange" | "numlist" | "numrange" | "ensuremath" => {
-                self.semantic_command(name, out)
-            }
+            | "lowercase" | "MakeTitlecase" | "NoCaseChange" | "SI" | "qty" | "si" | "unit"
+            | "num" | "ang" | "SIlist" | "SIrange" | "qtylist" | "qtyrange" | "numlist"
+            | "numrange" | "ensuremath" => self.semantic_command(name, out),
             _ => {
                 if self.field.is_none()
                     && let Some(term) = caption_term(name)
@@ -404,9 +403,8 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                     ));
                 }
             }
-            "SI" | "qty" | "si" | "num" | "ang" | "SIlist" | "SIrange" | "numlist" | "numrange" => {
-                self.measurement(name, out)?
-            }
+            "SI" | "qty" | "si" | "unit" | "num" | "ang" | "SIlist" | "SIrange" | "qtylist"
+            | "qtyrange" | "numlist" | "numrange" => self.measurement(name, out)?,
             "ensuremath" => {
                 let text = self.argument_text()?;
                 out.push(Inline::Math(MathType::InlineMath, text.trim().into()));
@@ -1030,7 +1028,10 @@ fn is_unknown_command_for_mode(name: &str, native: bool) -> bool {
                 | "SI"
                 | "SIrange"
                 | "si"
+                | "unit"
                 | "qty"
+                | "qtylist"
+                | "qtyrange"
                 | "ang"
                 | "num"
                 | "numlist"

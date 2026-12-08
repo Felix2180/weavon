@@ -369,10 +369,61 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 }
                 Ok(true)
             }
-            "maketitle" | "bibliographystyle" | "usepackage" | "listoffigures" | "listoftables"
-            | "include" => {
+            "maketitle" | "bibliographystyle" | "listoffigures" | "listoftables" => {
                 let raw = self.unknown_command_raw()?;
                 if self.raw_tex() && (!self.in_preamble || name == "maketitle") {
+                    blocks.push(Block::raw_block(Format::new("latex"), raw));
+                } else if !self.raw_tex() && self.field.is_none() && self.context.records_info() {
+                    let pos = self.position_of_next();
+                    self.context.report(LogMessage::SkippedContent(raw, pos));
+                }
+                Ok(true)
+            }
+            "usepackage" => {
+                if self.raw_tex() {
+                    let raw = self.unknown_command_raw()?;
+                    if !self.in_preamble {
+                        blocks.push(Block::raw_block(Format::new("latex"), raw));
+                    }
+                    return Ok(true);
+                }
+                let depth = self.peek_raw().map_or(0, |tok| u32::from(tok.depth));
+                self.bump();
+                self.star();
+                self.skip_options()?;
+                let packages = self.argument_text()?;
+                if self.field.is_none() {
+                    let mut all_tokens = Vec::new();
+                    let lhs = self.extensions.contains(Extension::LiterateHaskell);
+                    for pkg in packages.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+                        let mut path = Text::new(pkg);
+                        if !pkg.ends_with(".sty") {
+                            path.push_str(".sty");
+                        }
+                        let remaining = self.max_input_bytes.saturating_sub(self.included_bytes);
+                        if let Ok(bytes) = self.context.read_file_limited(&path, remaining) {
+                            self.included_bytes = self
+                                .included_bytes
+                                .checked_add(bytes.len())
+                                .filter(|&total| total <= self.max_input_bytes)
+                                .ok_or(Stop::InputLimit)?;
+                            let text = String::from_utf8_lossy(&bytes).replace('\r', "");
+                            let mut temp_pool = TextPool::with_max_bytes(self.max_input_bytes);
+                            let mut tokens = tokenize_for_include(&text, &mut temp_pool, lhs)?;
+                            self.pool
+                                .commit_source_tokens(&text, &temp_pool, &mut tokens)?;
+                            all_tokens.extend(tokens);
+                        }
+                    }
+                    if !all_tokens.is_empty() {
+                        self.push_tokens("usepackage", depth, all_tokens)?;
+                    }
+                }
+                Ok(true)
+            }
+            "include" => {
+                let raw = self.unknown_command_raw()?;
+                if self.raw_tex() && !self.in_preamble {
                     blocks.push(Block::raw_block(Format::new("latex"), raw));
                 }
                 Ok(true)
@@ -730,6 +781,26 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         }
         self.pool
             .commit_source_tokens(&text, &temp_pool, &mut tokens)?;
+        if tokens.last().is_some_and(|tok| tok.kind() == Kind::Newline) {
+            let merge = {
+                let mut look = self.scan().peekable();
+                let mut spaces = 0usize;
+                while look.peek().is_some_and(|tok| tok.kind() == Kind::Space) {
+                    look.next();
+                    spaces += 1;
+                }
+                look.peek()
+                    .is_some_and(|tok| tok.kind() == Kind::Newline)
+                    .then_some(spaces)
+            };
+            if let Some(spaces) = merge {
+                for _ in 0..=spaces {
+                    self.bump();
+                }
+                tokens.pop();
+                tokens.push(self.synthetic(Kind::Par, "\n\n")?);
+            }
+        }
         self.push_tokens(&path, depth, tokens)
     }
 

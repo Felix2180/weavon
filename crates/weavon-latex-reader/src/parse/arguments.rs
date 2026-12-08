@@ -348,9 +348,10 @@ fn argument_grammar(name: &str) -> Option<ArgumentGrammar> {
         | "graphicspath" | "addtocounter" => no_options,
         "vref" | "nocite" | "usepackage" | "footnote" | "footnotetext" | "documentclass"
         | "title" | "author" | "thanks" | "bibliography" | "addbibresource" | "input"
-        | "include" | "textcolor" | "colorbox" | "SI" | "SIrange" | "SIlist" | "num"
-        | "numlist" | "numrange" | "qty" | "ang" | "parbox" | "footcite" | "part" | "chapter"
-        | "section" | "subsection" | "subsubsection" | "paragraph" | "subparagraph" => group,
+        | "include" | "textcolor" | "colorbox" | "SI" | "SIrange" | "SIlist" | "qtyrange"
+        | "qtylist" | "num" | "numlist" | "numrange" | "qty" | "ang" | "parbox" | "footcite"
+        | "part" | "chapter" | "section" | "subsection" | "subsubsection" | "paragraph"
+        | "subparagraph" => group,
         _ if multi_citation_mode(name).is_some() => ArgumentGrammar {
             options: Options::MultiCitation,
             ..group

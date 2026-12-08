@@ -632,4 +632,185 @@ mod tests {
             "[ Para [ Str \"ok\" ] ]\n",
         );
     }
+
+    #[test]
+    fn group4_quotes_description_accent_and_number() {
+        assert_ok(
+            "latex",
+            "``outer `inner' isn't''\n",
+            "[ Para\n    [ Quoted\n        DoubleQuote\n        [ Str \"outer\"\n        , Space\n        , Quoted SingleQuote [ Str \"inner\" ]\n        , Space\n        , Str \"isn\\8217t\"\n        ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "`` `` ``\n",
+            "[ Para\n    [ Str \"\\8220\" , Space , Str \"\\8220\" , Space , Str \"\\8220\" ]\n]\n",
+        );
+        let deep_unclosed = format!("{}\n", "`` ".repeat(25_000));
+        let (code, stdout, stderr) = eval("latex", &deep_unclosed, false, false, &[]);
+        assert_eq!((code, stderr.as_str()), (0, ""));
+        assert!(stdout.starts_with("[ Para\n    [ Str \"\\8220\""));
+        assert_eq!(stdout.matches("Str \"\\8220\"").count(), 25_000);
+
+        let deep_closed = format!("{}''\n", "`` ".repeat(25_000));
+        let (code, stdout, stderr) = eval("latex", &deep_closed, false, false, &[]);
+        assert_eq!((code, stderr.as_str()), (0, ""));
+        assert!(stdout.contains("Quoted DoubleQuote"));
+
+        assert_ok(
+            "latex",
+            "\\begin{description}\\item[\\parencite[5]{k}] d\\end{description}\n",
+            "[ DefinitionList\n    [ ( []\n      , [ [ Para\n              [ Span ( \"\" , [] , [] ) [ Str \"k\" ]\n              , Str \"]\"\n              , Space\n              , Str \"d\"\n              ]\n          ]\n        ]\n      )\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "a \\number 5 b\n",
+            "[ Para [ Str \"a\" , Space , Str \"b\" ] ]\n",
+        );
+        assert_ok(
+            "latex",
+            "a \\number-12 b\n",
+            "[ Para [ Str \"a\" , Space , Str \"b\" ] ]\n",
+        );
+        assert_ok("latex", "\\'{ e}\n", "[ Para [ Str \"e\" ] ]\n");
+        assert_ok(
+            "latex",
+            "\\'{\\textbf{e}}\n",
+            "[ Para [ Strong [ Str \"e\" ] ] ]\n",
+        );
+    }
+
+    #[test]
+    fn group4_verbose_info_includes_siunitx_longtable_and_listings() {
+        assert_eq!(
+            eval("latex", "\\maketitle\n", false, true, &[]),
+            (
+                0,
+                "[]\n".to_string(),
+                "[INFO] Skipped '\\maketitle' at line 1 column 11\n".to_string(),
+            )
+        );
+        assert_eq!(
+            eval("latex", "\\bibliographystyle{plain}\n", false, true, &[]),
+            (
+                0,
+                "[]\n".to_string(),
+                "[INFO] Skipped '\\bibliographystyle{plain}' at line 1 column 26\n".to_string(),
+            )
+        );
+        assert_eq!(
+            eval("latex", "\\listoffigures\\listoftables\n", false, true, &[]),
+            (
+                0,
+                "[]\n".to_string(),
+                "[INFO] Skipped '\\listoffigures' at line 1 column 15\n[INFO] Skipped '\\listoftables' at line 1 column 28\n".to_string(),
+            )
+        );
+        assert_eq!(
+            eval("latex", "a & b\n", false, true, &[]),
+            (
+                0,
+                "[ Para [ Str \"a\" , Space , Str \"&\" , Space , Str \"b\" ] ]\n".to_string(),
+                "[INFO] Parsing unescaped '&' at line 1 column 3\n".to_string(),
+            )
+        );
+        assert_eq!(
+            eval(
+                "latex",
+                "\\usepackage{mytestpkg}\n\\mycmd\n",
+                false,
+                false,
+                &[("mytestpkg.sty", "\\newcommand{\\mycmd}{fromsty}\n")],
+            ),
+            (
+                0,
+                "[ Para [ Str \"fromsty\" ] ]\n".to_string(),
+                String::new()
+            )
+        );
+        assert_eq!(
+            eval(
+                "latex",
+                "a \\input{inc} b\n",
+                false,
+                false,
+                &[("inc.tex", "Included \\emph{text}.\n")],
+            ),
+            (
+                0,
+                "[ Para\n    [ Str \"a\"\n    , Space\n    , Str \"Included\"\n    , Space\n    , Emph [ Str \"text\" ]\n    , Str \".\"\n    , SoftBreak\n    , Str \"b\"\n    ]\n]\n"
+                    .to_string(),
+                String::new(),
+            )
+        );
+        assert_eq!(
+            eval(
+                "latex",
+                "a \\include{inc} b\n",
+                false,
+                false,
+                &[("inc.tex", "Included \\emph{text}.\n")],
+            ),
+            (
+                0,
+                "[ Para [ Str \"a\" ]\n, Para\n    [ Str \"Included\"\n    , Space\n    , Emph [ Str \"text\" ]\n    , Str \".\"\n    , SoftBreak\n    , Str \"b\"\n    ]\n]\n"
+                    .to_string(),
+                String::new(),
+            )
+        );
+        assert_eq!(
+            eval(
+                "latex",
+                "Before\n\\include{inc}\nAfter\n",
+                false,
+                false,
+                &[("inc.tex", "Inside.\n")],
+            ),
+            (
+                0,
+                "[ Para [ Str \"Before\" ]\n, Para [ Str \"Inside.\" ]\n, Para [ Str \"After\" ]\n]\n"
+                    .to_string(),
+                String::new(),
+            )
+        );
+        assert_eq!(
+            eval(
+                "latex",
+                "Before\n\\input{inc}\nAfter\n",
+                false,
+                false,
+                &[("inc.tex", "Inside.\n")],
+            ),
+            (
+                0,
+                "[ Para [ Str \"Before\" , SoftBreak , Str \"Inside.\" ]\n, Para [ Str \"After\" ]\n]\n"
+                    .to_string(),
+                String::new(),
+            )
+        );
+        assert_ok(
+            "latex",
+            "\\unit{m/s} \\qty{1.23(4)e5}{\\metre} \\qty{1.23 +- 0.04 e5}{\\metre} \\qtyrange{1}{2}{\\metre} \\qtylist[per-mode=symbol]{1;2}{\\metre\\per\\second} \\numlist{1;2}\n",
+            "[ Para\n    [ Str \"m/s\"\n    , Space\n    , Str \"1.23\\160\\177\\160\\&0.04\\160\\215\\160\\&10\"\n    , Superscript [ Str \"5\" ]\n    , Str \"\\160m\"\n    , Space\n    , Str \"1.23\\160\\177\\160\\&0.04\\160\\215\\160\\&10\"\n    , Superscript [ Str \"5\" ]\n    , Str \"\\160m\"\n    , Space\n    , Str \"1\\160m\\8211\\&2\\160m\"\n    , Space\n    , Str \"1\\160m/s,\"\n    , Space\n    , Str \"&\"\n    , Space\n    , Str \"2\\160m/s\"\n    , Space\n    , Str \"1,\"\n    , Space\n    , Str \"&\"\n    , Space\n    , Str \"2\"\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\num{1.23(45)} \\num{1.23(0)} \\num{1.2(34)}\n",
+            "[ Para\n    [ Str \"1.23\\160\\177\\160.45\"\n    , Space\n    , Str \"1.23\\160\\177\\160\\&0.0\"\n    , Space\n    , Str \"1.2\\160\\177\\160\\&3.4\"\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{longtable}{ll}\nA & B\\\\\n\\endhead\n\\endlastfoot\n1 & 2\\\\\n\\end{longtable}\n",
+            "[ Table\n    ( \"\" , [] , [] )\n    (Caption Nothing [])\n    [ ( AlignLeft , ColWidthDefault )\n    , ( AlignLeft , ColWidthDefault )\n    ]\n    (TableHead\n       ( \"\" , [] , [] )\n       [ Row\n           ( \"\" , [] , [] )\n           [ Cell\n               ( \"\" , [] , [] )\n               AlignDefault\n               (RowSpan 1)\n               (ColSpan 1)\n               [ Plain [ Str \"A\" ] ]\n           , Cell\n               ( \"\" , [] , [] )\n               AlignDefault\n               (RowSpan 1)\n               (ColSpan 1)\n               [ Plain [ Str \"B\" ] ]\n           ]\n       ])\n    [ TableBody\n        ( \"\" , [] , [] )\n        (RowHeadColumns 0)\n        []\n        [ Row\n            ( \"\" , [] , [] )\n            [ Cell\n                ( \"\" , [] , [] ) AlignDefault (RowSpan 1) (ColSpan 1) []\n            , Cell\n                ( \"\" , [] , [] )\n                AlignDefault\n                (RowSpan 1)\n                (ColSpan 1)\n                [ Plain [ Str \"2\" ] ]\n            ]\n        ]\n    ]\n    (TableFoot ( \"\" , [] , [] ) [])\n]\n",
+        );
+        assert_ok(
+            "latex+raw_tex",
+            "\\begin{longtable}{ll}\nA & B\\\\\n\\endlastfoot\n\\end{longtable}\n",
+            "[ Table\n    ( \"\" , [] , [] )\n    (Caption Nothing [])\n    [ ( AlignLeft , ColWidthDefault )\n    , ( AlignLeft , ColWidthDefault )\n    ]\n    (TableHead ( \"\" , [] , [] ) [])\n    [ TableBody\n        ( \"\" , [] , [] )\n        (RowHeadColumns 0)\n        []\n        [ Row\n            ( \"\" , [] , [] )\n            [ Cell\n                ( \"\" , [] , [] )\n                AlignDefault\n                (RowSpan 1)\n                (ColSpan 1)\n                [ Para [ Str \"A\" ] ]\n            , Cell\n                ( \"\" , [] , [] )\n                AlignDefault\n                (RowSpan 1)\n                (ColSpan 1)\n                [ Para [ Str \"B\" ] ]\n            ]\n        , Row\n            ( \"\" , [] , [] )\n            [ Cell\n                ( \"\" , [] , [] )\n                AlignDefault\n                (RowSpan 1)\n                (ColSpan 1)\n                [ RawBlock (Format \"latex\") \"\\\\endlastfoot\" ]\n            , Cell\n                ( \"\" , [] , [] ) AlignDefault (RowSpan 1) (ColSpan 1) []\n            ]\n        ]\n    ]\n    (TableFoot ( \"\" , [] , [] ) [])\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{lstlisting}[language=Rust]\nfn f() {}\n\\end{lstlisting}\n\\begin{lstlisting}[language={[LaTeX]TeX}]\n\\foo\n\\end{lstlisting}\n\\lstinline[language=Rust]{x} \\lstinline[language={[LaTeX]TeX}]{y} \\lstinline[language=TeX]{z}\n",
+            "[ CodeBlock\n    ( \"\" , [ \"Rust\" ] , [ ( \"language\" , \"Rust\" ) ] )\n    \"fn f() {}\"\n, CodeBlock\n    ( \"\"\n    , [ \"[LaTeX]TeX\" ]\n    , [ ( \"language\" , \"[LaTeX]TeX\" ) ]\n    )\n    \"\\\\foo\"\n, Para\n    [ Code ( \"\" , [ \"Rust\" ] , [] ) \"x\"\n    , Space\n    , Code ( \"\" , [ \"[LaTeX]TeX\" ] , [] ) \"y\"\n    , Space\n    , Code ( \"\" , [ \"latex\" ] , [] ) \"z\"\n    ]\n]\n",
+        );
+    }
 }

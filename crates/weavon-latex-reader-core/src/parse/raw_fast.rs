@@ -171,7 +171,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 break;
             }
         }
-        if self.may_start_raw_dimension_at(pos) {
+        if may_start_raw_dimension(tokens, pos, self.input, &self.pool) {
             return Ok(false);
         }
         while let Some(&tok) = tokens.get(pos) {
@@ -252,7 +252,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 break;
             }
         }
-        if self.may_start_raw_dimension_at(self.position) {
+        if may_start_raw_dimension(&self.tokens, self.position, self.input, &self.pool) {
             return Ok(false);
         }
         let mut group_rounds = Rounds::default();
@@ -307,40 +307,6 @@ impl<'a, 'c> Parser<'a, 'c> {
             }
         }
         Ok(true)
-    }
-
-    fn may_start_raw_dimension_at(&self, mut pos: usize) -> bool {
-        let tokens = &self.tokens;
-        while tokens
-            .get(pos)
-            .is_some_and(|tok| tok.tag() == KindTag::Space)
-        {
-            pos += 1;
-        }
-        if tokens
-            .get(pos)
-            .is_some_and(|tok| tok.tag() == KindTag::Newline)
-        {
-            pos += 1;
-            while tokens
-                .get(pos)
-                .is_some_and(|tok| tok.tag() == KindTag::Space)
-            {
-                pos += 1;
-            }
-        }
-        let Some(&tok) = tokens.get(pos) else {
-            return false;
-        };
-        match tok.tag() {
-            KindTag::Other => matches!(tok.raw_payload() as u8, b'=' | b'-' | b'.'),
-            KindTag::Letters | KindTag::TextRun => self
-                .tok_first_text(&tok)
-                .as_bytes()
-                .first()
-                .is_some_and(u8::is_ascii_digit),
-            _ => false,
-        }
     }
 
     pub fn raw_dimension_tokens(&self) -> Option<usize> {
@@ -554,6 +520,44 @@ fn code_into(content: impl Iterator<Item = Inline>, code: &mut Text, out: &mut I
             }
             other => container(code, out, other),
         }
+    }
+}
+
+pub(super) fn may_start_raw_dimension(
+    tokens: &[Tok],
+    mut pos: usize,
+    input: &str,
+    pool: &TextPool,
+) -> bool {
+    while tokens
+        .get(pos)
+        .is_some_and(|tok| tok.tag() == KindTag::Space)
+    {
+        pos += 1;
+    }
+    if tokens
+        .get(pos)
+        .is_some_and(|tok| tok.tag() == KindTag::Newline)
+    {
+        pos += 1;
+        while tokens
+            .get(pos)
+            .is_some_and(|tok| tok.tag() == KindTag::Space)
+        {
+            pos += 1;
+        }
+    }
+    let Some(&tok) = tokens.get(pos) else {
+        return false;
+    };
+    match tok.tag() {
+        KindTag::Other => matches!(tok.raw_payload() as u8, b'=' | b'-' | b'.'),
+        KindTag::Letters | KindTag::TextRun => tok
+            .text(input, pool)
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_digit),
+        _ => false,
     }
 }
 

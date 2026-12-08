@@ -512,7 +512,14 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             self.bump();
             self.skip_word_spaces();
             self.skip_overlay();
-            let term = self.bracket_inlines()?;
+            let term = if name == "description" {
+                match self.bracket_tokens() {
+                    Some(tokens) => Some(self.inlines_of(tokens)?),
+                    None => None,
+                }
+            } else {
+                self.bracket_inlines()?
+            };
             if name == "description" && term.is_none() && in_item {
                 let mut gap = self.scan().peekable();
                 skip_option_gap(&mut gap, usize::MAX);

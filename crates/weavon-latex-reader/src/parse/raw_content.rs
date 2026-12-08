@@ -242,7 +242,7 @@ pub(super) fn code_attributes<'a>(name: &str, body: &'a str) -> (Attr, &'a str) 
     }
     let mut body = body;
     let mut minted_number_lines = false;
-    if let Some((options, rest)) = body.strip_prefix('[').and_then(|rest| rest.split_once(']')) {
+    if let Some((options, rest)) = split_balanced_bracket(body) {
         body = rest;
         for (key, value) in key_value_options(options) {
             match (name, key, value) {
@@ -278,4 +278,24 @@ pub(super) fn code_attributes<'a>(name: &str, body: &'a str) -> (Attr, &'a str) 
         attr.classes.push("numberLines".into());
     }
     (attr, body)
+}
+
+fn split_balanced_bracket(text: &str) -> Option<(&str, &str)> {
+    let inner = text.strip_prefix('[')?;
+    let mut brace_depth = 0usize;
+    let mut escaped = false;
+    for (offset, ch) in inner.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' => escaped = true,
+            '{' => brace_depth += 1,
+            '}' => brace_depth = brace_depth.saturating_sub(1),
+            ']' if brace_depth == 0 => return Some((&inner[..offset], &inner[offset + 1..])),
+            _ => {}
+        }
+    }
+    None
 }
