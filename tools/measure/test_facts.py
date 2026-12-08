@@ -63,14 +63,21 @@ def _build_minimal_repo_copy(dst_root: Path) -> None:
         "docs/ARCHITECTURE.md",
         "docs/INTEGRATIONS.md",
         "docs/CONTRIBUTING.md",
+        "docs/ISSUES.md",
         ".github/workflows/release.yml",
         ".github/workflows/ci.yml",
         ".github/workflows/pages.yml",
         ".github/workflows/docker.yml",
         "site/install.html",
         "site/faster-pandoc.html",
+        "site/dashboard.html",
+        "site/benchmarks.html",
+        "site/feed.xml",
+        "site/manifest.webmanifest",
+        "site/assets/og-card.svg",
         "site/data/facts.json",
         "site/data/latest.json",
+        "crates/weavon/src/lib.rs",
         "bindings/python/pyproject.toml",
         "bindings/python/native/Cargo.toml",
         "bindings/node/package.json",
@@ -438,6 +445,56 @@ class TestSingleSourceFacts(unittest.TestCase):
         self.assertIn(headline_mb, (ROOT / "site/manifest.webmanifest").read_text(encoding="utf-8"))
         facts_doc = json.loads((ROOT / "site/data/facts.json").read_text(encoding="utf-8"))
         self.assertEqual(facts_doc["values"]["binaryBytes"]["value"], headline_bytes)
+
+    def test_item2_normalized_patterns_and_all_required_planted_values_fail(self) -> None:
+        """Item 2: all 17 verifier planted patterns (separators, units, HTML, tables, Rust doc comments, site files) must fail."""
+        doc_cases = [
+            ("space_sep", "docs/INTEGRATIONS.md", "Weavon passes 66 073 conformance units.", "conformance_units"),
+            ("dot_sep", "docs/INTEGRATIONS.md", "Weavon passes 66.073 conformance units.", "conformance_units"),
+            ("no_sep", "docs/INTEGRATIONS.md", "Weavon passes 66073 conformance units.", "conformance_units"),
+            ("mib_unit", "docs/INTEGRATIONS.md", "The stripped macOS ARM64 binary is 8.83 MiB.", "binary_size"),
+            ("bytes_unit", "docs/INTEGRATIONS.md", "The macOS ARM64 binary is 9,256,784 bytes.", "binary_size"),
+            ("about_mb", "docs/INTEGRATIONS.md", "Weavon ships in about 9.3 MB.", "binary_size"),
+            ("html_tags", "site/dashboard.html", "<p>Weavon supports <b>55</b> formats.</p>", "format_counts"),
+            ("table_cell", "docs/INTEGRATIONS.md", "| Input formats | 55 |", "format_counts"),
+            ("rust_doc_comment", "crates/weavon/src/lib.rs", "//! Compatible with Pandoc 3.13.", "pandoc_version"),
+            ("int_speed_span", "docs/INTEGRATIONS.md", "Weavon runs 22x to 110x faster than Pandoc.", "speed_vs_pandoc"),
+            ("hl_languages", "docs/INTEGRATIONS.md", "Weavon highlights 190 languages.", "highlight_languages"),
+            ("lua_pair", "docs/INTEGRATIONS.md", "Weavon matches 460 of 468.", "lua_names"),
+            ("wrong_rel_date_prose", "docs/INTEGRATIONS.md", "Weavon v0.3.0 (released 2026-12-01).", "release_date"),
+        ]
+        for label, rel, planted, expected_fact in doc_cases:
+            with self.subTest(case=label):
+                path = self.tmp_root / rel
+                original = path.read_text(encoding="utf-8")
+                try:
+                    path.write_text(original + "\n" + planted + "\n", encoding="utf-8")
+                    _, findings = check_facts.check_repo(self.tmp_root)
+                    stale = [f for f in findings if f.status == "stale" and f.path == rel and f.fact == expected_fact]
+                    self.assertTrue(stale, msg=f"{label}: expected stale {expected_fact} in {rel}; got {[f for f in findings if f.status == 'stale']}")
+                finally:
+                    path.write_text(original, encoding="utf-8")
+
+        # Targeted in-place mutations required by Item 2
+        inplace_cases = [
+            ("og_card_76_out", "site/assets/og-card.svg", "77 out", "76 out", "format_counts"),
+            ("readme_lua_277", "README.md", "468 of 468 equal", "460 of 468 equal", "lua_names"),
+            ("readme_hl_453", "README.md", "194 languages", "190 languages", "highlight_languages"),
+            ("manifest_926_mb", "site/manifest.webmanifest", "8.98 MB binary", "9.26 MB binary", "binary_size"),
+            ("feed_wrong_date", "site/feed.xml", "2026-12-07T", "2026-12-01T", "release_date"),
+        ]
+        for label, rel, old, new, expected_fact in inplace_cases:
+            with self.subTest(case=label):
+                path = self.tmp_root / rel
+                original = path.read_text(encoding="utf-8")
+                self.assertIn(old, original, msg=f"{label}: {old!r} not in {rel}")
+                try:
+                    path.write_text(original.replace(old, new, 1), encoding="utf-8")
+                    _, findings = check_facts.check_repo(self.tmp_root)
+                    stale = [f for f in findings if f.status == "stale" and f.path == rel and f.fact == expected_fact]
+                    self.assertTrue(stale, msg=f"{label}: expected stale {expected_fact} in {rel}; got {[f for f in findings if f.status == 'stale']}")
+                finally:
+                    path.write_text(original, encoding="utf-8")
 
     def test_ci_pages_and_gate_wire_site_and_facts_checks(self) -> None:
         """PR 45 defect 4: PR CI, Pages trigger paths, and gate.sh cover generator inputs and outputs."""

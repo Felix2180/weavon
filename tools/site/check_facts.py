@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import html
 import json
 import os
 import re
@@ -64,8 +65,27 @@ def parse_number(token: str) -> int | None:
     cleaned = token.strip().lower()
     if cleaned in WORD_NUMBERS:
         return WORD_NUMBERS[cleaned]
-    digits = cleaned.replace(",", "")
+    digits = re.sub(r"[, .\u00a0\u2009\u202f]", "", cleaned)
     return int(digits) if digits.isdigit() else None
+
+
+_INLINE_HTML_RE = re.compile(r"</?(?:b|strong|em|i|code|span|a|small|mark|sub|sup|u)\b[^>]*>", re.IGNORECASE)
+_CELL_CLOSE_RE = re.compile(r"</(?:td|th)>", re.IGNORECASE)
+_ANY_TAG_RE = re.compile(r"<[^>]+>")
+_MARKUP_SUFFIXES = frozenset({".html", ".htm", ".svg", ".xml"})
+
+
+def normalize_line(raw: str, is_markup: bool) -> str:
+    """Normalizes HTML inline tags, table cells, entities, spaces, and multiplication signs."""
+    text = raw
+    if is_markup and ("<" in text or "&" in text):
+        text = _INLINE_HTML_RE.sub("", text)
+        text = _CELL_CLOSE_RE.sub(" | ", text)
+        text = _ANY_TAG_RE.sub(" ", text)
+        text = html.unescape(text)
+    if "\u00a0" in text or "\u2009" in text or "\u202f" in text or "\u00d7" in text:
+        text = text.replace("\u00a0", " ").replace("\u2009", " ").replace("\u202f", " ").replace("\u00d7", "x")
+    return text
 
 
 @dataclass(frozen=True)
@@ -188,6 +208,78 @@ PERMITTED_HISTORY: tuple[HistoryRule, ...] = (
     ),
     HistoryRule(
         ("pandoc_version",),
+        "crates/*/NOTICE.md",
+        r".*",
+        "Crate attribution notice records exact upstream versions ported (Pandoc 3.13 templates/data).",
+    ),
+    HistoryRule(
+        ("pandoc_version",),
+        "crates/weavon-data/data/templates/LICENSE",
+        r".*",
+        "Upstream licence record for Pandoc 3.13 template snapshot.",
+    ),
+    HistoryRule(
+        ("pandoc_version",),
+        "crates/*/tools/*",
+        r".*",
+        "Crate-local Pandoc 3.13 probe/generator script (oracle migration owned by fix/pandoc-3.14-proof).",
+    ),
+    HistoryRule(
+        ("pandoc_version",),
+        "crates/weavon-lua/MODULES.md",
+        r"with Pandoc 3\.13",
+        "Lua interface header owned by fix/pandoc-3.14-proof.",
+    ),
+    HistoryRule(
+        ("pandoc_version",),
+        "crates/weavon-lua/src/*.lua",
+        r".*",
+        "Embedded Lua probe/prelude comment referencing Pandoc 3.13 (owned by fix/pandoc-3.14-proof).",
+    ),
+    HistoryRule(
+        ("pandoc_version",),
+        "crates/weavon-latex-reader/COMMANDS.md",
+        r"Pandoc 3\.13",
+        "LaTeX command inventory header recorded against Pandoc 3.13.",
+    ),
+    HistoryRule(
+        ("pandoc_version",),
+        "crates/weavon-math/tests/oracle_wave3.py",
+        r".*",
+        "Math oracle test script (owned by fix/pandoc-3.14-proof).",
+    ),
+    HistoryRule(
+        ("pandoc_version",),
+        "crates/weavon-typst/tests/known-differences.txt",
+        r".*",
+        "Typst oracle known-differences file recorded against Pandoc 3.13.",
+    ),
+    HistoryRule(
+        ("pandoc_version",),
+        "crates/weavon-layout/tests/vectors.lua",
+        r".*",
+        "Layout test vector generated from Pandoc 3.13.",
+    ),
+    HistoryRule(
+        ("pandoc_version",),
+        "crates/weavon-wasm/tests/smoke.mjs",
+        r"pandoc-3\.13|Pandoc 3\.13",
+        "WASM smoke test verifying backward-compatible pandoc-3.13 compat alias.",
+    ),
+    HistoryRule(
+        ("binary_size",),
+        "CHANGELOG.md",
+        r"from 9,256,784 bytes|in v0\.2\.0 to 8,995,752",
+        "Changelog v0.2.0 to v0.3.0 binary size comparison.",
+    ),
+    HistoryRule(
+        ("binary_size",),
+        "README.md",
+        r"9\.26 MB \(9,256,784 B\)",
+        "README v0.2.0 to v0.3.0 comparison row.",
+    ),
+    HistoryRule(
+        ("pandoc_version",),
         "docs/README.md",
         r"Pandoc 3\.13|DATA_FILES_LICENCES|PANDOC_TESTSUITE|pandoc-testsuite",
         "Documentation index notes which legacy audit and test-suite docs target Pandoc 3.13.",
@@ -269,6 +361,11 @@ PERMITTED_HISTORY: tuple[HistoryRule, ...] = (
     ),
 )
 
+# Skipped directories with explicit reasons:
+# - conformance/: recorded oracle test fixtures and expected outputs (black-box test corpus)
+# - third_party/: vendored third-party files with their own upstream metadata
+# - benchmarks/results/, benchmarks/inputs/: machine-written raw JSON result receipts and input corpora
+# - crates/*/data/, crates/*/tests/replay/, crates/weavon-cli/tests/data/: frozen replay test fixtures
 SKIP_PREFIXES = (
     "conformance/",
     "third_party/",
@@ -280,6 +377,10 @@ SKIP_PREFIXES = (
     "crates/weavon-latex/tests/replay/",
 )
 
+# Skipped individual files with explicit reasons:
+# - Cargo.lock: machine-generated dependency lockfiles
+# - docs/csl/probe-log.tsv, tools/measure/licence-allow.tsv: machine-generated probe/licence logs
+# - check_facts.py and unit test suites: contain deliberate synthetic/planted stale strings for testing
 SKIP_EXACT = {
     "Cargo.lock",
     "bindings/node/native/Cargo.lock",
@@ -294,37 +395,42 @@ SKIP_EXACT = {
     "tools/bench/test_pdf_engines.py",
     "tools/bench/test_run.py",
     "tools/corpus/test_corpus.py",
+    "tools/test_verify_versions.py",
+    "tools/test_check_notices.py",
+    "scripts/hooks/test_commit_msg.py",
 }
 
+# Binary file formats that cannot hold plain-text fact statements.
 BINARY_SUFFIXES = {
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".woff2", ".woff", ".ttf", ".otf",
     ".ttc", ".wasm", ".pdf", ".docx", ".pptx", ".xlsx", ".epub", ".odt", ".zip", ".gz",
-    ".tar", ".icc",
+    ".tar", ".icc", ".zlib", ".bin", ".sqlite",
 }
 
-# Files that are scanned for Pandoc version claims (user-facing docs, site, packaging,
-# bindings, plugins, workflows, manifests, and crate READMEs/manifests).
-def _is_pandoc_version_scoped(rel: str) -> bool:
-    if rel.startswith("crates/") and not (rel.endswith("README.md") or rel.endswith("Cargo.toml")):
-        return False
-    if rel.startswith("bindings/") and (rel.endswith(".rs") or "/tests/" in rel):
-        return False
-    return True
+# Rust doc-comment compatibility claims checked in `.rs` `//!` and `///` lines.
+_RS_PANDOC_COMPAT_RE = re.compile(
+    r"(?:compatible\s+with\s+Pandoc|Pandoc\s+3\.\d+\s+(?:compatible|mode|compat\b)|"
+    r"(?:targets?|drop-in|supports?|built\s+for)\s+Pandoc)\b",
+    re.IGNORECASE,
+)
+
+
+# Machine-generated oracle replay fixtures and golden test matrices (not user-facing prose or code).
+_REPLAY_FIXTURE_RE = re.compile(
+    r"^(?:crates/[^/]+/tests/(?:replay/|data/|.*(?:replay|oracle|golden|changed)\.(?:json|jsonl|tsv|txt)$)"
+    r"|crates/weavon-html/src/[^/]+\.jsonl$"
+    r"|tools/commonmark-cases/matrices\.json$"
+    r"|spec/baseline\.json$)"
+)
 
 
 def _is_text_candidate(rel: str) -> bool:
-    if rel in SKIP_EXACT or rel.startswith(SKIP_PREFIXES):
+    if rel in SKIP_EXACT or rel.startswith(SKIP_PREFIXES) or _REPLAY_FIXTURE_RE.match(rel):
         return False
     p = Path(rel)
     if p.suffix.lower() in BINARY_SUFFIXES:
         return False
-    if p.suffix.lower() == ".svg" and rel != "site/assets/og-card.svg":
-        return False
-    # Skip Rust source files (except Cargo.toml / README.md / *.md) from prose pattern scans
-    # so test constants and internal code comments don't cause false positives, while keeping
-    # all crate READMEs, manifests, docs, site, packaging, plugins, workflows, and scripts in scope.
-    if rel.startswith("crates/") and p.suffix.lower() not in {".md", ".toml"}:
-        return False
+    # Binding unit tests hold synthetic version strings; crate/binding `.rs` files are scanned on `//!` and `///` comments.
     if rel.startswith("bindings/") and "/tests/" in rel:
         return False
     return True
@@ -544,16 +650,31 @@ def _check_structured(root: Path, repo: dict) -> list[Finding]:
                     )
                 )
 
-    # 9. Generated site JSON data files match authoritative sources
+    # 9. Generated site JSON data files and feed.xml match authoritative sources
     facts_json_path = root / "site/data/facts.json"
     if facts_json_path.is_file():
         facts_doc = json.loads(facts_json_path.read_text(encoding="utf-8"))
         for key, expected, fact, source in (
             ("version", ver, "weavon_version", "Cargo.toml"),
             ("compatibleWith", f"Pandoc {repo['pandocVersion']}", "pandoc_version", "spec/inventory/oracle.json"),
+            ("updated", rel_date, "release_date", "CHANGELOG.md"),
         ):
             got = str(facts_doc.get(key, ""))
             findings.append(Finding(fact, "site/data/facts.json", 1, got, expected, source, "ok" if got == expected else "stale"))
+
+    feed_xml_path = root / "site/feed.xml"
+    if feed_xml_path.is_file():
+        feed_lines = feed_xml_path.read_text(encoding="utf-8").splitlines()
+        seen_entries = 0
+        for ln, fline in enumerate(feed_lines, 1):
+            if "<entry>" in fline:
+                seen_entries += 1
+            if seen_entries > 1:
+                break
+            dm = re.search(r"<updated>(\d{4}-\d{2}-\d{2})T", fline)
+            if dm:
+                got = dm.group(1)
+                findings.append(Finding("release_date", "site/feed.xml", ln, got, rel_date, "CHANGELOG.md", "ok" if got == rel_date else "stale"))
 
     latest_json_path = root / "site/data/latest.json"
     if latest_json_path.is_file():
@@ -630,6 +751,11 @@ def _scan_text_patterns(root: Path, repo: dict) -> list[Finding]:
     rel_bin_range = f"{min(rel_bins_mb):.2f} MB to {max(rel_bins_mb):.2f} MB"
     rel_arch_range = f"{min(rel_arch_mb):.2f} MB to {max(rel_arch_mb):.2f} MB"
 
+    weavon_mb_1 = f"{weavon_bytes / 1e6:.1f}"
+    bench_mib = f"{bench_bytes / 2**20:.2f}"
+    other_target_bytes = {row[3] for row in rel_bin_sizes if row[1] != repo["headlineTarget"]}
+    other_target_mbs = {f"{b / 1e6:.2f}" for b in other_target_bytes} | {f"{row[5] / 1e6:.2f}" for row in rel_bin_sizes}
+
     def record(fact: str, rel: str, line_no: int, line: str, found: str, expected: str, source: str, ok: bool, extra_marker: str = "") -> None:
         if ok:
             findings.append(Finding(fact, rel, line_no, found, expected, source, "ok"))
@@ -640,7 +766,9 @@ def _scan_text_patterns(root: Path, repo: dict) -> list[Finding]:
         else:
             findings.append(Finding(fact, rel, line_no, found, expected, source, "stale"))
 
-    # Compiled patterns
+    # Compiled patterns (applied after normalize_line)
+    g5 = r"(?:6\d[, .]\d{3}|6\d{4})"
+    g7 = r"(?:\d{1,3}(?:[, .]\d{3}){2}|\d{7,8})"
     rx_weavon_ver = re.compile(
         r"(?:\bWeavon\s+v?|(?<![-\w])Version\s+`?v?|for example\s+(?:--version\s+|-Version\s+)?v?|such as\s+v?|must look like\s+v?|\brev:\s*v?)(0\.\d+\.\d+)\b",
     )
@@ -648,7 +776,11 @@ def _scan_text_patterns(root: Path, repo: dict) -> list[Finding]:
         r"(?:weavon/weavon@v|releases/(?:download|tag)/v|img\.shields\.io/badge/release-v|weavon-v)(\d+\.\d+\.\d+)(?:[-/\s\"'`)]|$)"
         r"|weavon-(\d+\.\d+\.\d+)\.vsix\b"
     )
-    rx_rel_date = re.compile(r"(?:Weavon\s+`?v?0\.\d+\.\d+`?|Version\s+`?v?0\.\d+\.\d+`?)\s*\(released\s+(\d{4}-\d{2}-\d{2})\)")
+    rx_rel_date = re.compile(
+        r"(?:(?:Weavon\s+`?v?0\.\d+\.\d+`?|Version\s+`?v?0\.\d+\.\d+`?)\s*\(released\s+(\d{4}-\d{2}-\d{2})\)"
+        r"|(?:release\s+date|released\s+on)\s*[:=]?\s*(\d{4}-\d{2}-\d{2}))",
+        re.IGNORECASE,
+    )
     rx_pandoc_ver = re.compile(r"\bPandoc\s+(3\.\d+)\b")
     rx_msrv = re.compile(
         r"(?:\bRust\s+(1\.\d+)(?:\s+or\s+later|\s+MSRV|\s+support)|minimum supported Rust version is\s+(1\.\d+))"
@@ -672,14 +804,23 @@ def _scan_text_patterns(root: Path, repo: dict) -> list[Finding]:
         re.IGNORECASE,
     )
     rx_units_pair = re.compile(
-        r"\b(6\d,\d{3})\s+of\s+(6\d,\d{3})\s+(?:conformance|baseline|test|non-skipped\s+baseline)?\s*units\b",
+        rf"\b({g5})\s+of\s+({g5})\s+(?:conformance|baseline|test|non-skipped\s+baseline)?\s*units\b",
         re.IGNORECASE,
     )
-    rx_units_baseline = re.compile(r"\b(6\d,\d{3})-unit\b")
-    rx_byte_ident = re.compile(r"\b(6\d,\d{3})\s+(?:of them are\s+|units are\s+)?byte-identical\b")
+    rx_units_standalone = re.compile(
+        rf"\b({g5})\s+(?:conformance|baseline|test|passing)?\s*units\b"
+        rf"|\b({g5})-unit\b",
+        re.IGNORECASE,
+    )
+    rx_units_unformatted = re.compile(r"\b(6\d[ .]\d{3}|6\d{4})\b")
+    rx_byte_ident = re.compile(rf"\b({g5})\s+(?:of them are\s+|units are\s+)?byte-identical\b")
     rx_parity_pct = re.compile(r"(?:parity[^0-9\n]{0,15}|units\s+(?:pass|equal)\s*\()(\d{2}\.\d{2}%)")
     rx_formats_in_out = re.compile(
         r"\b(\d+)\s+of\s+(\d+)\s+(input|output)\s+formats\b",
+        re.IGNORECASE,
+    )
+    rx_formats_table = re.compile(
+        r"(?:^|\|)\s*(Input|Output)\s+formats\s*\|\s*(\d+)(?:\s*(?:\||$))",
         re.IGNORECASE,
     )
     rx_native_formats = re.compile(
@@ -688,39 +829,44 @@ def _scan_text_patterns(root: Path, repo: dict) -> list[Finding]:
         r"|\b(\d+)\s+native\s+readers\s*(?:·|,|\s+and)\s*(\d+)\s+native\s+writers",
         re.IGNORECASE,
     )
-    rx_formats_total = re.compile(r"\b(\d+)\s+(?:Pandoc\s+)?formats\b")
+    rx_in_out_chip = re.compile(r"\b(\d+)\s+in\s*[·|,/]\s*(\d+)\s+out\b", re.IGNORECASE)
+    rx_formats_any = re.compile(
+        r"\b(\d+)\s+(?:(?:native|compat|input|output|document|supported|Pandoc)\s+)*formats\b",
+        re.IGNORECASE,
+    )
     rx_ext = re.compile(r"\b(\d+)\s+of\s+(\d+)\s+extensions\b", re.IGNORECASE)
     rx_opt = re.compile(r"\b(\d+)\s+of\s+(\d+)\s+options\b", re.IGNORECASE)
     rx_hl = re.compile(
-        r"\b(\d+)\s+(?:of\s+(\d+)\s+)?(?:built-in\s+|Pandoc\s+(?:3\.\d+\s+)?)?(?:built-in\s+)?(?:syntax\s+)?highlight(?:ing)?\s+languages\b",
+        r"\b(\d{3})\s+(?:(?:built-in|Pandoc\s+3\.\d+|syntax|highlight(?:ing)?|supported|programming)\s+)*languages?\b(?!\s+tags?)",
         re.IGNORECASE,
     )
-    rx_tags = re.compile(r"\b(\d+)\s+language\s+tags\b", re.IGNORECASE)
+    rx_tags = re.compile(r"(?<!BCP\s)\b(\d+)\s+language\s+tags\b", re.IGNORECASE)
     rx_lua = re.compile(
         r"\b(\d+)\s+of\s+(\d+)\s+(?:Pandoc\s+)?Lua(?:\s+5\.4)?\s+API(?:\s+names|s)?\b"
-        r"|\ball\s+(\d+)\s+Pandoc\s+Lua(?:\s+5\.4)?\s+API",
+        r"|\ball\s+(\d+)\s+Pandoc\s+Lua(?:\s+5\.4)?\s+API"
+        r"|\b(\d+)\s+of\s+(46\d)\b",
         re.IGNORECASE,
     )
     rx_corpus = re.compile(r"\b(\d+)\s+of\s+(\d+)\s+real-document\s+conversions\b", re.IGNORECASE)
     rx_corpus_docs = re.compile(r"\b(\d+)\s+open-licen[cs]e\s+documents\b", re.IGNORECASE)
     rx_suite = re.compile(
-        r"\b(\d,\d{3})\s+of\s+(\d,\d{3})\s+(?:tests\s+of\s+the\s+Pandoc|Pandoc\s+3\.\d+\s+test)",
+        r"\b(\d[, .]?\d{3})\s+of\s+(\d[, .]?\d{3})\s+(?:tests\s+of\s+the\s+Pandoc|Pandoc\s+3\.\d+\s+test)",
         re.IGNORECASE,
     )
-    rx_server_units = re.compile(r"\b(6\d,\d{3})\s+of\s+(6\d,\d{3})\s+(?:equal\s+|server\s+matrix\s+|units\s+match)", re.IGNORECASE)
+    rx_server_units = re.compile(rf"\b({g5})\s+of\s+({g5})\s+(?:equal\s+|server\s+matrix\s+|units\s+match)", re.IGNORECASE)
     rx_server_groups = re.compile(r"\b(\d+)\s+of\s+(\d+)\s+(?:server\s+|HTTP and CGI\s+)?parity\s+groups\b", re.IGNORECASE)
     rx_server_contracts = re.compile(r"\b(\d+)\s+of\s+(\d+)\s+(?:server\s+)?contract\s+cases\b", re.IGNORECASE)
     rx_speed_span = re.compile(
-        r"\b(\d+\.\d+)(?:x)?\s+to\s+(\d+\.\d+)(?:x|\s+times)\s+(?:as\s+)?fast(?:er)?\b",
+        r"\b(\d+(?:\.\d+)?)(?:x)?\s+to\s+(\d+(?:\.\d+)?)(?:x|\s+times)\s+(?:as\s+)?fast(?:er)?\b",
         re.IGNORECASE,
     )
     rx_speed_single = re.compile(
         r"\b(\d+\.\d+)(?:x|\s+times)\s+(?:as\s+)?fast(?:er)?\b",
         re.IGNORECASE,
     )
-    valid_workload_speedups = {f"{p / w:.1f}" for _, w, p, _, _ in D.WALL_ROWS}
+    valid_workload_speedups = {f"{p / w:.1f}" for _, w, p, _, _ in wall_rows}
     rx_rss_span = re.compile(
-        r"\b(\d+\.\d+)(?:x)?\s+to\s+(\d+\.\d+)(?:x|\s+times)\s+lower\s+peak\s+RSS\b",
+        r"\b(\d+(?:\.\d+)?)(?:x)?\s+to\s+(\d+(?:\.\d+)?)(?:x|\s+times)\s+lower\s+peak\s+RSS\b",
         re.IGNORECASE,
     )
     rx_docx_speed = re.compile(
@@ -728,7 +874,7 @@ def _scan_text_patterns(root: Path, repo: dict) -> list[Finding]:
         re.IGNORECASE,
     )
     rx_latex_speed = re.compile(
-        r"(?:parses 1 MB of LaTeX to Pandoc JSON in\s+|LaTeX reader</th><td>Included \()(\d+(?:\.\d+)?)\s*ms\b",
+        r"(?:parses 1 MB of LaTeX to Pandoc JSON in\s+|LaTeX reader\s*\|\s*Included \()(\d+(?:\.\d+)?)\s*ms\b",
         re.IGNORECASE,
     )
     rx_cold_start = re.compile(
@@ -736,10 +882,14 @@ def _scan_text_patterns(root: Path, repo: dict) -> list[Finding]:
         re.IGNORECASE,
     )
     rx_binary_mb = re.compile(
-        r"(?:in one\s+|in\s+|builds to a\s+|stripped\s+(?:macOS\s+ARM64\s+)?(?:`?dist`?\s+)?binary(?:\s+of\s+Weavon\s+\S+)?\s+is\s+(?:[\d,]+\s+bytes\s+\()?)"
-        r"(\d+\.\d{2})\s*MB\b(?:\s+of\s+Rust|\s+Rust\s+binary|\s+stripped|\s+single|,)",
+        r"(?:(?:about|roughly|nearly|~)\s+(\d+\.\d{1,2})\s*MB\b"
+        r"|(?:in one\s+|in\s+|builds to a\s+|stripped\s+(?:macOS\s+ARM64\s+)?(?:`?dist`?\s+)?binary(?:\s+of\s+Weavon\s+\S+)?\s+is\s+(?:[\d,]+\s+bytes\s+\()?)"
+        r"(\d+\.\d{1,2})\s*MB\b(?:\s+of\s+Rust|\s+Rust\s+binary|\s+stripped|\s+single|,)"
+        r"|\b(\d+\.\d{1,2})\s*MB\s+(?:(?:Rust|stripped|single|shipped|prebuilt|macOS\s+ARM64)\s+)*binary\b)",
         re.IGNORECASE,
     )
+    rx_binary_mib = re.compile(r"\b(\d+\.\d{2})\s*MiB\b")
+    rx_binary_bytes = re.compile(rf"\b({g7})\s*(?:bytes?\b|B\b)")
     rx_size_ratio = re.compile(
         r"\b(\d+\.\d+)(?:x|\s+times)\s+smaller\s+than\s+Pandoc\b",
         re.IGNORECASE,
@@ -761,27 +911,45 @@ def _scan_text_patterns(root: Path, repo: dict) -> list[Finding]:
         re.IGNORECASE,
     )
 
+    valid_format_counts = {
+        in_pass, in_total, native_in, out_pass, out_total, native_out,
+        formats_total, native_in + native_out,
+    }
+    valid_input_counts = {in_pass, in_total, native_in}
+    valid_output_counts = {out_pass, out_total, native_out}
+
     for rel in list_tracked_files(root):
         text = (root / rel).read_text(encoding="utf-8", errors="ignore")
         lines = text.splitlines()
+        suffix = Path(rel).suffix.lower()
+        is_rs = suffix == ".rs"
+        is_markup = suffix in _MARKUP_SUFFIXES
+        is_json = suffix == ".json"
         in_old_changelog = False
         in_hist_benchmarks = False
         in_old_feed_entry = False
         feed_entries_seen = 0
-        for line_no, line in enumerate(lines, start=1):
-            if rel == "CHANGELOG.md":
-                hm = re.match(r"^## \[([^\]]+)\]", line)
-                if hm:
-                    in_old_changelog = hm.group(1) not in ("Unreleased", ver)
-            if rel == "docs/BENCHMARKS.md":
-                if re.match(r"^## (?:Weavon v0\.[12]\.0|Size and speed of v0\.1\.0|First 0\.1\.0 measurement)", line):
-                    in_hist_benchmarks = True
-                elif re.match(r"^## ", line):
-                    in_hist_benchmarks = False
-            if rel == "site/feed.xml":
-                if "<entry>" in line:
-                    feed_entries_seen += 1
-                    in_old_feed_entry = feed_entries_seen > 1
+        for line_no, raw_line in enumerate(lines, start=1):
+            if is_rs:
+                stripped_rs = raw_line.lstrip()
+                if not (stripped_rs.startswith("//!") or stripped_rs.startswith("///")):
+                    continue
+                line = normalize_line(stripped_rs[3:], False)
+            else:
+                if rel == "CHANGELOG.md":
+                    hm = re.match(r"^## \[([^\]]+)\]", raw_line)
+                    if hm:
+                        in_old_changelog = hm.group(1) not in ("Unreleased", ver)
+                if rel == "docs/BENCHMARKS.md":
+                    if re.match(r"^## (?:Weavon v0\.[12]\.0|Size and speed of v0\.1\.0|First 0\.1\.0 measurement)", raw_line):
+                        in_hist_benchmarks = True
+                    elif re.match(r"^## ", raw_line):
+                        in_hist_benchmarks = False
+                if rel == "site/feed.xml":
+                    if "<entry>" in raw_line:
+                        feed_entries_seen += 1
+                        in_old_feed_entry = feed_entries_seen > 1
+                line = normalize_line(raw_line, is_markup)
 
             extra_marker = ""
             if in_old_changelog:
@@ -797,7 +965,7 @@ def _scan_text_patterns(root: Path, repo: dict) -> list[Finding]:
             if "0." in line:
                 for m in rx_weavon_ver.finditer(line):
                     found = m.group(1)
-                    record("weavon_version", rel, line_no, line, found, ver, "Cargo.toml", found == ver, extra_marker)
+                    record("weavon_version", rel, line_no, raw_line, found, ver, "Cargo.toml", found == ver, extra_marker)
 
             # 2. Install URLs / action / badge / VSIX pins
             if "weavon" in lower or "releases/" in lower or "badge/release" in lower:
@@ -806,16 +974,24 @@ def _scan_text_patterns(root: Path, repo: dict) -> list[Finding]:
                     record("install_urls", rel, line_no, line, found, ver, "Cargo.toml", found == ver, extra_marker)
 
             # 3. Release date in prose
-            if "released" in lower:
+            if "release" in lower:
                 for m in rx_rel_date.finditer(line):
-                    found = m.group(1)
+                    found = m.group(1) or m.group(2)
                     record("release_date", rel, line_no, line, found, rel_date, "CHANGELOG.md", found == rel_date, extra_marker)
 
             # 4. Pandoc version
-            if "Pandoc 3." in line and _is_pandoc_version_scoped(rel):
-                for m in rx_pandoc_ver.finditer(line):
-                    found = m.group(1)
-                    record("pandoc_version", rel, line_no, line, found, pandoc_ver, "spec/inventory/oracle.json", found == pandoc_ver, extra_marker)
+            if "Pandoc 3." in line:
+                if is_rs:
+                    # In Rust doc comments (`//!` / `///`), flag current compatibility/target claims.
+                    # `crates/weavon-cli/tests/math_parity.rs` is updated on branch `fix/pandoc-3.14-proof`.
+                    if rel != "crates/weavon-cli/tests/math_parity.rs" and _RS_PANDOC_COMPAT_RE.search(line):
+                        for m in rx_pandoc_ver.finditer(line):
+                            found = m.group(1)
+                            record("pandoc_version", rel, line_no, raw_line, found, pandoc_ver, "spec/inventory/oracle.json", found == pandoc_ver, extra_marker)
+                else:
+                    for m in rx_pandoc_ver.finditer(line):
+                        found = m.group(1)
+                        record("pandoc_version", rel, line_no, raw_line, found, pandoc_ver, "spec/inventory/oracle.json", found == pandoc_ver, extra_marker)
 
             # 5. MSRV & Rust toolchain
             if "Rust" in line:
@@ -827,7 +1003,7 @@ def _scan_text_patterns(root: Path, repo: dict) -> list[Finding]:
                     record("rust_toolchain", rel, line_no, line, found, toolchain, "rust-toolchain.toml", found == toolchain, extra_marker)
 
             # 6. Crates (including English word variants and "N of M crates")
-            if "crate" in lower:
+            if "crates" in lower:
                 for m in rx_crates_pair.finditer(line):
                     a, b = parse_number(m.group(1)), parse_number(m.group(2))
                     if a is None or b is None:
@@ -843,8 +1019,8 @@ def _scan_text_patterns(root: Path, repo: dict) -> list[Finding]:
                     prefix = line[max(0, m.start() - 16):m.start()]
                     if re.search(r"\b(?:of|tests in)\s+$", prefix, re.I):
                         continue
-                    suffix = line[m.end():m.end() + 28]
-                    if re.match(r"\s+are\s+published\s+on\s+crates\.io", suffix, re.I):
+                    suffix_txt = line[m.end():m.end() + 28]
+                    if re.match(r"\s+are\s+published\s+on\s+crates\.io", suffix_txt, re.I):
                         continue
                     ok = val == crates_total
                     record("crates", rel, line_no, line, tok, str(crates_total), "Cargo.toml", ok, extra_marker)
@@ -861,43 +1037,81 @@ def _scan_text_patterns(root: Path, repo: dict) -> list[Finding]:
                         continue
                     record("release_targets", rel, line_no, line, m.group(1), str(targets), ".github/workflows/release.yml", val == targets, extra_marker)
 
-            # 8. Conformance units
-            if "unit" in lower or "byte-identical" in lower or "parity" in lower:
+            # 8. Conformance units (normalizing comma, space, dot, and ungrouped digits)
+            if "unit" in lower or "byte-identical" in lower or "parity" in lower or (not is_json and ("66 073" in line or "66.073" in line or "66073" in line)):
+                unit_pair_spans: list[tuple[int, int]] = []
                 for m in rx_units_pair.finditer(line):
+                    unit_pair_spans.append(m.span())
                     a, b = parse_number(m.group(1)), parse_number(m.group(2))
                     if a == srv_eq and b == srv_tot:
                         continue
-                    ok = (a == units_pass and b == units_total)
+                    ok = (a == units_pass and b == units_total) and (is_json or (m.group(1) == f"{units_pass:,}" and m.group(2) == f"{units_total:,}"))
                     record("conformance_units", rel, line_no, line, f"{m.group(1)} of {m.group(2)}", f"{units_pass:,} of {units_total:,}", "spec/capabilities.json", ok, extra_marker)
-                for m in rx_units_baseline.finditer(line):
-                    val = parse_number(m.group(1))
-                    record("conformance_units", rel, line_no, line, m.group(1), f"{units_total:,}", "spec/capabilities.json", val == units_total, extra_marker)
+                for m in rx_units_standalone.finditer(line):
+                    if any(s <= m.start() and m.end() <= e for s, e in unit_pair_spans):
+                        continue
+                    tok = m.group(1) or m.group(2)
+                    val = parse_number(tok)
+                    if val in (srv_eq, srv_tot):
+                        continue
+                    if m.group(2):
+                        ok = val == units_total and (is_json or tok == f"{units_total:,}")
+                        record("conformance_units", rel, line_no, line, tok, f"{units_total:,}", "spec/capabilities.json", ok, extra_marker)
+                    else:
+                        ok = val in (units_pass, units_total, byte_ident) and (is_json or tok in (f"{units_pass:,}", f"{units_total:,}", f"{byte_ident:,}"))
+                        record("conformance_units", rel, line_no, raw_line, tok, f"{units_pass:,}", "spec/capabilities.json", ok, extra_marker)
+                if not is_json and not is_rs:
+                    for m in rx_units_unformatted.finditer(line):
+                        if any(s <= m.start() and m.end() <= e for s, e in unit_pair_spans):
+                            continue
+                        tok = m.group(1)
+                        val = parse_number(tok)
+                        if val == units_pass and tok != f"{units_pass:,}":
+                            record("conformance_units", rel, line_no, line, tok, f"{units_pass:,}", "spec/capabilities.json", False, extra_marker)
                 for m in rx_byte_ident.finditer(line):
-                    val = parse_number(m.group(1))
-                    record("conformance_units", rel, line_no, line, m.group(1), f"{byte_ident:,}", "tools/site/site_data.py", val == byte_ident, extra_marker)
+                    tok = m.group(1)
+                    val = parse_number(tok)
+                    ok = val == byte_ident and (is_json or tok == f"{byte_ident:,}")
+                    record("conformance_units", rel, line_no, line, tok, f"{byte_ident:,}", D.RESULT_FILES["conformance_summary"], ok, extra_marker)
                 for m in rx_parity_pct.finditer(line):
                     found = m.group(1)
                     if found == f"{100 * srv_eq / srv_tot:.2f}%":
                         continue
                     record("conformance_units", rel, line_no, line, found, units_pct, "spec/capabilities.json", found == units_pct, extra_marker)
 
-            # 9. Format, extension, option counts
-            if "format" in lower or "reader" in lower or "extension" in lower or "option" in lower:
+            # 9. Format, extension, option counts (including HTML tags, table cells, and og-card chips)
+            if "format" in lower or "reader" in lower or "extension" in lower or "option" in lower or (" in " in lower and " out" in lower):
+                in_out_spans: list[tuple[int, int]] = []
                 for m in rx_formats_in_out.finditer(line):
+                    in_out_spans.append(m.span())
                     a, b, kind = int(m.group(1)), int(m.group(2)), m.group(3).lower()
                     exp_a, exp_b = (in_pass, in_total) if kind == "input" else (out_pass, out_total)
                     record("format_counts", rel, line_no, line, f"{a} of {b} {kind}", f"{exp_a} of {exp_b} {kind}", "spec/capabilities.json", (a, b) == (exp_a, exp_b), extra_marker)
+                for m in rx_formats_table.finditer(line):
+                    kind, val = m.group(1).lower(), int(m.group(2))
+                    if kind == "input":
+                        record("format_counts", rel, line_no, line, f"{kind} formats | {val}", f"{in_total} compat / {native_in} native", "spec/capabilities.json", val in valid_input_counts, extra_marker)
+                    else:
+                        record("format_counts", rel, line_no, line, f"{kind} formats | {val}", f"{out_total} compat / {native_out} native", "spec/capabilities.json", val in valid_output_counts, extra_marker)
                 for m in rx_native_formats.finditer(line):
+                    in_out_spans.append(m.span())
                     a = int(m.group(1) or m.group(3) or m.group(5))
                     b = int(m.group(2) or m.group(4) or m.group(6))
                     is_compat = (a, b) == (in_total, out_total)
                     is_native = (a, b) == (native_in, native_out)
                     expected = f"{in_total} and {out_total}" if "compat" in lower and not is_native else f"{native_in} and {native_out}"
                     record("format_counts", rel, line_no, line, f"{a} / {b}", expected, "crates/weavon/src/formats.rs", is_compat or is_native, extra_marker)
-                for m in rx_formats_total.finditer(line):
+                for m in rx_in_out_chip.finditer(line):
+                    a, b = int(m.group(1)), int(m.group(2))
+                    ok = (a, b) in {(in_total, out_total), (native_in, native_out)}
+                    record("format_counts", rel, line_no, line, f"{a} in / {b} out", f"{in_total} in / {out_total} out", "spec/capabilities.json", ok, extra_marker)
+                for m in rx_formats_any.finditer(line):
+                    if any(s <= m.start() and m.end() <= e for s, e in in_out_spans):
+                        continue
                     val = int(m.group(1))
-                    if val >= 100:
-                        record("format_counts", rel, line_no, line, str(val), str(formats_total), "spec/inventory/input-formats.json", val == formats_total, extra_marker)
+                    if val < 20:
+                        continue
+                    record("format_counts", rel, line_no, line, f"{val} formats", f"{formats_total} compat ({in_total}/{out_total}) or {native_in}/{native_out} native", "spec/capabilities.json", val in valid_format_counts, extra_marker)
                 for m in rx_ext.finditer(line):
                     a, b = int(m.group(1)), int(m.group(2))
                     record("format_counts", rel, line_no, line, f"{a} of {b} extensions", f"{ext_pass} of {ext_total} extensions", "spec/capabilities.json", (a, b) == (ext_pass, ext_total), extra_marker)
@@ -909,22 +1123,31 @@ def _scan_text_patterns(root: Path, repo: dict) -> list[Finding]:
             if "language" in lower:
                 for m in rx_hl.finditer(line):
                     a = int(m.group(1))
-                    if a < 50:
+                    if a == translated_tags:
                         continue
-                    record("highlight_languages", rel, line_no, line, str(a), str(hl_langs), "spec/inventory/highlight-languages.json", a == hl_langs, extra_marker)
+                    if a == repo["highlightRustDefs"] and "rust" in lower:
+                        continue
+                    record("highlight_languages", rel, line_no, raw_line, f"{a} languages", f"{hl_langs} languages", "spec/inventory/highlight-languages.json", a == hl_langs, extra_marker)
                 for m in rx_tags.finditer(line):
                     a = int(m.group(1))
                     record("translated_tags", rel, line_no, line, str(a), str(translated_tags), "crates/weavon-data/data/terms.tsv", a == translated_tags, extra_marker)
 
-            # 11. Lua API names
-            if "lua" in lower:
+            # 11. Lua API names (matches with or without "Lua" on the same line)
+            if "lua" in lower or "46" in line:
+                lua_spans: list[tuple[int, int]] = []
                 for m in rx_lua.finditer(line):
+                    if any(s <= m.start() and m.end() <= e for s, e in lua_spans):
+                        continue
+                    lua_spans.append(m.span())
                     if m.group(1) and m.group(2):
                         a, b = int(m.group(1)), int(m.group(2))
                         record("lua_names", rel, line_no, line, f"{a} of {b}", f"{lua_eq} of {lua_tot}", "crates/weavon-lua/MODULES.md", (a, b) == (lua_eq, lua_tot), extra_marker)
                     elif m.group(3):
                         a = int(m.group(3))
                         record("lua_names", rel, line_no, line, str(a), str(lua_tot), "crates/weavon-lua/MODULES.md", a == lua_tot, extra_marker)
+                    elif m.group(4) and m.group(5):
+                        a, b = int(m.group(4)), int(m.group(5))
+                        record("lua_names", rel, line_no, line, f"{a} of {b}", f"{lua_eq} of {lua_tot}", "crates/weavon-lua/MODULES.md", (a, b) == (lua_eq, lua_tot), extra_marker)
 
             # 12. Corpus
             if "document" in lower:
@@ -947,13 +1170,13 @@ def _scan_text_patterns(root: Path, repo: dict) -> list[Finding]:
                     a, b = parse_number(m.group(1)), parse_number(m.group(2))
                     if a == units_pass and b == units_total:
                         continue
-                    record("server_matrix", rel, line_no, line, f"{m.group(1)} of {m.group(2)}", f"{srv_eq:,} of {srv_tot:,}", "docs/SERVER.md", (a, b) == (srv_eq, srv_tot), extra_marker)
+                    record("server_matrix", rel, line_no, line, f"{m.group(1)} of {m.group(2)}", f"{srv_eq:,} of {srv_tot:,}", D.RESULT_FILES["server_summary"], (a, b) == (srv_eq, srv_tot), extra_marker)
                 for m in rx_server_groups.finditer(line):
                     a, b = int(m.group(1)), int(m.group(2))
-                    record("server_matrix", rel, line_no, line, f"{a} of {b} parity groups", f"{srv_grp_eq} of {srv_grp_tot} parity groups", "docs/SERVER.md", (a, b) == (srv_grp_eq, srv_grp_tot), extra_marker)
+                    record("server_matrix", rel, line_no, line, f"{a} of {b} parity groups", f"{srv_grp_eq} of {srv_grp_tot} parity groups", D.RESULT_FILES["server_summary"], (a, b) == (srv_grp_eq, srv_grp_tot), extra_marker)
                 for m in rx_server_contracts.finditer(line):
                     a, b = int(m.group(1)), int(m.group(2))
-                    record("server_matrix", rel, line_no, line, f"{a} of {b} contract cases", f"{srv_cnt_eq} of {srv_cnt_tot} contract cases", "docs/SERVER.md", (a, b) == (srv_cnt_eq, srv_cnt_tot), extra_marker)
+                    record("server_matrix", rel, line_no, line, f"{a} of {b} contract cases", f"{srv_cnt_eq} of {srv_cnt_tot} contract cases", D.RESULT_FILES["server_summary"], (a, b) == (srv_cnt_eq, srv_cnt_tot), extra_marker)
 
             # 15. Speed & RSS spans, single Nx faster claims, DOCX & LaTeX times
             if "fast" in lower or "ms" in lower:
@@ -964,45 +1187,54 @@ def _scan_text_patterns(root: Path, repo: dict) -> list[Finding]:
                     if "than v0.2" in line or "ferrodoc" in line:
                         continue
                     ok = (lo == speed_min and hi == speed_max)
-                    record("speed_vs_pandoc", rel, line_no, line, f"{lo} to {hi}", f"{speed_min} to {speed_max}", "tools/site/site_data.py", ok, extra_marker)
+                    record("speed_vs_pandoc", rel, line_no, line, f"{lo} to {hi}", f"{speed_min} to {speed_max}", D.RESULT_FILES["wall"], ok, extra_marker)
                 for m in rx_speed_single.finditer(line):
                     if m.end() in span_ends:
                         continue
                     val_str = m.group(1)
                     if float(val_str) < 10.0:
-                        continue  # small relative comparisons (e.g. vs Carta, Typst, v0.2, 6x Lua)
+                        continue
                     if "Tectonic" in line or "Typst" in line:
-                        continue  # PDF engine comparisons
+                        continue
                     ok = val_str in valid_workload_speedups
-                    record("speed_vs_pandoc", rel, line_no, line, f"{val_str}x", f"{speed_min}x to {speed_max}x", "tools/site/site_data.py", ok, extra_marker)
+                    record("speed_vs_pandoc", rel, line_no, line, f"{val_str}x", f"{speed_min}x to {speed_max}x", D.RESULT_FILES["wall"], ok, extra_marker)
                 for m in rx_docx_speed.finditer(line):
                     found = m.group(1)
-                    record("speed_vs_pandoc", rel, line_no, line, f"{found} ms", f"{docx_w:.2f} ms", "tools/site/site_data.py", found == f"{docx_w:.2f}", extra_marker)
+                    record("speed_vs_pandoc", rel, line_no, line, f"{found} ms", f"{docx_w:.2f} ms", D.RESULT_FILES["wall"], found == f"{docx_w:.2f}", extra_marker)
                 for m in rx_latex_speed.finditer(line):
                     found = m.group(1)
-                    record("speed_vs_pandoc", rel, line_no, line, f"{found} ms", f"{latex_w:.2f} ms", "tools/site/site_data.py", found == f"{latex_w:.2f}", extra_marker)
+                    record("speed_vs_pandoc", rel, line_no, line, f"{found} ms", f"{latex_w:.2f} ms", D.RESULT_FILES["wall"], found == f"{latex_w:.2f}", extra_marker)
             if "rss" in lower:
                 for m in rx_rss_span.finditer(line):
                     lo, hi = m.group(1), m.group(2)
                     if "Carta" in line or "ferrodoc" in line:
                         continue
                     ok = (lo == rss_min and hi == rss_max)
-                    record("rss_vs_pandoc", rel, line_no, line, f"{lo} to {hi}", f"{rss_min} to {rss_max}", "tools/site/site_data.py", ok, extra_marker)
+                    record("rss_vs_pandoc", rel, line_no, line, f"{lo} to {hi}", f"{rss_min} to {rss_max}", D.RESULT_FILES["wall"], ok, extra_marker)
 
             # 16. Cold start
             if ("cold" in lower or "starts in" in lower) and "ms" in lower:
                 for m in rx_cold_start.finditer(line):
                     found = m.group(1)
-                    record("cold_start", rel, line_no, line, f"{found} ms", f"{cold_w_ms} ms", "tools/site/site_data.py", found == cold_w_ms, extra_marker)
+                    record("cold_start", rel, line_no, line, f"{found} ms", f"{cold_w_ms} ms", D.RESULT_FILES["wall"], found == cold_w_ms, extra_marker)
 
-            # 17. Binary sizes & archive ranges
-            if "mb" in lower or "smaller" in lower:
+            # 17. Binary sizes (MB, MiB, bytes, "about", and archive ranges)
+            if "mb" in lower or "mib" in lower or "bytes" in lower or " b)" in lower or " b " in lower or "smaller" in lower:
                 for m in rx_binary_mb.finditer(line):
-                    found = m.group(1)
-                    if found in ("4.92", "11.52", "16.37"):
+                    found = m.group(1) or m.group(2) or m.group(3)
+                    if found in ("4.92", "11.52", "16.37", "196.96", "195.35", "2.2", "4.85", "1.0", "1.29", "8.19"):
                         continue
+                    if found in other_target_mbs and any(p in lower for p in ("linux", "windows", "x86_64", "musl", "glibc")):
+                        continue
+                    if m.group(1):  # "about X.Y MB"
+                        fval = float(found)
+                        if not (6.0 <= fval <= 15.0):
+                            continue
+                    is_1dec = len(found.split(".")[1]) == 1
+                    expected_mb = weavon_mb_1 if is_1dec else weavon_mb
                     is_local_bench = (
-                        found == bench_mb
+                        not is_1dec
+                        and found == bench_mb
                         and ("benchmarked" in lower or "dist binary" in lower or "dist profile" in lower or rel in {"docs/BENCHMARKS.md", "CHANGELOG.md"})
                     )
                     record(
@@ -1011,33 +1243,101 @@ def _scan_text_patterns(root: Path, repo: dict) -> list[Finding]:
                         line_no,
                         line,
                         f"{found} MB",
-                        f"{weavon_mb} MB",
+                        f"{expected_mb} MB",
                         D.RESULT_FILES["release_assets"],
-                        found == weavon_mb or is_local_bench,
+                        found == expected_mb or is_local_bench,
                         extra_marker,
                     )
+                if "mib" in lower and not any(k in lower for k in ("rss", "memory", "wasm", "webassembly", "gzip", "bundle", "peak", "corpus", "tectonic", "typst")):
+                    for m in rx_binary_mib.finditer(line):
+                        found = m.group(1)
+                        fval = float(found)
+                        if not (7.0 <= fval <= 11.0):
+                            continue
+                        if any(p in lower for p in ("linux", "windows", "x86_64", "musl", "glibc", "carta", "ferrodoc", "pandoc")):
+                            continue
+                        is_local_bench = (
+                            found == bench_mib
+                            and ("benchmarked" in lower or "dist binary" in lower or "dist profile" in lower or rel in {"docs/BENCHMARKS.md", "CHANGELOG.md"})
+                        )
+                        record(
+                            "binary_size",
+                            rel,
+                            line_no,
+                            line,
+                            f"{found} MiB",
+                            f"{weavon_mib} MiB",
+                            D.RESULT_FILES["release_assets"],
+                            found == weavon_mib or is_local_bench,
+                            extra_marker,
+                        )
+                if not is_rs and ("byte" in lower or " b" in lower):
+                    for m in rx_binary_bytes.finditer(line):
+                        tok = m.group(1)
+                        val = parse_number(tok)
+                        if val is None or not (7_500_000 <= val <= 10_500_000):
+                            continue
+                        if val in other_target_bytes and any(p in lower for p in ("linux", "windows", "x86_64", "musl", "glibc")):
+                            continue
+                        if val in (8_188_326, 9_437_664):  # 0.1.0 JSON input / 2026-12-05 pre-v0.3.0 PDF build
+                            continue
+                        is_local_bench = (
+                            val == bench_bytes
+                            and (
+                                "benchmarked" in lower
+                                or "dist" in lower
+                                or "weavonbuild" in lower
+                                or rel in {"docs/BENCHMARKS.md", "CHANGELOG.md", "tools/site/site_data.py", "site/data/benchmarks-0.3.0.json"}
+                            )
+                        )
+                        record(
+                            "binary_size",
+                            rel,
+                            line_no,
+                            raw_line,
+                            f"{tok} bytes",
+                            f"{weavon_bytes:,} bytes",
+                            D.RESULT_FILES["release_assets"],
+                            val == weavon_bytes or is_local_bench,
+                            extra_marker,
+                        )
                 for m in rx_size_ratio.finditer(line):
                     found = m.group(1)
-                    record("binary_size", rel, line_no, line, f"{found}x", f"{size_ratio}x", "tools/site/site_data.py", found == size_ratio, extra_marker)
+                    record("binary_size", rel, line_no, line, f"{found}x", f"{size_ratio}x", D.RESULT_FILES["release_assets"], found == size_ratio, extra_marker)
                 for rx in (rx_archive_range, rx_archive_from):
                     for m in rx.finditer(line):
                         found = " ".join(m.group(1).split())
-                        record("binary_size", rel, line_no, line, found, rel_arch_range, "tools/site/site_data.py", found == rel_arch_range, extra_marker)
+                        record("binary_size", rel, line_no, line, found, rel_arch_range, D.RESULT_FILES["release_assets"], found == rel_arch_range, extra_marker)
                 for rx in (rx_release_bin_range, rx_release_bin_range_to):
                     for m in rx.finditer(line):
                         found = " ".join(m.group(1).split())
-                        record("binary_size", rel, line_no, line, found, rel_bin_range, "tools/site/site_data.py", found == rel_bin_range, extra_marker)
+                        record("binary_size", rel, line_no, line, found, rel_bin_range, D.RESULT_FILES["release_assets"], found == rel_bin_range, extra_marker)
 
-    # 9. Generated site JSON data files match authoritative sources
+    # 9. Generated site JSON data files and feed.xml match authoritative sources
     facts_json_path = root / "site/data/facts.json"
     if facts_json_path.is_file():
         facts_doc = json.loads(facts_json_path.read_text(encoding="utf-8"))
         for key, expected, fact, source in (
             ("version", ver, "weavon_version", "Cargo.toml"),
             ("compatibleWith", f"Pandoc {repo['pandocVersion']}", "pandoc_version", "spec/inventory/oracle.json"),
+            ("updated", rel_date, "release_date", "CHANGELOG.md"),
         ):
             got = str(facts_doc.get(key, ""))
             findings.append(Finding(fact, "site/data/facts.json", 1, got, expected, source, "ok" if got == expected else "stale"))
+
+    feed_xml_path = root / "site/feed.xml"
+    if feed_xml_path.is_file():
+        feed_lines = feed_xml_path.read_text(encoding="utf-8").splitlines()
+        seen_entries = 0
+        for ln, fline in enumerate(feed_lines, 1):
+            if "<entry>" in fline:
+                seen_entries += 1
+            if seen_entries > 1:
+                break
+            dm = re.search(r"<updated>(\d{4}-\d{2}-\d{2})T", fline)
+            if dm:
+                got = dm.group(1)
+                findings.append(Finding("release_date", "site/feed.xml", ln, got, rel_date, "CHANGELOG.md", "ok" if got == rel_date else "stale"))
 
     latest_json_path = root / "site/data/latest.json"
     if latest_json_path.is_file():

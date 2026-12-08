@@ -8,7 +8,7 @@ The published npm package ships the Weavon WebAssembly module (`weavon_wasm.wasm
 
 The default npm WebAssembly bundle supports Markdown (and its dialects), HTML, Pandoc JSON and PDF (both reading and writing PDF 1.7 with the built-in engine, with no TeX install). Diff outputs in the default bundle include `criticmarkup`, `html`, `markdown`, `json` and `pdf`.
 
-The full format matrix (DOCX, LaTeX, EPUB, PPTX, ODT, RST, Org, Typst and over 50 input and 70 output formats) is available through the native Node-API addon, a custom WebAssembly build compiled with extra Cargo features such as `--features all-formats`, or the `weavon` CLI.
+The full format matrix (DOCX, LaTeX, EPUB, PPTX, ODT, RST, Org, Typst, 56 input formats, and 83 output formats) is available through the native Node-API addon, a custom WebAssembly build compiled with extra Cargo features such as `--features all-formats`, or the `weavon` CLI.
 
 ## Install and load
 

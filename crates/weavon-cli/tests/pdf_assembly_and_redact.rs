@@ -3,7 +3,7 @@
 //! - Diagonal Watermarks (`--pdf-watermark`) & Bates Numbering (`--pdf-bates`)
 //! - Built-in PDF/A-2u & PDF/UA-1 Compliance Checks (`--pdf-check`)
 //! - Deep Redaction Verification (`weavon redact --verify`) on Markdown, DOCX, and PDF
-//! - Pandoc 3.13 compat-mode rejection of all new native flags
+//! - Pandoc 3.14 compat-mode rejection of all new native flags
 
 #![allow(
     clippy::expect_used,

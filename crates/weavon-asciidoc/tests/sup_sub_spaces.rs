@@ -1,4 +1,4 @@
-//! Spaces in superscript and subscript: plain in Pandoc 3.13 mode, U+00A0
+//! Spaces in superscript and subscript: plain in Pandoc 3.14 mode, U+00A0
 //! in native mode (Asciidoctor needs them to see the markup).
 
 #![allow(clippy::unwrap_used, clippy::panic)]
