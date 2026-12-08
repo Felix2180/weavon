@@ -21,6 +21,20 @@ pub enum Eol {
     Native,
 }
 
+impl Eol {
+    /// Whether the output gets `\r\n` line endings on this platform.
+    ///
+    /// `Native` is `\r\n` on Windows and `\n` elsewhere, as in Pandoc.
+    #[must_use]
+    pub fn is_crlf(self) -> bool {
+        match self {
+            Self::Crlf => true,
+            Self::Lf => false,
+            Self::Native => cfg!(windows),
+        }
+    }
+}
+
 /// A filter to run on the document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Filter {
