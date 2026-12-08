@@ -719,48 +719,141 @@ fn footnote_ends_after_begin_end_block_followed_by_blank_line() -> Result<()> {
 }
 
 #[test]
-fn checkbox_without_text_keeps_a_space() -> Result<()> {
-    for (input, mark) in [
-        ("- [ ]\n- d", "\u{2610}"),
-        ("- [X]\n- d", "\u{2612}"),
-        ("- [-]\n- d", "\u{2610}"),
-        ("1. [ ]\n2. d", "\u{2610}"),
-        ("- [ ]\n  : x\n- d", "\u{2610}"),
+fn table_line_after_a_nested_list_starts_a_paragraph() -> Result<()> {
+    // Describes the blocks of the first item after its nested list. Whether
+    // a paragraph is `Para` or `Plain` depends on list tightness, so both
+    // read as `text`.
+    fn after_nested(blocks: &[Block]) -> Vec<String> {
+        let items = match blocks {
+            [Block::BulletList(items), ..] => items,
+            [Block::OrderedList(list), ..] => &list.1,
+            [Block::BlockQuote(blocks)] => return after_nested(blocks),
+            _ => return vec![format!("{blocks:?}")],
+        };
+        let item = items.first().map_or(&[][..], Vec::as_slice);
+        let start = item
+            .iter()
+            .position(|block| {
+                matches!(
+                    block,
+                    Block::BulletList(_) | Block::OrderedList(_) | Block::DefinitionList(_)
+                )
+            })
+            .map_or(item.len(), |index| index + 1);
+        item[start..]
+            .iter()
+            .map(|block| match block {
+                Block::Para(text) | Block::Plain(text) => format!("text {}", stringify(text)),
+                Block::Table(table) => format!("table {}", table.attr.id),
+                Block::RawBlock(raw) => format!("raw {}", raw.1),
+                Block::BulletList(_) => "list".into(),
+                other => format!("{other:?}"),
+            })
+            .collect()
+    }
+    for (input, expected) in [
+        ("- a\n  - b\n  | t |\n- d", &["text | t |"][..]),
+        ("- a\n  - b\n\n  | t |\n- d", &["text | t |"]),
+        (
+            "- a\n  - b\n  | t |\n  | u |\n- d",
+            &["text | t |", "table "],
+        ),
+        ("- a\n  - b\n  | t |\n  c\n- d", &["text | t | c"]),
+        ("- a\n  - b\n  |t\n- d", &["text |t"]),
+        ("- a\n  - b\n    - c\n  | t |\n- d", &["text | t |"]),
+        ("1. a\n   - b\n   | t |\n2. d", &["text | t |"]),
+        ("- a\n  1. b\n  | t |\n- d", &["text | t |"]),
+        ("- a\n  - b :: c\n  | t |\n- d", &["text | t |"]),
+        (
+            "- a\n  - b\n  | t |\n  - c\n  | u |\n- d",
+            &["text | t |", "list", "text | u |"],
+        ),
+        (
+            "- a\n  - b\n  #+name: x\n  | t |\n- d",
+            &["raw #+name: x", "table "],
+        ),
+        (
+            "- a\n  - b\n  #+name: x\n  #+name: y\n  | t |\n- d",
+            &["raw #+name: x", "table y"],
+        ),
+        (
+            "- a\n  - b\n  #+name: x\n  c\n- d",
+            &["raw #+name: x", "text c"],
+        ),
+        (
+            "#+begin_quote\n- a\n  - b\n  | t |\n#+end_quote",
+            &["text | t |"],
+        ),
+        // A paragraph, a fixed-width line or a rule in between, or a nested
+        // list that is not in a bullet or ordered list item, keeps the table.
+        ("- a\n  - b\n  c\n\n  | t |\n- d", &["text c", "table "]),
+        (
+            "- a\n  - b\n  : y\n  | t |\n- d",
+            &[
+                "CodeBlock((Attr { id: \"\", classes: [], attributes: [] }, \"y\\n\"))",
+                "table ",
+            ],
+        ),
+        (
+            "- a\n  - b\n  -----\n  | t |\n- d",
+            &["HorizontalRule", "table "],
+        ),
     ] {
         let doc = read(input, &mut Context::pure())?;
-        let items = match doc.blocks.first() {
-            Some(Block::BulletList(items)) => items,
-            Some(Block::OrderedList(list)) => &list.1,
-            _ => return Err(Error::App(format!("Expected a list for {input:?}.").into())),
-        };
-        assert!(
-            matches!(
-                items[0].first(),
-                Some(Block::Para(text) | Block::Plain(text))
-                    if matches!(text.as_slice(), [Inline::Str(s), Inline::Space] if s.as_str() == mark)
-            ),
-            "{input:?}: {:?}",
-            doc.blocks
-        );
+        assert_eq!(after_nested(&doc.blocks), expected, "{input:?}");
     }
+    let doc = read("- a :: x\n  - b\n  | t |\n- d", &mut Context::pure())?;
+    assert!(
+        matches!(
+            doc.blocks.first(),
+            Some(Block::DefinitionList(items))
+                if matches!(items[0].1[0].as_slice(), [_, Block::BulletList(_), Block::Table(_)])
+        ),
+        "{:?}",
+        doc.blocks
+    );
     Ok(())
 }
 
 #[test]
-fn checkbox_without_text_round_trips_without_a_trailing_space() -> Result<()> {
-    let mut options = WriterOptions::default();
-    options.extensions = default_extensions("org");
-    for (input, expected) in [
-        ("- [ ]\n- [X]\n", "- [ ]\n- [X]\n"),
-        ("- [ ] a\n- [X]\n", "- [ ] a\n- [X]\n"),
-        ("1. [ ]\n2. d\n", "1. [ ]\n2. d\n"),
+fn footnote_referenced_in_list_keeps_table_after_definition_nested_list() -> Result<()> {
+    for (input, expected_id) in [
+        ("- a[fn:1]\n\n[fn:1] - k :: v\n\n  - b\n  | t |\n", ""),
+        (
+            "- a[fn:1]\n\n[fn:1] - k :: v\n\n  - b\n  #+name: x\n  | t |\n",
+            "x",
+        ),
     ] {
-        let mut context = Context::pure();
-        let doc = read(input, &mut context)?;
-        assert_eq!(
-            write(&doc, &options, &mut context)?,
-            expected.trim_end(),
-            "{input:?}"
+        let doc = read(input, &mut Context::pure())?;
+        let Some(Block::BulletList(items)) = doc.blocks.first() else {
+            return Err(Error::App(
+                format!("Expected bullet list for {input:?}").into(),
+            ));
+        };
+        let Some(Block::Plain(inlines) | Block::Para(inlines)) = items[0].first() else {
+            return Err(Error::App(
+                format!("Expected text in item for {input:?}").into(),
+            ));
+        };
+        let Some(Inline::Note(note)) = inlines
+            .iter()
+            .find(|inline| matches!(inline, Inline::Note(_)))
+        else {
+            return Err(Error::App(
+                format!("Expected footnote for {input:?}").into(),
+            ));
+        };
+        assert!(
+            matches!(
+                note.as_slice(),
+                [Block::DefinitionList(defs)]
+                    if matches!(
+                        defs[0].1[0].as_slice(),
+                        [_, Block::BulletList(_), Block::Table(table)]
+                            if table.attr.id == expected_id
+                    )
+            ),
+            "{input:?}: {note:?}"
         );
     }
     Ok(())
@@ -899,6 +992,54 @@ fn list_tightness_with_exported_results_and_silent_blocks() -> Result<()> {
                 .all(|block| matches!(block, Block::Para(_)) == loose),
             "{input:?}: {:?}",
             doc.blocks
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn checkbox_without_text_keeps_a_space() -> Result<()> {
+    for (input, mark) in [
+        ("- [ ]\n- d", "\u{2610}"),
+        ("- [X]\n- d", "\u{2612}"),
+        ("- [-]\n- d", "\u{2610}"),
+        ("1. [ ]\n2. d", "\u{2610}"),
+        ("- [ ]\n  : x\n- d", "\u{2610}"),
+    ] {
+        let doc = read(input, &mut Context::pure())?;
+        let items = match doc.blocks.first() {
+            Some(Block::BulletList(items)) => items,
+            Some(Block::OrderedList(list)) => &list.1,
+            _ => return Err(Error::App(format!("Expected a list for {input:?}.").into())),
+        };
+        assert!(
+            matches!(
+                items[0].first(),
+                Some(Block::Para(text) | Block::Plain(text))
+                    if matches!(text.as_slice(), [Inline::Str(s), Inline::Space] if s.as_str() == mark)
+            ),
+            "{input:?}: {:?}",
+            doc.blocks
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn checkbox_without_text_round_trips_without_a_trailing_space() -> Result<()> {
+    let mut options = WriterOptions::default();
+    options.extensions = default_extensions("org");
+    for (input, expected) in [
+        ("- [ ]\n- [X]\n", "- [ ]\n- [X]\n"),
+        ("- [ ] a\n- [X]\n", "- [ ] a\n- [X]\n"),
+        ("1. [ ]\n2. d\n", "1. [ ]\n2. d\n"),
+    ] {
+        let mut context = Context::pure();
+        let doc = read(input, &mut context)?;
+        assert_eq!(
+            write(&doc, &options, &mut context)?,
+            expected.trim_end(),
+            "{input:?}"
         );
     }
     Ok(())
