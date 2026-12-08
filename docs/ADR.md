@@ -1215,3 +1215,57 @@ and the [local licence](../third_party/licences/typst-codex.txt).
   Pandoc JSON wire format and public struct field layouts do not change. Because
   `Block` is now 32 bytes, `Callout::try_from_block` no longer triggers
   `clippy::result_large_err`, removing the target-dependent lint expectation.
+
+## ADR 36: Own CFF subsetter in `weavon-font` (2026-12-08)
+
+- **Context.** The embedded PDF engine embedded each font with CFF outlines
+  whole, with the warning `W_PDF_FONT_NOT_SUBSET`. A short Chinese, Japanese
+  or Korean document with Noto Sans CJK or Hiragino gave a PDF of 5 to 18 MB.
+  The engine needs subsets of name-keyed CFF, CID-keyed CFF and `CFF2`
+  fonts, also from `.ttc` and `.otc` collections.
+- **Candidates studied.** Each crate has the licence file named in
+  [`PRIOR_ART.md`](PRIOR_ART.md). The size is the growth of the stripped
+  release binary (`cargo build --locked --profile dist -p weavon-cli --bin
+  weavon`, then `tools/measure/size_ledger.py`) over `main` at `039c930`
+  (9,014,784 bytes).
+
+  | Option | Growth | Covers |
+  | --- | --- | --- |
+  | Own code (`crates/weavon-font/src/cff/`) | OWN_BYTES | CFF, CID-keyed CFF, `CFF2` at its default instance |
+  | `subsetter` 0.2.6, no features | +32,896 B | CFF and CID-keyed CFF; no `CFF2` |
+  | `subsetter` 0.2.6, feature `variable-fonts` | +279,312 B | `CFF2` becomes TrueType outlines through `skrifa` |
+  | `allsorts` 0.17.0 | ALLSORTS_BYTES | CFF, CID-keyed CFF, `CFF2` to CFF |
+
+  `skrifa` 0.42.1 reads and draws outlines but does not write fonts.
+  `write-fonts` 0.48.1 has no CFF writer. `ttf-parser` 0.25.1 reads outlines
+  only.
+- **Decision.** Weavon has its own CFF subsetter. It reads CFF and `CFF2`,
+  runs each kept charstring through a Type 2 interpreter, and writes one
+  CID-keyed CFF table with the character collection `Adobe-Identity-0`:
+  - Subroutines are flattened into each charstring. The output has no
+    global or local subroutines.
+  - A name-keyed font becomes CID-keyed with one Font DICT. A CID-keyed font
+    keeps the Font DICTs of the kept glyphs, with a new FDSelect.
+  - A `CFF2` font becomes a CFF font at its default instance. PDF readers do
+    not read `CFF2` font programs, so the PDF needs CFF.
+  - `seac` accented glyphs become one outline.
+  - Each charstring states the `hmtx` advance, so the font program and the
+    `/W` array of the PDF agree (PDF/A).
+  The PDF embeds the table as `/FontFile3 /Subtype /CIDFontType0C`. A font
+  that the subsetter cannot read embeds whole, with the warning and its
+  cause.
+- **Why.** The own code is the smallest option that covers `CFF2`, and it
+  gives CFF output, which every PDF reader reads. The `subsetter` option
+  for `CFF2` is 17 times larger and changes the outline format.
+- **Licence.** No code is copied. The design follows Adobe Technical Notes
+  5176 (CFF) and 5177 (Type 2 charstrings) and the OpenType `CFF2`
+  specification. The tests use `ttf-parser` 0.25.1 (MIT OR Apache-2.0) as an
+  independent outline reader; it is a dev-dependency and is not in the
+  binary. The test fonts are renamed subsets of Noto Sans CJK and STIX Two
+  Text (OFL-1.1), with the licence in `crates/weavon-font/tests/fonts/`.
+- **Consequences.** The input is untrusted. The interpreter limits the
+  subroutine depth to 10, the operand stack to 48 (CFF) or 513 (`CFF2`), the
+  work for one glyph to 262,144 steps and one output charstring to 65,535
+  bytes. It checks each INDEX size before it allocates. The fuzz target
+  `cff_subset` covers the parser. A short CJK document now gives a PDF of 16
+  to 22 KB.
