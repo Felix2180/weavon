@@ -594,7 +594,7 @@ fn sandboxed_environment_hides_curdir_and_script_host_paths() {
 function Pandoc(doc)
   assert(PANDOC_WRITER_OPTIONS.variables.curdir == nil, "curdir leaked: " .. tostring(PANDOC_WRITER_OPTIONS.variables.curdir))
   assert(PANDOC_SCRIPT_FILE == "myfilter.lua", "script path leaked: " .. tostring(PANDOC_SCRIPT_FILE))
-  local ok, err = pcall(error, "boom")
+  local ok, err = pcall(function() error("boom") end)
   assert(not ok)
   local msg = tostring(err)
   assert(msg:find("myfilter.lua:", 1, true), "expected basename in error: " .. msg)
