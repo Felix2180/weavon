@@ -1114,6 +1114,51 @@ def check_tool_tests(ctx: GateContext) -> Result:
     return failed(f"tool tests failed in {', '.join(failures)}") if failures else PASSED
 
 
+def changed_crates(ctx: GateContext) -> tuple[list[str] | None, str]:
+    """The package names of the workspace crates with changes since the merge base with --base (origin/main)."""
+    base = ctx.base or "origin/main"
+    merge_base = subprocess.run(["git", "merge-base", "HEAD", base], cwd=ctx.root, capture_output=True, text=True)
+    if merge_base.returncode != 0:
+        return None, f"git merge-base HEAD {base} failed: {merge_base.stderr.strip()}"
+    names: set[str] = set()
+    for argv in (
+        ["git", "diff", "--name-only", merge_base.stdout.strip(), "--"],
+        ["git", "ls-files", "--others", "--exclude-standard"],
+    ):
+        proc = subprocess.run(argv, cwd=ctx.root, capture_output=True, text=True)
+        if proc.returncode != 0:
+            return None, f"{' '.join(argv)} failed: {proc.stderr.strip()}"
+        names.update(line for line in proc.stdout.splitlines() if line)
+    members = tomllib.loads((ctx.root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["members"]
+    crates: list[str] = []
+    for member in members:
+        if any(name == member or name.startswith(member + "/") for name in names):
+            manifest = tomllib.loads((ctx.root / member / "Cargo.toml").read_text(encoding="utf-8"))
+            crates.append(manifest["package"]["name"])
+    workspace_files = {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "clippy.toml"}
+    if names & workspace_files:
+        return [], "a workspace file changed"
+    return sorted(crates), base
+
+
+def check_rust_clippy_changed(ctx: GateContext) -> Result:
+    crates, detail = changed_crates(ctx)
+    if crates is None:
+        return failed(detail)
+    if detail == "a workspace file changed":
+        argv = ["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--quiet", "--", "-D", "warnings"]
+    elif not crates:
+        note(ctx, f"rust-clippy-changed: no workspace crate changed since {detail}")
+        return PASSED
+    else:
+        argv = ["cargo", "clippy", "--all-targets", "--locked", "--quiet"]
+        for crate in crates:
+            argv += ["-p", crate]
+        argv += ["--", "-D", "warnings"]
+    code, _ = run_cmd(argv, ctx)
+    return PASSED if code == 0 else failed(f"exit code {code} of {' '.join(argv)[:200]}")
+
+
 def _host_triple() -> str | None:
     proc = subprocess.run(["rustc", "-vV"], capture_output=True, text=True)
     if proc.returncode != 0:
@@ -1706,17 +1751,17 @@ def check_container_image(ctx: GateContext) -> Result:
 
 # Single canonical check registry. Adding a check is one entry here.
 CHECKS: list[Check] = [
-    Check("workflow-gate-audit", check_workflow_gate_audit, ("local", "ci", "platform", "pages", "release", "publish", "measure"), "All workflows invoke the unified gate"),
-    Check("rust-fmt", cmd_check(["cargo", "fmt", "--all", "--", "--check"]), ("local", "ci", "platform", "measure"), "Rust formatting"),
+    Check("workflow-gate-audit", check_workflow_gate_audit, ("local", "quick", "ci", "platform", "pages", "release", "publish", "measure"), "All workflows invoke the unified gate"),
+    Check("rust-fmt", cmd_check(["cargo", "fmt", "--all", "--", "--check"]), ("local", "quick", "ci", "platform", "measure"), "Rust formatting"),
     # The licence index is private to the maintainer machine, so CI does not list this check.
     Check("licence-scan", check_licence_scan, ("local", "maintainer", "measure"), "Copyleft shingle scan"),
-    Check("no-oracle-call", check_no_oracle_call, ("local", "ci", "platform", "release", "publish", "measure"), "No Pandoc oracle calls in library crates"),
-    Check("msrv-metadata", check_msrv_metadata, ("local", "ci", "platform", "msrv", "release", "publish", "measure"), "Single-source MSRV metadata consistency"),
-    Check("release-manifests", check_release_manifests, ("local", "ci", "release", "publish", "measure"), "Package manifest versions and internal workspace pins"),
+    Check("no-oracle-call", check_no_oracle_call, ("local", "quick", "ci", "platform", "release", "publish", "measure"), "No Pandoc oracle calls in library crates"),
+    Check("msrv-metadata", check_msrv_metadata, ("local", "quick", "ci", "platform", "msrv", "release", "publish", "measure"), "Single-source MSRV metadata consistency"),
+    Check("release-manifests", check_release_manifests, ("local", "quick", "ci", "release", "publish", "measure"), "Package manifest versions and internal workspace pins"),
     Check("notices-check", cmd_check([PYTHON, "-B", "tools/check_notices.py"]), ("local", "ci", "release", "publish", "publish-crates", "measure"), "Crate third-party NOTICE.md coverage"),
     Check("cargo-deny", check_cargo_deny, ("local", "ci", "release", "publish", "security", "measure"), "Dependency advisories, licences, bans, and sources"),
     Check("cargo-audit", check_cargo_audit, ("local", "ci", "release", "publish", "security", "measure"), "RustSec advisory audit"),
-    Check("issues-tidy", cmd_check([PYTHON, "-B", "tools/issues_tidy.py", "--check"]), ("local", "ci", "platform", "release", "publish", "measure"), "docs/ISSUES.md table sorting and closed rows"),
+    Check("issues-tidy", cmd_check([PYTHON, "-B", "tools/issues_tidy.py", "--check"]), ("local", "quick", "ci", "platform", "release", "publish", "measure"), "docs/ISSUES.md table sorting and closed rows"),
     Check("site-build", cmd_check([PYTHON, "-B", "tools/site/build_site.py", "--check"]), ("local", "ci", "platform", "pages", "release", "publish", "measure"), "site/ matches site generator output"),
     Check("facts-check", check_facts, ("local", "release", "publish", "measure"), "Single-source repository facts"),
     Check("site-assets", check_site_assets, ("ci", "pages"), "Hosted site assets, CNAME, JS syntax, and IndexNow"),
@@ -1724,6 +1769,7 @@ CHECKS: list[Check] = [
     Check("site-seo", cmd_check([PYTHON, "-B", "-m", "unittest", "tools/measure/test_site_seo.py"], env={"PYTHONDONTWRITEBYTECODE": "1"}), ("local", "ci", "platform", "pages", "release", "publish", "measure"), "Static site SEO and integrity suite"),
     Check("release-notes", check_release_notes, ("release", "publish"), "Annotated tag release notes and CHANGELOG checks"),
     Check("oracle-stamps", check_oracle_stamps, ("release", "publish"), "Stored oracle records match spec/inventory/oracle.json"),
+    Check("rust-clippy-changed", check_rust_clippy_changed, ("quick",), "Clippy lints of the crates that changed since --base (origin/main)"),
     Check("rust-clippy", cmd_check(["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--quiet", "--", "-D", "warnings"]), ("local", "ci", "platform", "measure"), "Clippy lints across workspace"),
     Check("rust-doc", cmd_check(["cargo", "doc", "--workspace", "--no-deps", "--locked", "--quiet"], env={"RUSTDOCFLAGS": "-D warnings"}), ("local", "ci", "platform", "measure"), "Rustdoc warnings check", hosts=("linux", "macos")),
     Check("c-abi-build", cmd_check(["cargo", "build", "--locked", "--quiet", "-p", "weavon-c"]), ("local", "ci", "platform", "measure"), "Build weavon-c staticlib for C ABI tests"),
@@ -1732,7 +1778,7 @@ CHECKS: list[Check] = [
     Check("wasm-check", check_wasm, ("ci",), "WebAssembly wasm32 build and all-formats tests"),
     Check("docs-fmt", check_docs_fmt, ("local", "ci", "release"), "weavon fmt --check and AST round-trip on repo docs"),
     Check("ecosystem-tests", check_ecosystem_tests, ("local", "ci", "release", "publish"), "Installer and ecosystem integration tests"),
-    Check("wallclock-tests", cmd_check([PYTHON, "-B", "tools/wallclock_tests.py"]), ("local", "ci", "platform", "measure"), "No test outside the timing profile asserts on a wall-clock time"),
+    Check("wallclock-tests", cmd_check([PYTHON, "-B", "tools/wallclock_tests.py"]), ("local", "quick", "ci", "platform", "measure"), "No test outside the timing profile asserts on a wall-clock time"),
     Check("timing-tests", cmd_check(["cargo", "test", "--workspace", "--locked", "--quiet", "--", "--test-threads=1"], env={"WEAVON_TIMING": "1"}), ("timing",), "Real time limits of the tests, one test at a time (run on a quiet machine)"),
     Check("tool-tests", check_tool_tests, ("local", "ci", "release", "publish", "measure"), "Python tool unit tests"),
     Check("dist-smoke", check_dist_smoke, ("dist",), "Stripped dist build and CLI smoke tests"),
@@ -1772,7 +1818,7 @@ def _duration(seconds: float) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run the unified Weavon verification gate.")
-    parser.add_argument("--profile", default="local", choices=ALL_PROFILES, help="gate profile to run")
+    parser.add_argument("--profile", default="local", choices=ALL_PROFILES, help="gate profile to run (quick: the fast checks before a commit)")
     parser.add_argument("--check", dest="checks", action="append", choices=list(CHECKS_BY_NAME), help="run only named check(s)")
     parser.add_argument("--list", action="store_true", help="list checks and profiles, then exit")
     parser.add_argument("--update-spec", action="store_true", help="update spec/baseline.json and spec/capabilities.json after tests pass")

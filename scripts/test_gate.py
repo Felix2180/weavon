@@ -873,6 +873,33 @@ class CargoPlantedFaultTests(GateTestCase):
         reason = self.assertFails(self._run("c-abi-build", "pub fn f() -> u8 { \"no\" }\n", crate="weavon-c"))
         self.assertIn("weavon-c", reason)
 
+    @planted_fault("rust-clippy-changed")
+    def test_planted_fault_lint_in_a_changed_crate_fails(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-clippy-changed-") as tmp:
+            root = Path(tmp)
+            (root / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/old", "crates/new"]\nresolver = "2"\n', encoding="utf-8")
+            shutil.copy2(gate.ROOT / "rust-toolchain.toml", root / "rust-toolchain.toml")
+            # The unchanged crate has a lint: the check must not look at it.
+            for name, lib_rs in (("old", "pub fn f(x: u8) -> bool {\n    x == x\n}\n"), ("new", "pub fn g() {}\n")):
+                (root / f"crates/{name}/src").mkdir(parents=True)
+                (root / f"crates/{name}/Cargo.toml").write_text(f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2021"\n', encoding="utf-8")
+                (root / f"crates/{name}/src/lib.rs").write_text(lib_rs, encoding="utf-8")
+            (root / ".gitignore").write_text("target/\n", encoding="utf-8")
+            subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=root, check=True, capture_output=True)
+            git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+            subprocess.run([*git, "commit", "-qm", "base"], cwd=root, check=True)
+            base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, check=True, capture_output=True, text=True).stdout.strip()
+            ctx = gate.GateContext(root=root, profile="quick", base=base, log_path=root / "log")
+            check = gate.CHECKS_BY_NAME["rust-clippy-changed"]
+            with mock.patch.dict(gate.os.environ, {"CARGO_TARGET_DIR": str(root / "target")}):
+                self.assertPasses(check.run(ctx))
+                (root / "crates/new/src/lib.rs").write_text("pub fn g(x: u8) -> bool {\n    x == x\n}\n", encoding="utf-8")
+                reason = self.assertFails(check.run(ctx))
+        self.assertIn("-p new", reason)
+        self.assertNotIn("-p old", reason)
+
     @planted_fault("timing-tests")
     def test_planted_fault_time_limit_fails_only_in_the_timing_profile(self) -> None:
         lib_rs = (
