@@ -495,6 +495,8 @@ behavior of Pandoc 3.13.
 
 ### Embedding, sandbox, and limits
 
+These features start Phase 3 of docs/VISION.md.
+
 - The `weavon-c` crate provides a C ABI (`cdylib` and `staticlib`) with the
   header `include/weavon.h`. Its functions are `weavon_convert`,
   `weavon_diff`, `weavon_chunk`, `weavon_lint`, `weavon_result_free`, and a
@@ -520,6 +522,8 @@ behavior of Pandoc 3.13.
   output, and text writers keep `data:` URI images.
 
 ### Embedded PDF engine and native server
+
+These features start Phase 4 of docs/VISION.md.
 
 - An embedded PDF 1.7 engine in pure Rust is available as
   `--pdf-engine=embedded` in native mode. It writes the PDF directly from
@@ -553,6 +557,8 @@ behavior of Pandoc 3.13.
   routes, the bytes, and the help text of Pandoc 3.13.
 
 ### Images, accessible PDF, SVG math, and WebAssembly
+
+These features continue Phase 4 of docs/VISION.md.
 
 - The embedded PDF engine compresses its content streams with Flate. The
   compressed bytes depend only on the input, so `SOURCE_DATE_EPOCH` output
