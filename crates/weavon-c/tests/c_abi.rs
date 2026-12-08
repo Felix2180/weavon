@@ -1073,7 +1073,7 @@ fn readme_quickstart_compiles_and_runs_as_strict_c99() {
     let work = Path::new(env!("CARGO_TARGET_TMPDIR")).join("weavon-c-readme");
     std::fs::create_dir_all(&work).unwrap();
     let source = work.join("main.c");
-    std::fs::write(&source, source_text).unwrap();
+    std::fs::write(&source, format!("{source_text}\n")).unwrap();
     let object = work.join("main.o");
     let compile = Command::new("cc")
         .args(["-std=c99", "-Wall", "-Wextra", "-Werror", "-pedantic", "-c"])
