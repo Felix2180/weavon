@@ -476,6 +476,34 @@ class TestSingleSourceFacts(unittest.TestCase):
                 finally:
                     path.write_text(original, encoding="utf-8")
 
+    def test_item2_generated_quantity_grammar_cases_all_fail(self) -> None:
+        """Every generated line from QUANTITY_GRAMMAR (each fact, unit, and number form) fails."""
+        repo = D.load_repo_facts(self.tmp_root)
+        cases = check_facts.generate_grammar_test_cases(repo)
+        self.assertGreaterEqual(len(cases), 100)
+
+        readme = self.tmp_root / "README.md"
+        original = readme.read_text(encoding="utf-8")
+        base_lines = original.rstrip("\n").splitlines()
+        start_ln = len(base_lines) + 2
+        planted_block = "\n".join(line for _, line in cases)
+        try:
+            readme.write_text("\n".join(base_lines) + "\n\n" + planted_block + "\n", encoding="utf-8")
+            _, findings = check_facts.check_repo(self.tmp_root)
+            stale_lines = {
+                f.line
+                for f in findings
+                if f.status == "stale" and f.path == "README.md" and f.fact == "unbound_quantity"
+            }
+            missed = [
+                (cid, start_ln + idx, line)
+                for idx, (cid, line) in enumerate(cases)
+                if (start_ln + idx) not in stale_lines
+            ]
+            self.assertEqual(missed, [], msg=f"{len(missed)}/{len(cases)} generated cases missed: {missed[:10]}")
+        finally:
+            readme.write_text(original, encoding="utf-8")
+
     # -------------------------------------------------------------------------
     # PR 45 inventory & generator defect tests
     # -------------------------------------------------------------------------

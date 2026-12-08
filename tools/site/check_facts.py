@@ -665,48 +665,233 @@ def process_bound_spans(
 # 4. Pass 2: Unbound quantity detection & single allowlist
 # =============================================================================
 
-_NUM = r"(?:\d{1,3}(?:[, _]\d{3})+(?:\.\d+)?|\d{1,3}(?:\.\d{3})+|\d+(?:\.\d+)?)"
-_NB = r"(?<![A-Za-z0-9_-])"
-_UNITS_CS = r"(?:bytes|KiB|MiB|GiB|KB|MB|GB|ms|B)"
-_NOUNS = r"(?i:formats?|readers?|writers?|units?|tests?|crates?|languages?|workloads?|targets?)"
-_MOD_WORD = (
-    r"(?!(?i:the|this|that|these|those|and|or|for|with|from|into|are|is|was|were|"
-    r"in|on|of|to|by|at|as|between|per|each|all|any|every|than|then|not|no|only|"
-    r"also|just|even|still|more|less|most|least|has|have|had|be|been|being|can|"
-    r"may|will|must|should|would|could)\b)[A-Za-z][A-Za-z0-9_-]*"
-)
+# Single data-driven grammar for Pass 2 unbound quantity detection.
+# Both the compiled matchers (`QTY_RE`, `_TABLE_CUE_RE`, `_BARE_NUM_CELL_RE`)
+# and the generated test cases (`generate_grammar_test_cases`) are built from
+# `QUANTITY_GRAMMAR` so coverage and tests stay in lockstep.
 _ONES_W = r"(?:one|two|three|four|five|six|seven|eight|nine)"
 _TEENS_W = r"(?:ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen)"
 _TENS_W = r"(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)"
 _WORD_NUM_99 = rf"(?:{_TENS_W}(?:[-\s]+{_ONES_W})?|{_TEENS_W}|{_ONES_W})"
+_WORD_NUM_999 = rf"(?:{_ONES_W}\s+hundred(?:(?:\s+and)?\s+{_WORD_NUM_99})?|{_WORD_NUM_99})"
+_WORD_NUM = rf"(?:{_WORD_NUM_999}\s+thousand(?:(?:,?\s+(?:and\s+)?)?{_WORD_NUM_999})?|{_WORD_NUM_999})"
 
-QTY_RE = re.compile(
-    rf"(?:"
-    rf"\b[Pp]andoc\s+\d+\.\d+(?:\.\d+)?"
-    rf"|{_NB}v\d+\.\d+\.\d+\b"
-    rf"|\b[Ww]eavon\s+\d+\.\d+\.\d+\b"
-    rf"|\b(?i:version)\s+v?\d+\.\d+(?:\.\d+)?\b"
-    rf"|{_NB}{_NUM}\s+of\s+{_NUM}\b"
-    rf"|{_NB}{_NUM}\s*%"
-    rf"|{_NB}{_NUM}x\b(?![0-9A-Fa-f])"
-    rf"|{_NB}{_NUM}\s*{_UNITS_CS}\b"
-    rf"|{_NB}\d+(?:\.\d+)?\s+s\b"
-    rf"|{_NB}{_NUM}\s+(?:{_MOD_WORD}\s+){{0,2}}{_NOUNS}\b"
-    rf"|\b(?i:{_WORD_NUM_99})\s+(?:{_MOD_WORD}\s+){{0,2}}{_NOUNS}\b"
-    rf"|\b{_NOUNS}\s+(?:{_MOD_WORD}\s+){{0,1}}{_NUM}\b"
-    rf"|\b{_NOUNS}\s*\(\s*{_NUM}\s*\)"
-    rf"|{_NB}{_NUM}\s*\(\s*(?:{_MOD_WORD}\s+){{0,2}}{_NOUNS}\s*\)"
-    rf"|\b(?i:released?)\s+(?:(?i:on|in|at|as|date|is|was)\s+){{0,2}}\d{{4}}-\d{{2}}-\d{{2}}\b"
-    rf"|\b\d{{4}}-\d{{2}}-\d{{2}}\s+(?i:released?)\b"
-    rf")"
-)
+QUANTITY_GRAMMAR: dict[str, object] = {
+    "digit_number_forms": (
+        ("grouped_comma", r"\d{1,3}(?:,\d{3})+(?:\.\d+)?", "66,119"),
+        ("grouped_space", r"\d{1,3}(?: \d{3})+(?:\.\d+)?", "66 119"),
+        ("grouped_underscore", r"\d{1,3}(?:_\d{3})+(?:\.\d+)?", "66_119"),
+        ("grouped_dot", r"\d{1,3}(?:\.\d{3})+", "66.119"),
+        ("decimal", r"\d+\.\d+", "9.31"),
+        ("integer", r"\d+", "42"),
+    ),
+    "word_number_forms": (
+        ("word_ones", _ONES_W, "seven"),
+        ("word_teens", _TEENS_W, "fifteen"),
+        ("word_tens", _TENS_W, "twenty"),
+        ("word_compound_hyphen", rf"{_TENS_W}-{_ONES_W}", "fifty-two"),
+        ("word_compound_space", rf"{_TENS_W}\s+{_ONES_W}", "fifty two"),
+        ("word_hundreds", rf"{_ONES_W}\s+hundred(?:(?:\s+and)?\s+{_WORD_NUM_99})?", "one hundred ninety-four"),
+        (
+            "word_thousands",
+            rf"{_WORD_NUM_999}\s+thousand(?:(?:,?\s+(?:and\s+)?)?{_WORD_NUM_999})?",
+            "nine hundred ninety-nine thousand",
+        ),
+    ),
+    # Case-sensitive short unit symbols (attached or spaced after a number)
+    "unit_symbols_cs": ("bytes", "KiB", "MiB", "GiB", "KB", "MB", "GB", "ms", "B"),
+    # Special symbol units with dedicated boundary rules
+    "unit_symbols_special": ("%", "x", "s"),
+    # Case-insensitive spelled-out unit words
+    "unit_words": (
+        "millisecond", "milliseconds",
+        "second", "seconds",
+        "minute", "minutes",
+        "byte", "bytes",
+        "kilobyte", "kilobytes",
+        "megabyte", "megabytes",
+        "gigabyte", "gigabytes",
+        "percent",
+        "times",
+    ),
+    # Case-insensitive fact nouns
+    "fact_nouns": (
+        "format", "formats",
+        "reader", "readers",
+        "writer", "writers",
+        "unit", "units",
+        "test", "tests",
+        "crate", "crates",
+        "language", "languages",
+        "workload", "workloads",
+        "target", "targets",
+    ),
+    # Case-insensitive product/tool names with optional hyphen/space and optional `v`
+    "named_versions": (
+        ("pandoc", r"\d+\.\d+(?:\.\d+)?", ("pandoc v3.13", "PANDOC 3.13", "Pandoc-3.13", "Pandoc 3.13")),
+        ("weavon", r"\d+\.\d+\.\d+", ("weavon v0.3.0", "WEAVON 0.3.0", "Weavon-0.3.0", "Weavon 0.3.0")),
+        ("rust", r"\d+\.\d+(?:\.\d+)?", ("rust v1.99.1", "RUST 1.88", "Rust-1.99.1", "Rust 1.88")),
+        ("msrv", r"\d+\.\d+(?:\.\d+)?", ("msrv v1.88", "MSRV 1.88", "MSRV-1.88")),
+    ),
+    # Version prefix forms
+    "version_word_examples": ("version 0.3.0", "version v3.13", "Version 1.99.1", "v0.2.9"),
+    # Release words + optional connectors next to an ISO date (YYYY-MM-DD)
+    "release_words": ("release", "released", "published", "shipped"),
+    "release_connectors": ("on", "in", "at", "as", "date", "is", "was"),
+    "release_date_examples": (
+        "Released on 2026-12-05 as version 0.3.0.",
+        "Release date: 2026-12-05.",
+        "Published on 2026-12-05.",
+        "Shipped 2026-12-05.",
+        "2026-12-05 release of Weavon.",
+    ),
+    # Representative unbound planted sentence for every fact group in build_fact_tokens()
+    "fact_group_examples": {
+        "weavon_version": "Weavon v0.2.9 ships today.",
+        "release_date": "Released on 2026-12-05 for all users.",
+        "pandoc_version": "Weavon is a drop-in for pandoc v3.13.",
+        "msrv": "Builds require MSRV 1.87 or newer.",
+        "rust_toolchain": "CI pins Rust 1.98.0 for workspace checks.",
+        "crates": "The workspace holds fifty-two crates.",
+        "release_targets": "Release workflow packages seven targets.",
+        "format_counts": "Supports fifty-five formats out of the box.",
+        "highlight_languages": "Syntax highlighting ships one hundred ninety-three languages.",
+        "lua_names": "Lua exposes 467 of 468 names.",
+        "translated_tags": "Ships 101 language translations.",
+        "conformance_units": "Weavon matches 99.5 percent of the conformance units.",
+        "corpus": "Corpus passes 127 of 128 real documents.",
+        "pandoc_testsuite": "Upstream testsuite passes 2,400 of 2,500 tests.",
+        "server_matrix": "Server matches 300 of 303 units.",
+        "binary_size": "The release binary is nine megabytes on disk.",
+        "binary_delta": "Binary shrank by 792 kilobytes from the prior release.",
+        "wall_workloads": "A DOCX file converts to JSON in 25 milliseconds.",
+        "speed_vs_pandoc": "Weavon is twenty times faster than Pandoc.",
+        "v02_vs_v03_speed": "Conversion runs 1.25x faster than before.",
+        "rss_vs_pandoc": "Peak RSS is 3.5 times lower than Pandoc.",
+        "cold_start": "Cold start finishes in 3 milliseconds.",
+        "wasm_sizes": "Core WASM bundle is 4.74 megabytes raw.",
+        "wasm_speed": "Markdown in WASM finishes in 2 milliseconds.",
+    },
+    # Non-modifier English stop words excluded between a number and a fact noun
+    "mod_stop_words": (
+        "the", "this", "that", "these", "those", "and", "or", "for", "with", "from",
+        "into", "are", "is", "was", "were", "in", "on", "of", "to", "by", "at", "as",
+        "between", "per", "each", "all", "any", "every", "than", "then", "not", "no",
+        "only", "also", "just", "even", "still", "more", "less", "most", "least",
+        "has", "have", "had", "be", "been", "being", "can", "may", "will", "must",
+        "should", "would", "could",
+    ),
+}
 
-_TABLE_CUE_RE = re.compile(
-    rf"(?:(?<![A-Za-z0-9_])(?:{_UNITS_CS}|%)(?![A-Za-z0-9_])|\b{_NOUNS}\b)"
+
+def _compile_quantity_grammar(
+    grammar: dict[str, object],
+) -> tuple[str, str, str, str, str, re.Pattern[str], re.Pattern[str], re.Pattern[str]]:
+    """Compiles the regex patterns used by Pass 2 from `QUANTITY_GRAMMAR`."""
+    digit_alts = "|".join(pat for _, pat, _ in grammar["digit_number_forms"])
+    num_re = rf"(?:{digit_alts})"
+    nb = r"(?<![A-Za-z0-9_-])"
+    units_cs = "(?:" + "|".join(re.escape(u) for u in grammar["unit_symbols_cs"]) + ")"
+    unit_words = "(?i:" + "|".join(re.escape(u) for u in sorted(grammar["unit_words"], key=len, reverse=True)) + ")"
+    nouns = "(?i:" + "|".join(re.escape(n) for n in sorted(grammar["fact_nouns"], key=len, reverse=True)) + ")"
+    stops = "|".join(grammar["mod_stop_words"])
+    mod_word = rf"(?!(?i:{stops})\b)[A-Za-z][A-Za-z0-9_-]*"
+    rel_words = "(?i:" + "|".join(grammar["release_words"]) + ")"
+    rel_conn = "(?i:" + "|".join(grammar["release_connectors"]) + ")"
+
+    parts: list[str] = []
+    # Named product/tool versions (case-insensitive, space or hyphen, optional `v`)
+    for name, ver_pat, _ in grammar["named_versions"]:
+        parts.append(rf"(?<![A-Za-z0-9_.-])(?i:{re.escape(name)})[\s-]+v?{ver_pat}\b")
+    # Standalone vX.Y.Z and `version v?X.Y(.Z)`
+    parts.append(rf"{nb}v\d+\.\d+\.\d+\b")
+    parts.append(rf"\b(?i:version)\s+v?\d+\.\d+(?:\.\d+)?\b")
+    # Ratios (`X of Y`, digits or number words)
+    parts.append(rf"{nb}{num_re}\s+of\s+{num_re}\b")
+    parts.append(rf"\b(?i:{_WORD_NUM})\s+of\s+(?i:{_WORD_NUM})\b")
+    # Numbers + symbol units (`%`, `x`, short units, `s`)
+    parts.append(rf"{nb}{num_re}\s*%")
+    parts.append(rf"\b(?i:{_WORD_NUM})\s*%")
+    parts.append(rf"{nb}{num_re}x\b(?![0-9A-Fa-f])")
+    parts.append(rf"{nb}{num_re}\s*{units_cs}\b")
+    parts.append(rf"\b(?i:{_WORD_NUM})\s+{units_cs}\b")
+    parts.append(rf"{nb}\d+(?:\.\d+)?\s+s\b")
+    # Numbers or spelled words before/after written-out unit words
+    parts.append(rf"{nb}{num_re}\s+{unit_words}\b")
+    parts.append(rf"\b(?i:{_WORD_NUM})\s+{unit_words}\b")
+    parts.append(rf"\b{unit_words}\s+{num_re}\b")
+    parts.append(rf"\b{unit_words}\s+(?i:{_WORD_NUM})\b")
+    # Numbers or spelled words before/after fact nouns (and parenthesized forms)
+    parts.append(rf"{nb}{num_re}\s+(?:{mod_word}\s+){{0,2}}{nouns}\b")
+    parts.append(rf"\b(?i:{_WORD_NUM})\s+(?:{mod_word}\s+){{0,2}}{nouns}\b")
+    parts.append(rf"\b{nouns}\s+(?:{mod_word}\s+){{0,1}}{num_re}\b")
+    parts.append(rf"\b{nouns}\s+(?:{mod_word}\s+){{0,1}}(?i:{_WORD_NUM})\b")
+    parts.append(rf"\b{nouns}\s*\(\s*(?:{num_re}|(?i:{_WORD_NUM}))\s*\)")
+    parts.append(rf"(?:{nb}{num_re}|\b(?i:{_WORD_NUM}))\s*\(\s*(?:{mod_word}\s+){{0,2}}{nouns}\s*\)")
+    # Release dates next to release words (before or after)
+    parts.append(rf"\b{rel_words}\s+(?:{rel_conn}:?\s+){{0,2}}\d{{4}}-\d{{2}}-\d{{2}}\b")
+    parts.append(rf"\b\d{{4}}-\d{{2}}-\d{{2}}\s+{rel_words}\b")
+
+    qty_re = re.compile("(?:" + "|".join(parts) + ")")
+    table_cue_re = re.compile(
+        rf"(?:(?<![A-Za-z0-9_])(?:{units_cs}|%)(?![A-Za-z0-9_])|\b{unit_words}\b|\b{nouns}\b)"
+    )
+    bare_num_cell_re = re.compile(
+        rf"^{num_re}(?:\s*(?:{units_cs}|{unit_words}|%|x|s))?(?:\s*/\s*{num_re}(?:\s*(?:{units_cs}|{unit_words}|%|x|s))?)?$"
+    )
+    return num_re, nb, units_cs, nouns, mod_word, qty_re, table_cue_re, bare_num_cell_re
+
+
+_NUM, _NB, _UNITS_CS, _NOUNS, _MOD_WORD, QTY_RE, _TABLE_CUE_RE, _BARE_NUM_CELL_RE = _compile_quantity_grammar(
+    QUANTITY_GRAMMAR
 )
-_BARE_NUM_CELL_RE = re.compile(
-    rf"^{_NUM}(?:\s*(?:{_UNITS_CS}|%|x|s))?(?:\s*/\s*{_NUM}(?:\s*(?:{_UNITS_CS}|%|x|s))?)?$"
-)
+_QTY_PREFILTER_RE = re.compile(rf"\d|\b(?i:{_ONES_W}|{_TEENS_W}|{_TENS_W})\b")
+
+
+def generate_grammar_test_cases(repo: dict) -> list[tuple[str, str]]:
+    """Generates one planted unbound-quantity line for every fact group, unit form, and number form."""
+    cases: list[tuple[str, str]] = []
+    tokens = build_fact_tokens(repo)
+    groups = sorted({tok.group for tok in tokens.values()})
+    fact_examples: dict[str, str] = QUANTITY_GRAMMAR["fact_group_examples"]
+    for group in groups:
+        if group not in fact_examples:
+            raise KeyError(f"QUANTITY_GRAMMAR['fact_group_examples'] is missing fact group {group!r}")
+        cases.append((f"fact:{group}", fact_examples[group]))
+
+    for sym in QUANTITY_GRAMMAR["unit_symbols_cs"]:
+        cases.append((f"unit_sym:{sym}", f"Measured output size is 12.5 {sym} total."))
+    for sym in QUANTITY_GRAMMAR["unit_symbols_special"]:
+        sample = "99.5%" if sym == "%" else ("12.5x" if sym == "x" else "12.5 s")
+        cases.append((f"unit_special:{sym}", f"Measured result reaches {sample} on macOS."))
+    for word in QUANTITY_GRAMMAR["unit_words"]:
+        cases.append((f"unit_word_num:{word}", f"A run uses 25 {word} on this input."))
+        cases.append((f"unit_word_spelled:{word}", f"A run uses twenty {word} on this input."))
+        cases.append((f"unit_word_after:{word}", f"Measured {word} twenty on this input."))
+
+    for name, _, sample in QUANTITY_GRAMMAR["digit_number_forms"]:
+        cases.append((f"num_before_noun:{name}", f"The build checks {sample} crates in total."))
+        cases.append((f"num_after_noun:{name}", f"Workspace crates {sample} in total."))
+    for name, _, sample in QUANTITY_GRAMMAR["word_number_forms"]:
+        cases.append((f"word_before_noun:{name}", f"The workspace holds {sample} crates."))
+        cases.append((f"word_after_noun:{name}", f"Workspace crates {sample} in total."))
+        cases.append((f"word_before_unit:{name}", f"The job runs {sample} times on CI."))
+        cases.append((f"word_after_unit:{name}", f"Measured times {sample} on CI."))
+
+    for noun in QUANTITY_GRAMMAR["fact_nouns"]:
+        cases.append((f"noun:{noun}", f"Checked 19 {noun} in the suite."))
+
+    for pname, _, examples in QUANTITY_GRAMMAR["named_versions"]:
+        for idx, ex in enumerate(examples):
+            cases.append((f"named_ver:{pname}:{idx}", f"Configured against {ex} oracle."))
+
+    for idx, ex in enumerate(QUANTITY_GRAMMAR["version_word_examples"]):
+        cases.append((f"ver_prefix:{idx}", f"Built for {ex} release."))
+
+    for idx, ex in enumerate(QUANTITY_GRAMMAR["release_date_examples"]):
+        cases.append((f"release_date:{idx}", ex))
+
+    return cases
 _MD_SEP_ROW_RE = re.compile(r"^\|(?:\s*:?-{3,}:?\s*\|)+\s*$")
 _HTML_TABLE_RE = re.compile(r"<table\b[^>]*>.*?</table>", re.I | re.S)
 _HTML_TR_RE = re.compile(r"<tr\b[^>]*>.*?</tr>", re.I | re.S)
@@ -1017,7 +1202,12 @@ def scan_unbound_quantities(
         )
 
     for ln, scan_str, raw_line in candidates:
+        if "<" not in scan_str and "*" not in scan_str and "`" not in scan_str:
+            if not _QTY_PREFILTER_RE.search(scan_str):
+                continue
         cleaned = normalize_for_quantity_scan(scan_str)
+        if not _QTY_PREFILTER_RE.search(cleaned):
+            continue
         m = QTY_RE.search(cleaned)
         if not m:
             continue

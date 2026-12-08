@@ -403,7 +403,7 @@ FASTER_PANDOC = {
         "name": "Measure Weavon against Pandoc on your computer",
         "description": "Build the size-optimized program and compare it with your Pandoc, using the benchmark tool of the repository.",
         "time": "PT15M",
-        "tools": ["Rust 1.88 or later", "Python 3.11 or later", f"Pandoc {P}"],
+        "tools": [f"Rust {D.MSRV} or later", "Python 3.11 or later", f"Pandoc {P}"],
         "steps": [
             {"id": "step-clone", "name": "Get the source", "text": "Clone the repository and go into its folder.", "code": f"git clone {D.REPO_URL}\ncd weavon"},
             {"id": "step-build", "name": "Build the measured program", "text": "Build the `dist` profile, which the published numbers use.", "code": "cargo build --profile dist -p weavon-cli"},

@@ -134,7 +134,7 @@ scripts/fuzz.sh crates/YOUR_CRATE TARGET 900
 
 ## Conformance cases
 
-The case format is documented in [`../conformance/README.md`](../conformance/README.md). Group related cases in one TOML file, drawing edge cases from the Pandoc manual and black-box oracle runs. When the oracle's output surprises you, keep the case anyway because the oracle defines `--compat=pandoc-3.14` behaviour.
+The case format is documented in [`../conformance/README.md`](../conformance/README.md). Group related cases in one TOML file, drawing edge cases from the Pandoc manual and black-box oracle runs. When the oracle's output surprises you, keep the case anyway because the oracle defines `--compat=pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact -->` behaviour.
 
 ## Fuzz targets
 
