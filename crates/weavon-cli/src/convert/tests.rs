@@ -34,6 +34,25 @@ fn cli_reports_each_deprecated_writer_name_once() {
 }
 
 #[test]
+fn the_native_line_ending_follows_the_platform() {
+    let (result, _) = convert_files(&[("in.md", "# a\n\nb\n")], &["in.md"], |s| {
+        s.from = Some("markdown".into());
+        s.to = Some("html".into());
+        s.eol = Eol::Native;
+    });
+    let expected = if cfg!(windows) {
+        "<h1 id=\"a\">a</h1>\r\n<p>b</p>\r\n"
+    } else {
+        "<h1 id=\"a\">a</h1>\n<p>b</p>\n"
+    };
+    assert_eq!(result.unwrap(), expected);
+    assert!(Eol::Crlf.is_crlf());
+    assert!(!Eol::Lf.is_crlf());
+    assert_eq!(Eol::Native.is_crlf(), cfg!(windows));
+    assert_eq!(Settings::default().eol, Eol::Native);
+}
+
+#[test]
 fn direct_ms_recognizes_an_empty_pdf_engine_variable() {
     let (result, _) = convert_files(&[("in.md", "[x](u)")], &["in.md"], |s| {
         s.from = Some("markdown".into());
@@ -357,6 +376,7 @@ pub(super) fn convert_files(
     let mut settings = Settings {
         from: Some("json".to_owned()),
         to: Some("json".to_owned()),
+        eol: Eol::Lf,
         ..Settings::default()
     };
     let name = format!(
@@ -675,6 +695,7 @@ fn run_is_safe_on_a_small_stack_for_deep_documents() {
                 from: Some("json".to_owned()),
                 to: Some("json".to_owned()),
                 output_file: Some(output.clone()),
+                eol: Eol::Lf,
                 ..Settings::default()
             };
             let result = run(settings, vec![input.clone()]);
