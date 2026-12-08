@@ -367,6 +367,31 @@ impl<'a, 'c> Parser<'a, 'c> {
         self.pending.iter().rev().chain(rest)
     }
 
+    /// Marks the body of the innermost environment as committed when a
+    /// rule that reads it starts the next element after a consumed token.
+    #[inline]
+    pub fn mark_body_progress(&mut self) {
+        if let Some(body) = &mut self.body
+            && !body.committed
+            && body.depth == self.depth
+            && body.bumps != self.bumps
+        {
+            body.committed = true;
+        }
+    }
+
+    /// Marks the body of the innermost environment as committed at the start
+    /// of a rule that Pandoc does not read again when it fails: an accent, a
+    /// definition and an inline listing. Their failure stops the document.
+    /// The rule of a command runs one level deeper than the body.
+    pub fn commit_body(&mut self) {
+        if let Some(body) = &mut self.body
+            && self.depth <= body.depth + 1
+        {
+            body.committed = true;
+        }
+    }
+
     /// The expansion depth of the next token. Pandoc reads the chosen branch
     /// of a conditional as an expansion, as it reads the body of a macro. A
     /// branch of the input stays in place, so its depth is in `branches`.

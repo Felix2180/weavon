@@ -60,6 +60,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         let mut rounds = Rounds::default();
         let is_bracket = until == Until::Bracket;
         loop {
+            self.mark_body_progress();
             let effective_until = open_quotes
                 .last()
                 .map_or(until, |&(kind, _, _)| Until::Quote(kind));
@@ -581,6 +582,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                     self.bumps += (pos - self.position) + extra_bumps;
                     self.position = pos;
                     self.expansion_call = None;
+                    self.mark_body_progress();
                 }
                 if fast_symbols
                     && let Some(&tok) = self.tokens.get(pos)
@@ -830,6 +832,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         let mut rounds = Rounds::default();
         let mut span_round = None;
         loop {
+            self.mark_body_progress();
             if self.spans.is_none()
                 && !self.finished
                 && self.pending.is_empty()
@@ -871,6 +874,9 @@ impl<'a, 'c> Parser<'a, 'c> {
                     .peek_raw()
                     .and_then(|tok| self.tok_word_cow(tok))
                     .unwrap_or_default();
+                if self.fast_is_active_definition(&word) {
+                    self.commit_body();
+                }
                 self.check_argument(&word, 1)?;
                 if word == "end" {
                     let ahead = self.environment_name_ahead_cow();
@@ -890,30 +896,6 @@ impl<'a, 'c> Parser<'a, 'c> {
                             || self.copies == self.cell_copies && self.copies > 0)
                     {
                         return Err(Stop::NestedDocument);
-                    }
-                    if environment == "quote"
-                        && !self.environments.contains_key("quote")
-                        && !self.theorems.contains("quote")
-                    {
-                        let prev_len = blocks.len();
-                        let res = self.group(|parser| {
-                            parser.bump();
-                            parser.skip_argument_tokens();
-                            let inner = parser.blocks(End::Environment("quote"))?;
-                            blocks.push(Block::BlockQuote(inner));
-                            if parser.peek_raw().is_none() {
-                                parser.ends_inside(
-                                    "unexpected end of input\nexpecting \\end{quote}",
-                                )?;
-                            }
-                            parser.end_environment();
-                            Ok(())
-                        });
-                        if let Err(err) = res {
-                            blocks.truncate(prev_len);
-                            return Err(err);
-                        }
-                        continue;
                     }
                     if !self.raw_tex()
                         && matches!(&*environment, "enumerate" | "itemize")
@@ -1706,6 +1688,9 @@ impl<'a, 'c> Parser<'a, 'c> {
         {
             return Err(self.block_in_argument());
         }
+        if self.fast_is_active_definition(name) {
+            self.commit_body();
+        }
         self.check_argument(name, 1)?;
         let depth = self.next_depth();
         if !self.finished
@@ -2169,6 +2154,7 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
 
     pub fn accent(&mut self, accent: char, out: &mut Inlines) -> R<()> {
+        self.commit_body();
         let combining = match accent {
             '\'' => '\u{301}',
             '`' => '\u{300}',

@@ -12,6 +12,7 @@ pub(super) fn is_ignored_macro_def(name: &str) -> bool {
 impl<'a, 'c> Cold<'_, 'a, 'c> {
     /// `\newcommand` and the other macro definitions.
     pub(super) fn definition(&mut self, command: &str, origin: Origin) -> R<()> {
+        self.commit_body();
         self.skip_word_spaces();
         if command == "global" {
             // Pandoc accepts only a `\def` or a `\let` form after `\global`.

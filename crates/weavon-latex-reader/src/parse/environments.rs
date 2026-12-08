@@ -107,7 +107,18 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             class.policy,
             EnvironmentPolicy::Retry | EnvironmentPolicy::RawRetry
         ) {
-            return self.known_environment(name, class.kind, blocks, in_item);
+            let Some(snapshot) = self.snapshot() else {
+                return self.known_environment(name, class.kind, blocks, in_item);
+            };
+            let prev_len = blocks.len();
+            match self.known_environment_tracked(name, class.kind, blocks, in_item) {
+                (Err(Stop::Unexpected(_)), true) => {
+                    blocks.truncate(prev_len);
+                    self.restore(snapshot);
+                    return self.raw_fallback(name, blocks);
+                }
+                (result, _) => return result,
+            }
         }
         let mut start = self.snapshot();
         let failed = start.as_ref().and_then(|s| s.source_position);
@@ -157,9 +168,15 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 }
             }
         }
+        self.raw_fallback(name, blocks)
+    }
+
+    /// The last rule of the chain: the source text of the environment, which
+    /// only `raw_tex` keeps.
+    fn raw_fallback(&mut self, name: &str, blocks: &mut Vec<Block>) -> R<()> {
         let mut raw = Vec::new();
         self.raw_environment(name, &mut raw)?;
-        if raw_tex {
+        if self.raw_tex() {
             blocks.extend(raw);
         }
         Ok(())
@@ -237,8 +254,40 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         blocks: &mut Vec<Block>,
         in_item: bool,
     ) -> R<()> {
+        self.known_environment_tracked(name, kind, blocks, in_item)
+            .0
+    }
+
+    /// An environment, and true when its body failed before its first
+    /// element was complete. See [`Body`].
+    fn known_environment_tracked(
+        &mut self,
+        name: &str,
+        kind: EnvironmentKind,
+        blocks: &mut Vec<Block>,
+        in_item: bool,
+    ) -> (R<()>, bool) {
         self.bump();
         self.skip_argument_tokens();
+        let body = Body {
+            bumps: self.bumps,
+            depth: self.depth,
+            committed: false,
+        };
+        let outer = self.body.replace(body);
+        let result = self.environment_content(name, kind, blocks, in_item);
+        let body = std::mem::replace(&mut self.body, outer);
+        let failed_first = result.is_err() && body.is_some_and(|body| !body.committed);
+        (result, failed_first)
+    }
+
+    fn environment_content(
+        &mut self,
+        name: &str,
+        kind: EnvironmentKind,
+        blocks: &mut Vec<Block>,
+        in_item: bool,
+    ) -> R<()> {
         match kind {
             EnvironmentKind::Theorem => return self.theorem(name, blocks),
             EnvironmentKind::Language(language) => {

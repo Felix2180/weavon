@@ -869,6 +869,17 @@ mod tests {
         );
     }
 
+    /// A definition is not read again when it fails, also as the first
+    /// element of an environment.
+    #[test]
+    fn a_failed_definition_in_an_environment_stops_the_document() {
+        assert_err(
+            "latex",
+            "\\begin{center}\\let[o]{a}\\end{center}\n",
+            "Error at (line 1, column 19):\nunexpected [\n\\begin{center}\\let[o]{a}\\end{center}\n                  ^\n",
+        );
+    }
+
     /// Pandoc reads the chosen branch of a conditional as an expansion. A
     /// branch and a macro body share one depth limit: the 21st expansion in
     /// a chain stops with the loop error of the macro or the conditional.
@@ -915,5 +926,83 @@ mod tests {
             &"\\iftrue a\\fi ".repeat(21),
             (0, "[ Para [ Str \"aaaaaaaaaaaaaaaaaaaaa\" ] ]\n", ""),
         );
+    }
+
+    /// Pandoc reads an environment as raw TeX when its body fails before
+    /// the first element of the body is complete. After that element, the
+    /// failure stops the document.
+    #[test]
+    fn a_failure_in_the_first_element_of_an_environment_reads_it_as_raw() {
+        let unclosed = |name: &str| {
+            format!(
+                "Error at (line 2, column 2):\nunexpected end of input\nexpecting \\end{{{name}}}\n\n ^\n"
+            )
+        };
+        for body in [
+            "\\cites[o",
+            "\\parbox{a",
+            "\\hyperref{}",
+            "\\documentclass{a",
+        ] {
+            assert_err(
+                "latex",
+                &format!("\\begin{{quote}}{body}\n"),
+                &unclosed("quote"),
+            );
+        }
+        assert_err(
+            "latex",
+            "\\begin{quote}\\begin{center}\\hyperref{}\n",
+            &unclosed("quote"),
+        );
+        for name in [
+            "quote", "center", "figure", "minipage", "verse", "proof", "document",
+        ] {
+            assert_ok(
+                "latex",
+                &format!("\\begin{{{name}}}\\hyperref{{}}\\end{{{name}}}\n"),
+                "[]\n",
+            );
+        }
+        for body in [
+            "\\emph{x\\hyperref{}}",
+            "{\\hyperref{}}",
+            "\\hyperref{} x\n",
+        ] {
+            assert_ok(
+                "latex",
+                &format!("\\begin{{quote}}{body}\\end{{quote}}\n"),
+                "[]\n",
+            );
+        }
+        assert_ok(
+            "latex+raw_tex",
+            "\\begin{quote}\\hyperref{}\\end{quote}\n",
+            "[ RawBlock\n    (Format \"latex\") \"\\\\begin{quote}\\\\hyperref{}\\\\end{quote}\"\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{quote}\\begin{center}\\hyperref{}\\end{center}x\\end{quote}\n",
+            "[ BlockQuote [ Para [ Str \"x\" ] ] ]\n",
+        );
+        for (input, column) in [
+            ("\\begin{quote}x\\hyperref{}\\end{quote}", 26),
+            ("\\begin{quote} \\hyperref{}\\end{quote}", 26),
+            ("\\begin{quote}[o]\\hyperref{}\\end{quote}", 28),
+            ("\\begin{quote}\\label{a}\\hyperref{}\\end{quote}", 34),
+            ("\\begin{quote}{x}\\hyperref{}\\end{quote}", 28),
+            ("\\begin{figure}[h]\\hyperref{}\\end{figure}", 29),
+            // An accent is not read again when it fails.
+            ("\\begin{document}\\t{a\\end{document}", 21),
+        ] {
+            let caret = " ".repeat(column - 1);
+            assert_err(
+                "latex",
+                &format!("{input}\n"),
+                &format!(
+                    "Error at (line 1, column {column}):\nunexpected \\end\n{input}\n{caret}^\n"
+                ),
+            );
+        }
     }
 }

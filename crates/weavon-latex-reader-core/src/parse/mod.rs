@@ -121,6 +121,20 @@ pub enum Until {
     Bracket,
 }
 
+/// The body of an environment, from the token after `\begin{NAME}`.
+/// Pandoc reads an environment as raw TeX when its body fails before the
+/// first element of the body is complete. An option or a space is such an
+/// element. A failure after it stops the document.
+#[derive(Clone, Copy, Debug)]
+pub struct Body {
+    /// The count of consumed tokens at the start of the body.
+    pub bumps: usize,
+    /// The nesting depth of the rules that read the body.
+    pub depth: usize,
+    /// True when an element of the body is complete.
+    pub committed: bool,
+}
+
 /// The chosen branch of a conditional of the input: the tokens from its key
 /// up to `end`, at the expansion depth `depth`.
 #[derive(Clone, Copy, Debug)]
@@ -432,6 +446,8 @@ pub struct Parser<'a, 'c> {
     /// The chosen branches of the conditionals of the input, by the index of
     /// their first token. See [`Parser::next_depth`].
     pub branches: std::collections::BTreeMap<usize, Branch>,
+    /// The start of the body of the innermost environment. See [`Body`].
+    pub body: Option<Body>,
     pub quote_kinds: Vec<QuoteType>,
     pub titlecase_exclusions: HashSet<Text>,
     pub case_depth: usize,
@@ -547,6 +563,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             toggles: Scoped::default(),
             skips: HashMap::new(),
             branches: std::collections::BTreeMap::new(),
+            body: None,
             conditionals: std::cell::OnceCell::new(),
         })
     }

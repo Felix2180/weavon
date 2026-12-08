@@ -511,6 +511,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 None => self.ends_inside("unexpected ()")?,
             },
             "lstinline" | "mintinline" => {
+                self.commit_body();
                 if !self
                     .peek_raw()
                     .is_some_and(|tok| matches!(tok.kind(), Kind::InlineCode(_)))
