@@ -304,23 +304,18 @@ impl<'a> Render<'a> {
     ) -> Result<Doc> {
         let bullet = self.bullet;
         let mut rendered = Vec::new();
-        let tight = items
-            .iter()
-            .all(|item| !item.iter().any(|block| matches!(block, Block::Para(_))));
         // Pandoc writes a bare marker for an item without blocks, and, when
         // the list is tight, for an item whose blocks write nothing and have
         // the shape `bare_item` accepts. Otherwise the marker keeps its space.
         let remaining_depth = self.limit.saturating_sub(depth);
-        let bare_when_blank = is_tight_list(items, remaining_depth);
+        let tight = is_tight_list(items, remaining_depth);
         for (i, item) in items.iter().enumerate() {
             let mark = attrs.map_or_else(
                 || bullet.to_string(),
                 |attr| number_marker(attr, attr.start.saturating_add(i as i64)),
             );
             let contents = self.blocks(item, depth)?;
-            if item.is_empty()
-                || bare_when_blank && contents.is_empty() && bare_item(item, remaining_depth)
-            {
+            if item.is_empty() || tight && contents.is_empty() && bare_item(item, remaining_depth) {
                 rendered.push(layout::literal(mark));
                 continue;
             }

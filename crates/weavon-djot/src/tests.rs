@@ -97,6 +97,62 @@ fn writer_alternates_bullet_markers_like_pandoc() {
 }
 
 #[test]
+fn writer_decides_list_looseness_like_pandoc() {
+    let text = |text: &str| Block::Plain(vec![plain(text)]);
+    let para = |text: &str| Block::Para(vec![plain(text)]);
+    let list = |items| Block::BulletList(items);
+    let cases = [
+        // A paragraph after plain text keeps the list tight.
+        (
+            vec![list(vec![vec![text("a"), para("b")], vec![text("z")]])],
+            "- a\n\n  b\n- z\n",
+        ),
+        // Any block other than plain text at the start makes it loose.
+        (
+            vec![list(vec![vec![Block::HorizontalRule], vec![text("z")]])],
+            "- * * * *\n\n- z\n",
+        ),
+        (
+            vec![list(vec![
+                vec![Block::CodeBlock(Box::new((Attr::default(), "c".into())))],
+                vec![text("z")],
+            ])],
+            "- ```\n  c\n  ```\n\n- z\n",
+        ),
+        // A lone nested list is tight when the nested list is.
+        (
+            vec![list(vec![
+                vec![list(vec![vec![text("b")]])],
+                vec![text("z")],
+            ])],
+            "- - b\n- z\n",
+        ),
+        (
+            vec![list(vec![
+                vec![list(vec![vec![para("b")]])],
+                vec![text("z")],
+            ])],
+            "- - b\n\n- z\n",
+        ),
+        // A nested list followed by another block makes it loose.
+        (
+            vec![list(vec![
+                vec![list(vec![vec![text("b")]]), text("a")],
+                vec![text("z")],
+            ])],
+            "- - b\n\n  a\n\n- z\n",
+        ),
+    ];
+    for (blocks, expected) in cases {
+        let doc = Pandoc {
+            blocks,
+            ..Pandoc::default()
+        };
+        assert_eq!(write(&doc, &mut Context::pure()).unwrap(), expected);
+    }
+}
+
+#[test]
 fn writer_always_writes_the_figure_caption_div() {
     let figure = |blocks| {
         Block::Figure(Box::new((
