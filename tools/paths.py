@@ -24,12 +24,20 @@ def exe_suffix(platform: str | None = None) -> str:
 def cargo_target_dir(
     root: Path = ROOT,
     env_value: str | None = None,
+    *,
+    cwd: Path | None = None,
 ) -> Path:
-    """Returns Cargo's target directory, treating an empty CARGO_TARGET_DIR as unset."""
+    """Returns the target directory of a `cargo` call.
+
+    `root` is the folder of the Cargo workspace (its `target/` is the default).
+    `cwd` is the working directory of the `cargo` call, and defaults to `root`.
+    Cargo resolves a relative `CARGO_TARGET_DIR` against `cwd`, not against
+    `root`. An empty `CARGO_TARGET_DIR` acts as unset.
+    """
     raw = os.environ.get("CARGO_TARGET_DIR") if env_value is None else env_value
     if raw:
         path = Path(raw)
-        return path if path.is_absolute() else root / path
+        return path if path.is_absolute() else (root if cwd is None else cwd) / path
     return root / "target"
 
 
@@ -41,9 +49,10 @@ def cargo_binary(
     root: Path = ROOT,
     env_value: str | None = None,
     platform: str | None = None,
+    cwd: Path | None = None,
 ) -> Path:
     """Returns the Cargo binary or example path with the platform executable suffix."""
-    base = cargo_target_dir(root=root, env_value=env_value) / profile
+    base = cargo_target_dir(root=root, env_value=env_value, cwd=cwd) / profile
     if example:
         base = base / "examples"
     return base / f"{name}{exe_suffix(platform)}"

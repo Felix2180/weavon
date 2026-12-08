@@ -72,6 +72,27 @@ class CargoPathsTests(unittest.TestCase):
         self.assertEqual(paths.cargo_target_dir(root=repo, env_value="custom-target"), repo / "custom-target")
         self.assertEqual(paths.cargo_target_dir(root=repo, env_value="/abs/target"), Path("/abs/target"))
 
+    def test_relative_cargo_target_dir_resolves_against_the_cargo_working_directory(self) -> None:
+        native = Path("/r/bindings/python/native")
+        # `cargo build --manifest-path bindings/python/native/Cargo.toml` runs in /r.
+        self.assertEqual(
+            paths.cargo_target_dir(root=native, env_value="tgt", cwd=Path("/r")),
+            Path("/r/tgt"),
+        )
+        # Without a relative value the workspace of the manifest owns `target/`.
+        self.assertEqual(
+            paths.cargo_target_dir(root=native, env_value="", cwd=Path("/r")),
+            native / "target",
+        )
+        self.assertEqual(
+            paths.cargo_target_dir(root=native, env_value="/abs/t", cwd=Path("/r")),
+            Path("/abs/t"),
+        )
+        self.assertEqual(
+            paths.cargo_binary("weavon", "dist", root=native, env_value="../t", cwd=Path("/r/sub"), platform="linux"),
+            Path("/r/sub/../t/dist/weavon"),
+        )
+
     def test_no_python_tool_hardcodes_target_weavon_path(self) -> None:
         dirs = [ROOT / "scripts", ROOT / "tools"]
         dirs.extend(sorted((ROOT / "crates").glob("*/tools")))
