@@ -3,6 +3,7 @@
 //! Each test file is a separate program, so the peak of the children of
 //! this program is the peak of the one child that the test starts.
 #![cfg(unix)]
+#![allow(clippy::expect_used, reason = "test fixtures panic on broken setup")]
 
 use std::io::Write as _;
 use std::process::{Command, Stdio};
