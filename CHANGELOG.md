@@ -47,6 +47,8 @@ This file records each notable change to Weavon. The version numbers follow
   AST memory against `RuntimeLimits::max_memory`, and interrupt long Lua and
   LPeg C loops (`string.*`, `table.*`, `lpeg`, and `re`) on deadlines,
   cancellation tokens, and instruction limits (`#60`).
+- Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the Org reader for lists in footnotes,
+  definition items, blocks in list items, and indented LaTeX environments.
 
 ### Embedded PDF
 
