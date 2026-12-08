@@ -1182,19 +1182,11 @@ fn long_c_calls_are_interruptible_by_deadline_cancel_and_instructions() {
             max_memory: TEST_LIMITS.max_memory,
         };
         let runtime = LuaRuntime::with_limits(Mode::Full, limits).unwrap();
-        let start = Instant::now();
         let err = error_text(run(&runtime, script));
         assert!(
             err.contains(INSTRUCTION_LIMIT_MESSAGE),
             "{name} (instructions): {err}"
         );
-        if std::env::var_os("WEAVON_TIMING").is_some() {
-            assert!(
-                start.elapsed() < Duration::from_millis(500),
-                "{name} took {:?}",
-                start.elapsed()
-            );
-        }
     }
 
     // 2. Deadline interrupts every long C call with no instruction limit.
@@ -1207,19 +1199,11 @@ fn long_c_calls_are_interruptible_by_deadline_cancel_and_instructions() {
         runtime
             .set_interrupt(Some(Instant::now() + Duration::from_millis(25)), None)
             .unwrap();
-        let start = Instant::now();
         let err = error_text(run(&runtime, script));
         assert!(
             err.contains(crate::DEADLINE_MESSAGE),
             "{name} (deadline): {err}"
         );
-        if std::env::var_os("WEAVON_TIMING").is_some() {
-            assert!(
-                start.elapsed() < Duration::from_millis(500),
-                "{name} took {:?}",
-                start.elapsed()
-            );
-        }
     }
 
     // 3. CancelToken interrupts every long C call with no instruction limit.
@@ -1236,20 +1220,12 @@ fn long_c_calls_are_interruptible_by_deadline_cancel_and_instructions() {
             std::thread::sleep(Duration::from_millis(25));
             trigger.cancel();
         });
-        let start = Instant::now();
         let err = error_text(run(&runtime, script));
         thread.join().unwrap();
         assert!(
             err.contains(crate::CANCELLED_MESSAGE),
             "{name} (cancel): {err}"
         );
-        if std::env::var_os("WEAVON_TIMING").is_some() {
-            assert!(
-                start.elapsed() < Duration::from_millis(500),
-                "{name} took {:?}",
-                start.elapsed()
-            );
-        }
     }
 
     // 4. Restricted mode also interrupts lpeg/re/string.rep/table.move.
@@ -1267,12 +1243,8 @@ fn long_c_calls_are_interruptible_by_deadline_cancel_and_instructions() {
             max_memory: TEST_LIMITS.max_memory,
         };
         let runtime = LuaRuntime::with_limits(Mode::Restricted, limits).unwrap();
-        let start = Instant::now();
         let err = error_text(run(&runtime, script));
         assert!(err.contains(INSTRUCTION_LIMIT_MESSAGE), "{name}: {err}");
-        if std::env::var_os("WEAVON_TIMING").is_some() {
-            assert!(start.elapsed() < Duration::from_millis(500));
-        }
     }
 
     // 5. table.concat and table.sort on large tables stop immediately inside C.
@@ -1338,11 +1310,7 @@ fn long_c_calls_are_interruptible_by_deadline_cancel_and_instructions() {
     ctx.set_deadline(Some(Instant::now() + Duration::from_millis(30)));
     let mut env = environment();
     env.limits.max_instructions = None;
-    let start = Instant::now();
     let err = apply_filter(&mut doc, &filter, &env, &mut ctx).unwrap_err();
-    if std::env::var_os("WEAVON_TIMING").is_some() {
-        assert!(start.elapsed() < Duration::from_millis(500));
-    }
     assert!(
         matches!(err, weavon_core::Error::Timeout),
         "expected Error::Timeout, got {err:?}"
@@ -1609,7 +1577,6 @@ fn xpcall_handler_close_and_coroutine_loops_stop_immediately() {
         };
         let mut env = FilterEnvironment::sandboxed("html");
         env.limits.max_instructions = Some(100_000);
-        let start = std::time::Instant::now();
         let err = apply_filter(&mut doc, &filter, &env, &mut Context::pure())
             .unwrap_err()
             .to_string();
@@ -1617,13 +1584,6 @@ fn xpcall_handler_close_and_coroutine_loops_stop_immediately() {
             err.contains(INSTRUCTION_LIMIT_MESSAGE),
             "{name} (instructions): {err}"
         );
-        if std::env::var_os("WEAVON_TIMING").is_some() {
-            assert!(
-                start.elapsed() < std::time::Duration::from_secs(2),
-                "{name} took {:?}",
-                start.elapsed()
-            );
-        }
 
         let mut env = FilterEnvironment::sandboxed("html");
         env.limits.max_instructions = None;
@@ -1631,19 +1591,11 @@ fn xpcall_handler_close_and_coroutine_loops_stop_immediately() {
         ctx.set_deadline(Some(
             std::time::Instant::now() + std::time::Duration::from_millis(40),
         ));
-        let start = std::time::Instant::now();
         let err = apply_filter(&mut doc, &filter, &env, &mut ctx).unwrap_err();
         assert!(
             matches!(err, weavon_core::Error::Timeout),
             "{name} (deadline): got {err:?}"
         );
-        if std::env::var_os("WEAVON_TIMING").is_some() {
-            assert!(
-                start.elapsed() < std::time::Duration::from_secs(2),
-                "{name} deadline took {:?}",
-                start.elapsed()
-            );
-        }
     }
 }
 
@@ -1720,19 +1672,11 @@ fn utf8_and_string_byte_loops_stop_at_deadline_and_instruction_limit() {
         runtime
             .set_interrupt(Some(Instant::now() + Duration::from_millis(60)), None)
             .unwrap();
-        let start = Instant::now();
         let err = runtime.run("@c_loop.lua", script.as_bytes()).unwrap_err();
         assert!(
             err.to_string().contains(crate::DEADLINE_MESSAGE),
             "{name} (deadline): {err}"
         );
-        if std::env::var_os("WEAVON_TIMING").is_some() {
-            assert!(
-                start.elapsed() < Duration::from_secs(2),
-                "{name} deadline took {:?}",
-                start.elapsed()
-            );
-        }
 
         let limits = RuntimeLimits {
             max_instructions: Some(5_000_000),

@@ -42,7 +42,9 @@ pub enum Mode {
 /// LPeg capture buffers). In `--sandbox` mode on the command line, scripts
 /// run with 500 million work steps (VM instructions, C loops, and host calls;
 /// exit code 83), 256 MiB of combined Lua and host memory (exit code 83), and
-/// a 30-second wall-clock deadline (exit code 4).
+/// a 30-second wall-clock deadline (exit code 4). The deadline starts again
+/// for each Lua filter file and each custom reader or writer call, and only
+/// when the caller set no deadline of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RuntimeLimits {
     /// The largest number of Lua VM instructions and instrumented C loop

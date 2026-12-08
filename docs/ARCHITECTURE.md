@@ -283,8 +283,9 @@ these include the font files of `-V` and `-M` values of `mainfont`,
 metadata of the document. In native `--sandbox` mode, Lua filters and custom
 scripts run with a 500-million work-step budget (VM instructions, C loops, and
 host calls; exit code 83), a 256 MiB combined Lua and host memory limit (exit
-code 83), and a 30-second wall-clock deadline per invocation (exit code 4).
-ADR 18 lists the methods.
+code 83), and a 30-second wall-clock deadline (exit code 4). The deadline
+starts again for each Lua filter file and each custom reader or writer call,
+and only when the caller set no deadline of its own. ADR 18 lists the methods.
 
 `weavon-core` has three more hosts in `crates/weavon-core/src/context/`.
 
