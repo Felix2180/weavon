@@ -719,6 +719,54 @@ fn footnote_ends_after_begin_end_block_followed_by_blank_line() -> Result<()> {
 }
 
 #[test]
+fn checkbox_without_text_keeps_a_space() -> Result<()> {
+    for (input, mark) in [
+        ("- [ ]\n- d", "\u{2610}"),
+        ("- [X]\n- d", "\u{2612}"),
+        ("- [-]\n- d", "\u{2610}"),
+        ("1. [ ]\n2. d", "\u{2610}"),
+        ("- [ ]\n  : x\n- d", "\u{2610}"),
+    ] {
+        let doc = read(input, &mut Context::pure())?;
+        let items = match doc.blocks.first() {
+            Some(Block::BulletList(items)) => items,
+            Some(Block::OrderedList(list)) => &list.1,
+            _ => return Err(Error::App(format!("Expected a list for {input:?}.").into())),
+        };
+        assert!(
+            matches!(
+                items[0].first(),
+                Some(Block::Para(text) | Block::Plain(text))
+                    if matches!(text.as_slice(), [Inline::Str(s), Inline::Space] if s.as_str() == mark)
+            ),
+            "{input:?}: {:?}",
+            doc.blocks
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn checkbox_without_text_round_trips_without_a_trailing_space() -> Result<()> {
+    let mut options = WriterOptions::default();
+    options.extensions = default_extensions("org");
+    for (input, expected) in [
+        ("- [ ]\n- [X]\n", "- [ ]\n- [X]\n"),
+        ("- [ ] a\n- [X]\n", "- [ ] a\n- [X]\n"),
+        ("1. [ ]\n2. d\n", "1. [ ]\n2. d\n"),
+    ] {
+        let mut context = Context::pure();
+        let doc = read(input, &mut context)?;
+        assert_eq!(
+            write(&doc, &options, &mut context)?,
+            expected.trim_end(),
+            "{input:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn org_table_with_empty_header_row_omits_header_and_rule() -> weavon_core::Result<()> {
     use weavon_ast::{
         Alignment, Attr, Caption, Cell, ColSpec, ColWidth, Meta, Row, Table, TableBody, TableFoot,

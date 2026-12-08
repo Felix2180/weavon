@@ -170,7 +170,10 @@ impl Parser<'_> {
                 } else {
                     blocks.insert(
                         0,
-                        Block::Para(vec![Inline::Str(weavon_core::shared::text_from(checkbox))]),
+                        Block::Para(vec![
+                            Inline::Str(weavon_core::shared::text_from(checkbox)),
+                            Inline::Space,
+                        ]),
                     );
                 }
             }
