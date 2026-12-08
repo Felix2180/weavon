@@ -266,6 +266,11 @@ struct Node {
     pos: usize,
     /// First non-discardable item index on the next line after `pos`.
     next_start: usize,
+    /// Cached prefix sums at `next_start` to keep the DP inner loop hot.
+    start_w: f64,
+    start_y: f64,
+    start_z: f64,
+    start_exp: f64,
     /// Left protrusion (in points) of the line starting at `next_start`.
     next_left_prot: f64,
     /// Fitness class (`0..=3`) of the line ending at `pos`.
@@ -494,7 +499,7 @@ fn break_subparagraph(
         build_items(pieces, config, ts)
     };
     let Some(BuiltItems {
-        items,
+        mut items,
         anchors,
         has_rtl,
         has_cjk_items,
@@ -580,7 +585,9 @@ fn break_subparagraph(
     };
 
     if has_cjk_items {
-        build_lines_cjk(&items, &prefix, &breaks, &anchors, eff_config, has_rtl, ts)
+        build_lines_cjk(
+            &mut items, &prefix, &breaks, &anchors, eff_config, has_rtl, ts,
+        )
     } else {
         build_lines(&items, &prefix, &breaks, &anchors, eff_config, has_rtl, ts)
     }
@@ -918,7 +925,13 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
     let mut est_atoms = 0usize;
     for piece in pieces {
         match piece {
-            Piece::Text(text, _) => est_atoms += text.chars().count(),
+            Piece::Text(text, _) => {
+                est_atoms += if text.len() <= 4 {
+                    1
+                } else {
+                    text.chars().count()
+                };
+            }
             Piece::Image(_) | Piece::Math(_) | Piece::Checkbox(..) | Piece::Ruby(_) => {
                 est_atoms += 1;
             }
@@ -958,6 +971,91 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
             }
             Piece::Break => {}
             Piece::Text(raw_text, style_id) => {
+                // Fast zero-allocation path for single-character CJK atoms
+                // (the common case after `words()` splits CJK text at UAX #14
+                // break points): skips `strip_soft_hyphens`, `RunStyle::clone`,
+                // and `grapheme_clusters`.
+                let mut fast_chars = raw_text.chars();
+                if let (Some(first_ch), None) = (fast_chars.next(), fast_chars.next())
+                    && first_ch != '\u{00AD}'
+                    && first_ch != '’'
+                    && cjk::is_cjk_atom(first_ch)
+                    && !is_rtl(first_ch)
+                {
+                    prev_was_ruby = false;
+                    let (size, font, expandable, is_sup_sub) = {
+                        let st = ts.style(*style_id);
+                        (
+                            st.font_size(),
+                            st.font(),
+                            !st.mono,
+                            st.rise.abs() > 0.05 && st.scale < 0.85,
+                        )
+                    };
+                    let class = cjk::classify_char(first_ch);
+                    let mut pm = if class.is_fullwidth_punct() {
+                        cjk::measure_punct(
+                            first_ch,
+                            class,
+                            font,
+                            size,
+                            config.spacing_trim,
+                            ts.fonts_mut(),
+                        )
+                    } else {
+                        let w = ts.measure_prefer_cjk(raw_text, *style_id);
+                        PunctMetrics {
+                            raw_width: w,
+                            left_trim: 0.0,
+                            right_trim: 0.0,
+                        }
+                    };
+                    if prev_side.is_none()
+                        && pm.left_trim > 0.0
+                        && !config.spacing_trim.trims_para_start()
+                    {
+                        pm.left_trim = 0.0;
+                    }
+                    emit_cjk_transition(
+                        &mut items,
+                        prev_side,
+                        BoundarySide {
+                            ch: first_ch,
+                            class,
+                            trim: pm.left_trim,
+                            size,
+                            is_sup_sub,
+                        },
+                        &mut pending_space,
+                        &mut pending_soft,
+                        config,
+                        ts,
+                    );
+                    let ink_w = pm.ink_width();
+                    items.push(KpItem::Box {
+                        width: ink_w,
+                        expandable_width: if expandable { ink_w } else { 0.0 },
+                        payload: BoxPayload::Text {
+                            text: raw_text.clone(),
+                            style: *style_id,
+                            expandable,
+                            left_prot: 0.0,
+                            right_prot: 0.0,
+                            raw_width: pm.raw_width,
+                            lead_shift: -pm.left_trim,
+                            prefer_cjk_font: has_cjk_fallback,
+                        },
+                    });
+                    prev_side = Some(BoundarySide {
+                        ch: first_ch,
+                        class,
+                        trim: pm.right_trim,
+                        size,
+                        is_sup_sub,
+                    });
+                    continue;
+                }
+
                 let (clean, soft_offsets) = hyphen::strip_soft_hyphens(raw_text);
                 if clean.is_empty() {
                     continue;
@@ -1964,10 +2062,14 @@ fn solve_dp(
         return None;
     }
 
-    let mut nodes: Vec<Node> = Vec::with_capacity(items.len().min(512) + 8);
+    let mut nodes: Vec<Node> = Vec::with_capacity(items.len().min(1024) + 16);
     nodes.push(Node {
         pos: 0,
         next_start: first_start,
+        start_w: prefix.w.get(first_start).copied().unwrap_or(0.0),
+        start_y: prefix.y.get(first_start).copied().unwrap_or(0.0),
+        start_z: prefix.z.get(first_start).copied().unwrap_or(0.0),
+        start_exp: prefix.exp.get(first_start).copied().unwrap_or(0.0),
         next_left_prot: line_left_protrusion(items, first_start, config),
         fitness: 1,
         flagged: false,
@@ -1982,6 +2084,9 @@ fn solve_dp(
     } else {
         0.0
     };
+    let allow_exp_stretch = !has_cjk_items && config.expansion && config.align == Align::Justify;
+    let allow_exp_shrink = config.expansion && config.align == Align::Justify;
+    let ragged_slack_body = (3.0 * config.base_size).max(config.width * 0.25) + emergency_stretch;
 
     for b in 0..items.len() {
         // Determine whether item `b` is a legal break point.
@@ -2009,11 +2114,19 @@ fn solve_dp(
         };
 
         let is_final = penalty <= NEG_INF_PENALTY;
+        let b_w = prefix.w.get(b).copied().unwrap_or(0.0) + pen_w;
+        let b_y = prefix.y.get(b).copied().unwrap_or(0.0);
+        let b_z = prefix.z.get(b).copied().unwrap_or(0.0);
+        let b_exp = prefix.exp.get(b).copied().unwrap_or(0.0);
+        let all_active_started = active
+            .last()
+            .and_then(|&idx| nodes.get(idx))
+            .is_some_and(|n| n.next_start <= b && n.next_start < items.len());
         // Best candidate predecessor for each of the 4 fitness classes.
         let mut best: [Option<(usize, f64)>; 4] = [None; 4];
         next_active.clear();
 
-        for &a_idx in &active {
+        for (pos_in_active, &a_idx) in active.iter().enumerate() {
             if *work_budget == 0 {
                 return None;
             }
@@ -2027,15 +2140,33 @@ fn solve_dp(
                 continue;
             }
 
-            let actual_w = (prefix.w.get(b).copied().unwrap_or(0.0)
-                - prefix.w.get(start).copied().unwrap_or(0.0))
-                + pen_w;
-            let y = prefix.y.get(b).copied().unwrap_or(0.0)
-                - prefix.y.get(start).copied().unwrap_or(0.0);
-            let z = prefix.z.get(b).copied().unwrap_or(0.0)
-                - prefix.z.get(start).copied().unwrap_or(0.0);
-            let exp_w = prefix.exp.get(b).copied().unwrap_or(0.0)
-                - prefix.exp.get(start).copied().unwrap_or(0.0);
+            let actual_w = b_w - a.start_w;
+            let y = b_y - a.start_y;
+            let exp_w = b_exp - a.start_exp;
+            let exp_budget_stretch = if allow_exp_stretch {
+                MAX_EXPANSION * exp_w
+            } else {
+                0.0
+            };
+
+            // Monotonicity early-break: `active` is ordered by ascending
+            // `next_start`, so `actual_w`, `y`, and `exp_w` are monotonically
+            // non-increasing along `active`. Once a body line (`line_no > 0`)
+            // cannot reach `config.width` even at `max_r`, every later active
+            // node is also strictly too short and cannot be feasible or overfull.
+            if !is_final && a.line_no > 0 && all_active_started {
+                let max_stretch = if config.align == Align::Justify {
+                    (y + exp_budget_stretch + emergency_stretch) * max_r
+                } else {
+                    ragged_slack_body * max_r
+                };
+                if actual_w + max_stretch < config.width - 0.01 {
+                    next_active.extend_from_slice(&active[pos_in_active..]);
+                    break;
+                }
+            }
+
+            let z = b_z - a.start_z;
             let right_prot = line_right_protrusion(items, prefix, start, b, is_final, config);
             let line_w = if a.line_no == 0 && config.text_indent > 0.0 {
                 (config.width - config.text_indent).max(1.0)
@@ -2049,13 +2180,7 @@ fn solve_dp(
             };
             let target_w = line_w + left_prot + right_prot;
 
-            let exp_budget_stretch =
-                if !has_cjk_items && config.expansion && config.align == Align::Justify {
-                    MAX_EXPANSION * exp_w
-                } else {
-                    0.0
-                };
-            let exp_budget_shrink = if config.expansion && config.align == Align::Justify {
+            let exp_budget_shrink = if allow_exp_shrink {
                 MAX_EXPANSION * exp_w
             } else {
                 0.0
@@ -2154,6 +2279,10 @@ fn solve_dp(
             .get((b + 1).min(items.len()))
             .copied()
             .unwrap_or(items.len());
+        let next_start_w = prefix.w.get(next_start).copied().unwrap_or(0.0);
+        let next_start_y = prefix.y.get(next_start).copied().unwrap_or(0.0);
+        let next_start_z = prefix.z.get(next_start).copied().unwrap_or(0.0);
+        let next_start_exp = prefix.exp.get(next_start).copied().unwrap_or(0.0);
         let next_left_prot = line_left_protrusion(items, next_start, config);
         for (class, candidate) in best.into_iter().enumerate() {
             if let Some((prev_idx, total_demerits)) = candidate {
@@ -2162,6 +2291,10 @@ fn solve_dp(
                 nodes.push(Node {
                     pos: b,
                     next_start,
+                    start_w: next_start_w,
+                    start_y: next_start_y,
+                    start_z: next_start_z,
+                    start_exp: next_start_exp,
                     next_left_prot,
                     fitness: class as u8,
                     flagged,
@@ -2475,7 +2608,7 @@ struct CjkLineGlue {
 /// and CLReq §3.4.2 / JLReq §3.8.2–3.8.3 / KLReq §2.6 priority-tiered
 /// justification.
 fn build_lines_cjk(
-    items: &[KpItem],
+    items: &mut [KpItem],
     prefix: &Prefix,
     breaks: &[usize],
     anchors: &[(usize, String)],
@@ -2552,14 +2685,14 @@ fn build_lines_cjk(
         };
         let right_prot = line_right_protrusion(items, prefix, start, brk, is_final, config);
         let justify = config.align == Align::Justify && !is_final;
-        let line_items = items.get(start..end).unwrap_or_default();
+        let line_items = items.get_mut(start..end).unwrap_or_default();
 
         // Collect every box and its following glue slot on this line.
         let mut entries: Vec<(Seg, Option<CjkLineGlue>)> = Vec::with_capacity(line_items.len());
         for item in line_items {
             match item {
                 KpItem::Box { payload, width, .. } => {
-                    entries.push((payload_to_seg(payload, *width, ts), None));
+                    entries.push((payload_to_seg_take(payload, *width, ts), None));
                 }
                 KpItem::Glue {
                     width,
@@ -2866,26 +2999,11 @@ fn push_cjk_seg(line: &mut Line, seg: Seg, ts: &mut Typeset) {
         && last.prefer_cjk_font == seg.prefer_cjk_font
         && let (Some(a), Some(b)) = (last.text.chars().next_back(), seg.text.chars().next())
     {
-        let mut pair = [0u8; 8];
-        let a_len = a.encode_utf8(&mut pair[..4]).len();
-        let b_len = b.encode_utf8(&mut pair[a_len..]).len();
-        let pair_str = std::str::from_utf8(&pair[..a_len + b_len]).unwrap_or("");
-        let mut a_buf = [0u8; 4];
-        let mut b_buf = [0u8; 4];
-        let (w_pair, w_sum) = if seg.prefer_cjk_font {
-            (
-                ts.measure_prefer_cjk(pair_str, seg.style),
-                ts.measure_prefer_cjk(a.encode_utf8(&mut a_buf), seg.style)
-                    + ts.measure_prefer_cjk(b.encode_utf8(&mut b_buf), seg.style),
-            )
-        } else {
-            (
-                ts.measure(pair_str, seg.style),
-                ts.measure(a.encode_utf8(&mut a_buf), seg.style)
-                    + ts.measure(b.encode_utf8(&mut b_buf), seg.style),
-            )
-        };
-        if (w_pair - w_sum).abs() < 1e-4 {
+        let font = ts.style(seg.style).font();
+        if ts
+            .fonts_mut()
+            .pair_has_zero_kern(a, b, font, seg.prefer_cjk_font)
+        {
             line.push(seg);
             return;
         }
@@ -2998,6 +3116,32 @@ fn distribute_capped_tier(
         }
     }
     *rem -= take;
+}
+
+fn payload_to_seg_take(payload: &mut BoxPayload, width: f64, ts: &Typeset) -> Seg {
+    match payload {
+        BoxPayload::Text {
+            text,
+            style,
+            expandable,
+            raw_width,
+            lead_shift,
+            prefer_cjk_font,
+            ..
+        } => Seg {
+            text: std::mem::take(text),
+            style: *style,
+            width,
+            raw_width: *raw_width,
+            lead_shift: *lead_shift,
+            extra_advance: 0.0,
+            expandable: *expandable,
+            boxed: None,
+            discretionary_hyphen: false,
+            prefer_cjk_font: *prefer_cjk_font,
+        },
+        other => payload_to_seg(other, width, ts),
+    }
 }
 
 fn payload_to_seg(payload: &BoxPayload, width: f64, ts: &Typeset) -> Seg {

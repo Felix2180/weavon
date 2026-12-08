@@ -607,6 +607,7 @@ fn inspect_page_stream(
     let mut cur_font = String::new();
     let mut cur_size = 10.0f64;
     let mut cur_tz = 100.0f64;
+    let mut cur_tc = 0.0f64;
     let mut cur_x = 0.0f64;
     let mut cur_y = 0.0f64;
 
@@ -665,6 +666,7 @@ fn inspect_page_stream(
                     cur_x = 0.0;
                     cur_y = 0.0;
                     cur_tz = 100.0;
+                    cur_tc = 0.0;
                     rest = &rest[bt_pos + 2..];
                     continue;
                 }
@@ -717,6 +719,7 @@ fn inspect_page_stream(
                     &cur_font,
                     cur_size,
                     cur_tz,
+                    cur_tc,
                     &mut cur_x,
                     cur_y,
                     fonts,
@@ -736,6 +739,7 @@ fn inspect_page_stream(
                     &cur_font,
                     cur_size,
                     cur_tz,
+                    cur_tc,
                     &mut cur_x,
                     cur_y,
                     fonts,
@@ -753,6 +757,13 @@ fn inspect_page_stream(
                 if t1 == Some("Tz") {
                     cur_tz = v0;
                     if let Some(p) = rest.find(" Tz") {
+                        rest = &rest[p + 3..];
+                        continue;
+                    }
+                }
+                if t1 == Some("Tc") {
+                    cur_tc = v0;
+                    if let Some(p) = rest.find(" Tc") {
                         rest = &rest[p + 3..];
                         continue;
                     }
@@ -803,6 +814,7 @@ fn emit_tj_array(
     font_name: &str,
     font_size: f64,
     tz: f64,
+    tc: f64,
     cur_x: &mut f64,
     cur_y: f64,
     fonts: &BTreeMap<String, FontMetricsMap>,
@@ -823,7 +835,7 @@ fn emit_tj_array(
                 i += 1;
             }
             let hex = &inner[start..i];
-            emit_hex_run(hex, font_name, font_size, tz, cur_x, cur_y, fonts, out);
+            emit_hex_run(hex, font_name, font_size, tz, tc, cur_x, cur_y, fonts, out);
             if i < bytes.len() {
                 i += 1;
             }
@@ -849,6 +861,7 @@ fn emit_hex_run(
     font_name: &str,
     font_size: f64,
     tz: f64,
+    tc: f64,
     cur_x: &mut f64,
     cur_y: f64,
     fonts: &BTreeMap<String, FontMetricsMap>,
@@ -884,7 +897,7 @@ fn emit_hex_run(
                 base_font,
             });
         }
-        *cur_x += adv;
+        *cur_x += adv + tc * (tz / 100.0);
     }
 }
 
@@ -3969,5 +3982,46 @@ fn item9_default_no_option_font_selection_for_all_four_cjk_languages() {
                 ctx.diagnostics()
             );
         }
+    }
+}
+
+#[test]
+fn item8_cjk_justified_streams_use_tc_and_coalesced_hex_without_per_char_tj_bloat() {
+    let para = "现代中文排版引擎在处理没有空格的连续汉字段落时应当通过汉字之间的可伸缩弹性间距实现平稳均匀的两端对齐。"
+        .repeat(20);
+    let mut meta = Meta::default();
+    meta.0
+        .insert("lang".into(), MetaValue::MetaString("zh-CN".into()));
+    let doc = Pandoc {
+        meta,
+        blocks: vec![Block::Para(vec![Inline::Str(para.clone().into())])],
+    };
+    let (pdf, _) =
+        render_with_synth_font(&doc, &para, false, Some("body { text-align: justify; }"));
+    let streams = page_content_streams(&inflate_pdf_objects(&pdf));
+    let combined = streams.join("\n");
+    assert!(
+        combined.contains(" Tc "),
+        "expected justified CJK lines to use compact PDF `Tc` character spacing"
+    );
+    assert!(
+        combined.contains(" 0 Tc ET"),
+        "expected `Tc` to reset cleanly to `0 Tc` before `ET`"
+    );
+    let pages = inspect_pdf_pages(&pdf);
+    let lines = &pages[0].0;
+    assert!(lines.len() >= 10);
+    for (idx, line) in lines[..lines.len() - 1].iter().enumerate() {
+        let last = line.glyphs.last().unwrap();
+        let ch = last.text.chars().next().unwrap_or(' ');
+        let right = if is_close_or_stop_punct(ch) {
+            last.x + last.width_pt * 0.5
+        } else {
+            last.x + last.width_pt
+        };
+        assert!(
+            (right - 540.0).abs() <= 0.6,
+            "Tc-encoded justified line {idx} missed right margin: {right:.2}pt"
+        );
     }
 }

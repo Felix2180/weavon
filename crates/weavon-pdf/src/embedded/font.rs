@@ -405,6 +405,7 @@ pub(super) struct Fonts {
     by_variant: Vec<((usize, bool, bool), usize)>,
     widths: [HashMap<String, f64>; 8],
     box_metrics: BoxMetricsCache,
+    char_fast: HashMap<(u8, char), Option<(usize, u16, f64)>>,
     missing: Vec<char>,
     complex: Vec<&'static str>,
     /// The number of resource names after `F6`.
@@ -684,6 +685,7 @@ impl Fonts {
             by_variant: Vec::new(),
             widths: Default::default(),
             box_metrics: HashMap::new(),
+            char_fast: HashMap::new(),
             missing: Vec::new(),
             complex: Vec::new(),
             extra_names: 0,
@@ -884,11 +886,128 @@ impl Fonts {
         Some(f64::from(adj) / f64::from(data.units_per_em().max(1)))
     }
 
+    /// Fast single-character `(face_idx, gid, advance_em)` cache for plain
+    /// BMP/non-combining LTR glyphs. Returns `None` for characters that need
+    /// NFC composition, complex shaping, RTL mirroring, or fallback `?`.
+    fn resolve_char_fast(
+        &mut self,
+        c: char,
+        font: Font,
+        prefer_cjk: bool,
+    ) -> Option<(usize, u16, f64)> {
+        let cp = u32::from(c);
+        if c.is_control()
+            || is_format(c)
+            || matches!(
+                cp,
+                0x0300..=0x036F
+                    | 0x0590..=0x08FF
+                    | 0x1AB0..=0x1AFF
+                    | 0x1DC0..=0x1DFF
+                    | 0x20D0..=0x20FF
+                    | 0x3099..=0x309A
+                    | 0xFB1D..=0xFEFF
+            )
+            || needs_complex_shaper(c).is_some()
+        {
+            return None;
+        }
+        let prefer = prefer_cjk && self.cjk_stacks.is_some();
+        let key = ((font.family() as u8) | if prefer { 8 } else { 0 }, c);
+        if let Some(&cached) = self.char_fast.get(&key) {
+            return cached;
+        }
+        let mut buf = [0u8; 4];
+        let s = c.encode_utf8(&mut buf);
+        let computed = if matches!(normalize_nfc(s), Cow::Owned(_)) {
+            None
+        } else {
+            let (stack, order) = self.stack_for(font, prefer);
+            stack.resolve_char(c).and_then(|(stack_idx, gid)| {
+                let face_idx = *order.get(stack_idx)?;
+                let data = self.faces.get(face_idx)?.data.face();
+                let adv = f64::from(data.advance(gid)) / f64::from(data.units_per_em().max(1));
+                Some((face_idx, gid.0, adv))
+            })
+        };
+        if self.char_fast.len() >= 8192 {
+            self.char_fast.clear();
+        }
+        self.char_fast.insert(key, computed);
+        computed
+    }
+
+    /// Returns `true` when adjacent characters `(a, b)` in `(font, prefer_cjk)`
+    /// have zero pairwise kerning (O(1) when the resolved face has no `GPOS`/`kern`).
+    pub(super) fn pair_has_zero_kern(
+        &mut self,
+        a: char,
+        b: char,
+        font: Font,
+        prefer_cjk: bool,
+    ) -> bool {
+        let Some((fa, ga, _)) = self.resolve_char_fast(a, font, prefer_cjk) else {
+            return false;
+        };
+        let Some((fb, gb, _)) = self.resolve_char_fast(b, font, prefer_cjk) else {
+            return false;
+        };
+        if fa != fb {
+            return true;
+        }
+        let Some(face_entry) = self.faces.get(fa) else {
+            return false;
+        };
+        let data = face_entry.data.face();
+        if !data.has_kerning() {
+            return true;
+        }
+        data.kern(GlyphId(ga), GlyphId(gb)) == 0
+    }
+
+    /// Resolves a single plain LTR character directly to `(variant_idx, gid)`
+    /// and records its glyph use without shaping or string formatting. Returns
+    /// `None` when the character requires `/ActualText`, synthetic styling, or
+    /// the general shaping path.
+    pub(super) fn resolve_single_glyph_cjk(
+        &mut self,
+        c: char,
+        font: Font,
+        prefer_cjk: bool,
+    ) -> Option<(usize, u16)> {
+        let (face_idx, gid, _) = self.resolve_char_fast(c, font, prefer_cjk)?;
+        let face_entry = self.faces.get_mut(face_idx)?;
+        match face_entry.used.get(&GlyphId(gid)) {
+            Some(first) if first.len() != 1 || first[0] != c => return None,
+            Some(_) => {}
+            None => {
+                face_entry.used.insert(GlyphId(gid), vec![c]);
+            }
+        }
+        let variant_idx = self.variant(face_idx, font);
+        let variant = self.variants.get(variant_idx)?;
+        if variant.bold || variant.italic {
+            return None;
+        }
+        Some((variant_idx, gid))
+    }
+
+    /// Returns the PDF resource name (e.g. `"F7"`) of a font variant.
+    pub(super) fn variant_name(&self, variant_idx: usize) -> Option<&str> {
+        self.variants.get(variant_idx).map(|v| v.name.as_str())
+    }
+
     /// Returns the width of a text at size 1, resolving shared CJK punctuation
     /// from CJK fallback faces first when fallback faces are loaded.
     pub(super) fn measure_prefer_cjk(&mut self, text: &str, font: Font) -> f64 {
         if self.cjk_stacks.is_none() {
             return self.measure(text, font);
+        }
+        let mut chars = text.chars();
+        if let (Some(c), None) = (chars.next(), chars.next())
+            && let Some((_, _, adv)) = self.resolve_char_fast(c, font, true)
+        {
+            return adv;
         }
         let (placed, _, _) = self.place_with_cjk_pref(text, font, Direction::Ltr, true);
         placed.iter().map(|glyph| glyph.advance + glyph.kern).sum()
@@ -923,6 +1042,12 @@ impl Fonts {
 
     /// Returns the width of a text at size 1, from a cache.
     pub(super) fn measure(&mut self, text: &str, font: Font) -> f64 {
+        let mut chars = text.chars();
+        if let (Some(c), None) = (chars.next(), chars.next())
+            && let Some((_, _, adv)) = self.resolve_char_fast(c, font, false)
+        {
+            return adv;
+        }
         if let Some(&width) = self.widths[font.index()].get(text) {
             return width;
         }
