@@ -1352,6 +1352,7 @@ _STRUCTURED_PANDOC_FILES: tuple[str, ...] = (
     *_USER_HELP_PANDOC_FILES,
     ".claude/skills/verify/scripts/suites_cli.py",
     ".github/ISSUE_TEMPLATE/difference.yml",
+    ".github/workflows/benchmarks.yml",
     "CITATION.cff",
     "Dockerfile",
     "bindings/node/core.d.ts",
@@ -1379,6 +1380,8 @@ _STRUCTURED_PANDOC_FILES: tuple[str, ...] = (
     "tools/ast/sources.py",
     "tools/bench/corpus_throughput.py",
     "tools/bench/make_inputs.py",
+    "tools/bench/suite.py",
+    "tools/bench/test_suite.py",
     "tools/casegen/casegen.py",
     "tools/corpus/run.py",
     "tools/errors/errors.py",
@@ -1392,6 +1395,7 @@ _STRUCTURED_PANDOC_RE = re.compile(r"(?<![A-Za-z0-9_.-])(?i:pandoc)([\s-]+)v?(\d
 # spans (manifests, installers, workflows, packaging templates, fenced code blocks,
 # and release version tests) and are verified live against `Cargo.toml`.
 _STRUCTURED_WEAVON_FILES: tuple[str, ...] = (
+    ".github/workflows/benchmarks.yml",
     ".github/workflows/docker.yml",
     ".github/workflows/publish.yml",
     "Dockerfile",
@@ -1407,6 +1411,7 @@ _STRUCTURED_WEAVON_FILES: tuple[str, ...] = (
     "packaging/winget/Weavon.Weavon.installer.yaml",
     "packaging/winget/Weavon.Weavon.locale.en-US.yaml",
     "plugins/vscode/README.md",
+    "tools/bench/test_suite.py",
     "tools/measure/test_ecosystem.py",
     "tools/measure/test_site_seo.py",
     "tools/release/record_release_assets.py",
@@ -1762,12 +1767,33 @@ def _check_structured_manifests(
                     continue
                 if rel == "tools/measure/test_site_seo.py" and found_ver != ver:
                     continue
+                if rel == ".github/workflows/benchmarks.yml" and ("typst" in line.lower() or "tectonic" in line.lower()):
+                    continue
+                if rel == "tools/bench/test_suite.py" and "node v" in line.lower():
+                    continue
                 if rel in ("install.sh", "install.ps1", "packaging/update_manifests.py", "tools/verify_versions.py") and found_ver != ver and ("0.2." in found_ver or "1.2.3" in found_ver):
                     continue
                 check_val("weavon_version", rel, ln, found_ver, ver)
                 matched_current = True
             if matched_current:
                 mark_checked(rel, ln, weavon_ver_mask)
+
+    # 10. Structured release target count and conversion workload count in benchmark harness scripts
+    rel_targets_exp = str(repo["releaseTargetCount"])
+    wall_count_exp = str(len(repo["wallRows"]))
+    for rel in ("tools/bench/suite.py", "tools/bench/verify_results.py", "tools/bench/test_suite.py"):
+        p = root / rel
+        if not p.is_file():
+            continue
+        for ln, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+            rm = re.search(r"\b(\d+)\s+release\s+targets?\b", line)
+            if rm:
+                check_val("release_targets", rel, ln, rm.group(1), rel_targets_exp)
+                mark_checked(rel, ln, re.compile(rf"\b{re.escape(rel_targets_exp)}\s+release\s+targets?\b"))
+            wm = re.search(r"\b(\d+)\s+conversion\s+workloads?\b", line)
+            if wm:
+                check_val("wall_workloads", rel, ln, wm.group(1), wall_count_exp)
+                mark_checked(rel, ln, re.compile(rf"\b{re.escape(wall_count_exp)}\s+conversion\s+workloads?\b"))
 
     return findings, checked_patterns
 

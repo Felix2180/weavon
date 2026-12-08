@@ -67,6 +67,24 @@
       "reason": "verification skill script constant or timeout"
     },
     {
+      "path": ".github/workflows/benchmarks.yml",
+      "text": "typst_url: https://github.com/typst/typst/releases/download/v0.15.1/typst-aarch64-apple-darwin.tar.xz",
+      "class": "not-a-fact",
+      "reason": "pinned third-party Typst v0.15.1 benchmark tool download URL"
+    },
+    {
+      "path": ".github/workflows/benchmarks.yml",
+      "text": "typst_url: https://github.com/typst/typst/releases/download/v0.15.1/typst-x86_64-pc-windows-msvc.zip",
+      "class": "not-a-fact",
+      "reason": "pinned third-party Typst v0.15.1 benchmark tool download URL"
+    },
+    {
+      "path": ".github/workflows/benchmarks.yml",
+      "text": "typst_url: https://github.com/typst/typst/releases/download/v0.15.1/typst-x86_64-unknown-linux-musl.tar.xz",
+      "class": "not-a-fact",
+      "reason": "pinned third-party Typst v0.15.1 benchmark tool download URL"
+    },
+    {
       "path": ".github/workflows/docker.yml",
       "text": "echo \"::error::the release $TAG has no Linux archives after 90 minutes.\"",
       "class": "not-a-fact",
@@ -6360,6 +6378,12 @@
       "reason": "benchmark methodology parameter, sample count, or threshold"
     },
     {
+      "path": "docs/BENCHMARKS.md",
+      "text": "| `workloads` | Ordered list covering `cold-start`, the <!-- fact:wall_count -->11<!-- /fact --> conversion workloads (`cm-json` through `docx-json`), the 3 five-engine PDF workloads (`pdf-cold-start`, `pdf-short-note`, `pdf-tech-report`), and the 3 WASM speed workloads (`wasm-instantiate`, `wasm-md-html`, `wasm-cm-html`). |",
+      "class": "not-a-fact",
+      "reason": "fixed benchmark schema PDF and WASM workload counts on line whose conversion workload count is bound"
+    },
+    {
       "path": "docs/CITATIONS.md",
       "text": "XML files used with Pandoc 3.13, run the",
       "class": "pending",
@@ -7790,6 +7814,12 @@
       "reason": "repository tool script constant, timeout, limit, or test fixture"
     },
     {
+      "path": "tools/bench/make_inputs.py",
+      "text": "\"\"\"Write the licence-clean 1 MB / 106 KB suite inputs and PDF fixtures.\"\"\"",
+      "class": "not-a-fact",
+      "reason": "synthetic benchmark fixture target size label (1 MB / 106 KB)"
+    },
+    {
       "path": "tools/bench/make_slow.py",
       "text": "A shell script costs about 5 ms of CPU time on the reference machine. That",
       "class": "not-a-fact",
@@ -7856,6 +7886,36 @@
       "reason": "tool, binding, or test timeout, repetition count, or diagnostic wording (seconds 1000)"
     },
     {
+      "path": "tools/bench/suite.py",
+      "text": "\"label\": \"DOCX (106 KB) to JSON\",",
+      "class": "not-a-fact",
+      "reason": "benchmark workload label naming fixed synthetic input fixture size"
+    },
+    {
+      "path": "tools/bench/suite.py",
+      "text": "(\"wasm-cm-html\", \"WASM CommonMark to HTML (122 KB)\", \"cm_html\", \"commonmark\"),",
+      "class": "not-a-fact",
+      "reason": "benchmark workload label naming fixed synthetic input fixture size"
+    },
+    {
+      "path": "tools/bench/suite.py",
+      "text": "(\"wasm-md-html\", \"WASM Markdown to HTML (122 KB)\", \"md_html\", \"markdown\"),",
+      "class": "not-a-fact",
+      "reason": "benchmark workload label naming fixed synthetic input fixture size"
+    },
+    {
+      "path": "tools/bench/suite.py",
+      "text": "Linux `fork`/`posix_spawn` from a ~30 MiB Python interpreter inherits the",
+      "class": "not-a-fact",
+      "reason": "Linux fork/posix_spawn Python interpreter RSS technical explanation"
+    },
+    {
+      "path": "tools/bench/suite.py",
+      "text": "to ~30 MiB. Spawning via `/usr/bin/time` (a ~1.5 MiB C binary) removes that",
+      "class": "not-a-fact",
+      "reason": "Linux fork/posix_spawn Python interpreter RSS technical explanation"
+    },
+    {
       "path": "tools/bench/test_pdf_engines.py",
       "text": "'printf \"pandoc 3.13\\\\nFeatures: +server +lua\\\\nUser data directory: /tmp/weavon-review-data\\\\n\"\\n',",
       "class": "not-a-fact",
@@ -7908,6 +7968,30 @@
       "text": "text = f\"pandoc 3.13\\nUser data directory: {home}/.local/share/pandoc\\nconfig {home}/x\"",
       "class": "not-a-fact",
       "reason": "repository tool script constant, timeout, limit, or test fixture"
+    },
+    {
+      "path": "tools/bench/test_suite.py",
+      "text": "# 3. All 3 PDF workloads x 5 engines",
+      "class": "not-a-fact",
+      "reason": "synthetic benchmark suite unit test workload count or input size label"
+    },
+    {
+      "path": "tools/bench/test_suite.py",
+      "text": "(\"wasm-cm-html\", \"WASM CommonMark to HTML (122 KB)\", dict(wasm_inp)),",
+      "class": "not-a-fact",
+      "reason": "synthetic benchmark suite unit test workload count or input size label"
+    },
+    {
+      "path": "tools/bench/test_suite.py",
+      "text": "(\"wasm-md-html\", \"WASM Markdown to HTML (122 KB)\", dict(wasm_inp)),",
+      "class": "not-a-fact",
+      "reason": "synthetic benchmark suite unit test workload count or input size label"
+    },
+    {
+      "path": "tools/bench/test_suite.py",
+      "text": "version=\"weavon-wasm 0.3.0 (node v22.14.0)\",",
+      "class": "not-a-fact",
+      "reason": "synthetic benchmark suite unit test WASM/Node version fixture string"
     },
     {
       "path": "tools/casegen/README.md",
