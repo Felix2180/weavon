@@ -287,10 +287,43 @@ class ReleaseManifestsTests(GateTestCase):
             root = Path(tmp)
             self._seed_manifests(root, "0.3.1-rc.1")
             reason = gate.check_release_manifests(
-                gate.GateContext(root=root, profile="publish", tag="v0.3.1-rc.1", dry_run=False)
+                gate.GateContext(root=root, profile="publish", tag="v0.3.1-rc.1")
             )
             reason = self.assertFails(reason)
             self.assertIn("prerelease", reason)
+            # The release profile accepts a prerelease (the Release workflow marks it).
+            self.assertPasses(
+                gate.check_release_manifests(gate.GateContext(root=root, profile="release", tag="v0.3.1-rc.1"))
+            )
+
+    def test_publish_dry_run_gives_the_verdict_of_the_real_publish(self) -> None:
+        # The gate has no dry-run mode: the publish workflow passes the same arguments
+        # for a dry run and for a real run, and only its upload steps differ.
+        with self.assertRaises(SystemExit):
+            with mock.patch("sys.stderr"):
+                gate.main(["--profile", "publish", "--dry-run"])
+        workflow = (gate.ROOT / ".github/workflows/publish.yml").read_text(encoding="utf-8")
+        gate_calls = [line for line in workflow.splitlines() if "scripts/gate.py" in line]
+        self.assertTrue(gate_calls)
+        for line in gate_calls:
+            self.assertNotIn("--dry-run", line)
+        with tempfile.TemporaryDirectory(prefix="weavon-pre-dry-") as tmp:
+            root = Path(tmp)
+            self._seed_manifests(root, "0.3.1")
+            reason = self.assertFails(
+                gate.check_release_manifests(gate.GateContext(root=root, profile="publish", tag="v0.3.1-rc.1"))
+            )
+            self.assertIn("prerelease", reason)
+            reason = self.assertFails(gate.check_release_manifests(gate.GateContext(root=root, profile="publish")))
+            self.assertIn("release tag is required", reason)
+            calls: list[list[str]] = []
+            (root / "tools").mkdir()
+            (root / "tools/verify_versions.py").write_text("", encoding="utf-8")
+            with mock.patch.object(gate, "run_cmd", side_effect=lambda argv, *a, **k: calls.append(argv) or (0, "")):
+                self.assertPasses(
+                    gate.check_release_manifests(gate.GateContext(root=root, profile="publish", tag="v0.3.1"))
+                )
+            self.assertNotIn("--allow-prerelease", calls[0])
 
 
 class ReleaseNotesTests(GateTestCase):

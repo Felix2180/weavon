@@ -168,7 +168,6 @@ class GateContext:
     write_notes: Path | None = None
     binary: Path | None = None
     target: str | None = None
-    dry_run: bool = False
     require_tools: bool = False
     require_licence_index: bool = False
     log_path: Path | None = None
@@ -182,12 +181,9 @@ class GateContext:
             or name in self.explicit_checks
         )
 
-    def is_real_release(self) -> bool:
-        if self.profile == "release":
-            return True
-        if self.profile == "publish" and not self.dry_run:
-            return True
-        return False
+    def publishes(self) -> bool:
+        """The publish profile. A dry run of the publish workflow gets the same verdict."""
+        return self.profile == "publish"
 
 
 @dataclass(frozen=True)
@@ -571,9 +567,9 @@ def check_release_manifests(ctx: GateContext) -> Result:
     tag = (ctx.tag or os.environ.get("RELEASE_TAG") or "").strip()
     expected: str | None = None
     if tag:
-        if ctx.profile == "publish" and not ctx.dry_run and "-" in tag:
+        if ctx.publishes() and "-" in tag:
             return failed(f"refusing to publish prerelease tag '{tag}' to stable registries")
-        pattern = r"v\d+\.\d+\.\d+" if (ctx.profile == "publish" and not ctx.dry_run) else r"v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?"
+        pattern = r"v\d+\.\d+\.\d+" if ctx.publishes() else r"v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?"
         if not re.fullmatch(pattern, tag):
             return failed(f"release tag '{tag}' does not match expected semver tag format")
         expected = tag[1:]
@@ -590,7 +586,7 @@ def check_release_manifests(ctx: GateContext) -> Result:
             if resolved.returncode == 0 and head.returncode == 0:
                 if resolved.stdout.strip() != head.stdout.strip():
                     return failed(f"tag '{tag}' resolves to {resolved.stdout.strip()}, not HEAD ({head.stdout.strip()})")
-    elif ctx.is_real_release():
+    elif ctx.profile in {"release", "publish"}:
         return failed("release tag is required (pass --tag or set RELEASE_TAG)")
 
     cargo = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
@@ -617,7 +613,7 @@ def check_release_manifests(ctx: GateContext) -> Result:
         manifests["bindings/python/weavon/__init__.py"] = m.group(1)
 
     for name, version in manifests.items():
-        if "-" in version and ctx.profile == "publish" and not ctx.dry_run:
+        if "-" in version and ctx.publishes():
             return failed(f"refusing to publish prerelease version '{version}' in {name}")
         if expected is not None and version != expected:
             return failed(f"version mismatch in {name}: expected '{expected}' (from tag '{tag}'), found '{version}'")
@@ -642,7 +638,7 @@ def check_release_manifests(ctx: GateContext) -> Result:
         argv = [PYTHON, "-B", str(verify_script)]
         if tag:
             argv += ["--tag", tag]
-        if ctx.profile != "publish" or ctx.dry_run:
+        if not ctx.publishes():
             argv.append("--allow-prerelease")
         code, _ = run_cmd(argv, ctx)
         if code != 0:
@@ -1270,7 +1266,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--write-notes", type=Path, help="write verified release notes text to PATH")
     parser.add_argument("--binary", type=Path, help="binary path for binary-size or docs-fmt")
     parser.add_argument("--target", help="target triple for binary-size")
-    parser.add_argument("--dry-run", action="store_true", help="dry-run publish mode")
     parser.add_argument("--require-tools", action="store_true", help="fail when a check is skipped (always on in CI and in the ci, release, publish and security profiles)")
     parser.add_argument("--require-licence-index", action="store_true", help="fail when local licence index is missing")
     args = parser.parse_args(argv)
@@ -1293,7 +1288,6 @@ def main(argv: list[str] | None = None) -> int:
         write_notes=args.write_notes,
         binary=args.binary,
         target=args.target,
-        dry_run=args.dry_run,
         require_tools=args.require_tools,
         require_licence_index=args.require_licence_index,
     )

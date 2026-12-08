@@ -4,8 +4,8 @@ name: Publish
 # Marketplace. Tag pushes (`v*`) run the registries whose repository variable
 # is "true" (PUBLISH_PYPI, PUBLISH_NPM, PUBLISH_CRATES, PUBLISH_VSCODE) and
 # skip prerelease tags containing "-". Manual runs (`workflow_dispatch`) run
-# only the selected registries and require an exact vX.Y.Z tag when dry-run is
-# false.
+# only the selected registries. Each run, also a dry run, needs an exact vX.Y.Z
+# tag and passes the same publish gate.
 #
 # PyPI and npm use Trusted Publishing through OpenID Connect, which requires
 # publish.yml to run as a top-level workflow (never via workflow_call).
@@ -20,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag to publish (required when dry-run is false, for example v0.3.0)
+        description: Release tag to publish or to check in a dry run (for example v0.3.0)
         type: string
         required: false
         default: ""
@@ -107,9 +107,6 @@ jobs:
           elif [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
             if [[ -n "$INPUT_TAG" ]]; then
               tag="$INPUT_TAG"
-            elif [[ "$DRY_RUN" != "true" ]]; then
-              echo "workflow_dispatch with dry-run=false requires an exact vX.Y.Z tag input."
-              exit 1
             elif [[ "$REF_TYPE" == "tag" ]]; then
               tag="$REF_NAME"
             fi
@@ -117,14 +114,8 @@ jobs:
             echo "Unsupported event '$EVENT_NAME'."
             exit 1
           fi
-          flags=(--profile publish)
-          if [[ -n "$tag" ]]; then
-            flags+=(--tag "$tag")
-          fi
-          if [[ "$DRY_RUN" == "true" ]]; then
-            flags+=(--dry-run)
-          fi
-          python3 -B scripts/gate.py "${flags[@]}"
+          # A dry run gets the verdict of a real run: the same gate, the same tag.
+          python3 -B scripts/gate.py --profile publish --tag "$tag"
           echo "sha=$head" >> "$GITHUB_OUTPUT"
 
   build-python-wheels:
