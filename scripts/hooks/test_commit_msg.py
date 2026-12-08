@@ -66,10 +66,32 @@ class CommitMsgHookTests(unittest.TestCase):
             "\n"
             "Co-authored-by: Claude <claude@example.fr>\n"
             "Co-authored-by: Devin <devin@example.org>\n"
+            "Co-authored-by: Claude <12345+claude@users.noreply.github.com>\n"
+            "Co-authored-by: Devin <4567+devin@users.noreply.github.com>\n"
+            "Co-authored-by: Ada Lovelace <ada@anthropic.com>\n"
+            "Co-authored-by: Jane Roe <jane@openai.com>\n"
             "Co-Authored-By: Claude Monet <c.monet@example.org>\n"
+            "Co-authored-by: dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>\n"
         )
         for locale in ("C", "en_US.UTF-8"):
             self.assertEqual(run_hook(message, locale), message, f"locale={locale}")
+
+    def test_cherry_pick_parenthesized_url_and_copilot_swe_agent_removed(self) -> None:
+        message = (
+            "fix(cli): backport option\n"
+            "\n"
+            "Generated with Claude Code (https://claude.com/claude-code)\n"
+            "Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>\n"
+            "Co-authored-by: Claude Opus 5.5 <12345+claude@users.noreply.github.com>\n"
+            "(cherry picked from commit 0123456789abcdef0123456789abcdef01234567)\n"
+        )
+        expected = (
+            "fix(cli): backport option\n"
+            "\n"
+            "(cherry picked from commit 0123456789abcdef0123456789abcdef01234567)\n"
+        )
+        for locale in ("C", "en_US.UTF-8"):
+            self.assertEqual(run_hook(message, locale), expected, f"locale={locale}")
 
     def test_message_without_attribution_preserves_exact_bytes(self) -> None:
         payload = b"fix(cli): keep line endings\r\n\r\n\r\n   \r\nBody line.\r\n"
@@ -90,7 +112,7 @@ class CommitMsgHookTests(unittest.TestCase):
             "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n"
             "Co-Authored-By: Gemini CLI <gemini@google.com>\n"
             "Co-Authored-By: Codex <noreply@openai.com>\n"
-            "Co-Authored-By: Devin <devin-bot@users.noreply.github.com>\n"
+            "Co-Authored-By: Devin AI <devin-ai-integration[bot]@users.noreply.github.com>\n"
         )
         expected = (
             "fix(pdf): clamp table column widths\n"
