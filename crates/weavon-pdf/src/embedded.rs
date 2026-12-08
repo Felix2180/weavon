@@ -1476,6 +1476,7 @@ fn render(
         bates_raw.as_deref(),
     );
     let mut fonts = Fonts::load_for_text(context, &explicit, cjk, &doc_text)?;
+    fonts.set_cjk_runs(!font::is_cjk_lang_tag(&info.lang));
 
     // A CFF face that the PDF cannot embed leaves the font set, and the
     // layout runs again: the text then uses the next face of its fallback
@@ -1806,7 +1807,7 @@ fn build_page_stamps(
 
     let mut overlays = Vec::with_capacity(boxes.len());
     let wm_unit_width =
-        watermark.map(|text| measure_stamp_text(&mut rendered.fonts, text, Font::Bold));
+        watermark.map(|text| measure_stamp_text(&mut rendered.fonts, text, Font::BOLD));
     for (global_idx, (rect, rotate)) in boxes.into_iter().enumerate() {
         let mut ops = String::new();
         let (disp_w, disp_h, [a, b, c, d, e, f]) = display_to_user_transform(rect, rotate);
@@ -1846,7 +1847,7 @@ fn build_page_stamps(
                 &mut rendered.fonts,
                 &mut ops,
                 text,
-                Font::Bold,
+                Font::BOLD,
                 font_size,
                 [0.45, 0.45, 0.48],
                 (-text_w * 0.5, -font_size * 0.35),
@@ -1857,7 +1858,7 @@ fn build_page_stamps(
             let label = spec
                 .format_page(global_idx)
                 .ok_or_else(|| pdf_err("The Bates page counter overflowed u64."))?;
-            let unit_w = measure_stamp_text(&mut rendered.fonts, &label, Font::Mono);
+            let unit_w = measure_stamp_text(&mut rendered.fonts, &label, Font::MONO);
             let margin_l = 18.0_f64.min(disp_w * 0.05);
             let margin_r = 36.0_f64.min(disp_w * 0.1);
             let max_w = (disp_w - margin_l - margin_r).max(36.0);
@@ -1904,7 +1905,7 @@ fn build_page_stamps(
                     &mut rendered.fonts,
                     &mut ops,
                     &label,
-                    Font::Mono,
+                    Font::MONO,
                     size,
                     [0.25, 0.25, 0.28],
                     (0.0, 0.0),
@@ -1914,7 +1915,7 @@ fn build_page_stamps(
                     &mut rendered.fonts,
                     &mut ops,
                     &label,
-                    Font::Mono,
+                    Font::MONO,
                     size,
                     [0.25, 0.25, 0.28],
                     (bx, by),

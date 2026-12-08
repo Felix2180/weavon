@@ -172,7 +172,7 @@ impl Font {
             identity_unicode: false,
             simple: simple_table(BaseEncoding::WinAnsi, &[]),
             codespaces: Vec::new(),
-            widths: Widths::Standard(StandardFont::Regular),
+            widths: Widths::Standard(StandardFont::REGULAR),
             scale: 0.001,
             bold: false,
             italic: false,
@@ -490,9 +490,9 @@ fn simple_widths(
     Ok(if fixed {
         Widths::Fixed(0.6)
     } else if bold {
-        Widths::Standard(StandardFont::Bold)
+        Widths::Standard(StandardFont::BOLD)
     } else {
-        Widths::Standard(StandardFont::Regular)
+        Widths::Standard(StandardFont::REGULAR)
     })
 }
 

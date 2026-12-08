@@ -142,7 +142,6 @@ pub(super) struct RankedCandidate {
     pub(super) face_index: usize,
     pub(super) family: String,
     pub(super) class: IndexedClass,
-    pub(super) is_cff: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -151,7 +150,6 @@ struct CandidateRank<'a> {
     hidden_rank: u8,
     class_mismatch: u8,
     pref: u16,
-    cff_rank: u8,
     italic_mismatch: u8,
     weight_dist: u16,
     width_dist: u16,
@@ -1222,7 +1220,7 @@ fn script_preference(
 impl FontIndex {
     /// Returns ranked fallback candidates whose `cmap` page bitmap may cover
     /// every visible code point in `cluster`, ordered by the 5-tier fallback
-    /// rule, style class match, weight/italic match, and TrueType preference.
+    /// rule, style class match, and weight/italic match.
     #[expect(
         clippy::too_many_arguments,
         reason = "candidate lookup needs cluster, script, document language, style class, weight, italic, mono, and preferred family"
@@ -1279,7 +1277,6 @@ impl FontIndex {
             let hidden_rank = u8::from(face.is_hidden_ui);
             let class_mismatch = u8::from(!face.class.matches_body(body_class, want_mono));
             let pref = script_preference(script, doc_lang, body_class, &lower_fam, &lower_ps);
-            let cff_rank = u8::from(face.is_cff);
             let italic_mismatch = u8::from(face.style.italic != want_italic);
             let weight_dist = face.style.weight.abs_diff(want_weight);
             let width_dist = face.style.width.abs_diff(5);
@@ -1296,7 +1293,6 @@ impl FontIndex {
                     hidden_rank,
                     class_mismatch,
                     pref,
-                    cff_rank,
                     italic_mismatch,
                     weight_dist,
                     width_dist,
@@ -1319,19 +1315,16 @@ impl FontIndex {
                     face_index: usize::from(face.face_index),
                     family: face.family.clone(),
                     class: face.class,
-                    is_cff: face.is_cff,
                 })
             })
             .collect()
     }
 
     /// Finds a bold companion face (`weight >= 600`, upright) in the same family
-    /// as `family` (and matching outline format `is_cff` so a subsettable
-    /// TrueType face never pulls in a non-subsettable CFF font just for bold).
+    /// as `family`.
     pub(super) fn bold_companion_for(
         &self,
         family: &str,
-        is_cff: bool,
         want_weight: u16,
     ) -> Option<(String, usize)> {
         let target_key: String = family
@@ -1345,7 +1338,7 @@ impl FontIndex {
         self.faces
             .iter()
             .filter_map(|face| {
-                if face.style.italic || !face.style.is_bold() || face.is_cff != is_cff {
+                if face.style.italic || !face.style.is_bold() {
                     return None;
                 }
                 let key: String = face
@@ -1567,6 +1560,33 @@ fn take_str(cur: &mut &[u8]) -> Option<String> {
     std::str::from_utf8(raw).ok().map(str::to_owned)
 }
 
+/// Returns the distinct CJK characters of each run of CJK text in `text`,
+/// for runs with more than one such character. A letter of a different
+/// script, such as a Latin word, ends a run.
+fn cjk_runs(text: &str) -> Vec<String> {
+    let mut runs: Vec<String> = Vec::new();
+    let mut run: Vec<char> = Vec::new();
+    let mut flush = |run: &mut Vec<char>| {
+        run.sort_unstable();
+        run.dedup();
+        if run.len() > 1 {
+            runs.push(run.iter().collect());
+        }
+        run.clear();
+    };
+    for c in text.chars() {
+        if super::cjk::is_unambiguous_cjk(c) {
+            if is_cluster_visible(c) && !c.is_whitespace() {
+                run.push(c);
+            }
+        } else if c.is_alphabetic() {
+            flush(&mut run);
+        }
+    }
+    flush(&mut run);
+    runs
+}
+
 /// Maximum number of additional system fallback faces loaded per document for
 /// uncovered scripts/clusters.
 const MAX_EXTRA_FALLBACK_FACES: usize = 32;
@@ -1702,7 +1722,15 @@ pub(super) fn discover_for_uncovered_clusters(
         }
         uncovered.push(cluster.to_owned());
     }
-    if uncovered.is_empty() {
+    let runs: Vec<String> = cjk_runs(&norm)
+        .into_iter()
+        .filter(|run| {
+            !existing_regular
+                .iter()
+                .any(|face| face_covers_cluster(&face.face(), run))
+        })
+        .collect();
+    if uncovered.is_empty() && runs.is_empty() {
         return Vec::new();
     }
 
@@ -1718,49 +1746,89 @@ pub(super) fn discover_for_uncovered_clusters(
     let mut out: Vec<(Role, Arc<FaceData>, f64)> = Vec::new();
     let bold_weight = main_weight.saturating_add(300).clamp(600, 900);
 
+    // Each face loads once. `None` marks a face that cannot be used.
+    let mut faces: HashMap<(String, usize), Option<Arc<FaceData>>> = HashMap::new();
     let mut load_face = |ctx: &mut Context, path: &str, face_idx: usize| -> Option<Arc<FaceData>> {
+        let key = (path.to_owned(), face_idx);
+        if let Some(loaded) = faces.get(&key) {
+            return loaded.clone();
+        }
         let bytes = if let Some(cached) = file_bytes.get(path) {
-            Arc::clone(cached)
+            Some(Arc::clone(cached))
         } else {
-            let raw = ctx
-                .host()
+            ctx.host()
                 .read_font(path, limits.max_collection_bytes)
-                .ok()?;
-            let arc = Arc::new(raw);
-            file_bytes.insert(path.to_owned(), Arc::clone(&arc));
-            arc
+                .ok()
+                .map(|raw| {
+                    let arc = Arc::new(raw);
+                    file_bytes.insert(path.to_owned(), Arc::clone(&arc));
+                    arc
+                })
         };
-        let face = FaceData::from_arc_index(bytes, face_idx, &limits).ok()?;
-        if face.is_bitmap_only() || face.face().is_many_to_one_cmap() {
-            return None;
-        }
-        if face.is_cid_keyed_cff() && face.face().cid_map().is_none() {
-            return None;
-        }
-        Some(Arc::new(face))
+        let face = bytes
+            .and_then(|bytes| FaceData::from_arc_index(bytes, face_idx, &limits).ok())
+            .filter(|face| {
+                !face.is_bitmap_only()
+                    && !face.face().is_many_to_one_cmap()
+                    && !(face.is_cid_keyed_cff() && face.face().cid_map().is_none())
+            })
+            .map(Arc::new);
+        faces.insert(key, face.clone());
+        face
     };
 
-    for cluster in &uncovered {
+    let primary_cjk_key = primary_cjk
+        .and_then(|face| face.family_name())
+        .map(|name| {
+            name.chars()
+                .filter(char::is_ascii_alphanumeric)
+                .map(|c| c.to_ascii_lowercase())
+                .collect::<String>()
+        })
+        .filter(|key| !key.is_empty());
+
+    // A run of CJK text first gets one face that has the full run, when the
+    // fonts so far have no such face, so that the layout can keep one face
+    // for the run (see `Fonts::cjk_run_font`). Then each cluster that no
+    // face has gets the first indexed face that has it.
+    let units = runs
+        .iter()
+        .map(|run| (run.as_str(), ScriptId::Han))
+        .chain(
+            uncovered
+                .iter()
+                .map(|cluster| (cluster.as_str(), ScriptId::for_cluster(cluster))),
+        );
+    for (unit, script) in units {
         if added_regular.len() >= MAX_EXTRA_FALLBACK_FACES {
             break;
         }
-        if added_regular
+        if existing_regular
             .iter()
-            .any(|face| face_covers_cluster(&face.face(), cluster))
+            .chain(added_regular.iter())
+            .any(|face| face_covers_cluster(&face.face(), unit))
         {
             continue;
         }
-        let script = ScriptId::for_cluster(cluster);
+        let is_cjk = matches!(
+            script,
+            ScriptId::Han | ScriptId::Kana | ScriptId::Hangul | ScriptId::FullwidthPunct
+        );
+        let prefer_family = if is_cjk {
+            primary_cjk_key.as_deref().or(main_family_key)
+        } else {
+            main_family_key
+        };
         let candidates = index.candidates_for_cluster(
-            cluster,
+            unit,
             script,
             lang,
             body_class,
             main_weight,
             false,
             false,
-            main_family_key,
-            16,
+            prefer_family,
+            usize::MAX,
         );
         for cand in candidates {
             let key = (cand.path.clone(), cand.face_index);
@@ -1770,7 +1838,7 @@ pub(super) fn discover_for_uncovered_clusters(
             let Some(face_data) = load_face(context, &cand.path, cand.face_index) else {
                 continue;
             };
-            if !face_covers_cluster(&face_data.face(), cluster) {
+            if !face_covers_cluster(&face_data.face(), unit) {
                 continue;
             }
             loaded_keys.insert(key);
@@ -1789,13 +1857,11 @@ pub(super) fn discover_for_uncovered_clusters(
             added_regular.push(Arc::clone(&face_data));
 
             // Load matching bold companion from the same family when available.
-            if let Some((b_path, b_idx)) =
-                index.bold_companion_for(&cand.family, cand.is_cff, bold_weight)
-            {
+            if let Some((b_path, b_idx)) = index.bold_companion_for(&cand.family, bold_weight) {
                 let b_key = (b_path.clone(), b_idx);
                 if !loaded_keys.contains(&b_key)
                     && let Some(bold_data) = load_face(context, &b_path, b_idx)
-                    && face_covers_cluster(&bold_data.face(), cluster)
+                    && face_covers_cluster(&bold_data.face(), unit)
                 {
                     loaded_keys.insert(b_key);
                     let bold_role = if role == Role::StyledFallback {
@@ -1871,7 +1937,7 @@ mod tests {
         assert_eq!(*index, decoded);
 
         // Bold companion lookup matches Arimo Bold for Arimo Regular.
-        let bold = index.bold_companion_for("Arimo", false, 700);
+        let bold = index.bold_companion_for("Arimo", 700);
         assert_eq!(bold, Some(("/fonts/arimo-bold.ttf".to_owned(), 0)));
 
         // Sandboxed host reads no fonts.

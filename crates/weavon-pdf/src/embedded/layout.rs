@@ -335,11 +335,14 @@ pub(super) struct RunStyle {
     pub(super) link: Option<usize>,
     /// Optional CJK emphasis mark style (`text-emphasis`).
     pub(super) emphasis: Option<EmphasisStyle>,
+    /// The CJK chain that the run of CJK text of this style selected. See
+    /// [`Fonts::cjk_run_font`].
+    pub(super) cjk: u16,
 }
 
 impl RunStyle {
     pub(super) fn font(&self) -> Font {
-        Font::pick(self.bold, self.italic, self.mono)
+        Font::pick(self.bold, self.italic, self.mono).with_cjk(self.cjk)
     }
 
     pub(super) fn font_size(&self) -> f64 {
@@ -353,7 +356,8 @@ impl RunStyle {
             | u64::from(self.mono) << 2
             | u64::from(self.caps) << 3
             | u64::from(self.underline) << 4
-            | u64::from(self.strike) << 5;
+            | u64::from(self.strike) << 5
+            | u64::from(self.cjk) << 6;
         let bg = self.bg.map_or([u64::MAX; 3], |c| c.map(f64::to_bits));
         let em = EmphasisStyle::key_words(self.emphasis);
         [
@@ -2545,6 +2549,7 @@ impl<'d> Layout<'d, '_> {
 
     fn style(&self, size: f64) -> RunStyle {
         let mut style = RunStyle {
+            cjk: 0,
             size,
             bold: false,
             italic: false,
@@ -2615,6 +2620,7 @@ impl<'d> Layout<'d, '_> {
         if depth > self.max_depth {
             return self.words(out, &stringify(inlines), style);
         }
+        let first_piece = out.len();
         let mut current = style.clone();
         let mut hidden = false;
         // The styles and hidden state before each open HTML tag of this list.
@@ -2815,6 +2821,71 @@ impl<'d> Layout<'d, '_> {
         }
         if let Some(mut acc) = ruby.take() {
             flush_ruby(self, &mut acc, out)?;
+        }
+        if depth == 0 {
+            self.cjk_run_faces(out.get_mut(first_piece..).unwrap_or(&mut []))?;
+        }
+        Ok(())
+    }
+
+    /// Gives each run of CJK text in `pieces` one CJK face (see
+    /// [`Fonts::cjk_run_font`]). A letter of a different script, such as a
+    /// Latin word, ends a run.
+    fn cjk_run_faces(&mut self, pieces: &mut [Piece]) -> Result<()> {
+        if !self.ts.fonts.cjk_runs() {
+            return Ok(());
+        }
+        let mut run: Vec<usize> = Vec::new();
+        for index in 0..=pieces.len() {
+            let (ends_run, has_cjk) = match pieces.get(index) {
+                Some(Piece::Text(text, _)) => (
+                    text.chars()
+                        .any(|c| cjk::classify_char(c) == cjk::CjkClass::Alpha),
+                    cjk::has_cjk(text),
+                ),
+                Some(_) => (false, false),
+                None => (true, false),
+            };
+            if ends_run {
+                self.cjk_run_face(pieces, &run)?;
+                run.clear();
+            }
+            if has_cjk {
+                run.push(index);
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives the text pieces `run` of each font family one CJK face.
+    fn cjk_run_face(&mut self, pieces: &mut [Piece], run: &[usize]) -> Result<()> {
+        let mut families: Vec<(Font, String)> = Vec::new();
+        for &index in run {
+            let Some(Piece::Text(text, id)) = pieces.get(index) else {
+                continue;
+            };
+            let font = self.ts.style(*id).font();
+            match families.iter_mut().find(|(f, _)| *f == font) {
+                Some((_, all)) => all.push_str(text),
+                None => families.push((font, text.clone())),
+            }
+        }
+        for (font, text) in families {
+            let cjk = self.ts.fonts.cjk_run_font(font, &text).cjk();
+            if cjk == 0 {
+                continue;
+            }
+            for &index in run {
+                let Some(Piece::Text(_, id)) = pieces.get_mut(index) else {
+                    continue;
+                };
+                let mut style = self.ts.style(*id).clone();
+                if style.font() != font {
+                    continue;
+                }
+                style.cjk = cjk;
+                *id = self.ts.intern(&style)?;
+            }
         }
         Ok(())
     }
@@ -5578,7 +5649,7 @@ impl<'d> Layout<'d, '_> {
         if self.mods.is_empty() {
             base_style.color = default_fg;
         }
-        let char_width = self.ts.fonts.measure(" ", Font::Mono) * size;
+        let char_width = self.ts.fonts.measure(" ", Font::MONO) * size;
         let base_id = self.ts.intern(&base_style)?;
 
         let mut token_ids = [None; TokenType::ALL.len()];
@@ -5697,7 +5768,7 @@ impl<'d> Layout<'d, '_> {
                             self.show_text(
                                 Mark::Artifact,
                                 label,
-                                Font::Mono,
+                                Font::MONO,
                                 size,
                                 line_num_fg,
                                 (gx, baseline),
@@ -5753,7 +5824,7 @@ impl<'d> Layout<'d, '_> {
                     self.show_text(
                         Mark::Artifact,
                         label,
-                        Font::Mono,
+                        Font::MONO,
                         size,
                         line_num_fg,
                         (gx, baseline),
@@ -7099,7 +7170,7 @@ impl<'d> Layout<'d, '_> {
                 if has_number_lines(attr) {
                     let line_count = text.split('\n').count().max(1);
                     let digits = code_line_number_digits(code_start_from(attr), line_count);
-                    let char_width = self.ts.fonts.measure(" ", Font::Mono) * size;
+                    let char_width = self.ts.fonts.measure(" ", Font::MONO) * size;
                     let raw_gutter = (digits as f64 + 1.5) * char_width;
                     if raw_gutter < inner_w * 0.4 {
                         inner_w = (inner_w - raw_gutter).max(1.0);
@@ -9067,7 +9138,7 @@ impl<'d> Layout<'d, '_> {
                 text,
                 slot_align,
                 text_align: slot_align,
-                font: Font::Regular,
+                font: Font::REGULAR,
                 size: default_size,
                 color: MUTED,
                 border_top: None,
@@ -11185,10 +11256,10 @@ fn write_checkbox_ops(
     let by = y + size * 0.04 + (Checkbox::box_size(size) - side) * 0.5;
     let stroke = checkbox_stroke_width(size, side);
     let invisible = if !artifact {
-        let runs = fonts.runs(" ", Font::Regular, Direction::Ltr);
+        let runs = fonts.runs(" ", Font::REGULAR, Direction::Ltr);
         let fallback;
         let active = if runs.is_empty() {
-            fallback = fonts.runs(".", Font::Regular, Direction::Ltr);
+            fallback = fonts.runs(".", Font::REGULAR, Direction::Ltr);
             &fallback
         } else {
             &runs
@@ -11200,9 +11271,9 @@ fn write_checkbox_ops(
                     .get(run.variant)
                     .map_or_else(String::new, |v| v.name.clone());
                 let glyph_em = if !runs.is_empty() {
-                    fonts.measure(" ", Font::Regular)
+                    fonts.measure(" ", Font::REGULAR)
                 } else {
-                    fonts.measure(".", Font::Regular)
+                    fonts.measure(".", Font::REGULAR)
                 };
                 let sx = if glyph_em > 0.0 && size > 0.0 {
                     (advance / (glyph_em * size)).clamp(0.1, 10.0)
@@ -11580,6 +11651,7 @@ mod tests {
         let mut ts = Typeset::new(fonts);
         let style = ts
             .intern(&RunStyle {
+                cjk: 0,
                 size: 11.0,
                 bold: false,
                 italic: false,
