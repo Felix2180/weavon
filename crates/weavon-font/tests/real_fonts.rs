@@ -412,6 +412,89 @@ fn line_breaks_follow_uax14_and_kinsoku() {
 }
 
 #[test]
+fn cjk_kinsoku_indivisible_strictness_and_keep_all() {
+    use weavon_font::{
+        LineBreakStrictness, WordBreak, is_indivisible_pair, is_no_line_end, is_no_line_start,
+        line_break_opportunities_with,
+    };
+
+    // Simplified Chinese curly quotes, middle dot, and indivisible dashes/ellipses.
+    let zh = "中文“引文”阿尔伯特·爱因斯坦——测试……结束！？";
+    let breaks = line_break_opportunities(zh);
+    for b in &breaks {
+        if b.offset == zh.len() {
+            continue;
+        }
+        let prev = zh[..b.offset].chars().next_back().unwrap();
+        let next = zh[b.offset..].chars().next().unwrap();
+        assert!(
+            !is_no_line_start(next, LineBreakStrictness::Normal),
+            "forbidden line start {next:?} after {prev:?}"
+        );
+        assert!(
+            !is_no_line_end(prev),
+            "forbidden line end {prev:?} before {next:?}"
+        );
+        assert!(
+            !is_indivisible_pair(prev, next),
+            "split indivisible pair ({prev:?}, {next:?})"
+        );
+    }
+    // Never splits inside ——, ……, or ！？.
+    let dash_mid = zh.find("——").unwrap() + '—'.len_utf8();
+    assert!(!breaks.iter().any(|b| b.offset == dash_mid));
+    let ellip_mid = zh.find("……").unwrap() + '…'.len_utf8();
+    assert!(!breaks.iter().any(|b| b.offset == ellip_mid));
+    let div_mid = zh.find("！？").unwrap() + '！'.len_utf8();
+    assert!(!breaks.iter().any(|b| b.offset == div_mid));
+    // Allows breaking before opening “ and after closing ” in CJK context (Unicode 15.1 LB19a).
+    let open_q = zh.find('“').unwrap();
+    let after_close_q = zh.find('”').unwrap() + '”'.len_utf8();
+    assert!(breaks.iter().any(|b| b.offset == open_q));
+    assert!(breaks.iter().any(|b| b.offset == after_close_q));
+
+    // Japanese iteration marks, small kana (ヵ/ヶ), and currency prefixes.
+    let ja = "人々々￥100円ヶ所";
+    let ja_breaks = line_break_opportunities(ja);
+    for b in &ja_breaks {
+        if b.offset == ja.len() {
+            continue;
+        }
+        let prev = ja[..b.offset].chars().next_back().unwrap();
+        let next = ja[b.offset..].chars().next().unwrap();
+        assert!(!matches!(next, '々' | 'ヶ'), "broke before {next:?}");
+        assert_ne!(prev, '￥', "broke after ￥");
+    }
+
+    // Loose relaxes small kana and iteration marks; Strict forbids wave dash at line start.
+    let kana_sample = "人々っ〜波";
+    let loose =
+        line_break_opportunities_with(kana_sample, LineBreakStrictness::Loose, WordBreak::Normal);
+    let strict =
+        line_break_opportunities_with(kana_sample, LineBreakStrictness::Strict, WordBreak::Normal);
+    let iter_pos = kana_sample.find('々').unwrap();
+    let wave_pos = kana_sample.find('〜').unwrap();
+    assert!(loose.iter().any(|b| b.offset == iter_pos));
+    assert!(!strict.iter().any(|b| b.offset == iter_pos));
+    assert!(!strict.iter().any(|b| b.offset == wave_pos));
+
+    // Korean word-break: keep-all (KLReq word-based wrapping) breaks only at spaces.
+    let ko = "한국어 레이아웃 테스트입니다.";
+    let ko_normal =
+        line_break_opportunities_with(ko, LineBreakStrictness::Normal, WordBreak::Normal);
+    let ko_keep_all =
+        line_break_opportunities_with(ko, LineBreakStrictness::Normal, WordBreak::KeepAll);
+    assert!(ko_normal.len() > ko_keep_all.len());
+    let keep_offsets: Vec<usize> = ko_keep_all.iter().map(|b| b.offset).collect();
+    let expected_spaces: Vec<usize> = ko
+        .match_indices(' ')
+        .map(|(i, _)| i + 1)
+        .chain(std::iter::once(ko.len()))
+        .collect();
+    assert_eq!(keep_offsets, expected_spaces);
+}
+
+#[test]
 fn complex_scripts_are_detected() {
     assert_eq!(needs_complex_shaper('क'), Some("Devanagari"));
     assert_eq!(needs_complex_shaper('ก'), Some("Thai"));
