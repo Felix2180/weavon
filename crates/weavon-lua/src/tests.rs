@@ -1415,3 +1415,107 @@ end
     };
     assert_eq!(rgot, "table|Sources|userdata|Source|in.txt|hello\n|hello\n");
 }
+
+#[test]
+fn text_encodings_round_trip_and_handle_invalid_bytes() {
+    let mut env = environment();
+    env.readers = weavon::formats::reader;
+    env.writers = weavon::formats::writer;
+
+    let code = r#"
+function Pandoc(doc)
+  local T = pandoc.text
+  local function hex(s)
+    return (s:gsub('.', function(c) return string.format('%02x', c:byte()) end))
+  end
+
+  -- CP1252: euro, invalid byte 0x81, unencodable CJK, //IGNORE, //TRANSLIT
+  assert(hex(T.toencoding('€é', 'CP1252')) == '80e9')
+  assert(T.fromencoding('\x80\xe9', 'CP1252') == '€é')
+  local ok, err = pcall(T.fromencoding, '\x81', 'CP1252')
+  assert(not ok and tostring(err) == 'recoverDecode: invalid argument (cannot decode byte sequence starting from 129)', tostring(err))
+  assert(T.fromencoding('a\x81b', 'CP1252//IGNORE') == 'ab')
+  local ok2, err2 = pcall(T.toencoding, '中', 'CP1252')
+  assert(not ok2 and tostring(err2) == "recoverEncode: invalid argument (cannot encode character '\\20013')", tostring(err2))
+  assert(T.toencoding('a中b', 'CP1252//IGNORE') == 'ab')
+  assert(T.toencoding('a中b', 'CP1252//TRANSLIT') == 'a?b')
+
+  -- KOI8-R / KOI8-U
+  assert(hex(T.toencoding('Привет', 'KOI8-R')) == 'f0d2c9d7c5d4')
+  assert(T.fromencoding('\xf0\xd2\xc9\xd7\xc5\xd4', 'KOI8-R') == 'Привет')
+  assert(T.fromencoding(T.toencoding('Привіт', 'KOI8-U'), 'KOI8-U') == 'Привіт')
+
+  -- GBK / GB2312 / GB18030
+  assert(hex(T.toencoding('中文', 'GBK')) == 'd6d0cec4')
+  assert(T.fromencoding('\xd6\xd0\xce\xc4', 'GBK') == '中文')
+  local ok3, err3 = pcall(T.fromencoding, '\x81\x30', 'GBK')
+  assert(not ok3 and tostring(err3) == 'recoverDecode: invalid argument (cannot decode byte sequence starting from 129)', tostring(err3))
+  assert(T.fromencoding('\x81\x30', 'GBK//IGNORE') == '0')
+  assert(T.fromencoding(T.toencoding('中文😀', 'GB18030'), 'GB18030') == '中文😀')
+
+  -- Shift_JIS / CP932 / EUC-JP / ISO-2022-JP
+  assert(hex(T.toencoding('日本語', 'Shift_JIS')) == '93fa967b8cea')
+  assert(T.fromencoding('\x93\xfa\x96\x7b\x8c\xea', 'Shift_JIS') == '日本語')
+  assert(T.fromencoding(T.toencoding('ｶﾀｶﾅ', 'Shift_JIS'), 'Shift_JIS') == 'ｶﾀｶﾅ')
+  local ok4, err4 = pcall(T.fromencoding, '\xff', 'Shift_JIS')
+  assert(not ok4 and tostring(err4) == 'recoverDecode: invalid argument (cannot decode byte sequence starting from 255)', tostring(err4))
+  assert(T.fromencoding('a\xffb', 'Shift_JIS//IGNORE') == 'ab')
+  assert(T.fromencoding(T.toencoding('日本語', 'EUC-JP'), 'EUC-JP') == '日本語')
+  assert(T.fromencoding(T.toencoding('日本語abc', 'ISO-2022-JP'), 'ISO-2022-JP') == '日本語abc')
+  assert(T.fromencoding(T.toencoding('日本語', 'CP932'), 'CP932') == '日本語')
+
+  -- Big5 / EUC-KR / CP949
+  assert(T.fromencoding(T.toencoding('繁體中文', 'Big5'), 'Big5') == '繁體中文')
+  assert(T.fromencoding(T.toencoding('한국어', 'EUC-KR'), 'EUC-KR') == '한국어')
+  assert(T.fromencoding(T.toencoding('한국어뷁', 'CP949'), 'CP949') == '한국어뷁')
+
+  -- ISO-8859-2..16, CP1250..1258, MacRoman, CP437, CP850, CP852, CP866, CP874, TIS-620
+  local pairs_list = {
+    {'ISO-8859-2', 'Český'},
+    {'ISO-8859-3', 'Ĉu'},
+    {'ISO-8859-4', 'Āē'},
+    {'ISO-8859-5', 'Привет'},
+    {'ISO-8859-6', 'مرحبا'},
+    {'ISO-8859-7', 'Ελλάδα'},
+    {'ISO-8859-8', 'שלום'},
+    {'ISO-8859-9', 'Türkçe'},
+    {'ISO-8859-10', 'Āē'},
+    {'ISO-8859-11', 'ไทย'},
+    {'ISO-8859-13', 'Āē'},
+    {'ISO-8859-14', 'Ŵŷ'},
+    {'ISO-8859-15', '€œ'},
+    {'ISO-8859-16', '€Ș'},
+    {'CP1250', 'Český'},
+    {'CP1251', 'Привет'},
+    {'CP1253', 'Ελλάδα'},
+    {'CP1254', 'Türkçe'},
+    {'CP1255', 'שלום'},
+    {'CP1256', 'مرحبا'},
+    {'CP1257', 'Āē'},
+    {'CP1258', 'Viê\u{0323}t'},
+    {'MACROMAN', 'café—'},
+    {'CP437', 'café─'},
+    {'CP850', 'café'},
+    {'CP852', 'Český'},
+    {'CP866', 'Привет'},
+    {'CP874', 'ไทย€'},
+    {'TIS-620', 'ไทย'},
+  }
+  for _, p in ipairs(pairs_list) do
+    local enc, sample = p[1], p[2]
+    local rt = T.fromencoding(T.toencoding(sample, enc), enc)
+    assert(rt == sample, enc .. ': got ' .. rt)
+  end
+
+  local ok_unk, err_unk = pcall(T.toencoding, 'a', 'NO_SUCH_ENC')
+  assert(not ok_unk and tostring(err_unk) == 'mkTextEncoding: does not exist (unknown encoding:NO_SUCH_ENC)', tostring(err_unk))
+  return doc
+end
+"#;
+    let mut doc = Pandoc::default();
+    let filter = LuaFilter {
+        path: "enc_test.lua",
+        source: code.as_bytes(),
+    };
+    apply_filter(&mut doc, &filter, &env, &mut Context::pure()).unwrap();
+}

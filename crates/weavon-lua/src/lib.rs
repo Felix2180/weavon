@@ -33,6 +33,7 @@ mod chunks;
 mod clock;
 mod construct;
 mod convert;
+mod encodings;
 mod filter;
 mod formats;
 mod host;

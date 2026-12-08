@@ -186,7 +186,8 @@ enum Order {
     Mark,
 }
 
-/// The encodings that GHC has without `iconv`.
+/// Supported character encodings: Unicode/ASCII/Latin-1 plus legacy iconv
+/// single-byte and CJK encodings.
 #[derive(Clone, Copy)]
 enum Kind {
     Utf8,
@@ -194,14 +195,14 @@ enum Kind {
     Utf32(Order),
     Latin1,
     Ascii,
+    Legacy(crate::encodings::LegacyKind),
 }
 
-/// An encoding and its error mode: the suffix `//IGNORE` skips the bytes
-/// that it cannot decode.
+/// An encoding and its error mode (`//IGNORE`, `//TRANSLIT`).
 #[derive(Clone, Copy)]
 struct Encoding {
     kind: Kind,
-    ignore: bool,
+    mode: crate::encodings::ErrorMode,
 }
 
 fn encode_error(c: char) -> PeekError {
@@ -223,11 +224,19 @@ fn decode_error(byte: u8) -> PeekError {
 
 impl Encoding {
     /// Reads an encoding name as `mkTextEncoding` does: the case, `-` and
-    /// `_` do not matter, and a suffix such as `//IGNORE` is removed.
+    /// `_` do not matter, and suffixes such as `//IGNORE` and `//TRANSLIT`
+    /// configure error handling.
     fn parse(name: &str) -> Peek<Encoding> {
         let mut parts = name.split("//");
         let base = parts.next().unwrap_or_default();
-        let ignore = parts.any(|suffix| suffix == "IGNORE");
+        let mut mode = crate::encodings::ErrorMode::Strict;
+        for suffix in parts {
+            if suffix == "IGNORE" {
+                mode = crate::encodings::ErrorMode::Ignore;
+            } else if suffix == "TRANSLIT" && mode == crate::encodings::ErrorMode::Strict {
+                mode = crate::encodings::ErrorMode::Translit;
+            }
+        }
         let key: String = base
             .chars()
             .filter(|c| *c != '-' && *c != '_')
@@ -243,16 +252,22 @@ impl Encoding {
             "UTF32LE" => Kind::Utf32(Order::Little),
             "LATIN1" | "ISO88591" | "L1" => Kind::Latin1,
             "ASCII" | "USASCII" => Kind::Ascii,
-            _ => {
-                return Err(PeekError::throw(format!(
-                    "mkTextEncoding: does not exist (unknown encoding:{name})"
-                )));
-            }
+            other => match crate::encodings::parse_legacy(other) {
+                Some(legacy) => Kind::Legacy(legacy),
+                None => {
+                    return Err(PeekError::throw(format!(
+                        "mkTextEncoding: does not exist (unknown encoding:{name})"
+                    )));
+                }
+            },
         };
-        Ok(Encoding { kind, ignore })
+        Ok(Encoding { kind, mode })
     }
 
     fn encode(self, text: &str) -> Peek<Vec<u8>> {
+        if let Kind::Legacy(legacy) = self.kind {
+            return crate::encodings::encode_legacy(legacy, self.mode, text).map_err(encode_error);
+        }
         let mut bytes = Vec::new();
         for c in text.chars() {
             match self.kind {
@@ -282,10 +297,14 @@ impl Encoding {
                     };
                     match u8::try_from(u32::from(c)) {
                         Ok(byte) if u32::from(byte) <= limit => bytes.push(byte),
-                        _ if self.ignore => {}
+                        _ if self.mode == crate::encodings::ErrorMode::Ignore => {}
+                        _ if self.mode == crate::encodings::ErrorMode::Translit => {
+                            bytes.push(b'?');
+                        }
                         _ => return Err(encode_error(c)),
                     }
                 }
+                Kind::Legacy(_) => {}
             }
         }
         Ok(bytes)
@@ -294,9 +313,13 @@ impl Encoding {
     /// Decodes bytes. A byte sequence that does not decode gives an error
     /// with its first byte, or is skipped with `//IGNORE`.
     fn decode(self, bytes: &[u8]) -> Peek<String> {
+        if let Kind::Legacy(legacy) = self.kind {
+            return crate::encodings::decode_legacy(legacy, self.mode, bytes).map_err(decode_error);
+        }
+        let ignore = self.mode == crate::encodings::ErrorMode::Ignore;
         let mut text = String::new();
         let fail = |byte: u8| {
-            if self.ignore {
+            if ignore {
                 Ok(())
             } else {
                 Err(decode_error(byte))
@@ -390,6 +413,7 @@ impl Encoding {
                     }
                 }
             }
+            Kind::Legacy(_) => {}
         }
         Ok(text)
     }
