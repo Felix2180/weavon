@@ -789,3 +789,156 @@ fn template_variables_at_the_depth_limit_pass() {
         }
     });
 }
+
+fn nested_inlines_doc(chains: usize, depth: usize) -> Pandoc {
+    let mut blocks = Vec::with_capacity(chains);
+    for _ in 0..chains {
+        let mut node = Inline::Str("leaf".into());
+        for _ in 0..depth {
+            node = Inline::Emph(vec![node]);
+        }
+        blocks.push(Block::Para(vec![node]));
+    }
+    Pandoc {
+        meta: Default::default(),
+        blocks,
+    }
+}
+
+fn nested_blocks_doc(chains: usize, depth: usize) -> Pandoc {
+    let mut blocks = Vec::with_capacity(chains);
+    for _ in 0..chains {
+        let mut node = Block::Para(vec![Inline::Str("leaf".into())]);
+        for _ in 0..depth {
+            node = Block::div(Attr::default(), vec![node]);
+        }
+        blocks.push(node);
+    }
+    Pandoc {
+        meta: Default::default(),
+        blocks,
+    }
+}
+
+/// Verifies I-LUA-11: an unchanged deep walk shares copy-on-write
+/// subtrees with zero extra Rust AST allocations, mutating one leaf rebuilds
+/// only the modified path, and runtime stays linear in node count across
+/// a 10x depth increase.
+#[test]
+fn deep_tree_walk_shares_subtrees_and_stays_linear() {
+    // 1. Deterministic proof: walking a 100-deep tree with `return e` allocates
+    //    zero new Rust AST nodes during the walk itself.
+    let runtime = module_state(TEST_LIMITS);
+    let lua = runtime.lua();
+    let cx = crate::peek::Cx {
+        lua,
+        max_depth: 128,
+    };
+    let doc = nested_inlines_doc(40, 100);
+    let mut sdoc = crate::tree::SPandoc::from_ast(lua, &doc).unwrap();
+    let before_walk = lua
+        .app_data_ref::<crate::tree::AstMemory>()
+        .unwrap()
+        .total_allocated_bytes();
+    let filter_val: Value = lua
+        .load("return { Inline = function(e) return e end, Inlines = function(l) return l end, Block = function(b) return b end, Blocks = function(l) return l end }")
+        .eval()
+        .unwrap();
+    let filter = crate::walk::Filter::peek(&filter_val).unwrap();
+    crate::walk::apply_fully(&cx, &filter, &mut sdoc).unwrap();
+    let after_unchanged_walk = lua
+        .app_data_ref::<crate::tree::AstMemory>()
+        .unwrap()
+        .total_allocated_bytes();
+    assert_eq!(
+        after_unchanged_walk, before_walk,
+        "unchanged CoW walk must not allocate new Rust AST nodes"
+    );
+    assert_eq!(sdoc.to_ast(), doc);
+
+    // Mutating 1 leaf in 1 of the 40 deep chains only allocates the 1 modified path,
+    // not the other 39 chains.
+    let mutate_val: Value = lua
+        .load("local done = false; return { Str = function(s) if not done then done = true; s.text = 'changed'; return s end end }")
+        .eval()
+        .unwrap();
+    let mutate = crate::walk::Filter::peek(&mutate_val).unwrap();
+    crate::walk::apply_fully(&cx, &mutate, &mut sdoc).unwrap();
+    let after_one_mutation = lua
+        .app_data_ref::<crate::tree::AstMemory>()
+        .unwrap()
+        .total_allocated_bytes();
+    let path_delta = after_one_mutation - after_unchanged_walk;
+    assert!(
+        path_delta < before_walk / 5,
+        "mutating 1 of 40 chains allocated {path_delta} bytes vs {before_walk} total tree bytes"
+    );
+
+    // 2. Timing linearity across 10x depth (same 10,000 logical nodes:
+    //    1,000 chains x depth 10 vs 100 chains x depth 100).
+    for (name, shallow, deep, source) in [
+        (
+            "Inline return e",
+            nested_inlines_doc(1_000, 10),
+            nested_inlines_doc(100, 100),
+            b"function Inline(e) return e end" as &[u8],
+        ),
+        (
+            "Block return b",
+            nested_blocks_doc(1_000, 10),
+            nested_blocks_doc(100, 100),
+            b"function Block(b) return b end" as &[u8],
+        ),
+    ] {
+        let best = |template: &Pandoc| {
+            (0..3)
+                .map(|_| {
+                    let mut d = template.clone();
+                    let start = std::time::Instant::now();
+                    filter_error(&mut d, source).unwrap();
+                    let elapsed = start.elapsed();
+                    assert_eq!(d, *template, "{name}");
+                    elapsed
+                })
+                .min()
+                .unwrap()
+        };
+        let t_shallow = best(&shallow);
+        let t_deep = best(&deep);
+        let ratio = t_deep.as_secs_f64() / t_shallow.as_secs_f64().max(1e-6);
+        assert!(
+            ratio < 3.5,
+            "{name}: depth 100 ({t_deep:?}) vs depth 10 ({t_shallow:?}), ratio {ratio:.2}"
+        );
+    }
+}
+
+/// Verifies I-LUA-07: Rust AST nodes created from Lua count against
+/// `RuntimeLimits::max_memory` and release their accounted bytes on GC.
+#[test]
+fn rust_ast_memory_counts_against_max_memory_and_reclaims_on_gc() {
+    let limits = RuntimeLimits {
+        max_instructions: Some(50_000_000),
+        max_memory: Some(8 << 20),
+    };
+    // Retaining 10,000 `pandoc.Str` nodes backed by the same 4 KB Lua string
+    // uses ~40 MB in Rust AST storage while Lua's own heap stays small; it must
+    // fail with `"not enough memory"` under an 8 MiB limit.
+    let runtime = module_state(limits);
+    let err = eval_or_error(
+        &runtime,
+        "local t = {}; local s = ('x'):rep(4000); \
+         for i = 1, 10000 do t[i] = pandoc.Str(s) end; return #t",
+    );
+    assert!(err.contains("not enough memory"), "{err}");
+
+    // Discarding temporary `pandoc.Str` nodes lets GC reclaim accounted Rust
+    // bytes so allocating >40 MB cumulatively succeeds under an 8 MiB limit.
+    let runtime = module_state(limits);
+    let out = eval_or_error(
+        &runtime,
+        "local s = ('x'):rep(4000); local last; \
+         for i = 1, 10000 do last = pandoc.Str(s) end; return #last.text",
+    );
+    assert_eq!(out, "4000");
+}

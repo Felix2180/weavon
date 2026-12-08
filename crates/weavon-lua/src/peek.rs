@@ -18,9 +18,10 @@ use weavon_ast::{Block, Inline, Text};
 
 use crate::object::{Node, node_type_name};
 use crate::runtime;
+use crate::tree::{SBlock, SBlockKind, SInline, SInlineKind, blocks_to_ast, inlines_to_ast};
 
-/// One item of a definition list: the term and its definitions.
-pub(crate) type DefinitionItem = (Vec<Inline>, Vec<Vec<Block>>);
+/// One item of a definition list: the term and its definitions (shared CoW form).
+pub(crate) type SDefinitionItem = (Vec<SInline>, Vec<Vec<SBlock>>);
 
 #[derive(Debug, Clone, PartialEq)]
 enum PeekErrorKind {
@@ -210,7 +211,10 @@ impl From<mlua::Error> for PeekError {
     #[cold]
     #[inline(never)]
     fn from(error: mlua::Error) -> Self {
-        Self::throw(runtime::message(&error))
+        match error {
+            mlua::Error::MemoryError(msg) => Self::string_error(msg),
+            other => Self::throw(runtime::message(&other)),
+        }
     }
 }
 
@@ -585,8 +589,8 @@ impl Cx<'_> {
         })
     }
 
-    /// Reads an `Inline` object.
-    pub(crate) fn inline(&self, value: &Value) -> Peek<Inline> {
+    /// Reads a shared `Inline` object (`O(1)` when unmodified).
+    pub(crate) fn sinline(&self, value: &Value) -> Peek<SInline> {
         let _scope = self.begin_conversion();
         match self.object("Inline", value)? {
             Node::Inline(inline) => Ok(inline),
@@ -594,13 +598,23 @@ impl Cx<'_> {
         }
     }
 
-    /// Reads a `Block` object.
-    pub(crate) fn block(&self, value: &Value) -> Peek<Block> {
+    /// Reads an `Inline` object as `weavon_ast::Inline`.
+    pub(crate) fn inline(&self, value: &Value) -> Peek<Inline> {
+        self.sinline(value).map(|inline| inline.to_ast())
+    }
+
+    /// Reads a shared `Block` object (`O(1)` when unmodified).
+    pub(crate) fn sblock(&self, value: &Value) -> Peek<SBlock> {
         let _scope = self.begin_conversion();
         match self.object("Block", value)? {
             Node::Block(block) => Ok(block),
             _ => Err(mismatch("Block", value)),
         }
+    }
+
+    /// Reads a `Block` object as `weavon_ast::Block`.
+    pub(crate) fn block(&self, value: &Value) -> Peek<Block> {
+        self.sblock(value).map(|block| block.to_ast())
     }
 
     /// Calls the metamethod `name` of a value, which converts the value to
@@ -632,82 +646,98 @@ impl Cx<'_> {
         }
     }
 
-    fn inline_metamethod(&self, value: &Value) -> Peek<Inline> {
+    fn sinline_metamethod(&self, value: &Value) -> Peek<SInline> {
         let result = self.metamethod("__toinline", value)?;
-        self.inline(&result)
+        self.sinline(&result)
     }
 
-    fn block_metamethod(&self, value: &Value) -> Peek<Block> {
+    fn sblock_metamethod(&self, value: &Value) -> Peek<SBlock> {
         let result = self.metamethod("__toblock", value)?;
-        self.block(&result)
+        self.sblock(&result)
     }
 
-    /// Reads a value that can stand for one inline.
-    pub(crate) fn inline_fuzzy(&self, value: &Value) -> Peek<Inline> {
+    /// Reads a value that can stand for one shared inline.
+    pub(crate) fn sinline_fuzzy(&self, value: &Value) -> Peek<SInline> {
         let read = || match value {
             Value::String(text) => {
                 self.charge(1, 0)?;
-                Ok(Inline::Str(self.lua_text(text)?))
+                SInline::new(self, SInlineKind::Str(self.lua_text(text)?))
             }
-            Value::Table(_) => or_else(self.inline_metamethod(value), || self.inline(value)),
-            Value::UserData(_) => or_else(self.inline(value), || self.inline_metamethod(value)),
+            Value::Table(_) => or_else(self.sinline_metamethod(value), || self.sinline(value)),
+            Value::UserData(_) => or_else(self.sinline(value), || self.sinline_metamethod(value)),
             _ => Err(mismatch("Inline-ish", value)),
         };
         retrieving("Inline", read())
     }
 
-    /// Reads a value that can stand for a list of inlines.
-    pub(crate) fn inlines_fuzzy(&self, value: &Value) -> Peek<Vec<Inline>> {
+    /// Reads a value that can stand for a list of shared inlines.
+    pub(crate) fn sinlines_fuzzy(&self, value: &Value) -> Peek<Vec<SInline>> {
         let _scope = self.begin_conversion();
-        match value {
-            Value::String(text) => self.text_to_inlines(&self.lua_text(text)?),
-            Value::Table(_) => or_else(self.inline_metamethod(value).map(|x| vec![x]), || {
-                self.list(value, |item| self.inline_fuzzy(item))
-            }),
-            Value::UserData(_) => self.inline_fuzzy(value).map(|x| vec![x]),
-            _ => Err(mismatch("Inline, list of Inlines, or string", value)),
-        }
+        let items = match value {
+            Value::String(text) => self.text_to_sinlines(&self.lua_text(text)?)?,
+            Value::Table(_) => or_else(self.sinline_metamethod(value).map(|x| vec![x]), || {
+                self.list(value, |item| self.sinline_fuzzy(item))
+            })?,
+            Value::UserData(_) => self.sinline_fuzzy(value).map(|x| vec![x])?,
+            _ => return Err(mismatch("Inline, list of Inlines, or string", value)),
+        };
+        self.check_list_stats(crate::tree::inlines_stats(&items))?;
+        Ok(items)
     }
 
-    /// Reads a value that can stand for one block.
-    pub(crate) fn block_fuzzy(&self, value: &Value) -> Peek<Block> {
+    /// Reads a value that can stand for a list of `weavon_ast::Inline`.
+    pub(crate) fn inlines_fuzzy(&self, value: &Value) -> Peek<Vec<Inline>> {
+        self.sinlines_fuzzy(value)
+            .map(|items| inlines_to_ast(&items))
+    }
+
+    /// Reads a value that can stand for one shared block.
+    pub(crate) fn sblock_fuzzy(&self, value: &Value) -> Peek<SBlock> {
         let _scope = self.begin_conversion();
-        let result = or_else(self.block(value), || self.block_metamethod(value));
+        let result = or_else(self.sblock(value), || self.sblock_metamethod(value));
         let result = or_else(result, || {
             self.charge(1, 0)?;
-            self.inlines_fuzzy(value).map(Block::Plain)
+            let inlines = self.sinlines_fuzzy(value)?;
+            SBlock::new(self, SBlockKind::Plain(inlines))
         });
         or_else(result, || Err(mismatch("Block or list of Inlines", value)))
     }
 
-    /// Reads a value that can stand for a list of blocks.
-    pub(crate) fn blocks_fuzzy(&self, value: &Value) -> Peek<Vec<Block>> {
+    /// Reads a value that can stand for a list of shared blocks.
+    pub(crate) fn sblocks_fuzzy(&self, value: &Value) -> Peek<Vec<SBlock>> {
         let _scope = self.begin_conversion();
-        let result = self.block_metamethod(value).map(|x| vec![x]);
-        let result = or_else(result, || self.list(value, |item| self.block_fuzzy(item)));
-        let result = or_else(result, || self.block_fuzzy(value).map(|x| vec![x]));
-        or_else(result, || {
+        let result = self.sblock_metamethod(value).map(|x| vec![x]);
+        let result = or_else(result, || self.list(value, |item| self.sblock_fuzzy(item)));
+        let result = or_else(result, || self.sblock_fuzzy(value).map(|x| vec![x]));
+        let items = or_else(result, || {
             Err(mismatch(
                 "Block, list of Blocks, or compatible element",
                 value,
             ))
-        })
+        })?;
+        self.check_list_stats(crate::tree::blocks_stats(&items))?;
+        Ok(items)
     }
 
-    /// Reads the list items of a bullet list or an ordered list.
-    pub(crate) fn items_fuzzy(&self, value: &Value) -> Peek<Vec<Vec<Block>>> {
+    /// Reads a value that can stand for a list of `weavon_ast::Block`.
+    pub(crate) fn blocks_fuzzy(&self, value: &Value) -> Peek<Vec<Block>> {
+        self.sblocks_fuzzy(value).map(|items| blocks_to_ast(&items))
+    }
+
+    /// Reads the list items of a bullet list or an ordered list (shared form).
+    pub(crate) fn sitems_fuzzy(&self, value: &Value) -> Peek<Vec<Vec<SBlock>>> {
         let _scope = self.begin_conversion();
-        or_else(self.list(value, |item| self.blocks_fuzzy(item)), || {
-            self.blocks_fuzzy(value).map(|x| vec![x])
+        or_else(self.list(value, |item| self.sblocks_fuzzy(item)), || {
+            self.sblocks_fuzzy(value).map(|x| vec![x])
         })
     }
 
-    /// Reads one item of a definition list.
-    pub(crate) fn definition_item(&self, value: &Value) -> Peek<DefinitionItem> {
+    /// Reads one item of a definition list (shared form).
+    pub(crate) fn sdefinition_item(&self, value: &Value) -> Peek<SDefinitionItem> {
         self.pair(
             value,
-            |term| self.inlines_fuzzy(term),
-            |definitions| all_choices(self.items_fuzzy(definitions)),
+            |term| self.sinlines_fuzzy(term),
+            |definitions| all_choices(self.sitems_fuzzy(definitions)),
         )
     }
 }
@@ -819,7 +849,7 @@ fn read_double(text: &str) -> Option<f64> {
 impl Cx<'_> {
     /// Splits text into words. A run of spaces, tabs, carriage returns, and
     /// newlines becomes a `SoftBreak` if it contains a line end, or a `Space`.
-    fn text_to_inlines(&self, text: &str) -> Peek<Vec<Inline>> {
+    fn text_to_sinlines(&self, text: &str) -> Peek<Vec<SInline>> {
         let is_space = |c: char| matches!(c, ' ' | '\r' | '\n' | '\t');
         let mut inlines = Vec::new();
         let mut rest = text;
@@ -830,14 +860,15 @@ impl Cx<'_> {
                 .unwrap_or(rest.len());
             let (run, tail) = rest.split_at(end);
             self.charge(1, 0)?;
-            inlines.push(if !in_space {
+            let kind = if !in_space {
                 self.charge(1, run.len())?;
-                Inline::Str(weavon_core::shared::text_from(run))
+                SInlineKind::Str(weavon_core::shared::text_from(run))
             } else if run.contains(['\r', '\n']) {
-                Inline::SoftBreak
+                SInlineKind::SoftBreak
             } else {
-                Inline::Space
-            });
+                SInlineKind::Space
+            };
+            inlines.push(SInline::new(self, kind)?);
             rest = tail;
         }
         Ok(inlines)

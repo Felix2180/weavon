@@ -188,29 +188,32 @@ fn show_pandoc(doc: &Pandoc, max_depth: usize) -> String {
     )
 }
 
+/// Shows a `Version` value as `a.b.c`.
+pub(crate) fn show_version(parts: &[i64]) -> String {
+    let parts: Vec<String> = parts.iter().map(i64::to_string).collect();
+    parts.join(".")
+}
+
 /// Shows the value of an object. `ListAttributes` has no such text in
 /// Pandoc, so its result is `None`.
 pub(crate) fn show_node(node: &Node, max_depth: usize) -> Option<String> {
     Some(match node {
-        Node::Inline(inline) => (show_inline(inline, max_depth)).into_string(),
-        Node::Block(block) => (show_block(block, max_depth)).into_string(),
-        Node::Pandoc(doc) => show_pandoc(doc, max_depth),
-        Node::Attr(attr) => show_attr(attr, max_depth),
+        Node::Inline(inline) => (show_inline(&inline.to_ast(), max_depth)).into_string(),
+        Node::Block(block) => (show_block(&block.to_ast(), max_depth)).into_string(),
+        Node::Pandoc(doc) => show_pandoc(&doc.to_ast(), max_depth),
+        Node::Attr(attr) => show_attr(attr.get(), max_depth),
         Node::AttributeList(pairs) => {
-            let attr = Attr::new("", Vec::new(), pairs.clone());
+            let attr = Attr::new("", Vec::new(), pairs.get().to_vec());
             between(&show_attr(&attr, max_depth), "(\"\",[],", ")")
         }
-        Node::Citation(citation) => show_citation(citation, max_depth),
+        Node::Citation(citation) => show_citation(&citation.to_ast(), max_depth),
         Node::ListAttributes(_) => return None,
-        Node::Cell(cell) => show_cell(cell, max_depth),
-        Node::Row(row) => show_row(row, max_depth),
-        Node::TableHead(head) => show_head(head, max_depth),
-        Node::TableFoot(foot) => show_foot(foot, max_depth),
-        Node::TableBody(body) => show_body(body, max_depth),
-        Node::Caption(caption) => show_caption(caption, max_depth),
-        Node::Version(parts) => {
-            let parts: Vec<String> = parts.iter().map(i64::to_string).collect();
-            parts.join(".")
-        }
+        Node::Cell(cell) => show_cell(&cell.to_ast(), max_depth),
+        Node::Row(row) => show_row(&row.to_ast(), max_depth),
+        Node::TableHead(head) => show_head(&head.to_ast(), max_depth),
+        Node::TableFoot(foot) => show_foot(&foot.to_ast(), max_depth),
+        Node::TableBody(body) => show_body(&body.to_ast(), max_depth),
+        Node::Caption(caption) => show_caption(&caption.to_ast(), max_depth),
+        Node::Version(parts) => show_version(parts.get()),
     })
 }

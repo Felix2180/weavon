@@ -70,6 +70,7 @@ mod template;
 #[cfg(test)]
 mod tests;
 mod text;
+mod tree;
 mod utils;
 mod vfs;
 mod walk;

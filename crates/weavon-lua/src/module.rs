@@ -3,7 +3,7 @@
 use std::cell::Cell;
 
 use mlua::{Lua, MultiValue, Table, Value, Variadic};
-use weavon_ast::{Block, Inline, MetaValue, Pandoc, Row, Text};
+use weavon_ast::{MetaValue, Pandoc, Row, Text};
 use weavon_core::shared::{stringify, stringify_blocks, stringify_meta};
 
 use crate::construct::{Call, construct, version};
@@ -14,7 +14,10 @@ use crate::object::{
 use crate::peek::{Cx, LuaText, Peek, PeekError, is_none_or_nil, mismatch, none, retrieving};
 use crate::properties::get_property;
 use crate::push::{self, METATABLE_PREFIX};
-use crate::show::{show_blocks, show_inlines, show_node};
+use crate::show::{show_blocks, show_inlines, show_node, show_version};
+use crate::tree::{
+    SAttributeList, SBlock, SInline, SPandoc, SPandocData, SVersion, blocks_to_ast, inlines_to_ast,
+};
 use crate::utils;
 use crate::walk::{CALL_TRACED, Filter, Subject, apply_fully, check_node, walk_blocks_and_inlines};
 use crate::{formats, json, path, text};
@@ -154,12 +157,15 @@ pub(crate) fn install(lua: &Lua, max_depth: usize) -> mlua::Result<()> {
     push::set_value(
         &globals,
         "PANDOC_VERSION",
-        new_object(lua, Node::Version(vec![3, 14]))?,
+        new_object(lua, Node::Version(SVersion::new_lua(lua, vec![3, 14])?))?,
     )?;
     push::set_value(
         &globals,
         "PANDOC_API_VERSION",
-        new_object(lua, Node::Version(weavon_ast::API_VERSION.to_vec()))?,
+        new_object(
+            lua,
+            Node::Version(SVersion::new_lua(lua, weavon_ast::API_VERSION.to_vec())?),
+        )?,
     )?;
     Ok(())
 }
@@ -359,7 +365,7 @@ fn dispatch(cx: &Cx, arguments: &[Value]) -> Peek<Vec<Value>> {
                     arguments: rest,
                 };
                 let parts = call.required(0, "version", |v| version(cx, v))?;
-                let text = show_node(&Node::Version(parts), cx.max_depth).unwrap_or_default();
+                let text = show_version(&parts);
                 return one(push::text(lua, &text)?);
             }
             let node = cx.object(type_name, &value).map_err(PeekError::thrown)?;
@@ -372,11 +378,23 @@ fn dispatch(cx: &Cx, arguments: &[Value]) -> Peek<Vec<Value>> {
                 name: "",
                 arguments: rest,
             };
-            let mut first = call.pandoc(0, "a")?;
-            let second = call.pandoc(1, "b")?;
-            first.meta.0.extend(second.meta.0);
-            first.blocks.extend(second.blocks);
-            one(push::pandoc(lua, &first)?)
+            let first = call.spandoc(0, "a")?;
+            let second = call.spandoc(1, "b")?;
+            let mut meta = first.data().meta.clone();
+            meta.0.extend(
+                second
+                    .data()
+                    .meta
+                    .0
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone())),
+            );
+            let mut blocks =
+                Vec::with_capacity(first.data().blocks.len() + second.data().blocks.len());
+            blocks.extend(first.data().blocks.iter().cloned());
+            blocks.extend(second.data().blocks.iter().cloned());
+            let merged = SPandoc::new(cx, SPandocData { meta, blocks })?;
+            one(push::spandoc(lua, &merged)?)
         }
         "attributes" => attributes(cx, rest),
         "version" => versions(cx, rest),
@@ -388,32 +406,34 @@ fn dispatch(cx: &Cx, arguments: &[Value]) -> Peek<Vec<Value>> {
                 arguments: rest.get(1..).unwrap_or_default(),
             };
             let node = if kind == "Inlines" {
-                ListNode::Inlines(call.inlines(0, "self")?)
+                ListNode::Inlines(call.sinlines(0, "self")?)
             } else {
-                ListNode::Blocks(call.blocks(0, "self")?)
+                ListNode::Blocks(call.sblocks(0, "self")?)
             };
             match (operation.as_str(), node) {
-                ("list_show", ListNode::Inlines(items)) => {
-                    one(push::text(lua, &show_inlines(&items, cx.max_depth))?)
-                }
-                ("list_show", ListNode::Blocks(items)) => {
-                    one(push::text(lua, &show_blocks(&items, cx.max_depth))?)
-                }
-                ("list_clone", ListNode::Inlines(items)) => one(push::inlines(lua, &items)?),
-                ("list_clone", ListNode::Blocks(items)) => one(push::blocks(lua, &items)?),
+                ("list_show", ListNode::Inlines(items)) => one(push::text(
+                    lua,
+                    &show_inlines(&inlines_to_ast(&items), cx.max_depth),
+                )?),
+                ("list_show", ListNode::Blocks(items)) => one(push::text(
+                    lua,
+                    &show_blocks(&blocks_to_ast(&items), cx.max_depth),
+                )?),
+                ("list_clone", ListNode::Inlines(items)) => one(push::sinlines(lua, &items)?),
+                ("list_clone", ListNode::Blocks(items)) => one(push::sblocks(lua, &items)?),
                 (_, ListNode::Inlines(mut items)) => {
                     let filter = Filter::peek(&call.argument(1))?;
                     walking(cx, || {
                         walk_blocks_and_inlines(cx, &filter, Subject::Inlines(&mut items))
                     })?;
-                    one(push::inlines(lua, &items)?)
+                    one(push::sinlines(lua, &items)?)
                 }
                 (_, ListNode::Blocks(mut items)) => {
                     let filter = Filter::peek(&call.argument(1))?;
                     walking(cx, || {
                         walk_blocks_and_inlines(cx, &filter, Subject::Blocks(&mut items))
                     })?;
-                    one(push::blocks(lua, &items)?)
+                    one(push::sblocks(lua, &items)?)
                 }
             }
         }
@@ -479,8 +499,8 @@ fn dispatch(cx: &Cx, arguments: &[Value]) -> Peek<Vec<Value>> {
 }
 
 enum ListNode {
-    Inlines(Vec<Inline>),
-    Blocks(Vec<Block>),
+    Inlines(Vec<SInline>),
+    Blocks(Vec<SBlock>),
 }
 
 /// Runs `walk` and counts the calls of `walk` that are active.
@@ -544,7 +564,9 @@ fn method(cx: &Cx, type_name: &str, name: &str, arguments: &[Value]) -> Peek<Val
         }
         "normalize" => {
             if let Node::Pandoc(doc) = &mut node {
-                crate::normalize::normalize(doc);
+                let mut ast = doc.to_ast();
+                crate::normalize::normalize(&mut ast);
+                *doc = SPandoc::from_ast(lua, &ast)?;
             }
         }
         "walk" => {
@@ -615,7 +637,7 @@ fn attributes(cx: &Cx, arguments: &[Value]) -> Peek<Vec<Value>> {
         "newindex" => {
             let value = argument(arguments, 3);
             let updated = set_attribute(cx, pairs, &key, &value)?;
-            set_attribute_list(&object, updated);
+            set_attribute_list(&object, SAttributeList::new(cx, updated)?);
             Ok(Vec::new())
         }
         other => Err(PeekError::throw(format!(
@@ -730,11 +752,17 @@ fn versions(cx: &Cx, arguments: &[Value]) -> Peek<Vec<Value>> {
                 arguments: arguments.get(1..).unwrap_or_default(),
             };
             let parts = call.required(0, "version_specifier", |v| version(cx, v))?;
-            Ok(vec![new_object(lua, Node::Version(parts))?])
+            Ok(vec![new_object(
+                lua,
+                Node::Version(SVersion::new_lua(lua, parts)?),
+            )?])
         }
         "new" => {
             let parts = version(cx, &first).map_err(PeekError::thrown)?;
-            Ok(vec![new_object(lua, Node::Version(parts))?])
+            Ok(vec![new_object(
+                lua,
+                Node::Version(SVersion::new_lua(lua, parts)?),
+            )?])
         }
         "compare" => {
             let call = Call {
@@ -758,7 +786,7 @@ fn versions(cx: &Cx, arguments: &[Value]) -> Peek<Vec<Value>> {
                 Some(cache) => cache,
                 None => {
                     let parts = with_node(&first, |node| match node {
-                        Node::Version(parts) => Some(parts.clone()),
+                        Node::Version(parts) => Some(parts.get().to_vec()),
                         _ => None,
                     })
                     .flatten()
@@ -822,25 +850,30 @@ fn stringify_value(cx: &Cx, value: &Value) -> Peek<String> {
         .map(|type_name| cx.object(type_name, value).map_err(PeekError::thrown))
         .transpose()?;
     match node {
-        Some(Node::Inline(inline)) => Ok((stringify(&[inline])).into_string()),
-        Some(Node::Block(block)) => Ok((stringify_blocks(&[block])).into_string()),
-        Some(Node::Pandoc(doc)) => Ok(stringify_document(&doc)),
-        Some(Node::Cell(cell)) => Ok((stringify_blocks(&cell.content)).into_string()),
+        Some(Node::Inline(inline)) => Ok((stringify(&[inline.to_ast()])).into_string()),
+        Some(Node::Block(block)) => Ok((stringify_blocks(&[block.to_ast()])).into_string()),
+        Some(Node::Pandoc(doc)) => Ok(stringify_document(&doc.to_ast())),
+        Some(Node::Cell(cell)) => {
+            Ok((stringify_blocks(&blocks_to_ast(&cell.data().content))).into_string())
+        }
         Some(Node::Citation(citation)) => {
-            let mut text = (stringify(&citation.prefix)).into_string();
-            text.push_str(&stringify(&citation.suffix));
+            let mut text = (stringify(&inlines_to_ast(&citation.data().prefix))).into_string();
+            text.push_str(&stringify(&inlines_to_ast(&citation.data().suffix)));
             Ok(text)
         }
         Some(Node::Caption(caption)) => {
             let mut text = caption
+                .data()
                 .short
                 .as_deref()
-                .map_or_else(String::new, |inlines| (stringify(inlines)).into_string());
-            text.push_str(&stringify_blocks(&caption.long));
+                .map_or_else(String::new, |inlines| {
+                    (stringify(&inlines_to_ast(inlines))).into_string()
+                });
+            text.push_str(&stringify_blocks(&blocks_to_ast(&caption.data().long)));
             Ok(text)
         }
-        Some(Node::TableHead(head)) => Ok(stringify_rows(&head.rows)),
-        Some(Node::TableFoot(foot)) => Ok(stringify_rows(&foot.rows)),
+        Some(Node::TableHead(head)) => Ok(stringify_rows(&head.to_ast().rows)),
+        Some(Node::TableFoot(foot)) => Ok(stringify_rows(&foot.to_ast().rows)),
         Some(Node::Attr(_) | Node::ListAttributes(_)) => Ok(String::new()),
         Some(_) => Err(mismatch("table", value).thrown()),
         None if is_none_or_nil(value)

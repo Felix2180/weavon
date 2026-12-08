@@ -167,9 +167,11 @@ pub fn apply_filter(
     };
     with_state(environment, globals, context, |cx| {
         check_document(cx, doc)?;
+        let mut sdoc = crate::tree::SPandoc::from_ast(cx.lua, doc)?;
         for filter in load_filters(cx, filter, environment.mode)? {
-            apply_fully(cx, &filter, doc)?;
+            apply_fully(cx, &filter, &mut sdoc)?;
         }
+        *doc = sdoc.to_ast();
         Ok(())
     })
     .map_err(|error| {

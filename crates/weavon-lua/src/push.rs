@@ -6,12 +6,15 @@
 
 use mlua::{Function, IntoLua, Lua, MultiValue, Table, Value};
 use weavon_ast::{
-    Alignment, Attr, Block, Caption, Cell, Citation, CitationMode, ColSpec, ColWidth, Inline,
-    ListAttributes, ListNumberDelim, ListNumberStyle, MathType, Meta, MetaValue, Pandoc, QuoteType,
-    Row, TableBody, TableFoot, TableHead,
+    Alignment, Attr, Block, CitationMode, ColSpec, ColWidth, Inline, ListAttributes,
+    ListNumberDelim, ListNumberStyle, MathType, Meta, Pandoc, QuoteType,
 };
 
 use crate::object::{Node, new_object};
+use crate::tree::{
+    SAttr, SBlock, SCaption, SCell, SCitation, SInline, SMeta, SMetaValue, SPandoc, SRow,
+    STableBody, STableFoot, STableHead,
+};
 
 /// The prefix of the registry names of the list metatables.
 pub(crate) const METATABLE_PREFIX: &str = "weavon.metatable.";
@@ -192,17 +195,47 @@ fn pair(lua: &Lua, first: Value, second: Value) -> mlua::Result<Value> {
     seq(lua, vec![first, second]).map(Value::Table)
 }
 
-/// Makes an `Inline` object.
-pub(crate) fn inline(lua: &Lua, inline: &Inline) -> mlua::Result<Value> {
+/// Makes an `Inline` object from a shared CoW inline (`O(1)` `Rc::clone`).
+pub(crate) fn sinline(lua: &Lua, inline: &SInline) -> mlua::Result<Value> {
     new_object(lua, Node::Inline(inline.clone()))
 }
 
-/// Makes a `Block` object.
-pub(crate) fn block(lua: &Lua, block: &Block) -> mlua::Result<Value> {
+/// Makes a `Block` object from a shared CoW block (`O(1)` `Rc::clone`).
+pub(crate) fn sblock(lua: &Lua, block: &SBlock) -> mlua::Result<Value> {
     new_object(lua, Node::Block(block.clone()))
 }
 
-/// Makes an `Inlines` list.
+/// Makes an `Inlines` list from shared CoW inlines (`O(len)` shallow `Rc::clone`).
+#[inline(never)]
+pub(crate) fn sinlines(lua: &Lua, items: &[SInline]) -> mlua::Result<Value> {
+    let mut values = Vec::with_capacity(items.len());
+    for item in items {
+        values.push(sinline(lua, item)?);
+    }
+    list_of(lua, "Inlines", values)
+}
+
+/// Makes a `Blocks` list from shared CoW blocks (`O(len)` shallow `Rc::clone`).
+#[inline(never)]
+pub(crate) fn sblocks(lua: &Lua, items: &[SBlock]) -> mlua::Result<Value> {
+    let mut values = Vec::with_capacity(items.len());
+    for item in items {
+        values.push(sblock(lua, item)?);
+    }
+    list_of(lua, "Blocks", values)
+}
+
+/// Makes an `Inline` object from `weavon_ast::Inline`.
+pub(crate) fn inline(lua: &Lua, inline: &Inline) -> mlua::Result<Value> {
+    sinline(lua, &SInline::from_ast(lua, inline)?)
+}
+
+/// Makes a `Block` object from `weavon_ast::Block`.
+pub(crate) fn block(lua: &Lua, block: &Block) -> mlua::Result<Value> {
+    sblock(lua, &SBlock::from_ast(lua, block)?)
+}
+
+/// Makes an `Inlines` list from `weavon_ast::Inline`.
 #[inline(never)]
 pub(crate) fn inlines(lua: &Lua, items: &[Inline]) -> mlua::Result<Value> {
     let mut values = Vec::with_capacity(items.len());
@@ -212,7 +245,7 @@ pub(crate) fn inlines(lua: &Lua, items: &[Inline]) -> mlua::Result<Value> {
     list_of(lua, "Inlines", values)
 }
 
-/// Makes a `Blocks` list.
+/// Makes a `Blocks` list from `weavon_ast::Block`.
 #[inline(never)]
 pub(crate) fn blocks(lua: &Lua, items: &[Block]) -> mlua::Result<Value> {
     let mut values = Vec::with_capacity(items.len());
@@ -224,11 +257,11 @@ pub(crate) fn blocks(lua: &Lua, items: &[Block]) -> mlua::Result<Value> {
 
 /// Makes an `Attr` object.
 pub(crate) fn attr(lua: &Lua, attr: &Attr) -> mlua::Result<Value> {
-    new_object(lua, Node::Attr(attr.clone()))
+    new_object(lua, Node::Attr(SAttr::new_lua(lua, attr.clone())?))
 }
 
-/// Makes a `Citation` object.
-pub(crate) fn citation(lua: &Lua, citation: &Citation) -> mlua::Result<Value> {
+/// Makes a `Citation` object from a shared CoW citation (`O(1)`).
+pub(crate) fn scitation(lua: &Lua, citation: &SCitation) -> mlua::Result<Value> {
     new_object(lua, Node::Citation(citation.clone()))
 }
 
@@ -237,39 +270,44 @@ pub(crate) fn list_attributes(lua: &Lua, attributes: &ListAttributes) -> mlua::R
     new_object(lua, Node::ListAttributes(*attributes))
 }
 
-/// Makes a `Caption` object.
-pub(crate) fn caption(lua: &Lua, caption: &Caption) -> mlua::Result<Value> {
+/// Makes a `Caption` object from a shared CoW caption (`O(1)`).
+pub(crate) fn scaption(lua: &Lua, caption: &SCaption) -> mlua::Result<Value> {
     new_object(lua, Node::Caption(caption.clone()))
 }
 
-/// Makes a `Cell` object.
-pub(crate) fn cell(lua: &Lua, cell: &Cell) -> mlua::Result<Value> {
+/// Makes a `Cell` object from a shared CoW cell (`O(1)`).
+pub(crate) fn scell(lua: &Lua, cell: &SCell) -> mlua::Result<Value> {
     new_object(lua, Node::Cell(cell.clone()))
 }
 
-/// Makes a `Row` object.
-pub(crate) fn row(lua: &Lua, row: &Row) -> mlua::Result<Value> {
+/// Makes a `Row` object from a shared CoW row (`O(1)`).
+pub(crate) fn srow(lua: &Lua, row: &SRow) -> mlua::Result<Value> {
     new_object(lua, Node::Row(row.clone()))
 }
 
-/// Makes a `TableHead` object.
-pub(crate) fn table_head(lua: &Lua, head: &TableHead) -> mlua::Result<Value> {
+/// Makes a `TableHead` object from a shared CoW table head (`O(1)`).
+pub(crate) fn stable_head(lua: &Lua, head: &STableHead) -> mlua::Result<Value> {
     new_object(lua, Node::TableHead(head.clone()))
 }
 
-/// Makes a `TableFoot` object.
-pub(crate) fn table_foot(lua: &Lua, foot: &TableFoot) -> mlua::Result<Value> {
+/// Makes a `TableFoot` object from a shared CoW table foot (`O(1)`).
+pub(crate) fn stable_foot(lua: &Lua, foot: &STableFoot) -> mlua::Result<Value> {
     new_object(lua, Node::TableFoot(foot.clone()))
 }
 
-/// Makes a `TableBody` object.
-pub(crate) fn table_body(lua: &Lua, body: &TableBody) -> mlua::Result<Value> {
+/// Makes a `TableBody` object from a shared CoW table body (`O(1)`).
+pub(crate) fn stable_body(lua: &Lua, body: &STableBody) -> mlua::Result<Value> {
     new_object(lua, Node::TableBody(body.clone()))
 }
 
-/// Makes a `Pandoc` object.
-pub(crate) fn pandoc(lua: &Lua, doc: &Pandoc) -> mlua::Result<Value> {
+/// Makes a `Pandoc` object from a shared CoW document (`O(1)`).
+pub(crate) fn spandoc(lua: &Lua, doc: &SPandoc) -> mlua::Result<Value> {
     new_object(lua, Node::Pandoc(doc.clone()))
+}
+
+/// Makes a `Pandoc` object from `weavon_ast::Pandoc`.
+pub(crate) fn pandoc(lua: &Lua, doc: &Pandoc) -> mlua::Result<Value> {
+    spandoc(lua, &SPandoc::from_ast(lua, doc)?)
 }
 
 /// Makes the pair of an alignment and a width. The default width is `nil`.
@@ -281,41 +319,46 @@ pub(crate) fn col_spec(lua: &Lua, spec: &ColSpec) -> mlua::Result<Value> {
     pair(lua, text(lua, alignment_name(spec.align))?, width)
 }
 
-/// Makes the pair of a term and its definitions.
-pub(crate) fn definition_item(
+/// Makes the pair of a term and its definitions (shared CoW form).
+pub(crate) fn sdefinition_item(
     lua: &Lua,
-    item: &(Vec<Inline>, Vec<Vec<Block>>),
+    item: &(Vec<SInline>, Vec<Vec<SBlock>>),
 ) -> mlua::Result<Value> {
-    let definitions = list(lua, &item.1, |lua, definition| blocks(lua, definition))?;
-    pair(lua, inlines(lua, &item.0)?, definitions)
+    let definitions = list(lua, &item.1, |lua, definition| sblocks(lua, definition))?;
+    pair(lua, sinlines(lua, &item.0)?, definitions)
 }
 
-/// Makes the Lua value of a metadata value.
-pub(crate) fn meta_value(lua: &Lua, value: &MetaValue) -> mlua::Result<Value> {
+/// Makes the Lua value of a shared metadata value.
+pub(crate) fn smeta_value(lua: &Lua, value: &SMetaValue) -> mlua::Result<Value> {
     match value {
-        MetaValue::MetaBlocks(items) => blocks(lua, items),
-        MetaValue::MetaBool(flag) => Ok(Value::Boolean(*flag)),
-        MetaValue::MetaInlines(items) => inlines(lua, items),
-        MetaValue::MetaList(items) => list(lua, items, meta_value),
-        MetaValue::MetaMap(map) => {
+        SMetaValue::MetaBlocks(items) => sblocks(lua, items),
+        SMetaValue::MetaBool(flag) => Ok(Value::Boolean(*flag)),
+        SMetaValue::MetaInlines(items) => sinlines(lua, items),
+        SMetaValue::MetaList(items) => list(lua, items, smeta_value),
+        SMetaValue::MetaMap(map) => {
             let table = lua.create_table_with_capacity(0, map.len())?;
             for (key, item) in map {
-                table.raw_set(key.as_str(), meta_value(lua, item)?)?;
+                table.raw_set(key.as_str(), smeta_value(lua, item)?)?;
             }
             Ok(Value::Table(table))
         }
-        MetaValue::MetaString(string) => text(lua, string),
+        SMetaValue::MetaString(string) => text(lua, string),
     }
 }
 
-/// Makes the table of the document metadata, with the metatable `Meta`.
-pub(crate) fn meta(lua: &Lua, meta: &Meta) -> mlua::Result<Value> {
+/// Makes the table of shared document metadata, with the metatable `Meta`.
+pub(crate) fn smeta(lua: &Lua, meta: &SMeta) -> mlua::Result<Value> {
     let table = lua.create_table_with_capacity(0, meta.0.len())?;
     for (key, item) in &meta.0 {
-        table.raw_set(key.as_str(), meta_value(lua, item)?)?;
+        table.raw_set(key.as_str(), smeta_value(lua, item)?)?;
     }
     table.set_metatable(Some(metatable(lua, "Meta")?))?;
     Ok(Value::Table(table))
+}
+
+/// Makes the table of `weavon_ast::Meta`, with the metatable `Meta`.
+pub(crate) fn meta(lua: &Lua, meta: &Meta) -> mlua::Result<Value> {
+    smeta(lua, &SMeta::from_ast(lua, meta)?)
 }
 
 /// Makes a Lua integer.
