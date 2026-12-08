@@ -1366,6 +1366,7 @@ _STRUCTURED_PANDOC_FILES: tuple[str, ...] = (
     "bindings/python/weavon/compat.py",
     "crates/weavon-c/include/weavon.h",
     "crates/weavon-cli/Cargo.toml",
+    "crates/weavon-lua/tools/bench-walk.py",
     "crates/weavon-wasm/js/weavon.d.ts",
     "crates/weavon/Cargo.toml",
     "docs/CORPUS.md",

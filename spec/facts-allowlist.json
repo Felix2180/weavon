@@ -122,6 +122,12 @@
     },
     {
       "path": "CHANGELOG.md",
+      "text": "Korean document with Noto Sans CJK or Hiragino gives a PDF of 16 to 22 KB",
+      "class": "record",
+      "reason": "recorded CJK PDF subsetting size range in changelog entry"
+    },
+    {
+      "path": "CHANGELOG.md",
       "text": "`babel` `provide=*` across all 41 Babel-provided languages (including `ja`,",
       "class": "history",
       "reason": "documentation example, parser/resource limit, or specification note"
@@ -131,6 +137,12 @@
       "text": "`pandoc <!-- fact:pandoc_version_num -->3.14<!-- /fact -->`, and `PANDOC_VERSION` is <!-- fact:pandoc_version_num -->3.14<!-- /fact -->. `--compat=pandoc-3.13` stays",
       "class": "history",
       "reason": "backward-compatible --compat=pandoc-3.13 CLI/API alias string or test"
+    },
+    {
+      "path": "CHANGELOG.md",
+      "text": "instead of 5 to 18 MB. A CID-keyed font with a charset that gives two",
+      "class": "record",
+      "reason": "recorded CJK PDF subsetting size range in changelog entry"
     },
     {
       "path": "CODE_OF_CONDUCT.md",
@@ -2917,6 +2929,30 @@
       "branch": "fix/pandoc-3.14-proof"
     },
     {
+      "path": "crates/weavon-font/src/cff/tests.rs",
+      "text": "// 1000 units per em: the output has the source matrices.",
+      "class": "not-a-fact",
+      "reason": "CFF font unit test byte length or font design units-per-em constant"
+    },
+    {
+      "path": "crates/weavon-font/src/cff/tests.rs",
+      "text": "// A name-keyed font with 2048 units per em and no FontMatrix.",
+      "class": "not-a-fact",
+      "reason": "CFF font unit test byte length or font design units-per-em constant"
+    },
+    {
+      "path": "crates/weavon-font/src/cff/tests.rs",
+      "text": "// Private DICT: `Subrs` at the end of the DICT (11 bytes: 5 + 1 and",
+      "class": "not-a-fact",
+      "reason": "CFF font unit test byte length or font design units-per-em constant"
+    },
+    {
+      "path": "crates/weavon-font/src/cff/tests.rs",
+      "text": "// `rmoveto`, then a square of 500 units.",
+      "class": "not-a-fact",
+      "reason": "CFF font unit test byte length or font design units-per-em constant"
+    },
+    {
       "path": "crates/weavon-font/src/collection.rs",
       "text": "// 2.0, after the three `DSIG` fields (12 bytes).",
       "class": "not-a-fact",
@@ -2954,15 +2990,15 @@
     },
     {
       "path": "crates/weavon-font/src/subset.rs",
-      "text": "/// 12), `loca`, `glyf`, `name` and `post` (version 3.0).",
+      "text": "/// `head`, `hhea`, `maxp`, `OS/2`, `hmtx`, `cmap` (formats 4 and 12),",
       "class": "not-a-fact",
-      "reason": "TrueType/OpenType font table specification version (version 3.0)"
+      "reason": "OpenType cmap format numbers and post table version 3.0 specification"
     },
     {
       "path": "crates/weavon-font/src/subset.rs",
-      "text": "/// and writes `head`, `hhea`, `maxp`, `OS/2`, `hmtx`, `cmap` (formats 4 and",
+      "text": "/// `loca`, `glyf`, `name` and `post` (version 3.0).",
       "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+      "reason": "OpenType cmap format numbers and post table version 3.0 specification"
     },
     {
       "path": "crates/weavon-font/src/tests.rs",
@@ -4084,6 +4120,12 @@
       "reason": "source code, header, or tool constant, limit, or example"
     },
     {
+      "path": "crates/weavon-lua/src/bridge.rs",
+      "text": "// `weavon_user_home` writes at most `cap - 1` bytes plus a trailing NUL",
+      "class": "not-a-fact",
+      "reason": "C bridge buffer capacity comment (cap - 1 bytes)"
+    },
+    {
       "path": "crates/weavon-lua/src/convert.rs",
       "text": "/// The default format of both functions in Pandoc 3.13 (probed; the",
       "class": "record",
@@ -4171,6 +4213,12 @@
     },
     {
       "path": "crates/weavon-lua/src/runtime.rs",
+      "text": "/// exit code 83), 256 MiB of combined Lua and host memory (exit code 83), and",
+      "class": "not-a-fact",
+      "reason": "Lua sandbox combined memory limit constant (256 MiB)"
+    },
+    {
+      "path": "crates/weavon-lua/src/runtime.rs",
       "text": "/// instructions and 256 MiB of memory.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -4199,6 +4247,18 @@
       "text": "/// Runs `test` on a thread with a 2 MB stack.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-lua/src/tree.rs",
+      "text": "/// Heap bytes occupied by a `Text` (`CompactString`: inline up to 24 bytes,",
+      "class": "not-a-fact",
+      "reason": "CompactString inline buffer threshold (24 bytes)"
+    },
+    {
+      "path": "crates/weavon-lua/src/tree.rs",
+      "text": "/// heap-allocated buffer plus header and allocator overhead above 24 bytes).",
+      "class": "not-a-fact",
+      "reason": "CompactString inline buffer threshold (24 bytes)"
     },
     {
       "path": "crates/weavon-lua/src/vfs.rs",
@@ -6102,9 +6162,63 @@
     },
     {
       "path": "docs/ADR.md",
+      "text": "(9,014,784 bytes).",
+      "class": "record",
+      "reason": "ADR CFF font subsetter binary-size and PDF-size trade study record"
+    },
+    {
+      "path": "docs/ADR.md",
       "text": "- **Status.** Accepted before v0.1.0 as decision D7. This record replaces the",
       "class": "history",
       "reason": "documentation example, parser/resource limit, or specification note"
+    },
+    {
+      "path": "docs/ADR.md",
+      "text": "`allsorts` adds 29 times more bytes, as it also brings its shaping and",
+      "class": "record",
+      "reason": "ADR CFF font subsetter binary-size and PDF-size trade study record"
+    },
+    {
+      "path": "docs/ADR.md",
+      "text": "for `CFF2` adds 17 times more bytes and changes the outline format.",
+      "class": "record",
+      "reason": "ADR CFF font subsetter binary-size and PDF-size trade study record"
+    },
+    {
+      "path": "docs/ADR.md",
+      "text": "or Korean document with Noto Sans CJK or Hiragino gave a PDF of 5 to 18 MB.",
+      "class": "record",
+      "reason": "ADR CFF font subsetter binary-size and PDF-size trade study record"
+    },
+    {
+      "path": "docs/ADR.md",
+      "text": "to 22 KB.",
+      "class": "record",
+      "reason": "ADR CFF font subsetter binary-size and PDF-size trade study record"
+    },
+    {
+      "path": "docs/ADR.md",
+      "text": "| Own code (`crates/weavon-font/src/cff/`) | +16,416 B | CFF, CID-keyed CFF, `CFF2` at its default instance |",
+      "class": "record",
+      "reason": "ADR CFF font subsetter binary-size and PDF-size trade study record"
+    },
+    {
+      "path": "docs/ADR.md",
+      "text": "| `allsorts` 0.17.0 | +476,160 B | CFF, CID-keyed CFF, `CFF2` to CFF |",
+      "class": "record",
+      "reason": "ADR CFF font subsetter binary-size and PDF-size trade study record"
+    },
+    {
+      "path": "docs/ADR.md",
+      "text": "| `subsetter` 0.2.6, feature `variable-fonts` | +279,312 B | `CFF2` becomes TrueType outlines through `skrifa` |",
+      "class": "record",
+      "reason": "ADR CFF font subsetter binary-size and PDF-size trade study record"
+    },
+    {
+      "path": "docs/ADR.md",
+      "text": "| `subsetter` 0.2.6, no features | +32,896 B | CFF and CID-keyed CFF; no `CFF2` |",
+      "class": "record",
+      "reason": "ADR CFF font subsetter binary-size and PDF-size trade study record"
     },
     {
       "path": "docs/ARCHITECTURE.md",
@@ -6147,6 +6261,12 @@
       "text": "`Limits::restricted()` (64 MiB each).",
       "class": "not-a-fact",
       "reason": "documentation example, parser/resource limit, or specification note"
+    },
+    {
+      "path": "docs/ARCHITECTURE.md",
+      "text": "host calls; exit code 83), a 256 MiB combined Lua and host memory limit (exit",
+      "class": "not-a-fact",
+      "reason": "Lua sandbox combined memory limit (256 MiB)"
     },
     {
       "path": "docs/ARCHITECTURE.md",
@@ -7060,12 +7180,6 @@
     {
       "path": "docs/ISSUES.md",
       "text": "| I-LTXR-54 | LaTeX reader | Comments and line ends around an option (matrix `errors/optcomment-*`, 640 units: 10 commands x 8 gaps x top level, list item, table cell, macro body). Corrected: a comment between an option and its argument (the lost Pandoc test `command/6114`), comment lines before an option. Open, forms that Pandoc reads without an error: `\\caption` and `\\begin{minipage}[t]` with a blank line before the option or the argument (Pandoc reads the text after the blank line as the argument); `\\caption` in a `tabular` cell; `\\begin{minipage}` with two comment lines before `[t]`; `\\item` with a blank line before `[a]` in a list item. Open, forms where Pandoc gives a parse error: in a macro body Pandoc gives the error of the top level and Weavon gives none or another error (`\\includegraphics`, `\\href`, `\\section`, `\\cite`, `\\footnote` and the `\\newcommand` definition in a macro). | Open. Level: low (rare forms; no text of a common form is lost). |",
-      "class": "not-a-fact",
-      "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
-    },
-    {
-      "path": "docs/ISSUES.md",
-      "text": "| I-LUA-11 | Lua filters (`weavon-lua`) | Medium (review finding lua-R1-05). Each call of a filter function converts the element and its whole subtree to a new Lua object, so the time of a walk grows with the nesting depth: n elements at depth d need about n times d copies. The depth limit of 128 bounds the factor. Measured by the reviewer (debug build, 30,000 nodes, `function Inline(e) return e end`): depth 30: 0.63 s, depth 60: 1.02 s, depth 120: 1.76 s; Pandoc stays near 0.3 s. A correction needs a shared subtree (copy on write) in the object model. | Open. |",
       "class": "not-a-fact",
       "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
     },

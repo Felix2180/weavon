@@ -393,7 +393,16 @@ fn repl_recovers_from_syntax_and_runtime_errors() {
             "\t[C]: in function 'pandoc.cli.repl'",
         ]
     );
-    assert!(lines.iter().any(|line| line.starts_with("table: 0x")));
+    assert!(lines.iter().any(|line| {
+        if let Some(rest) = line.strip_prefix("table: ") {
+            let hex = rest.strip_prefix("0x").unwrap_or(rest);
+            !hex.is_empty()
+                && hex.chars().all(|c| c.is_ascii_hexdigit())
+                && (cfg!(windows) || rest.starts_with("0x"))
+        } else {
+            false
+        }
+    }));
     assert!(lines.contains(&"nil"));
     let arithmetic = lines
         .iter()

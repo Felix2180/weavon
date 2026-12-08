@@ -24,10 +24,7 @@ const HEADER: &str = "@@@ ";
 /// The runs that differ from the oracle for a reason that a row of
 /// `docs/ISSUES.md` records. The test fails when one of them becomes equal,
 /// so that the list stays exact.
-const KNOWN: [(&str, &str, &str); 2] = [
-    ("walk-error-error-in-walk", "walk-allkinds", "I-LUA-01"),
-    ("walk-error-error-in-walk", "walk-deep", "I-LUA-01"),
-];
+const KNOWN: [(&str, &str, &str); 0] = [];
 
 /// Splits a file into its sections: the words of each header line and the
 /// text below it.
@@ -893,4 +890,110 @@ fn each_script_case_gives_the_result_of_the_oracle() {
         cases.len(),
         failures.join("\n")
     );
+}
+
+/// Exact <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> compatibility cases: `xpcall` with `debug.traceback` has
+/// no bottom `[C]: in ?` frame, `pandoc.template.compile` defaults the source
+/// name to `"templates/default"`, `pandoc.template.apply` raises plain Lua
+/// strings on argument and render errors, and `pandoc.system.command` spawn
+/// failures print Pandoc's `pandoc: ` prefix and `HasCallStack backtrace:` block.
+#[test]
+fn pandoc_3_14_compat_cases_match_oracle_bytes() {
+    let empty_doc = r#"{"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[]}"#;
+
+    // 7a: xpcall(..., debug.traceback) omits any synthetic `[C]: in ?` wrapper frame.
+    let tb_source = r#"
+local ok, tb = xpcall(function() local x = nil; return x.y end, debug.traceback)
+function Pandoc(doc)
+  local ok2, tb2 = xpcall(function() error("in-cb") end, debug.traceback)
+  return pandoc.Pandoc({pandoc.CodeBlock(tostring(ok) .. "\n" .. tb .. "\n---\n" .. tostring(ok2) .. "\n" .. tb2)})
+end
+"#;
+    let (rc, out) = run("tb", tb_source, "empty", empty_doc, |_| {});
+    assert_eq!(rc, 0, "{out}");
+    let doc = json::from_json(out.trim()).unwrap();
+    let Block::CodeBlock(cb) = &doc.blocks[0] else {
+        panic!("expected CodeBlock, got {:?}", doc.blocks[0]);
+    };
+    let expected_tb = "false\ntb.lua:2: attempt to index a nil value (local 'x')\n\
+stack traceback:\n\
+\ttb.lua:2: in function <tb.lua:2>\n\
+\t[C]: in function 'xpcall'\n\
+\ttb.lua:2: in main chunk\n\
+---\n\
+false\ntb.lua:4: in-cb\n\
+stack traceback:\n\
+\t[C]: in function 'error'\n\
+\ttb.lua:4: in function <tb.lua:4>\n\
+\t[C]: in function 'xpcall'\n\
+\ttb.lua:4: in function 'Pandoc'";
+    assert_eq!(cb.1.as_str(), expected_tb);
+
+    // 7b + Item 1: compile default name is `"templates/default"` (PandocError),
+    // while apply raises plain Lua strings for argument, parse, and limit errors.
+    let tpl_source = r#"
+local ok_c, err_c = pcall(pandoc.template.compile, "$if(x)$")
+local ok_a1, err_a1 = pcall(pandoc.template.apply, 5, {})
+local ok_a2, err_a2 = pcall(pandoc.template.apply, "$if(x)$", {})
+local ok_a3, err_a3 = pcall(pandoc.template.apply, pandoc.template.compile("$x$"), 5)
+function Pandoc()
+  return pandoc.Pandoc({pandoc.CodeBlock(table.concat({
+    tostring(ok_c) .. "|" .. type(err_c) .. "|" .. pandoc.utils.type(err_c) .. "|" .. tostring(err_c),
+    tostring(ok_a1) .. "|" .. type(err_a1) .. "|" .. tostring(err_a1),
+    tostring(ok_a2) .. "|" .. type(err_a2) .. "|" .. tostring(err_a2),
+    tostring(ok_a3) .. "|" .. type(err_a3) .. "|" .. tostring(err_a3),
+  }, "\n===\n"))})
+end
+"#;
+    let (rc, out) = run("tpl", tpl_source, "empty", empty_doc, |_| {});
+    assert_eq!(rc, 0, "{out}");
+    let doc = json::from_json(out.trim()).unwrap();
+    let Block::CodeBlock(cb) = &doc.blocks[0] else {
+        panic!("expected CodeBlock, got {:?}", doc.blocks[0]);
+    };
+    let parts: Vec<&str> = cb.1.as_str().split("\n===\n").collect();
+    assert_eq!(parts.len(), 4);
+    assert_eq!(
+        parts[0],
+        "false|userdata|PandocError|\"templates/default\" (line 1, column 8):\nunexpected end of input\nexpecting \"\\n\", \"\\r\\n\", \"\\r\", \"$--\", \"$\", \"${\" or \"$$\""
+    );
+    assert_eq!(
+        parts[1],
+        "false|string|Template expected, got number\n\twhile retrieving function argument template\n\twhile retrieving arguments for function apply"
+    );
+    assert_eq!(
+        parts[2],
+        "false|string|\"templates/default.custom\" (line 1, column 8):\nunexpected end of input\nexpecting \"\\n\", \"\\r\\n\", \"\\r\", \"$--\", \"$\", \"${\" or \"$$\"\n\twhile retrieving function argument template\n\twhile retrieving arguments for function apply"
+    );
+    assert_eq!(
+        parts[3],
+        "false|string|table expected, got number\n\twhile retrieving Map\n\twhile retrieving function argument context\n\twhile retrieving arguments for function apply"
+    );
+
+    // 7c: `pandoc.system.command` spawn failure matches <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> fatal stderr.
+    let (rc, err) = run(
+        "s_cmd_missing",
+        r#"print(pcall(pandoc.system.command, "no-such-cmd-zz", {}))"#,
+        "empty",
+        empty_doc,
+        |_| {},
+    );
+    assert_eq!(rc, 1);
+    #[cfg(unix)]
+    assert_eq!(
+        err,
+        concat!(
+            "pandoc: no-such-cmd-zz: readCreateProcessWithExitCode: posix_spawnp: does not exist (No such file or directory)\n",
+            "HasCallStack backtrace:\n",
+            "  collectBacktraces, called at libraries/ghc-internal/src/GHC/Internal/Exception.hs:169:13 in ghc-internal:GHC.Internal.Exception\n",
+            "  toExceptionWithBacktrace, called at libraries/ghc-internal/src/GHC/Internal/IO.hs:260:11 in ghc-internal:GHC.Internal.IO\n",
+            "  throwIO, called at libraries/ghc-internal/src/GHC/Internal/IO/Exception.hs:315:19 in ghc-internal:GHC.Internal.IO.Exception\n",
+            "  ioException, called at libraries/ghc-internal/src/GHC/Internal/IO/Exception.hs:319:20 in ghc-internal:GHC.Internal.IO.Exception\n\n\n",
+        )
+    );
+    #[cfg(not(unix))]
+    {
+        assert!(err.starts_with("pandoc: no-such-cmd-zz: readCreateProcessWithExitCode: posix_spawnp: does not exist ("), "{err}");
+        assert!(err.contains("HasCallStack backtrace:"), "{err}");
+    }
 }

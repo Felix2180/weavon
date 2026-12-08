@@ -271,7 +271,11 @@ file map and its environment map. The `--sandbox` host of the program reads
 only the files that the command line names. For the embedded PDF engine,
 these include the font files of `-V` and `-M` values of `mainfont`,
 `monofont`, `CJKmainfont` and `pdf-font`, but never a font path in the
-metadata of the document. ADR 18 lists the methods.
+metadata of the document. In native `--sandbox` mode, Lua filters and custom
+scripts run with a 500-million work-step budget (VM instructions, C loops, and
+host calls; exit code 83), a 256 MiB combined Lua and host memory limit (exit
+code 83), and a 30-second wall-clock deadline per invocation (exit code 4).
+ADR 18 lists the methods.
 
 `weavon-core` has three more hosts in `crates/weavon-core/src/context/`.
 
