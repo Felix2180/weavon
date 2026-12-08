@@ -50,6 +50,8 @@ This file records each notable change to Weavon. The version numbers follow
 
 ### CLI and onboarding
 
+- Print the Weavon version for `weavon version` in native mode when no file
+  named `version` exists in the working directory.
 - Skip rendered sibling outputs (such as `.html` and `.docx` next to `.md`)
   when `weavon build .` walks a folder into a separate output directory, and
   report real CLI options instead of `output-file` on batch output collisions.

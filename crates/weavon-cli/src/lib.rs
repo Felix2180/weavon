@@ -686,6 +686,10 @@ fn run_checked(
             if name == "help" {
                 return run_help_subcommand(arguments);
             }
+            if name == "version" && arguments.is_empty() && !std::path::Path::new(name).exists() {
+                write_stdout(info::version_text("weavon", &default_user_data_dir()).as_bytes())?;
+                return Ok(0);
+            }
             if name == "convert" {
                 if arguments.is_empty() && std::io::stdin().is_terminal()
                     || matches!(arguments, [flag] if matches!(flag.as_str(), "-h" | "--help"))
@@ -1148,5 +1152,15 @@ mod tests {
         ] {
             assert_eq!(fast_version_program(special), None, "{special}");
         }
+    }
+
+    #[test]
+    fn native_version_word_prints_version_when_no_file_exists() {
+        assert!(!std::path::Path::new("version").exists());
+        let code = run_checked("weavon", CompatMode::Native, false, &args(&["version"])).unwrap();
+        assert_eq!(code, 0);
+        let compat_err =
+            run_checked("weavon", CompatMode::Pandoc3_14, true, &args(&["version"])).unwrap_err();
+        assert_eq!(compat_err.exit_code(), 1);
     }
 }
