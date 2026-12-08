@@ -626,10 +626,8 @@ impl Parser<'_> {
             if let Some((name, args)) = dynamic_block(line)
                 && let Some(end) = lookup_pos(&boundaries.dynamic, index)
             {
-                let body = self.body_blocks(
-                    lines.get(index + 1..end).unwrap_or_default(),
-                    depth + 1,
-                )?;
+                let body =
+                    self.body_blocks(lines.get(index + 1..end).unwrap_or_default(), depth + 1)?;
                 let mut attr = Attr::new("", vec![weavon_core::shared::text_from(name)], vec![]);
                 attr.attributes.extend(block_parameters(args));
                 output.push(Block::div(attr, body));
