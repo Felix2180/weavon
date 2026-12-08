@@ -537,13 +537,11 @@ fn caller_font_files(settings: &Settings) -> HashSet<String> {
     for (name, value) in &settings.metadata {
         if is_font_field(name) {
             match value {
-                MetaValue::MetaList(items) => values.extend(
-                    items
-                        .iter()
-                        .map(|item| weavon::shared::stringify_meta(item).into_string()),
-                ),
+                MetaValue::MetaList(items) => {
+                    values.extend(items.iter().map(weavon_pdf::embedded_font_meta_text));
+                }
                 MetaValue::MetaBool(_) => {}
-                other => values.push(weavon::shared::stringify_meta(other).into_string()),
+                other => values.push(weavon_pdf::embedded_font_meta_text(other)),
             }
         }
     }

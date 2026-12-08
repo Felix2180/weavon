@@ -56,6 +56,10 @@ fn run_stdin(work: &Work, args: &[&str], input: &str, setup: impl FnOnce(&mut Co
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(windows)]
+    if let Ok(system_root) = std::env::var("SYSTEMROOT") {
+        cmd.env("SYSTEMROOT", system_root);
+    }
     setup(&mut cmd);
     let mut child = cmd.spawn().expect("spawn weavon");
     if let Some(mut stdin) = child.stdin.take() {
@@ -513,4 +517,99 @@ Hello\pandocfootnotemark{1} world.
     );
     assert_eq!(epub_out.code, 0, "{}", epub_out.stderr);
     assert!(epub_path.exists());
+}
+
+#[test]
+fn eol_native_applies_to_streamed_json_and_json_passthrough_stdout_and_file() {
+    let work = Work::new("eol-native-json");
+    let native_eol: &[u8] = if cfg!(windows) { b"\r\n" } else { b"\n" };
+    let canonical = r#"{"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[{"t":"Para","c":[{"t":"Str","c":"hello"}]}]}"#;
+
+    // 1. Streamed JSON (-f markdown -t json) to stdout and to a file.
+    for (extra, expected_eol) in [
+        (&[][..], native_eol),
+        (&["--eol=native"][..], native_eol),
+        (&["--eol=lf"][..], &b"\n"[..]),
+        (&["--eol=crlf"][..], &b"\r\n"[..]),
+    ] {
+        let mut args = vec!["--compat=pandoc-3.14", "-f", "markdown", "-t", "json"];
+        args.extend_from_slice(extra);
+        let out = run_stdin(&work, &args, "hello\n", |_| {});
+        assert_eq!(out.code, 0, "stdout {extra:?}: {}", out.stderr);
+        let mut expected = canonical.as_bytes().to_vec();
+        expected.extend_from_slice(expected_eol);
+        assert_eq!(
+            out.stdout.as_bytes(),
+            expected.as_slice(),
+            "stdout {extra:?}"
+        );
+
+        let out_file = work.0.join("streamed.json");
+        let _ = std::fs::remove_file(&out_file);
+        let mut file_args = args;
+        file_args.push("-o");
+        file_args.push(out_file.to_str().expect("utf8"));
+        let file_run = run_stdin(&work, &file_args, "hello\n", |_| {});
+        assert_eq!(file_run.code, 0, "file {extra:?}: {}", file_run.stderr);
+        let file_bytes = std::fs::read(&out_file).expect("read streamed.json");
+        assert_eq!(file_bytes, expected, "file {extra:?}");
+    }
+
+    // Standalone JSON omits trailing line endings on every platform.
+    let standalone_out = run_stdin(
+        &work,
+        &["--compat=pandoc-3.14", "-f", "markdown", "-t", "json", "-s"],
+        "hello\n",
+        |_| {},
+    );
+    assert_eq!(standalone_out.code, 0, "{}", standalone_out.stderr);
+    assert_eq!(standalone_out.stdout.as_bytes(), canonical.as_bytes());
+
+    // 2. JSON pass-through (-f json -t json) to stdout and to a file, for LF, CRLF, and bare inputs.
+    for (label, suffix) in [("bare", ""), ("lf", "\n"), ("crlf", "\r\n")] {
+        let input_text = format!("{canonical}{suffix}");
+        let input_path = work.write(&format!("in-{label}.json"), &input_text);
+        let input_arg = input_path.to_str().expect("utf8");
+
+        for (extra, expected_eol) in [
+            (&[][..], native_eol),
+            (&["--eol=native"][..], native_eol),
+            (&["--eol=lf"][..], &b"\n"[..]),
+            (&["--eol=crlf"][..], &b"\r\n"[..]),
+        ] {
+            let mut expected = canonical.as_bytes().to_vec();
+            expected.extend_from_slice(expected_eol);
+
+            let mut args = vec!["--compat=pandoc-3.14", "-f", "json", "-t", "json"];
+            args.extend_from_slice(extra);
+            args.push(input_arg);
+            let out = run_stdin(&work, &args, "", |_| {});
+            assert_eq!(
+                out.code, 0,
+                "passthrough stdout {label} {extra:?}: {}",
+                out.stderr
+            );
+            assert_eq!(
+                out.stdout.as_bytes(),
+                expected.as_slice(),
+                "passthrough stdout {label} {extra:?}"
+            );
+
+            let out_file = work.0.join(format!("passthrough-{label}.json"));
+            let _ = std::fs::remove_file(&out_file);
+            let mut file_args = vec!["--compat=pandoc-3.14", "-f", "json", "-t", "json"];
+            file_args.extend_from_slice(extra);
+            file_args.push("-o");
+            file_args.push(out_file.to_str().expect("utf8"));
+            file_args.push(input_arg);
+            let file_run = run_stdin(&work, &file_args, "", |_| {});
+            assert_eq!(
+                file_run.code, 0,
+                "passthrough file {label} {extra:?}: {}",
+                file_run.stderr
+            );
+            let file_bytes = std::fs::read(&out_file).expect("read passthrough file");
+            assert_eq!(file_bytes, expected, "passthrough file {label} {extra:?}");
+        }
+    }
 }

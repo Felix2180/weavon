@@ -33,8 +33,8 @@ mod tags;
 
 use std::fmt::Write as _;
 
-use weavon_ast::{Block, Meta, MetaValue, Pandoc};
-use weavon_core::shared::{stringify, stringify_meta};
+use weavon_ast::{Block, Inline, Meta, MetaValue, Pandoc};
+use weavon_core::shared::{stringify, stringify_blocks, stringify_meta};
 use weavon_core::templates::Val;
 use weavon_core::{
     CaptionPosition, Context, Diagnostic, HighlightMethod, LoadedFile, Result, WriterOptions,
@@ -417,16 +417,66 @@ impl DocInfo {
     }
 }
 
+/// Extracts a font or stylesheet path from a metadata value, keeping raw TeX
+/// commands starting with `\` (such as `\Users`, `\Temp`) that Markdown YAML
+/// parsing produces for unquoted Windows file paths.
+pub fn embedded_font_meta_text(value: &MetaValue) -> String {
+    fn push_inlines(inlines: &[Inline], out: &mut String) {
+        for inline in inlines {
+            match inline {
+                Inline::RawInline(b)
+                    if b.0.0.eq_ignore_ascii_case("tex") && b.1.starts_with('\\') =>
+                {
+                    out.push_str(&b.1);
+                }
+                Inline::Emph(c)
+                | Inline::Underline(c)
+                | Inline::Strong(c)
+                | Inline::Strikeout(c)
+                | Inline::Superscript(c)
+                | Inline::Subscript(c)
+                | Inline::SmallCaps(c) => push_inlines(c, out),
+                Inline::Span(b) => push_inlines(&b.1, out),
+                Inline::Link(b) | Inline::Image(b) => push_inlines(&b.1, out),
+                Inline::Cite(b) => push_inlines(&b.1, out),
+                other => out.push_str(&stringify(std::slice::from_ref(other))),
+            }
+        }
+    }
+    match value {
+        MetaValue::MetaInlines(inlines) => {
+            let mut out = String::new();
+            push_inlines(inlines, &mut out);
+            out
+        }
+        MetaValue::MetaBlocks(blocks) => {
+            let mut out = String::new();
+            for block in blocks {
+                match block {
+                    Block::Plain(inlines) | Block::Para(inlines) => push_inlines(inlines, &mut out),
+                    other => out.push_str(&stringify_blocks(std::slice::from_ref(other))),
+                }
+            }
+            out
+        }
+        other => stringify_meta(other).into_string(),
+    }
+}
+
 /// Returns the text of each value of a metadata field. Empty text does not
 /// count.
 fn meta_texts(meta: &Meta, name: &str) -> Vec<String> {
+    let to_text = |item: &MetaValue| {
+        if EMBEDDED_FONT_FIELDS.contains(&name) || name == "pdf-css" {
+            embedded_font_meta_text(item)
+        } else {
+            stringify_meta(item).into_string()
+        }
+    };
     let texts = match meta.0.get(name) {
         None | Some(MetaValue::MetaBool(_)) => Vec::new(),
-        Some(MetaValue::MetaList(items)) => items
-            .iter()
-            .map(|item| stringify_meta(item).into_string())
-            .collect(),
-        Some(value) => vec![stringify_meta(value).into_string()],
+        Some(MetaValue::MetaList(items)) => items.iter().map(to_text).collect(),
+        Some(value) => vec![to_text(value)],
     };
     clean_texts(texts)
 }
@@ -1903,5 +1953,22 @@ mod tests {
         assert_eq!(parse_margin("0"), Some(0.0));
         assert_eq!(parse_margin("0pt"), Some(0.0));
         assert_eq!(parse_margin("-1pt"), None);
+    }
+
+    #[test]
+    fn embedded_font_meta_text_preserves_windows_backslashes_from_yaml() {
+        use weavon_ast::Format;
+
+        let value = MetaValue::MetaInlines(vec![
+            Inline::Str("C:".into()),
+            Inline::RawInline(Box::new((Format("tex".into()), "\\Users".into()))),
+            Inline::RawInline(Box::new((Format("tex".into()), "\\Temp".into()))),
+            Inline::RawInline(Box::new((Format("tex".into()), "\\synthetic".into()))),
+            Inline::Str(".ttf".into()),
+        ]);
+        assert_eq!(
+            embedded_font_meta_text(&value),
+            r"C:\Users\Temp\synthetic.ttf"
+        );
     }
 }
