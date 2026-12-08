@@ -651,7 +651,7 @@ fn check_mistyped_subcommand(positional: &[String]) -> Result<()> {
     if first == "-"
         || convert::is_http_url(first)
         || first.contains(['.', '/', '\\'])
-        || std::path::Path::new(first).exists()
+        || std::path::Path::new(first).is_file()
     {
         return Ok(());
     }
@@ -690,7 +690,7 @@ fn run_checked(
             if name == "help" {
                 return run_help_subcommand(arguments);
             }
-            if name == "version" && arguments.is_empty() && !std::path::Path::new(name).exists() {
+            if name == "version" && arguments.is_empty() && !std::path::Path::new(name).is_file() {
                 write_stdout(info::version_text("weavon", &default_user_data_dir()).as_bytes())?;
                 return Ok(0);
             }
