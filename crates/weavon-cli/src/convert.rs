@@ -2138,7 +2138,7 @@ fn convert_with_cache(
     if needs_variables {
         let native_sandbox = mode.is_native() && settings.sandbox;
         let curdir = if native_sandbox {
-            String::new()
+            weavon::Text::default()
         } else {
             context.host().working_directory().unwrap_or_default()
         };

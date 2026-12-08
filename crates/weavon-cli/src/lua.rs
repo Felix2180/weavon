@@ -276,8 +276,8 @@ impl weavon::Host for LuaSandboxHost {
         Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
     }
 
-    fn current_time(&mut self) -> std::time::SystemTime {
-        std::time::SystemTime::UNIX_EPOCH
+    fn current_time(&mut self) -> weavon::Timestamp {
+        weavon::Timestamp::default()
     }
 }
 
