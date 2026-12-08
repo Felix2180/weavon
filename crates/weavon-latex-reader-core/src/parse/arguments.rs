@@ -461,6 +461,7 @@ impl<'a, 'c> Parser<'a, 'c> {
     /// The inlines of a required argument, returned in a pooled scratch buffer.
     pub fn argument_inlines_buf(&mut self) -> R<Inlines> {
         self.skip_spaces();
+        self.expand()?;
         if self.peek_raw().is_some_and(|tok| tok.kind() == Kind::Open) {
             self.bump();
             self.skip_stream_noops();
@@ -474,6 +475,17 @@ impl<'a, 'c> Parser<'a, 'c> {
                 return Err(err);
             }
             return Ok(inlines);
+        }
+        if self
+            .peek_raw()
+            .is_some_and(|tok| matches!(tok.kind(), Kind::Word | Kind::Symbol(_)))
+        {
+            let mut out = self.take_inlines();
+            if let Err(err) = self.nested(|parser| parser.inline(&mut out, Until::Argument)) {
+                self.recycle_inlines(out);
+                return Err(err);
+            }
+            return Ok(out);
         }
         let tokens = self.argument_tokens().unwrap_or_default();
         if tokens.first().is_some_and(|tok| tok.kind() == Kind::Word) {
@@ -489,8 +501,8 @@ impl<'a, 'c> Parser<'a, 'c> {
         Ok(self.finish_inlines(buf))
     }
 
-    /// The inlines of an optional `[...]` argument, read in place.
-    fn skip_stream_noops(&mut self) {
+    /// Skips `\expandafter`, `\xspace`, and other stream no-op commands.
+    pub fn skip_stream_noops(&mut self) {
         while self
             .peek_raw()
             .and_then(|tok| self.tok_word(tok))
@@ -502,6 +514,14 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
 
     pub fn bracket_inlines(&mut self) -> R<Option<Vec<Inline>>> {
+        self.bracket_inlines_inner(true)
+    }
+
+    pub fn bracket_inlines_untrimmed(&mut self) -> R<Option<Vec<Inline>>> {
+        self.bracket_inlines_inner(false)
+    }
+
+    fn bracket_inlines_inner(&mut self, trim: bool) -> R<Option<Vec<Inline>>> {
         self.skip_to_bracket();
         if !self
             .peek_raw()
@@ -517,7 +537,11 @@ impl<'a, 'c> Parser<'a, 'c> {
         {
             self.bump();
         }
-        Ok(Some(self.finish_inlines_trimmed(inlines)))
+        Ok(Some(if trim {
+            self.finish_inlines_trimmed(inlines)
+        } else {
+            self.finish_inlines(inlines)
+        }))
     }
 
     /// Skips spaces and one `{...}` group after them, as Pandoc does after
@@ -538,6 +562,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 self.bump();
                 Ok(())
             }
+            None if self.finished => self.ends_inside("unexpected end of input"),
             None => self.ends_inside("unexpected ()"),
             Some(_) => Ok(()),
         }
@@ -597,6 +622,9 @@ impl<'a, 'c> Parser<'a, 'c> {
 
     /// The parse error of Pandoc for the next token.
     pub fn unexpected(&self) -> Stop {
+        if let Some((call, origin, with_note)) = self.expansion_call {
+            return self.macro_not_found(&call, origin, false, with_note);
+        }
         let Some(tok) = self.peek_raw() else {
             return Stop::Unexpected(Text::default());
         };
@@ -606,6 +634,8 @@ impl<'a, 'c> Parser<'a, 'c> {
                 "(CtrlSeq \"{name}\") {}",
                 weavon_ast::json::show_string(&spelling)
             )
+        } else if let Kind::Param(n @ 1..) = tok.kind() {
+            format!("(Arg {n}) \"#{n}\"")
         } else {
             format!("Symbol \"{}\"", self.tok_first_text(tok))
         };
@@ -656,14 +686,21 @@ impl<'a, 'c> Parser<'a, 'c> {
         )
     }
 
-    pub fn macro_not_found(&self, call: &Tok, origin: Origin, paragraph: bool) -> Stop {
+    pub fn macro_not_found(
+        &self,
+        call: &Tok,
+        origin: Origin,
+        paragraph: bool,
+        with_note: bool,
+    ) -> Stop {
         let call_text = self.tok_text(call);
         let name = self.tok_word(call).unwrap_or(call_text);
         let prefix = if paragraph { "() or " } else { "" };
         let (line, column) = self.resolve_origin(origin);
         let spelling = weavon_ast::json::show_string(call_text);
+        let note = if with_note { "\nMacro not found" } else { "" };
         self.error_at_position(line, column, &format!(
-            "unexpected {prefix}Tok (line {line}, column {column}) (CtrlSeq \"{name}\") {spelling}\nexpecting end of input\nMacro not found"
+            "unexpected {prefix}Tok (line {line}, column {column}) (CtrlSeq \"{name}\") {spelling}\nexpecting end of input{note}"
         ))
     }
 

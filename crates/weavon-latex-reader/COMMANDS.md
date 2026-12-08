@@ -1,363 +1,366 @@
 # Work list of the LaTeX reader
 
-Made by `tools/latex_diff.py table` from the probe results. Do not edit.
+Made by `tools/latex_diff.py table-live` from the Pandoc 3.14 oracle results. Do not edit.
 The order is the estimated frequency in real documents. A state
 counts the probe contexts that give the bytes of Pandoc 3.14:
-equal (all), not started (not all, and no string of src/parse.rs
+equal (all), not started (not all, and no string in the reader sources
 names it), partial (some), different (none).
+The scope is 15 fixed contexts. Each context has the name with one
+fixed argument list, usually `{word}`. Other arguments and other
+contexts are not in these counts.
 
-Counts: equal 214, partial 60, different 10, not started 67, not probed 0
+Counts: equal 351, partial 0, different 0, not started 0, not probed 0
 
 | rank | name | state | contexts equal |
 | --- | --- | --- | --- |
-| 1 | `\section` | partial | 7/8 |
-| 2 | `\emph` | equal | 8/8 |
-| 3 | `\label` | partial | 7/8 |
-| 4 | `\ref` | partial | 7/8 |
-| 5 | `\cite` | equal | 8/8 |
-| 6 | `\textbf` | equal | 8/8 |
-| 7 | `\item` | partial | 5/8 |
-| 8 | `{itemize}` | partial | 7/8 |
-| 9 | `\subsection` | partial | 7/8 |
-| 10 | `\begin` | equal | 8/8 |
-| 11 | `\end` | equal | 8/8 |
-| 12 | `\usepackage` | partial | 5/8 |
-| 13 | `\includegraphics` | equal | 8/8 |
-| 14 | `\caption` | partial | 5/8 |
-| 15 | `{figure}` | equal | 8/8 |
-| 16 | `\centering` | partial | 6/8 |
-| 17 | `\textit` | equal | 8/8 |
-| 18 | `{enumerate}` | partial | 7/8 |
-| 19 | `\footnote` | equal | 8/8 |
-| 20 | `{equation}` | equal | 8/8 |
-| 21 | `\hline` | equal | 8/8 |
-| 22 | `{tabular}` | partial | 7/8 |
-| 23 | `{table}` | partial | 7/8 |
-| 24 | `\documentclass` | partial | 5/8 |
-| 25 | `{document}` | partial | 6/8 |
-| 26 | `\newcommand` | equal | 8/8 |
-| 27 | `\url` | equal | 8/8 |
-| 28 | `\href` | equal | 8/8 |
-| 29 | `\texttt` | equal | 8/8 |
-| 30 | `\subsubsection` | partial | 7/8 |
-| 31 | `\title` | partial | 5/8 |
-| 32 | `\author` | partial | 5/8 |
-| 33 | `\date` | partial | 5/8 |
-| 34 | `\maketitle` | partial | 4/8 |
-| 35 | `{abstract}` | partial | 7/8 |
-| 36 | `{align}` | equal | 8/8 |
-| 37 | `{align*}` | equal | 8/8 |
-| 38 | `{equation*}` | equal | 8/8 |
-| 39 | `\eqref` | partial | 7/8 |
-| 40 | `\textwidth` | equal | 8/8 |
-| 41 | `\linewidth` | equal | 8/8 |
-| 42 | `\vspace` | equal | 8/8 |
-| 43 | `\hspace` | equal | 8/8 |
-| 44 | `\noindent` | partial | 6/8 |
-| 45 | `\paragraph` | partial | 7/8 |
-| 46 | `\chapter` | partial | 7/8 |
-| 47 | `{description}` | partial | 6/8 |
-| 48 | `{quote}` | equal | 8/8 |
-| 49 | `{center}` | partial | 7/8 |
-| 50 | `{verbatim}` | equal | 8/8 |
-| 51 | `\toprule` | equal | 8/8 |
-| 52 | `\midrule` | equal | 8/8 |
-| 53 | `\bottomrule` | equal | 8/8 |
-| 54 | `\multicolumn` | equal | 8/8 |
-| 55 | `\citep` | equal | 8/8 |
-| 56 | `\citet` | equal | 8/8 |
-| 57 | `\\` | partial | 7/8 |
-| 58 | `\,` | equal | 8/8 |
-| 59 | `\ldots` | equal | 8/8 |
-| 60 | `\dots` | equal | 8/8 |
-| 61 | `\quad` | equal | 8/8 |
-| 62 | `\qquad` | equal | 8/8 |
-| 63 | `\thanks` | equal | 8/8 |
-| 64 | `\tableofcontents` | equal | 8/8 |
-| 65 | `\newpage` | equal | 8/8 |
-| 66 | `\clearpage` | equal | 8/8 |
-| 67 | `\bibliography` | different | 0/8 |
-| 68 | `\bibliographystyle` | not started | 5/8 |
-| 69 | `\bibitem` | equal | 8/8 |
-| 70 | `{thebibliography}` | equal | 8/8 |
-| 71 | `\newblock` | equal | 8/8 |
-| 72 | `\input` | partial | 5/8 |
-| 73 | `\include` | partial | 3/8 |
-| 74 | `\textsc` | equal | 8/8 |
-| 75 | `\underline` | equal | 8/8 |
-| 76 | `\small` | not started | 0/8 |
-| 77 | `\footnotesize` | not started | 0/8 |
-| 78 | `\large` | not started | 0/8 |
-| 79 | `\Large` | not started | 0/8 |
-| 80 | `\tiny` | not started | 0/8 |
-| 81 | `\scriptsize` | not started | 0/8 |
-| 82 | `\normalsize` | not started | 0/8 |
-| 83 | `\huge` | not started | 0/8 |
-| 84 | `\LARGE` | not started | 0/8 |
-| 85 | `\Huge` | not started | 0/8 |
-| 86 | `\bf` | equal | 8/8 |
-| 87 | `\it` | equal | 8/8 |
-| 88 | `\em` | equal | 8/8 |
-| 89 | `\tt` | not started | 0/8 |
-| 90 | `\rm` | not started | 0/8 |
-| 91 | `\sc` | equal | 8/8 |
-| 92 | `\sf` | equal | 8/8 |
-| 93 | `\sl` | equal | 8/8 |
-| 94 | `\bfseries` | equal | 8/8 |
-| 95 | `\itshape` | equal | 8/8 |
-| 96 | `\ttfamily` | not started | 0/8 |
-| 97 | `\scshape` | not started | 0/8 |
-| 98 | `\sffamily` | equal | 8/8 |
-| 99 | `\rmfamily` | equal | 8/8 |
-| 100 | `\mdseries` | equal | 8/8 |
-| 101 | `\upshape` | equal | 8/8 |
-| 102 | `\normalfont` | equal | 8/8 |
-| 103 | `\textsf` | equal | 8/8 |
-| 104 | `\textrm` | equal | 8/8 |
-| 105 | `\textsl` | equal | 8/8 |
-| 106 | `\textup` | not started | 0/8 |
-| 107 | `\textmd` | not started | 0/8 |
-| 108 | `\textnormal` | not started | 0/8 |
-| 109 | `\textsuperscript` | equal | 8/8 |
-| 110 | `\textsubscript` | equal | 8/8 |
-| 111 | `\mbox` | equal | 8/8 |
-| 112 | `\hbox` | equal | 8/8 |
-| 113 | `\makebox` | equal | 8/8 |
-| 114 | `\fbox` | equal | 8/8 |
-| 115 | `\framebox` | equal | 8/8 |
-| 116 | `\parbox` | different | 0/8 |
-| 117 | `\raisebox` | equal | 8/8 |
-| 118 | `\vbox` | not started | 1/8 |
-| 119 | `\phantom` | equal | 8/8 |
-| 120 | `\hfill` | not started | 0/8 |
-| 121 | `\vfill` | not started | 0/8 |
-| 122 | `\smallskip` | equal | 8/8 |
-| 123 | `\medskip` | equal | 8/8 |
-| 124 | `\bigskip` | equal | 8/8 |
-| 125 | `\newline` | not started | 0/8 |
-| 126 | `\linebreak` | equal | 8/8 |
-| 127 | `\pagebreak` | equal | 8/8 |
-| 128 | `\cleardoublepage` | equal | 8/8 |
-| 129 | `\indent` | equal | 8/8 |
-| 130 | `\par` | not started | 5/8 |
-| 131 | `\raggedright` | not started | 0/8 |
-| 132 | `\raggedleft` | equal | 8/8 |
-| 133 | `\enspace` | equal | 8/8 |
-| 134 | `\thinspace` | equal | 8/8 |
-| 135 | `\space` | equal | 8/8 |
-| 136 | `\;` | not started | 0/8 |
-| 137 | `\:` | not started | 0/8 |
-| 138 | `\!` | not started | 0/8 |
-| 139 | `\ ` | equal | 8/8 |
-| 140 | `\LaTeX` | equal | 8/8 |
-| 141 | `\TeX` | equal | 8/8 |
-| 142 | `\LaTeXe` | equal | 8/8 |
-| 143 | `\today` | equal | 8/8 |
-| 144 | `\%` | equal | 8/8 |
-| 145 | `\&` | equal | 8/8 |
-| 146 | `\$` | equal | 8/8 |
-| 147 | `\_` | equal | 8/8 |
-| 148 | `\{` | equal | 8/8 |
-| 149 | `\}` | equal | 8/8 |
-| 150 | `\-` | equal | 8/8 |
-| 151 | `\'` | equal | 8/8 |
-| 152 | `\`` | equal | 8/8 |
-| 153 | `\^` | equal | 8/8 |
-| 154 | `\"` | equal | 8/8 |
-| 155 | `\~` | equal | 8/8 |
-| 156 | `\=` | equal | 8/8 |
-| 157 | `\.` | equal | 8/8 |
-| 158 | `\c` | equal | 8/8 |
-| 159 | `\v` | equal | 8/8 |
-| 160 | `\u` | equal | 8/8 |
-| 161 | `\H` | equal | 8/8 |
-| 162 | `\r` | equal | 8/8 |
-| 163 | `\k` | equal | 8/8 |
-| 164 | `\d` | equal | 8/8 |
-| 165 | `\b` | equal | 8/8 |
-| 166 | `\t` | not started | 0/8 |
-| 167 | `\ss` | equal | 8/8 |
-| 168 | `\ae` | equal | 8/8 |
-| 169 | `\oe` | equal | 8/8 |
-| 170 | `\o` | equal | 8/8 |
-| 171 | `\l` | equal | 8/8 |
-| 172 | `\i` | equal | 8/8 |
-| 173 | `\aa` | equal | 8/8 |
-| 174 | `\AA` | equal | 8/8 |
-| 175 | `\copyright` | not started | 0/8 |
-| 176 | `\textcopyright` | not started | 0/8 |
-| 177 | `\textregistered` | not started | 0/8 |
-| 178 | `\texttrademark` | equal | 8/8 |
-| 179 | `\textdegree` | not started | 0/8 |
-| 180 | `\textbackslash` | equal | 8/8 |
-| 181 | `\textasciitilde` | not started | 0/8 |
-| 182 | `\textasciicircum` | not started | 0/8 |
-| 183 | `\textbar` | equal | 8/8 |
-| 184 | `\textless` | not started | 0/8 |
-| 185 | `\textgreater` | not started | 0/8 |
-| 186 | `\textendash` | equal | 8/8 |
-| 187 | `\textemdash` | equal | 8/8 |
-| 188 | `\textquoteleft` | not started | 0/8 |
-| 189 | `\textquoteright` | not started | 0/8 |
-| 190 | `\textquotedblleft` | not started | 0/8 |
-| 191 | `\textquotedblright` | not started | 0/8 |
-| 192 | `\guillemotleft` | not started | 0/8 |
-| 193 | `\guillemotright` | not started | 0/8 |
-| 194 | `\S` | not started | 0/8 |
-| 195 | `\P` | not started | 0/8 |
-| 196 | `\dag` | equal | 8/8 |
-| 197 | `\ddag` | equal | 8/8 |
-| 198 | `\pounds` | not started | 0/8 |
-| 199 | `\euro` | not started | 0/8 |
-| 200 | `\textbullet` | not started | 0/8 |
-| 201 | `\textperiodcentered` | equal | 8/8 |
-| 202 | `\slash` | not started | 0/8 |
-| 203 | `\char` | partial | 7/8 |
-| 204 | `\symbol` | equal | 8/8 |
-| 205 | `\part` | partial | 7/8 |
-| 206 | `\subparagraph` | partial | 7/8 |
-| 207 | `\appendix` | equal | 8/8 |
-| 208 | `\frontmatter` | equal | 8/8 |
-| 209 | `\mainmatter` | equal | 8/8 |
-| 210 | `\backmatter` | equal | 8/8 |
-| 211 | `\listoffigures` | not started | 5/8 |
-| 212 | `\listoftables` | not started | 5/8 |
-| 213 | `\footnotemark` | not started | 0/8 |
-| 214 | `\footnotetext` | partial | 7/8 |
-| 215 | `\marginpar` | equal | 8/8 |
-| 216 | `\pageref` | equal | 8/8 |
-| 217 | `\autoref` | partial | 7/8 |
-| 218 | `\cref` | partial | 7/8 |
-| 219 | `\Cref` | partial | 7/8 |
-| 220 | `\nameref` | equal | 8/8 |
-| 221 | `\hyperref` | different | 0/8 |
-| 222 | `\hypertarget` | partial | 1/8 |
-| 223 | `\hyperlink` | partial | 1/8 |
-| 224 | `\nolinkurl` | partial | 1/8 |
-| 225 | `\captionof` | equal | 8/8 |
-| 226 | `\printbibliography` | equal | 8/8 |
-| 227 | `\addbibresource` | different | 0/8 |
-| 228 | `\nocite` | equal | 8/8 |
-| 229 | `\citealp` | equal | 8/8 |
-| 230 | `\citeauthor` | equal | 8/8 |
-| 231 | `\citeyear` | equal | 8/8 |
-| 232 | `\parencite` | equal | 8/8 |
-| 233 | `\textcite` | equal | 8/8 |
-| 234 | `\autocite` | equal | 8/8 |
-| 235 | `\footcite` | equal | 8/8 |
-| 236 | `\cites` | partial | 7/8 |
-| 237 | `\renewcommand` | equal | 8/8 |
-| 238 | `\providecommand` | equal | 8/8 |
-| 239 | `\def` | equal | 8/8 |
-| 240 | `\let` | equal | 8/8 |
-| 241 | `\newenvironment` | equal | 8/8 |
-| 242 | `\DeclareMathOperator` | partial | 7/8 |
-| 243 | `\newtheorem` | partial | 5/8 |
-| 244 | `\theoremstyle` | partial | 5/8 |
-| 245 | `\newcounter` | equal | 8/8 |
-| 246 | `\setcounter` | equal | 8/8 |
-| 247 | `\addtocounter` | not started | 5/8 |
-| 248 | `\stepcounter` | equal | 8/8 |
-| 249 | `\setlength` | equal | 8/8 |
-| 250 | `\addtolength` | equal | 8/8 |
-| 251 | `\newlength` | equal | 8/8 |
-| 252 | `\pagestyle` | equal | 8/8 |
-| 253 | `\thispagestyle` | equal | 8/8 |
-| 254 | `\graphicspath` | partial | 5/8 |
-| 255 | `\hypersetup` | equal | 8/8 |
-| 256 | `\geometry` | equal | 8/8 |
-| 257 | `\makeatletter` | equal | 8/8 |
-| 258 | `\makeatother` | equal | 8/8 |
-| 259 | `\protect` | equal | 8/8 |
-| 260 | `\relax` | equal | 8/8 |
-| 261 | `\ifx` | equal | 8/8 |
-| 262 | `\iftrue` | equal | 8/8 |
-| 263 | `\iffalse` | equal | 8/8 |
-| 264 | `\else` | equal | 8/8 |
-| 265 | `\fi` | equal | 8/8 |
-| 266 | `\newif` | equal | 8/8 |
-| 267 | `\the` | equal | 8/8 |
-| 268 | `\arabic` | equal | 8/8 |
-| 269 | `\roman` | equal | 8/8 |
-| 270 | `\number` | equal | 8/8 |
-| 271 | `\vskip` | not started | 0/8 |
-| 272 | `\hskip` | not started | 0/8 |
-| 273 | `\kern` | not started | 0/8 |
-| 274 | `\expandafter` | not started | 0/8 |
-| 275 | `\csname` | equal | 8/8 |
-| 276 | `\cline` | partial | 7/8 |
-| 277 | `\cmidrule` | partial | 7/8 |
-| 278 | `\addlinespace` | equal | 8/8 |
-| 279 | `\multirow` | not started | 7/8 |
-| 280 | `\tabularnewline` | not started | 7/8 |
-| 281 | `\textcolor` | different | 0/8 |
-| 282 | `\color` | equal | 8/8 |
-| 283 | `\colorbox` | different | 0/8 |
-| 284 | `\definecolor` | equal | 8/8 |
-| 285 | `\enquote` | partial | 7/8 |
-| 286 | `\foreignquote` | partial | 1/8 |
-| 287 | `\texorpdfstring` | equal | 8/8 |
-| 288 | `\SI` | different | 0/8 |
-| 289 | `\si` | not started | 0/8 |
-| 290 | `\num` | different | 0/8 |
-| 291 | `\qty` | different | 0/8 |
-| 292 | `\ang` | different | 0/8 |
-| 293 | `\lstinline` | not started | 0/8 |
-| 294 | `\verb` | partial | 7/8 |
-| 295 | `\mintinline` | not started | 0/8 |
-| 296 | `\MakeUppercase` | not started | 0/8 |
-| 297 | `\MakeLowercase` | not started | 0/8 |
-| 298 | `\uppercase` | not started | 0/8 |
-| 299 | `\lowercase` | not started | 0/8 |
-| 300 | `\ensuremath` | partial | 1/8 |
-| 301 | `\sout` | equal | 8/8 |
-| 302 | `\uline` | equal | 8/8 |
-| 303 | `\todo` | equal | 8/8 |
-| 304 | `\xspace` | not started | 0/8 |
-| 305 | `\gls` | partial | 1/8 |
-| 306 | `\ac` | partial | 1/8 |
-| 307 | `{flushleft}` | equal | 8/8 |
-| 308 | `{flushright}` | equal | 8/8 |
-| 309 | `{minipage}` | equal | 8/8 |
-| 310 | `{quotation}` | equal | 8/8 |
-| 311 | `{verse}` | equal | 8/8 |
-| 312 | `{Verbatim}` | partial | 7/8 |
-| 313 | `{lstlisting}` | partial | 7/8 |
-| 314 | `{minted}` | partial | 7/8 |
-| 315 | `{comment}` | equal | 8/8 |
-| 316 | `{figure*}` | equal | 8/8 |
-| 317 | `{table*}` | partial | 2/8 |
-| 318 | `{tabular*}` | equal | 8/8 |
-| 319 | `{tabularx}` | equal | 8/8 |
-| 320 | `{longtable}` | equal | 8/8 |
-| 321 | `{array}` | equal | 8/8 |
-| 322 | `{gather}` | equal | 8/8 |
-| 323 | `{gather*}` | equal | 8/8 |
-| 324 | `{multline}` | equal | 8/8 |
-| 325 | `{eqnarray}` | equal | 8/8 |
-| 326 | `{split}` | equal | 8/8 |
-| 327 | `{cases}` | equal | 8/8 |
-| 328 | `{pmatrix}` | equal | 8/8 |
-| 329 | `{bmatrix}` | equal | 8/8 |
-| 330 | `{subequations}` | not started | 1/8 |
-| 331 | `{theorem}` | equal | 8/8 |
-| 332 | `{lemma}` | equal | 8/8 |
-| 333 | `{proof}` | partial | 2/8 |
-| 334 | `{definition}` | equal | 8/8 |
-| 335 | `{corollary}` | equal | 8/8 |
-| 336 | `{proposition}` | equal | 8/8 |
-| 337 | `{remark}` | equal | 8/8 |
-| 338 | `{example}` | equal | 8/8 |
-| 339 | `{subfigure}` | partial | 2/8 |
-| 340 | `{subtable}` | equal | 8/8 |
-| 341 | `{wrapfigure}` | equal | 8/8 |
-| 342 | `{sidewaystable}` | equal | 8/8 |
-| 343 | `{landscape}` | equal | 8/8 |
-| 344 | `{titlepage}` | equal | 8/8 |
-| 345 | `{appendices}` | equal | 8/8 |
-| 346 | `{multicols}` | equal | 8/8 |
-| 347 | `{alltt}` | partial | 2/8 |
-| 348 | `{displaymath}` | equal | 8/8 |
-| 349 | `{math}` | equal | 8/8 |
-| 350 | `{tikzpicture}` | equal | 8/8 |
-| 351 | `{otherlanguage}` | partial | 2/8 |
+| 1 | `\section` | equal | 15/15 |
+| 2 | `\emph` | equal | 15/15 |
+| 3 | `\label` | equal | 15/15 |
+| 4 | `\ref` | equal | 15/15 |
+| 5 | `\cite` | equal | 15/15 |
+| 6 | `\textbf` | equal | 15/15 |
+| 7 | `\item` | equal | 15/15 |
+| 8 | `{itemize}` | equal | 15/15 |
+| 9 | `\subsection` | equal | 15/15 |
+| 10 | `\begin` | equal | 15/15 |
+| 11 | `\end` | equal | 15/15 |
+| 12 | `\usepackage` | equal | 15/15 |
+| 13 | `\includegraphics` | equal | 15/15 |
+| 14 | `\caption` | equal | 15/15 |
+| 15 | `{figure}` | equal | 15/15 |
+| 16 | `\centering` | equal | 15/15 |
+| 17 | `\textit` | equal | 15/15 |
+| 18 | `{enumerate}` | equal | 15/15 |
+| 19 | `\footnote` | equal | 15/15 |
+| 20 | `{equation}` | equal | 15/15 |
+| 21 | `\hline` | equal | 15/15 |
+| 22 | `{tabular}` | equal | 15/15 |
+| 23 | `{table}` | equal | 15/15 |
+| 24 | `\documentclass` | equal | 15/15 |
+| 25 | `{document}` | equal | 15/15 |
+| 26 | `\newcommand` | equal | 15/15 |
+| 27 | `\url` | equal | 15/15 |
+| 28 | `\href` | equal | 15/15 |
+| 29 | `\texttt` | equal | 15/15 |
+| 30 | `\subsubsection` | equal | 15/15 |
+| 31 | `\title` | equal | 15/15 |
+| 32 | `\author` | equal | 15/15 |
+| 33 | `\date` | equal | 15/15 |
+| 34 | `\maketitle` | equal | 15/15 |
+| 35 | `{abstract}` | equal | 15/15 |
+| 36 | `{align}` | equal | 15/15 |
+| 37 | `{align*}` | equal | 15/15 |
+| 38 | `{equation*}` | equal | 15/15 |
+| 39 | `\eqref` | equal | 15/15 |
+| 40 | `\textwidth` | equal | 15/15 |
+| 41 | `\linewidth` | equal | 15/15 |
+| 42 | `\vspace` | equal | 15/15 |
+| 43 | `\hspace` | equal | 15/15 |
+| 44 | `\noindent` | equal | 15/15 |
+| 45 | `\paragraph` | equal | 15/15 |
+| 46 | `\chapter` | equal | 15/15 |
+| 47 | `{description}` | equal | 15/15 |
+| 48 | `{quote}` | equal | 15/15 |
+| 49 | `{center}` | equal | 15/15 |
+| 50 | `{verbatim}` | equal | 15/15 |
+| 51 | `\toprule` | equal | 15/15 |
+| 52 | `\midrule` | equal | 15/15 |
+| 53 | `\bottomrule` | equal | 15/15 |
+| 54 | `\multicolumn` | equal | 15/15 |
+| 55 | `\citep` | equal | 15/15 |
+| 56 | `\citet` | equal | 15/15 |
+| 57 | `\\` | equal | 15/15 |
+| 58 | `\,` | equal | 15/15 |
+| 59 | `\ldots` | equal | 15/15 |
+| 60 | `\dots` | equal | 15/15 |
+| 61 | `\quad` | equal | 15/15 |
+| 62 | `\qquad` | equal | 15/15 |
+| 63 | `\thanks` | equal | 15/15 |
+| 64 | `\tableofcontents` | equal | 15/15 |
+| 65 | `\newpage` | equal | 15/15 |
+| 66 | `\clearpage` | equal | 15/15 |
+| 67 | `\bibliography` | equal | 15/15 |
+| 68 | `\bibliographystyle` | equal | 15/15 |
+| 69 | `\bibitem` | equal | 15/15 |
+| 70 | `{thebibliography}` | equal | 15/15 |
+| 71 | `\newblock` | equal | 15/15 |
+| 72 | `\input` | equal | 15/15 |
+| 73 | `\include` | equal | 15/15 |
+| 74 | `\textsc` | equal | 15/15 |
+| 75 | `\underline` | equal | 15/15 |
+| 76 | `\small` | equal | 15/15 |
+| 77 | `\footnotesize` | equal | 15/15 |
+| 78 | `\large` | equal | 15/15 |
+| 79 | `\Large` | equal | 15/15 |
+| 80 | `\tiny` | equal | 15/15 |
+| 81 | `\scriptsize` | equal | 15/15 |
+| 82 | `\normalsize` | equal | 15/15 |
+| 83 | `\huge` | equal | 15/15 |
+| 84 | `\LARGE` | equal | 15/15 |
+| 85 | `\Huge` | equal | 15/15 |
+| 86 | `\bf` | equal | 15/15 |
+| 87 | `\it` | equal | 15/15 |
+| 88 | `\em` | equal | 15/15 |
+| 89 | `\tt` | equal | 15/15 |
+| 90 | `\rm` | equal | 15/15 |
+| 91 | `\sc` | equal | 15/15 |
+| 92 | `\sf` | equal | 15/15 |
+| 93 | `\sl` | equal | 15/15 |
+| 94 | `\bfseries` | equal | 15/15 |
+| 95 | `\itshape` | equal | 15/15 |
+| 96 | `\ttfamily` | equal | 15/15 |
+| 97 | `\scshape` | equal | 15/15 |
+| 98 | `\sffamily` | equal | 15/15 |
+| 99 | `\rmfamily` | equal | 15/15 |
+| 100 | `\mdseries` | equal | 15/15 |
+| 101 | `\upshape` | equal | 15/15 |
+| 102 | `\normalfont` | equal | 15/15 |
+| 103 | `\textsf` | equal | 15/15 |
+| 104 | `\textrm` | equal | 15/15 |
+| 105 | `\textsl` | equal | 15/15 |
+| 106 | `\textup` | equal | 15/15 |
+| 107 | `\textmd` | equal | 15/15 |
+| 108 | `\textnormal` | equal | 15/15 |
+| 109 | `\textsuperscript` | equal | 15/15 |
+| 110 | `\textsubscript` | equal | 15/15 |
+| 111 | `\mbox` | equal | 15/15 |
+| 112 | `\hbox` | equal | 15/15 |
+| 113 | `\makebox` | equal | 15/15 |
+| 114 | `\fbox` | equal | 15/15 |
+| 115 | `\framebox` | equal | 15/15 |
+| 116 | `\parbox` | equal | 15/15 |
+| 117 | `\raisebox` | equal | 15/15 |
+| 118 | `\vbox` | equal | 15/15 |
+| 119 | `\phantom` | equal | 15/15 |
+| 120 | `\hfill` | equal | 15/15 |
+| 121 | `\vfill` | equal | 15/15 |
+| 122 | `\smallskip` | equal | 15/15 |
+| 123 | `\medskip` | equal | 15/15 |
+| 124 | `\bigskip` | equal | 15/15 |
+| 125 | `\newline` | equal | 15/15 |
+| 126 | `\linebreak` | equal | 15/15 |
+| 127 | `\pagebreak` | equal | 15/15 |
+| 128 | `\cleardoublepage` | equal | 15/15 |
+| 129 | `\indent` | equal | 15/15 |
+| 130 | `\par` | equal | 15/15 |
+| 131 | `\raggedright` | equal | 15/15 |
+| 132 | `\raggedleft` | equal | 15/15 |
+| 133 | `\enspace` | equal | 15/15 |
+| 134 | `\thinspace` | equal | 15/15 |
+| 135 | `\space` | equal | 15/15 |
+| 136 | `\;` | equal | 15/15 |
+| 137 | `\:` | equal | 15/15 |
+| 138 | `\!` | equal | 15/15 |
+| 139 | `\ ` | equal | 15/15 |
+| 140 | `\LaTeX` | equal | 15/15 |
+| 141 | `\TeX` | equal | 15/15 |
+| 142 | `\LaTeXe` | equal | 15/15 |
+| 143 | `\today` | equal | 15/15 |
+| 144 | `\%` | equal | 15/15 |
+| 145 | `\&` | equal | 15/15 |
+| 146 | `\$` | equal | 15/15 |
+| 147 | `\_` | equal | 15/15 |
+| 148 | `\{` | equal | 15/15 |
+| 149 | `\}` | equal | 15/15 |
+| 150 | `\-` | equal | 15/15 |
+| 151 | `\'` | equal | 15/15 |
+| 152 | `\`` | equal | 15/15 |
+| 153 | `\^` | equal | 15/15 |
+| 154 | `\"` | equal | 15/15 |
+| 155 | `\~` | equal | 15/15 |
+| 156 | `\=` | equal | 15/15 |
+| 157 | `\.` | equal | 15/15 |
+| 158 | `\c` | equal | 15/15 |
+| 159 | `\v` | equal | 15/15 |
+| 160 | `\u` | equal | 15/15 |
+| 161 | `\H` | equal | 15/15 |
+| 162 | `\r` | equal | 15/15 |
+| 163 | `\k` | equal | 15/15 |
+| 164 | `\d` | equal | 15/15 |
+| 165 | `\b` | equal | 15/15 |
+| 166 | `\t` | equal | 15/15 |
+| 167 | `\ss` | equal | 15/15 |
+| 168 | `\ae` | equal | 15/15 |
+| 169 | `\oe` | equal | 15/15 |
+| 170 | `\o` | equal | 15/15 |
+| 171 | `\l` | equal | 15/15 |
+| 172 | `\i` | equal | 15/15 |
+| 173 | `\aa` | equal | 15/15 |
+| 174 | `\AA` | equal | 15/15 |
+| 175 | `\copyright` | equal | 15/15 |
+| 176 | `\textcopyright` | equal | 15/15 |
+| 177 | `\textregistered` | equal | 15/15 |
+| 178 | `\texttrademark` | equal | 15/15 |
+| 179 | `\textdegree` | equal | 15/15 |
+| 180 | `\textbackslash` | equal | 15/15 |
+| 181 | `\textasciitilde` | equal | 15/15 |
+| 182 | `\textasciicircum` | equal | 15/15 |
+| 183 | `\textbar` | equal | 15/15 |
+| 184 | `\textless` | equal | 15/15 |
+| 185 | `\textgreater` | equal | 15/15 |
+| 186 | `\textendash` | equal | 15/15 |
+| 187 | `\textemdash` | equal | 15/15 |
+| 188 | `\textquoteleft` | equal | 15/15 |
+| 189 | `\textquoteright` | equal | 15/15 |
+| 190 | `\textquotedblleft` | equal | 15/15 |
+| 191 | `\textquotedblright` | equal | 15/15 |
+| 192 | `\guillemotleft` | equal | 15/15 |
+| 193 | `\guillemotright` | equal | 15/15 |
+| 194 | `\S` | equal | 15/15 |
+| 195 | `\P` | equal | 15/15 |
+| 196 | `\dag` | equal | 15/15 |
+| 197 | `\ddag` | equal | 15/15 |
+| 198 | `\pounds` | equal | 15/15 |
+| 199 | `\euro` | equal | 15/15 |
+| 200 | `\textbullet` | equal | 15/15 |
+| 201 | `\textperiodcentered` | equal | 15/15 |
+| 202 | `\slash` | equal | 15/15 |
+| 203 | `\char` | equal | 15/15 |
+| 204 | `\symbol` | equal | 15/15 |
+| 205 | `\part` | equal | 15/15 |
+| 206 | `\subparagraph` | equal | 15/15 |
+| 207 | `\appendix` | equal | 15/15 |
+| 208 | `\frontmatter` | equal | 15/15 |
+| 209 | `\mainmatter` | equal | 15/15 |
+| 210 | `\backmatter` | equal | 15/15 |
+| 211 | `\listoffigures` | equal | 15/15 |
+| 212 | `\listoftables` | equal | 15/15 |
+| 213 | `\footnotemark` | equal | 15/15 |
+| 214 | `\footnotetext` | equal | 15/15 |
+| 215 | `\marginpar` | equal | 15/15 |
+| 216 | `\pageref` | equal | 15/15 |
+| 217 | `\autoref` | equal | 15/15 |
+| 218 | `\cref` | equal | 15/15 |
+| 219 | `\Cref` | equal | 15/15 |
+| 220 | `\nameref` | equal | 15/15 |
+| 221 | `\hyperref` | equal | 15/15 |
+| 222 | `\hypertarget` | equal | 15/15 |
+| 223 | `\hyperlink` | equal | 15/15 |
+| 224 | `\nolinkurl` | equal | 15/15 |
+| 225 | `\captionof` | equal | 15/15 |
+| 226 | `\printbibliography` | equal | 15/15 |
+| 227 | `\addbibresource` | equal | 15/15 |
+| 228 | `\nocite` | equal | 15/15 |
+| 229 | `\citealp` | equal | 15/15 |
+| 230 | `\citeauthor` | equal | 15/15 |
+| 231 | `\citeyear` | equal | 15/15 |
+| 232 | `\parencite` | equal | 15/15 |
+| 233 | `\textcite` | equal | 15/15 |
+| 234 | `\autocite` | equal | 15/15 |
+| 235 | `\footcite` | equal | 15/15 |
+| 236 | `\cites` | equal | 15/15 |
+| 237 | `\renewcommand` | equal | 15/15 |
+| 238 | `\providecommand` | equal | 15/15 |
+| 239 | `\def` | equal | 15/15 |
+| 240 | `\let` | equal | 15/15 |
+| 241 | `\newenvironment` | equal | 15/15 |
+| 242 | `\DeclareMathOperator` | equal | 15/15 |
+| 243 | `\newtheorem` | equal | 15/15 |
+| 244 | `\theoremstyle` | equal | 15/15 |
+| 245 | `\newcounter` | equal | 15/15 |
+| 246 | `\setcounter` | equal | 15/15 |
+| 247 | `\addtocounter` | equal | 15/15 |
+| 248 | `\stepcounter` | equal | 15/15 |
+| 249 | `\setlength` | equal | 15/15 |
+| 250 | `\addtolength` | equal | 15/15 |
+| 251 | `\newlength` | equal | 15/15 |
+| 252 | `\pagestyle` | equal | 15/15 |
+| 253 | `\thispagestyle` | equal | 15/15 |
+| 254 | `\graphicspath` | equal | 15/15 |
+| 255 | `\hypersetup` | equal | 15/15 |
+| 256 | `\geometry` | equal | 15/15 |
+| 257 | `\makeatletter` | equal | 15/15 |
+| 258 | `\makeatother` | equal | 15/15 |
+| 259 | `\protect` | equal | 15/15 |
+| 260 | `\relax` | equal | 15/15 |
+| 261 | `\ifx` | equal | 15/15 |
+| 262 | `\iftrue` | equal | 15/15 |
+| 263 | `\iffalse` | equal | 15/15 |
+| 264 | `\else` | equal | 15/15 |
+| 265 | `\fi` | equal | 15/15 |
+| 266 | `\newif` | equal | 15/15 |
+| 267 | `\the` | equal | 15/15 |
+| 268 | `\arabic` | equal | 15/15 |
+| 269 | `\roman` | equal | 15/15 |
+| 270 | `\number` | equal | 15/15 |
+| 271 | `\vskip` | equal | 15/15 |
+| 272 | `\hskip` | equal | 15/15 |
+| 273 | `\kern` | equal | 15/15 |
+| 274 | `\expandafter` | equal | 15/15 |
+| 275 | `\csname` | equal | 15/15 |
+| 276 | `\cline` | equal | 15/15 |
+| 277 | `\cmidrule` | equal | 15/15 |
+| 278 | `\addlinespace` | equal | 15/15 |
+| 279 | `\multirow` | equal | 15/15 |
+| 280 | `\tabularnewline` | equal | 15/15 |
+| 281 | `\textcolor` | equal | 15/15 |
+| 282 | `\color` | equal | 15/15 |
+| 283 | `\colorbox` | equal | 15/15 |
+| 284 | `\definecolor` | equal | 15/15 |
+| 285 | `\enquote` | equal | 15/15 |
+| 286 | `\foreignquote` | equal | 15/15 |
+| 287 | `\texorpdfstring` | equal | 15/15 |
+| 288 | `\SI` | equal | 15/15 |
+| 289 | `\si` | equal | 15/15 |
+| 290 | `\num` | equal | 15/15 |
+| 291 | `\qty` | equal | 15/15 |
+| 292 | `\ang` | equal | 15/15 |
+| 293 | `\lstinline` | equal | 15/15 |
+| 294 | `\verb` | equal | 15/15 |
+| 295 | `\mintinline` | equal | 15/15 |
+| 296 | `\MakeUppercase` | equal | 15/15 |
+| 297 | `\MakeLowercase` | equal | 15/15 |
+| 298 | `\uppercase` | equal | 15/15 |
+| 299 | `\lowercase` | equal | 15/15 |
+| 300 | `\ensuremath` | equal | 15/15 |
+| 301 | `\sout` | equal | 15/15 |
+| 302 | `\uline` | equal | 15/15 |
+| 303 | `\todo` | equal | 15/15 |
+| 304 | `\xspace` | equal | 15/15 |
+| 305 | `\gls` | equal | 15/15 |
+| 306 | `\ac` | equal | 15/15 |
+| 307 | `{flushleft}` | equal | 15/15 |
+| 308 | `{flushright}` | equal | 15/15 |
+| 309 | `{minipage}` | equal | 15/15 |
+| 310 | `{quotation}` | equal | 15/15 |
+| 311 | `{verse}` | equal | 15/15 |
+| 312 | `{Verbatim}` | equal | 15/15 |
+| 313 | `{lstlisting}` | equal | 15/15 |
+| 314 | `{minted}` | equal | 15/15 |
+| 315 | `{comment}` | equal | 15/15 |
+| 316 | `{figure*}` | equal | 15/15 |
+| 317 | `{table*}` | equal | 15/15 |
+| 318 | `{tabular*}` | equal | 15/15 |
+| 319 | `{tabularx}` | equal | 15/15 |
+| 320 | `{longtable}` | equal | 15/15 |
+| 321 | `{array}` | equal | 15/15 |
+| 322 | `{gather}` | equal | 15/15 |
+| 323 | `{gather*}` | equal | 15/15 |
+| 324 | `{multline}` | equal | 15/15 |
+| 325 | `{eqnarray}` | equal | 15/15 |
+| 326 | `{split}` | equal | 15/15 |
+| 327 | `{cases}` | equal | 15/15 |
+| 328 | `{pmatrix}` | equal | 15/15 |
+| 329 | `{bmatrix}` | equal | 15/15 |
+| 330 | `{subequations}` | equal | 15/15 |
+| 331 | `{theorem}` | equal | 15/15 |
+| 332 | `{lemma}` | equal | 15/15 |
+| 333 | `{proof}` | equal | 15/15 |
+| 334 | `{definition}` | equal | 15/15 |
+| 335 | `{corollary}` | equal | 15/15 |
+| 336 | `{proposition}` | equal | 15/15 |
+| 337 | `{remark}` | equal | 15/15 |
+| 338 | `{example}` | equal | 15/15 |
+| 339 | `{subfigure}` | equal | 15/15 |
+| 340 | `{subtable}` | equal | 15/15 |
+| 341 | `{wrapfigure}` | equal | 15/15 |
+| 342 | `{sidewaystable}` | equal | 15/15 |
+| 343 | `{landscape}` | equal | 15/15 |
+| 344 | `{titlepage}` | equal | 15/15 |
+| 345 | `{appendices}` | equal | 15/15 |
+| 346 | `{multicols}` | equal | 15/15 |
+| 347 | `{alltt}` | equal | 15/15 |
+| 348 | `{displaymath}` | equal | 15/15 |
+| 349 | `{math}` | equal | 15/15 |
+| 350 | `{tikzpicture}` | equal | 15/15 |
+| 351 | `{otherlanguage}` | equal | 15/15 |

@@ -12,6 +12,7 @@ pub(super) fn is_ignored_macro_def(name: &str) -> bool {
 impl<'a, 'c> Cold<'_, 'a, 'c> {
     /// `\newcommand` and the other macro definitions.
     pub(super) fn definition(&mut self, command: &str, origin: Origin) -> R<()> {
+        self.commit_body();
         self.skip_word_spaces();
         if command == "global" {
             // Pandoc accepts only a `\def` or a `\let` form after `\global`.
@@ -93,12 +94,26 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             }
             _ if is_def_word(command) => {
                 let name = self.defined_name();
+                self.skip_spaces();
                 let mut parameters = 0;
                 let mut delimiters: Option<Vec<Vec<Tok>>> = None;
+                let mut unbraced_body = None;
                 while let Some(&tok) = self.peek_raw() {
                     match tok.kind() {
                         Kind::Open => break,
                         Kind::Newline | Kind::Par => return Err(self.unexpected_word()),
+                        Kind::Space => {
+                            if self.field.is_none() {
+                                return Err(self.error_at(&tok, "unexpected  "));
+                            }
+                        }
+                        Kind::Word | Kind::Symbol(_) => {
+                            if self.field.is_none() {
+                                self.bump();
+                                unbraced_body = Some(vec![tok]);
+                                break;
+                            }
+                        }
                         Kind::Param(n) => {
                             parameters = usize::from(n).max(parameters);
                             if self.field.is_none() {
@@ -118,7 +133,10 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                     }
                     self.bump();
                 }
-                let mut body = self.argument_tokens().unwrap_or_default();
+                let mut body = match unbraced_body {
+                    Some(body) => body,
+                    None => self.argument_tokens().unwrap_or_default(),
+                };
                 if self.field.is_some() {
                     return Ok(());
                 }
@@ -159,7 +177,9 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             "newenvironment" | "renewenvironment" | "provideenvironment" => {
                 let name = self.argument_source_text();
                 let (parameters, default) = self.parameter_specification();
+                self.require_text_argument()?;
                 let begin = self.argument_tokens().unwrap_or_default();
+                self.require_text_argument()?;
                 let end = self.argument_tokens().unwrap_or_default();
                 if self.field.is_some() {
                     return Ok(());
@@ -222,6 +242,11 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                         level,
                         global,
                     );
+                }
+                if self.pending.is_empty()
+                    && matches!(command, "newcommand" | "renewcommand" | "providecommand")
+                {
+                    self.after_newcommand_at = Some(self.position);
                 }
             }
         }

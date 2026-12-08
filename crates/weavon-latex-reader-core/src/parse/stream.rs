@@ -130,12 +130,14 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
 
     /// Takes the active macro expansion call or builds one from the next token.
-    pub fn take_call_origin(&mut self) -> Option<(Tok, Origin)> {
+    pub fn take_call_origin(&mut self) -> Option<(Tok, Origin, bool)> {
         let origin = self.expansion_call.take();
         origin.or_else(|| {
+            let after_nc =
+                self.pending.is_empty() && self.after_newcommand_at == Some(self.position);
             self.peek_raw()
                 .copied()
-                .map(|tok| (tok, self.tok_origin(&tok)))
+                .map(|tok| (tok, self.tok_origin(&tok), after_nc))
         })
     }
 
@@ -283,9 +285,28 @@ impl<'a, 'c> Parser<'a, 'c> {
             }
             new_pos = index_map.get(old_pos).copied().unwrap_or(expanded.len());
         }
+        if !self.branches.is_empty() {
+            index_map.push(expanded.len());
+            let at = |i: usize| index_map.get(i).copied().unwrap_or(expanded.len());
+            self.branches = std::mem::take(&mut self.branches)
+                .into_iter()
+                .map(|(start, b)| {
+                    let parent = b.parent.map(at);
+                    (
+                        at(start),
+                        crate::parse::Branch {
+                            end: at(b.end),
+                            parent,
+                            ..b
+                        },
+                    )
+                })
+                .collect();
+        }
         self.tokens = expanded;
         self.position = new_pos;
         self.group_ends = std::cell::OnceCell::new();
+        self.next_block_tokens = std::cell::OnceCell::new();
         self.closed_begins = std::cell::OnceCell::new();
         self.conditionals = std::cell::OnceCell::new();
         self.failed_arguments = None;
@@ -344,6 +365,57 @@ impl<'a, 'c> Parser<'a, 'c> {
     pub fn ahead(&self) -> impl Iterator<Item = &Tok> + Clone + '_ {
         let rest = self.tokens.get(self.raw_position()..).unwrap_or_default();
         self.pending.iter().rev().chain(rest)
+    }
+
+    /// Marks the body of the innermost environment as committed when a
+    /// rule that reads it starts the next element after a consumed token.
+    #[inline]
+    pub fn mark_body_progress(&mut self) {
+        if let Some(body) = &mut self.body
+            && !body.committed
+            && body.depth == self.depth
+            && body.bumps != self.bumps
+        {
+            body.committed = true;
+        }
+    }
+
+    /// Marks the body of the innermost environment as committed at the start
+    /// of a rule that Pandoc does not read again when it fails: an accent, a
+    /// definition and an inline listing. Their failure stops the document.
+    /// The rule of a command runs one level deeper than the body.
+    pub fn commit_body(&mut self) {
+        if let Some(body) = &mut self.body
+            && self.depth <= body.depth + 1
+        {
+            body.committed = true;
+        }
+    }
+
+    /// The expansion depth of the next token. Pandoc reads the chosen branch
+    /// of a conditional as an expansion, as it reads the body of a macro. A
+    /// branch of the input stays in place, so its depth is in `branches`.
+    pub fn next_depth(&self) -> u32 {
+        match self.pending.last() {
+            Some(tok) => u32::from(tok.depth),
+            None => self
+                .branch_at(self.raw_position())
+                .map_or(0, |(_, b)| b.depth),
+        }
+    }
+
+    /// The innermost chosen branch that holds the input token at `at`.
+    pub fn branch_at(&self, at: usize) -> Option<(usize, Branch)> {
+        let mut found = self.branches.range(..=at).next_back();
+        while let Some((&start, &branch)) = found {
+            if at < branch.end {
+                return Some((start, branch));
+            }
+            found = branch
+                .parent
+                .and_then(|parent| self.branches.get_key_value(&parent));
+        }
+        None
     }
 
     /// The position of the next input token after the jumps of `skips`.
@@ -425,8 +497,10 @@ impl<'a, 'c> Parser<'a, 'c> {
             let saved_finished = std::mem::replace(&mut parser.finished, false);
             let saved_conditionals = std::mem::take(&mut parser.conditionals);
             let saved_skips = std::mem::take(&mut parser.skips);
+            let saved_branches = std::mem::take(&mut parser.branches);
             let saved_begins = std::mem::take(&mut parser.closed_begins);
             let saved_groups = std::mem::take(&mut parser.group_ends);
+            let saved_block_tokens = std::mem::take(&mut parser.next_block_tokens);
             let saved_failed = parser.failed_arguments.take();
             let saved_delimiters = std::mem::take(&mut parser.failed_delimiters);
             parser.copies += 1;
@@ -434,8 +508,10 @@ impl<'a, 'c> Parser<'a, 'c> {
             parser.copies -= 1;
             parser.conditionals = saved_conditionals;
             parser.skips = saved_skips;
+            parser.branches = saved_branches;
             parser.closed_begins = saved_begins;
             parser.group_ends = saved_groups;
+            parser.next_block_tokens = saved_block_tokens;
             parser.failed_arguments = saved_failed;
             parser.failed_delimiters = saved_delimiters;
             parser.tokens = saved_tokens;

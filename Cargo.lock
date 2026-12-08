@@ -922,6 +922,7 @@ dependencies = [
  "weavon-core",
  "weavon-data",
  "weavon-latex-reader-core",
+ "weavon-native",
 ]
 
 [[package]]
