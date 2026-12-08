@@ -1116,6 +1116,95 @@ fn two_blank_lines_split_into_tight_lists() -> Result<()> {
 }
 
 #[test]
+fn two_blank_lines_after_item_content_keep_the_item_open() -> Result<()> {
+    // Writes blocks as `L[...]` (list items), `P`/`Pl` (Para/Plain with their
+    // text), `C` (code), `Q` (quote), `D` (definition list) and `T` (table).
+    fn shape(blocks: &[Block]) -> String {
+        let items = |items: &[Vec<Block>]| {
+            items
+                .iter()
+                .map(|item| format!("[{}]", shape(item)))
+                .collect::<String>()
+        };
+        blocks
+            .iter()
+            .map(|block| match block {
+                Block::Para(text) => format!("P {}", stringify(text)),
+                Block::Plain(text) => format!("Pl {}", stringify(text)),
+                Block::BulletList(list) => format!("L{}", items(list)),
+                Block::OrderedList(list) => format!("L{}", items(&list.1)),
+                Block::CodeBlock(..) => "C".to_owned(),
+                Block::BlockQuote(_) => "Q".to_owned(),
+                Block::DefinitionList(_) => "D".to_owned(),
+                Block::Table(_) => "T".to_owned(),
+                other => format!("{other:?}"),
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+    for (input, expected) in [
+        ("- a\n  - b\n\n\n  c\n- d", "L[Pl a, L[Pl b], Pl c][Pl d]"),
+        ("- a\n  - b\n\n\n\n  c\n- d", "L[Pl a, L[Pl b], Pl c][Pl d]"),
+        (
+            "1. a\n   1. b\n\n\n   c\n2. d",
+            "L[Pl a, L[Pl b], Pl c][Pl d]",
+        ),
+        ("- a\n  - b\n\n\n- d", "L[Pl a, L[Pl b]][Pl d]"),
+        (
+            "- a\n  - b\n\n\n  - e\n- d",
+            "L[Pl a, L[Pl b], L[Pl e]][Pl d]",
+        ),
+        ("- a\n  - b\n\n\n    c\n- d", "L[Pl a, L[Pl b], Pl c][Pl d]"),
+        (
+            "- a\n  - b\n    y\n\n\n    c\n- d",
+            "L[Pl a, L[P b y, P c]][Pl d]",
+        ),
+        ("- a\n  - b :: z\n\n\n  c\n- d", "L[Pl a, D, Pl c][Pl d]"),
+        ("- a\n  b\n\n\n  c\n- d", "L[P a b, P c][P d]"),
+        ("- a\n  b\n\n\n- d", "L[P a b][P d]"),
+        ("1. a\n   b\n\n\n2. d", "L[P a b][P d]"),
+        ("- a\n  : fix\n\n\n  c\n- d", "L[P a, C, P c][P d]"),
+        (
+            "- a\n  #+begin_quote\n  q\n  #+end_quote\n\n\n  c\n- d",
+            "L[P a, Q, P c][P d]",
+        ),
+        (
+            "- a\n  - b\n\n\n  c\n\n\n  e\n- d",
+            "L[P a, L[Pl b], P c, P e][P d]",
+        ),
+        // Two blank lines right after the marker line still end the list.
+        ("- a\n\n\n  c\n- d", "L[Pl a], P c, L[Pl d]"),
+        ("- a\n\n\n- d", "L[Pl a], L[Pl d]"),
+        ("- a\n  b\n\n\nc", "L[Pl a b], P c"),
+        ("- a\n  - b\n\n\nc", "L[Pl a, L[Pl b]], P c"),
+        // Two blank lines end a nested list, so a table or block that follows
+        // belongs to the item that holds that list.
+        ("- a\n  - b\n\n\n  | x |", "L[Pl a, L[Pl b], T]"),
+        (
+            "- a\n  - b\n\n\n  #+name: n\n  | x |",
+            "L[Pl a, L[Pl b], T]",
+        ),
+        (
+            "- a\n  - b\n    - c\n\n\n  #+begin_quote\n  q\n  #+end_quote",
+            "L[Pl a, L[Pl b, L[Pl c], Q]]",
+        ),
+        // An indented keyword takes its block into the item.
+        (
+            "- a\n  b\n\n\n  #+name: n\n#+begin_comment\nz\n#+end_comment",
+            "L[Pl a b]",
+        ),
+        (
+            "- a\n  #+name: n\n#+begin_quote\nz\n#+end_quote\n- d",
+            "L[P a, Q][P d]",
+        ),
+    ] {
+        let doc = read(input, &mut Context::pure())?;
+        assert_eq!(shape(&doc.blocks), expected, "{input:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn list_tightness_with_exported_results_and_silent_blocks() -> Result<()> {
     for (input, loose) in [
         (

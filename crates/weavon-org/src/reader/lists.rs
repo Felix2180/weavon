@@ -68,9 +68,22 @@ impl Marker<'_> {
     }
 }
 
+/// Moves the blank lines before the next line of an item into `child`. Two
+/// blank lines stay two, so that a nested single-line item still ends there.
+fn keep_gap(child: &mut Vec<&str>, blank: &mut usize, pending_blank: &mut bool) {
+    let lines = if *blank > 0 {
+        (*blank).min(2)
+    } else {
+        usize::from(*pending_blank)
+    };
+    child.extend(std::iter::repeat_n("", lines));
+    (*blank, *pending_blank) = (0, false);
+}
+
 impl Parser<'_> {
     /// Reads the list that starts at `lines[start]` and returns it with its
-    /// number of lines. `boundaries` belong to `lines`.
+    /// number of lines and whether two blank lines ended it. `boundaries`
+    /// belong to `lines`.
     pub(super) fn list(
         &mut self,
         lines: &[&str],
@@ -78,7 +91,7 @@ impl Parser<'_> {
         boundaries: &Boundaries,
         first: Marker<'_>,
         depth: usize,
-    ) -> Result<(Block, usize)> {
+    ) -> Result<(Block, usize, bool)> {
         self.check_depth(depth + 1)?;
         let offset = start;
         let lines = lines.get(start..).unwrap_or_default();
@@ -90,6 +103,7 @@ impl Parser<'_> {
         let mut terms = Vec::new();
         let mut start = 1;
         let mut loose = false;
+        let mut ended = false;
         while let Some(item) = lines.get(position).and_then(|line| marker(line, fancy)) {
             if !first.same_list(item) || (definitions && definition(item.text).is_none()) {
                 break;
@@ -145,33 +159,48 @@ impl Parser<'_> {
                 {
                     blank += 1;
                     position += 1;
-                    if blank == 2 {
+                    // Two blank lines end an item only while it is still its
+                    // marker line alone.
+                    if blank == 2 && child.len() == 1 {
                         break;
                     }
                     continue;
                 }
-                if indent <= item.indent {
-                    let Some((count, emits_block)) = self.owned_block(
-                        lines.get(position..).unwrap_or_default(),
-                        offset + position,
-                        boundaries,
-                        threshold,
-                    ) else {
-                        break;
-                    };
+                let outdented = |line: &str| {
+                    line.len() - line.trim_start_matches([' ', '\t']).len() <= item.indent
+                };
+                let rest = lines.get(position..).unwrap_or_default();
+                let owned = if indent <= item.indent {
+                    self.owned_block(rest, offset + position, boundaries, threshold)
+                } else if position
+                    .checked_sub(1)
+                    .and_then(|previous| lines.get(previous))
+                    .is_some_and(|previous| !Affiliated::default().read(previous))
+                {
+                    // A keyword inside the item takes along a block that starts
+                    // left of the item's text. Checking only the first keyword of
+                    // a run keeps the time linear.
+                    self.owned_block(rest, offset + position, boundaries, 0)
+                        .filter(|&(count, _)| {
+                            count > 1 && rest.get(count - 1).is_some_and(|line| outdented(line))
+                        })
+                } else {
+                    None
+                };
+                if let Some((count, emits_block)) = owned {
                     if emits_block {
-                        if blank > 0 || pending_blank {
-                            child.push("");
-                            blank = 0;
-                            pending_blank = false;
-                        }
+                        keep_gap(&mut child, &mut blank, &mut pending_blank);
                     } else {
                         pending_blank |= blank > 0;
                         blank = 0;
                     }
                     // The keywords and the first line of the block move to the
                     // start of the item's lines. Their columns are kept aside.
-                    for &line in lines.get(position..position + count).unwrap_or_default() {
+                    for &line in rest.get(..count).unwrap_or_default() {
+                        if indent > item.indent && !outdented(line) {
+                            child.push(weavon_core::shared::str_from(line, item.indent + 1));
+                            continue;
+                        }
                         let column = self.column(line);
                         let text = line.trim_start_matches([' ', '\t']);
                         self.moved_columns.insert(text.as_ptr().addr(), column);
@@ -185,11 +214,10 @@ impl Parser<'_> {
                     position += 1;
                     continue;
                 }
-                if blank > 0 || pending_blank {
-                    child.push("");
-                    blank = 0;
-                    pending_blank = false;
+                if indent <= item.indent {
+                    break;
                 }
+                keep_gap(&mut child, &mut blank, &mut pending_blank);
                 child.push(weavon_core::shared::str_from(line, item.indent + 1));
                 // A block belongs to the item when its first line does. Its other
                 // lines keep their indentation.
@@ -229,6 +257,8 @@ impl Parser<'_> {
                     );
                 }
             }
+            // Two blank lines after the marker line end the whole list.
+            ended = blank >= 2 && child.len() == 1;
             let next_item = lines
                 .get(position)
                 .and_then(|line| marker(line, fancy))
@@ -252,12 +282,11 @@ impl Parser<'_> {
                     }
                 }
             } else {
-                let trailing_blank = blank == 1 || (blank == 0 && pending_blank);
-                loose |=
-                    tightness.loosens_list(child.len(), trailing_blank, blank < 2 && next_item);
+                let trailing_blank = !ended && (blank > 0 || pending_blank);
+                loose |= tightness.loosens_list(child.len(), trailing_blank, next_item && !ended);
             }
             items.push(blocks);
-            if blank == 2 {
+            if ended {
                 break;
             }
         }
@@ -291,6 +320,7 @@ impl Parser<'_> {
                 Block::BulletList(items)
             },
             position,
+            ended,
         ))
     }
 }
