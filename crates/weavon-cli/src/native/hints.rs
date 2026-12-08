@@ -1,7 +1,7 @@
 //! "Did you mean?" hints for unknown names in native mode (ADR 34 item 4).
 //!
 //! Compat mode never calls these functions, so its messages stay equal to
-//! Pandoc 3.13.
+//! Pandoc 3.14.
 
 use std::path::Path;
 

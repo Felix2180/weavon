@@ -61,7 +61,7 @@ fn read_theme(
 }
 
 /// Extracts media into `dir` and rewrites matching `Image` URLs in `doc` to
-/// match Pandoc 3.13's `--extract-media` output.
+/// match Pandoc 3.14's `--extract-media` output.
 ///
 /// Outside `--sandbox`, also fetches referenced local images (and `data:` URIs)
 /// into `context.media` within `context.limits`, replacing missing local images

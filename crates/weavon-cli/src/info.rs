@@ -11,14 +11,14 @@ fn highlight_languages_text() -> &'static str {
     crate::cold_text::get(crate::cold_text::INFO_HIGHLIGHT_LANGUAGES)
 }
 
-/// Returns the input format names of Pandoc 3.13.
+/// Returns the input format names of Pandoc 3.14.
 pub fn input_formats() -> std::iter::Rev<std::str::Lines<'static>> {
     crate::cold_text::get(crate::cold_text::INFO_INPUT_FORMATS)
         .lines()
         .rev()
 }
 
-/// Returns the output format names of Pandoc 3.13.
+/// Returns the output format names of Pandoc 3.14.
 pub fn output_formats() -> std::iter::Rev<std::str::Lines<'static>> {
     crate::cold_text::get(crate::cold_text::INFO_OUTPUT_FORMATS)
         .lines()
@@ -367,7 +367,7 @@ pub(crate) fn native_help_all() -> String {
 
 /// Runs an information command and returns the bytes for standard output.
 ///
-/// Compat mode gives the text of Pandoc 3.13 byte for byte. Native mode
+/// Compat mode gives the text of Pandoc 3.14 byte for byte. Native mode
 /// adds the subcommands and the native options to `--help`, the native
 /// formats to the format lists, and the native extensions to
 /// `--list-extensions`.

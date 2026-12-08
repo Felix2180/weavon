@@ -1,6 +1,6 @@
 //! The YAML reader of Weavon.
 //!
-//! [`parse`] reads a YAML text into a [`Node`] tree, as Pandoc 3.13 reads a
+//! [`parse`] reads a YAML text into a [`Node`] tree, as Pandoc 3.14 reads a
 //! metadata block, a metadata file or a defaults file. The tree keeps the
 //! position, the scalar style and the explicit tag of each node, so that each
 //! caller can apply its own rules. [`Node::value`] resolves a scalar to the
@@ -118,7 +118,7 @@ pub enum Kind {
 }
 
 /// The options of [`Node::value_with`]. The default gives the values of
-/// Pandoc 3.13.
+/// Pandoc 3.14.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ResolveOptions {
     /// Keeps the source text of a plain decimal numeral that has no tag when

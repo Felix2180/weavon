@@ -1,6 +1,6 @@
 //! The Markdown writer family of Weavon.
 //!
-//! One writer gives the output of Pandoc 3.13 for the formats `markdown`,
+//! One writer gives the output of Pandoc 3.14 for the formats `markdown`,
 //! `markdown_strict`, `markdown_phpextra`, `markdown_mmd`, `markdown_github`,
 //! `gfm`, `commonmark`, `commonmark_x`, `plain` and `markua`. The extensions
 //! in [`WriterOptions::extensions`] select most of the syntax. The variant of
@@ -53,7 +53,7 @@ pub(crate) enum Variant {
 /// renders callouts in its own syntax.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Dialect {
-    /// The writers of Pandoc 3.13.
+    /// The writers of Pandoc 3.14.
     Standard,
     /// Clean Markdown for language models ([`write_llm_markdown`]).
     Llm,

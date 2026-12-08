@@ -1,4 +1,4 @@
-//! Weavon: a document converter that is compatible with Pandoc 3.13.
+//! Weavon: a document converter that is compatible with Pandoc 3.14.
 //!
 //! ```
 //! use weavon::{Context, ReaderOptions, Sources, WriterOptions};

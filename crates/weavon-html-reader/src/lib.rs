@@ -1,5 +1,5 @@
 //! The `html` reader: HTML text to the document tree, with the results of
-//! Pandoc 3.13.
+//! Pandoc 3.14.
 //!
 //! The reader has two layers. The module `tokens` splits the input into
 //! tags, text and comments. It is a port of `tagsoup`, the lenient tokenizer

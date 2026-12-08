@@ -1,4 +1,4 @@
-//! Pandoc 3.13 compatible DOCX reader and writer built on `weavon-archive`.
+//! Pandoc 3.14 compatible DOCX reader and writer built on `weavon-archive`.
 
 #![forbid(unsafe_code)]
 

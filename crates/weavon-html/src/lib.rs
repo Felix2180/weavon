@@ -1,6 +1,6 @@
 //! Writers for HTML documents and HTML slide decks.
 //!
-//! The writer gives the same bytes as `pandoc -t html` in Pandoc 3.13 for
+//! The writer gives the same bytes as `pandoc -t html` in Pandoc 3.14 for
 //! fragment output (no template). The program adds the final newline.
 //!
 //! The oracle matrices `src/*.jsonl` (from the scripts in `tools/`) are not

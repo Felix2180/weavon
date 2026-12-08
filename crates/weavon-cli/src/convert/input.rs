@@ -24,7 +24,7 @@ pub fn format_from_extension(path: &str) -> Option<&'static str> {
         .map(|&(_, format)| extension_format_text(format))
 }
 
-/// The file extensions that Pandoc 3.13 knows and their formats. Each entry
+/// The file extensions that Pandoc 3.14 knows and their formats. Each entry
 /// is checked with the oracle; a digit extension (`.1` to `.9`) is `man`.
 /// A string of `EXTENSION_FORMAT_TEXT`: its start and end byte offsets.
 type Span = (u16, u16);
