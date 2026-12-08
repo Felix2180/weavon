@@ -11,8 +11,8 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use weavon::{
-    AddressPolicy, ConfiguredNativeHost, Error, FetchRequest, Host, NetworkPolicy, Result,
-    WEAVON_VERSION,
+    AddressPolicy, ConfiguredNativeHost, Error, FetchRequest, Host, NetworkPolicy, PANDOC_VERSION,
+    Result, WEAVON_VERSION,
 };
 use weavon_data::fonts::{FONT_PACK_GROUPS, FONT_PACKS, FontPackSpec};
 
@@ -812,7 +812,9 @@ fn path_note(dir: &Path, path_var: &OsStr) -> String {
     };
     match Pandoc::find(path_var) {
         Pandoc::Weavon(found) if same(&found) => {
-            "Drop-in mode is on. The command pandoc now runs Weavon in Pandoc 3.13 mode.".to_owned()
+            format!(
+                "Drop-in mode is on. The command pandoc now runs Weavon in Pandoc {PANDOC_VERSION} mode."
+            )
         }
         Pandoc::Weavon(found) => format!(
             "Drop-in mode is on, through the link {} that comes first on the PATH.",
