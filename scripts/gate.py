@@ -1,0 +1,1205 @@
+#!/usr/bin/env python3
+"""Single unified verification gate for Weavon.
+
+All local runs (`scripts/gate.sh`), measurement runs (`tools/measure/gate.py`),
+and GitHub Actions workflows (`ci.yml`, `release.yml`, `publish.yml`, `pages.yml`)
+call this module.
+
+Adding a new check is one entry in `CHECKS`.
+
+Usage:
+    python3 -B scripts/gate.py [--profile NAME] [--check NAME ...] [--list]
+    scripts/gate.sh [--update-spec] [gate.py options...]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+ROOT = Path(__file__).resolve().parent.parent
+PYTHON = sys.executable
+
+ORACLE_REFERENCE = re.compile(
+    r'WEAVON_ORACLE_PANDOC|pandoc-3\.1[34]-arm64|'
+    r'Command\s*::\s*new\s*\(\s*(?:b?r#*|b)?"(?:[^"\n]*/)?pandoc"'
+)
+RUST_STRING_OR_COMMENT = re.compile(
+    r'''\br(?P<hashes>#{0,255})"[\s\S]*?"(?P=hashes)|"(?:\\[\s\S]|[^"\\])*"|'''
+    r'''\bbr(?P<byte_hashes>#{0,255})"[\s\S]*?"(?P=byte_hashes)|'(?:\\.|[^'\\\n])'|//[^\n]*|/\*'''
+)
+BLOCK_DELIMITER = re.compile(r"/\*|\*/")
+
+EXPECTED_WEAVON_FEATURES = (
+    "format-markdown",
+    "format-html",
+    "format-latex",
+    "format-office",
+    "format-epub",
+    "format-xml",
+    "format-academic",
+    "format-wiki",
+    "format-markup",
+    "citeproc",
+    "reader-pdf",
+)
+
+# Docs verified with `weavon fmt --check` (exact canonical bytes).
+CANONICAL_FMT_DOCS = (
+    "SECURITY.md",
+    ".github/PULL_REQUEST_TEMPLATE.md",
+)
+
+# Tracked docs verified for round-trip AST preservation (`weavon fmt`).
+# CODE_OF_CONDUCT.md is external Contributor Covenant text; docs/csl/author-date-behaviour.md
+# is a generated probe report.
+AST_FMT_SKIP = {
+    "CODE_OF_CONDUCT.md",
+    "docs/csl/author-date-behaviour.md",
+}
+
+RELEASE_BANNED_TERMS = re.compile(
+    r"\b("
+    r"print[- ]grade|hardened|hardening|ergonomics?|fidelity|"
+    r"seamless(ly)?|revolutionary|revolutioni[sz]e|elevate[sd]?|blazing(ly)?|"
+    r"game[- ]chang(ing|er)|cutting[- ]edge|unleash|supercharge|effortless(ly)?|"
+    r"world[- ]class|best[- ]in[- ]class|next[- ]gen(eration)?|delve|turbocharge|"
+    r"lightning[- ]fast|mind[- ]blowing|groundbreaking|reimagined|"
+    r"workstream|coordinator|randoc|vertir|wave\s+(?:\d+|[a-z])"
+    r")\b",
+    re.IGNORECASE,
+)
+RELEASE_UNPROVED_CLAIMS = re.compile(
+    r"\b(zero\s+bugs|bug[- ]free|100%\s+(?:compatible|parity)|"
+    r"every\s+remaining\s+unit\s+is\s+an?\s+intentional)\b",
+    re.IGNORECASE,
+)
+RELEASE_FORBIDDEN_CHARS = {
+    "!": "exclamation mark",
+    "\u2014": "em dash",
+    "\u2013": "en dash",
+    "\u2018": "curly quote",
+    "\u2019": "curly quote",
+    "\u201c": "curly quote",
+    "\u201d": "curly quote",
+}
+
+GATE_WORKFLOWS = {
+    "scripts/gate.sh": ("scripts/gate.py",),
+    "tools/measure/gate.py": ("scripts/gate.py", "unified_gate"),
+    ".github/workflows/ci.yml": (
+        "scripts/gate.py",
+        "--profile ci",
+        "--profile platform",
+        "--profile windows",
+        "--profile dist",
+        "--profile msrv",
+        "--profile bindings",
+    ),
+    ".github/workflows/release.yml": (
+        "scripts/gate.py",
+        "--profile release",
+        "--check binary-size",
+    ),
+    ".github/workflows/publish.yml": (
+        "scripts/gate.py",
+        "--profile publish",
+    ),
+    ".github/workflows/pages.yml": (
+        "scripts/gate.py",
+        "--profile pages",
+    ),
+}
+
+STRICT_TOOL_PROFILES = {"ci", "release", "publish", "security"}
+
+
+@dataclass
+class GateContext:
+    root: Path = ROOT
+    profile: str = "local"
+    explicit_checks: set[str] = field(default_factory=set)
+    update_spec: bool = False
+    base: str | None = None
+    tag: str | None = None
+    notes_file: Path | None = None
+    write_notes: Path | None = None
+    binary: Path | None = None
+    target: str | None = None
+    dry_run: bool = False
+    require_tools: bool = False
+    require_licence_index: bool = False
+    log_path: Path | None = None
+
+    def must_have_tools(self) -> bool:
+        return (
+            self.require_tools
+            or self.profile in STRICT_TOOL_PROFILES
+            or bool(os.environ.get("CI"))
+        )
+
+    def must_have_check(self, name: str) -> bool:
+        return name in self.explicit_checks or self.must_have_tools()
+
+    def is_real_release(self) -> bool:
+        if self.profile == "release":
+            return True
+        if self.profile == "publish" and not self.dry_run:
+            return True
+        return False
+
+
+@dataclass(frozen=True)
+class Check:
+    name: str
+    run: Callable[[GateContext], str | None]
+    profiles: tuple[str, ...]
+    summary: str
+
+
+def run_cmd(
+    argv: list[str],
+    ctx: GateContext,
+    *,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+    capture: bool = False,
+) -> tuple[int, str]:
+    merged_env = {**os.environ, **(env or {})}
+    work_dir = cwd or ctx.root
+    if ctx.log_path is not None:
+        with open(ctx.log_path, "a", encoding="utf-8") as stream:
+            stream.write(f"$ {' '.join(argv)}\n")
+            stream.flush()
+            if capture:
+                proc = subprocess.run(
+                    argv,
+                    cwd=work_dir,
+                    env=merged_env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                )
+                stream.write(proc.stdout)
+                return proc.returncode, proc.stdout
+            proc = subprocess.run(
+                argv,
+                cwd=work_dir,
+                env=merged_env,
+                stdout=stream,
+                stderr=subprocess.STDOUT,
+            )
+            return proc.returncode, ""
+    if capture:
+        proc = subprocess.run(
+            argv,
+            cwd=work_dir,
+            env=merged_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        return proc.returncode, proc.stdout
+    proc = subprocess.run(argv, cwd=work_dir, env=merged_env)
+    return proc.returncode, ""
+
+
+def cmd_check(
+    argv: list[str],
+    *,
+    env: dict[str, str] | None = None,
+) -> Callable[[GateContext], str | None]:
+    def _run(ctx: GateContext) -> str | None:
+        code, _ = run_cmd(argv, ctx, env=env)
+        return None if code == 0 else f"exit code {code} of {' '.join(argv)[:160]}"
+
+    return _run
+
+
+def note(ctx: GateContext, message: str) -> None:
+    if ctx.log_path is not None:
+        with open(ctx.log_path, "a", encoding="utf-8") as stream:
+            stream.write(f"{message}\n")
+    else:
+        print(f"gate: {message}", flush=True)
+
+
+def target_dir(ctx: GateContext) -> Path:
+    env_dir = os.environ.get("CARGO_TARGET_DIR")
+    return Path(env_dir) if env_dir else ctx.root / "target"
+
+
+def weavon_binary(ctx: GateContext) -> Path:
+    if ctx.binary is not None:
+        return ctx.binary
+    env_bin = os.environ.get("WEAVON_BIN")
+    if env_bin:
+        return Path(env_bin)
+    suffix = ".exe" if os.name == "nt" else ""
+    return target_dir(ctx) / "debug" / f"weavon{suffix}"
+
+
+def ensure_weavon_binary(ctx: GateContext) -> tuple[Path | None, str | None]:
+    binary = weavon_binary(ctx)
+    if binary.is_file():
+        return binary, None
+    code, _ = run_cmd(
+        ["cargo", "build", "--locked", "--quiet", "-p", "weavon-cli", "--bin", "weavon"],
+        ctx,
+    )
+    if code != 0 or not binary.is_file():
+        return None, f"failed to build weavon binary at {binary}"
+    return binary, None
+
+
+def without_rust_comments(source: str) -> str:
+    parts = []
+    start = 0
+    while token := RUST_STRING_OR_COMMENT.search(source, start):
+        parts.append(source[start:token.start()])
+        text = token.group()
+        end = token.end()
+        if text == "/*":
+            depth = 1
+            for delimiter in BLOCK_DELIMITER.finditer(source, end):
+                depth += 1 if delimiter.group() == "/*" else -1
+                if depth == 0:
+                    end = delimiter.end()
+                    break
+            else:
+                end = len(source)
+        if text.startswith("/"):
+            parts.append(" " + "\n" * source.count("\n", token.start(), end))
+        else:
+            parts.append(text)
+        start = end
+    parts.append(source[start:])
+    return "".join(parts)
+
+
+def check_no_oracle_call(ctx: GateContext) -> str | None:
+    root = ctx.root
+    tracked: list[str] = []
+    deleted: set[str] = set()
+    untracked: list[str] = []
+    if (root / ".git").exists():
+        proc = subprocess.run(
+            ["git", "ls-files", "-z", "--", "crates"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode == 0:
+            tracked = [entry for entry in proc.stdout.split("\0") if entry]
+        proc_del = subprocess.run(
+            ["git", "ls-files", "--deleted", "-z", "--", "crates"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+        )
+        if proc_del.returncode == 0:
+            deleted = {entry for entry in proc_del.stdout.split("\0") if entry}
+        proc_untracked = subprocess.run(
+            ["git", "ls-files", "--others", "--exclude-standard", "-z", "--", "crates"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+        )
+        if proc_untracked.returncode == 0:
+            untracked = [entry for entry in proc_untracked.stdout.split("\0") if entry]
+    else:
+        crates_dir = root / "crates"
+        if crates_dir.is_dir():
+            tracked = [str(p.relative_to(root)) for p in sorted(crates_dir.rglob("*.rs"))]
+    files = list(dict.fromkeys(tracked + untracked))
+    matches = []
+    for name in files:
+        if not name:
+            continue
+        path = Path(name)
+        if (
+            path.suffix != ".rs"
+            or path.name.startswith("._")
+            or any(part in {"weavon-harness", "tests", "fuzz", "benches"} for part in path.parts)
+        ):
+            continue
+        full_path = root / path
+        if name in deleted and not full_path.is_file():
+            continue
+        try:
+            source = full_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as error:
+            return f"cannot read {name}: {error}"
+        code = without_rust_comments(source)
+        if match := ORACLE_REFERENCE.search(code):
+            line = code.count("\n", 0, match.start()) + 1
+            matches.append(f"{name}:{line}: {match.group()}")
+    if ctx.log_path is not None:
+        ctx.log_path.write_text("".join(f"{m}\n" for m in matches), encoding="utf-8")
+    return f"found an oracle reference in {matches[0]}" if matches else None
+
+
+def check_licence_scan(ctx: GateContext) -> str | None:
+    env_dir = Path(os.environ.get("WEAVON_ENV") or str(ctx.root.parent / "env"))
+    index_dir = env_dir / "licence-index"
+    has_index = index_dir.is_dir() and any(
+        p.is_file() and not p.name.startswith("._") for p in index_dir.glob("*.bin")
+    )
+    if not has_index:
+        if ctx.require_licence_index or ctx.profile in {"maintainer", "measure"}:
+            return f"licence scan index missing in {index_dir}"
+        note(ctx, f"licence-scan: skipped (no local licence index at {index_dir})")
+        return None
+    argv = [PYTHON, "-I", "tools/measure/licence_scan.py", "scan"]
+    if ctx.base:
+        argv += ["--base", ctx.base]
+    code, _ = run_cmd(argv, ctx)
+    return None if code == 0 else f"licence_scan failed with exit code {code}"
+
+
+def check_workflow_gate_audit(ctx: GateContext) -> str | None:
+    missing: list[str] = []
+    for rel_path, tokens in GATE_WORKFLOWS.items():
+        path = ctx.root / rel_path
+        if not path.is_file():
+            missing.append(f"{rel_path}: file missing")
+            continue
+        text = path.read_text(encoding="utf-8")
+        if rel_path == "tools/measure/gate.py":
+            if not any(tok in text for tok in tokens):
+                missing.append(f"{rel_path}: does not delegate to scripts/gate.py")
+            continue
+        for token in tokens:
+            if token not in text:
+                missing.append(f"{rel_path}: missing required gate call {token!r}")
+    release_path = ctx.root / ".github/workflows/release.yml"
+    if release_path.is_file():
+        release_text = release_path.read_text(encoding="utf-8")
+        if "--generate-notes" in release_text:
+            missing.append(".github/workflows/release.yml: must not fall back to unchecked --generate-notes")
+    if missing:
+        for item in missing:
+            note(ctx, f"FAIL {item}")
+        return f"workflow gate audit failed ({len(missing)} issues): {missing[0]}"
+    return None
+
+
+def declared_msrv(root: Path) -> str:
+    cargo = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+    return str(cargo["workspace"]["package"]["rust-version"])
+
+
+def check_msrv_metadata(ctx: GateContext) -> str | None:
+    root = ctx.root
+    try:
+        msrv = declared_msrv(root)
+    except (OSError, KeyError, tomllib.TOMLDecodeError) as error:
+        return f"cannot read workspace rust-version from Cargo.toml: {error}"
+    if not re.fullmatch(r"\d+\.\d+(?:\.\d+)?", msrv):
+        return f"invalid workspace rust-version {msrv!r}"
+
+    errors: list[str] = []
+    cargo = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+    for member in cargo.get("workspace", {}).get("members", []):
+        manifest = root / member / "Cargo.toml"
+        data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        rv = data.get("package", {}).get("rust-version")
+        if rv != {"workspace": True} and rv != msrv:
+            errors.append(f"{member}/Cargo.toml rust-version={rv!r} != {msrv!r}")
+
+    for binding in ("bindings/python/native/Cargo.toml", "bindings/node/native/Cargo.toml"):
+        manifest = root / binding
+        if manifest.is_file():
+            data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+            rv = data.get("package", {}).get("rust-version")
+            if rv != msrv:
+                errors.append(f"{binding} rust-version={rv!r} != {msrv!r}")
+
+    readme = root / "README.md"
+    if readme.is_file():
+        text = readme.read_text(encoding="utf-8")
+        match = re.search(r"A source build needs Rust (\d+\.\d+(?:\.\d+)?) or later", text)
+        if not match:
+            errors.append("README.md is missing the source build Rust version statement")
+        elif match.group(1) != msrv:
+            errors.append(f"README.md states Rust {match.group(1)}, expected {msrv}")
+
+    if errors:
+        for err in errors:
+            note(ctx, f"FAIL {err}")
+        return f"MSRV metadata mismatch: {errors[0]}"
+    return None
+
+
+def check_msrv_build(ctx: GateContext) -> str | None:
+    reason = check_msrv_metadata(ctx)
+    if reason:
+        return reason
+    msrv = declared_msrv(ctx.root)
+    commands = [
+        ["cargo", f"+{msrv}", "check", "--workspace", "--all-targets", "--locked"],
+        ["cargo", f"+{msrv}", "check", "--locked", "-p", "weavon", "--no-default-features"],
+    ]
+    for manifest in ("bindings/python/native/Cargo.toml", "bindings/node/native/Cargo.toml"):
+        if (ctx.root / manifest).is_file():
+            commands.append(["cargo", f"+{msrv}", "check", "--locked", "--manifest-path", manifest])
+    for argv in commands:
+        code, _ = run_cmd(argv, ctx)
+        if code != 0:
+            return f"MSRV {msrv} check failed: {' '.join(argv)} (exit {code})"
+    return None
+
+
+def check_cargo_deny(ctx: GateContext) -> str | None:
+    if shutil.which("cargo-deny") is None:
+        if ctx.must_have_check("cargo-deny"):
+            return "cargo-deny is not installed (run: cargo install cargo-deny --locked)"
+        note(ctx, "cargo-deny: skipped locally (install with `cargo install cargo-deny --locked`)")
+        return None
+    targets = [
+        ("Cargo.toml", "deny.toml"),
+        ("bindings/python/native/Cargo.toml", "bindings/python/native/deny.toml"),
+        ("bindings/node/native/Cargo.toml", "bindings/node/native/deny.toml"),
+    ]
+    for manifest, config in targets:
+        if not (ctx.root / manifest).is_file() or not (ctx.root / config).is_file():
+            continue
+        argv = [
+            "cargo",
+            "deny",
+            "--locked",
+            "--manifest-path",
+            manifest,
+            "check",
+            "--config",
+            config,
+            "advisories",
+            "licenses",
+            "bans",
+            "sources",
+        ]
+        code, _ = run_cmd(argv, ctx)
+        if code != 0:
+            return f"cargo deny failed for {manifest} (exit {code})"
+    return None
+
+
+def check_cargo_audit(ctx: GateContext) -> str | None:
+    if shutil.which("cargo-audit") is None:
+        if ctx.must_have_check("cargo-audit"):
+            return "cargo-audit is not installed (run: cargo install cargo-audit --locked)"
+        note(ctx, "cargo-audit: skipped locally (install with `cargo install cargo-audit --locked`)")
+        return None
+    for lockfile in (
+        "Cargo.lock",
+        "bindings/python/native/Cargo.lock",
+        "bindings/node/native/Cargo.lock",
+    ):
+        if not (ctx.root / lockfile).is_file():
+            continue
+        argv = ["cargo", "audit", "-f", lockfile]
+        code, _ = run_cmd(argv, ctx)
+        if code != 0:
+            return f"cargo audit failed for {lockfile} (exit {code})"
+    return None
+
+
+def check_release_manifests(ctx: GateContext) -> str | None:
+    root = ctx.root
+    tag = (ctx.tag or os.environ.get("RELEASE_TAG") or "").strip()
+    expected: str | None = None
+    if tag:
+        if ctx.profile == "publish" and not ctx.dry_run and "-" in tag:
+            return f"refusing to publish prerelease tag '{tag}' to stable registries"
+        pattern = r"v\d+\.\d+\.\d+" if (ctx.profile == "publish" and not ctx.dry_run) else r"v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?"
+        if not re.fullmatch(pattern, tag):
+            return f"release tag '{tag}' does not match expected semver tag format"
+        expected = tag[1:]
+        if (root / ".git").exists():
+            head = subprocess.run(
+                ["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True
+            )
+            resolved = subprocess.run(
+                ["git", "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}^{{commit}}"],
+                cwd=root,
+                capture_output=True,
+                text=True,
+            )
+            if resolved.returncode == 0 and head.returncode == 0:
+                if resolved.stdout.strip() != head.stdout.strip():
+                    return f"tag '{tag}' resolves to {resolved.stdout.strip()}, not HEAD ({head.stdout.strip()})"
+    elif ctx.is_real_release():
+        return "release tag is required (pass --tag or set RELEASE_TAG)"
+
+    cargo = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+    pyproject = tomllib.loads((root / "bindings/python/pyproject.toml").read_text(encoding="utf-8"))
+    node_pkg = json.loads((root / "bindings/node/package.json").read_text(encoding="utf-8"))
+    vscode_pkg = json.loads((root / "plugins/vscode/package.json").read_text(encoding="utf-8"))
+    py_native = tomllib.loads((root / "bindings/python/native/Cargo.toml").read_text(encoding="utf-8"))
+    node_native = tomllib.loads((root / "bindings/node/native/Cargo.toml").read_text(encoding="utf-8"))
+
+    manifests: dict[str, str] = {
+        "Cargo.toml [workspace.package]": cargo["workspace"]["package"]["version"],
+        "bindings/python/pyproject.toml [project]": pyproject["project"]["version"],
+        "bindings/node/package.json": node_pkg["version"],
+        "bindings/python/native/Cargo.toml [package]": py_native["package"]["version"],
+        "bindings/node/native/Cargo.toml [package]": node_native["package"]["version"],
+        "plugins/vscode/package.json": vscode_pkg["version"],
+    }
+
+    py_init = root / "bindings/python/weavon/__init__.py"
+    if py_init.is_file():
+        m = re.search(r'^__version__\s*=\s*"([^"]+)"', py_init.read_text(encoding="utf-8"), re.MULTILINE)
+        if not m:
+            return "bindings/python/weavon/__init__.py is missing __version__"
+        manifests["bindings/python/weavon/__init__.py"] = m.group(1)
+
+    for name, version in manifests.items():
+        if "-" in version and ctx.profile == "publish" and not ctx.dry_run:
+            return f"refusing to publish prerelease version '{version}' in {name}"
+        if expected is not None and version != expected:
+            return f"version mismatch in {name}: expected '{expected}' (from tag '{tag}'), found '{version}'"
+
+    unique = set(manifests.values())
+    if len(unique) != 1:
+        return f"manifest versions disagree across packages: {manifests}"
+    workspace_version = next(iter(unique))
+
+    # Verify internal workspace dependency versions match workspace package version.
+    for dep_name, spec in cargo.get("workspace", {}).get("dependencies", {}).items():
+        if isinstance(spec, dict) and "path" in spec and "version" in spec:
+            dep_ver = str(spec["version"]).lstrip("=")
+            if dep_ver != workspace_version:
+                return (
+                    f"Cargo.toml [workspace.dependencies].{dep_name} pins {spec['version']!r}, "
+                    f"expected {workspace_version!r}"
+                )
+    return None
+
+
+def _strip_code_spans(text: str) -> list[tuple[int, str]]:
+    """Returns non-code lines as (line_number, cleaned_text) for prose checks."""
+    out: list[tuple[int, str]] = []
+    fenced = False
+    for number, line in enumerate(text.splitlines(), start=1):
+        stripped = line.lstrip()
+        if stripped.startswith("```") or stripped.startswith("~~~"):
+            fenced = not fenced
+            continue
+        if fenced:
+            continue
+        cleaned = re.sub(r"`[^`]*`", "", line)
+        cleaned = re.sub(r"https?://\S+", "", cleaned)
+        out.append((number, cleaned))
+    return out
+
+
+def validate_release_notes_text(text: str) -> list[str]:
+    errors: list[str] = []
+    body = text.strip()
+    if not body:
+        return ["release notes are empty"]
+    content_lines = [line for line in body.splitlines() if line.strip() and not line.strip().startswith("#")]
+    if not content_lines:
+        errors.append("release notes must describe what the release adds, changes, or fixes")
+    for number, line in _strip_code_spans(body):
+        for char, label in RELEASE_FORBIDDEN_CHARS.items():
+            if char in line:
+                errors.append(f"line {number}: contains forbidden {label} ({char!r})")
+        if m := RELEASE_BANNED_TERMS.search(line):
+            errors.append(f"line {number}: contains banned marketing or internal term {m.group(0)!r}")
+        if m := RELEASE_UNPROVED_CLAIMS.search(line):
+            errors.append(f"line {number}: contains unproved blanket claim {m.group(0)!r}")
+    return errors
+
+
+def _read_tag_notes(root: Path, tag: str) -> tuple[str | None, str | None]:
+    obj_type = subprocess.run(
+        ["git", "cat-file", "-t", f"refs/tags/{tag}"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+    )
+    if obj_type.returncode != 0:
+        return None, f"git tag refs/tags/{tag} not found"
+    if obj_type.stdout.strip() != "tag":
+        return None, f"tag '{tag}' is a lightweight tag; use an annotated tag with checked release notes"
+    msg = subprocess.run(
+        ["git", "tag", "-l", "--format=%(contents)", tag],
+        cwd=root,
+        capture_output=True,
+        text=True,
+    )
+    if msg.returncode != 0:
+        return None, f"cannot read tag message for '{tag}'"
+    lines = []
+    for line in msg.stdout.splitlines():
+        if line.startswith("-----BEGIN PGP SIGNATURE-----") or line.startswith("-----BEGIN SSH SIGNATURE-----"):
+            break
+        lines.append(line)
+    return "\n".join(lines).strip() + "\n", None
+
+
+def _check_changelog_section(root: Path, version: str) -> str | None:
+    changelog = root / "CHANGELOG.md"
+    if not changelog.is_file():
+        return "CHANGELOG.md is missing"
+    text = changelog.read_text(encoding="utf-8")
+    pattern = re.compile(rf"^## \[{re.escape(version)}\]", re.MULTILINE)
+    match = pattern.search(text)
+    if not match:
+        return f"CHANGELOG.md has no section for version [{version}]"
+    rest = text[match.end():]
+    next_heading = re.search(r"^## \[", rest, re.MULTILINE)
+    section = rest[:next_heading.start()] if next_heading else rest
+    if not any(line.lstrip().startswith("- ") for line in section.splitlines()):
+        return f"CHANGELOG.md section [{version}] has no list entries"
+    return None
+
+
+def check_release_notes(ctx: GateContext) -> str | None:
+    tag = (ctx.tag or os.environ.get("RELEASE_TAG") or "").strip()
+    notes_text: str | None = None
+    if ctx.notes_file is not None:
+        try:
+            notes_text = ctx.notes_file.read_text(encoding="utf-8")
+        except OSError as error:
+            return f"cannot read release notes file {ctx.notes_file}: {error}"
+    elif tag:
+        notes_text, err = _read_tag_notes(ctx.root, tag)
+        if err:
+            return err
+    else:
+        if ctx.is_real_release() or "release-notes" in ctx.explicit_checks:
+            return "release-notes requires --notes-file or a release tag (--tag / RELEASE_TAG)"
+        note(ctx, "release-notes: skipped (dry-run without tag)")
+        return None
+
+    errors = validate_release_notes_text(notes_text or "")
+    if tag and "-" not in tag and re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+        changelog_err = _check_changelog_section(ctx.root, tag[1:])
+        if changelog_err:
+            errors.append(changelog_err)
+    if errors:
+        for err in errors:
+            note(ctx, f"FAIL release-notes: {err}")
+        return f"release notes check failed: {errors[0]}"
+    if ctx.write_notes is not None and notes_text is not None:
+        ctx.write_notes.parent.mkdir(parents=True, exist_ok=True)
+        ctx.write_notes.write_text(notes_text, encoding="utf-8")
+    return None
+
+
+def check_facts(ctx: GateContext) -> str | None:
+    script = ctx.root / "tools/site/check_facts.py"
+    if not script.is_file():
+        if ctx.is_real_release() or "facts-check" in ctx.explicit_checks:
+            return "facts check entry point tools/site/check_facts.py is missing"
+        note(ctx, "facts-check: tools/site/check_facts.py not present on branch yet")
+        return None
+    code, _ = run_cmd([PYTHON, "-B", "tools/site/check_facts.py", "--root", str(ctx.root)], ctx)
+    return None if code == 0 else f"tools/site/check_facts.py failed (exit {code})"
+
+
+def check_oracle_stamps(ctx: GateContext) -> str | None:
+    if not ctx.is_real_release() and "oracle-stamps" not in ctx.explicit_checks:
+        note(ctx, "oracle-stamps: skipped (dry-run)")
+        return None
+    test_name = "records::tests::every_stored_record_names_the_declared_oracle"
+    argv = [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "weavon-harness",
+        "--lib",
+        test_name,
+        "--",
+        "--exact",
+    ]
+    code, out = run_cmd(argv, ctx, capture=True)
+    if ctx.log_path is None and out:
+        sys.stdout.write(out)
+    if code != 0:
+        return f"oracle stamp check failed (exit {code})"
+    if "test result: ok. 1 passed; 0 failed" not in out:
+        return (
+            f"oracle stamp check test {test_name} did not run "
+            "(merge fix/pandoc-3.14-proof before releasing)"
+        )
+    return None
+
+
+def check_site_assets(ctx: GateContext) -> str | None:
+    root = ctx.root
+    cname = root / "site/CNAME"
+    if not cname.is_file() or cname.read_text(encoding="utf-8").strip() != "weavon.org":
+        return "site/CNAME must equal weavon.org"
+
+    for name in ("install.sh", "install.ps1"):
+        path = root / "site" / name
+        if not path.is_file() or path.stat().st_size == 0:
+            return f"site/{name} is missing or empty; run python3 tools/site/build_site.py"
+        text = path.read_text(encoding="utf-8")
+        if "https://weavon.org" not in text:
+            return f"site/{name} must reference https://weavon.org"
+    first_line = (root / "site/install.sh").read_text(encoding="utf-8").splitlines()[0]
+    if not first_line.startswith("#!/bin/sh"):
+        return "site/install.sh must start with #!/bin/sh"
+
+    wasm = root / "site/wasm/weavon_wasm.wasm"
+    if wasm.is_file():
+        magic = wasm.read_bytes()[:4]
+        if magic != b"\x00asm":
+            return f"site/wasm/weavon_wasm.wasm is not a WebAssembly module ({magic.hex()})"
+    elif ctx.profile == "pages":
+        return "site/wasm/weavon_wasm.wasm is missing for pages build"
+
+    if shutil.which("node"):
+        js_files = sorted(
+            p for p in (root / "site").glob("*.js") if not p.name.startswith("._")
+        )
+        esm = root / "site/wasm/weavon.mjs"
+        if esm.is_file():
+            js_files.append(esm)
+        for js_file in js_files:
+            proc = subprocess.run(
+                ["node", "--check", "--input-type=module"],
+                input=js_file.read_bytes(),
+                cwd=root,
+                capture_output=True,
+            )
+            if proc.returncode != 0:
+                return f"JS syntax check failed for {js_file.relative_to(root)}: {proc.stderr.decode('utf-8', 'replace').strip()}"
+    elif ctx.profile in {"pages", "ci"}:
+        return "node is required to check site JavaScript syntax"
+
+    code, _ = run_cmd([PYTHON, "-B", "tools/site/indexnow_ping.py", "--dry-run"], ctx)
+    return None if code == 0 else f"indexnow_ping.py --dry-run failed (exit {code})"
+
+
+def check_cargo_features(ctx: GateContext) -> str | None:
+    manifest = tomllib.loads((ctx.root / "crates/weavon/Cargo.toml").read_text(encoding="utf-8"))
+    declared = sorted(
+        name for name in manifest.get("features", {}) if name not in {"default", "all-formats"}
+    )
+    missing = sorted(set(EXPECTED_WEAVON_FEATURES) - set(declared))
+    if missing:
+        return f"crates/weavon/Cargo.toml is missing expected features: {', '.join(missing)}"
+
+    combos: list[list[str]] = [["cargo", "check", "--locked", "-p", "weavon", "--no-default-features"]]
+    for feature in declared:
+        combos.append(
+            ["cargo", "check", "--locked", "-p", "weavon", "--no-default-features", "--features", feature]
+        )
+    combos.append(
+        ["cargo", "clippy", "--locked", "-p", "weavon-cli", "--no-default-features", "--", "-D", "warnings"]
+    )
+    for argv in combos:
+        code, _ = run_cmd(argv, ctx)
+        if code != 0:
+            return f"feature check failed: {' '.join(argv)} (exit {code})"
+
+    code, out = run_cmd(
+        ["cargo", "tree", "--locked", "-p", "weavon-cli", "--no-default-features", "--features", "server", "-e", "normal"],
+        ctx,
+        capture=True,
+    )
+    if code != 0:
+        return f"cargo tree failed (exit {code})"
+    if "weavon-lua" in out:
+        return "weavon-cli with --no-default-features --features server must not pull in weavon-lua"
+    return None
+
+
+def check_wasm(ctx: GateContext) -> str | None:
+    for argv, env in (
+        (
+            ["cargo", "check", "--locked", "-p", "weavon-wasm", "--target", "wasm32-unknown-unknown"],
+            {"RUSTFLAGS": "-D warnings"},
+        ),
+        (
+            ["cargo", "check", "--locked", "-p", "weavon-wasm", "--features", "pdf", "--target", "wasm32-unknown-unknown"],
+            {"RUSTFLAGS": "-D warnings"},
+        ),
+        (["cargo", "test", "--locked", "-p", "weavon-wasm", "--features", "all-formats"], None),
+    ):
+        code, _ = run_cmd(argv, ctx, env=env)
+        if code != 0:
+            return f"wasm check failed: {' '.join(argv)} (exit {code})"
+    return None
+
+
+def check_rust_tests(ctx: GateContext) -> str | None:
+    local_baseline = ctx.root / "target/harness/local-baseline.json"
+    tdir = target_dir(ctx)
+    suffix = ".exe" if os.name == "nt" else ""
+    harness_bin = tdir / "debug" / f"weavon-harness{suffix}"
+    if ctx.update_spec and not local_baseline.exists():
+        code, _ = run_cmd(
+            ["cargo", "test", "--workspace", "--locked", "--quiet", "--", "--skip", "each_unit_of_the_baseline_passes"],
+            ctx,
+        )
+        if code != 0:
+            return f"cargo test failed (exit {code})"
+        code, _ = run_cmd(["cargo", "build", "--locked", "--quiet", "-p", "weavon-harness"], ctx)
+        if code != 0:
+            return f"cargo build weavon-harness failed (exit {code})"
+        code, _ = run_cmd(
+            [
+                str(harness_bin),
+                "run",
+                "--timeout",
+                "20",
+                "--baseline",
+                "spec/baseline.json",
+                "--update-baseline",
+                "--matrix",
+                "spec/capabilities.json",
+            ],
+            ctx,
+        )
+        return None if code == 0 else f"weavon-harness failed (exit {code})"
+
+    code, _ = run_cmd(["cargo", "test", "--workspace", "--locked", "--quiet", "--no-fail-fast"], ctx)
+    if code != 0:
+        return f"cargo test --workspace failed (exit {code})"
+    if ctx.update_spec:
+        code, _ = run_cmd(["cargo", "build", "--locked", "--quiet", "-p", "weavon-harness"], ctx)
+        if code != 0:
+            return f"cargo build weavon-harness failed (exit {code})"
+        code, _ = run_cmd(
+            [
+                str(harness_bin),
+                "run",
+                "--timeout",
+                "20",
+                "--baseline",
+                "spec/baseline.json",
+                "--update-baseline",
+                "--matrix",
+                "spec/capabilities.json",
+            ],
+            ctx,
+        )
+        return None if code == 0 else f"weavon-harness failed (exit {code})"
+    return None
+
+
+def check_docs_fmt(ctx: GateContext) -> str | None:
+    binary, err = ensure_weavon_binary(ctx)
+    if err or binary is None:
+        return err
+
+    # Canonical formatting check on strictly formatted repository docs.
+    canonical = [str(ctx.root / rel) for rel in CANONICAL_FMT_DOCS if (ctx.root / rel).is_file()]
+    if canonical:
+        code, out = run_cmd([str(binary), "fmt", "--check", *canonical], ctx, capture=True)
+        if code != 0:
+            return f"weavon fmt --check failed (exit {code}): {out.strip()}"
+
+    # AST round-trip preservation across all tracked root and docs/*.md files.
+    doc_files: list[Path] = []
+    for path in sorted(ctx.root.glob("*.md")):
+        if not path.name.startswith("._") and path.name not in AST_FMT_SKIP:
+            doc_files.append(path)
+    docs_dir = ctx.root / "docs"
+    if docs_dir.is_dir():
+        for path in sorted(docs_dir.rglob("*.md")):
+            rel = path.relative_to(ctx.root).as_posix()
+            if not path.name.startswith("._") and rel not in AST_FMT_SKIP:
+                doc_files.append(path)
+
+    for doc in doc_files:
+        proc = subprocess.run(
+            [str(binary), "fmt", str(doc)],
+            cwd=ctx.root,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        if proc.returncode != 0:
+            rel = doc.relative_to(ctx.root).as_posix()
+            return f"weavon fmt AST check failed on {rel} (exit {proc.returncode}): {proc.stderr.strip()}"
+    return None
+
+
+def check_ecosystem_tests(ctx: GateContext) -> str | None:
+    binary, err = ensure_weavon_binary(ctx)
+    if err or binary is None:
+        return err
+    env = {"PYTHONDONTWRITEBYTECODE": "1", "WEAVON_BIN": str(binary.resolve())}
+    for script in ("tools/measure/test_installers.py", "tools/measure/test_ecosystem.py"):
+        code, _ = run_cmd([PYTHON, "-B", "-m", "unittest", script], ctx, env=env)
+        if code != 0:
+            return f"{script} failed (exit {code})"
+    return None
+
+
+def check_tool_tests(ctx: GateContext) -> str | None:
+    folders: list[Path] = []
+    if (ctx.root / "scripts/test_gate.py").is_file():
+        folders.append(ctx.root / "scripts")
+    tool_dirs = sorted(
+        {p.parent for p in ctx.root.glob("tools/*/test_*.py") if p.parent.name != "measure"}
+        | {p.parent for p in ctx.root.glob("tools/*/tests/test_*.py")}
+    )
+    folders.extend(tool_dirs)
+    failed = []
+    for folder in folders:
+        code, _ = run_cmd(
+            [PYTHON, "-B", "-m", "unittest", "discover", "-s", str(folder)],
+            ctx,
+            env={"PYTHONDONTWRITEBYTECODE": "1"},
+        )
+        if code != 0:
+            failed.append(folder.relative_to(ctx.root).as_posix())
+    return f"tool tests failed in {', '.join(failed)}" if failed else None
+
+
+def _host_triple() -> str | None:
+    proc = subprocess.run(["rustc", "-vV"], capture_output=True, text=True)
+    if proc.returncode != 0:
+        return None
+    for line in proc.stdout.splitlines():
+        if line.startswith("host: "):
+            return line.split("host: ", 1)[1].strip()
+    return None
+
+
+def check_dist_smoke(ctx: GateContext) -> str | None:
+    env: dict[str, str] = {"WEAVON_ZOPFLI": "1"}
+    host = _host_triple()
+    if host and "-unknown-linux-" in host:
+        env["WEAVON_DIST_LINK"] = "1"
+        sysroot = subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip()
+        gcc_ld = Path(sysroot) / "lib/rustlib" / host / "bin/gcc-ld"
+        if (gcc_ld / "ld.lld").is_file():
+            existing = os.environ.get("RUSTFLAGS", "")
+            env["RUSTFLAGS"] = f"{existing} -C link-arg=-B{gcc_ld} -C link-arg=-fuse-ld=lld".strip()
+
+    code, _ = run_cmd(
+        ["cargo", "build", "--locked", "--profile", "dist", "-p", "weavon-cli", "--bin", "weavon"],
+        ctx,
+        env=env,
+    )
+    if code != 0:
+        return f"dist build failed (exit {code})"
+
+    suffix = ".exe" if os.name == "nt" else ""
+    binary = target_dir(ctx) / "dist" / f"weavon{suffix}"
+    if not binary.is_file():
+        return f"dist binary missing at {binary}"
+
+    ver = subprocess.run([str(binary), "--version"], capture_output=True, text=True)
+    if ver.returncode != 0 or not ver.stdout.startswith("weavon "):
+        return f"dist --version check failed: {ver.stdout!r} {ver.stderr!r}"
+
+    if os.name != "nt":
+        pver = subprocess.run(
+            ["bash", "-c", f'exec -a pandoc "{binary}" --version'],
+            capture_output=True,
+            text=True,
+        )
+        if pver.returncode != 0 or not pver.stdout.startswith("pandoc 3.14\n"):
+            return f"dist pandoc --version check failed: {pver.stdout!r}"
+
+    conv = subprocess.run(
+        [str(binary), "-f", "markdown", "-t", "html"],
+        input="# Hello\n\n**world**\n",
+        capture_output=True,
+        text=True,
+    )
+    if conv.returncode != 0 or '<h1 id="hello">Hello</h1>' not in conv.stdout:
+        return f"dist markdown->html smoke failed: {conv.stdout!r} {conv.stderr!r}"
+    return None
+
+
+def check_binary_size(ctx: GateContext) -> str | None:
+    suffix = ".exe" if os.name == "nt" else ""
+    binary = ctx.binary or (target_dir(ctx) / "dist" / f"weavon{suffix}")
+    target = ctx.target or _host_triple()
+    if not binary.is_file():
+        return f"binary not found for size gate: {binary}"
+    argv = [PYTHON, "-B", "tools/measure/size_ledger.py", str(binary)]
+    if target:
+        argv += ["--target", target]
+    code, _ = run_cmd(argv, ctx)
+    return None if code == 0 else f"binary size gate failed for {binary} ({target})"
+
+
+def check_bindings_native(ctx: GateContext) -> str | None:
+    root = ctx.root
+    # 1. PyO3 native extension
+    py_manifest = root / "bindings/python/native/Cargo.toml"
+    code, _ = run_cmd(["cargo", "build", "--locked", "--manifest-path", str(py_manifest)], ctx)
+    if code != 0:
+        return f"PyO3 native build failed (exit {code})"
+    py_target = root / "bindings/python/native/target/debug"
+    if sys.platform == "darwin":
+        py_src, py_dst = py_target / "lib_native.dylib", "_native.so"
+    elif sys.platform == "win32":
+        py_src, py_dst = py_target / "_native.dll", "_native.pyd"
+    else:
+        py_src, py_dst = py_target / "lib_native.so", "_native.so"
+    if not py_src.is_file():
+        return f"built PyO3 library missing at {py_src}"
+
+    with tempfile.TemporaryDirectory(prefix="weavon-py-native-") as tmp:
+        stage = Path(tmp)
+        shutil.copytree(root / "bindings/python/weavon", stage / "weavon")
+        shutil.copy2(py_src, stage / "weavon" / py_dst)
+        env = {
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPATH": str(stage),
+            "WEAVON_EXPECT_BACKEND": "native",
+        }
+        code, _ = run_cmd(
+            [PYTHON, "-B", "-m", "unittest", "bindings/python/tests/test_native.py", "-v"],
+            ctx,
+            env=env,
+        )
+        if code != 0:
+            return f"PyO3 native tests failed (exit {code})"
+
+    # 2. Node.js N-API native addon
+    node_manifest = root / "bindings/node/native/Cargo.toml"
+    code, _ = run_cmd(["cargo", "build", "--locked", "--manifest-path", str(node_manifest)], ctx)
+    if code != 0:
+        return f"Node N-API native build failed (exit {code})"
+    node_target = root / "bindings/node/native/target/debug"
+    if sys.platform == "darwin":
+        node_src = node_target / "libweavon_napi.dylib"
+    elif sys.platform == "win32":
+        node_src = node_target / "weavon_napi.dll"
+    else:
+        node_src = node_target / "libweavon_napi.so"
+    if not node_src.is_file():
+        return f"built N-API library missing at {node_src}"
+
+    with tempfile.TemporaryDirectory(prefix="weavon-node-native-") as tmp:
+        addon = Path(tmp) / "weavon.node"
+        shutil.copy2(node_src, addon)
+        env = {
+            "WEAVON_EXPECT_BACKEND": "native",
+            "WEAVON_NATIVE_PATH": str(addon),
+        }
+        code, _ = run_cmd(["node", "--test", "bindings/node/tests/test_native.mjs"], ctx, env=env)
+        if code != 0:
+            return f"Node N-API native tests failed (exit {code})"
+    return None
+
+
+# Single canonical check registry. Adding a check is one entry here.
+CHECKS: list[Check] = [
+    Check("workflow-gate-audit", check_workflow_gate_audit, ("local", "ci", "platform", "windows", "pages", "release", "publish", "measure"), "All workflows invoke the unified gate"),
+    Check("rust-fmt", cmd_check(["cargo", "fmt", "--all", "--", "--check"]), ("local", "ci", "platform", "windows", "measure"), "Rust formatting"),
+    Check("licence-scan", check_licence_scan, ("local", "maintainer", "measure"), "Copyleft shingle scan"),
+    Check("no-oracle-call", check_no_oracle_call, ("local", "ci", "windows", "release", "publish", "measure"), "No Pandoc oracle calls in library crates"),
+    Check("msrv-metadata", check_msrv_metadata, ("local", "ci", "windows", "msrv", "release", "publish", "measure"), "Single-source MSRV metadata consistency"),
+    Check("release-manifests", check_release_manifests, ("local", "ci", "release", "publish", "measure"), "Package manifest versions and internal workspace pins"),
+    Check("cargo-deny", check_cargo_deny, ("local", "ci", "release", "publish", "security", "measure"), "Dependency advisories, licences, bans, and sources"),
+    Check("cargo-audit", check_cargo_audit, ("local", "ci", "release", "publish", "security", "measure"), "RustSec advisory audit"),
+    Check("issues-tidy", cmd_check([PYTHON, "-B", "tools/issues_tidy.py", "--check"]), ("local", "ci", "platform", "windows", "release", "publish", "measure"), "docs/ISSUES.md table sorting and closed rows"),
+    Check("site-build", cmd_check([PYTHON, "-B", "tools/site/build_site.py", "--check"]), ("local", "ci", "platform", "windows", "pages", "release", "publish", "measure"), "site/ matches site generator output"),
+    Check("facts-check", check_facts, ("local", "ci", "pages", "release", "publish", "measure"), "Single-source repository facts"),
+    Check("site-assets", check_site_assets, ("ci", "pages"), "Hosted site assets, CNAME, JS syntax, and IndexNow"),
+    Check("site-seo", cmd_check([PYTHON, "-B", "-m", "unittest", "tools/measure/test_site_seo.py"], env={"PYTHONDONTWRITEBYTECODE": "1"}), ("local", "ci", "platform", "windows", "pages", "release", "publish", "measure"), "Static site SEO and integrity suite"),
+    Check("release-notes", check_release_notes, ("release", "publish"), "Annotated tag release notes and CHANGELOG checks"),
+    Check("oracle-stamps", check_oracle_stamps, ("release", "publish"), "Stored oracle records match spec/inventory/oracle.json"),
+    Check("rust-clippy", cmd_check(["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--quiet", "--", "-D", "warnings"]), ("local", "ci", "platform", "windows", "measure"), "Clippy lints across workspace"),
+    Check("rust-doc", cmd_check(["cargo", "doc", "--workspace", "--no-deps", "--locked", "--quiet"], env={"RUSTDOCFLAGS": "-D warnings"}), ("local", "ci", "platform", "measure"), "Rustdoc warnings check"),
+    Check("c-abi-build", cmd_check(["cargo", "build", "--locked", "--quiet", "-p", "weavon-c"]), ("local", "ci", "platform", "windows", "measure"), "Build weavon-c staticlib for C ABI tests"),
+    Check("rust-tests", check_rust_tests, ("local", "ci", "platform", "windows"), "Workspace tests and conformance baseline"),
+    Check("cargo-features", check_cargo_features, ("ci",), "All 11 Cargo feature sets and server isolation"),
+    Check("wasm-check", check_wasm, ("ci",), "WebAssembly wasm32 build and all-formats tests"),
+    Check("docs-fmt", check_docs_fmt, ("local", "ci", "release"), "weavon fmt --check and AST round-trip on repo docs"),
+    Check("ecosystem-tests", check_ecosystem_tests, ("local", "ci", "release", "publish"), "Installer and ecosystem integration tests"),
+    Check("tool-tests", check_tool_tests, ("local", "ci", "release", "publish", "measure"), "Python tool unit tests"),
+    Check("dist-smoke", check_dist_smoke, ("dist",), "Stripped dist build and CLI smoke tests"),
+    Check("binary-size", check_binary_size, ("dist",), "Per-target binary size ledger gate"),
+    Check("msrv-check", check_msrv_build, ("msrv",), "Compile workspace and native bindings on declared MSRV"),
+    Check("bindings-native", check_bindings_native, ("bindings",), "Build and test PyO3 and Node N-API native bindings"),
+]
+
+CHECKS_BY_NAME: dict[str, Check] = {check.name: check for check in CHECKS}
+ALL_PROFILES: tuple[str, ...] = tuple(sorted({p for c in CHECKS for p in c.profiles}))
+
+
+def checks_for_profile(profile: str) -> list[Check]:
+    return [check for check in CHECKS if profile in check.profiles]
+
+
+def _duration(seconds: float) -> str:
+    whole = round(seconds)
+    return f"{whole // 60}m{whole % 60:02d}s" if whole >= 60 else f"{whole}s"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Run the unified Weavon verification gate.")
+    parser.add_argument("--profile", default="local", choices=ALL_PROFILES, help="gate profile to run")
+    parser.add_argument("--check", dest="checks", action="append", choices=list(CHECKS_BY_NAME), help="run only named check(s)")
+    parser.add_argument("--list", action="store_true", help="list checks and profiles, then exit")
+    parser.add_argument("--update-spec", action="store_true", help="update spec/baseline.json and spec/capabilities.json after tests pass")
+    parser.add_argument("--base", help="base revision for licence-scan")
+    parser.add_argument("--tag", help="release tag to validate (for example v0.3.1)")
+    parser.add_argument("--notes-file", type=Path, help="release notes file to validate")
+    parser.add_argument("--write-notes", type=Path, help="write verified release notes text to PATH")
+    parser.add_argument("--binary", type=Path, help="binary path for binary-size or docs-fmt")
+    parser.add_argument("--target", help="target triple for binary-size")
+    parser.add_argument("--dry-run", action="store_true", help="dry-run publish mode")
+    parser.add_argument("--require-tools", action="store_true", help="fail when cargo-deny or cargo-audit is missing")
+    parser.add_argument("--require-licence-index", action="store_true", help="fail when local licence index is missing")
+    args = parser.parse_args(argv)
+
+    if args.list:
+        for check in CHECKS:
+            profiles = ", ".join(check.profiles)
+            print(f"{check.name:22s} [{profiles}]  {check.summary}")
+        return 0
+
+    selected = [CHECKS_BY_NAME[name] for name in args.checks] if args.checks else checks_for_profile(args.profile)
+    ctx = GateContext(
+        root=ROOT,
+        profile=args.profile,
+        explicit_checks=set(args.checks or ()),
+        update_spec=args.update_spec,
+        base=args.base,
+        tag=args.tag,
+        notes_file=args.notes_file,
+        write_notes=args.write_notes,
+        binary=args.binary,
+        target=args.target,
+        dry_run=args.dry_run,
+        require_tools=args.require_tools,
+        require_licence_index=args.require_licence_index,
+    )
+
+    started = time.monotonic()
+    for check in selected:
+        t0 = time.monotonic()
+        print(f"gate [{args.profile}]: {check.name} ({time.strftime('%H:%M:%S', time.gmtime())} UTC)", flush=True)
+        reason = check.run(ctx)
+        elapsed = _duration(time.monotonic() - t0)
+        if reason is not None:
+            print(f"gate: FAIL at {check.name} after {elapsed}: {reason}", file=sys.stderr, flush=True)
+            return 1
+        print(f"gate [{args.profile}]: PASS {check.name} ({elapsed})", flush=True)
+
+    print(f"gate [{args.profile}]: all {len(selected)} checks passed in {_duration(time.monotonic() - started)}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
