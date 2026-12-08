@@ -323,6 +323,8 @@ fn writer_escapes_inline_text() {
         (vec![plain(":s"), plain("mile:")], r"\:smile:"),
         (vec![plain("a$"), Inline::Space, plain("b")], "a$ b"),
         (vec![plain(":smile:")], r"\:smile:"),
+        (vec![plain("‘a’ “b”")], "‘a' \"b”"),
+        (vec![plain("x‘y”z")], "x‘y”z"),
     ];
     for (nodes, expected) in cases {
         let doc = Pandoc {

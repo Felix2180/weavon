@@ -523,8 +523,7 @@ fn escape(text: &str, after_markup: bool, trailing_dollar: bool) -> String {
             '–' => result.push_str("--"),
             '—' => result.push_str("---"),
             '’' => result.push('\''),
-            '‘' => result.push('\''),
-            '“' | '”' => result.push('"'),
+            '“' => result.push('"'),
             '\\' | '`' | '*' | '_' | '^' | '~' | '[' | ']' | '{' | '}' | '<' | '>' | '|' | '\''
             | '"' => {
                 result.push('\\');
