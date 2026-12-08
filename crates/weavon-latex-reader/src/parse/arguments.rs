@@ -84,6 +84,9 @@ impl<'a, 'c> ColdRef<'_, 'a, 'c> {
             while let Some(open) = tokens.next_if(|tok| tok.kind() == Kind::Other('[')) {
                 options += 1;
                 if grammar.options == ArgumentOptions::Graphics && options > 1 {
+                    if let Some((call, origin, with_note)) = &self.expansion_call {
+                        return Err(self.macro_not_found(call, *origin, false, *with_note));
+                    }
                     return Err(self.error_at(open, "unexpected ["));
                 }
                 let mut nesting = 0usize;

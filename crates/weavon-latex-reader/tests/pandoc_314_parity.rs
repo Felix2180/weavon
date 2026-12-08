@@ -813,4 +813,50 @@ mod tests {
             "[ CodeBlock\n    ( \"\" , [ \"Rust\" ] , [ ( \"language\" , \"Rust\" ) ] )\n    \"fn f() {}\"\n, CodeBlock\n    ( \"\"\n    , [ \"[LaTeX]TeX\" ]\n    , [ ( \"language\" , \"[LaTeX]TeX\" ) ]\n    )\n    \"\\\\foo\"\n, Para\n    [ Code ( \"\" , [ \"Rust\" ] , [] ) \"x\"\n    , Space\n    , Code ( \"\" , [ \"[LaTeX]TeX\" ] , [] ) \"y\"\n    , Space\n    , Code ( \"\" , [ \"latex\" ] , [] ) \"z\"\n    ]\n]\n",
         );
     }
+
+    #[test]
+    fn closed_issue_spot_checks() {
+        assert_ok("latex", "\\;{a}\n", "[]\n");
+        assert_err(
+            "latex",
+            "\\includegraphics[a][b]{x}\n",
+            "Error at (line 1, column 20):\nunexpected [\n\\includegraphics[a][b]{x}\n                   ^\n",
+        );
+        assert_ok(
+            "latex",
+            "\\footnote%c\n[0]{x}\n",
+            "[ Para [ Note [ Para [ Str \"x\" ] ] ] ]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\includegraphics[width=+0.5\\linewidth]{a.png}\n",
+            "[ Para\n    [ Image\n        ( \"\" , [] , [ ( \"width\" , \"+0.5\\\\linewidth\" ) ] )\n        [ Str \"image\" ]\n        ( \"a.png\" , \"\" )\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\footnotemark[a][b]\n",
+            "[ Para [ Str \"\" , Str \"[b]\" ] ]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{lstlisting}[a][b]\nc\n\\end{lstlisting}\n",
+            "[ CodeBlock ( \"\" , [] , [ ( \"a\" , \"\" ) ] ) \"[b]\\nc\" ]\n",
+        );
+        assert_ok("latex", "\\item[a][b] x\n", "[ Para [ Str \"x\" ] ]\n");
+        assert_ok(
+            "latex",
+            "\\begin{proof}[a]x\\end{proof}\n",
+            "[ Div\n    ( \"\" , [ \"proof\" ] , [] )\n    [ Para\n        [ Emph [ Str \"a.\" ] , Space , Str \"x\" , Str \"\\160\\9723\" ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{minipage}\n\n[t]{5cm}x\\end{minipage}\n",
+            "[ Div\n    ( \"\" , [ \"minipage\" ] , [] )\n    [ Para\n        [ Str \"[t]\"\n        , Span ( \"\" , [] , [] ) [ Str \"5cm\" ]\n        , Str \"x\"\n        ]\n    ]\n]\n",
+        );
+        assert_err(
+            "latex",
+            "\\newcommand{\\m}{\\includegraphics[a][b]{x}}\n\\m\n",
+            "Error at (line 2, column 1):\nunexpected Tok (line 2, column 1) (CtrlSeq \"m\") \"\\\\m\"\nexpecting end of input\n\\m\n^\n",
+        );
+    }
 }

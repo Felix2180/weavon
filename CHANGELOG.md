@@ -27,6 +27,14 @@ This file records each notable change to Weavon. The version numbers follow
   such as colons (`#37`, `#38`), Haskell matches known function names ahead of
   type signatures (`#39`), and Lua highlights bare library methods after `:`
   (`#40`).
+- Match Pandoc 3.14 across all 351 ranked commands and environments in the
+  LaTeX reader. Argument validation, `\cites` key parsing, metadata commands,
+  float and subfloat captions and labels, `booktabs` and `longtable` rules,
+  `siunitx` v3 units and uncertainties, `listings` and `minted` attributes,
+  macro expansion depth and error locations, `\def` parameter delimiters,
+  verbatim conditionals, iterative smart quotes, `\input` and `\include`
+  boundaries, local `.sty` loading, and `--verbose` diagnostics align with
+  Pandoc 3.14.
 
 ### Embedded PDF
 
