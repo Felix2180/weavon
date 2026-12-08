@@ -400,9 +400,11 @@ impl Parser<'_> {
             self.item_parent.take(),
             std::mem::take(&mut self.moved_columns),
         );
+        let blank_after = std::mem::replace(&mut self.blank_after, true);
         let blocks =
             self.source_blocks_inner(lines, 0, &boundaries, depth, filter, final_plain, None);
         (self.item_offset, self.item_parent, self.moved_columns) = item;
+        self.blank_after = blank_after;
         blocks
     }
 

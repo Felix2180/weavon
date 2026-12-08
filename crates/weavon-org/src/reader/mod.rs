@@ -53,6 +53,9 @@ struct Parser<'a> {
     /// Whether the blocks being read are inside an item of a bullet or ordered
     /// list, at any depth.
     in_plain_item: bool,
+    /// Whether a blank line or the end of the input follows the lines being
+    /// read.
+    blank_after: bool,
 }
 
 #[derive(Clone)]
@@ -112,6 +115,7 @@ pub(super) fn read(
         item_parent: None,
         moved_columns: HashMap::new(),
         in_plain_item: false,
+        blank_after: true,
     };
     parser.charge(bytes)?;
     // Collect document-wide definitions before reading any inline references.

@@ -1681,6 +1681,18 @@ fn the_last_definition_keeps_a_second_paragraph_after_a_blank_line() -> Result<(
             "- a ::\n\n  c\n\n- d :: e",
             "[ DefinitionList [ ( [ Str \"a\" ] , [ [ Para [ Str \"c\" ] ] ] ) , ( [ Str \"d\" ] , [ [ Plain [ Str \"e\" ] ] ] ) ] ]",
         ),
+        (
+            "- a :: b\n\n  c\ng",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ Para [ Str \"b\" ] , Plain [ Str \"c\" ] ] ] ) ] , Para [ Str \"g\" ] ]",
+        ),
+        (
+            "- o\n  - a :: b\n\n    c\n- p",
+            "[ BulletList [ [ Plain [ Str \"o\" ] , DefinitionList [ ( [ Str \"a\" ] , [ [ Para [ Str \"b\" ] , Plain [ Str \"c\" ] ] ] ) ] ] , [ Plain [ Str \"p\" ] ] ] ]",
+        ),
+        (
+            "- o\n  - a :: b\n\n    c",
+            "[ BulletList [ [ Plain [ Str \"o\" ] , DefinitionList [ ( [ Str \"a\" ] , [ [ Para [ Str \"b\" ] , Para [ Str \"c\" ] ] ] ) ] ] ] ]",
+        ),
     ])
 }
 

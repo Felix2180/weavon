@@ -227,13 +227,19 @@ impl Parser<'_> {
                 }
                 position += 1;
             }
+            // Two blank lines after the marker line end the whole list.
+            ended = blank >= 2 && child.len() == 1;
+            let blank_after =
+                blank > 0 || pending_blank || (position == lines.len() && self.blank_after);
             let outer = (self.item_offset, self.item_parent, self.in_plain_item);
+            let outer_blank_after = std::mem::replace(&mut self.blank_after, blank_after);
             self.item_offset = marker_column + 1;
             self.item_parent = Some((marker_column, threshold));
             self.in_plain_item |= !definitions;
             let mut tightness = ItemTightness::default();
             let blocks = self.item_blocks(&child, depth + 1, &mut tightness);
             (self.item_offset, self.item_parent, self.in_plain_item) = outer;
+            self.blank_after = outer_blank_after;
             if outer.1.is_none() {
                 self.moved_columns.clear();
             }
@@ -257,44 +263,36 @@ impl Parser<'_> {
                     );
                 }
             }
-            // Two blank lines after the marker line end the whole list.
-            ended = blank >= 2 && child.len() == 1;
-            let next_item = lines
-                .get(position)
-                .and_then(|line| marker(line, fancy))
-                .is_some_and(|next| {
-                    first.same_list(next) && (!definitions || definition(next.text).is_some())
-                });
+            let next_item = !ended
+                && lines
+                    .get(position)
+                    .and_then(|line| marker(line, fancy))
+                    .is_some_and(|next| {
+                        first.same_list(next) && (!definitions || definition(next.text).is_some())
+                    });
             if definitions {
-                // Only a paragraph that is the last block of the definition can
-                // be plain. It stays a paragraph when blank lines or lines
-                // without output separate it from a next item.
-                let internal_blank = child.iter().skip(1).any(|line| line.is_empty());
-                let silent_after = tightness
-                    .trailing_para_end
-                    .is_some_and(|end| end < child.len());
-                let keep_last = ((blank > 0 || pending_blank) && (next_item || internal_blank))
-                    || (silent_after && next_item);
-                if !keep_last
-                    && let Some(last @ Block::Para(_)) = blocks.last_mut()
-                    && let Block::Para(text) = last
-                {
-                    *last = Block::Plain(std::mem::take(text));
-                }
                 // Inside a bullet or ordered list item, text that a list
-                // follows directly is plain too.
+                // follows directly is plain.
                 if self.in_plain_item {
-                    for &index in &tightness.paras_before_list {
-                        if let Some(block) = blocks.get_mut(index)
-                            && let Block::Para(text) = block
-                        {
-                            *block = Block::Plain(std::mem::take(text));
-                        }
-                    }
+                    tightness.plain_before_lists(&mut blocks);
+                }
+                // A paragraph that is the last block of a definition stays a
+                // paragraph only when a blank line or lines without output
+                // follow it. In the last item, the definition also needs
+                // another paragraph.
+                let separated = blank_after
+                    || tightness
+                        .trailing_para_end
+                        .is_some_and(|end| end < child.len());
+                let mut earlier = blocks.iter().rev().skip(1);
+                let keep_last = separated
+                    && (next_item || earlier.any(|block| matches!(block, Block::Para(_))));
+                if !keep_last && let Some(last) = blocks.last_mut() {
+                    make_plain(last);
                 }
             } else {
-                let trailing_blank = !ended && (blank > 0 || pending_blank);
-                loose |= tightness.loosens_list(child.len(), trailing_blank, next_item && !ended);
+                let trailing_blank = blank > 0 || pending_blank;
+                loose |= tightness.loosens_list(child.len(), trailing_blank, next_item);
             }
             items.push(blocks);
             if ended {
@@ -302,13 +300,7 @@ impl Parser<'_> {
             }
         }
         if !loose && !definitions {
-            for item in &mut items {
-                for block in item {
-                    if let Block::Para(text) = block {
-                        *block = Block::Plain(std::mem::take(text));
-                    }
-                }
-            }
+            items.iter_mut().flatten().for_each(make_plain);
         }
         Ok((
             if definitions {
@@ -435,11 +427,27 @@ impl ItemTightness {
         self.trailing_para_end = matches!(blocks.last(), Some(Block::Para(_))).then_some(end);
     }
 
+    /// Makes each paragraph that a list follows directly plain. `blocks` are
+    /// the blocks that were pushed.
+    pub(super) fn plain_before_lists(&self, blocks: &mut [Block]) {
+        for &index in &self.paras_before_list {
+            if let Some(block) = blocks.get_mut(index) {
+                make_plain(block);
+            }
+        }
+    }
+
     fn loosens_list(&self, line_count: usize, trailing_blank: bool, next_item: bool) -> bool {
         self.loose
             || self
                 .trailing_para_end
                 .is_some_and(|end| next_item && (end < line_count || trailing_blank))
+    }
+}
+
+fn make_plain(block: &mut Block) {
+    if let Block::Para(text) = block {
+        *block = Block::Plain(std::mem::take(text));
     }
 }
 
