@@ -168,6 +168,7 @@ impl<'a> Render<'a> {
                 self.heading(*level, attr, nodes, next)?
             }
             Block::HorizontalRule => layout::literal("* * * *"),
+            Block::BlockQuote(blocks) if blocks.is_empty() => layout::literal(">"),
             Block::BlockQuote(blocks) => layout::prefixed("> ", self.blocks(blocks, next)?),
             Block::BulletList(items) => self.list(items, None, next)?,
             Block::OrderedList(b) => {
@@ -217,7 +218,11 @@ impl<'a> Render<'a> {
                 } else {
                     let saved = self.fence;
                     self.fence = 2;
-                    let contents = self.blocks(children, next)?;
+                    let contents = if children.is_empty() {
+                        None
+                    } else {
+                        Some(self.blocks(children, next)?)
+                    };
                     self.div(attr, contents, saved)
                 }
             }
@@ -234,20 +239,25 @@ impl<'a> Render<'a> {
                     let caption = self.blocks(&caption.long, next)?;
                     let caption = self.div(
                         &Attr::new("", vec![weavon_core::shared::text_from("caption")], vec![]),
-                        caption,
+                        Some(caption),
                         saved,
                     );
                     body.above_blank(caption)
                 };
-                self.div(attr, contents, saved)
+                self.div(attr, Some(contents), saved)
             }
         })
     }
 
-    fn div(&mut self, attr: &Attr, contents: Doc, old: usize) -> Doc {
+    /// Writes a fenced div. `contents` is `None` for a div without blocks,
+    /// whose fences Pandoc writes on adjacent lines.
+    fn div(&mut self, attr: &Attr, contents: Option<Doc>, old: usize) -> Doc {
         let width = self.fence + 1;
         self.fence = old.saturating_add(width.saturating_sub(2));
         let fence = layout::literal(":".repeat(width));
+        let Some(contents) = contents else {
+            return block_attr(attr).above(fence.clone()).above(fence);
+        };
         block_attr(attr)
             .above(fence.clone())
             .above(contents)
@@ -286,13 +296,27 @@ impl<'a> Render<'a> {
         let tight = items
             .iter()
             .all(|item| !item.iter().any(|block| matches!(block, Block::Para(_))));
+        // Pandoc writes a bare marker for an item without blocks, and, when
+        // each item of the list starts with plain text or a list, for an
+        // item whose blocks write nothing and have the shape `bare_item`
+        // accepts. Otherwise the marker keeps its space.
+        let bare_when_blank = items.iter().all(|item| {
+            matches!(
+                item.first(),
+                None | Some(Block::Plain(_) | Block::BulletList(_) | Block::OrderedList(..))
+            )
+        });
         for (i, item) in items.iter().enumerate() {
             let mark = attrs.map_or_else(
                 || bullet.to_string(),
                 |attr| number_marker(attr, attr.start.saturating_add(i as i64)),
             );
-            let start = weavon_data::concat2(&mark, " ");
             let contents = self.blocks(item, depth)?;
+            if item.is_empty() || bare_when_blank && contents.is_empty() && bare_item(item) {
+                rendered.push(layout::literal(mark));
+                continue;
+            }
+            let start = weavon_data::concat2(&mark, " ");
             rendered.push(layout::hang(start.len(), layout::literal(start), contents));
         }
         Ok(if tight {
@@ -581,6 +605,18 @@ fn code_inline(text: &str) -> Doc {
         ""
     };
     layout::literal(weavon_data::concat5(&fence, pad, text, pad, &fence))
+}
+
+/// Whether a list item whose blocks write nothing gets a bare marker: it is a
+/// lone list, or plain text followed by blocks other than block quotes.
+fn bare_item(item: &[Block]) -> bool {
+    match item {
+        [Block::BulletList(_) | Block::OrderedList(..)] => true,
+        [Block::Plain(_), rest @ ..] => !rest
+            .iter()
+            .any(|block| matches!(block, Block::BlockQuote(_))),
+        _ => false,
+    }
 }
 
 fn code_block(text: &str, info: &str) -> Doc {
