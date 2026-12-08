@@ -699,10 +699,7 @@ GROUPS["convert-arguments"] = [
 _MARKDOWN_READERS = ["markdown", "markdown_github", "markdown_mmd", "markdown_phpextra",
                      "markdown_strict"]
 KNOWN = (
-    [("I-LUA-30", "convert-final-newline", f"end of {name}")
-     for name in ["asciidoc", "asciidoctor", "asciidoc_legacy", "context", "haddock",
-                  "muse", "t2t", "textile", "vimdoc"]]
-    + [("I-DJOT-01", "convert-read-djot", "read djot+sourcepos")]
+    [("I-DJOT-01", "convert-read-djot", "read djot+sourcepos")]
     + [("I-LUA-31", f"convert-read-{name}", f"read {name} {options}")
        for name in _MARKDOWN_READERS
        for options in ["{tab_stop = 2}", "{tab_stop = 8}", "{default_image_extension = 'png'}"]]
@@ -713,8 +710,7 @@ KNOWN = (
        ("I-LUA-31", "convert-write-markdown_strict",
         "write markdown_strict {reference_location = 'end-of-section'}"),
        ("I-LUA-31", "convert-write-plain", "write plain+gutenberg")]
-    + [("I-LUA-31", "convert-write-markua", "write markua {setext_headers = true}"),
-       ("I-ORG-01", "convert-final-newline", "end of org")]
+    + [("I-LUA-31", "convert-write-markua", "write markua {setext_headers = true}")]
 )
 
 

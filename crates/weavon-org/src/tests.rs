@@ -378,8 +378,8 @@ fn padded_table_output_has_a_cumulative_byte_limit() -> Result<()> {
     let mut context = Context::pure();
     let doc = read("| wide |\n| x |\n| x |", &mut context)?;
     let options = WriterOptions::default();
-    const TABLE: &str = "| wide |\n| x    |\n| x    |";
-    context.limits.max_input_size = (TABLE.len() + 1) as u64;
+    const TABLE: &str = "| wide |\n| x    |\n| x    |\n";
+    context.limits.max_input_size = TABLE.len() as u64;
     assert_eq!(write(&doc, &options, &mut context)?, TABLE);
     context.limits.max_input_size -= 1;
     assert!(matches!(
@@ -389,7 +389,7 @@ fn padded_table_output_has_a_cumulative_byte_limit() -> Result<()> {
 
     let mut twice = doc.clone();
     twice.blocks.extend(doc.blocks);
-    context.limits.max_input_size = (TABLE.len() + 1) as u64;
+    context.limits.max_input_size = TABLE.len() as u64;
     assert!(matches!(
         write(&twice, &options, &mut context),
         Err(Error::Parse(_))
@@ -592,7 +592,7 @@ fn locator_labels_use_a_normal_space() -> Result<()> {
     options.extensions = default_extensions("org");
     assert_eq!(
         write(&doc, &options, &mut Context::pure())?,
-        "[cite:@k p. 12] [cite:@k p. 12] [cite:@k p. 12] [cite:@k , a\u{a0}b]"
+        "[cite:@k p. 12] [cite:@k p. 12] [cite:@k p. 12] [cite:@k , a\u{a0}b]\n"
     );
     Ok(())
 }
@@ -672,7 +672,7 @@ fn table_caption_footnote_numbers_before_table_cell_footnotes() -> Result<()> {
             "| cell[fn:2] | x |\n",
             "#+caption: Table caption[fn:1]\n\n",
             "[fn:1] cap note\n\n",
-            "[fn:2] cell note",
+            "[fn:2] cell note\n",
         )
     );
     Ok(())
@@ -775,6 +775,6 @@ fn org_table_with_empty_header_row_omits_header_and_rule() -> weavon_core::Resul
         blocks: vec![Block::Table(Box::new(table))],
     };
     let out = crate::writer::write(&doc, &WriterOptions::default(), &mut Context::pure())?;
-    assert_eq!(out, "| 1 | 2 |");
+    assert_eq!(out, "| 1 | 2 |\n");
     Ok(())
 }
