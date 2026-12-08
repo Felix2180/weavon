@@ -152,7 +152,7 @@ WARNING: Be careful here.
 image::pic.png[Alt text,200,100]
 include::chapter.adoc[]
 asciidoc
-:project: Randoc
+:project: Weavon
 The name is {project} and {undefined-attr}.
 asciidoc
 .Block Title

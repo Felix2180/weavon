@@ -1,6 +1,6 @@
 ---
 title: Colour samples
-identifier: urn:randoc:colour-samples
+identifier: urn:weavon:colour-samples
 date: 2023-11-14
 ---
 
