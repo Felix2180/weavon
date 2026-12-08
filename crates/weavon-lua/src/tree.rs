@@ -182,14 +182,15 @@ pub(crate) fn alloc_peek(cx: &Cx, bytes: usize) -> Peek<Option<AstAlloc>> {
     })
 }
 
-/// Per-`Rc` allocation overhead: 16-byte `RcBox` counts plus malloc bucket rounding.
-const RC_OVERHEAD: usize = 32;
+/// Per-`Rc` allocation overhead: 16-byte `RcBox` counts plus allocator bucket
+/// rounding and magazine fragmentation on small heap blocks.
+const RC_OVERHEAD: usize = 96;
 
 /// Heap bytes occupied by a `Text` (`CompactString`: inline up to 24 bytes,
-/// heap-allocated buffer + malloc rounding above 24 bytes).
+/// heap-allocated buffer plus header and allocator overhead above 24 bytes).
 fn text_heap_bytes(text: &Text) -> usize {
     if text.len() > 24 {
-        text.len().saturating_add(32)
+        text.len().saturating_add(80)
     } else {
         0
     }

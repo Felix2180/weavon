@@ -1149,7 +1149,7 @@ fn stream_json_output(
     const STREAM_BUF_BYTES: usize = 64 << 10;
     let trailer: &[u8] = if standalone {
         b""
-    } else if eol == Eol::Crlf {
+    } else if eol.is_crlf() {
         b"\r\n"
     } else {
         b"\n"
@@ -2364,7 +2364,7 @@ fn convert_with_cache(
             if !standalone && !empty_bibliography && !text.ends_with('\n') {
                 text.push('\n');
             }
-            if settings.eol == Eol::Crlf {
+            if settings.eol.is_crlf() {
                 text = text.replace('\n', "\r\n");
             }
             text.into_bytes()
@@ -2795,7 +2795,7 @@ fn can_passthrough_json(
         || !matches!(writer, OutputWriter::Builtin(_))
         || raw.len() != 1
         || standalone
-        || settings.eol == Eol::Crlf
+        || settings.eol.is_crlf()
         || apply_east_asian
         || capture.is_some()
         || loss.is_some()
@@ -2863,6 +2863,7 @@ mod json_passthrough_tests {
         let mut settings = Settings {
             from: Some("json".into()),
             to: Some("json".into()),
+            eol: Eol::Lf,
             ..Settings::default()
         };
         configure(&mut settings);
