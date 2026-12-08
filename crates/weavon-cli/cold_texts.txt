@@ -48,7 +48,7 @@ Options:
   -t, --to FORMAT          Output format (default: inferred from filename or html).
       --pdf-engine ENGINE  PDF engine for .pdf output (default: embedded).
       --pdf-preset PRESET  Embedded PDF preset (article|report|book|letter|resume|slides).
-      --pdf-standard STD   Embedded PDF standard (none|a-2b|a-2u|ua-1).
+      --pdf-standard STD   Embedded PDF standard (none|pdfa-2b|pdfa-2u|pdfua-1).
       --template PATH      Custom Pandoc/Weavon output layout template.
       --css PATH           Stylesheet for HTML or embedded PDF output.
   -s, --standalone         Write complete standalone documents.
@@ -129,13 +129,13 @@ or 'weavon help COMMAND' (or 'weavon COMMAND --help') for command help.
   -c PATH, --css=PATH                  Stylesheet for HTML and embedded PDF output (repeatable)
   -V pdf-css=PATH|CSS                  CSS stylesheet path or inline CSS rules for embedded PDF
   --pdf-preset=PRESET                  Embedded PDF layout (article|report|book|letter|resume|slides)
-  --pdf-standard=STANDARD              PDF standard (none|a-2b|a-2u|ua-1; also pdfa-2b|pdfa-2u|pdfua-1)
+  --pdf-standard=STANDARD              PDF standard (none|pdfa-2b|pdfa-2u|pdfua-1)
   --pdf-fallback=MODE                  External PDF fallback behavior (off|fragment|document)
   --pdf-prepend=FILE                   Prepend PDF pages before output (repeatable)
   --pdf-append=FILE                    Append PDF pages after output (repeatable)
   --pdf-watermark=TEXT                 Stamp a diagonal watermark across PDF pages
   --pdf-bates=SPEC                     Stamp sequential Bates numbers on PDF pages
-  --pdf-check[=STANDARD]               Check PDF/A-2u and PDF/UA-1 compliance (pdfa-2u|pdfa-2b|pdfua-1|a-2u|a-2b|ua-1|all)
+  --pdf-check[=STANDARD]               Check PDF/A-2u and PDF/UA-1 compliance (pdfa-2u|pdfa-2b|pdfua-1|all)
   --docx-live-fields                   Emit live Word REF/SEQ and Zotero citation fields
   --math-svg                           Render TeX math to inline SVG in HTML output (or --math-method=svg)
   --offline                            Disable outbound HTTP/HTTPS network access
@@ -180,7 +180,7 @@ number-sections: true
 targets:
   pdf:
     preset: article
-    standard: "a-2u,ua-1"
+    standard: "pdfa-2u,pdfua-1"
   html: {}
 paper.md---
 abstract: |
@@ -365,7 +365,7 @@ number-sections: true
 targets:
   pdf:
     preset: report
-    standard: "a-2u,ua-1"
+    standard: "pdfa-2u,pdfua-1"
   html: {}
 report.md# Executive Summary {#sec:summary}
 

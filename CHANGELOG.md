@@ -50,6 +50,9 @@ This file records each notable change to Weavon. The version numbers follow
 
 ### CLI and onboarding
 
+- Standardize `--pdf-standard` and `--pdf-check` help text, diagnostics, and
+  documentation on `pdfa-2u`, `pdfa-2b`, and `pdfua-1` while continuing to
+  accept the short `a-2u`, `a-2b`, and `ua-1` spellings.
 - Print concrete next commands in `weavon setup` and `weavon setup --as-pandoc`
   when a Homebrew `pandoc` or an earlier writable `PATH` directory is detected
   (including `brew unlink pandoc && weavon setup --as-pandoc`).
