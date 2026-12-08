@@ -337,11 +337,35 @@ pub(crate) fn ordered_marker(text: &str) -> Option<Text> {
     })
 }
 
+/// Returns `true` when `text` is an example list marker `(@label)`.
+fn is_example_marker(text: &str) -> bool {
+    text.strip_prefix("(@")
+        .and_then(|r| r.strip_suffix(')'))
+        .is_some_and(|label| {
+            label
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+        })
+}
+
 /// Returns `true` when this escaped text starts a list item or a block
 /// quote that can interrupt a paragraph.
 pub(crate) fn is_interrupting_marker(text: &str, in_list: bool) -> bool {
-    matches!(text, "-" | "+" | "*" | ">" | "1." | "1)")
-        || in_list && marker_parts(text, true).is_some()
+    if matches!(text, "-" | "+" | "*" | ">" | "1." | "1)") {
+        return true;
+    }
+    if !in_list {
+        return false;
+    }
+    if is_example_marker(text) || marker_parts(text, true).is_some() {
+        return true;
+    }
+    // Any all-digit ordered marker (even > 9 digits) can interrupt inside a list.
+    let body = text
+        .strip_prefix('(')
+        .and_then(|s| s.strip_suffix(')'))
+        .or_else(|| text.strip_suffix(['.', ')']));
+    body.is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
 }
 
 #[cfg(test)]

@@ -29,7 +29,7 @@ pub use tables::render_grid_table;
 
 use std::sync::Arc;
 
-use weavon_ast::{Block, Inline, Pandoc, Target, Text};
+use weavon_ast::{Attr, Block, Inline, Pandoc, Target, Text};
 use weavon_core::{
     Context, Error, Extension, Extensions, LogMessage, ReferenceLocation, Result, WrapOption,
     Writer, WriterOptions,
@@ -98,7 +98,10 @@ pub fn write_round_trip_markdown(
     let mut w = W::new(options, Variant::Markdown, context.limits.max_nesting_depth);
     w.round_trip = true;
     w.max_table_cells = context.limits.max_table_cells;
-    let body = w.document(&doc.blocks)?.render(line_width(options)).into();
+    let body = w
+        .document(&doc.blocks)?
+        .render(line_width_for(options, Variant::Markdown))
+        .into();
     for message in std::mem::take(&mut w.messages) {
         context.report(message);
     }
@@ -142,12 +145,15 @@ pub(crate) fn write_dialect(
                 Dialect::Ssg(_) if !doc.meta.0.is_empty() => w.title_block(&meta),
                 _ => None,
             };
+            if options.table_of_contents {
+                let _ = w.toc(blocks)?;
+            }
             let body = w.document(blocks)?;
             match front_matter {
                 Some(front_matter) => front_matter + blankline() + body,
                 None => body,
             }
-            .render(line_width(options))
+            .render(line_width_for(options, variant))
             .into()
         }
     };
@@ -166,18 +172,23 @@ fn without_final_line(mut text: Text) -> Text {
 }
 
 /// The line width of the output, or `None` for lines without a limit.
-fn line_width(options: &WriterOptions) -> Option<usize> {
+/// `hard_line_breaks` disables wrapping in non-plain formats because any
+/// inserted wrap would become a hard line break.
+pub(crate) fn line_width_for(options: &WriterOptions, variant: Variant) -> Option<usize> {
+    if variant != Variant::Plain && options.extensions.contains(Extension::HardLineBreaks) {
+        return None;
+    }
     match options.wrap_text {
         WrapOption::WrapAuto => usize::try_from(options.columns).ok(),
         WrapOption::WrapNone | WrapOption::WrapPreserve => None,
     }
 }
 
-/// A link reference: the label, the target and the attributes text.
+/// A link reference: the label, the target and the prefixed attributes.
 pub(crate) struct LinkRef {
     pub label: Text,
     pub target: Target,
-    pub attrs: Text,
+    pub attr: Attr,
 }
 
 /// The target of a link reference: the URL, the title and the attributes
@@ -310,6 +321,10 @@ pub(crate) struct W<'a> {
     pub in_table: bool,
     /// `true` inside a heading.
     pub in_heading: bool,
+    /// `true` inside a CommonMark heading that contains a `LineBreak`.
+    pub heading_has_breaks: bool,
+    /// `true` inside `math_fallback` (suppresses `plain+gutenberg` `_` on `Emph`).
+    pub in_math: bool,
     /// The number of images written so far.
     pub images: usize,
     pub image_label_depth: usize,
@@ -376,6 +391,8 @@ impl<'a> W<'a> {
             messages: Vec::new(),
             in_table: false,
             in_heading: false,
+            heading_has_breaks: false,
+            in_math: false,
             in_toc: false,
             images: 0,
             image_label_depth: 0,
@@ -430,7 +447,7 @@ impl<'a> W<'a> {
 
     /// Renders a document at the line width of the options, from column 0.
     pub(crate) fn render_alone(&self, doc: Doc) -> Text {
-        doc.render(line_width(self.opts)).into()
+        doc.render(line_width_for(self.opts, self.variant)).into()
     }
 
     pub(crate) fn plain(&self) -> bool {
@@ -458,7 +475,14 @@ impl<'a> W<'a> {
             meta,
             &weavon_templates::Context::new(),
             max_depth,
-            &mut |blocks| writer.borrow_mut().block_list(blocks),
+            &mut |blocks| {
+                let mut w = writer.borrow_mut();
+                if w.opts.reference_location == ReferenceLocation::EndOfDocument {
+                    w.block_list(blocks)
+                } else {
+                    w.document(blocks)
+                }
+            },
             &mut |inlines| writer.borrow_mut().inline_list(inlines, false),
         )
     }
@@ -469,27 +493,33 @@ impl<'a> W<'a> {
         if location == ReferenceLocation::EndOfDocument {
             out = self.block_list(blocks)?;
         } else {
-            let mut parts = Vec::new();
-            for block in blocks {
+            self.enter()?;
+            for (index, block) in blocks.iter().enumerate() {
                 if location == ReferenceLocation::EndOfSection && matches!(block, Block::Header(..))
                 {
                     let pending = self.pending_notes_and_refs()?;
-                    // With a table of contents, Pandoc starts the body with
-                    // a blank line before the notes of the first section.
-                    let lead = parts.is_empty()
-                        && self.opts.table_of_contents
-                        && self.opts.template.is_some()
-                        && !pending.is_empty();
-                    parts.push(if lead { blankline() + pending } else { pending });
+                    if !pending.is_empty() {
+                        // With a table of contents, Pandoc starts the body with
+                        // a blank line before the notes of the first section.
+                        let lead = out.is_empty()
+                            && self.opts.table_of_contents
+                            && self.opts.template.is_some();
+                        let flushed = if lead { blankline() + pending } else { pending };
+                        out = out.above_blank(flushed) + blankline();
+                    }
                 }
-                parts.push(self.block_list(std::slice::from_ref(block))?);
+                let previous = index.checked_sub(1).and_then(|i| blocks.get(i));
+                let next = blocks.get(index + 1);
+                let rendered = self.block_with_spacing(previous, block, next)?;
+                out += rendered;
                 if location == ReferenceLocation::EndOfBlock {
-                    parts.push(self.pending_notes_and_refs()?);
+                    let pending = self.pending_notes_and_refs()?;
+                    if !pending.is_empty() {
+                        out = out.above_blank(pending) + blankline();
+                    }
                 }
             }
-            for part in parts {
-                out = out.above_blank(part);
-            }
+            self.leave();
         }
         let rest = self.pending_notes_and_refs()?;
         Ok(out.above_blank(rest))
@@ -593,8 +623,7 @@ impl<'a> W<'a> {
         let number = note.number;
         let starts_inline = matches!(blocks.first(), Some(Block::Para(_) | Block::Plain(_)));
         Ok(
-            if (self.has(Extension::Footnotes) || self.variant == Variant::Markua) && !self.plain()
-            {
+            if self.has(Extension::Footnotes) || self.variant == Variant::Markua {
                 let marker = format!("[^{}{number}]:", self.opts.identifier_prefix);
                 let tab = crate::run_length(self.opts.tab_stop);
                 if rendered.is_empty() {
@@ -606,13 +635,13 @@ impl<'a> W<'a> {
                     literal(marker) + cr() + nest(tab, rendered)
                 }
             } else {
-                let marker = literal(format!("[{}{number}]", self.opts.identifier_prefix));
-                if starts_inline && self.plain() {
-                    marker + literal(" ") + rendered
-                } else if starts_inline {
-                    marker.spaced(rendered)
+                let marker = format!("[{}{number}]", self.opts.identifier_prefix);
+                let tab = crate::run_length(self.opts.tab_stop);
+                let pad = tab.saturating_sub(marker.chars().count() + 2).max(1);
+                if starts_inline {
+                    literal(marker) + literal(" ".repeat(pad)) + rendered
                 } else {
-                    marker + cr() + rendered
+                    literal(marker) + cr() + rendered
                 }
             },
         )
@@ -622,18 +651,19 @@ impl<'a> W<'a> {
         let label = format!("[{}]:", reference.label);
         // The destination goes to the next line only when the label fills
         // the line (the references have an indent of 2).
-        let full = line_width(self.opts)
+        let full = line_width_for(self.opts, self.variant)
             .is_some_and(|width| 2 + weavon_layout::real_length(&label) >= width);
         let url_str = url_text(&reference.target.url);
         let url = literal(url_str.clone());
+        let has_tail = !reference.target.title.is_empty() || !reference.attr.is_empty();
         let mut line = if full {
             literal(label) + cr() + nest(2, url)
-        } else if url_str.is_empty() {
+        } else if url_str.is_empty() && !has_tail {
             literal(label)
         } else {
             literal(label) + literal(" ") + url
         };
-        // The title can go to the next line.
+        // The title and attributes can go to the next line.
         let mut rest = empty();
         if !reference.target.title.is_empty() {
             rest += nest(
@@ -641,8 +671,8 @@ impl<'a> W<'a> {
                 space() + literal(format!("\"{}\"", reference.target.title)),
             );
         }
-        if !reference.attrs.is_empty() {
-            rest += literal(format!(" {}", reference.attrs));
+        if !reference.attr.is_empty() {
+            rest += space() + crate::inlines::attr_doc(&reference.attr);
         }
         if full {
             line += nest(2, rest);

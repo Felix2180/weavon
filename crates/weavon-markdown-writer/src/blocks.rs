@@ -142,35 +142,44 @@ impl W<'_> {
         for (index, block) in blocks.iter().enumerate() {
             let previous = index.checked_sub(1).and_then(|i| blocks.get(i));
             let next = blocks.get(index + 1);
-            out += match (block, self.block_spacing(previous, block, next)) {
-                (_, BlockSpacing::ListSeparator) => {
-                    literal(self.separator_comment()) + blankline() + self.block(block)?
-                }
-                (Block::Plain(inlines), BlockSpacing::BlankAfterPlain) => {
-                    self.inlines(inlines)? + blankline()
-                }
-                (Block::RawBlock(b), BlockSpacing::TightRaw) => {
-                    let (format, text) = &**b;
-                    self.raw_block(block, &format.as_str().to_lowercase(), text, true)
-                }
-                (Block::RawBlock(b), _)
-                    if !b.1.is_empty()
-                        && !b.1.ends_with('\n')
-                        && next.is_some_and(|next| {
-                            !matches!(next, Block::RawBlock(..) | Block::Plain(_))
-                        }) =>
-                {
-                    let (format, text) = &**b;
-                    // Pandoc adds a line end to a raw block before another
-                    // block, and the message about a dropped block shows it.
-                    let shown = Block::raw_block(format.clone(), format!("{text}\n").into());
-                    self.raw_block(&shown, &format.as_str().to_lowercase(), text, false)
-                }
-                _ => self.block(block)?,
-            };
+            out += self.block_with_spacing(previous, block, next)?;
         }
         self.leave();
         Ok(out)
+    }
+
+    pub(crate) fn block_with_spacing(
+        &mut self,
+        previous: Option<&Block>,
+        block: &Block,
+        next: Option<&Block>,
+    ) -> Result<Doc> {
+        Ok(match (block, self.block_spacing(previous, block, next)) {
+            (_, BlockSpacing::ListSeparator) => {
+                literal(self.separator_comment()) + blankline() + self.block(block)?
+            }
+            (Block::Plain(inlines), BlockSpacing::BlankAfterPlain) => {
+                self.inlines(inlines)? + blankline()
+            }
+            (Block::RawBlock(b), BlockSpacing::TightRaw) => {
+                let (format, text) = &**b;
+                self.raw_block(block, &format.as_str().to_lowercase(), text, true)
+            }
+            (Block::RawBlock(b), _)
+                if !b.1.is_empty()
+                    && !b.1.ends_with('\n')
+                    && next.is_some_and(|next| {
+                        !matches!(next, Block::RawBlock(..) | Block::Plain(_))
+                    }) =>
+            {
+                let (format, text) = &**b;
+                // Pandoc adds a line end to a raw block before another
+                // block, and the message about a dropped block shows it.
+                let shown = Block::raw_block(format.clone(), format!("{text}\n").into());
+                self.raw_block(&shown, &format.as_str().to_lowercase(), text, false)
+            }
+            _ => self.block(block)?,
+        })
     }
 
     fn block_spacing(
@@ -305,12 +314,7 @@ impl W<'_> {
         match self.raw_body(format, text) {
             Some(RawBody::Fence(body)) => body + cr(),
             Some(RawBody::Trimmed(body)) if tight => body + cr(),
-            Some(RawBody::Verbatim(body)) if tight => body + literal("\n"),
-            Some(RawBody::Verbatim(body)) if text.ends_with('\n') => {
-                let newlines = text.len() - text.trim_end_matches('\n').len();
-                // Keep the literal breaks separate from the block separator.
-                body + prefixed("", cr()) + blanklines(newlines)
-            }
+            Some(RawBody::Verbatim(body)) if tight || text.ends_with('\n') => body + literal("\n"),
             Some(RawBody::Verbatim(body) | RawBody::Trimmed(body)) => body + blankline(),
             None => {
                 self.messages
@@ -344,16 +348,16 @@ impl W<'_> {
         } else {
             text
         };
-        if self.plain() {
-            return (format == "plain")
-                .then(|| RawBody::Trimmed(literal(text.trim_end_matches('\n'))));
+        if self.plain() && format == "plain" {
+            return Some(RawBody::Trimmed(literal(text.trim_end_matches('\n'))));
         }
-        let own = self.variant != Variant::Markua && format == "markdown"
-            || self.variant == Variant::Markdown && format.starts_with("markdown")
-            || self.variant == Variant::Commonmark
-                && matches!(format, "commonmark" | "gfm" | "commonmark_x");
-        let html = matches!(format, "html" | "html4" | "html5");
-        let tex = matches!(format, "latex" | "tex");
+        let own = !self.plain()
+            && (self.variant != Variant::Markua && format == "markdown"
+                || self.variant == Variant::Markdown && format.starts_with("markdown")
+                || self.variant == Variant::Commonmark
+                    && matches!(format, "commonmark" | "gfm" | "commonmark_x"));
+        let html = !self.plain() && matches!(format, "html" | "html4" | "html5");
+        let tex = !self.plain() && matches!(format, "latex" | "tex");
         if self.variant == Variant::Commonmark {
             if html && self.has(Extension::RawHtml) {
                 let text = mark_blank_lines(text);
@@ -380,26 +384,32 @@ impl W<'_> {
     }
 
     fn header(&mut self, level: i64, attr: &Attr, inlines: &[Inline]) -> Result<Doc> {
-        let has_lb = self.variant == Variant::Commonmark
-            && (1..=2).contains(&level)
-            && has_line_break(inlines);
-        if has_lb {
+        let has_lb = self.variant == Variant::Commonmark && has_line_break(inlines);
+        if has_lb && (1..=2).contains(&level) {
             self.in_heading = true;
+            self.heading_has_breaks = true;
             let text = self.inline_list(inlines, false);
+            self.heading_has_breaks = false;
             self.in_heading = false;
-            let text = nowrap(text?).render(None);
-            let width = text.lines().map(real_length).max().unwrap_or(1);
+            let text = chomp(nowrap(text?)).render(None);
+            let width = text.lines().map(real_length).max().unwrap_or(1).max(1);
             let mark = if level == 1 { "=" } else { "-" };
             return Ok(literal(text) + cr() + literal(mark.repeat(width)) + blankline());
         }
         let gutenberg = self.plain() && self.has(Extension::Gutenberg);
         self.in_heading = true;
+        self.heading_has_breaks = has_lb;
         let upper = self.upper;
         self.upper = upper || gutenberg && level == 1;
         let contents = self.inline_list(inlines, true);
         self.upper = upper;
+        self.heading_has_breaks = false;
         self.in_heading = false;
-        let contents = nowrap(contents?);
+        let contents = if has_lb {
+            chomp(nowrap(contents?))
+        } else {
+            nowrap(contents?)
+        };
         if gutenberg && level == 1 {
             return Ok(blanklines(3) + contents + blanklines(2));
         }
@@ -407,13 +417,21 @@ impl W<'_> {
             return Ok(blanklines(2) + contents + blankline());
         }
         if self.plain() {
+            if self.has(Extension::LiterateHaskell)
+                && !(self.opts.setext_headers && (1..=2).contains(&level))
+            {
+                self.messages.push(LogMessage::AtxHeadingInLhs(
+                    level,
+                    Text::from(contents.render(None).trim()),
+                ));
+            }
             return Ok(contents + blankline());
         }
         if self.variant == Variant::Markua {
             if self.opts.setext_headers && (1..=2).contains(&level) {
                 let suffix = self.markua_attrs(attr, "", "").unwrap_or_default();
                 let mark = if level == 1 { "=" } else { "-" };
-                let width = real_length(&contents.render(None));
+                let width = contents.offset();
                 return Ok(contents
                     + literal(suffix)
                     + cr()
@@ -447,7 +465,7 @@ impl W<'_> {
         };
         if self.opts.setext_headers && (1..=2).contains(&level) {
             let mark = if level == 1 { "=" } else { "-" };
-            let width = real_length(&contents.render(None));
+            let width = contents.offset();
             return Ok(contents
                 + literal(suffix)
                 + cr()
@@ -458,7 +476,7 @@ impl W<'_> {
             // Literate Haskell does not allow `#` in column 1.
             self.messages.push(LogMessage::AtxHeadingInLhs(
                 level,
-                Text::from(contents.render(None)),
+                Text::from(contents.render(None).trim()),
             ));
             return Ok(contents + blankline());
         }
@@ -488,13 +506,13 @@ impl W<'_> {
         } else if attr.has_class("aside") {
             prefixed("A> ", inner) + blankline()
         } else {
-            inner
+            inner + blankline()
         }
     }
 
     fn div(&mut self, attr: &Attr, blocks: &[Block], caption: Option<&[Block]>) -> Result<Doc> {
         if self.plain() {
-            return self.div_contents(blocks, caption);
+            return Ok(self.div_contents(blocks, caption)? + blankline());
         }
         if self.variant == Variant::Markua {
             let inner = self.div_contents(blocks, caption)?;
@@ -513,7 +531,8 @@ impl W<'_> {
             let (code, text) = &**b;
             return Ok(self.code_block(code, text));
         }
-        if self.variant == Variant::Commonmark
+        if !self.plain()
+            && self.variant != Variant::Markua
             && self.has(Extension::Alerts)
             && let Some(kind) = attr.classes.first().and_then(|c| alert_kind(c))
             && let [Block::Div(b), rest @ ..] = blocks
@@ -521,7 +540,9 @@ impl W<'_> {
             && b.0.attributes.is_empty()
             && b.0.classes == ["title"]
         {
+            let outer = std::mem::take(&mut self.div_count);
             let inner = literal(format!("[!{kind}]")) + cr() + self.block_list(rest)?;
+            self.div_count += outer + 2;
             return Ok(literal("> ") + prefixed("> ", inner) + blankline());
         }
         if self.has(Extension::FencedDivs) {
@@ -548,6 +569,7 @@ impl W<'_> {
                 + blankline());
         }
         if !self.has(Extension::NativeDivs)
+            && !self.has(Extension::MarkdownInHtmlBlocks)
             && self.has(Extension::MarkdownAttribute)
             && self.has(Extension::RawHtml)
         {
@@ -570,7 +592,7 @@ impl W<'_> {
                 + literal("</div>")
                 + blankline());
         }
-        self.div_contents(blocks, caption)
+        Ok(self.div_contents(blocks, caption)? + blankline())
     }
 
     fn div_contents(&mut self, blocks: &[Block], caption: Option<&[Block]>) -> Result<Doc> {
@@ -578,8 +600,6 @@ impl W<'_> {
         if let Some(caption) = caption {
             let attr = Attr::new("", vec!["caption".into()], Vec::new());
             Ok(body.above_blank(self.div(&attr, caption, None)?))
-        } else if matches!(self.variant, Variant::Plain | Variant::Markua) && !body.is_empty() {
-            Ok(body + blankline())
         } else {
             Ok(body)
         }
@@ -676,7 +696,11 @@ impl W<'_> {
         }
         let mut out = self.block_list(blocks)?;
         if !self.has(Extension::ImplicitFigures) && !caption.long.is_empty() {
-            out = out.above_blank(self.block_list(&caption.long)?);
+            if self.variant == Variant::Markua {
+                out += self.block_list(&caption.long)?;
+            } else {
+                out = out.above_blank(self.block_list(&caption.long)?);
+            }
         }
         if self.variant == Variant::Markua {
             return Ok(Self::markua_div_wrap(attr, out + blankline()));

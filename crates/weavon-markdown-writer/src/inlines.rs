@@ -95,7 +95,7 @@ pub(crate) fn attr_text(attr: &Attr) -> Text {
 }
 
 /// The brace form of attributes, with a line break permitted between parts.
-fn attr_doc(attr: &Attr) -> Doc {
+pub(crate) fn attr_doc(attr: &Attr) -> Doc {
     let mut out = literal("{");
     for (index, part) in attr_parts(attr).into_iter().enumerate() {
         if index > 0 {
@@ -247,14 +247,14 @@ impl W<'_> {
                     literal(escaped)
                 }
                 Inline::SoftBreak
-                    if self.opts.wrap_text == WrapOption::WrapPreserve && !self.in_heading =>
+                    if self.opts.wrap_text == WrapOption::WrapPreserve
+                        && (!self.in_heading || self.heading_has_breaks)
+                        && !(!self.plain() && self.has(Extension::HardLineBreaks)) =>
                 {
                     cr()
                 }
                 Inline::Space | Inline::SoftBreak if self.in_script => literal("\\ "),
-                Inline::Space | Inline::SoftBreak => {
-                    self.space_before(next, inlines.get(index + 2))
-                }
+                Inline::Space | Inline::SoftBreak => self.space_before(&inlines[index + 1..]),
                 Inline::LineBreak => self.line_break(),
                 other => self.inline(other, &inlines[index + 1..])?,
             };
@@ -290,17 +290,37 @@ impl W<'_> {
 
     /// A space that cannot break, before a word that would start a list
     /// that can interrupt a paragraph at the start of a line.
-    fn space_before(&self, next: Option<&Inline>, after: Option<&Inline>) -> Doc {
+    fn space_before(&self, rest: &[Inline]) -> Doc {
         if self.in_heading {
             return space();
         }
-        match (next, after) {
-            (Some(Inline::Str(text)), Some(Inline::Space | Inline::SoftBreak))
-                if is_interrupting_marker(&self.escape_text(text), self.list_level > 0) =>
-            {
-                literal(" ")
-            }
-            _ => space(),
+        let Some(Inline::Str(text)) = rest.first() else {
+            return space();
+        };
+        let is_empty_inline = |inline: &Inline| match inline {
+            Inline::Emph(c)
+            | Inline::Underline(c)
+            | Inline::Strong(c)
+            | Inline::Strikeout(c)
+            | Inline::Superscript(c)
+            | Inline::Subscript(c)
+            | Inline::SmallCaps(c) => c.is_empty(),
+            Inline::Span(b) => b.0.is_empty() && b.1.is_empty(),
+            _ => false,
+        };
+        let after = rest[1..].iter().find(|i| !is_empty_inline(i));
+        let preserve_softbreak = self.opts.wrap_text == WrapOption::WrapPreserve
+            && !(!self.plain() && self.has(Extension::HardLineBreaks));
+        let followed_by_space = match after {
+            Some(Inline::Space) => true,
+            Some(Inline::SoftBreak) => !preserve_softbreak,
+            _ => false,
+        };
+        if followed_by_space && is_interrupting_marker(&self.escape_text(text), self.list_level > 0)
+        {
+            literal(" ")
+        } else {
+            space()
         }
     }
 
@@ -348,7 +368,7 @@ impl W<'_> {
                 }
             }
             Inline::Emph(content) => {
-                let mark = match (plain, self.has(Extension::Gutenberg)) {
+                let mark = match (plain, self.has(Extension::Gutenberg) && !self.in_math) {
                     (false, _) => "*",
                     (true, true) => "_",
                     (true, false) => "",
@@ -449,7 +469,7 @@ impl W<'_> {
                         breaks_as_spaces: self.in_heading || self.breaks_as_spaces,
                     },
                 });
-                if (self.has(Extension::Footnotes) || self.variant == Variant::Markua) && !plain {
+                if self.has(Extension::Footnotes) || self.variant == Variant::Markua {
                     literal(format!("[^{}{number}]", self.opts.identifier_prefix))
                 } else {
                     literal(format!("[{}{number}]", self.opts.identifier_prefix))
@@ -557,11 +577,12 @@ impl W<'_> {
             ok.then_some(out)
         };
         let mark = if superscript { "^(" } else { "_(" };
-        // In Markdown a space of the text is `\ `, which stays.
+        // In Markdown a space of the text is `\ `, which stays. Under
+        // `--wrap=preserve`, trailing `\n` from `SoftBreak` also stays.
         let text = if self.variant == Variant::Markdown {
             text.as_str()
         } else {
-            text.trim()
+            text.trim_matches(' ')
         };
         Ok(match mapped {
             Some(mapped) => lines(&mapped),
@@ -702,7 +723,10 @@ impl W<'_> {
                 vec![Inline::Str(format!("{delimiter}{tex}{delimiter}").into())]
             }
         };
-        let body = self.inline_list(&inlines, false)?;
+        let outer = std::mem::replace(&mut self.in_math, true);
+        let body = self.inline_list(&inlines, false);
+        self.in_math = outer;
+        let body = body?;
         Ok(if display { cr() + body + cr() } else { body })
     }
 
@@ -762,11 +786,7 @@ impl W<'_> {
             if in_text {
                 // The suffix of an author-in-text citation opens the bracket
                 // group of the other citations.
-                let start = suffix
-                    .iter()
-                    .position(|i| !matches!(i, Inline::Space | Inline::SoftBreak))
-                    .unwrap_or(suffix.len());
-                in_text_suffix = self.inline_list(suffix.get(start..).unwrap_or(&[]), false)?;
+                in_text_suffix = self.inline_list(suffix, false)?;
             } else if !suffix.is_empty() {
                 let separated = match suffix.first() {
                     Some(Inline::Space | Inline::SoftBreak) => true,
@@ -824,12 +844,12 @@ impl W<'_> {
                 if self.opts.reference_links {
                     // The definition takes the Markdown form of the text.
                     let label = self.inline_list(content, false)?.render(None);
-                    let attrs = if self.link_attributes() {
-                        attr_text(&self.prefixed(attr))
+                    let ref_attr = if self.link_attributes() {
+                        self.prefixed(attr).into_owned()
                     } else {
-                        Text::default()
+                        Attr::default()
                     };
-                    self.add_reference(&label, false, target, attr, &attrs);
+                    self.add_reference(&label, false, target, attr, ref_attr);
                 }
                 return Ok(literal(if text == *url {
                     format!("[[{url}]]")
@@ -935,7 +955,13 @@ impl W<'_> {
     ) -> Doc {
         if self.plain() {
             if self.opts.reference_links {
-                self.add_reference(&inner.render(None), has_image, target, attr, "");
+                self.add_reference(
+                    &inner.render(None),
+                    has_image,
+                    target,
+                    attr,
+                    Attr::default(),
+                );
             }
             return inner;
         }
@@ -943,21 +969,28 @@ impl W<'_> {
             // Markua writes the inline form also with reference links, but
             // the references still list the link.
             if self.opts.reference_links {
-                self.add_reference(&inner.render(None), has_image, target, attr, "");
+                self.add_reference(
+                    &inner.render(None),
+                    has_image,
+                    target,
+                    attr,
+                    Attr::default(),
+                );
             }
             return self.markua_link(attr, inner, target);
         }
         let original = attr;
         let shown = self.prefixed(attr);
         let attr = &*shown;
-        let attrs = if !attr.is_empty() && self.link_attributes() {
-            attr_text(attr)
-        } else {
-            Text::default()
-        };
+        let has_attrs = !attr.is_empty() && self.link_attributes();
         if self.opts.reference_links {
             let label_text = inner.render(None);
-            let label = self.add_reference(&label_text, has_image, target, original, &attrs);
+            let ref_attr = if has_attrs {
+                attr.clone()
+            } else {
+                Attr::default()
+            };
+            let label = self.add_reference(&label_text, has_image, target, original, ref_attr);
             return if reference_key(&label) != reference_key(&label_text) {
                 literal("[") + inner + literal(format!("][{label}]"))
             } else if collapsed {
@@ -966,29 +999,20 @@ impl W<'_> {
                 literal("[") + inner + literal("]")
             };
         }
-        let attrs = if attrs.is_empty() {
-            empty()
-        } else {
-            attr_doc(attr)
-        };
+        let attrs = if has_attrs { attr_doc(attr) } else { empty() };
         literal("[") + inner + literal("](") + destination(target) + literal(")") + attrs
     }
 
     /// Stores a link reference and returns its label. `attr` gives the
-    /// attributes of the element, and `attrs` the attributes text that the
-    /// definition shows. A target that waits for output already keeps its
-    /// label. A text label that is new gets its target. A target that has
-    /// a text label from before gets it again, and a target that has a
-    /// numbered label `N` from an earlier block gets `textN`. Else the label
-    /// is the next free number, also when `numbered` is `true` or `text` is
-    /// not a valid label. Labels compare as [`reference_key`] gives them.
+    /// attributes of the element, and `ref_attr` the prefixed attributes that
+    /// the definition shows.
     fn add_reference(
         &mut self,
         text: &str,
         numbered: bool,
         target: &Target,
         attr: &Attr,
-        attrs: &str,
+        ref_attr: Attr,
     ) -> Text {
         let attr_key = if attr.is_empty() {
             Text::default()
@@ -1006,28 +1030,29 @@ impl W<'_> {
         let normalized = reference_key(text);
         // A label with a bracket would not read back as a label.
         let text_label = !numbered && valid_label(text);
-        let (norm_hash, target_hash, known) = if text_label {
+        let target_hash = self.hash_value((
+            normalized.as_str(),
+            key.0.as_str(),
+            key.1.as_str(),
+            key.2.as_str(),
+        ));
+        let find_target = |w: &Self| {
+            w.ref_target_index
+                .find(target_hash, |i| {
+                    let (l, k, _) = &w.ref_targets[i];
+                    l == normalized && k == &key
+                })
+                .map(|i| w.ref_targets[i].2)
+        };
+        let (norm_hash, known) = if text_label {
             let norm_hash = self.hash_value(normalized.as_str());
-            let target_hash = self.hash_value((
-                normalized.as_str(),
-                key.0.as_str(),
-                key.1.as_str(),
-                key.2.as_str(),
-            ));
             let known = self
                 .ref_label_index
                 .find(norm_hash, |i| self.ref_labels[i] == normalized)
-                .map(|_| {
-                    self.ref_target_index
-                        .find(target_hash, |i| {
-                            let (l, k, _) = &self.ref_targets[i];
-                            l == normalized && k == &key
-                        })
-                        .map(|i| self.ref_targets[i].2)
-                });
-            (norm_hash, target_hash, known)
+                .map(|_| find_target(self));
+            (norm_hash, known)
         } else {
-            (0, 0, None)
+            (0, find_target(self).map(Some))
         };
         let label: Text = match known {
             Some(Some(0)) => Text::new(text),
@@ -1045,14 +1070,19 @@ impl W<'_> {
                 self.ref_target_index.push(target_hash);
                 Text::new(text)
             }
-            // Numbered labels are not in the index: Pandoc can give a later
-            // text the same label.
-            None => self.next_free_number().to_string().into(),
+            // Numbered labels stay out of `ref_labels`, but `ref_targets`
+            // remembers the assigned number so a later block reuses `textN`.
+            None => {
+                let number = self.next_free_number();
+                self.ref_targets.push((normalized, key.clone(), number));
+                self.ref_target_index.push(target_hash);
+                number.to_string().into()
+            }
         };
         self.refs.push(LinkRef {
             label: label.clone(),
             target: target.clone(),
-            attrs: Text::new(attrs),
+            attr: ref_attr,
         });
         if let Some(idx) = self
             .pending_target_index
@@ -1090,14 +1120,15 @@ impl W<'_> {
         let original = attr;
         let shown = self.prefixed(attr);
         let attr = &*shown;
-        let attrs = if !attr.is_empty() && self.link_attributes() {
-            attr_text(attr)
-        } else {
-            Text::default()
-        };
+        let has_attrs = !attr.is_empty() && self.link_attributes();
         if self.opts.reference_links {
             let label_text = inner.render(None);
-            let label = self.add_reference(&label_text, false, target, original, &attrs);
+            let ref_attr = if has_attrs {
+                attr.clone()
+            } else {
+                Attr::default()
+            };
+            let label = self.add_reference(&label_text, false, target, original, ref_attr);
             return if reference_key(&label) != reference_key(&label_text) {
                 literal("![") + inner + literal(format!("][{label}]"))
             } else if self.shortcut_references() {
@@ -1106,22 +1137,19 @@ impl W<'_> {
                 literal("![") + inner + literal("][]")
             };
         }
-        let attrs = if attrs.is_empty() {
-            empty()
-        } else {
-            attr_doc(attr)
-        };
+        let attrs = if has_attrs { attr_doc(attr) } else { empty() };
         literal("![") + inner + literal("](") + destination(target) + literal(")") + attrs
     }
 
     fn image(&mut self, attr: &Attr, content: &[Inline], target: &Target) -> Result<Doc> {
         self.images += 1;
+        let same_as_url = matches!(content, [Inline::Str(text)] if *text == target.url);
         if self.variant == Variant::Markua {
-            let alt = self
-                .image_label(|w| w.inline_list(content, false))?
-                .render(None);
+            let alt_doc = self.image_label(|w| w.inline_list(content, false))?;
+            let alt = self.render_alone(alt_doc);
             if self.opts.reference_links {
-                self.add_reference(&alt, false, target, attr, "");
+                let ref_label = if same_as_url { "" } else { alt.as_str() };
+                self.add_reference(ref_label, false, target, attr, Attr::default());
             }
             let attributes = self
                 .markua_attrs(attr, &alt, &target.title)
@@ -1129,9 +1157,13 @@ impl W<'_> {
             return Ok(cr() + attributes + literal(format!("![]({})", target.url)) + cr());
         }
         if self.plain() {
-            let inner = self.image_label(|w| w.inline_list(content, false))?;
+            let inner = if same_as_url {
+                empty()
+            } else {
+                self.image_label(|w| w.inline_list(content, false))?
+            };
             if self.opts.reference_links {
-                self.add_reference(&inner.render(None), false, target, attr, "");
+                self.add_reference(&inner.render(None), false, target, attr, Attr::default());
             }
             return Ok(literal("[") + inner + literal("]"));
         }
@@ -1141,11 +1173,33 @@ impl W<'_> {
             let image = Inline::image(attr.clone(), alt, target.clone());
             return self.html_blocks(&[weavon_ast::Block::Plain(vec![image])]);
         }
-        let inner = if matches!(content, [Inline::Str(text)] if *text == target.url) {
+        let inner = if same_as_url {
             empty()
         } else {
             self.image_label(|w| w.inline_list(content, false))?
         };
+        let after_pipe = self.has(Extension::WikilinksTitleAfterPipe);
+        if (after_pipe || self.has(Extension::WikilinksTitleBeforePipe))
+            && attr.classes.iter().any(|c| c == "wikilink")
+        {
+            let url = &target.url;
+            let text = inner.render(None);
+            if self.opts.reference_links {
+                let ref_attr = if self.link_attributes() {
+                    self.prefixed(attr).into_owned()
+                } else {
+                    Attr::default()
+                };
+                self.add_reference(&text, false, target, attr, ref_attr);
+            }
+            return Ok(literal(if text == *url {
+                format!("![[{url}]]")
+            } else if after_pipe {
+                format!("![[{url}|{text}]]")
+            } else {
+                format!("![[{text}|{url}]]")
+            }));
+        }
         Ok(self.image_doc(attr, inner, target))
     }
 
@@ -1165,8 +1219,9 @@ impl W<'_> {
                 && self.image_label_repeats < MAX_LABEL_REPEATS
             {
                 self.image_label_repeats += 1;
-                // Keep the markers from the first render. The second render
-                // reserves note numbers for the repeated definitions.
+                // Keep the markers from the first render (except Markua, which
+                // uses the second render's markers). The second render reserves
+                // note numbers for the repeated definitions.
                 let messages = self.messages.len();
                 let repeated = render(self);
                 let repeated_messages = self.messages.split_off(messages);
@@ -1177,7 +1232,10 @@ impl W<'_> {
                             LogMessage::BlockNotRendered(_) | LogMessage::InlineNotRendered(_)
                         )
                     }));
-                repeated?;
+                let second = repeated?;
+                if self.variant == Variant::Markua {
+                    return Ok(second);
+                }
             }
             Ok(label)
         })();
@@ -1334,7 +1392,7 @@ impl W<'_> {
         }
         if self.variant == Variant::Markua {
             let inner = self.inline_list(content, false)?;
-            return Ok(self.wrap_markua_span(attr, inner));
+            return Ok(before + self.wrap_markua_span(attr, inner));
         }
         if self.has(Extension::Mark)
             && attr.id.is_empty()

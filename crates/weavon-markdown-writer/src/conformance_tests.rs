@@ -1729,3 +1729,486 @@ fn html_links_tag_wrapping_and_yaml_metadata_match_pandoc_314() {
     plain_s.template = Some(ptpl);
     assert_eq!(render("plain", title_doc, plain_s), "A1; A2\n\n\nb\n");
 }
+
+#[test]
+fn tables_lists_wrapping_notes_plain_and_markua_match_pandoc_314() {
+    use weavon_ast::{Alignment, ListAttributes, ListNumberDelim, ListNumberStyle, MathType};
+    use weavon_core::ReferenceLocation;
+
+    let cell = |blocks: Vec<Block>| Cell {
+        content: blocks,
+        ..Cell::default()
+    };
+    let make_table = |aligns: Vec<Alignment>,
+                      head_rows: Vec<Vec<Vec<Block>>>,
+                      body_rows: Vec<Vec<Vec<Block>>>,
+                      caption: Vec<Block>| {
+        let col_specs = aligns
+            .into_iter()
+            .map(|align| ColSpec {
+                align,
+                width: ColWidth::ColWidthDefault,
+            })
+            .collect();
+        let to_rows = |rows: Vec<Vec<Vec<Block>>>| {
+            rows.into_iter()
+                .map(|r| Row {
+                    cells: r.into_iter().map(&cell).collect(),
+                    ..Row::default()
+                })
+                .collect()
+        };
+        let bodies = if body_rows.is_empty() {
+            Vec::new()
+        } else {
+            vec![TableBody {
+                body: to_rows(body_rows),
+                ..TableBody::default()
+            }]
+        };
+        Block::Table(Box::new(Table {
+            col_specs,
+            caption: Caption {
+                short: None,
+                long: caption,
+            },
+            head: TableHead {
+                rows: to_rows(head_rows),
+                ..TableHead::default()
+            },
+            bodies,
+            ..Table::default()
+        }))
+    };
+
+    // Empty grid table, all-empty grid head kept, all-empty simple head/rows dropped.
+    assert_eq!(
+        write(
+            "markdown-simple_tables-multiline_tables-pipe_tables+grid_tables",
+            vec![make_table(
+                vec![Alignment::AlignDefault],
+                vec![],
+                vec![],
+                vec![Block::Plain(vec![text("cap")])],
+            )]
+        ),
+        ": cap"
+    );
+    assert_eq!(
+        write(
+            "markdown",
+            vec![make_table(
+                vec![Alignment::AlignDefault, Alignment::AlignDefault],
+                vec![vec![vec![], vec![]]],
+                vec![vec![vec![para("a"), para("b")], vec![para("c")]]],
+                vec![],
+            )]
+        ),
+        "+---+---+\n|   |   |\n+===+===+\n| a | c |\n|   |   |\n| b |   |\n+---+---+"
+    );
+    assert_eq!(
+        write(
+            "markdown",
+            vec![make_table(
+                vec![Alignment::AlignDefault],
+                vec![vec![vec![]]],
+                vec![vec![vec![Block::Plain(vec![text("a")])]]],
+                vec![],
+            )]
+        ),
+        "  ---\n  a\n  ---"
+    );
+    assert_eq!(
+        write(
+            "markdown",
+            vec![make_table(
+                vec![Alignment::AlignDefault],
+                vec![vec![vec![Block::Plain(vec![text("h")])]]],
+                vec![vec![vec![]], vec![vec![Block::Plain(vec![text("a")])]]],
+                vec![],
+            )]
+        ),
+        "  h\n  ---\n  a"
+    );
+
+    // Tables inside list items: only headed simple tables break onto the next line.
+    assert_eq!(
+        write(
+            "markdown",
+            vec![Block::BulletList(vec![vec![make_table(
+                vec![Alignment::AlignDefault],
+                vec![],
+                vec![vec![vec![Block::Plain(vec![text("a")])]]],
+                vec![],
+            )]])]
+        ),
+        "- ---\n    a\n    ---"
+    );
+    assert_eq!(
+        write(
+            "markdown",
+            vec![Block::BulletList(vec![vec![make_table(
+                vec![Alignment::AlignDefault],
+                vec![vec![vec![Block::Plain(vec![text("h")])]]],
+                vec![vec![vec![Block::Plain(vec![text("a")])]]],
+                vec![],
+            )]])]
+        ),
+        "- \n    h\n    ---\n    a"
+    );
+
+    // Pipe tables preserve multiline cells under --wrap=preserve and keep space padding.
+    let mut preserve = WriterOptions::default();
+    preserve.wrap_text = WrapOption::WrapPreserve;
+    assert_eq!(
+        render(
+            "gfm",
+            document(vec![make_table(
+                vec![Alignment::AlignDefault, Alignment::AlignRight],
+                vec![vec![
+                    vec![Block::Plain(vec![text("h1")])],
+                    vec![Block::Plain(vec![text("h2")])],
+                ]],
+                vec![vec![
+                    vec![Block::Plain(vec![text("a"), Inline::SoftBreak, text("b"),])],
+                    vec![Block::Plain(vec![text("c")])],
+                ]],
+                vec![],
+            )]),
+            preserve,
+        ),
+        "| h1  |  h2 |\n|-----|----:|\n| a   \n b    |   c |"
+    );
+
+    // Definition lists (fallback, plain, raw block tight), nested tight lists, ordered code block.
+    assert_eq!(
+        write(
+            "gfm",
+            vec![Block::DefinitionList(vec![(
+                vec![text("t"), Inline::Space],
+                vec![vec![para("d")]],
+            )])]
+        ),
+        "t  \nd"
+    );
+    assert_eq!(
+        write(
+            "plain",
+            vec![Block::DefinitionList(vec![(
+                vec![text("term")],
+                vec![vec![para("def1")], vec![para("def2")]],
+            )])]
+        ),
+        "term\n\n  def1\n\n  def2"
+    );
+    assert_eq!(
+        write(
+            "markdown",
+            vec![Block::DefinitionList(vec![(
+                vec![text("t")],
+                vec![vec![
+                    Block::raw_block(Format::new("html"), "<i>".into()),
+                    para("a"),
+                ]],
+            )])]
+        ),
+        "t\n\n: <i>\n  a"
+    );
+    assert_eq!(
+        write(
+            "markdown",
+            vec![Block::BulletList(vec![vec![
+                Block::Plain(vec![text("a")]),
+                Block::BulletList(vec![vec![Block::Plain(vec![text("b")])]]),
+            ]])]
+        ),
+        "- a\n  - b"
+    );
+    assert_eq!(
+        write(
+            "markdown+four_space_rule",
+            vec![Block::ordered_list(
+                ListAttributes {
+                    start: 1,
+                    style: ListNumberStyle::Decimal,
+                    delim: ListNumberDelim::Period,
+                },
+                vec![vec![Block::code_block(Attr::default(), "x".into())]],
+            )]
+        ),
+        "1.     x"
+    );
+
+    // hard_line_breaks disables wrapping in non-plain formats and HTML fallbacks.
+    let mut col20 = WriterOptions::default();
+    col20.columns = 20;
+    assert_eq!(
+        render(
+            "markdown+hard_line_breaks",
+            document(vec![Block::Para(vec![
+                text("alpha"),
+                Inline::Space,
+                text("beta"),
+                Inline::Space,
+                text("gamma"),
+                Inline::Space,
+                text("delta"),
+            ])]),
+            col20.clone(),
+        ),
+        "alpha beta gamma delta"
+    );
+    assert_eq!(
+        render(
+            "gfm+hard_line_breaks",
+            document(vec![Block::Para(vec![Inline::link(
+                Attr::new("id", vec!["cls".into()], vec![("k".into(), "v".into())]),
+                vec![text("alpha"), Inline::Space, text("beta")],
+                Target::new("https://example.com", ""),
+            )])]),
+            col20,
+        ),
+        "<a href=\"https://example.com\" id=\"id\" class=\"cls\" data-k=\"v\">alpha beta</a>"
+    );
+
+    // ReferenceLocation::EndOfSection keeps block_spacing between blocks.
+    let mut refloc_sec = WriterOptions::default();
+    refloc_sec.reference_location = ReferenceLocation::EndOfSection;
+    assert_eq!(
+        render(
+            "markdown_strict",
+            document(vec![
+                Block::Plain(vec![text("a")]),
+                Block::Plain(vec![text("b")]),
+                Block::header(1, Attr::new("h", vec![], vec![]), vec![text("H")]),
+                Block::Plain(vec![text("c")]),
+            ]),
+            refloc_sec,
+        ),
+        "a\n\nb\n\n# H\n\nc"
+    );
+
+    // Escaping (@ex), AuthorInText suffix spaces, plain+gutenberg math, plain extensions.
+    assert_eq!(
+        write(
+            "markdown",
+            vec![Block::Para(vec![
+                text("(@ex)"),
+                Inline::Space,
+                text("text"),
+            ])]
+        ),
+        "\\(@ex\\) text"
+    );
+    assert_eq!(
+        write(
+            "markdown",
+            vec![Block::Para(vec![Inline::cite(
+                vec![Citation {
+                    id: "foo".into(),
+                    prefix: vec![],
+                    suffix: vec![Inline::Space, text("p. 1")],
+                    mode: CitationMode::AuthorInText,
+                    note_num: 0,
+                    hash: 0,
+                }],
+                vec![],
+            )])]
+        ),
+        "@foo [ p. 1]"
+    );
+    assert_eq!(
+        write(
+            "plain+gutenberg",
+            vec![Block::Para(vec![Inline::Math(
+                MathType::InlineMath,
+                "x + y".into()
+            )])]
+        ),
+        "x\u{2005}+\u{2005}y"
+    );
+    let (plain_ext_out, plain_ext_logs) = render_with_logs(
+        "plain+footnotes+backtick_code_blocks+raw_attribute+literate_haskell",
+        document(vec![
+            Block::header(1, Attr::default(), vec![text("H")]),
+            Block::code_block(Attr::new("", vec!["py".into()], vec![]), "x".into()),
+            Block::raw_block(Format::new("html"), "<i>".into()),
+            Block::Para(vec![text("a"), Inline::Note(vec![para("n")])]),
+        ]),
+        WriterOptions::default(),
+    );
+    assert_eq!(
+        plain_ext_out,
+        "H\n\n``` py\nx\n```\n\n```{=html}\n<i>\n```\na[^1]\n\n[^1]: n"
+    );
+    assert_eq!(plain_ext_logs.len(), 1);
+
+    // Non-footnote note padding, reference links (empty URL, non-text reuse, fragment --toc).
+    let mut tab8 = WriterOptions::default();
+    tab8.tab_stop = 8;
+    assert_eq!(
+        render(
+            "markdown_strict",
+            document(vec![Block::Para(vec![
+                text("a"),
+                Inline::Note(vec![para("x"), para("y")]),
+            ])]),
+            tab8,
+        ),
+        "a[1]\n\n[1]   x\n\ny"
+    );
+    let mut reflinks = WriterOptions::default();
+    reflinks.reference_links = true;
+    assert_eq!(
+        render(
+            "markdown",
+            document(vec![Block::Para(vec![Inline::link(
+                Attr::default(),
+                vec![text("a")],
+                Target::new("", "tit"),
+            )])]),
+            reflinks.clone(),
+        ),
+        "[a]\n\n  [a]:  \"tit\""
+    );
+    assert_eq!(
+        render(
+            "markdown-shortcut_reference_links",
+            document(vec![Block::Para(vec![
+                Inline::link(
+                    Attr::default(),
+                    vec![text("a")],
+                    Target::new("https://x.test", ""),
+                ),
+                Inline::Space,
+                Inline::link(
+                    Attr::default(),
+                    vec![text("b")],
+                    Target::new("https://x.test", ""),
+                ),
+            ])]),
+            reflinks.clone(),
+        ),
+        "[a][] [b][a]\n\n  [a]: https://x.test"
+    );
+    let mut toc_ref = reflinks;
+    toc_ref.table_of_contents = true;
+    assert_eq!(
+        render(
+            "markdown",
+            document(vec![Block::header(
+                1,
+                Attr::new("h", vec![], vec![]),
+                vec![Inline::link(
+                    Attr::default(),
+                    vec![text("L")],
+                    Target::new("https://a.test", ""),
+                )],
+            )]),
+            toc_ref,
+        ),
+        "# [L][1] {#h}\n\n  [L]: #h {#toc-h}\n  [1]: https://a.test"
+    );
+
+    // Wikilink image, plain alt==url image, Markua figure/span, alerts, div fallback & raw html.
+    assert_eq!(
+        write(
+            "markdown+wikilinks_title_after_pipe",
+            vec![Block::Para(vec![Inline::image(
+                Attr::new("", vec!["wikilink".into()], vec![]),
+                vec![text("cap")],
+                Target::new("img.png", ""),
+            )])]
+        ),
+        "![[img.png|cap]]"
+    );
+    assert_eq!(
+        write(
+            "plain",
+            vec![Block::Para(vec![Inline::image(
+                Attr::default(),
+                vec![text("a.png")],
+                Target::new("a.png", ""),
+            )])]
+        ),
+        "[]"
+    );
+    assert_eq!(
+        write(
+            "markua",
+            vec![Block::figure(
+                Attr::default(),
+                Caption {
+                    short: None,
+                    long: vec![Block::Plain(vec![text("cap")])],
+                },
+                vec![para("body")],
+            )]
+        ),
+        "body\n\ncap"
+    );
+    assert_eq!(
+        write(
+            "markua",
+            vec![Block::Para(vec![
+                text("a"),
+                Inline::span(
+                    Attr::new("", vec!["csl-block".into()], vec![]),
+                    vec![text("b")],
+                ),
+            ])]
+        ),
+        "a\n`b`{class: csl-block}"
+    );
+    let alert_div = Block::div(
+        Attr::new("", vec!["note".into()], vec![]),
+        vec![
+            Block::div(
+                Attr::new("", vec!["title".into()], vec![]),
+                vec![para("Note")],
+            ),
+            para("hi"),
+        ],
+    );
+    assert_eq!(
+        write("markdown_mmd+alerts", vec![alert_div.clone()]),
+        "> [!NOTE]\n> hi"
+    );
+    assert_eq!(
+        write(
+            "markdown+alerts",
+            vec![Block::div(Attr::new("id", vec![], vec![]), vec![alert_div])]
+        ),
+        "::::: {#id}\n> [!NOTE]\n> hi\n:::::"
+    );
+    assert_eq!(
+        write(
+            "markdown",
+            vec![Block::div(
+                Attr::new("id", vec![], vec![]),
+                vec![Block::raw_block(Format::new("html"), "<i>\n\n".into())],
+            )]
+        ),
+        "::: {#id}\n<i>\n:::"
+    );
+    assert_eq!(
+        write(
+            "markdown-fenced_divs-native_divs-raw_html",
+            vec![
+                Block::div(
+                    Attr::new("id", vec![], vec![]),
+                    vec![Block::Plain(vec![text("a")])],
+                ),
+                Block::Plain(vec![text("b")]),
+            ]
+        ),
+        "a\n\nb"
+    );
+    assert_eq!(
+        write(
+            "markdown-fenced_divs-native_divs+markdown_attribute+markdown_in_html_blocks",
+            vec![Block::div(Attr::new("id", vec![], vec![]), vec![para("a")])]
+        ),
+        "<div id=\"id\">\n\na\n\n</div>"
+    );
+}

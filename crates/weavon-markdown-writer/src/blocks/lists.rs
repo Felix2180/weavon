@@ -17,9 +17,19 @@ pub(super) fn list_kind(block: &Block) -> Option<ListKind> {
     }
 }
 
-/// Returns `true` when a list item starts with a `Plain` block or is empty.
-fn starts_plain(item: &[Block]) -> bool {
-    matches!(item.first(), None | Some(Block::Plain(_)))
+/// Returns `true` when every list item is empty, starts with `Plain`, or
+/// starts with a tight nested bullet/ordered list (iteratively, stack-safe).
+fn is_tight_list(items: &[Vec<Block>]) -> bool {
+    let mut stack: Vec<&[Block]> = items.iter().map(Vec::as_slice).collect();
+    while let Some(item) = stack.pop() {
+        match item.first() {
+            None | Some(Block::Plain(_)) => {}
+            Some(Block::BulletList(sub)) => stack.extend(sub.iter().map(Vec::as_slice)),
+            Some(Block::OrderedList(b)) => stack.extend(b.1.iter().map(Vec::as_slice)),
+            _ => return false,
+        }
+    }
+    true
 }
 
 fn to_roman(mut number: i64) -> Text {
@@ -123,7 +133,7 @@ impl W<'_> {
     }
 
     pub(super) fn bullet_list(&mut self, items: &[Vec<Block>]) -> Result<Doc> {
-        let tight = items.iter().all(|item| starts_plain(item));
+        let tight = is_tight_list(items);
         let mut docs = Vec::new();
         let width = if self.variant != Variant::Markua && self.has(Extension::FourSpaceRule) {
             crate::run_length(self.opts.tab_stop).max(2)
@@ -147,7 +157,7 @@ impl W<'_> {
         attrs: &ListAttributes,
         items: &[Vec<Block>],
     ) -> Result<Doc> {
-        let tight = items.iter().all(|item| starts_plain(item));
+        let tight = is_tight_list(items);
         let markua = self.variant == Variant::Markua;
         let fancy = markua || self.has(Extension::FancyLists);
         let start =
@@ -170,7 +180,11 @@ impl W<'_> {
                 tab.max(length + 1) - length
             };
             let full = format!("{marker}{}", " ".repeat(pad));
-            let width = full.chars().count();
+            let width = if !markua && self.has(Extension::FourSpaceRule) {
+                tab.max(length + 1)
+            } else {
+                full.chars().count()
+            };
             docs.push(self.list_item(&full, width, item)?);
         }
         Ok(self.join_items(docs, tight))
@@ -212,52 +226,45 @@ impl W<'_> {
         items: &[(Vec<Inline>, Vec<Vec<Block>>)],
     ) -> Result<Doc> {
         let mut out = empty();
+        let fallback = !self.plain()
+            && self.variant != Variant::Markua
+            && !self.has(Extension::DefinitionLists);
         for (term, definitions) in items {
-            let (trailing, term) = match term.split_last() {
-                Some((Inline::Space, rest)) => (literal(" "), rest),
-                _ => (empty(), term.as_slice()),
-            };
-            let term_doc = nowrap(self.inlines(term)? + trailing);
+            let term_inlines = self.inlines(term)?;
+            if fallback {
+                let (lead, mid, _) = weavon_layout::split_edges(term_inlines);
+                let term_doc = if mid.is_empty() {
+                    empty()
+                } else {
+                    nowrap(lead + mid)
+                };
+                let mut defs = empty();
+                for definition in definitions {
+                    defs = defs.above_blank(self.block_list(definition)?);
+                }
+                out += term_doc + literal("  ") + cr() + defs + blankline();
+                continue;
+            }
+            let term_doc = nowrap(term_inlines);
             // The first definition sets the spacing of all definitions.
             let tight = definitions
                 .first()
                 .is_none_or(|d| matches!(d.first(), Some(Block::Plain(_))));
-            if self.plain() {
-                let mut defs = empty();
-                for definition in definitions {
-                    self.list_level += 1;
-                    let contents = self.block_list(definition);
-                    self.list_level -= 1;
-                    if !tight {
-                        defs += blankline();
-                    }
-                    defs += contents?;
-                }
-                out += term_doc + cr() + nest(2, defs) + blankline();
-                continue;
-            }
-            if self.variant != Variant::Markua && !self.has(Extension::DefinitionLists) {
-                let mut defs = empty();
-                for (index, definition) in definitions.iter().enumerate() {
-                    if index > 0 {
-                        defs += blankline();
-                    }
-                    defs += self.block_list(definition)?;
-                }
-                let brk = "  ";
-                out += term_doc + literal(brk) + cr() + defs + blankline();
-                continue;
-            }
-            let width = if self.variant != Variant::Markua && self.has(Extension::FourSpaceRule) {
-                crate::run_length(self.opts.tab_stop).max(2)
+            let (width, marker) = if self.plain() {
+                (2, "  ".to_owned())
             } else {
-                2
+                let width = if self.variant != Variant::Markua && self.has(Extension::FourSpaceRule)
+                {
+                    crate::run_length(self.opts.tab_stop).max(2)
+                } else {
+                    2
+                };
+                (width, format!(":{}", " ".repeat(width - 1)))
             };
-            let marker = format!(":{}", " ".repeat(width - 1));
             let mut defs = empty();
             for definition in definitions {
                 self.list_level += 1;
-                let contents = self.block_list(definition);
+                let contents = self.definition_blocks(definition);
                 self.list_level -= 1;
                 let contents = hang(width, literal(marker.clone()), contents?);
                 if tight {
@@ -270,15 +277,24 @@ impl W<'_> {
         }
         // Pandoc starts a definition list with a blank line, which shows at
         // the start of a quote, a list item or a note.
-        Ok(
-            if self.has(Extension::DefinitionLists)
-                || self.plain()
-                || self.variant == Variant::Markua
-            {
-                blankline() + out
-            } else {
-                out
-            },
-        )
+        Ok(if !fallback { blankline() + out } else { out })
+    }
+
+    /// Renders the blocks of one definition: Pandoc maps `block` directly
+    /// without `block_list`'s list separators or raw-block newline padding.
+    fn definition_blocks(&mut self, blocks: &[Block]) -> Result<Doc> {
+        self.enter()?;
+        let mut out = empty();
+        for block in blocks {
+            out += match block {
+                Block::RawBlock(b) if self.variant != Variant::Commonmark => {
+                    let (format, text) = &**b;
+                    self.raw_block(block, &format.as_str().to_lowercase(), text, true)
+                }
+                _ => self.block(block)?,
+            };
+        }
+        self.leave();
+        Ok(out)
     }
 }

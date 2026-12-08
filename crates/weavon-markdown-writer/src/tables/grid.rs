@@ -9,6 +9,9 @@ pub(super) fn grid_span_lines(
     output_limit: usize,
 ) -> Result<Vec<Text>> {
     let columns = g.aligns.len();
+    if l.owner.is_empty() {
+        return Ok(Vec::new());
+    }
     let relative = !g.widths.iter().all(|w| *w == 0.0);
     // The characters of a part of the line, less the border of a cell.
     let room = |part: f64| {
@@ -28,7 +31,11 @@ pub(super) fn grid_span_lines(
     }
     for (placed, doc) in l.cells.iter().zip(docs) {
         if placed.cols == 1 {
-            let width = cell_width(doc, relative.then_some(1));
+            let width = if relative {
+                cell_width(doc, Some(1))
+            } else {
+                doc.offset().max(1)
+            };
             widths[placed.col] = widths[placed.col].max(width);
         }
     }
@@ -38,7 +45,7 @@ pub(super) fn grid_span_lines(
             let width = if relative {
                 room(g.widths[span.clone()].iter().sum())
             } else {
-                cell_width(doc, None)
+                doc.offset().max(1)
             };
             // Pandoc gives each spanned column the quotient plus the remainder.
             let share = width / placed.cols + width % placed.cols;
@@ -237,6 +244,9 @@ impl W<'_> {
     }
 
     pub(super) fn grid_lines(&mut self, g: &Grid<'_>) -> Result<Vec<Text>> {
+        if g.head.is_none() && g.body.is_empty() {
+            return Ok(Vec::new());
+        }
         let docs = self.cell_docs(g)?;
         let columns = g.aligns.len();
         let relative =
@@ -248,7 +258,7 @@ impl W<'_> {
                     return widths;
                 }
                 let natural =
-                    Self::natural_widths(&docs.0, &docs.1, columns, |doc| cell_width(doc, None));
+                    Self::natural_widths(&docs.0, &docs.1, columns, |doc| doc.offset().max(1));
                 let used: usize = explicit.iter().filter_map(|&i| widths.get(i)).sum();
                 let room = crate::run_length(self.opts.columns)
                     .saturating_sub(3 * columns + 1)
@@ -266,7 +276,7 @@ impl W<'_> {
             });
         let widths = relative.unwrap_or_else(|| {
             let natural =
-                Self::natural_widths(&docs.0, &docs.1, columns, |doc| cell_width(doc, None));
+                Self::natural_widths(&docs.0, &docs.1, columns, |doc| doc.offset().max(1));
             let mut widths = fit_grid_widths(&natural, crate::run_length(self.opts.columns));
             let minimum =
                 Self::natural_widths(&docs.0, &docs.1, columns, |doc| cell_width(doc, Some(1)));

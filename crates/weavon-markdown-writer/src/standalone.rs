@@ -80,7 +80,11 @@ impl W<'_> {
                 .or_insert(Val::Simple(value));
         }
         conversion
-            .render_template(template, &context, crate::line_width(self.opts))
+            .render_template(
+                template,
+                &context,
+                crate::line_width_for(self.opts, self.variant),
+            )
             .map(Text::from)
     }
 
@@ -111,7 +115,11 @@ impl W<'_> {
                 Val::Simple(doc) if !doc.is_empty() => {
                     let entry = literal(format!("{key}:")) + space() + nest(2, chomp(doc.clone()));
                     // A blank line would end the title block.
-                    literal(self.render_alone(entry).replace("\n\n", "\n  .\n"))
+                    let mut rendered = self.render_alone(entry).into_string();
+                    while rendered.contains("\n\n") {
+                        rendered = rendered.replace("\n\n", "\n  .\n");
+                    }
+                    literal(rendered)
                 }
                 _ => continue,
             };
@@ -261,7 +269,7 @@ impl W<'_> {
     /// Renders the table of contents: a bullet list of the sections up to
     /// the TOC depth. Each entry links to its heading when the heading has
     /// an identifier.
-    fn toc(&mut self, blocks: &[Block]) -> Result<Doc> {
+    pub(crate) fn toc(&mut self, blocks: &[Block]) -> Result<Doc> {
         let mut scan = TocScan {
             open: Vec::new(),
             entries: Vec::new(),

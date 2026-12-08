@@ -4,7 +4,7 @@
 
 use weavon_ast::{Attr, Block, Text};
 use weavon_core::shared::named_entity;
-use weavon_core::{Context, Extension, Result};
+use weavon_core::{Context, Extension, Result, WrapOption};
 use weavon_layout::{Doc, literal, space};
 
 use crate::W;
@@ -22,7 +22,13 @@ impl W<'_> {
         context.limits.max_nesting_depth = self.max_depth.saturating_sub(self.depth);
         context.limits.max_table_cells = self.max_table_cells;
         context.hold_messages();
-        let html = weavon_html::render_blocks(blocks, self.opts, &mut context);
+        let html = if !self.plain() && self.has(Extension::HardLineBreaks) {
+            let mut opts = self.opts.clone();
+            opts.wrap_text = WrapOption::WrapNone;
+            weavon_html::render_blocks(blocks, &opts, &mut context)
+        } else {
+            weavon_html::render_blocks(blocks, self.opts, &mut context)
+        };
         self.messages.extend(context.release_messages());
         let html = html?;
         if self.has(Extension::XMdxSafe) {
@@ -94,55 +100,8 @@ fn html_attr_parts_with_class(attr: &Attr, mdx_safe: bool) -> Vec<String> {
 
 /// Returns `true` for the name of a common HTML attribute.
 fn is_html_attribute(key: &str) -> bool {
-    matches!(
-        key,
-        "style"
-            | "title"
-            | "lang"
-            | "dir"
-            | "target"
-            | "rel"
-            | "width"
-            | "height"
-            | "alt"
-            | "src"
-            | "href"
-            | "hidden"
-            | "tabindex"
-            | "accesskey"
-            | "translate"
-            | "draggable"
-            | "contenteditable"
-            | "spellcheck"
-            | "role"
-            | "type"
-            | "name"
-            | "value"
-            | "download"
-            | "hreflang"
-            | "media"
-            | "ping"
-            | "referrerpolicy"
-            | "loading"
-            | "srcset"
-            | "sizes"
-            | "crossorigin"
-            | "decoding"
-            | "usemap"
-            | "ismap"
-            | "colspan"
-            | "rowspan"
-            | "headers"
-            | "scope"
-            | "start"
-            | "reversed"
-            | "cite"
-            | "datetime"
-            | "open"
-            | "itemprop"
-            | "itemscope"
-            | "itemtype"
-    ) || key.starts_with("aria-")
+    weavon_html::shared::is_html5_attribute_name(key)
+        || key.starts_with("aria-")
         || key.contains(':')
 }
 

@@ -52,7 +52,7 @@ impl W<'_> {
         {
             return CodeForm::BirdTrack;
         }
-        if self.plain() || attr.is_empty() {
+        if attr.is_empty() {
             CodeForm::Indented
         } else if self.variant == Variant::Commonmark || self.has(Extension::BacktickCodeBlocks) {
             CodeForm::Fence('`')
