@@ -33,14 +33,26 @@ pub(crate) fn default_reader_options(format: &str) -> ReaderOptions {
 /// The writer options of Pandoc for the output format `format` and a
 /// conversion from the standard input to the standard output.
 pub(crate) fn default_writer_options(format: &str) -> WriterOptions {
+    default_writer_options_inner(format, true)
+}
+
+/// Like [`default_writer_options`], without reading the host working directory
+/// into `variables.curdir`.
+pub(crate) fn default_writer_options_sandboxed(format: &str) -> WriterOptions {
+    default_writer_options_inner(format, false)
+}
+
+fn default_writer_options_inner(format: &str, include_curdir: bool) -> WriterOptions {
     let mut options = WriterOptions::default();
     options.extensions = crate::formats::default_extensions_of(format);
     options.number_offset = Vec::new();
-    let current = std::env::current_dir()
-        .map(|path| path.display().to_string())
-        .unwrap_or_default();
     let text = |value: &str| Val::Simple(weavon_layout::literal(value));
-    options.variables.insert("curdir", text(&current));
+    if include_curdir {
+        let current = std::env::current_dir()
+            .map(|path| path.display().to_string())
+            .unwrap_or_default();
+        options.variables.insert("curdir", text(&current));
+    }
     options.variables.insert("outputfile", text("-"));
     options
         .variables

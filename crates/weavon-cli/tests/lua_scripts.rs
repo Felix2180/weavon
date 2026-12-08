@@ -852,3 +852,114 @@ fn sandbox_write_loop_on_deep_div_stops_within_budget() {
         started.elapsed()
     );
 }
+
+#[test]
+fn native_sandbox_hides_host_paths_env_vars_and_non_input_files_while_compat_matches_pandoc() {
+    let folder = TempDir::new("lua-sandbox-isolation");
+    let secret_sub = folder.0.join("secret_sub");
+    let data_dir = folder.0.join("data");
+    std::fs::create_dir_all(&secret_sub).unwrap();
+    std::fs::create_dir_all(&data_dir).unwrap();
+
+    let input_path = secret_sub.join("input.md");
+    let other_path = secret_sub.join("other.txt");
+    let out_path = secret_sub.join("out.txt");
+    let abbrev_path = data_dir.join("abbreviations");
+    let filter_path = secret_sub.join("probe.lua");
+
+    std::fs::write(&input_path, "hello input\n").unwrap();
+    std::fs::write(&other_path, "SECRET_SIBLING\n").unwrap();
+    std::fs::write(&abbrev_path, "Mr.\n").unwrap();
+
+    let secret_marker = folder.0.to_string_lossy().replace('\\', "/");
+    let other_str = other_path.to_string_lossy().replace('\\', "/");
+    let abbrev_str = abbrev_path.to_string_lossy().replace('\\', "/");
+    let filter_src = format!(
+        r#"
+function Pandoc(doc)
+  local W = PANDOC_WRITER_OPTIONS
+  local S = PANDOC_STATE
+  assert(W.variables.curdir == nil, "curdir leaked: " .. tostring(W.variables.curdir))
+  assert(S.user_data_dir == nil, "user_data_dir leaked: " .. tostring(S.user_data_dir))
+  assert(#S.resource_path == 1 and S.resource_path[1] == ".", "resource_path leaked: " .. table.concat(S.resource_path, ","))
+  assert(#S.input_files == 1 and S.input_files[1] == "input.md", "input_files leaked: " .. table.concat(S.input_files, ","))
+  assert(S.output_file == "out.txt", "output_file leaked: " .. tostring(S.output_file))
+  assert(tostring(W.variables.sourcefile[1]) == "input.md", "sourcefile leaked: " .. tostring(W.variables.sourcefile[1]))
+  assert(tostring(W.variables.outputfile) == "out.txt", "outputfile leaked: " .. tostring(W.variables.outputfile))
+  assert(PANDOC_SCRIPT_FILE == "probe.lua", "PANDOC_SCRIPT_FILE leaked: " .. tostring(PANDOC_SCRIPT_FILE))
+  local ok, err = pcall(error, "boom")
+  assert(not ok and tostring(err):find("probe.lua:", 1, true), "expected basename in error: " .. tostring(err))
+  assert(not tostring(err):find({secret_marker:?}, 1, true), "host path leaked in error: " .. tostring(err))
+  assert(os.getenv("PATH") == nil, "PATH leaked: " .. tostring(os.getenv("PATH")))
+  assert(os.getenv("HOME") == nil, "HOME leaked: " .. tostring(os.getenv("HOME")))
+  assert(io.open("/etc/hosts", "r") == nil, "/etc/hosts opened in sandbox")
+  assert(io.open({other_str:?}, "r") == nil, "non-input sibling file opened in sandbox")
+  assert(io.open({abbrev_str:?}, "r") == nil, "data-dir abbreviations opened in sandbox")
+  local f = assert(io.open("input.md", "r"), "user input should be readable by basename")
+  local text = f:read("a")
+  f:close()
+  assert(text:find("hello input", 1, true), "unexpected input content: " .. tostring(text))
+  return pandoc.Pandoc({{pandoc.Para({{pandoc.Str("SANDBOX_OK")}})}})
+end
+"#
+    );
+    std::fs::write(&filter_path, filter_src).unwrap();
+
+    let data_arg = format!("--data-dir={}", data_dir.display());
+    let res_arg = format!("--resource-path={}", secret_sub.display());
+    let filter_arg = filter_path.to_string_lossy().into_owned();
+    let input_arg = input_path.to_string_lossy().into_owned();
+    let out_arg = out_path.to_string_lossy().into_owned();
+
+    let (rc, _stdout, stderr) = folder.run(
+        &[
+            "--compat=native",
+            "--sandbox",
+            &data_arg,
+            &res_arg,
+            "-f",
+            "markdown",
+            "-t",
+            "plain",
+            "--lua-filter",
+            &filter_arg,
+            "-o",
+            &out_arg,
+            &input_arg,
+        ],
+        "",
+    );
+    assert_eq!(rc, 0, "native --sandbox failed (rc={rc}): {stderr}");
+    assert_eq!(std::fs::read_to_string(&out_path).unwrap(), "SANDBOX_OK\n");
+
+    // In compat mode with --sandbox, curdir matches Pandoc 3.14 (real cwd).
+    let compat_filter = secret_sub.join("compat_curdir.lua");
+    std::fs::write(
+        &compat_filter,
+        "function Pandoc(doc) print(tostring(PANDOC_WRITER_OPTIONS.variables.curdir)) return doc end\n",
+    )
+    .unwrap();
+    let compat_arg = compat_filter.to_string_lossy().into_owned();
+    let (rc, stdout, stderr) = folder.run(
+        &[
+            "--sandbox",
+            "-f",
+            "markdown",
+            "-t",
+            "plain",
+            "--lua-filter",
+            &compat_arg,
+        ],
+        "hi\n",
+    );
+    assert_eq!(rc, 0, "compat --sandbox failed: {stderr}");
+    let expected_cwd = std::fs::canonicalize(&folder.0)
+        .unwrap_or_else(|_| folder.0.clone())
+        .to_string_lossy()
+        .into_owned();
+    let got_curdir = stdout.lines().next().unwrap_or("");
+    let got_canon = std::fs::canonicalize(got_curdir)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| got_curdir.to_owned());
+    assert_eq!(got_canon, expected_cwd);
+}

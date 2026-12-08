@@ -579,3 +579,32 @@ fn a_read_of_a_fifo_fails_before_the_open() {
     let _ = std::fs::remove_dir_all(&directory);
     assert_eq!(result.unwrap().unwrap(), "nil 22");
 }
+
+#[test]
+fn sandboxed_environment_hides_curdir_and_script_host_paths() {
+    let env = crate::FilterEnvironment::sandboxed("html");
+    assert!(
+        env.writer_options.variables.get("curdir").is_none(),
+        "FilterEnvironment::sandboxed must not expose host curdir: {:?}",
+        env.writer_options.variables.get("curdir")
+    );
+    let filter = LuaFilter {
+        path: "/secret/host/dir/myfilter.lua",
+        source: br#"
+function Pandoc(doc)
+  assert(PANDOC_WRITER_OPTIONS.variables.curdir == nil, "curdir leaked: " .. tostring(PANDOC_WRITER_OPTIONS.variables.curdir))
+  assert(PANDOC_SCRIPT_FILE == "myfilter.lua", "script path leaked: " .. tostring(PANDOC_SCRIPT_FILE))
+  local ok, err = pcall(error, "boom")
+  assert(not ok)
+  local msg = tostring(err)
+  assert(msg:find("myfilter.lua:", 1, true), "expected basename in error: " .. msg)
+  assert(not msg:find("/secret/host/dir", 1, true), "host directory leaked in error: " .. msg)
+  return pandoc.Pandoc({pandoc.Para({pandoc.Str("CLEAN")})})
+end
+"#,
+    };
+    let mut doc = Pandoc::default();
+    let mut ctx = Context::pure();
+    apply_filter(&mut doc, &filter, &env, &mut ctx).unwrap();
+    assert_eq!(doc.blocks.len(), 1);
+}

@@ -69,9 +69,14 @@ impl CustomScript {
         environment: FilterEnvironment,
         context: &mut Context,
     ) -> Result<Self, Error> {
+        let script_file = if environment.mode == Mode::Sandboxed {
+            crate::filter::sandbox_display_name(script.path)
+        } else {
+            script.path
+        };
         let globals = Globals {
             format: None,
-            script_file: Some(script.path),
+            script_file: Some(script_file),
             options: false,
         };
         let runtime = new_state(&environment, globals, &context.limits)

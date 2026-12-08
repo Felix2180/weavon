@@ -12,7 +12,9 @@ use crate::construct::Call;
 use crate::convert::{self, ReaderLookup, WriterLookup};
 use crate::host::{self, Host};
 use crate::module;
-use crate::options::{default_reader_options, default_writer_options};
+use crate::options::{
+    default_reader_options, default_writer_options, default_writer_options_sandboxed,
+};
 use crate::os::Os;
 use crate::peek::{Cx, LuaText, Peek, PeekError, mismatch, retrieving};
 use crate::push;
@@ -94,9 +96,13 @@ pub struct FilterEnvironment {
 }
 
 impl FilterEnvironment {
-    /// Returns an environment that runs filters with the sandboxed host and limits.
+    /// Returns an environment that runs filters with the sandboxed host and
+    /// limits, without exposing the host working directory in `variables.curdir`.
     pub fn sandboxed(format: impl Into<Text>) -> Self {
+        let format = format.into();
+        let writer_options = default_writer_options_sandboxed(&format);
         Self {
+            writer_options,
             mode: Mode::Sandboxed,
             limits: RuntimeLimits::for_mode(Mode::Sandboxed),
             sandbox: true,
@@ -160,9 +166,14 @@ pub fn apply_filter(
     environment: &FilterEnvironment,
     context: &mut Context,
 ) -> Result<(), Error> {
+    let script_file = if environment.mode == Mode::Sandboxed {
+        sandbox_display_name(filter.path)
+    } else {
+        filter.path
+    };
     let globals = Globals {
         format: Some(&environment.format),
-        script_file: Some(filter.path),
+        script_file: Some(script_file),
         options: true,
     };
     let run = if crate::pool::is_enabled() {
@@ -789,6 +800,15 @@ pub(crate) fn set_globals(
     set_value(&globals, "PANDOC_STATE", Value::Table(proxy))
 }
 
+/// Returns the display name of `path` exposed to sandboxed Lua scripts: the
+/// final file name component without any host directory prefix.
+pub(crate) fn sandbox_display_name(path: &str) -> &str {
+    if path.is_empty() || path == "-" {
+        return path;
+    }
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
 /// Compiles a script file as Pandoc does: without a byte order mark and
 /// without a first line that starts with `#`, so that a script can be a
 /// program of a Unix shell. The line end stays for the line count.
@@ -804,8 +824,13 @@ pub(crate) fn load_chunk(cx: &Cx, path: &str, source: &[u8], mode: Mode) -> Peek
         }
         other => other,
     };
+    let display = if mode == Mode::Sandboxed {
+        sandbox_display_name(path)
+    } else {
+        path
+    };
     runtime::load_code(cx.lua, mode, source)
-        .set_name(format!("@{}", path))
+        .set_name(format!("@{}", display))
         .into_function()
         .map_err(|error| PeekError::throw(runtime::message(&error)))
 }
