@@ -390,10 +390,17 @@ pub(crate) mod bibliography {
         name: &str,
         find: &mut dyn FnMut(&mut Context, &str) -> Option<String>,
     ) -> CoreResult<String> {
-        if name.starts_with("http://") || name.starts_with("https://") || name.starts_with('/') {
+        if name.starts_with("http://")
+            || name.starts_with("https://")
+            || name.starts_with('/')
+            || std::path::Path::new(name).is_absolute()
+        {
             return Ok(name.to_owned());
         }
-        let has_extension = name.rsplit('/').next().is_some_and(|n| n.contains('.'));
+        let has_extension = name
+            .rsplit(['/', '\\'])
+            .next()
+            .is_some_and(|n| n.contains('.'));
         let mut candidates = vec![name.to_owned()];
         if !has_extension {
             candidates.push(weavon_data::concat2(name, ".csl"));

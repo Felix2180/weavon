@@ -537,8 +537,9 @@ fn replay(cases: &str, expected_text: &str, minimum: usize, configure: fn(&mut F
 }
 
 /// Unix-only probes inside `tests/replay/system.txt` that invoke POSIX shell
-/// commands through `os.execute`/`io.popen` (`cmd.exe` on Windows), check
-/// POSIX `HOME`, check POSIX `-9` signal status, or match a `/` temp path.
+/// commands through `os.execute`/`io.popen` (`cmd.exe` on Windows) or MSYS2
+/// `sh` (which injects `HOME` and prints POSIX `/d/...` paths), check POSIX
+/// `HOME`, check POSIX `-9` signal status, or match a `/` temp path.
 const WINDOWS_POSIX_SYSTEM_PROBES: &[(&str, &str)] = &[
     ("system-directories", "with_tmp"),
     ("system-environment", "with_env bad name after"),
@@ -546,8 +547,71 @@ const WINDOWS_POSIX_SYSTEM_PROBES: &[(&str, &str)] = &[
     ("system-environment", "with_env popen quote"),
     ("system-environment", "with_env execute"),
     ("system-environment", "with_env execute after"),
+    ("system-processes", "command env"),
+    ("system-processes", "command in folder"),
     ("system-processes", "command signal"),
 ];
+
+/// Scrubs JSON-escaped Windows temp paths (`C:\\92\\92...\\92\\92lua-wave8b-<16 hex>`)
+/// emitted by `mediabag.txt` probes (where Lua's `:gsub(dir, 'DIR')` misses
+/// JSON-doubled backslashes) back to `DIR`.
+fn scrub_windows_mediabag_dir(text: &str) -> String {
+    const MARKER: &str = r"\\92\\92lua-wave8b-";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(marker_pos) = rest.find(MARKER) {
+        let hex_start = marker_pos + MARKER.len();
+        let hex_end = hex_start + 16;
+        let has_hex = rest
+            .as_bytes()
+            .get(hex_start..hex_end)
+            .is_some_and(|slice| slice.iter().all(u8::is_ascii_hexdigit));
+        let prefix = &rest[..marker_pos];
+        let drive_start = prefix.rmatch_indices(r":\\92\\92").find_map(|(colon, _)| {
+            let start = colon.checked_sub(1)?;
+            if !prefix.as_bytes()[start].is_ascii_alphabetic() {
+                return None;
+            }
+            let segment = &prefix[start..];
+            (!segment.contains(['"', '\n', '\r']) && !segment.contains(r"\34")).then_some(start)
+        });
+        if let (true, Some(start)) = (has_hex, drive_start) {
+            out.push_str(&rest[..start]);
+            out.push_str("DIR");
+            rest = &rest[hex_end..];
+            if let Some(after_sep) = rest.strip_prefix(r"\\92\\92") {
+                out.push('/');
+                rest = after_sep;
+            }
+        } else {
+            out.push_str(&rest[..hex_start]);
+            rest = &rest[hex_start..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Normalizes Windows drive prefixes (`"C:"`) to Unix `"//"` on `zip-files`
+/// probes that inspect `e.path:sub(1,2)` of an absolute temporary file path.
+fn normalize_windows_zip_drive_prefix(text: &str) -> String {
+    let mut out = text.to_owned();
+    for probe in [r#"read entry => \""#, r#"read location => \""#] {
+        let mut cursor = 0;
+        while let Some(rel) = out[cursor..].find(probe) {
+            let start = cursor + rel + probe.len();
+            let bytes = out.as_bytes();
+            if bytes
+                .get(start..start + 4)
+                .is_some_and(|b| b[0].is_ascii_alphabetic() && &b[1..4] == br#":\""#)
+            {
+                out.replace_range(start..start + 2, "//");
+            }
+            cursor = start;
+        }
+    }
+    out
+}
 
 /// Replaces Windows MSVC `%p` pointer addresses (`Type: 00000228287E3F58`)
 /// with `Type: ADDR` to match Unix `0x%x+` address scrubbing in the oracle.
@@ -617,7 +681,9 @@ fn normalize_platform(text: &str) -> String {
             "removeLink: permission denied (Operation not permitted)",
         );
     let text = if cfg!(windows) {
-        text.replace(r#"TMP\\92"#, "TMP/")
+        let text = text.replace(r#"TMP\\92"#, "TMP/");
+        let text = scrub_windows_mediabag_dir(&text);
+        normalize_windows_zip_drive_prefix(&text)
     } else {
         text
     };
@@ -681,6 +747,18 @@ fn platform_differences_are_removed_on_both_sides() {
     assert_eq!(
         normalize_platform("integer:3=userdata userdata: 0000000000000000, x"),
         "integer:3=userdata userdata: 0x0, x"
+    );
+    assert_eq!(
+        scrub_windows_mediabag_dir(
+            r#"loaded message => \"{\\34for\\34:\\34C:\\92\\92Users\\92\\92RUNNER~1\\92\\92AppData\\92\\92Local\\92\\92Temp\\92\\92lua-wave8b-8a363fd7c1dc7c23/loaded.txt\\34,\\34pretty\\34:\\34Loaded C:\\92\\92Users\\92\\92RUNNER~1\\92\\92AppData\\92\\92Local\\92\\92Temp\\92\\92lua-wave8b-8a363fd7c1dc7c23\\92\\92sub/a.txt\\34}\""#
+        ),
+        r#"loaded message => \"{\\34for\\34:\\34DIR/loaded.txt\\34,\\34pretty\\34:\\34Loaded DIR/sub/a.txt\\34}\""#
+    );
+    assert_eq!(
+        normalize_windows_zip_drive_prefix(
+            r#"read entry => \"C:\" | \"/f\" | \"zip\"\nread location => \"D:\"\n"#
+        ),
+        r#"read entry => \"//\" | \"/f\" | \"zip\"\nread location => \"//\"\n"#
     );
 }
 

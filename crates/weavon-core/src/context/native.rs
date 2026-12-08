@@ -7,8 +7,8 @@ use crate::error::Result;
 use crate::logging::LogMessage;
 
 use super::files::{
-    copy_real_file, is_plain_file_name, list_real_directory, read_real_file_limited,
-    real_path_kind, write_real_media_file,
+    copy_real_file, is_plain_file_name, list_real_directory, map_windows_open_error,
+    read_real_file_limited, real_path_kind, write_real_media_file,
 };
 use super::net::{curl_fetch_once, follow_redirects, http_error, http_scheme};
 use super::{
@@ -160,14 +160,7 @@ pub(super) fn processor_time() -> io::Result<std::time::Duration> {
 /// On Windows, opening a directory as a file returns `PermissionDenied`; map
 /// it to `IsADirectory` to match POSIX/GHC error kinds.
 fn map_windows_dir_error(path: &str, error: io::Error) -> io::Error {
-    if cfg!(windows)
-        && error.kind() == io::ErrorKind::PermissionDenied
-        && std::path::Path::new(path).is_dir()
-    {
-        io::Error::new(io::ErrorKind::IsADirectory, "Is a directory")
-    } else {
-        error
-    }
+    map_windows_open_error(path, error)
 }
 
 /// A host that uses the real file system, clock and environment.

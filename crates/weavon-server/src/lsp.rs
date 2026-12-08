@@ -342,11 +342,12 @@ fn uri_path(uri: &str) -> Option<PathBuf> {
     }
     let decoded = String::from_utf8(out).ok()?;
     let path = if cfg!(windows) {
-        let b = decoded.as_bytes();
+        let stripped = decoded.strip_prefix("//?/").unwrap_or(&decoded);
+        let b = stripped.as_bytes();
         if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
-            &decoded[1..]
+            &stripped[1..]
         } else {
-            &decoded
+            stripped
         }
     } else {
         &decoded

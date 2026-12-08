@@ -100,6 +100,18 @@ pub(crate) fn call(
             let new = path(1, "new")?;
             // GHC names the operation by the kind of the source.
             let directory = host.path_kind(&old, false).ok() == Some(PathKind::Directory);
+            if cfg!(windows)
+                && directory
+                && host.path_kind(&new, false).ok() == Some(PathKind::File)
+            {
+                let err = io::Error::new(io::ErrorKind::NotADirectory, "Not a directory");
+                return Err(ghc_error(
+                    None,
+                    &format!("renameDirectory:renamePath:rename '{}' to '{}'", old, new),
+                    &err,
+                    false,
+                ));
+            }
             host.rename(&old, &new).map_err(|e| {
                 let target_kind = host.path_kind(&new, false).ok();
                 let mapped = if cfg!(windows) && e.kind() == io::ErrorKind::PermissionDenied {

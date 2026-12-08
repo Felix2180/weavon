@@ -343,6 +343,32 @@ fn windows_prefix(path: &str) -> Option<(String, &str, char)> {
     None
 }
 
+/// Removes `.` parts, empty parts and each `..` that follows a normal part
+/// in a URL path (splitting strictly on `/` and preserving literal `\`).
+pub(crate) fn normalize_url_path(path: &str) -> String {
+    let absolute = path.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => match parts.last() {
+                Some(&last) if last != ".." => {
+                    parts.pop();
+                }
+                _ if absolute => {}
+                _ => parts.push(".."),
+            },
+            other => parts.push(other),
+        }
+    }
+    let joined = parts.join("/");
+    match (absolute, joined.is_empty()) {
+        (true, _) => cat2("/", &joined),
+        (false, true) => ".".to_owned(),
+        (false, false) => joined,
+    }
+}
+
 /// Removes `.` parts, empty parts and each `..` that follows a normal part.
 pub(crate) fn normalize_path(path: &str) -> String {
     if let Some((prefix, rest, sep)) = windows_prefix(path) {

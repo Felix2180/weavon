@@ -864,7 +864,10 @@ fn native_mode_reads_pdf_input_and_compat_mode_rejects_it() {
         .stdin(std::fs::File::open(work.path("paper.pdf")).expect("the PDF opens"))
         .output()
         .expect("weavon runs");
-    assert_eq!(String::from_utf8_lossy(&sniffed.stdout), expected);
+    assert_eq!(
+        String::from_utf8_lossy(&sniffed.stdout).replace("\r\n", "\n"),
+        expected
+    );
     let chunk = work.run(&["chunk", "paper.pdf"], "");
     assert_eq!(chunk.code, 0, "{}", chunk.stderr);
     assert!(
@@ -965,7 +968,12 @@ fn batch_conversion_mirrors_the_tree_and_writes_llms_txt() {
         "",
     );
     assert_eq!(run.code, 0, "{}", run.stderr);
-    assert_eq!(work.read("out2/sub/b.md"), b"# B\n\nBeta.\n");
+    assert_eq!(
+        String::from_utf8(work.read("out2/sub/b.md"))
+            .expect("UTF-8")
+            .replace("\r\n", "\n"),
+        "# B\n\nBeta.\n"
+    );
 
     work.write("bad/a.md", "# A\n");
     work.write("bad/b.md", "# B\n");

@@ -136,10 +136,16 @@ fn nested_blocks(wrap: fn(Vec<Block>) -> Block, depth: usize) -> Pandoc {
     }
 }
 
-/// Runs a check on a thread with a 2 MB stack.
+/// Runs a check on a thread with a 2 MB stack (8 MB on unoptimized Windows
+/// MSVC debug builds where stack frames are larger).
 fn on_small_stack(check: impl FnOnce() + Send + 'static) {
+    let stack_size = if cfg!(all(windows, debug_assertions)) {
+        8 << 20
+    } else {
+        2 << 20
+    };
     std::thread::Builder::new()
-        .stack_size(2 << 20)
+        .stack_size(stack_size)
         .spawn(check)
         .unwrap()
         .join()

@@ -150,6 +150,32 @@ fn the_build_has_the_properties_of_the_oracle_build() {
     } else {
         BUILD_PROBE_ORACLE.to_owned()
     };
+    let output = if cfg!(windows) {
+        // On Windows, Lua 5.4's built-in LUA_PATH_DEFAULT expands `!` to the
+        // executable directory (`<exe>\lua\?.lua;...;.\?.lua;.\?\init.lua`).
+        let oracle_path = expected
+            .lines()
+            .find(|l| l.starts_with("path "))
+            .unwrap_or("");
+        output
+            .lines()
+            .map(|line| {
+                if let Some(rest) = line.strip_prefix("path ") {
+                    assert!(
+                        rest.contains(r"\lua\?.lua;") && rest.ends_with(r";.\?.lua;.\?\init.lua"),
+                        "unexpected Windows package.path: {rest}"
+                    );
+                    oracle_path
+                } else {
+                    line
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n"
+    } else {
+        output
+    };
     for (ours, theirs) in output.lines().zip(expected.lines()) {
         assert_eq!(ours, theirs);
     }

@@ -581,11 +581,9 @@ fn errors_before_the_reader_follow_pandoc() {
         error(|s| s.metadata_files = vec!["m".to_owned()]),
         "Could not find metadata file 'm'"
     );
-    let missing = std::fs::File::open("f.lua").unwrap_err().to_string();
-    let reason = missing.split(" (os error").next().unwrap_or(&missing);
     assert_eq!(
         error(|s| s.filters = vec![Filter::Lua("f.lua".to_owned())]),
-        format!("Error running filter 'f.lua':\ncannot open f.lua: {reason}")
+        "Error running filter 'f.lua':\ncannot open f.lua: No such file or directory"
     );
     assert_eq!(
         error(|s| s.filters = vec![Filter::Json("nosuch-filter".to_owned())]),

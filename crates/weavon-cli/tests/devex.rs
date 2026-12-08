@@ -702,7 +702,7 @@ fn llm_markdown_standalone_uses_default_template_and_preserves_empty_template() 
     );
     assert_eq!(ssg_standalone.code, 0, "{}", ssg_standalone.stderr);
     assert_eq!(
-        ssg_standalone.stdout,
+        ssg_standalone.stdout.replace("\r\n", "\n"),
         "---\ntitle: Page\n---\n\n# Heading\n\nHello world.\n"
     );
 

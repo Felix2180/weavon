@@ -519,7 +519,20 @@ fn mcp_http_refuses_two_origins() {
 }
 
 fn file_uri(path: &std::path::Path) -> String {
-    let raw = path.to_string_lossy().replace('\\', "/");
+    let text = path.to_string_lossy();
+    let stripped = text
+        .strip_prefix(r"\\?\UNC\")
+        .map(|rest| format!("//{rest}"))
+        .or_else(|| {
+            text.strip_prefix(r"\\?\")
+                .filter(|rest| {
+                    let b = rest.as_bytes();
+                    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\'
+                })
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| text.into_owned());
+    let raw = stripped.replace('\\', "/");
     if raw.starts_with('/') {
         format!("file://{raw}")
     } else {
