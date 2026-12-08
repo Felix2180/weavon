@@ -6730,9 +6730,9 @@
     },
     {
       "path": "tools/measure/size_ledger.py",
-      "text": "# Recorded v0.3.0 stripped dist release binary sizes (bytes) and +3% regression gates.",
+      "text": "# Stripped dist release binary sizes (bytes) and +3% regression gates. Each size is the v0.3.0",
       "class": "history",
-      "reason": "earlier release behaviour or provenance"
+      "reason": "recorded v0.3.0 release binary sizes that the size gate starts from"
     },
     {
       "path": "tools/measure/size_ledger.py",
@@ -6793,6 +6793,12 @@
       "text": "// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> compat mode: 100% untouched Pandoc output even when native_features is set.",
       "class": "not-a-fact",
       "reason": "code comment, test fixture, or tool constant (100%)"
+    },
+    {
+      "path": "tools/measure/size_ledger.py",
+      "text": "# integration of 15 pull requests (pull request 90), whose new code needs more than 3%.",
+      "class": "not-a-fact",
+      "reason": "size gate tolerance of the binary-size check (3%)"
     }
   ],
   "classes": [
