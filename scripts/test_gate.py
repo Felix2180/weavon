@@ -21,7 +21,73 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gate  # noqa: E402
 
 
-class WorkflowAuditTests(unittest.TestCase):
+class GateTestCase(unittest.TestCase):
+    def assertPasses(self, result: gate.Result) -> None:
+        self.assertIs(result.status, gate.Status.PASS, result.reason)
+
+    def assertFails(self, result: gate.Result) -> str:
+        self.assertIs(result.status, gate.Status.FAIL, f"expected FAIL, got {result}")
+        return result.reason
+
+    def assertSkips(self, result: gate.Result) -> str:
+        self.assertIs(result.status, gate.Status.SKIP, f"expected SKIP, got {result}")
+        self.assertTrue(result.reason)
+        return result.reason
+
+
+class SkipIsNotPassTests(GateTestCase):
+    """A check that did not run never prints PASS, and fails a strict run."""
+
+    def _run_main(self, argv: list[str], result: gate.Result, env: dict[str, str]) -> tuple[int, str, str]:
+        import contextlib
+        import io
+
+        fake = gate.Check("fake-check", lambda ctx: result, ("local", "ci", "release", "publish"), "fake")
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(gate, "CHECKS", [fake]), \
+                mock.patch.dict(gate.CHECKS_BY_NAME, {"fake-check": fake}, clear=True), \
+                mock.patch.dict(gate.os.environ, env), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = gate.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_local_run_prints_skip_with_the_reason_and_never_pass(self) -> None:
+        code, out, _ = self._run_main(["--profile", "local"], gate.skipped("tool X is missing"), {"CI": ""})
+        self.assertEqual(code, 0)
+        self.assertIn("SKIP fake-check (tool X is missing)", out)
+        self.assertNotIn("PASS fake-check", out)
+        self.assertIn("0 checks passed and 1 did not run (fake-check)", out)
+
+    def test_skip_fails_in_ci_in_strict_profiles_and_with_require_tools(self) -> None:
+        cases = [
+            (["--profile", "local"], {"CI": "true"}),
+            (["--profile", "ci"], {"CI": ""}),
+            (["--profile", "release"], {"CI": ""}),
+            (["--profile", "publish"], {"CI": ""}),
+            (["--profile", "local", "--require-tools"], {"CI": ""}),
+            (["--check", "fake-check"], {"CI": ""}),
+        ]
+        for argv, env in cases:
+            with self.subTest(argv=argv, env=env):
+                code, out, err = self._run_main(argv, gate.skipped("tool X is missing"), env)
+                self.assertEqual(code, 1)
+                self.assertIn("FAIL at fake-check", err)
+                self.assertIn("did not run: tool X is missing", err)
+                self.assertNotIn("PASS", out)
+
+    def test_every_check_that_returned_none_on_a_skip_now_returns_a_skip(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-skip-") as tmp:
+            root = Path(tmp)
+            with mock.patch.dict(gate.os.environ, {"WEAVON_ENV": tmp, "RELEASE_TAG": ""}), \
+                    mock.patch.object(shutil, "which", return_value=None):
+                self.assertSkips(gate.check_licence_scan(gate.GateContext(root=root, profile="local")))
+                self.assertSkips(gate.check_facts(gate.GateContext(root=root, profile="local")))
+                self.assertSkips(gate.check_cargo_deny(gate.GateContext(root=root, profile="local")))
+                self.assertSkips(gate.check_cargo_audit(gate.GateContext(root=root, profile="local")))
+                self.assertSkips(gate.check_release_notes(gate.GateContext(root=root, profile="local")))
+
+
+class WorkflowAuditTests(GateTestCase):
     def _seed_workflows(self, root: Path) -> None:
         for rel in gate.GATE_WORKFLOWS:
             src = gate.ROOT / rel
@@ -31,7 +97,7 @@ class WorkflowAuditTests(unittest.TestCase):
 
     def test_repo_workflows_all_call_unified_gate(self) -> None:
         ctx = gate.GateContext(root=gate.ROOT, profile="ci")
-        self.assertIsNone(gate.check_workflow_gate_audit(ctx))
+        self.assertPasses(gate.check_workflow_gate_audit(ctx))
 
     def test_planted_fault_missing_gate_call_in_each_workflow_fails(self) -> None:
         for rel in gate.GATE_WORKFLOWS:
@@ -41,7 +107,7 @@ class WorkflowAuditTests(unittest.TestCase):
                     self._seed_workflows(root)
                     (root / rel).write_text("# does not call unified gate\n", encoding="utf-8")
                     reason = gate.check_workflow_gate_audit(gate.GateContext(root=root, profile="ci"))
-                    self.assertIsNotNone(reason)
+                    reason = self.assertFails(reason)
                     self.assertIn(rel, reason)
 
     def test_planted_fault_unchecked_generate_notes_in_release_fails(self) -> None:
@@ -51,7 +117,7 @@ class WorkflowAuditTests(unittest.TestCase):
             rel = root / ".github/workflows/release.yml"
             rel.write_text(rel.read_text(encoding="utf-8") + "\n# --generate-notes\n", encoding="utf-8")
             reason = gate.check_workflow_gate_audit(gate.GateContext(root=root, profile="release"))
-            self.assertIsNotNone(reason)
+            reason = self.assertFails(reason)
             self.assertIn("--generate-notes", reason)
 
     def test_planted_fault_missing_or_unsafe_pr_concurrency_fails(self) -> None:
@@ -68,7 +134,7 @@ class WorkflowAuditTests(unittest.TestCase):
             ) + "\n"
             ci.write_text(no_conc, encoding="utf-8")
             reason = gate.check_workflow_gate_audit(gate.GateContext(root=root, profile="ci"))
-            self.assertIsNotNone(reason)
+            reason = self.assertFails(reason)
             self.assertIn("concurrency", reason)
 
             # Unconditional cancel-in-progress: true would cancel main/tag pushes and must fail.
@@ -78,7 +144,7 @@ class WorkflowAuditTests(unittest.TestCase):
             )
             ci.write_text(unsafe, encoding="utf-8")
             reason = gate.check_workflow_gate_audit(gate.GateContext(root=root, profile="ci"))
-            self.assertIsNotNone(reason)
+            reason = self.assertFails(reason)
             self.assertIn("cancel-in-progress", reason)
 
             # Any additional pull_request workflow lacking concurrency must also fail.
@@ -88,11 +154,11 @@ class WorkflowAuditTests(unittest.TestCase):
                 encoding="utf-8",
             )
             reason = gate.check_workflow_gate_audit(gate.GateContext(root=root, profile="ci"))
-            self.assertIsNotNone(reason)
+            reason = self.assertFails(reason)
             self.assertIn("extra.yml", reason)
 
 
-class MsrvMetadataTests(unittest.TestCase):
+class MsrvMetadataTests(GateTestCase):
     def _seed_msrv_repo(self, root: Path, msrv: str = "1.88") -> None:
         (root / "Cargo.toml").write_text(
             f'[workspace]\nmembers = ["crates/a"]\n[workspace.package]\nrust-version = "{msrv}"\n',
@@ -115,7 +181,7 @@ class MsrvMetadataTests(unittest.TestCase):
         )
 
     def test_repo_msrv_metadata_passes(self) -> None:
-        self.assertIsNone(gate.check_msrv_metadata(gate.GateContext(root=gate.ROOT, profile="ci")))
+        self.assertPasses(gate.check_msrv_metadata(gate.GateContext(root=gate.ROOT, profile="ci")))
 
     def test_planted_fault_crate_msrv_mismatch_fails(self) -> None:
         with tempfile.TemporaryDirectory(prefix="weavon-msrv-") as tmp:
@@ -126,7 +192,7 @@ class MsrvMetadataTests(unittest.TestCase):
                 encoding="utf-8",
             )
             reason = gate.check_msrv_metadata(gate.GateContext(root=root, profile="ci"))
-            self.assertIsNotNone(reason)
+            reason = self.assertFails(reason)
             self.assertIn("1.99", reason)
 
     def test_planted_fault_binding_msrv_mismatch_fails(self) -> None:
@@ -138,7 +204,7 @@ class MsrvMetadataTests(unittest.TestCase):
                 encoding="utf-8",
             )
             reason = gate.check_msrv_metadata(gate.GateContext(root=root, profile="ci"))
-            self.assertIsNotNone(reason)
+            reason = self.assertFails(reason)
             self.assertIn("bindings/python/native/Cargo.toml", reason)
 
     def test_planted_fault_readme_msrv_mismatch_fails(self) -> None:
@@ -150,11 +216,11 @@ class MsrvMetadataTests(unittest.TestCase):
                 encoding="utf-8",
             )
             reason = gate.check_msrv_metadata(gate.GateContext(root=root, profile="ci"))
-            self.assertIsNotNone(reason)
+            reason = self.assertFails(reason)
             self.assertIn("README.md", reason)
 
 
-class ReleaseManifestsTests(unittest.TestCase):
+class ReleaseManifestsTests(GateTestCase):
     def _seed_manifests(self, root: Path, version: str = "0.3.0") -> None:
         (root / "Cargo.toml").write_text(
             f'[workspace]\n[workspace.package]\nversion = "{version}"\n'
@@ -191,7 +257,7 @@ class ReleaseManifestsTests(unittest.TestCase):
         )
 
     def test_repo_manifests_agree(self) -> None:
-        self.assertIsNone(gate.check_release_manifests(gate.GateContext(root=gate.ROOT, profile="ci")))
+        self.assertPasses(gate.check_release_manifests(gate.GateContext(root=gate.ROOT, profile="ci")))
 
     def test_planted_fault_tag_mismatch_fails(self) -> None:
         with tempfile.TemporaryDirectory(prefix="weavon-rel-") as tmp:
@@ -200,7 +266,7 @@ class ReleaseManifestsTests(unittest.TestCase):
             reason = gate.check_release_manifests(
                 gate.GateContext(root=root, profile="release", tag="v0.3.1")
             )
-            self.assertIsNotNone(reason)
+            reason = self.assertFails(reason)
             self.assertIn("Version mismatch".lower(), reason.lower())
 
     def test_planted_fault_workspace_dep_pin_mismatch_fails(self) -> None:
@@ -213,7 +279,7 @@ class ReleaseManifestsTests(unittest.TestCase):
                 encoding="utf-8",
             )
             reason = gate.check_release_manifests(gate.GateContext(root=root, profile="ci"))
-            self.assertIsNotNone(reason)
+            reason = self.assertFails(reason)
             self.assertIn("weavon-core", reason)
 
     def test_planted_fault_prerelease_tag_rejected_for_stable_publish(self) -> None:
@@ -223,11 +289,11 @@ class ReleaseManifestsTests(unittest.TestCase):
             reason = gate.check_release_manifests(
                 gate.GateContext(root=root, profile="publish", tag="v0.3.1-rc.1", dry_run=False)
             )
-            self.assertIsNotNone(reason)
+            reason = self.assertFails(reason)
             self.assertIn("prerelease", reason)
 
 
-class ReleaseNotesTests(unittest.TestCase):
+class ReleaseNotesTests(GateTestCase):
     def test_clean_notes_pass_and_write_output(self) -> None:
         with tempfile.TemporaryDirectory(prefix="weavon-notes-") as tmp:
             root = Path(tmp)
@@ -250,7 +316,7 @@ class ReleaseNotesTests(unittest.TestCase):
                 notes_file=notes,
                 write_notes=out,
             )
-            self.assertIsNone(gate.check_release_notes(ctx))
+            self.assertPasses(gate.check_release_notes(ctx))
             self.assertEqual(out.read_text(encoding="utf-8"), notes.read_text(encoding="utf-8"))
 
     def test_planted_faults_in_release_notes_fail(self) -> None:
@@ -283,7 +349,7 @@ class ReleaseNotesTests(unittest.TestCase):
             subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=root, check=True)
             subprocess.run(["git", "tag", "v0.3.1"], cwd=root, check=True)
             reason = gate.check_release_notes(gate.GateContext(root=root, profile="release", tag="v0.3.1"))
-            self.assertIsNotNone(reason)
+            reason = self.assertFails(reason)
             self.assertIn("lightweight tag", reason)
 
             subprocess.run(["git", "tag", "-d", "v0.3.1"], cwd=root, check=True, stdout=subprocess.DEVNULL)
@@ -292,7 +358,7 @@ class ReleaseNotesTests(unittest.TestCase):
                 cwd=root,
                 check=True,
             )
-            self.assertIsNone(
+            self.assertPasses(
                 gate.check_release_notes(gate.GateContext(root=root, profile="release", tag="v0.3.1"))
             )
 
@@ -305,17 +371,21 @@ class ReleaseNotesTests(unittest.TestCase):
             reason = gate.check_release_notes(
                 gate.GateContext(root=root, profile="release", tag="v0.3.1", notes_file=notes)
             )
-            self.assertIsNotNone(reason)
+            reason = self.assertFails(reason)
             self.assertIn("CHANGELOG.md", reason)
 
 
-class FactsAndOracleStampsTests(unittest.TestCase):
+class FactsAndOracleStampsTests(GateTestCase):
     def test_facts_check_fails_when_missing_in_release_profile(self) -> None:
         with tempfile.TemporaryDirectory(prefix="weavon-facts-missing-") as tmp:
             root = Path(tmp)
-            reason = gate.check_facts(gate.GateContext(root=root, profile="release"))
-            self.assertIsNotNone(reason)
-            self.assertIn("check_facts.py", reason)
+            check = gate.CHECKS_BY_NAME["facts-check"]
+            with mock.patch.dict(gate.os.environ, {"CI": ""}):
+                for profile in ("release", "publish"):
+                    reason = self.assertFails(gate.evaluate(check, gate.GateContext(root=root, profile=profile)))
+                    self.assertIn("did not run: tools/site/check_facts.py is missing", reason)
+                reason = self.assertSkips(gate.evaluate(check, gate.GateContext(root=root, profile="local")))
+                self.assertIn("check_facts.py", reason)
 
     def test_facts_check_fails_when_seeded_script_exits_nonzero(self) -> None:
         with tempfile.TemporaryDirectory(prefix="weavon-facts-fail-") as tmp:
@@ -324,18 +394,18 @@ class FactsAndOracleStampsTests(unittest.TestCase):
             script.parent.mkdir(parents=True)
             script.write_text("import sys; sys.exit(1)\n", encoding="utf-8")
             reason = gate.check_facts(gate.GateContext(root=root, profile="ci"))
-            self.assertIsNotNone(reason)
+            reason = self.assertFails(reason)
             self.assertIn("failed", reason)
 
     def test_oracle_stamps_fails_when_test_missing_or_failing(self) -> None:
         ctx = gate.GateContext(root=gate.ROOT, profile="release")
         with mock.patch.object(gate, "run_cmd", return_value=(0, "test result: ok. 0 passed; 0 failed\n")):
             reason = gate.check_oracle_stamps(ctx)
-            self.assertIsNotNone(reason)
+            reason = self.assertFails(reason)
             self.assertIn("did not run", reason)
         with mock.patch.object(gate, "run_cmd", return_value=(101, "FAILED\n")):
             reason = gate.check_oracle_stamps(ctx)
-            self.assertIsNotNone(reason)
+            reason = self.assertFails(reason)
             self.assertIn("failed", reason)
         with mock.patch.object(
             gate,
@@ -346,7 +416,7 @@ class FactsAndOracleStampsTests(unittest.TestCase):
             ],
         ):
             reason = gate.check_oracle_stamps(ctx)
-            self.assertIsNotNone(reason)
+            reason = self.assertFails(reason)
             self.assertIn("every_stored_record_names_the_declared_oracle", reason)
         with mock.patch.object(
             gate,
@@ -358,7 +428,7 @@ class FactsAndOracleStampsTests(unittest.TestCase):
             ],
         ):
             reason = gate.check_oracle_stamps(ctx)
-            self.assertIsNotNone(reason)
+            reason = self.assertFails(reason)
             self.assertIn("conformance", reason)
         with mock.patch.object(
             gate,
@@ -369,10 +439,10 @@ class FactsAndOracleStampsTests(unittest.TestCase):
                 (0, "test result: ok. 1 passed; 0 failed\n"),
             ],
         ):
-            self.assertIsNone(gate.check_oracle_stamps(ctx))
+            self.assertPasses(gate.check_oracle_stamps(ctx))
 
 
-class CargoDenyAndAuditTests(unittest.TestCase):
+class CargoDenyAndAuditTests(GateTestCase):
     def test_deny_toml_forbids_copyleft_and_checks_all_sections(self) -> None:
         data = tomllib.loads((gate.ROOT / "deny.toml").read_text(encoding="utf-8"))
         for section in ("advisories", "licenses", "bans", "sources"):
@@ -385,10 +455,15 @@ class CargoDenyAndAuditTests(unittest.TestCase):
         self.assertEqual(data["bans"]["wildcards"], "deny")
 
     def test_missing_cargo_deny_or_audit_fails_in_ci_and_release(self) -> None:
-        for profile in ("ci", "release", "publish"):
-            with mock.patch.object(shutil, "which", return_value=None):
-                self.assertIsNotNone(gate.check_cargo_deny(gate.GateContext(root=gate.ROOT, profile=profile)))
-                self.assertIsNotNone(gate.check_cargo_audit(gate.GateContext(root=gate.ROOT, profile=profile)))
+        for name in ("cargo-deny", "cargo-audit"):
+            check = gate.CHECKS_BY_NAME[name]
+            with mock.patch.object(shutil, "which", return_value=None), mock.patch.dict(gate.os.environ, {"CI": ""}):
+                for profile in ("ci", "release", "publish", "security"):
+                    with self.subTest(check=name, profile=profile):
+                        reason = self.assertFails(gate.evaluate(check, gate.GateContext(root=gate.ROOT, profile=profile)))
+                        self.assertIn("did not run", reason)
+                with self.subTest(check=name, profile="local"):
+                    self.assertSkips(gate.evaluate(check, gate.GateContext(root=gate.ROOT, profile="local")))
 
     def test_cargo_deny_rejects_seeded_copyleft_licence(self) -> None:
         if shutil.which("cargo-deny") is None:
@@ -419,22 +494,22 @@ class CargoDenyAndAuditTests(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0, f"expected GPL-3.0-only to fail cargo-deny: {proc.stdout}\n{proc.stderr}")
 
 
-class SiteAssetsAndSizeLedgerTests(unittest.TestCase):
+class SiteAssetsAndSizeLedgerTests(GateTestCase):
     def test_site_assets_rejects_bad_cname_and_bad_wasm(self) -> None:
         with tempfile.TemporaryDirectory(prefix="weavon-site-") as tmp:
             root = Path(tmp)
             (root / "site/wasm").mkdir(parents=True)
             (root / "site/CNAME").write_text("wrong.example\n", encoding="utf-8")
             reason = gate.check_site_assets(gate.GateContext(root=root, profile="pages"))
-            self.assertIsNotNone(reason)
+            reason = self.assertFails(reason)
             self.assertIn("CNAME", reason)
 
             (root / "site/CNAME").write_text("weavon.org\n", encoding="utf-8")
             (root / "site/install.sh").write_text("#!/bin/sh\n# https://weavon.org\n", encoding="utf-8")
             (root / "site/install.ps1").write_text("# https://weavon.org\n", encoding="utf-8")
             (root / "site/wasm/weavon_wasm.wasm").write_bytes(b"NOPE")
-            reason = gate.check_site_assets(gate.GateContext(root=root, profile="pages"))
-            self.assertIsNotNone(reason)
+            reason = gate.check_site_wasm(gate.GateContext(root=root, profile="pages"))
+            reason = self.assertFails(reason)
             self.assertIn("WebAssembly", reason)
 
     def test_size_ledger_fails_on_seeded_oversize_binary(self) -> None:
@@ -478,7 +553,7 @@ class SiteAssetsAndSizeLedgerTests(unittest.TestCase):
             manifest.parent.mkdir(parents=True)
             manifest.write_text('[package]\nname = "weavon"\n[features]\nformat-markdown = []\n', encoding="utf-8")
             reason = gate.check_cargo_features(gate.GateContext(root=root, profile="ci"))
-            self.assertIsNotNone(reason)
+            reason = self.assertFails(reason)
             self.assertIn("missing expected features", reason)
 
         with mock.patch.object(
@@ -488,7 +563,7 @@ class SiteAssetsAndSizeLedgerTests(unittest.TestCase):
             + [(0, "weavon-cli v0.3.0\n└── weavon-lua v0.3.0\n")],
         ):
             reason = gate.check_cargo_features(gate.GateContext(root=gate.ROOT, profile="ci"))
-            self.assertIsNotNone(reason)
+            reason = self.assertFails(reason)
             self.assertIn("weavon-lua", reason)
 
     def test_docs_fmt_fails_on_unformatted_canonical_doc(self) -> None:
@@ -499,7 +574,7 @@ class SiteAssetsAndSizeLedgerTests(unittest.TestCase):
             fake_bin.write_bytes(b"")
             with mock.patch.object(gate, "run_cmd", return_value=(1, "SECURITY.md needs formatting\n")):
                 reason = gate.check_docs_fmt(gate.GateContext(root=root, profile="ci", binary=fake_bin))
-                self.assertIsNotNone(reason)
+                reason = self.assertFails(reason)
                 self.assertIn("weavon fmt --check failed", reason)
 
     def test_site_build_fails_on_stale_generated_file(self) -> None:
@@ -510,13 +585,13 @@ class SiteAssetsAndSizeLedgerTests(unittest.TestCase):
             script.write_text("import sys\nprint('stale: site/index.html')\nsys.exit(1)\n", encoding="utf-8")
             check = gate.CHECKS_BY_NAME["site-build"]
             reason = check.run(gate.GateContext(root=root, profile="ci"))
-            self.assertIsNotNone(reason)
+            reason = self.assertFails(reason)
             self.assertIn("exit code 1", reason)
 
     def test_bindings_native_fails_when_build_fails(self) -> None:
         with mock.patch.object(gate, "run_cmd", return_value=(101, "compile error\n")):
             reason = gate.check_bindings_native(gate.GateContext(root=gate.ROOT, profile="bindings"))
-            self.assertIsNotNone(reason)
+            reason = self.assertFails(reason)
             self.assertIn("PyO3 native build failed", reason)
 
     def test_bindings_native_looks_for_the_library_in_the_cargo_target_dir(self) -> None:
@@ -531,7 +606,7 @@ class SiteAssetsAndSizeLedgerTests(unittest.TestCase):
                             mock.patch.object(gate, "run_cmd", return_value=(0, "")), \
                             mock.patch.object(gate.Path, "is_file", return_value=False):
                         reason = gate.check_bindings_native(gate.GateContext(root=gate.ROOT, profile="bindings"))
-                    self.assertIsNotNone(reason)
+                    reason = self.assertFails(reason)
                     self.assertIn("built PyO3 library missing at", reason)
                     self.assertIn(str(expected), reason)
 
@@ -539,7 +614,7 @@ class SiteAssetsAndSizeLedgerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="weavon-lic-") as tmp:
             with mock.patch.dict(gate.os.environ, {"WEAVON_ENV": tmp}):
                 reason = gate.check_licence_scan(gate.GateContext(root=gate.ROOT, profile="maintainer"))
-                self.assertIsNotNone(reason)
+                reason = self.assertFails(reason)
                 self.assertIn("licence scan index missing", reason)
 
 

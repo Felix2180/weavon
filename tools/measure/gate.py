@@ -140,9 +140,12 @@ def unified_step(check: unified_gate.Check) -> Step:
             profile="measure",
             base=gate.base if gate is not None else None,
             require_licence_index=True,
+            require_tools=True,
             log_path=log,
         )
-        return check.run(ctx)
+        # require_tools: a check that did not run fails this gate.
+        result = unified_gate.evaluate(check, ctx)
+        return None if result.status is unified_gate.Status.PASS else result.reason
 
     return Step(check.name, run)
 
@@ -153,7 +156,8 @@ without_rust_comments = unified_gate.without_rust_comments
 
 def no_oracle_call(_gate: Gate, log: Path) -> str | None:
     ctx = unified_gate.GateContext(root=ROOT, profile="measure", log_path=log)
-    return unified_gate.check_no_oracle_call(ctx)
+    result = unified_gate.check_no_oracle_call(ctx)
+    return None if result.status is unified_gate.Status.PASS else result.reason
 
 
 def oracle_sha256(_gate: Gate, log: Path) -> str | None:
