@@ -255,7 +255,7 @@ fn build_clean_deletes_outputs_and_stops_with_hint_in_markup_context() {
     work.write("out/note.html", "STALE\n");
     work.write("llm/note.md", "KEEP\n");
 
-    let clean_html = work.run(&["build", "docs", "--output-dir", "out", "--clean"]);
+    let clean_html = work.run(&["build", "docs", "--output-dir", "out", "--clean", "--force"]);
     assert_eq!(clean_html.code, 0, "{}", clean_html.stderr);
     let rebuilt = fs::read_to_string(work.0.join("out/note.html")).unwrap();
     assert!(
@@ -291,8 +291,139 @@ fn build_clean_deletes_outputs_and_stops_with_hint_in_markup_context() {
         "--output-dir",
         "llm",
         "--clean-markup",
+        "--force",
     ]);
     assert_eq!(clean_markup.code, 0, "{}", clean_markup.stderr);
+}
+
+#[test]
+fn build_protects_handwritten_files_across_all_output_dir_shapes() {
+    let work = Work::new("protect-handwritten");
+    let authored = "<html><body><h1>Hand-Written Page</h1></body></html>\n";
+
+    // 1. --output-dir equal to input folder (`.`)
+    work.write("same/page.md", "# From MD\n");
+    work.write("same/page.html", authored);
+    for extra in [&[][..], &["--clean-output"][..]] {
+        let mut args = vec!["build", "same", "--output-dir", "same", "--no-cache"];
+        args.extend_from_slice(extra);
+        let res = work.run(&args);
+        assert_eq!(res.code, 6, "same dir {extra:?}: {}", res.stderr);
+        assert_eq!(
+            fs::read_to_string(work.0.join("same/page.html")).unwrap(),
+            authored
+        );
+    }
+
+    // 2. --output-dir is the parent of input folder (`docs` -> `.`)
+    work.write("parent/docs/page.md", "# From MD\n");
+    work.write("parent/page.html", authored);
+    for extra in [&[][..], &["--clean-output"][..]] {
+        let mut args = vec!["build", "docs", "--output-dir", ".", "--no-cache"];
+        args.extend_from_slice(extra);
+        let res = work.run_with(&args, None, |cmd| {
+            cmd.current_dir(work.0.join("parent"));
+        });
+        assert_eq!(res.code, 6, "parent dir {extra:?}: {}", res.stderr);
+        assert!(res.stderr.contains("--force"), "{}", res.stderr);
+        assert_eq!(
+            fs::read_to_string(work.0.join("parent/page.html")).unwrap(),
+            authored
+        );
+    }
+    // With --force, overwrite succeeds and records manifest so subsequent builds work without --force.
+    let forced = work.run_with(
+        &[
+            "build",
+            "docs",
+            "--output-dir",
+            ".",
+            "--force",
+            "--no-cache",
+        ],
+        None,
+        |cmd| {
+            cmd.current_dir(work.0.join("parent"));
+        },
+    );
+    assert_eq!(forced.code, 0, "{}", forced.stderr);
+    assert!(
+        fs::read_to_string(work.0.join("parent/page.html"))
+            .unwrap()
+            .contains("From MD")
+    );
+    let rebuild = work.run_with(
+        &[
+            "build",
+            "docs",
+            "--output-dir",
+            ".",
+            "--clean-output",
+            "--no-cache",
+        ],
+        None,
+        |cmd| {
+            cmd.current_dir(work.0.join("parent"));
+        },
+    );
+    assert_eq!(
+        rebuild.code, 0,
+        "tracked rebuild failed: {}",
+        rebuild.stderr
+    );
+
+    // 3. --output-dir is a child of input folder (`docs` -> `docs/sub`)
+    work.write("child/docs/page.md", "# From MD\n");
+    work.write("child/docs/sub/page.html", authored);
+    for extra in [&[][..], &["--clean-output"][..]] {
+        let mut args = vec!["build", "docs", "--output-dir", "docs/sub", "--no-cache"];
+        args.extend_from_slice(extra);
+        let res = work.run_with(&args, None, |cmd| {
+            cmd.current_dir(work.0.join("child"));
+        });
+        assert_eq!(res.code, 6, "child dir {extra:?}: {}", res.stderr);
+        assert_eq!(
+            fs::read_to_string(work.0.join("child/docs/sub/page.html")).unwrap(),
+            authored
+        );
+    }
+
+    // 4. --output-dir through a symlink
+    #[cfg(unix)]
+    {
+        work.write("sym/docs/page.md", "# From MD\n");
+        work.write("sym/real-out/page.html", authored);
+        std::os::unix::fs::symlink(work.0.join("sym/real-out"), work.0.join("sym/out-link"))
+            .unwrap();
+        for extra in [&[][..], &["--clean-output"][..]] {
+            let mut args = vec!["build", "docs", "--output-dir", "out-link", "--no-cache"];
+            args.extend_from_slice(extra);
+            let res = work.run_with(&args, None, |cmd| {
+                cmd.current_dir(work.0.join("sym"));
+            });
+            assert_eq!(res.code, 6, "symlink dir {extra:?}: {}", res.stderr);
+            assert_eq!(
+                fs::read_to_string(work.0.join("sym/real-out/page.html")).unwrap(),
+                authored
+            );
+        }
+    }
+
+    // 5. --output-dir with a relative path (`../out`)
+    work.write("rel/src/docs/page.md", "# From MD\n");
+    work.write("rel/out/page.html", authored);
+    for extra in [&[][..], &["--clean-output"][..]] {
+        let mut args = vec!["build", "docs", "--output-dir", "../out", "--no-cache"];
+        args.extend_from_slice(extra);
+        let res = work.run_with(&args, None, |cmd| {
+            cmd.current_dir(work.0.join("rel/src"));
+        });
+        assert_eq!(res.code, 6, "relative dir {extra:?}: {}", res.stderr);
+        assert_eq!(
+            fs::read_to_string(work.0.join("rel/out/page.html")).unwrap(),
+            authored
+        );
+    }
 }
 
 #[test]

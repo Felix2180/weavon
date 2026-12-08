@@ -472,6 +472,7 @@ targets:
             "--css",
             "extra.css",
             "--clean-output",
+            "--force",
         ],
     );
     assert_eq!(res.code, 0, "{}", res.stderr);

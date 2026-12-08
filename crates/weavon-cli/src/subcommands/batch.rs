@@ -140,6 +140,7 @@ struct BookCli {
     clean: bool,
     clean_output: bool,
     clean_markup: bool,
+    force: bool,
     sandbox: bool,
     offline: bool,
     pdf_preset: Option<String>,
@@ -237,6 +238,7 @@ fn scan_build_args(arguments: &[String]) -> Result<BookCli> {
                     cli.clean_markup = true;
                     cli.has_legacy_flags = true;
                 }
+                "force" => cli.force = true,
                 "sandbox" => {
                     cli.sandbox = !inline.is_some_and(|v| v.eq_ignore_ascii_case("false"));
                 }
@@ -629,7 +631,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
                 out.push(arg.clone());
                 continue;
             }
-            if !after_sep && matches!(arg.as_str(), "--clean" | "--clean-output") {
+            if !after_sep && matches!(arg.as_str(), "--clean" | "--clean-output" | "--force") {
                 continue;
             }
             out.push(arg.clone());
@@ -679,7 +681,12 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
                     ));
                 }
             }
-            run_conversion_batch_inner(*settings, positional, cli.clean || cli.clean_output)
+            run_conversion_batch_inner(
+                *settings,
+                positional,
+                cli.clean || cli.clean_output,
+                cli.force,
+            )
         }
     }
 }
@@ -819,6 +826,12 @@ fn run_multi_target_book(cli: &BookCli, config: ResolvedConfig, trusted: bool) -
         &book_dep_hash,
     )?;
 
+    let planned_book_outputs: Vec<PathBuf> = plans
+        .iter()
+        .flat_map(|p| std::iter::once(p.output_path.clone()).chain(p.search_path.clone()))
+        .collect();
+    check_existing_outputs_safe(&approved_output_root, &planned_book_outputs, cli.force)?;
+
     if cli.clean || cli.clean_output {
         clean_book_outputs(&input_paths, &plans)?;
     }
@@ -927,10 +940,17 @@ fn run_multi_target_book(cli: &BookCli, config: ResolvedConfig, trusted: bool) -
 
     let mut built = 0usize;
     let mut failed = 0usize;
+    let mut written_book_outputs = Vec::new();
     for (plan, slot) in plans.iter().zip(results) {
         match slot.into_inner().ok().flatten() {
             Some(Ok(_out_path)) => {
                 built += 1;
+                written_book_outputs.push(plan.output_path.clone());
+                if let Some(search_path) = &plan.search_path
+                    && search_path.is_file()
+                {
+                    written_book_outputs.push(search_path.clone());
+                }
             }
             Some(Err(err)) => {
                 failed += 1;
@@ -945,6 +965,7 @@ fn run_multi_target_book(cli: &BookCli, config: ResolvedConfig, trusted: bool) -
     }
     if built > 0 {
         mark_weavon_output_dir(&approved_output_root, Some(&canonical_project_root));
+        record_generated_outputs(&approved_output_root, &written_book_outputs);
     }
     if let Some(summary) = asset_summary {
         note(&summary);
@@ -3262,13 +3283,14 @@ pub(super) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 /// An input that does not exist, or no input, gives [`Error::Option`]. A
 /// failed file does not give an error: it gives exit code 1.
 pub fn run_conversion_batch(settings: Settings, inputs: Vec<String>) -> Result<i32> {
-    run_conversion_batch_inner(settings, inputs, false)
+    run_conversion_batch_inner(settings, inputs, false, false)
 }
 
 fn run_conversion_batch_inner(
     settings: Settings,
     inputs: Vec<String>,
     clean_output: bool,
+    force: bool,
 ) -> Result<i32> {
     // The workers run at the same time, so each would overwrite the one
     // report file of the others.
@@ -3290,7 +3312,7 @@ fn run_conversion_batch_inner(
         .unwrap_or_else(|| FormatSpec::parse(&to))
         .name;
     let extension = output_extension(&format);
-    let jobs = expand_inputs(&inputs, Path::new(&output_dir), extension)?;
+    let jobs = expand_inputs(&inputs, Path::new(&output_dir), extension, force)?;
     if jobs.is_empty() {
         return Err(crate::opt_err(
             "weavon: the batch has no input files.\nhint: pass a file, folder, or glob, for example: weavon build .",
@@ -3331,6 +3353,7 @@ fn run_conversion_batch_inner(
             planned_outputs.push(resolved);
         }
     }
+    check_existing_outputs_safe(&approved_output_root, &planned_outputs, force)?;
     if clean_output {
         clean_planned_paths(&protected_inputs, &planned_outputs)?;
     }
@@ -3429,17 +3452,14 @@ fn run_conversion_batch_inner(
             None => {}
         }
     }
-    if converted > 0 {
-        let manifest_input_roots = batch_input_roots(&inputs);
-        mark_weavon_output_dir(&approved_output_root, None);
-        record_generated_outputs(
-            &approved_output_root,
-            &manifest_input_roots,
-            &written_outputs,
-        );
-    }
     if settings.native.emit_llms_txt {
         write_llms_txt(&output_dir, &entries)?;
+        written_outputs.push(approved_output_root.join("llms.txt"));
+        written_outputs.push(approved_output_root.join("llms-full.txt"));
+    }
+    if converted > 0 {
+        mark_weavon_output_dir(&approved_output_root, None);
+        record_generated_outputs(&approved_output_root, &written_outputs);
     }
     if let Some(summary) = optimizer.as_deref().and_then(|o| o.stats().summary_line()) {
         note(&summary);
@@ -3730,7 +3750,12 @@ pub(super) fn output_extension(format: &str) -> &str {
 
 /// Expands the inputs to files. A folder gives its document files; a glob
 /// pattern gives the files that match it.
-fn expand_inputs(inputs: &[String], output_dir: &Path, target_extension: &str) -> Result<Vec<Job>> {
+fn expand_inputs(
+    inputs: &[String],
+    output_dir: &Path,
+    target_extension: &str,
+    force: bool,
+) -> Result<Vec<Job>> {
     let skip = resolve_real_path(output_dir).ok();
     let generated_manifest = skip.as_deref().and_then(load_generated_manifest);
     let mut jobs = Vec::new();
@@ -3798,7 +3823,7 @@ fn expand_inputs(inputs: &[String], output_dir: &Path, target_extension: &str) -
                     && relative_stem_key(&relative).is_some_and(|stem| source_stems.contains(&stem))
                 {
                     let planned = output_path(&output_dir_str, &relative, target_extension);
-                    if lexical_path(&full) != lexical_path(&planned) {
+                    if force || lexical_path(&full) != lexical_path(&planned) {
                         continue;
                     }
                 }
@@ -3907,15 +3932,8 @@ fn load_generated_manifest(output_root: &Path) -> Option<GeneratedManifest> {
     Some(GeneratedManifest { entries })
 }
 
-fn record_generated_outputs(
-    output_root: &Path,
-    input_roots: &[PathBuf],
-    written_outputs: &[PathBuf],
-) {
-    let overlaps_input = input_roots.iter().any(|root| {
-        output_root == root || output_root.starts_with(root) || root.starts_with(output_root)
-    });
-    if !overlaps_input || written_outputs.is_empty() {
+fn record_generated_outputs(output_root: &Path, written_outputs: &[PathBuf]) {
+    if written_outputs.is_empty() {
         return;
     }
     let manifest_path = output_root.join(GENERATED_MANIFEST);
@@ -3983,6 +4001,57 @@ fn is_generated_weavon_html(path: &Path) -> bool {
     }
     let text = String::from_utf8_lossy(&head);
     text.contains("<meta name=\"generator\" content=\"weavon ") || text.contains("id=\"book-toc\"")
+}
+
+fn check_existing_outputs_safe(
+    output_root: &Path,
+    planned_outputs: &[PathBuf],
+    force: bool,
+) -> Result<()> {
+    if force {
+        return Ok(());
+    }
+    let manifest = load_generated_manifest(output_root);
+    for path in planned_outputs {
+        let meta = match std::fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => {
+                return Err(weavon::error::io_error(
+                    &path.to_string_lossy(),
+                    "metadata",
+                    &err,
+                ));
+            }
+        };
+        if meta.is_dir() {
+            return Err(crate::opt_err_fmt(format_args!(
+                "weavon build: cannot overwrite directory '{}'",
+                path.display()
+            )));
+        }
+        if meta.file_type().is_symlink() {
+            return Err(crate::opt_err_fmt(format_args!(
+                "weavon build: refusing to overwrite existing symlink '{}'.\nhint: pass '--force' to overwrite existing files, or choose another '--output-dir'.",
+                path.display()
+            )));
+        }
+        let tracked = manifest.as_ref().is_some_and(|m| {
+            let resolved = resolve_real_path(path).unwrap_or_else(|_| path.clone());
+            let stored = manifest_stored_path(output_root, &resolved);
+            let key = manifest_lookup_key(&stored);
+            m.entries.get(&key).is_some_and(|entry| {
+                hash_file_content(&resolved).as_deref() == Some(entry.hash.as_str())
+            })
+        });
+        if !tracked {
+            return Err(crate::opt_err_fmt(format_args!(
+                "weavon build: refusing to overwrite existing file '{}' that was not generated by weavon.\nhint: pass '--force' to overwrite existing files, or choose another '--output-dir'.",
+                path.display()
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn clean_planned_paths(input_paths: &[PathBuf], outputs: &[PathBuf]) -> Result<()> {
@@ -5213,12 +5282,13 @@ mod tests {
         std::fs::write(out.join("page.html"), "STALE\n").unwrap();
         std::fs::write(llm_out.join("page.md"), "KEEP_EXISTING\n").unwrap();
 
-        // 1. Plain batch build with `--clean` removes prior planned output and rebuilds.
+        // 1. Plain batch build with `--clean --force` removes prior untracked output and rebuilds.
         let args_ok: Vec<String> = [
             docs.to_string_lossy().into_owned(),
             "--output-dir".into(),
             out.to_string_lossy().into_owned(),
             "--clean".into(),
+            "--force".into(),
             "--no-cache".into(),
         ]
         .into();
@@ -5263,7 +5333,7 @@ mod tests {
         assert_eq!(err_mc.exit_code(), 6);
         assert!(err_mc.to_string().contains("--clean-markup"), "{err_mc}");
 
-        // 4. Explicit `--clean-markup` succeeds in batch mode.
+        // 4. Explicit `--clean-markup --force` succeeds in batch mode over untracked file.
         let args_markup: Vec<String> = [
             docs.to_string_lossy().into_owned(),
             "-t".into(),
@@ -5271,6 +5341,7 @@ mod tests {
             "--output-dir".into(),
             llm_out.to_string_lossy().into_owned(),
             "--clean-markup".into(),
+            "--force".into(),
             "--no-cache".into(),
         ]
         .into();
