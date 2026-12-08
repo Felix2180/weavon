@@ -651,6 +651,9 @@ class TestSingleSourceFacts(unittest.TestCase):
             "tools/measure/licence-allow.tsv",
             "tools/site/check_facts.py",
             "tools/measure/test_facts.py",
+            "tools/check_repo_hygiene.py",
+            "tools/test_check_repo_hygiene.py",
+            "tools/repo-hygiene-baseline.json",
         }
         record_only_re = _re.compile(r"(?:/tests/(?:fixtures|replay|data)/|\.jsonl$|\.tsv$|replay\.json$)")
 

@@ -284,7 +284,7 @@
     },
     {
       "path": "THIRD_PARTY_NOTICES.md",
-      "text": "| Original Rust syntax definitions (132 languages, covering 194 of 194 Pandoc 3.13 languages alongside the 62 permissive KDE language definitions plus Alerts) | Weavon contributors. Public language references and black-box Pandoc output. No KDE or skylighting XML file is a source. | MIT OR Apache-2.0 | `crates/weavon-highlight/clean_defs/` | Not applicable. See [ADR 25](docs/ADR.md#adr-25-original-rust-highlighting-definitions). |",
+      "text": "| Original Rust syntax definitions (132 languages, covering 194 of 194 Pandoc 3.14 languages alongside the 62 permissive KDE language definitions plus Alerts) | Weavon contributors. Public language references and black-box Pandoc output. No KDE or skylighting XML file is a source. | MIT OR Apache-2.0 | `crates/weavon-highlight/clean_defs/` | Not applicable. See [ADR 25](docs/ADR.md#adr-25-original-rust-highlighting-definitions). |",
       "class": "record",
       "reason": "third-party licence attribution or upstream provenance record"
     },
@@ -930,13 +930,6 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-ast/src/lib.rs",
-      "text": "//! package `pandoc-types` 1.23.1.2, which Pandoc 3.13 uses. The JSON form of",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
       "path": "crates/weavon-ast/src/sort.rs",
       "text": "//! copies of 1 KB to 3 KB each. The methods of [`SortCold`] sort a list of",
       "class": "not-a-fact",
@@ -1371,23 +1364,15 @@
     },
     {
       "path": "crates/weavon-cli/src/convert/input.rs",
-      "text": "/// Reads up to `max_bytes` from `reader`, reading at most `max_bytes + 1` bytes",
+      "text": "/// (64 MiB) so an endless or oversized response cannot exhaust memory.",
       "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+      "reason": "HTTP input size limit in a code comment (64 MiB)"
     },
     {
       "path": "crates/weavon-cli/src/convert/input.rs",
-      "text": "/// The file extensions that Pandoc 3.13 knows and their formats. Each entry",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-cli/src/convert/metadata.rs",
-      "text": "/// stringified value contains no `.`, matching Pandoc 3.13 (I-CLI-40), and",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
+      "text": "/// Reads up to `max_bytes` from `reader`, reading at most `max_bytes + 1` bytes",
+      "class": "not-a-fact",
+      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
       "path": "crates/weavon-cli/src/convert/resource_tests.rs",
@@ -1420,13 +1405,6 @@
     {
       "path": "crates/weavon-cli/src/convert/resource_tests.rs",
       "text": "/// Pandoc 3.13 with `--sandbox`: `SOURCE_DATE_EPOCH` gives no",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-cli/src/convert/resources.rs",
-      "text": "/// match Pandoc 3.13's `--extract-media` output.",
       "class": "pending",
       "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
       "branch": "fix/pandoc-3.14-proof"
@@ -1474,20 +1452,6 @@
       "branch": "fix/pandoc-3.14-proof"
     },
     {
-      "path": "crates/weavon-cli/src/data_files.rs",
-      "text": "//! The names of the data files of Pandoc 3.13, grouped by shared prefix and",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-cli/src/data_files.rs",
-      "text": "/// Returns `true` when `path` is one of the default data files of Pandoc 3.13.",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
       "path": "crates/weavon-cli/src/defaults.rs",
       "text": "// A map without `type` is an error in Pandoc 3.13.",
       "class": "pending",
@@ -1522,20 +1486,6 @@
       "branch": "fix/pandoc-3.14-proof"
     },
     {
-      "path": "crates/weavon-cli/src/info.rs",
-      "text": "/// Returns the input format names of Pandoc 3.13.",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-cli/src/info.rs",
-      "text": "/// Returns the output format names of Pandoc 3.13.",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
       "path": "crates/weavon-cli/src/lib.rs",
       "text": "/// 32 KB of stack for one level, so this depth fits in the stack.",
       "class": "not-a-fact",
@@ -1546,20 +1496,6 @@
       "text": "/// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> for `--request-header` with `A:1 B:2 A:3 user-agent:x`:",
       "class": "not-a-fact",
       "reason": "non-fact quantity (1 B) on line whose Pandoc 3.14 span is bound or structurally checked"
-    },
-    {
-      "path": "crates/weavon-cli/src/native.rs",
-      "text": "//! keeps each message, exit code and output of Pandoc 3.13. Native mode",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-cli/src/native/hints.rs",
-      "text": "//! Pandoc 3.13.",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
     },
     {
       "path": "crates/weavon-cli/src/subcommands/assets.rs",
@@ -1590,13 +1526,6 @@
       "text": "/// Maximum rendered output size per document (64 MiB) to guard against",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-cli/src/subcommands/mod.rs",
-      "text": "//! is an input file name, as in Pandoc 3.13.",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
     },
     {
       "path": "crates/weavon-cli/src/subcommands/setup.rs",
@@ -1879,6 +1808,30 @@
       "branch": "fix/pandoc-3.14-proof"
     },
     {
+      "path": "crates/weavon-cli/tests/url_inputs.rs",
+      "text": "// 72 MiB of zeros compresses to ~72 KiB, exceeding the 64 MiB decoded cap.",
+      "class": "not-a-fact",
+      "reason": "HTTP input size limit in a test comment"
+    },
+    {
+      "path": "crates/weavon-cli/tests/url_inputs.rs",
+      "text": "// Advertises a 100 MB body (above the 64 MiB HTTP cap) without",
+      "class": "not-a-fact",
+      "reason": "HTTP input size limit in a test comment"
+    },
+    {
+      "path": "crates/weavon-cli/tests/url_inputs.rs",
+      "text": "// Body exceeding the 64 MiB HTTP cap stops with exit 61.",
+      "class": "not-a-fact",
+      "reason": "HTTP input size limit in a test comment"
+    },
+    {
+      "path": "crates/weavon-cli/tests/url_inputs.rs",
+      "text": "// Gzip bomb stops at 64 MiB decoded cap in compat, native -f, and native single-URL clipper.",
+      "class": "not-a-fact",
+      "reason": "HTTP input size limit in a test comment"
+    },
+    {
       "path": "crates/weavon-cli/tests/v03_brutal_pdf_stress.rs",
       "text": "//! End-to-end brutal stress tests for v0.3.0 embedded PDF, multilingual CJK/RTL/Math",
       "class": "history",
@@ -1900,12 +1853,6 @@
     },
     {
       "path": "crates/weavon-cli/tests/wave2b3.rs",
-      "text": "// 2. Compat mode (--compat=pandoc-3.13 and argv[0] == \"pandoc\") must NEVER invoke native clipper.",
-      "class": "not-a-fact",
-      "reason": "backward-compatible --compat=pandoc-3.13 CLI/API alias string or test"
-    },
-    {
-      "path": "crates/weavon-cli/tests/wave2b3.rs",
       "text": "// Compat mode with --sandbox keeps Mode::Full (matching Pandoc 3.13).",
       "class": "pending",
       "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
@@ -1923,13 +1870,6 @@
       "text": "/// Minimal valid 1x1 red RGBA PNG image (67 bytes).",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-cli/tests/wave2b3.rs",
-      "text": "/// Oracle (Pandoc 3.13): white space inside the delimiters names the same",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
     },
     {
       "path": "crates/weavon-cli/tests/wave5_books.rs",
@@ -2010,7 +1950,7 @@
     },
     {
       "path": "crates/weavon-core/src/context.rs",
-      "text": "/// 300 seconds and 10 redirects.",
+      "text": "/// 300 seconds, a 30-second idle timeout, and 10 redirects.",
       "class": "not-a-fact",
       "reason": "Rust code comment describing algorithm, limit, offset, or unit test (300 seconds)"
     },
@@ -2043,6 +1983,12 @@
       "text": "/// stops after `max_bytes + 1` bytes.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-core/src/context/net.rs",
+      "text": "// /slow sends 6 bytes over 1.8s (> 1s idle timeout) and must succeed!",
+      "class": "not-a-fact",
+      "reason": "HTTP idle timeout test data in a test comment"
     },
     {
       "path": "crates/weavon-core/src/context/net.rs",
@@ -3178,13 +3124,6 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-highlight/src/lib.rs",
-      "text": "//! highlighter of Pandoc 3.13.",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
       "path": "crates/weavon-highlight/src/regex.rs",
       "text": "// `r+` is `r` followed by zero or more `r`s; for the first 2 bytes,",
       "class": "not-a-fact",
@@ -3343,12 +3282,6 @@
       "reason": "tool, binding, or test timeout, repetition count, or diagnostic wording (60 seconds)"
     },
     {
-      "path": "crates/weavon-html-reader-cold/src/gdocs.rs",
-      "text": "//! In native mode only (never in `--compat=pandoc-3.13`), `is_google_docs_html`",
-      "class": "not-a-fact",
-      "reason": "backward-compatible --compat=pandoc-3.13 CLI/API alias string or test"
-    },
-    {
       "path": "crates/weavon-html-reader-cold/src/special.rs",
       "text": "// Pandoc 3.13 with `html+raw_tex`: the raw TeX part of `\\ref` with a",
       "class": "pending",
@@ -3419,13 +3352,6 @@
     {
       "path": "crates/weavon-html-reader/src/lib.rs",
       "text": "// Pandoc 3.13 compat mode: 100% untouched Pandoc output even when native_features is set.",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-html-reader/src/lib.rs",
-      "text": "//! Pandoc 3.13.",
       "class": "pending",
       "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
       "branch": "fix/pandoc-3.14-proof"
@@ -3525,13 +3451,6 @@
     {
       "path": "crates/weavon-html/src/html/tests.rs",
       "text": "/// output of Pandoc 3.13.",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-html/src/lib.rs",
-      "text": "//! The writer gives the same bytes as `pandoc -t html` in Pandoc 3.13 for",
       "class": "pending",
       "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
       "branch": "fix/pandoc-3.14-proof"
@@ -3808,13 +3727,6 @@
     },
     {
       "path": "crates/weavon-latex-reader/src/lib.rs",
-      "text": "//! Pandoc 3.13.",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-latex-reader/src/lib.rs",
       "text": "/// Pandoc 3.13 stops with a parse error when a command that needs an",
       "class": "pending",
       "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
@@ -3932,13 +3844,6 @@
       "text": "word = lambda: {\"t\": \"Str\", \"c\": rng.choice([\"word\", \"text\", \"x_y\", \"50%\", \"it's\", \"\\u201cq\\u201d\", \"a.\", \"#1\"])}",
       "class": "not-a-fact",
       "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-layout/src/lib.rs",
-      "text": "//! Pandoc 3.13 uses to lay out plain-text output. A [`Doc`] holds text with",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
     },
     {
       "path": "crates/weavon-layout/src/oracle_tests.rs",
@@ -4149,13 +4054,6 @@
       "text": "/// its default message: `expected version 3.14 or newer, got 3.13`.",
       "class": "not-a-fact",
       "reason": "doc comment example of pandoc.PANDOC_VERSION assertion error message"
-    },
-    {
-      "path": "crates/weavon-lua/src/lib.rs",
-      "text": "//! compile-time configuration of Pandoc 3.13 (ADR 11 in `docs/ADR.md`).",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
     },
     {
       "path": "crates/weavon-lua/src/object.rs",
@@ -4436,21 +4334,7 @@
     },
     {
       "path": "crates/weavon-markdown-writer/src/lib.rs",
-      "text": "//! One writer gives the output of Pandoc 3.13 for the formats `markdown`,",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-markdown-writer/src/lib.rs",
       "text": "/// The output differs from the `markdown` writer of Pandoc 3.13 in three",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-markdown-writer/src/lib.rs",
-      "text": "/// The writers of Pandoc 3.13.",
       "class": "pending",
       "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
       "branch": "fix/pandoc-3.14-proof"
@@ -4598,12 +4482,6 @@
       "text": "// the deepest formula of each form within this limit fits in a 2 MiB thread",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-math/src/lib.rs",
-      "text": "//! The rules come from the output of Pandoc 3.13. See `tools/probe.py` and",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
     },
     {
       "path": "crates/weavon-math/src/lib.rs",
@@ -5537,13 +5415,6 @@
     },
     {
       "path": "crates/weavon-templates/src/lib.rs",
-      "text": "//! Pandoc 3.13 uses for standalone output. [`Template::compile`] parses a",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-templates/src/lib.rs",
       "text": "/// [`CompileError::TooDeep`]. Compilation needs about 10 KB of stack for",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -5948,20 +5819,6 @@
       "branch": "fix/pandoc-3.14-proof"
     },
     {
-      "path": "crates/weavon-yaml/src/lib.rs",
-      "text": "//! [`parse`] reads a YAML text into a [`Node`] tree, as Pandoc 3.13 reads a",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-yaml/src/lib.rs",
-      "text": "/// Pandoc 3.13.",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
       "path": "crates/weavon-yaml/src/parser.rs",
       "text": "//! markers. It gives the error texts of Pandoc 3.13.",
       "class": "pending",
@@ -6068,12 +5925,6 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon/src/config.rs",
-      "text": "/// The conversion mode: `native` or `pandoc-3.13` (`compat`).",
-      "class": "not-a-fact",
-      "reason": "backward-compatible --compat=pandoc-3.13 CLI/API alias string or test"
-    },
-    {
       "path": "crates/weavon/src/diagrams.rs",
       "text": "/// 256 KiB is over the size limits.",
       "class": "not-a-fact",
@@ -6091,12 +5942,6 @@
       "class": "pending",
       "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
       "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon/src/importers/mod.rs",
-      "text": "//! and are completely absent in `--compat=pandoc-3.13`.",
-      "class": "not-a-fact",
-      "reason": "backward-compatible --compat=pandoc-3.13 CLI/API alias string or test"
     },
     {
       "path": "crates/weavon/src/json_format.rs",
@@ -6222,6 +6067,12 @@
     },
     {
       "path": "docs/ARCHITECTURE.md",
+      "text": "(under the 4 MB core gzipped budget), and shared parsed `.bib` files, CSL",
+      "class": "not-a-fact",
+      "reason": "documentation example, parser/resource limit, or specification note"
+    },
+    {
+      "path": "docs/ARCHITECTURE.md",
       "text": "- All entries together hold at most 512 MiB (`MAX_CACHED_TOTAL_BYTES`).",
       "class": "not-a-fact",
       "reason": "documentation example, parser/resource limit, or specification note"
@@ -6294,9 +6145,9 @@
     },
     {
       "path": "docs/ARCHITECTURE.md",
-      "text": "under 4 MB, while parallel batch, book-project, and watch modes share parsed",
-      "class": "not-a-fact",
-      "reason": "documentation example, parser/resource limit, or specification note"
+      "text": "shipped across `v0.1.0` through `v0.3.0`; remaining items are noted below.",
+      "class": "history",
+      "reason": "release range in which the native architecture shipped"
     },
     {
       "path": "docs/BENCHMARKS.md",
@@ -6474,7 +6325,7 @@
     },
     {
       "path": "docs/BENCHMARKS.md",
-      "text": "| `benchmarks/results/` | The first baselines, `main.json` (Weavon) and `oracle.json` (Pandoc 3.13), and the release results `0.1.0-*.json`. |",
+      "text": "| `benchmarks/results/` | The first baselines, `main.json` (Weavon) and `oracle.json` (Pandoc 3.13), and the release results `0.1.0-*.json`. <!-- history --> |",
       "class": "record",
       "reason": "benchmark methodology parameter, sample count, or threshold"
     },
@@ -7268,12 +7119,6 @@
       "reason": "descriptive prose or specification count (Three tests), not a tracked single-source fact"
     },
     {
-      "path": "docs/ISSUES.md",
-      "text": "| L-006 | `crates/weavon-ast/src/json.rs` | `show_double` writes one digit fewer than Pandoc when the shortest digits are exactly halfway between two `Double` values: `4.079326013337682e16` for `4.0793260133376816e16` (97 of 3000 large integers in the reviewer's sample). The JSON codec branch ports the digit generation of GHC and corrects this. | Opus and Codex reviews of native, rounds 2 and 3 (R2-2). Closed by the merge of the JSON codec work. |",
-      "class": "not-a-fact",
-      "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
-    },
-    {
       "path": "docs/NATIVE_FEATURES.md",
       "text": "In native mode, external JSON filters, WebAssembly filters, and `pandoc.utils.run_json_filter` receive `pandoc-api-version` 1.23.1.2 by default. To run legacy Pandoc 2 JSON filters that reject version 1.23 or `Figure` blocks, pass `--filter-api=1.22` on the command line or set `filter-api` to `\"1.22\"` in `weavon.yaml`.",
       "class": "not-a-fact",
@@ -7708,7 +7553,7 @@
     },
     {
       "path": "docs/PRIOR_ART.md",
-      "text": "oracle). The version is the version in `stack.yaml` of Pandoc 3.13 or in its",
+      "text": "oracle). The version is the version in `stack.yaml` of Pandoc 3.13 or in its <!-- history -->",
       "class": "record",
       "reason": "third-party licence attribution or upstream provenance record"
     },
@@ -7720,33 +7565,19 @@
     },
     {
       "path": "docs/PRIOR_ART.md",
-      "text": "| CSV reader | `csv` 1.4.0 | MIT OR Unlicense (https://docs.rs/crate/csv/1.4.0/source/COPYING) | Yes | Rejected. Pandoc 3.13 rejects an empty quoted record followed by a newline and expects the input to end after a blank line. It reports the line and column of the error. TSV keeps quotes as text. Weavon uses an independent Rust scanner for these rules. |",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "docs/PRIOR_ART.md",
-      "text": "| CommonMark and GFM reader: delimiter run matching, the path rule of `rebase_relative_paths` with its URI scheme list, the footnote, definition list and attribute block rules | `commonmark` 0.3.1, `commonmark-extensions` 0.2.7.3, `commonmark-pandoc` 0.3.0.2 (Hackage release archives; the versions of the `stack.yaml` of Pandoc 3.13) | BSD-3-Clause | Port of rules and one data table; the list is in `crates/weavon-commonmark/NOTICE.md` and `crates/weavon-commonmark-cold/NOTICE.md` | `crates/weavon-commonmark/`, `crates/weavon-commonmark-cold/` | ADR 12 |",
+      "text": "| CommonMark and GFM reader: delimiter run matching, the path rule of `rebase_relative_paths` with its URI scheme list, the footnote, definition list and attribute block rules | `commonmark` 0.3.1, `commonmark-extensions` 0.2.7.3, `commonmark-pandoc` 0.3.0.2 (Hackage release archives; the versions of the `stack.yaml` of Pandoc 3.13) <!-- history --> | BSD-3-Clause | Port of rules and one data table; the list is in `crates/weavon-commonmark/NOTICE.md` and `crates/weavon-commonmark-cold/NOTICE.md` | `crates/weavon-commonmark/`, `crates/weavon-commonmark-cold/` | ADR 12 |",
       "class": "record",
       "reason": "third-party licence attribution or upstream provenance record"
     },
     {
       "path": "docs/PRIOR_ART.md",
-      "text": "| Default templates and the dzslides template | Pandoc 3.13 `data/templates`, `data/dzslides` | BSD-3-Clause option; WTFPL | Data, unchanged | `crates/weavon-data` | ADR 5 |",
+      "text": "| Default templates and the dzslides template | Pandoc 3.13 `data/templates`, `data/dzslides` <!-- history --> | BSD-3-Clause option; WTFPL | Data, unchanged | `crates/weavon-data` | ADR 5 |",
       "class": "record",
       "reason": "third-party licence attribution or upstream provenance record"
     },
     {
       "path": "docs/PRIOR_ART.md",
-      "text": "| Djot parser | `jotdown` 0.10.0 | MIT (https://docs.rs/crate/jotdown/0.10.0/source/COPYING) | Yes | Weavon uses an original Rust Djot parser. Black-box tests check its behavior against Pandoc 3.13. |",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "docs/PRIOR_ART.md",
-      "text": "| HTML tag tokenizer and tag renderer | `tagsoup` 0.14.8 (the version of the Stackage snapshot `lts-24.51` that Pandoc 3.13 builds with) | BSD-3-Clause | Port | `crates/weavon-tagsoup/src/tokens.rs`, `crates/weavon-tagsoup-core/src/lib.rs` | ADR 13 |",
+      "text": "| HTML tag tokenizer and tag renderer | `tagsoup` 0.14.8 (the version of the Stackage snapshot `lts-24.51` that Pandoc 3.13 builds with) <!-- history --> | BSD-3-Clause | Port | `crates/weavon-tagsoup/src/tokens.rs`, `crates/weavon-tagsoup-core/src/lib.rs` | ADR 13 |",
       "class": "record",
       "reason": "third-party licence attribution or upstream provenance record"
     },
@@ -7770,13 +7601,7 @@
     },
     {
       "path": "docs/PRIOR_ART.md",
-      "text": "| MediaWiki syntax-highlight language names | Black-box Pandoc 3.13 output; candidate names from `pandoc --list-highlight-languages`, a fixed seed list, and optionally Pygments lexer aliases (names only, BSD-2-Clause) | MIT OR Apache-2.0 | Observed language list (542 names) | [`mediawiki-highlight-languages.txt`](../crates/weavon-wiki/src/mediawiki-highlight-languages.txt), [`probe_mediawiki_languages.py`](../crates/weavon-wiki/tools/probe_mediawiki_languages.py) | none (no reuse) |",
-      "class": "record",
-      "reason": "third-party licence attribution or upstream provenance record"
-    },
-    {
-      "path": "docs/PRIOR_ART.md",
-      "text": "| Original Rust syntax definitions (132 Rust definitions, covering all 194 Pandoc 3.13 highlight languages alongside the 62 KDE language definitions and shared Alerts helper) | Public language references and black-box Pandoc output | MIT OR Apache-2.0 | Rules in a Rust definition language. No KDE or skylighting XML file was read. | [`crates/weavon-highlight/clean_defs/`](../crates/weavon-highlight/clean_defs/) | ADR 25 |",
+      "text": "| Original Rust syntax definitions (132 Rust definitions, covering all 194 <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> highlight languages alongside the 62 KDE language definitions and shared Alerts helper) | Public language references and black-box Pandoc output | MIT OR Apache-2.0 | Rules in a Rust definition language. No KDE or skylighting XML file was read. | [`crates/weavon-highlight/clean_defs/`](../crates/weavon-highlight/clean_defs/) | ADR 25 |",
       "class": "record",
       "reason": "third-party licence attribution or upstream provenance record"
     },
@@ -7829,12 +7654,6 @@
       "reason": "third-party licence attribution or upstream provenance record"
     },
     {
-      "path": "docs/PRIOR_ART.md",
-      "text": "| mdoc `.St` standard-name expansions | Black-box Pandoc 3.13 output | MIT OR Apache-2.0 | Observed (45 standard titles) | [`crates/weavon-roff/src/mdoc.rs`](../crates/weavon-roff/src/mdoc.rs) | none (no reuse) |",
-      "class": "record",
-      "reason": "third-party licence attribution or upstream provenance record"
-    },
-    {
       "path": "docs/README.md",
       "text": "| [`DATA_FILES_LICENCES.md`](DATA_FILES_LICENCES.md) | Licence audit of every Pandoc 3.13 data file (decisions D1 to D4) |",
       "class": "record",
@@ -7843,13 +7662,6 @@
     {
       "path": "docs/README.md",
       "text": "| [`PANDOC_TESTSUITE.md`](PANDOC_TESTSUITE.md) | Running Pandoc 3.13's external test suite against Weavon |",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "docs/README.md",
-      "text": "| `tools/pandoc-testsuite/` | Runner for the external test suite of Pandoc 3.13 (`$WEAVON_PANDOC_SRC/test`) |",
       "class": "pending",
       "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
       "branch": "fix/pandoc-3.14-proof"
@@ -8198,7 +8010,7 @@
     },
     {
       "path": "tools/corpus/test_corpus.py",
-      "text": "self.assertIn(\"Pandoc 3.13 rejects 15 documents\", text)",
+      "text": "self.assertIn(\"In the recorded Pandoc 3.13 run, Pandoc rejected 15 documents\", text)",
       "class": "not-a-fact",
       "reason": "repository tool script constant, timeout, limit, or test fixture"
     },

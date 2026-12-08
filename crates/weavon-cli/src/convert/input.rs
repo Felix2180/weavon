@@ -45,7 +45,7 @@ pub fn format_from_extension(path: &str) -> Option<&'static str> {
         .map(|&(_, format)| extension_format_text(format))
 }
 
-/// The file extensions that Pandoc 3.14 knows and their formats. Each entry
+/// The file extensions that <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> knows and their formats. Each entry
 /// is checked with the oracle; a digit extension (`.1` to `.9`) is `man`.
 /// A string of `EXTENSION_FORMAT_TEXT`: its start and end byte offsets.
 type Span = (u16, u16);
@@ -332,7 +332,7 @@ pub(super) const MAX_HTTP_INPUT_BYTES: u64 = 64 << 20;
 
 /// Extracts the `charset` parameter value from an HTTP `Content-Type` header.
 ///
-/// Compatibility mode keeps surrounding quotes verbatim (matching Pandoc 3.14,
+/// Compatibility mode keeps surrounding quotes verbatim (matching <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->,
 /// which rejects `charset="utf-8"` with exit 94 `Unsupported charset '"UTF-8"'`).
 /// Native mode strips surrounding double quotes.
 fn parse_charset(content_type: &str, strip_quotes: bool) -> Option<&str> {

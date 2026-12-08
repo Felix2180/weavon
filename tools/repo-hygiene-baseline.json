@@ -6,12 +6,12 @@
   },
   "checks": {
     "pandoc-version": {
-      "README.md": {
-        "count": 1,
-        "owner": "fix/pandoc-3.14-proof"
-      },
       "THIRD_PARTY_NOTICES.md": {
         "count": 3,
+        "owner": "fix/pandoc-3.14-proof"
+      },
+      "benchmarks/results/0.3.0-wall-macos-arm64.json": {
+        "count": 1,
         "owner": "fix/pandoc-3.14-proof"
       },
       "bindings/": {
@@ -23,10 +23,14 @@
         "owner": "fix/pandoc-3.14-proof"
       },
       "crates/": {
-        "count": 134,
+        "count": 131,
         "owner": "fix/pandoc-3.14-proof"
       },
       "docs/CITATIONS.md": {
+        "count": 1,
+        "owner": "fix/pandoc-3.14-proof"
+      },
+      "docs/CORPUS.md": {
         "count": 1,
         "owner": "fix/pandoc-3.14-proof"
       },
@@ -39,11 +43,7 @@
         "owner": "fix/pandoc-3.14-proof"
       },
       "docs/README.md": {
-        "count": 3,
-        "owner": "fix/pandoc-3.14-proof"
-      },
-      "docs/SERVER.md": {
-        "count": 1,
+        "count": 2,
         "owner": "fix/pandoc-3.14-proof"
       },
       "docs/csl/": {
@@ -51,19 +51,23 @@
         "owner": "fix/pandoc-3.14-proof"
       },
       "site/": {
-        "count": 63,
+        "count": 62,
         "owner": "fix/single-source-facts"
+      },
+      "spec/server-summary.json": {
+        "count": 1,
+        "owner": "fix/pandoc-3.14-proof"
       },
       "third_party/": {
         "count": 2,
         "owner": "fix/pandoc-3.14-proof"
       },
       "tools/": {
-        "count": 41,
+        "count": 32,
         "owner": "fix/pandoc-3.14-proof"
       },
       "tools/site/": {
-        "count": 37,
+        "count": 12,
         "owner": "fix/single-source-facts"
       }
     },

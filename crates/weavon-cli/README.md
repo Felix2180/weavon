@@ -1,7 +1,7 @@
 # weavon-cli
 
-Single-binary Rust replacement for Pandoc 3.14 with an embedded PDF engine,
-Lua 5.4 filters, and 194 syntax highlight languages.
+Single-binary Rust replacement for <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> with an embedded PDF engine,
+Lua 5.4 filters, and <!-- fact:highlight_languages -->194<!-- /fact --> syntax highlight languages.
 
 - [Website](https://weavon.org/)
 - [Install guide](https://weavon.org/install.html)
@@ -30,8 +30,8 @@ weavon notes.md -o notes.pdf
 
 Run as `weavon` for native mode (embedded PDF without TeX, project builds,
 books, RAG chunking, diff, redact, merge, lint, and MCP/HTTP server), or pass
-`--compat=pandoc-3.14` (or invoke the binary through a `pandoc` symlink) for
-Pandoc 3.14 compatibility mode.
+`--compat=pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact -->` (or invoke the binary through a `pandoc` symlink) for
+<!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> compatibility mode.
 
 ## License
 

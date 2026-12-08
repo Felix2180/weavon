@@ -140,6 +140,36 @@ class RepoHygieneTests(unittest.TestCase):
         for where in ("docs/GUIDE.md:3:", "docs/GUIDE.md:4:", "docs/GUIDE.md:5:", "crates/weavon-demo/src/lib.rs:2:"):
             self.assertTrue(any(where in f for f in findings), (where, findings))
 
+    def test_facts_history_block_permits_lines_inside_and_flags_lines_after(self) -> None:
+        root = make_clean_repo(self.tmp)
+        (root / "docs/GUIDE.md").write_text(
+            "# Guide\n\n"
+            "<!-- facts:history-start -->Measured with Pandoc 3.13 on 2026-12-05.<!-- facts:history-end -->\n"
+            "# facts:history-start\n"
+            "Recorded in Pandoc 3.13 compat mode by randoc.\n"
+            "# facts:history-end\n"
+            "\n"
+            "Targets Pandoc 3.13 and randoc.\n",
+            encoding="utf-8",
+        )
+        pandoc = hygiene.check_pandoc_version(root)
+        old = hygiene.check_old_name(root)
+        self.assertEqual([f.split(" ", 1)[0] for f in pandoc], ["docs/GUIDE.md:8:"], pandoc)
+        self.assertEqual([f.split(" ", 1)[0] for f in old], ["docs/GUIDE.md:8:"], old)
+
+    def test_facts_check_files_that_quote_other_lines_are_not_counted(self) -> None:
+        root = make_clean_repo(self.tmp)
+        (root / "spec").mkdir()
+        (root / "spec/facts-allowlist.json").write_text(
+            '{"entries": [{"path": "x.py", "text": "Source env/env.sh for the Pandoc 3.13 oracle."}]}\n',
+            encoding="utf-8",
+        )
+        (root / "spec/other.json").write_text('{"oracle": "Pandoc 3.13"}\n', encoding="utf-8")
+        self.assertEqual(
+            [f.split(" ", 1)[0] for f in hygiene.check_pandoc_version(root)], ["spec/other.json:1:"]
+        )
+        self.assertEqual(hygiene.check_local_paths(root), [])
+
     def test_planted_old_name_fails_outside_history(self) -> None:
         root = make_clean_repo(self.tmp)
         (root / "docs/GUIDE.md").write_text(

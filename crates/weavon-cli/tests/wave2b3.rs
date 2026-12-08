@@ -518,8 +518,8 @@ fn url_clipper_converts_to_epub_pdf_and_markdown_and_respects_offline_and_compat
         "offline mode must not touch the network"
     );
 
-    // 2. Compat mode (--compat=pandoc-3.14 and argv[0] == "pandoc") fetches the
-    //    URL like Pandoc 3.14 and must NEVER invoke the native clipper.
+    // 2. Compat mode (--compat=pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact --> and argv[0] == "pandoc") fetches the
+    //    URL like <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> and must NEVER invoke the native clipper.
     const EXPECTED_COMPAT_STDERR: &str =
         "[WARNING] Could not deduce format from file extension \n  Defaulting to markdown\n";
     const EXPECTED_COMPAT_MD: &str = "\\<!doctype html\\>\n\
