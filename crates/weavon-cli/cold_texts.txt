@@ -94,7 +94,7 @@ Quick start:
   weavon setup --as-pandoc                       Use Weavon as a drop-in pandoc 3.14
 
 Commands:
-Pandoc drop-in mode: invoke as 'pandoc' or pass '--compat=pandoc'.
+Pandoc drop-in mode: invoke as 'pandoc' or pass '--compat=pandoc' (turns off native options and subcommands).
 Run 'weavon --help-all' for all native and Pandoc conversion options,
 or 'weavon help COMMAND' (or 'weavon COMMAND --help') for command help.
 Native options:

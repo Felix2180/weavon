@@ -50,6 +50,9 @@ This file records each notable change to Weavon. The version numbers follow
 
 ### CLI and onboarding
 
+- Point unknown option errors in native mode to `weavon --help-all` and
+  `weavon help convert` instead of `weavon --help`, and note in `weavon --help`
+  that `--compat=pandoc` disables native options and subcommands.
 - Point unknown input and output format errors in native mode to
   `weavon --list-input-formats` and `weavon --list-output-formats` alongside
   any near-match suggestion.

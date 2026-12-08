@@ -204,7 +204,7 @@ fn native_mode_gives_did_you_mean_hints() {
     assert_eq!(run.code, 6);
     assert_eq!(
         run.stderr,
-        "Unknown option --tabel-of-contents.\nDid you mean '--table-of-contents'?\nTry weavon --help for more information.\n"
+        "Unknown option --tabel-of-contents.\nDid you mean '--table-of-contents'?\nTry weavon --help-all or weavon help convert for more information.\n"
     );
     let run = work.run(&["--embed-resourcez"], "");
     assert!(run.stderr.contains("Did you mean '--embed-resources'?"));

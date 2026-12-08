@@ -585,9 +585,13 @@ fn check_parsed(parsed: &opts::Parsed, mode: CompatMode) -> Result<()> {
             message.push_str(&weavon_data::concat2(&hint, "\n"));
         }
     }
-    let program = if mode.is_native() { "weavon" } else { "pandoc" };
+    let help_hint = if mode.is_native() {
+        "Try weavon --help-all or weavon help convert for more information."
+    } else {
+        "Try pandoc --help for more information."
+    };
     Err(Error::Option(
-        weavon_data::concat4(&message, "Try ", program, " --help for more information.").into(),
+        weavon_data::concat2(&message, help_hint).into(),
     ))
 }
 
@@ -1162,5 +1166,21 @@ mod tests {
         let compat_err =
             run_checked("weavon", CompatMode::Pandoc3_14, true, &args(&["version"])).unwrap_err();
         assert_eq!(compat_err.exit_code(), 1);
+    }
+
+    #[test]
+    fn unknown_option_points_to_help_all_in_native_mode_and_stays_pandoc_in_compat() {
+        let parsed = opts::parse_with_native(&args(&["--unknown-flag"]), native::native_options());
+        let native_err = check_parsed(&parsed, CompatMode::Native).unwrap_err();
+        assert_eq!(
+            native_err.to_string(),
+            "Unknown option --unknown-flag.\nTry weavon --help-all or weavon help convert for more information."
+        );
+        let compat_parsed = opts::parse(&args(&["--clean"]));
+        let compat_err = check_parsed(&compat_parsed, CompatMode::Pandoc3_14).unwrap_err();
+        assert_eq!(
+            compat_err.to_string(),
+            "Unknown option --clean.\nTry pandoc --help for more information."
+        );
     }
 }
