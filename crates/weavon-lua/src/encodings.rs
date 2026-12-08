@@ -237,7 +237,7 @@ fn cp949_trail_byte(idx: usize) -> u8 {
 fn jis_to_sjis(row: u8, col: u8) -> (u8, u8) {
     let lead = row / 2;
     let b1 = if lead < 31 { 0x81 + lead } else { 0xC1 + lead };
-    let b2 = if row % 2 == 0 {
+    let b2 = if row.is_multiple_of(2) {
         let raw = 0x40 + col;
         if raw >= 0x7F { raw + 1 } else { raw }
     } else {

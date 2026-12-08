@@ -40,6 +40,22 @@ This file records each notable change to Weavon. The version numbers follow
   AST memory against `RuntimeLimits::max_memory`, and interrupt long Lua and
   LPeg C loops (`string.*`, `table.*`, `lpeg`, and `re`) on deadlines,
   cancellation tokens, and instruction limits (`#60`).
+- Complete Pandoc 3.14 Lua scripting parity (`#66`): classic custom writers
+  (`-t script.lua` and `pandoc.write_classic` including `CaptionedImage`),
+  `pandoc lua` CLI options (`-e`, `-i`, `-l`, `-v`, `-W`, `-E`, stdin, and
+  interactive terminal REPL), `pandoc.read` with non-empty `read_env`, source
+  list joining, format-table extension validation, and `Sources` userdata in
+  custom readers, legacy text encodings (`CP1250`–`CP1258`, `ISO-8859-2`..`16`,
+  `KOI8-R`/`U`, `MacRoman`, `Shift_JIS`, `EUC-JP`, `GBK`, `Big5`, `EUC-KR` with
+  `//IGNORE` and `//TRANSLIT`), `ReaderOptions`/`WriterOptions` abbreviations,
+  skylighting style tables, and `tostring`, trailing newlines in fragment
+  writers (`asciidoc`, `asciidoctor`, `asciidoc_legacy`, `context`, `haddock`,
+  `muse`, `t2t`, `textile`, `vimdoc`, and `org`), and `pandoc.utils.make_sections`
+  without a fixed 1,000-level distance cap.
+- Reuse per-worker-thread Lua states across documents in parallel `weavon build`
+  and `weavon watch` runs, with compiled filter chunks and full reset of
+  globals, metatables, `package.loaded`, registry entries, open files,
+  `PANDOC_STATE`, option tables, and resource counters between documents (`#66`).
 
 ### Embedded PDF
 

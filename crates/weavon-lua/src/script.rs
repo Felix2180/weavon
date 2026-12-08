@@ -521,8 +521,8 @@ pub fn parse_interpreter_args(
         }
         request.raw_options.push(arg.clone());
         let cluster = &arg[1..];
-        let mut chars = cluster.char_indices();
-        while let Some((pos, ch)) = chars.next() {
+        let chars = cluster.char_indices();
+        for (pos, ch) in chars {
             match ch {
                 'v' => request.show_version = true,
                 'i' => request.interactive = true,
