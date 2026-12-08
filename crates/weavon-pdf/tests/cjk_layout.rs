@@ -3286,3 +3286,92 @@ fn item10_cjk_paragraph_avoids_single_character_widow_last_line() {
         "CJK blockquote ended with a 1-character widow last line: {last_line:?} (all={quote_lines:?})"
     );
 }
+
+#[test]
+fn item12_narrow_table_cells_do_not_break_numbers() {
+    let corpus = "モデル基準提案差分（二列結合）";
+    let mut meta = Meta::default();
+    meta.0
+        .insert("lang".into(), MetaValue::MetaString("ja-JP".into()));
+    meta.0
+        .insert("fontsize".into(), MetaValue::MetaString("11pt".into()));
+    meta.0.insert(
+        "geometry".into(),
+        MetaValue::MetaString("margin=72pt".into()),
+    );
+    meta.0
+        .insert("columns".into(), MetaValue::MetaString("2".into()));
+
+    let table = Table {
+        attr: Attr::default(),
+        caption: Caption::default(),
+        col_specs: vec![
+            ColSpec {
+                align: Alignment::AlignLeft,
+                width: ColWidth::ColWidth(0.125),
+            },
+            ColSpec {
+                align: Alignment::AlignLeft,
+                width: ColWidth::ColWidth(0.1389),
+            },
+            ColSpec {
+                align: Alignment::AlignLeft,
+                width: ColWidth::ColWidth(0.125),
+            },
+        ],
+        head: TableHead {
+            attr: Attr::default(),
+            rows: vec![Row {
+                attr: Attr::default(),
+                cells: vec![
+                    mk_cell("モデル", 1, 1, Alignment::AlignLeft),
+                    mk_cell("AUC", 1, 1, Alignment::AlignLeft),
+                    mk_cell("F1", 1, 1, Alignment::AlignLeft),
+                ],
+            }],
+        },
+        bodies: vec![TableBody {
+            body: vec![
+                Row {
+                    attr: Attr::default(),
+                    cells: vec![
+                        mk_cell("基準", 1, 1, Alignment::AlignLeft),
+                        mk_cell("0.871", 1, 1, Alignment::AlignLeft),
+                        mk_cell("0.802", 1, 1, Alignment::AlignLeft),
+                    ],
+                },
+                Row {
+                    attr: Attr::default(),
+                    cells: vec![
+                        mk_cell("提案", 1, 1, Alignment::AlignLeft),
+                        mk_cell("0.923", 1, 1, Alignment::AlignLeft),
+                        mk_cell("0.857", 1, 1, Alignment::AlignLeft),
+                    ],
+                },
+                Row {
+                    attr: Attr::default(),
+                    cells: vec![
+                        mk_cell("差分（二列結合）", 2, 1, Alignment::AlignLeft),
+                        mk_cell("+0.055", 1, 1, Alignment::AlignLeft),
+                    ],
+                },
+            ],
+            ..TableBody::default()
+        }],
+        foot: TableFoot::default(),
+    };
+
+    let doc = Pandoc {
+        meta,
+        blocks: vec![Block::Table(Box::new(table))],
+    };
+    let (pdf, _) = render_with_synth_font(&doc, corpus, false, None);
+    let pages = inspect_pdf_pages(&pdf);
+    let line_texts: Vec<String> = pages[0].0.iter().map(VisualLine::text).collect();
+    for num in ["0.871", "0.802", "0.923", "0.857", "+0.055"] {
+        assert!(
+            line_texts.iter().any(|t| t.contains(num)),
+            "numeric cell value {num:?} was split across lines: {line_texts:?}"
+        );
+    }
+}
