@@ -13,6 +13,7 @@
 //! the operand stack, the number of steps and the output size.
 
 use crate::error::FontError;
+use crate::face::tag;
 
 use super::parse::{FdSelect, Index, Kind};
 
@@ -59,15 +60,26 @@ impl<'a> Subrs<'a> {
     }
 }
 
+/// The local subroutines and the `vsindex` of one Font DICT.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Local<'a> {
+    /// The index of the Font DICT.
+    pub(super) fd: usize,
+    pub(super) subrs: Subrs<'a>,
+    /// The `vsindex` of the Private DICT (`CFF2` only), which each
+    /// charstring of the Font DICT starts with.
+    pub(super) vsindex: usize,
+}
+
 /// The data that charstrings of one font refer to.
 pub(super) struct Font<'a> {
     pub(super) kind: Kind,
     pub(super) table: &'a [u8],
     pub(super) char_strings: Index<'a>,
     pub(super) global: Subrs<'a>,
-    /// The local subroutines of each used Font DICT, sorted by the index
-    /// of the Font DICT (one entry for a name-keyed font).
-    pub(super) locals: Vec<(usize, Subrs<'a>)>,
+    /// The local data of each used Font DICT, sorted by the index of the
+    /// Font DICT (one entry for a name-keyed font).
+    pub(super) locals: Vec<Local<'a>>,
     /// The number of Font DICTs (1 for a name-keyed font).
     pub(super) fd_count: usize,
     pub(super) fd_select: FdSelect<'a>,
@@ -85,7 +97,7 @@ pub(super) enum Width {
     Keep,
     /// This width operand (the advance minus `nominalWidthX`), or no
     /// operand for `None` (the advance is `defaultWidthX`).
-    Set(Option<i32>),
+    Set(Option<i16>),
 }
 
 impl Font<'_> {
@@ -94,12 +106,14 @@ impl Font<'_> {
         let mut run = Run::new(self, gid, Mode::Glyph(width), (0, 0))?;
         let code = self.char_strings.get(usize::from(gid), self.kind)?;
         if run.exec(code, 0)? == Flow::Return {
-            // A `CFF2` charstring ends without `endchar`.
+            // A `CFF2` charstring ends without `endchar`. A Type 2
+            // charstring needs it, but FreeType, CoreGraphics and MuPDF
+            // draw a Type 2 glyph without it as if it had one.
             run.first_op(false)?;
             run.out.push(ENDCHAR);
         }
         if run.out.len() > MAX_OUTPUT {
-            return Err(self.kind.bad("a charstring is too long after the rewrite"));
+            return Err(FontError::Overflow(tag::CFF));
         }
         Ok(run.out)
     }
@@ -197,19 +211,18 @@ struct Run<'f, 'a> {
 impl<'f, 'a> Run<'f, 'a> {
     fn new(font: &'f Font<'a>, gid: u16, mode: Mode, point: (i64, i64)) -> Result<Self, FontError> {
         let fd = font.fd_select.fd(gid, font.fd_count, font.kind)?;
-        let local = font
+        let local = *font
             .locals
-            .binary_search_by_key(&fd, |e| e.0)
+            .binary_search_by_key(&fd, |e| e.fd)
             .ok()
             .and_then(|k| font.locals.get(k))
             .ok_or(
                 font.kind
                     .bad("FDSelect selects a Font DICT that does not exist"),
-            )?
-            .1;
+            )?;
         Ok(Self {
             font,
-            local,
+            local: local.subrs,
             mode,
             out: Vec::new(),
             stack: Vec::new(),
@@ -225,7 +238,7 @@ impl<'f, 'a> Run<'f, 'a> {
             point,
             moved: false,
             width_on_stack: false,
-            vsindex: 0,
+            vsindex: local.vsindex,
             steps: 0,
             segs: Vec::new(),
         })
@@ -237,8 +250,11 @@ impl<'f, 'a> Run<'f, 'a> {
 
     fn step(&mut self) -> Result<(), FontError> {
         self.steps += 1;
-        if self.steps > MAX_STEPS || self.out.len() > MAX_OUTPUT {
+        if self.steps > MAX_STEPS {
             return Err(self.bad("a charstring takes too many steps"));
+        }
+        if self.out.len() > MAX_OUTPUT {
+            return Err(FontError::Overflow(tag::CFF));
         }
         Ok(())
     }
@@ -276,7 +292,7 @@ impl<'f, 'a> Run<'f, 'a> {
         };
         let width = match self.mode {
             Mode::Glyph(Width::Keep) => found,
-            Mode::Glyph(Width::Set(w)) => w.map(|w| w << 16),
+            Mode::Glyph(Width::Set(w)) => w.map(|w| i32::from(w) << 16),
             Mode::Component { .. } => None,
         };
         if let Some(w) = width {

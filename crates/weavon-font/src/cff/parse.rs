@@ -126,18 +126,26 @@ impl<'a> Index<'a> {
 }
 
 /// A DICT operand. A real number keeps its encoded bytes, so that a copy
-/// of the DICT keeps the exact value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// of the DICT keeps the exact value, and its value, which the parser
+/// checks.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Operand<'a> {
     Int(i32),
-    Real(&'a [u8]),
+    Real { bytes: &'a [u8], value: f64 },
 }
 
 impl Operand<'_> {
     pub(super) fn int(self) -> Option<i32> {
         match self {
             Self::Int(v) => Some(v),
-            Self::Real(_) => None,
+            Self::Real { .. } => None,
+        }
+    }
+
+    pub(super) fn value(self) -> f64 {
+        match self {
+            Self::Int(v) => f64::from(v),
+            Self::Real { value, .. } => value,
         }
     }
 
@@ -145,9 +153,62 @@ impl Operand<'_> {
     pub(super) fn encode(self, out: &mut Vec<u8>) {
         match self {
             Self::Int(v) => encode_dict_int(out, v),
-            Self::Real(bytes) => out.extend_from_slice(bytes),
+            Self::Real { bytes, .. } => out.extend_from_slice(bytes),
         }
     }
+}
+
+/// Reads the real number at the start of `data` (after the byte 30).
+/// Returns the value and the number of bytes, with the byte 30. A nibble
+/// that the format does not define, or a text that is not a finite
+/// number, gives `None`.
+fn parse_real(data: &[u8]) -> Option<(f64, usize)> {
+    let mut text = String::new();
+    for (k, &b) in data.iter().enumerate() {
+        for nibble in [b >> 4, b & 0x0F] {
+            match nibble {
+                0..=9 => text.push(char::from(b'0' + nibble)),
+                0xA => text.push('.'),
+                0xB => text.push('E'),
+                0xC => text.push_str("E-"),
+                0xE => text.push('-'),
+                0xF => {
+                    let value = text.parse::<f64>().ok().filter(|v| v.is_finite())?;
+                    return Some((value, k + 2));
+                }
+                _ => return None,
+            }
+        }
+    }
+    None
+}
+
+/// Appends the DICT encoding of a finite real number.
+pub(super) fn encode_real(out: &mut Vec<u8>, v: f64) {
+    let mut nibbles = Vec::new();
+    let text = format!("{v:e}");
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '0'..='9' => nibbles.push(c as u8 - b'0'),
+            '.' => nibbles.push(0xA),
+            '-' => nibbles.push(0xE),
+            'e' if chars.peek() == Some(&'-') => {
+                chars.next();
+                nibbles.push(0xC);
+            }
+            // `{:e}` writes an exponent for each number; 0 needs none.
+            'e' if text.ends_with("e0") => break,
+            'e' => nibbles.push(0xB),
+            _ => {}
+        }
+    }
+    nibbles.push(0xF);
+    if nibbles.len() % 2 == 1 {
+        nibbles.push(0xF);
+    }
+    out.push(30);
+    out.extend(nibbles.chunks(2).map(|p| (p[0] << 4) | p[1]));
 }
 
 /// A DICT operator: one byte, or `0x0C00 | b` for the two-byte form `12 b`.
@@ -175,7 +236,7 @@ pub(super) mod op {
 const MAX_DICT_OPERANDS: usize = 513;
 
 /// One DICT entry: an operator and its operands.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Entry<'a> {
     pub(super) op: Op,
     pub(super) operands: Vec<Operand<'a>>,
@@ -185,8 +246,8 @@ pub(super) struct Entry<'a> {
 ///
 /// In a `CFF2` DICT, `blend` keeps the default values of its operands and
 /// drops the deltas, which gives the default instance of a variable font,
-/// and `vsindex` selects the region count for `blend`. Neither operator
-/// stays in the result. `regions` gives the region count of a `vsindex`.
+/// and `vsindex` selects the region count for `blend`. `blend` does not
+/// stay in the result. `regions` gives the region count of a `vsindex`.
 pub(super) fn dict<'a>(
     data: &'a [u8],
     kind: Kind,
@@ -221,8 +282,8 @@ pub(super) fn dict<'a>(
                         .and_then(|v| v.int())
                         .and_then(|v| usize::try_from(v).ok())
                         .ok_or(kind.bad("vsindex has no valid operand"))?;
-                    operands.clear();
-                    continue;
+                    // The entry stays: the charstrings of a Private DICT
+                    // start with its `vsindex`.
                 }
                 out.push(Entry {
                     op,
@@ -242,12 +303,11 @@ pub(super) fn dict<'a>(
                 )
             }
             30 => {
-                let len = data
-                    .get(pos + 1..)
-                    .and_then(|rest| rest.iter().position(|b| b & 0x0F == 0x0F || b >> 4 == 0x0F))
-                    .ok_or(kind.truncated())?;
-                let bytes = data.get(pos..pos + len + 2).ok_or(kind.truncated())?;
-                (Operand::Real(bytes), len + 2)
+                let rest = data.get(pos + 1..).unwrap_or_default();
+                let (value, size) = parse_real(rest)
+                    .ok_or(kind.bad("a DICT has a real number that is not valid"))?;
+                let bytes = data.get(pos..pos + size).ok_or(kind.truncated())?;
+                (Operand::Real { bytes, value }, size)
             }
             32..=246 => (Operand::Int(i32::from(b0) - 139), 1),
             247..=250 => (
