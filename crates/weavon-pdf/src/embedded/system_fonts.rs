@@ -21,7 +21,7 @@ const MAX_DEPTH: usize = 3;
 const MAX_ENTRIES: usize = 8192;
 
 /// The number of candidate files that the search returns. Several slots let
-/// a subsettable TrueType font follow a CFF family of the same preference.
+/// the next family stand in when a file does not load.
 const MAX_CANDIDATES: usize = 4;
 
 /// A font file that the search found.
@@ -216,8 +216,6 @@ fn file_hint(name: &str, lang: CjkLang) -> Option<usize> {
 
 /// File name fragments that select a family, in preference order. The same
 /// fragments occur in the names of the installed files on each system.
-/// Subsettable TrueType families come before CFF collections that embed
-/// whole.
 fn file_hints(lang: CjkLang) -> &'static [&'static str] {
     match lang {
         CjkLang::ChineseSimplified => &[
