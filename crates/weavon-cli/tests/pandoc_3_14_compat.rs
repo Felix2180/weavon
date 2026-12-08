@@ -266,7 +266,12 @@ fn pandoc_data_dirs_version_output_and_lookup_order() {
         },
     );
     assert_eq!(from_defaults.code, 0, "{}", from_defaults.stderr);
-    assert_eq!(from_defaults.stdout, "<p>hello</p>\n");
+    let expected_defaults = if cfg!(windows) {
+        "<p>hello</p>\r\n"
+    } else {
+        "<p>hello</p>\n"
+    };
+    assert_eq!(from_defaults.stdout, expected_defaults);
 }
 
 #[test]

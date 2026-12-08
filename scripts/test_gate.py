@@ -305,6 +305,18 @@ class FactsAndOracleStampsTests(unittest.TestCase):
             "run_cmd",
             side_effect=[
                 (0, "test result: ok. 1 passed; 0 failed\n"),
+                (101, "These records name an oracle other than the declared pandoc 3.14\n"),
+            ],
+        ):
+            reason = gate.check_oracle_stamps(ctx)
+            self.assertIsNotNone(reason)
+            self.assertIn("every_stored_record_names_the_declared_oracle", reason)
+        with mock.patch.object(
+            gate,
+            "run_cmd",
+            side_effect=[
+                (0, "test result: ok. 1 passed; 0 failed\n"),
+                (0, "test result: ok. 1 passed; 0 failed\n"),
                 (101, "stored result files were recorded by an oracle other than the declared pandoc 3.14\n"),
             ],
         ):
@@ -315,6 +327,7 @@ class FactsAndOracleStampsTests(unittest.TestCase):
             gate,
             "run_cmd",
             side_effect=[
+                (0, "test result: ok. 1 passed; 0 failed\n"),
                 (0, "test result: ok. 1 passed; 0 failed\n"),
                 (0, "test result: ok. 1 passed; 0 failed\n"),
             ],

@@ -714,32 +714,37 @@ def check_oracle_stamps(ctx: GateContext) -> str | None:
         note(ctx, "oracle-stamps: skipped (dry-run)")
         return None
     # Calls the entry points built on branch fix/pandoc-3.14-proof:
-    # 1. `the_declared_oracle_is_the_pandoc_version_that_weavon_emulates` in weavon-harness
+    # 1. `tests::the_declared_oracle_is_the_pandoc_version_that_weavon_emulates` in weavon-harness
     #    proves spec/inventory/oracle.json matches weavon_core::PANDOC_VERSION and has a SHA-256.
-    # 2. `weavon-cli --test conformance` calls `weavon_harness::check_baseline`, which runs
-    #    `Session::require_declared_oracle()` over all conformance/expected/*.json records.
-    declared_test = "tests::the_declared_oracle_is_the_pandoc_version_that_weavon_emulates"
-    argv = [
-        "cargo",
-        "test",
-        "--locked",
-        "-p",
-        "weavon-harness",
-        "--lib",
-        declared_test,
-        "--",
-        "--exact",
-    ]
-    code, out = run_cmd(argv, ctx, capture=True)
-    if ctx.log_path is None and out:
-        sys.stdout.write(out)
-    if code != 0:
-        return f"declared oracle check failed (exit {code})"
-    if "test result: ok. 1 passed; 0 failed" not in out:
-        return (
-            f"declared oracle check test {declared_test} did not run "
-            "(merge fix/pandoc-3.14-proof before releasing)"
-        )
+    # 2. `records::tests::every_stored_record_names_the_declared_oracle` in weavon-harness
+    #    checks every stored oracle record and every conformance/expected/*.json file against
+    #    spec/inventory/oracle.json.
+    # 3. `weavon-cli --test conformance` runs `weavon_harness::check_baseline`.
+    for harness_test in (
+        "tests::the_declared_oracle_is_the_pandoc_version_that_weavon_emulates",
+        "records::tests::every_stored_record_names_the_declared_oracle",
+    ):
+        argv = [
+            "cargo",
+            "test",
+            "--locked",
+            "-p",
+            "weavon-harness",
+            "--lib",
+            harness_test,
+            "--",
+            "--exact",
+        ]
+        code, out = run_cmd(argv, ctx, capture=True)
+        if ctx.log_path is None and out:
+            sys.stdout.write(out)
+        if code != 0:
+            return f"oracle check {harness_test} failed (exit {code})"
+        if "test result: ok. 1 passed; 0 failed" not in out:
+            return (
+                f"oracle check test {harness_test} did not run "
+                "(merge fix/pandoc-3.14-proof before releasing)"
+            )
     code, out = run_cmd(
         ["cargo", "test", "--locked", "-p", "weavon-cli", "--test", "conformance"],
         ctx,

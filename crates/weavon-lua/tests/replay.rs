@@ -536,19 +536,6 @@ fn replay(cases: &str, expected_text: &str, minimum: usize, configure: fn(&mut F
     );
 }
 
-/// Removes the differences of the operating system and the file system
-/// from a result, on the oracle side and on the program side.
-///
-/// - The C library prints a null pointer as `0x0` on macOS and as
-///   `(nil)` on Linux, so `userdata: (nil)` becomes `userdata: 0x0`.
-///   The `json` probe replaces `0x%x+` with `ADDR` in that text, so the
-///   Linux result `userdata: (nil)" | integer:0` becomes the macOS result
-///   `userdata: ADDR" | integer:1` before that replacement.
-/// - `unlink` on a folder fails with `EISDIR` on Linux and with `EPERM`
-///   on macOS, so the Linux message becomes the macOS message.
-/// - macOS writes AppleDouble companion files (`._f` for `f`) on an
-///   exFAT drive. A `FilePath list` loses each name that starts with `._`,
-///   and its `integer:N` keys count again from 1.
 /// Unix-only probes inside `tests/replay/system.txt` that invoke POSIX shell
 /// commands through `os.execute`/`io.popen` (`cmd.exe` on Windows), check
 /// POSIX `HOME`, check POSIX `-9` signal status, or match a `/` temp path.
@@ -587,6 +574,19 @@ fn normalize_msvc_pointers(text: &str) -> String {
     out
 }
 
+/// Removes the differences of the operating system and the file system
+/// from a result, on the oracle side and on the program side.
+///
+/// - The C library prints a null pointer as `0x0` on macOS and as
+///   `(nil)` on Linux, so `userdata: (nil)` becomes `userdata: 0x0`.
+///   The `json` probe replaces `0x%x+` with `ADDR` in that text, so the
+///   Linux result `userdata: (nil)" | integer:0` becomes the macOS result
+///   `userdata: ADDR" | integer:1` before that replacement.
+/// - `unlink` on a folder fails with `EISDIR` on Linux and with `EPERM`
+///   on macOS, so the Linux message becomes the macOS message.
+/// - macOS writes AppleDouble companion files (`._f` for `f`) on an
+///   exFAT drive. A `FilePath list` loses each name that starts with `._`,
+///   and its `integer:N` keys count again from 1.
 fn normalize_platform(text: &str) -> String {
     const LIST: &str = "FilePath list {";
     let text = text
