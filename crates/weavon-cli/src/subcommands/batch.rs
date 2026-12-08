@@ -5288,7 +5288,9 @@ mod tests {
         .into();
         assert_eq!(run(&args_clean).unwrap(), 0);
         assert_eq!(
-            std::fs::read_to_string(out_clean.join("page.html")).unwrap(),
+            std::fs::read_to_string(out_clean.join("page.html"))
+                .unwrap()
+                .replace("\r\n", "\n"),
             "<h1>Title</h1>\n<p>Hello <em>world</em></p>\n"
         );
 
@@ -5303,7 +5305,9 @@ mod tests {
         .into();
         assert_eq!(run(&args_markup).unwrap(), 0);
         assert_eq!(
-            std::fs::read_to_string(out_markup.join("page.html")).unwrap(),
+            std::fs::read_to_string(out_markup.join("page.html"))
+                .unwrap()
+                .replace("\r\n", "\n"),
             "<h1>Title</h1>\n<p>Hello <em>world</em></p>\n"
         );
 

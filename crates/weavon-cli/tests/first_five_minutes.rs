@@ -300,7 +300,9 @@ fn build_clean_matches_v030_across_six_commands_and_warns_deprecated() {
     ]);
     assert_eq!(batch_md.code, 0, "{}", batch_md.stderr);
     assert_eq!(
-        fs::read_to_string(work.0.join("out-md/page.md")).unwrap(),
+        fs::read_to_string(work.0.join("out-md/page.md"))
+            .unwrap()
+            .replace("\r\n", "\n"),
         "Hello\n\nWorld\n"
     );
     assert!(
@@ -322,7 +324,9 @@ fn build_clean_matches_v030_across_six_commands_and_warns_deprecated() {
     ]);
     assert_eq!(batch_html.code, 0, "{}", batch_html.stderr);
     assert_eq!(
-        fs::read_to_string(work.0.join("out-html/page.html")).unwrap(),
+        fs::read_to_string(work.0.join("out-html/page.html"))
+            .unwrap()
+            .replace("\r\n", "\n"),
         "<h1>Title</h1>\n<p>Hello <em>world</em></p>\n"
     );
     assert!(
@@ -344,7 +348,9 @@ fn build_clean_matches_v030_across_six_commands_and_warns_deprecated() {
     ]);
     assert_eq!(batch_llm.code, 0, "{}", batch_llm.stderr);
     assert_eq!(
-        fs::read_to_string(work.0.join("out-llm/page.md")).unwrap(),
+        fs::read_to_string(work.0.join("out-llm/page.md"))
+            .unwrap()
+            .replace("\r\n", "\n"),
         "Hello\n\nWorld\n"
     );
     assert!(
@@ -367,7 +373,9 @@ fn build_clean_matches_v030_across_six_commands_and_warns_deprecated() {
     ]);
     assert_eq!(batch_mc.code, 0, "{}", batch_mc.stderr);
     assert_eq!(
-        fs::read_to_string(work.0.join("out-mc/page.md")).unwrap(),
+        fs::read_to_string(work.0.join("out-mc/page.md"))
+            .unwrap()
+            .replace("\r\n", "\n"),
         "Hello\n\nWorld\n"
     );
     assert!(
@@ -389,7 +397,9 @@ fn build_clean_matches_v030_across_six_commands_and_warns_deprecated() {
     ]);
     assert_eq!(clean_markup.code, 0, "{}", clean_markup.stderr);
     assert_eq!(
-        fs::read_to_string(work.0.join("out-cm/page.html")).unwrap(),
+        fs::read_to_string(work.0.join("out-cm/page.html"))
+            .unwrap()
+            .replace("\r\n", "\n"),
         "<h1>Title</h1>\n<p>Hello <em>world</em></p>\n"
     );
     assert!(
