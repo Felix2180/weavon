@@ -297,10 +297,13 @@ remote fetches). These parts make local rendering possible.
   `weavon setup --fonts cjk`, `arabic`, `math`, or `all`. You can also give
   your own font file, for example `-V mainfont=/fonts/Inter.ttf`. Font
   collections (`.ttc` and `.otc`) and CID-keyed CFF fonts work too.
-- **Line breaking.** The engine breaks paragraphs with the Knuth-Plass
-  algorithm, which chooses the line breaks for the whole paragraph together.
-  It also hyphenates words and makes small spacing adjustments
-  (microtypography).
+- **Line breaking and CJK typography.** The engine breaks paragraphs and table
+  cells with the Knuth-Plass algorithm, which chooses line breaks for the whole
+  block together. It supports hyphenation, microtypography, stretchable
+  inter-character CJK spacing, automatic CJK-Latin and CJK-digit spacing
+  (`text-autospace`), fullwidth punctuation compression and line-edge trimming
+  (`text-spacing-trim`), CLReq/JLReq/KLReq kinsoku rules, `text-emphasis`
+  marks, `<ruby>` annotations, and portrait tables with merged columns.
 - **Page layout.** The engine reads CSS Paged Media rules, for example
   `@page`, `break-inside`, `target-counter`, and flexbox.
 - **Images and math.** The engine draws SVG images and TeX math as PDF
