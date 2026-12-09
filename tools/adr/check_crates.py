@@ -27,6 +27,7 @@ PLANE_RULE_LAYERS = {"0", "1", "2a", "2b"}
 SPLIT_SUFFIXES = ("-core", "-cold")
 NAME = re.compile(r"`([^`]+)`")
 PLANE = re.compile(r"\bP\d\b")
+PLANE_GROUP = {"P2": "P1"}
 
 
 class InputError(Exception):
@@ -130,7 +131,6 @@ def parse_workspace(metadata: dict) -> Workspace:
     folders = {
         package["name"]: Path(package["manifest_path"]).parent
         for package in metadata["packages"]
-        if "manifest_path" in package
     }
     return Workspace(links, folders)
 
@@ -141,11 +141,6 @@ def split_parent(crate: str, crates: set[str]) -> str | None:
         if base != crate and base.startswith("weavon-") and base in crates:
             return base
     return None
-
-
-def group(plane: str) -> str:
-    """P2 lives beside the tree, so the plane rule counts P1 and P2 as one plane."""
-    return "P1" if plane == "P2" else plane
 
 
 def check_layers(record: Record, links: dict[str, frozenset[str]]) -> list[str]:
@@ -197,7 +192,7 @@ def check_layers(record: Record, links: dict[str, frozenset[str]]) -> list[str]:
                     errors += [
                         f"{crate} -> {dep}: more than one hop, because {dep} links to the 2b crate {link}"
                         for link in sorted(target.format_links)
-                        if record.layers.get(link, Row("2a", frozenset())).layer == "2b"
+                        if link in record.layers and record.layers[link].layer == "2b"
                     ]
         errors += [
             f"{crate}: the fixed list names {link}, but {crate} has no link to it"
@@ -216,9 +211,12 @@ def check_planes(record: Record, planes: Planes, links: dict[str, frozenset[str]
         for arrow in planes.arrows
         if arrow.owner not in record.layers
     ]
+    def group(plane: str) -> str:
+        return PLANE_GROUP.get(plane, plane)
+
     deps = {**{crate: allowed for crate, allowed in record.planned.items() if crate not in links}, **links}
     for crate, found in sorted(deps.items()):
-        if record.layers.get(crate, Row("5", frozenset())).layer not in PLANE_RULE_LAYERS:
+        if crate not in record.layers or record.layers[crate].layer not in PLANE_RULE_LAYERS:
             continue
         reached = {group(planes.models[dep]) for dep in found | {crate} if dep in planes.models}
         owned = {
