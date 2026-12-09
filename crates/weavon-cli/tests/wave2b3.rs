@@ -594,8 +594,14 @@ Copyright 2026 Footer Noise\n\
     );
     assert_eq!(compat.code, 0, "stderr={}", compat.stderr);
     assert_eq!(compat.stderr, EXPECTED_COMPAT_STDERR);
+    // The default `--eol native` writes CRLF on Windows.
+    let expected_compat_md = if cfg!(windows) {
+        EXPECTED_COMPAT_MD.replace('\n', "\r\n")
+    } else {
+        EXPECTED_COMPAT_MD.to_owned()
+    };
     let compat_md = std::fs::read_to_string(work.path("compat.md")).expect("compat.md exists");
-    assert_eq!(compat_md, EXPECTED_COMPAT_MD);
+    assert_eq!(compat_md, expected_compat_md);
     assert!(
         !compat_md.contains(&format!("{base_url}/docs/guide")),
         "compat mode must not run native clipper URL rewriting"

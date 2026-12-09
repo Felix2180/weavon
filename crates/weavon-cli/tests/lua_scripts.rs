@@ -924,7 +924,13 @@ end
         "",
     );
     assert_eq!(rc, 0, "native --sandbox failed (rc={rc}): {stderr}");
-    assert_eq!(std::fs::read_to_string(&out_path).unwrap(), "SANDBOX_OK\n");
+    // The default `--eol native` writes CRLF on Windows.
+    let expected = if cfg!(windows) {
+        "SANDBOX_OK\r\n"
+    } else {
+        "SANDBOX_OK\n"
+    };
+    assert_eq!(std::fs::read_to_string(&out_path).unwrap(), expected);
 
     // In compat mode with --sandbox, curdir matches Pandoc 3.14 (real cwd).
     let compat_filter = secret_sub.join("compat_curdir.lua");
