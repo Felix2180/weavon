@@ -1235,12 +1235,7 @@ impl<'a> SvgParser<'a> {
         }
     }
 
-    #[allow(clippy::type_complexity)]
-    fn resolve_clip_path(
-        &mut self,
-        id: &str,
-        depth: usize,
-    ) -> VecResult<Option<(Arc<[(Vec<PathSeg>, FillRule)]>, Transform, bool)>> {
+    fn resolve_clip_path(&mut self, id: &str, depth: usize) -> VecResult<CachedClip> {
         let Some(&node_id) = self.ids.get(id) else {
             return Ok(None);
         };
