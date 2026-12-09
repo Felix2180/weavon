@@ -16,6 +16,28 @@ fn read(input: &str, context: &mut Context) -> Result<weavon_ast::Pandoc> {
     reader.read(&Sources::from_text(input), &options, context)
 }
 
+/// Returns the CPU time of this thread for one read of `input`, also when the
+/// read fails.
+fn cpu_time(input: &str) -> Result<Duration> {
+    #[cfg(unix)]
+    let clock = || {
+        nix::time::ClockId::CLOCK_THREAD_CPUTIME_ID
+            .now()
+            .map(Duration::from)
+            .map_err(|error| Error::App(error.to_string().into()))
+    };
+    #[cfg(unix)]
+    let start = clock()?;
+    #[cfg(not(unix))]
+    let start = std::time::Instant::now();
+    std::hint::black_box(read(input, &mut Context::pure()).is_ok());
+    #[cfg(unix)]
+    let elapsed = clock()?.saturating_sub(start);
+    #[cfg(not(unix))]
+    let elapsed = start.elapsed();
+    Ok(elapsed)
+}
+
 fn assert_scales(input: impl Fn(usize) -> String) -> Result<()> {
     let small_input = input(1_000);
     let large_input = input(4_000);
@@ -26,30 +48,11 @@ fn assert_scales(input: impl Fn(usize) -> String) -> Result<()> {
     );
     if std::env::var_os("WEAVON_TIMING").is_some() {
         let _guard = TIMING_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        let elapsed = |input: &str| -> Result<Duration> {
-            #[cfg(unix)]
-            let clock = || {
-                nix::time::ClockId::CLOCK_THREAD_CPUTIME_ID
-                    .now()
-                    .map(Duration::from)
-                    .map_err(|error| Error::App(error.to_string().into()))
-            };
-            #[cfg(unix)]
-            let start = clock()?;
-            #[cfg(not(unix))]
-            let start = std::time::Instant::now();
-            std::hint::black_box(read(input, &mut Context::pure())?);
-            #[cfg(unix)]
-            let elapsed = clock()?.saturating_sub(start);
-            #[cfg(not(unix))]
-            let elapsed = start.elapsed();
-            Ok(elapsed)
-        };
         let mut small = Duration::MAX;
         let mut large = Duration::MAX;
         for _ in 0..5 {
-            small = small.min(elapsed(&small_input)?);
-            large = large.min(elapsed(&large_input)?);
+            small = small.min(cpu_time(&small_input)?);
+            large = large.min(cpu_time(&large_input)?);
         }
         assert!(
             large < small * 9 + Duration::from_millis(40) / 3,
@@ -113,6 +116,38 @@ fn drawers_footnotes_and_source_blocks_scale_with_input_size() -> Result<()> {
     })?;
     assert_scales(|size| "#+begin_src python\nx = 1\n#+end_src\n".repeat(size))?;
     assert_scales(|size| "#+begin_quote\n".repeat(size))
+}
+
+#[test]
+fn deep_lists_cost_about_as_much_per_byte_as_flat_lists() -> Result<()> {
+    // Line i of both inputs has 2 * i spaces. In the deep list they indent the
+    // items, so the reader goes down to its nesting limit and stops there.
+    let deep: String = (0..400).map(|i| "  ".repeat(i) + "- x\n").collect();
+    let flat: String = (0..400)
+        .map(|i| "- x".to_owned() + &"  ".repeat(i) + "\n")
+        .collect();
+    let error = read(&deep, &mut Context::pure()).err();
+    assert!(
+        error.is_some_and(|error| error.to_string().contains("nested too deeply")),
+        "the deep list did not reach the nesting limit"
+    );
+    assert!(!read(&flat, &mut Context::pure())?.blocks.is_empty());
+    if std::env::var_os("WEAVON_TIMING").is_some() {
+        let _guard = TIMING_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut deep_time = Duration::MAX;
+        let mut flat_time = Duration::MAX;
+        for _ in 0..5 {
+            deep_time = deep_time.min(cpu_time(&deep)?);
+            flat_time = flat_time.min(cpu_time(&flat)?);
+        }
+        // The instruction ratio is 2.7, and it was 15 with the keyword check
+        // of #91 on each line of a list item.
+        assert!(
+            deep_time < flat_time * 6,
+            "{deep_time:?} versus {flat_time:?}"
+        );
+    }
+    Ok(())
 }
 
 #[test]
