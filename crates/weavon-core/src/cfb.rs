@@ -99,50 +99,243 @@ fn has_stream(bytes: &[u8], name: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn with_entries(names: &[&str]) -> Vec<u8> {
-        let mut file = SIGNATURE.to_vec();
-        file.resize(HEADER_LEN, 0);
-        for name in names {
-            let mut entry: Vec<u8> = name
-                .encode_utf16()
-                .chain([0])
-                .flat_map(u16::to_le_bytes)
-                .collect();
-            let name_len = entry.len() as u16;
-            entry.resize(DIRECTORY_ENTRY_LEN, 0);
-            entry[NAME_LEN_AT..NAME_LEN_AT + 2].copy_from_slice(&name_len.to_le_bytes());
-            entry[OBJECT_TYPE_AT] = STREAM_OBJECT;
-            file.extend(entry);
+    const FREE: u32 = 0xFFFF_FFFF;
+    const END_OF_CHAIN: u32 = 0xFFFF_FFFE;
+    const FAT_SECTOR: u32 = 0xFFFF_FFFD;
+    const DIFAT_SECTOR: u32 = 0xFFFF_FFFC;
+    const ROOT: u8 = 5;
+    const STORAGE: u8 = 1;
+    const STREAM: u8 = 2;
+
+    /// A compound file in memory, laid out as MS-CFB 2.2 says.
+    struct Cfb {
+        shift: u32,
+        bytes: Vec<u8>,
+        fat: Vec<u32>,
+    }
+
+    impl Cfb {
+        /// Makes a file with `sectors` sectors after the header. Sector 0 is
+        /// the one FAT sector.
+        fn new(shift: u32, sectors: usize) -> Self {
+            let sector_len = 1usize << shift;
+            let mut file = Cfb {
+                shift,
+                bytes: vec![0; sector_len * (sectors + 1)],
+                fat: vec![0],
+            };
+            file.bytes[..8].copy_from_slice(SIGNATURE);
+            let major: u16 = if shift == 12 { 4 } else { 3 };
+            file.put_u16(0x18, 0x3E);
+            file.put_u16(0x1A, major);
+            file.put_u16(0x1C, 0xFFFE);
+            file.put_u16(0x1E, shift as u16);
+            file.put_u16(0x20, 6);
+            file.put_u32(0x2C, 1);
+            file.put_u32(0x30, END_OF_CHAIN);
+            file.put_u32(0x38, 0x1000);
+            file.put_u32(0x3C, END_OF_CHAIN);
+            file.put_u32(0x44, END_OF_CHAIN);
+            for slot in 0..109 {
+                file.put_u32(0x4C + slot * 4, FREE);
+            }
+            file.put_u32(0x4C, 0);
+            for index in 0..u32::try_from(sector_len / 4).unwrap() {
+                file.set_next(index, FREE);
+            }
+            file.set_next(0, FAT_SECTOR);
+            file
         }
-        file
+
+        fn sector_len(&self) -> usize {
+            1 << self.shift
+        }
+
+        fn put_u16(&mut self, at: usize, value: u16) {
+            self.bytes[at..at + 2].copy_from_slice(&value.to_le_bytes());
+        }
+
+        fn put_u32(&mut self, at: usize, value: u32) {
+            self.bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+
+        fn sector_at(&self, index: u32) -> usize {
+            (index as usize + 1) * self.sector_len()
+        }
+
+        /// Sets the FAT entry of sector `index`.
+        fn set_next(&mut self, index: u32, next: u32) {
+            let per_sector = self.sector_len() / 4;
+            let fat_sector = self.fat[index as usize / per_sector];
+            let at = self.sector_at(fat_sector) + (index as usize % per_sector) * 4;
+            self.put_u32(at, next);
+        }
+
+        /// Writes `entries` into the directory chain `chain`, in order.
+        fn directory(&mut self, chain: &[u32], entries: &[(&str, u8)]) {
+            self.put_u32(0x30, chain[0]);
+            for pair in chain.windows(2) {
+                self.set_next(pair[0], pair[1]);
+            }
+            self.set_next(chain[chain.len() - 1], END_OF_CHAIN);
+            let per_sector = self.sector_len() / DIRECTORY_ENTRY_LEN;
+            for (position, entry) in entries.iter().enumerate() {
+                let at = self.sector_at(chain[position / per_sector])
+                    + (position % per_sector) * DIRECTORY_ENTRY_LEN;
+                self.bytes[at..at + DIRECTORY_ENTRY_LEN].copy_from_slice(&entry_bytes(*entry));
+            }
+        }
+    }
+
+    fn entry_bytes((name, kind): (&str, u8)) -> [u8; DIRECTORY_ENTRY_LEN] {
+        let mut entry = [0u8; DIRECTORY_ENTRY_LEN];
+        let utf16: Vec<u8> = name
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        entry[..utf16.len()].copy_from_slice(&utf16);
+        entry[NAME_LEN_AT..NAME_LEN_AT + 2].copy_from_slice(&(utf16.len() as u16).to_le_bytes());
+        entry[OBJECT_TYPE_AT] = kind;
+        entry
+    }
+
+    fn file(shift: u32, streams: &[(&str, u8)]) -> Vec<u8> {
+        let mut cfb = Cfb::new(shift, 2);
+        let entries: Vec<(&str, u8)> = std::iter::once(("Root Entry", ROOT))
+            .chain(streams.iter().copied())
+            .collect();
+        cfb.directory(&[1], &entries);
+        cfb.bytes
+    }
+
+    const ENCRYPTED: [(&str, u8); 2] = [("EncryptionInfo", STREAM), ("EncryptedPackage", STREAM)];
+    const WORD_97: [(&str, u8); 2] = [("WordDocument", STREAM), ("1Table", STREAM)];
+
+    #[test]
+    fn names_an_encrypted_package_and_a_binary_document_at_each_sector_size() {
+        for shift in [9, 12] {
+            assert_eq!(
+                sniff(&file(shift, &ENCRYPTED)),
+                Some(CompoundFile::Encrypted)
+            );
+            assert_eq!(sniff(&file(shift, &WORD_97)), Some(CompoundFile::Binary));
+            let only_package = [("EncryptedPackage", STREAM)];
+            assert_eq!(
+                sniff(&file(shift, &only_package)),
+                Some(CompoundFile::Binary)
+            );
+        }
     }
 
     #[test]
-    fn names_an_encrypted_package_and_a_binary_document() {
-        let encrypted = with_entries(&["Root Entry", "EncryptionInfo", "EncryptedPackage"]);
-        assert_eq!(sniff(&encrypted), Some(CompoundFile::Encrypted));
-        let binary = with_entries(&["Root Entry", "WordDocument", "1Table"]);
-        assert_eq!(sniff(&binary), Some(CompoundFile::Binary));
-        let only_package = with_entries(&["Root Entry", "EncryptedPackage"]);
-        assert_eq!(sniff(&only_package), Some(CompoundFile::Binary));
+    fn stream_names_compare_without_case() {
+        let upper = [("ENCRYPTIONINFO", STREAM), ("encryptedpackage", STREAM)];
+        assert_eq!(sniff(&file(9, &upper)), Some(CompoundFile::Encrypted));
+        let longer = [("EncryptionInfoX", STREAM), ("EncryptedPackageX", STREAM)];
+        assert_eq!(sniff(&file(9, &longer)), Some(CompoundFile::Binary));
     }
 
     #[test]
-    fn a_name_inside_stream_data_or_a_longer_name_does_not_count() {
-        let mut shifted = with_entries(&["Root Entry"]);
-        shifted.extend([0u8; 2]);
-        shifted.extend(with_entries(&["EncryptionInfo", "EncryptedPackage"])[HEADER_LEN..].iter());
-        assert_eq!(sniff(&shifted), Some(CompoundFile::Binary));
-        let longer = with_entries(&["EncryptionInfoX", "EncryptedPackageX"]);
-        assert_eq!(sniff(&longer), Some(CompoundFile::Binary));
-        let mut not_streams = with_entries(&["Root Entry", "EncryptionInfo", "EncryptedPackage"]);
-        for entry in not_streams[HEADER_LEN..]
-            .as_chunks_mut::<DIRECTORY_ENTRY_LEN>()
-            .0
-        {
-            entry[OBJECT_TYPE_AT] = 0;
+    fn only_a_stream_entry_counts() {
+        for kind in [0, STORAGE, ROOT] {
+            let entries = [("EncryptionInfo", kind), ("EncryptedPackage", kind)];
+            assert_eq!(sniff(&file(9, &entries)), Some(CompoundFile::Binary));
         }
-        assert_eq!(sniff(&not_streams), Some(CompoundFile::Binary));
+    }
+
+    #[test]
+    fn entry_bytes_inside_stream_data_do_not_count() {
+        let mut cfb = Cfb::new(9, 3);
+        let entries: Vec<(&str, u8)> = std::iter::once(("Root Entry", ROOT))
+            .chain(WORD_97)
+            .collect();
+        cfb.directory(&[1], &entries);
+        cfb.set_next(2, END_OF_CHAIN);
+        let data = cfb.sector_at(2);
+        for (position, entry) in ENCRYPTED.into_iter().enumerate() {
+            let at = data + position * DIRECTORY_ENTRY_LEN;
+            cfb.bytes[at..at + DIRECTORY_ENTRY_LEN].copy_from_slice(&entry_bytes(entry));
+        }
+        assert_eq!(sniff(&cfb.bytes), Some(CompoundFile::Binary));
+    }
+
+    #[test]
+    fn the_directory_follows_its_fat_chain() {
+        let mut cfb = Cfb::new(9, 4);
+        let mut entries = vec![("Root Entry", ROOT), ("EncryptionInfo", STREAM)];
+        entries.extend([("Pad", STREAM); 2]);
+        entries.push(("EncryptedPackage", STREAM));
+        cfb.directory(&[3, 1], &entries);
+        assert_eq!(sniff(&cfb.bytes), Some(CompoundFile::Encrypted));
+    }
+
+    #[test]
+    fn the_fat_sectors_after_the_header_come_from_the_difat_chain() {
+        const HEADER_FAT_SECTORS: u32 = 109;
+        const PER_SECTOR: u32 = 128;
+        let far = HEADER_FAT_SECTORS * PER_SECTOR;
+        let difat = 1 + HEADER_FAT_SECTORS;
+        let mut cfb = Cfb::new(9, far as usize + 1);
+        cfb.fat = (0..=HEADER_FAT_SECTORS).collect();
+        for slot in 0..HEADER_FAT_SECTORS {
+            cfb.put_u32(0x4C + slot as usize * 4, slot);
+        }
+        cfb.put_u32(0x2C, HEADER_FAT_SECTORS + 1);
+        cfb.put_u32(0x44, difat);
+        cfb.put_u32(0x48, 1);
+        let difat_at = cfb.sector_at(difat);
+        cfb.put_u32(difat_at, HEADER_FAT_SECTORS);
+        for slot in 1..PER_SECTOR as usize {
+            cfb.put_u32(difat_at + slot * 4, FREE);
+        }
+        cfb.put_u32(difat_at + (PER_SECTOR as usize - 1) * 4, END_OF_CHAIN);
+        for fat_sector in 1..=HEADER_FAT_SECTORS {
+            for index in 0..PER_SECTOR {
+                let at = cfb.sector_at(fat_sector) + index as usize * 4;
+                cfb.put_u32(at, FREE);
+            }
+        }
+        for fat_sector in 0..=HEADER_FAT_SECTORS {
+            cfb.set_next(fat_sector, FAT_SECTOR);
+        }
+        cfb.set_next(difat, DIFAT_SECTOR);
+        let first = difat + 1;
+        let entries = [
+            ("Root Entry", ROOT),
+            ("EncryptionInfo", STREAM),
+            ("Pad", STREAM),
+            ("Pad", STREAM),
+            ("EncryptedPackage", STREAM),
+        ];
+        cfb.directory(&[first, far], &entries);
+        assert_eq!(sniff(&cfb.bytes), Some(CompoundFile::Encrypted));
+    }
+
+    #[test]
+    fn a_broken_chain_or_header_ends_the_walk() {
+        let mut looped = Cfb::new(9, 2);
+        looped.directory(&[1], &[("Root Entry", ROOT)]);
+        looped.set_next(1, 1);
+        assert_eq!(sniff(&looped.bytes), Some(CompoundFile::Binary));
+        let mut far = file(9, &ENCRYPTED);
+        far[0x30..0x34].copy_from_slice(&0x7FFF_FFFFu32.to_le_bytes());
+        assert_eq!(sniff(&far), Some(CompoundFile::Binary));
+        let mut many_fat = file(9, &WORD_97);
+        many_fat[0x2C..0x30].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(sniff(&many_fat), Some(CompoundFile::Binary));
+        let mut bad_shift = file(9, &ENCRYPTED);
+        bad_shift[0x1E] = 31;
+        assert_eq!(sniff(&bad_shift), Some(CompoundFile::Binary));
+    }
+
+    #[test]
+    fn a_cut_off_file_is_still_a_compound_file() {
+        let whole = file(9, &ENCRYPTED);
+        for length in 0..=600 {
+            let expected = (length >= SIGNATURE.len()).then_some(CompoundFile::Binary);
+            assert_eq!(sniff(&whole[..length]), expected, "{length}");
+        }
     }
 
     #[test]
