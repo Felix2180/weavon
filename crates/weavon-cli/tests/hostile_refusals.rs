@@ -1,9 +1,8 @@
-//! Named refusals of three hostile package inputs: an XML part that uses an
-//! external entity, a ZIP archive that is cut off before its
+//! Named refusals of three hostile package inputs. These are an XML part that
+//! uses an external entity, a ZIP archive that is cut off before its
 //! end-of-central-directory record, and a password-protected Office file (an
 //! OLE compound file). Native mode names the cause and exits with 64. Compat
-//! mode keeps the message and the exit code of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. Each test builds
-//! its own package bytes.
+//! mode keeps the message and the exit code of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 
 #![allow(
     clippy::expect_used,
@@ -102,31 +101,39 @@ fn document(doctype: &str, extra_text: &str) -> String {
 const EXTERNAL_DTD: &str =
     r#"<!DOCTYPE w:document [<!ENTITY lol "lol"><!ENTITY xxe SYSTEM "file:///etc/hosts">]>"#;
 
-/// An OLE compound file with one FAT sector and one directory sector that
-/// holds a root entry and the named streams.
 fn compound_file(streams: &[&str]) -> Vec<u8> {
+    const MINOR_VERSION: usize = 0x18;
+    const MINI_SECTOR_SHIFT: usize = 0x20;
+    const NUMBER_OF_FAT_SECTORS: usize = 0x2C;
+    const FIRST_DIRECTORY_SECTOR: usize = 0x30;
+    const MINI_STREAM_CUTOFF: usize = 0x38;
+    const FIRST_MINI_FAT_SECTOR: usize = 0x3C;
+    const NUMBER_OF_MINI_FAT_SECTORS: usize = 0x40;
+    const FIRST_DIFAT_SECTOR: usize = 0x44;
+    const NUMBER_OF_DIFAT_SECTORS: usize = 0x48;
+    const DIFAT: usize = 0x4C;
     const FREE: u32 = 0xFFFF_FFFF;
     const END_OF_CHAIN: u32 = 0xFFFF_FFFE;
     const FAT_SECTOR: u32 = 0xFFFF_FFFD;
     let mut file = vec![0u8; 512 * 3];
     file[..8].copy_from_slice(b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1");
     let header: [(usize, u32); 8] = [
-        (0x2C, 1),
-        (0x30, 1),
-        (0x38, 0x1000),
-        (0x3C, END_OF_CHAIN),
-        (0x44, END_OF_CHAIN),
-        (0x4C, 0),
-        (0x40, 0),
-        (0x48, 0),
+        (NUMBER_OF_FAT_SECTORS, 1),
+        (FIRST_DIRECTORY_SECTOR, 1),
+        (MINI_STREAM_CUTOFF, 0x1000),
+        (FIRST_MINI_FAT_SECTOR, END_OF_CHAIN),
+        (FIRST_DIFAT_SECTOR, END_OF_CHAIN),
+        (DIFAT, 0),
+        (NUMBER_OF_MINI_FAT_SECTORS, 0),
+        (NUMBER_OF_DIFAT_SECTORS, 0),
     ];
-    file[0x18..0x20].copy_from_slice(&[0x3E, 0, 3, 0, 0xFE, 0xFF, 9, 0]);
-    file[0x20..0x22].copy_from_slice(&[6, 0]);
+    file[MINOR_VERSION..MINOR_VERSION + 8].copy_from_slice(&[0x3E, 0, 3, 0, 0xFE, 0xFF, 9, 0]);
+    file[MINI_SECTOR_SHIFT..MINI_SECTOR_SHIFT + 2].copy_from_slice(&[6, 0]);
     for (at, value) in header {
         file[at..at + 4].copy_from_slice(&value.to_le_bytes());
     }
     for slot in 1..109 {
-        let at = 0x4C + slot * 4;
+        let at = DIFAT + slot * 4;
         file[at..at + 4].copy_from_slice(&FREE.to_le_bytes());
     }
     let fat = 512;
@@ -288,9 +295,7 @@ fn a_legacy_binary_office_file_is_not_called_encrypted() {
     );
 }
 
-/// Sends one `convert` call for `path` (with no `from`) to `weavon mcp` and
-/// returns the text of the tool result.
-fn mcp_convert(dir: &Path, path: &str) -> String {
+fn mcp_convert_by_extension(dir: &Path, path: &str) -> String {
     let call = format!(
         r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"convert","arguments":{{"path":"{path}","to":"plain"}}}}}}"#
     );
@@ -321,12 +326,12 @@ fn weavon_mcp_names_the_three_refusals() {
     let encrypted = compound_file(&["EncryptionInfo", "EncryptedPackage"]);
     for (format, _, _) in UNPACK_PREFIXES {
         let input = work.write(&format!("locked.{format}"), &encrypted);
-        let reply = mcp_convert(&work.0, &input);
+        let reply = mcp_convert_by_extension(&work.0, &input);
         assert!(reply.contains(r#""isError":true"#), "{reply}");
         assert!(reply.contains("encrypted with a password"), "{reply}");
     }
     let cut = work.write("cut.docx", &cut_off(&docx(&document("", "lol"))));
-    assert!(mcp_convert(&work.0, &cut).contains("is cut off"));
+    assert!(mcp_convert_by_extension(&work.0, &cut).contains("is cut off"));
     let entity = work.write("entity.docx", &docx(&document(EXTERNAL_DTD, "&xxe;")));
-    assert!(mcp_convert(&work.0, &entity).contains("external entity &xxe;"));
+    assert!(mcp_convert_by_extension(&work.0, &entity).contains("external entity &xxe;"));
 }

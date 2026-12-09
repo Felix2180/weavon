@@ -1,5 +1,4 @@
-//! `weavon diff` keeps the images of both inputs in a DOCX redline. Each
-//! test builds its own DOCX files with 1x1 GIF images.
+//! `weavon diff` keeps the images of both inputs in a DOCX redline.
 
 #![allow(
     clippy::expect_used,
@@ -14,8 +13,7 @@ use weavon_archive::zip::{Archive, ArchiveLimits, ArchiveWriter};
 
 const WEAVON: &str = env!("CARGO_BIN_EXE_weavon");
 
-/// A 1x1 GIF whose one palette color is `rgb`.
-fn gif(rgb: [u8; 3]) -> Vec<u8> {
+fn one_pixel_gif(rgb: [u8; 3]) -> Vec<u8> {
     let mut bytes = b"GIF89a\x01\x00\x01\x00\x80\x00\x00".to_vec();
     bytes.extend_from_slice(&rgb);
     bytes.extend_from_slice(b"\x00\x00\x00");
@@ -29,8 +27,6 @@ fn drawing(rel: &str, id: usize) -> String {
     )
 }
 
-/// A DOCX file with one paragraph of text and one picture for each
-/// `(media name, bytes)` pair, in order.
 fn docx(text: &str, images: &[(&str, &[u8])]) -> Vec<u8> {
     let mut body = format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
     let mut rels = String::new();
@@ -74,7 +70,6 @@ fn docx(text: &str, images: &[(&str, &[u8])]) -> Vec<u8> {
 }
 
 struct Redline {
-    /// Each part name with its bytes.
     parts: Vec<(String, Vec<u8>)>,
     document: String,
     rels: String,
@@ -88,7 +83,6 @@ impl Redline {
             .map(|(_, bytes)| bytes.as_slice())
     }
 
-    /// The media parts that hold `bytes`.
     fn media_with(&self, bytes: &[u8]) -> Vec<&str> {
         self.parts
             .iter()
@@ -97,7 +91,6 @@ impl Redline {
             .collect()
     }
 
-    /// The relationship ID of the image part `part`.
     fn rel_of(&self, part: &str) -> String {
         let target = part.strip_prefix("word/").unwrap();
         let at = self
@@ -109,9 +102,7 @@ impl Redline {
         self.rels[start..end].to_owned()
     }
 
-    /// The innermost revision element (`w:ins` or `w:del`) around the
-    /// picture with relationship `rel`, or `None`.
-    fn revision_of(&self, rel: &str) -> Option<&'static str> {
+    fn innermost_revision_around(&self, rel: &str) -> Option<&'static str> {
         let at = self.document.find(&format!(r#"r:embed="{rel}""#))?;
         let before = &self.document[..at];
         let open = |tag: &str| before.rfind(&format!("<w:{tag} "));
@@ -170,11 +161,11 @@ fn redline(label: &str, old: &[u8], new: &[u8]) -> Redline {
 
 #[test]
 fn a_docx_redline_keeps_the_images_of_both_inputs() {
-    let shared = gif([10, 20, 30]);
-    let old_only = gif([200, 0, 0]);
-    let new_only = gif([0, 200, 0]);
-    let same_name_old = gif([1, 1, 1]);
-    let same_name_new = gif([2, 2, 2]);
+    let shared = one_pixel_gif([10, 20, 30]);
+    let old_only = one_pixel_gif([200, 0, 0]);
+    let new_only = one_pixel_gif([0, 200, 0]);
+    let same_name_old = one_pixel_gif([1, 1, 1]);
+    let same_name_new = one_pixel_gif([2, 2, 2]);
     let old = docx(
         "The copper lantern marks the harbor.",
         &[
@@ -203,14 +194,19 @@ fn a_docx_redline_keeps_the_images_of_both_inputs() {
         let parts = redline.media_with(bytes);
         assert_eq!(parts.len(), 1, "{bytes:?} in {parts:?}");
         let rel = redline.rel_of(parts[0]);
-        assert_eq!(redline.revision_of(&rel), revision, "{}", parts[0]);
+        assert_eq!(
+            redline.innermost_revision_around(&rel),
+            revision,
+            "{}",
+            parts[0]
+        );
     }
 }
 
 #[test]
 fn each_relationship_and_content_type_of_a_redline_names_a_part() {
-    let old = docx("Old text.", &[("image1.gif", &gif([5, 5, 5]))]);
-    let new = docx("New text.", &[("image1.gif", &gif([6, 6, 6]))]);
+    let old = docx("Old text.", &[("image1.gif", &one_pixel_gif([5, 5, 5]))]);
+    let new = docx("New text.", &[("image1.gif", &one_pixel_gif([6, 6, 6]))]);
     let redline = redline("parts", &old, &new);
     for (name, bytes) in &redline.parts {
         if !name.ends_with(".rels") {

@@ -1,7 +1,4 @@
-//! The limits of `weavon mcp`. A long valid DOCX converts, the input limit
-//! follows `--max-input`, and a package that unpacks past the archive limit
-//! of that input limit is refused before the server inflates it. Each test
-//! writes its own package.
+//! The limits of `weavon mcp`.
 
 #![allow(
     clippy::expect_used,
@@ -46,8 +43,6 @@ impl Drop for Work {
     }
 }
 
-/// Starts `weavon mcp --root WORK` with the extra options, sends one
-/// `convert` call for `path`, and returns the exit code and the tool result.
 fn convert(work: &Work, options: &[&str], path: &str, to: &str) -> (i32, Value) {
     let root = work.0.to_string_lossy().into_owned();
     let call = json!({
@@ -107,12 +102,14 @@ fn docx(body: &str) -> Vec<u8> {
     zip.finish().expect("finish package")
 }
 
-/// 40,000 paragraphs make 160,000 XML nodes: more than the old limit of
-/// 100,000 and less than the limit of 1,000,000.
+const XML_NODES: usize = 160_000;
+const NODES_PER_PARAGRAPH: usize = 4;
+
 #[test]
 fn a_long_valid_docx_converts_through_mcp() {
     let work = Work::new("long");
-    let body: String = (0..40_000)
+    let paragraphs = XML_NODES / NODES_PER_PARAGRAPH;
+    let body: String = (0..paragraphs)
         .map(|n| format!("<w:p><w:r><w:t>Paragraph {n}.</w:t></w:r></w:p>"))
         .collect();
     work.write("long.docx", &docx(&body));
@@ -124,7 +121,8 @@ fn a_long_valid_docx_converts_through_mcp() {
         text.starts_with("Paragraph 0.\n\nParagraph 1.\n"),
         "{text:.200}"
     );
-    assert!(text.ends_with("Paragraph 39999.\n"), "{text:.200}");
+    let last = format!("Paragraph {}.\n", paragraphs - 1);
+    assert!(text.ends_with(&last), "{text:.200}");
 }
 
 #[test]
@@ -138,13 +136,19 @@ fn the_input_limit_follows_the_max_input_option() {
     assert_eq!(converted["isError"], false, "{}", result_text(&converted));
 }
 
-/// A DOCX of a few kilobytes whose document part unpacks to 6 MiB. The
-/// archive limit is 4 times the input limit, so `--max-input 1` refuses it
-/// and the default input limit converts it.
+const MIB: usize = 1 << 20;
+const ARCHIVE_LIMIT_OF_MAX_INPUT_1: usize = 4 * MIB;
+const ARCHIVE_LIMIT_OF_DEFAULT_MAX_INPUT: usize = 4 * 64 * MIB;
+const UNPACKED_DOCUMENT: usize = 6 * MIB;
+
 #[test]
 fn the_archive_limit_follows_the_input_limit() {
+    const {
+        assert!(ARCHIVE_LIMIT_OF_MAX_INPUT_1 < UNPACKED_DOCUMENT);
+        assert!(UNPACKED_DOCUMENT < ARCHIVE_LIMIT_OF_DEFAULT_MAX_INPUT);
+    }
     let work = Work::new("archive");
-    let spaces = " ".repeat(6 << 20);
+    let spaces = " ".repeat(UNPACKED_DOCUMENT);
     work.write(
         "wide.docx",
         &docx(&format!(

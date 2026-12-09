@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-"""Tests for check_ooxml_package.py. Each test writes its own package."""
-
 from __future__ import annotations
 
 import contextlib

@@ -113,8 +113,8 @@ pub enum ArchiveError {
     NotEnoughBytes,
     /// Input is not a valid ZIP archive (`Did not find end of central directory signature`).
     NoCentralDirectory,
-    /// Input starts with a ZIP local file header, but no end-of-central-directory
-    /// record follows: the archive is cut off (`not enough bytes` in Pandoc).
+    /// The archive is cut off. It starts with a ZIP local file header and has
+    /// no end-of-central-directory record (`not enough bytes` in Pandoc).
     Truncated,
     /// Input is an OLE compound file, not a ZIP archive (`Did not find end of
     /// central directory signature` in Pandoc).
@@ -234,7 +234,6 @@ impl ArchiveError {
     }
 }
 
-/// Returns the program that writes `format`, for a refusal message.
 fn office_program(format: &str) -> &'static str {
     match format {
         "DOCX" => "Microsoft Word",
@@ -551,9 +550,6 @@ fn unicode_path_overrides(raw: &[u8], extra: &[u8]) -> bool {
     }
 }
 
-/// Names why `bytes` have no readable central directory: an OLE compound
-/// file, or an archive that starts with a local file header and has no
-/// end-of-central-directory record at all.
 fn missing_directory(bytes: &[u8], saw_eocd: bool) -> ArchiveError {
     if let Some(file) = cfb::sniff(bytes) {
         return ArchiveError::CompoundFile(file);

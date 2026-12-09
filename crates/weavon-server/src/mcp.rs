@@ -62,8 +62,8 @@ pub struct McpConfig {
     pub token: Option<String>,
     /// The time limit of one tool call.
     pub timeout: Duration,
-    /// The largest input file in bytes. The other limits of a call follow
-    /// it, see [`Limits::local_server`].
+    /// The largest input file in bytes. [`Limits::local_server`] sets the
+    /// other limits of a call from this value.
     pub max_input: u64,
 }
 
@@ -488,10 +488,6 @@ impl McpServer {
     }
 }
 
-/// The input format of a call: `from`, else the format that the bytes show.
-/// Binary bytes with no known signature, for example a password-protected
-/// Office file, take the format of the path extension when that format has
-/// a binary reader. Thus such a file gets the refusal of its own reader.
 fn input_format(a: Args<'_>, bytes: &[u8], path: Option<&str>) -> String {
     if let Some(from) = a.str("from") {
         return from.to_owned();

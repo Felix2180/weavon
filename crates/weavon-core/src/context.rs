@@ -576,7 +576,7 @@ impl Default for Limits {
     }
 }
 
-/// The default input limit of [`Limits::local_server`]: 64 MiB.
+/// The default `max_input` of `weavon mcp`, which [`Limits::local_server`] takes.
 pub const LOCAL_SERVER_INPUT: u64 = 64 << 20;
 
 impl Limits {
@@ -602,10 +602,9 @@ impl Limits {
     /// Returns the limits of a tool server that a program on the same
     /// computer starts for the files of its user (`weavon mcp`).
     ///
-    /// The byte limits follow `max_input`: the output can be 2 times as
-    /// large and the unpacked archive 4 times as large, so a hostile archive
-    /// stops before a large allocation. The other limits are those of
-    /// [`Limits::restricted`].
+    /// The input and resource limits are `max_input`. The output and embedded
+    /// limits are 2 times `max_input`, and the archive limit is 4 times
+    /// `max_input`. All other limits come from [`Limits::restricted`].
     pub fn local_server(max_input: u64) -> Self {
         let restricted = Limits::restricted();
         let max_output = max_input.saturating_mul(2);

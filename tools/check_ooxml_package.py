@@ -39,7 +39,6 @@ def resolve(rels_part: str, target: str) -> str:
 
 
 def check(path: Path) -> list[str]:
-    """Returns the faults of one package."""
     try:
         package = zipfile.ZipFile(path)
     except (zipfile.BadZipFile, OSError) as error:

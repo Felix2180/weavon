@@ -117,11 +117,11 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         };
         let mut context = native_context();
         let mut doc = load(Some(path), &options, &mut context)?.doc;
-        let mut share = ShareMedia {
+        let mut copy = CopyMediaByHash {
             from: &context.media,
             into: &mut media,
         };
-        walk_mut(&mut doc, &mut share);
+        walk_mut(&mut doc, &mut copy);
         Ok(doc)
     };
     // A binary output to a terminal fails before any read or render.
@@ -156,15 +156,12 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     Ok(if exit_code && differs { 1 } else { 0 })
 }
 
-/// Moves the images of one input into the media of the redline. Each image
-/// gets a name from a hash of its bytes. Thus an image in both inputs is one
-/// part, and two images with one name but other bytes stay two parts.
-struct ShareMedia<'a> {
+struct CopyMediaByHash<'a> {
     from: &'a MediaBag,
     into: &'a mut MediaBag,
 }
 
-impl VisitorMut for ShareMedia<'_> {
+impl VisitorMut for CopyMediaByHash<'_> {
     fn inline(&mut self, inline: &mut Inline) {
         let Inline::Image(image) = inline else {
             return;
