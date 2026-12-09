@@ -58,7 +58,7 @@ jobs:
       - name: Run the unified CI gate
         env:
           PYTHONDONTWRITEBYTECODE: "1"
-        run: python3 -B scripts/gate.py --profile ci
+        run: python3 -B scripts/gate.py --profile ci --keep-going
 
   # The macOS queue is slow and shared. The platform jobs start only after
   # `check` passes on the same commit, so a superseded pull request run is

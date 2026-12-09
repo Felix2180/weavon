@@ -2006,6 +2006,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--write-notes", type=Path, help="write verified release notes text to PATH")
     parser.add_argument("--binary", type=Path, help="binary path for binary-size or docs-fmt")
     parser.add_argument("--target", help="target triple for binary-size")
+    parser.add_argument("--keep-going", action="store_true", help="run each check after a failure, then fail with the list of failed checks")
     parser.add_argument("--require-tools", action="store_true", help="fail when a check is skipped (always on in CI and in the ci, release, publish and security profiles)")
     parser.add_argument("--image", help="container image NAME:TAG for container-image")
     parser.add_argument("--results", type=Path, help="benchmark result file or folder for bench-results (default: benchmarks/results)")
@@ -2068,6 +2069,7 @@ def main(argv: list[str] | None = None) -> int:
 
     started = time.monotonic()
     skips: list[str] = []
+    failures: list[str] = []
     for check in selected:
         t0 = time.monotonic()
         print(f"gate [{args.profile}]: {check.name} ({time.strftime('%H:%M:%S', time.gmtime())} UTC)", flush=True)
@@ -2075,15 +2077,21 @@ def main(argv: list[str] | None = None) -> int:
         elapsed = _duration(time.monotonic() - t0)
         if result.status is Status.FAIL:
             print(f"gate: FAIL at {check.name} after {elapsed}: {result.reason}", file=sys.stderr, flush=True)
-            return 1
+            if not args.keep_going:
+                return 1
+            failures.append(check.name)
+            continue
         if result.status is Status.SKIP:
             skips.append(check.name)
             print(f"gate [{args.profile}]: SKIP {check.name} ({result.reason})", flush=True)
             continue
         print(f"gate [{args.profile}]: PASS {check.name} ({elapsed})", flush=True)
 
-    passed = len(selected) - len(skips)
+    passed = len(selected) - len(skips) - len(failures)
     total = _duration(time.monotonic() - started)
+    if failures:
+        print(f"gate: FAIL: {len(failures)} of {len(selected)} checks failed in {total}: {', '.join(failures)}", file=sys.stderr, flush=True)
+        return 1
     if skips:
         print(f"gate [{args.profile}]: {passed} checks passed and {len(skips)} did not run ({', '.join(skips)}) in {total}", flush=True)
     else:
