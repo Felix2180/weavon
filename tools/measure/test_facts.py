@@ -137,8 +137,7 @@ def _build_minimal_repo_copy(dst_root: Path) -> None:
         for rs in src_dir.rglob("*.rs"):
             if rs.name.startswith("._"):
                 continue
-            text = rs.read_text(encoding="utf-8", errors="ignore")
-            if "allow(unsafe_code)" in text or "deny(unsafe_code)" in text:
+            if D.UNSAFE_OVERRIDE.search(rs.read_text(encoding="utf-8", errors="ignore")):
                 rel = rs.relative_to(ROOT).as_posix()
                 _copy_file(ROOT, dst_root, rel)
                 copied.add(rel)
