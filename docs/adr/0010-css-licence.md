@@ -1,0 +1,31 @@
+# 0010. CSS crates under MPL-2.0
+
+Status. Accepted. Recorded on 2026-12-09. Neither crate is a dependency yet.
+
+## Context
+
+The Rust crates `cssparser` and `lightningcss` parse CSS, and Weavon plans to use them. Their licence is the Mozilla Public License 2.0 (MPL-2.0). The `allow` list of [`deny.toml`](../../deny.toml) does not hold MPL-2.0, so the gate check `cargo-deny` fails on each of these crates today.
+
+MPL-2.0 is a file-level copyleft licence. The copyleft applies to the files of the MPL-2.0 work. A larger work can have a different licence, when the MPL-2.0 files stay available in source form under MPL-2.0.
+
+## Decision
+
+Weavon can adopt `cssparser` and `lightningcss` under these rules.
+
+1. Weavon uses these crates as unchanged dependencies from crates.io. Weavon does not change, copy or vendor their files.
+2. A change that Weavon needs in one of the crates goes to the upstream project of that crate.
+3. `THIRD_PARTY_NOTICES.md` names each of these crates, its licence, and the place of its source code. The MPL-2.0 text is in `third_party/licences/`. `docs/PRIOR_ART.md` has a row for each crate. These records follow "Reused work" in [`AGENTS.md`](../../AGENTS.md).
+4. The `deny.toml` entry comes with the change that adds the first of these crates. It permits MPL-2.0 only for these crates, with a `[[licenses.exceptions]]` entry, and it does not add MPL-2.0 to the general `allow` list.
+
+## Reasons
+
+- With unchanged files, the MPL-2.0 copyleft gives Weavon no source to release, and Weavon stays `MIT OR Apache-2.0`.
+- An exception for named crates keeps each other MPL-2.0 crate out until it gets its own review.
+- MPL-2.0 requires a notice, the licence text, and the place of the source code for each user of a binary. `THIRD_PARTY_NOTICES.md` and `third_party/licences/` give them.
+- The `deny.toml` entry waits for the first use, so that `deny.toml` permits no licence that no dependency needs.
+
+## Rejected options
+
+- **MPL-2.0 in the general `allow` list.** Each MPL-2.0 crate could enter with no review.
+- **A vendored and changed copy of the crates.** Each changed file would stay under MPL-2.0 in the Weavon repository, and Weavon would have to release those changes under MPL-2.0.
+- **A new CSS parser written for Weavon.** The CSS syntax and its error recovery rules are large, and `cssparser` and `lightningcss` already implement them.
