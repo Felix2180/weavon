@@ -62,6 +62,9 @@ pub(super) struct UnitResult<'a> {
 /// 1. Unix device paths `/dev/null` and `/dev/stdin` (Windows uses `NUL` and `CONIN$`).
 /// 2. Executable POSIX shell/shebang JSON filter scripts (`#!` or `.sh` staged
 ///    in the work directory; Windows `CreateProcess` does not interpret shebangs).
+///
+/// A unit whose `--resource-path` joins entries with the Unix separator `:`
+/// does not apply on Windows either, where the separator is `;`.
 pub(crate) fn unix_only_reason(unit: &Unit) -> Option<&'static str> {
     let references_unix_device = unit
         .args
@@ -80,6 +83,15 @@ pub(crate) fn unix_only_reason(unit: &Unit) -> Option<&'static str> {
         .any(|(name, bytes)| bytes.starts_with(b"#!") || name.ends_with(".sh"));
     if stages_posix_script {
         return Some("stages a POSIX shebang or .sh filter script");
+    }
+    // Issue #127: Windows splits a resource path at `;`, so a recorded Unix
+    // path such as `.:sub` is one entry there, in Pandoc as in Weavon.
+    let unix_resource_path = unit.args.iter().any(|arg| {
+        arg.strip_prefix("--resource-path=")
+            .is_some_and(|path| path.contains(':'))
+    });
+    if unix_resource_path {
+        return Some("joins the entries of --resource-path with the Unix separator `:`");
     }
     None
 }
