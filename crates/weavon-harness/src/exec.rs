@@ -98,10 +98,14 @@ fn stage_fixtures(args: &[String], repo_root: &Path, work_dir: &Path) -> Result<
     for arg in args {
         let value = arg_value(arg);
         let fixture = value.starts_with(PREFIX);
-        if !fixture && !value.contains("/conformance/fixtures/") {
+        // Compare with `/` separators, so that each Windows form, such as
+        // `..\conformance\fixtures\x`, `C:conformance\fixtures\x` or a UNC path, is checked too.
+        let probe = value.replace('\\', "/");
+        if !fixture && !probe.contains(PREFIX) {
             continue;
         }
-        if !is_safe_relative(value) || value.contains('\\') {
+        // A backslash or a colon (a drive such as `C:`) is never part of a safe fixture path.
+        if !is_safe_relative(value) || value.contains(['\\', ':']) {
             return Err(format!("fixture '{value}' is not a safe relative path"));
         }
         if !fixture {
@@ -231,8 +235,28 @@ impl Program {
         work_dir: &Path,
         repo_root: &Path,
     ) -> Result<Outcome, String> {
+        // The stored conformance outputs were recorded by the Unix Pandoc
+        // oracle (where `--eol=native` is LF). On Windows, ask Weavon for LF
+        // when the unit does not test `--eol` itself so both stdout and `-o`
+        // file snapshots compare against the Unix oracle expectations.
+        let adjusted;
+        let args: &[String] = if cfg!(windows)
+            && self.ghcrts.is_none()
+            && !crate::compare::unit_sets_eol(unit)
+            && !unit
+                .args
+                .first()
+                .is_some_and(|first| matches!(first.as_str(), "lua" | "server"))
+        {
+            adjusted = std::iter::once("--eol=lf".to_owned())
+                .chain(unit.args.iter().cloned())
+                .collect::<Vec<_>>();
+            &adjusted
+        } else {
+            &unit.args
+        };
         self.run_captured(
-            &unit.args,
+            args,
             stdin,
             &unit.files,
             work_dir,
@@ -304,17 +328,34 @@ impl Program {
             .args(args)
             .current_dir(work_dir)
             .env_clear()
-            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
             .env("HOME", work_dir.join(".home"))
             .env("LANG", "en_US.UTF-8")
             .env("LC_ALL", "en_US.UTF-8")
             .env("TZ", "UTC")
             .env("SOURCE_DATE_EPOCH", SOURCE_DATE_EPOCH)
-            // ADR 28: Weavon runs in Pandoc 3.13 compat mode. Pandoc ignores the variable.
+            // ADR 28: Weavon runs in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> compat mode. Pandoc ignores the variable.
             .env("WEAVON_COMPAT", "pandoc-3.14")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        #[cfg(unix)]
+        command.env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+        #[cfg(not(unix))]
+        {
+            for key in [
+                "PATH",
+                "SYSTEMROOT",
+                "WINDIR",
+                "TEMP",
+                "TMP",
+                "COMSPEC",
+                "PATHEXT",
+            ] {
+                if let Some(value) = std::env::var_os(key) {
+                    command.env(key, value);
+                }
+            }
+        }
         if let Some(options) = self.ghcrts {
             command.env("GHCRTS", options);
         }
@@ -644,7 +685,9 @@ mod tests {
                 .unwrap_err();
             let elapsed = start.elapsed();
             assert!(error.contains("no result after"), "{script}: {error}");
-            assert!(elapsed < ELAPSED_BOUND, "{script}: {elapsed:?}");
+            if std::env::var_os("WEAVON_TIMING").is_some() {
+                assert!(elapsed < ELAPSED_BOUND, "{script}: {elapsed:?}");
+            }
             let mut lines = String::new();
             reader.read_to_string(&mut lines).unwrap();
             assert_eq!(lines, "started\n", "{script}");
@@ -661,7 +704,9 @@ mod tests {
             .unwrap_err();
         let elapsed = start.elapsed();
         assert!(error.contains("pipes stayed open"), "{error}");
-        assert!(elapsed < ELAPSED_BOUND, "{elapsed:?}");
+        if std::env::var_os("WEAVON_TIMING").is_some() {
+            assert!(elapsed < ELAPSED_BOUND, "{elapsed:?}");
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 

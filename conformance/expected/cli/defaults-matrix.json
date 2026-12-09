@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "combination-eol-cli-first#cmd": {
       "key": "4387604437de73c8",

@@ -878,7 +878,7 @@ mod tests {
         assert_eq!(epoch_seconds("1.5"), None);
         assert_eq!(epoch_seconds("+5"), None);
         assert_eq!(epoch_seconds(""), None);
-        // Each result is the integer that Pandoc 3.13 shows in the digest.
+        // Each result is the integer that Pandoc 3.14 shows in the digest.
         for (text, shown) in [
             ("(5)", "5"),
             ("((5))", "5"),

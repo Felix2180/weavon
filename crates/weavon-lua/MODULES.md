@@ -1,12 +1,14 @@
 # The Lua interface of Pandoc in Weavon
 
 `tools/interface-table.py` writes this file from a run of
-`tools/interface-probe.lua` with Pandoc 3.13 and with Weavon. Do not
+`tools/interface-probe.lua` with the oracle and with Weavon. Do not
 edit it. A name is equal when Weavon has it with the same kind (the
 Lua type, and the value of a short scalar), different when the kind
 differs, and absent when Weavon does not have it or raises
 "is not implemented in Weavon". The matrices of `tests/replay`
 compare the behaviour.
+
+Oracle: pandoc 3.14
 
 Names of Pandoc: 468. Equal 468, different 0, absent 0.
 Names only in Weavon: 0.

@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "admonition#read": {
       "key": "ca3b2e6f7adb869b",

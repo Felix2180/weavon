@@ -5,11 +5,14 @@
 //! (decision b of the coordinator), so `weavon-lua` does not depend on the
 //! crate `weavon`.
 
+use std::collections::BTreeMap;
+
 use mlua::{Lua, Table, Value};
+use weavon_ast::SortCold as _;
 use weavon_ast::Text;
 use weavon_core::{
-    Context, Error, Extension, Extensions, FormatSpec, PureHost, Reader, Source, Sources, Writer,
-    default_extensions, supported_extensions,
+    Context, Error, Extension, Extensions, FormatSpec, PathKind, PureHost, Reader, Source, Sources,
+    Writer,
 };
 
 use crate::runtime::Mode;
@@ -68,7 +71,7 @@ pub(crate) fn without_system_access<T>(
     result
 }
 
-/// The default format of both functions in Pandoc 3.13 (probed; the
+/// The default format of both functions in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> (probed; the
 /// manual says `html` for `pandoc.write`).
 const DEFAULT_FORMAT: &str = "markdown";
 
@@ -125,43 +128,38 @@ pub(crate) fn read(call: &Call, lookup: ReaderLookup, context: &mut Context) -> 
     options.extensions = format.extensions;
     options.ipynb_output = weavon_core::IpynbOutput::Best;
     options.output_format = None;
-    call.optional(3, "read_env", |value| read_env(cx, value))?;
+    let env_files = call.optional(3, "read_env", |value| read_env(cx, value, context))?;
     let Some(reader) = lookup(&format.name) else {
         return Err(thrown(&Error::UnknownReader(format.name)));
     };
-    let outer_shadow = context.office_shadow.take();
-    let native = context.compat_mode().is_native();
-    let preserve_shadow = context.preserve_office_shadow();
-    if native {
-        context.set_preserve_office_shadow(false);
-    }
-    let doc = (|| match reader {
-        Reader::Text(reader) => {
-            let sources = if let Value::Table(table) = call.argument(0)
-                && crate::peek::metatable_name(&table).as_deref() == Some("Sources")
-            {
-                cx.list(&Value::Table(table), |value| {
-                    crate::source::read(value)?.ok_or_else(|| mismatch("Source", value))
-                })?
-            } else {
-                vec![Source {
-                    name: Text::default(),
-                    text: utf8(markup.concat())?,
-                }]
-            };
-            reader
-                .read(&Sources(sources), &options, context)
-                .map_err(|error| thrown(&error))
+    let run_reader = |context: &mut Context| -> Peek<weavon_ast::Pandoc> {
+        let outer_shadow = context.office_shadow.take();
+        let native = context.compat_mode().is_native();
+        let preserve_shadow = context.preserve_office_shadow();
+        if native {
+            context.set_preserve_office_shadow(false);
         }
-        Reader::Binary(reader) => reader
-            .read(&markup.concat(), &options, context)
-            .map_err(|error| thrown(&error)),
-    })();
-    context.office_shadow = outer_shadow;
-    if native {
-        context.set_preserve_office_shadow(preserve_shadow);
-    }
-    let doc = doc?;
+        let doc = (|| match reader {
+            Reader::Text(reader) => {
+                let sources = build_text_sources(call, &format.name, &markup)?;
+                reader
+                    .read(&sources, &options, context)
+                    .map_err(|error| thrown(&error))
+            }
+            Reader::Binary(reader) => reader
+                .read(&markup.concat(), &options, context)
+                .map_err(|error| thrown(&error)),
+        })();
+        context.office_shadow = outer_shadow;
+        if native {
+            context.set_preserve_office_shadow(preserve_shadow);
+        }
+        doc
+    };
+    let doc = match env_files {
+        None => run_reader(context)?,
+        Some(files) => with_read_env(context, files, run_reader)?,
+    };
     let pushed = push::pandoc(cx.lua, &doc)?;
     if let Some(stats) = crate::object::with_node(&pushed, crate::object::Node::stats) {
         crate::runtime::charge_host_work(
@@ -172,6 +170,78 @@ pub(crate) fn read(call: &Call, lookup: ReaderLookup, context: &mut Context) -> 
         )?;
     }
     Ok(pushed)
+}
+
+/// Runs `convert` with a pure virtual file tree built from `read_env`,
+/// forwarding media and log messages back to `context`.
+fn with_read_env<T>(
+    context: &mut Context,
+    files: BTreeMap<Text, Vec<u8>>,
+    convert: impl FnOnce(&mut Context) -> T,
+) -> T {
+    context.load_pending_translations();
+    let mut inner = Context::new(Box::new(PureHost {
+        files,
+        time: context.host().current_time(),
+        ..PureHost::default()
+    }));
+    inner.state = context.state.clone();
+    inner.limits = context.limits;
+    inner.media = std::mem::take(&mut context.media);
+    let result = convert(&mut inner);
+    context.media = std::mem::take(&mut inner.media);
+    for message in inner.log() {
+        context.report(message.clone());
+    }
+    result
+}
+
+/// Builds `Sources` for a text reader from `markup`.
+///
+/// CommonMark-family readers (`commonmark`, `commonmark_x`, `gfm`) treat
+/// each item of a source list as terminating its own line (so `{'# a', 'b'}`
+/// becomes a heading followed by a paragraph), whereas other readers
+/// concatenate items directly.
+fn build_text_sources(call: &Call, format_name: &str, markup: &[Vec<u8>]) -> Peek<Sources> {
+    let is_commonmark = matches!(format_name, "commonmark" | "commonmark_x" | "gfm");
+    if let Value::Table(table) = call.argument(0)
+        && crate::peek::metatable_name(&table).as_deref() == Some("Sources")
+    {
+        let items = call.cx.list(&Value::Table(table), |value| {
+            crate::source::read(value)?.ok_or_else(|| mismatch("Source", value))
+        })?;
+        if items.len() <= 1 {
+            return Ok(Sources(items));
+        }
+        let mut combined = String::new();
+        for (idx, item) in items.iter().enumerate() {
+            if is_commonmark && idx > 0 && !combined.ends_with('\n') {
+                combined.push('\n');
+            }
+            combined.push_str(&item.text);
+        }
+        return Ok(Sources(vec![Source {
+            name: items.first().map(|s| s.name.clone()).unwrap_or_default(),
+            text: combined.into(),
+        }]));
+    }
+    let bytes = if is_commonmark && markup.len() > 1 {
+        let total: usize = markup.iter().map(Vec::len).sum::<usize>() + markup.len();
+        let mut joined = Vec::with_capacity(total);
+        for (idx, part) in markup.iter().enumerate() {
+            if idx > 0 && !joined.ends_with(b"\n") {
+                joined.push(b'\n');
+            }
+            joined.extend_from_slice(part);
+        }
+        joined
+    } else {
+        markup.concat()
+    };
+    Ok(Sources(vec![Source {
+        name: Text::default(),
+        text: utf8(bytes)?,
+    }]))
 }
 
 /// `pandoc.write (doc[, format[, writer_options]])`.
@@ -264,21 +334,118 @@ fn utf8(bytes: Vec<u8>) -> Peek<Text> {
     })
 }
 
-/// `read_env`: Weavon runs each reader with the host of the conversion, so
-/// only an empty list has the effect of Pandoc.
-fn read_env(cx: &Cx, value: &Value) -> Peek<()> {
-    let items = cx.list(value, |item| Ok(item.clone()))?;
-    if items.is_empty() {
-        Ok(())
-    } else {
-        Err(PeekError::throw(not_implemented(
-            "the argument read_env of pandoc.read",
-        )))
+/// `read_env`: a table mapping file paths to virtual contents and/or a
+/// sequence of file or directory paths loaded from the host into a pure
+/// virtual file tree.
+fn read_env(cx: &Cx, value: &Value, context: &mut Context) -> Peek<BTreeMap<Text, Vec<u8>>> {
+    let Value::Table(table) = value else {
+        return Err(mismatch("table", value).with_retrieving("list"));
+    };
+    let max_bytes = usize::try_from(context.limits.max_input_size).unwrap_or(usize::MAX);
+    let max_depth = context.limits.max_nesting_depth;
+    let mut remaining = max_bytes;
+    let mut list_paths: Vec<(i64, String)> = Vec::new();
+    let mut map_entries: Vec<(Text, Vec<u8>)> = Vec::new();
+    for pair in table.pairs::<Value, Value>() {
+        let (key, val) = pair?;
+        match key {
+            Value::Integer(idx) if idx >= 1 => {
+                let path = cx
+                    .text(&val)
+                    .map_err(|e| e.with_retrieving("list"))?
+                    .into_string();
+                list_paths.push((idx, path));
+            }
+            _ => {
+                let path = cx.text(&key).map_err(|e| {
+                    e.with_context("retrieving key".into())
+                        .with_context("retrieving key-value pair".into())
+                })?;
+                let bytes = match val {
+                    Value::String(text) => text.as_bytes().to_vec(),
+                    Value::Integer(_) | Value::Number(_) => {
+                        cx.text(&val)?.into_string().into_bytes()
+                    }
+                    other => {
+                        return Err(mismatch("string", &other)
+                            .with_context("retrieving value".into())
+                            .with_context("retrieving key-value pair".into()));
+                    }
+                };
+                remaining = remaining
+                    .checked_sub(bytes.len())
+                    .ok_or_else(|| PeekError::throw("input exceeds the size limit".into()))?;
+                map_entries.push((normalize_env_path(&path), bytes));
+            }
+        }
     }
+    list_paths.sort_by_key(|(idx, _)| *idx);
+    let mut files: BTreeMap<Text, Vec<u8>> = BTreeMap::new();
+    for (_, path) in list_paths {
+        populate_env_path(cx, context, &path, &mut files, &mut remaining, max_depth)?;
+    }
+    for (path, bytes) in map_entries {
+        files.insert(path, bytes);
+    }
+    Ok(files)
 }
 
-fn not_implemented(what: &str) -> String {
-    format!("{} is not implemented in Weavon", what)
+fn normalize_env_path(path: &str) -> Text {
+    let stripped = path.strip_prefix("./").unwrap_or(path);
+    weavon_core::shared::text_from(stripped)
+}
+
+fn populate_env_path(
+    cx: &Cx,
+    context: &mut Context,
+    path: &str,
+    files: &mut BTreeMap<Text, Vec<u8>>,
+    remaining: &mut usize,
+    depth_left: usize,
+) -> Peek<()> {
+    if depth_left == 0 {
+        return Ok(());
+    }
+    match context.host().path_kind(path, true) {
+        Ok(PathKind::Directory) => {
+            let entries = context
+                .host()
+                .list_directory(path)
+                .map_err(|error| PeekError::throw(format!("{path}: {error}")))?;
+            for entry in entries {
+                let child = if path == "." || path.is_empty() {
+                    entry.into_string()
+                } else {
+                    format!("{}/{}", path.trim_end_matches('/'), entry)
+                };
+                populate_env_path(cx, context, &child, files, remaining, depth_left - 1)?;
+            }
+            Ok(())
+        }
+        Ok(PathKind::File) => {
+            let bytes = context
+                .host()
+                .read_file_limited(path, *remaining)
+                .map_err(|error| PeekError::throw(format!("{path}: {error}")))?;
+            *remaining = remaining.saturating_sub(bytes.len());
+            files.insert(normalize_env_path(path), bytes);
+            Ok(())
+        }
+        Ok(PathKind::Missing) => Err(crate::runtime::trigger_fatal(
+            cx.lua,
+            format!("{path}: withBinaryFile: does not exist (No such file or directory)"),
+        )),
+        Ok(_) => Ok(()),
+        Err(error) => {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                return Err(crate::runtime::trigger_fatal(
+                    cx.lua,
+                    format!("{path}: withBinaryFile: does not exist (No such file or directory)"),
+                ));
+            }
+            Err(PeekError::throw(format!("{path}: {error}")))
+        }
+    }
 }
 
 /// A format specification: a string such as `markdown+smart-raw_html`, or
@@ -314,13 +481,17 @@ fn from_spec(spec: &str) -> Peek<Flavored> {
     })
 }
 
-/// Reads `{format = NAME, extensions = LIST or MAP}`. A list names all
-/// enabled extensions; a map enables an extension for `true` or `enable`
-/// and disables it for each other value.
+/// Reads `{format = NAME, extensions = LIST or MAP}`. A non-empty list
+/// specifies the exact enabled set by disabling default extensions absent
+/// from the list and enabling listed extensions absent from the defaults
+/// (matching Pandoc's `applyExtensions` validation order). A map enables an
+/// extension for `true` or `"enable"` and disables it for each other value.
 fn from_table(cx: &Cx, table: &Table) -> Peek<Flavored> {
     let format = crate::push::raw_get_value(table, "format")?;
     let name = within(|| "retrieving raw field 'format'".into(), cx.text(&format))?;
-    let mut extensions = default_extensions(&name);
+    let defaults = crate::formats::default_extensions_of(&name);
+    let supported = crate::formats::all(&name);
+    let mut extensions = defaults;
     let changes = match crate::push::raw_get_value(table, "extensions")? {
         Value::Nil => None,
         Value::Table(changes) => Some(changes),
@@ -333,23 +504,45 @@ fn from_table(cx: &Cx, table: &Table) -> Peek<Flavored> {
     };
     if let Some(changes) = changes {
         if changes.raw_len() > 0 {
-            extensions = Extensions::empty();
+            let mut requested: Vec<Text> = Vec::new();
             for item in changes.sequence_values::<Value>() {
-                extensions.enable(extension(&name, &cx.text(&item?)?)?);
+                requested.push(cx.text(&item?)?);
+            }
+            for default_name in crate::formats::extension_names(defaults) {
+                if !requested.iter().any(|r| r == default_name) {
+                    let ext = checked_extension(&name, default_name, supported)?;
+                    extensions.disable(ext);
+                }
+            }
+            let mut to_enable: Vec<Text> = requested
+                .into_iter()
+                .filter(|r| Extension::from_name(r).is_none_or(|ext| !defaults.contains(ext)))
+                .collect();
+            to_enable.sort_cold();
+            to_enable.dedup();
+            for req in to_enable {
+                let ext = checked_extension(&name, &req, supported)?;
+                extensions.enable(ext);
             }
         } else {
+            let mut pairs: Vec<(Text, bool)> = Vec::new();
             for pair in changes.pairs::<Value, Value>() {
                 let (key, setting) = pair?;
-                let extension = extension(&name, &cx.text(&key)?)?;
+                let key_text = cx.text(&key)?;
                 let enable = match &setting {
                     Value::Boolean(on) => *on,
                     Value::String(text) => &*text.as_bytes() == b"enable",
                     _ => false,
                 };
+                pairs.push((key_text, enable));
+            }
+            pairs.sort_cold_by(|a, b| a.0.cmp(&b.0));
+            for (key_text, enable) in pairs {
+                let ext = checked_extension(&name, &key_text, supported)?;
                 if enable {
-                    extensions.enable(extension);
+                    extensions.enable(ext);
                 } else {
-                    extensions.disable(extension);
+                    extensions.disable(ext);
                 }
             }
         }
@@ -357,9 +550,9 @@ fn from_table(cx: &Cx, table: &Table) -> Peek<Flavored> {
     Ok(Flavored { name, extensions })
 }
 
-fn extension(format: &str, name: &str) -> Peek<Extension> {
+fn checked_extension(format: &str, name: &str, supported: Extensions) -> Peek<Extension> {
     Extension::from_name(name)
-        .filter(|extension| supported_extensions(format).contains(*extension))
+        .filter(|extension| supported.contains(*extension))
         .ok_or_else(|| {
             thrown(&Error::UnsupportedExtension {
                 extension: name.into(),

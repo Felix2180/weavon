@@ -8,7 +8,7 @@
 //! `Sync`, so the program uses the script directly and not as a reader or
 //! writer object of `weavon-core`.
 
-use mlua::{Function, MultiValue, Table, Value};
+use mlua::{Function, MultiValue, Value};
 use weavon_ast::SortCold as _;
 use weavon_ast::{Pandoc, Text};
 
@@ -23,6 +23,9 @@ use crate::filter::{
 use crate::peek::{Cx, LuaText, Peek, PeekError};
 use crate::runtime::LuaRuntime;
 use crate::{options, push};
+
+/// Registry key of the `pcall`-wrapped classic writer runner from the prelude.
+pub(crate) const WRITE_CLASSIC: &str = "weavon.write_classic";
 
 /// Reads a script file of at most `max_bytes` bytes, with the error text
 /// of Pandoc for a file that cannot be read (exit code 84). The read stops
@@ -66,9 +69,14 @@ impl CustomScript {
         environment: FilterEnvironment,
         context: &mut Context,
     ) -> Result<Self, Error> {
+        let script_file = if environment.mode == crate::Mode::Sandboxed {
+            crate::filter::sandbox_display_name(script.path)
+        } else {
+            script.path
+        };
         let globals = Globals {
             format: None,
-            script_file: Some(script.path),
+            script_file: Some(script_file),
             options: false,
         };
         let runtime = new_state(&environment, globals, &context.limits)
@@ -129,17 +137,20 @@ impl CustomScript {
         })
     }
 
-    /// The writer kind of the script: `Writer` before `ByteStringWriter`.
-    /// A classic custom writer (a global function for each element) is not
-    /// implemented (row I-LUA-29). The errors are those of
+    /// The writer kind of the script: `Writer`, `ByteStringWriter`, or a
+    /// classic custom writer (global function `Doc`). The errors are those of
     /// [`CustomScript::reader_kind`].
     pub fn writer_kind(&self) -> Result<ScriptKind, Error> {
-        self.kind(["Writer", "ByteStringWriter"])?.ok_or_else(|| {
-            Error::App(weavon_core::shared::text_owned(format!(
-                "{} does not contain a custom writer",
-                self.path
-            )))
-        })
+        if let Some(kind) = self.kind(["Writer", "ByteStringWriter"])? {
+            return Ok(kind);
+        }
+        if matches!(self.global("Doc")?, Value::Function(_)) {
+            return Ok(ScriptKind::Text);
+        }
+        Err(Error::App(weavon_core::shared::text_owned(format!(
+            "{} does not contain a custom writer",
+            self.path
+        ))))
     }
 
     /// The extensions of the format `FILE.lua+a-b`: the defaults of the
@@ -293,7 +304,8 @@ impl CustomScript {
         })
     }
 
-    /// Calls `Writer` or `ByteStringWriter`, as `kind` gives: text output
+    /// Calls `Writer`, `ByteStringWriter`, or the classic writer globals
+    /// (`Doc`, `Blocksep`, element functions), as `kind` gives: text output
     /// or bytes. `extensions` are the names that `opts.extensions` shows.
     pub fn write(
         &mut self,
@@ -303,6 +315,7 @@ impl CustomScript {
         extensions: &[Text],
         context: &mut Context,
     ) -> Result<Output, Error> {
+        let classic = kind == ScriptKind::Text && matches!(self.global("Writer")?, Value::Nil);
         let name = match kind {
             ScriptKind::Text => "Writer",
             ScriptKind::Binary => "ByteStringWriter",
@@ -311,7 +324,20 @@ impl CustomScript {
         let bytes = self.run(context, |cx| {
             let doc = push::pandoc(cx.lua, doc)?;
             let options = options::writer_object(cx, options, Some(extensions))?;
-            let result = call(cx, name, MultiValue::from_iter([doc, options]))?;
+            let result = if classic {
+                let runner: Function = cx.lua.named_registry_value(WRITE_CLASSIC)?;
+                let (ok, value): (bool, Value) = runner.call((doc, options))?;
+                if !ok {
+                    let message = match &value {
+                        Value::String(text) => text.text().into_string(),
+                        other => cx.text(other).unwrap_or_default().into_string(),
+                    };
+                    return Err(PeekError::throw(message));
+                }
+                value
+            } else {
+                call(cx, name, MultiValue::from_iter([doc, options]))?
+            };
             match &result {
                 Value::String(text) => Ok(text.as_bytes().to_vec()),
                 Value::Integer(_) | Value::Number(_) => {
@@ -370,32 +396,10 @@ fn traced_value(cx: &Cx, function: Value, arguments: MultiValue) -> Peek<MultiVa
     crate::bridge::pcall_traced(cx.lua, function, arguments)?.map_err(PeekError::throw)
 }
 
-/// The `Sources` value of a custom reader: a list of tables with the
-/// fields `name` and `text`; `tostring` gives the texts together.
+/// The `Sources` value of a custom reader: a `Sources` list of `Source`
+/// userdata values with `pandoc.List` methods and `__tostring`.
 fn push_sources(cx: &Cx, sources: &Sources) -> Peek<Value> {
-    let lua = cx.lua;
-    let list = lua.create_table()?;
-    for source in &sources.0 {
-        let item = lua.create_table()?;
-        push::set_text(lua, &item, "name", &source.name)?;
-        push::set_text(lua, &item, "text", &source.text)?;
-        list.push(item)?;
-    }
-    let all: String = sources
-        .0
-        .iter()
-        .map(|source| source.text.as_str())
-        .collect();
-    let all = lua.create_string(all)?;
-    let metatable: Table = lua.create_table()?;
-    push::set_value(
-        &metatable,
-        "__tostring",
-        Value::Function(push::const_fn(lua, Value::String(all))?),
-    )?;
-    push::set_text(lua, &metatable, "__name", "Sources")?;
-    list.set_metatable(Some(metatable))?;
-    Ok(Value::Table(list))
+    Ok(crate::source::push_sources(cx.lua, sources)?)
 }
 
 /// The command line of `pandoc lua`, which gives the global `arg`.
@@ -413,24 +417,218 @@ pub struct Invocation<'a> {
     pub arguments: &'a [String],
 }
 
-/// Runs a script as `pandoc lua SCRIPT ARGS` does. `script.path` names the
-/// chunk in error messages (Pandoc names standard input `stdin`). `arg`
-/// is the table of the standalone Lua interpreter: `arg[0]` is the script
-/// argument, the arguments before it have negative indices and the program
-/// comes first (oracle: `pandoc lua -- a.lua x` gives `arg[-2]` `pandoc
-/// lua`, `arg[-1]` `--` and `arg[1]` `x`). The arguments after the script
-/// are also `...` of the chunk. Without a script argument, `arg[0]` is the
-/// program. The options `-e`, `-i`, `-l`, `-v` and `-W` of the interpreter
-/// are not implemented (row I-LUA-29).
-///
-/// An error is [`Error::Lua`] with the text of Pandoc (exit code 84).
-pub fn run_script(
-    script: &LuaFilter,
-    invocation: &Invocation,
+/// One `-e` or `-l` action of `pandoc lua`, kept in command-line order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InterpreterAction {
+    /// `-e stat`: execute Lua chunk `stat`.
+    Exec(String),
+    /// `-l mod` or `-l g=mod`: require `module` and optionally assign global `global`.
+    Load {
+        /// Global variable name (`None` for `-l =mod`).
+        global: Option<String>,
+        /// Module name passed to `require`.
+        module: String,
+    },
+}
+
+/// Parsed command-line options and arguments of `pandoc lua`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterpreterRequest {
+    /// Program name (`pandoc lua` or `pandoc-lua`).
+    pub program: String,
+    /// Raw option arguments before the script (used for `arg`).
+    pub raw_options: Vec<String>,
+    /// `-e` and `-l` actions in command-line order.
+    pub actions: Vec<InterpreterAction>,
+    /// `-i`: enter the interactive REPL after actions and any script.
+    pub interactive: bool,
+    /// `-v`: print Lua and Pandoc version information.
+    pub show_version: bool,
+    /// `-W`: enable Lua warnings (`warn('@on')`).
+    pub warnings: bool,
+    /// `-E`: ignore `LUA_INIT_5_4` and `LUA_INIT`.
+    pub ignore_env: bool,
+    /// Script argument (`Some("-")` for explicit stdin, `None` when omitted).
+    pub script: Option<String>,
+    /// Arguments following the script.
+    pub arguments: Vec<String>,
+}
+
+const LUA_USAGE: &str = "\
+Usage: pandoc lua [options] [script [args]]
+  -e stat    execute string 'stat'
+  -i         interactive mode
+  -l mod     require library 'mod' into global 'mod';
+             if 'mod' has the pattern 'g=module', then
+             require library 'module' into global 'g'
+  -v         show version information
+  -E         ignore environment variables -- partially supported
+  -W         turn warnings on -- currently not supported";
+
+fn lua_option_error(reason: &str) -> Error {
+    Error::Fatal(weavon_core::shared::text_owned(format!(
+        "pandoc: user error ({reason}\n{LUA_USAGE}\n)"
+    )))
+}
+
+fn parse_load_spec(spec: &str) -> InterpreterAction {
+    match spec.split_once('=') {
+        Some(("", module)) => InterpreterAction::Load {
+            global: None,
+            module: module.to_owned(),
+        },
+        Some((global, module)) => InterpreterAction::Load {
+            global: Some(global.to_owned()),
+            module: module.to_owned(),
+        },
+        None => InterpreterAction::Load {
+            global: Some(spec.to_owned()),
+            module: spec.to_owned(),
+        },
+    }
+}
+
+/// Parses the arguments after `pandoc lua` (or `pandoc-lua`) according to
+/// Pandoc 3.14's `pandoc lua` option rules.
+pub fn parse_interpreter_args(
+    program: &str,
+    arguments: &[String],
+) -> Result<InterpreterRequest, Error> {
+    let mut request = InterpreterRequest {
+        program: program.to_owned(),
+        raw_options: Vec::new(),
+        actions: Vec::new(),
+        interactive: false,
+        show_version: false,
+        warnings: false,
+        ignore_env: false,
+        script: None,
+        arguments: Vec::new(),
+    };
+    let mut index = 0;
+    while let Some(arg) = arguments.get(index) {
+        if arg == "--" {
+            request.raw_options.push(arg.clone());
+            index += 1;
+            if let Some(script) = arguments.get(index) {
+                request.script = Some(script.clone());
+                request.arguments = arguments.get(index + 1..).unwrap_or_default().to_vec();
+            }
+            break;
+        }
+        if arg == "-" || !arg.starts_with('-') {
+            request.script = Some(arg.clone());
+            request.arguments = arguments.get(index + 1..).unwrap_or_default().to_vec();
+            break;
+        }
+        if arg.starts_with("--") {
+            return Err(lua_option_error(&format!("unrecognized option `{arg}'")));
+        }
+        request.raw_options.push(arg.clone());
+        let cluster = &arg[1..];
+        let chars = cluster.char_indices();
+        for (pos, ch) in chars {
+            match ch {
+                'v' => request.show_version = true,
+                'i' => request.interactive = true,
+                'W' => request.warnings = true,
+                'E' => request.ignore_env = true,
+                'e' | 'l' => {
+                    let rest = &cluster[pos + ch.len_utf8()..];
+                    let value = if !rest.is_empty() {
+                        rest.to_owned()
+                    } else {
+                        index += 1;
+                        let Some(next) = arguments.get(index) else {
+                            let label = if ch == 'e' { "stat" } else { "mod" };
+                            return Err(lua_option_error(&format!(
+                                "option `-{ch}' requires an argument {label}"
+                            )));
+                        };
+                        request.raw_options.push(next.clone());
+                        next.clone()
+                    };
+                    if ch == 'e' {
+                        request.actions.push(InterpreterAction::Exec(value));
+                    } else {
+                        request.actions.push(parse_load_spec(&value));
+                    }
+                    break;
+                }
+                other => {
+                    return Err(lua_option_error(&format!("unrecognized option `-{other}'")));
+                }
+            }
+        }
+        index += 1;
+    }
+    Ok(request)
+}
+
+impl InterpreterRequest {
+    /// Returns `true` when the interpreter should read standard input as a
+    /// script (either `-` was passed, or no script/options were passed on a
+    /// non-terminal stdin).
+    pub fn reads_stdin_as_script(&self, stdin_is_terminal: bool) -> bool {
+        match self.script.as_deref() {
+            Some("-") => true,
+            Some(_) => false,
+            None => {
+                self.actions.is_empty()
+                    && !self.show_version
+                    && !self.interactive
+                    && !stdin_is_terminal
+            }
+        }
+    }
+
+    /// Returns `true` when the interpreter should enter the interactive REPL.
+    pub fn enters_repl(&self, stdin_is_terminal: bool) -> bool {
+        self.interactive
+            || (self.script.is_none()
+                && self.actions.is_empty()
+                && !self.show_version
+                && stdin_is_terminal)
+    }
+}
+
+/// Populates the Lua global `arg` table for `pandoc lua`.
+fn set_arg_table(
+    lua: &mlua::Lua,
+    program: &str,
+    options: &[String],
+    script: Option<&str>,
+    arguments: &[String],
+) -> Peek<()> {
+    let arg = lua.create_table()?;
+    let mut all: Vec<&str> = vec![program];
+    all.extend(options.iter().map(String::as_str));
+    let script_index = match script {
+        Some(name) => {
+            all.push(name);
+            all.len() - 1
+        }
+        None => 0,
+    };
+    all.extend(arguments.iter().map(String::as_str));
+    for (index, text) in all.into_iter().enumerate() {
+        let key =
+            i64::try_from(index).unwrap_or(i64::MAX) - i64::try_from(script_index).unwrap_or(0);
+        arg.raw_set(Value::Integer(key), push::text(lua, text)?)?;
+    }
+    push::raw_set_value(&lua.globals(), "arg", Value::Table(arg))?;
+    Ok(())
+}
+
+/// Runs a parsed `pandoc lua` invocation: version banner, `-W`, `LUA_INIT`,
+/// `-e` / `-l` actions in order, optional script, and interactive REPL.
+pub fn run_interpreter(
+    request: &InterpreterRequest,
+    script: Option<&LuaFilter>,
     environment: &FilterEnvironment,
     context: &mut Context,
+    stdin_is_terminal: bool,
 ) -> Result<(), Error> {
-    let arguments = invocation.arguments;
     let globals = Globals {
         format: None,
         script_file: None,
@@ -438,29 +636,78 @@ pub fn run_script(
     };
     with_state(environment, globals, context, |cx| {
         let lua = cx.lua;
-        let arg = lua.create_table()?;
-        let mut all: Vec<&str> = vec![invocation.program];
-        all.extend(invocation.options.iter().map(String::as_str));
-        let script_index = match invocation.script {
-            Some(name) => {
-                all.push(name);
-                all.len() - 1
+        set_arg_table(
+            lua,
+            &request.program,
+            &request.raw_options,
+            request.script.as_deref(),
+            &request.arguments,
+        )?;
+        let enter_repl = request.enters_repl(stdin_is_terminal);
+        if request.show_version || enter_repl {
+            crate::repl::write_banner_stdout(lua, crate::repl::PANDOC_BANNER);
+        }
+        if request.warnings {
+            let warn = push::raw_get_value(&lua.globals(), "warn")?;
+            traced_value(cx, warn, MultiValue::from_iter([push::text(lua, "@on")?]))?;
+        }
+        if !request.ignore_env && environment.mode == crate::runtime::Mode::Full {
+            let init = std::env::var("LUA_INIT_5_4")
+                .map(|v| ("=LUA_INIT_5_4", v))
+                .or_else(|_| std::env::var("LUA_INIT").map(|v| ("=LUA_INIT", v)));
+            if let Ok((chunk_name, init)) = init
+                && !init.is_empty()
+            {
+                if let Some(path) = init.strip_prefix('@') {
+                    let bytes = read_script(path, usize::MAX)
+                        .map_err(|e| PeekError::throw(e.to_string()))?;
+                    let chunk = load_chunk(cx, path, &bytes, environment.mode)?;
+                    traced(cx, &chunk, MultiValue::new())?;
+                } else {
+                    let chunk = crate::runtime::load_code(lua, environment.mode, init.as_bytes())
+                        .set_name(chunk_name)
+                        .into_function()?;
+                    traced(cx, &chunk, MultiValue::new())?;
+                }
             }
-            None => 0,
-        };
-        all.extend(arguments.iter().map(String::as_str));
-        for (index, text) in all.into_iter().enumerate() {
-            let key =
-                i64::try_from(index).unwrap_or(i64::MAX) - i64::try_from(script_index).unwrap_or(0);
-            arg.raw_set(Value::Integer(key), push::text(lua, text)?)?;
         }
-        push::raw_set_value(&lua.globals(), "arg", Value::Table(arg))?;
-        let chunk = load_chunk(cx, script.path, script.source, environment.mode)?;
-        let mut values = Vec::with_capacity(arguments.len());
-        for argument in arguments {
-            values.push(push::text(lua, argument)?);
+        for action in &request.actions {
+            match action {
+                InterpreterAction::Exec(stat) => {
+                    let chunk = crate::runtime::load_code(lua, environment.mode, stat.as_bytes())
+                        .set_name(stat.as_str())
+                        .into_function()?;
+                    traced(cx, &chunk, MultiValue::new())?;
+                }
+                InterpreterAction::Load { global, module } => {
+                    let require = push::raw_get_value(&lua.globals(), "require")?;
+                    let results = traced_value(
+                        cx,
+                        require,
+                        MultiValue::from_iter([push::text(lua, module)?]),
+                    )?;
+                    if let Some(name) = global {
+                        let value = results.into_iter().next().unwrap_or(Value::Nil);
+                        lua.globals().set(name.as_str(), value)?;
+                    }
+                }
+            }
         }
-        traced(cx, &chunk, MultiValue::from_vec(values))?;
+        if let Some(script) = script {
+            let chunk = load_chunk(cx, script.path, script.source, environment.mode)?;
+            let mut values = Vec::with_capacity(request.arguments.len());
+            for argument in &request.arguments {
+                values.push(push::text(lua, argument)?);
+            }
+            traced(cx, &chunk, MultiValue::from_vec(values))?;
+        }
+        if enter_repl {
+            lua.set_app_data(crate::repl::SkipNextReplBanner);
+            let pandoc = push::raw_get_table(&lua.globals(), "pandoc")?;
+            let cli = push::raw_get_table(&pandoc, "cli")?;
+            let repl = push::raw_get_value(&cli, "repl")?;
+            traced_value(cx, repl, MultiValue::new())?;
+        }
         Ok(())
     })
     .map_err(|error| {
@@ -470,4 +717,34 @@ pub fn run_script(
             Error::Lua(weavon_core::shared::text_owned(error.text())),
         )
     })
+}
+
+/// Runs a script as `pandoc lua SCRIPT ARGS` does. `script.path` names the
+/// chunk in error messages (Pandoc names standard input `stdin`). `arg`
+/// is the table of the standalone Lua interpreter: `arg[0]` is the script
+/// argument, the arguments before it have negative indices and the program
+/// comes first (oracle: `pandoc lua -- a.lua x` gives `arg[-2]` `pandoc
+/// lua`, `arg[-1]` `--` and `arg[1]` `x`). The arguments after the script
+/// are also `...` of the chunk. Without a script argument, `arg[0]` is the
+/// program.
+///
+/// An error is [`Error::Lua`] with the text of Pandoc (exit code 84).
+pub fn run_script(
+    script: &LuaFilter,
+    invocation: &Invocation,
+    environment: &FilterEnvironment,
+    context: &mut Context,
+) -> Result<(), Error> {
+    let request = InterpreterRequest {
+        program: invocation.program.to_owned(),
+        raw_options: invocation.options.to_vec(),
+        actions: Vec::new(),
+        interactive: false,
+        show_version: false,
+        warnings: false,
+        ignore_env: true,
+        script: invocation.script.map(str::to_owned),
+        arguments: invocation.arguments.to_vec(),
+    };
+    run_interpreter(&request, Some(script), environment, context, false)
 }

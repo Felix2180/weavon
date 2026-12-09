@@ -4,11 +4,12 @@ use std::path::{Component, Path};
 
 use crate::CrateResult as Result;
 use weavon_ast::{Attr, Block, Format, Inline, MetaValue, Text};
-use weavon_core::{LogMessage, SourcePos};
+use weavon_core::{Extension, LogMessage, SourcePos};
 
 use super::blocks::{
     Boundaries, block_mark, comment, fixed, heading, heading_tags, note_definition,
 };
+use super::lists::{is_list_block, marker};
 use super::{Footnote, Parser};
 
 pub(super) fn directive(line: &str) -> Option<(&str, &str)> {
@@ -239,14 +240,19 @@ impl Parser<'_> {
                 index = end + 1;
                 continue;
             }
-            if let Some(end) = boundaries.opaque_end(index) {
+            if note_definition(line).is_none()
+                && let Some(end) = boundaries.opaque_end(index)
+            {
                 index = end + 1;
                 continue;
             }
             if let Some((name, value)) = directive(line) {
                 self.global_keyword(&name.to_ascii_lowercase(), value);
             } else if let Some((label, first)) = note_definition(line) {
-                let end = boundaries.note_end(lines, index + 1);
+                let end = boundaries.note_end(lines, index, self.enabled(Extension::FancyLists));
+                let blank =
+                    |index: usize| lines.get(index).is_none_or(|line| line.trim().is_empty());
+                let blank_or_end_after = blank(end) || blank(end - 1);
                 let mut body = first.to_owned();
                 index += 1;
                 while index < end {
@@ -266,15 +272,26 @@ impl Parser<'_> {
                         directive(line).filter(|(key, _)| document_directive(key))
                     {
                         self.global_keyword(&name.to_ascii_lowercase(), value);
+                        // A comment keeps the place of the keyword, which is
+                        // not a blank line.
+                        body.extend(line.chars().take_while(|&c| c == ' ' || c == '\t'));
+                        body.push('#');
                     } else {
                         body.push_str(line);
                     }
                     index += 1;
                 }
                 if let Some((_, slot)) = self.notes.iter_mut().find(|(k, _)| k == label) {
-                    *slot = Footnote::Blocks(body);
+                    *slot = Footnote::Blocks {
+                        body,
+                        blank_or_end_after,
+                    };
                 } else {
-                    self.notes.push((label.into(), Footnote::Blocks(body)));
+                    let note = Footnote::Blocks {
+                        body,
+                        blank_or_end_after,
+                    };
+                    self.notes.push((label.into(), note));
                 }
                 continue;
             } else if let Some((_, title)) = heading(line) {
@@ -599,11 +616,20 @@ impl Parser<'_> {
             if !visited.insert(key.clone()) {
                 continue;
             }
-            let bytes = match self
-                .context
-                .host()
-                .read_file_limited(&path.to_string_lossy(), limit)
-            {
+            let keep_backslash = file.contains('\\')
+                || self.source.contains('\\')
+                || self
+                    .context
+                    .state
+                    .resource_path
+                    .iter()
+                    .any(|p| p.contains('\\'));
+            let host_path = if keep_backslash {
+                path.to_string_lossy().into_owned()
+            } else {
+                path.to_string_lossy().replace('\\', "/")
+            };
+            let bytes = match self.context.host().read_file_limited(&host_path, limit) {
                 Ok(bytes) => bytes,
                 Err(error) if error.kind() == ErrorKind::FileTooLarge => {
                     self.includes_exhausted = true;
@@ -651,6 +677,13 @@ impl Parser<'_> {
                 return Ok(literal(slice.to_owned()));
             }
             let lines = slice.lines().collect::<Vec<_>>();
+            if !slice.ends_with('\n')
+                && let Some((&last, head)) = lines.split_last()
+                && needs_newline(last)
+                && !Boundaries::new(&lines).closes_opaque_block(head.len())
+            {
+                return Ok(raw());
+            }
             let shift = field("minlevel")
                 .and_then(weavon_data::parse_i64)
                 .map_or(0, |level| {
@@ -665,9 +698,17 @@ impl Parser<'_> {
             let old_source =
                 std::mem::replace(&mut self.source, path.to_string_lossy().into_owned());
             self.active_includes.push(current);
+            let unterminated_end_address = std::mem::replace(
+                &mut self.unterminated_end_address,
+                (!slice.ends_with('\n')).then(|| slice.as_ptr() as usize + slice.len()),
+            );
             self.collect(&lines, depth + 1);
             let select = self.has_select_tags(&lines);
-            let result = self.source_blocks(&lines, depth + 1, select, true);
+            // The included lines run on into the lines after the keyword.
+            let blank_or_end_after = std::mem::replace(&mut self.blank_or_end_after, false);
+            let result = self.included_blocks(&lines, !slice.ends_with('\n'), depth + 1, select);
+            self.blank_or_end_after = blank_or_end_after;
+            self.unterminated_end_address = unterminated_end_address;
             self.active_includes.pop();
             self.source = old_source;
             self.heading_shift = old_shift;
@@ -683,6 +724,64 @@ impl Parser<'_> {
         ));
         Ok(literal(String::new()))
     }
+}
+
+impl Parser<'_> {
+    /// In Pandoc, the last line of a file without a final newline cannot start
+    /// or continue a list item. It becomes a separate plain block.
+    fn included_blocks(
+        &mut self,
+        lines: &[&str],
+        unterminated: bool,
+        depth: usize,
+        select: bool,
+    ) -> Result<Vec<Block>> {
+        let fancy = self.enabled(Extension::FancyLists);
+        if unterminated
+            && let Some((&last, head)) = lines.split_last()
+            && !last.trim().is_empty()
+            && {
+                let boundaries = Boundaries::new(lines);
+                let in_note = lines
+                    .iter()
+                    .rposition(|line| note_definition(line).is_some())
+                    .is_some_and(|start| boundaries.note_end(lines, start, fancy) >= lines.len());
+                !in_note && !boundaries.closes_opaque_block(head.len())
+            }
+        {
+            let item = marker(last, fancy).is_some();
+            if item || last.starts_with([' ', '\t']) {
+                let mut blocks = self.source_blocks(head, depth, select, false, None, false)?;
+                if item || blocks.last().is_some_and(is_list_block) {
+                    let text = self.inlines(last.trim(), depth + 1)?;
+                    blocks.push(Block::Plain(text));
+                    return Ok(blocks);
+                }
+            }
+        }
+        self.source_blocks(lines, depth, select, true, None, false)
+    }
+}
+
+/// Pandoc reads a keyword line or a headline up to its newline. At the end of
+/// a file without a final newline the read fails, and so does the include.
+/// The keywords `options`, `macro`, and `link` read to the end of the input
+/// instead, and `macro` and `link` need a value.
+fn needs_newline(line: &str) -> bool {
+    if heading(line).is_some() {
+        return true;
+    }
+    let Some(keyword) = line.trim_start().strip_prefix("#+") else {
+        return false;
+    };
+    let Some((name, value)) = keyword.split_once(':') else {
+        return true;
+    };
+    if name.eq_ignore_ascii_case("options") {
+        return false;
+    }
+    let reads_to_end = name.eq_ignore_ascii_case("macro") || name.eq_ignore_ascii_case("link");
+    !(reads_to_end && !value.trim().is_empty())
 }
 
 fn normalized(path: &Path) -> String {

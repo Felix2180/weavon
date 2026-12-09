@@ -1,4 +1,4 @@
-//! Runs EPUB comparisons against the Pandoc 3.13 executable.
+//! Runs EPUB comparisons against the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> executable.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -100,7 +100,7 @@ fn read_oracle(bytes: &[u8]) -> Pandoc {
 }
 
 #[test]
-#[ignore = "requires Pandoc 3.13"]
+#[ignore = "requires Pandoc 3.14"]
 fn chapter_links_and_ids_match_the_oracle() {
     let container = r#"<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>"#;
     let package = r#"<package xmlns="http://www.idpf.org/2007/opf"><metadata/><manifest><item id="first" href="first.xhtml" media-type="application/xhtml+xml"/><item id="second" href="text/chapter one.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="first"/><itemref idref="second"/></spine></package>"#;
@@ -202,7 +202,7 @@ fn math_text(doc: &mut Pandoc) -> Vec<MathText> {
 }
 
 #[test]
-#[ignore = "requires Pandoc 3.13 and its EPUB fixtures"]
+#[ignore = "requires Pandoc 3.14 and its EPUB fixtures"]
 fn old_epub() {
     let root = std::env::var_os("WEAVON_PANDOC_SRC").unwrap();
     check_files(
@@ -212,7 +212,7 @@ fn old_epub() {
 }
 
 #[test]
-#[ignore = "requires Pandoc 3.13 and the EPUB corpus"]
+#[ignore = "requires Pandoc 3.14 and the EPUB corpus"]
 fn epub_corpus() {
     let root = std::env::var_os("WEAVON_CORPUS").unwrap();
     check_files(
@@ -269,7 +269,7 @@ fn xml_root(source: &str) -> XmlElement {
 }
 
 #[test]
-#[ignore = "requires Pandoc 3.13"]
+#[ignore = "requires Pandoc 3.14"]
 fn epub_writer_structure() {
     let mut doc = Pandoc::default();
     for (key, value) in [
@@ -378,7 +378,7 @@ fn epub_writer_structure() {
 }
 
 #[test]
-#[ignore = "requires Pandoc 3.13"]
+#[ignore = "requires Pandoc 3.14"]
 fn epub_writer_merges_package_metadata() {
     let metadata = concat!(
         "<?xml version=\"1.0\"?>\n",
@@ -457,7 +457,7 @@ fn epub_writer_merges_package_metadata() {
 }
 
 #[test]
-#[ignore = "requires Pandoc 3.13"]
+#[ignore = "requires Pandoc 3.14"]
 fn epub_writer_orders_cover_media_and_duplicate_fonts() {
     let root = Path::new(&std::env::var_os("TMPDIR").unwrap())
         .join(format!("weavon-epub-resources-{}", std::process::id()));
@@ -575,7 +575,7 @@ fn member_text(epub: &[u8], name: &str) -> String {
 }
 
 #[test]
-#[ignore = "requires Pandoc 3.13"]
+#[ignore = "requires Pandoc 3.14"]
 fn epub_commands() {
     for (id, raw_format) in [
         ("8880.md#1", "epub"),
@@ -636,7 +636,7 @@ fn oracle_in(dir: &Path, args: &[&str]) -> std::process::Output {
 }
 
 #[test]
-#[ignore = "requires Pandoc 3.13"]
+#[ignore = "requires Pandoc 3.14"]
 fn nav_title_uses_the_first_source_name() {
     let dir = std::env::temp_dir().join(format!("weavon-epub-nav-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("chapters")).unwrap();
@@ -662,7 +662,7 @@ fn nav_title_uses_the_first_source_name() {
 }
 
 #[test]
-#[ignore = "requires Pandoc 3.13"]
+#[ignore = "requires Pandoc 3.14"]
 fn epub_writer_entries_match_with_a_shared_css_file() {
     let dir = std::env::temp_dir().join(format!("weavon-epub-css-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -714,7 +714,7 @@ fn epub_writer_entries_match_with_a_shared_css_file() {
 }
 
 #[test]
-#[ignore = "requires Pandoc 3.13"]
+#[ignore = "requires Pandoc 3.14"]
 fn missing_stylesheets_fail_as_in_pandoc() {
     let dir = std::env::temp_dir().join(format!("weavon-epub-nocss-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("sub")).unwrap();

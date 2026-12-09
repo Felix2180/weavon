@@ -37,6 +37,7 @@ on:
       - "install.sh"
       - "install.ps1"
       - "README.md"
+      - "scripts/gate.py"
       - ".github/workflows/pages.yml"
       - ".github/workflows/release.yml"
   schedule:
@@ -58,6 +59,7 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -68,6 +70,9 @@ jobs:
           rustup show
           rustup target add wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@401aff9a7a08acb9d27b64936a90db81024cff97 # v2.8.2
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
@@ -75,34 +80,10 @@ jobs:
         run: cargo build --locked -p weavon-wasm --target wasm32-unknown-unknown --profile dist --features pdf
       - name: Copy the module into the site
         run: cp target/wasm32-unknown-unknown/dist/weavon_wasm.wasm site/wasm/weavon_wasm.wasm
-      - name: Check the module bytes
-        run: |
-          magic=$(head -c 4 site/wasm/weavon_wasm.wasm | od -An -tx1 | tr -d ' \n')
-          test "$magic" = "0061736d" || { echo "site/wasm/weavon_wasm.wasm is not a WebAssembly module ($magic)"; exit 1; }
-          ls -l site/wasm/weavon_wasm.wasm
-      - name: Check the JavaScript syntax
-        run: |
-          for file in site/*.js site/wasm/weavon.mjs; do
-            node --check --input-type=module < "$file"
-          done
-      - name: Check custom domain CNAME
-        run: |
-          test "$(cat site/CNAME)" = "weavon.org" || { echo "site/CNAME must equal weavon.org"; exit 1; }
-      - name: Check that the generated files are current
-        run: python3 -B tools/site/build_site.py --check
-      - name: Check the hosted installers
-        run: |
-          for file in install.sh install.ps1; do
-            test -s "site/$file" || { echo "site/$file is missing. Run python3 tools/site/build_site.py"; exit 1; }
-            grep -q 'https://weavon.org' "site/$file" || { echo "site/$file must reference https://weavon.org"; exit 1; }
-          done
-          head -n 1 site/install.sh | grep -q '^#!/bin/sh' || { echo "site/install.sh has no #!/bin/sh line"; exit 1; }
-      - name: Validate IndexNow payload
-        run: python3 -B tools/site/indexnow_ping.py --dry-run > /dev/null
-      - name: Run the site SEO gate
+      - name: Run the unified pages gate
         env:
           PYTHONDONTWRITEBYTECODE: "1"
-        run: python3 -m unittest tools/measure/test_site_seo.py -v
+        run: python3 -B scripts/gate.py --profile pages
       - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4.0.0
         with:
           path: site
@@ -110,6 +91,7 @@ jobs:
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -126,6 +108,7 @@ jobs:
     needs: deploy
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     continue-on-error: true
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2

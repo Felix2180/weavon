@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Weavon vs ferrodoc 1.0.1 head-to-head comparison</title>
-<meta name="description" content="The 2026-12-04 Apple Silicon run of Weavon 0.2.0 and ferrodoc 1.0.1 on speed and peak RSS, plus binary size, format scope, and Pandoc 3.13 parity.">
+<title>Weavon vs ferrodoc: format and runtime scope compared</title>
+<meta name="description" content="Weavon 0.3.0 and ferrodoc 1.0.1 compared on format scope, LaTeX input, Lua filters, embedded PDF, and Pandoc parity.">
 <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)">
@@ -25,22 +25,22 @@
 <link rel="stylesheet" href="./styles.css">
 <meta property="og:site_name" content="Weavon">
 <meta property="og:type" content="article">
-<meta property="og:title" content="Weavon vs ferrodoc 1.0.1 head-to-head comparison">
-<meta property="og:description" content="The 2026-12-04 Apple Silicon run of Weavon 0.2.0 and ferrodoc 1.0.1 on speed and peak RSS, plus binary size, format scope, and Pandoc 3.13 parity.">
+<meta property="og:title" content="Weavon vs ferrodoc: format and runtime scope compared">
+<meta property="og:description" content="Weavon 0.3.0 and ferrodoc 1.0.1 compared on format scope, LaTeX input, Lua filters, embedded PDF, and Pandoc parity.">
 <meta property="og:url" content="https://weavon.org/weavon-vs-ferrodoc.html">
 <meta property="og:image" content="https://weavon.org/assets/og-card.png">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Weavon v0.3.0 social card with the weavon wordmark, Drop-in Pandoc 3.14 in 8.98 MB of Rust, five folded format sheets, 24.0x to 119.0x faster, 99.93% parity, and weavon.org.">
+<meta property="og:image:alt" content="Weavon v0.3.0 social card with the weavon wordmark, Drop-in Pandoc 3.14 in 8.98 MB of Rust, five folded format sheets, 27x to 115x faster, 99.93% parity, and weavon.org.">
 <meta property="og:locale" content="en_US">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Weavon vs ferrodoc 1.0.1 head-to-head comparison">
-<meta name="twitter:description" content="The 2026-12-04 Apple Silicon run of Weavon 0.2.0 and ferrodoc 1.0.1 on speed and peak RSS, plus binary size, format scope, and Pandoc 3.13 parity.">
+<meta name="twitter:title" content="Weavon vs ferrodoc: format and runtime scope compared">
+<meta name="twitter:description" content="Weavon 0.3.0 and ferrodoc 1.0.1 compared on format scope, LaTeX input, Lua filters, embedded PDF, and Pandoc parity.">
 <meta name="twitter:image" content="https://weavon.org/assets/og-card.png">
-<meta name="twitter:image:alt" content="Weavon v0.3.0 social card with the weavon wordmark, Drop-in Pandoc 3.14 in 8.98 MB of Rust, five folded format sheets, 24.0x to 119.0x faster, 99.93% parity, and weavon.org.">
+<meta name="twitter:image:alt" content="Weavon v0.3.0 social card with the weavon wordmark, Drop-in Pandoc 3.14 in 8.98 MB of Rust, five folded format sheets, 27x to 115x faster, 99.93% parity, and weavon.org.">
 <script>(function(){var r=document.documentElement;r.classList.add("js");try{var t=localStorage.getItem("weavon-theme");if(t==="dark"||t==="light"){r.dataset.theme=t;}else if(matchMedia("(prefers-color-scheme:dark)").matches){r.dataset.theme="dark";}else{r.dataset.theme="light";}}catch(e){r.dataset.theme="light";}})()</script>
-<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"TechArticle","@id":"https://weavon.org/weavon-vs-ferrodoc.html#article","headline":"Weavon vs ferrodoc 1.0.1 head-to-head comparison","description":"The 2026-12-04 Apple Silicon run of Weavon 0.2.0 and ferrodoc 1.0.1 on speed and peak RSS, plus binary size, format scope, and Pandoc 3.13 parity.","url":"https://weavon.org/weavon-vs-ferrodoc.html","mainEntityOfPage":"https://weavon.org/weavon-vs-ferrodoc.html","inLanguage":"en","datePublished":"2026-12-07","dateModified":"2026-12-07","author":{"@id":"https://weavon.org/#organization"},"publisher":{"@id":"https://weavon.org/#organization"},"isPartOf":{"@id":"https://weavon.org/#website"},"about":{"@id":"https://weavon.org/#software"},"mentions":[{"@id":"https://weavon.org/#software"}],"image":"https://weavon.org/assets/og-card.png","speakable":{"@type":"SpeakableSpecification","cssSelector":["h1"]}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Overview","item":"https://weavon.org/"},{"@type":"ListItem","position":2,"name":"Weavon vs ferrodoc","item":"https://weavon.org/weavon-vs-ferrodoc.html"}]},{"@type":"FAQPage","@id":"https://weavon.org/weavon-vs-ferrodoc.html#faq","mainEntity":[{"@type":"Question","name":"Why is ferrodoc smaller on disk than Weavon?","acceptedAnswer":{"@type":"Answer","text":"ferrodoc 1.0.1 is 4.92 MB because it omits the LaTeX reader, Lua 5.4.8, citeproc, embedded PDF, Office writers, MCP, LSP, and HTTP server. Weavon includes all of them in 8.98 MB."}},{"@type":"Question","name":"Does ferrodoc convert LaTeX input?","acceptedAnswer":{"@type":"Answer","text":"No. ferrodoc 1.0.1 has no LaTeX reader, while Weavon 0.3.0 parses 1 MB of LaTeX to Pandoc JSON in 23.59 ms."}},{"@type":"Question","name":"Which tool is faster on CommonMark and JSON conversions?","acceptedAnswer":{"@type":"Answer","text":"In the 2026-12-04 run, Weavon 0.2.0 is 1.15x to 3.11x faster than ferrodoc 1.0.1 across all 6 measured workloads and uses lower peak RSS in every case."}},{"@type":"Question","name":"Does ferrodoc emit Pandoc MathML?","acceptedAnswer":{"@type":"Answer","text":"No. ferrodoc writes math as HTML spans with no MathML option, while Weavon matches the MathML bytes of Pandoc."}}]}]}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"TechArticle","@id":"https://weavon.org/weavon-vs-ferrodoc.html#article","headline":"Weavon vs ferrodoc: format and runtime scope compared","description":"Weavon 0.3.0 and ferrodoc 1.0.1 compared on format scope, LaTeX input, Lua filters, embedded PDF, and Pandoc parity.","url":"https://weavon.org/weavon-vs-ferrodoc.html","mainEntityOfPage":"https://weavon.org/weavon-vs-ferrodoc.html","inLanguage":"en","datePublished":"2026-12-07","dateModified":"2026-12-07","author":{"@id":"https://weavon.org/#organization"},"publisher":{"@id":"https://weavon.org/#organization"},"isPartOf":{"@id":"https://weavon.org/#website"},"about":{"@id":"https://weavon.org/#software"},"mentions":[{"@id":"https://weavon.org/#software"}],"image":"https://weavon.org/assets/og-card.png","speakable":{"@type":"SpeakableSpecification","cssSelector":["h1"]}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Overview","item":"https://weavon.org/"},{"@type":"ListItem","position":2,"name":"Weavon vs ferrodoc","item":"https://weavon.org/weavon-vs-ferrodoc.html"}]},{"@type":"FAQPage","@id":"https://weavon.org/weavon-vs-ferrodoc.html#faq","mainEntity":[{"@type":"Question","name":"Why is ferrodoc smaller on disk than Weavon?","acceptedAnswer":{"@type":"Answer","text":"ferrodoc 1.0.1 omits the LaTeX reader, Lua 5.4.8, citeproc, embedded PDF, Office writers, MCP, LSP, and HTTP server. Weavon includes all of them in 8.98 MB."}},{"@type":"Question","name":"Does ferrodoc convert LaTeX input?","acceptedAnswer":{"@type":"Answer","text":"No. ferrodoc 1.0.1 has no LaTeX reader, while Weavon 0.3.0 parses 1 MB of LaTeX to Pandoc JSON in 22.76 ms."}},{"@type":"Question","name":"Does ferrodoc emit Pandoc MathML?","acceptedAnswer":{"@type":"Answer","text":"No. ferrodoc writes math as HTML spans with no MathML option, while Weavon matches the MathML bytes of Pandoc."}}]}]}</script>
 <script type="module" src="./app.js"></script>
 </head>
 <body class="doc-page">
@@ -61,36 +61,21 @@
 <header class="mast">
 <div class="container mast-in">
 <nav class="crumbs" aria-label="Breadcrumb"><a href="./">Weavon</a><span aria-current="page">Weavon vs ferrodoc</span></nav>
-<h1 class="mast-h1">Weavon and ferrodoc, compared head to head</h1>
+<h1 class="mast-h1">Weavon and ferrodoc, compared on scope</h1>
 </div>
 </header>
 
 <div class="container doc-grid">
-<aside class="toc"><nav class="chapter-nav" aria-label="On this page"><ol class="chapter-links"><li><a href="#results"><span class="toc-n num" aria-hidden="true">01</span><span class="toc-t">Six measured core workloads on Apple Silicon</span></a></li><li><a href="#scope"><span class="toc-n num" aria-hidden="true">02</span><span class="toc-t">Format and runtime scope</span></a></li><li><a href="#where-ferrodoc-wins"><span class="toc-n num" aria-hidden="true">03</span><span class="toc-t">Where ferrodoc is the better choice</span></a></li><li><a href="#faq"><span class="toc-n num" aria-hidden="true">04</span><span class="toc-t">Questions</span></a></li></ol></nav></aside>
+<aside class="toc"><nav class="chapter-nav" aria-label="On this page"><ol class="chapter-links"><li><a href="#scope"><span class="toc-n num" aria-hidden="true">01</span><span class="toc-t">Format and runtime scope</span></a></li><li><a href="#where-ferrodoc-wins"><span class="toc-n num" aria-hidden="true">02</span><span class="toc-t">Where ferrodoc is the better choice</span></a></li><li><a href="#faq"><span class="toc-n num" aria-hidden="true">03</span><span class="toc-t">Questions</span></a></li></ol></nav></aside>
 <div class="article">
-<section id="results" aria-labelledby="results-title">
-<h2 id="results-title">Six measured core workloads on Apple Silicon</h2>
-<ul class="metrics"><li style="--i:0"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.4 17.5a8.5 8.5 0 1 1 15.2 0"/><path d="M12 14.2l4.2-4.4"/><circle cx="12" cy="14.5" r="1.3"/></svg><strong class="metric-value">6 of 6</strong><span class="metric-label">Measured workloads where Weavon beats ferrodoc</span></li><li style="--i:1"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9.5 3v3M14.5 3v3M9.5 18v3M14.5 18v3M3 9.5h3M3 14.5h3M18 9.5h3M18 14.5h3"/></svg><strong class="metric-value">6 of 6</strong><span class="metric-label">Measured workloads with lower peak RSS in Weavon</span></li><li style="--i:2"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.2l2.4 2.4 4.6-4.8"/></svg><strong class="metric-value">6 vs 3</strong><span class="metric-label">Byte-equal Pandoc 3.13 outputs across those 6 cases</span></li><li style="--i:3"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8.5h14l-1.3 10.7a2 2 0 0 1-2 1.8H8.3a2 2 0 0 1-2-1.8L5 8.5z"/><path d="M9 8.5a3 3 0 0 1 6 0"/></svg><strong class="metric-value">8.98 MB vs 4.92 MB</strong><span class="metric-label">Full 129-format Weavon 0.3.0 vs narrower subset binary</span></li></ul>
-<p class="prose">These rows come from the 2026-12-04 run of Weavon 0.2.0, ferrodoc 1.0.1, and Pandoc 3.13. The results of Weavon 0.3.0 against Pandoc 3.14 are on the <a href="./benchmarks.html#wall-time">benchmarks page</a>.</p>
-<div class="table-scroll"><table id="ferrodoc-table"><caption class="sr-only">Quiet Apple Silicon ARM64 medians for Weavon 0.2.0 and ferrodoc 1.0.1 on the 6 workloads measured in the 2026-12-04 run.</caption>
-<thead><tr><th scope="col">Workload (1 MB input)</th><th scope="col" class="num">Weavon 0.2.0</th><th scope="col" class="num">ferrodoc 1.0.1</th><th scope="col" class="num">Weavon RSS</th><th scope="col" class="num">ferrodoc RSS</th><th scope="col">Pandoc parity</th></tr></thead>
-<tbody>
-<tr><th scope="row">CommonMark to JSON</th><td class="num">28.51 ms</td><td class="num">44.59 ms</td><td class="num">27.1 MiB</td><td class="num">47.3 MiB</td><td>Weavon exact, ferrodoc API header differs</td></tr>
-<tr><th scope="row">JSON to JSON</th><td class="num">7.87 ms</td><td class="num">12.36 ms</td><td class="num">9.3 MiB</td><td class="num">11.1 MiB</td><td>Both exact</td></tr>
-<tr><th scope="row">JSON to HTML</th><td class="num">13.95 ms</td><td class="num">33.43 ms</td><td class="num">11.1 MiB</td><td class="num">14.8 MiB</td><td>Weavon exact, ferrodoc has no MathML</td></tr>
-<tr><th scope="row">JSON to HTML, no highlight</th><td class="num">9.52 ms</td><td class="num">29.56 ms</td><td class="num">10.2 MiB</td><td class="num">14.6 MiB</td><td>Weavon exact, ferrodoc has no MathML</td></tr>
-<tr><th scope="row">JSON to LaTeX</th><td class="num">14.41 ms</td><td class="num">16.60 ms</td><td class="num">10.7 MiB</td><td class="num">11.2 MiB</td><td>Both exact</td></tr>
-<tr><th scope="row">JSON to LaTeX, no highlight</th><td class="num">9.89 ms</td><td class="num">16.12 ms</td><td class="num">9.9 MiB</td><td class="num">11.0 MiB</td><td>Both exact</td></tr>
-</tbody></table></div>
-</section>
 <section id="scope" aria-labelledby="scope-title">
 <h2 id="scope-title">Format and runtime scope</h2>
+<p class="prose">The committed benchmark results do not measure ferrodoc, so this page compares scope only. The <a href="./benchmarks.html#wall-time">benchmarks page</a> compares the speed of Weavon 0.3.0 and Pandoc 3.14.</p>
 <div class="table-scroll"><table id="ferrodoc-scope"><caption class="sr-only">Capabilities included in Weavon 0.3.0 and ferrodoc 1.0.1.</caption>
 <thead><tr><th scope="col">Capability</th><th scope="col">Weavon 0.3.0</th><th scope="col">ferrodoc 1.0.1</th></tr></thead>
 <tbody>
-<tr><th scope="row">Stripped ARM64 binary</th><td>8.98 MB (8.56 MiB)</td><td>4.92 MB (4.69 MiB)</td></tr>
-<tr><th scope="row">Cold start (--version), 2026-12-04 run</th><td>2.65 ms, 2.5 MiB RSS for Weavon 0.2.0</td><td>2.20 ms, 2.3 MiB RSS</td></tr>
-<tr><th scope="row">LaTeX reader</th><td>Included (23.59 ms for 1 MB)</td><td>Not supported</td></tr>
+<tr><th scope="row">Stripped ARM64 binary</th><td>8.98 MB (8.56 MiB)</td><td>Smaller, with fewer formats</td></tr>
+<tr><th scope="row">LaTeX reader</th><td>Included (22.76 ms for 1 MB)</td><td>Not supported</td></tr>
 <tr><th scope="row">Lua 5.4 and citeproc</th><td>Included (468 of 468 Lua APIs, CSL 1.0.2)</td><td>Omitted</td></tr>
 <tr><th scope="row">Embedded PDF, Office, server</th><td>All built into the single binary</td><td>Omitted</td></tr>
 </tbody></table></div>
@@ -98,18 +83,16 @@
 <section id="where-ferrodoc-wins" aria-labelledby="where-ferrodoc-wins-title">
 <h2 id="where-ferrodoc-wins-title">Where ferrodoc is the better choice</h2>
 <ul class="caveats">
-<li>The ferrodoc binary is 4.92 MB compared with 8.98 MB for Weavon 0.3.0 because it leaves out the LaTeX reader, Lua 5.4, citeproc, PDF, Office writers, and HTTP server.</li>
-<li>In the 2026-12-04 run, cold process startup for <code>--version</code> took 2.20 ms in ferrodoc compared with 2.65 ms in Weavon 0.2.0.</li>
-<li>If you strictly need a smaller binary for a narrow set of Markdown, HTML, and JSON conversions and do not need MathML, LaTeX input, or Lua filters, ferrodoc keeps the footprint smaller.</li>
+<li>The ferrodoc binary is smaller because it leaves out the LaTeX reader, Lua 5.4, citeproc, PDF, Office writers, and the HTTP server.</li>
+<li>If you need only a narrow set of Markdown, HTML, and JSON conversions and do not need MathML, LaTeX input, or Lua filters, ferrodoc keeps the footprint smaller.</li>
 </ul>
 </section>
 <section class="related" id="related" aria-labelledby="related-title"><h2 id="related-title">Related guides</h2><ul class="related-grid"><li style="--i:0"><a class="related-card" href="./weavon-vs-carta.html"><span class="related-title">Weavon vs Carta<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13M13 7l5 5-5 5"/></svg></span></a></li><li style="--i:1"><a class="related-card" href="./benchmarks.html"><span class="related-title">Full benchmarks<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13M13 7l5 5-5 5"/></svg></span></a></li><li style="--i:2"><a class="related-card" href="./best-pandoc-alternative.html"><span class="related-title">Alternatives<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13M13 7l5 5-5 5"/></svg></span></a></li></ul></section>
 <section class="band" id="faq" aria-labelledby="faq-title">
 <h2 class="band-title" id="faq-title">Questions</h2>
 <div class="faq-list faq">
-<details class="faq-item"><summary>Why is ferrodoc smaller on disk than Weavon?</summary><div class="faq-answer"><div class="faq-inner"><p>ferrodoc 1.0.1 is 4.92 MB because it omits the LaTeX reader, Lua 5.4.8, citeproc, embedded PDF, Office writers, MCP, LSP, and HTTP server. Weavon includes all of them in 8.98 MB.</p></div></div></details>
-<details class="faq-item"><summary>Does ferrodoc convert LaTeX input?</summary><div class="faq-answer"><div class="faq-inner"><p>No. ferrodoc 1.0.1 has no LaTeX reader, while Weavon 0.3.0 parses 1 MB of LaTeX to Pandoc JSON in 23.59 ms.</p></div></div></details>
-<details class="faq-item"><summary>Which tool is faster on CommonMark and JSON conversions?</summary><div class="faq-answer"><div class="faq-inner"><p>In the 2026-12-04 run, Weavon 0.2.0 is 1.15x to 3.11x faster than ferrodoc 1.0.1 across all 6 measured workloads and uses lower peak RSS in every case.</p></div></div></details>
+<details class="faq-item"><summary>Why is ferrodoc smaller on disk than Weavon?</summary><div class="faq-answer"><div class="faq-inner"><p>ferrodoc 1.0.1 omits the LaTeX reader, Lua 5.4.8, citeproc, embedded PDF, Office writers, MCP, LSP, and HTTP server. Weavon includes all of them in 8.98 MB.</p></div></div></details>
+<details class="faq-item"><summary>Does ferrodoc convert LaTeX input?</summary><div class="faq-answer"><div class="faq-inner"><p>No. ferrodoc 1.0.1 has no LaTeX reader, while Weavon 0.3.0 parses 1 MB of LaTeX to Pandoc JSON in 22.76 ms.</p></div></div></details>
 <details class="faq-item"><summary>Does ferrodoc emit Pandoc MathML?</summary><div class="faq-answer"><div class="faq-inner"><p>No. ferrodoc writes math as HTML spans with no MathML option, while Weavon matches the MathML bytes of Pandoc.</p></div></div></details>
 </div>
 </section>

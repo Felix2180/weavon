@@ -10,13 +10,9 @@ Each number here comes from a receipt in the repository:
   `build_site.py` checks against `LUA` and `HIGHLIGHT_LANGUAGES`,
 - `docs/BENCHMARKS.md` (all benchmark tables and raw release JSON),
 - `README.md` (install, features, differences from Pandoc),
-- the quiet Apple M1 run for v0.3.0 on 2026-12-07 (`WALL_ROWS`, `COLD_START`,
-  `BINARY_SIZES`, `WASM_BUNDLES`, `PDF_ENGINES_*`), which ran the stripped
-  `dist` Weavon v0.3.0 binary against Pandoc 3.14,
-- the quiet Apple Silicon run for v0.2.0 on 2026-12-04 (`COMPETITOR_*`,
-  `V010_WALL_BY_SLUG`), which ran Weavon v0.2.0 alongside Weavon v0.1.0,
-  Carta 0.0.16, ferrodoc 1.0.1, and Pandoc 3.13. Weavon v0.3.0 was not part
-  of that run, so its rows keep their own version labels.
+- the schema-v2 result files of `tools/bench/suite.py` in `benchmarks/results/`
+  (`WALL_ROWS`, `COLD_START`, `BINARY_SIZES`, `WASM_BUNDLES`, `PDF_ENGINES_*`,
+  release assets), one file for each platform.
 
 `tools/measure/test_site_seo.py` checks the release rows against the raw
 data in `benchmarks/results/0.1.0-macos-arm64.json` and verifies every site
@@ -26,6 +22,7 @@ table and claim against this module.
 from __future__ import annotations
 
 import json
+import math
 import re
 import tomllib
 from pathlib import Path
@@ -48,10 +45,18 @@ DYNAMIC_LIBS_MACOS = ("/usr/lib/libSystem.B.dylib",)
 
 UNRECORDED_RUN_STATE = "unrecorded run, replace"
 
+# Each published speed, memory, and size number reads its value from the
+# schema-v2 files of `tools/bench/suite.py` in this directory, one file for each
+# platform, all from one run of `.github/workflows/benchmarks.yml`.
+# `bench_result_files` finds them by content, so a new run needs no code change.
+# The headline platform supplies the numbers that the site states without a
+# platform table.
+BENCH_RESULTS_DIR = "benchmarks/results"
+PLATFORM_NAMES = {"macos-arm64": "macOS ARM64", "linux-x86_64": "Linux x86_64", "windows-x86_64": "Windows x86_64"}
+HEADLINE_PLATFORM = "macos-arm64"
+HEADLINE_TARGET = "aarch64-apple-darwin"
+
 RESULT_FILES = {
-    "wall": "benchmarks/results/0.3.0-wall-macos-arm64.json",
-    "wasm": "benchmarks/results/0.3.0-wasm.json",
-    "release_assets": "benchmarks/results/0.3.0-release-assets.json",
     "conformance_summary": "spec/conformance-summary.json",
     "server_summary": "spec/server-summary.json",
 }
@@ -188,140 +193,177 @@ def load_result_json(path: Path, label: str) -> dict:
     return data
 
 
-def _parse_wall_result(wall_doc: dict, path: Path) -> tuple[list[tuple[str, float, float, float, float]], list[str], dict, dict, list[tuple[str, str, int]]]:
-    """Parses wall-clock, cold-start, and binary-size data from legacy or bench/result-files schema v2 JSON."""
-    if _is_suite_v2(wall_doc):
-        workloads = wall_doc.get("workloads")
-        if not isinstance(workloads, list) or not workloads:
-            raise ValueError(f"{path}: schema v2 result missing non-empty workloads list")
-        conv = [w for w in workloads if isinstance(w, dict) and w.get("suite") == "conversion"]
-        if not conv:
-            raise ValueError(f"{path}: schema v2 result has no conversion workloads")
-        wall_rows: list[tuple[str, float, float, float, float]] = []
-        wall_slugs: list[str] = []
-        for w in conv:
-            tools = w.get("tools") or {}
-            weavon = tools.get("weavon") or {}
-            pandoc = tools.get("pandoc") or {}
-            wall_rows.append(
-                (
-                    str(w["label"]),
-                    float(weavon["median_ms"]),
-                    float(pandoc["median_ms"]),
-                    float(weavon["peak_memory_mib"]),
-                    float(pandoc["peak_memory_mib"]),
-                )
-            )
-            wall_slugs.append(str(w["id"]))
-        cold = next((w for w in workloads if isinstance(w, dict) and w.get("suite") == "cold-start"), None)
-        if cold is None:
-            raise ValueError(f"{path}: schema v2 result missing cold-start workload")
-        ct = cold["tools"]
-        cold_start = {
-            "weavonMs": float(ct["weavon"]["median_ms"]),
-            "weavonRssMiB": float(ct["weavon"]["peak_memory_mib"]),
-            "pandocMs": float(ct["pandoc"]["median_ms"]),
-            "pandocRssMiB": float(ct["pandoc"]["peak_memory_mib"]),
-        }
-        weavon_meta = wall_doc.get("weavon") or {}
-        pandoc_meta = (wall_doc.get("tools") or {}).get("pandoc") or {}
-        weavon_ver = str(weavon_meta.get("version") or "").lstrip("v")
-        pandoc_ver = str(pandoc_meta.get("version") or "3.14")
-        binary_sizes: list[tuple[str, str, int]] = []
-        if "binary_bytes" in weavon_meta:
-            binary_sizes.append(("weavon", f"Weavon v{weavon_ver} (dist, stripped ARM64)", int(weavon_meta["binary_bytes"])))
-        if "binary_bytes" in pandoc_meta:
-            binary_sizes.append(("pandoc", f"Pandoc {pandoc_ver} release binary", int(pandoc_meta["binary_bytes"])))
-        if not binary_sizes:
-            raise ValueError(f"{path}: schema v2 result missing weavon.binary_bytes")
-        settings = wall_doc.get("settings") or {}
-        machine = wall_doc.get("machine") or {}
-        wall_method = {
-            "date": str(wall_doc.get("measured_utc", ""))[:10],
-            "machine": str(machine.get("cpu") or wall_doc.get("platform_id") or "recorded"),
-            "runs": int(settings.get("conversion_runs", 10)),
-            "warmup": int(settings.get("conversion_warmup", 2)),
-            "inputSize": "1 MB",
-            "command": str(settings.get("command") or "tools/bench/suite.py"),
-        }
-        return wall_rows, wall_slugs, wall_method, cold_start, binary_sizes
+def bench_result_files(root: Path = ROOT) -> dict[str, str]:
+    """Returns {platform_id: path} of the schema-v2 result files in `BENCH_RESULTS_DIR`.
 
-    wall_rows_raw = wall_doc.get("wallRows")
-    if not isinstance(wall_rows_raw, list) or not wall_rows_raw:
-        raise ValueError(f"{path}: missing non-empty wallRows list")
-    wall_rows = [
-        (str(r["name"]), float(r["weavonMs"]), float(r["pandocMs"]), float(r["weavonRssMiB"]), float(r["pandocRssMiB"]))
-        for r in wall_rows_raw
-    ]
-    wall_slugs = [str(r["slug"]) for r in wall_rows_raw]
-    wall_method = dict(wall_doc["method"])
-    cold_start = dict(wall_doc["coldStart"])
-    binary_sizes_raw = wall_doc.get("binarySizes")
-    if not isinstance(binary_sizes_raw, list) or not binary_sizes_raw:
-        raise ValueError(f"{path}: missing non-empty binarySizes list")
-    binary_sizes = [(str(r["key"]), str(r["name"]), int(r["bytes"])) for r in binary_sizes_raw]
-    return wall_rows, wall_slugs, wall_method, cold_start, binary_sizes
-
-
-def _parse_wasm_result(wasm_doc: dict, path: Path) -> tuple[list[tuple[str, int, int]], dict]:
-    """Parses WASM bundle sizes and timings from legacy or bench/result-files schema v2 JSON."""
-    if _is_suite_v2(wasm_doc):
-        bundles_raw = wasm_doc.get("wasm_bundles")
-        if not isinstance(bundles_raw, list) or not bundles_raw:
-            raise ValueError(f"{path}: schema v2 result missing non-empty wasm_bundles list")
-        wasm_bundles = [(str(b["label"]), int(b["raw_bytes"]), int(b["gzip_bytes"])) for b in bundles_raw]
-        by_id = {w.get("id"): w for w in (wasm_doc.get("workloads") or []) if isinstance(w, dict)}
-        speed: dict[str, float] = {}
-        mapping = (
-            ("wasm-instantiate", "instMs", "distWasmInstMs"),
-            ("wasm-md-html", "mdMs", "distWasmMdMs"),
-            ("wasm-cm-html", "cmMs", "distWasmCmMs"),
+    Fails unless each platform of `PLATFORM_NAMES` has exactly one file and all
+    files measure the same commit.
+    """
+    found: dict[str, str] = {}
+    commits: dict[str, str] = {}
+    for path in sorted((root / BENCH_RESULTS_DIR).glob("*.json")):
+        if path.name.startswith("._"):
+            # On exFAT, macOS writes file metadata to `._` AppleDouble files.
+            continue
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(doc, dict) or not _is_suite_v2(doc):
+            continue
+        rel = path.relative_to(root).as_posix()
+        platform = str(doc.get("platform_id"))
+        if platform not in PLATFORM_NAMES:
+            raise ValueError(f"{rel}: unknown platform_id {platform!r}")
+        if platform in found:
+            raise ValueError(f"two result files for {platform}: {found[platform]} and {rel}, keep one")
+        found[platform] = rel
+        commits[rel] = str(doc["weavon"]["commit"])
+    missing = [p for p in PLATFORM_NAMES if p not in found]
+    if missing:
+        raise ValueError(
+            "missing required result file for "
+            + ", ".join(f"bench.{p}" for p in missing)
+            + f": no schema-v2 file with that platform_id in {BENCH_RESULTS_DIR}/"
         )
-        for wl_id, dist_key, dw_key in mapping:
-            wl = by_id.get(wl_id)
-            if not wl:
-                raise ValueError(f"{path}: schema v2 result missing {wl_id} workload")
-            tools = wl.get("tools") or {}
-            if "weavon-wasm-dist" in tools:
-                speed[dist_key] = float(tools["weavon-wasm-dist"]["median_ms"])
-            if "weavon-wasm-dist-wasm" in tools:
-                speed[dw_key] = float(tools["weavon-wasm-dist-wasm"]["median_ms"])
-        return wasm_bundles, speed
-
-    wasm_bundles = [(str(r["name"]), int(r["rawBytes"]), int(r["gzipBytes"])) for r in wasm_doc["bundles"]]
-    wasm_speed = dict(wasm_doc["speed"])
-    return wasm_bundles, wasm_speed
+    if len(set(commits.values())) != 1:
+        raise ValueError(f"result files measure different commits: {commits}")
+    return {p: found[p] for p in PLATFORM_NAMES}
 
 
-def _parse_release_assets_result(doc: dict, path: Path) -> tuple[str, list[dict], str]:
-    """Parses release asset sizes and checksums from legacy or bench/result-files schema v2 JSON."""
-    if _is_suite_v2(doc):
-        ra = doc.get("release_assets")
-        if not isinstance(ra, dict) or not isinstance(ra.get("targets"), list) or not ra["targets"]:
-            raise ValueError(f"{path}: schema v2 result missing release_assets.targets")
-        version = str(ra["tag"]).lstrip("v")
-        assets: list[dict] = []
-        for t in ra["targets"]:
-            assets.append(
-                {
-                    "platform": str(t["platform"]),
-                    "target": str(t["target"]),
-                    "binary": str(t["binary_name"]),
-                    "binaryBytes": int(t["binary_bytes"]),
-                    "archive": str(t["archive_name"]),
-                    "archiveExt": str(t["archive_ext"]),
-                    "archiveBytes": int(t["archive_bytes"]),
-                    "archiveSha256": str(t["archive_sha256"]),
-                }
-            )
-        return version, assets, "aarch64-apple-darwin"
+def bench_source_keys(files: dict[str, str]) -> dict[str, str]:
+    """Maps the fact source keys `bench` and `bench.<platform>` to result file paths."""
+    return {"bench": files[HEADLINE_PLATFORM], **{f"bench.{p}": rel for p, rel in files.items()}}
 
-    assets_raw = doc.get("assets")
-    if not isinstance(assets_raw, list) or not assets_raw:
-        raise ValueError(f"{path}: missing non-empty assets list")
-    version = str(doc["version"])
-    headline_target = str(doc.get("headlineTarget", "aarch64-apple-darwin"))
-    return version, assets_raw, headline_target
+
+def _platform_label(machine: dict) -> str:
+    """Names the runner and the CPU that a schema-v2 result file records."""
+    return f"a GitHub Actions {machine['ci_runner']} runner with {machine['cpu_model']}, {machine['core_count']} cores, and {machine['os']}"
+
+
+def parse_bench_result(root: Path, rel: str) -> dict:
+    """Reads one schema-v2 result file of `tools/bench/suite.py` for one platform.
+
+    Every speed, memory, and size number of the site comes from these fields:
+    `workloads[].tools.*.median_ms` and `.peak_memory_mib`, `workloads[].comparison`,
+    `tools.*.binary_bytes`, `release_assets.targets[]`, and `wasm_bundles[]`.
+    """
+    path = root / rel
+    if not path.is_file():
+        raise ValueError(f"missing benchmark result file: {path}")
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(doc, dict) or not _is_suite_v2(doc):
+        raise ValueError(f"{path}: not a schema-v2 weavon-benchmark-result file")
+    workloads = [w for w in doc["workloads"] if isinstance(w, dict)]
+    by_suite: dict[str, list[dict]] = {}
+    for w in workloads:
+        by_suite.setdefault(str(w["suite"]), []).append(w)
+    for suite in ("cold-start", "conversion", "pdf", "wasm"):
+        if not by_suite.get(suite):
+            raise ValueError(f"{path}: no {suite} workloads")
+    machine = doc["machine"]
+    settings = doc["settings"]
+    tools = doc["tools"]
+
+    conversion = by_suite["conversion"]
+    wall_rows = [
+        (
+            str(w["label"]),
+            float(w["tools"]["weavon"]["median_ms"]),
+            float(w["tools"]["pandoc"]["median_ms"]),
+            float(w["tools"]["weavon"]["peak_memory_mib"]),
+            float(w["tools"]["pandoc"]["peak_memory_mib"]),
+        )
+        for w in conversion
+    ]
+    cold = by_suite["cold-start"][0]
+    pdf_rows = [
+        (
+            str(w["id"]).removeprefix("pdf-"),
+            str(w["label"]),
+            key,
+            str(t["version"]),
+            float(t["median_ms"]),
+            float(t["peak_memory_mib"]),
+            t.get("pdf_bytes"),
+            t.get("pdf_pages"),
+        )
+        for w in by_suite["pdf"]
+        for key, t in w["tools"].items()
+    ]
+    wasm = {str(w["id"]): w["tools"] for w in by_suite["wasm"]}
+    release = doc["release_assets"]
+    return {
+        "path": rel,
+        "platform": str(doc["platform_id"]),
+        "measuredBy": _suite_v2_measured_by(doc, path),
+        "method": {
+            "date": str(doc["measured_utc"])[:10],
+            "commit": str(doc["weavon"]["short_commit"]),
+            "platform": PLATFORM_NAMES[str(doc["platform_id"])],
+            "where": f"a GitHub Actions {PLATFORM_NAMES[str(doc['platform_id'])]} runner",
+            "machine": _platform_label(machine),
+            "runner": str(machine["ci_runner"]),
+            "cpu": str(machine["cpu_model"]),
+            "cores": int(machine["core_count"]),
+            "os": str(machine["os"]),
+            "runs": int(settings["conversion_runs"]),
+            "warmup": int(settings["conversion_warmup"]),
+            "pdfRuns": int(settings["pdf_runs"]),
+            "pdfWarmup": int(settings["pdf_warmup"]),
+            "wasmRuns": int(settings["wasm_runs"]),
+            "wasmWarmup": int(settings["wasm_warmup"]),
+            "metric": "median wall time of interleaved runs and median peak memory",
+            "command": str(settings["command"]),
+        },
+        "wallRows": wall_rows,
+        "wallSlugs": [str(w["id"]) for w in conversion],
+        "speedups": [
+            float(w["tools"]["pandoc"]["median_ms"]) / float(w["tools"]["weavon"]["median_ms"]) for w in conversion
+        ],
+        "rssRatios": [
+            float(w["tools"]["pandoc"]["peak_memory_mib"]) / float(w["tools"]["weavon"]["peak_memory_mib"])
+            for w in conversion
+        ],
+        "outputsEqual": sum(1 for w in conversion if w["comparison"]["output_equal"] is True),
+        "inputBytes": {str(w["id"]): int(w["input"]["bytes"]) for w in conversion},
+        "coldStart": {
+            "weavonMs": float(cold["tools"]["weavon"]["median_ms"]),
+            "weavonRssMiB": float(cold["tools"]["weavon"]["peak_memory_mib"]),
+            "pandocMs": float(cold["tools"]["pandoc"]["median_ms"]),
+            "pandocRssMiB": float(cold["tools"]["pandoc"]["peak_memory_mib"]),
+            "speedup": float(cold["comparison"]["speedup_median"]),
+        },
+        "weavonBinaryBytes": int(doc["weavon"]["binary_bytes"]),
+        "pandocBinaryBytes": int(tools["pandoc"]["binary_bytes"]),
+        "pdfRows": pdf_rows,
+        "pdfTools": {
+            key: (str(tools[key]["version"]), int(tools[key]["binary_bytes"]), int(tools[key]["external_engines"]), len(tools[key]["shared_libs"]))
+            for key in dict.fromkeys(row[2] for row in pdf_rows)
+        },
+        "wasmBundles": [(str(b["label"]), int(b["raw_bytes"]), int(b["gzip_bytes"])) for b in doc["wasm_bundles"]],
+        "wasmSpeed": {
+            "runtime": f"Node.js {tools['node']['version']}",
+            "inputBytes": int(next(w for w in by_suite["wasm"] if w["id"] == "wasm-md-html")["input"]["bytes"]),
+            "instMs": float(wasm["wasm-instantiate"]["weavon-wasm-dist"]["median_ms"]),
+            "mdMs": float(wasm["wasm-md-html"]["weavon-wasm-dist"]["median_ms"]),
+            "cmMs": float(wasm["wasm-cm-html"]["weavon-wasm-dist"]["median_ms"]),
+            "distWasmInstMs": float(wasm["wasm-instantiate"]["weavon-wasm-dist-wasm"]["median_ms"]),
+            "distWasmMdMs": float(wasm["wasm-md-html"]["weavon-wasm-dist-wasm"]["median_ms"]),
+            "distWasmCmMs": float(wasm["wasm-cm-html"]["weavon-wasm-dist-wasm"]["median_ms"]),
+        },
+        "releaseVersion": str(release["tag"]).lstrip("v"),
+        "releaseAssets": [
+            {
+                "platform": str(t["platform"]),
+                "target": str(t["target"]),
+                "binary": str(t["binary_name"]),
+                "binaryBytes": int(t["binary_bytes"]),
+                "archive": str(t["archive_name"]),
+                "archiveExt": str(t["archive_ext"]),
+                "archiveBytes": int(t["archive_bytes"]),
+                "archiveSha256": str(t["archive_sha256"]),
+            }
+            for t in release["targets"]
+        ],
+    }
 
 
 def unrecorded_result_sources(repo: dict) -> list[tuple[str, str]]:
@@ -330,7 +372,7 @@ def unrecorded_result_sources(repo: dict) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
     for key, state in sorted(measured.items()):
         if state == UNRECORDED_RUN_STATE:
-            out.append((key, RESULT_FILES.get(key, key)))
+            out.append((key, repo["resultFiles"].get(key, key)))
     return out
 
 
@@ -530,39 +572,10 @@ def load_repo_facts(root: Path = ROOT) -> dict:
     conf_regressions = int(conf_summary["regressions"])
     conf_note = str(conf_summary["note"])
 
-    unified_path = root / f"benchmarks/results/{weavon_version}-macos-arm64.json"
-    unified_doc: dict | None = None
-    if unified_path.is_file():
-        cand = json.loads(unified_path.read_text(encoding="utf-8"))
-        if isinstance(cand, dict) and _is_suite_v2(cand):
-            unified_doc = dict(cand)
-            unified_doc.setdefault("measured_by", _suite_v2_measured_by(unified_doc, unified_path))
-
-    wall_path = root / RESULT_FILES["wall"]
-    if unified_doc is not None and any(
-        isinstance(w, dict) and w.get("suite") == "conversion" for w in (unified_doc.get("workloads") or [])
-    ):
-        wall_doc = unified_doc
-        wall_rows, wall_slugs, wall_method, cold_start, binary_sizes = _parse_wall_result(wall_doc, unified_path)
-    else:
-        wall_doc = load_result_json(wall_path, "wall_benchmarks")
-        wall_rows, wall_slugs, wall_method, cold_start, binary_sizes = _parse_wall_result(wall_doc, wall_path)
-
-    wasm_path = root / RESULT_FILES["wasm"]
-    if unified_doc is not None and unified_doc.get("wasm_bundles"):
-        wasm_doc = unified_doc
-        wasm_bundles, wasm_speed = _parse_wasm_result(wasm_doc, unified_path)
-    else:
-        wasm_doc = load_result_json(wasm_path, "wasm_benchmarks")
-        wasm_bundles, wasm_speed = _parse_wasm_result(wasm_doc, wasm_path)
-
-    release_assets_path = root / RESULT_FILES["release_assets"]
-    if unified_doc is not None and isinstance(unified_doc.get("release_assets"), dict) and unified_doc["release_assets"].get("targets"):
-        release_assets_doc = unified_doc
-        release_binary_version, release_assets_raw, headline_target = _parse_release_assets_result(release_assets_doc, unified_path)
-    else:
-        release_assets_doc = load_result_json(release_assets_path, "release_assets")
-        release_binary_version, release_assets_raw, headline_target = _parse_release_assets_result(release_assets_doc, release_assets_path)
+    bench_files = bench_result_files(root)
+    bench = {platform: parse_bench_result(root, rel) for platform, rel in bench_files.items()}
+    head = bench[HEADLINE_PLATFORM]
+    release_assets_raw = head["releaseAssets"]
     release_binary_sizes = [
         (
             str(r["platform"]),
@@ -574,19 +587,17 @@ def load_repo_facts(root: Path = ROOT) -> dict:
         )
         for r in release_assets_raw
     ]
-    headline_entry = next((r for r in release_assets_raw if r.get("target") == headline_target), None)
+    headline_entry = next((r for r in release_assets_raw if r["target"] == HEADLINE_TARGET), None)
     if headline_entry is None:
-        raise ValueError(f"{release_assets_path}: headlineTarget {headline_target!r} not found in assets")
+        raise ValueError(f"{head['path']}: release_assets has no {HEADLINE_TARGET} target")
     headline_binary_bytes = int(headline_entry["binaryBytes"])
-    benchmarked_binary_bytes = next((size for key, _, size in binary_sizes if key == "weavon"), headline_binary_bytes)
     binary_sizes = [
-        (key, f"Weavon v{release_binary_version} (macOS ARM64 release binary)" if key == "weavon" else name, headline_binary_bytes if key == "weavon" else size)
-        for key, name, size in binary_sizes
+        ("weavon", f"Weavon v{head['releaseVersion']} (macOS ARM64 release binary)", headline_binary_bytes),
+        ("pandoc", f"Pandoc {pandoc_version} release binary", head["pandocBinaryBytes"]),
     ]
     for r in release_assets_raw:
-        sha = str(r.get("archiveSha256", ""))
-        if not re.fullmatch(r"[0-9a-f]{64}", sha):
-            raise ValueError(f"{release_assets_path}: invalid archiveSha256 for {r.get('archive')!r}")
+        if not re.fullmatch(r"[0-9a-f]{64}", r["archiveSha256"]):
+            raise ValueError(f"{head['path']}: invalid archive_sha256 for {r['archive']!r}")
 
     corpus_data = json.loads((root / "spec/corpus.json").read_text(encoding="utf-8"))
     corpus = {
@@ -664,24 +675,24 @@ def load_repo_facts(root: Path = ROOT) -> dict:
         "server": server,
         "corpus": corpus,
         "pandocTestSuite": suite,
-        "wallMethod": wall_method,
-        "wallRows": wall_rows,
-        "wallSlugs": wall_slugs,
-        "coldStart": cold_start,
+        "bench": bench,
+        "wallMethod": head["method"],
+        "wallRows": head["wallRows"],
+        "wallSlugs": head["wallSlugs"],
+        "coldStart": head["coldStart"],
         "binarySizes": binary_sizes,
         "binaryBytes": {key: size for key, _, size in binary_sizes},
         "headlineBinaryBytes": headline_binary_bytes,
-        "benchmarkedBinaryBytes": benchmarked_binary_bytes,
-        "wasmBundles": wasm_bundles,
-        "wasmSpeed": wasm_speed,
-        "releaseBinaryVersion": release_binary_version,
+        "benchmarkedBinaryBytes": head["weavonBinaryBytes"],
+        "wasmBundles": head["wasmBundles"],
+        "wasmSpeed": head["wasmSpeed"],
+        "releaseBinaryVersion": head["releaseVersion"],
         "releaseBinarySizes": release_binary_sizes,
         "releaseAssets": release_assets_raw,
-        "headlineTarget": headline_target,
+        "headlineTarget": HEADLINE_TARGET,
+        "resultFiles": {**RESULT_FILES, **bench_source_keys(bench_files)},
         "measuredBy": {
-            "wall": wall_doc["measured_by"],
-            "wasm": wasm_doc["measured_by"],
-            "release_assets": release_assets_doc["measured_by"],
+            **{f"bench.{platform}": b["measuredBy"] for platform, b in bench.items()},
             "conformance_summary": (
                 str(caps.get("generated_by", "weavon-harness"))
                 if "byte_identical" in units and "skipped" in units
@@ -693,6 +704,8 @@ def load_repo_facts(root: Path = ROOT) -> dict:
 
 
 _REPO = load_repo_facts(ROOT)
+BENCH_RESULT_FILES = bench_result_files(ROOT)
+RESULT_FILES = _REPO["resultFiles"]
 
 WEAVON_VERSION = _REPO["weavonVersion"]
 RELEASE_DATE = _REPO["releaseDate"]
@@ -761,43 +774,46 @@ DIFFERENCES = [
     ("Embedded PDF and PDF input", "The embedded engine supports a subset of LaTeX. The PDF reader needs an external OCR (optical character recognition) command for scanned pages.", "Use `lualatex` for unsupported LaTeX or `weavon extract --ocr CMD` for scans."),
 ]
 
-# facts:history-start
-# Paired v0.2.0 medians from the 2026-12-04 quiet Apple Silicon run (ms, peak RSS MiB).
-# Paired with WALL_ROWS (v0.3.0) so post-dist updates only touch WALL_ROWS and BINARY_SIZES.
-V020_WALL_BY_SLUG = {
-    "cm-json": (28.51, 27.1),
-    "html-json": (19.53, 20.0),
-    "json-json": (7.87, 9.3),
-    "json-html": (13.95, 11.1),
-    "json-html-plain": (9.52, 10.2),
-    "json-latex": (14.41, 10.7),
-    "json-latex-plain": (9.89, 9.9),
-    "md-html": (62.61, 29.3),
-    "md-html-plain": (44.82, 28.2),
-    "latex-json": (26.06, 27.3),
-    "docx-json": (54.65, 35.9),
-}
 
-# Paired v0.1.0 medians in the 2026-12-04 v0.2.0 run (ms, peak RSS MiB).
-V010_WALL_BY_SLUG = {
-    "cm-json": (49.37, 36.9),
-    "html-json": (20.17, 21.4),
-    "json-json": (7.49, 10.1),
-    "json-html": (11.55, 10.8),
-    "json-html-plain": (9.21, 10.0),
-    "json-latex": (13.96, 10.7),
-    "json-latex-plain": (11.78, 10.1),
-    "md-html": (55.75, 29.1),
-    "md-html-plain": (47.09, 28.2),
-    "latex-json": (24.47, 36.5),
-    "docx-json": (53.83, 32.8),
-}
-# facts:history-end
+BENCH = _REPO["bench"]
+HEADLINE_BENCH = BENCH[HEADLINE_PLATFORM]
 
-_WALL_SPEEDS = [p / w for _, w, p, _, _ in WALL_ROWS]
-_V02_SPEEDUPS = [V020_WALL_BY_SLUG[slug][0] / w for slug, (_, w, _, _, _) in zip(WALL_SLUGS, WALL_ROWS)]
-_MD_V03_MS = next(w for slug, (_, w, _, _, _) in zip(WALL_SLUGS, WALL_ROWS) if slug == "md-html")
-_DOCX_V03_MS = next(w for slug, (_, w, _, _, _) in zip(WALL_SLUGS, WALL_ROWS) if slug == "docx-json")
+
+def ratio_num(ratio: float) -> str:
+    """Writes a summary ratio as a whole number.
+
+    Two runs of the same code on shared CI machines give different ratios, so a
+    decimal digit states more precision than the runs support.
+    """
+    return f"{ratio:.0f}"
+
+
+def bench_summary(bench: dict) -> dict:
+    """The summary numbers of one result file. `docs/BENCHMARKS.md#summary-numbers` defines them.
+
+    The speed ratio of a workload is `median_ms` of Pandoc divided by `median_ms` of
+    Weavon, and the memory ratio is `peak_memory_mib` of Pandoc divided by that of
+    Weavon. Only the workloads of the `conversion` suite count, not the cold start.
+    """
+    speed, rss = bench["speedups"], bench["rssRatios"]
+    geomean = math.exp(sum(math.log(x) for x in speed) / len(speed))
+    return {
+        "speedGeomean": geomean,
+        "speedMin": min(speed),
+        "speedMax": max(speed),
+        "rssMin": min(rss),
+        "rssMax": max(rss),
+        "speedGeomeanText": f"{ratio_num(geomean)}x",
+        "speedRangeText": f"{ratio_num(min(speed))}x to {ratio_num(max(speed))}x",
+        "rssRangeText": f"{ratio_num(min(rss))}x to {ratio_num(max(rss))}x",
+    }
+
+
+HEADLINE_SUMMARY = bench_summary(HEADLINE_BENCH)
+_WALL_SPEEDS = HEADLINE_BENCH["speedups"]
+_WALL_BY_SLUG = dict(zip(WALL_SLUGS, WALL_ROWS))
+INPUT_TEXT = f"{round(HEADLINE_BENCH['inputBytes']['md-html'] / 1e6)} MB"
+INPUT_DOCX = f"{round(HEADLINE_BENCH['inputBytes']['docx-json'] / 1e3)} KB"
 _CONF_PCT = f"{100 * CONFORMANCE['passing'] / CONFORMANCE['total']:.2f}%"
 
 # Release comparison between previous and current release in plain language.
@@ -808,7 +824,7 @@ V02_VS_V03_ROWS = [
         # facts:history-start
         "Pandoc 3.13 (65,891 of 65,937 units, 99.93%)",
         # facts:history-end
-        f"Pandoc {PANDOC_VERSION} ({CONFORMANCE['passing']:,} of {CONFORMANCE['total']:,} units, {_CONF_PCT}, {CONFORMANCE['regressions']} regressions) with `--compat=pandoc-3.13` kept as an alias",
+        f"Pandoc {PANDOC_VERSION} ({CONFORMANCE['passing']:,} of {CONFORMANCE['total']:,} units, {_CONF_PCT}, {CONFORMANCE['regressions']} regressions) via `--compat=pandoc`",
     ),
     ("Embedded PDF engine", "Croscore fonts, presets, SVG vectors, basic layout", "CSS Paged Media, Knuth-Plass line breaking, hyphenation, microtypography, colored code highlighting, SVG `<text>` and `<tspan>` hardening, `.ttc` font collections, CID CFF CJK fonts, prepend and append, watermarks, Bates numbers, and built-in PDF/A-2u and PDF/UA-1 checks"),
     ("PDF reading and redaction", "Tagged PDF and basic tables, basic redaction", "Layout-aware academic multi-column PDF reader with PDF/UA `/WritingMode` RTL and LTR fidelity and `weavon redact --verify`"),
@@ -821,21 +837,6 @@ V02_VS_V03_ROWS = [
         "5 release targets, Rust 1.99, Python ctypes, Node.js WASM",
         # facts:history-end
         f"{RELEASE_TARGETS} release targets with static Linux musl, Rust {MSRV} MSRV, crates.io publishing, `manylinux_2_28` and `sdist` PyPI packages, C ABI cancel and timeouts, WASM `convertWithLog` and Pandoc options, Python and Node.js timeouts, and `weavon/ast`",
-    ),
-    (
-        "Speed vs Pandoc",
-        # facts:history-start
-        "15.3x to 49.7x faster across 11 workloads",
-        # facts:history-end
-        f"{min(_WALL_SPEEDS):.1f}x to {max(_WALL_SPEEDS):.1f}x faster across {len(WALL_ROWS)} workloads, and up to {max(_V02_SPEEDUPS):.2f}x faster than v0.2.0",
-    ),
-    (
-        "Stripped ARM64 binary",
-        # facts:history-start
-        "9.26 MB (9,256,784 B)",
-        # facts:history-end
-        f"{HEADLINE_BINARY_BYTES / 1e6:.2f} MB ({HEADLINE_BINARY_BYTES:,} B), "
-        f"{100 * (BINARY_BYTES['weavon-0.2.0'] - HEADLINE_BINARY_BYTES) / BINARY_BYTES['weavon-0.2.0']:.1f}% smaller with 10 hot and cold split crates",
     ),
 ]
 
@@ -850,87 +851,25 @@ V03_HIGHLIGHTS = [
     ("check", "CLI ergonomics, multilingual, and fixes", "Adds grouped `weavon --help` with typo suggestions, `weavon build` `dist/` defaults, proxy and offline `--from DIR` font setup, CJK, Korean, Arabic, Hebrew, Thai, Devanagari, and emoji ZWJ hardening, stricter `--sandbox` include checks, and community fixes for WebP, PPTX, SVG gradients, Excel, LSP, MCP, RST, and APFS."),
     (
         "gauge",
-        f"Up to {max(_V02_SPEEDUPS):.2f}x faster than v0.2",
-        f"Markdown to HTML drops from {V020_WALL_BY_SLUG['md-html'][0]:.2f} ms to {_MD_V03_MS:.2f} ms, and DOCX to JSON drops from {V020_WALL_BY_SLUG['docx-json'][0]:.2f} ms to {_DOCX_V03_MS:.2f} ms, reaching {min(_WALL_SPEEDS):.1f}x to {max(_WALL_SPEEDS):.1f}x faster than Pandoc {PANDOC_VERSION}.",
+        f"{HEADLINE_SUMMARY['speedGeomeanText']} faster than Pandoc {PANDOC_VERSION}",
+        f"This is the geometric mean of {len(WALL_ROWS)} speed ratios on {WALL_METHOD['where']}, with a range of {HEADLINE_SUMMARY['speedRangeText']}. Markdown to HTML of a {INPUT_TEXT} file takes {_WALL_BY_SLUG['md-html'][1]:.2f} ms, against {_WALL_BY_SLUG['md-html'][2]:,.2f} ms for Pandoc {PANDOC_VERSION}.",
     ),
     (
         "size",
-        f"Smaller {HEADLINE_BINARY_BYTES / 1e6:.2f} MB single binary",
-        f"Hot and cold crate splitting and compact tables shrink the shipped macOS ARM64 binary by {(BINARY_BYTES['weavon-0.2.0'] - HEADLINE_BINARY_BYTES) / 1000:.0f} KB from {BINARY_BYTES['weavon-0.2.0'] / 1e6:.2f} MB while keeping all formats, syntax highlighting, and PDF engines built in.",
+        f"{HEADLINE_BINARY_BYTES / 1e6:.2f} MB single binary",
+        "The macOS ARM64 release binary keeps all formats, syntax highlighting, and the PDF engine built in.",
     ),
 ]
 
+# The PDF engine suite of the headline result file. Tuple: (workload, label, engine,
+# version, median_ms, peak_memory_mib, pdf_bytes, pdf_pages).
+PDF_ENGINES_ROWS = HEADLINE_BENCH["pdfRows"]
+# Engine: (version, binary_bytes, external_engines, shared_libs).
+PDF_ENGINES_TOOLS = HEADLINE_BENCH["pdfTools"]
+
 # facts:history-start
-# The v0.3.0 PDF engine run (`tools/bench/pdf_engines.py --runs 11 --warmup 2`).
-# Typst was not installed on this host, so the Typst rows come from the earlier
-# five-engine run in `PDF_ENGINES_EARLIER`.
-PDF_ENGINES_METHOD = {
-    "date": "2026-12-07",
-    "machine": "Apple M1, Darwin 27.0.0, arm64, 1-minute load average 4.34 to 3.83",
-    "runs": "2 warm-up runs followed by 11 interleaved timed rounds per workload. Max single-process RSS is the median of 3 `/usr/bin/time -l` runs (largest individual process peak, not simultaneous parent plus child memory).",
-    "inputs": "Short note (934 B Markdown, 1,216 B LaTeX) and 8-section technical report (13,043 B Markdown, 14,221 B LaTeX) with tables, syntax-highlighted code blocks, footnotes, and display math.",
-    "note": "Direct Tectonic runs compile native LaTeX source files while Weavon and Pandoc convert Markdown end to end. The stripped Weavon v0.3.0 `dist` binary (8,995,752 B) was measured alongside Homebrew Tectonic 0.17.0 with a warm TeX bundle cache and Pandoc 3.14. Typst was not installed on this host.",
-    "command": "python3 tools/bench/pdf_engines.py --runs 11 --warmup 2",
-}
-
-# Tuple: (key, label, version, input_kind, binary_bytes, external_note).
-PDF_ENGINES_FOOTPRINT = [
-    ("weavon-embedded", "Weavon embedded PDF", "weavon 0.3.0", "markdown", 8995752, "0 external engines, 1 shared lib"),
-    ("tectonic", "Tectonic native", "Tectonic 0.17.0", "latex", 19792672, "TeX bundle cache, 17 shared libs"),
-    ("pandoc-tectonic", "Pandoc with Tectonic", "pandoc 3.14 + Tectonic 0.17.0", "markdown", 216757120, "1 external engine (tectonic) and TeX bundle, 19 shared libs"),
-]
-
-# Tuple: (workload_key, workload_label, engine_key, engine_label, median_ms, p95_ms, rss_mib, output_text).
-PDF_ENGINES_ROWS = [
-    ("cold-start", "Cold start (--version)", "weavon-embedded", "Weavon embedded PDF", 9.78, 20.91, 2.8, "weavon --version"),
-    ("cold-start", "Cold start (--version)", "tectonic", "Tectonic native", 20.25, 32.42, 8.5, "tectonic --version"),
-    ("cold-start", "Cold start (--version)", "pandoc-tectonic", "Pandoc with Tectonic", 57.82, 130.99, 36.7, "pandoc --version"),
-    ("short-note", "Short note (1 page)", "weavon-embedded", "Weavon embedded PDF", 37.07, 55.72, 12.7, "31,144 B, 1p"),
-    ("short-note", "Short note (1 page)", "tectonic", "Tectonic native", 257.45, 788.37, 228.1, "27,164 B, 1p"),
-    ("short-note", "Short note (1 page)", "pandoc-tectonic", "Pandoc with Tectonic", 1387.37, 1769.76, 252.5, "28,301 B, 1p"),
-    ("tech-report", "Technical report (8 sections)", "weavon-embedded", "Weavon embedded PDF", 54.83, 56.83, 14.4, "134,560 B, 10p"),
-    ("tech-report", "Technical report (8 sections)", "tectonic", "Tectonic native", 288.30, 322.64, 229.4, "64,485 B, 9p"),
-    ("tech-report", "Technical report (8 sections)", "pandoc-tectonic", "Pandoc with Tectonic", 1485.97, 1597.41, 252.7, "71,407 B, 10p"),
-]
-
-# The earlier five-engine PDF run with Typst, measured on 2026-12-05 with the
-# pre-v0.3.0 build `target/dist/weavon` (9,437,664 B) and Pandoc 3.13.
-PDF_ENGINES_EARLIER = {
-    "method": {
-        "date": "2026-12-05",
-        "machine": "Apple M1, Darwin 27.0.0, arm64, 1-minute load average 2.77 to 2.77",
-        "note": "A pre-v0.3.0 Weavon build (9,437,664 B) was measured alongside official Typst 0.15.1, Homebrew Tectonic 0.17.0 with a warm TeX bundle cache, and Pandoc 3.13. Direct Typst and Tectonic runs compile native source files.",
-    },
-    # Tuple: same shape as `PDF_ENGINES_ROWS`.
-    "rows": [
-        ("cold-start", "Cold start (--version)", "weavon-embedded", "Weavon embedded PDF", 4.80, 4.98, 2.7, "weavon --version"),
-        ("cold-start", "Cold start (--version)", "typst", "Typst native", 6.85, 7.38, 8.6, "typst --version"),
-        ("cold-start", "Cold start (--version)", "tectonic", "Tectonic native", 10.80, 11.08, 8.5, "tectonic --version"),
-        ("cold-start", "Cold start (--version)", "pandoc-typst", "Pandoc with Typst", 35.71, 36.27, 36.5, "pandoc --version"),
-        ("cold-start", "Cold start (--version)", "pandoc-tectonic", "Pandoc with Tectonic", 34.73, 37.13, 36.5, "pandoc --version"),
-        ("short-note", "Short note (1 page)", "weavon-embedded", "Weavon embedded PDF", 23.84, 24.60, 8.9, "29,782 B, 1p"),
-        ("short-note", "Short note (1 page)", "typst", "Typst native", 102.30, 138.23, 44.4, "40,645 B, 1p"),
-        ("short-note", "Short note (1 page)", "tectonic", "Tectonic native", 233.88, 330.61, 228.2, "27,164 B, 1p"),
-        ("short-note", "Short note (1 page)", "pandoc-typst", "Pandoc with Typst", 198.17, 207.94, 110.6, "40,616 B, 1p"),
-        ("short-note", "Short note (1 page)", "pandoc-tectonic", "Pandoc with Tectonic", 1300.97, 2687.02, 251.7, "28,307 B, 1p"),
-        ("tech-report", "Technical report (8 sections)", "weavon-embedded", "Weavon embedded PDF", 32.59, 34.23, 10.1, "127,001 B, 10p"),
-        ("tech-report", "Technical report (8 sections)", "typst", "Typst native", 132.93, 135.47, 57.0, "170,778 B, 7p"),
-        ("tech-report", "Technical report (8 sections)", "tectonic", "Tectonic native", 283.04, 284.92, 229.5, "64,484 B, 9p"),
-        ("tech-report", "Technical report (8 sections)", "pandoc-typst", "Pandoc with Typst", 261.98, 296.84, 113.0, "177,571 B, 9p"),
-        ("tech-report", "Technical report (8 sections)", "pandoc-tectonic", "Pandoc with Tectonic", 1474.02, 1578.70, 252.8, "71,409 B, 10p"),
-    ],
-}
-
-# Paired 2026-12-01 in-process vs CLI comparison (pre-optimization release build),
-# showing the process-start and file-read overhead avoided by library calls.
-IN_PROCESS_ROWS = [
-    ("CommonMark to JSON", 26.1, 36.4),
-    ("HTML to JSON", 23.4, 32.3),
-    ("JSON to HTML", 13.2, 22.2),
-    ("JSON to LaTeX", 11.7, 20.6),
-]
-
-# docs/BENCHMARKS.md, "Release 0.1.0". CPU time (user plus system time).
+# docs/BENCHMARKS.md, "First 0.1.0 measurement", proved by `benchmarks/results/0.1.0-macos-arm64.json`
+# and `benchmarks/results/0.1.0-corpus-macos-arm64.json`. CPU time (user plus system time).
 RELEASE_METHOD = {
     "date": "2026-11-30",
     "machine": "MacBookPro17,1, Apple M1 (4 performance cores and 4 efficiency cores), 16 GiB memory, mains power",
@@ -1007,90 +946,8 @@ CORPUS_NOTE = (
     "These 45 conversions do not count as equal outputs in this table. All 645 other conversions give the same bytes. "
     "The corpus suite counts the 45 equal errors as passes and gives 690 of 690."
 )
-
-# The four-tool run on 2026-12-04. Weavon v0.3.0 was not part of this run, so
-# every row keeps the Weavon v0.2.0 and Pandoc 3.13 labels of that day.
-COMPETITOR_WEAVON = "0.2.0"
-COMPETITOR_PANDOC = "3.13"
-COMPETITOR_METHOD = {
-    "date": "2026-12-04",
-    "machine": "Apple Silicon ARM64, 16 GiB memory",
-    "os": "macOS (arm64)",
-    "runner": "Quiet interleaved medians across 11 conversion workloads for Weavon v0.2.0, Weavon v0.1.0, Carta 0.0.16, Pandoc 3.13, and 6 supported core workloads for ferrodoc 1.0.1.",
-    "metric": "Median wall time in milliseconds and peak RSS in MiB from /usr/bin/time -l.",
-    "parity": "Each output is compared byte for byte with the output of Pandoc 3.13.",
-    "binaries": "Stripped ARM64 binaries of Weavon 0.2.0 (9.26 MB, 8.83 MiB, 1 dynamic library), Weavon 0.1.0 (9.38 MB), Carta 0.0.16 (11.52 MB binary plus its required 4.85 MB syntax directory, 16.37 MB total), ferrodoc 1.0.1 (4.92 MB, narrower scope), and Pandoc 3.13 (195.35 MB release binary).",
-    "load": "Measured on a quiet Apple Silicon macOS machine on 2026-12-04. Weavon v0.3.0 and Pandoc 3.14 were measured separately on 2026-12-07.",
-}
-
-# Cold start (`--version`) in the same 2026-12-04 run.
-COMPETITOR_COLD_START = {
-    "date": "2026-12-04",
-    "weavonMs": 2.65,
-    "weavonRssMiB": 2.5,
-    "cartaMs": 2.74,
-    "cartaRssMiB": 3.4,
-    "ferrodocMs": 2.20,
-    "ferrodocRssMiB": 2.3,
-    "pandocMs": 29.94,
-    "pandocRssMiB": 36.7,
-}
-
-# key, name, version, size of the stripped ARM64 binary in bytes.
-COMPETITOR_TOOLS = [
-    ("weavon", "Weavon", COMPETITOR_WEAVON, 9256784),
-    ("carta", "Carta", "0.0.16", 11523152),
-    ("ferrodoc", "ferrodoc", "1.0.1", 4915952),
-    ("pandoc", "Pandoc", COMPETITOR_PANDOC, 195352064),
-]
-
-# For each tool: (median wall ms, peak RSS MiB, difference). The difference
-# is None when the output is byte-equal to Pandoc 3.13, a sentence when it
-# differs, and REFERENCE for Pandoc itself. A tool not measured or unsupported
-# in the v0.2.0 run has UNSUPPORTED and a sentence instead of the tuple.
-REFERENCE = "reference"
-UNSUPPORTED = "unsupported"
-_API_HEADER = "Only the pandoc-api-version header differs."
-_MATH_CARTA = "Math comes out as spans by default, while Pandoc 3.13 writes MathML."
-_MATH_FERRODOC = "Math comes out as spans, and ferrodoc has no MathML option."
-_MD_CARTA = "A footnote reference becomes a link."
-_NOT_RUN_V020 = "Not included in the 2026-12-04 quiet run."
-
-COMPETITOR_CASES = [
-    ("cm-json", "CommonMark to JSON", "1 MB", {
-        "weavon": (28.51, 27.1, None), "carta": (50.32, 49.4, None), "ferrodoc": (44.59, 47.3, _API_HEADER), "pandoc": (762.98, 229.3, REFERENCE)}),
-    ("html-json", "HTML to JSON", "1 MB", {
-        "weavon": (19.53, 20.0, None), "carta": (25.17, 39.6, "A code block gets its classes twice."), "ferrodoc": (UNSUPPORTED, _NOT_RUN_V020), "pandoc": (807.27, 383.2, REFERENCE)}),
-    ("json-json", "JSON to JSON", "1 MB", {
-        "weavon": (7.87, 9.3, None), "carta": (9.71, 11.2, None), "ferrodoc": (12.36, 11.1, None), "pandoc": (129.86, 141.4, REFERENCE)}),
-    ("json-html", "JSON to HTML", "1 MB", {
-        "weavon": (13.95, 11.1, None), "carta": (10.93, 12.0, _MATH_CARTA), "ferrodoc": (33.43, 14.8, _MATH_FERRODOC), "pandoc": (247.40, 155.0, REFERENCE)}),
-    ("json-html-plain", "JSON to HTML, no highlighting", "1 MB", {
-        "weavon": (9.52, 10.2, None), "carta": (10.79, 11.6, _MATH_CARTA), "ferrodoc": (29.56, 14.6, _MATH_FERRODOC), "pandoc": (202.81, 149.3, REFERENCE)}),
-    ("json-latex", "JSON to LaTeX", "1 MB", {
-        "weavon": (14.41, 10.7, None), "carta": (13.21, 12.5, None), "ferrodoc": (16.60, 11.2, None), "pandoc": (220.34, 153.6, REFERENCE)}),
-    ("json-latex-plain", "JSON to LaTeX, no highlighting", "1 MB", {
-        "weavon": (9.89, 9.9, None), "carta": (14.20, 12.2, None), "ferrodoc": (16.12, 11.0, None), "pandoc": (182.80, 151.9, REFERENCE)}),
-    ("md-html", "Markdown to HTML", "1 MB", {
-        "weavon": (62.61, 29.3, None), "carta": (62.97, 51.1, _MD_CARTA), "ferrodoc": (UNSUPPORTED, _NOT_RUN_V020), "pandoc": (2300.01, 262.2, REFERENCE)}),
-    ("md-html-plain", "Markdown to HTML, no highlighting", "1 MB", {
-        "weavon": (44.82, 28.2, None), "carta": (63.91, 50.8, _MD_CARTA), "ferrodoc": (UNSUPPORTED, _NOT_RUN_V020), "pandoc": (2227.26, 249.5, REFERENCE)}),
-    ("latex-json", "LaTeX to JSON", "1 MB", {
-        "weavon": (26.06, 27.3, None), "carta": (41.28, 37.9, "The text ^count-1 loses its caret."), "ferrodoc": (UNSUPPORTED, "ferrodoc has no LaTeX reader."), "pandoc": (574.36, 152.5, REFERENCE)}),
-    ("docx-json", "DOCX to JSON", "106 KB", {
-        "weavon": (54.65, 35.9, None), "carta": (95.48, 120.1, "A link loses its title."), "ferrodoc": (UNSUPPORTED, _NOT_RUN_V020), "pandoc": (1805.26, 463.2, REFERENCE)}),
-]
-
-COMPETITOR_NOTES = [
-    "All rows in this table come from the 2026-12-04 run of Weavon v0.2.0, Carta 0.0.16, ferrodoc 1.0.1, and Pandoc 3.13. Weavon v0.3.0 was measured against Pandoc 3.14 on 2026-12-07, in the wall time table below.",
-    "In this run, Weavon v0.2.0 ran 15.3x to 49.7x as fast as Pandoc 3.13 in median wall time and used 5.6x to 19.2x lower peak RSS while writing identical bytes in all 11 cases.",
-    "Weavon v0.2.0 is faster than Carta 0.0.16 on 9 of 11 workloads and uses lower peak RSS than Carta on all 11 of 11 workloads (1.08x to 3.35x lower RSS).",
-    "Carta 0.0.16 is 3.02 ms faster on highlighted JSON to HTML (10.93 vs 13.95 ms, though Carta skips MathML by default) and 1.20 ms faster on highlighted JSON to LaTeX (13.21 vs 14.41 ms) because weavon-highlight compiles with opt-level z to keep the single binary small.",
-    "Compared with Weavon v0.1.0, v0.2.0 shrinks the stripped ARM64 binary by 120.7 KB (9,256,784 B vs 9,377,520 B), speeds up CommonMark to JSON by 1.73x (28.51 vs 49.37 ms), and cuts LaTeX to JSON peak RSS from 36.5 to 27.3 MiB.",
-    "Against ferrodoc 1.0.1 across the 6 measured workloads, Weavon v0.2.0 is faster and uses lower peak RSS in all 6 of 6 cases while matching Pandoc 3.13 byte for byte in all 6 (ferrodoc matches 3 of 6 and has no LaTeX reader).",
-    "On cold start (--version), Weavon v0.2.0 takes 2.65 ms and 2.5 MiB RSS against 2.74 ms for Carta 0.0.16 and 29.94 ms for Pandoc 3.13, while ferrodoc 1.0.1 starts in 2.20 ms (2.3 MiB) because it omits the LaTeX reader, Lua 5.4, citeproc, PDF, Office, and the HTTP server.",
-]
 # facts:history-end
+
 
 # CLI subcommands (checked against `weavon --help`).
 COMMANDS = [

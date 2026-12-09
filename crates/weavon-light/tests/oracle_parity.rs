@@ -1,4 +1,4 @@
-//! Compares the lightweight formats with Pandoc 3.13.
+//! Compares the lightweight formats with <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
@@ -807,13 +807,13 @@ fn review_probes(cwd: &Path, report: &mut Report) {
 }
 
 #[test]
-#[ignore = "Requires Pandoc 3.13, its tests, and the Weavon corpus."]
+#[ignore = "Requires Pandoc 3.14, its tests, and the Weavon corpus."]
 fn oracle_parity() -> TestResult {
     let test = PathBuf::from(env::var("WEAVON_PANDOC_SRC")?).join("test");
     let version = success(oracle(&["--version"], "", &test)?)?;
     require(
-        version.lines().next() == Some("pandoc 3.13"),
-        "Set WEAVON_ORACLE_PANDOC to Pandoc 3.13.".into(),
+        version.lines().next() == Some(format!("pandoc {}", weavon_core::PANDOC_VERSION).as_str()),
+        "Set WEAVON_ORACLE_PANDOC to Pandoc 3.14.".into(),
     )?;
     let mut report = Report::default();
     old(&test, &mut report);
@@ -830,7 +830,7 @@ fn oracle_parity() -> TestResult {
 }
 
 #[test]
-#[ignore = "Requires the Pandoc 3.13 executable."]
+#[ignore = "Requires the Pandoc 3.14 executable."]
 fn wave_10_light_regressions() -> TestResult {
     let cwd = Path::new(env!("CARGO_MANIFEST_DIR"));
     for (to, input) in [
@@ -882,7 +882,7 @@ fn wave_10_light_regressions() -> TestResult {
 }
 
 #[test]
-#[ignore = "Requires the Pandoc 3.13 executable."]
+#[ignore = "Requires the Pandoc 3.14 executable."]
 fn medium_muse_and_haddock() -> TestResult {
     let cwd = Path::new(env!("CARGO_MANIFEST_DIR"));
     let grid = concat!(

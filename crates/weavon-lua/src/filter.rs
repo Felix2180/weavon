@@ -12,7 +12,9 @@ use crate::construct::Call;
 use crate::convert::{self, ReaderLookup, WriterLookup};
 use crate::host::{self, Host};
 use crate::module;
-use crate::options::{default_reader_options, default_writer_options};
+use crate::options::{
+    default_reader_options, default_writer_options, default_writer_options_sandboxed,
+};
 use crate::os::Os;
 use crate::peek::{Cx, LuaText, Peek, PeekError, mismatch, retrieving};
 use crate::push;
@@ -94,9 +96,13 @@ pub struct FilterEnvironment {
 }
 
 impl FilterEnvironment {
-    /// Returns an environment that runs filters with the sandboxed host and limits.
+    /// Returns an environment that runs filters with the sandboxed host and
+    /// limits, without exposing the host working directory in `variables.curdir`.
     pub fn sandboxed(format: impl Into<Text>) -> Self {
+        let format = format.into();
+        let writer_options = default_writer_options_sandboxed(&format);
         Self {
+            writer_options,
             mode: Mode::Sandboxed,
             limits: RuntimeLimits::for_mode(Mode::Sandboxed),
             sandbox: true,
@@ -160,21 +166,30 @@ pub fn apply_filter(
     environment: &FilterEnvironment,
     context: &mut Context,
 ) -> Result<(), Error> {
+    let script_file = if environment.mode == Mode::Sandboxed {
+        sandbox_display_name(filter.path)
+    } else {
+        filter.path
+    };
     let globals = Globals {
         format: Some(&environment.format),
-        script_file: Some(filter.path),
+        script_file: Some(script_file),
         options: true,
     };
-    with_state(environment, globals, context, |cx| {
-        check_document(cx, doc)?;
-        let mut sdoc = crate::tree::SPandoc::from_ast(cx.lua, doc)?;
-        for filter in load_filters(cx, filter, environment.mode)? {
-            apply_fully(cx, &filter, &mut sdoc)?;
-        }
-        *doc = sdoc.to_ast();
-        Ok(())
-    })
-    .map_err(|error| {
+    let run = if crate::pool::is_enabled() {
+        crate::pool::apply_pooled(doc, filter, environment, globals, context)
+    } else {
+        with_state(environment, globals, context, |cx| {
+            check_document(cx, doc)?;
+            let mut sdoc = crate::tree::SPandoc::from_ast(cx.lua, doc)?;
+            for filter in load_filters(cx, filter, environment.mode)? {
+                apply_fully(cx, &filter, &mut sdoc)?;
+            }
+            *doc = sdoc.to_ast();
+            Ok(())
+        })
+    };
+    run.map_err(|error| {
         let mut message = error.text();
         // Native mode explains a failed version check of
         // `Version:must_be_at_least` with its default message.
@@ -193,7 +208,7 @@ pub fn apply_filter(
 }
 
 /// Returns `true` for the error of a failed `must_be_at_least` check with
-/// its default message: `expected version 3.14 or newer, got 3.13`.
+/// its default message: `expected version 3.15 or newer, got 3.14`.
 pub(crate) fn is_version_check(message: &str) -> bool {
     message
         .lines()
@@ -274,15 +289,11 @@ pub(crate) fn with_state<T>(
     in_scope(&runtime, environment, context, body)
 }
 
-/// Makes a Lua state with the `pandoc` module and the globals. The
-/// instruction limit is the lower of the limit of `environment` and
-/// `limits.max_filter_steps`.
-pub(crate) fn new_state(
+/// Computes the effective Lua runtime limits for `environment` and `limits`.
+pub(crate) fn effective_limits(
     environment: &FilterEnvironment,
-    globals: Globals,
     limits: &weavon_core::Limits,
-) -> Peek<LuaRuntime> {
-    let max_depth = limits.max_nesting_depth;
+) -> RuntimeLimits {
     let mut runtime_limits = environment.limits;
     if limits.max_filter_steps != usize::MAX {
         let steps = u64::try_from(limits.max_filter_steps).unwrap_or(u64::MAX);
@@ -292,6 +303,19 @@ pub(crate) fn new_state(
                 .map_or(steps, |instructions| instructions.min(steps)),
         );
     }
+    runtime_limits
+}
+
+/// Makes a Lua state with the `pandoc` module and the globals. The
+/// instruction limit is the lower of the limit of `environment` and
+/// `limits.max_filter_steps`.
+pub(crate) fn new_state(
+    environment: &FilterEnvironment,
+    globals: Globals,
+    limits: &weavon_core::Limits,
+) -> Peek<LuaRuntime> {
+    let max_depth = limits.max_nesting_depth;
+    let runtime_limits = effective_limits(environment, limits);
     let runtime = LuaRuntime::with_limits(environment.mode, runtime_limits)
         .map_err(|error| PeekError::throw(lua_error_text(&error)))?;
     module::install(runtime.lua(), max_depth)?;
@@ -598,9 +622,18 @@ fn lua_error_text(error: &Error) -> String {
 /// Rust function and level 1 the `warn` of the prelude.
 pub(crate) fn caller_position(lua: &Lua) -> Option<SourcePos> {
     lua.inspect_stack(2, |debug| {
-        let source = debug.source().source?.into_owned();
+        let debug_src = debug.source();
+        let raw = debug_src.source?.into_owned();
         let line = u32::try_from(debug.current_line()?).ok()?;
-        let source = source.strip_prefix('@').unwrap_or(&source).to_string();
+        let source = if let Some(path) = raw.strip_prefix('@') {
+            path.to_owned()
+        } else if let Some(exact) = raw.strip_prefix('=') {
+            exact.to_owned()
+        } else {
+            debug_src
+                .short_src
+                .map_or(raw, std::borrow::Cow::into_owned)
+        };
         Some(SourcePos::new(source, line, 1))
     })
     .flatten()
@@ -641,13 +674,25 @@ pub fn apply_filter_files(
 /// The message of Lua (`luaL_loadfilex`) for a filter file that it cannot
 /// read.
 pub(crate) fn open_error(path: &str, error: &std::io::Error) -> String {
-    let shown = error.to_string();
-    let reason = shown.split(" (os error").next().unwrap_or_default();
-    if error.kind() == std::io::ErrorKind::IsADirectory {
-        format!("cannot read {}: {}", path, reason)
-    } else {
-        format!("cannot open {}: {}", path, reason)
+    let is_dir = error.kind() == std::io::ErrorKind::IsADirectory
+        || (cfg!(windows)
+            && error.kind() == std::io::ErrorKind::PermissionDenied
+            && std::path::Path::new(path).is_dir());
+    if is_dir {
+        return format!("cannot read {path}: Is a directory");
     }
+    let reason = match error.kind() {
+        std::io::ErrorKind::NotFound => "No such file or directory".to_owned(),
+        _ => {
+            let shown = error.to_string();
+            shown
+                .split(" (os error")
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        }
+    };
+    format!("cannot open {path}: {reason}")
 }
 
 /// The result of a system function for the Lua wrapper of the prelude:
@@ -675,7 +720,7 @@ fn opt_text_value(lua: &Lua, value: Option<&str>) -> mlua::Result<Value> {
 
 /// Sets the globals that Pandoc gives a filter.
 #[inline(never)]
-fn set_globals(
+pub(crate) fn set_globals(
     lua: &Lua,
     kind: Globals,
     environment: &FilterEnvironment,
@@ -767,6 +812,15 @@ fn set_globals(
     set_value(&globals, "PANDOC_STATE", Value::Table(proxy))
 }
 
+/// Returns the display name of `path` exposed to sandboxed Lua scripts: the
+/// final file name component without any host directory prefix.
+pub(crate) fn sandbox_display_name(path: &str) -> &str {
+    if path.is_empty() || path == "-" {
+        return path;
+    }
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
 /// Compiles a script file as Pandoc does: without a byte order mark and
 /// without a first line that starts with `#`, so that a script can be a
 /// program of a Unix shell. The line end stays for the line count.
@@ -782,8 +836,13 @@ pub(crate) fn load_chunk(cx: &Cx, path: &str, source: &[u8], mode: Mode) -> Peek
         }
         other => other,
     };
+    let display = if mode == Mode::Sandboxed {
+        sandbox_display_name(path)
+    } else {
+        path
+    };
     runtime::load_code(cx.lua, mode, source)
-        .set_name(format!("@{}", path))
+        .set_name(format!("@{}", display))
         .into_function()
         .map_err(|error| PeekError::throw(runtime::message(&error)))
 }

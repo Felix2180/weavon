@@ -83,7 +83,7 @@ They were written afterwards from the merge records of that time (now in the Git
 - **Context.** Standalone output (`-s`) needs the default template of each
   format, byte for byte.
 - **Decision.** `weavon-data` holds the 62 files of `data/templates` and the
-  dzslides template of Pandoc 3.13, unchanged.
+  dzslides template of Pandoc 3.13, unchanged. <!-- history -->
 - **Why.** The `COPYRIGHT` file of Pandoc gives these files a BSD-3-Clause
   option. New templates could not be byte-identical.
 - **Licence.** BSD-3-Clause (templates), WTFPL (dzslides);
@@ -95,7 +95,8 @@ They were written afterwards from the merge records of that time (now in the Git
 
 - **Context.** The JSON form and the native format print `Double` values
   and strings with the `show` function of Haskell.
-- **Decision.** `weavon-ast` (`src/json/haskell.rs`) ports the digit
+- **Decision.** `weavon-ast-core` (`crates/weavon-ast-core/src/json/haskell.rs`,
+  originally in `weavon-ast` before the ADR 36 hot/cold split) ports the digit
   generation and the `show` forms of GHC 9.12.2.
 - **Why.** The shortest-digit rule of GHC differs from the Rust rule for
   some values. A port gives the same digits for each value.
@@ -297,7 +298,7 @@ This entry records the previous parser.
 
 ## ADR 11: Lua 5.4 uses `mlua` 0.12.2 and Lua 5.4.8 built by Weavon (2026-11-10)
 
-- **Context.** Pandoc 3.13 embeds Lua 5.4.8 for filters, custom readers
+- **Context.** Pandoc 3.13 embeds Lua 5.4.8 for filters, custom readers <!-- history -->
   and writers, and `pandoc lua`. The Haskell package `lua` 2.3.4 compiles
   it with `-DLUA_USE_MACOSX` on macOS, `-DLUA_USE_LINUX` and `-Wl,-E` on
   Linux, and `-DLUA_USE_POSIX` and `-Wl,-E` on FreeBSD (`lua.cabal`). It
@@ -412,7 +413,7 @@ This entry records the previous parser.
     of restricted mode; a binary chunk; a loop inside `pcall`.
 
 ## ADR 12: The CommonMark reader ports the rules of `commonmark-hs` (2026-11-10)
-- **Context.** Pandoc 3.13 reads `commonmark`, `gfm` and `commonmark_x` with
+- **Context.** Pandoc 3.13 reads `commonmark`, `gfm` and `commonmark_x` with <!-- history -->
   the libraries `commonmark` 0.3.1, `commonmark-extensions` 0.2.7.3 and
   `commonmark-pandoc` 0.3.0.2. The first version of `weavon-commonmark` came
   from black-box tests. Five review rounds found new differences each time.
@@ -450,7 +451,7 @@ The tokenizer and tag renderer now live in [`weavon-tagsoup`](../crates/weavon-t
   end, a character reference without `;`).
 - **Decision.** `weavon-html-reader` ports the tokenizer, the tag renderer
   and the function `canonicalizeTags` of `tagsoup` 0.14.8, the version of
-  the Stackage snapshot `lts-24.51` that Pandoc 3.13 builds with. It ports
+  the Stackage snapshot `lts-24.51` that Pandoc 3.13 builds with. It ports <!-- history -->
   two small parts of `Text.Pandoc.Builder` of `pandoc-types` 1.23.1: the
   join rules of an inline list and the grid rules of a table. The tree
   rules above the tokens are new code from oracle probes, because the
@@ -501,7 +502,7 @@ No record has the number 15. The next record after ADR 14 is ADR 16.
 ## ADR 16: The Lua document types are a port of `pandoc-lua-marshal` 0.3.2.1 without its GPL files (2026-11-11)
 
 - **Context.** `pandoc-lua-marshal` 0.3.2.1 defines the Pandoc document
-  types in Lua for Pandoc 3.13. The `LICENSE` file of the package is MIT.
+  types in Lua for Pandoc 3.13. The `LICENSE` file of the package is MIT. <!-- history -->
   Three of its files have the header "License: GNU GPL, version 2 or
   above": `src/Text/Pandoc/Lua/Walk.hs`, `SpliceList.hs` and `Topdown.hs`.
   They hold the tree walk of a filter. An AI coding agent printed them
@@ -535,16 +536,18 @@ No record has the number 15. The next record after ADR 14 is ADR 16.
   `crates/weavon-lua/tools/module-matrix.py` writes it). The merge of two
   inline lists and the table normalization are ports of
   `Text.Pandoc.Builder` of `pandoc-types` 1.23.1 (BSD-3-Clause), and
-  `Pandoc:normalize` follows `Marshal/Pandoc.hs` (MIT). The archives and
-  their SHA-256 are in `env/research/hslua/`. Each file header was read
+  `Pandoc:normalize` follows `Marshal/Pandoc.hs` (MIT). Each upstream release
+  archive was verified by SHA-256 before porting. Each file header was read
   before its code. The code of Pandoc for these modules (GPL) was not
   opened.
 
 ## ADR 17: The CSL processor is a port of `citeproc` 0.14.1.1 (2026-11-11)
 
 [ADR 27](#adr-27-original-csl-data) updates the data requirements in this record.
+In v0.2.0, `weavon_core::shared::xml_scan` and `crates/weavon-citeproc/src/xml.rs`
+replaced `quick-xml` (matching ADR 10).
 
-- **Context.** `--citeproc` must give the bytes of Pandoc 3.13, which uses
+- **Context.** `--citeproc` must give the bytes of Pandoc 3.13, which uses <!-- history -->
   the Haskell library `citeproc` 0.14.1.1. The CSL test suite has no
   licence grant. The 60 upstream CSL locale files and `default.csl`
   are CC BY-SA 3.0.
@@ -603,14 +606,17 @@ No record has the number 15. The next record after ADR 14 is ADR 16.
   forbids `unsafe`. It keeps the changes in a table of the program, and
   `environment_variable`, `environment` and `run_process` apply them; the C
   function `getenv` (for example `os.getenv` of Lua) does not see them.
-  `processor_time` has no `NativeHost` body: `std` has no processor clock,
-  and a body needs a dependency or `unsafe`. Pandoc 3.13 permits each of
+  `processor_time` originally had no `NativeHost` body: `std` has no processor
+  clock, and a body needs a dependency or `unsafe`. In v0.2.0, `NativeHost`
+  implemented `processor_time` on Unix (Linux, Android, macOS, and BSD) via
+  `nix::time::clock_gettime(ClockId::CLOCK_PROCESS_CPUTIME_ID)`; non-Unix
+  systems still return `Unsupported`. Pandoc 3.14 permits each of
   these Lua functions under `--sandbox` (probed); a refusal in Weavon is a
   difference that needs a decision for the command-line program.
 
 ## ADR 19: `lpeg` and `re` are the unchanged LPeg 1.1.0 release (2026-11-14)
 
-- **Context.** Pandoc 3.13 gives each Lua state the C library LPeg and its
+- **Context.** Pandoc 3.13 gives each Lua state the C library LPeg and its <!-- history -->
   Lua module `re`: the globals `lpeg` and `re`, `package.loaded`, and a
   fifth entry of `package.searchers` that loads both again (probed;
   `lpeg.version` is `LPeg 1.1.0`). Filters of real use call both. No Rust
@@ -676,14 +682,17 @@ No record has the number 15. The next record after ADR 14 is ADR 16.
   `UnicodeData.txt` 13.0.0, and tailorings for 88 languages. The code of the
   library is BSD-2-Clause. The tailorings (`data/tailorings/*`,
   `data/cjk/*`) come from the Perl module `Unicode::Collate` under the terms
-  of Perl (PRIOR_ART row 130).
+  of Perl (the `unicode-collation` row in `docs/PRIOR_ART.md`).
 - **Decision.** `crates/weavon-citeproc/src/collate/mod.rs` ports the code
   of `Collation.hs`, `Collator.hs`, `Normalize.hs` and `Trie.hs`.
   `crates/weavon-citeproc/tools/collation_tables.py` writes `src/collate/ducet.bin` from
   `allkeys.txt` and `UnicodeData.txt` 13.0.0 of unicode.org (SHA-256 pinned
-  in the tool). The Spanish sort key places `ñ` after `n` and before `o`.
-  Weavon uses root order for the remaining language-specific tailorings
-  and excludes CJK tailoring data. See I-CITE-17 in `docs/ISSUES.md`.
+  in the tool). Spanish (`es`), Swedish (`sv`), Danish (`da`), Norwegian Bokmål
+  (`nb`), and Norwegian Nynorsk (`nn`) tailorings are implemented (verified by
+  `spanish_sorts_enye_after_n` and `nordic_sorts_match_pandoc_bibliographies`
+  in `crates/weavon-citeproc/src/collate/mod.rs`). Weavon uses root order for
+  the remaining language-specific tailorings and excludes CJK tailoring data.
+  See I-CITE-17 in `docs/ISSUES.md`.
 - **Why.** The oracle normalizes and collates with the Unicode 13.0.0 data.
   A crate such as `icu_collator` uses the CLDR root order and newer Unicode
   data, which differ from the oracle in some orders, and it is a large
@@ -747,7 +756,7 @@ and the [local licence](../third_party/licences/typst-codex.txt).
 - **Consequences.** Check token output against the oracle. The crate has
   132 original Rust definitions embedded in `clean-syntaxes.zlib`. With the
   62 KDE language definitions (plus the shared Alerts helper), all 194 of 194
-  Pandoc 3.13 built-in languages highlight, the registry has 0 unresolved
+  Pandoc 3.14 built-in languages highlight, the registry has 0 unresolved
   embedded targets, and the replay has 0 differences across 13,986 cases. The
   local licence scan found zero reportable matches in the original definition
   files against the six available index parts. A separate check against KDE
@@ -801,22 +810,23 @@ and the [local licence](../third_party/licences/typst-codex.txt).
 
 ## ADR 28: Dual conversion modes, compat and native
 
-- **Status.** Accepted target architecture.
-- **Context.** Strict Pandoc 3.13 byte-for-byte parity reproduces long-standing
+- **Status.** Implemented (v0.1.0 to v0.3.0; updated to Pandoc 3.14 in v0.3.0).
+- **Context.** Strict Pandoc 3.14 byte-for-byte parity reproduces long-standing
   Pandoc limitations such as lossy DOCX round-trips, limited PPTX layout
   fidelity, and source positions restricted to CommonMark. Users want both
   zero-regression drop-in parity for existing pipelines and better fidelity on
   modern workflows.
-- **Decision.** Introduce `--compat=pandoc-3.13` for strict Pandoc 3.13
-  compatibility and make an improved native mode the default when invoked as
-  `weavon`. Invoking the binary through a `pandoc` symlink or `argv[0] == "pandoc"`
-  defaults to compatibility mode unless the caller passes `--compat=native`.
+- **Decision.** Introduce `--compat=pandoc-3.14` (keeping `--compat=pandoc-3.13`
+  as a compatibility alias) for strict Pandoc 3.14 compatibility and make an
+  improved native mode the default when invoked as `weavon`. Invoking the
+  binary through a `pandoc` symlink or `argv[0] == "pandoc"` defaults to
+  compatibility mode unless the caller passes `--compat=native`.
 - **Why.** Separating strict compatibility from default native behaviour lets
   Weavon guarantee zero regressions for Makefiles, Quarto, and R Markdown while
   fixing DOCX styles, comments, tracked changes, merged table cells, PPTX slide
   writing, and universal source spans across every reader.
 - **Consequences.** Conformance suites that compare against the Pandoc oracle
-  run with `--compat=pandoc-3.13`. Native mode gains its own round-trip,
+  run with `--compat=pandoc-3.14`. Native mode gains its own round-trip,
   source-span, and linting test suites.
 
 ## ADR 29: Typed AST and in-process native filter API
@@ -933,12 +943,15 @@ and the [local licence](../third_party/licences/typst-codex.txt).
 
 ## ADR 32: Modular packaging, WASM chunking, and shared batch state
 
-- **Status.** Accepted target architecture.
-- **Context.** Compiling 129 formats, syntax definitions, CSL locales, Lua, and
-  bundled Unicode and math fonts monolithically exceeds a 4 MB browser WASM
-  budget. In CLI batch builds across thousands of Markdown files, re-parsing
-  `.bib` files, CSL styles, and templates or bootstrapping Lua per file erases
-  multi-core speedups.
+- **Status.** Implemented for granular Cargo features, `weavon-wasm` builds,
+  and shared batch state (v0.1.0 to v0.3.0); lazy-loaded WASM chunks remain
+  future work.
+- **Context.** Compiling all format families (56 input and 83 output formats in
+  native mode; 52 and 77 in Pandoc compat mode), syntax definitions, CSL
+  locales, Lua, and bundled Unicode and math fonts monolithically exceeds a
+  4 MB core gzipped browser WASM budget. In CLI batch builds across thousands
+  of Markdown files, re-parsing `.bib` files, CSL styles, and templates or
+  bootstrapping Lua per file erases multi-core speedups.
 - **Decision.** Split format families, bundled fonts, syntax groups, and CSL
   locales into granular Cargo features and lazy-loaded WASM chunks with a 4 MB
   core gzipped WASM budget. In parallel batch, book-project, and watch modes,
@@ -950,17 +963,18 @@ and the [local licence](../third_party/licences/typst-codex.txt).
 - **Consequences.** Shared batch state must be immutable or thread-safe behind
   `Arc`, and pre-warmed Lua states must reset mutable per-document state cleanly
   between conversions.
-- **Status in v0.1.0.** The `weavon-wasm` crate builds a modular browser module
-  with an ESM wrapper (`crates/weavon-wasm/js/weavon.mjs`). The core bundle
-  (Markdown and HTML) is about 2.05 MB gzipped.
-- **PDF in WebAssembly.** The `pdf` feature of `weavon-wasm` turns on the
-  PDF writer and the PDF reader (`weavon/reader-pdf`). That bundle is about
-  2.24 MB gzipped. Both bundles are below the 4 MB budget. `reader-pdf` is not in
-  `all-formats` of `weavon`, so a caller turns it on explicitly.
+- **Status in v0.1.0 (historical).** The `weavon-wasm` crate built a modular
+  browser module with an ESM wrapper (`crates/weavon-wasm/js/weavon.mjs`), with
+  core (Markdown and HTML) at about 2.05 MB gzipped and `--features pdf` at
+  about 2.24 MB gzipped.
+- **Status in v0.3.0.** The `pdf` feature of `weavon-wasm` turns on the PDF
+  writer and the PDF reader (`weavon/reader-pdf`). `reader-pdf` stays opt-in
+  outside `all-formats` of `weavon`. Current measured WASM sizes are tracked in
+  [`BENCHMARKS.md`](BENCHMARKS.md).
 
 ## ADR 33: Original MIT assets and normalized archive verification
 
-- **Status.** Accepted target architecture.
+- **Status.** Implemented (v0.2.0 to v0.3.0).
 - **Context.** Pandoc's reference documents (`reference.docx`, `reference.pptx`,
   `reference.odt`), `default.csl`, and some support data carry GPL or CC BY-SA
   licences, which directly conflicts with distributing a standalone
@@ -972,7 +986,7 @@ and the [local licence](../third_party/licences/typst-codex.txt).
   highlighting, and font data for standalone builds. Shift DOCX, PPTX, ODT, and
   EPUB verification to normalized XML and archive-entry equivalence instead of
   raw compressed `zlib` byte identity. Keep runtime `--data-dir` override
-  support so `--compat=pandoc-3.13` users can load upstream assets locally when
+  support so `--compat=pandoc-3.14` users can load upstream assets locally when
   they need exact legacy bytes.
 - **Why.** Original MIT assets eliminate runtime data gaps on standalone `-s`
   and office builds while keeping the repository 100% permissive. Normalized
@@ -984,7 +998,7 @@ and the [local licence](../third_party/licences/typst-codex.txt).
 
 ## ADR 34: Developer wishlist native extensions, spanned diagnostics, LLM/RAG ingestion, and semantic diff
 
-- **Status.** Accepted target architecture.
+- **Status.** Implemented (v0.1.0 to v0.3.0; `CompatMode::Pandoc3_14` in v0.3.0).
 - **Context.** Two wishlist reports of 2026-11-30 collect public developer,
   academic, AI, and DocOps feedback on Pandoc from 2024 to 2026. Users do not
   ask for more formats. They ask for less glue code around the current
@@ -992,16 +1006,17 @@ and the [local licence](../third_party/licences/typst-codex.txt).
   project settings, and third-party filters for includes, cross-references,
   diagrams, and DOI citations. They get errors with no source position, noisy
   Markdown output, and no PDF input. Each new feature must keep
-  `--compat=pandoc-3.13` byte-identical with Pandoc 3.13.
+  `--compat=pandoc-3.14` byte-identical with Pandoc 3.14.
 - **Decision.** Build each wishlist feature in native mode on two shared
   parts, one pipeline with one mode value and one source-span side table.
   The parts and the features follow.
   1. **Shared pipeline and mode.** `weavon::Pipeline` is the one conversion
      path for the command line, the server, and the language bindings. It
-     takes a `CompatMode` value, `CompatMode::Pandoc3_13` or
+     takes a `CompatMode` value, `CompatMode::Pandoc3_14` or
      `CompatMode::Native`. The command line resolves the value one time,
      before it reads a defaults file. `argv[0] == "pandoc"` and
-     `--compat=pandoc-3.13` select compat mode. `--compat=native` overrides
+     `--compat=pandoc-3.14` (with `--compat=pandoc-3.13` as an alias) select
+     compat mode. `--compat=native` overrides
      the program name (ADR 28). Readers and writers get plain options and do
      not read the mode.
   2. **Native names.** Each native-only extension has the `x_` prefix, for
@@ -1009,8 +1024,10 @@ and the [local licence](../third_party/licences/typst-codex.txt).
      `x_block_refs`, `x_tags`, `x_crossref`, `x_diagrams`, `x_criticmarkup`,
      and `x_mdx_safe`. Pandoc has no extension with this prefix, so a future
      Pandoc extension cannot have the same name. Native options use names
-     that Pandoc does not have. The native subcommands are `inspect`,
-     `doctor`, `chunk`, `diff`, `lint`, `fmt`, `watch`, and `build`. In compat
+     that Pandoc does not have. The native subcommands are `init`, `build`,
+     `watch`, `chunk`, `diff`, `lint`, `fmt`, `inspect`, `doctor`, `setup`,
+     `completions`, `mcp`, `lsp`, `preview`, `extract`, `redact`, `git-setup`,
+     `merge`, `audit`, and `server`. In compat
      mode, an `x_` name, a native option, and a native subcommand word go to
      the existing unknown-extension, unknown-option, or input-file path. Thus
      the error text and the exit code stay equal to Pandoc.
@@ -1104,11 +1121,12 @@ and the [local licence](../third_party/licences/typst-codex.txt).
       no network request, and reports a key that is not in the lockfile as an
       error with its span.
   11. **Diagram code blocks.** `x_diagrams` renders code blocks with the
-      classes `mermaid`, `dot`, `pikchr`, and `d2` to SVG with pure-Rust
-      renderers. A cache keys each result by a content hash of the source,
-      the renderer version, and the options. An unsupported diagram type
-      gives a diagnostic with its span. An external renderer runs only when
-      the user selects it.
+      classes `mermaid`, `dot`/`graphviz`, and `d2` to SVG with pure-Rust
+      renderers (`crates/weavon/src/diagrams.rs`). A cache keys each result by
+      a content hash of the source, the renderer version, and the options.
+      Unsupported diagram classes (including `pikchr`) and unsupported Mermaid
+      diagram types emit `W_DIAGRAM_UNSUPPORTED` and leave the code block
+      unchanged. An external renderer runs only when the user selects it.
   12. **Bidirectional DOCX collaboration.** `x_criticmarkup` reads and writes
       CriticMarkup insertions, deletions, substitutions, highlights, and
       comments. The DOCX writer maps them to `<w:ins>`, `<w:del>`, and comment
@@ -1133,7 +1151,7 @@ and the [local licence](../third_party/licences/typst-codex.txt).
       In a tracked change, the whole field is in the change element. With
       `x_criticmarkup`, the Markdown writer escapes literal CriticMarkup
       marks, and the reader skips escaped closers and closers in code.
-      Compat mode reads citation fields with the rules of Pandoc 3.13,
+      Compat mode reads citation fields with the rules of Pandoc 3.14,
       also for integer `id` values larger than 2^53.
   13. **Embedding controls and determinism.** `CancelToken` is an atomic flag
       that the pipeline checks at each `Context::check_deadline()` point.
@@ -1158,7 +1176,7 @@ and the [local licence](../third_party/licences/typst-codex.txt).
   row, and a [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md) row before
   it enters the repository.
 - **Consequences.** Each feature adds one conformance test that runs its
-  trigger input with `--compat=pandoc-3.13` and checks equality with the
+  trigger input with `--compat=pandoc-3.14` and checks equality with the
   oracle, and native tests for its own behaviour. `spec/baseline.json` stays
   green. Compat mode reads no file and makes no network request that Pandoc
   does not.
@@ -1170,7 +1188,7 @@ and the [local licence](../third_party/licences/typst-codex.txt).
   The reader treats each file as hostile. Budgets for each document bound
   the memory and the CPU work, also on the surfaces that set no deadline. A
   used budget gives `W_PDF_PAGE_TRUNCATED`. In compat mode, `-f pdf`,
-  `-f PDF`, and `-f pdf+smart` give the two-line Pandoc 3.13 error on each
+  `-f PDF`, and `-f pdf+smart` give the two-line Pandoc 3.14 error on each
   surface. `docs/ISSUES.md` gets a deliberate row for the native
   subcommand words, because in native mode an input file named `lint` needs
   the form `./lint`. The features land across releases, and

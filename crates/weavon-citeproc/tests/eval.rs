@@ -1,7 +1,7 @@
 //! The evaluation of one citation against the oracle. `tests/replay/eval.txt`
 //! holds, for each case, the item identifier, a style whose citation layout
 //! uses `text`, `group` and `choose`, and the citation inlines that Pandoc
-//! 3.13 gave with the bibliography `tests/replay/eval-refs.json`
+//! 3.14 gave with the bibliography `tests/replay/eval-refs.json`
 //! (`tools/eval.lua`). The test reads the bibliography with the CSL JSON
 //! reader of this crate, evaluates and renders the citation, and applies the
 //! last steps of `citeproc`.

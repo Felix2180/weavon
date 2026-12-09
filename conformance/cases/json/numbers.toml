@@ -57,10 +57,12 @@ input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Hea
 
 [[case]]
 id = "int-13"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Header\",\"c\":[9223372036854775808,[\"\",[],[]],[]]}]}"
 
 [[case]]
 id = "int-14"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Header\",\"c\":[-9223372036854775809,[\"\",[],[]],[]]}]}"
 
 [[case]]
@@ -69,58 +71,72 @@ input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Hea
 
 [[case]]
 id = "int-16"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Header\",\"c\":[1e19,[\"\",[],[]],[]]}]}"
 
 [[case]]
 id = "int-17"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Header\",\"c\":[1e1000,[\"\",[],[]],[]]}]}"
 
 [[case]]
 id = "int-18"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Header\",\"c\":[1e-1000,[\"\",[],[]],[]]}]}"
 
 [[case]]
 id = "int-19"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Header\",\"c\":[1.5,[\"\",[],[]],[]]}]}"
 
 [[case]]
 id = "int-20"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Header\",\"c\":[-1.50,[\"\",[],[]],[]]}]}"
 
 [[case]]
 id = "int-21"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Header\",\"c\":[0.1,[\"\",[],[]],[]]}]}"
 
 [[case]]
 id = "int-22"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Header\",\"c\":[0.09,[\"\",[],[]],[]]}]}"
 
 [[case]]
 id = "int-23"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Header\",\"c\":[0.001,[\"\",[],[]],[]]}]}"
 
 [[case]]
 id = "int-24"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Header\",\"c\":[12345678.9,[\"\",[],[]],[]]}]}"
 
 [[case]]
 id = "int-25"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Header\",\"c\":[1234567.5,[\"\",[],[]],[]]}]}"
 
 [[case]]
 id = "int-26"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Header\",\"c\":[12345670.5,[\"\",[],[]],[]]}]}"
 
 [[case]]
 id = "int-27"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Header\",\"c\":[99999999999999999999,[\"\",[],[]],[]]}]}"
 
 [[case]]
 id = "int-28"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Header\",\"c\":[1e99999999999999999999,[\"\",[],[]],[]]}]}"
 
 [[case]]
 id = "int-29"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Header\",\"c\":[1e-99999999999999999999,[\"\",[],[]],[]]}]}"
 
 [[case]]
@@ -137,26 +153,32 @@ input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Hea
 
 [[case]]
 id = "int-33"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Header\",\"c\":[1e18446744073709551615,[\"\",[],[]],[]]}]}"
 
 [[case]]
 id = "int-34"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Header\",\"c\":[5e18446744073709551615,[\"\",[],[]],[]]}]}"
 
 [[case]]
 id = "int-35"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Header\",\"c\":[1e9223372036854775807,[\"\",[],[]],[]]}]}"
 
 [[case]]
 id = "int-36"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Header\",\"c\":[1e-9223372036854775808,[\"\",[],[]],[]]}]}"
 
 [[case]]
 id = "int-37"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Header\",\"c\":[123456789012345678901234567890e-11,[\"\",[],[]],[]]}]}"
 
 [[case]]
 id = "int-38"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Header\",\"c\":[1.0000000000000000000001,[\"\",[],[]],[]]}]}"
 
 [[case]]
@@ -173,10 +195,12 @@ input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Hea
 
 [[case]]
 id = "int-42"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Header\",\"c\":[1e9223372036854775808,[\"\",[],[]],[]]}]}"
 
 [[case]]
 id = "int-43"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Header\",\"c\":[10e-9223372036854775808,[\"\",[],[]],[]]}]}"
 
 [[case]]

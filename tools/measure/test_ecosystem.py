@@ -76,7 +76,11 @@ def weavon_program():
     env = os.environ.get("WEAVON_BIN")
     if env:
         return env
-    built = ROOT / "target" / "debug" / "weavon"
+    tools_dir = str(ROOT / "tools")
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    import paths as repo_paths
+    built = repo_paths.cargo_binary("weavon", "debug", root=ROOT)
     return str(built) if built.is_file() else None
 
 
@@ -625,6 +629,86 @@ class WritingTest(unittest.TestCase):
             _, text = lines[0]
             self.assertEqual(text, "Matches first: second.")
             self.assertRegex(text, r"[:;–—]|\s--?\s")
+
+
+DEPRECATED_FORM_PATTERNS = (
+    re.compile(r"""(?:--compat(?:\s*=|\s+)|WEAVON_COMPAT\s*=\s*)['"]?pandoc-3\."""),
+    re.compile(r"(?i)(?:^|[\s`\"'(])-AsPandoc(?:\b|:)"),
+    re.compile(r"""--pdf-(?:standard|check)(?:\s*=|\s+)['"]?(?:a-2[bu]|ua-1)\b"""),
+)
+HISTORY_EXEMPT_DOCS = {
+    "CHANGELOG.md",
+    "PROGRESS.md",
+    "docs/ADR.md",
+    "docs/BENCHMARKS.md",
+    "docs/VISION.md",
+    "docs/LAUNCH_SEO.md",
+}
+
+
+def find_deprecated_form_hits(root: Path) -> list[str]:
+    """Scans user-facing docs, site pages, CLI help texts, and skills for old flag forms."""
+    candidates: list[Path] = []
+    for pattern in (
+        "README.md",
+        "docs/*.md",
+        "crates/*/README.md",
+        "bindings/*/README.md",
+        "plugins/*/README.md",
+        "crates/weavon-data/data/cold/*.txt",
+        "crates/weavon-cli/cold_texts.txt",
+        "site/*.html",
+        "site/*.txt",
+        "site/*.xml",
+        ".claude/skills/verify/**/*.md",
+        ".claude/skills/verify/**/*.py",
+    ):
+        candidates.extend(sorted(root.glob(pattern)))
+    hits: list[str] = []
+    seen: set[Path] = set()
+    for path in candidates:
+        if not path.is_file() or path in seen:
+            continue
+        seen.add(path)
+        rel = path.relative_to(root).as_posix()
+        if rel in HISTORY_EXEMPT_DOCS:
+            continue
+        for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+            for rx in DEPRECATED_FORM_PATTERNS:
+                if rx.search(line):
+                    hits.append(f"{rel}:{lineno}: {line.strip()}")
+    return hits
+
+
+class CanonicalFormsTest(unittest.TestCase):
+    """User-facing docs and CLI help use canonical `--compat=pandoc` and `weavon setup --as-pandoc`."""
+
+    def test_no_old_compat_or_as_pandoc_forms_in_docs_and_help(self):
+        hits = find_deprecated_form_hits(ROOT)
+        self.assertEqual(hits, [], "Deprecated CLI/installer forms found:\n" + "\n".join(hits))
+
+    def test_canonical_forms_checker_rejects_old_flags(self):
+        samples = [
+            "weavon --compat=pandoc-3.14 doc.md",
+            "weavon --compat pandoc-3.14 doc.md",
+            'weavon --compat "pandoc-3.13" doc.md',
+            "WEAVON_COMPAT=pandoc-3.14 weavon doc.md",
+            "install.ps1 -AsPandoc",
+            "install.ps1 -aspandoc",
+            "install.ps1 -AsPandoc:$true",
+            "weavon --pdf-standard=a-2u doc.md -o doc.pdf",
+            "weavon --pdf-standard ua-1 doc.md -o doc.pdf",
+            "weavon --pdf-check a-2b doc.md -o doc.pdf",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            temp_root = Path(tmp)
+            (temp_root / "docs").mkdir()
+            (temp_root / "docs" / "SAMPLE.md").write_text(
+                "\n".join(samples) + "\n",
+                encoding="utf-8",
+            )
+            hits = find_deprecated_form_hits(temp_root)
+            self.assertEqual(len(hits), len(samples), hits)
 
 
 if __name__ == "__main__":

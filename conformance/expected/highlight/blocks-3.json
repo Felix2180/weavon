@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "powershell-0#e2e:html": {
       "key": "70b7a2c73520dd49",

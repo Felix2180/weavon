@@ -18,9 +18,17 @@ def make_fixture(
     base: Path,
     linked_licences: str = "MIT, Apache-2.0",
 ) -> Path:
+    (base / "Cargo.lock").write_text(
+        'version = 4\n\n[[package]]\nname = "dep-ok"\nversion = "1.2.3"\n',
+        encoding="utf-8",
+    )
     (base / "third_party/licences").mkdir(parents=True)
     (base / "third_party/licences/example.txt").write_text(
         "Copyright 2024 Example Author.\nRedistribution and use in source and binary forms.\n",
+        encoding="utf-8",
+    )
+    (base / "third_party/licences/dep-ok.txt").write_text(
+        "Copyright 2024 Dep Author.\nMIT License.\n",
         encoding="utf-8",
     )
     (base / "THIRD_PARTY_NOTICES.md").write_text(
@@ -28,6 +36,7 @@ def make_fixture(
         "| Material | Source | Licence | Where | Licence text |\n"
         "| --- | --- | --- | --- | --- |\n"
         "| Ported parser | `example` 1.0 | BSD-3-Clause | `crates/weavon-demo/src/lib.rs` | [`example`](third_party/licences/example.txt) |\n"
+        "| Helper (dependency) | `dep-ok` 1.2.3 | MIT | `crates/weavon-demo` | [`dep-ok`](third_party/licences/dep-ok.txt) |\n"
         f"| Other Rust dependencies linked by the program | [`Cargo.lock`](Cargo.lock) | {linked_licences} | The `weavon` program | `THIRD_PARTY_LICENSES.html` |\n",
         encoding="utf-8",
     )
@@ -186,6 +195,16 @@ class CheckNoticesTests(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="weavon-notices-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
+    def test_missing_cargo_prints_one_line_and_exits_with_the_tool_missing_code(self) -> None:
+        import io
+        from contextlib import redirect_stderr
+
+        err = io.StringIO()
+        with mock.patch.object(check_notices.shutil, "which", return_value=None), redirect_stderr(err):
+            code = check_notices.main(["--root", str(check_notices.ROOT)])
+        self.assertEqual(code, check_notices.EXIT_TOOL_MISSING)
+        self.assertEqual(err.getvalue(), "notice-check: cargo is not on PATH, so the crate packages were not checked\n")
+
     def test_valid_fixture_passes(self) -> None:
         root = make_fixture(self.tmp)
         with (
@@ -325,6 +344,90 @@ class CheckNoticesTests(unittest.TestCase):
         )
         _, errors = check_notices.check_notices(root, run_cargo=False)
         self.assertTrue(any("links outside the crate package" in e for e in errors), errors)
+
+    def test_planted_removed_dependency_in_notices_fails(self) -> None:
+        root = make_fixture(self.tmp)
+        (root / "third_party/licences/quick-xml.txt").write_text("MIT\n", encoding="utf-8")
+        notices = root / "THIRD_PARTY_NOTICES.md"
+        notices.write_text(
+            notices.read_text(encoding="utf-8")
+            + "| XML reader (dependency) | `quick-xml` 0.42.0 | MIT | `crates/weavon-demo` | [`quick-xml`](third_party/licences/quick-xml.txt) |\n",
+            encoding="utf-8",
+        )
+        _, errors = check_notices.check_notices(root, run_cargo=False)
+        self.assertTrue(
+            any("THIRD_PARTY_NOTICES.md:8:" in e and "quick-xml" in e for e in errors),
+            errors,
+        )
+
+    def test_planted_dependency_version_mismatch_fails(self) -> None:
+        root = make_fixture(self.tmp)
+        notices = root / "THIRD_PARTY_NOTICES.md"
+        notices.write_text(
+            notices.read_text(encoding="utf-8").replace("`dep-ok` 1.2.3", "`dep-ok` 9.9.9"),
+            encoding="utf-8",
+        )
+        _, errors = check_notices.check_notices(root, run_cargo=False)
+        self.assertTrue(
+            any("THIRD_PARTY_NOTICES.md:6:" in e and "9.9.9" in e for e in errors),
+            errors,
+        )
+
+    def test_backticked_word_without_version_in_dependency_row_is_prose(self) -> None:
+        root = make_fixture(self.tmp)
+        notices = root / "THIRD_PARTY_NOTICES.md"
+        notices.write_text(
+            notices.read_text(encoding="utf-8").replace(
+                "`dep-ok` 1.2.3 |", "`dep-ok` 1.2.3 (no upstream `NOTICE` file) |"
+            ),
+            encoding="utf-8",
+        )
+        _, errors = check_notices.check_notices(root, run_cargo=False)
+        self.assertEqual(errors, [])
+
+    def test_planted_dependency_row_without_version_fails(self) -> None:
+        root = make_fixture(self.tmp)
+        notices = root / "THIRD_PARTY_NOTICES.md"
+        notices.write_text(
+            notices.read_text(encoding="utf-8").replace("`dep-ok` 1.2.3", "`dep-ok`"),
+            encoding="utf-8",
+        )
+        _, errors = check_notices.check_notices(root, run_cargo=False)
+        self.assertTrue(
+            any("THIRD_PARTY_NOTICES.md:6:" in e and "does not name a Cargo package" in e for e in errors),
+            errors,
+        )
+
+    def test_planted_unreferenced_licence_file_fails(self) -> None:
+        root = make_fixture(self.tmp)
+        (root / "third_party/licences/orphan.txt").write_text("MIT\n", encoding="utf-8")
+        _, errors = check_notices.check_notices(root, run_cargo=False)
+        self.assertTrue(
+            any("third_party/licences/orphan.txt:1:" in e for e in errors),
+            errors,
+        )
+
+    def test_planted_ported_crate_unlisted_in_root_notices_fails(self) -> None:
+        root = make_fixture(self.tmp)
+        extra = root / "crates/weavon-extra"
+        (extra / "src").mkdir(parents=True)
+        (extra / "Cargo.toml").write_text(
+            '[package]\nname = "weavon-extra"\nversion = "0.3.0"\nedition = "2024"\n',
+            encoding="utf-8",
+        )
+        (extra / "src/lib.rs").write_text(
+            "// Ported from `doclayout` 0.6 (BSD-3-Clause).\npub fn extra() {}\n",
+            encoding="utf-8",
+        )
+        (extra / "NOTICE.md").write_text(
+            "# Notice\n\nCopyright 2024 Author. Redistribution and use in source and binary forms permitted under BSD-3-Clause.\n",
+            encoding="utf-8",
+        )
+        _, errors = check_notices.check_notices(root, run_cargo=False)
+        self.assertTrue(
+            any("crates/weavon-extra/src/lib.rs:1:" in e and "weavon-extra" in e for e in errors),
+            errors,
+        )
 
     def test_linked_dep_licences_ignore_build_dev_cfg_any_and_disabled_optional(self) -> None:
         root = make_fixture(self.tmp, linked_licences="MIT, Apache-2.0")

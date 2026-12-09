@@ -341,7 +341,7 @@ class VerifyResultsPlantedFaultTests(unittest.TestCase):
 
     def test_planted_fault_leaked_local_path_in_command(self) -> None:
         data = _make_valid_result()
-        data["workloads"][1]["tools"]["weavon"]["command"][0] = "/Users/devg/weavon"
+        data["workloads"][1]["tools"]["weavon"]["command"][0] = "/Users/NAME/weavon"
         errors = verify_results.validate_result(data)
         self.assertTrue(any("local machine path" in e for e in errors), errors)
 
@@ -441,9 +441,9 @@ class InputReproducibilityTests(unittest.TestCase):
         weavon = pdf_engines.find_executable(
             os.environ.get("WEAVON_BIN"),
             [
-                ROOT / "target" / "debug" / "weavon",
-                ROOT / "target" / "release" / "weavon",
-                ROOT / "target" / "dist" / "weavon",
+                bench_suite.repo_paths.cargo_binary("weavon", "debug", root=ROOT),
+                bench_suite.repo_paths.cargo_binary("weavon", "release", root=ROOT),
+                bench_suite.repo_paths.cargo_binary("weavon", "dist", root=ROOT),
             ],
             "weavon",
         )

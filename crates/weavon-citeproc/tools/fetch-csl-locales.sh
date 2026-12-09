@@ -5,7 +5,7 @@
 #
 # Usage: fetch-csl-locales.sh [repository|citeproc]
 #   repository (default): the CSL locales repository at a pinned commit.
-#   citeproc: the 60 locales of the Hackage archive of citeproc 0.14.1.1, the
+#   citeproc: the 64 locales of the Hackage archive of citeproc 0.14.2, the
 #             files that the oracle builds in (the repository files differ).
 # Then: WEAVON_CSL_DATA=$WEAVON_ENV/research/csl-locales cargo test -p weavon-citeproc -- --ignored
 set -eu
@@ -24,10 +24,10 @@ case "$source" in
     tar xzf "$archive" -C "$out/csl/locales" --strip-components=1 "locales-$commit/" 
     ;;
   citeproc)
-    sha="e5a353f975c32169979b4c9e158d3edb9e57a5f653fab8ff0505a2067e2b1b4b"
-    archive="$work/citeproc-0.14.1.1.tar.gz"
+    sha="a21cf14d223f5db55f71546245f7b1bd59b9b37ed7fa634fd41947c0bee98c3a"
+    archive="$work/citeproc-0.14.2.tar.gz"
     [ -f "$archive" ] || curl -sSfL -o "$archive" \
-      "https://hackage.haskell.org/package/citeproc-0.14.1.1/citeproc-0.14.1.1.tar.gz"
+      "https://hackage.haskell.org/package/citeproc-0.14.2/citeproc-0.14.2.tar.gz"
     echo "$sha  $archive" | shasum -a 256 -c - >/dev/null
     python3 - "$archive" "$out/csl/locales" <<'PY'
 import os, sys, tarfile

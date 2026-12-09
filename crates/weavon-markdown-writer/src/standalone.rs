@@ -12,7 +12,7 @@ use weavon_ast::sort::SortCold;
 use weavon_ast::{Attr, Block, Inline, Pandoc, Text};
 use weavon_core::{Context, Extension, ReferenceLocation, Result};
 use weavon_layout::{
-    Doc, blankline, chomp, cr, double_quotes, empty, hang, literal, nest, space, vcat,
+    Doc, blankline, chomp, cr, double_quotes, empty, hang, literal, nest, nowrap, space, vcat,
 };
 use weavon_templates::{Context as TemplateContext, Template, Val};
 
@@ -29,6 +29,22 @@ impl W<'_> {
     ) -> Result<Text> {
         let mut context = self.meta_context(&doc.meta)?;
         let json = context.0.remove("meta-json");
+        if let Some(meta_json_value) = doc.meta.0.get("meta-json") {
+            let mut single = weavon_ast::Meta::default();
+            single.0.insert("k".into(), meta_json_value.clone());
+            let note_count = self.note_count;
+            let notes_len = self.notes.len();
+            let refs_len = self.refs.len();
+            let messages_len = self.messages.len();
+            let converted = self.meta_context(&single)?.0.remove("k");
+            self.note_count = note_count;
+            self.notes.truncate(notes_len);
+            self.refs.truncate(refs_len);
+            self.messages.truncate(messages_len);
+            if let Some(value) = converted {
+                context.0.insert("meta-json".into(), value);
+            }
+        }
         let title_block = if doc.meta.0.is_empty() {
             None
         } else {
@@ -64,7 +80,11 @@ impl W<'_> {
                 .or_insert(Val::Simple(value));
         }
         conversion
-            .render_template(template, &context, crate::line_width(self.opts))
+            .render_template(
+                template,
+                &context,
+                crate::line_width_for(self.opts, self.variant),
+            )
             .map(Text::from)
     }
 
@@ -87,15 +107,22 @@ impl W<'_> {
     /// with `; `; other kinds of values give no line.
     fn mmd_title_block(&self, meta: &TemplateContext) -> Doc {
         let mut lines = Vec::new();
-        for (key, value) in &meta.0 {
+        let mut entries: Vec<_> = meta
+            .0
+            .iter()
+            .map(|(key, value)| (key.to_lowercase(), key, value))
+            .collect();
+        entries.sort_cold_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+        for (_, key, value) in entries {
             let doc = match value {
                 Val::List(items) if !items.is_empty() => {
                     literal(format!("{key}:")) + space() + joined(items, "; ")
                 }
                 Val::Simple(doc) if !doc.is_empty() => {
-                    let entry = literal(format!("{key}:")) + space() + nest(2, chomp(doc.clone()));
                     // A blank line would end the title block.
-                    literal(self.render_alone(entry).replace("\n\n", "\n  .\n"))
+                    let dot = cr() + literal(".") + cr();
+                    let body = weavon_layout::replace_top_blanklines(chomp(doc.clone()), &dot);
+                    literal(format!("{key}:")) + space() + nest(2, body)
                 }
                 _ => continue,
             };
@@ -182,23 +209,113 @@ fn div_section(mut blocks: &[Block]) -> Option<i64> {
     }
 }
 
-/// Returns the lowest heading level that the walk for the table of
-/// contents counts, as [`W::toc_scan`] finds the headings.
+/// Returns the lowest heading level anywhere in `blocks`, including inside
+/// containers and footnotes, matching Pandoc's `query` over headings for TOC
+/// section numbering.
 fn lowest_level(blocks: &[Block]) -> Option<i64> {
+    enum Work<'a> {
+        Blocks(&'a [Block]),
+        Inlines(&'a [Inline]),
+    }
     let mut lowest: Option<i64> = None;
-    let mut stack = vec![blocks];
-    while let Some(list) = stack.pop() {
-        for block in list {
-            match block {
-                Block::Header(b) => {
-                    let (level, ..) = &**b;
-                    lowest = Some(lowest.map_or(*level, |l| l.min(*level)));
+    let mut stack = vec![Work::Blocks(blocks)];
+    while let Some(item) = stack.pop() {
+        match item {
+            Work::Blocks(list) => {
+                for block in list {
+                    match block {
+                        Block::Header(b) => {
+                            let (level, _, inlines) = &**b;
+                            lowest = Some(lowest.map_or(*level, |l| l.min(*level)));
+                            stack.push(Work::Inlines(inlines));
+                        }
+                        Block::Plain(inlines) | Block::Para(inlines) => {
+                            stack.push(Work::Inlines(inlines));
+                        }
+                        Block::LineBlock(lines) => {
+                            for line in lines {
+                                stack.push(Work::Inlines(line));
+                            }
+                        }
+                        Block::BlockQuote(inner) => stack.push(Work::Blocks(inner)),
+                        Block::Div(b) => stack.push(Work::Blocks(&b.1)),
+                        Block::BulletList(items) => {
+                            for item in items {
+                                stack.push(Work::Blocks(item));
+                            }
+                        }
+                        Block::OrderedList(b) => {
+                            for item in &b.1 {
+                                stack.push(Work::Blocks(item));
+                            }
+                        }
+                        Block::DefinitionList(items) => {
+                            for (term, defs) in items {
+                                stack.push(Work::Inlines(term));
+                                for def in defs {
+                                    stack.push(Work::Blocks(def));
+                                }
+                            }
+                        }
+                        Block::Figure(b) => {
+                            let (_, caption, inner) = &**b;
+                            if let Some(short) = &caption.short {
+                                stack.push(Work::Inlines(short));
+                            }
+                            stack.push(Work::Blocks(&caption.long));
+                            stack.push(Work::Blocks(inner));
+                        }
+                        Block::Table(table) => {
+                            if let Some(short) = &table.caption.short {
+                                stack.push(Work::Inlines(short));
+                            }
+                            stack.push(Work::Blocks(&table.caption.long));
+                            for row in &table.head.rows {
+                                for cell in &row.cells {
+                                    stack.push(Work::Blocks(&cell.content));
+                                }
+                            }
+                            for body in &table.bodies {
+                                for row in body.head.iter().chain(body.body.iter()) {
+                                    for cell in &row.cells {
+                                        stack.push(Work::Blocks(&cell.content));
+                                    }
+                                }
+                            }
+                            for row in &table.foot.rows {
+                                for cell in &row.cells {
+                                    stack.push(Work::Blocks(&cell.content));
+                                }
+                            }
+                        }
+                        Block::CodeBlock(..) | Block::RawBlock(..) | Block::HorizontalRule => {}
+                    }
                 }
-                Block::Div(b) => {
-                    let (_, inner) = &**b;
-                    stack.push(inner)
+            }
+            Work::Inlines(list) => {
+                for inline in list {
+                    match inline {
+                        Inline::Note(inner) => stack.push(Work::Blocks(inner)),
+                        Inline::Emph(c)
+                        | Inline::Underline(c)
+                        | Inline::Strong(c)
+                        | Inline::Strikeout(c)
+                        | Inline::Superscript(c)
+                        | Inline::Subscript(c)
+                        | Inline::SmallCaps(c)
+                        | Inline::Quoted(_, c) => stack.push(Work::Inlines(c)),
+                        Inline::Link(b) | Inline::Image(b) => stack.push(Work::Inlines(&b.1)),
+                        Inline::Span(b) => stack.push(Work::Inlines(&b.1)),
+                        Inline::Cite(b) => {
+                            for cit in &b.0 {
+                                stack.push(Work::Inlines(&cit.prefix));
+                                stack.push(Work::Inlines(&cit.suffix));
+                            }
+                            stack.push(Work::Inlines(&b.1));
+                        }
+                        _ => {}
+                    }
                 }
-                _ => {}
             }
         }
     }
@@ -245,19 +362,22 @@ impl W<'_> {
     /// Renders the table of contents: a bullet list of the sections up to
     /// the TOC depth. Each entry links to its heading when the heading has
     /// an identifier.
-    fn toc(&mut self, blocks: &[Block]) -> Result<Doc> {
+    pub(crate) fn toc(&mut self, blocks: &[Block]) -> Result<Doc> {
         let mut scan = TocScan {
             open: Vec::new(),
             entries: Vec::new(),
             counters: Vec::new(),
-            base: lowest_level(blocks).map_or(1, |l| l.min(1)),
+            base: lowest_level(blocks).unwrap_or(1),
             section_id: None,
         };
         self.toc_scan(blocks, &mut scan)?;
         let mut index = 0;
         let mut out = self.toc_items(&scan.entries, &mut index, 0)?;
         if self.opts.reference_location == ReferenceLocation::EndOfBlock {
-            out = out.above_blank(self.pending_notes_and_refs()?);
+            let pending = self.pending_notes_and_refs()?;
+            if !pending.is_empty() {
+                out = out.above_blank(chomp(pending)) + blankline();
+            }
         }
         Ok(out)
     }
@@ -391,7 +511,18 @@ impl W<'_> {
             if entries.get(*index).is_some_and(|next| next.depth > depth) {
                 body += self.toc_items(entries, index, depth + 1)?;
             }
-            items.push(hang(2, literal("- "), body));
+            let width = if self.variant != Variant::Markua && self.has(Extension::FourSpaceRule) {
+                crate::run_length(self.opts.tab_stop).max(2)
+            } else {
+                2
+            };
+            let mark = if self.variant == Variant::Markua {
+                '*'
+            } else {
+                '-'
+            };
+            let bullet = format!("{mark}{}", " ".repeat(width - 1));
+            items.push(hang(width, literal(bullet), body));
         }
         // A table of contents without entries is a blank line, as an
         // empty list in Pandoc.
@@ -437,17 +568,19 @@ impl W<'_> {
     }
 }
 
-/// The texts of a value: the value itself, or the texts of a list.
+/// The texts of a value: a single simple value, or a list whose items are all
+/// simple values (otherwise empty, matching Pandoc's `getFieldList`).
 fn texts(value: Option<&Val>) -> Vec<&Doc> {
     match value {
         Some(Val::Simple(doc)) => vec![doc],
         Some(Val::List(items)) => items
             .iter()
-            .filter_map(|item| match item {
+            .map(|item| match item {
                 Val::Simple(doc) => Some(doc),
                 _ => None,
             })
-            .collect(),
+            .collect::<Option<Vec<_>>>()
+            .unwrap_or_default(),
         _ => Vec::new(),
     }
 }
@@ -468,33 +601,36 @@ fn joined(items: &[Val], separator: &str) -> Doc {
     out
 }
 
+/// The text of a single value; lists and maps give empty text.
+fn simple(value: Option<&Val>) -> Doc {
+    match value {
+        Some(Val::Simple(doc)) => doc.clone(),
+        _ => empty(),
+    }
+}
+
 /// The title and the authors on their lines, then the line of the date,
 /// which the reference keeps also when it is empty.
 fn plain_title_block(meta: &TemplateContext) -> Doc {
-    let line = |docs: Vec<&Doc>| docs.into_iter().cloned().fold(empty(), |a, b| a + b);
-    let title = line(texts(meta.get("title")));
-    let authors = match meta.get("author") {
-        Some(Val::List(items)) => joined(items, "; "),
-        other => line(texts(other)),
-    };
-    let date = line(texts(meta.get("date")));
-    let head = vcat([title, authors].into_iter().filter(|doc| !doc.is_empty()));
-    if head.is_empty() {
-        // The block is present for each document with metadata.
-        cr() + date
-    } else {
-        // Two line ends keep the end of the line also when the date is empty.
-        head + cr() + cr() + date
+    let title = simple(meta.get("title"));
+    let mut authors = empty();
+    for (index, doc) in texts(meta.get("author")).into_iter().enumerate() {
+        if index > 0 {
+            authors += literal("; ");
+        }
+        authors += doc.clone();
     }
+    let date = simple(meta.get("date"));
+    title + cr() + authors + cr() + date + cr()
 }
 
 /// The lines `% title`, `% authors` and `% date`, each author on its own
 /// line.
 fn pandoc_title_block(meta: &TemplateContext) -> Doc {
-    let line = |docs: Vec<&Doc>| vcat(docs.into_iter().cloned());
-    let title = line(texts(meta.get("title")));
+    let line = |docs: Vec<&Doc>| vcat(docs.into_iter().map(|d| nowrap(d.clone())));
+    let title = simple(meta.get("title"));
     let authors = line(texts(meta.get("author")));
-    let date = line(texts(meta.get("date")));
+    let date = simple(meta.get("date"));
     hang(2, literal("% "), title)
         + cr()
         + hang(2, literal("% "), authors)
@@ -502,8 +638,8 @@ fn pandoc_title_block(meta: &TemplateContext) -> Doc {
         + hang(2, literal("% "), date)
 }
 
-/// The YAML lines of a map, in the order of the keys. Empty values give no
-/// line.
+/// The YAML lines of a map, in the order of the keys. Empty maps render as
+/// `key: {}`; other empty values give no line.
 fn yaml_map(map: &TemplateContext) -> Doc {
     let mut lines = Vec::new();
     let mut entries: Vec<_> = map
@@ -516,10 +652,13 @@ fn yaml_map(map: &TemplateContext) -> Doc {
         lines.push(match value {
             Val::List(items) if items.is_empty() => continue,
             Val::List(items) => literal(format!("{key}:")) + cr() + yaml_list(items),
-            Val::Map(inner) if inner.0.is_empty() => continue,
+            Val::Map(inner) if inner.0.is_empty() => literal(format!("{key}: {{}}")),
             Val::Map(inner) => literal(format!("{key}:")) + cr() + nest(2, yaml_map(inner)),
             Val::Simple(doc) if doc.is_empty() => continue,
             Val::Null => continue,
+            Val::Simple(doc) if is_yaml_block_scalar(doc) => {
+                yaml_block_scalar(&format!("{key}: |"), doc)
+            }
             scalar => hang(2, literal(format!("{key}: ")), yaml_scalar(scalar)),
         });
     }
@@ -527,30 +666,50 @@ fn yaml_map(map: &TemplateContext) -> Doc {
 }
 
 fn yaml_list(items: &[Val]) -> Doc {
-    let lines = items.iter().filter_map(|item| {
-        let doc = match item {
-            Val::List(inner) if inner.is_empty() => return None,
-            Val::List(inner) => yaml_list(inner),
-            Val::Map(inner) => yaml_map(inner),
-            Val::Simple(doc) if doc.is_empty() => return None,
-            Val::Null => return None,
-            scalar => yaml_scalar(scalar),
-        };
-        Some(hang(2, literal("- "), doc))
+    let lines = items.iter().map(|item| match item {
+        Val::List(inner) if inner.is_empty() => hang(2, literal("- "), empty()),
+        Val::List(inner) => hang(2, literal("- "), yaml_list(inner)),
+        Val::Map(inner) if inner.0.is_empty() => hang(2, literal("- "), empty()),
+        Val::Map(inner) => hang(2, literal("- "), yaml_map(inner)),
+        Val::Simple(doc) if doc.is_empty() => hang(2, literal("- "), empty()),
+        Val::Null => hang(2, literal("- "), empty()),
+        Val::Simple(doc) if is_yaml_block_scalar(doc) => yaml_block_scalar("- |", doc),
+        scalar => hang(2, literal("- "), yaml_scalar(scalar)),
     });
     vcat(lines)
 }
 
-/// A Boolean or a text. A text with a line break takes the literal form
-/// `|`; a text that YAML would read as an other kind takes double quotes.
+fn is_yaml_block_scalar(doc: &Doc) -> bool {
+    weavon_layout::has_break(doc) || doc.render(None).contains('\n')
+}
+
+/// Formats a YAML literal block scalar while preserving extra trailing blank
+/// lines from raw blocks outside `nest(2, ...)` so `Prefixed` does not absorb
+/// a trailing newline.
+fn yaml_block_scalar(header: &str, doc: &Doc) -> Doc {
+    let rendered = doc.render(None);
+    let trailing_nls = rendered.bytes().rev().take_while(|&b| b == b'\n').count();
+    let body = chomp(doc.clone());
+    let extra = if trailing_nls >= 2 {
+        if body.is_empty() {
+            literal("\n".repeat(trailing_nls - 1))
+        } else {
+            cr() + literal("\n".repeat(trailing_nls - 1))
+        }
+    } else {
+        empty()
+    };
+    literal(header) + cr() + nest(2, body) + extra
+}
+
+/// A Boolean or a single-line text. A text that YAML would read as an other
+/// kind takes double quotes.
 fn yaml_scalar(value: &Val) -> Doc {
     match value {
         Val::Bool(b) => literal(b.to_string()),
         Val::Simple(doc) => {
             let text = doc.render(None);
-            if text.contains('\n') {
-                literal("|") + cr() + chomp(doc.clone())
-            } else if needs_quotes(&text) {
+            if needs_quotes_doc(doc, &text) {
                 double_quotes(doc.map_text(&|part| part.replace('\\', "\\\\").replace('"', "\\\"")))
             } else {
                 doc.clone()
@@ -560,10 +719,33 @@ fn yaml_scalar(value: &Val) -> Doc {
     }
 }
 
-/// Returns `true` when YAML would not read the text as a plain string: it
-/// starts with an indicator character, holds `:` or `#`, or reads as a
-/// Boolean, a null or a hexadecimal or octal number.
-fn needs_quotes(text: &str) -> bool {
+/// Returns `true` when YAML would not read `doc` as a plain string. Indicator
+/// characters and `:`/`#` check the rendered text; reserved words and numbers
+/// match only a single bare text node (no surrounding spaces or split pieces).
+fn needs_quotes_doc(doc: &Doc, rendered: &str) -> bool {
+    if has_yaml_special_chars(rendered) {
+        return true;
+    }
+    let (lead, mid, trail) = weavon_layout::split_edges(doc.clone());
+    if !lead.is_empty() || !trail.is_empty() {
+        return false;
+    }
+    let count = std::cell::Cell::new(0usize);
+    let _ = mid.map_text(&|_| {
+        count.set(count.get() + 1);
+        String::new()
+    });
+    count.get() == 1 && is_yaml_reserved_or_number(rendered)
+}
+
+fn has_yaml_special_chars(text: &str) -> bool {
+    text.contains([':', '#'])
+        || text.starts_with([
+            '-', '?', ',', '[', ']', '{', '}', '&', '*', '!', '|', '>', '\'', '"', '%', '@', '`',
+        ])
+}
+
+fn is_yaml_reserved_or_number(text: &str) -> bool {
     const WORDS: [&str; 10] = [
         "y", "yes", "n", "no", "true", "false", "on", "off", "null", "~",
     ];
@@ -579,13 +761,17 @@ fn needs_quotes(text: &str) -> bool {
         })
     };
     reserved
-        || text.contains([':', '#'])
-        || text.starts_with([
-            '-', '?', ',', '[', ']', '{', '}', '&', '*', '!', '|', '>', '\'', '"', '%', '@', '`',
-        ])
         || number(["0x", "0X"], char::is_ascii_hexdigit)
         || number(["0o", "0O"], |c| ('0'..='7').contains(c))
         || changes_as_number(text)
+}
+
+/// Returns `true` when YAML would not read the text as a plain string: it
+/// starts with an indicator character, holds `:` or `#`, or reads as a
+/// Boolean, a null or a hexadecimal or octal number.
+#[cfg(test)]
+fn needs_quotes(text: &str) -> bool {
+    has_yaml_special_chars(text) || is_yaml_reserved_or_number(text)
 }
 
 /// Returns `true` for a decimal number that the YAML reader of Pandoc does

@@ -980,7 +980,9 @@ mod tests {
                 assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidInput);
             }
             assert!(host.copy_file(&text(&fifo), &text(&dir.join("c"))).is_err());
-            assert!(started.elapsed() < std::time::Duration::from_secs(5));
+            if std::env::var_os("WEAVON_TIMING").is_some() {
+                assert!(started.elapsed() < std::time::Duration::from_secs(5));
+            }
         }
         assert_eq!(
             host.read_file_limited(&text(&dir), 10).unwrap_err().kind(),

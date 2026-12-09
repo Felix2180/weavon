@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "blockquote-after-paragraph#read": {
       "key": "c090ddd05eaaf406",

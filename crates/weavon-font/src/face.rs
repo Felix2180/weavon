@@ -7,6 +7,7 @@ use std::fmt;
 
 use crate::collection::{self, FaceStyle, TTCF};
 use crate::error::{FontError, FontLimits};
+use crate::fallback::{ScriptId, is_cluster_visible};
 use crate::otl;
 use crate::reader::{binary_search, i16_at, slice, tag_at, u8_at, u16_at, u32_at};
 
@@ -25,6 +26,84 @@ pub struct Rect {
     pub x_max: i16,
     /// The maximum y coordinate.
     pub y_max: i16,
+}
+
+/// Compact script and Unicode-page coverage summary extracted from a font's
+/// `cmap` table for fast system-font indexing and cache serialization.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CoverageSummary {
+    /// Bitmask of [`ScriptId`] values covered by this face (`1 << (script as u8)`).
+    pub script_mask: u64,
+    /// 256-bit bitmap covering BMP 256-code-point pages (`0x0000..=0xFFFF`).
+    pub bmp_pages: [u64; 4],
+    /// 64-bit bitmap covering SMP 1024-code-point blocks (`0x10000..=0x1FBFF`,
+    /// bits `0..=62`) and supplementary ideographic/other planes (`>= 0x20000`,
+    /// bit `63`).
+    pub smp_pages: u64,
+}
+
+impl CoverageSummary {
+    /// Marks a mapped Unicode scalar range `start..=end` in the page bitmaps.
+    pub fn mark_range(&mut self, start: u32, end: u32) {
+        if start > end {
+            return;
+        }
+        if start <= 0xFFFF {
+            let first_page = (start >> 8) as usize;
+            let last_page = (end.min(0xFFFF) >> 8) as usize;
+            for page in first_page..=last_page {
+                self.bmp_pages[page / 64] |= 1u64 << (page % 64);
+            }
+        }
+        if end >= 0x10000 {
+            let smp_start = start.max(0x10000);
+            if smp_start <= 0x1FBFF {
+                let first_bit = ((smp_start - 0x10000) >> 10) as usize;
+                let last_bit = ((end.min(0x1FBFF) - 0x10000) >> 10) as usize;
+                for bit in first_bit..=last_bit.min(62) {
+                    self.smp_pages |= 1u64 << bit;
+                }
+            }
+            if end >= 0x20000 {
+                self.smp_pages |= 1u64 << 63;
+            }
+        }
+    }
+
+    /// Returns `true` when the font's `cmap` maps at least one code point in
+    /// the Unicode page containing `c`.
+    pub fn may_cover_char(&self, c: char) -> bool {
+        let cp = u32::from(c);
+        if cp <= 0xFFFF {
+            let page = (cp >> 8) as usize;
+            (self.bmp_pages[page / 64] & (1u64 << (page % 64))) != 0
+        } else if cp <= 0x1FBFF {
+            let bit = ((cp - 0x10000) >> 10) as usize;
+            (self.smp_pages & (1u64 << bit)) != 0
+        } else {
+            (self.smp_pages & (1u64 << 63)) != 0
+        }
+    }
+
+    /// Returns `true` when the font's page bitmaps cover every visible code
+    /// point in `cluster`.
+    pub fn may_cover_cluster(&self, cluster: &str) -> bool {
+        let mut any = false;
+        for c in cluster.chars() {
+            if is_cluster_visible(c) {
+                any = true;
+                if !self.may_cover_char(c) {
+                    return false;
+                }
+            }
+        }
+        any
+    }
+
+    /// Returns `true` when `script` is marked in `script_mask`.
+    pub const fn has_script(&self, script: ScriptId) -> bool {
+        (self.script_mask & script.bit()) != 0
+    }
 }
 
 /// The vertical metrics and style values of a font, in font units.
@@ -881,6 +960,33 @@ impl<'a> Face<'a> {
         }
     }
 
+    /// Returns the serif vs sans-serif classification from the `OS/2` table
+    /// (`sFamilyClass` and `PANOSE` Latin Text serif style), or `None` when
+    /// neither field specifies a serif or sans-serif class.
+    ///
+    /// Returns `Some(true)` for serif faces and `Some(false)` for sans-serif
+    /// faces.
+    pub fn os2_is_serif(&self) -> Option<bool> {
+        let os2 = self.opt_table(self.idx.os2);
+        if let Some(sfc) = u16_at(os2, 30) {
+            match sfc >> 8 {
+                1..=5 | 7 => return Some(true),
+                8 => return Some(false),
+                _ => {}
+            }
+        }
+        if let (Some(&family_type), Some(&serif_style)) = (os2.get(32), os2.get(33))
+            && family_type == 2
+        {
+            match serif_style {
+                2..=10 => return Some(true),
+                11..=15 => return Some(false),
+                _ => {}
+            }
+        }
+        None
+    }
+
     /// Returns the face as a standalone TrueType or OpenType font.
     ///
     /// A single font comes back as its own bytes. A face of a collection
@@ -1172,6 +1278,124 @@ impl<'a> Face<'a> {
         if text.is_empty() { None } else { Some(text) }
     }
 
+    /// Returns `true` when the selected `cmap` subtable is format 13
+    /// (many-to-one range mapping, used by placeholder fonts such as macOS
+    /// `LastResort`).
+    pub fn is_many_to_one_cmap(&self) -> bool {
+        self.idx.cmap.is_some_and(|sub| sub.format == 13)
+    }
+
+    /// Extracts a compact [`CoverageSummary`] from the `cmap` table in
+    /// `O(segments)` time without scanning individual glyphs.
+    pub fn coverage_summary(&self) -> CoverageSummary {
+        let mut summary = CoverageSummary::default();
+        let Some(sub) = self.idx.cmap else {
+            return summary;
+        };
+        if sub.format == 13 {
+            return summary;
+        }
+        let data = self.table(sub.span);
+        match sub.format {
+            4 => {
+                if let Some(seg_x2) = u16_at(data, 6).map(usize::from) {
+                    let seg = seg_x2 / 2;
+                    let ends = 14;
+                    let starts = ends + seg_x2 + 2;
+                    for i in 0..seg {
+                        let (Some(start), Some(end)) =
+                            (u16_at(data, starts + 2 * i), u16_at(data, ends + 2 * i))
+                        else {
+                            break;
+                        };
+                        if start == 0xFFFF && end == 0xFFFF {
+                            continue;
+                        }
+                        summary.mark_range(u32::from(start), u32::from(end));
+                    }
+                }
+            }
+            6 => {
+                if let (Some(first), Some(count)) = (
+                    u16_at(data, 6).map(u32::from),
+                    u16_at(data, 8).map(u32::from),
+                ) && count > 0
+                {
+                    summary.mark_range(first, first.saturating_add(count - 1));
+                }
+            }
+            12 => {
+                if let Some(n) = u32_at(data, 12).and_then(|v| usize::try_from(v).ok()) {
+                    let n = n.min(data.len().saturating_sub(16) / 12);
+                    for i in 0..n {
+                        let o = 16 + 12 * i;
+                        let (Some(s), Some(e), Some(g)) =
+                            (u32_at(data, o), u32_at(data, o + 4), u32_at(data, o + 8))
+                        else {
+                            break;
+                        };
+                        if g != 0 || e > s {
+                            summary.mark_range(s, e);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        for &script in ScriptId::ALL {
+            let probes = script.probe_chars();
+            if probes.is_empty() {
+                continue;
+            }
+            let min_hits = match script {
+                ScriptId::Math
+                | ScriptId::Symbols
+                | ScriptId::Emoji
+                | ScriptId::FullwidthPunct
+                | ScriptId::RareHan => 1,
+                _ => probes.len().min(2),
+            };
+            let hits = probes.iter().filter(|&&c| self.glyph(c).is_some()).count();
+            if hits >= min_hits {
+                summary.script_mask |= script.bit();
+            }
+        }
+        summary
+    }
+
+    /// Returns the real measured x-height from `OS/2.sxHeight` or the `'x'`
+    /// glyph bounding box, or `None` when the face provides neither.
+    pub fn measured_x_height(&self) -> Option<i16> {
+        let os2 = self.opt_table(self.idx.os2);
+        let version = u16_at(os2, 0).unwrap_or(0);
+        if version >= 2
+            && let Some(xh) = i16_at(os2, 86).filter(|v| *v > 0)
+        {
+            return Some(xh);
+        }
+        self.glyph('x')
+            .and_then(|g| self.bbox(g))
+            .map(|r| r.y_max)
+            .filter(|v| *v > 0)
+    }
+
+    /// Returns the measured ideographic glyph height (`y_max - y_min`) for CJK
+    /// faces from representative ideographs/syllables, or `None` when no CJK
+    /// glyph bounding box is available.
+    pub fn measured_ideographic_height(&self) -> Option<i16> {
+        for sample in ['\u{6C34}', '\u{4E2D}', '\u{D55C}', '\u{3042}'] {
+            if let Some(g) = self.glyph(sample)
+                && let Some(rect) = self.bbox(g)
+            {
+                let h = rect.y_max.saturating_sub(rect.y_min);
+                if h > 0 {
+                    return Some(h);
+                }
+            }
+        }
+        None
+    }
+
     /// Returns the glyph that the `cmap` table maps `c` to.
     pub fn glyph(&self, c: char) -> Option<GlyphId> {
         let sub = self.idx.cmap?;
@@ -1210,6 +1434,47 @@ impl<'a> Face<'a> {
             4 * usize::from(nhm) + 2 * usize::from(g.0 - nhm)
         };
         i16_at(hmtx, pos).unwrap_or(0)
+    }
+
+    /// Returns `true` when the face contains either a `GPOS` or `kern` table.
+    pub fn has_kerning(&self) -> bool {
+        self.idx.gpos.is_some() || self.idx.kern.is_some()
+    }
+
+    /// Returns `(x_placement, x_advance)` in font units from OpenType `GPOS`
+    /// `halt` (alternate half-widths), falling back to `palt` (proportional
+    /// alternate widths), when the face defines either feature for `g`.
+    pub fn punct_halfwidth_adjust(&self, g: GlyphId) -> Option<(i16, i16)> {
+        let gpos = self.opt_table(self.idx.gpos);
+        if gpos.is_empty() {
+            return None;
+        }
+        let halt = otl::feature_lookups(gpos, *b"halt");
+        if !halt.is_empty()
+            && let Some(v) = otl::single_pos(gpos, &halt, g.0)
+        {
+            return Some(v);
+        }
+        let palt = otl::feature_lookups(gpos, *b"palt");
+        if !palt.is_empty() {
+            return otl::single_pos(gpos, &palt, g.0);
+        }
+        None
+    }
+
+    /// Returns the horizontal x-advance adjustment in font units from the
+    /// OpenType `GPOS` `chws` (contextual half-width spacing) feature for pair
+    /// `(a, b)`, when the face defines `chws` for that pair.
+    pub fn chws_adjust(&self, a: GlyphId, b: GlyphId) -> Option<i16> {
+        let gpos = self.opt_table(self.idx.gpos);
+        if gpos.is_empty() {
+            return None;
+        }
+        let lookups = otl::feature_lookups(gpos, *b"chws");
+        if lookups.is_empty() {
+            return None;
+        }
+        otl::pair_adjust(gpos, &lookups, a.0, b.0)
     }
 
     /// Returns the horizontal kerning between two glyphs in font units.

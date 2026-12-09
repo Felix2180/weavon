@@ -15,7 +15,7 @@ the cases of one seed: the cases of each seed must pass.
 
 ## Usage
 
-Run these commands from the root of the repository, after `. env/env.sh`.
+Run these commands from the root of the repository, with `WEAVON_ORACLE_PANDOC` set to the Pandoc executable.
 
 ```sh
 # 250 cases into a new or empty folder.

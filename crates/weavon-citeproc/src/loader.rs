@@ -94,9 +94,9 @@ fn read_style_file(context: &mut Context, path: &str) -> Result<String, Error> {
         Err(error) if error.kind() == std::io::ErrorKind::FileTooLarge => {
             Err(too_large(path, limit))
         }
-        Err(_) if !path.starts_with('/') => Err(Error::ResourceNotFound(
-            weavon_core::shared::text_from(path),
-        )),
+        Err(_) if !path.starts_with('/') && !std::path::Path::new(path).is_absolute() => Err(
+            Error::ResourceNotFound(weavon_core::shared::text_from(path)),
+        ),
         Err(error) => Err(weavon_core::error::io_error(path, "withBinaryFile", &error)),
     }
 }
@@ -390,10 +390,17 @@ pub(crate) mod bibliography {
         name: &str,
         find: &mut dyn FnMut(&mut Context, &str) -> Option<String>,
     ) -> CoreResult<String> {
-        if name.starts_with("http://") || name.starts_with("https://") || name.starts_with('/') {
+        if name.starts_with("http://")
+            || name.starts_with("https://")
+            || name.starts_with('/')
+            || std::path::Path::new(name).is_absolute()
+        {
             return Ok(name.to_owned());
         }
-        let has_extension = name.rsplit('/').next().is_some_and(|n| n.contains('.'));
+        let has_extension = name
+            .rsplit(['/', '\\'])
+            .next()
+            .is_some_and(|n| n.contains('.'));
         let mut candidates = vec![name.to_owned()];
         if !has_extension {
             candidates.push(weavon_data::concat2(name, ".csl"));

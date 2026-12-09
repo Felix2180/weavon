@@ -12,9 +12,10 @@ from contextlib import closing
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(ROOT / "tools" / name) for name in ("readers", "pivot", "corpus", "casegen")]
+sys.path[:0] = [str(ROOT / "tools" / name) for name in ("readers", "pivot", "corpus", "casegen")] + [str(ROOT / "tools")]
 
 import casegen
+import oracle
 import readers
 from capture import WALL_SECONDS
 from generate import API_VERSION, json_bytes
@@ -68,7 +69,7 @@ def harness_trees():
         if not case_ids:
             continue
         saved = json.loads((ROOT / "conformance/expected" / relative.with_suffix(".json")).read_bytes())
-        if saved["oracle"] not in ("pandoc 3.13", "pandoc 3.14"):
+        if saved["oracle"] != oracle.declared_version():
             raise ValueError(f"{group}: the saved result has a different oracle")
         for case_id in sorted(case_ids):
             result = saved["units"].get(case_id)

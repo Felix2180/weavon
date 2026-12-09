@@ -33,7 +33,8 @@ use weavon_core::{CaptionPosition, Context, Diagnostic};
 
 use crate::{PdfResult as Result, pdf_err};
 use weavon_font::{
-    Direction, line_break_opportunities, normalize_nfc, paragraph_direction, reorder_bidi,
+    Direction, LineBreakStrictness, WordBreak, line_break_opportunities_with, normalize_nfc,
+    paragraph_direction, reorder_bidi,
 };
 use weavon_highlight::{
     Color as HlColor, HighlightError, Registry as HighlightRegistry, SourceLine,
@@ -45,6 +46,7 @@ use weavon_vector::{
     TextChunk, TextItem, emit_pdf_with_gstates_bounded, sample_gradient_stops,
 };
 
+use super::cjk::{self, EmphasisPosition, EmphasisStyle, TextAutospace, TextSpacingTrim};
 use super::css::{
     self, AlignItems, BoxRule, BreakAfter, BreakBefore, BreakInside, ContentItem, Display,
     FlexBasis, FlexDirection, FlexWrap, JustifyContent, LinkPseudoPos, MarginBoxPos, MarginBoxRule,
@@ -137,10 +139,24 @@ pub(super) struct Settings {
     pub(super) hyphens: Hyphens,
     /// Document hyphenation language resolved from BCP-47 `lang`.
     pub(super) lang: Option<HyphenLang>,
+    /// Localized heading for the endnotes section (`None` defaults to `"Notes"`).
+    pub(super) notes_title: Option<String>,
     /// Optical margin alignment (hanging punctuation).
     pub(super) protrusion: bool,
     /// Bounded subtle horizontal glyph expansion (`Tz` in 98..=102).
     pub(super) expansion: bool,
+    /// Automatic CJK–Latin and CJK–digit spacing policy (`text-autospace`).
+    pub(super) text_autospace: TextAutospace,
+    /// Fullwidth CJK punctuation compression and line-edge trimming (`text-spacing-trim`).
+    pub(super) text_spacing_trim: TextSpacingTrim,
+    /// CJK kinsoku strictness (`line-break`).
+    pub(super) line_break: LineBreakStrictness,
+    /// CJK / Hangul word-breaking mode (`word-break`).
+    pub(super) word_break: WordBreak,
+    /// First-line paragraph indentation in points (`text-indent`).
+    pub(super) text_indent: f64,
+    /// Optional document/paragraph default CJK emphasis marks (`text-emphasis`).
+    pub(super) text_emphasis: Option<EmphasisStyle>,
     /// Parsed CSS style sheet (including `@page`, margin boxes, breaks, flexbox).
     pub(super) sheet: Sheet,
     /// Render a Table of Contents block.
@@ -317,11 +333,16 @@ pub(super) struct RunStyle {
     /// The baseline shift, as a fraction of `size`.
     pub(super) rise: f64,
     pub(super) link: Option<usize>,
+    /// Optional CJK emphasis mark style (`text-emphasis`).
+    pub(super) emphasis: Option<EmphasisStyle>,
+    /// The CJK chain that the run of CJK text of this style selected. See
+    /// [`Fonts::cjk_run_font`].
+    pub(super) cjk: u16,
 }
 
 impl RunStyle {
     pub(super) fn font(&self) -> Font {
-        Font::pick(self.bold, self.italic, self.mono)
+        Font::pick(self.bold, self.italic, self.mono).with_cjk(self.cjk)
     }
 
     pub(super) fn font_size(&self) -> f64 {
@@ -329,14 +350,16 @@ impl RunStyle {
     }
 
     /// The bits of each field, for the intern table.
-    fn key(&self) -> [u64; 11] {
+    fn key(&self) -> [u64; 15] {
         let flags = u64::from(self.bold)
             | u64::from(self.italic) << 1
             | u64::from(self.mono) << 2
             | u64::from(self.caps) << 3
             | u64::from(self.underline) << 4
-            | u64::from(self.strike) << 5;
+            | u64::from(self.strike) << 5
+            | u64::from(self.cjk) << 6;
         let bg = self.bg.map_or([u64::MAX; 3], |c| c.map(f64::to_bits));
+        let em = EmphasisStyle::key_words(self.emphasis);
         [
             self.size.to_bits(),
             flags,
@@ -349,6 +372,10 @@ impl RunStyle {
             self.scale.to_bits(),
             self.rise.to_bits(),
             self.link.map_or(u64::MAX, |link| link as u64),
+            em[0],
+            em[1],
+            em[2],
+            em[3],
         ]
     }
 }
@@ -361,7 +388,7 @@ pub(super) struct StyleId(u16);
 pub(super) struct Typeset {
     fonts: Fonts,
     styles: Vec<RunStyle>,
-    index: Vec<([u64; 11], StyleId)>,
+    index: Vec<([u64; 15], StyleId)>,
 }
 
 impl Typeset {
@@ -404,12 +431,25 @@ impl Typeset {
     }
 
     #[inline(never)]
+    pub(super) fn measure_prefer_cjk(&mut self, text: &str, id: StyleId) -> f64 {
+        let Some(style) = self.styles.get(usize::from(id.0)) else {
+            return 0.0;
+        };
+        let (font, size) = (style.font(), style.font_size());
+        self.fonts.measure_prefer_cjk(text, font) * size
+    }
+
+    #[inline(never)]
     pub(super) fn measure_uncached(&self, text: &str, id: StyleId) -> f64 {
         let Some(style) = self.styles.get(usize::from(id.0)) else {
             return 0.0;
         };
         let (font, size) = (style.font(), style.font_size());
         self.fonts.extent(text, font).width * size
+    }
+
+    pub(super) fn fonts_mut(&mut self) -> &mut Fonts {
+        &mut self.fonts
     }
 }
 
@@ -453,6 +493,22 @@ impl Checkbox {
     }
 }
 
+/// An East Asian ruby annotation (`<ruby>base<rt>annotation</rt></ruby>`).
+#[derive(Clone, Debug)]
+pub(super) struct RubyPiece {
+    pub(super) base: String,
+    pub(super) annotation: String,
+    pub(super) style: StyleId,
+    pub(super) base_width: f64,
+    pub(super) ruby_width: f64,
+    pub(super) width: f64,
+    pub(super) ruby_size: f64,
+    /// JLReq §3.3.3 overhang into preceding kana/punctuation (points, `<= 0.5 * ruby_size`).
+    pub(super) left_overhang: f64,
+    /// JLReq §3.3.3 overhang into following kana/punctuation (points, `<= 0.5 * ruby_size`).
+    pub(super) right_overhang: f64,
+}
+
 pub(super) enum Piece {
     Text(String, StyleId),
     Space(StyleId),
@@ -463,6 +519,7 @@ pub(super) enum Piece {
     Image(ImagePiece),
     Math(MathPiece),
     Checkbox(Checkbox, StyleId),
+    Ruby(RubyPiece),
 }
 
 /// An image in a text flow, at the size that its attributes ask for.
@@ -514,12 +571,19 @@ pub(super) enum SegBox {
     Image(SegImage),
     Math(MathPiece),
     Checkbox(Checkbox),
+    Ruby(RubyPiece),
 }
 
 pub(super) struct Seg {
     pub(super) text: String,
     pub(super) style: StyleId,
     pub(super) width: f64,
+    /// Natural font advance width in points (equals `width` unless leading or
+    /// trailing blank side-bearing of a fullwidth CJK punctuation glyph was trimmed).
+    pub(super) raw_width: f64,
+    /// Visual x-origin offset in points (negative when leading punctuation
+    /// side-bearing is trimmed).
+    pub(super) lead_shift: f64,
     /// Extra horizontal advance added after this segment (e.g. justified glue).
     pub(super) extra_advance: f64,
     /// Whether bounded horizontal glyph scaling (`Tz`) applies to this segment.
@@ -529,32 +593,43 @@ pub(super) struct Seg {
     /// `-` visually while mapping to `U+00AD` via `/ActualText` (ISO 32000-1
     /// §14.8.2.2.3).
     pub(super) discretionary_hyphen: bool,
+    /// `true` for CJK atoms in a CJK paragraph so shared marks (`——`, `……`,
+    /// `“”`, `‘’`, `·`) resolve from the CJK fallback face before Latin faces.
+    pub(super) prefer_cjk_font: bool,
 }
 
 impl Seg {
     pub(super) fn text(text: String, style: StyleId, ts: &mut Typeset) -> Self {
         let expandable = !ts.style(style).mono;
+        let width = ts.measure(&text, style);
         Seg {
-            width: ts.measure(&text, style),
+            width,
+            raw_width: width,
+            lead_shift: 0.0,
             text,
             style,
             extra_advance: 0.0,
             expandable,
             boxed: None,
             discretionary_hyphen: false,
+            prefer_cjk_font: false,
         }
     }
 
     pub(super) fn discretionary_hyphen(style: StyleId, ts: &mut Typeset) -> Self {
         let expandable = !ts.style(style).mono;
+        let width = ts.measure("-", style);
         Seg {
-            width: ts.measure("-", style),
+            width,
+            raw_width: width,
+            lead_shift: 0.0,
             text: "-".to_owned(),
             style,
             extra_advance: 0.0,
             expandable,
             boxed: None,
             discretionary_hyphen: true,
+            prefer_cjk_font: false,
         }
     }
 
@@ -568,10 +643,13 @@ impl Seg {
             text: String::new(),
             style,
             width,
+            raw_width: width,
+            lead_shift: 0.0,
             extra_advance: 0.0,
             expandable: false,
             boxed: Some(SegBox::Checkbox(kind)),
             discretionary_hyphen: false,
+            prefer_cjk_font: false,
         }
     }
 }
@@ -582,10 +660,15 @@ pub(super) struct Line {
     pub(super) anchors: Vec<String>,
     /// Left optical margin protrusion shift (in points, >= 0).
     pub(super) left_protrusion: f64,
+    /// First-line indentation in points (`text-indent`, >= 0).
+    pub(super) indent: f64,
     /// PDF horizontal text scaling percentage (`Tz`), 100.0 when unscaled.
     pub(super) tz: f64,
-    /// `true` when spaces were justified across the full line width.
+    /// `true` when spaces or CJK glues were justified across the full line width.
     pub(super) justified: bool,
+    /// `true` when CJK autospace, punctuation trimming, or CJK justification
+    /// adjustments are present on this line.
+    pub(super) has_cjk_spacing: bool,
     /// `true` when this line ended at an explicit `Piece::Break`.
     pub(super) hard_break_after: bool,
     /// `true` when this line wrapped at a non-space break (discretionary hyphen,
@@ -602,8 +685,10 @@ impl Default for Line {
             width: 0.0,
             anchors: Vec::new(),
             left_protrusion: 0.0,
+            indent: 0.0,
             tz: 100.0,
             justified: false,
+            has_cjk_spacing: false,
             hard_break_after: false,
             join_without_space: false,
             base_dir: Direction::Ltr,
@@ -622,10 +707,16 @@ impl Line {
             && !seg.discretionary_hyphen
             && last.extra_advance == 0.0
             && seg.extra_advance == 0.0
+            && last.lead_shift == 0.0
+            && seg.lead_shift == 0.0
+            && (last.raw_width - last.width).abs() < 1e-6
+            && (seg.raw_width - seg.width).abs() < 1e-6
             && last.expandable == seg.expandable
+            && last.prefer_cjk_font == seg.prefer_cjk_font
         {
             last.text.push_str(&seg.text);
             last.width += seg.width;
+            last.raw_width += seg.raw_width;
             return;
         }
         self.segs.push(seg);
@@ -634,6 +725,36 @@ impl Line {
     /// Returns the display formula of a line that holds only one.
     fn display(&self) -> bool {
         matches!(&self.segs[..], [Seg { boxed: Some(SegBox::Math(piece)), .. }] if piece.display)
+    }
+
+    /// Returns the extra vertical height above and below the normal line box
+    /// needed for inline/display math, ruby annotations, and emphasis marks.
+    ///
+    /// Per JLReq §3.3.1 & §3.3.9, ruby and emphasis marks occupy the existing
+    /// inter-line gap without altering baseline-to-baseline line pitch whenever
+    /// `lh` leaves enough clearance; extra room is added only when `lh` is too
+    /// tight to hold the annotation without touching an adjacent line.
+    fn line_vertical_extra(&self, base: f64, lh: f64, ts: &Typeset) -> (f64, f64) {
+        let mut extra = self.math_extra(base);
+        let interline_gap = (lh - base * 0.98).max(0.0);
+        for seg in &self.segs {
+            if let Some(SegBox::Ruby(ruby)) = &seg.boxed {
+                let need = ruby.ruby_size * 0.85;
+                extra.0 = extra.0.max((need - interline_gap).max(0.0));
+            }
+            if let Some(em) = ts.style(seg.style).emphasis {
+                let sz = ts.style(seg.style).font_size();
+                match em.position {
+                    EmphasisPosition::Over => {
+                        extra.0 = extra.0.max((sz * 0.28 - interline_gap).max(0.0));
+                    }
+                    EmphasisPosition::Under => {
+                        extra.1 = extra.1.max((sz * 0.34 - interline_gap).max(0.0));
+                    }
+                }
+            }
+        }
+        extra
     }
 
     /// Returns the height of the formulas above and below the normal line
@@ -1582,9 +1703,12 @@ fn draw_text_with_checkboxes(
 /// Tells whether `pieces` contains at least one visible text or checkbox item,
 /// matching `Layout::raw_text`.
 fn has_visible_piece(pieces: &[Piece]) -> bool {
-    pieces
-        .iter()
-        .any(|piece| matches!(piece, Piece::Text(..) | Piece::Checkbox(..)))
+    pieces.iter().any(|piece| {
+        matches!(
+            piece,
+            Piece::Text(..) | Piece::Checkbox(..) | Piece::Ruby(_)
+        )
+    })
 }
 
 /// Splits a single-font `Fonts::show` output (`BT ... /Fn sz Tf <hex> Tj ET\n`
@@ -1879,6 +2003,32 @@ impl<'d> Layout<'d, '_> {
             .show(&mut page.fg, text, font, size, color, at, dir, 1.0);
     }
 
+    /// Writes a text object into the foreground like [`Layout::show_text`],
+    /// resolving shared CJK marks from the CJK fallback faces first.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one text object needs each value"
+    )]
+    fn show_text_prefer_cjk(
+        &mut self,
+        mark: Mark,
+        text: &str,
+        font: Font,
+        size: f64,
+        color: Rgb,
+        at: (f64, f64),
+        dir: Direction,
+    ) {
+        let index = self.page;
+        let Some(page) = self.pages.get_mut(index) else {
+            return;
+        };
+        self.tags.mark(&mut page.fg, index, mark);
+        self.ts
+            .fonts
+            .show_prefer_cjk(&mut page.fg, text, font, size, color, at, dir, 1.0);
+    }
+
     /// Writes a text object into the foreground of the current page, wrapping
     /// its glyph run in `/Span << /ActualText ... >> BDC ... EMC` when outside
     /// artifact content.
@@ -1922,10 +2072,10 @@ impl<'d> Layout<'d, '_> {
         }
     }
 
-    /// Writes a sequence of same-style LTR justified pieces `(text, x, extra_advance)`
-    /// as a single PDF `TJ` array when all pieces share one embedded font run,
-    /// falling back to individual text objects when fallback fonts or `/ActualText`
-    /// are involved.
+    /// Writes a sequence of same-style LTR positioned pieces
+    /// `(text, x, lead_shift, raw_scaled, extra_advance)` as a single PDF `TJ`
+    /// array when all pieces share one embedded font run, falling back to
+    /// individual text objects when fallback fonts or `/ActualText` are involved.
     #[expect(
         clippy::too_many_arguments,
         reason = "one justified text run needs each value"
@@ -1933,12 +2083,14 @@ impl<'d> Layout<'d, '_> {
     fn show_justified_text(
         &mut self,
         mark: Mark,
-        pieces: &[(String, f64, f64)],
+        pieces: &[(&str, f64, f64, f64, f64)],
         font: Font,
         size: f64,
         color: Rgb,
         y: f64,
         tz: f64,
+        cjk_precise: bool,
+        prefer_cjk: bool,
     ) {
         let index = self.page;
         let Some(page) = self.pages.get_mut(index) else {
@@ -1946,28 +2098,178 @@ impl<'d> Layout<'d, '_> {
         };
         self.tags.mark(&mut page.fg, index, mark);
 
+        // Fast direct emission for justified CJK lines: resolves single-char
+        // glyphs directly without temporary string formatting/re-parsing, uses
+        // PDF `Tc` for the line's dominant inter-character spacing, and
+        // coalesces consecutive zero-adjustment glyphs into one hex string.
+        if cjk_precise && !pieces.is_empty() {
+            let mut fast_variant: Option<usize> = None;
+            let mut fast_gids: Vec<(u16, f64, f64)> = Vec::with_capacity(pieces.len());
+            let mut fast_ok = true;
+            for (text, x, lead_shift, raw_scaled, _) in pieces {
+                let mut it = text.chars();
+                let (Some(ch), None) = (it.next(), it.next()) else {
+                    fast_ok = false;
+                    break;
+                };
+                let Some((v_idx, gid)) =
+                    self.ts.fonts.resolve_single_glyph_cjk(ch, font, prefer_cjk)
+                else {
+                    fast_ok = false;
+                    break;
+                };
+                if let Some(prev_v) = fast_variant {
+                    if prev_v != v_idx {
+                        fast_ok = false;
+                        break;
+                    }
+                } else {
+                    fast_variant = Some(v_idx);
+                }
+                fast_gids.push((gid, *x + *lead_shift, *raw_scaled));
+            }
+            if fast_ok
+                && let Some(v_idx) = fast_variant
+                && let Some(font_name) = self.ts.fonts.variant_name(v_idx)
+            {
+                let tz_scale = tz / 100.0;
+                let denom = (size * tz_scale).max(1e-6);
+                // Find the dominant inter-glyph gap via O(N) majority vote so
+                // PDF `Tc` carries uniform CJK justification spacing with zero
+                // per-character `TJ` overhead.
+                let mut cand_q = 0i32;
+                let mut votes = 0i32;
+                for i in 0..fast_gids.len().saturating_sub(1) {
+                    let gap = fast_gids[i + 1].1 - (fast_gids[i].1 + fast_gids[i].2);
+                    let q = (gap * 1000.0).round() as i32;
+                    if votes == 0 {
+                        cand_q = q;
+                        votes = 1;
+                    } else if (q - cand_q).abs() <= 2 {
+                        votes += 1;
+                    } else {
+                        votes -= 1;
+                    }
+                }
+                let mut cand_sum = 0.0f64;
+                let mut cand_matches = 0usize;
+                for i in 0..fast_gids.len().saturating_sub(1) {
+                    let gap = fast_gids[i + 1].1 - (fast_gids[i].1 + fast_gids[i].2);
+                    let q = (gap * 1000.0).round() as i32;
+                    if (q - cand_q).abs() <= 2 {
+                        cand_sum += gap;
+                        cand_matches += 1;
+                    }
+                }
+                let tc_emitted = if cand_matches >= 3 && cand_q.abs() >= 5 {
+                    let mean_gap = cand_sum / (cand_matches as f64);
+                    let raw_tc = mean_gap / tz_scale.max(1e-6);
+                    (raw_tc * 10_000.0).round() / 10_000.0
+                } else {
+                    0.0
+                };
+                let tc_scaled = tc_emitted * tz_scale;
+
+                use std::fmt::Write as _;
+                let [r, g, b] = color;
+                let _ = write!(
+                    page.fg,
+                    "BT {} {} {} rg {} {} Td /{} {} Tf ",
+                    super::pdf::Num(r),
+                    super::pdf::Num(g),
+                    super::pdf::Num(b),
+                    super::pdf::Num(fast_gids[0].1),
+                    super::pdf::Num(y),
+                    font_name,
+                    super::pdf::Num(size)
+                );
+                if tc_emitted != 0.0 {
+                    push_tc_num(&mut page.fg, tc_emitted);
+                    page.fg.push_str(" Tc ");
+                }
+
+                // Check whether any boundary still needs a `TJ` adjustment
+                // relative to `tc_scaled`.
+                let mut pdf_cursor = fast_gids[0].1;
+                let mut any_adjust = false;
+                for i in 0..fast_gids.len().saturating_sub(1) {
+                    pdf_cursor += fast_gids[i].2 + tc_scaled;
+                    let target = fast_gids[i + 1].1;
+                    let adjust = (-(target - pdf_cursor) / denom * 1000.0).round() as i32;
+                    if adjust != 0 {
+                        any_adjust = true;
+                        break;
+                    }
+                }
+
+                if !any_adjust {
+                    page.fg.push('<');
+                    for &(gid, _, _) in &fast_gids {
+                        push_hex_gid(&mut page.fg, gid);
+                    }
+                    page.fg.push_str("> Tj");
+                } else {
+                    page.fg.push_str("[<");
+                    let mut pdf_cursor = fast_gids[0].1;
+                    for (i, &(gid, _, raw_scaled)) in fast_gids.iter().enumerate() {
+                        push_hex_gid(&mut page.fg, gid);
+                        pdf_cursor += raw_scaled + tc_scaled;
+                        if let Some(&(_, next_target, _)) = fast_gids.get(i + 1) {
+                            let adjust =
+                                (-(next_target - pdf_cursor) / denom * 1000.0).round() as i32;
+                            if adjust != 0 {
+                                page.fg.push_str("> ");
+                                push_i64(&mut page.fg, i64::from(adjust));
+                                page.fg.push_str(" <");
+                                pdf_cursor -= f64::from(adjust) / 1000.0 * denom;
+                            }
+                        }
+                    }
+                    page.fg.push_str(">] TJ");
+                }
+                if tc_emitted != 0.0 {
+                    page.fg.push_str(" 0 Tc");
+                }
+                page.fg.push_str(" ET\n");
+                return;
+            }
+        }
+
         let mut rendered: Vec<String> = Vec::with_capacity(pieces.len());
-        for (text, x, _) in pieces {
+        for (text, x, lead_shift, _, _) in pieces {
             let mut buf = String::new();
-            self.ts.fonts.show(
-                &mut buf,
-                text,
-                font,
-                size,
-                color,
-                (*x, y),
-                Direction::Ltr,
-                1.0,
-            );
+            if prefer_cjk {
+                self.ts.fonts.show_prefer_cjk(
+                    &mut buf,
+                    text,
+                    font,
+                    size,
+                    color,
+                    (*x + *lead_shift, y),
+                    Direction::Ltr,
+                    1.0,
+                );
+            } else {
+                self.ts.fonts.show(
+                    &mut buf,
+                    text,
+                    font,
+                    size,
+                    color,
+                    (*x + *lead_shift, y),
+                    Direction::Ltr,
+                    1.0,
+                );
+            }
             rendered.push(buf);
         }
 
         let mut first_prefix: Option<&str> = None;
         let mut expected_font: Option<&str> = None;
-        let mut parts: Vec<(&str, f64)> = Vec::with_capacity(rendered.len());
+        let mut parts: Vec<(&str, f64, f64, f64, f64)> = Vec::with_capacity(rendered.len());
         let mut can_merge = true;
 
-        for (raw, (_, _, extra)) in rendered.iter().zip(pieces) {
+        for (raw, (_, x, lead_shift, raw_scaled, extra)) in rendered.iter().zip(pieces) {
             if raw.is_empty() {
                 continue;
             }
@@ -1984,7 +2286,7 @@ impl<'d> Layout<'d, '_> {
                 first_prefix = Some(prefix);
                 expected_font = Some(font_spec);
             }
-            parts.push((glyph_body, *extra));
+            parts.push((glyph_body, *x, *lead_shift, *raw_scaled, *extra));
         }
 
         if can_merge
@@ -1994,15 +2296,33 @@ impl<'d> Layout<'d, '_> {
             let denom = (size * (tz / 100.0)).max(1e-6);
             page.fg.push_str(prefix);
             page.fg.push('[');
-            for (idx, &(body, extra)) in parts.iter().enumerate() {
-                if idx > 0 {
-                    page.fg.push(' ');
+            if cjk_precise {
+                let mut pdf_cursor = parts[0].1 + parts[0].2;
+                for (idx, &(body, _, _, raw_scaled, _)) in parts.iter().enumerate() {
+                    if idx > 0 {
+                        page.fg.push(' ');
+                    }
+                    page.fg.push_str(body);
+                    pdf_cursor += raw_scaled;
+                    if let Some(&(_, next_x, next_lead, _, _)) = parts.get(idx + 1) {
+                        let target = next_x + next_lead;
+                        let adjust = (-(target - pdf_cursor) / denom * 1000.0).round() as i32;
+                        if adjust != 0 {
+                            page.fg.push(' ');
+                            push_i64(&mut page.fg, i64::from(adjust));
+                            pdf_cursor -= f64::from(adjust) / 1000.0 * denom;
+                        }
+                    }
                 }
-                page.fg.push_str(body);
-                if idx + 1 < parts.len() {
-                    let adjust = (-extra / denom * 1000.0).round() as i32;
-                    if adjust != 0 {
-                        {
+            } else {
+                for (idx, &(body, _, _, _, extra)) in parts.iter().enumerate() {
+                    if idx > 0 {
+                        page.fg.push(' ');
+                    }
+                    page.fg.push_str(body);
+                    if idx + 1 < parts.len() {
+                        let adjust = (-extra / denom * 1000.0).round() as i32;
+                        if adjust != 0 {
                             page.fg.push(' ');
                             push_i64(&mut page.fg, i64::from(adjust));
                         }
@@ -2052,7 +2372,14 @@ impl<'d> Layout<'d, '_> {
     fn words(&mut self, out: &mut Vec<Piece>, text: &str, style: &RunStyle) -> Result<()> {
         let id = self.ts.intern(style)?;
         let norm = normalize_nfc(text);
-        push_words(out, &norm, id, style.caps);
+        push_words_with(
+            out,
+            &norm,
+            id,
+            style.caps,
+            self.s.line_break,
+            self.s.word_break,
+        );
         Ok(())
     }
 
@@ -2359,6 +2686,7 @@ impl<'d> Layout<'d, '_> {
 
     fn style(&self, size: f64) -> RunStyle {
         let mut style = RunStyle {
+            cjk: 0,
             size,
             bold: false,
             italic: false,
@@ -2371,6 +2699,7 @@ impl<'d> Layout<'d, '_> {
             scale: 1.0,
             rise: 0.0,
             link: None,
+            emphasis: self.s.text_emphasis,
         };
         for change in &self.mods {
             match change {
@@ -2428,11 +2757,51 @@ impl<'d> Layout<'d, '_> {
         if depth > self.max_depth {
             return self.words(out, &stringify(inlines), style);
         }
+        let first_piece = out.len();
         let mut current = style.clone();
         let mut hidden = false;
         // The styles and hidden state before each open HTML tag of this list.
         let mut open: Vec<(String, RunStyle, bool)> = Vec::new();
         let mut prev_redline: Option<u8> = None;
+        struct RubyAccum {
+            base: String,
+            annotation: String,
+            base_style: RunStyle,
+            in_rt: bool,
+            in_rp: bool,
+        }
+        let mut ruby: Option<RubyAccum> = None;
+        let flush_ruby =
+            |layout: &mut Self, acc: &mut RubyAccum, out: &mut Vec<Piece>| -> Result<()> {
+                if acc.base.is_empty() && acc.annotation.is_empty() {
+                    return Ok(());
+                }
+                let base = normalize_nfc(&acc.base).into_owned();
+                let annotation = normalize_nfc(&acc.annotation).into_owned();
+                acc.base.clear();
+                acc.annotation.clear();
+                if annotation.is_empty() {
+                    return layout.words(out, &base, &acc.base_style);
+                }
+                let style_id = layout.ts.intern(&acc.base_style)?;
+                let base_width = layout.ts.measure(&base, style_id);
+                let ruby_size = (acc.base_style.font_size() * 0.42).max(4.0);
+                let ruby_width =
+                    layout.ts.fonts.measure(&annotation, acc.base_style.font()) * ruby_size;
+                let width = base_width.max(ruby_width);
+                out.push(Piece::Ruby(RubyPiece {
+                    base,
+                    annotation,
+                    style: style_id,
+                    base_width,
+                    ruby_width,
+                    width,
+                    ruby_size,
+                    left_overhang: 0.0,
+                    right_overhang: 0.0,
+                }));
+                Ok(())
+            };
         for inline in inlines {
             if let Inline::RawInline(b) = inline
                 && inline_html::is_html(&b.0.0)
@@ -2441,6 +2810,44 @@ impl<'d> Layout<'d, '_> {
                 for event in inline_html::events(&b.1) {
                     match event {
                         Event::Open(name, tag) => {
+                            if !hidden {
+                                match &tag {
+                                    Tag::Ruby => {
+                                        ruby = Some(RubyAccum {
+                                            base: String::new(),
+                                            annotation: String::new(),
+                                            base_style: current.clone(),
+                                            in_rt: false,
+                                            in_rp: false,
+                                        });
+                                        continue;
+                                    }
+                                    Tag::RubyBase => {
+                                        if let Some(acc) = ruby.as_mut() {
+                                            if !acc.base.is_empty() && !acc.annotation.is_empty() {
+                                                flush_ruby(self, acc, out)?;
+                                            }
+                                            acc.in_rt = false;
+                                            acc.in_rp = false;
+                                        }
+                                        continue;
+                                    }
+                                    Tag::RubyText => {
+                                        if let Some(acc) = ruby.as_mut() {
+                                            acc.in_rt = true;
+                                            acc.in_rp = false;
+                                        }
+                                        continue;
+                                    }
+                                    Tag::RubyParen => {
+                                        if let Some(acc) = ruby.as_mut() {
+                                            acc.in_rp = true;
+                                        }
+                                        continue;
+                                    }
+                                    _ => {}
+                                }
+                            }
                             let mut next = current.clone();
                             apply_tag(&tag, &mut next);
                             let mut next_hidden = hidden;
@@ -2456,6 +2863,33 @@ impl<'d> Layout<'d, '_> {
                             ));
                         }
                         Event::Close(name) => {
+                            if !hidden && ruby.is_some() {
+                                match name.as_str() {
+                                    "ruby" => {
+                                        if let Some(mut acc) = ruby.take() {
+                                            flush_ruby(self, &mut acc, out)?;
+                                        }
+                                        continue;
+                                    }
+                                    "rt" => {
+                                        if let Some(acc) = ruby.as_mut() {
+                                            acc.in_rt = false;
+                                            if !acc.base.is_empty() {
+                                                flush_ruby(self, acc, out)?;
+                                            }
+                                        }
+                                        continue;
+                                    }
+                                    "rp" => {
+                                        if let Some(acc) = ruby.as_mut() {
+                                            acc.in_rp = false;
+                                        }
+                                        continue;
+                                    }
+                                    "rb" => continue,
+                                    _ => {}
+                                }
+                            }
                             if let Some(position) =
                                 open.iter().rposition(|(tag, _, _)| *tag == name)
                                 && let Some((_, saved_style, saved_hidden)) = open.get(position)
@@ -2466,13 +2900,26 @@ impl<'d> Layout<'d, '_> {
                             }
                         }
                         Event::Break => {
-                            if !hidden {
+                            if !hidden && ruby.is_none() {
                                 out.push(Piece::Break);
                             }
                         }
                         Event::Text(text) => {
                             if !hidden {
-                                self.words(out, &text, &current)?;
+                                if let Some(acc) = ruby.as_mut() {
+                                    if !acc.in_rp {
+                                        if acc.in_rt {
+                                            acc.annotation.push_str(&text);
+                                        } else {
+                                            if acc.base.is_empty() {
+                                                acc.base_style = current.clone();
+                                            }
+                                            acc.base.push_str(&text);
+                                        }
+                                    }
+                                } else {
+                                    self.words(out, &text, &current)?;
+                                }
                             }
                         }
                         Event::Ignored(name) if !measure => {
@@ -2484,6 +2931,20 @@ impl<'d> Layout<'d, '_> {
                 continue;
             }
             if !hidden {
+                if let Some(acc) = ruby.as_mut() {
+                    if !acc.in_rp {
+                        let s = stringify(slice::from_ref(inline));
+                        if acc.in_rt {
+                            acc.annotation.push_str(&s);
+                        } else {
+                            if acc.base.is_empty() {
+                                acc.base_style = current.clone();
+                            }
+                            acc.base.push_str(&s);
+                        }
+                    }
+                    continue;
+                }
                 let curr_redline = redline_span_kind(inline);
                 if let (Some(prev), Some(curr)) = (prev_redline, curr_redline)
                     && prev != curr
@@ -2493,6 +2954,74 @@ impl<'d> Layout<'d, '_> {
                 }
                 self.inline(inline, &current, depth, out, measure)?;
                 prev_redline = curr_redline;
+            }
+        }
+        if let Some(mut acc) = ruby.take() {
+            flush_ruby(self, &mut acc, out)?;
+        }
+        if depth == 0 {
+            self.cjk_run_faces(out.get_mut(first_piece..).unwrap_or(&mut []))?;
+        }
+        Ok(())
+    }
+
+    /// Gives each run of CJK text in `pieces` one CJK face (see
+    /// [`Fonts::cjk_run_font`]). A letter of a different script, such as a
+    /// Latin word, ends a run.
+    fn cjk_run_faces(&mut self, pieces: &mut [Piece]) -> Result<()> {
+        if !self.ts.fonts.cjk_runs() {
+            return Ok(());
+        }
+        let mut run: Vec<usize> = Vec::new();
+        for index in 0..=pieces.len() {
+            let (ends_run, has_cjk) = match pieces.get(index) {
+                Some(Piece::Text(text, _)) => (
+                    text.chars()
+                        .any(|c| cjk::classify_char(c) == cjk::CjkClass::Alpha),
+                    cjk::has_cjk(text),
+                ),
+                Some(_) => (false, false),
+                None => (true, false),
+            };
+            if ends_run {
+                self.cjk_run_face(pieces, &run)?;
+                run.clear();
+            }
+            if has_cjk {
+                run.push(index);
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives the text pieces `run` of each font family one CJK face.
+    fn cjk_run_face(&mut self, pieces: &mut [Piece], run: &[usize]) -> Result<()> {
+        let mut families: Vec<(Font, String)> = Vec::new();
+        for &index in run {
+            let Some(Piece::Text(text, id)) = pieces.get(index) else {
+                continue;
+            };
+            let font = self.ts.style(*id).font();
+            match families.iter_mut().find(|(f, _)| *f == font) {
+                Some((_, all)) => all.push_str(text),
+                None => families.push((font, text.clone())),
+            }
+        }
+        for (font, text) in families {
+            let cjk = self.ts.fonts.cjk_run_font(font, &text).cjk();
+            if cjk == 0 {
+                continue;
+            }
+            for &index in run {
+                let Some(Piece::Text(_, id)) = pieces.get_mut(index) else {
+                    continue;
+                };
+                let mut style = self.ts.style(*id).clone();
+                if style.font() != font {
+                    continue;
+                }
+                style.cjk = cjk;
+                *id = self.ts.intern(&style)?;
             }
         }
         Ok(())
@@ -3257,7 +3786,7 @@ impl<'d> Layout<'d, '_> {
         let avail_left = (x + self.col_dx).max(0.0);
         let left_prot = line.left_protrusion.clamp(0.0, avail_left);
         let mut cursor = x + match align {
-            Align::Left | Align::Justify | Align::Start => -left_prot,
+            Align::Left | Align::Justify | Align::Start => line.indent - left_prot,
             Align::Center => ((w - line.width) / 2.0).max(0.0),
             Align::Right | Align::End => (w - line.width).max(0.0),
         };
@@ -3292,9 +3821,9 @@ impl<'d> Layout<'d, '_> {
             let mark = link_elem.map_or(Mark::Content, Mark::Elem);
 
             // Coalesce consecutive LTR text segments of the same style on a
-            // justified line into one PDF `TJ` array so the line emits a single
-            // text object (compact streams and seamless text extraction).
-            if line.justified
+            // justified or CJK-spaced line into one PDF `TJ` array so the line
+            // emits a single text object (compact streams and seamless text extraction).
+            if (line.justified || line.has_cjk_spacing)
                 && seg.boxed.is_none()
                 && !seg.discretionary_hyphen
                 && dir == Direction::Ltr
@@ -3310,6 +3839,7 @@ impl<'d> Layout<'d, '_> {
                         || n_dir != Direction::Ltr
                         || n_seg.style != seg.style
                         || n_seg.expandable != seg.expandable
+                        || n_seg.prefer_cjk_font != seg.prefer_cjk_font
                     {
                         break;
                     }
@@ -3323,29 +3853,44 @@ impl<'d> Layout<'d, '_> {
                     }
                     let start_cursor = cursor;
                     let mut group_total = 0.0;
-                    let mut pieces_to_show: Vec<(String, f64, f64)> =
+                    let mut pieces_to_show: Vec<(&str, f64, f64, f64, f64)> =
                         Vec::with_capacity(end_pos - pos);
+                    let tz_scale = want_tz / 100.0;
                     for &(g_idx, ref g_range, _) in ordered.get(pos..end_pos).unwrap_or(&[]) {
                         let Some(g_seg) = line.segs.get(g_idx) else {
                             continue;
                         };
                         let g_part = str_range(&g_seg.text, g_range.start, g_range.end);
-                        let g_width = if g_range.len() == g_seg.text.len() {
+                        let full_range = g_range.len() == g_seg.text.len();
+                        let g_width = if full_range {
                             g_seg.width
+                        } else if g_seg.prefer_cjk_font {
+                            self.ts.measure_prefer_cjk(g_part, g_seg.style)
                         } else {
                             self.ts.measure(g_part, g_seg.style)
                         };
+                        let g_raw_width = if full_range { g_seg.raw_width } else { g_width };
+                        let g_lead = if g_range.start == 0 {
+                            g_seg.lead_shift
+                        } else {
+                            0.0
+                        };
                         let g_scaled = if g_seg.expandable {
-                            g_width * (want_tz / 100.0)
+                            g_width * tz_scale
                         } else {
                             g_width
+                        };
+                        let g_raw_scaled = if g_seg.expandable {
+                            g_raw_width * tz_scale
+                        } else {
+                            g_raw_width
                         };
                         let g_extra = if g_range.end == g_seg.text.len() {
                             g_seg.extra_advance
                         } else {
                             0.0
                         };
-                        pieces_to_show.push((g_part.to_owned(), cursor, g_extra));
+                        pieces_to_show.push((g_part, cursor, g_lead, g_raw_scaled, g_extra));
                         cursor += g_scaled + g_extra;
                         group_total += g_scaled + g_extra;
                     }
@@ -3368,7 +3913,27 @@ impl<'d> Layout<'d, '_> {
                         style.color,
                         y,
                         want_tz,
+                        line.has_cjk_spacing,
+                        seg.prefer_cjk_font,
                     );
+                    if let Some(emphasis) = style.emphasis {
+                        let mut em_ops = String::new();
+                        for (g_part, gx, g_lead, _, _) in &pieces_to_show {
+                            cjk::draw_emphasis_marks(
+                                &mut em_ops,
+                                g_part,
+                                &emphasis,
+                                *gx + *g_lead,
+                                y,
+                                size,
+                                want_tz,
+                                style.color,
+                                style.font(),
+                                &mut self.ts.fonts,
+                            );
+                        }
+                        self.fg(Mark::Artifact).push_str(&em_ops);
+                    }
                     let thickness = (size * 0.06).max(0.5);
                     if style.underline {
                         let fg = self.fg(mark);
@@ -3412,6 +3977,8 @@ impl<'d> Layout<'d, '_> {
             let part = str_range(&seg.text, range.start, range.end);
             let width = if range.len() == seg.text.len() {
                 seg.width
+            } else if seg.prefer_cjk_font {
+                self.ts.measure_prefer_cjk(part, seg.style)
             } else {
                 self.ts.measure(part, seg.style)
             };
@@ -3486,7 +4053,41 @@ impl<'d> Layout<'d, '_> {
                         );
                     }
                 }
+                Some(SegBox::Ruby(ruby)) => {
+                    let half_excess = ((ruby.ruby_width - ruby.base_width) * 0.5).max(0.0);
+                    let base_x = cursor + (half_excess - ruby.left_overhang).max(0.0);
+                    let ruby_x = if ruby.ruby_width >= ruby.base_width {
+                        cursor - ruby.left_overhang
+                    } else {
+                        cursor + (ruby.base_width - ruby.ruby_width) * 0.5
+                    };
+                    let ruby_y = y + size * 0.84;
+                    self.show_text(
+                        mark,
+                        &ruby.base,
+                        style.font(),
+                        size,
+                        style.color,
+                        (base_x, y),
+                        Direction::Ltr,
+                    );
+                    self.show_text(
+                        mark,
+                        &ruby.annotation,
+                        style.font(),
+                        ruby.ruby_size,
+                        style.color,
+                        (ruby_x, ruby_y),
+                        Direction::Ltr,
+                    );
+                }
                 None => {
+                    let draw_x = cursor
+                        + if range.start == 0 {
+                            seg.lead_shift
+                        } else {
+                            0.0
+                        };
                     if seg.discretionary_hyphen {
                         self.show_text_with_actual(
                             mark,
@@ -3495,7 +4096,17 @@ impl<'d> Layout<'d, '_> {
                             style.font(),
                             size,
                             style.color,
-                            (cursor, y),
+                            (draw_x, y),
+                            dir,
+                        );
+                    } else if seg.prefer_cjk_font {
+                        self.show_text_prefer_cjk(
+                            mark,
+                            part,
+                            style.font(),
+                            size,
+                            style.color,
+                            (draw_x, y),
                             dir,
                         );
                     } else {
@@ -3505,9 +4116,25 @@ impl<'d> Layout<'d, '_> {
                             style.font(),
                             size,
                             style.color,
-                            (cursor, y),
+                            (draw_x, y),
                             dir,
                         );
+                    }
+                    if let Some(emphasis) = style.emphasis {
+                        let mut em_ops = String::new();
+                        cjk::draw_emphasis_marks(
+                            &mut em_ops,
+                            part,
+                            &emphasis,
+                            draw_x,
+                            y,
+                            size,
+                            want_tz,
+                            style.color,
+                            style.font(),
+                            &mut self.ts.fonts,
+                        );
+                        self.fg(Mark::Artifact).push_str(&em_ops);
                     }
                     let thickness = (size * 0.06).max(0.5);
                     if style.underline {
@@ -3767,7 +4394,7 @@ impl<'d> Layout<'d, '_> {
         base: f64,
         align: Align,
     ) -> Result<()> {
-        let (above, below) = line.math_extra(base);
+        let (above, below) = line.line_vertical_extra(base, lh, &self.ts);
         let (above, below) = (above.max(0.0), below.max(0.0));
         self.ensure(lh + above + below)?;
         let top = self.y - above;
@@ -3943,11 +4570,56 @@ impl<'d> Layout<'d, '_> {
                 expansion: self.s.expansion,
                 max_left_protrusion,
                 max_right_protrusion,
+                autospace: self.s.text_autospace,
+                spacing_trim: self.s.text_spacing_trim,
+                line_break: self.s.line_break,
+                word_break: self.s.word_break,
+                text_indent: self.s.text_indent,
             },
             &mut self.ts,
         );
         for line in &mut lines {
             line.base_dir = base_dir;
+        }
+        lines
+    }
+
+    fn table_cell_break_config(&self, width: f64, base: f64, align: Align) -> BreakConfig {
+        BreakConfig {
+            width,
+            base_size: base,
+            align,
+            hyphens: if align == Align::Center {
+                Hyphens::None
+            } else {
+                self.s.hyphens
+            },
+            lang: self.s.lang,
+            protrusion: false,
+            expansion: self.s.expansion,
+            max_left_protrusion: 0.0,
+            max_right_protrusion: 0.0,
+            autospace: self.s.text_autospace,
+            spacing_trim: self.s.text_spacing_trim,
+            line_break: self.s.line_break,
+            word_break: self.s.word_break,
+            text_indent: 0.0,
+        }
+    }
+
+    fn wrap_table_cell(
+        &mut self,
+        pieces: &[Piece],
+        w: f64,
+        base: f64,
+        align: Align,
+        cell_dir: Direction,
+    ) -> Vec<Line> {
+        let resolved_align = align.resolve(cell_dir);
+        let cfg = self.table_cell_break_config(w, base, resolved_align);
+        let mut lines = knuth_plass::break_paragraph(pieces, cfg, &mut self.ts);
+        for line in &mut lines {
+            line.base_dir = cell_dir;
         }
         lines
     }
@@ -3990,6 +4662,10 @@ impl<'d> Layout<'d, '_> {
                     Some(SegBox::Checkbox(kind)) => {
                         join_prev_word = false;
                         out.push(Piece::Checkbox(*kind, seg.style));
+                    }
+                    Some(SegBox::Ruby(ruby)) => {
+                        join_prev_word = false;
+                        out.push(Piece::Ruby(ruby.clone()));
                     }
                     None => {
                         if first_seg_of_line && join_prev_word {
@@ -4060,7 +4736,7 @@ impl<'d> Layout<'d, '_> {
         }
         let mut idx = 0;
         while let Some(cur_line) = lines.get(idx) {
-            let (above, below) = cur_line.math_extra(base);
+            let (above, below) = cur_line.line_vertical_extra(base, lh, &self.ts);
             let (above, below) = (above.max(0.0), below.max(0.0));
             let page_before = self.page;
             self.ensure(lh + above + below)?;
@@ -4911,6 +5587,7 @@ impl<'d> Layout<'d, '_> {
         style.bold = true;
         style.color = heading.color;
         style.mono = heading.mono;
+        style.emphasis = self.s.sheet.body.text_emphasis.flatten();
         let mut counters = std::mem::take(&mut self.section_numbers);
         let section_number = self.advance_section_number(&mut counters, level, attr);
         self.section_numbers = counters;
@@ -4925,20 +5602,15 @@ impl<'d> Layout<'d, '_> {
             attr_direction(attr).or_else(|| self.effective_dir()),
         );
         let mut cur_w = self.effective_width(x, w);
-        let mut lines = wrap_with_soft_hyphens(&pieces, cur_w, false, &mut self.ts);
-        for line in &mut lines {
-            line.base_dir = heading_dir;
-        }
+        let heading_align = heading.align;
+        let mut lines = self.wrap_heading_lines(&pieces, cur_w, size, heading_align, heading_dir);
         // Keep the heading with at least two lines of the next block.
         let keep = lines.len() as f64 * lh + 2.5 * self.body_lh();
         self.ensure(keep)?;
         let next_w = self.effective_width(x, w);
         if (next_w - cur_w).abs() >= 0.5 {
             cur_w = next_w;
-            lines = wrap_with_soft_hyphens(&pieces, cur_w, false, &mut self.ts);
-            for line in &mut lines {
-                line.base_dir = heading_dir;
-            }
+            lines = self.wrap_heading_lines(&pieces, cur_w, size, heading_align, heading_dir);
         }
         let page = self.page_index();
         let top = self.y;
@@ -4970,12 +5642,11 @@ impl<'d> Layout<'d, '_> {
             self.anchor_at(&cat_u("__weavon_toc_h_", h_idx as u64, ""), sx, top);
         }
         const TAGS: [&str; 6] = ["H1", "H2", "H3", "H4", "H5", "H6"];
-        let heading_align = heading.align;
         self.tagged(TAGS[index], |layout| {
             let mut idx = 0;
             while let Some(cur_line) = lines.get(idx) {
                 let page_before = layout.page;
-                let (above, below) = cur_line.math_extra(size);
+                let (above, below) = cur_line.line_vertical_extra(size, lh, &layout.ts);
                 let (above, below) = (above.max(0.0), below.max(0.0));
                 layout.ensure(lh + above + below)?;
                 if layout.page != page_before {
@@ -4983,10 +5654,13 @@ impl<'d> Layout<'d, '_> {
                     if (nw - cur_w).abs() >= 0.5 {
                         let remaining = layout.lines_to_pieces(lines.get(idx..).unwrap_or(&[]));
                         cur_w = nw;
-                        lines = wrap_with_soft_hyphens(&remaining, cur_w, false, &mut layout.ts);
-                        for line in &mut lines {
-                            line.base_dir = heading_dir;
-                        }
+                        lines = layout.wrap_heading_lines(
+                            &remaining,
+                            cur_w,
+                            size,
+                            heading_align,
+                            heading_dir,
+                        );
                         idx = 0;
                         continue;
                     }
@@ -5005,6 +5679,44 @@ impl<'d> Layout<'d, '_> {
         })?;
         self.gap(heading.after);
         Ok(())
+    }
+
+    fn wrap_heading_lines(
+        &mut self,
+        pieces: &[Piece],
+        w: f64,
+        size: f64,
+        align: Align,
+        heading_dir: Direction,
+    ) -> Vec<Line> {
+        let mut lines = if knuth_plass::pieces_have_cjk(pieces) {
+            knuth_plass::break_paragraph(
+                pieces,
+                BreakConfig {
+                    width: w,
+                    base_size: size,
+                    align: align.resolve(heading_dir),
+                    hyphens: Hyphens::None,
+                    lang: self.s.lang,
+                    protrusion: false,
+                    expansion: false,
+                    max_left_protrusion: 0.0,
+                    max_right_protrusion: 0.0,
+                    autospace: self.s.text_autospace,
+                    spacing_trim: self.s.text_spacing_trim,
+                    line_break: self.s.line_break,
+                    word_break: self.s.word_break,
+                    text_indent: 0.0,
+                },
+                &mut self.ts,
+            )
+        } else {
+            wrap_with_soft_hyphens(pieces, w, false, &mut self.ts)
+        };
+        for line in &mut lines {
+            line.base_dir = heading_dir;
+        }
+        lines
     }
 
     fn highlight_code_lines(&self, attr: &Attr, text: &str) -> Result<Option<Vec<SourceLine>>> {
@@ -5068,7 +5780,7 @@ impl<'d> Layout<'d, '_> {
         if self.mods.is_empty() {
             base_style.color = default_fg;
         }
-        let char_width = self.ts.fonts.measure(" ", Font::Mono) * size;
+        let char_width = self.ts.fonts.measure(" ", Font::MONO) * size;
         let base_id = self.ts.intern(&base_style)?;
 
         let mut token_ids = [None; TokenType::ALL.len()];
@@ -5187,7 +5899,7 @@ impl<'d> Layout<'d, '_> {
                             self.show_text(
                                 Mark::Artifact,
                                 label,
-                                Font::Mono,
+                                Font::MONO,
                                 size,
                                 line_num_fg,
                                 (gx, baseline),
@@ -5243,7 +5955,7 @@ impl<'d> Layout<'d, '_> {
                     self.show_text(
                         Mark::Artifact,
                         label,
-                        Font::Mono,
+                        Font::MONO,
                         size,
                         line_num_fg,
                         (gx, baseline),
@@ -6559,7 +7271,7 @@ impl<'d> Layout<'d, '_> {
                 let h: f64 = lines
                     .iter()
                     .map(|line| {
-                        let (a, b) = line.math_extra(self.s.font_size);
+                        let (a, b) = line.line_vertical_extra(self.s.font_size, lh, &self.ts);
                         lh + a.max(0.0) + b.max(0.0)
                     })
                     .sum();
@@ -6589,7 +7301,7 @@ impl<'d> Layout<'d, '_> {
                 if has_number_lines(attr) {
                     let line_count = text.split('\n').count().max(1);
                     let digits = code_line_number_digits(code_start_from(attr), line_count);
-                    let char_width = self.ts.fonts.measure(" ", Font::Mono) * size;
+                    let char_width = self.ts.fonts.measure(" ", Font::MONO) * size;
                     let raw_gutter = (digits as f64 + 1.5) * char_width;
                     if raw_gutter < inner_w * 0.4 {
                         inner_w = (inner_w - raw_gutter).max(1.0);
@@ -6811,102 +7523,87 @@ impl<'d> Layout<'d, '_> {
         first_row_extra_pad: Option<f64>,
         depth: usize,
     ) -> Result<f64> {
-        let size = self.s.font_size * 0.9;
-        let table_lh = size * 1.35;
-        let pad = 4.0;
-        let mut rows: Vec<(&'d Row, bool)> = Vec::new();
-        rows.extend(table.head.rows.iter().map(|row| (row, true)));
-        for body in &table.bodies {
-            rows.extend(body.head.iter().map(|row| (row, true)));
-            rows.extend(body.body.iter().map(|row| (row, false)));
-        }
-        rows.extend(table.foot.rows.iter().map(|row| (row, false)));
-        let columns = rows
-            .iter()
-            .map(|(row, _)| {
-                row.cells
-                    .iter()
-                    .map(|cell| usize::try_from(cell.col_span.max(1)).unwrap_or(1))
-                    .sum::<usize>()
-            })
-            .chain([table.col_specs.len()])
-            .max()
-            .unwrap_or(0)
-            .min(64);
-        if columns == 0 || rows.is_empty() {
+        let base_size = self.s.font_size * 0.9;
+        let base_pad = 4.0;
+        let sections = collect_table_sections(table);
+        if sections.is_empty() {
             return Ok(0.0);
         }
-        let mut flows: Vec<Vec<(usize, usize, Vec<Piece>)>> = Vec::new();
-        let mut natural = vec![0.0f64; columns];
-        let mut minimum = vec![0.0f64; columns];
-        for (row_idx, &(row, header)) in rows.iter().enumerate() {
-            self.ctx.check_deadline()?;
-            let mut style = self.style(size);
-            style.bold = header;
-            let mut col = 0;
-            let mut cells = Vec::new();
-            for cell in &row.cells {
-                if col >= columns {
-                    break;
-                }
-                let span = usize::try_from(cell.col_span.max(1))
-                    .unwrap_or(1)
-                    .min(columns - col);
-                let pieces = self.measure_flow(&cell.content, &style, depth)?;
-                if span == 1 {
-                    let lines = wrap(&pieces, f64::INFINITY, &mut self.ts);
-                    let wide = lines.iter().map(|line| line.width).fold(0.0, f64::max);
-                    if let Some(slot) = natural.get_mut(col) {
-                        *slot = slot.max(wide);
-                    }
-                    if let Some(slot) = minimum.get_mut(col) {
-                        *slot = slot.max(widest_word(&pieces, &mut self.ts));
-                    }
-                }
-                if first_row_extra_pad.is_none() || row_idx == 0 {
-                    cells.push((col, span, pieces));
-                }
-                col += span;
-            }
-            if first_row_extra_pad.is_none() || row_idx == 0 {
-                flows.push(cells);
-            }
+        let mut built =
+            self.build_table_flows(table, &sections, base_size, base_pad, depth, true)?;
+        if built.columns == 0 || built.flows.is_empty() {
+            return Ok(0.0);
         }
-        let widths = column_widths(table, &natural, &minimum, w, 2.0 * pad);
+        let (eff_size, eff_pad) =
+            select_table_density(built.columns, &built.minimum, w, base_size, base_pad);
+        if (eff_size - base_size).abs() > 0.05 {
+            built = self.build_table_flows(table, &sections, eff_size, eff_pad, depth, true)?;
+        }
+        let table_lh = eff_size * 1.35;
+        let widths = column_widths(table, &built.natural, &built.minimum, w, 2.0 * eff_pad);
         if let Some(extra_pad) = first_row_extra_pad {
-            let total = flows
-                .into_iter()
-                .next()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|(col, span, pieces)| {
-                    let width: f64 = widths.get(col..col + span).unwrap_or(&[]).iter().sum();
-                    wrap(&pieces, (width - 2.0 * pad).max(1.0), &mut self.ts).len()
+            let total = built
+                .flows
+                .first()
+                .map(|(_, cells, _)| {
+                    cells
+                        .iter()
+                        .map(|cell| {
+                            let width: f64 = widths
+                                .get(cell.col..cell.col + cell.col_span)
+                                .unwrap_or(&[])
+                                .iter()
+                                .sum();
+                            let cell_dir =
+                                paragraph_base_direction(&cell.pieces, self.effective_dir());
+                            self.wrap_table_cell(
+                                &cell.pieces,
+                                (width - 2.0 * eff_pad).max(1.0),
+                                eff_size,
+                                cell.align,
+                                cell_dir,
+                            )
+                            .len()
+                        })
+                        .max()
+                        .unwrap_or(0)
                 })
-                .max()
                 .unwrap_or(0)
                 .max(1);
             let page_lines = ((self.top()
                 - self.bottom()
                 - 2.0 * (self.reserved_bottom_pad() + extra_pad)
-                - 2.0 * pad)
+                - 2.0 * eff_pad)
                 / table_lh)
                 .floor();
             return Ok(if (total as f64) <= page_lines {
-                total as f64 * table_lh + 2.0 * pad
+                total as f64 * table_lh + 2.0 * eff_pad
             } else {
-                table_lh + 2.0 * pad
+                table_lh + 2.0 * eff_pad
             });
         }
         let mut total = 0.0f64;
-        for cells in flows {
+        for (_, cells, _) in &built.flows {
             let mut max_lines = 1usize;
-            for (col, span, pieces) in cells {
-                let cw: f64 = widths.get(col..col + span).unwrap_or(&[]).iter().sum();
-                let lines = wrap(&pieces, (cw - 2.0 * pad).max(1.0), &mut self.ts).len();
+            for cell in cells {
+                let cw: f64 = widths
+                    .get(cell.col..cell.col + cell.col_span)
+                    .unwrap_or(&[])
+                    .iter()
+                    .sum();
+                let cell_dir = paragraph_base_direction(&cell.pieces, self.effective_dir());
+                let lines = self
+                    .wrap_table_cell(
+                        &cell.pieces,
+                        (cw - 2.0 * eff_pad).max(1.0),
+                        eff_size,
+                        cell.align,
+                        cell_dir,
+                    )
+                    .len();
                 max_lines = max_lines.max(lines);
             }
-            total += max_lines as f64 * table_lh + 2.0 * pad;
+            total += max_lines as f64 * table_lh + 2.0 * eff_pad;
         }
         Ok(total)
     }
@@ -7748,7 +8445,6 @@ impl<'d> Layout<'d, '_> {
     }
 
     fn table(&mut self, table: &'d Table, x: f64, w: f64, depth: usize) -> Result<()> {
-        const MAX_TABLE_COLUMNS: usize = 512;
         let tbl_idx = self.table_counter;
         self.table_counter += 1;
         self.flush_gap();
@@ -7762,35 +8458,255 @@ impl<'d> Layout<'d, '_> {
             self.caption(&table.caption.long, x, w, depth)?;
             self.flush_gap();
         }
-        let size = self.s.font_size * 0.9;
-        let lh = size * 1.35;
+        let base_size = self.s.font_size * 0.9;
         let base_pad = 4.0;
+        let sections = collect_table_sections(table);
+        let est_cols = estimate_table_columns(table, &sections);
 
-        let mut sections: Vec<Vec<(&'d Row, bool)>> = Vec::new();
-        if !table.head.rows.is_empty() {
-            sections.push(table.head.rows.iter().map(|row| (row, true)).collect());
+        // For tables up to 24 columns, probe cell metrics side-effect-free so
+        // wide portrait tables (including merged-column reports) can tighten
+        // padding or step font size smoothly without duplicating links/notes.
+        let (eff_size, eff_pad) = if est_cols > 1 && est_cols <= 24 {
+            let probe =
+                self.build_table_flows(table, &sections, base_size, base_pad, depth, true)?;
+            select_table_density(probe.columns, &probe.minimum, w, base_size, base_pad)
+        } else {
+            (base_size, base_pad)
+        };
+        let size = eff_size;
+        let lh = size * 1.35;
+
+        let BuiltTableFlows {
+            flows,
+            columns,
+            truncated_columns,
+            natural,
+            minimum,
+            spanned_metrics,
+        } = self.build_table_flows(table, &sections, size, eff_pad, depth, false)?;
+        if columns == 0 {
+            return Ok(());
         }
-        for body in &table.bodies {
-            let mut sec: Vec<(&'d Row, bool)> =
-                Vec::with_capacity(body.head.len() + body.body.len());
-            sec.extend(body.head.iter().map(|row| (row, true)));
-            sec.extend(body.body.iter().map(|row| (row, false)));
-            if !sec.is_empty() {
-                sections.push(sec);
+
+        let minimum_total: f64 = minimum.iter().map(|m| m + 2.0 * eff_pad).sum();
+        let too_narrow = columns > 1 && (w / columns as f64) < (size * 2.5);
+        let finite_overflow = minimum_total.is_finite() && columns > 4 && minimum_total > w * 1.15;
+
+        // Partition tables that still cannot fit legibly in one portrait width
+        // into horizontal column bands, respecting column spans whenever a
+        // span-safe cut exists and cleanly clipping ultra-wide banner spans.
+        let bands: Vec<Range<usize>> = if too_narrow || (columns > 6 && minimum_total > w * 1.25) {
+            plan_table_bands(columns, &minimum, &flows, w, eff_pad, size)
+        } else {
+            std::iter::once(0..columns).collect()
+        };
+
+        if truncated_columns || bands.len() > 1 || too_narrow || finite_overflow {
+            self.pending_diagnostics.push(
+                Diagnostic::warning(
+                    "W_PDF_TABLE_OVERFLOW",
+                    {
+                        let mut nw = String::new();
+                        push_num(&mut nw, w);
+                        cat_us(
+                            "Table with ",
+                            columns as u64,
+                            " columns exceeds the available width (",
+                            &nw,
+                            "pt); columns were wrapped or split across horizontal bands.",
+                        )
+                    },
+                )
+                .with_help("Use landscape orientation (-V geometry:landscape) or fewer columns for wide tables."),
+            );
+        }
+
+        let head_count = table.head.rows.len().min(flows.len());
+        let frame_pad = self.reserved_bottom_pad();
+        let page_room = (self.top() - self.bottom() - 2.0 * frame_pad).max(1.0);
+
+        for (band_idx, band) in bands.iter().enumerate() {
+            if band_idx > 0 {
+                let gap = self.para_gap();
+                self.gap(gap);
+                self.flush_gap();
+            }
+            let band_cols = band.len();
+            let pad = if (w / band_cols as f64) < 12.0 {
+                (w / band_cols as f64 * 0.15).clamp(0.5, eff_pad)
+            } else {
+                eff_pad
+            };
+            let widths = if bands.len() == 1 {
+                column_widths(table, &natural, &minimum, w, 2.0 * pad)
+            } else {
+                let mut band_nat = natural.get(band.clone()).unwrap_or(&[]).to_vec();
+                let mut band_min = minimum.get(band.clone()).unwrap_or(&[]).to_vec();
+                let band_spans: Vec<(usize, usize, f64, f64)> = spanned_metrics
+                    .iter()
+                    .filter_map(|&(col, span, nat, min_w)| {
+                        let end = col + span;
+                        if end <= band.start || col >= band.end {
+                            return None;
+                        }
+                        let cs = col.max(band.start);
+                        let ce = end.min(band.end);
+                        let lspan = ce - cs;
+                        if lspan > 1 {
+                            Some((cs - band.start, lspan, nat, min_w))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                distribute_spanned_widths(&band_spans, &mut band_nat, &mut band_min, 2.0 * pad);
+                shared_widths_slice(&band_nat, &band_min, w, 2.0 * pad)
+            };
+            let mut lefts = Vec::with_capacity(band_cols);
+            let mut left = x;
+            for width in &widths {
+                lefts.push(left);
+                left += width;
+            }
+
+            let mut layouts: Vec<RowLayout> = Vec::with_capacity(flows.len());
+            for (header, cells, spanned_gaps) in &flows {
+                let row_elem = self.tags.create("TR", self.tags.top());
+                let mut cell_layouts = Vec::new();
+                for cell in cells {
+                    let cell_end = cell.col + cell.col_span;
+                    if cell_end <= band.start || cell.col >= band.end {
+                        continue;
+                    }
+                    let clipped_start = cell.col.max(band.start);
+                    let clipped_end = cell_end.min(band.end);
+                    let local_col = clipped_start - band.start;
+                    let local_span = clipped_end - clipped_start;
+                    let width: f64 = widths
+                        .get(local_col..local_col + local_span)
+                        .unwrap_or(&[])
+                        .iter()
+                        .sum();
+                    let elem = self
+                        .tags
+                        .create(if *header { "TH" } else { "TD" }, row_elem);
+                    let mut attributes = String::from("/O /Table");
+                    if *header {
+                        attributes.push_str(" /Scope /Column");
+                    }
+                    if local_span > 1 {
+                        {
+                            attributes.push_str(" /ColSpan ");
+                            push_u64(&mut attributes, local_span as u64);
+                        }
+                    }
+                    if cell.row_span > 1 {
+                        {
+                            attributes.push_str(" /RowSpan ");
+                            push_u64(&mut attributes, cell.row_span as u64);
+                        }
+                    }
+                    if *header || local_span > 1 || cell.row_span > 1 {
+                        self.tags.set_attributes(elem, attributes);
+                    }
+                    let cell_dir = paragraph_base_direction(&cell.pieces, self.effective_dir());
+                    let cell_lines = self.wrap_table_cell(
+                        &cell.pieces,
+                        (width - 2.0 * pad).max(1.0),
+                        size,
+                        cell.align,
+                        cell_dir,
+                    );
+                    cell_layouts.push(CellLayout {
+                        col: local_col,
+                        span: local_span,
+                        row_span: cell.row_span,
+                        align: cell.align,
+                        lines: cell_lines,
+                        elem,
+                    });
+                }
+                let local_gaps: Vec<SpannedGap> = spanned_gaps
+                    .iter()
+                    .filter_map(|g| {
+                        let g_end = g.col + g.col_span;
+                        if g_end <= band.start || g.col >= band.end {
+                            return None;
+                        }
+                        let cs = g.col.max(band.start);
+                        let ce = g_end.min(band.end);
+                        Some(SpannedGap {
+                            col: cs - band.start,
+                            col_span: ce - cs,
+                            is_bottom: g.is_bottom,
+                        })
+                    })
+                    .collect();
+                layouts.push(RowLayout {
+                    header: *header,
+                    cells: cell_layouts,
+                    spanned_gaps: local_gaps,
+                });
+            }
+
+            let head_height: f64 = layouts
+                .get(..head_count)
+                .unwrap_or(&[])
+                .iter()
+                .map(|row| {
+                    let lines = row.cells.iter().map(|cell| cell.lines.len()).max();
+                    lines.unwrap_or(0).max(1) as f64 * lh + 2.0 * pad
+                })
+                .sum();
+            let repeat_count = if page_room - head_height >= lh + 2.0 * pad {
+                head_count
+            } else {
+                0
+            };
+            let geometry = TableGeometry {
+                lefts: &lefts,
+                widths: &widths,
+                size,
+                lh,
+                pad,
+            };
+            for (index, row) in layouts.iter().enumerate() {
+                self.ctx.check_deadline()?;
+                let repeat = if index >= head_count {
+                    layouts.get(..repeat_count).unwrap_or(&[])
+                } else {
+                    &[]
+                };
+                self.table_row(row, &geometry, repeat)?;
             }
         }
-        if !table.foot.rows.is_empty() {
-            sections.push(table.foot.rows.iter().map(|row| (row, false)).collect());
+        if caption_below && !table.caption.long.is_empty() {
+            self.gap(size * 0.45);
+            self.flush_gap();
+            self.caption(&table.caption.long, x, w, depth)?;
         }
+        let gap = self.para_gap();
+        self.gap(gap);
+        Ok(())
+    }
 
-        // Flatten each cell while tracking active `rowspan` occupancy across rows.
+    fn build_table_flows(
+        &mut self,
+        table: &'d Table,
+        sections: &[Vec<(&'d Row, bool)>],
+        size: f64,
+        pad: f64,
+        depth: usize,
+        measure: bool,
+    ) -> Result<BuiltTableFlows> {
         let mut flows: Vec<(bool, Vec<CellFlow>, Vec<SpannedGap>)> = Vec::new();
         let mut columns = table.col_specs.len().min(MAX_TABLE_COLUMNS);
         let mut truncated_columns = table.col_specs.len() > MAX_TABLE_COLUMNS;
         let mut natural = vec![0.0f64; columns];
         let mut minimum = vec![0.0f64; columns];
+        let mut spanned_metrics: Vec<(usize, usize, f64, f64)> = Vec::new();
 
-        for section in &sections {
+        for section in sections {
             let sec_len = section.len();
             // Active spans from earlier rows in this section: `(col, col_span, remaining_rows)`.
             let mut active_spans: Vec<(usize, usize, usize)> = Vec::new();
@@ -7850,25 +8766,42 @@ impl<'d> Layout<'d, '_> {
                         natural.resize(columns, 0.0);
                         minimum.resize(columns, 0.0);
                     }
-                    let align = match cell.align {
+                    let mut align = match cell.align {
                         Alignment::AlignDefault => table
                             .col_specs
                             .get(col)
                             .map_or(Align::Start, |spec| Align::from_alignment(&spec.align)),
                         ref other => Align::from_alignment(other),
                     };
+                    if let Some(inline_style) = cell
+                        .attr
+                        .attributes
+                        .iter()
+                        .find(|(k, _)| k == "style")
+                        .map(|(_, v)| css::inline_style(v))
+                        && let Some(a) = inline_style.text_align
+                    {
+                        align = a;
+                    }
                     let mut cell_style = style.clone();
                     apply_classes(&cell.attr, &mut cell_style);
-                    let pieces = self.flow(&cell.content, &cell_style, depth)?;
+                    let pieces = if measure {
+                        self.measure_flow(&cell.content, &cell_style, depth)?
+                    } else {
+                        self.flow(&cell.content, &cell_style, depth)?
+                    };
+                    let measure_cfg = self.table_cell_break_config(f64::INFINITY, size, align);
+                    let (cell_nat, cell_min) =
+                        knuth_plass::measure_cell_bounds(&pieces, measure_cfg, &mut self.ts);
                     if col_span == 1 {
-                        let lines = wrap(&pieces, f64::INFINITY, &mut self.ts);
-                        let wide = lines.iter().map(|line| line.width).fold(0.0, f64::max);
                         if let Some(slot) = natural.get_mut(col) {
-                            *slot = slot.max(wide);
+                            *slot = slot.max(cell_nat);
                         }
                         if let Some(slot) = minimum.get_mut(col) {
-                            *slot = slot.max(widest_word(&pieces, &mut self.ts));
+                            *slot = slot.max(cell_min);
                         }
+                    } else {
+                        spanned_metrics.push((col, col_span, cell_nat, cell_min));
                     }
                     if row_span > 1 {
                         new_spans.push((col, col_span, row_span - 1));
@@ -7895,190 +8828,15 @@ impl<'d> Layout<'d, '_> {
                 active_spans.extend(new_spans);
             }
         }
-        if columns == 0 {
-            return Ok(());
-        }
-
-        let has_col_spans = flows
-            .iter()
-            .any(|(_, cells, _)| cells.iter().any(|c| c.col_span > 1));
-        let minimum_total: f64 = minimum.iter().map(|m| m + 2.0 * base_pad).sum();
-        let too_narrow = columns > 1 && (w / columns as f64) < (size * 2.5);
-        let finite_overflow = minimum_total.is_finite() && columns > 4 && minimum_total > w * 1.15;
-        if truncated_columns || too_narrow || finite_overflow {
-            self.pending_diagnostics.push(
-                Diagnostic::warning(
-                    "W_PDF_TABLE_OVERFLOW",
-                    { let mut nw = String::new(); push_num(&mut nw, w); cat_us("Table with ", columns as u64, " columns exceeds the available width (", &nw, "pt); columns were wrapped or split across horizontal bands.") },
-                )
-                .with_help("Use landscape orientation (-V geometry:landscape) or fewer columns for wide tables."),
-            );
-        }
-
-        // Partition very wide span-free tables into horizontal column bands so
-        // every column remains readable and searchable without dropping data.
-        let bands: Vec<Range<usize>> = if too_narrow && !has_col_spans {
-            let mut out = Vec::new();
-            let mut start = 0usize;
-            while start < columns {
-                let mut end = start;
-                let mut used = 0.0f64;
-                while let Some(&min_w) = minimum.get(end) {
-                    let col_need = (min_w + 2.0 * base_pad).max(size * 3.0);
-                    if end > start && used + col_need > w {
-                        break;
-                    }
-                    used += col_need;
-                    end += 1;
-                }
-                out.push(start..end);
-                start = end;
-            }
-            out
-        } else {
-            std::iter::once(0..columns).collect()
-        };
-
-        let head_count = table.head.rows.len().min(flows.len());
-        let frame_pad = self.reserved_bottom_pad();
-        let page_room = (self.top() - self.bottom() - 2.0 * frame_pad).max(1.0);
-
-        for (band_idx, band) in bands.iter().enumerate() {
-            if band_idx > 0 {
-                let gap = self.para_gap();
-                self.gap(gap);
-                self.flush_gap();
-            }
-            let band_cols = band.len();
-            let pad = if (w / band_cols as f64) < 12.0 {
-                (w / band_cols as f64 * 0.15).clamp(0.5, base_pad)
-            } else {
-                base_pad
-            };
-            let widths = if bands.len() == 1 {
-                column_widths(table, &natural, &minimum, w, 2.0 * pad)
-            } else {
-                shared_widths_slice(
-                    natural.get(band.clone()).unwrap_or(&[]),
-                    minimum.get(band.clone()).unwrap_or(&[]),
-                    w,
-                    2.0 * pad,
-                )
-            };
-            let mut lefts = Vec::with_capacity(band_cols);
-            let mut left = x;
-            for width in &widths {
-                lefts.push(left);
-                left += width;
-            }
-
-            let mut layouts: Vec<RowLayout> = Vec::with_capacity(flows.len());
-            for (header, cells, spanned_gaps) in &flows {
-                let row_elem = self.tags.create("TR", self.tags.top());
-                let mut cell_layouts = Vec::new();
-                for cell in cells {
-                    if cell.col < band.start || cell.col >= band.end {
-                        continue;
-                    }
-                    let local_col = cell.col - band.start;
-                    let local_span = cell.col_span.min(band_cols - local_col);
-                    let width: f64 = widths
-                        .get(local_col..local_col + local_span)
-                        .unwrap_or(&[])
-                        .iter()
-                        .sum();
-                    let elem = self
-                        .tags
-                        .create(if *header { "TH" } else { "TD" }, row_elem);
-                    let mut attributes = String::from("/O /Table");
-                    if *header {
-                        attributes.push_str(" /Scope /Column");
-                    }
-                    if local_span > 1 {
-                        {
-                            attributes.push_str(" /ColSpan ");
-                            push_u64(&mut attributes, local_span as u64);
-                        }
-                    }
-                    if cell.row_span > 1 {
-                        {
-                            attributes.push_str(" /RowSpan ");
-                            push_u64(&mut attributes, cell.row_span as u64);
-                        }
-                    }
-                    if *header || local_span > 1 || cell.row_span > 1 {
-                        self.tags.set_attributes(elem, attributes);
-                    }
-                    let cell_dir = paragraph_base_direction(&cell.pieces, self.effective_dir());
-                    let mut cell_lines =
-                        wrap(&cell.pieces, (width - 2.0 * pad).max(1.0), &mut self.ts);
-                    for line in &mut cell_lines {
-                        line.base_dir = cell_dir;
-                    }
-                    cell_layouts.push(CellLayout {
-                        col: local_col,
-                        span: local_span,
-                        row_span: cell.row_span,
-                        align: cell.align,
-                        lines: cell_lines,
-                        elem,
-                    });
-                }
-                let local_gaps: Vec<SpannedGap> = spanned_gaps
-                    .iter()
-                    .filter(|g| g.col >= band.start && g.col < band.end)
-                    .map(|g| SpannedGap {
-                        col: g.col - band.start,
-                        col_span: g.col_span.min(band_cols - (g.col - band.start)),
-                        is_bottom: g.is_bottom,
-                    })
-                    .collect();
-                layouts.push(RowLayout {
-                    header: *header,
-                    cells: cell_layouts,
-                    spanned_gaps: local_gaps,
-                });
-            }
-
-            let head_height: f64 = layouts
-                .get(..head_count)
-                .unwrap_or(&[])
-                .iter()
-                .map(|row| {
-                    let lines = row.cells.iter().map(|cell| cell.lines.len()).max();
-                    lines.unwrap_or(0).max(1) as f64 * lh + 2.0 * pad
-                })
-                .sum();
-            let repeat_count = if page_room - head_height >= lh + 2.0 * pad {
-                head_count
-            } else {
-                0
-            };
-            let geometry = TableGeometry {
-                lefts: &lefts,
-                widths: &widths,
-                size,
-                lh,
-                pad,
-            };
-            for (index, row) in layouts.iter().enumerate() {
-                self.ctx.check_deadline()?;
-                let repeat = if index >= head_count {
-                    layouts.get(..repeat_count).unwrap_or(&[])
-                } else {
-                    &[]
-                };
-                self.table_row(row, &geometry, repeat)?;
-            }
-        }
-        if caption_below && !table.caption.long.is_empty() {
-            self.gap(size * 0.45);
-            self.flush_gap();
-            self.caption(&table.caption.long, x, w, depth)?;
-        }
-        let gap = self.para_gap();
-        self.gap(gap);
-        Ok(())
+        distribute_spanned_widths(&spanned_metrics, &mut natural, &mut minimum, 2.0 * pad);
+        Ok(BuiltTableFlows {
+            flows,
+            columns,
+            truncated_columns,
+            natural,
+            minimum,
+            spanned_metrics,
+        })
     }
 
     /// Draws one table row. A row that does not fit goes to the next page,
@@ -8155,8 +8913,38 @@ impl<'d> Layout<'d, '_> {
             lh,
             pad,
         } = *geometry;
-        let height = (to - from) as f64 * lh + 2.0 * pad;
         let top = self.y;
+        let line_count = to.saturating_sub(from);
+        let mut line_above = vec![0.0f64; line_count];
+        let mut line_below = vec![0.0f64; line_count];
+        for cell in &row.cells {
+            let end = to.min(cell.lines.len());
+            for (offset, line) in cell
+                .lines
+                .get(from.min(end)..end)
+                .unwrap_or(&[])
+                .iter()
+                .enumerate()
+            {
+                let (above, below) = line.line_vertical_extra(size, lh, &self.ts);
+                if let Some(slot) = line_above.get_mut(offset) {
+                    *slot = slot.max(above.max(0.0));
+                }
+                if let Some(slot) = line_below.get_mut(offset) {
+                    *slot = slot.max(below.max(0.0));
+                }
+            }
+        }
+        let mut line_tops = Vec::with_capacity(line_count);
+        let mut cursor_y = top - pad;
+        for offset in 0..line_count {
+            let above = line_above.get(offset).copied().unwrap_or(0.0);
+            let below = line_below.get(offset).copied().unwrap_or(0.0);
+            cursor_y -= above;
+            line_tops.push(cursor_y);
+            cursor_y -= lh + below;
+        }
+        let height = (top - (cursor_y - pad)).max(line_count as f64 * lh + 2.0 * pad);
         let total_width: f64 = widths.iter().sum();
         if row.header {
             let z = self.frame_z + self.frames.len() + 1;
@@ -8181,7 +8969,10 @@ impl<'d> Layout<'d, '_> {
                 .iter()
                 .enumerate()
             {
-                let line_top = top - pad - offset as f64 * lh;
+                let line_top = line_tops
+                    .get(offset)
+                    .copied()
+                    .unwrap_or(top - pad - offset as f64 * lh);
                 self.draw_line(
                     line,
                     cell_x + pad,
@@ -8256,7 +9047,8 @@ impl<'d> Layout<'d, '_> {
         let mut style = self.style(size);
         style.bold = true;
         let mut pieces = Vec::new();
-        self.words(&mut pieces, "Notes", &style)?;
+        let heading = self.s.notes_title.as_deref().unwrap_or("Notes");
+        self.words(&mut pieces, heading, &style)?;
         self.tagged("P", |layout| {
             layout.paragraph(&pieces, x, w, size, lh, Align::Left, size * 0.4)
         })?;
@@ -8477,7 +9269,7 @@ impl<'d> Layout<'d, '_> {
                 text,
                 slot_align,
                 text_align: slot_align,
-                font: Font::Regular,
+                font: Font::REGULAR,
                 size: default_size,
                 color: MUTED,
                 border_top: None,
@@ -8855,6 +9647,24 @@ fn single_image(inlines: &[Inline]) -> Option<(&Attr, &[Inline], &Target)> {
 /// opportunity of UAX #14 inside, such as after a hyphen or between two CJK
 /// characters, gets a [`Piece::Soft`] there.
 pub(super) fn push_words(out: &mut Vec<Piece>, text: &str, id: StyleId, caps: bool) {
+    push_words_with(
+        out,
+        text,
+        id,
+        caps,
+        LineBreakStrictness::Normal,
+        WordBreak::Normal,
+    );
+}
+
+fn push_words_with(
+    out: &mut Vec<Piece>,
+    text: &str,
+    id: StyleId,
+    caps: bool,
+    strictness: LineBreakStrictness,
+    word_break: WordBreak,
+) {
     let mut first = true;
     for word in text.split([' ', '\t', '\n', '\r']) {
         if !first {
@@ -8871,7 +9681,7 @@ pub(super) fn push_words(out: &mut Vec<Piece>, text: &str, id: StyleId, caps: bo
         };
         let mut start = 0;
         if !word.is_ascii() || word.contains(['-', '/']) {
-            for opportunity in line_break_opportunities(&word) {
+            for opportunity in line_break_opportunities_with(&word, strictness, word_break) {
                 if opportunity.offset > start
                     && opportunity.offset < word.len()
                     && !str_to(&word, opportunity.offset).ends_with('\u{00AD}')
@@ -8933,6 +9743,7 @@ fn apply_tag(tag: &Tag, style: &mut RunStyle) {
         Tag::Bold => style.bold = true,
         Tag::Italic => style.italic = !style.italic,
         Tag::Strike => style.strike = true,
+        Tag::Ruby | Tag::RubyBase | Tag::RubyText | Tag::RubyParen => {}
         Tag::Span(attr) => apply_classes(attr, style),
     }
 }
@@ -9068,6 +9879,9 @@ fn apply_classes(attr: &Attr, style: &mut RunStyle) {
         }
         if let Some(bg) = css.background {
             style.bg = Some(bg);
+        }
+        if let Some(em) = css.emphasis {
+            style.emphasis = em;
         }
     }
 }
@@ -9206,6 +10020,8 @@ pub(super) fn wrap_with_soft_hyphens(
                         text: String::new(),
                         style: image.style,
                         width: w,
+                        raw_width: w,
+                        lead_shift: 0.0,
                         extra_advance: 0.0,
                         expandable: false,
                         boxed: Some(SegBox::Image(SegImage {
@@ -9214,6 +10030,7 @@ pub(super) fn wrap_with_soft_hyphens(
                             alt: image.alt.clone(),
                         })),
                         discretionary_hyphen: false,
+                        prefer_cjk_font: false,
                     },
                 );
             }
@@ -9223,14 +10040,34 @@ pub(super) fn wrap_with_soft_hyphens(
                     text: String::new(),
                     style: math.style,
                     width: math.width,
+                    raw_width: math.width,
+                    lead_shift: 0.0,
                     extra_advance: 0.0,
                     expandable: false,
                     boxed: Some(SegBox::Math(*math)),
                     discretionary_hyphen: false,
+                    prefer_cjk_font: false,
                 },
             ),
             Piece::Checkbox(kind, style) => {
                 push_to_cur(&mut word, Seg::checkbox(*kind, *style, ts));
+            }
+            Piece::Ruby(ruby) => {
+                push_to_cur(
+                    &mut word,
+                    Seg {
+                        text: ruby.base.clone(),
+                        style: ruby.style,
+                        width: ruby.width,
+                        raw_width: ruby.width,
+                        lead_shift: 0.0,
+                        extra_advance: 0.0,
+                        expandable: false,
+                        boxed: Some(SegBox::Ruby(ruby.clone())),
+                        discretionary_hyphen: false,
+                        prefer_cjk_font: false,
+                    },
+                );
             }
             Piece::Space(style) => {
                 place_word(&mut word, &mut space, &mut line, &mut lines, width, ts);
@@ -9420,7 +10257,7 @@ fn continues_grapheme_cluster(prev: char, c: char) -> bool {
 
 /// Splits `text` into grapheme-safe slices so forced line breaks never detach
 /// combining marks or joiners from their base character.
-fn grapheme_clusters(text: &str) -> Vec<&str> {
+pub(super) fn grapheme_clusters(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut chars = text.char_indices();
     let Some((mut start, mut prev)) = chars.next() else {
@@ -9441,6 +10278,68 @@ fn grapheme_clusters(text: &str) -> Vec<&str> {
     out
 }
 
+/// Appends a 16-bit glyph ID as 4 uppercase hex characters without format overhead.
+fn push_hex_gid(out: &mut String, gid: u16) {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    out.push(char::from(HEX[usize::from((gid >> 12) & 0xF)]));
+    out.push(char::from(HEX[usize::from((gid >> 8) & 0xF)]));
+    out.push(char::from(HEX[usize::from((gid >> 4) & 0xF)]));
+    out.push(char::from(HEX[usize::from(gid & 0xF)]));
+}
+
+/// Appends a PDF `Tc` character-spacing number rounded to 4 decimal places,
+/// trimming trailing zeros so streams stay compact and deterministic.
+fn push_tc_num(out: &mut String, value: f64) {
+    let scaled = (value * 10_000.0).round() as i64;
+    if scaled == 0 {
+        out.push('0');
+        return;
+    }
+    if scaled < 0 {
+        out.push('-');
+    }
+    let abs = scaled.unsigned_abs();
+    let int_part = abs / 10_000;
+    let frac = abs % 10_000;
+    push_i64(out, int_part as i64);
+    if frac == 0 {
+        return;
+    }
+    out.push('.');
+    let digits = [
+        (frac / 1000) as u8,
+        ((frac / 100) % 10) as u8,
+        ((frac / 10) % 10) as u8,
+        (frac % 10) as u8,
+    ];
+    let mut len = 4usize;
+    while len > 0 && digits[len - 1] == 0 {
+        len -= 1;
+    }
+    for &d in &digits[..len] {
+        out.push(char::from(b'0' + d));
+    }
+}
+
+fn is_numeric_token(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 32 {
+        return false;
+    }
+    let mut has_digit = false;
+    for c in trimmed.chars() {
+        if c.is_ascii_digit() {
+            has_digit = true;
+        } else if !matches!(
+            c,
+            '+' | '-' | '−' | '±' | '.' | ',' | '%' | '‰' | '$' | '€' | '£' | '¥' | '₩' | '°'
+        ) {
+            return false;
+        }
+    }
+    has_digit
+}
+
 fn push_char_broken_segs(
     segs: Vec<Seg>,
     line: &mut Line,
@@ -9451,6 +10350,15 @@ fn push_char_broken_segs(
     for mut seg in segs {
         if seg.boxed.is_some() {
             seg.width = seg.width.min(width.max(0.01));
+            if !line.segs.is_empty() && line.width + seg.width > width + 0.01 {
+                line.join_without_space = true;
+                lines.push(std::mem::take(line));
+            }
+            line.push(seg);
+            continue;
+        }
+        // Never break inside a numeric value (e.g. `0.871`, `+0.055`, `12,320`).
+        if is_numeric_token(&seg.text) {
             if !line.segs.is_empty() && line.width + seg.width > width + 0.01 {
                 line.join_without_space = true;
                 lines.push(std::mem::take(line));
@@ -9480,10 +10388,13 @@ fn push_char_broken_segs(
                         text: std::mem::take(&mut chunk),
                         style: seg.style,
                         width: exact_width,
+                        raw_width: exact_width,
+                        lead_shift: 0.0,
                         extra_advance: 0.0,
                         expandable: seg.expandable,
                         boxed: None,
                         discretionary_hyphen: false,
+                        prefer_cjk_font: seg.prefer_cjk_font,
                     });
                 }
                 line.join_without_space = true;
@@ -9507,10 +10418,13 @@ fn push_char_broken_segs(
                 text: chunk,
                 style: seg.style,
                 width: exact_width,
+                raw_width: exact_width,
+                lead_shift: 0.0,
                 extra_advance: 0.0,
                 expandable: seg.expandable,
                 boxed: None,
                 discretionary_hyphen: false,
+                prefer_cjk_font: seg.prefer_cjk_font,
             });
         }
     }
@@ -9667,7 +10581,7 @@ fn place_word(
     }
 }
 
-fn widest_word(pieces: &[Piece], ts: &mut Typeset) -> f64 {
+pub(super) fn widest_word(pieces: &[Piece], ts: &mut Typeset) -> f64 {
     let mut widest = 0.0f64;
     let mut current = 0.0;
     for piece in pieces {
@@ -9682,6 +10596,7 @@ fn widest_word(pieces: &[Piece], ts: &mut Typeset) -> f64 {
             Piece::Checkbox(_, style) => {
                 current += Checkbox::advance(ts.style(*style).font_size());
             }
+            Piece::Ruby(ruby) => current += ruby.width,
             Piece::Space(_) | Piece::Break | Piece::Soft => {
                 widest = widest.max(current);
                 current = 0.0;
@@ -9690,6 +10605,221 @@ fn widest_word(pieces: &[Piece], ts: &mut Typeset) -> f64 {
         }
     }
     widest.max(current)
+}
+
+const MAX_TABLE_COLUMNS: usize = 512;
+
+struct BuiltTableFlows {
+    flows: Vec<(bool, Vec<CellFlow>, Vec<SpannedGap>)>,
+    columns: usize,
+    truncated_columns: bool,
+    natural: Vec<f64>,
+    minimum: Vec<f64>,
+    spanned_metrics: Vec<(usize, usize, f64, f64)>,
+}
+
+fn collect_table_sections(table: &Table) -> Vec<Vec<(&Row, bool)>> {
+    let mut sections: Vec<Vec<(&Row, bool)>> = Vec::new();
+    if !table.head.rows.is_empty() {
+        sections.push(table.head.rows.iter().map(|row| (row, true)).collect());
+    }
+    for body in &table.bodies {
+        let mut sec: Vec<(&Row, bool)> = Vec::with_capacity(body.head.len() + body.body.len());
+        sec.extend(body.head.iter().map(|row| (row, true)));
+        sec.extend(body.body.iter().map(|row| (row, false)));
+        if !sec.is_empty() {
+            sections.push(sec);
+        }
+    }
+    if !table.foot.rows.is_empty() {
+        sections.push(table.foot.rows.iter().map(|row| (row, false)).collect());
+    }
+    sections
+}
+
+fn estimate_table_columns(table: &Table, sections: &[Vec<(&Row, bool)>]) -> usize {
+    sections
+        .iter()
+        .flat_map(|sec| sec.iter())
+        .map(|(row, _)| {
+            row.cells
+                .iter()
+                .map(|c| usize::try_from(c.col_span.max(1)).unwrap_or(1))
+                .sum::<usize>()
+        })
+        .chain([table.col_specs.len()])
+        .max()
+        .unwrap_or(0)
+        .min(MAX_TABLE_COLUMNS)
+}
+
+/// Distributes `col_span > 1` cell natural and minimum widths across their
+/// spanned columns (CSS Tables Level 3 §4.2), ascending by span length so
+/// narrower column groups settle before wider banner spans.
+fn distribute_spanned_widths(
+    spanned: &[(usize, usize, f64, f64)],
+    natural: &mut [f64],
+    minimum: &mut [f64],
+    cell_pad_2x: f64,
+) {
+    if spanned.is_empty() || natural.is_empty() {
+        return;
+    }
+    let mut ordered = spanned.to_vec();
+    ordered.sort_by_key(|&(_, span, _, _)| span);
+    for (col, span, cell_nat, cell_min) in ordered {
+        if span <= 1 || col >= natural.len() {
+            continue;
+        }
+        let end = (col + span).min(natural.len());
+        let actual_span = end - col;
+        if actual_span <= 1 {
+            continue;
+        }
+        let internal_pad = (actual_span - 1) as f64 * cell_pad_2x;
+        let need_min = (cell_min - internal_pad).max(0.0);
+        let cur_min: f64 = minimum.get(col..end).unwrap_or(&[]).iter().sum();
+        if cur_min + 1e-4 < need_min {
+            let deficit = need_min - cur_min;
+            let weight_sum: f64 = natural.get(col..end).unwrap_or(&[]).iter().sum();
+            for k in col..end {
+                let share = if weight_sum > 1e-4 {
+                    natural.get(k).copied().unwrap_or(0.0) / weight_sum
+                } else {
+                    1.0 / actual_span as f64
+                };
+                if let Some(m) = minimum.get_mut(k) {
+                    *m += deficit * share;
+                }
+                if let Some(n) = natural.get_mut(k) {
+                    let m_val = minimum.get(k).copied().unwrap_or(0.0);
+                    *n = n.max(m_val);
+                }
+            }
+        }
+        let need_nat = (cell_nat - internal_pad).max(0.0);
+        let cur_nat: f64 = natural.get(col..end).unwrap_or(&[]).iter().sum();
+        if cur_nat + 1e-4 < need_nat {
+            let deficit = need_nat - cur_nat;
+            for k in col..end {
+                let share = if cur_nat > 1e-4 {
+                    natural.get(k).copied().unwrap_or(0.0) / cur_nat
+                } else {
+                    1.0 / actual_span as f64
+                };
+                if let Some(n) = natural.get_mut(k) {
+                    *n += deficit * share;
+                }
+            }
+        }
+    }
+}
+
+/// Chooses compact horizontal padding and (when needed) a readable font size
+/// floor for wide portrait tables so dense business/academic tables with merged
+/// headers fit cleanly without requiring landscape orientation.
+fn select_table_density(
+    columns: usize,
+    minimum: &[f64],
+    available: f64,
+    base_size: f64,
+    base_pad: f64,
+) -> (f64, f64) {
+    if columns <= 1 || columns > 24 || available <= 0.0 || !available.is_finite() {
+        return (base_size, base_pad);
+    }
+    let min_content: f64 = minimum.iter().sum();
+    let min_total_base = min_content + 2.0 * base_pad * columns as f64;
+    let per_col = available / columns as f64;
+    if min_total_base <= available + 0.5 && per_col >= base_size * 2.5 {
+        return (base_size, base_pad);
+    }
+    let compact_pad = ((available - min_content) / (2.0 * columns as f64)).clamp(1.75, base_pad);
+    let min_total_pad = min_content + 2.0 * compact_pad * columns as f64;
+    if min_total_pad <= available + 0.5 && per_col >= base_size * 2.5 {
+        return (base_size, compact_pad);
+    }
+    let avail_content = (available - 2.0 * compact_pad * columns as f64).max(1.0);
+    let scale_for_min = if min_content > avail_content {
+        avail_content / min_content
+    } else {
+        1.0
+    };
+    let scale_for_col = per_col / (base_size * 2.5);
+    let target_scale = scale_for_min.min(scale_for_col).clamp(0.70, 1.0);
+    let eff_size = base_size * target_scale;
+    let scaled_min_total = min_content * target_scale + 2.0 * compact_pad * columns as f64;
+    if target_scale < 0.98 && scaled_min_total <= available * 1.04 && per_col >= eff_size * 2.1 {
+        (eff_size, compact_pad)
+    } else {
+        (base_size, base_pad)
+    }
+}
+
+/// Partitions an ultra-wide table into horizontal column bands, preferring
+/// column-span-safe cuts so merged column groups stay intact while still
+/// handling full-width banner spans cleanly.
+fn plan_table_bands(
+    columns: usize,
+    minimum: &[f64],
+    flows: &[(bool, Vec<CellFlow>, Vec<SpannedGap>)],
+    available: f64,
+    pad: f64,
+    size: f64,
+) -> Vec<Range<usize>> {
+    if columns == 0 {
+        return Vec::new();
+    }
+    // A boundary `c` in `1..columns` is span-safe when no non-banner cell crosses it.
+    let mut span_safe = vec![true; columns + 1];
+    for (_, cells, _) in flows {
+        for cell in cells {
+            if cell.col_span > 1 && !(cell.col == 0 && cell.col_span == columns) {
+                let end = (cell.col + cell.col_span).min(columns);
+                for slot in span_safe.get_mut(cell.col + 1..end).unwrap_or(&mut []) {
+                    *slot = false;
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    while start < columns {
+        let mut end = start;
+        let mut used = 0.0f64;
+        while let Some(&min_w) = minimum.get(end) {
+            let col_need = (min_w + 2.0 * pad).max(size * 3.0);
+            if end > start && used + col_need > available {
+                break;
+            }
+            used += col_need;
+            end += 1;
+        }
+        if end == start {
+            end = (start + 1).min(columns);
+        }
+        if end < columns && !span_safe.get(end).copied().unwrap_or(true) {
+            // Pull back to the nearest span-safe cut if it keeps at least 45% width.
+            let mut candidate = end;
+            let mut width_at_candidate = used;
+            while candidate > start + 1 {
+                candidate -= 1;
+                let dropped = minimum
+                    .get(candidate)
+                    .map_or(size * 3.0, |&m| (m + 2.0 * pad).max(size * 3.0));
+                width_at_candidate -= dropped;
+                if span_safe.get(candidate).copied().unwrap_or(false)
+                    && width_at_candidate >= available * 0.45
+                {
+                    end = candidate;
+                    break;
+                }
+            }
+        }
+        out.push(start..end);
+        start = end;
+    }
+    out
 }
 
 /// Gives each column a width. Relative widths from the table come first.
@@ -9807,7 +10937,60 @@ fn shared_widths(
         } else {
             available
         };
-        return relative.iter().map(|fraction| fraction * scale).collect();
+        let mut out: Vec<f64> = relative.iter().map(|fraction| fraction * scale).collect();
+        let alloc_total: f64 = out.iter().sum();
+        let min_req: Vec<f64> = minimum.iter().map(|m| m + padding).collect();
+        let min_req_total: f64 = min_req.iter().sum();
+        if min_req_total <= alloc_total + 0.5 {
+            let deficit: f64 = out
+                .iter()
+                .zip(&min_req)
+                .map(|(w, m)| (m - w).max(0.0))
+                .sum();
+            let surplus: f64 = out
+                .iter()
+                .zip(&min_req)
+                .map(|(w, m)| (w - m).max(0.0))
+                .sum();
+            if deficit > 0.5 && surplus >= deficit {
+                let take_ratio = deficit / surplus;
+                for (w, &m) in out.iter_mut().zip(&min_req) {
+                    if *w < m {
+                        *w = m;
+                    } else if *w > m {
+                        *w -= (*w - m) * take_ratio;
+                    }
+                }
+            }
+        } else if min_req_total <= available + 0.5 {
+            // Explicit relative widths summing below 1.0 (e.g. Pandoc grid
+            // tables inside a narrow two-column layout) can leave columns
+            // narrower than their unbreakable numeric tokens even when the
+            // available width fits every column's minimum comfortably.
+            for (w, &m) in out.iter_mut().zip(&min_req) {
+                if *w < m {
+                    *w = m;
+                }
+            }
+            let new_total: f64 = out.iter().sum();
+            if new_total > available + 0.5 {
+                let excess = new_total - available;
+                let surplus: f64 = out
+                    .iter()
+                    .zip(&min_req)
+                    .map(|(w, m)| (w - m).max(0.0))
+                    .sum();
+                if surplus > 0.5 {
+                    let take_ratio = (excess / surplus).min(1.0);
+                    for (w, &m) in out.iter_mut().zip(&min_req) {
+                        if *w > m {
+                            *w -= (*w - m) * take_ratio;
+                        }
+                    }
+                }
+            }
+        }
+        return out;
     }
     let natural: Vec<f64> = natural.iter().map(|width| width + padding).collect();
     let minimum: Vec<f64> = minimum
@@ -10247,10 +11430,10 @@ fn write_checkbox_ops(
     let by = y + size * 0.04 + (Checkbox::box_size(size) - side) * 0.5;
     let stroke = checkbox_stroke_width(size, side);
     let invisible = if !artifact {
-        let runs = fonts.runs(" ", Font::Regular, Direction::Ltr);
+        let runs = fonts.runs(" ", Font::REGULAR, Direction::Ltr);
         let fallback;
         let active = if runs.is_empty() {
-            fallback = fonts.runs(".", Font::Regular, Direction::Ltr);
+            fallback = fonts.runs(".", Font::REGULAR, Direction::Ltr);
             &fallback
         } else {
             &runs
@@ -10262,9 +11445,9 @@ fn write_checkbox_ops(
                     .get(run.variant)
                     .map_or_else(String::new, |v| v.name.clone());
                 let glyph_em = if !runs.is_empty() {
-                    fonts.measure(" ", Font::Regular)
+                    fonts.measure(" ", Font::REGULAR)
                 } else {
-                    fonts.measure(".", Font::Regular)
+                    fonts.measure(".", Font::REGULAR)
                 };
                 let sx = if glyph_em > 0.0 && size > 0.0 {
                     (advance / (glyph_em * size)).clamp(0.1, 10.0)
@@ -10642,6 +11825,7 @@ mod tests {
         let mut ts = Typeset::new(fonts);
         let style = ts
             .intern(&RunStyle {
+                cjk: 0,
                 size: 11.0,
                 bold: false,
                 italic: false,
@@ -10654,6 +11838,7 @@ mod tests {
                 scale: 1.0,
                 rise: 0.0,
                 link: None,
+                emphasis: None,
             })
             .expect("intern style");
         let zws: String = std::iter::repeat_n('\u{2060}', 8_000).collect();

@@ -29,6 +29,14 @@ pub(super) enum Tag {
     Bold,
     Italic,
     Strike,
+    /// `<ruby>` container for East Asian phonetic annotations.
+    Ruby,
+    /// `<rb>` ruby base segment.
+    RubyBase,
+    /// `<rt>` ruby annotation text drawn above the base.
+    RubyText,
+    /// `<rp>` fallback parentheses hidden when ruby rendering is supported.
+    RubyParen,
     /// A span with classes and a `style` attribute, for example `mark`.
     Span(Attr),
 }
@@ -54,6 +62,10 @@ fn classify(name: &str, attrs: &[(Text, Text)]) -> Option<Tag> {
         "b" | "strong" => Tag::Bold,
         "i" | "em" | "cite" | "var" => Tag::Italic,
         "s" | "del" | "strike" => Tag::Strike,
+        "ruby" => Tag::Ruby,
+        "rb" => Tag::RubyBase,
+        "rt" => Tag::RubyText,
+        "rp" => Tag::RubyParen,
         "mark" => class("mark"),
         "small" => class("small"),
         "kbd" | "code" | "samp" | "tt" => class("kbd"),

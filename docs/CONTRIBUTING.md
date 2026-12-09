@@ -32,7 +32,7 @@ Keep pull requests small, focused, and easy to review.
 
 - State the concrete problem in the PR description and link any relevant issue or row in [`ISSUES.md`](ISSUES.md).
 - Include a regression test that fails before your fix and passes after it.
-- Keep compatibility mode and native mode separate. Never change `--compat=pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact -->` (or `pandoc` symlink) output without black-box verification against the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> oracle. `--compat=pandoc-3.13` is an alias of `--compat=pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact -->`. Native-only extensions use the `x_` prefix and stay off in compat mode.
+- Keep compatibility mode and native mode separate. Never change `--compat=pandoc` (or `pandoc` symlink) output without black-box verification against the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> oracle. Native-only extensions use the `x_` prefix and stay off in compat mode.
 - Run the formatting, test, lint, and documentation checks on every crate you touch before opening or updating a PR.
 
 ```sh
@@ -43,6 +43,22 @@ RUSTDOCFLAGS="-D warnings" cargo doc -p CRATE --no-deps
 ```
 
 For workspace-wide verification, run `scripts/gate.sh` from the repository root.
+
+### The gate
+
+`scripts/gate.py` is the one gate for local runs, CI, releases and publishing. Each workflow step that checks the product calls it.
+
+- `scripts/gate.sh --profile quick` runs the fast checks before a commit: formatting, the workflow audit, the metadata checks, the wall-clock test scan, and Clippy on the crates that changed since `origin/main`. With one changed crate it took 6 minutes 46 seconds on an 8-core laptop at a load average of 25; Clippy took 6 minutes 20 seconds of that time.
+- `scripts/gate.sh` runs the `local` profile, which has each check of CI that can run on your machine.
+- `scripts/gate.sh --list` shows each check, its profiles, and the operating systems where it runs.
+
+Each check reports `PASS`, `FAIL`, or `SKIP` with the reason. A skip is a failure in CI, in the `ci`, `release`, `publish` and `security` profiles, and with `--require-tools`.
+
+The pinned versions of `cargo-deny` and `cargo-audit` are `PINNED_TOOLS` in `scripts/gate.py`. To update a pin, change it there and in the `tool:` input of each `taiki-e/install-action` step. The workflow audit fails until both agree.
+
+A test does not assert on a wall-clock time, because a loaded machine makes it fail on correct code. Assert on a deterministic measure, for example a step count, and put a real time limit inside `if std::env::var_os("WEAVON_TIMING").is_some() { ... }`. The `wallclock-tests` check finds a time limit outside that block. `scripts/gate.sh --profile timing` sets `WEAVON_TIMING` and runs the tests one at a time; run it on a quiet machine.
+
+The macOS runners are the slowest part of CI. The macOS job of `ci.yml` starts only after the `check` job passes on the same commit, and a new push to a pull request cancels the older run of that pull request. Each commit of `main` gets its own run, so each merged commit has a macOS result.
 
 ## Engineering standards
 
@@ -134,7 +150,7 @@ scripts/fuzz.sh crates/YOUR_CRATE TARGET 900
 
 ## Conformance cases
 
-The case format is documented in [`../conformance/README.md`](../conformance/README.md). Group related cases in one TOML file, drawing edge cases from the Pandoc manual and black-box oracle runs. When the oracle's output surprises you, keep the case anyway because the oracle defines `--compat=pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact -->` behaviour.
+The case format is documented in [`../conformance/README.md`](../conformance/README.md). Group related cases in one TOML file, drawing edge cases from the Pandoc manual and black-box oracle runs. When the oracle's output surprises you, keep the case anyway because the oracle defines `--compat=pandoc` behaviour.
 
 ## Fuzz targets
 

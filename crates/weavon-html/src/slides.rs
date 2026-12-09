@@ -339,9 +339,14 @@ mod tests {
             }
             blocks
         };
+        let stack_size = if cfg!(all(windows, debug_assertions)) {
+            8 << 20
+        } else {
+            2 << 20
+        };
         for format in FORMATS {
             std::thread::Builder::new()
-                .stack_size(2 << 20)
+                .stack_size(stack_size)
                 .spawn(move || {
                     let options = WriterOptions::default();
                     let valid = write(format, nested(136, false), &options, 150).unwrap();

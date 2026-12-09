@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "bullets-filter#read": {
       "key": "67b6b209d45ca4fd",

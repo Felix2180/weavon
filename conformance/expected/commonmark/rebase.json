@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "absolute-path#cmd": {
       "key": "92dd28b04434c8b0",

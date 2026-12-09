@@ -215,7 +215,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                     .is_some_and(|name| !is_default_char_style(name)))
     }
 
-    /// Wraps `out[floor..]` in Pandoc 3.13's nesting order (innermost -> outermost),
+    /// Wraps `out[floor..]` in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->'s nesting order (innermost -> outermost),
     /// keeping spaces inside so adjacent runs sharing an outer wrapper merge cleanly
     /// before edge spaces are lifted out.
     fn wrap_rendered_run(&self, props: &RunProps, out: &mut Vec<Inline>, floor: usize) {

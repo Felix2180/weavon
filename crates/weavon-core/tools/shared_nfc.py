@@ -17,7 +17,7 @@ Outputs:
     compresses;
   - crates/weavon-core/tests/nfc_oracle.json: inputs and the `Str` text that
     `pandoc -f commonmark -t json` gives for them. WEAVON_ORACLE_PANDOC is
-    the path of Pandoc 3.13. The inputs come from a random generator with a
+    the path of Pandoc 3.14. The inputs come from a random generator with a
     fixed seed.
 """
 import json

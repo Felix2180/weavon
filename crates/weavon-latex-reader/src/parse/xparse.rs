@@ -494,20 +494,20 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         &mut self,
         signature: &Signature,
         name: &str,
-    ) -> R<(Vec<Vec<Tok>>, Vec<Tok>)> {
+    ) -> R<(Vec<Vec<Tok>>, Vec<Tok>, bool)> {
         let arguments = self
             .document_arguments(signature, Some(name))?
             .unwrap_or_default();
-        let body = if signature
+        let (body, closed) = if signature
             .0
             .iter()
             .any(|parameter| matches!(parameter.kind, ParameterKind::Body(_)))
         {
-            Vec::new()
+            (Vec::new(), true)
         } else {
-            self.environment_body_tokens(name).0
+            self.environment_body_tokens(name)
         };
-        Ok((arguments, body))
+        Ok((arguments, body, closed))
     }
 
     fn document_arguments(

@@ -15,6 +15,8 @@ UUID_RE = re.compile(
 )
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+from paths import cargo_binary  # noqa: E402
 API_VERSION = [1, 23, 1, 2]
 EMPTY_ATTR = ["", [], []]
 BINARY_FORMATS = {
@@ -198,7 +200,7 @@ def main():
     parser.add_argument(
         "--weavon",
         type=Path,
-        default=Path(os.environ.get("WEAVON_BIN", ROOT / "target/debug/weavon")),
+        default=Path(os.environ.get("WEAVON_BIN", cargo_binary("weavon", "debug"))),
     )
     parser.add_argument(
         "--oracle",

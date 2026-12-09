@@ -5,7 +5,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-readme.workspace = true
+readme = "README.md"
 repository.workspace = true
 homepage.workspace = true
 authors.workspace = true
@@ -64,6 +64,10 @@ flate2 = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 weavon-harness = { path = "../weavon-harness" }
+
+# The peak memory of a child process in `tests/latex_reader_memory.rs`.
+[target.'cfg(unix)'.dev-dependencies]
+nix = { version = "0.31", default-features = false, features = ["resource"] }
 
 [lints]
 workspace = true

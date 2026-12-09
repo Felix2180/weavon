@@ -28,7 +28,8 @@ use crate::scope::Scoped;
 use crate::tokens::{Kind, KindTag, MAX_SPAN_BYTES, SpanLimit, TextPool, Tok, tokenize};
 
 /// The expansion depth at which Weavon stops a macro as a loop.
-pub const MAX_EXPANSION_DEPTH: u32 = 100;
+/// The deepest macro expansion chain Pandoc 3.14 permits before reporting a loop.
+pub const MAX_EXPANSION_DEPTH: u32 = 20;
 /// The longest optional argument of `\cites` that the lookahead accepts.
 pub const MAX_OPTION_TOKENS: usize = 256;
 /// Macro expansion token budget per input token.
@@ -120,11 +121,54 @@ pub enum Until {
     Bracket,
 }
 
+/// The body of an environment, from the token after `\begin{NAME}`.
+/// Pandoc reads an environment as raw TeX when its body fails before the
+/// first element of the body is complete. An option or a space is such an
+/// element. A failure after it stops the document.
+#[derive(Clone, Copy, Debug)]
+pub struct Body {
+    /// The count of consumed tokens at the start of the body.
+    pub bumps: usize,
+    /// The nesting depth of the rules that read the body.
+    pub depth: usize,
+    /// True when an element of the body is complete.
+    pub committed: bool,
+}
+
+/// The chosen branch of a conditional of the input: the tokens from its key
+/// up to `end`, at the expansion depth `depth`.
+#[derive(Clone, Copy, Debug)]
+pub struct Branch {
+    pub end: usize,
+    pub depth: u32,
+    /// The key of the branch that holds this branch.
+    pub parent: Option<usize>,
+}
+
+/// Position of a matching `\else` or `\fi` in the source token stream.
+#[derive(Clone, Copy, Debug)]
+pub struct CondMark {
+    pub index: usize,
+    /// When the marker occurred inside a `\verb|...|` token, the byte offset
+    /// inside that token's text immediately after the keyword.
+    pub verb_tail: Option<usize>,
+}
+
 /// The state of a figure or a table environment.
 #[derive(Debug, Default)]
 pub struct Float {
     pub caption: Option<(Option<Vec<Inline>>, Vec<Inline>)>,
     pub label: Option<Text>,
+    pub is_figure: bool,
+}
+
+impl Float {
+    pub fn figure() -> Self {
+        Self {
+            is_figure: true,
+            ..Self::default()
+        }
+    }
 }
 
 /// Lazy source origin for expanded or re-tokenized pending tokens.
@@ -329,7 +373,8 @@ pub struct Parser<'a, 'c> {
     pub pending: Vec<Tok>,
     pub pending_origins: Vec<(usize, Origin)>,
     pub last_origin: Option<Origin>,
-    pub expansion_call: Option<(Tok, Origin)>,
+    pub expansion_call: Option<(Tok, Origin, bool)>,
+    pub after_newcommand_at: Option<usize>,
     pub fi_profile: Vec<(i64, i64)>,
     pub profile_valid: usize,
     pub macros: Scoped<Macro>,
@@ -383,6 +428,8 @@ pub struct Parser<'a, 'c> {
     pub failed_tables: HashSet<(u32, u32)>,
     pub closed_begins: std::cell::OnceCell<HashSet<usize>>,
     pub group_ends: std::cell::OnceCell<HashMap<usize, usize>>,
+    /// For each input token, the index of the next token that starts a block.
+    pub next_block_tokens: std::cell::OnceCell<Vec<u32>>,
     pub failed_arguments: Option<(usize, usize, usize)>,
     pub failed_delimiters: HashMap<(usize, bool), (usize, usize)>,
     pub next_delimiter_id: usize,
@@ -394,8 +441,13 @@ pub struct Parser<'a, 'c> {
     pub file_contents: HashMap<Text, Text>,
     pub flags: Scoped<bool>,
     pub toggles: Scoped<bool>,
-    pub conditionals: std::cell::OnceCell<HashMap<usize, (Option<usize>, usize)>>,
+    pub conditionals: std::cell::OnceCell<HashMap<usize, (Option<CondMark>, CondMark)>>,
     pub skips: HashMap<usize, usize>,
+    /// The chosen branches of the conditionals of the input, by the index of
+    /// their first token. See [`Parser::next_depth`].
+    pub branches: std::collections::BTreeMap<usize, Branch>,
+    /// The start of the body of the innermost environment. See [`Body`].
+    pub body: Option<Body>,
     pub quote_kinds: Vec<QuoteType>,
     pub titlecase_exclusions: HashSet<Text>,
     pub case_depth: usize,
@@ -442,6 +494,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             pending_origins: Vec::new(),
             last_origin: None,
             expansion_call: None,
+            after_newcommand_at: None,
             fi_profile: Vec::new(),
             profile_valid: 0,
             macros: Scoped::default(),
@@ -491,6 +544,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             failed_tables: HashSet::new(),
             closed_begins: std::cell::OnceCell::new(),
             group_ends: std::cell::OnceCell::new(),
+            next_block_tokens: std::cell::OnceCell::new(),
             failed_arguments: None,
             failed_delimiters: HashMap::new(),
             next_delimiter_id: 0,
@@ -508,6 +562,8 @@ impl<'a, 'c> Parser<'a, 'c> {
             flags: Scoped::default(),
             toggles: Scoped::default(),
             skips: HashMap::new(),
+            branches: std::collections::BTreeMap::new(),
+            body: None,
             conditionals: std::cell::OnceCell::new(),
         })
     }

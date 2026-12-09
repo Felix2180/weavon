@@ -430,6 +430,20 @@ class OracleHeapLimit(unittest.TestCase):
         self.assertTrue(failure.startswith("no result: the oracle reached its heap limit"), failure)
 
 
+class Report(unittest.TestCase):
+    def test_the_report_names_each_failure_and_the_counts_add_up(self):
+        cases = [suite.CommandCase(f"command/{n}.md#1", "command", "pandoc", "", "") for n in (1, 2, 3)]
+        found = suite.Discovery(cases, [suite.Unsupported("unit", 4, "Haskell unit tests")])
+        results = {"command/1.md#1": None, "command/2.md#1": "output differs"}
+        report = run.summarize(found, results, {"command/3.md#1": "a reason"}, "weavon", "", "pandoc 9.9")
+        self.assertEqual(report["oracle"], "pandoc 9.9")
+        self.assertEqual(report["failing"], ["command/2.md#1"])
+        self.assertEqual(report["excluded_tests"], {"command/3.md#1": "a reason"})
+        totals = report["totals"]
+        self.assertEqual((totals["pass"], totals["fail"], totals["skipped"]), (1, 1, 5))
+        self.assertEqual(totals["pass"] + totals["fail"] + totals["skipped"], totals["units"])
+
+
 class OracleSelfCheck(unittest.TestCase):
     def test_the_oracle_as_the_tested_program_gets_the_heap_limit(self):
         import contextlib
@@ -445,6 +459,7 @@ class OracleSelfCheck(unittest.TestCase):
                 json.dump({"passing": ["command/1.md#1"]}, handle)
             for program in ("/usr/bin/true", "/usr/bin/false"):
                 with mock.patch.object(run.testsuite, "discover", return_value=found), \
+                        mock.patch.object(run.oracle, "checked_oracle", return_value="fake 1"), \
                         contextlib.redirect_stdout(io.StringIO()):
                     codes[program] = run.main(["--pandoc", program, "--suite", directory,
                                                "--oracle", "/usr/bin/true", "--baseline", baseline, "--jobs", "1"])

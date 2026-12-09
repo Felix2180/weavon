@@ -1440,7 +1440,7 @@ fn heading(id: &str, inlines: Vec<Inline>) -> Block {
     Block::header(1, Attr::new(id, vec![], vec![]), inlines)
 }
 
-/// Pandoc 3.13 keeps the edge spaces of a heading and keeps an empty
+/// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> keeps the edge spaces of a heading and keeps an empty
 /// heading, which takes an identifier. A heading after it gets the next
 /// identifier, and a link to its bookmark follows. Native mode trims the
 /// edges and drops the empty heading.
@@ -1497,7 +1497,7 @@ fn heading_edges_and_empty_headings_follow_pandoc_in_compat_mode() {
     assert_eq!(headings[0], &heading("intro", text("Intro")));
 }
 
-/// Pandoc 3.13 keeps an empty heading and an empty leading metadata
+/// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> keeps an empty heading and an empty leading metadata
 /// paragraph with a bottom border, and gives no horizontal rule for them.
 /// The next heading gets the identifier `section-1`. Native mode drops the
 /// empty heading and gives the rule.
@@ -1537,7 +1537,7 @@ fn empty_headings_with_a_bottom_border_stay_in_compat_mode() {
     assert_eq!(compat.blocks, vec![Block::Para(text("Body"))]);
 }
 
-/// Pandoc 3.13 keeps the edge spaces of the leading metadata paragraphs and
+/// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> keeps the edge spaces of the leading metadata paragraphs and
 /// a metadata paragraph with only a space. Native mode trims them.
 #[test]
 fn leading_metadata_paragraphs_keep_their_edges_in_compat_mode() {

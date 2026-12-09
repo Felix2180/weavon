@@ -1,4 +1,4 @@
-//! Compares Typst conversions with Pandoc 3.13.
+//! Compares Typst conversions with <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 
 use std::env;
 use std::io::{self, Write};
@@ -286,7 +286,7 @@ fn record(name: &str, result: TestResult, failures: &mut Vec<String>) {
 }
 
 #[test]
-#[ignore = "Requires Pandoc 3.13, its test files, and the corpus"]
+#[ignore = "Requires Pandoc 3.14, its test files, and the corpus"]
 fn oracle_parity() -> TestResult {
     let dir = PathBuf::from(env::var("WEAVON_PANDOC_SRC")?).join("test");
     let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/pandoc-testsuite");
@@ -412,7 +412,7 @@ print(json.dumps([dataclasses.asdict(case) for case in found.cases
 }
 
 #[test]
-#[ignore = "Requires Pandoc 3.13"]
+#[ignore = "Requires Pandoc 3.14"]
 fn review_oracle_parity() -> TestResult {
     use std::fmt::Write as _;
     use weavon_ast::{Block, Inline};

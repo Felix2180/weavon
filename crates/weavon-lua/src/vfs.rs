@@ -279,9 +279,21 @@ fn remove(host: &mut dyn Host, path: &str) -> io::Result<()> {
 fn temporary_name(host: &mut dyn Host) -> io::Result<String> {
     let directory = host
         .environment_variable("TMPDIR")
-        .map(|value| value.trim_end_matches('/').to_owned())
+        .or_else(|| host.environment_variable("TEMP"))
+        .or_else(|| host.environment_variable("TMP"))
+        .map(|value| value.trim_end_matches(['/', '\\']).to_owned())
         .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "/tmp".to_owned());
+        .unwrap_or_else(|| {
+            if cfg!(windows) {
+                std::env::temp_dir()
+                    .to_str()
+                    .map(|s| s.trim_end_matches(['/', '\\']).to_owned())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "/tmp".to_owned())
+            } else {
+                "/tmp".to_owned()
+            }
+        });
     let mut last = io::Error::from(io::ErrorKind::AlreadyExists);
     for attempt in 0u32..100 {
         let random = host.random_bytes(4);

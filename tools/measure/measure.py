@@ -396,7 +396,11 @@ def tool_version(name: str, directory: str) -> str:
 
 
 def target_dir() -> Path:
-    return Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "target")
+    tools_dir = str(ROOT / "tools")
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    import paths as repo_paths
+    return repo_paths.cargo_target_dir(root=ROOT)
 
 
 PROGRAMS = {"weavon": "weavon", "harness": "weavon-harness"}
@@ -435,9 +439,15 @@ def program_snapshot(names: list[str]) -> Iterator[Programs]:
     folder = Path(tempfile.mkdtemp(prefix="weavon-measure-"))
     try:
         paths, hashes = {}, {}
+        tools_dir = str(ROOT / "tools")
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        import paths as repo_paths
+        suffix = repo_paths.exe_suffix()
         for name in names:
-            source = target_dir() / "debug" / PROGRAMS[name]
-            copy = folder / PROGRAMS[name]
+            exe_name = f"{PROGRAMS[name]}{suffix}"
+            source = target_dir() / "debug" / exe_name
+            copy = folder / exe_name
             try:
                 shutil.copy2(source, copy)
             except OSError as error:

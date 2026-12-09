@@ -596,7 +596,7 @@ mod tests {
             native_ctx.diagnostics()
         );
 
-        // Compat mode leaves MediaBag untouched and emits \includesvg as Pandoc 3.13 does.
+        // Compat mode leaves MediaBag untouched and emits \includesvg as <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> does.
         let mut compat_ctx = Context::pure();
         compat_ctx.set_compat_mode(CompatMode::Pandoc3_14);
         compat_ctx.media.insert(

@@ -224,10 +224,10 @@
       "stderr": "Error running filter './nosuch.sh':\nCould not find executable ./nosuch.sh\n"
     },
     "filter-missing-name-without-a-slash#cmd": {
-      "key": "2a854d283424f3e6",
+      "key": "8de8f79b44ef6867",
       "exit": 83,
       "stdout": "",
-      "stderr": "Error running filter 'randoc-no-such-filter':\nCould not find executable randoc-no-such-filter\n"
+      "stderr": "Error running filter 'weavon-no-such-filter':\nCould not find executable weavon-no-such-filter\n"
     },
     "filter-name-in-the-working-directory#cmd": {
       "key": "edb4a321ce8c4e3a",

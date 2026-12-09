@@ -1,6 +1,6 @@
 //! Writers for HTML documents and HTML slide decks.
 //!
-//! The writer gives the same bytes as `pandoc -t html` in Pandoc 3.13 for
+//! The writer gives the same bytes as `pandoc -t html` in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> for
 //! fragment output (no template). The program adds the final newline.
 //!
 //! The oracle matrices `src/*.jsonl` (from the scripts in `tools/`) are not
@@ -350,5 +350,100 @@ mod tests {
         assert!(writer("html4").is_some());
         assert!(writer("xhtml").is_none());
         assert!(writer("markdown").is_none());
+    }
+
+    #[test]
+    fn figure_caption_alt_and_table_width_style_match_pandoc_314() {
+        use weavon_ast::{
+            Alignment, Attr, Block, Caption, ColSpec, ColWidth, Inline, Table, TableBody,
+            TableFoot, TableHead, Target,
+        };
+        use weavon_core::{Context, WriterOptions};
+
+        let opts = WriterOptions::default();
+        // Explicit `alt` attribute on image overrides alt inlines for aria-hidden check.
+        let fig = |cap_inlines: Vec<Inline>| {
+            Block::figure(
+                Attr::default(),
+                Caption {
+                    short: None,
+                    long: vec![Block::Plain(cap_inlines)],
+                },
+                vec![Block::Plain(vec![Inline::image(
+                    Attr::new("", vec![], vec![("alt".into(), "altx".into())]),
+                    vec![Inline::SoftBreak],
+                    Target::new("f.png", ""),
+                )])],
+            )
+        };
+        assert_eq!(
+            render_blocks(&[fig(vec![Inline::SoftBreak])], &opts, &mut Context::pure()).unwrap(),
+            "<figure>\n<img src=\"f.png\" alt=\"altx\" />\n<figcaption> </figcaption>\n</figure>"
+        );
+        assert_eq!(
+            render_blocks(
+                &[fig(vec![Inline::Str("altx".into())])],
+                &opts,
+                &mut Context::pure(),
+            )
+            .unwrap(),
+            "<figure>\n<img src=\"f.png\" alt=\"altx\" />\n<figcaption aria-hidden=\"true\">altx</figcaption>\n</figure>"
+        );
+
+        // Computed table width style appears before user key-value attributes and does not override style.
+        let mk_table = |attr: Attr| {
+            Block::Table(Box::new(Table {
+                attr,
+                caption: Caption::default(),
+                col_specs: vec![
+                    ColSpec {
+                        align: Alignment::AlignDefault,
+                        width: ColWidth::ColWidthDefault,
+                    },
+                    ColSpec {
+                        align: Alignment::AlignDefault,
+                        width: ColWidth::ColWidth(0.15),
+                    },
+                ],
+                head: TableHead::default(),
+                bodies: vec![TableBody::default()],
+                foot: TableFoot::default(),
+            }))
+        };
+        let t1 = render_blocks(
+            &[mk_table(Attr::new(
+                "tid",
+                vec!["c1".into()],
+                vec![("data-emoji".into(), "smile".into())],
+            ))],
+            &opts,
+            &mut Context::pure(),
+        )
+        .unwrap();
+        assert!(
+            t1.starts_with(
+                "<table id=\"tid\" class=\"c1\" style=\"width:15%;\" data-emoji=\"smile\">\n"
+            ),
+            "{t1}"
+        );
+        let t2 = render_blocks(
+            &[mk_table(Attr::new(
+                "tid",
+                vec!["c1".into()],
+                vec![
+                    ("style".into(), "color:red".into()),
+                    ("k".into(), "v".into()),
+                ],
+            ))],
+            &opts,
+            &mut Context::pure(),
+        )
+        .unwrap();
+        assert!(
+            t2.starts_with("<table id=\"tid\" class=\"c1\" style=\"color:red\" data-k=\"v\">\n"),
+            "{t2}"
+        );
+        assert!(shared::is_html5_attribute_name("width"));
+        assert!(!shared::is_html5_attribute_name("align"));
     }
 }

@@ -81,7 +81,7 @@ fn small_constructors() {
 }
 
 /// Expected values from `pandoc.template` with the `uppercase` and
-/// `lowercase` pipes in Pandoc 3.13.
+/// `lowercase` pipes in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 #[test]
 fn map_text_keeps_stored_widths() {
     let upper = |d: &Doc| d.map_text(&|s| s.to_uppercase());
@@ -118,7 +118,7 @@ fn map_text_keeps_stored_widths() {
     );
 }
 
-/// Expected values from `pandoc.template` (`$x$|`) in Pandoc 3.13.
+/// Expected values from `pandoc.template` (`$x$|`) in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 #[test]
 fn remove_final_newline_drops_one_break() {
     let apply = |d: Doc| (remove_final_newline(d) + literal("|")).render(None);
@@ -204,7 +204,7 @@ fn nesting_empty_does_not_allocate_the_indent() {
     assert!(hang(usize::MAX, empty(), empty()).is_empty());
 }
 
-/// Expected values from `pandoc.layout` in Pandoc 3.13.
+/// Expected values from `pandoc.layout` in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 #[test]
 fn zero_width_blocks_align_at_the_requested_width() {
     for block in [lblock, cblock, rblock] {
@@ -221,7 +221,7 @@ fn zero_width_blocks_align_at_the_requested_width() {
     }
 }
 
-/// Expected values match `pandoc.layout` in Pandoc 3.13 for the same 10000
+/// Expected values match `pandoc.layout` in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> for the same 10000
 /// levels without overflowing the call stack.
 #[test]
 fn deep_nesting_uses_no_call_stack() {
@@ -347,7 +347,7 @@ fn negative_column_after_overflow_becomes_zero() {
     assert_eq!(queries, (0, 0, 1, 0));
 }
 
-/// Expected values from `pandoc.layout` in Pandoc 3.13.
+/// Expected values from `pandoc.layout` in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 #[test]
 fn before_non_blank_looks_at_blocks_and_fills() {
     let after = |d: Doc| (before_non_blank(literal("x")) + d).render(None);
@@ -705,4 +705,83 @@ fn the_ascii_width_shortcut_agrees_with_the_state_machine() {
             );
         }
     }
+}
+
+#[test]
+fn split_edges_peels_outer_spaces_and_breaks_in_linear_steps() {
+    assert_eq!(split_edges(empty()), (empty(), empty(), empty()));
+    assert_eq!(
+        split_edges(space() + space()),
+        (space() + space(), empty(), empty())
+    );
+    assert_eq!(
+        split_edges(space() + cr() + literal("a") + literal("\\") + cr()),
+        (space() + cr(), literal("a") + literal("\\"), cr())
+    );
+    // Literal spaces stay inside the middle document.
+    assert_eq!(
+        split_edges(literal(" a ")),
+        (empty(), literal(" a "), empty())
+    );
+    // Repeated wrapping keeps linear step count.
+    let mut doc = space() + literal("x") + space();
+    let total = steps::of(|| {
+        for _ in 0..4_000 {
+            let (lead, mid, trail) = split_edges(std::mem::take(&mut doc));
+            doc = lead + (literal("*") + mid + literal("*")) + trail;
+        }
+    });
+    assert!(total < 100_000, "split_edges took {total} steps");
+    let rendered = nowrap(doc).render(None);
+    assert!(rendered.starts_with(" *") && rendered.ends_with("* "));
+}
+
+#[test]
+fn break_and_space_helpers_work_and_scale_linearly() {
+    assert!(!has_break(&empty()));
+    assert!(!has_break(&(literal("a") + space() + literal("b"))));
+    assert!(has_break(&cr()));
+    assert!(has_break(&blankline()));
+    assert!(has_break(&literal("a\nb")));
+    assert!(has_break(&nest(2, cr())));
+
+    let mmd = literal("<div>")
+        + blankline()
+        + blankline()
+        + literal("</div>")
+        + cr()
+        + nest(2, literal("a") + blankline() + literal("b"));
+    let dot = cr() + literal(".") + cr();
+    let replaced = nest(2, replace_top_blanklines(mmd, &dot));
+    assert_eq!(
+        replaced.render(None),
+        "  <div>\n  .\n  .\n  </div>\n    a\n\n    b"
+    );
+
+    let frozen = freeze_space_before(
+        space() + space() + literal("10.") + space() + literal("-") + space(),
+        |w| w == "10." || w == "-",
+    );
+    assert_eq!((literal("- ") + frozen).render(None), "-   10. -");
+    let split_nodes = freeze_space_before(
+        literal("aaaaaaaaaa")
+            + space()
+            + literal("word")
+            + space()
+            + literal("1")
+            + literal(".")
+            + space()
+            + literal("x"),
+        |w| w == "1.",
+    );
+    assert_eq!(split_nodes.render(Some(15)), "aaaaaaaaaa word\n1. x");
+    let no_freeze_end = freeze_space_before(space() + literal("-"), |w| w == "-");
+    assert_eq!(no_freeze_end.render(None), "-");
+
+    let big = hcat((0..10_000).map(|_| space() + literal("-") + space()));
+    let cost = steps::of(|| {
+        let out = freeze_space_before(big, |w| w == "-");
+        assert!(!out.is_empty());
+    });
+    assert!(cost < 200_000, "freeze_space_before took {cost} steps");
 }

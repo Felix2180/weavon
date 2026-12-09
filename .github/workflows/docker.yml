@@ -23,7 +23,7 @@ concurrency:
 jobs:
   image:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 110
     permissions:
       contents: read
       packages: write
@@ -98,13 +98,8 @@ jobs:
             --push \
             .
 
-      - name: Run the pushed image
+      - name: Run the unified container gate
         env:
-          TAG: ${{ steps.tag.outputs.tag }}
-          IMAGE: ${{ steps.tag.outputs.image }}
-        run: |
-          set -euo pipefail
-          docker run --rm "$IMAGE:$TAG" --version
-          docker run --rm --entrypoint pandoc "$IMAGE:$TAG" --version
-          printf '# Hello\n' | docker run --rm -i "$IMAGE:$TAG" -f markdown -t html | grep -qF '<h1 id="hello">Hello</h1>'
-          docker image inspect "$IMAGE:$TAG" --format 'The image is {{.Size}} bytes.'
+          PYTHONDONTWRITEBYTECODE: "1"
+          IMAGE_REF: ${{ steps.tag.outputs.image }}:${{ steps.tag.outputs.tag }}
+        run: python3 -B scripts/gate.py --check container-image --image "$IMAGE_REF"

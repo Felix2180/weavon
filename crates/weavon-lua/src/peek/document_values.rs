@@ -74,7 +74,7 @@ impl Cx<'_> {
                 _ => Err(mismatch("Attr", value)),
             },
             Value::Table(table) => self.attr_table(value, table),
-            other => Err(PeekError::throw(format!(
+            other => Err(PeekError::failure(format!(
                 "Cannot get Attr from {}",
                 haskell_type_name(other)
             ))),
@@ -264,7 +264,7 @@ impl Cx<'_> {
                 )?;
                 SRow::new(self, SRowData { attr, cells })
             }
-            _ => Err(mismatch("Cell or table", value)),
+            _ => Err(mismatch("Row or table", value)),
         }
     }
 
@@ -314,6 +314,16 @@ impl Cx<'_> {
             _ => Err(mismatch("Cell or table", value)),
         };
         retrieving("TableBody", read())
+    }
+
+    /// Reads the `bodies` argument of `pandoc.Table`: one table body, or
+    /// else a list of table bodies. <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> gives "all choices failed"
+    /// when neither form converts.
+    pub(crate) fn stable_bodies(&self, value: &Value) -> Peek<Vec<STableBody>> {
+        let one = self.stable_body_fuzzy(value).map(|body| vec![body]);
+        all_choices(or_else(one, || {
+            self.list(value, |body| self.stable_body_fuzzy(body))
+        }))
     }
 
     /// Reads a column specification: a pair of an alignment and a width.

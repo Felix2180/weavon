@@ -107,7 +107,18 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             class.policy,
             EnvironmentPolicy::Retry | EnvironmentPolicy::RawRetry
         ) {
-            return self.known_environment(name, class.kind, blocks, in_item);
+            let Some(snapshot) = self.snapshot() else {
+                return self.known_environment(name, class.kind, blocks, in_item);
+            };
+            let prev_len = blocks.len();
+            match self.known_environment_tracked(name, class.kind, blocks, in_item) {
+                (Err(Stop::Unexpected(_)), true) => {
+                    blocks.truncate(prev_len);
+                    self.restore(snapshot);
+                    return self.raw_fallback(name, blocks);
+                }
+                (result, _) => return result,
+            }
         }
         let mut start = self.snapshot();
         let failed = start.as_ref().and_then(|s| s.source_position);
@@ -157,9 +168,15 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 }
             }
         }
+        self.raw_fallback(name, blocks)
+    }
+
+    /// The last rule of the chain: the source text of the environment, which
+    /// only `raw_tex` keeps.
+    fn raw_fallback(&mut self, name: &str, blocks: &mut Vec<Block>) -> R<()> {
         let mut raw = Vec::new();
         self.raw_environment(name, &mut raw)?;
-        if raw_tex {
+        if self.raw_tex() {
             blocks.extend(raw);
         }
         Ok(())
@@ -237,8 +254,40 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         blocks: &mut Vec<Block>,
         in_item: bool,
     ) -> R<()> {
+        self.known_environment_tracked(name, kind, blocks, in_item)
+            .0
+    }
+
+    /// An environment, and true when its body failed before its first
+    /// element was complete. See [`Body`].
+    fn known_environment_tracked(
+        &mut self,
+        name: &str,
+        kind: EnvironmentKind,
+        blocks: &mut Vec<Block>,
+        in_item: bool,
+    ) -> (R<()>, bool) {
         self.bump();
         self.skip_argument_tokens();
+        let body = Body {
+            bumps: self.bumps,
+            depth: self.depth,
+            committed: false,
+        };
+        let outer = self.body.replace(body);
+        let result = self.environment_content(name, kind, blocks, in_item);
+        let body = std::mem::replace(&mut self.body, outer);
+        let failed_first = result.is_err() && body.is_some_and(|body| !body.committed);
+        (result, failed_first)
+    }
+
+    fn environment_content(
+        &mut self,
+        name: &str,
+        kind: EnvironmentKind,
+        blocks: &mut Vec<Block>,
+        in_item: bool,
+    ) -> R<()> {
         match kind {
             EnvironmentKind::Theorem => return self.theorem(name, blocks),
             EnvironmentKind::Language(language) => {
@@ -512,7 +561,14 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             self.bump();
             self.skip_word_spaces();
             self.skip_overlay();
-            let term = self.bracket_inlines()?;
+            let term = if name == "description" {
+                match self.bracket_tokens() {
+                    Some(tokens) => Some(self.inlines_of(tokens)?),
+                    None => None,
+                }
+            } else {
+                self.bracket_inlines()?
+            };
             if name == "description" && term.is_none() && in_item {
                 let mut gap = self.scan().peekable();
                 skip_option_gap(&mut gap, usize::MAX);
@@ -863,52 +919,62 @@ pub(crate) fn is_inline_environment(name: &str) -> bool {
 impl<'a, 'c> ColdRef<'_, 'a, 'c> {
     /// True when the group that the next token opens holds a paragraph
     /// break or a block at any depth. Pandoc reads such a group as blocks.
-    /// The scan stops at the first block, so a run of such groups is linear.
+    /// For the input, two indexes give the answer without a scan: the end
+    /// of each group and the next block token. So deep groups are linear.
     pub(super) fn group_holds_block(&self) -> bool {
         if !self.finished && self.pending.is_empty() && self.skips.is_empty() && !plain_scans() {
             let base = self.position;
-            let mut at = base;
-            let mut nesting = 0usize;
-            while let Some(&tok) = self.tokens.get(at) {
-                at += 1;
-                match tok.tag() {
-                    KindTag::Open => nesting += 1,
-                    KindTag::Close => {
-                        nesting = nesting.saturating_sub(1);
-                        if nesting == 0 {
-                            self.scanned.set(self.scanned.get() + (at - base));
-                            return false;
-                        }
-                    }
-                    KindTag::Par => {
-                        self.scanned.set(self.scanned.get() + (at - base));
-                        return true;
-                    }
-                    KindTag::Word => {
-                        if let Some(name) = self.tok_word(&tok) {
-                            if name == "begin" {
-                                let slice = self.tokens.get(at..).unwrap_or_default();
-                                let environment =
-                                    name_in(slice.iter().take(64), self.input, &self.pool);
-                                if environment.is_some_and(|name| !is_inline_environment(&name)) {
-                                    self.scanned.set(self.scanned.get() + (at - base));
-                                    return true;
-                                }
-                            } else if sectioning_level(name).is_some()
-                                || matches!(name, "title" | "author" | "date" | "rule")
-                            {
-                                self.scanned.set(self.scanned.get() + (at - base));
-                                return true;
-                            }
-                        }
-                    }
-                    _ => {}
-                }
+            if self
+                .tokens
+                .get(base)
+                .is_some_and(|tok| tok.tag() == KindTag::Open)
+            {
+                let next_block = self
+                    .next_block_tokens
+                    .get_or_init(|| self.next_block_tokens())
+                    .get(base)
+                    .copied()
+                    .unwrap_or(u32::MAX);
+                let ends = self.group_ends.get_or_init(|| match_groups(&self.tokens));
+                return match ends.get(&base) {
+                    Some(&end) => (next_block as usize) < end,
+                    None => next_block != u32::MAX,
+                };
             }
-            self.scanned.set(self.scanned.get() + (at - base));
-            return false;
         }
         self.tokens_hold_block(self.scan())
+    }
+
+    /// For each input token, the index of the first token at or after it
+    /// that is a block for [`Self::group_holds_block`], or `u32::MAX`.
+    fn next_block_tokens(&self) -> Vec<u32> {
+        let mut next = vec![u32::MAX; self.tokens.len()];
+        let mut after = u32::MAX;
+        for (at, tok) in self.tokens.iter().enumerate().rev() {
+            if self.is_block_token(tok, self.tokens.get(at + 1..).unwrap_or_default().iter()) {
+                after = u32::try_from(at).unwrap_or(u32::MAX);
+            }
+            next[at] = after;
+        }
+        next
+    }
+
+    /// True when TOK is a paragraph break or starts a block. REST are the
+    /// tokens after it.
+    fn is_block_token<'t>(&self, tok: &Tok, rest: impl Iterator<Item = &'t Tok>) -> bool {
+        match tok.kind() {
+            Kind::Par => true,
+            Kind::Word => self.tok_word(tok).is_some_and(|name| {
+                if name == "begin" {
+                    name_in(rest.take(64), self.input, &self.pool)
+                        .is_some_and(|name| !is_inline_environment(&name))
+                } else {
+                    sectioning_level(name).is_some()
+                        || matches!(name, "title" | "author" | "date" | "rule")
+                }
+            }),
+            _ => false,
+        }
     }
 
     fn tokens_hold_block<'t>(&self, mut tokens: impl Iterator<Item = &'t Tok> + Clone) -> bool {
@@ -922,22 +988,7 @@ impl<'a, 'c> ColdRef<'_, 'a, 'c> {
                         return false;
                     }
                 }
-                Kind::Par => return true,
-                Kind::Word => {
-                    if let Some(name) = self.tok_word(tok) {
-                        if name == "begin" {
-                            let environment =
-                                name_in(tokens.clone().take(64), self.input, &self.pool);
-                            if environment.is_some_and(|name| !is_inline_environment(&name)) {
-                                return true;
-                            }
-                        } else if sectioning_level(name).is_some()
-                            || matches!(name, "title" | "author" | "date" | "rule")
-                        {
-                            return true;
-                        }
-                    }
-                }
+                _ if self.is_block_token(tok, tokens.clone()) => return true,
                 _ => {}
             }
         }

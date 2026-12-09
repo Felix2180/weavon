@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "block-between-code#e2e:csljson": {
       "key": "62a5e3038351a383",

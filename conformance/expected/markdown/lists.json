@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "bullet-after-paragraph-no-blank#read": {
       "key": "97ca58a6dda97fc6",

@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "autolink-attributes#read": {
       "key": "d3c32afbba91309e",

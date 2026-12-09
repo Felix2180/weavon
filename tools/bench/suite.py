@@ -39,6 +39,10 @@ if str(BENCH_DIR) not in sys.path:
     sys.path.insert(0, str(BENCH_DIR))
 
 import pdf_engines  # noqa: E402
+
+if str(ROOT / "tools") not in sys.path:
+    sys.path.insert(0, str(ROOT / "tools"))
+import paths as repo_paths  # noqa: E402
 import run as bench_run  # noqa: E402
 
 SCHEMA_VERSION = 2
@@ -1554,8 +1558,8 @@ def main(argv: list[str] | None = None) -> int:
     weavon_path = pdf_engines.find_executable(
         args.weavon,
         [
-            ROOT / "target" / "dist" / "weavon",
-            ROOT / "target" / "release" / "weavon",
+            repo_paths.cargo_binary("weavon", "dist", root=ROOT),
+            repo_paths.cargo_binary("weavon", "release", root=ROOT),
             "weavon",
         ],
         "weavon",

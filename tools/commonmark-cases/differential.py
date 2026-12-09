@@ -20,6 +20,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+from paths import cargo_binary  # noqa: E402
 FORMATS = ["commonmark", "gfm", "commonmark_x"]
 
 INLINES = [
@@ -78,7 +80,7 @@ def main():
     count, seed = int(sys.argv[1]), int(sys.argv[2])
     formats = sys.argv[3:] or FORMATS
     oracle = os.environ["WEAVON_ORACLE_PANDOC"]
-    weavon = str(ROOT / "target/debug/weavon")
+    weavon = str(cargo_binary("weavon", "debug", root=ROOT))
     rng = random.Random(seed)
     docs = [document(rng) for _ in range(count)]
     classes = Counter()

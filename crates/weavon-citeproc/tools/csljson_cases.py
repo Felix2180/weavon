@@ -8,6 +8,7 @@ The cases are the oracle matrix of the reader and the writer of the format
 Usage: python3 -I crates/weavon-citeproc/tools/csljson_cases.py OUTPUT_FOLDER
 """
 
+import tomllib
 import json
 import sys
 from pathlib import Path
@@ -393,10 +394,28 @@ def toml_string(text):
     return json.dumps(text, ensure_ascii=False)
 
 
+def reader_errors(path):
+    """Returns the ids of the cases of `path` that have `reader_error = true`.
+
+    The harness marks a case with `reader_error` when the oracle rejects its
+    input, so that the case has no write units. A new run keeps the marks.
+    """
+    try:
+        with open(path, "rb") as f:
+            cases = tomllib.load(f).get("case", [])
+    except FileNotFoundError:
+        return set()
+    return {case["id"] for case in cases if case.get("reader_error")}
+
+
 def write_cases(path, header, defaults, cases):
+    marked = reader_errors(path)
     lines = [f"# {header}"] + defaults + [""]
     for case_id, text in cases:
-        lines += ["", "[[case]]", f"id = {toml_string(case_id)}", f"input = {toml_string(text)}"]
+        lines += ["", "[[case]]", f"id = {toml_string(case_id)}"]
+        if case_id in marked:
+            lines.append("reader_error = true")
+        lines.append(f"input = {toml_string(text)}")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 

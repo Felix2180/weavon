@@ -56,6 +56,10 @@ fn run_stdin(work: &Work, args: &[&str], input: &str, setup: impl FnOnce(&mut Co
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(windows)]
+    if let Ok(system_root) = std::env::var("SYSTEMROOT") {
+        cmd.env("SYSTEMROOT", system_root);
+    }
     setup(&mut cmd);
     let mut child = cmd.spawn().expect("spawn weavon");
     if let Some(mut stdin) = child.stdin.take() {
@@ -140,19 +144,30 @@ fn pandoc_data_dirs_version_output_and_lookup_order() {
         cmd.env("PANDOC_DATA_DIRS", "");
     });
     assert!(
-        empty_env.stdout.contains("PANDOC_DATA_DIRS: \n"),
+        empty_env
+            .stdout
+            .lines()
+            .any(|line| line == "PANDOC_DATA_DIRS: "),
         "{}",
         empty_env.stdout
     );
 
-    let raw_dirs = format!("relative/ignored:{}:{}", dir1.display(), dir2.display());
+    let raw_dirs = std::env::join_paths([
+        std::path::Path::new("relative/ignored"),
+        dir1.as_path(),
+        dir2.as_path(),
+    ])
+    .expect("join PANDOC_DATA_DIRS")
+    .to_string_lossy()
+    .into_owned();
     let with_env = run_stdin(&work, &["--compat=pandoc-3.14", "--version"], "", |cmd| {
         cmd.env("PANDOC_DATA_DIRS", &raw_dirs);
     });
     assert!(
         with_env
             .stdout
-            .contains(&format!("PANDOC_DATA_DIRS: {raw_dirs}\n")),
+            .lines()
+            .any(|line| line == format!("PANDOC_DATA_DIRS: {raw_dirs}")),
         "{}",
         with_env.stdout
     );
@@ -251,7 +266,12 @@ fn pandoc_data_dirs_version_output_and_lookup_order() {
         },
     );
     assert_eq!(from_defaults.code, 0, "{}", from_defaults.stderr);
-    assert_eq!(from_defaults.stdout, "<p>hello</p>\n");
+    let expected_defaults = if cfg!(windows) {
+        "<p>hello</p>\r\n"
+    } else {
+        "<p>hello</p>\n"
+    };
+    assert_eq!(from_defaults.stdout, expected_defaults);
 }
 
 #[test]
@@ -513,4 +533,154 @@ Hello\pandocfootnotemark{1} world.
     );
     assert_eq!(epub_out.code, 0, "{}", epub_out.stderr);
     assert!(epub_path.exists());
+}
+
+#[test]
+fn eol_native_applies_to_streamed_json_and_json_passthrough_stdout_and_file() {
+    let work = Work::new("eol-native-json");
+    let native_eol: &[u8] = if cfg!(windows) { b"\r\n" } else { b"\n" };
+    let canonical = r#"{"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[{"t":"Para","c":[{"t":"Str","c":"hello"}]}]}"#;
+
+    // 1. Streamed JSON (-f markdown -t json) to stdout and to a file.
+    for (extra, expected_eol) in [
+        (&[][..], native_eol),
+        (&["--eol=native"][..], native_eol),
+        (&["--eol=lf"][..], &b"\n"[..]),
+        (&["--eol=crlf"][..], &b"\r\n"[..]),
+    ] {
+        let mut args = vec!["--compat=pandoc-3.14", "-f", "markdown", "-t", "json"];
+        args.extend_from_slice(extra);
+        let out = run_stdin(&work, &args, "hello\n", |_| {});
+        assert_eq!(out.code, 0, "stdout {extra:?}: {}", out.stderr);
+        let mut expected = canonical.as_bytes().to_vec();
+        expected.extend_from_slice(expected_eol);
+        assert_eq!(
+            out.stdout.as_bytes(),
+            expected.as_slice(),
+            "stdout {extra:?}"
+        );
+
+        let out_file = work.0.join("streamed.json");
+        let _ = std::fs::remove_file(&out_file);
+        let mut file_args = args;
+        file_args.push("-o");
+        file_args.push(out_file.to_str().expect("utf8"));
+        let file_run = run_stdin(&work, &file_args, "hello\n", |_| {});
+        assert_eq!(file_run.code, 0, "file {extra:?}: {}", file_run.stderr);
+        let file_bytes = std::fs::read(&out_file).expect("read streamed.json");
+        assert_eq!(file_bytes, expected, "file {extra:?}");
+    }
+
+    // Standalone JSON omits trailing line endings on every platform.
+    let standalone_out = run_stdin(
+        &work,
+        &["--compat=pandoc-3.14", "-f", "markdown", "-t", "json", "-s"],
+        "hello\n",
+        |_| {},
+    );
+    assert_eq!(standalone_out.code, 0, "{}", standalone_out.stderr);
+    assert_eq!(standalone_out.stdout.as_bytes(), canonical.as_bytes());
+
+    // 2. JSON pass-through (-f json -t json) to stdout and to a file, for LF, CRLF, and bare inputs.
+    for (label, suffix) in [("bare", ""), ("lf", "\n"), ("crlf", "\r\n")] {
+        let input_text = format!("{canonical}{suffix}");
+        let input_path = work.write(&format!("in-{label}.json"), &input_text);
+        let input_arg = input_path.to_str().expect("utf8");
+
+        for (extra, expected_eol) in [
+            (&[][..], native_eol),
+            (&["--eol=native"][..], native_eol),
+            (&["--eol=lf"][..], &b"\n"[..]),
+            (&["--eol=crlf"][..], &b"\r\n"[..]),
+        ] {
+            let mut expected = canonical.as_bytes().to_vec();
+            expected.extend_from_slice(expected_eol);
+
+            let mut args = vec!["--compat=pandoc-3.14", "-f", "json", "-t", "json"];
+            args.extend_from_slice(extra);
+            args.push(input_arg);
+            let out = run_stdin(&work, &args, "", |_| {});
+            assert_eq!(
+                out.code, 0,
+                "passthrough stdout {label} {extra:?}: {}",
+                out.stderr
+            );
+            assert_eq!(
+                out.stdout.as_bytes(),
+                expected.as_slice(),
+                "passthrough stdout {label} {extra:?}"
+            );
+
+            let out_file = work.0.join(format!("passthrough-{label}.json"));
+            let _ = std::fs::remove_file(&out_file);
+            let mut file_args = vec!["--compat=pandoc-3.14", "-f", "json", "-t", "json"];
+            file_args.extend_from_slice(extra);
+            file_args.push("-o");
+            file_args.push(out_file.to_str().expect("utf8"));
+            file_args.push(input_arg);
+            let file_run = run_stdin(&work, &file_args, "", |_| {});
+            assert_eq!(
+                file_run.code, 0,
+                "passthrough file {label} {extra:?}: {}",
+                file_run.stderr
+            );
+            let file_bytes = std::fs::read(&out_file).expect("read passthrough file");
+            assert_eq!(file_bytes, expected, "passthrough file {label} {extra:?}");
+        }
+    }
+}
+
+#[test]
+fn info_commands_match_pandoc_3_14_line_endings() {
+    let work = Work::new("info-eol");
+    // Probed against Pandoc 3.14 on Windows: -D, --list-*, --version, --help,
+    // and text --print-default-data-file emit CRLF on Windows (ignoring --eol)
+    // and LF on Unix, while --print-highlight-style always emits LF bytes.
+    let crlf_cases: &[&[&str]] = &[
+        &["--compat=pandoc-3.14", "--version"],
+        &["--compat=pandoc-3.14", "--help"],
+        &["--compat=pandoc-3.14", "--list-input-formats"],
+        &["--compat=pandoc-3.14", "--list-output-formats"],
+        &["--compat=pandoc-3.14", "--list-extensions"],
+        &["--compat=pandoc-3.14", "--list-extensions=markdown"],
+        &["--compat=pandoc-3.14", "--list-highlight-languages"],
+        &["--compat=pandoc-3.14", "--list-highlight-styles"],
+        &["--compat=pandoc-3.14", "--eol=lf", "--list-input-formats"],
+        &["--compat=pandoc-3.14", "--eol=crlf", "--list-input-formats"],
+        &["--compat=pandoc-3.14", "-D", "html"],
+        &["--compat=pandoc-3.14", "-D", "plain"],
+        &["--compat=pandoc-3.14", "--eol=lf", "-D", "html"],
+        &["--compat=pandoc-3.14", "--eol=crlf", "-D", "html"],
+        &[
+            "--compat=pandoc-3.14",
+            "--print-default-data-file=templates/default.html5",
+        ],
+    ];
+    for args in crlf_cases {
+        let out = run_stdin(&work, args, "", |_| {});
+        assert_eq!(out.code, 0, "{args:?}: {}", out.stderr);
+        let bytes = out.stdout.as_bytes();
+        let crlf = bytes.windows(2).filter(|w| *w == b"\r\n").count();
+        let lf = bytes.iter().filter(|&&b| b == b'\n').count();
+        assert!(lf > 0, "{args:?} produced no newlines");
+        if cfg!(windows) {
+            assert_eq!(crlf, lf, "{args:?} must emit CRLF on Windows");
+        } else {
+            assert_eq!(crlf, 0, "{args:?} must emit LF on Unix");
+        }
+    }
+
+    let style = run_stdin(
+        &work,
+        &["--compat=pandoc-3.14", "--print-highlight-style=kate"],
+        "",
+        |_| {},
+    );
+    assert_eq!(style.code, 0, "{}", style.stderr);
+    let style_bytes = style.stdout.as_bytes();
+    assert!(style_bytes.contains(&b'\n'));
+    assert!(
+        !style_bytes.windows(2).any(|w| w == b"\r\n"),
+        "--print-highlight-style must emit LF bytes even on Windows"
+    );
 }

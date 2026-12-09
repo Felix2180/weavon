@@ -1,5 +1,5 @@
 Native options:
-  --compat=native|pandoc|pandoc-3.14   Select native or Pandoc 3.14 mode (pandoc-3.13 alias)
+  --compat=native|pandoc               Select native or Pandoc 3.14 mode
   --help-all                           Show all native and Pandoc options
   --diagnostics=human|json|sarif       Format diagnostics as text, JSON, or SARIF
   --filter-api=1.22|1.23               Pandoc JSON filter API version (default 1.23)
@@ -28,7 +28,7 @@ Native options:
   --optimize-assets                    Deduplicate and downscale images during batch builds
   --max-image-width=PX                 Max pixel width for --optimize-assets (default: 1600)
   --pdf-preset=PRESET                  Embedded PDF layout (article|report|book|letter|resume|slides)
-  --pdf-standard=STANDARD              PDF archival/accessibility standard (none|a-2b|a-2u|ua-1)
+  --pdf-standard=STANDARD              PDF archival/accessibility standard (none|pdfa-2b|pdfa-2u|pdfua-1)
   --pdf-fallback=MODE                  External PDF fallback behavior (off|fragment|document)
   --pdf-prepend=FILE                   Prepend PDF pages before output (repeatable)
   --pdf-append=FILE                    Append PDF pages after output (repeatable)

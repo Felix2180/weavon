@@ -289,9 +289,7 @@ pub(crate) fn construct(call: &Call) -> Peek<Value> {
             let caption = call.required(0, "caption", |v| cx.scaption_fuzzy(v))?;
             let col_specs = call.required(1, "colspecs", |v| cx.list(v, |c| cx.col_spec(c)))?;
             let head = call.required(2, "head", |v| cx.stable_head(v))?;
-            let bodies = call.required(3, "bodies", |v| {
-                cx.list(v, |body| cx.stable_body_fuzzy(body))
-            })?;
+            let bodies = call.required(3, "bodies", |v| cx.stable_bodies(v))?;
             let foot = call.required(4, "foot", |v| cx.stable_foot(v))?;
             let attr = call.attr(5)?;
             block(

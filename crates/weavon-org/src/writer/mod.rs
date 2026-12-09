@@ -62,7 +62,11 @@ pub(super) fn write(doc: &Pandoc, options: &WriterOptions, context: &mut Context
             .map(Text::from))
         .map_err(Into::into)
     } else {
-        Ok(weavon_core::shared::text_owned(body.render(writer.width())))
+        let mut out = body.render(writer.width());
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        Ok(weavon_core::shared::text_owned(out))
     }
 }
 

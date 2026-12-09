@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Writes `crates/weavon-lua/MODULES.md`: each name of the Lua interface of
-Pandoc 3.13 and its state in Weavon.
+the declared Pandoc oracle and its state in Weavon.
 
 Usage (from the root of the worktree, after `. env.sh` and
 `cargo build -p weavon-lua --examples`):
 
     python3 -I crates/weavon-lua/tools/interface-table.py
 
-The tool runs `tools/interface-probe.lua` as a Lua filter with Pandoc 3.13
+The tool runs `tools/interface-probe.lua` as a Lua filter with the oracle
 (`$WEAVON_ORACLE_PANDOC`) and with `target/debug/examples/weavon-lua
 filter`. The probe lists each global, each field of the module `pandoc`,
 each field of a table in it, and each field of another global table, with
@@ -28,12 +28,17 @@ import os
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CRATE = os.path.join(HERE, "..")
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "tools"))
+import oracle  # noqa: E402
+from paths import cargo_binary  # noqa: E402
 PROBE = os.path.join(HERE, "interface-probe.lua")
 OUTPUT = os.path.join(CRATE, "MODULES.md")
-WEAVON = os.path.join(CRATE, "..", "..", "target", "debug", "examples", "weavon-lua")
+WEAVON = str(cargo_binary("weavon-lua", "debug", example=True, root=ROOT))
 DOCUMENT = '{"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[]}'
 STATES = ["equal", "different", "absent"]
 
@@ -65,6 +70,7 @@ def main():
     pandoc = os.environ.get("WEAVON_ORACLE_PANDOC")
     if not pandoc or "GHCRTS" not in os.environ:
         sys.exit("source env.sh first: WEAVON_ORACLE_PANDOC and GHCRTS must be set")
+    version = oracle.checked_oracle(pandoc)
     reference = run([pandoc, "-f", "json", "-t", "json", "--lua-filter"])
     weavon = run([WEAVON, "filter"])
     result = {path: state(kind, weavon.get(path)) for path, kind in reference.items()}
@@ -75,12 +81,14 @@ def main():
         "# The Lua interface of Pandoc in Weavon",
         "",
         "`tools/interface-table.py` writes this file from a run of",
-        "`tools/interface-probe.lua` with Pandoc 3.13 and with Weavon. Do not",
+        "`tools/interface-probe.lua` with the oracle and with Weavon. Do not",
         "edit it. A name is equal when Weavon has it with the same kind (the",
         "Lua type, and the value of a short scalar), different when the kind",
         "differs, and absent when Weavon does not have it or raises",
         "\"is not implemented in Weavon\". The matrices of `tests/replay`",
         "compare the behaviour.",
+        "",
+        f"Oracle: {version}",
         "",
         f"Names of Pandoc: {len(reference)}. {summary[0].upper()}{summary[1:]}.",
         f"Names only in Weavon: {len(extra)}.",
