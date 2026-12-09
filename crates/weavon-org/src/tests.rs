@@ -2441,3 +2441,70 @@ fn the_last_line_of_an_included_file_without_a_newline_cannot_end_a_block_that_n
         ("x\n-----\n", "[ Para [ Str \"x\" ] , HorizontalRule ]"),
     ])
 }
+
+#[test]
+fn a_drawer_line_named_end_opens_a_drawer_that_the_next_end_line_closes() -> Result<()> {
+    let end_drawer = "Div ( \"\" , [ \"END\" , \"drawer\" ] , [] )";
+    assert_pandoc_blocks(&[
+        (
+            ":END:\nx\n:END:",
+            &format!("[ {end_drawer} [ Para [ Str \"x\" ] ] ]"),
+        ),
+        (":END:\n:END:", &format!("[ {end_drawer} [] ]")),
+        (
+            ":END:\nx\n:END:\ny\n:END:",
+            &format!(
+                "[ {end_drawer} [ Para [ Str \"x\" ] ] , Para [ Str \"y\" ] , Para [ Str \":END:\" ] ]"
+            ),
+        ),
+        (
+            "a\n:END:\nx\n:END:",
+            &format!("[ Para [ Str \"a\" ] , {end_drawer} [ Para [ Str \"x\" ] ] ]"),
+        ),
+        (
+            "- a\n  :END:\n  x\n  :END:",
+            &format!("[ BulletList [ [ Para [ Str \"a\" ] , {end_drawer} [ Para [ Str \"x\" ] ] ] ] ]"),
+        ),
+        (":END:\nx", "[ Para [ Str \":END:\" , SoftBreak , Str \"x\" ] ]"),
+    ])
+}
+
+#[test]
+fn a_drawer_name_is_any_text_without_a_space_or_a_colon() -> Result<()> {
+    assert_pandoc_blocks(&[
+        (
+            ":a.b:\nx\n:END:",
+            "[ Div ( \"\" , [ \"A.B\" , \"drawer\" ] , [] ) [ Para [ Str \"x\" ] ] ]",
+        ),
+        (
+            ":a!b:\nx\n:end:",
+            "[ Div ( \"\" , [ \"A!B\" , \"drawer\" ] , [] ) [ Para [ Str \"x\" ] ] ]",
+        ),
+        (
+            ":a b:\nx\n:END:",
+            "[ Para [ Str \":a\" , Space , Str \"b:\" , SoftBreak , Str \"x\" ] , Para [ Str \":END:\" ] ]",
+        ),
+        (
+            ":a:b:\nx\n:END:",
+            "[ Para [ Str \":a:b:\" , SoftBreak , Str \"x\" ] , Para [ Str \":END:\" ] ]",
+        ),
+    ])
+}
+
+#[test]
+fn a_drawer_runs_past_a_headline_to_its_end_line() -> Result<()> {
+    assert_pandoc_blocks(&[
+        (
+            ":foo:\nx\n* H\ny\n:END:\nz",
+            "[ Div ( \"\" , [ \"FOO\" , \"drawer\" ] , [] ) [ Para [ Str \"x\" ] ] , Para [ Str \"z\" ] ]",
+        ),
+        (
+            "* A\n:foo:\n* H\n:END:",
+            "[ Header 1 ( \"a\" , [] , [] ) [ Str \"A\" ] , Div ( \"\" , [ \"FOO\" , \"drawer\" ] , [] ) [] ]",
+        ),
+        (
+            ":foo:\nx\n* H",
+            "[ Para [ Str \":foo:\" , SoftBreak , Str \"x\" ] , Header 1 ( \"h\" , [] , [] ) [ Str \"H\" ] ]",
+        ),
+    ])
+}
