@@ -325,6 +325,83 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         Ok(())
     }
 
+    /// natbib `\citetext{...}`: one citation that holds the citations of
+    /// each citation command in the group. Other text and `{...}` groups
+    /// add nothing, and a group with no citation is an error.
+    pub(super) fn citetext(&mut self, source: &str, out: &mut Inlines) -> R<()> {
+        self.as_ref().require_group_arg(false, true)?;
+        self.skip_spaces();
+        let Some(&open) = self.peek_raw() else {
+            return self.ends_inside("unexpected ()");
+        };
+        self.start_record();
+        self.bump();
+        if self.peek_kind()? == Some(Kind::Close)
+            && let Some(close) = self.peek_raw()
+        {
+            return Err(self.error_at(close, "unexpected }"));
+        }
+        let mut citations: Vec<Citation> = Vec::new();
+        let mut nesting = 0usize;
+        let mut rounds = Rounds::default();
+        loop {
+            self.round(&mut rounds)?;
+            if self.peek_kind()?.is_none() {
+                return self.ends_inside("unexpected ()");
+            }
+            let Some(tok) = self.bump() else {
+                break;
+            };
+            match tok.kind() {
+                Kind::Close if nesting == 0 => break,
+                Kind::Close => nesting -= 1,
+                Kind::Open => nesting += 1,
+                Kind::Par if self.tok_text(&tok).matches('\n').count() > 1 => {
+                    let (line, _) = self.tok_position(&tok);
+                    self.stop_at(line + 2, 1, "unexpected ()")?;
+                }
+                Kind::Word if nesting == 0 => {
+                    let Some(name) = self.tok_word(&tok).filter(|name| {
+                        *name == "citetext"
+                            || citation_mode(name).is_some()
+                            || multi_citation_mode(name).is_some()
+                    }) else {
+                        continue;
+                    };
+                    let name = name.to_owned();
+                    let command = self.tok_text(&tok).to_owned();
+                    let mut cite = Inlines::default();
+                    self.command(
+                        &name,
+                        &command,
+                        u32::from(tok.depth),
+                        &mut cite,
+                        Until::Close,
+                    )?;
+                    for inline in cite.0 {
+                        if let Inline::Cite(found) = inline {
+                            citations.extend(found.0);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let rest = self.stop_record();
+        let Some(first) = citations.first_mut() else {
+            return Err(self.error_at(&open, "unexpected {"));
+        };
+        first.mode = CitationMode::NormalCitation;
+        let mut raw = Text::with_capacity(source.len() + rest.len());
+        raw.push_str(source);
+        raw.push_str(&rest);
+        out.push(Inline::cite(
+            citations,
+            vec![Inline::raw_inline(Format::new("latex"), raw)],
+        ));
+        Ok(())
+    }
+
     /// Reads a `{keys}` citation argument after macro expansion, rejecting
     /// unexpanded control sequences and special TeX tokens as Pandoc does.
     pub(super) fn citation_keys_text(&mut self) -> R<Text> {

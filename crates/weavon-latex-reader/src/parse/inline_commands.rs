@@ -589,6 +589,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 }
                 out.push(Inline::raw_inline(Format::new("latex"), raw));
             }
+            "citetext" => self.citetext(source, out)?,
             "footcite" => {
                 let mut cite = Inlines::default();
                 self.citation(source, CitationMode::NormalCitation, true, &mut cite)?;
@@ -1105,6 +1106,7 @@ fn is_unknown_command_for_mode(name: &str, native: bool) -> bool {
                 | "char"
                 | "ifdim"
                 | "footcite"
+                | "citetext"
                 | "begin"
                 | "end"
                 | "item"

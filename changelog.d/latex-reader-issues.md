@@ -12,3 +12,7 @@
 - Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the LaTeX reader for `\centerline{...}`. The
   argument becomes a paragraph. Before, the reader dropped the text or the image
   with no warning (#95).
+- Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the LaTeX reader for natbib `\citetext{...}`. It
+  becomes one citation that holds the citations of each citation command in the
+  group, so `--citeproc` renders them. Before, the reader dropped the command and
+  its citations (#99).

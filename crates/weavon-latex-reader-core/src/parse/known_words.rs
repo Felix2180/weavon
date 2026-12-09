@@ -317,6 +317,7 @@ const KNOWN_WORDS: &[&str] = &[
     "cite",
     "citep",
     "citealp",
+    "citetext",
     "parencite",
     "autocite",
     "Cite",
