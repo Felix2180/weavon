@@ -33,6 +33,9 @@ import tempfile
 from pathlib import Path
 
 WT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(WT / "tools"))
+from paths import cargo_binary  # noqa: E402
+
 HTML_CASES = 20
 SECONDS = 30
 
@@ -190,7 +193,7 @@ def compare(cases, weavon, self_check):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--set", choices=["drawers", "lists", "all"], default="all")
-    parser.add_argument("--weavon", default=str(WT / "target" / "debug" / "weavon"))
+    parser.add_argument("--weavon", default=str(cargo_binary()))
     parser.add_argument("--self-check", action="store_true")
     parser.add_argument("--toml", action="store_true")
     options = parser.parse_args()
