@@ -607,6 +607,34 @@ fn writer_writes_raw_djot_blocks_verbatim() {
 }
 
 #[test]
+fn writer_keeps_the_extra_blank_lines_of_raw_djot_like_pandoc() {
+    let raw =
+        |text: &str| Block::RawBlock(Box::new((weavon_ast::Format("djot".into()), text.into())));
+    let z = || Block::Para(vec![Inline::Str("z".into())]);
+    let cases = [
+        (vec![raw("x\n\n\n")], "x\n\n"),
+        (vec![raw("x\n\n\n\n"), z()], "x\n\n\nz\n"),
+        (vec![raw("x\n\n\n"), z()], "x\n\nz\n"),
+        (vec![raw("x\n\ny\n\n\n")], "x\n\ny\n\n"),
+        (
+            vec![Block::BlockQuote(vec![raw("x\n\n\n\n")])],
+            "> x\n>\n>\n",
+        ),
+        (
+            vec![Block::BulletList(vec![vec![raw("x\n\n\n")]])],
+            "- x\n\n",
+        ),
+    ];
+    for (blocks, expected) in cases {
+        let doc = Pandoc {
+            blocks,
+            ..Pandoc::default()
+        };
+        assert_eq!(write(&doc, &mut Context::pure()).unwrap(), expected);
+    }
+}
+
+#[test]
 fn writer_matches_pandoc_block_blank_lines_and_chomp() {
     let div = |blocks| Block::Div(Box::new((Attr::default(), blocks)));
     let figure = |blocks| {
