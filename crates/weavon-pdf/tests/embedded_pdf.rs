@@ -1878,140 +1878,123 @@ fn first_image_rect(pdf: &[u8]) -> [f64; 4] {
     [numbers[0], numbers[3], numbers[4], numbers[5]]
 }
 
-#[test]
-fn inline_images_keep_their_own_baseline_and_line_height() {
+/// Renders one line of text with an 8-point image that has the `style`
+/// attribute `style`. Returns the text baseline and the image rectangle
+/// `[width, height, x, y]`.
+fn inline_image_line(style: &str) -> (f64, [f64; 4]) {
     let dot = png_rows(1, 0, &[vec![200]], 0);
-    // One paragraph holds a baseline image and a middle image of the same
-    // size, so the two bottoms differ by the alignment alone.
-    let document = doc(
-        &[],
-        vec![Block::Para(vec![
-            image(
-                "dot.png",
-                "base",
-                &[("height", "20pt"), ("style", "vertical-align: baseline")],
-            ),
-            Inline::Space,
-            image(
-                "dot.png",
-                "middle",
-                &[("height", "20pt"), ("style", "vertical-align: middle")],
-            ),
-        ])],
-    );
+    let mut line = words("Xx");
+    line.push(Inline::Space);
+    line.push(image(
+        "dot.png",
+        "dot",
+        &[("height", "8pt"), ("style", style)],
+    ));
+    line.push(Inline::Space);
+    line.extend(words("yy"));
     let mut context = media_context(&[("dot.png", &dot)]);
-    let pdf = render_with(&document, &mut context);
-    let streams = content_streams(&pdf);
-    assert_eq!(streams.len(), 1, "{:?}", streams);
-    let mut bottoms = Vec::new();
-    for line in streams[0].lines().filter(|line| line.contains(" Do Q")) {
-        let numbers: Vec<f64> = line
-            .split_whitespace()
-            .filter_map(|word| word.parse().ok())
-            .collect();
-        if (numbers[3] - 20.0).abs() < 0.01 {
-            bottoms.push(numbers[5]);
-        }
-    }
-    assert_eq!(bottoms.len(), 2, "{:?}", streams[0]);
-    // `middle` puts the image center half the x-height above the text
-    // baseline, so it rises by half its height and half an em of text, and
-    // the paragraph moves down by the 2.2 points that the baseline image
-    // already hangs below its baseline.
-    let rise = bottoms[0] - bottoms[1];
-    assert!((rise - 27.5).abs() < 0.5, "{bottoms:?}");
+    let pdf = render_with(&doc(&[], vec![Block::Para(line)]), &mut context);
+    (text_positions(&pdf)[0], first_image_rect(&pdf))
 }
 
 #[test]
-fn a_negative_vertical_align_lowers_an_inline_image() {
-    let dot = png_rows(1, 0, &[vec![200]], 0);
-    let document = doc(
-        &[],
-        vec![Block::Para(vec![
-            image(
-                "dot.png",
-                "base",
-                &[("height", "20pt"), ("style", "vertical-align: baseline")],
-            ),
-            Inline::Space,
-            image(
-                "dot.png",
-                "lower",
-                &[("height", "20pt"), ("style", "vertical-align: -6pt")],
-            ),
-        ])],
-    );
-    let mut context = media_context(&[("dot.png", &dot)]);
-    let pdf = render_with(&document, &mut context);
-    let streams = content_streams(&pdf);
-    assert_eq!(streams.len(), 1, "{:?}", streams);
-    let mut bottoms = Vec::new();
-    for line in streams[0].lines().filter(|line| line.contains(" Do Q")) {
-        let numbers: Vec<f64> = line
-            .split_whitespace()
-            .filter_map(|word| word.parse().ok())
-            .collect();
-        if (numbers[3] - 20.0).abs() < 0.01 {
-            bottoms.push(numbers[5]);
-        }
+fn vertical_align_places_an_inline_image_against_the_text_line() {
+    // The body is 11 points with a 1.4 line height. The text line reaches
+    // 9.9 points above the baseline and 3.3 points below it, the x-height is
+    // half an em, and 100% is the 15.4-point line height.
+    let (plain, _) = inline_image_line("");
+    for (align, bottom) in [
+        ("baseline", -2.2),
+        ("middle", 2.75 - 4.0),
+        ("top", 9.9 - 8.0),
+        ("text-top", 9.9 - 8.0),
+        ("bottom", -3.3),
+        ("text-bottom", -3.3),
+        ("-6pt", -2.2 - 6.0),
+        ("-1em", -2.2 - 11.0),
+        ("-50%", -2.2 - 7.7),
+    ] {
+        let (baseline, [_, height, _, y]) = inline_image_line(&format!("vertical-align: {align}"));
+        assert!((height - 8.0).abs() < 0.01, "{align}: {height}");
+        assert!(
+            (y - baseline - bottom).abs() < 0.01,
+            "{align}: the image bottom is {} from the baseline, not {bottom}",
+            y - baseline
+        );
+        // An image that stays inside the text line does not move the line.
+        assert!(
+            (baseline - plain).abs() < 0.01,
+            "{align}: {baseline} {plain}"
+        );
     }
-    assert_eq!(bottoms.len(), 2, "{:?}", streams[0]);
-    // The lowered image sits six points below the baseline image, and the
-    // paragraph moves down by 0.3 em of text (3.3 points) and the 2.2 points
-    // that the baseline image already hangs below its baseline.
-    let drop = bottoms[0] - bottoms[1];
-    assert!((drop - 21.0).abs() < 0.5, "{bottoms:?}");
 }
 
 #[test]
-fn em_and_percentage_vertical_align_use_the_font_and_line_height() {
-    let dot = png_rows(1, 0, &[vec![200]], 0);
-    // The body is 11 points with a 1.4 line height, so one em is 11 points
-    // and 100% is 15.4 points.
-    let para = |align: &str| {
-        Block::Para(vec![
-            image(
-                "dot.png",
-                "base",
-                &[("height", "20pt"), ("style", "vertical-align: baseline")],
-            ),
-            Inline::Space,
-            image(
-                "dot.png",
-                "shifted",
-                &[("height", "20pt"), ("style", align)],
-            ),
-        ])
-    };
-    let document = doc(
-        &[],
-        vec![para("vertical-align: -1em"), para("vertical-align: -50%")],
-    );
-    let mut context = media_context(&[("dot.png", &dot)]);
-    let pdf = render_with(&document, &mut context);
-    let streams = content_streams(&pdf);
-    assert_eq!(streams.len(), 1, "{:?}", streams);
-    let mut bottoms = Vec::new();
-    for line in streams[0].lines().filter(|line| line.contains(" Do Q")) {
-        let numbers: Vec<f64> = line
-            .split_whitespace()
-            .filter_map(|word| word.parse().ok())
-            .collect();
-        if (numbers[3] - 20.0).abs() < 0.01 {
-            bottoms.push(numbers[5]);
+fn an_extreme_vertical_align_stays_bounded() {
+    let (_, bounded) = inline_image_line("vertical-align: 720pt");
+    for align in ["1e308em", "1e300pt", "1e300%"] {
+        let (_, rect) = inline_image_line(&format!("vertical-align: {align}"));
+        assert!(
+            rect.iter().all(|value| value.is_finite()),
+            "{align}: {rect:?}"
+        );
+        assert_eq!(rect, bounded, "{align}");
+        let (_, low) = inline_image_line(&format!("vertical-align: -{align}"));
+        assert!((low[1] - 8.0).abs() < 0.01, "-{align}: {low:?}");
+    }
+}
+
+/// Returns the distinct text baselines of `pdf` from the top down.
+fn baselines(pdf: &[u8]) -> Vec<f64> {
+    let mut lines: Vec<f64> = Vec::new();
+    for y in text_positions(pdf) {
+        if lines.last().is_none_or(|last| (last - y).abs() > 0.01) {
+            lines.push(y);
         }
     }
-    assert_eq!(bottoms.len(), 4, "{:?}", streams[0]);
-    // Each paragraph moves down by 0.3 em of text (3.3 points) and the 2.2
-    // points that the baseline image already hangs below its baseline, so
-    // `-1em` drops the image 11 points below the baseline image and the
-    // paragraph by 13.2 points.
-    let em_drop = bottoms[0] - bottoms[1];
-    assert!((em_drop - 23.97).abs() < 0.5, "{bottoms:?}");
-    // `-50%` drops it half the 15.4-point line height: 7.7 points, and the
-    // paragraph by 9.9 points.
-    let percent_drop = bottoms[2] - bottoms[3];
-    assert!((percent_drop - 20.88).abs() < 0.5, "{bottoms:?}");
+    lines
+}
+
+#[test]
+fn a_small_inline_image_keeps_the_line_pitch() {
+    let dot = png_rows(1, 0, &[vec![200]], 0);
+    let small = || image("dot.png", "dot", &[("height", "8pt")]);
+    let mut lines = words("one");
+    lines.push(Inline::LineBreak);
+    lines.extend(words("two"));
+    lines.push(Inline::Space);
+    lines.push(small());
+    lines.push(Inline::LineBreak);
+    lines.extend(words("three"));
+    let mut heading = words("Heading");
+    heading.push(Inline::Space);
+    heading.push(small());
+    let blocks = vec![
+        Block::header(2, Attr::new("h", vec![], vec![]), heading),
+        Block::Para(lines),
+    ];
+    let mut context = media_context(&[("dot.png", &dot)]);
+    let with_images = baselines(&render_with(&doc(&[], blocks), &mut context));
+    let plain = baselines(&render(&doc(
+        &[],
+        vec![
+            header(2, "h", "Heading"),
+            Block::Para(vec![
+                Inline::Str("one".into()),
+                Inline::LineBreak,
+                Inline::Str("two".into()),
+                Inline::LineBreak,
+                Inline::Str("three".into()),
+            ]),
+        ],
+    )));
+    assert_eq!(with_images.len(), plain.len(), "{with_images:?} {plain:?}");
+    for (with_image, plain) in with_images.iter().zip(&plain) {
+        assert!(
+            (with_image - plain).abs() < 0.01,
+            "{with_images:?} {plain:?}"
+        );
+    }
 }
 
 #[test]
