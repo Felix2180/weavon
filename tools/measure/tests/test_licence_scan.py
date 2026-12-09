@@ -105,5 +105,45 @@ class IndexErrors(unittest.TestCase):
         self.assertToolError()
 
 
+class IndexLocation(unittest.TestCase):
+    """A linked worktree away from the main clone, as T3 and other tools make them."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        top = Path(self.dir.name)
+        self.env_dir = top / "workspace/env"
+        main = top / "workspace/weavon"
+        main.mkdir(parents=True)
+        git(main, "init", "-q")
+        git(main, "commit", "-q", "--allow-empty", "-m", "c")
+        git(main, "update-ref", "refs/remotes/origin/main", "HEAD")
+        self.worktree = top / "worktrees/name/weavon"
+        git(main, "worktree", "add", "-q", "-b", "topic", str(self.worktree))
+        (self.worktree / "tools/measure").mkdir(parents=True)
+        (self.worktree / "tools/measure/licence_scan.py").write_text(TOOL.read_text(encoding="utf-8"))
+        (self.worktree / "copied.txt").write_text(REFERENCE)
+        git(self.worktree, "add", "copied.txt")
+        git(self.worktree, "commit", "-q", "-m", "c")
+        self.env = {k: v for k, v in os.environ.items() if k != "WEAVON_ENV"}
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def scan(self):
+        return subprocess.run([sys.executable, "-I", "tools/measure/licence_scan.py", "scan"], cwd=self.worktree,
+                              capture_output=True, text=True, env=self.env)
+
+    def test_the_index_next_to_the_main_clone_is_found(self):
+        licence_scan.write_index(self.env_dir / "licence-index", "ref", licence_scan.shingle_hashes(REFERENCE))
+        result = self.scan()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("HIT\t", result.stdout)
+
+    def test_no_index_names_the_variable(self):
+        result = self.scan()
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("WEAVON_ENV", result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
