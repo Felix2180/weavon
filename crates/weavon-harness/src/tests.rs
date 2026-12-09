@@ -418,7 +418,7 @@ fn record_then_run_passes_and_writes_the_baseline_and_the_matrix() {
         serde_json::from_str(&fs::read_to_string(&matrix).unwrap()).unwrap();
     assert_eq!(
         matrix["summary"]["units"],
-        serde_json::json!({"passing": 6, "total": 6})
+        serde_json::json!({"passing": 6, "total": 6, "byte_identical": 6, "skipped": 0})
     );
     assert_eq!(matrix["output_formats"]["html"]["status"], "passing");
     assert!(verify_oracle(fixture.session("verify-oracle", &[], &oracle, &oracle)).unwrap());
