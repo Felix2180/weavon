@@ -212,11 +212,6 @@ inline	D	\\operatorname{a_b}\na\n\n
 inline	D	\\operatorname{a_b}\na\nb\n
 inline	D	\\operatorname{a_b}\na\t
 inline	D	\\operatorname{a_b}\nx = 1\ny = 2\n
-inline	D	\\sum '^a ' '
-inline	D	\\sum '^{c}'' '
-inline	D	\\sum''^a ' '
-inline	D	\\sum''^{c} ' '
-inline	D	\\sum_i\\nolimits + b
 inline	D	\\sum_{\\left(,\\quad y}f(x)
 inline	D	\\sum_{\\left(;\\,x}f(x)
 inline	D	\\sum_{\\left(\\therefore\\,x}f(x)
@@ -539,7 +534,6 @@ inline	I	\\left(<\\right)
 inline	I	\\left(\\mathbf{)}\\right)_{\\operatorname{y_{+}}}
 inline	I	\\left(\\operatorname{\\mathrm{\\infty x (}}\\right)
 inline	I	\\left(\\operatorname{\\text{x )}}\\right)
-inline	I	\\left(x\\right) '^{c} ' '
 inline	I	\\left(x\\right)
 inline	I	\\left(᠎x\\right)
 inline	I	\\left(​1{,}5\\right)
@@ -794,13 +788,6 @@ inline	I	\\providecommand{\\f}[2][a]{#1/#2}\\f%c\n[{]}]{z}
 inline	I	\\renewcommand\\f[2][x]{#1+#2}\\f [{]}]{z}
 inline	I	\\renewcommand\\f[2][x]{#1+#2}\\f \n [{]}]{z}
 inline	I	\\renewcommand\\f[2][x]{#1+#2}\\f\n[{]}]{z}
-inline	I	\\sum '^a'' '
-inline	I	\\sum '^{c}' '
-inline	I	\\sum''^a'' '
-inline	I	\\sum''^{c}'' '
-inline	I	\\sum'^a ' '
-inline	I	\\sum'^{c} ' '
-inline	I	\\sum_i\\nolimits + b
 inline	I	\\sum_{\\left(,\\quad y}f(x)
 inline	I	\\sum_{\\left(;\\,x}f(x)
 inline	I	\\sum_{\\left(\\therefore\\,x}f(x)
@@ -1085,16 +1072,11 @@ inline	I	a󠄀b
 inline	I	a󠇰b
 inline	I	a󯿿b
 inline	I	a􏿽b
-inline	I	x '^a' '
 inline	I	x = 1\ny = 2\n\\mathop{\\sqrt{x}}
 inline	I	x = 1\ny = 2\n\\mathop{\\sqrt{x}}\nz
 inline	I	x = 1\ny = 2\n\\operatorname{a_b}
 inline	I	x = 1\ny = 2\n\\operatorname{a_b}\nz
 inline	I	x = \\num{5}
-inline	I	x''^a' '
-inline	I	x''^{c}' '
-inline	I	x'^a'' '
-inline	I	x'^{c}'' '
 inline	I	x^2​+​y
 inline	I	x^{ ​}
 inline	I	x^{[a]}
@@ -1612,8 +1594,6 @@ inline-warning	D	x = 1\ny = 2\n\\genfrac{a}{b}
 inline-warning	D	x = 1\ny = 2\n\\genfrac{a}{b}\nz
 inline-warning	D	x = \\begin{equation*}a\\\\b\\end{equation*} y
 inline-warning	D	x = \\begin{equation}a\\\\b\\end{equation} y
-inline-warning	D	x^\n  \n  
-inline-warning	D	x^\n\n
 inline-warning	D	x^{\\left.\\frac{x}{y}\\right }
 inline-warning	D	x^{\\left.\\sqrt{x}\\right\n}
 inline-warning	D	x^{\\left.ab\\right\n}
@@ -1625,8 +1605,6 @@ inline-warning	D	x^{\\left\\langle\\sqrt{x}\\right\t}
 inline-warning	D	x^{\\left|\\sqrt{x}\\right }
 inline-warning	D	x^{\\left|\\sqrt{x}\\right}
 inline-warning	D	x^{\\scriptstyle }
-inline-warning	D	x_\n  \n  
-inline-warning	D	x_\n\n
 inline-warning	D	x_{\\left.\\frac{x}{y}\\right }
 inline-warning	D	x_{\\left.\\sqrt{x}\\right\n}
 inline-warning	D	x_{\\left.\\sqrt{x}\\right}
@@ -2530,8 +2508,6 @@ inline-warning	I	x = 1\ny = 2\n\\genfrac{a}{b}
 inline-warning	I	x = 1\ny = 2\n\\genfrac{a}{b}\nz
 inline-warning	I	x = \\begin{equation*}a\\\\b\\end{equation*} y
 inline-warning	I	x = \\begin{equation}a\\\\b\\end{equation} y
-inline-warning	I	x^\n  \n  
-inline-warning	I	x^\n\n
 inline-warning	I	x^{&\\text{ a}}
 inline-warning	I	x^{\\left.\\frac{x}{y}\\right }
 inline-warning	I	x^{\\left.\\sqrt{x}\\right\n}
@@ -2546,8 +2522,6 @@ inline-warning	I	x^{\\left|\\sqrt{x}\\right}
 inline-warning	I	x^{\\mathop{T}&}
 inline-warning	I	x^{\\scriptstyle }
 inline-warning	I	x^{\\stackrel{a}{=}&}
-inline-warning	I	x_\n  \n  
-inline-warning	I	x_\n\n
 inline-warning	I	x_{\\left.\\frac{x}{y}\\right }
 inline-warning	I	x_{\\left.\\sqrt{x}\\right\n}
 inline-warning	I	x_{\\left.\\sqrt{x}\\right}
@@ -2860,11 +2834,6 @@ mathml	D	\\substack{\\operatorname{\\mathrm{a\\sin}}\\\\y}
 mathml	D	\\substack{\\operatorname{\\text{a b}}\\\\y}
 mathml	D	\\substack{\\operatorname{a\\hat{x}}\\\\y}
 mathml	D	\\substack{\\operatorname{a_b}\\\\y}
-mathml	D	\\sum '^a ' '
-mathml	D	\\sum '^{c}'' '
-mathml	D	\\sum''^a ' '
-mathml	D	\\sum''^{c} ' '
-mathml	D	\\sum_i\\nolimits + b
 mathml	D	\\sum_{\\left(,\\quad y}f(x)
 mathml	D	\\sum_{\\left(;\\,x}f(x)
 mathml	D	\\sum_{\\left(\\therefore\\,x}f(x)
@@ -3264,7 +3233,6 @@ mathml	I	\\left(\\mathbf{)}\\right)_{\\operatorname{y_{+}}}
 mathml	I	\\left(\\operatorname{\\mathrm{\\infty x (}}\\right)
 mathml	I	\\left(\\operatorname{\\text{x )}}\\right)
 mathml	I	\\left(\\sqrt[3]{x}\\right)
-mathml	I	\\left(x\\right) '^{c} ' '
 mathml	I	\\left(x\\right)
 mathml	I	\\left(᠎x\\right)
 mathml	I	\\left(​1{,}5\\right)
@@ -3577,13 +3545,6 @@ mathml	I	\\substack{\\operatorname{\\mathrm{a\\sin}}\\\\y}
 mathml	I	\\substack{\\operatorname{\\text{a b}}\\\\y}
 mathml	I	\\substack{\\operatorname{a\\hat{x}}\\\\y}
 mathml	I	\\substack{\\operatorname{a_b}\\\\y}
-mathml	I	\\sum '^a'' '
-mathml	I	\\sum '^{c}' '
-mathml	I	\\sum''^a'' '
-mathml	I	\\sum''^{c}'' '
-mathml	I	\\sum'^a ' '
-mathml	I	\\sum'^{c} ' '
-mathml	I	\\sum_i\\nolimits + b
 mathml	I	\\sum_{\\left(,\\quad y}f(x)
 mathml	I	\\sum_{\\left(;\\,x}f(x)
 mathml	I	\\sum_{\\left(\\therefore\\,x}f(x)
@@ -3878,16 +3839,11 @@ mathml	I	a󠄀b
 mathml	I	a󠇰b
 mathml	I	a󯿿b
 mathml	I	a􏿽b
-mathml	I	x '^a' '
 mathml	I	x = 1\ny = 2\n\\mathop{\\sqrt{x}}
 mathml	I	x = 1\ny = 2\n\\mathop{\\sqrt{x}}\nz
 mathml	I	x = 1\ny = 2\n\\operatorname{a_b}
 mathml	I	x = 1\ny = 2\n\\operatorname{a_b}\nz
 mathml	I	x = \\num{5}
-mathml	I	x''^a' '
-mathml	I	x''^{c}' '
-mathml	I	x'^a'' '
-mathml	I	x'^{c}'' '
 mathml	I	x^2​+​y
 mathml	I	x^{ ​}
 mathml	I	x^{[a]}
@@ -4347,8 +4303,6 @@ mathml-warning	D	x = 1\ny = 2\n\\genfrac{a}{b}
 mathml-warning	D	x = 1\ny = 2\n\\genfrac{a}{b}\nz
 mathml-warning	D	x = \\begin{equation*}a\\\\b\\end{equation*} y
 mathml-warning	D	x = \\begin{equation}a\\\\b\\end{equation} y
-mathml-warning	D	x^\n  \n  
-mathml-warning	D	x^\n\n
 mathml-warning	D	x^{\\left.\\frac{x}{y}\\right }
 mathml-warning	D	x^{\\left.\\sqrt{x}\\right\n}
 mathml-warning	D	x^{\\left.ab\\right\n}
@@ -4360,8 +4314,6 @@ mathml-warning	D	x^{\\left\\langle\\sqrt{x}\\right\t}
 mathml-warning	D	x^{\\left|\\sqrt{x}\\right }
 mathml-warning	D	x^{\\left|\\sqrt{x}\\right}
 mathml-warning	D	x^{\\scriptstyle }
-mathml-warning	D	x_\n  \n  
-mathml-warning	D	x_\n\n
 mathml-warning	D	x_{\\left.\\frac{x}{y}\\right }
 mathml-warning	D	x_{\\left.\\sqrt{x}\\right\n}
 mathml-warning	D	x_{\\left.\\sqrt{x}\\right}
@@ -5118,8 +5070,6 @@ mathml-warning	I	x = 1\ny = 2\n\\genfrac{a}{b}
 mathml-warning	I	x = 1\ny = 2\n\\genfrac{a}{b}\nz
 mathml-warning	I	x = \\begin{equation*}a\\\\b\\end{equation*} y
 mathml-warning	I	x = \\begin{equation}a\\\\b\\end{equation} y
-mathml-warning	I	x^\n  \n  
-mathml-warning	I	x^\n\n
 mathml-warning	I	x^{&\\text{ a}}
 mathml-warning	I	x^{\\left.\\frac{x}{y}\\right }
 mathml-warning	I	x^{\\left.\\sqrt{x}\\right\n}
@@ -5134,8 +5084,6 @@ mathml-warning	I	x^{\\left|\\sqrt{x}\\right}
 mathml-warning	I	x^{\\mathop{T}&}
 mathml-warning	I	x^{\\scriptstyle }
 mathml-warning	I	x^{\\stackrel{a}{=}&}
-mathml-warning	I	x_\n  \n  
-mathml-warning	I	x_\n\n
 mathml-warning	I	x_{\\left.\\frac{x}{y}\\right }
 mathml-warning	I	x_{\\left.\\sqrt{x}\\right\n}
 mathml-warning	I	x_{\\left.\\sqrt{x}\\right}

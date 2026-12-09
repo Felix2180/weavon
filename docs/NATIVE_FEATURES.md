@@ -1,6 +1,6 @@
 # Native features guide
 
-Weavon starts in native mode when you run the `weavon` program. Native mode accepts the full <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> command line and adds native formats, `x_` Markdown extensions, an embedded PDF engine, project configuration, and workflow subcommands. Running the binary as `pandoc` or passing `--compat=pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact -->` turns all native features off.
+Weavon starts in native mode when you run the `weavon` program. Native mode accepts the full <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> command line and adds native formats, `x_` Markdown extensions, an embedded PDF engine, project configuration, and workflow subcommands. Running the binary as `pandoc` or passing `--compat=pandoc` turns all native features off.
 
 In native mode, Weavon reads <!-- fact:native_inputs -->56<!-- /fact --> input formats and writes <!-- fact:native_outputs -->83<!-- /fact --> output formats. In <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> compatibility mode, it reads <!-- fact:compat_inputs -->52<!-- /fact --> input formats and writes <!-- fact:compat_outputs -->77<!-- /fact --> output formats.
 
@@ -234,7 +234,8 @@ weavon report.md --css print.css -o report.pdf
 - Six margin boxes (`@top-left`, `@top-center`, `@top-right`, `@bottom-left`, `@bottom-center`, `@bottom-right`) supporting `content` with quoted strings, `counter(page)`, `counter(page, decimal|upper-roman|lower-roman|upper-alpha|lower-alpha)`, `counter(pages)`, `string(name, first|last|start)`, plus `font-size`, `color`, `font-weight`, `font-style`, `font-family`, `text-align`, `border-top`, and `border-bottom`.
 - Running strings (`string-set`) and internal link page numbers (`target-counter(attr(href), page [, style])`).
 - Page break controls (`break-before`, `break-inside`, `break-after` and their `page-break-*` aliases).
-- Typography and columns (`font-size`, `line-height`, `color`, `text-align`, `columns` set to `1` or `2`, `hyphens`, `hanging-punctuation`, `microtype`).
+- Typography and columns (`font-size`, `line-height`, `color`, `text-align`, `columns` set to `1` or `2`, `hyphens`, `hanging-punctuation`, `microtype`, `text-indent` including `ic`, `text-autospace`, `text-spacing-trim`, `line-break`, `word-break`, `text-emphasis`, `text-emphasis-style`, `text-emphasis-color`, `text-emphasis-position`).
+- CJK layout and annotations: Knuth-Plass line breaking with inter-character spacing for prose and table cells, automatic quarter-em spacing between CJK ideographs or kana and Latin letters or digits (excluding Korean Hangul particles and explicit spaces), adjacent fullwidth punctuation compression and line-edge trimming with freed width used in justification, CLReq/JLReq/KLReq kinsoku and indivisible sequences (`——`, `……`), HTML `<ruby>`/`<rb>`/`<rt>`/`<rp>` annotations, and span-aware column width distribution and horizontal banding for wide portrait tables with merged columns.
 - Flexbox containers and boxes (`display: flex`, `display: none`, `flex-direction`, `flex-wrap`, `flex-flow`, `gap`, `row-gap`, `column-gap`, `justify-content`, `align-items`, `flex`, `flex-grow`, `flex-shrink`, `flex-basis`, `width`, `min-width`, `background`, `border`, `border-radius`, `padding`).
 
 ### Presets, fonts, and assembly
@@ -271,9 +272,9 @@ weavon brief.md \
 
 ### PDF standards and `--pdf-check`
 
-By default, the embedded engine writes tagged PDF claiming both PDF/A-2u and PDF/UA-1. Change the target standard with `--pdf-standard` (`a-2u`, `a-2b`, `ua-1`, `a-2u,ua-1`, or `none`). PDF assembly (`--pdf-prepend` or `--pdf-append`) automatically drops the default PDF/UA-1 claim (keeping PDF/A-2u and emitting `W_PDF_ASSEMBLY_UNTAGGED`), and explicitly combining `ua-1` with `--pdf-prepend` or `--pdf-append` returns an error because imported PDF pages do not preserve full structure-tree remapping.
+By default, the embedded engine writes tagged PDF claiming both PDF/A-2u and PDF/UA-1. Change the target standard with `--pdf-standard` (`pdfa-2u`, `pdfa-2b`, `pdfua-1`, `pdfa-2u,pdfua-1`, or `none`; short aliases `a-2u`, `a-2b`, and `ua-1` also work). PDF assembly (`--pdf-prepend` or `--pdf-append`) automatically drops the default PDF/UA-1 claim (keeping PDF/A-2u and emitting `W_PDF_ASSEMBLY_UNTAGGED`), and explicitly combining `pdfua-1` with `--pdf-prepend` or `--pdf-append` returns an error because imported PDF pages do not preserve full structure-tree remapping.
 
-Run built-in structural compliance checks during generation or against an existing PDF file with `--pdf-check` (`pdfa-2u`, `pdfa-2b`, `pdfua-1`, `a-2u`, `a-2b`, `ua-1`, `all`, or comma-separated combinations such as `a-2b,ua-1`). The `pdfa-2b` and `a-2b` values run the built-in PDF/A-2b check set, and `a-2b,ua-1` runs PDF/A-2b plus PDF/UA-1 without requiring PDF/A-2u checks. During PDF generation, bare `--pdf-check` matches `--pdf-standard` when it selects specific standards (`a-2u`, `a-2b`, `ua-1`, `a-2b,ua-1`, or `a-2u,ua-1`), and otherwise checks `all`. When checking an existing PDF file, bare `--pdf-check` always checks `all` and ignores `--pdf-standard`.
+Run built-in structural compliance checks during generation or against an existing PDF file with `--pdf-check` (`pdfa-2u`, `pdfa-2b`, `pdfua-1`, `all`, or comma-separated combinations such as `pdfa-2b,pdfua-1`; short aliases `a-2u`, `a-2b`, and `ua-1` also work). The `pdfa-2b` value runs the built-in PDF/A-2b check set, and `pdfa-2b,pdfua-1` runs PDF/A-2b plus PDF/UA-1 without requiring PDF/A-2u checks. During PDF generation, bare `--pdf-check` matches `--pdf-standard` when it selects specific standards (`pdfa-2u`, `pdfa-2b`, `pdfua-1`, `pdfa-2b,pdfua-1`, or `pdfa-2u,pdfua-1`), and otherwise checks `all`. When checking an existing PDF file, bare `--pdf-check` always checks `all` and ignores `--pdf-standard`.
 
 ```sh
 # Generate a PDF and run built-in PDF/A-2u and PDF/UA-1 checks
@@ -383,7 +384,7 @@ In native mode, external JSON filters, WebAssembly filters, and `pandoc.utils.ru
 weavon report.md --filter-api=1.22 --filter old-pandoc2-filter -o report.html
 ```
 
-When `--filter-api=1.22` is active, Weavon writes `pandoc-api-version` 1.22.2.1 JSON, sets `PANDOC_API_VERSION=1.22.2.1` and `PANDOC_VERSION=2.19.2` for the filter process, and accepts both 1.22 and 1.23 filter output without emitting `I_FILTER_API`. Because Pandoc API 1.22 has no `Figure` block type, simple single-image `Figure` blocks downgrade losslessly into Pandoc 2 implicit figures and complex figures (multi-block figures, figure classes or extra attributes, separate figure and image identifiers, rich image descriptions, or short captions) downgrade one-way into `Div` containers with the `figure` class and caption blocks after the body, omitting short captions. Compatibility mode (`--compat=pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact -->` or running as `pandoc`) rejects `--filter-api` as an unknown option to preserve <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> parity.
+When `--filter-api=1.22` is active, Weavon writes `pandoc-api-version` 1.22.2.1 JSON, sets `PANDOC_API_VERSION=1.22.2.1` and `PANDOC_VERSION=2.19.2` for the filter process, and accepts both 1.22 and 1.23 filter output without emitting `I_FILTER_API`. Because Pandoc API 1.22 has no `Figure` block type, simple single-image `Figure` blocks downgrade losslessly into Pandoc 2 implicit figures and complex figures (multi-block figures, figure classes or extra attributes, separate figure and image identifiers, rich image descriptions, or short captions) downgrade one-way into `Div` containers with the `figure` class and caption blocks after the body, omitting short captions. Compatibility mode (`--compat=pandoc` or running as `pandoc`) rejects `--filter-api` as an unknown option to preserve <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> parity.
 
 ## Native workflow subcommands
 
@@ -536,3 +537,7 @@ weavon lint docs/*.md --diagnostics=sarif --disable W007 > lint.sarif
 ```
 
 Options are `-f` (`--from`), `--diagnostics` (`human`, `json`, `sarif`), `--disable RULE[,RULE]`, `--no-check-files`, and `--fail-on` (`error`, `warning`, `never`, defaulting to `warning`).
+
+### Sandboxed Lua filters
+
+In native mode with `--sandbox` (`weavon --sandbox`), Lua filters and custom scripts run in `Mode::Sandboxed` with bounded work steps (500 million), combined Lua and host memory (256 MiB), and a 30-second deadline. Scripts receive no host paths, no host environment variables (`os.getenv` returns `nil`), no `pandoc.system` host functions, no `debug` library, no `os.execute` or `io.popen`, and a fixed epoch clock (`os.time() == 0`). `PANDOC_WRITER_OPTIONS.variables.curdir` and `PANDOC_STATE.user_data_dir` are omitted, `PANDOC_STATE.resource_path` is `{ "." }`, and `PANDOC_SCRIPT_FILE`, error source names, `PANDOC_STATE.input_files`, `PANDOC_STATE.output_file`, `sourcefile`, `outputfile`, and `reference_doc` expose only file basenames. `io.open` can read only regular files explicitly passed as document inputs by their basename. Compatibility mode (`pandoc --sandbox`) matches Pandoc 3.14, which runs Lua filters outside the sandbox.

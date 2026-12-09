@@ -1375,7 +1375,7 @@ pub fn write_highlighted_block_html5_fast<'s>(
         }
     }
     code_buf.push_str("\">");
-    let (all_printable_ascii, last_nl_pos) = stream_html_fast(
+    let _ = stream_html_fast(
         code_buf,
         Some(HtmlVersion::Html5),
         &line_prefix,
@@ -1403,20 +1403,7 @@ pub fn write_highlighted_block_html5_fast<'s>(
     write_tag_attrs_str(out, "pre", &[("class", pre_class.as_ref())], "\">");
     const CLOSE: &str = "</pre></div>";
     code_buf.push_str(CLOSE);
-    match code_buf.split_once('\n') {
-        Some((first, rest)) => {
-            out.text_sized(first, CLOSE.len());
-            out.newline();
-            if all_printable_ascii && last_nl_pos > 0 {
-                out.text_ascii_multiline(rest, code_buf.len() - last_nl_pos);
-            } else {
-                out.text(rest);
-            }
-        }
-        None => {
-            out.text_sized(code_buf, CLOSE.len());
-        }
-    }
+    out.text_sized(code_buf, CLOSE.len());
     Ok(())
 }
 
@@ -1692,7 +1679,7 @@ pub fn try_render_plain_cell_fast(
         return true;
     }
     let max_buf = limit.min(256);
-    if inlines.len() > 1 && open_full.len() + close_tag.len() < max_buf {
+    if !inlines.is_empty() && open_full.len() + close_tag.len() < max_buf {
         buf.clear();
         buf.push_str(open_full);
         let mut ok = true;
@@ -2275,4 +2262,76 @@ fn escape_html(out: &mut String, text: &str, all_printable_ascii: &mut bool) {
         start = index + 1;
     }
     out.push_str(text.get(start..).unwrap_or_default());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use weavon_ast::{Attr, Cell, ColWidth};
+
+    #[test]
+    fn fast_raw_row_renders_single_space_cell_without_wrapping() {
+        let row = Row {
+            attr: Attr::default(),
+            cells: vec![Cell {
+                attr: Attr::default(),
+                align: Alignment::AlignRight,
+                row_span: 1,
+                col_span: 1,
+                content: vec![Block::Plain(vec![Inline::Space])],
+            }],
+        };
+        let col_specs = [ColSpec {
+            align: Alignment::AlignDefault,
+            width: ColWidth::ColWidthDefault,
+        }];
+        let mut sink = Sink::new(None, usize::MAX);
+        let mut buf = String::new();
+        assert!(try_render_raw_row_fast(
+            &mut sink,
+            &mut buf,
+            &row,
+            &col_specs,
+            0,
+            true,
+            false,
+            usize::MAX,
+        ));
+        assert_eq!(
+            sink.finish().as_deref(),
+            Some("<tr>\n<td style=\"text-align: right;\"> </td>\n</tr>")
+        );
+    }
+
+    #[test]
+    fn fast_highlighted_block_keeps_following_closing_tag_in_wrap_lookahead() {
+        let registry = Registry::embedded();
+        let syntax = registry
+            .lookup_classes(&["python"])
+            .expect("embedded python syntax");
+        let mut session = SliceSession::new(registry);
+        let mut sink = Sink::new(Some(72), usize::MAX);
+        let mut code_buf = String::new();
+        sink.text_sized("<td>", 4);
+        let res = write_highlighted_block_html5_fast(
+            &mut sink,
+            &mut code_buf,
+            "cb1",
+            "python",
+            registry,
+            syntax,
+            &mut session,
+            "a = 1\nb = 2",
+            64,
+        );
+        assert!(res.is_ok());
+        sink.text_sized("</td>", 5);
+        let rendered = sink.finish().unwrap_or_default();
+        assert!(
+            rendered.starts_with(
+                "<td><div class=\"sourceCode\" id=\"cb1\"><pre\nclass=\"sourceCode python\">"
+            ),
+            "unexpected wrapping: {rendered}"
+        );
+    }
 }

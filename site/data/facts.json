@@ -111,11 +111,11 @@
       "source": "spec/corpus.json"
     },
     "pandocTestSuitePassing": {
-      "value": 2228,
+      "value": 2214,
       "source": "spec/pandoc-testsuite.json"
     },
     "pandocTestSuiteTotal": {
-      "value": 2231,
+      "value": 2217,
       "source": "spec/pandoc-testsuite.json"
     },
     "serverMatrixEqual": {
@@ -136,15 +136,15 @@
     },
     "binaryBytes": {
       "value": 8979200,
-      "source": "benchmarks/results/0.3.0-release-assets.json"
+      "source": "benchmarks/results/4aad83e-macos-arm64.json"
     },
     "speedupRange": {
-      "value": "24.0x to 119.0x",
-      "source": "benchmarks/results/0.3.0-wall-macos-arm64.json"
+      "value": "27x to 115x",
+      "source": "benchmarks/results/4aad83e-macos-arm64.json"
     },
     "rssReductionRange": {
-      "value": "8.3x to 27.1x",
-      "source": "benchmarks/results/0.3.0-wall-macos-arm64.json"
+      "value": "8x to 29x",
+      "source": "benchmarks/results/4aad83e-macos-arm64.json"
     }
   },
   "facts": [
@@ -165,7 +165,7 @@
       "source": "spec/capabilities.json"
     },
     {
-      "claim": "2,228 of 2,231 tests of the Pandoc 3.13 test suite pass, as recorded for v0.2.0. The 3 failures are the GPL shell completion scripts.",
+      "claim": "2,214 of 2,217 tests of the Pandoc 3.14 test suite pass. The 3 failures are the GPL shell completion scripts.",
       "source": "spec/pandoc-testsuite.json"
     },
     {
@@ -181,27 +181,23 @@
       "source": "crates/weavon-lua/MODULES.md"
     },
     {
-      "claim": "On quiet Apple M1 medians across 11 workloads (1 MB inputs, 106 KB DOCX) on 2026-12-07, Weavon 0.3.0 is 24.0 to 119.0 times faster than Pandoc 3.14, uses 8.3 to 27.1 times lower peak RSS, and writes byte-identical output in all 11 cases.",
-      "source": "docs/BENCHMARKS.md"
+      "claim": "On a GitHub Actions macos15 runner with Apple M1 (Virtual), 3 cores, and Darwin 24.6.0, across 11 workloads (1 MB inputs, 106 KB DOCX) on 2026-12-08, Weavon 0.3.0 is 27 to 115 times faster than Pandoc 3.14, uses 8 to 29 times lower peak RSS, and writes byte-identical output in all 11 cases.",
+      "source": "benchmarks/results/4aad83e-macos-arm64.json"
     },
     {
-      "claim": "The stripped macOS ARM64 dist binary of Weavon 0.3.0 is 8,979,200 bytes (8.98 MB, 8.56 MiB), 277,584 bytes (3.0%) smaller than v0.2.0, 21.9 times smaller than Pandoc 3.14 (196.96 MB), and links only /usr/lib/libSystem.B.dylib on macOS.",
-      "source": "docs/BENCHMARKS.md"
+      "claim": "The macOS ARM64 release binary of Weavon 0.3.0 is 8,979,200 bytes (8.98 MB, 8.56 MiB), 21.9 times smaller than Pandoc 3.14 (196.96 MB), and links only /usr/lib/libSystem.B.dylib on macOS.",
+      "source": "benchmarks/results/4aad83e-macos-arm64.json"
     },
     {
-      "claim": "On cold start (--version), Weavon 0.3.0 takes 5.04 ms and 2.8 MiB RSS, and Pandoc 3.14 takes 34.28 ms and 36.8 MiB.",
-      "source": "docs/BENCHMARKS.md"
-    },
-    {
-      "claim": "In the 2026-12-04 run with Carta 0.0.16 and Pandoc 3.13, Weavon 0.2.0 is faster than Carta on 9 of 11 workloads, uses lower peak RSS on all 11 of 11, and matches Pandoc 3.13 byte for byte in all 11 cases. Default Carta matches 4 cases and is 1.2 to 3.0 ms faster on highlighted json-html and json-latex.",
-      "source": "docs/BENCHMARKS.md"
+      "claim": "On cold start (--version), Weavon 0.3.0 takes 8.66 ms and 2.27 MiB RSS, and Pandoc 3.14 takes 110.65 ms and 34.17 MiB.",
+      "source": "benchmarks/results/4aad83e-macos-arm64.json"
     },
     {
       "claim": "58 of 61 workspace crates enforce #![forbid(unsafe_code)], and only weavon-c, weavon-lua, and weavon-wasm hold audited unsafe code at a boundary. 60 crates are published on crates.io.",
       "source": "README.md"
     },
     {
-      "claim": "Weavon 0.3.0 targets Pandoc 3.14 in compat mode and keeps --compat=pandoc-3.13 as an alias. It adds CSS Paged Media and built-in PDF/A-2u and PDF/UA-1 structural compliance checks in the embedded PDF engine, live Word fields, Notion (-f notion), Confluence (-f confluence), and Google Docs (-f html) import, x_charts, weavon merge, weavon audit, cancellation in the bindings, crates.io packages, and static Linux musl binaries.",
+      "claim": "Weavon 0.3.0 targets Pandoc 3.14 in compat mode (--compat=pandoc). It adds CSS Paged Media and built-in PDF/A-2u and PDF/UA-1 structural compliance checks in the embedded PDF engine, live Word fields, Notion (-f notion), Confluence (-f confluence), and Google Docs (-f html) import, x_charts, weavon merge, weavon audit, cancellation in the bindings, crates.io packages, and static Linux musl binaries.",
       "source": "CHANGELOG.md"
     }
   ],

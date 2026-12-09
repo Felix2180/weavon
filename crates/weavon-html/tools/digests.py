@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Digests of oracle output that must not be stored as text.
 
-Some options make Pandoc 3.13 write a script of its own: the script of
+Some options make Pandoc write a script of its own: the script of
 `--email-obfuscation=javascript` and the loader script of `--katex`. A
 stored result must not hold such a script. `record` runs each case through
 `pandoc lua tools/write_json.lua` and writes `src/digests.json`: the case, the
@@ -16,7 +16,11 @@ import hashlib, json, os, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "..", "src", "digests.json")
-P = os.environ["WEAVON_ORACLE_PANDOC"]
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../tools"))
+import oracle  # noqa: E402
+
+P = os.environ.get("WEAVON_ORACLE_PANDOC")
+ORACLE = oracle.checked_oracle(P)
 
 def doc(blocks, meta=None):
     return json.dumps({"pandoc-api-version": [1, 23, 1, 2], "meta": meta or {}, "blocks": blocks})
@@ -80,7 +84,7 @@ def record():
                   "sha256": hashlib.sha256(out).hexdigest(), "length": len(out)}
         records.append(record)
     with open(DATA, "w") as f:
-        json.dump({"oracle": "pandoc 3.13", "cases": records}, f, indent=1)
+        json.dump({"oracle": ORACLE, "cases": records}, f, indent=1)
         f.write("\n")
     print(f"{len(records)} cases")
 

@@ -1,4 +1,4 @@
-//! Integration tests for Wave 2B-3: Pandoc 3.13 CLI parity fixes (I-CLI-10,
+//! Integration tests for Wave 2B-3: Pandoc 3.14 CLI parity fixes (I-CLI-10,
 //! I-CLI-22, I-CLI-29, I-CLI-35, I-CLI-39, I-CLI-40, I-CLI-41, I-CLI-53,
 //! I-CLI-54), `--offline` / `WEAVON_OFFLINE`, sandboxed Lua VFS wire-up,
 //! `--resolve-citations=update`, and the native URL-to-Reader Clipper.
@@ -75,6 +75,12 @@ impl Work {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        #[cfg(windows)]
+        for key in ["SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP"] {
+            if let Some(val) = std::env::var_os(key) {
+                cmd.env(key, val);
+            }
+        }
         for (k, v) in extra_env {
             cmd.env(k, v);
         }
@@ -95,7 +101,7 @@ impl Work {
     }
 
     fn run_compat(&self, args: &[&str], stdin_text: &str) -> Run {
-        self.run_env(args, stdin_text, &[("WEAVON_COMPAT", "pandoc-3.13")], None)
+        self.run_env(args, stdin_text, &[("WEAVON_COMPAT", "pandoc-3.14")], None)
     }
 }
 
@@ -138,7 +144,7 @@ fn parity_i_cli_53_defaults_variables_keep_exact_numeric_precision() {
     let run = work.run_compat(&["-d", "d.yaml", "-t", "html", "--template=t.html"], "hi\n");
     assert_eq!(run.code, 0, "stderr={}", run.stderr);
     assert_eq!(
-        run.stdout,
+        run.stdout.replace("\r\n", "\n"),
         "9007199254740993|123456789012345678901234567890\n"
     );
 }
@@ -185,10 +191,12 @@ fn parity_i_cli_29_output_parent_path_normalization() {
 
     let r2 = work.run_compat(&["-t", "html", "-o", "./f/a/b"], "hi\n");
     assert_eq!(r2.code, 1, "stderr={}", r2.stderr);
-    assert_eq!(
-        r2.stderr,
+    let expected_r2 = if cfg!(windows) {
+        "f: createDirectory: already exists (File exists)\n"
+    } else {
         "f/a: createDirectory: inappropriate type (Not a directory)\n"
-    );
+    };
+    assert_eq!(r2.stderr, expected_r2);
 }
 
 #[test]
@@ -275,7 +283,7 @@ fn parity_i_cli_54_gfm_lua_writer_options_includes_auto_identifiers() {
     );
     assert_eq!(run.code, 0, "stderr={}", run.stderr);
 
-    // --list-extensions=gfm still must NOT show auto_identifiers (matches Pandoc 3.13).
+    // --list-extensions=gfm still must NOT show auto_identifiers (matches <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->).
     let list = work.run_compat(&["--list-extensions=gfm"], "");
     assert_eq!(list.code, 0, "stderr={}", list.stderr);
     assert!(
@@ -376,7 +384,7 @@ end
     assert_eq!(native.code, 0, "stderr={}", native.stderr);
     assert_eq!(native.stdout.trim(), "SANDBOXED");
 
-    // Compat mode with --sandbox keeps Mode::Full (matching Pandoc 3.13).
+    // Compat mode with --sandbox keeps Mode::Full (matching <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->).
     let compat = work.run_compat(
         &["--sandbox", "doc.md", "-L", "probe.lua", "-t", "plain"],
         "",
@@ -493,6 +501,7 @@ fn stop_server(base_url: &str, handle: thread::JoinHandle<()>) {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "LIM-267: stdout has CRLF line ends on Windows")]
 fn url_clipper_converts_to_epub_pdf_and_markdown_and_respects_offline_and_compat() {
     let (base_url, hits, server) = spawn_clipper_server(20);
     let article_url = format!("{base_url}/article");
@@ -518,8 +527,8 @@ fn url_clipper_converts_to_epub_pdf_and_markdown_and_respects_offline_and_compat
         "offline mode must not touch the network"
     );
 
-    // 2. Compat mode (--compat=pandoc-3.14 and argv[0] == "pandoc") fetches the
-    //    URL like Pandoc 3.14 and must NEVER invoke the native clipper.
+    // 2. Compat mode (--compat=pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact --> and argv[0] == "pandoc") fetches the
+    //    URL like <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> and must NEVER invoke the native clipper.
     const EXPECTED_COMPAT_STDERR: &str =
         "[WARNING] Could not deduce format from file extension \n  Defaulting to markdown\n";
     const EXPECTED_COMPAT_MD: &str = "\\<!doctype html\\>\n\
@@ -705,6 +714,10 @@ fn template_variables_with_white_space_in_the_delimiters_get_the_page_title() {
         work.write("t.html", template);
         let run = work.run_compat(&["-s", "--template", "t.html", "-t", "html"], "hello\n");
         assert_eq!(run.code, 0, "stderr={}", run.stderr);
-        assert_eq!(run.stdout, "<title>-</title><p>hello</p>\n", "{template}");
+        assert_eq!(
+            run.stdout.replace("\r\n", "\n"),
+            "<title>-</title><p>hello</p>\n",
+            "{template}"
+        );
     }
 }

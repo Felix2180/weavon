@@ -1,6 +1,6 @@
 # Conformance suite
 
-The conformance suite compares Weavon with Pandoc 3.13 (the oracle).
+The conformance suite compares Weavon with Pandoc 3.14 (the oracle).
 
 ## Case files
 
@@ -32,6 +32,7 @@ Fields of a case:
 | `files` | More files for the working directory: a table from file name to text. |
 | `capture_files` | Capture work-folder changes. Use `{}` for byte comparison or `{ zip = ["result.docx"] }` to compare the entries of named ZIP outputs. A file can set this field as a default for its cases. |
 | `covers` | More capability tags, for example `["ext:smart", "opt:toc"]`. |
+| `reader_error` | `true` when the reader rejects the input. The case then has no write units, because the oracle gives no document tree. A file can set this field as a default for its cases. |
 
 ## Units
 
@@ -48,6 +49,12 @@ A case with `cmd` gives one unit, `CASE#cmd`.
 The read unit tests a reader without a writer. The write unit tests a writer
 without a reader. A unit also needs the same exit code and the same standard
 error output as the oracle.
+
+Each unit must run. A write unit cannot run when the oracle rejects the input
+of its case. `run` then reports the unit as skipped, with the cause, and the
+baseline check and the conformance test fail. Give such a case
+`reader_error = true`. When the oracle reads the input of a case with
+`reader_error`, the read unit fails, so a wrong mark cannot remove write units.
 
 Text output must have the same bytes. A ZIP format (DOCX, ODT, EPUB, PPTX,
 chunked HTML) must have the same entries with the same content. The harness
@@ -78,7 +85,8 @@ leaves that entry uncompressed, Weavon must do the same.
 ## Commands
 
 Run these from the repository root. `record` and `verify-oracle` need the
-oracle: set `WEAVON_ORACLE_PANDOC` to the path of the Pandoc 3.13 program.
+oracle: set `WEAVON_ORACLE_PANDOC` to the path of the Pandoc binary that
+`spec/inventory/oracle.json` declares.
 
 ```sh
 # Run the oracle for each new unit and store the results in conformance/expected/.
@@ -121,8 +129,29 @@ files/media/` to run those cases and inspect their reports.
   is a failure. Run `record` again.
 - A run that the harness stops (time limit) or cannot start is never a result.
   `record` refuses it, and `run` reports the unit as "no result".
+- `run` prints the number of units, and how many pass, fail and are
+  skipped. The three numbers add up to the number of units.
 - `run` without `--baseline` exits with 0 also when units fail. Use
-  `--baseline spec/baseline.json` to get a failure exit code for a regression.
+  `--baseline spec/baseline.json` to get a failure exit code for a regression
+  or for a skipped unit.
+- `spec/inventory/oracle.json` declares the oracle: the first line of its
+  `--version` output and the SHA-256 of its binary. `record` and
+  `verify-oracle` refuse a binary with a different version or SHA-256, and
+  refuse a Weavon binary. To move to a new Pandoc release on purpose, run
+  `record --register-oracle` with the new binary.
+- Each expected file names the oracle version that recorded it. `run`,
+  `show` and the conformance test fail when a loaded expected file names a
+  version other than the declared one. Thus a move to a new Pandoc release
+  cannot pass with the results of the old release.
+- A stored result is current when its input fingerprint is the same and its
+  file names the version of the oracle. `record` without a filter runs the
+  oracle for each unit that has no current result, removes results that
+  have no unit, and sets the version of each file whose units it all
+  recorded without error. After a version move, that is each unit of the
+  suite. `record --filter TEXT` does the same only for the selected units.
+  It removes no result, and it sets the version of a file only when it
+  recorded each stored unit of that file. `--all` runs the oracle for each
+  selected unit, also when its result is current.
 - `record` and `verify-oracle` start at most 2 oracle processes at the same
   time, because of the memory of the machine. `record` runs the oracle only
   for a unit with no current stored result, and writes only the expected

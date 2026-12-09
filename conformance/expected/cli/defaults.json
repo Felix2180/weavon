@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "defaults-after-cli#cmd": {
       "key": "5039cca2d91352f7",

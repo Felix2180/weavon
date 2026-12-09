@@ -904,7 +904,7 @@ local function is_callable(value)
 end
 
 -- `pandoc.write_classic`: a classic custom writer. The behaviour comes from
--- black-box probes of Pandoc 3.13. Each element calls the global function
+-- black-box probes of <!-- facts:history-start -->Pandoc 3.13<!-- facts:history-end -->. Each element calls the global function
 -- of its name (normal indexing, so a metatable of `_G` takes part) with
 -- the strings of its children, which come first. Each list of blocks calls
 -- `Blocksep` one time, before its blocks, and joins them with the result.
@@ -1014,7 +1014,16 @@ do
 
   local block_writers = {
     Plain = writer('Plain', content_inlines),
-    Para = writer('Para', content_inlines),
+    Para = function(el)
+      local content = el.content
+      if #content == 1 and content[1].tag == 'Image' then
+        local img = content[1]
+        return callback('CaptionedImage', function()
+          return img.src, img.title, render_inlines(img.caption), attributes(img.attr)
+        end, img)
+      end
+      return callback('Para', content_inlines, el)
+    end,
     LineBlock = writer('LineBlock', function(el)
       local lines = {}
       for index, line in ipairs(el.content) do lines[index] = render_inlines(line) end
@@ -1123,10 +1132,16 @@ do
     if not ok then error(pandoc_error(tostring(result)), 0) end
     return result
   end
+
+  native.write_classic_pcall = function(doc, options)
+    local ok, result = pcall(write, doc, options)
+    if not ok then return false, tostring(result) end
+    return true, result
+  end
 end
 
 -- `pandoc.utils.documentation`: the text of `docs.lua` for each function
--- and module that Pandoc 3.13 documents. The format is that of
+-- and module that <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> documents. The format is that of
 -- `pandoc.write` (default `ansi`), or `blocks` for a Blocks value. Another
 -- value gives the PandocError "Undocumented object", as in Pandoc. The
 -- lookup reads the current fields, because Rust installs some functions,
@@ -1199,6 +1214,7 @@ do
 end
 local Sources = new_list_metatable('Sources')
 Sources.__tostring = pure_op('source', 'concat')
+native.sources_mt = Sources
 local make_sources = pure_op('source', 'Sources')
 pandoc.types.Sources = function(...)
   return setmetatable(make_sources(...), Sources)

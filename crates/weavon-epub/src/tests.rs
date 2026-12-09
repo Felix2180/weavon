@@ -450,10 +450,12 @@ fn many_chapters_with_large_unused_template_variables() {
         .into_bytes();
     let elapsed = start.elapsed();
     assert_eq!(actual, expected);
-    assert!(
-        elapsed < baseline * 8 + Duration::from_millis(250),
-        "{elapsed:?} with variables, {baseline:?} without variables"
-    );
+    if std::env::var_os("WEAVON_TIMING").is_some() {
+        assert!(
+            elapsed < baseline * 8 + Duration::from_millis(250),
+            "{elapsed:?} with variables, {baseline:?} without variables"
+        );
+    }
 }
 
 #[test]

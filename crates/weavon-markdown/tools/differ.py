@@ -21,10 +21,13 @@ import random
 import shlex
 import subprocess
 import sys
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
-WEAVON = os.environ.get("WEAVON", os.path.join(ROOT, "target", "debug", "weavon"))
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+from paths import cargo_binary  # noqa: E402
+WEAVON = os.environ.get("WEAVON") or str(cargo_binary("weavon", "debug", root=Path(ROOT)))
 
 EXT_SETS = [
     "markdown",

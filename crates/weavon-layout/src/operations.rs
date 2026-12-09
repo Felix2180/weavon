@@ -517,6 +517,138 @@ pub fn nestle(doc: Doc) -> Doc {
     }
 }
 
+/// Splits leading and trailing breakable spaces, line breaks and blank lines
+/// off `doc`, returning `(leading, middle, trailing)`.
+#[must_use]
+pub fn split_edges(doc: Doc) -> (Doc, Doc, Doc) {
+    let is_ws = |node: &Node| {
+        matches!(
+            node,
+            Node::BreakingSpace | Node::CarriageReturn | Node::NewLine | Node::BlankLines(_)
+        )
+    };
+    let mut leading = empty();
+    let mut after = Vec::new();
+    let mut current = doc;
+    let mid = loop {
+        let first = split_first(current, &mut after);
+        if is_ws(&first.0) {
+            leading += first;
+            match after.pop() {
+                Some(next) => current = next,
+                None => return (leading, empty(), empty()),
+            }
+        } else if after.is_empty() {
+            break first;
+        } else {
+            let mut items = Vec::with_capacity(after.len() + 1);
+            items.push(first);
+            items.extend(after.into_iter().rev());
+            break super::concat(items);
+        }
+    };
+    let mut trailing_rev = Vec::new();
+    let mut before = Vec::new();
+    let mut current = mid;
+    let mid = loop {
+        let last = split_last(current, &mut before);
+        if is_ws(&last.0) {
+            trailing_rev.push(last);
+            match before.pop() {
+                Some(prev) => current = prev,
+                None => break empty(),
+            }
+        } else {
+            break join_before(before, last);
+        }
+    };
+    let trailing = trailing_rev.into_iter().rev().fold(empty(), |a, b| a + b);
+    (leading, mid, trailing)
+}
+
+/// Returns `true` when `doc` contains a carriage return, explicit newline,
+/// blank-line node, or multi-line block.
+#[must_use]
+pub fn has_break(doc: &Doc) -> bool {
+    let mut stack = vec![doc];
+    while let Some(d) = stack.pop() {
+        steps::count(1);
+        match &d.0 {
+            Node::CarriageReturn | Node::NewLine | Node::BlankLines(_) => return true,
+            Node::Block(_, lines) if lines.len() > 1 => return true,
+            Node::Prefixed(_, inner)
+            | Node::BeforeNonBlank(_, inner)
+            | Node::Flush(_, inner)
+            | Node::Styled(_, inner)
+            | Node::Linked(_, inner) => stack.push(inner),
+            Node::Concat(items, _) => stack.extend(items),
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Replaces top-level `BlankLines` nodes (outside prefixes and blocks) with
+/// `replacement`.
+#[must_use]
+pub fn replace_top_blanklines(doc: Doc, replacement: &Doc) -> Doc {
+    let mut stack = vec![doc];
+    let mut out = Vec::new();
+    while let Some(current) = stack.pop() {
+        steps::count(1);
+        match current.into_node() {
+            Node::Empty => {}
+            Node::BlankLines(_) => {
+                if !replacement.is_empty() {
+                    out.push(replacement.clone());
+                }
+            }
+            Node::Concat(items, _) => stack.extend(items.into_iter().rev()),
+            other => out.push(Doc(other)),
+        }
+    }
+    match out.len() {
+        0 => empty(),
+        1 => out.pop().unwrap_or_default(),
+        _ => super::concat(out),
+    }
+}
+
+/// Replaces each breakable space that immediately precedes a single text node
+/// satisfying `predicate` and followed by another breakable space with a
+/// non-breaking space literal.
+#[must_use]
+pub fn freeze_space_before(doc: Doc, mut predicate: impl FnMut(&str) -> bool) -> Doc {
+    let mut stack = vec![doc];
+    let mut items = Vec::new();
+    while let Some(current) = stack.pop() {
+        steps::count(1);
+        match current.into_node() {
+            Node::Empty => {}
+            Node::Concat(children, _) => stack.extend(children.into_iter().rev()),
+            other => items.push(Doc(other)),
+        }
+    }
+    let mut i = 0;
+    while i + 2 < items.len() {
+        if matches!(items[i].0, Node::BreakingSpace)
+            && matches!(items[i + 2].0, Node::BreakingSpace)
+            && let Node::Text(_, text) = &items[i + 1].0
+            && predicate(text.as_str())
+        {
+            items[i] = Doc(Node::Text(1, NodeText::Static(" ")));
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    match items.len() {
+        0 => empty(),
+        1 => items.pop().unwrap_or_default(),
+        _ => super::concat(items),
+    }
+}
+
 /// Encloses `contents` between `start` and `end`.
 pub fn inside(start: Doc, end: Doc, contents: Doc) -> Doc {
     start + contents + end

@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "quote-tex-001#read": {
       "key": "8b122d02afd202a5",

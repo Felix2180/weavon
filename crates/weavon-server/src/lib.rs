@@ -50,7 +50,7 @@ pub struct ServerConfig {
     /// The local address on which to listen.
     pub bind_addr: String,
     /// The server mode. [`CompatMode::Pandoc3_14`], the default, serves only
-    /// the Pandoc 3.13 routes. [`CompatMode::Native`] also serves `/healthz`,
+    /// the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> routes. [`CompatMode::Native`] also serves `/healthz`,
     /// `/metrics` and the `/v1/` routes.
     pub compat: CompatMode,
     /// Lua source by filter name. Native `/v1/convert` selects a filter

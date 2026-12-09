@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "blockquote-depth-1#e2e:native": {
       "key": "9c8860b4a736eb76",

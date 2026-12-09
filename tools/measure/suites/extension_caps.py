@@ -27,8 +27,8 @@ def inventory(root, read_json):
     folder = root / "spec/inventory"
     extensions = read_json(folder / "extensions.json")["formats"]
     result = []
-    for direction, file, required in (("reader", "input-formats.json", 771),
-                                      ("writer", "output-formats.json", 948)):
+    for direction, file, required in (("reader", "input-formats.json", 773),
+                                      ("writer", "output-formats.json", 950)):
         pairs = [Pair(direction, fmt, ext) for fmt in read_json(folder / file)
                  for ext in extensions[fmt]["supported"]]
         if len(pairs) != required or len(set(pairs)) != required:

@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "math-cite-001#read": {
       "key": "9992effbcc3baf94",

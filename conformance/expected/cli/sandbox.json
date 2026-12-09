@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "abbreviations-dev-null#cmd": {
       "key": "af82e6a9e03cc86c",

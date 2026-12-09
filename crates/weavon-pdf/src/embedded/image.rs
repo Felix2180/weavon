@@ -307,7 +307,7 @@ impl ImageStore {
                                 short_url(url)
                             ),
                         )
-                        .with_help("Convert the image to RGB, or use --pdf-standard=none or ua-1 for a PDF without PDF/A."),
+                        .with_help("Convert the image to RGB, or use --pdf-standard=none or pdfua-1 for a PDF without PDF/A."),
                     );
                     None
                 }

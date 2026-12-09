@@ -233,14 +233,78 @@ fn same_file_state(expected: &Option<FileState>, actual: &Option<FileState>) -> 
     }
 }
 
+/// Returns `true` when `unit` explicitly passes `--eol` on the command line
+/// or sets an `eol:` key in one of its defaults files.
+pub(crate) fn unit_sets_eol(unit: &Unit) -> bool {
+    unit.args
+        .iter()
+        .any(|arg| arg == "--eol" || arg.starts_with("--eol="))
+        || unit.files.values().any(|bytes| {
+            std::str::from_utf8(bytes).is_ok_and(|text| {
+                text.lines()
+                    .any(|line| line.trim_start().starts_with("eol:"))
+            })
+        })
+}
+
+/// Returns `true` when `unit` explicitly tests `--eol=native`.
+fn unit_sets_native_eol(unit: &Unit) -> bool {
+    unit.args.iter().any(|arg| arg == "--eol=native")
+        || unit
+            .args
+            .windows(2)
+            .any(|pair| pair[0] == "--eol" && pair[1] == "native")
+}
+
+/// Strips `\r` before `\n` from UTF-8 text when comparing Windows native CRLF
+/// output (for info commands, Lua stdout/stderr, and `--eol=native`) against
+/// LF-only Unix-recorded oracle expectations.
+fn strip_crlf(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
 /// Compares the outcome of Weavon with the outcome of the oracle.
 pub fn compare(unit: &Unit, expected: &Outcome, actual: &Outcome) -> Verdict {
     let expected_out = expected.stdout_bytes();
-    let actual_out = actual.stdout_bytes();
+    let actual_out_raw = actual.stdout_bytes();
+    let expected_err = expected.stderr_bytes();
+    let actual_err_raw = actual.stderr_bytes();
+    let (actual_out, actual_err, native_eol_ok) = if cfg!(windows) {
+        let explicit_eol = unit_sets_eol(unit);
+        let native_eol = unit_sets_native_eol(unit);
+        let norm_out = if !expected_out.contains(&b'\r') && (!explicit_eol || native_eol) {
+            strip_crlf(&actual_out_raw)
+        } else {
+            actual_out_raw.clone()
+        };
+        let norm_err = if !expected_err.contains(&b'\r') {
+            strip_crlf(&actual_err_raw)
+        } else {
+            actual_err_raw
+        };
+        // When a unit explicitly requests `--eol=native` on Windows and the
+        // expected output contains LF, require actual output to emit CRLF.
+        let native_ok = !native_eol
+            || !expected_out.contains(&b'\n')
+            || actual_out_raw.windows(2).any(|w| w == b"\r\n");
+        (norm_out, norm_err, native_ok)
+    } else {
+        (actual_out_raw, actual_err_raw, true)
+    };
     let exit_ok = expected.exit == actual.exit;
-    let stderr_ok = expected.stderr_bytes() == actual.stderr_bytes();
-    let bytes_ok = expected_out == actual_out;
-    let content_ok = same_content(unit, &expected_out, &actual_out);
+    let stderr_ok = expected_err == actual_err;
+    let bytes_ok = native_eol_ok && expected_out == actual_out;
+    let content_ok = native_eol_ok && same_content(unit, &expected_out, &actual_out);
     let files_ok = unit.capture_files.is_none()
         || matches!(
             (&expected.file_changes, &actual.file_changes),
@@ -282,6 +346,7 @@ mod tests {
             from: None,
             to: to.map(str::to_owned),
             covers: Vec::new(),
+            reader_error: false,
         }
     }
 

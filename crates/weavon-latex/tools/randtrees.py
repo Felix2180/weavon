@@ -22,9 +22,14 @@ import random
 import re
 import subprocess
 import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "tools"))
+from paths import cargo_binary  # noqa: E402
 
 ORACLE = os.environ["WEAVON_ORACLE_PANDOC"]
-WEAVON = "target/debug/weavon"
+WEAVON = str(cargo_binary("weavon", "debug", root=ROOT))
 
 WORDS = ["a", "b-c", "x_y", "50%", "#1", "{z}", "it's", "“q”", "—", "eé", "~", "[k]", "\\v"]
 
@@ -372,7 +377,7 @@ def main():
     HIGHLIGHT = args.highlight
     global ONLY
     ONLY = set(args.only.split(",")) if args.only else None
-    weavon = "target/debug/examples/latex_write" if args.option else WEAVON
+    weavon = str(cargo_binary("latex_write", "debug", example=True, root=ROOT)) if args.option else WEAVON
     os.makedirs(args.out, exist_ok=True)
     rng = random.Random(args.seed)
     trees = []

@@ -155,12 +155,12 @@ The locale tables use the term identifiers and syntax from the
 Rows marked `linguistic` use independent linguistic knowledge and
 bibliographic conventions. An empty author label lets a style print the
 author name alone. Rows marked `observed` use targeted tests with
-Pandoc 3.13. The `L-<tag>` rows in the
+<!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. The `L-<tag>` rows in the
 [probe log](../../docs/csl/probe-log.tsv) record these values.
 
 The Weavon Author–Date style uses independent macros and rules from the
 [author-date behaviour specification](../../docs/csl/author-date-behaviour.md).
-The specification records Pandoc 3.13 output for synthetic inputs.
+The specification records <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> output for synthetic inputs.
 
 ## Apache License, Version 2.0
 

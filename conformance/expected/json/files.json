@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "files-bad-first#cmd": {
       "key": "5f66c54af30499a6",

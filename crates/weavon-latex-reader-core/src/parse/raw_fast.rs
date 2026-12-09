@@ -29,8 +29,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 self.star();
                 self.try_raw_inline_suffix_zero_copy(spaces_after_option)?
             } else {
-                self.skip_raw_inline_suffix_fast(skip_spaces, spaces_after_option)?;
-                true
+                self.skip_raw_inline_suffix_fast(skip_spaces, spaces_after_option)?
             };
             if zero_copy_ok {
                 let end_pos = self.position;
@@ -121,7 +120,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         &mut self,
         skip_spaces: bool,
         spaces_after_option: bool,
-    ) -> R<()> {
+    ) -> R<bool> {
         let tokens = &self.tokens;
         let start_pos = self.position;
         let mut pos = start_pos;
@@ -141,73 +140,77 @@ impl<'a, 'c> Parser<'a, 'c> {
             pos += 1;
         }
         while let Some(&tok) = tokens.get(pos) {
-            match tok.tag() {
-                KindTag::Open => {
+            if tok.tag() == KindTag::Other && tok.raw_payload() == u32::from(b'[') {
+                pos += 1;
+                let mut nesting = 0usize;
+                while let Some(&t) = tokens.get(pos) {
                     pos += 1;
-                    let mut nesting = 0usize;
-                    let mut closed = false;
-                    while let Some(&t) = tokens.get(pos) {
-                        pos += 1;
-                        match t.tag() {
-                            KindTag::Open => nesting += 1,
-                            KindTag::Close if nesting == 0 => {
-                                closed = true;
-                                break;
-                            }
-                            KindTag::Close => nesting -= 1,
-                            KindTag::TextRun => {
-                                extra_bumps += t.raw_payload() as usize * 2 - 2;
-                            }
-                            _ => {}
+                    match t.tag() {
+                        KindTag::Open => nesting += 1,
+                        KindTag::Close => nesting = nesting.saturating_sub(1),
+                        KindTag::Other if t.raw_payload() == u32::from(b']') && nesting == 0 => {
+                            break;
                         }
-                    }
-                    if !closed {
-                        if pos > start_pos {
-                            if self.spans.is_some() {
-                                let last = tokens[pos - 1];
-                                if last.depth == 0 && last.span.is_source() {
-                                    self.source_end = last.span.byte_start() + last.span.len();
-                                }
-                            }
-                            self.bumps += (pos - start_pos) + extra_bumps;
-                            self.position = pos;
-                            self.expansion_call = None;
+                        KindTag::TextRun => {
+                            extra_bumps += t.raw_payload() as usize * 2 - 2;
                         }
-                        self.ends_inside("unexpected end of input")?;
-                        return Ok(());
+                        _ => {}
                     }
                 }
-                KindTag::Other if tok.raw_payload() == u32::from(b'[') => {
-                    pos += 1;
-                    let mut nesting = 0usize;
-                    while let Some(&t) = tokens.get(pos) {
+                if spaces_after_option {
+                    while tokens.get(pos).is_some_and(|t| {
+                        matches!(
+                            t.tag(),
+                            KindTag::Space | KindTag::Newline | KindTag::Comment
+                        )
+                    }) {
                         pos += 1;
-                        match t.tag() {
-                            KindTag::Open => nesting += 1,
-                            KindTag::Close => nesting = nesting.saturating_sub(1),
-                            KindTag::Other
-                                if t.raw_payload() == u32::from(b']') && nesting == 0 =>
-                            {
-                                break;
-                            }
-                            KindTag::TextRun => {
-                                extra_bumps += t.raw_payload() as usize * 2 - 2;
-                            }
-                            _ => {}
-                        }
-                    }
-                    if spaces_after_option {
-                        while tokens.get(pos).is_some_and(|t| {
-                            matches!(
-                                t.tag(),
-                                KindTag::Space | KindTag::Newline | KindTag::Comment
-                            )
-                        }) {
-                            pos += 1;
-                        }
                     }
                 }
-                _ => break,
+            } else {
+                break;
+            }
+        }
+        if may_start_raw_dimension(tokens, pos, self.input, &self.pool) {
+            return Ok(false);
+        }
+        while let Some(&tok) = tokens.get(pos) {
+            if tok.tag() == KindTag::Open {
+                pos += 1;
+                let mut nesting = 0usize;
+                let mut closed = false;
+                while let Some(&t) = tokens.get(pos) {
+                    pos += 1;
+                    match t.tag() {
+                        KindTag::Open => nesting += 1,
+                        KindTag::Close if nesting == 0 => {
+                            closed = true;
+                            break;
+                        }
+                        KindTag::Close => nesting -= 1,
+                        KindTag::TextRun => {
+                            extra_bumps += t.raw_payload() as usize * 2 - 2;
+                        }
+                        _ => {}
+                    }
+                }
+                if !closed {
+                    if pos > start_pos {
+                        if self.spans.is_some() {
+                            let last = tokens[pos - 1];
+                            if last.depth == 0 && last.span.is_source() {
+                                self.source_end = last.span.byte_start() + last.span.len();
+                            }
+                        }
+                        self.bumps += (pos - start_pos) + extra_bumps;
+                        self.position = pos;
+                        self.expansion_call = None;
+                    }
+                    self.ends_inside("unexpected end of input")?;
+                    return Ok(true);
+                }
+            } else {
+                break;
             }
         }
         if pos > start_pos {
@@ -221,7 +224,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             self.position = pos;
             self.expansion_call = None;
         }
-        Ok(())
+        Ok(true)
     }
 
     fn try_raw_inline_suffix_zero_copy(&mut self, spaces_after_option: bool) -> R<bool> {
@@ -234,60 +237,172 @@ impl<'a, 'c> Parser<'a, 'c> {
         }
         loop {
             self.round(&mut rounds)?;
-            match self.tokens.get(self.position).map(|tok| tok.kind()) {
-                Some(Kind::Other('[')) => {
-                    if !self.closed_raw_option(0) {
-                        break;
-                    }
-                    if self.skip_bracket_tokens() && spaces_after_option {
-                        self.skip_spaces();
-                    }
+            if self
+                .tokens
+                .get(self.position)
+                .is_some_and(|tok| tok.kind() == Kind::Other('['))
+            {
+                if !self.closed_raw_option(0) {
+                    break;
                 }
-                Some(Kind::Open) => {
-                    let mut p = self.position + 1;
-                    let mut nesting = 0usize;
-                    let mut closed = false;
-                    while let Some(&tok) = self.tokens.get(p) {
-                        if !tok.span.is_source() {
-                            return Ok(false);
+                if self.skip_bracket_tokens() && spaces_after_option {
+                    self.skip_spaces();
+                }
+            } else {
+                break;
+            }
+        }
+        if may_start_raw_dimension(&self.tokens, self.position, self.input, &self.pool) {
+            return Ok(false);
+        }
+        let mut group_rounds = Rounds::default();
+        loop {
+            self.round(&mut group_rounds)?;
+            if self
+                .tokens
+                .get(self.position)
+                .is_some_and(|tok| tok.kind() == Kind::Open)
+            {
+                let mut p = self.position + 1;
+                let mut nesting = 0usize;
+                let mut closed = false;
+                while let Some(&tok) = self.tokens.get(p) {
+                    if !tok.span.is_source() {
+                        return Ok(false);
+                    }
+                    match tok.kind() {
+                        Kind::Open => nesting += 1,
+                        Kind::Close if nesting == 0 => {
+                            p += 1;
+                            closed = true;
+                            break;
                         }
-                        match tok.kind() {
-                            Kind::Open => nesting += 1,
-                            Kind::Close if nesting == 0 => {
-                                p += 1;
-                                closed = true;
-                                break;
-                            }
-                            Kind::Close => nesting -= 1,
-                            Kind::Word => {
-                                let bytes = tok.text(self.input, &self.pool).as_bytes();
-                                if !self.word_bytes_cannot_expand(bytes)
-                                    && (self.cold.expands_raw_token)(self, &tok)
-                                {
-                                    return Ok(false);
-                                }
-                            }
-                            Kind::Symbol(_)
-                                if !self.macros.is_empty()
-                                    && (self.cold.expands_raw_token)(self, &tok) =>
+                        Kind::Close => nesting -= 1,
+                        Kind::Word => {
+                            let bytes = tok.text(self.input, &self.pool).as_bytes();
+                            if !self.word_bytes_cannot_expand(bytes)
+                                && (self.cold.expands_raw_token)(self, &tok)
                             {
                                 return Ok(false);
                             }
-                            _ => {}
                         }
-                        p += 1;
+                        Kind::Symbol(_)
+                            if !self.macros.is_empty()
+                                && (self.cold.expands_raw_token)(self, &tok) =>
+                        {
+                            return Ok(false);
+                        }
+                        _ => {}
                     }
-                    if !closed {
-                        return Ok(false);
-                    }
-                    self.bumps += p - self.position;
-                    self.position = p;
-                    self.expansion_call = None;
+                    p += 1;
                 }
-                _ => break,
+                if !closed {
+                    return Ok(false);
+                }
+                self.bumps += p - self.position;
+                self.position = p;
+                self.expansion_call = None;
+            } else {
+                break;
             }
         }
         Ok(true)
+    }
+
+    pub fn raw_dimension_tokens(&self) -> Option<usize> {
+        let mut iter = self.scan().peekable();
+        let mut count = 0usize;
+        while iter.next_if(|tok| tok.kind() == Kind::Space).is_some() {
+            count += 1;
+        }
+        if iter.next_if(|tok| tok.kind() == Kind::Newline).is_some() {
+            count += 1;
+            while iter.next_if(|tok| tok.kind() == Kind::Space).is_some() {
+                count += 1;
+            }
+        }
+        let mut dim = 0usize;
+        if iter.next_if(|tok| tok.kind() == Kind::Other('=')).is_some() {
+            dim += 1;
+        }
+        if iter.next_if(|tok| tok.kind() == Kind::Other('-')).is_some() {
+            dim += 1;
+        }
+        let first = iter.next()?;
+        match first.kind() {
+            Kind::Other('.') => {
+                let frac = iter.next()?;
+                if frac.kind() != Kind::Letters {
+                    return None;
+                }
+                let text = self.tok_first_text(frac);
+                if !text.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+                    return None;
+                }
+                let unit = text.trim_start_matches(|c: char| c.is_ascii_digit());
+                if !unit.is_empty() && !is_raw_dimension_unit(unit) {
+                    return None;
+                }
+                dim += 2;
+            }
+            Kind::Letters => {
+                let text = self.tok_first_text(first);
+                if !text.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+                    return None;
+                }
+                let unit = text.trim_start_matches(|c: char| c.is_ascii_digit());
+                if !unit.is_empty() {
+                    if !is_raw_dimension_unit(unit) {
+                        return None;
+                    }
+                    dim += 1;
+                } else {
+                    dim += 1;
+                    if first.tag() != KindTag::TextRun
+                        && iter
+                            .peek()
+                            .is_some_and(|tok| tok.kind() == Kind::Other('.'))
+                    {
+                        iter.next();
+                        if let Some(after) = iter.peek()
+                            && after.kind() == Kind::Letters
+                        {
+                            let after_text = self.tok_first_text(after);
+                            if after_text
+                                .as_bytes()
+                                .first()
+                                .is_some_and(u8::is_ascii_digit)
+                            {
+                                let after_unit =
+                                    after_text.trim_start_matches(|c: char| c.is_ascii_digit());
+                                if !after_unit.is_empty() && !is_raw_dimension_unit(after_unit) {
+                                    return None;
+                                }
+                                dim += 2;
+                            } else if after_text.chars().next().is_some_and(char::is_alphabetic) {
+                                return None;
+                            }
+                        }
+                    }
+                }
+            }
+            _ => return None,
+        }
+        Some(count + dim)
+    }
+
+    pub fn consume_raw_dimension(&mut self, mut consumed: Option<&mut Vec<Tok>>) -> bool {
+        let Some(count) = self.raw_dimension_tokens() else {
+            return false;
+        };
+        for _ in 0..count {
+            if let Some(tok) = self.bump()
+                && let Some(out) = consumed.as_deref_mut()
+            {
+                out.push(tok);
+            }
+        }
+        true
     }
 
     pub fn closed_raw_option(&self, offset: usize) -> bool {
@@ -406,4 +521,49 @@ fn code_into(content: impl Iterator<Item = Inline>, code: &mut Text, out: &mut I
             other => container(code, out, other),
         }
     }
+}
+
+pub(super) fn may_start_raw_dimension(
+    tokens: &[Tok],
+    mut pos: usize,
+    input: &str,
+    pool: &TextPool,
+) -> bool {
+    while tokens
+        .get(pos)
+        .is_some_and(|tok| tok.tag() == KindTag::Space)
+    {
+        pos += 1;
+    }
+    if tokens
+        .get(pos)
+        .is_some_and(|tok| tok.tag() == KindTag::Newline)
+    {
+        pos += 1;
+        while tokens
+            .get(pos)
+            .is_some_and(|tok| tok.tag() == KindTag::Space)
+        {
+            pos += 1;
+        }
+    }
+    let Some(&tok) = tokens.get(pos) else {
+        return false;
+    };
+    match tok.tag() {
+        KindTag::Other => matches!(tok.raw_payload() as u8, b'=' | b'-' | b'.'),
+        KindTag::Letters | KindTag::TextRun => tok
+            .text(input, pool)
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_digit),
+        _ => false,
+    }
+}
+
+fn is_raw_dimension_unit(unit: &str) -> bool {
+    matches!(
+        unit,
+        "pt" | "pc" | "in" | "bp" | "cm" | "mm" | "dd" | "cc" | "sp" | "em" | "ex" | "mu" | "px"
+    )
 }

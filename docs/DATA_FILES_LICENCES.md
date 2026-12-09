@@ -3,7 +3,7 @@
 The audit in this document used Pandoc 3.13. Nobody has repeated it for
 <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->, the current oracle.
 
-This document examines the data files that Pandoc 3.13 uses for its output.
+This document examines the data files that <!-- facts:history-start -->Pandoc 3.13<!-- facts:history-end --> uses for its output.
 For each file or group it gives the licence, whether Weavon can include it,
 the necessary attribution and the size. For each file that Weavon cannot
 include, it gives the gap and a legal way to close it.
@@ -131,7 +131,7 @@ its source code.
 
 The count comes from `skylighting-core/xml/*.xml` at commit
 `9a414fca3ac94dee81fb76e0ef4f88c9e6037618` (version 0.15, the version range of
-Pandoc 3.13). The directory has 195 XML files. It also has 5 patch files
+<!-- facts:history-start -->Pandoc 3.13<!-- facts:history-end -->). The directory has 195 XML files. It also has 5 patch files
 (`haskell`, `isocpp`, `latex`, `php`, `raku`): skylighting changes these 5
 definitions from the KDE versions. The oracle lists 194 languages. The
 command was:
@@ -280,12 +280,12 @@ package" means the optional package of decision D1.
 - **2026-12-02 update (ADR 25, ADR 27, and ADR 33).** Weavon adopted option
   (a) for original syntax definitions (132 original Rust definitions in
   `clean-syntaxes.zlib` plus 62 KDE language definitions and the shared Alerts
-  helper, covering all 194 Pandoc 3.13 highlight languages) and embedded original CSL defaults (ADR 27). For 1.0 ([ADR 33](ADR.md#adr-33-original-mit-assets-and-normalized-archive-verification)),
+  helper, covering all 194 Pandoc 3.14 highlight languages) and embedded original CSL defaults (ADR 27). For 1.0 ([ADR 33](ADR.md#adr-33-original-mit-assets-and-normalized-archive-verification)),
   Weavon ships original MIT-licensed templates,
   `reference.docx`, `reference.pptx`, `reference.odt`, and audited permissive
   Unicode and math fonts, shifts DOCX, PPTX, ODT, and EPUB verification to
   normalized XML and archive-entry equivalence, and keeps `--data-dir` runtime
-  overrides for strict `--compat=pandoc-3.13` legacy byte needs.
+  overrides for strict `--compat=pandoc` legacy byte needs.
 
 ## Attribution text for `THIRD_PARTY_NOTICES.md`
 

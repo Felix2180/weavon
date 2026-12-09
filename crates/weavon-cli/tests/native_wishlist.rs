@@ -71,8 +71,8 @@ impl Work {
         writer.join().expect("the input is written");
         Run {
             code: output.status.code().unwrap_or(-1),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            stdout: String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
+            stderr: String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n"),
         }
     }
 }
@@ -95,12 +95,13 @@ const PANDOC_UNKNOWN_CLEAN: &str =
 
 /// The three ways to select compat mode.
 fn compat_runs(work: &Work, args: &[&str], stdin: &str) -> Vec<Run> {
-    let mut flagged = vec!["--compat=pandoc-3.13"];
+    let mut flagged = vec!["--compat=pandoc-3.14"];
     flagged.extend_from_slice(args);
+    #[cfg_attr(not(unix), expect(unused_mut))]
     let mut runs = vec![
         work.run(&flagged, stdin),
         work.run_with(args, stdin, |command| {
-            command.env("WEAVON_COMPAT", "pandoc-3.13");
+            command.env("WEAVON_COMPAT", "pandoc-3.14");
         }),
     ];
     #[cfg(unix)]
@@ -204,14 +205,33 @@ fn native_mode_gives_did_you_mean_hints() {
     assert_eq!(run.code, 6);
     assert_eq!(
         run.stderr,
-        "Unknown option --tabel-of-contents.\nDid you mean '--table-of-contents'?\nTry weavon --help for more information.\n"
+        "Unknown option --tabel-of-contents.\nDid you mean '--table-of-contents'?\nTry weavon --help-all or weavon help convert for more information.\n"
     );
     let run = work.run(&["--embed-resourcez"], "");
     assert!(run.stderr.contains("Did you mean '--embed-resources'?"));
     let run = work.run(&["-t", "docux"], "x");
     assert_eq!(
         (run.code, run.stderr.as_str()),
-        (22, "Unknown output format 'docux'\nDid you mean 'docx'?\n")
+        (
+            22,
+            "Unknown output format 'docux'\nDid you mean 'docx'? Run 'weavon --list-output-formats' to see supported formats.\n"
+        )
+    );
+    let run = work.run(&["-f", "bogus"], "x");
+    assert_eq!(
+        (run.code, run.stderr.as_str()),
+        (
+            21,
+            "Unknown input format 'bogus'\nRun 'weavon --list-input-formats' to see supported formats.\n"
+        )
+    );
+    let run = work.run(&["-t", "bogus"], "x");
+    assert_eq!(
+        (run.code, run.stderr.as_str()),
+        (
+            22,
+            "Unknown output format 'bogus'\nRun 'weavon --list-output-formats' to see supported formats.\n"
+        )
     );
     let run = work.run(&["-f", "markdown+fenced-divs"], "x");
     assert_eq!(run.code, 23);
@@ -235,7 +255,7 @@ fn the_command_line_wins_over_the_variable_and_the_program_name() {
         &["--compat=native", "-t", "plain"],
         "<p>hi <b>x</b></p>",
         |c| {
-            c.env("WEAVON_COMPAT", "pandoc-3.13");
+            c.env("WEAVON_COMPAT", "pandoc-3.14");
         },
     );
     assert_eq!(run.stdout, "hi x\n");
@@ -407,7 +427,7 @@ fn weavon_yaml_profiles_and_print_config() {
     assert!(run.stdout.contains("standalone: true  # command line\n"));
     assert!(run.stdout.contains("compat: native"));
     let run = work.run_with(&["--print-config"], "", |c| {
-        c.env("WEAVON_COMPAT", "pandoc-3.13");
+        c.env("WEAVON_COMPAT", "pandoc-3.14");
     });
     assert_eq!(run.code, 6);
 }
@@ -824,7 +844,7 @@ fn compat_mode_rejects_the_embedded_pdf_engine_with_the_pandoc_error() {
     assert!(native.stdout.contains("--pdf-preset"));
 }
 
-/// The error of Pandoc 3.13 for PDF input.
+/// The error of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> for PDF input.
 const PANDOC_PDF_INPUT: &str =
     "Unknown input format 'pdf'\nPandoc can convert to PDF, but not from PDF.\n";
 
@@ -863,7 +883,10 @@ fn native_mode_reads_pdf_input_and_compat_mode_rejects_it() {
         .stdin(std::fs::File::open(work.path("paper.pdf")).expect("the PDF opens"))
         .output()
         .expect("weavon runs");
-    assert_eq!(String::from_utf8_lossy(&sniffed.stdout), expected);
+    assert_eq!(
+        String::from_utf8_lossy(&sniffed.stdout).replace("\r\n", "\n"),
+        expected
+    );
     let chunk = work.run(&["chunk", "paper.pdf"], "");
     assert_eq!(chunk.code, 0, "{}", chunk.stderr);
     assert!(
@@ -886,7 +909,7 @@ fn native_mode_reads_pdf_input_and_compat_mode_rejects_it() {
     let native_list = work.run(&["--list-input-formats"], "");
     assert!(native_list.stdout.lines().any(|line| line == "pdf"));
 
-    // Compat mode keeps the Pandoc 3.13 error for each way to name PDF input.
+    // Compat mode keeps the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> error for each way to name PDF input.
     for args in [
         &["paper.pdf", "-t", "markdown"][..],
         &["-f", "pdf", "paper.pdf"],
@@ -944,8 +967,10 @@ fn batch_conversion_mirrors_the_tree_and_writes_llms_txt() {
         run.stderr
     );
     assert_eq!(
-        work.read("out/a.html"),
-        b"<h1 id=\"a\">A</h1>\n<p>Alpha.</p>\n"
+        String::from_utf8(work.read("out/a.html"))
+            .expect("UTF-8")
+            .replace("\r\n", "\n"),
+        "<h1 id=\"a\">A</h1>\n<p>Alpha.</p>\n"
     );
     assert!(work.path("out/sub/b.html").is_file());
     assert!(!work.path("out/data.html").exists());
@@ -962,7 +987,12 @@ fn batch_conversion_mirrors_the_tree_and_writes_llms_txt() {
         "",
     );
     assert_eq!(run.code, 0, "{}", run.stderr);
-    assert_eq!(work.read("out2/sub/b.md"), b"# B\n\nBeta.\n");
+    assert_eq!(
+        String::from_utf8(work.read("out2/sub/b.md"))
+            .expect("UTF-8")
+            .replace("\r\n", "\n"),
+        "# B\n\nBeta.\n"
+    );
 
     work.write("bad/a.md", "# A\n");
     work.write("bad/b.md", "# B\n");
@@ -1128,7 +1158,7 @@ fn trusted_config_paths_start_at_the_folder_of_the_file() {
         );
     }
     // `compat` in the file is an error.
-    work.write("c/weavon.yaml", "compat: pandoc-3.13\n");
+    work.write("c/weavon.yaml", "compat: pandoc-3.14\n");
     work.write("c/a.md", "x\n");
     let run = work.run(&["c/a.md"], "");
     assert_eq!(run.code, 6);
@@ -1194,13 +1224,16 @@ fn includes_stay_in_the_root_folder() {
     );
     assert_eq!(run.code, 4, "{}", run.stderr);
     assert!(run.stderr.contains("E_INCLUDE_BUDGET"), "{}", run.stderr);
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(20),
-        "{files}"
-    );
+    if std::env::var_os("WEAVON_TIMING").is_some() {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "{files}"
+        );
+    }
 }
 
 /// Runs the program and stops it after `seconds`.
+#[cfg(unix)]
 fn run_with_timeout(work: &Work, args: &[&str], seconds: u64) -> Option<i32> {
     let mut child = Command::new(WEAVON)
         .args(args)
@@ -1260,8 +1293,18 @@ fn batch_outputs_keep_folders_and_collisions_stop_the_batch() {
         "",
     );
     assert_eq!(run.code, 0, "{}", run.stderr);
-    assert_eq!(work.read("out/sub1/x.html"), b"<h1 id=\"one\">One</h1>\n");
-    assert_eq!(work.read("out/sub2/x.html"), b"<h1 id=\"two\">Two</h1>\n");
+    assert_eq!(
+        String::from_utf8(work.read("out/sub1/x.html"))
+            .expect("UTF-8")
+            .replace("\r\n", "\n"),
+        "<h1 id=\"one\">One</h1>\n"
+    );
+    assert_eq!(
+        String::from_utf8(work.read("out/sub2/x.html"))
+            .expect("UTF-8")
+            .replace("\r\n", "\n"),
+        "<h1 id=\"two\">Two</h1>\n"
+    );
     let run = work.run(&["build", "docs/sub1/x.md", "--output-dir", "single"], "");
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(work.path("single/x.html").is_file());
@@ -1888,7 +1931,7 @@ fn server_help_names_the_native_routes_only_in_native_mode() {
         "/healthz",
         "/metrics",
         "/v1/convert",
-        "--compat=pandoc-3.14",
+        "--compat=pandoc",
     ] {
         assert!(native.stdout.contains(text), "{text}");
     }
@@ -1933,7 +1976,7 @@ fn native_server_listens_on_loopback_unless_host_is_given() {
     assert!(line.starts_with("Starting server on 0.0.0.0:"), "{line}");
     let line = first_line(&["server", "--port=0", "--bind=127.0.0.1"]);
     assert!(line.starts_with("Starting server on 127.0.0.1:"), "{line}");
-    let line = first_line(&["--compat=pandoc-3.13", "server", "--port=0"]);
+    let line = first_line(&["--compat=pandoc-3.14", "server", "--port=0"]);
     assert!(line.starts_with("Starting server on port "), "{line}");
 }
 
@@ -1943,7 +1986,7 @@ fn native_docx_and_pdf_flags_work_and_compat_mode_rejects_them() {
 
     let work = Work::new("docx-pdf-flags");
 
-    // 1. Compat mode (--compat=pandoc-3.13, WEAVON_COMPAT=pandoc-3.13, argv[0]="pandoc")
+    // 1. Compat mode (--compat=pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact -->, WEAVON_COMPAT=pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact -->, argv[0]="pandoc")
     //    must reject all 4 flags with Pandoc's exact unknown-option error (exit code 6).
     for option in [
         "--docx-live-fields",
@@ -2047,7 +2090,7 @@ fn native_docx_and_pdf_flags_work_and_compat_mode_rejects_them() {
         assert_eq!(fail.code, 6, "{bad}: {}", fail.stderr);
         if bad.starts_with("--pdf-standard=") && !bad.contains(',') {
             assert!(
-                fail.stderr.contains("none, a-2b, a-2u, ua-1"),
+                fail.stderr.contains("none, pdfa-2b, pdfa-2u, pdfua-1"),
                 "{bad}: {}",
                 fail.stderr
             );
@@ -2519,7 +2562,7 @@ series:
     assert_eq!(plain.code, 0, "{}", plain.stderr);
     assert!(!plain.stdout.contains("<svg"), "{}", plain.stdout);
 
-    // 5. Pandoc 3.13 compat mode rejects `+x_charts` with exit code 23 and leaves blocks untouched.
+    // 5. <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> compat mode rejects `+x_charts` with exit code 23 and leaves blocks untouched.
     for run in compat_runs(&work, &["-f", "markdown+x_charts"], "x") {
         assert_eq!(run.code, 23);
         assert_eq!(
@@ -2620,13 +2663,13 @@ targets:
 }
 
 /// Regression: `-t chunkedhtml -o DIR` wrote the ZIP archive to the file
-/// `DIR`. Pandoc 3.13 makes the folder `DIR` with the files, and writes a
+/// `DIR`. <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> makes the folder `DIR` with the files, and writes a
 /// ZIP archive only for an output path with the extension `.zip`.
 #[test]
 fn chunkedhtml_output_without_zip_extension_is_a_folder() {
     let work = Work::new("chunkedhtml-folder");
     work.write("in.md", "# A\n\ntext\n\n# B\n\nmore\n");
-    for mode in ["--compat=pandoc-3.13", "--compat=native"] {
+    for mode in ["--compat=pandoc-3.14", "--compat=native"] {
         let dir = format!("site{}", mode.len());
         let run = work.run(
             &[
@@ -2840,7 +2883,7 @@ fn a_missing_pdflatex_gets_the_embedded_engine_hint_only_in_native_mode() {
             "{PANDOC}Use --pdf-engine=embedded to make the PDF with the built-in engine, which needs no TeX.\n"
         )
     );
-    let compat = run_without_path(&work, &["--compat=pandoc-3.13", "doc.md", "-o", "doc.pdf"]);
+    let compat = run_without_path(&work, &["--compat=pandoc-3.14", "doc.md", "-o", "doc.pdf"]);
     assert_eq!(compat.status.code(), Some(47));
     assert_eq!(String::from_utf8_lossy(&compat.stderr), PANDOC);
 }

@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "break-and-escapes#read": {
       "key": "5611619ac9666cc5",

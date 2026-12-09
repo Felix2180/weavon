@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "attr#e2e:commonmark": {
       "key": "e93bc5a971eb795e",

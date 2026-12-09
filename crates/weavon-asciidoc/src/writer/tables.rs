@@ -1,6 +1,6 @@
 use weavon_ast::{Alignment, Block, Cell, ColWidth, Row, Table};
 use weavon_core::LogMessage;
-use weavon_layout::{Doc, empty, literal, vcat};
+use weavon_layout::{Doc, blankline, chomp, cr, empty, hcat, hsep, literal, vcat, vsep};
 
 use super::Renderer;
 
@@ -100,36 +100,54 @@ impl Renderer<'_> {
             literal(weavon_data::concat3("[", &attributes, "]")),
             literal(&fence),
         ];
-        self.table_rows(
+        let mut head_rows = self.table_rows(
             table,
             &table.head.rows.iter().collect::<Vec<_>>(),
             list,
             level,
             marker,
             Section::Head,
-            &mut output,
         );
+        let head_row = if head_rows.is_empty() {
+            None
+        } else {
+            Some(head_rows.remove(0))
+        };
+        let mut body_rows = head_rows;
         for body in &table.bodies {
             let rows = body.head.iter().chain(&body.body).collect::<Vec<_>>();
-            self.table_rows(
-                table,
-                &rows,
-                list,
-                level,
-                marker,
-                Section::Body,
-                &mut output,
-            );
+            body_rows.extend(self.table_rows(table, &rows, list, level, marker, Section::Body));
         }
-        self.table_rows(
+        let mut foot_rows = self.table_rows(
             table,
             &table.foot.rows.iter().collect::<Vec<_>>(),
             list,
             level,
             marker,
             Section::Foot,
-            &mut output,
         );
+        let foot_row = foot_rows.pop();
+        body_rows.extend(foot_rows);
+        let is_wide = self.width().is_some_and(|columns| {
+            head_row
+                .iter()
+                .chain(&body_rows)
+                .chain(&foot_row)
+                .any(|row| row.offset() > columns)
+        });
+        if let Some(row) = head_row {
+            output.push(row);
+        }
+        if !body_rows.is_empty() {
+            output.push(if is_wide {
+                vsep(body_rows)
+            } else {
+                vcat(body_rows)
+            });
+        }
+        if let Some(row) = foot_row {
+            output.push(row);
+        }
         output.push(literal(fence));
         vcat(output)
     }
@@ -143,41 +161,25 @@ impl Renderer<'_> {
         level: usize,
         marker: char,
         section: Section,
-        output: &mut Vec<Doc>,
-    ) {
+    ) -> Vec<Doc> {
         let rows = visible_rows(rows, table.col_specs.len(), section);
-        let mut occupied = vec![0; table.col_specs.len()];
-        for (index, row) in rows.iter().enumerate() {
-            output.push(literal(self.row(
-                row,
-                index,
-                &mut occupied,
-                list,
-                level,
-                marker,
-            )));
-        }
+        rows.iter()
+            .map(|row| self.row(row, list, level, marker))
+            .collect()
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn row(
         &mut self,
         cells: &[Placement<'_>],
-        index: usize,
-        occupied: &mut [usize],
         list: super::blocks::ListDepth,
         level: usize,
         marker: char,
-    ) -> String {
-        let mut output = String::new();
-        let mut col = 0;
+    ) -> Doc {
+        let mut rendered = Vec::with_capacity(cells.len());
         for cell in cells {
             let rows = cell.rows;
             let cols = cell.cols;
-            while occupied.get(col).is_some_and(|until| *until > index) {
-                col += 1;
-            }
-            let (align, complex, mut content) = if let Some(cell) = cell.content {
+            let (align, complex, content) = if let Some(cell) = cell.content {
                 let complex = !cell.content.is_empty()
                     && !matches!(cell.content.as_slice(), [Block::Plain(_) | Block::Para(_)])
                     && !(level > 0
@@ -188,12 +190,11 @@ impl Renderer<'_> {
                 (
                     cell.align,
                     complex,
-                    self.blocks(&cell.content, list, level + 1).render(None),
+                    chomp(self.blocks(&cell.content, list, level + 1)),
                 )
             } else {
-                (Alignment::AlignDefault, false, String::new())
+                (Alignment::AlignDefault, false, empty())
             };
-            content.truncate(content.trim_end_matches('\n').len());
             let mut prefix = String::new();
             if cols > 1 {
                 prefix.push_str(&cols.to_string());
@@ -208,40 +209,15 @@ impl Renderer<'_> {
             if complex {
                 prefix.push('a');
             }
-            if !output.is_empty() {
-                if output.ends_with('\n') {
-                    output.push('\n');
-                } else {
-                    output.push(' ');
-                }
-            }
             prefix.push(marker);
-            output.push_str(&prefix);
-            if complex {
-                output.push('\n');
-                output.push_str(&content);
-                output.push('\n');
+            let cell_doc = if complex {
+                hcat([literal(prefix), cr(), content, blankline()])
             } else {
-                output.push_str(&content);
-            }
-            for until in occupied.iter_mut().skip(col).take(cols) {
-                *until = index.saturating_add(rows);
-            }
-            col = col.saturating_add(cols);
+                hcat([literal(prefix), content])
+            };
+            rendered.push(cell_doc);
         }
-        while col < occupied.len() {
-            if occupied[col] <= index {
-                if !output.is_empty() {
-                    output.push(' ');
-                }
-                output.push(marker);
-            }
-            col += 1;
-        }
-        if output.ends_with('\n') {
-            output.push('\n');
-        }
-        output
+        hsep(rendered)
     }
 }
 
@@ -258,7 +234,8 @@ struct Placement<'a> {
     rows: usize,
 }
 
-// First place the original cells. Then shorten row spans when rows disappear.
+// First place the original cells. Then shorten row spans when rows disappear
+// and split spans that cross the single-row header or footer boundary.
 fn visible_rows<'a>(rows: &[&'a Row], width: usize, section: Section) -> Vec<Vec<Placement<'a>>> {
     let mut occupied = vec![0_usize; width];
     let mut placed = Vec::new();
@@ -286,33 +263,72 @@ fn visible_rows<'a>(rows: &[&'a Row], width: usize, section: Section) -> Vec<Vec
             placed.push((index, cells));
         }
     }
-    let end = placed
-        .len()
-        .saturating_sub(usize::from(section == Section::Foot));
-    let mut output = Vec::with_capacity(placed.len());
-    let mut spans = vec![(0, 0, 0); width];
+    let total = placed.len();
+    let last = total.saturating_sub(1);
+    let mut output = Vec::with_capacity(total);
+    let mut spans = vec![0_usize; width];
+    let mut pending: Vec<Vec<(usize, usize, usize)>> = vec![Vec::new(); total];
     for (row, (original, cells)) in placed.into_iter().enumerate() {
         let mut result = Vec::new();
         let mut col = 0;
-        for (start, cell, original_end) in cells {
-            fill_gaps(&mut result, &spans, &mut col, start, row);
-            let cols = cell.col_span.max(1) as usize;
-            let span_end = if section == Section::Head {
-                row + 1
-            } else {
-                count[original_end].min(end).max(count[original] + 1)
-            };
-            result.push(Placement {
-                content: Some(cell),
-                cols,
-                rows: span_end - row,
-            });
-            for span in spans.iter_mut().skip(start).take(cols) {
-                *span = (span_end, start, cols);
+        let conts = std::mem::take(&mut pending[row]);
+        if cells.is_empty() {
+            for _ in 0..width {
+                result.push(Placement {
+                    content: None,
+                    rows: 1,
+                    cols: 1,
+                });
             }
-            col = start.saturating_add(cols);
+        } else {
+            for (start, cell, clamped_end) in cells {
+                fill_gaps(&mut result, &mut spans, &conts, &mut col, start, row);
+                let cols = cell.col_span.max(1) as usize;
+                let raw_rows = cell.row_span.max(1) as usize;
+                let dropped = (clamped_end - original) - (count[clamped_end] - count[original]);
+                let adjusted = raw_rows.saturating_sub(dropped).max(1);
+                let (emitted_rows, active_until) =
+                    if section == Section::Head && row == 0 && total > 1 && adjusted > 1 {
+                        pending[1].push((start, cols, adjusted - 1));
+                        (1, 1)
+                    } else if section == Section::Foot
+                        && row < last
+                        && total > 1
+                        && row.saturating_add(adjusted) > last
+                    {
+                        pending[last].push((start, cols, 1));
+                        (adjusted.saturating_sub(1).max(1), last)
+                    } else {
+                        (adjusted, row.saturating_add(adjusted))
+                    };
+                result.push(Placement {
+                    content: Some(cell),
+                    cols,
+                    rows: emitted_rows,
+                });
+                for until in spans.iter_mut().skip(start).take(cols) {
+                    *until = active_until;
+                }
+                col = start.saturating_add(cols);
+            }
+            while let Some(&(_, cont_cols, cont_rows)) =
+                conts.iter().find(|&&(start, _, _)| start == col)
+            {
+                if spans.get(col).is_some_and(|&until| until > row) {
+                    break;
+                }
+                result.push(Placement {
+                    content: None,
+                    rows: cont_rows,
+                    cols: cont_cols,
+                });
+                let until = row.saturating_add(cont_rows);
+                for slot in spans.iter_mut().skip(col).take(cont_cols) {
+                    *slot = until;
+                }
+                col = col.saturating_add(cont_cols);
+            }
         }
-        fill_gaps(&mut result, &spans, &mut col, width, row);
         output.push(result);
     }
     output
@@ -320,28 +336,38 @@ fn visible_rows<'a>(rows: &[&'a Row], width: usize, section: Section) -> Vec<Vec
 
 fn fill_gaps(
     output: &mut Vec<Placement<'_>>,
-    spans: &[(usize, usize, usize)],
+    spans: &mut [usize],
+    conts: &[(usize, usize, usize)],
     col: &mut usize,
     end: usize,
     row: usize,
 ) {
     while *col < end && *col < spans.len() {
-        let (until, start, size) = spans[*col];
-        if until > row {
+        if spans[*col] > row {
             *col += 1;
             continue;
         }
-        let cols = if *col == start {
-            size.max(1).min(end - *col)
+        if let Some(&(_, cont_cols, cont_rows)) = conts.iter().find(|&&(start, _, _)| start == *col)
+        {
+            let cols = cont_cols.min(end - *col).max(1);
+            output.push(Placement {
+                content: None,
+                rows: cont_rows,
+                cols,
+            });
+            let until = row.saturating_add(cont_rows);
+            for slot in spans.iter_mut().skip(*col).take(cols) {
+                *slot = until;
+            }
+            *col += cols;
         } else {
-            1
-        };
-        output.push(Placement {
-            content: None,
-            rows: 1,
-            cols,
-        });
-        *col += cols;
+            output.push(Placement {
+                content: None,
+                rows: 1,
+                cols: 1,
+            });
+            *col += 1;
+        }
     }
 }
 

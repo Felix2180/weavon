@@ -1,4 +1,4 @@
-//! Black-box comparisons with Pandoc 3.13. These tests run the reader in process.
+//! Black-box comparisons with <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. These tests run the reader in process.
 
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
@@ -17,7 +17,9 @@ fn root() -> PathBuf {
 }
 
 fn env_path(key: &str) -> PathBuf {
-    PathBuf::from(env::var_os(key).unwrap_or_else(|| panic!("Set {key} with env/env.sh")))
+    PathBuf::from(env::var_os(key).unwrap_or_else(|| {
+        panic!("Set {key} in the environment (for example WEAVON_ORACLE_PANDOC)")
+    }))
 }
 
 fn oracle(args: &[&str], input: &str, cwd: &Path) -> Output {

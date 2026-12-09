@@ -140,7 +140,7 @@ impl<'a> FetchRequest<'a> {
     /// [`Limits::max_resource_size`].
     pub const DEFAULT_MAX_BYTES: u64 = 1 << 30;
 
-    /// Default idle/no-data timeout matching Pandoc 3.14's 30-second response
+    /// Default idle/no-data timeout matching <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->'s 30-second response
     /// timeout.
     pub const DEFAULT_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 

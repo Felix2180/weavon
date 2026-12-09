@@ -34,11 +34,14 @@ import sys
 import threading
 import time
 from collections import defaultdict
+from pathlib import Path
 
 WT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+sys.path.insert(0, os.path.join(WT, "tools"))
+from paths import cargo_binary, exe_suffix  # noqa: E402
 DIFF = os.path.join(os.environ["TMPDIR"], "cli-s4", "diff")
 ORACLE = os.environ["WEAVON_ORACLE_PANDOC"]
-WEAVON = os.path.join(DIFF, "weavon-bin")
+WEAVON = os.path.join(DIFF, f"weavon-bin{exe_suffix()}")
 LIMIT_SECONDS = 30
 
 JSON_DOC = '{"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[]}'
@@ -484,7 +487,7 @@ def main():
         print(f"{len(cases)} cases", file=sys.stderr)
         return
     os.makedirs(DIFF, exist_ok=True)
-    shutil.copy2(os.path.join(WT, "target", "debug", "weavon"), WEAVON)
+    shutil.copy2(str(cargo_binary("weavon", "debug", root=Path(WT))), WEAVON)
     results = os.path.join(DIFF, "results.jsonl")
     rows = []
     if os.path.exists(results):

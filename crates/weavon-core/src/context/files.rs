@@ -309,7 +309,7 @@ pub fn read_real_regular_file(path: &str, max_bytes: Option<usize>) -> io::Resul
     #[cfg(unix)]
     let file = open_nonblock_unix(Path::new(path), false)?;
     #[cfg(not(unix))]
-    let file = std::fs::File::open(path)?;
+    let file = std::fs::File::open(path).map_err(|error| map_windows_open_error(path, error))?;
     let meta = file.metadata()?;
     if meta.is_dir() {
         return Err(io::Error::new(
@@ -405,6 +405,26 @@ fn open_nonblock_unix(path: &Path, nofollow: bool) -> io::Result<std::fs::File> 
     }
 }
 
+/// On Windows, opening a directory returns `PermissionDenied` and traversing
+/// through a non-directory file (`a/x` when `a` is a file) returns `NotFound`;
+/// map both to POSIX/GHC `IsADirectory` and `NotADirectory`.
+pub(super) fn map_windows_open_error(path: &str, error: io::Error) -> io::Error {
+    if cfg!(windows) {
+        if error.kind() == io::ErrorKind::PermissionDenied && Path::new(path).is_dir() {
+            return io::Error::new(io::ErrorKind::IsADirectory, "Is a directory");
+        }
+        if error.kind() == io::ErrorKind::NotFound
+            && Path::new(path).ancestors().skip(1).any(|ancestor| {
+                !ancestor.as_os_str().is_empty()
+                    && std::fs::metadata(ancestor).is_ok_and(|meta| !meta.is_dir())
+            })
+        {
+            return io::Error::new(io::ErrorKind::NotADirectory, "Not a directory");
+        }
+    }
+    error
+}
+
 /// Opens a file to read. On Unix the open uses `O_NONBLOCK`, so that it
 /// does not wait for the writer of a FIFO; a file that is not regular then
 /// goes back to blocking reads.
@@ -419,7 +439,7 @@ fn open_without_waiting(path: &str) -> io::Result<std::fs::File> {
         Ok(file)
     }
     #[cfg(not(unix))]
-    std::fs::File::open(path)
+    std::fs::File::open(path).map_err(|error| map_windows_open_error(path, error))
 }
 
 pub(super) fn unsupported(path: &str) -> io::Error {

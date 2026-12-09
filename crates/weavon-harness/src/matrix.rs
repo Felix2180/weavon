@@ -304,11 +304,7 @@ mod tests {
         ));
         let inventory = dir.join("inventory");
         fs::create_dir_all(&inventory).unwrap();
-        fs::write(
-            inventory.join("oracle.json"),
-            r#"{"version":"pandoc 3.13"}"#,
-        )
-        .unwrap();
+        fs::write(inventory.join("oracle.json"), r#"{"version":"fake 1"}"#).unwrap();
         fs::write(
             inventory.join("input-formats.json"),
             r#"["json","markdown","docx"]"#,
@@ -404,7 +400,7 @@ mod tests {
         ];
         let matrix = build(&dir, &facts).unwrap();
 
-        assert_eq!(matrix["oracle"], "pandoc 3.13");
+        assert_eq!(matrix["oracle"], "fake 1");
         assert_eq!(
             matrix["summary"]["units"],
             serde_json::json!({"passing": 4, "total": 6})

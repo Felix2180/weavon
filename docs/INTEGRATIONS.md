@@ -54,7 +54,7 @@ Each release has prebuilt archives of the C library `weavon-c` with the header `
 The image `ghcr.io/weavon/weavon` holds the program, the system libraries that it needs and the CA certificates. It has no shell and no TeX. It still writes PDF, because Weavon has a built-in PDF engine. Mount the current folder at `/data` and give the usual arguments.
 
 ```sh
-docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" ghcr.io/weavon/weavon notes.md -o notes.pdf --pdf-engine=embedded
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" ghcr.io/weavon/weavon notes.md -o notes.pdf
 ```
 
 The image also has a `pandoc` command, so a script that runs `pandoc` in a container works when you set the entry point.
@@ -117,7 +117,7 @@ export QUARTO_PANDOC="$HOME/.local/bin/pandoc"
 export RSTUDIO_PANDOC="$HOME/.local/bin"
 ```
 
-The installers make the same link for you with `install.sh --as-pandoc` on Linux and macOS and `install.ps1 -AsPandoc` on Windows.
+On Linux and macOS, `install.sh --as-pandoc` makes the link for you. On Windows, run `weavon setup --as-pandoc` after `install.ps1`.
 
 ## Python and pypandoc
 
@@ -158,7 +158,7 @@ The default WebAssembly npm build covers Markdown (including CommonMark and GFM)
 
 ## Terminal document viewers
 
-Terminal viewers such as `clview` need fast startup and predictable memory so opening a Markdown, Word DOCX, HTML, or LaTeX file feels instant in a pager. In the <!-- fact:weavon_version_v -->v0.3.0<!-- /fact --> measurements on Apple Silicon ARM64, the stripped `weavon` binary starts in <!-- fact:cold_start_ms -->5.04 ms<!-- /fact --> (<!-- fact:cold_start_rss_mib -->2.8 MiB<!-- /fact --> peak RSS) and converts a <!-- fact:wall_input_docx -->106 KB<!-- /fact --> DOCX file to Pandoc JSON in <!-- fact:wall.docx-json.weavon_ms -->22.19 ms<!-- /fact --> (<!-- fact:wall.docx-json.weavon_rss_mib -->15.2 MiB<!-- /fact --> peak RSS) or <!-- fact:wall_input_text -->1 MB<!-- /fact --> of CommonMark to JSON in <!-- fact:wall.cm-json.weavon_ms -->16.25 ms<!-- /fact --> (<!-- fact:wall.cm-json.weavon_rss_mib -->23.6 MiB<!-- /fact --> peak RSS).
+Terminal viewers such as `clview` need fast startup and predictable memory so opening a Markdown, Word DOCX, HTML, or LaTeX file feels instant in a pager. In the <!-- fact:weavon_version_v -->v0.3.0<!-- /fact --> measurements on Apple Silicon ARM64, the stripped `weavon` binary starts in <!-- fact:cold_start_ms -->8.66 ms<!-- /fact --> (<!-- fact:cold_start_rss_mib -->2.3 MiB<!-- /fact --> peak RSS) and converts a <!-- fact:wall_input_docx -->106 KB<!-- /fact --> DOCX file to Pandoc JSON in <!-- fact:wall.docx-json.weavon_ms -->25.36 ms<!-- /fact --> (<!-- fact:wall.docx-json.weavon_rss_mib -->14.5 MiB<!-- /fact --> peak RSS) or <!-- fact:wall_input_text -->1 MB<!-- /fact --> of CommonMark to JSON in <!-- fact:wall.cm-json.weavon_ms -->32.50 ms<!-- /fact --> (<!-- fact:wall.cm-json.weavon_rss_mib -->24.8 MiB<!-- /fact --> peak RSS).
 
 Pick the output representation that fits your terminal renderer.
 

@@ -171,7 +171,7 @@ fn upgrade_figure(block: &mut Block, budget: &mut Option<usize>) {
     let title = crate::Text::new(title);
     // The first `alt` value is the description of the image and the first
     // `latex-placement` value moves to the figure. Each copy of the two
-    // keys leaves the image, as in the Markdown reader of Pandoc 3.13.
+    // keys leaves the image, as in the Markdown reader of Pandoc 3.14.
     let first = |attr: &Attr, key: &str| {
         attr.attributes
             .iter()

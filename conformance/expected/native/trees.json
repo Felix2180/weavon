@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "attr-many#e2e:native": {
       "key": "99f5a0ef70aadb38",

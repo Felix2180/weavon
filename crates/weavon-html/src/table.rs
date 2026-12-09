@@ -243,11 +243,21 @@ impl Html<'_> {
             self.out.text_sized("<table>", 7);
             Vec::new()
         } else {
-            let (mut table_attrs, later) = self.warn_later(|w| w.attrs(&table.attr));
-            if has_widths && total_width > 0.0 && total_width < 1.0 {
-                let percent = (total_width * 100.0).floor() as i64;
-                table_attrs.push(("style".to_owned(), format!("width:{percent}%;")));
-            }
+            let (mut table_attrs, later) = self.warn_later(|w| {
+                if has_widths
+                    && total_width > 0.0
+                    && total_width < 1.0
+                    && table.attr.get("style").is_none()
+                {
+                    let percent = (total_width * 100.0).floor() as i64;
+                    let mut attr = table.attr.clone();
+                    attr.attributes
+                        .insert(0, ("style".into(), format!("width:{percent}%;").into()));
+                    w.attrs(&attr)
+                } else {
+                    w.attrs(&table.attr)
+                }
+            });
             table_attrs.extend(extra);
             self.open("table", &table_attrs);
             later
@@ -840,7 +850,7 @@ pub(crate) mod steps {
 mod tests {
     use super::*;
 
-    /// Pandoc 3.13 writes an aligned cell with these styles as
+    /// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> writes an aligned cell with these styles as
     /// `style="text-align: right;"` (no declaration), `"text-align: right; a: b;"`
     /// and `"text-align: right; \u{a0}a: \u{a0}b\u{a0};"`.
     #[test]
@@ -855,7 +865,7 @@ mod tests {
         );
     }
 
-    /// Pandoc 3.13 replaces an own `align` pair of an aligned HTML4 cell, and
+    /// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> replaces an own `align` pair of an aligned HTML4 cell, and
     /// keeps it as `data-align` in HTML5.
     #[test]
     fn an_aligned_cell_with_an_align_pair() {
@@ -911,7 +921,7 @@ mod tests {
 
     #[test]
     fn cuts_spans_and_fills_free_positions() {
-        // Pandoc 3.13 writes this body as "r" (rowspan 3), "y" (colspan 2),
+        // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> writes this body as "r" (rowspan 3), "y" (colspan 2),
         // two empty cells, then "z" and "w"; the third cell of the last row is dropped.
         let rows = vec![
             row(vec![cell(3, 1), cell(1, 5)]),

@@ -36,7 +36,7 @@ SHEETS = [("md", "Markdown", "md-html"), ("tex", "LaTeX", "latex-json"), ("docx"
 PDF_NOTE = "embedded engine · no TeX"
 
 # Featured workloads for the v0.2 vs v0.3 speed comparison bars on the homepage.
-V03_SPOTLIGHT_SLUGS = ["md-html", "docx-json", "md-html-plain", "html-json", "json-html", "cm-json"]
+V03_SPOTLIGHT_SLUGS = ["md-html", "docx-json", "md-html-nohl", "html-json", "json-html", "cm-json"]
 
 PREVIEW_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:;"
 SAMPLE_MD = "# Hello, weavon\n\nPandoc **compatible**. Written in *Rust*.\n\n- 56 native readers\n- 83 native writers\n\n> PDF without TeX."
@@ -254,26 +254,23 @@ def delta_rows(rows: list[tuple[str, float, float, str]], compact: bool = False)
 
 def v03_section(facts: dict, cases: dict[str, dict]) -> str:
     """The v0.3.0 release spread: one sentence, a ledger of deltas, the speed jump, and the change index."""
-    v02_bytes, v03_bytes = D.BINARY_BYTES["weavon-0.2.0"], D.BINARY_BYTES["weavon"]
-    shrink = 100.0 * (v02_bytes - v03_bytes) / v02_bytes
-    md_gain = D.V020_WALL_BY_SLUG["md-html"][0] / cases["md-html"]["ms"]
     ledger = [
         (facts["units_pct"], f'Pandoc {D.PANDOC_VERSION} parity, 0 regressions'),
-        (f'{facts["speed_max"]}<i>×</i>', f"Peak speedup over Pandoc {D.PANDOC_VERSION}"),
-        (f"{md_gain:.2f}<i>×</i>", "Faster than v0.2 on Markdown to HTML"),
-        (f'{v03_bytes / 1e6:.2f}<i>MB</i>', f"Stripped binary, {shrink:.1f}% smaller"),
+        (f"{D.ratio_num(D.HEADLINE_SUMMARY['speedGeomean'])}<i>×</i>", f"Faster than Pandoc {D.PANDOC_VERSION}, geometric mean on {D.WALL_METHOD['platform']}"),
+        (f'{facts["speed_min"]} to {facts["speed_max"]}<i>×</i>', f"Range of the {len(D.WALL_ROWS)} workloads"),
+        (f'{D.BINARY_BYTES["weavon"] / 1e6:.2f}<i>MB</i>', "macOS ARM64 release binary"),
     ]
     cells = "".join(f'<div class="v3-cell"><dt>{escape(cap)}</dt><dd class="num">{val}</dd></div>' for val, cap in ledger)
     rows = []
     for slug in V03_SPOTLIGHT_SLUGS:
         c = cases[slug]
-        rows.append((c["label"], D.V020_WALL_BY_SLUG[slug][0], c["ms"], f'{c["x"]:.1f}× vs Pandoc'))
+        rows.append((c["label"], c["pandocMs"], c["ms"], ""))
     log = "".join(
         f'<details class="fold"><summary><span class="v3-n num">{i:02d}</span><span class="v3-t">{escape(title)}</span></summary>'
         f'<p>{inline_code(body)}</p></details>'
         for i, (_glyph, title, body) in enumerate(D.V03_HIGHLIGHTS, 1)
     )
-    side = '<a class="link" href="./benchmarks.html#v02-vs-v03">v0.2 vs v0.3, in full</a>'
+    side = '<a class="link" href="./benchmarks.html#wall-time">All benchmarks</a>'
     return f"""<section class="sec v03-sec" id="v03" aria-labelledby="v03-h">
 <div class="hw">
 {sec_head("v03", "v0.3", side)}
@@ -281,7 +278,7 @@ def v03_section(facts: dict, cases: dict[str, dict]) -> str:
 <dl class="v3-ledger rv">{cells}</dl>
 <div class="v3-grid">
 <div class="v3-col rv">
-<h3 class="v3-k">Median wall time, v0.2.0 to v0.3.0</h3>
+<h3 class="v3-k">Median wall time, Pandoc {D.PANDOC_VERSION} to Weavon {D.WEAVON_VERSION}</h3>
 {delta_rows(rows)}
 </div>
 <div class="v3-col rv">

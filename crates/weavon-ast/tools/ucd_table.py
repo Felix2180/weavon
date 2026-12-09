@@ -5,7 +5,7 @@ Usage: ucd_table.py UnicodeData-16.0.0.txt UnicodeData-15.1.0.txt OUTPUT.rs
 
 Get the files from https://www.unicode.org/Public/16.0.0/ucd/UnicodeData.txt
 and https://www.unicode.org/Public/15.1.0/ucd/UnicodeData.txt.
-Pandoc 3.13 uses the Unicode 15.1 tables of GHC, so the table keeps both
+Pandoc 3.14 uses the Unicode 15.1 tables of GHC, so the table keeps both
 versions. Each row is one `u32`:
 
     bits  0..21  the first code point of the run

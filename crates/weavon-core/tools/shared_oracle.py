@@ -4,7 +4,7 @@
 Usage: shared_oracle.py RESEARCH_DIR UNICODE_DATA_TXT
 
 The arguments are the same as for shared_tables.py. WEAVON_ORACLE_PANDOC is
-the path of Pandoc 3.13. The inputs come from a random generator with a fixed
+the path of Pandoc 3.14. The inputs come from a random generator with a fixed
 seed, so a second run gives the same file.
 """
 import json

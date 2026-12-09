@@ -1,4 +1,4 @@
-"""Read the math bodies from the Pandoc 3.13 writer output."""
+"""Read the math bodies from the writer output of the declared Pandoc oracle."""
 
 import io
 import os
@@ -7,6 +7,9 @@ import subprocess
 import sys
 import zipfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+import oracle  # noqa: E402
 
 
 def convert(target, cases, delimiter):
@@ -47,9 +50,7 @@ def convert(target, cases, delimiter):
 
 target = sys.argv[1]
 cases = Path(__file__).with_name("wave3.tex").read_text(encoding="utf-8").removesuffix("\n").split("\n")
-version = subprocess.check_output([os.environ["WEAVON_ORACLE_PANDOC"], "--version"])
-if version.splitlines()[0] != b"pandoc 3.13":
-    raise ValueError(f"Expected Pandoc 3.13, got {version.splitlines()[0]!r}")
+oracle.checked_oracle(os.environ.get("WEAVON_ORACLE_PANDOC"))
 for delimiter in ("$", "$$"):
     bodies = convert(target, cases, delimiter)
     if len(bodies) != len(cases):

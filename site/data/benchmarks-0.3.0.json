@@ -3,296 +3,260 @@
   "weavonVersion": "0.3.0",
   "pandocVersion": "3.14",
   "siteCommit": "97ca2ee",
-  "measuredDate": "2026-12-07",
-  "source": "docs/BENCHMARKS.md",
+  "measuredDate": "2026-12-08",
+  "source": "benchmarks/results/4aad83e-macos-arm64.json",
+  "platforms": [
+    {
+      "platform": "macOS ARM64",
+      "source": "benchmarks/results/4aad83e-macos-arm64.json",
+      "method": {
+        "date": "2026-12-08",
+        "commit": "4aad83e",
+        "platform": "macOS ARM64",
+        "where": "a GitHub Actions macOS ARM64 runner",
+        "machine": "a GitHub Actions macos15 runner with Apple M1 (Virtual), 3 cores, and Darwin 24.6.0",
+        "runner": "macos15",
+        "cpu": "Apple M1 (Virtual)",
+        "cores": 3,
+        "os": "Darwin 24.6.0",
+        "runs": 15,
+        "warmup": 2,
+        "pdfRuns": 11,
+        "pdfWarmup": 2,
+        "wasmRuns": 20,
+        "wasmWarmup": 3,
+        "metric": "median wall time of interleaved runs and median peak memory",
+        "command": "python3 tools/bench/suite.py --suites cold-start,conversion,pdf,release-assets,wasm"
+      },
+      "speedGeomean": 52.86,
+      "speedMin": 27.36,
+      "speedMax": 115.05,
+      "rssMin": 8.38,
+      "rssMax": 29.46,
+      "text": {
+        "speedGeomeanText": "53x",
+        "speedRangeText": "27x to 115x",
+        "rssRangeText": "8x to 29x"
+      },
+      "outputsEqual": 11,
+      "workloads": 11,
+      "coldStart": {
+        "weavonMs": 8.6582,
+        "weavonRssMiB": 2.27,
+        "pandocMs": 110.6511,
+        "pandocRssMiB": 34.17,
+        "speedup": 12.78
+      },
+      "weavonBinaryBytes": 9012224,
+      "pandocBinaryBytes": 196964448
+    },
+    {
+      "platform": "Linux x86_64",
+      "source": "benchmarks/results/4aad83e-linux-x86_64.json",
+      "method": {
+        "date": "2026-12-08",
+        "commit": "4aad83e",
+        "platform": "Linux x86_64",
+        "where": "a GitHub Actions Linux x86_64 runner",
+        "machine": "a GitHub Actions ubuntu24 runner with Intel(R) Xeon(R) 6975P-C, 4 cores, and Linux 7.0.0-1018-aws",
+        "runner": "ubuntu24",
+        "cpu": "Intel(R) Xeon(R) 6975P-C",
+        "cores": 4,
+        "os": "Linux 7.0.0-1018-aws",
+        "runs": 15,
+        "warmup": 2,
+        "pdfRuns": 11,
+        "pdfWarmup": 2,
+        "wasmRuns": 20,
+        "wasmWarmup": 3,
+        "metric": "median wall time of interleaved runs and median peak memory",
+        "command": "python3 tools/bench/suite.py --suites cold-start,conversion,pdf,release-assets,wasm"
+      },
+      "speedGeomean": 50.24,
+      "speedMin": 31.54,
+      "speedMax": 84.16,
+      "rssMin": 6.52,
+      "rssMax": 17.71,
+      "text": {
+        "speedGeomeanText": "50x",
+        "speedRangeText": "32x to 84x",
+        "rssRangeText": "7x to 18x"
+      },
+      "outputsEqual": 11,
+      "workloads": 11,
+      "coldStart": {
+        "weavonMs": 0.8427,
+        "weavonRssMiB": 4.93,
+        "pandocMs": 1.5386,
+        "pandocRssMiB": 10.03,
+        "speedup": 1.826
+      },
+      "weavonBinaryBytes": 11974216,
+      "pandocBinaryBytes": 169845072
+    },
+    {
+      "platform": "Windows x86_64",
+      "source": "benchmarks/results/4aad83e-windows-x86_64.json",
+      "method": {
+        "date": "2026-12-08",
+        "commit": "4aad83e",
+        "platform": "Windows x86_64",
+        "where": "a GitHub Actions Windows x86_64 runner",
+        "machine": "a GitHub Actions win25-vs2026 runner with AMD EPYC 9V74 80-Core Processor, 4 cores, and Windows 2025Server",
+        "runner": "win25-vs2026",
+        "cpu": "AMD EPYC 9V74 80-Core Processor",
+        "cores": 4,
+        "os": "Windows 2025Server",
+        "runs": 15,
+        "warmup": 2,
+        "pdfRuns": 11,
+        "pdfWarmup": 2,
+        "wasmRuns": 20,
+        "wasmWarmup": 3,
+        "metric": "median wall time of interleaved runs and median peak memory",
+        "command": "python3 tools/bench/suite.py --suites cold-start,conversion,pdf,release-assets,wasm"
+      },
+      "speedGeomean": 37.4,
+      "speedMin": 19.98,
+      "speedMax": 73.4,
+      "rssMin": 6.36,
+      "rssMax": 21.91,
+      "text": {
+        "speedGeomeanText": "37x",
+        "speedRangeText": "20x to 73x",
+        "rssRangeText": "6x to 22x"
+      },
+      "outputsEqual": 11,
+      "workloads": 11,
+      "coldStart": {
+        "weavonMs": 6.934,
+        "weavonRssMiB": 4.59,
+        "pandocMs": 19.4467,
+        "pandocRssMiB": 14.08,
+        "speedup": 2.805
+      },
+      "weavonBinaryBytes": 12187136,
+      "pandocBinaryBytes": 240978696
+    }
+  ],
   "coldStart": {
-    "date": "2026-12-07",
-    "weavonVersion": "0.3.0",
-    "pandocVersion": "3.14",
-    "weavonMs": 5.04,
-    "weavonRssMiB": 2.8,
-    "pandocMs": 34.28,
-    "pandocRssMiB": 36.8
+    "weavonMs": 8.6582,
+    "weavonRssMiB": 2.27,
+    "pandocMs": 110.6511,
+    "pandocRssMiB": 34.17,
+    "speedup": 12.78
   },
   "wallTime": {
     "method": {
-      "date": "2026-12-07",
-      "machine": "Apple M1 (Darwin 27.0.0, arm64), with a 1-minute load average of 5.12 at the start and 4.09 at the end",
-      "os": "macOS (arm64)",
-      "weavonBuild": "Weavon v0.3.0 stripped dist profile (8,995,752 bytes, 9.00 MB, 8.58 MiB, 261,032 bytes or 2.8% smaller than v0.2.0, linking only `/usr/lib/libSystem.B.dylib`) with opt-level z by default, fat LTO, one codegen unit, and panic abort (exit code 62 on internal error). The dist-lib profile keeps panic unwind for the C ABI, Python bindings, and source-built containers.",
-      "pandoc": "pandoc 3.14, the official arm64 macOS release binary (196,964,448 bytes), run without GHCRTS",
-      "runs": "Each of the 11 workloads has 21 timed Weavon runs and 7 interleaved Pandoc 3.14 runs after 2 warm-up runs. Peak RSS is the median of 3 `/usr/bin/time -l` runs.",
-      "recheck": "All 11 workloads ran sequentially in one quiet session with 11 of 11 outputs verified byte-identical to Pandoc 3.14.",
-      "binaryLocation": "Each stripped binary ran locally with identical staged inputs.",
-      "output": "The `--compat=pandoc-3.14` output is byte-equal to Pandoc 3.14 in all 11 conversion cases."
+      "date": "2026-12-08",
+      "commit": "4aad83e",
+      "platform": "macOS ARM64",
+      "where": "a GitHub Actions macOS ARM64 runner",
+      "machine": "a GitHub Actions macos15 runner with Apple M1 (Virtual), 3 cores, and Darwin 24.6.0",
+      "runner": "macos15",
+      "cpu": "Apple M1 (Virtual)",
+      "cores": 3,
+      "os": "Darwin 24.6.0",
+      "runs": 15,
+      "warmup": 2,
+      "pdfRuns": 11,
+      "pdfWarmup": 2,
+      "wasmRuns": 20,
+      "wasmWarmup": 3,
+      "metric": "median wall time of interleaved runs and median peak memory",
+      "command": "python3 tools/bench/suite.py --suites cold-start,conversion,pdf,release-assets,wasm"
     },
     "unit": "ms",
     "rows": [
       {
         "name": "CommonMark to JSON",
-        "weavonMs": 16.25,
-        "pandocMs": 1005.89,
-        "weavonPeakRssMiB": 23.6,
-        "pandocPeakRssMiB": 238.0,
-        "speedup": 61.9
+        "weavonMs": 32.4974,
+        "pandocMs": 1537.0756,
+        "weavonPeakRssMiB": 24.77,
+        "pandocPeakRssMiB": 235.42,
+        "speedup": 47.3
       },
       {
         "name": "HTML to JSON",
-        "weavonMs": 10.81,
-        "pandocMs": 741.71,
-        "weavonPeakRssMiB": 19.7,
-        "pandocPeakRssMiB": 351.1,
-        "speedup": 68.6
+        "weavonMs": 17.3806,
+        "pandocMs": 1300.7345,
+        "weavonPeakRssMiB": 18.88,
+        "pandocPeakRssMiB": 353.41,
+        "speedup": 74.8
       },
       {
         "name": "JSON to JSON",
-        "weavonMs": 4.98,
-        "pandocMs": 119.32,
-        "weavonPeakRssMiB": 5.1,
-        "pandocPeakRssMiB": 138.2,
-        "speedup": 24.0
+        "weavonMs": 5.5028,
+        "pandocMs": 243.0786,
+        "weavonPeakRssMiB": 4.7,
+        "pandocPeakRssMiB": 138.44,
+        "speedup": 44.2
       },
       {
         "name": "JSON to HTML",
-        "weavonMs": 8.39,
-        "pandocMs": 242.75,
-        "weavonPeakRssMiB": 9.4,
-        "pandocPeakRssMiB": 141.8,
-        "speedup": 28.9
+        "weavonMs": 15.9702,
+        "pandocMs": 437.0192,
+        "weavonPeakRssMiB": 8.67,
+        "pandocPeakRssMiB": 152.11,
+        "speedup": 27.4
       },
       {
         "name": "JSON to HTML, no highlighting",
-        "weavonMs": 6.21,
-        "pandocMs": 192.17,
-        "weavonPeakRssMiB": 8.7,
-        "pandocPeakRssMiB": 144.2,
-        "speedup": 30.9
+        "weavonMs": 12.037,
+        "pandocMs": 436.164,
+        "weavonPeakRssMiB": 8.12,
+        "pandocPeakRssMiB": 146.55,
+        "speedup": 36.2
       },
       {
         "name": "JSON to LaTeX",
-        "weavonMs": 8.53,
-        "pandocMs": 207.33,
-        "weavonPeakRssMiB": 9.0,
-        "pandocPeakRssMiB": 141.4,
-        "speedup": 24.3
+        "weavonMs": 11.962,
+        "pandocMs": 406.069,
+        "weavonPeakRssMiB": 8.12,
+        "pandocPeakRssMiB": 150.72,
+        "speedup": 33.9
       },
       {
         "name": "JSON to LaTeX, no highlighting",
-        "weavonMs": 6.77,
-        "pandocMs": 181.72,
-        "weavonPeakRssMiB": 8.3,
-        "pandocPeakRssMiB": 144.7,
-        "speedup": 26.8
+        "weavonMs": 7.6779,
+        "pandocMs": 318.1837,
+        "weavonPeakRssMiB": 7.64,
+        "pandocPeakRssMiB": 148.95,
+        "speedup": 41.4
       },
       {
         "name": "Markdown to HTML",
-        "weavonMs": 23.07,
-        "pandocMs": 2643.17,
-        "weavonPeakRssMiB": 32.3,
-        "pandocPeakRssMiB": 291.1,
-        "speedup": 114.6
+        "weavonMs": 33.6435,
+        "pandocMs": 3739.8897,
+        "weavonPeakRssMiB": 28.12,
+        "pandocPeakRssMiB": 290.41,
+        "speedup": 111.2
       },
       {
         "name": "Markdown to HTML, no highlighting",
-        "weavonMs": 20.37,
-        "pandocMs": 2423.74,
-        "weavonPeakRssMiB": 31.3,
-        "pandocPeakRssMiB": 259.4,
-        "speedup": 119.0
+        "weavonMs": 30.3222,
+        "pandocMs": 3488.455,
+        "weavonPeakRssMiB": 27.39,
+        "pandocPeakRssMiB": 260.75,
+        "speedup": 115.0
       },
       {
         "name": "LaTeX to JSON",
-        "weavonMs": 23.59,
-        "pandocMs": 823.11,
-        "weavonPeakRssMiB": 19.7,
-        "pandocPeakRssMiB": 180.4,
-        "speedup": 34.9
+        "weavonMs": 22.7551,
+        "pandocMs": 1021.1911,
+        "weavonPeakRssMiB": 18.22,
+        "pandocPeakRssMiB": 152.62,
+        "speedup": 44.9
       },
       {
         "name": "DOCX (106 KB) to JSON",
-        "weavonMs": 22.19,
-        "pandocMs": 1336.57,
-        "weavonPeakRssMiB": 15.2,
-        "pandocPeakRssMiB": 360.3,
-        "speedup": 60.2
+        "weavonMs": 25.357,
+        "pandocMs": 1823.8375,
+        "weavonPeakRssMiB": 14.52,
+        "pandocPeakRssMiB": 361.98,
+        "speedup": 71.9
       }
     ]
-  },
-  "v02VsV03": {
-    "binarySize": {
-      "v020Bytes": 9256784,
-      "v030Bytes": 8979200,
-      "deltaBytes": 277584
-    },
-    "rows": [
-      {
-        "slug": "cm-json",
-        "name": "CommonMark to JSON",
-        "v020Ms": 28.51,
-        "v020RssMiB": 27.1,
-        "v030Ms": 16.25,
-        "v030RssMiB": 23.6,
-        "pandoc314Ms": 1005.89,
-        "speedupVsV020": 1.75,
-        "speedupVsPandoc": 61.9
-      },
-      {
-        "slug": "html-json",
-        "name": "HTML to JSON",
-        "v020Ms": 19.53,
-        "v020RssMiB": 20.0,
-        "v030Ms": 10.81,
-        "v030RssMiB": 19.7,
-        "pandoc314Ms": 741.71,
-        "speedupVsV020": 1.81,
-        "speedupVsPandoc": 68.6
-      },
-      {
-        "slug": "json-json",
-        "name": "JSON to JSON",
-        "v020Ms": 7.87,
-        "v020RssMiB": 9.3,
-        "v030Ms": 4.98,
-        "v030RssMiB": 5.1,
-        "pandoc314Ms": 119.32,
-        "speedupVsV020": 1.58,
-        "speedupVsPandoc": 24.0
-      },
-      {
-        "slug": "json-html",
-        "name": "JSON to HTML",
-        "v020Ms": 13.95,
-        "v020RssMiB": 11.1,
-        "v030Ms": 8.39,
-        "v030RssMiB": 9.4,
-        "pandoc314Ms": 242.75,
-        "speedupVsV020": 1.66,
-        "speedupVsPandoc": 28.9
-      },
-      {
-        "slug": "json-html-plain",
-        "name": "JSON to HTML, no highlighting",
-        "v020Ms": 9.52,
-        "v020RssMiB": 10.2,
-        "v030Ms": 6.21,
-        "v030RssMiB": 8.7,
-        "pandoc314Ms": 192.17,
-        "speedupVsV020": 1.53,
-        "speedupVsPandoc": 30.9
-      },
-      {
-        "slug": "json-latex",
-        "name": "JSON to LaTeX",
-        "v020Ms": 14.41,
-        "v020RssMiB": 10.7,
-        "v030Ms": 8.53,
-        "v030RssMiB": 9.0,
-        "pandoc314Ms": 207.33,
-        "speedupVsV020": 1.69,
-        "speedupVsPandoc": 24.3
-      },
-      {
-        "slug": "json-latex-plain",
-        "name": "JSON to LaTeX, no highlighting",
-        "v020Ms": 9.89,
-        "v020RssMiB": 9.9,
-        "v030Ms": 6.77,
-        "v030RssMiB": 8.3,
-        "pandoc314Ms": 181.72,
-        "speedupVsV020": 1.46,
-        "speedupVsPandoc": 26.8
-      },
-      {
-        "slug": "md-html",
-        "name": "Markdown to HTML",
-        "v020Ms": 62.61,
-        "v020RssMiB": 29.3,
-        "v030Ms": 23.07,
-        "v030RssMiB": 32.3,
-        "pandoc314Ms": 2643.17,
-        "speedupVsV020": 2.71,
-        "speedupVsPandoc": 114.6
-      },
-      {
-        "slug": "md-html-plain",
-        "name": "Markdown to HTML, no highlighting",
-        "v020Ms": 44.82,
-        "v020RssMiB": 28.2,
-        "v030Ms": 20.37,
-        "v030RssMiB": 31.3,
-        "pandoc314Ms": 2423.74,
-        "speedupVsV020": 2.2,
-        "speedupVsPandoc": 119.0
-      },
-      {
-        "slug": "latex-json",
-        "name": "LaTeX to JSON",
-        "v020Ms": 26.06,
-        "v020RssMiB": 27.3,
-        "v030Ms": 23.59,
-        "v030RssMiB": 19.7,
-        "pandoc314Ms": 823.11,
-        "speedupVsV020": 1.1,
-        "speedupVsPandoc": 34.9
-      },
-      {
-        "slug": "docx-json",
-        "name": "DOCX (106 KB) to JSON",
-        "v020Ms": 54.65,
-        "v020RssMiB": 35.9,
-        "v030Ms": 22.19,
-        "v030RssMiB": 15.2,
-        "pandoc314Ms": 1336.57,
-        "speedupVsV020": 2.46,
-        "speedupVsPandoc": 60.2
-      }
-    ]
-  },
-  "v010Comparison": {
-    "cm-json": {
-      "medianMs": 49.37,
-      "peakRssMiB": 36.9
-    },
-    "html-json": {
-      "medianMs": 20.17,
-      "peakRssMiB": 21.4
-    },
-    "json-json": {
-      "medianMs": 7.49,
-      "peakRssMiB": 10.1
-    },
-    "json-html": {
-      "medianMs": 11.55,
-      "peakRssMiB": 10.8
-    },
-    "json-html-plain": {
-      "medianMs": 9.21,
-      "peakRssMiB": 10.0
-    },
-    "json-latex": {
-      "medianMs": 13.96,
-      "peakRssMiB": 10.7
-    },
-    "json-latex-plain": {
-      "medianMs": 11.78,
-      "peakRssMiB": 10.1
-    },
-    "md-html": {
-      "medianMs": 55.75,
-      "peakRssMiB": 29.1
-    },
-    "md-html-plain": {
-      "medianMs": 47.09,
-      "peakRssMiB": 28.2
-    },
-    "latex-json": {
-      "medianMs": 24.47,
-      "peakRssMiB": 36.5
-    },
-    "docx-json": {
-      "medianMs": 53.83,
-      "peakRssMiB": 32.8
-    }
   },
   "binarySize": [
     {
@@ -302,46 +266,10 @@
       "mib": 8.56
     },
     {
-      "key": "weavon-0.2.0",
-      "name": "Weavon v0.2.0 (dist, stripped ARM64)",
-      "bytes": 9256784,
-      "mib": 8.83
-    },
-    {
-      "key": "weavon-0.1.0",
-      "name": "Weavon v0.1.0 (dist, stripped ARM64)",
-      "bytes": 9377520,
-      "mib": 8.94
-    },
-    {
-      "key": "carta",
-      "name": "Carta 0.0.16 (binary only)",
-      "bytes": 11523152,
-      "mib": 10.99
-    },
-    {
-      "key": "carta-full",
-      "name": "Carta 0.0.16 (binary plus syntax directory)",
-      "bytes": 16372808,
-      "mib": 15.61
-    },
-    {
-      "key": "ferrodoc",
-      "name": "ferrodoc 1.0.1 (narrower scope)",
-      "bytes": 4915952,
-      "mib": 4.69
-    },
-    {
       "key": "pandoc",
       "name": "Pandoc 3.14 release binary",
       "bytes": 196964448,
       "mib": 187.84
-    },
-    {
-      "key": "pandoc-3.13",
-      "name": "Pandoc 3.13 release binary",
-      "bytes": 195352064,
-      "mib": 186.3
     }
   ],
   "releaseBinaries": [
@@ -437,337 +365,220 @@
       "archiveMiB": 6.4
     }
   ],
-  "inProcess": [
-    {
-      "name": "CommonMark to JSON",
-      "inProcessMs": 26.1,
-      "commandLineMs": 36.4
-    },
-    {
-      "name": "HTML to JSON",
-      "inProcessMs": 23.4,
-      "commandLineMs": 32.3
-    },
-    {
-      "name": "JSON to HTML",
-      "inProcessMs": 13.2,
-      "commandLineMs": 22.2
-    },
-    {
-      "name": "JSON to LaTeX",
-      "inProcessMs": 11.7,
-      "commandLineMs": 20.6
-    }
-  ],
   "wasm": [
     {
       "name": "Core (Markdown and HTML, dist)",
-      "rawBytes": 4740697,
-      "gzipBytes": 1936395
+      "rawBytes": 4745115,
+      "gzipBytes": 1938154
     },
     {
       "name": "Core plus PDF (dist-wasm, --features pdf)",
-      "rawBytes": 5974369,
-      "gzipBytes": 2583284
+      "rawBytes": 5989385,
+      "gzipBytes": 2588958
     },
     {
       "name": "Core (Markdown and HTML, dist-wasm)",
-      "rawBytes": 4463336,
-      "gzipBytes": 1843856
+      "rawBytes": 4467088,
+      "gzipBytes": 1845454
     }
   ],
   "pdfEngines": {
     "method": {
-      "date": "2026-12-07",
-      "machine": "Apple M1, Darwin 27.0.0, arm64, 1-minute load average 4.34 to 3.83",
-      "runs": "2 warm-up runs followed by 11 interleaved timed rounds per workload. Max single-process RSS is the median of 3 `/usr/bin/time -l` runs (largest individual process peak, not simultaneous parent plus child memory).",
-      "inputs": "Short note (934 B Markdown, 1,216 B LaTeX) and 8-section technical report (13,043 B Markdown, 14,221 B LaTeX) with tables, syntax-highlighted code blocks, footnotes, and display math.",
-      "note": "Direct Tectonic runs compile native LaTeX source files while Weavon and Pandoc convert Markdown end to end. The stripped Weavon v0.3.0 `dist` binary (8,995,752 B) was measured alongside Homebrew Tectonic 0.17.0 with a warm TeX bundle cache and Pandoc 3.14. Typst was not installed on this host.",
-      "command": "python3 tools/bench/pdf_engines.py --runs 11 --warmup 2"
+      "date": "2026-12-08",
+      "machine": "a GitHub Actions macos15 runner with Apple M1 (Virtual), 3 cores, and Darwin 24.6.0",
+      "pdfRuns": 11,
+      "pdfWarmup": 2,
+      "metric": "median wall time of interleaved runs and median peak memory"
     },
     "footprint": [
       {
         "key": "weavon-embedded",
-        "engine": "Weavon embedded PDF",
-        "version": "weavon 0.3.0",
-        "input": "markdown",
-        "binaryBytes": 8995752,
-        "binaryMb": 9.0,
-        "binaryMiB": 8.58,
-        "dependencies": "0 external engines, 1 shared lib"
+        "version": "weavon 0.3.0 (compatible with Pandoc 3.14)",
+        "binaryBytes": 9012224,
+        "externalEngines": 0,
+        "sharedLibs": 1
+      },
+      {
+        "key": "typst",
+        "version": "typst 0.15.1 (9dfd3a08)",
+        "binaryBytes": 45029488,
+        "externalEngines": 0,
+        "sharedLibs": 5
+      },
+      {
+        "key": "pandoc-typst",
+        "version": "pandoc 3.14 + typst 0.15.1 (9dfd3a08)",
+        "binaryBytes": 241993936,
+        "externalEngines": 1,
+        "sharedLibs": 7
       },
       {
         "key": "tectonic",
-        "engine": "Tectonic native",
         "version": "Tectonic 0.17.0",
-        "input": "latex",
-        "binaryBytes": 19792672,
-        "binaryMb": 19.79,
-        "binaryMiB": 18.88,
-        "dependencies": "TeX bundle cache, 17 shared libs"
+        "binaryBytes": 53998928,
+        "externalEngines": 1,
+        "sharedLibs": 11
       },
       {
         "key": "pandoc-tectonic",
-        "engine": "Pandoc with Tectonic",
         "version": "pandoc 3.14 + Tectonic 0.17.0",
-        "input": "markdown",
-        "binaryBytes": 216757120,
-        "binaryMb": 216.76,
-        "binaryMiB": 206.72,
-        "dependencies": "1 external engine (tectonic) and TeX bundle, 19 shared libs"
+        "binaryBytes": 250963376,
+        "externalEngines": 2,
+        "sharedLibs": 13
       }
     ],
     "rows": [
       {
         "workloadKey": "cold-start",
-        "workload": "Cold start (--version)",
+        "workload": "PDF engines cold start (--version)",
         "engineKey": "weavon-embedded",
-        "engine": "Weavon embedded PDF",
-        "medianMs": 9.78,
-        "p95Ms": 20.91,
-        "maxSingleProcessRssMiB": 2.8,
-        "output": "weavon --version"
+        "engine": "weavon 0.3.0 (compatible with Pandoc 3.14)",
+        "medianMs": 3.7535,
+        "peakMemoryMiB": 2.27,
+        "pdfBytes": null,
+        "pdfPages": null
       },
       {
         "workloadKey": "cold-start",
-        "workload": "Cold start (--version)",
-        "engineKey": "tectonic",
-        "engine": "Tectonic native",
-        "medianMs": 20.25,
-        "p95Ms": 32.42,
-        "maxSingleProcessRssMiB": 8.5,
-        "output": "tectonic --version"
+        "workload": "PDF engines cold start (--version)",
+        "engineKey": "typst",
+        "engine": "typst 0.15.1 (9dfd3a08)",
+        "medianMs": 5.9996,
+        "peakMemoryMiB": 5.34,
+        "pdfBytes": null,
+        "pdfPages": null
       },
       {
         "workloadKey": "cold-start",
-        "workload": "Cold start (--version)",
+        "workload": "PDF engines cold start (--version)",
+        "engineKey": "pandoc-typst",
+        "engine": "pandoc 3.14 + typst 0.15.1 (9dfd3a08)",
+        "medianMs": 55.1254,
+        "peakMemoryMiB": 34.0,
+        "pdfBytes": null,
+        "pdfPages": null
+      },
+      {
+        "workloadKey": "cold-start",
+        "workload": "PDF engines cold start (--version)",
+        "engineKey": "tectonic",
+        "engine": "Tectonic 0.17.0",
+        "medianMs": 7.3811,
+        "peakMemoryMiB": 6.03,
+        "pdfBytes": null,
+        "pdfPages": null
+      },
+      {
+        "workloadKey": "cold-start",
+        "workload": "PDF engines cold start (--version)",
         "engineKey": "pandoc-tectonic",
-        "engine": "Pandoc with Tectonic",
-        "medianMs": 57.82,
-        "p95Ms": 130.99,
-        "maxSingleProcessRssMiB": 36.7,
-        "output": "pandoc --version"
+        "engine": "pandoc 3.14 + Tectonic 0.17.0",
+        "medianMs": 74.1319,
+        "peakMemoryMiB": 34.17,
+        "pdfBytes": null,
+        "pdfPages": null
       },
       {
         "workloadKey": "short-note",
         "workload": "Short note (1 page)",
         "engineKey": "weavon-embedded",
-        "engine": "Weavon embedded PDF",
-        "medianMs": 37.07,
-        "p95Ms": 55.72,
-        "maxSingleProcessRssMiB": 12.7,
-        "output": "31,144 B, 1p"
+        "engine": "weavon 0.3.0 (compatible with Pandoc 3.14)",
+        "medianMs": 40.4585,
+        "peakMemoryMiB": 10.69,
+        "pdfBytes": 31144,
+        "pdfPages": 1
+      },
+      {
+        "workloadKey": "short-note",
+        "workload": "Short note (1 page)",
+        "engineKey": "typst",
+        "engine": "typst 0.15.1 (9dfd3a08)",
+        "medianMs": 112.3126,
+        "peakMemoryMiB": 38.45,
+        "pdfBytes": 40645,
+        "pdfPages": 1
+      },
+      {
+        "workloadKey": "short-note",
+        "workload": "Short note (1 page)",
+        "engineKey": "pandoc-typst",
+        "engine": "pandoc 3.14 + typst 0.15.1 (9dfd3a08)",
+        "medianMs": 222.4273,
+        "peakMemoryMiB": 107.92,
+        "pdfBytes": 40616,
+        "pdfPages": 1
       },
       {
         "workloadKey": "short-note",
         "workload": "Short note (1 page)",
         "engineKey": "tectonic",
-        "engine": "Tectonic native",
-        "medianMs": 257.45,
-        "p95Ms": 788.37,
-        "maxSingleProcessRssMiB": 228.1,
-        "output": "27,164 B, 1p"
+        "engine": "Tectonic 0.17.0",
+        "medianMs": 341.7208,
+        "peakMemoryMiB": 225.02,
+        "pdfBytes": 27163,
+        "pdfPages": 1
       },
       {
         "workloadKey": "short-note",
         "workload": "Short note (1 page)",
         "engineKey": "pandoc-tectonic",
-        "engine": "Pandoc with Tectonic",
-        "medianMs": 1387.37,
-        "p95Ms": 1769.76,
-        "maxSingleProcessRssMiB": 252.5,
-        "output": "28,301 B, 1p"
+        "engine": "pandoc 3.14 + Tectonic 0.17.0",
+        "medianMs": 1750.6502,
+        "peakMemoryMiB": 257.69,
+        "pdfBytes": 28307,
+        "pdfPages": 1
       },
       {
         "workloadKey": "tech-report",
-        "workload": "Technical report (8 sections)",
+        "workload": "Technical report (8 sections, tables, code, math)",
         "engineKey": "weavon-embedded",
-        "engine": "Weavon embedded PDF",
-        "medianMs": 54.83,
-        "p95Ms": 56.83,
-        "maxSingleProcessRssMiB": 14.4,
-        "output": "134,560 B, 10p"
+        "engine": "weavon 0.3.0 (compatible with Pandoc 3.14)",
+        "medianMs": 60.5178,
+        "peakMemoryMiB": 11.58,
+        "pdfBytes": 134560,
+        "pdfPages": 10
       },
       {
         "workloadKey": "tech-report",
-        "workload": "Technical report (8 sections)",
+        "workload": "Technical report (8 sections, tables, code, math)",
+        "engineKey": "typst",
+        "engine": "typst 0.15.1 (9dfd3a08)",
+        "medianMs": 155.429,
+        "peakMemoryMiB": 48.11,
+        "pdfBytes": 170778,
+        "pdfPages": 7
+      },
+      {
+        "workloadKey": "tech-report",
+        "workload": "Technical report (8 sections, tables, code, math)",
+        "engineKey": "pandoc-typst",
+        "engine": "pandoc 3.14 + typst 0.15.1 (9dfd3a08)",
+        "medianMs": 271.8518,
+        "peakMemoryMiB": 110.25,
+        "pdfBytes": 177571,
+        "pdfPages": 9
+      },
+      {
+        "workloadKey": "tech-report",
+        "workload": "Technical report (8 sections, tables, code, math)",
         "engineKey": "tectonic",
-        "engine": "Tectonic native",
-        "medianMs": 288.3,
-        "p95Ms": 322.64,
-        "maxSingleProcessRssMiB": 229.4,
-        "output": "64,485 B, 9p"
+        "engine": "Tectonic 0.17.0",
+        "medianMs": 372.4861,
+        "peakMemoryMiB": 226.14,
+        "pdfBytes": 64484,
+        "pdfPages": 9
       },
       {
         "workloadKey": "tech-report",
-        "workload": "Technical report (8 sections)",
+        "workload": "Technical report (8 sections, tables, code, math)",
         "engineKey": "pandoc-tectonic",
-        "engine": "Pandoc with Tectonic",
-        "medianMs": 1485.97,
-        "p95Ms": 1597.41,
-        "maxSingleProcessRssMiB": 252.7,
-        "output": "71,407 B, 10p"
+        "engine": "pandoc 3.14 + Tectonic 0.17.0",
+        "medianMs": 1778.7712,
+        "peakMemoryMiB": 263.22,
+        "pdfBytes": 71407,
+        "pdfPages": 10
       }
-    ],
-    "earlierRunWithTypst": {
-      "method": {
-        "date": "2026-12-05",
-        "machine": "Apple M1, Darwin 27.0.0, arm64, 1-minute load average 2.77 to 2.77",
-        "note": "A pre-v0.3.0 Weavon build (9,437,664 B) was measured alongside official Typst 0.15.1, Homebrew Tectonic 0.17.0 with a warm TeX bundle cache, and Pandoc 3.13. Direct Typst and Tectonic runs compile native source files."
-      },
-      "rows": [
-        {
-          "workloadKey": "cold-start",
-          "workload": "Cold start (--version)",
-          "engineKey": "weavon-embedded",
-          "engine": "Weavon embedded PDF",
-          "medianMs": 4.8,
-          "p95Ms": 4.98,
-          "maxSingleProcessRssMiB": 2.7,
-          "output": "weavon --version"
-        },
-        {
-          "workloadKey": "cold-start",
-          "workload": "Cold start (--version)",
-          "engineKey": "typst",
-          "engine": "Typst native",
-          "medianMs": 6.85,
-          "p95Ms": 7.38,
-          "maxSingleProcessRssMiB": 8.6,
-          "output": "typst --version"
-        },
-        {
-          "workloadKey": "cold-start",
-          "workload": "Cold start (--version)",
-          "engineKey": "tectonic",
-          "engine": "Tectonic native",
-          "medianMs": 10.8,
-          "p95Ms": 11.08,
-          "maxSingleProcessRssMiB": 8.5,
-          "output": "tectonic --version"
-        },
-        {
-          "workloadKey": "cold-start",
-          "workload": "Cold start (--version)",
-          "engineKey": "pandoc-typst",
-          "engine": "Pandoc with Typst",
-          "medianMs": 35.71,
-          "p95Ms": 36.27,
-          "maxSingleProcessRssMiB": 36.5,
-          "output": "pandoc --version"
-        },
-        {
-          "workloadKey": "cold-start",
-          "workload": "Cold start (--version)",
-          "engineKey": "pandoc-tectonic",
-          "engine": "Pandoc with Tectonic",
-          "medianMs": 34.73,
-          "p95Ms": 37.13,
-          "maxSingleProcessRssMiB": 36.5,
-          "output": "pandoc --version"
-        },
-        {
-          "workloadKey": "short-note",
-          "workload": "Short note (1 page)",
-          "engineKey": "weavon-embedded",
-          "engine": "Weavon embedded PDF",
-          "medianMs": 23.84,
-          "p95Ms": 24.6,
-          "maxSingleProcessRssMiB": 8.9,
-          "output": "29,782 B, 1p"
-        },
-        {
-          "workloadKey": "short-note",
-          "workload": "Short note (1 page)",
-          "engineKey": "typst",
-          "engine": "Typst native",
-          "medianMs": 102.3,
-          "p95Ms": 138.23,
-          "maxSingleProcessRssMiB": 44.4,
-          "output": "40,645 B, 1p"
-        },
-        {
-          "workloadKey": "short-note",
-          "workload": "Short note (1 page)",
-          "engineKey": "tectonic",
-          "engine": "Tectonic native",
-          "medianMs": 233.88,
-          "p95Ms": 330.61,
-          "maxSingleProcessRssMiB": 228.2,
-          "output": "27,164 B, 1p"
-        },
-        {
-          "workloadKey": "short-note",
-          "workload": "Short note (1 page)",
-          "engineKey": "pandoc-typst",
-          "engine": "Pandoc with Typst",
-          "medianMs": 198.17,
-          "p95Ms": 207.94,
-          "maxSingleProcessRssMiB": 110.6,
-          "output": "40,616 B, 1p"
-        },
-        {
-          "workloadKey": "short-note",
-          "workload": "Short note (1 page)",
-          "engineKey": "pandoc-tectonic",
-          "engine": "Pandoc with Tectonic",
-          "medianMs": 1300.97,
-          "p95Ms": 2687.02,
-          "maxSingleProcessRssMiB": 251.7,
-          "output": "28,307 B, 1p"
-        },
-        {
-          "workloadKey": "tech-report",
-          "workload": "Technical report (8 sections)",
-          "engineKey": "weavon-embedded",
-          "engine": "Weavon embedded PDF",
-          "medianMs": 32.59,
-          "p95Ms": 34.23,
-          "maxSingleProcessRssMiB": 10.1,
-          "output": "127,001 B, 10p"
-        },
-        {
-          "workloadKey": "tech-report",
-          "workload": "Technical report (8 sections)",
-          "engineKey": "typst",
-          "engine": "Typst native",
-          "medianMs": 132.93,
-          "p95Ms": 135.47,
-          "maxSingleProcessRssMiB": 57.0,
-          "output": "170,778 B, 7p"
-        },
-        {
-          "workloadKey": "tech-report",
-          "workload": "Technical report (8 sections)",
-          "engineKey": "tectonic",
-          "engine": "Tectonic native",
-          "medianMs": 283.04,
-          "p95Ms": 284.92,
-          "maxSingleProcessRssMiB": 229.5,
-          "output": "64,484 B, 9p"
-        },
-        {
-          "workloadKey": "tech-report",
-          "workload": "Technical report (8 sections)",
-          "engineKey": "pandoc-typst",
-          "engine": "Pandoc with Typst",
-          "medianMs": 261.98,
-          "p95Ms": 296.84,
-          "maxSingleProcessRssMiB": 113.0,
-          "output": "177,571 B, 9p"
-        },
-        {
-          "workloadKey": "tech-report",
-          "workload": "Technical report (8 sections)",
-          "engineKey": "pandoc-tectonic",
-          "engine": "Pandoc with Tectonic",
-          "medianMs": 1474.02,
-          "p95Ms": 1578.7,
-          "maxSingleProcessRssMiB": 252.8,
-          "output": "71,409 B, 10p"
-        }
-      ]
-    }
+    ]
   },
   "release": {
     "method": {
@@ -1200,409 +1011,5 @@
       }
     ],
     "corpusNote": "Both programs stop with the same parse error (exit code 64) on 15 LaTeX documents in each of the 3 formats. These 45 conversions do not count as equal outputs in this table. All 645 other conversions give the same bytes. The corpus suite counts the 45 equal errors as passes and gives 690 of 690."
-  },
-  "competitors": {
-    "method": {
-      "date": "2026-12-04",
-      "machine": "Apple Silicon ARM64, 16 GiB memory",
-      "os": "macOS (arm64)",
-      "runner": "Quiet interleaved medians across 11 conversion workloads for Weavon v0.2.0, Weavon v0.1.0, Carta 0.0.16, Pandoc 3.13, and 6 supported core workloads for ferrodoc 1.0.1.",
-      "metric": "Median wall time in milliseconds and peak RSS in MiB from /usr/bin/time -l.",
-      "parity": "Each output is compared byte for byte with the output of Pandoc 3.13.",
-      "binaries": "Stripped ARM64 binaries of Weavon 0.2.0 (9.26 MB, 8.83 MiB, 1 dynamic library), Weavon 0.1.0 (9.38 MB), Carta 0.0.16 (11.52 MB binary plus its required 4.85 MB syntax directory, 16.37 MB total), ferrodoc 1.0.1 (4.92 MB, narrower scope), and Pandoc 3.13 (195.35 MB release binary).",
-      "load": "Measured on a quiet Apple Silicon macOS machine on 2026-12-04. Weavon v0.3.0 and Pandoc 3.14 were measured separately on 2026-12-07."
-    },
-    "weavonVersion": "0.2.0",
-    "pandocVersion": "3.13",
-    "coldStart": {
-      "date": "2026-12-04",
-      "weavonMs": 2.65,
-      "weavonRssMiB": 2.5,
-      "cartaMs": 2.74,
-      "cartaRssMiB": 3.4,
-      "ferrodocMs": 2.2,
-      "ferrodocRssMiB": 2.3,
-      "pandocMs": 29.94,
-      "pandocRssMiB": 36.7
-    },
-    "unit": "ms",
-    "tools": [
-      {
-        "key": "weavon",
-        "name": "Weavon",
-        "version": "0.2.0",
-        "programBytes": 9256784
-      },
-      {
-        "key": "carta",
-        "name": "Carta",
-        "version": "0.0.16",
-        "programBytes": 11523152
-      },
-      {
-        "key": "ferrodoc",
-        "name": "ferrodoc",
-        "version": "1.0.1",
-        "programBytes": 4915952
-      },
-      {
-        "key": "pandoc",
-        "name": "Pandoc",
-        "version": "3.13",
-        "programBytes": 195352064
-      }
-    ],
-    "cases": [
-      {
-        "key": "cm-json",
-        "name": "CommonMark to JSON",
-        "inputSize": "1 MB",
-        "results": {
-          "weavon": {
-            "supported": true,
-            "fastestWallMs": 28.51,
-            "peakRssMiB": 27.1,
-            "byteEqual": true
-          },
-          "carta": {
-            "supported": true,
-            "fastestWallMs": 50.32,
-            "peakRssMiB": 49.4,
-            "byteEqual": true
-          },
-          "ferrodoc": {
-            "supported": true,
-            "fastestWallMs": 44.59,
-            "peakRssMiB": 47.3,
-            "byteEqual": false,
-            "difference": "Only the pandoc-api-version header differs."
-          },
-          "pandoc": {
-            "supported": true,
-            "fastestWallMs": 762.98,
-            "peakRssMiB": 229.3,
-            "byteEqual": true
-          }
-        }
-      },
-      {
-        "key": "html-json",
-        "name": "HTML to JSON",
-        "inputSize": "1 MB",
-        "results": {
-          "weavon": {
-            "supported": true,
-            "fastestWallMs": 19.53,
-            "peakRssMiB": 20.0,
-            "byteEqual": true
-          },
-          "carta": {
-            "supported": true,
-            "fastestWallMs": 25.17,
-            "peakRssMiB": 39.6,
-            "byteEqual": false,
-            "difference": "A code block gets its classes twice."
-          },
-          "ferrodoc": {
-            "supported": false,
-            "note": "Not included in the 2026-12-04 quiet run."
-          },
-          "pandoc": {
-            "supported": true,
-            "fastestWallMs": 807.27,
-            "peakRssMiB": 383.2,
-            "byteEqual": true
-          }
-        }
-      },
-      {
-        "key": "json-json",
-        "name": "JSON to JSON",
-        "inputSize": "1 MB",
-        "results": {
-          "weavon": {
-            "supported": true,
-            "fastestWallMs": 7.87,
-            "peakRssMiB": 9.3,
-            "byteEqual": true
-          },
-          "carta": {
-            "supported": true,
-            "fastestWallMs": 9.71,
-            "peakRssMiB": 11.2,
-            "byteEqual": true
-          },
-          "ferrodoc": {
-            "supported": true,
-            "fastestWallMs": 12.36,
-            "peakRssMiB": 11.1,
-            "byteEqual": true
-          },
-          "pandoc": {
-            "supported": true,
-            "fastestWallMs": 129.86,
-            "peakRssMiB": 141.4,
-            "byteEqual": true
-          }
-        }
-      },
-      {
-        "key": "json-html",
-        "name": "JSON to HTML",
-        "inputSize": "1 MB",
-        "results": {
-          "weavon": {
-            "supported": true,
-            "fastestWallMs": 13.95,
-            "peakRssMiB": 11.1,
-            "byteEqual": true
-          },
-          "carta": {
-            "supported": true,
-            "fastestWallMs": 10.93,
-            "peakRssMiB": 12.0,
-            "byteEqual": false,
-            "difference": "Math comes out as spans by default, while Pandoc 3.13 writes MathML."
-          },
-          "ferrodoc": {
-            "supported": true,
-            "fastestWallMs": 33.43,
-            "peakRssMiB": 14.8,
-            "byteEqual": false,
-            "difference": "Math comes out as spans, and ferrodoc has no MathML option."
-          },
-          "pandoc": {
-            "supported": true,
-            "fastestWallMs": 247.4,
-            "peakRssMiB": 155.0,
-            "byteEqual": true
-          }
-        }
-      },
-      {
-        "key": "json-html-plain",
-        "name": "JSON to HTML, no highlighting",
-        "inputSize": "1 MB",
-        "results": {
-          "weavon": {
-            "supported": true,
-            "fastestWallMs": 9.52,
-            "peakRssMiB": 10.2,
-            "byteEqual": true
-          },
-          "carta": {
-            "supported": true,
-            "fastestWallMs": 10.79,
-            "peakRssMiB": 11.6,
-            "byteEqual": false,
-            "difference": "Math comes out as spans by default, while Pandoc 3.13 writes MathML."
-          },
-          "ferrodoc": {
-            "supported": true,
-            "fastestWallMs": 29.56,
-            "peakRssMiB": 14.6,
-            "byteEqual": false,
-            "difference": "Math comes out as spans, and ferrodoc has no MathML option."
-          },
-          "pandoc": {
-            "supported": true,
-            "fastestWallMs": 202.81,
-            "peakRssMiB": 149.3,
-            "byteEqual": true
-          }
-        }
-      },
-      {
-        "key": "json-latex",
-        "name": "JSON to LaTeX",
-        "inputSize": "1 MB",
-        "results": {
-          "weavon": {
-            "supported": true,
-            "fastestWallMs": 14.41,
-            "peakRssMiB": 10.7,
-            "byteEqual": true
-          },
-          "carta": {
-            "supported": true,
-            "fastestWallMs": 13.21,
-            "peakRssMiB": 12.5,
-            "byteEqual": true
-          },
-          "ferrodoc": {
-            "supported": true,
-            "fastestWallMs": 16.6,
-            "peakRssMiB": 11.2,
-            "byteEqual": true
-          },
-          "pandoc": {
-            "supported": true,
-            "fastestWallMs": 220.34,
-            "peakRssMiB": 153.6,
-            "byteEqual": true
-          }
-        }
-      },
-      {
-        "key": "json-latex-plain",
-        "name": "JSON to LaTeX, no highlighting",
-        "inputSize": "1 MB",
-        "results": {
-          "weavon": {
-            "supported": true,
-            "fastestWallMs": 9.89,
-            "peakRssMiB": 9.9,
-            "byteEqual": true
-          },
-          "carta": {
-            "supported": true,
-            "fastestWallMs": 14.2,
-            "peakRssMiB": 12.2,
-            "byteEqual": true
-          },
-          "ferrodoc": {
-            "supported": true,
-            "fastestWallMs": 16.12,
-            "peakRssMiB": 11.0,
-            "byteEqual": true
-          },
-          "pandoc": {
-            "supported": true,
-            "fastestWallMs": 182.8,
-            "peakRssMiB": 151.9,
-            "byteEqual": true
-          }
-        }
-      },
-      {
-        "key": "md-html",
-        "name": "Markdown to HTML",
-        "inputSize": "1 MB",
-        "results": {
-          "weavon": {
-            "supported": true,
-            "fastestWallMs": 62.61,
-            "peakRssMiB": 29.3,
-            "byteEqual": true
-          },
-          "carta": {
-            "supported": true,
-            "fastestWallMs": 62.97,
-            "peakRssMiB": 51.1,
-            "byteEqual": false,
-            "difference": "A footnote reference becomes a link."
-          },
-          "ferrodoc": {
-            "supported": false,
-            "note": "Not included in the 2026-12-04 quiet run."
-          },
-          "pandoc": {
-            "supported": true,
-            "fastestWallMs": 2300.01,
-            "peakRssMiB": 262.2,
-            "byteEqual": true
-          }
-        }
-      },
-      {
-        "key": "md-html-plain",
-        "name": "Markdown to HTML, no highlighting",
-        "inputSize": "1 MB",
-        "results": {
-          "weavon": {
-            "supported": true,
-            "fastestWallMs": 44.82,
-            "peakRssMiB": 28.2,
-            "byteEqual": true
-          },
-          "carta": {
-            "supported": true,
-            "fastestWallMs": 63.91,
-            "peakRssMiB": 50.8,
-            "byteEqual": false,
-            "difference": "A footnote reference becomes a link."
-          },
-          "ferrodoc": {
-            "supported": false,
-            "note": "Not included in the 2026-12-04 quiet run."
-          },
-          "pandoc": {
-            "supported": true,
-            "fastestWallMs": 2227.26,
-            "peakRssMiB": 249.5,
-            "byteEqual": true
-          }
-        }
-      },
-      {
-        "key": "latex-json",
-        "name": "LaTeX to JSON",
-        "inputSize": "1 MB",
-        "results": {
-          "weavon": {
-            "supported": true,
-            "fastestWallMs": 26.06,
-            "peakRssMiB": 27.3,
-            "byteEqual": true
-          },
-          "carta": {
-            "supported": true,
-            "fastestWallMs": 41.28,
-            "peakRssMiB": 37.9,
-            "byteEqual": false,
-            "difference": "The text ^count-1 loses its caret."
-          },
-          "ferrodoc": {
-            "supported": false,
-            "note": "ferrodoc has no LaTeX reader."
-          },
-          "pandoc": {
-            "supported": true,
-            "fastestWallMs": 574.36,
-            "peakRssMiB": 152.5,
-            "byteEqual": true
-          }
-        }
-      },
-      {
-        "key": "docx-json",
-        "name": "DOCX to JSON",
-        "inputSize": "106 KB",
-        "results": {
-          "weavon": {
-            "supported": true,
-            "fastestWallMs": 54.65,
-            "peakRssMiB": 35.9,
-            "byteEqual": true
-          },
-          "carta": {
-            "supported": true,
-            "fastestWallMs": 95.48,
-            "peakRssMiB": 120.1,
-            "byteEqual": false,
-            "difference": "A link loses its title."
-          },
-          "ferrodoc": {
-            "supported": false,
-            "note": "Not included in the 2026-12-04 quiet run."
-          },
-          "pandoc": {
-            "supported": true,
-            "fastestWallMs": 1805.26,
-            "peakRssMiB": 463.2,
-            "byteEqual": true
-          }
-        }
-      }
-    ],
-    "notes": [
-      "All rows in this table come from the 2026-12-04 run of Weavon v0.2.0, Carta 0.0.16, ferrodoc 1.0.1, and Pandoc 3.13. Weavon v0.3.0 was measured against Pandoc 3.14 on 2026-12-07, in the wall time table below.",
-      "In this run, Weavon v0.2.0 ran 15.3x to 49.7x as fast as Pandoc 3.13 in median wall time and used 5.6x to 19.2x lower peak RSS while writing identical bytes in all 11 cases.",
-      "Weavon v0.2.0 is faster than Carta 0.0.16 on 9 of 11 workloads and uses lower peak RSS than Carta on all 11 of 11 workloads (1.08x to 3.35x lower RSS).",
-      "Carta 0.0.16 is 3.02 ms faster on highlighted JSON to HTML (10.93 vs 13.95 ms, though Carta skips MathML by default) and 1.20 ms faster on highlighted JSON to LaTeX (13.21 vs 14.41 ms) because weavon-highlight compiles with opt-level z to keep the single binary small.",
-      "Compared with Weavon v0.1.0, v0.2.0 shrinks the stripped ARM64 binary by 120.7 KB (9,256,784 B vs 9,377,520 B), speeds up CommonMark to JSON by 1.73x (28.51 vs 49.37 ms), and cuts LaTeX to JSON peak RSS from 36.5 to 27.3 MiB.",
-      "Against ferrodoc 1.0.1 across the 6 measured workloads, Weavon v0.2.0 is faster and uses lower peak RSS in all 6 of 6 cases while matching Pandoc 3.13 byte for byte in all 6 (ferrodoc matches 3 of 6 and has no LaTeX reader).",
-      "On cold start (--version), Weavon v0.2.0 takes 2.65 ms and 2.5 MiB RSS against 2.74 ms for Carta 0.0.16 and 29.94 ms for Pandoc 3.13, while ferrodoc 1.0.1 starts in 2.20 ms (2.3 MiB) because it omits the LaTeX reader, Lua 5.4, citeproc, PDF, Office, and the HTTP server."
-    ]
   }
 }

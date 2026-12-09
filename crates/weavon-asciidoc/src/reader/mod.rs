@@ -246,16 +246,31 @@ impl State<'_> {
     }
 
     fn include(&mut self, target: &str, parent: &Path) -> Result<Option<(PathBuf, String)>> {
-        let path = parent.parent().unwrap_or(Path::new("")).join(target);
-        let display = path.to_string_lossy();
+        let base = parent.parent().unwrap_or(Path::new(""));
+        let joined = if base.as_os_str().is_empty()
+            || target.starts_with('/')
+            || Path::new(target).is_absolute()
+        {
+            target.to_owned()
+        } else {
+            let base_str = base.to_string_lossy();
+            let sep = if base_str.contains('\\') && !base_str.contains('/') {
+                "\\"
+            } else {
+                "/"
+            };
+            format!("{}{sep}{target}", base_str.trim_end_matches(['/', '\\']))
+        };
+        let path = PathBuf::from(&joined);
+        let display = joined.as_str();
         if self.context.host().is_sandboxed() {
             return Err(crate::BoxError::from(Error::ResourceNotFound(
-                display.into_owned().into(),
+                display.into(),
             )));
         }
         if self.includes.contains(&include_key(&path)) {
             self.context.report(LogMessage::CouldNotLoadIncludeFile(
-                display.into_owned().into(),
+                display.into(),
                 SourcePos::default(),
             ));
             return Ok(None);
@@ -264,12 +279,12 @@ impl State<'_> {
         let bytes = self
             .context
             .host()
-            .read_file_limited(&display, usize::try_from(max).unwrap_or(usize::MAX))
+            .read_file_limited(display, usize::try_from(max).unwrap_or(usize::MAX))
             .map_err(|err| {
                 if err.kind() == std::io::ErrorKind::FileTooLarge {
                     limit("input size")
                 } else {
-                    weavon_core::error::io_error(&display, "withBinaryFile", &err)
+                    weavon_core::error::io_error(display, "withBinaryFile", &err)
                 }
             })?;
         self.remaining = self

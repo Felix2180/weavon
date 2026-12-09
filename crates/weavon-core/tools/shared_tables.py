@@ -12,7 +12,7 @@ Usage: shared_tables.py RESEARCH_DIR UNICODE_DATA_TXT
 
 RESEARCH_DIR holds the BSD sources `commonmark-hs` (commonmark 0.3.1) and
 `emojis` (0.1.5). UNICODE_DATA_TXT is `UnicodeData.txt` of Unicode 15.1.0,
-the version of the GHC tables in Pandoc 3.13:
+the version of the GHC tables in Pandoc 3.14:
 https://www.unicode.org/Public/15.1.0/ucd/UnicodeData.txt
 (SHA-256 2fc713e6a31a87c4850a37fe2caffa4218180fadb5de86b43a143ddb4581fb86).
 """

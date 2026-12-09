@@ -168,7 +168,7 @@ fn scan_template_refs(source: &str, refs: &mut TemplateRefs) {
                 }
             }
         } else if bytes[next].is_ascii_alphabetic() || matches!(bytes[next], b' ' | b'\t') {
-            // Pandoc 3.13 permits white space inside the delimiters, as in
+            // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> permits white space inside the delimiters, as in
             // `$ pagetitle $`.
             let rest = &source[next..];
             let first = rest.trim_start_matches([' ', '\t']);
@@ -823,7 +823,7 @@ mod tests {
 
     const LIST: &str = "$for(x)$<$x$>$endfor$";
 
-    // Expected values: Pandoc 3.13 with `-t plain --template=t.tpl`.
+    // Expected values: <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> with `-t plain --template=t.tpl`.
     #[test]
     fn variable_options_add_or_replace_values() {
         let none = Includes::default();
@@ -942,7 +942,7 @@ mod tests {
             vars.get("sourcefile"),
             Some(&Val::List(vec![Val::text("m.md"), Val::text("abbr")]))
         );
-        // Pandoc 3.13: a Lua filter sees `sourcefile={1="-"}` for standard input.
+        // Pandoc 3.14: a Lua filter sees `sourcefile={1="-"}` for standard input.
         let vars = variables(&settings, &[], &none, "/c", 128).unwrap();
         assert_eq!(
             vars.get("sourcefile"),
@@ -1002,7 +1002,7 @@ mod tests {
             .unwrap();
     }
 
-    // Pandoc 3.13 for `--variable-json=x:TOKEN` and the template `$x$`.
+    // Pandoc 3.14 for `--variable-json=x:TOKEN` and the template `$x$`.
     #[test]
     fn numbers_give_the_text_of_pandoc() {
         let pairs = [
@@ -1058,7 +1058,7 @@ mod tests {
         assert_eq!(template.render(&vars).render(None), "<d1><d2><1>");
     }
 
-    // Pandoc 3.13: `-s -t html` gives `<title>x</title>` for `x.md`, `-` for
+    // Pandoc 3.14: `-s -t html` gives `<title>x</title>` for `x.md`, `-` for
     // standard input, `a.b` for `./a.b.md`, and the document title when it has one.
     #[test]
     fn html_output_without_a_title_takes_the_source_file_name() {
@@ -1121,7 +1121,7 @@ mod tests {
         }
     }
 
-    // Pandoc 3.13: `--template=sub/pt.tpl` with `$part()$|$sub/q()$|$../part()$`
+    // Pandoc 3.14: `--template=sub/pt.tpl` with `$part()$|$sub/q()$|$../part()$`
     // gives `SUBPART|Q|UP`, and the data folder when the file next to the
     // template is missing; a missing partial gives exit 97.
     #[test]
@@ -1167,7 +1167,7 @@ mod tests {
         assert_eq!(template.path, "templates/default.latex");
         assert!(!template.is_file);
         assert!(compile(&template, &files(), &mut context).is_ok());
-        // Pandoc 3.13: `-s -t native --data-dir=dd` ignores `dd/templates/default.native`.
+        // Pandoc 3.14: `-s -t native --data-dir=dd` ignores `dd/templates/default.native`.
         let mut context = context_with(&[
             ("/u/templates/default.plain", "USER $body$"),
             ("/u/templates/default.native", "$if(x)$"),
@@ -1213,7 +1213,7 @@ mod tests {
         }
     }
 
-    // Pandoc 3.13: `--template=bad.tpl` with `a $if(x)$ b` gives exit 5.
+    // Pandoc 3.14: `--template=bad.tpl` with `a $if(x)$ b` gives exit 5.
     #[test]
     fn a_syntax_error_names_the_template() {
         let error = compile(
@@ -1265,7 +1265,7 @@ mod tests {
                 pagetitle: false
             }
         );
-        // White space inside the delimiters, as Pandoc 3.13 permits.
+        // White space inside the delimiters, as <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> permits.
         for text in [
             "<title>$ pagetitle $</title>",
             "<title>${ pagetitle }</title>",

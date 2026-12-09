@@ -20,8 +20,11 @@ as_pandoc=0
 case "${WEAVON_AS_PANDOC:-0}" in 1 | true | yes) as_pandoc=1 ;; esac
 force=0
 uninstall=0
+no_modify_path=0
+case "${WEAVON_NO_MODIFY_PATH:-0}" in 1 | true | yes) no_modify_path=1 ;; esac
 work=""
 staged=""
+profile_tmp=""
 
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != "dumb" ]; then
   bold=$(printf '\033[1m')
@@ -60,14 +63,16 @@ Usage: install.sh [OPTIONS]
 Options:
   --version TAG   Install the release TAG, for example v0.3.0 (default: the latest).
   --dir DIR       Install into DIR (default: ~/.local/bin).
-  --as-pandoc     Also make DIR/pandoc a link to weavon (drop-in mode).
-  --force         Replace a DIR/pandoc that is not a link to weavon.
-  --uninstall     Remove DIR/weavon and the DIR/pandoc link to weavon.
-  -h, --help      Show this text.
+  --as-pandoc        Also make DIR/pandoc a link to weavon (drop-in mode).
+  --force            Replace a DIR/pandoc that is not a link to weavon.
+  --no-modify-path   Do not add DIR to your shell profile PATH.
+  --uninstall        Remove DIR/weavon, the DIR/pandoc link and the PATH line.
+  -h, --help         Show this text.
 
 Environment:
-  WEAVON_VERSION, WEAVON_INSTALL_DIR and WEAVON_AS_PANDOC=1 set the same
-  values as the options. WEAVON_RELEASE_BASE_URL replaces
+  WEAVON_VERSION, WEAVON_INSTALL_DIR, WEAVON_AS_PANDOC=1 and
+  WEAVON_NO_MODIFY_PATH=1 set the same values as the options.
+  WEAVON_RELEASE_BASE_URL replaces
   https://github.com/weavon/weavon/releases/download. WEAVON_TARGET
   replaces the detected target, for example x86_64-apple-darwin,
   x86_64-unknown-linux-musl or aarch64-unknown-linux-musl. NO_COLOR
@@ -76,7 +81,9 @@ EOF
 }
 
 need_value() {
-  [ "$#" -ge 2 ] && [ -n "$2" ] || fail "option $1 needs a value. Run with --help for the options."
+  if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+    fail "option $1 needs a value. Run with --help for the options."
+  fi
 }
 
 while [ "$#" -gt 0 ]; do
@@ -95,6 +102,7 @@ while [ "$#" -gt 0 ]; do
     --dir=*) install_dir="${1#*=}" ;;
     --as-pandoc) as_pandoc=1 ;;
     --force) force=1 ;;
+    --no-modify-path) no_modify_path=1 ;;
     --uninstall) uninstall=1 ;;
     -h | --help)
       usage
@@ -120,6 +128,9 @@ has() {
 cleanup() {
   if [ -n "$staged" ]; then
     rm -f "$staged"
+  fi
+  if [ -n "$profile_tmp" ]; then
+    rm -f "$profile_tmp"
   fi
   if [ -n "$work" ]; then
     rm -rf "$work"
@@ -259,6 +270,99 @@ is_weavon_link() {
   esac
 }
 
+remove_path_from_profile() {
+  candidate="$1"
+  [ -f "$candidate" ] || return 1
+  grep -Fq '# Added by weavon installer' "$candidate" 2>/dev/null || return 1
+  export_line="export PATH=\"$install_dir:\$PATH\""
+  fish_line="fish_add_path '$install_dir'"
+  if [ ! -w "$candidate" ]; then
+    note "$candidate is read-only, so the installer did not remove the PATH entry."
+    return 1
+  fi
+  profile_tmp="$candidate.weavon.tmp.$$"
+  cp -p "$candidate" "$profile_tmp" || {
+    profile_tmp=""
+    return 1
+  }
+  if WEAVON_MARKER='# Added by weavon installer' \
+    WEAVON_LINE1="$export_line" \
+    WEAVON_LINE2="$fish_line" \
+    awk '
+      BEGIN {
+        marker = ENVIRON["WEAVON_MARKER"]
+        line1 = ENVIRON["WEAVON_LINE1"]
+        line2 = ENVIRON["WEAVON_LINE2"]
+        pending = 0
+        removed = 0
+      }
+      {
+        if (pending) {
+          if ($0 == line1 || $0 == line2) {
+            pending = 0
+            removed = 1
+            next
+          }
+          print pending_line
+          pending = 0
+        }
+        if ($0 == marker) {
+          pending = 1
+          pending_line = $0
+          next
+        }
+        print $0
+      }
+      END {
+        if (pending) {
+          print pending_line
+        }
+        if (!removed) {
+          exit 3
+        }
+      }
+    ' "$candidate" > "$profile_tmp"; then
+    if [ -L "$candidate" ]; then
+      cat "$profile_tmp" > "$candidate"
+      rm -f "$profile_tmp"
+    else
+      mv -f "$profile_tmp" "$candidate"
+    fi
+    profile_tmp=""
+    say "removed $install_dir from PATH in $candidate"
+    return 0
+  fi
+  rm -f "$profile_tmp"
+  profile_tmp=""
+  return 1
+}
+
+remove_path_entries() {
+  [ -n "${HOME:-}" ] || return 1
+  any_removed=1
+  seen=""
+  zdotdir="${ZDOTDIR:-$HOME}"
+  fish_config="${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish"
+  for candidate in \
+    "$zdotdir/.zshrc" \
+    "$HOME/.zshrc" \
+    "$HOME/.bash_profile" \
+    "$HOME/.bash_login" \
+    "$HOME/.bashrc" \
+    "$HOME/.profile" \
+    "$fish_config"
+  do
+    case "$seen" in
+      *"|$candidate|"*) continue ;;
+    esac
+    seen="$seen|$candidate|"
+    if remove_path_from_profile "$candidate"; then
+      any_removed=0
+    fi
+  done
+  return "$any_removed"
+}
+
 run_uninstall() {
   removed=0
   if [ -e "$install_dir/weavon" ] || [ -L "$install_dir/weavon" ]; then
@@ -272,6 +376,9 @@ run_uninstall() {
     removed=1
   elif [ -e "$install_dir/pandoc" ]; then
     note "kept $install_dir/pandoc, because it is not a link to weavon"
+  fi
+  if remove_path_entries; then
+    removed=1
   fi
   if [ "$removed" -eq 0 ]; then
     say "nothing to remove in $install_dir"
@@ -307,7 +414,76 @@ link_pandoc() {
   fi
 }
 
-print_path_help() {
+detect_shell_profile() {
+  shell_name=$(basename "${SHELL:-sh}")
+  home_dir="${HOME:-~}"
+  case "$shell_name" in
+    zsh)
+      zdotdir="${ZDOTDIR:-$home_dir}"
+      profile="$zdotdir/.zshrc"
+      path_line="export PATH=\"$install_dir:\$PATH\""
+      reload_cmd=". \"$profile\""
+      ;;
+    bash)
+      if [ "$(uname -s)" = "Darwin" ]; then
+        if [ -f "$home_dir/.bash_profile" ]; then
+          profile="$home_dir/.bash_profile"
+        elif [ -f "$home_dir/.bash_login" ]; then
+          profile="$home_dir/.bash_login"
+        elif [ -f "$home_dir/.profile" ]; then
+          profile="$home_dir/.profile"
+        else
+          profile="$home_dir/.bash_profile"
+        fi
+      else
+        if [ -f "$home_dir/.bashrc" ]; then
+          profile="$home_dir/.bashrc"
+        elif [ -f "$home_dir/.bash_profile" ]; then
+          profile="$home_dir/.bash_profile"
+        elif [ -f "$home_dir/.bash_login" ]; then
+          profile="$home_dir/.bash_login"
+        elif [ -f "$home_dir/.profile" ]; then
+          profile="$home_dir/.profile"
+        else
+          profile="$home_dir/.bashrc"
+        fi
+      fi
+      path_line="export PATH=\"$install_dir:\$PATH\""
+      reload_cmd=". \"$profile\""
+      ;;
+    fish)
+      profile="${XDG_CONFIG_HOME:-$home_dir/.config}/fish/config.fish"
+      path_line="fish_add_path '$install_dir'"
+      reload_cmd="source \"$profile\""
+      ;;
+    *)
+      profile="$home_dir/.profile"
+      path_line="export PATH=\"$install_dir:\$PATH\""
+      reload_cmd=". \"$profile\""
+      ;;
+  esac
+  if [ -n "${HOME:-}" ]; then
+    # Display a literal tilde in user-facing shell instructions.
+    # shellcheck disable=SC2088
+    case "$profile" in
+      "$HOME"/*) profile_display="~/${profile#"$HOME/"}" ;;
+      *) profile_display="$profile" ;;
+    esac
+  else
+    profile_display="$profile"
+  fi
+}
+
+print_manual_path_help() {
+  detect_shell_profile
+  note "$install_dir is not on your PATH. Add it with this command, then open a new shell."
+  case "$shell_name" in
+    fish) printf '\n  %s\n\n' "$path_line" ;;
+    *) printf '\n  %s\n\n' "echo '$path_line' >> $profile_display" ;;
+  esac
+}
+
+configure_path() {
   case ":${PATH:-}:" in
     *":$install_dir:"*)
       found=$(command -v weavon 2>/dev/null || true)
@@ -317,19 +493,35 @@ print_path_help() {
       return 0
       ;;
   esac
-  note "$install_dir is not on your PATH. Add it with this command, then open a new shell."
-  case "$(basename "${SHELL:-sh}")" in
-    zsh) printf '\n  %s\n\n' "echo 'export PATH=\"$install_dir:\$PATH\"' >> ~/.zshrc" ;;
-    bash)
-      if [ "$(uname -s)" = "Darwin" ]; then
-        printf '\n  %s\n\n' "echo 'export PATH=\"$install_dir:\$PATH\"' >> ~/.bash_profile"
-      else
-        printf '\n  %s\n\n' "echo 'export PATH=\"$install_dir:\$PATH\"' >> ~/.bashrc"
-      fi
-      ;;
-    fish) printf '\n  %s\n\n' "fish_add_path '$install_dir'" ;;
-    *) printf '\n  %s\n\n' "echo 'export PATH=\"$install_dir:\$PATH\"' >> ~/.profile" ;;
-  esac
+  if [ "$no_modify_path" -eq 1 ] || [ -z "${HOME:-}" ]; then
+    print_manual_path_help
+    return 0
+  fi
+  detect_shell_profile
+  if [ -f "$profile" ] && grep -Fq "$install_dir" "$profile" 2>/dev/null; then
+    say "$profile already adds $install_dir to PATH. Run '$reload_cmd' or open a new shell."
+    return 0
+  fi
+  if [ -e "$profile" ] && [ ! -w "$profile" ]; then
+    note "$profile is read-only, so the installer did not edit it."
+    note "Run this command to use weavon in this shell:"
+    printf '\n  %s\n\n' "$path_line"
+    note "To add it permanently, make $profile writable (for example: chmod u+w \"$profile\") and add that line."
+    return 0
+  fi
+  profile_dir=$(dirname "$profile")
+  if ! mkdir -p "$profile_dir" 2>/dev/null || [ ! -w "$profile_dir" ]; then
+    note "$profile_dir is not writable, so the installer did not edit $profile."
+    note "Run this command to use weavon in this shell:"
+    printf '\n  %s\n\n' "$path_line"
+    return 0
+  fi
+  if [ -s "$profile" ] && [ "$(tail -c 1 "$profile" | wc -l | tr -d ' ')" -eq 0 ]; then
+    printf '\n' >> "$profile"
+  fi
+  printf '# Added by weavon installer\n%s\n' "$path_line" >> "$profile"
+  say "added $install_dir to PATH in $profile"
+  say "to use weavon in this shell, run: ${bold}$reload_cmd${reset} (or open a new shell)"
 }
 
 if [ "$uninstall" -eq 1 ]; then
@@ -389,7 +581,9 @@ binary="$work/unpacked/weavon-$tag-$target/weavon"
 if [ ! -f "$binary" ]; then
   binary=$(find "$work/unpacked" -type f -name weavon | head -n 1)
 fi
-[ -n "$binary" ] && [ -f "$binary" ] || fail "$archive has no weavon program."
+if [ -z "$binary" ] || [ ! -f "$binary" ]; then
+  fail "$archive has no weavon program."
+fi
 chmod 0755 "$binary"
 "$binary" --version >/dev/null 2>&1 ||
   fail "the downloaded program does not run on this computer ($target). Weavon installed nothing."
@@ -413,6 +607,6 @@ if [ "$as_pandoc" -eq 1 ]; then
   link_pandoc
 fi
 
-print_path_help
+configure_path
 say "try it:    ${bold}echo '# Hello' | weavon -t html${reset}"
 say "next step: ${bold}weavon doctor${reset}"

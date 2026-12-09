@@ -670,6 +670,9 @@ pub(crate) struct RunHooks<'a> {
     /// Gets the loss report of `--loss-report` (`weavon audit`). The run
     /// then writes no report.
     pub loss_report: Option<&'a mut Option<weavon::audit::LossReport>>,
+    /// Collects all structured diagnostics emitted during conversion (used by
+    /// `weavon check`).
+    pub diagnostics: Option<&'a mut Vec<weavon::Diagnostic>>,
     /// Optional content-addressed persistent build cache (used by `weavon build`).
     pub persistent_cache: Option<std::sync::Arc<weavon::cache::PersistentCache>>,
     /// Optional composite SHA-256 hash of build-level dependencies (config, CSS,
@@ -712,6 +715,7 @@ pub(crate) fn run_with(
         host,
         process_exits,
         loss_report,
+        diagnostics,
         persistent_cache,
         build_dep_hash,
     } = hooks;
@@ -835,6 +839,9 @@ pub(crate) fn run_with(
             None => emit_loss_report(&report, format, &settings.native)?,
         }
     }
+    if let Some(slot) = diagnostics {
+        slot.extend(context.diagnostics().iter().cloned());
+    }
     match result {
         Ok(Converted::Streamed) => Ok(()),
         Ok(converted @ (Converted::Bytes(_) | Converted::ChunkedHtml(_))) => {
@@ -851,6 +858,23 @@ pub(crate) fn run_with(
                     &context,
                     finalized.as_ref().err(),
                 );
+            } else if context.state.verbosity >= Verbosity::Warning {
+                // Missing glyphs in the embedded PDF engine must never be
+                // silent, even in Pandoc-compat mode.
+                let missing: Vec<_> = context
+                    .diagnostics()
+                    .iter()
+                    .filter(|d| d.code == "W_PDF_GLYPH_MISSING")
+                    .cloned()
+                    .collect();
+                if !missing.is_empty() {
+                    let text = weavon::render_human(
+                        &missing,
+                        context.source_map(),
+                        std::io::stderr().is_terminal(),
+                    );
+                    let _ = std::io::stderr().write_all(text.as_bytes());
+                }
             }
             finalized?;
             if let Some(slot) = output {
@@ -2153,7 +2177,12 @@ fn convert_with_cache(
         || (to_spec.name == "ms" && settings.pdf_engine.is_some())
         || has_native_writer_vars;
     if needs_variables {
-        let curdir = context.host().working_directory().unwrap_or_default();
+        let native_sandbox = mode.is_native() && settings.sandbox;
+        let curdir = if native_sandbox {
+            weavon::Text::default()
+        } else {
+            context.host().working_directory().unwrap_or_default()
+        };
         writer_options.variables = crate::template::variables(
             settings,
             inputs,
@@ -2161,6 +2190,9 @@ fn convert_with_cache(
             &curdir,
             context.limits.max_nesting_depth,
         )?;
+        if native_sandbox && !settings.variables.iter().any(|(k, _)| k == "curdir") {
+            writer_options.variables.0.remove("curdir");
+        }
         if mode.is_native() {
             native_steps::apply_native_variables(&mut writer_options.variables, &settings.native);
         }
@@ -2997,6 +3029,21 @@ mod json_passthrough_tests {
         })
         .unwrap();
         assert!(out.ends_with(b"\r\n"));
+        assert!(!out.ends_with(b"\r\r\n"));
+
+        // --eol=native emits CRLF on Windows and LF elsewhere regardless of input trailer.
+        let expected_eol: &[u8] = if cfg!(windows) { b"\r\n" } else { b"\n" };
+        for suffix in [&b""[..], &b"\n"[..], &b"\r\n"[..]] {
+            let mut input = canonical.to_vec();
+            input.extend_from_slice(suffix);
+            let out = run_json_to_json(&[("in.json", &input)], &["in.json"], |s| {
+                s.eol = Eol::Native;
+            })
+            .unwrap();
+            let mut want = canonical.to_vec();
+            want.extend_from_slice(expected_eol);
+            assert_eq!(out, want);
+        }
 
         // Multiple JSON inputs merge rather than passing through only the first
         let a = br#"{"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[{"t":"HorizontalRule"}]}"#;

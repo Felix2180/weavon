@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "gleam-0#e2e:html": {
       "key": "563ac155a3ae5cee",

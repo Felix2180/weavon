@@ -14,25 +14,48 @@ concurrency:
 jobs:
   verify-version:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          fetch-depth: 0
           persist-credentials: false
+      # actions/checkout fetches `+<commit>:refs/tags/<tag>` when the tag is
+      # annotated, which turns the tag into a lightweight tag. The gate reads
+      # the release notes from the annotated tag, so fetch the tag object again.
+      - name: Fetch the annotated release tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: git fetch --no-tags --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
+      - name: Install the Rust toolchain from rust-toolchain.toml
+        run: rustup show
+      - uses: Swatinem/rust-cache@401aff9a7a08acb9d27b64936a90db81024cff97 # v2.8.2
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: Verify release tag matches package manifests and internal pins
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        with:
+          # The pins are PINNED_TOOLS in scripts/gate.py.
+          tool: cargo-deny@0.22.1,cargo-audit@0.23.0
+      - name: Run the unified release gate
         env:
-          TAG: ${{ github.ref_name }}
-        run: python3 -B tools/verify_versions.py --tag "$TAG" --allow-prerelease
-      - name: Reject unrecorded benchmark or parity result files before release
-        run: python3 -B tools/site/build_site.py --check --require-recorded
+          PYTHONDONTWRITEBYTECODE: "1"
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          python3 -B scripts/gate.py --profile release --tag "$RELEASE_TAG" \
+            --write-notes target/release-notes.md
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-notes
+          path: target/release-notes.md
+          if-no-files-found: error
 
   build:
     needs: [verify-version]
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -58,6 +81,9 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
       - name: Install musl toolchain
         if: endsWith(matrix.target, '-unknown-linux-musl')
         shell: bash
@@ -112,74 +138,30 @@ jobs:
           fi
           export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}/registry/src/= --remap-path-prefix=${GITHUB_WORKSPACE:-$(pwd)}=w"
           cargo build --locked --profile dist --target "$TARGET" -p weavon-cli --bin weavon
-          bin="target/$TARGET/dist/weavon"
-          if [[ "$TARGET" == *-apple-darwin ]]; then
-            [[ "$(otool -l "$bin")" == *LC_DYLD_CHAINED_FIXUPS* ]] \
-              || { echo "$bin has no chained fixups"; exit 1; }
-          elif [[ "$TARGET" == *-unknown-linux-* ]]; then
-            size "$bin"
-            # Gate 1: confirm ELF .eh_frame and .eh_frame_hdr were discarded.
-            if readelf -S -W "$bin" | grep -qE '[[:space:]]\.eh_frame(_hdr)?[[:space:]]'; then
-              echo "$bin still contains .eh_frame or .eh_frame_hdr"
-              readelf -S -W "$bin"
-              exit 1
-            fi
-            if [[ "$TARGET" == *-unknown-linux-musl ]]; then
-              file "$bin"
-              if readelf -l "$bin" | grep -q INTERP; then
-                echo "$bin has a dynamic ELF interpreter"
-                readelf -l "$bin"
-                exit 1
-              fi
-              if readelf -d "$bin" 2>/dev/null | grep -q "(NEEDED)"; then
-                echo "$bin has dynamic shared library dependencies"
-                readelf -d "$bin"
-                exit 1
-              fi
-            fi
-            # Gate 2: --version smoke run.
-            "$bin" --version | grep -q '^weavon '
-            # Gate 3: Lua filter error reports cleanly (exit 83) without crashing.
-            verify_dir="$(mktemp -d)"
-            trap 'rm -rf "$verify_dir"' EXIT
-            printf 'function Str() error("boom-verify") end\n' > "$verify_dir/fail.lua"
-            set +e
-            lua_err="$(printf 'hello\n' | "$bin" -f markdown -t html --lua-filter="$verify_dir/fail.lua" 2>&1)"
-            lua_rc=$?
-            set -e
-            if [[ "$lua_rc" -ne 83 ]] || [[ "$lua_err" != *boom-verify* ]]; then
-              echo "Lua filter error gate failed (rc=$lua_rc): $lua_err"
-              exit 1
-            fi
-            if [[ "$TARGET" == aarch64-unknown-linux-musl ]]; then
-              python3 - "$bin" <<'PY'
-          import subprocess, sys
-
-          out = subprocess.check_output(["readelf", "-lW", sys.argv[1]], text=True)
-          seen = 0
-          for line in out.splitlines():
-              fields = line.split()
-              if fields and fields[0] == "LOAD":
-                  seen += 1
-                  align = int(fields[-1], 0)
-                  if align < 16384 or (align % 16384) != 0:
-                      sys.exit(f"LOAD segment alignment {fields[-1]} is not a multiple of 16384")
-          if not seen:
-              sys.exit("No LOAD segments found in readelf -lW output")
-          print(f"Verified 16 KiB PT_LOAD alignment across {seen} segments.")
-          PY
-            fi
-            # Gate 4: conversion and multi-threaded batch build work cleanly.
-            printf '# Hello\n\n**world**\n' | "$bin" -f markdown -t html \
-              | grep -qF '<h1 id="hello">Hello</h1>'
-            mkdir -p "$verify_dir/in" "$verify_dir/out"
-            printf '# One\n' > "$verify_dir/in/a.md"
-            printf '# Two\n' > "$verify_dir/in/b.md"
-            "$bin" build -j 2 --no-cache --to html --output-dir "$verify_dir/out" \
-              "$verify_dir/in/a.md" "$verify_dir/in/b.md"
-            grep -qF '<h1 id="one">One</h1>' "$verify_dir/out/a.html"
-            grep -qF '<h1 id="two">Two</h1>' "$verify_dir/out/b.html"
+      - name: Build the C ABI shared library
+        if: "!endsWith(matrix.target, '-unknown-linux-musl')"
+        shell: bash
+        run: |
+          if [[ "$TARGET" == aarch64-apple-darwin ]]; then
+            export MACOSX_DEPLOYMENT_TARGET=12.0
+          elif [[ "$TARGET" == x86_64-apple-darwin ]]; then
+            export MACOSX_DEPLOYMENT_TARGET=13.0
+          elif [[ "$TARGET" == x86_64-pc-windows-msvc ]]; then
+            export RUSTFLAGS="-C target-feature=+crt-static"
           fi
+          if [[ "$TARGET" == aarch64-* ]]; then
+            RUSTFLAGS="${RUSTFLAGS:-} -Cllvm-args=-homogeneous-prolog-epilog -Cllvm-args=-machine-outliner-reruns=1"
+          fi
+          if [[ "$TARGET" == *-pc-windows-msvc ]]; then
+            RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=/OPT:REF -C link-arg=/OPT:ICF=5 -C link-arg=/INCREMENTAL:NO -C link-arg=/DEBUG:NONE"
+          fi
+          export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}/registry/src/= --remap-path-prefix=${GITHUB_WORKSPACE:-$(pwd)}=w"
+          cargo build --locked --profile dist-lib --target "$TARGET" -p weavon-c
+      # The gate checks the binary and the C ABI library of this target.
+      - name: Run the unified release-build gate
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python -B scripts/gate.py --profile release-build --target "$TARGET"
       - name: Generate dependency notices
         shell: bash
         run: |
@@ -219,7 +201,6 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then
             binary="weavon.exe"
           fi
-          "target/$TARGET/dist/$binary" --version
           cp "target/$TARGET/dist/$binary" "$name/"
           cp LICENSE-MIT LICENSE-APACHE README.md THIRD_PARTY_NOTICES.md \
             target/THIRD_PARTY_LICENSES.html "$name/"
@@ -245,113 +226,24 @@ jobs:
           else
             shasum -a 256 "$archive" > "$archive.sha256"
           fi
-      - name: Build and package the C ABI shared library
+      - name: Package the C ABI shared library
         if: "!endsWith(matrix.target, '-unknown-linux-musl')"
         shell: bash
         run: |
-          if [[ "$TARGET" == aarch64-apple-darwin ]]; then
-            export MACOSX_DEPLOYMENT_TARGET=12.0
-            lib_file="libweavon_c.dylib"
-          elif [[ "$TARGET" == x86_64-apple-darwin ]]; then
-            export MACOSX_DEPLOYMENT_TARGET=13.0
-            lib_file="libweavon_c.dylib"
+          if [[ "$TARGET" == *-apple-darwin ]]; then
+            libs=(libweavon_c.dylib libweavon_c.a)
           elif [[ "$TARGET" == *-unknown-linux-gnu ]]; then
-            lib_file="libweavon_c.so"
-          elif [[ "$TARGET" == x86_64-pc-windows-msvc ]]; then
-            export RUSTFLAGS="-C target-feature=+crt-static"
-            lib_file="weavon_c.dll"
+            libs=(libweavon_c.so libweavon_c.a)
           else
-            echo "unsupported C ABI target: $TARGET"
-            exit 1
+            libs=(weavon_c.dll weavon_c.dll.lib)
           fi
-          if [[ "$TARGET" == aarch64-* ]]; then
-            RUSTFLAGS="${RUSTFLAGS:-} -Cllvm-args=-homogeneous-prolog-epilog -Cllvm-args=-machine-outliner-reruns=1"
-          fi
-          if [[ "$TARGET" == *-pc-windows-msvc ]]; then
-            RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=/OPT:REF -C link-arg=/OPT:ICF=5 -C link-arg=/INCREMENTAL:NO -C link-arg=/DEBUG:NONE"
-          fi
-          export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}/registry/src/= --remap-path-prefix=${GITHUB_WORKSPACE:-$(pwd)}=w"
-          cargo build --locked --profile dist-lib --target "$TARGET" -p weavon-c
           cname="weavon-c-${GITHUB_REF_NAME}-$TARGET"
           mkdir -p "$cname/include" "$cname/lib" "$cname/third_party/licences" artifacts
           cp crates/weavon-c/include/weavon.h "$cname/include/"
-          cp "target/$TARGET/dist-lib/$lib_file" "$cname/lib/"
-          required_syms=(
-            weavon_version
-            weavon_list_input_formats
-            weavon_list_output_formats
-            weavon_cancel_token_new
-            weavon_convert_options_default
-            weavon_convert_ex
-          )
-          if [[ "$TARGET" == *-apple-darwin ]]; then
-            test -f "target/$TARGET/dist-lib/libweavon_c.a"
-            cp "target/$TARGET/dist-lib/libweavon_c.a" "$cname/lib/"
-            install_id="$(otool -D "$cname/lib/$lib_file" | tail -n 1)"
-            if [[ "$install_id" != "@rpath/libweavon_c.dylib" ]]; then
-              echo "$cname/lib/$lib_file has unexpected install name: $install_id"
-              exit 1
-            fi
-            install_name_tool -id @rpath/libweavon_c.dylib "$cname/lib/$lib_file"
-            install_id_after="$(otool -D "$cname/lib/$lib_file" | tail -n 1)"
-            if [[ "$install_id_after" != "@rpath/libweavon_c.dylib" ]]; then
-              echo "$cname/lib/$lib_file has unexpected install name after guard: $install_id_after"
-              exit 1
-            fi
-            exported="$(nm -gU "$cname/lib/$lib_file")"
-            for sym in "${required_syms[@]}"; do
-              if ! grep -Eq "[[:space:]]_?${sym}$" <<<"$exported"; then
-                echo "$cname/lib/$lib_file is missing exported symbol $sym"
-                exit 1
-              fi
-            done
-            smoke_dir="$(mktemp -d)"
-            mkdir -p "$smoke_dir/relocated"
-            cp "$cname/lib/$lib_file" "$smoke_dir/relocated/$lib_file"
-            cat > "$smoke_dir/smoke.c" <<'EOF'
-          #include "weavon.h"
-          #include <stdio.h>
-          #include <string.h>
-          int main(void) {
-              const char *src = "# Hi\n";
-              WeavonConvertOptions opts = weavon_convert_options_default();
-              opts.standalone = 1;
-              WeavonResult res = weavon_convert_ex((const uint8_t *)src, strlen(src), "markdown", "html", &opts);
-              if (res.status != WEAVON_OK || res.data == NULL || strstr((const char *)res.data, "<!DOCTYPE html>") == NULL) {
-                  weavon_result_free(&res);
-                  return 1;
-              }
-              weavon_result_free(&res);
-              printf("ok %s\n", weavon_version());
-              return 0;
-          }
-          EOF
-            cc -std=c99 -Wall -Wextra -Werror -I "$cname/include" "$smoke_dir/smoke.c" \
-              -L "$smoke_dir/relocated" -lweavon_c -Wl,-rpath,"$smoke_dir/relocated" \
-              -o "$smoke_dir/smoke"
-            (unset DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH; "$smoke_dir/smoke")
-            rm -rf "$smoke_dir"
-          elif [[ "$TARGET" == *-unknown-linux-gnu ]]; then
-            test -f "target/$TARGET/dist-lib/libweavon_c.a"
-            cp "target/$TARGET/dist-lib/libweavon_c.a" "$cname/lib/"
-            exported="$(nm -D --defined-only "target/$TARGET/dist-lib/$lib_file")"
-            for sym in "${required_syms[@]}"; do
-              if ! grep -Eq "[[:space:]]${sym}(@|$)" <<<"$exported"; then
-                echo "target/$TARGET/dist-lib/$lib_file is missing exported symbol $sym"
-                exit 1
-              fi
-            done
-          elif [[ "$TARGET" == x86_64-pc-windows-msvc ]]; then
-            test -f "target/$TARGET/dist-lib/weavon_c.dll.lib"
-            cp "target/$TARGET/dist-lib/weavon_c.dll.lib" "$cname/lib/"
-            for sym in "${required_syms[@]}"; do
-              if ! grep -aFq "$sym" "target/$TARGET/dist-lib/weavon_c.dll.lib"; then
-                echo "target/$TARGET/dist-lib/weavon_c.dll.lib is missing exported symbol $sym"
-                exit 1
-              fi
-            done
-          fi
-          cp LICENSE-MIT LICENSE-APACHE README.md THIRD_PARTY_NOTICES.md \
+          for lib in "${libs[@]}"; do
+            cp "target/$TARGET/dist-lib/$lib" "$cname/lib/"
+          done
+          cp LICENSE-MIT LICENSE-APACHE crates/weavon-c/README.md THIRD_PARTY_NOTICES.md \
             target/THIRD_PARTY_LICENSES.html "$cname/"
           cp -R third_party/licences/* "$cname/third_party/licences/"
           if [[ "$RUNNER_OS" == Windows ]]; then
@@ -377,13 +269,19 @@ jobs:
   release:
     needs: [verify-version, build]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
+          pattern: weavon-*
           path: artifacts
           merge-multiple: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-notes
+          path: notes
       # One file with the checksum of each archive, for `sha256sum -c`.
       - name: Combine the checksums
         run: |
@@ -397,6 +295,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          test -s notes/release-notes.md || { echo "verified release notes missing"; exit 1; }
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" artifacts/* --clobber
           else
@@ -405,7 +304,5 @@ jobs:
               flags+=(--prerelease)
             fi
             gh release create "$GITHUB_REF_NAME" artifacts/* --verify-tag \
-              --title "$GITHUB_REF_NAME" --notes-from-tag "${flags[@]}" \
-              || gh release create "$GITHUB_REF_NAME" artifacts/* --verify-tag \
-                --title "$GITHUB_REF_NAME" --generate-notes "${flags[@]}"
+              --title "$GITHUB_REF_NAME" --notes-file notes/release-notes.md "${flags[@]}"
           fi

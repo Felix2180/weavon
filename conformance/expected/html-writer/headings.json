@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "div-heading-not-first#e2e:html": {
       "key": "44a194a2c3ce2a19",

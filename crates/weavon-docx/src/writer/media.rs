@@ -25,7 +25,7 @@ const EMU_PER_POINT: f64 = 12_700.0;
 /// value. Pandoc writes the larger value.
 const MAX_EMU: f64 = 27_273_042_316_900.0;
 
-/// The text width in points that Pandoc 3.13 uses for images when the
+/// The text width in points that <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> uses for images when the
 /// reference document does not give `w:pgSz` and `w:pgMar`.
 pub(super) const PANDOC_PAGE_POINTS: i64 = 420;
 
@@ -36,7 +36,7 @@ pub(super) struct Image {
     id: u64,
     /// The size in inches for native mode.
     size: (f64, f64),
-    /// The size in pixels and the resolution that Pandoc 3.13 reads.
+    /// The size in pixels and the resolution that <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> reads.
     pandoc: ImageSize,
 }
 
@@ -310,7 +310,7 @@ fn extent(value: f64) -> i64 {
     value.clamp(0.0, MAX_EMU) as i64
 }
 
-/// Returns the size and resolution of an image as Pandoc 3.13 reads them.
+/// Returns the size and resolution of an image as <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> reads them.
 /// Pandoc uses 300 by 200 pixels at 72 dpi for an image that it cannot read.
 /// A size or a resolution of 0 would make an infinite or a NaN extent, so
 /// the writer uses 1 pixel and 72 dpi then.
@@ -331,7 +331,7 @@ fn pandoc_size(bytes: &[u8], dpi: i64) -> ImageSize {
     }
 }
 
-/// The width and height attributes of an image in Pandoc 3.13: a missing or
+/// The width and height attributes of an image in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->: a missing or
 /// invalid attribute is `None`. In a figure with more than one block, Pandoc
 /// scales each image by `1 / blocks` for each enclosing figure, from the
 /// outermost one.
@@ -345,7 +345,7 @@ fn pandoc_dimensions(attr: &Attr, scales: &[f64]) -> (Option<Dimension>, Option<
     (width, height)
 }
 
-/// Returns `cx` and `cy` as Pandoc 3.13 computes them in its DOCX writer.
+/// Returns `cx` and `cy` as <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> computes them in its DOCX writer.
 /// An absolute size has the image ratio in pixels. A percentage has priority
 /// over an absolute size and is relative to the text width. Pandoc truncates
 /// each value, and an image wider than the text width gets the text width.
@@ -392,7 +392,7 @@ fn pandoc_extent(
 }
 
 /// A length from the `width` or `height` attribute of an image, as Pandoc
-/// 3.13 reads it.
+/// 3.14 reads it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Dimension {
     /// A whole number of pixels.
@@ -570,14 +570,19 @@ pub(super) fn resource_path(name: &str, context: &mut Context) -> Option<String>
         }
         return String::from_utf8(bytes).ok();
     }
-    if Path::new(name).is_absolute() {
+    if name.starts_with('/') || Path::new(name).is_absolute() {
         return Some(name.to_owned());
     }
     for dir in context.state.resource_path.clone() {
         let path = if dir == "." {
             name.into()
         } else {
-            Path::new(&dir).join(name).to_string_lossy().into_owned()
+            let sep = if dir.contains('\\') && !dir.contains('/') {
+                "\\"
+            } else {
+                "/"
+            };
+            format!("{}{sep}{name}", dir.trim_end_matches(['/', '\\']))
         };
         if is_file(context, &path) {
             return Some(path);

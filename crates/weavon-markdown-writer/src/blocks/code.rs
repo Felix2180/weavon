@@ -52,7 +52,7 @@ impl W<'_> {
         {
             return CodeForm::BirdTrack;
         }
-        if self.plain() || attr.is_empty() {
+        if attr.is_empty() {
             CodeForm::Indented
         } else if self.variant == Variant::Commonmark || self.has(Extension::BacktickCodeBlocks) {
             CodeForm::Fence('`')
@@ -64,9 +64,11 @@ impl W<'_> {
     }
 
     pub(crate) fn code_block(&self, attr: &Attr, text: &str) -> Doc {
-        let text = text.strip_suffix('\n').unwrap_or(text);
         let fence_char = match self.code_form(attr) {
             CodeForm::Indented => {
+                if text.is_empty() {
+                    return blankline();
+                }
                 let pad = " ".repeat(crate::run_length(self.opts.tab_stop));
                 let lines: Vec<String> = text
                     .split('\n')
@@ -81,17 +83,8 @@ impl W<'_> {
                 return literal(lines.join("\n")) + blankline();
             }
             CodeForm::BirdTrack => {
-                let lines: Vec<String> = text
-                    .split_terminator('\n')
-                    .map(|line| {
-                        if line.is_empty() {
-                            String::from(">")
-                        } else {
-                            format!("> {line}")
-                        }
-                    })
-                    .collect();
-                return literal(lines.join("\n")) + blankline();
+                let text = text.strip_suffix('\n').unwrap_or(text);
+                return weavon_layout::prefixed("> ", literal(text)) + blankline();
             }
             CodeForm::Fence(delimiter) => delimiter,
         };
@@ -127,8 +120,10 @@ impl W<'_> {
             }
         };
         let attributes = if self.variant == Variant::Markua {
-            self.markua_attrs(attr, "", "")
-                .map_or_else(empty, |attrs| literal(attrs) + cr())
+            blankline()
+                + self
+                    .markua_attrs(attr, "", "")
+                    .map_or_else(empty, |attrs| literal(attrs) + cr())
         } else {
             empty()
         };

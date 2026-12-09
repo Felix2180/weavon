@@ -225,7 +225,7 @@ fn writer_dialects() -> weavon_core::Result<()> {
     let mut context = Context::pure();
     let options = WriterOptions::default();
     let modern = writer::write(&document, &options, &mut context, writer::Dialect::Modern)?;
-    assert_eq!(modern, "\"\x60q\x60\" latexmath:[x]");
+    assert_eq!(modern, "\"\x60q\x60\" latexmath:[x]\n");
     assert_eq!(
         writer::write(
             &document,
@@ -238,7 +238,7 @@ fn writer_dialects() -> weavon_core::Result<()> {
     assert!(context.log().is_empty());
     assert_eq!(
         writer::write(&document, &options, &mut context, writer::Dialect::Legacy)?,
-        "\x60\x60q'' latexmath:[$x$]"
+        "\x60\x60q'' latexmath:[$x$]\n"
     );
     Ok(())
 }
@@ -339,7 +339,7 @@ fn writer_on_two_mib_stack() -> std::io::Result<()> {
         context.limits.max_nesting_depth = 160;
         let options = WriterOptions::default();
         let result = writer::write(&doc, &options, &mut context, writer::Dialect::Modern);
-        assert!(matches!(result, Ok(text) if text == "leaf"));
+        assert!(matches!(result, Ok(text) if text == "leaf\n"));
         context.limits.max_nesting_depth = 64;
         assert!(writer::write(&doc, &options, &mut context, writer::Dialect::Modern).is_err());
     })?;
@@ -421,7 +421,7 @@ fn wrap_modes_for_soft_breaks() -> weavon_core::Result<()> {
             &mut Context::pure(),
             writer::Dialect::Modern
         )?,
-        "One line\nthen another."
+        "One line\nthen another.\n"
     );
     options.wrap_text = weavon_core::WrapOption::WrapNone;
     assert_eq!(
@@ -431,7 +431,7 @@ fn wrap_modes_for_soft_breaks() -> weavon_core::Result<()> {
             &mut Context::pure(),
             writer::Dialect::Modern
         )?,
-        "One line then another."
+        "One line then another.\n"
     );
     Ok(())
 }
@@ -666,7 +666,10 @@ fn image_alt_text_keeps_commas_and_inline_markup() -> weavon_core::Result<()> {
         &mut Context::pure(),
         writer::Dialect::Modern,
     )?;
-    assert_eq!(output, "image:x.png[a, _b_] link:u[image:x.png[c&#44; d]]");
+    assert_eq!(
+        output,
+        "image:x.png[a, _b_] link:u[image:x.png[c&#44; d]]\n"
+    );
     Ok(())
 }
 

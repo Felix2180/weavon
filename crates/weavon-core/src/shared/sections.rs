@@ -82,10 +82,6 @@ pub fn prepare_slides(mut blocks: Vec<Block>, level: i64, depth: usize) -> Resul
     Ok(blocks)
 }
 
-/// The largest distance of a numbered heading from the lowest heading
-/// level. A section number has one part for each level.
-const MAX_LEVEL_DISTANCE: usize = 1000;
-
 /// The state of the section numbers.
 struct Sections {
     number: bool,
@@ -93,8 +89,11 @@ struct Sections {
     top_level: i64,
     /// The change of the level of each heading that starts a section.
     shift: i64,
-    counters: Vec<u64>,
+    /// Sparse `(level_index, counter)` pairs in strictly increasing index order.
+    counters: Vec<(usize, u64)>,
     max_depth: usize,
+    /// Optional remaining byte budget for formatted section numbers.
+    max_number_bytes: Option<usize>,
 }
 
 /// Puts each heading and the blocks that follow it into a `Div` with the
@@ -107,6 +106,19 @@ pub fn make_sections(
     base_level: Option<i64>,
     max_depth: usize,
 ) -> Result<Vec<Block>> {
+    make_sections_with_budget(blocks, number, base_level, max_depth, None)
+}
+
+/// Like [`make_sections`], with an optional byte budget for formatted section
+/// numbers so callers with a memory limit fail cleanly before allocating
+/// oversized numbers.
+pub fn make_sections_with_budget(
+    blocks: Vec<Block>,
+    number: bool,
+    base_level: Option<i64>,
+    max_depth: usize,
+    max_number_bytes: Option<usize>,
+) -> Result<Vec<Block>> {
     let mut lowest = None;
     blocks
         .iter()
@@ -118,6 +130,7 @@ pub fn make_sections(
         shift: base_level.map_or(0, |base| base.saturating_sub(top_level)),
         counters: Vec::new(),
         max_depth,
+        max_number_bytes,
     };
     state.sections(blocks, 1)
 }
@@ -353,24 +366,59 @@ impl Sections {
     }
 
     /// Adds one to the counter of a level and returns the section number.
-    /// A heading more than [`MAX_LEVEL_DISTANCE`] levels below the lowest
-    /// level gives an error: its number has as many parts.
     fn count(&mut self, level: i64) -> Result<Text> {
-        let index = usize::try_from(level.saturating_sub(self.top_level)).unwrap_or(usize::MAX);
-        if index >= MAX_LEVEL_DISTANCE {
-            return Err(Error::App(super::text_owned(format!(
-                "a heading of level {level} is more than {MAX_LEVEL_DISTANCE} levels below the \
-                 lowest heading level {}",
-                self.top_level
-            ))));
+        use std::fmt::Write as _;
+
+        let diff = (i128::from(level) - i128::from(self.top_level)).max(0) as u128;
+        let Ok(index) = usize::try_from(diff) else {
+            return Err(Error::App(super::text_from("not enough memory")));
+        };
+        while self.counters.last().is_some_and(|&(idx, _)| idx > index) {
+            self.counters.pop();
         }
-        self.counters.truncate(index + 1);
-        self.counters.resize(index + 1, 0);
-        if let Some(counter) = self.counters.last_mut() {
-            *counter += 1;
+        match self.counters.last_mut() {
+            Some((idx, value)) if *idx == index => {
+                *value = value.saturating_add(1);
+            }
+            _ => {
+                self.counters.push((index, 1));
+            }
         }
-        let parts: Vec<String> = self.counters.iter().map(u64::to_string).collect();
-        Ok(super::text_owned(parts.join(".")))
+        let mut byte_len = index
+            .checked_mul(2)
+            .and_then(|n| n.checked_add(1))
+            .ok_or_else(|| Error::App(super::text_from("not enough memory")))?;
+        for &(_, value) in &self.counters {
+            let extra = decimal_digits(value).saturating_sub(1);
+            byte_len = byte_len
+                .checked_add(extra)
+                .ok_or_else(|| Error::App(super::text_from("not enough memory")))?;
+        }
+        if let Some(remaining) = self.max_number_bytes.as_mut() {
+            if byte_len > *remaining {
+                return Err(Error::App(super::text_from("not enough memory")));
+            }
+            *remaining -= byte_len;
+        }
+        let mut out = String::new();
+        out.try_reserve_exact(byte_len)
+            .map_err(|_| Error::App(super::text_from("not enough memory")))?;
+        let mut cursor = 0usize;
+        for &(idx, value) in &self.counters {
+            while cursor < idx {
+                if cursor > 0 {
+                    out.push('.');
+                }
+                out.push('0');
+                cursor += 1;
+            }
+            if cursor > 0 {
+                out.push('.');
+            }
+            let _ = write!(out, "{value}");
+            cursor += 1;
+        }
+        Ok(super::text_owned(out))
     }
 
     /// Makes the section of a `Div` that starts with a heading.
@@ -419,4 +467,14 @@ fn close(open: &mut Vec<Open>, done: &mut Vec<Block>) {
         Some(parent) => parent.blocks.push(div),
         None => done.push(div),
     }
+}
+
+/// Returns the number of ASCII decimal digits in `n`.
+fn decimal_digits(mut n: u64) -> usize {
+    let mut digits = 1;
+    while n >= 10 {
+        n /= 10;
+        digits += 1;
+    }
+    digits
 }
