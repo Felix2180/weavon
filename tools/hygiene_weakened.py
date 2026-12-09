@@ -34,13 +34,13 @@ class MarkKind:
     pathspec: str
     pattern: str
     # A line that matches `pattern` is a mark only when its entry (the line and
-    # the next ENTRY_LINES - 1 lines) also matches `confirm`.
+    # the next ENTRY_LINES - 1 lines) also matches `confirm` from its start.
     confirm: str = ""
 
 
 MARK_KINDS = (
     MarkKind("ignore", "*.rs", r"#\[\s*ignore\b|cfg_attr\(.*\bignore\b"),
-    MarkKind("skip", "*.rs", r"\bif\s+!?\s*cfg!\(", confirm=r"\{\s*(continue|return)\b"),
+    MarkKind("skip", "*.rs", r"\bif\s+!?\s*cfg!\(", confirm=r"^[^{]*\{\s*(continue|return)\b"),
     MarkKind("skip", "*.py", r"@unittest\.skip|\bskipTest\(|pytest\.mark\.skip|\bpytest\.skip\("),
     MarkKind("skip", ".github/workflows/*.yml", r"continue-on-error:\s*true|\|\|\s*true\b|^\s*if:\s*false\b"),
 )
