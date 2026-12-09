@@ -71,9 +71,6 @@ pub(crate) struct PositionedBlock {
 
 /// One segmented region of text runs in reading order.
 pub(crate) struct Region<'r> {
-    /// Bounding box `[x0, y0, x1, y1]` in PDF user space (y increases upward).
-    #[allow(dead_code)]
-    pub(crate) bbox: [f64; 4],
     /// Text runs belonging to this region.
     pub(crate) runs: Vec<&'r TextRun>,
     /// Semantic kind of this region.
@@ -1059,7 +1056,10 @@ pub(crate) fn segment_regions_with_layout<'r>(
     Ok(out)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the recursion passes the page geometry and the output as separate arguments"
+)]
 fn segment_rec<'r>(
     runs: &[&'r TextRun],
     rules: &[PageRule],
@@ -1079,7 +1079,6 @@ fn segment_rec<'r>(
     }
     if depth >= MAX_XY_CUT_DEPTH || runs.len() < 4 {
         out.push(Region {
-            bbox: runs_bbox(runs),
             runs: runs.to_vec(),
             kind,
         });
@@ -1225,7 +1224,6 @@ fn segment_rec<'r>(
     }
 
     out.push(Region {
-        bbox: runs_bbox(runs),
         runs: runs.to_vec(),
         kind,
     });

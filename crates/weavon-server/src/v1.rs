@@ -858,7 +858,6 @@ fn lint(request: &Request, query: &str, scope: &Scope) -> Outcome {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
 
     use super::*;
 

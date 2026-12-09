@@ -1,6 +1,9 @@
 //! Tests with the embedded Croscore subsets and, when they are on disk, the
 //! source fonts in `/tmp/weavon-fonts-src`.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::expect_used,
+    reason = "a failed step stops the test with a panic"
+)]
 
 use std::sync::Arc;
 

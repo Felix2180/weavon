@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Repository hygiene checks for outdated versions, old names, local paths, docs, notices, issues, and crate READMEs."""
+"""Repository hygiene checks for outdated versions, old names, local paths, docs, notices, issues, and crate READMEs.
+
+The same script counts the 13 cleanup rules (`--count`) and ratchets each count.
+"""
 
 from __future__ import annotations
 
@@ -18,6 +21,8 @@ if str(TOOLS_DIR) not in sys.path:
 
 import check_notices  # noqa: E402
 import issues_tidy  # noqa: E402
+from hygiene_rust import RUST_RULES, Findings, count_by_crate, evaluate_counts, filter_crates, format_counts  # noqa: E402
+import hygiene_rust  # noqa: E402
 
 BINARY_SUFFIXES = {
     ".png",
@@ -795,6 +800,42 @@ def evaluate_with_baseline(
     return errors
 
 
+def collect_findings(root: Path, rules: list[str]) -> Findings:
+    return hygiene_rust.collect_findings(root, rules, list_tracked_files(root))
+
+
+def tighten_baseline(results: dict[str, list[str]], findings: Findings, data: dict) -> list[str]:
+    changes: list[str] = []
+    checks: dict[str, dict[str, dict]] = data.setdefault("checks", {})
+    for name, items in results.items():
+        groups = checks.get(name, {})
+        for group in list(groups):
+            actual = sum(1 for item in items if _match_group(item.split(":", 1)[0], groups) == group)
+            if actual < groups[group]["count"]:
+                changes.append(f"checks {name} {group}: {groups[group]['count']} -> {actual}")
+                if actual:
+                    groups[group]["count"] = actual
+                else:
+                    del groups[group]
+    counts: dict[str, dict[str, int]] = data.setdefault("counts", {})
+    for rule, hits in findings.items():
+        if hits is None:
+            continue
+        actual = count_by_crate(hits)
+        if rule not in counts:
+            counts[rule] = dict(sorted(actual.items()))
+            changes.append(f"counts {rule}: first values, {sum(actual.values())} in {len(actual)} crates")
+            continue
+        for crate in list(counts[rule]):
+            if actual.get(crate, 0) < counts[rule][crate]:
+                changes.append(f"counts {rule} {crate}: {counts[rule][crate]} -> {actual.get(crate, 0)}")
+                if actual.get(crate, 0):
+                    counts[rule][crate] = actual[crate]
+                else:
+                    del counts[rule][crate]
+    return changes
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT, help="Repository root directory")
@@ -815,19 +856,50 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Ignore the ratchet baseline and fail on every raw finding",
     )
+    parser.add_argument("--count", action="store_true", help="Print the count of each cleanup rule and exit")
+    parser.add_argument(
+        "--rule",
+        action="append",
+        choices=RUST_RULES,
+        help="Limit the counts to the named cleanup rule (repeatable)",
+    )
+    parser.add_argument("--crate", action="append", help="Limit the counts to the named crate (repeatable)")
+    parser.add_argument(
+        "--tighten",
+        action="store_true",
+        help="Lower each baseline value to the current count and write the baseline file",
+    )
     args = parser.parse_args(argv)
 
     root = args.root.resolve()
-    results = run_checks(root, only=args.only)
+    if args.tighten and (args.count or args.no_baseline):
+        parser.error("--tighten cannot run with --count or --no-baseline")
+    if args.count:
+        findings = filter_crates(collect_findings(root, args.rule or list(RUST_RULES)), args.crate)
+        print("\n".join(format_counts(findings, args.crate)))
+        return 0
+
+    run_old = bool(args.only) or not args.rule
+    run_rules = bool(args.rule) or not args.only
+    results = run_checks(root, only=args.only) if run_old else {}
+    findings = collect_findings(root, args.rule or list(RUST_RULES)) if run_rules else {}
+    findings = filter_crates(findings, args.crate)
 
     baseline_path: Path | None = None
     if not args.no_baseline:
         candidate = args.baseline.resolve() if args.baseline else (root / DEFAULT_BASELINE_REL)
         if candidate.is_file():
             baseline_path = candidate
-        elif args.baseline is not None:
+        elif args.baseline is not None or args.tighten:
             print(f"repo-hygiene: baseline file not found: {candidate}", file=sys.stderr)
             return 2
+
+    if args.tighten:
+        baseline_data = json.loads(baseline_path.read_text(encoding="utf-8"))
+        changes = tighten_baseline(results, findings, baseline_data)
+        baseline_path.write_text(json.dumps(baseline_data, indent=2) + "\n", encoding="utf-8")
+        print("\n".join(changes) if changes else "repo-hygiene: baseline already tight")
+        return 0
 
     if baseline_path is not None:
         baseline_data = json.loads(baseline_path.read_text(encoding="utf-8"))
@@ -836,6 +908,8 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError:
             label = str(baseline_path)
         errors = evaluate_with_baseline(results, baseline_data, baseline_label=label)
+        count_errors, lowerable = evaluate_counts(findings, baseline_data, baseline_label=label)
+        errors += count_errors
         if errors:
             for item in errors:
                 print(item, file=sys.stderr)
@@ -845,19 +919,25 @@ def main(argv: list[str] | None = None) -> int:
             spec["count"]
             for name in results
             for spec in baseline_data.get("checks", {}).get(name, {}).values()
-        )
-        print(f"repo-hygiene: ok ({len(results)} checks passed; {ratcheted} baseline hits ratcheted)")
+        ) + sum(sum(baseline_data.get("counts", {}).get(rule, {}).values()) for rule in findings)
+        suffix = f"; {lowerable} count baselines can be lowered with --tighten" if lowerable else ""
+        print(f"repo-hygiene: ok ({len(results) + len(findings)} checks passed; {ratcheted} baseline hits ratcheted{suffix})")
         return 0
 
     total = 0
-    for name, findings in results.items():
-        for item in findings:
+    for name, items in results.items():
+        for item in items:
             print(f"[{name}] {item}", file=sys.stderr)
             total += 1
+    for rule, hits in findings.items():
+        for _, text in hits or []:
+            print(f"[{rule}] {text}", file=sys.stderr)
+            total += 1
+    failing = sum(1 for items in results.values() if items) + sum(1 for hits in findings.values() if hits)
     if total:
-        print(f"repo-hygiene: {total} finding(s) across {sum(1 for f in results.values() if f)} check(s)", file=sys.stderr)
+        print(f"repo-hygiene: {total} finding(s) across {failing} check(s)", file=sys.stderr)
         return 1
-    print(f"repo-hygiene: ok ({len(results)} checks passed)")
+    print(f"repo-hygiene: ok ({len(results) + len(findings)} checks passed)")
     return 0
 
 

@@ -54,7 +54,10 @@ impl Ord for Variable {
 
 /// `font-style`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "the names copy the types of the citeproc library that this module ports"
+)]
 pub enum FontStyle {
     Normal,
     Italic,
@@ -63,7 +66,10 @@ pub enum FontStyle {
 
 /// `font-variant`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "the names copy the types of the citeproc library that this module ports"
+)]
 pub enum FontVariant {
     Normal,
     SmallCaps,
@@ -71,7 +77,10 @@ pub enum FontVariant {
 
 /// `font-weight`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "the names copy the types of the citeproc library that this module ports"
+)]
 pub enum FontWeight {
     Normal,
     Bold,
@@ -80,7 +89,10 @@ pub enum FontWeight {
 
 /// `text-decoration`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "the names copy the types of the citeproc library that this module ports"
+)]
 pub enum TextDecoration {
     None,
     Underline,
@@ -88,7 +100,10 @@ pub enum TextDecoration {
 
 /// `vertical-align`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "the names copy the types of the citeproc library that this module ports"
+)]
 pub enum VerticalAlign {
     Baseline,
     Sup,
@@ -97,7 +112,10 @@ pub enum VerticalAlign {
 
 /// `display`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "the names copy the types of the citeproc library that this module ports"
+)]
 pub enum DisplayStyle {
     Block,
     LeftMargin,
@@ -107,7 +125,10 @@ pub enum DisplayStyle {
 
 /// `text-case`. `PreserveCase` has no attribute value; evaluation uses it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "the names copy the types of the citeproc library that this module ports"
+)]
 pub enum TextCase {
     Lowercase,
     Uppercase,
@@ -120,7 +141,10 @@ pub enum TextCase {
 
 /// The formatting attributes of an element.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "the names copy the types of the citeproc library that this module ports"
+)]
 pub struct Formatting {
     pub lang: Option<Lang>,
     pub font_style: Option<FontStyle>,
@@ -183,7 +207,10 @@ impl Formatting {
 
 /// `match` of a condition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "the names copy the types of the citeproc library that this module ports"
+)]
 pub enum Match {
     All,
     Any,
@@ -204,7 +231,10 @@ pub enum ItemType {
 
 /// The cite position of a `position` condition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "the names copy the types of the citeproc library that this module ports"
+)]
 pub enum Position {
     First,
     IbidWithLocator,
@@ -234,7 +264,10 @@ pub enum Condition {
 
 /// `form` of a date.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "the names copy the types of the citeproc library that this module ports"
+)]
 pub enum DateType {
     LocalizedNumeric,
     LocalizedText,
@@ -243,7 +276,10 @@ pub enum DateType {
 
 /// `date-parts`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "the names copy the types of the citeproc library that this module ports"
+)]
 pub enum ShowDateParts {
     YearMonthDay,
     YearMonth,
@@ -252,7 +288,10 @@ pub enum ShowDateParts {
 
 /// `name` of a date part.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "the names copy the types of the citeproc library that this module ports"
+)]
 pub enum DatePartName {
     Year,
     Month,
@@ -261,7 +300,10 @@ pub enum DatePartName {
 
 /// `form` of a date part.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "the names copy the types of the citeproc library that this module ports"
+)]
 pub enum DatePartForm {
     Numeric,
     NumericLeadingZeros,
@@ -285,7 +327,10 @@ pub struct DatePart {
 
 /// `form` of a variable in `text`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "the names copy the types of the citeproc library that this module ports"
+)]
 pub enum VariableForm {
     Short,
     Long,
@@ -306,7 +351,10 @@ pub enum TextType {
 
 /// `form` of a number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "the names copy the types of the citeproc library that this module ports"
+)]
 pub enum NumberForm {
     Numeric,
     Ordinal,
@@ -316,7 +364,10 @@ pub enum NumberForm {
 
 /// `plural` of a label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "the names copy the types of the citeproc library that this module ports"
+)]
 pub enum Pluralize {
     Contextual,
     Always,
@@ -338,7 +389,10 @@ pub struct NamesFormat {
 
 /// `delimiter-precedes-et-al` and `delimiter-precedes-last`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "the names copy the types of the citeproc library that this module ports"
+)]
 pub enum DelimiterPrecedes {
     Contextual,
     AfterInvertedName,
@@ -348,7 +402,10 @@ pub enum DelimiterPrecedes {
 
 /// `form` of a name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "the names copy the types of the citeproc library that this module ports"
+)]
 pub enum NameForm {
     Long,
     Short,
@@ -357,7 +414,10 @@ pub enum NameForm {
 
 /// `name-as-sort-order`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "the names copy the types of the citeproc library that this module ports"
+)]
 pub enum NameAsSortOrder {
     First,
     All,
@@ -494,7 +554,10 @@ pub struct Element {
 
 /// `sort` of a sort key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "the names copy the types of the citeproc library that this module ports"
+)]
 pub enum SortDirection {
     Ascending,
     Descending,
@@ -511,7 +574,10 @@ pub enum SortKey {
 
 /// `collapse`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "the names copy the types of the citeproc library that this module ports"
+)]
 pub enum Collapsing {
     CitationNumber,
     Year,
@@ -521,7 +587,10 @@ pub enum Collapsing {
 
 /// The options of `citation` or `bibliography` that the layout uses.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "the names copy the types of the citeproc library that this module ports"
+)]
 pub struct LayoutOptions {
     pub collapse: Option<Collapsing>,
     pub year_suffix_delimiter: Option<String>,
@@ -544,7 +613,10 @@ pub struct Layout {
 
 /// `givenname-disambiguation-rule`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "the names copy the types of the citeproc library that this module ports"
+)]
 pub enum GivenNameDisambiguationRule {
     AllNames,
     AllNamesWithInitials,
@@ -555,7 +627,10 @@ pub enum GivenNameDisambiguationRule {
 
 /// The disambiguation attributes of `citation`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "the names copy the types of the citeproc library that this module ports"
+)]
 pub struct DisambiguationStrategy {
     pub add_names: bool,
     pub add_given_names: Option<GivenNameDisambiguationRule>,
@@ -564,7 +639,10 @@ pub struct DisambiguationStrategy {
 
 /// `demote-non-dropping-particle`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "the names copy the types of the citeproc library that this module ports"
+)]
 pub enum DemoteNonDroppingParticle {
     DisplayAndSort,
     SortOnly,
@@ -573,7 +651,10 @@ pub enum DemoteNonDroppingParticle {
 
 /// `subsequent-author-substitute-rule`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "the names copy the types of the citeproc library that this module ports"
+)]
 pub enum SubsequentAuthorSubstituteRule {
     CompleteAll,
     CompleteEach,
@@ -583,7 +664,10 @@ pub enum SubsequentAuthorSubstituteRule {
 
 /// `second-field-align`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "the names copy the types of the citeproc library that this module ports"
+)]
 pub enum SecondFieldAlign {
     Flush,
     Margin,
@@ -591,7 +675,10 @@ pub enum SecondFieldAlign {
 
 /// `page-range-format`. `chicago` is `Chicago15`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "the names copy the types of the citeproc library that this module ports"
+)]
 pub enum PageRangeFormat {
     Chicago15,
     Chicago16,
@@ -602,7 +689,10 @@ pub enum PageRangeFormat {
 
 /// The global options of a style.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "the names copy the types of the citeproc library that this module ports"
+)]
 pub struct StyleOptions {
     /// `true` for `class="note"` and for a style without `class`.
     pub is_note_style: bool,
@@ -655,7 +745,10 @@ impl Style {
 
 /// `form` of a term.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "the names copy the types of the citeproc library that this module ports"
+)]
 pub enum TermForm {
     Long,
     Short,
@@ -666,7 +759,10 @@ pub enum TermForm {
 
 /// Singular or plural.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "the names copy the types of the citeproc library that this module ports"
+)]
 pub enum TermNumber {
     Singular,
     Plural,
@@ -674,7 +770,10 @@ pub enum TermNumber {
 
 /// `gender` and `gender-form`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "the names copy the types of the citeproc library that this module ports"
+)]
 pub enum TermGender {
     Masculine,
     Feminine,
@@ -682,7 +781,10 @@ pub enum TermGender {
 
 /// `match` of an ordinal term.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "the names copy the types of the citeproc library that this module ports"
+)]
 pub enum TermMatch {
     LastDigit,
     LastTwoDigits,
@@ -691,7 +793,10 @@ pub enum TermMatch {
 
 /// The key of a term.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "the names copy the types of the citeproc library that this module ports"
+)]
 pub struct Term {
     pub name: String,
     pub form: TermForm,

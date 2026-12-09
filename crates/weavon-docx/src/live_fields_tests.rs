@@ -1,8 +1,6 @@
 //! Tests of live Word fields (Zotero and Mendeley citations, `REF` and
 //! `SEQ`) and of the `x_criticmarkup` round trip through DOCX.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 use weavon_archive::zip::{Archive, ArchiveLimits};
 use weavon_ast::walk::{Visitor, Walkable};
 use weavon_ast::{

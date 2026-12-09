@@ -421,7 +421,6 @@ fn has_escape_or_entity(s: &[u8]) -> bool {
 /// Resolves the escapes of a link destination. A backslash before a line
 /// ending (possible only between `<` and `>`) escapes it, as `pEscaped` of
 /// `Commonmark/Inlines.hs` reads it.
-#[allow(dead_code)]
 pub(crate) fn unescape_destination(s: &[u8]) -> String {
     if !has_escape_or_entity(s) {
         return match std::str::from_utf8(s) {

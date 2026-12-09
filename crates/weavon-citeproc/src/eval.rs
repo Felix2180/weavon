@@ -236,7 +236,10 @@ impl DisambiguationData {
 
 /// `NameHints`: how a name shows more of its given name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "the names copy the types of the citeproc library that this module ports"
+)]
 pub enum NameHint {
     AddInitials,
     AddGivenName,

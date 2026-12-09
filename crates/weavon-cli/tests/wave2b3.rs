@@ -501,7 +501,6 @@ fn stop_server(base_url: &str, handle: thread::JoinHandle<()>) {
 }
 
 #[test]
-#[cfg_attr(windows, ignore = "LIM-267: stdout has CRLF line ends on Windows")]
 fn url_clipper_converts_to_epub_pdf_and_markdown_and_respects_offline_and_compat() {
     let (base_url, hits, server) = spawn_clipper_server(20);
     let article_url = format!("{base_url}/article");
@@ -595,8 +594,13 @@ Copyright 2026 Footer Noise\n\
     );
     assert_eq!(compat.code, 0, "stderr={}", compat.stderr);
     assert_eq!(compat.stderr, EXPECTED_COMPAT_STDERR);
+    let expected_compat_md = if cfg!(windows) {
+        EXPECTED_COMPAT_MD.replace('\n', "\r\n")
+    } else {
+        EXPECTED_COMPAT_MD.to_owned()
+    };
     let compat_md = std::fs::read_to_string(work.path("compat.md")).expect("compat.md exists");
-    assert_eq!(compat_md, EXPECTED_COMPAT_MD);
+    assert_eq!(compat_md, expected_compat_md);
     assert!(
         !compat_md.contains(&format!("{base_url}/docs/guide")),
         "compat mode must not run native clipper URL rewriting"

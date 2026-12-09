@@ -1,5 +1,6 @@
 //! Perl Plain Old Documentation (POD) reader.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 #![forbid(unsafe_code)]
 
 mod inlines;
@@ -616,7 +617,6 @@ fn blank(line: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
 
     use super::*;
 
