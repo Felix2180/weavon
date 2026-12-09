@@ -3,12 +3,14 @@ import io
 import os
 import subprocess
 import tempfile
+import threading
+import time
 import types
 import unittest
 from pathlib import Path
 
 import same_behaviour
-from sides import KitError, checkouts, disk_usage
+from sides import KitError, checkouts, disk_usage, exclusive
 
 
 def part(name, found=(), action=None):
@@ -36,10 +38,10 @@ class Repository(unittest.TestCase):
     def git(self, *args):
         subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True)
 
-    def main(self, parts, *args):
+    def main(self, parts, *args, **options):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = same_behaviour.main(["HEAD~1", "HEAD", *args], parts, self.repo, self.kit, self.target)
+            code = same_behaviour.main(["HEAD~1", "HEAD", *args], parts, self.repo, self.kit, self.target, **options)
         return code, out.getvalue().splitlines(), err.getvalue()
 
     def run_folders(self):
@@ -130,12 +132,55 @@ class KitFolder(Repository):
         self.assertIn(str(self.target), err)
         self.assertGreater(disk_usage(self.kit), 0)
 
-    def test_clean_deletes_the_kit_folder(self):
+    def test_clean_deletes_the_worktrees_and_the_target_and_keeps_the_lock(self):
         self.main({"a": part("a")})
-        with contextlib.redirect_stderr(io.StringIO()):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
             self.assertEqual(same_behaviour.main(["--clean"], {}, self.repo, self.kit, self.target), 0)
-        self.assertFalse(self.kit.exists())
+        self.assertEqual([path.name for path in self.kit.iterdir()], ["lock"])
         self.assertFalse(self.target.exists())
+        self.assertIn("--clean deleted", err.getvalue())
+
+
+class TargetLimit(Repository):
+    MEBIBYTE = 2**20
+
+    def fill_target(self, mebibytes):
+        self.target.mkdir(parents=True)
+        (self.target / "old-output").write_bytes(b"x" * mebibytes * self.MEBIBYTE)
+
+    def test_a_target_above_the_limit_is_deleted_at_the_start_and_the_run_ends_right(self):
+        self.fill_target(3)
+        seen = []
+        code, lines, err = self.main(
+            {"a": part("a", action=lambda sides: seen.append((self.target / "old-output").exists()))},
+            target_limit=self.MEBIBYTE,
+        )
+        self.assertEqual((code, lines), (0, ["same-behaviour: 0 differences"]))
+        self.assertEqual(seen, [False])
+        self.assertIn("above the limit", err)
+
+    def test_a_target_inside_the_limit_stays(self):
+        self.fill_target(1)
+        code, _, err = self.main({"a": part("a")}, target_limit=4 * self.MEBIBYTE)
+        self.assertEqual(code, 0)
+        self.assertTrue((self.target / "old-output").exists())
+        self.assertNotIn("above the limit", err)
+
+    def test_a_run_that_waits_for_the_lock_deletes_nothing_until_it_has_the_lock(self):
+        self.fill_target(3)
+        self.kit.mkdir(parents=True)
+        result = []
+        with exclusive(self.kit / "lock"):
+            waiting = threading.Thread(
+                target=lambda: result.append(self.main({"a": part("a")}, target_limit=self.MEBIBYTE)[0])
+            )
+            waiting.start()
+            time.sleep(1)
+            self.assertTrue((self.target / "old-output").exists())
+        waiting.join(30)
+        self.assertEqual(result, [0])
+        self.assertFalse((self.target / "old-output").exists())
 
 
 if __name__ == "__main__":

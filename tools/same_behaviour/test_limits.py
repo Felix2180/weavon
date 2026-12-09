@@ -76,11 +76,14 @@ class Limits(unittest.TestCase):
         input_file = self.root / "one.md"
         input_file.write_text("text\n", encoding="utf-8")
         job = part_bytes.Job(input_file, None, "html")
-        with mock.patch.object(part_bytes, "TIMEOUT_SECONDS", 1):
+        scratch = self.root / "scratch"
+        scratch.mkdir()
+        with mock.patch.object(part_bytes, "TIMEOUT_SECONDS", 1), mock.patch.object(tempfile, "tempdir", str(scratch)):
             with self.assertRaises(KitError) as stop:
                 part_bytes.convert(program, job)
         self.assertIn("one.md -> html", str(stop.exception))
         self.assertIn("ran longer than 1 s", str(stop.exception))
+        self.assertEqual(list(scratch.iterdir()), [])
 
     def test_a_command_that_runs_too_long_is_stopped_with_its_children(self):
         program = script(self.root / "program", SLEEPING_PROGRAM)
