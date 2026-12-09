@@ -5,14 +5,12 @@ cookies and the last line of an included file. It also writes the two
 conformance case files for these inputs.
 
 Run the probe after a change to `crates/weavon-org/src/reader/`. Build
-`target/debug/weavon` and set `WEAVON_ORACLE_PANDOC` first.
+`weavon` and set `WEAVON_ORACLE_PANDOC` first. When `CARGO_TARGET_DIR` is
+set, give the program with `--weavon PATH`.
 
 ```sh
 python3 crates/weavon-org/tools/org_probe.py --set all
 ```
-
-The exit code is 1 when a case differs or is inconclusive. Add
-`--self-check` to show that the comparison finds a changed output.
 
 When you add a case to the probe, write the case files again, then record
 the oracle results:
