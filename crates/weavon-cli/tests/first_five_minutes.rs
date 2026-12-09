@@ -575,6 +575,7 @@ fn build_reports_skipped_rendered_siblings_for_spaces_unicode_uppercase_and_subf
 
     let res = work.run(&["build", "src", "--output-dir", "out", "--no-cache"]);
     assert_eq!(res.code, 0, "{}", res.stderr);
+    let stderr = weavon::shared::nfc(&res.stderr);
     for expected in [
         "src/my notes.html",
         "src/café.html",
@@ -582,11 +583,10 @@ fn build_reports_skipped_rendered_siblings_for_spaces_unicode_uppercase_and_subf
         "src/sub/deep.html",
     ] {
         assert!(
-            res.stderr.contains(&format!("skipped '{expected}'"))
-                && res.stderr.contains("writes to the same output")
-                && res.stderr.contains("explicit input"),
-            "missing skip notice for {expected} in stderr:\n{}",
-            res.stderr
+            stderr.contains(&format!("skipped '{expected}'"))
+                && stderr.contains("writes to the same output")
+                && stderr.contains("explicit input"),
+            "missing skip notice for {expected} in stderr:\n{stderr}",
         );
     }
     assert!(work.0.join("out/my notes.html").is_file());
@@ -1251,7 +1251,7 @@ fn book_build_refuses_links_and_clean_output_removes_the_output_of_a_dropped_tar
                 .ok()
                 .map(|e| e.file_name().to_string_lossy().into_owned())
         })
-        .find(|name| name.ends_with(".md"))
+        .find(|name| name.ends_with(".md") && !name.starts_with('.'))
         .unwrap();
 
     // A link at a target output: no write through it, also with --force.
