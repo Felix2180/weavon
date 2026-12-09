@@ -329,68 +329,190 @@ fn compat_default_style_values_match_pandoc() {
     assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
 
+/// Writes an empty compat document with the `lang` field and returns
+/// `word/styles.xml`.
+fn styles_with_lang(lang: &str, reference: Option<&[u8]>) -> String {
+    let host = weavon_core::PureHost {
+        files: reference
+            .map(|bytes| ("ref.docx".into(), bytes.to_vec()))
+            .into_iter()
+            .collect(),
+        ..weavon_core::PureHost::default()
+    };
+    let mut context = Context::new(Box::new(host));
+    context.set_compat_mode(CompatMode::Pandoc3_14);
+    let mut options = WriterOptions::default();
+    if reference.is_some() {
+        options.reference_doc = Some("ref.docx".into());
+    }
+    let mut meta = Meta::default();
+    meta.0
+        .insert("lang".into(), MetaValue::MetaString(lang.into()));
+    let doc = Pandoc {
+        meta,
+        blocks: Vec::new(),
+    };
+    let bytes = super::DocxWriter
+        .write(&doc, &options, &mut context)
+        .unwrap();
+    let mut archive =
+        weavon_archive::zip::Archive::open(&bytes, weavon_archive::zip::ArchiveLimits::default())
+            .unwrap();
+    String::from_utf8(archive.read("word/styles.xml").unwrap().unwrap()).unwrap()
+}
+
+fn default_language(styles: &str) -> &str {
+    let defaults = &styles[..styles.find("</w:docDefaults>").unwrap()];
+    let start = defaults.find("<w:lang ").unwrap();
+    let rest = &defaults[start..];
+    &rest[..rest.find("/>").unwrap() + 2]
+}
+
 #[test]
 fn compat_default_language_follows_the_lang_field_as_pandoc_does() {
+    let full = styles_with_lang("", None);
+    let reference = super::DocxWriter
+        .write(
+            &Pandoc::default(),
+            &WriterOptions::default(),
+            &mut Context::pure(),
+        )
+        .unwrap();
+    let only_val = super::tests::replace_entry(
+        &reference,
+        "word/styles.xml",
+        &full.replace(r#" w:eastAsia="zh-CN" w:bidi="ar-SA""#, ""),
+    );
+    // The lang value, the w:lang of w:docDefaults, and the w:val that a
+    // reference with only w:val gets.
     let cases = [
-        ("", r#"w:val="en-US" w:eastAsia="zh-CN" w:bidi="ar-SA""#),
+        (
+            "",
+            r#"w:val="en-US" w:eastAsia="zh-CN" w:bidi="ar-SA""#,
+            "en-US",
+        ),
         (
             "de-DE",
             r#"w:val="de-DE" w:eastAsia="zh-CN" w:bidi="ar-SA""#,
+            "de-DE",
         ),
         (
             "EN-gb",
             r#"w:val="en-GB" w:eastAsia="zh-CN" w:bidi="ar-SA""#,
+            "en-GB",
+        ),
+        (
+            " en ",
+            r#"w:val="en" w:eastAsia="zh-CN" w:bidi="ar-SA""#,
+            "en",
+        ),
+        (
+            "fr_ca",
+            r#"w:val="fr-CA" w:eastAsia="zh-CN" w:bidi="ar-SA""#,
+            "fr-CA",
         ),
         (
             "en-US-x-Twain",
             r#"w:val="en-US-x-twain" w:eastAsia="zh-CN" w:bidi="ar-SA""#,
+            "en-US-x-twain",
         ),
-        ("fa", r#"w:val="fa" w:eastAsia="zh-CN" w:bidi="ar-SA""#),
+        (
+            "en-x-a\"b",
+            r#"w:val="en-x" w:eastAsia="zh-CN" w:bidi="ar-SA""#,
+            "en-x",
+        ),
+        (
+            "fr-x-a&b",
+            r#"w:val="fr-x" w:eastAsia="zh-CN" w:bidi="ar-SA""#,
+            "fr-x",
+        ),
+        (
+            "fr-\u{e7}",
+            r#"w:val="fr" w:eastAsia="zh-CN" w:bidi="ar-SA""#,
+            "fr",
+        ),
+        (
+            "en-US-POSIX",
+            r#"w:val="en-US-posix" w:eastAsia="zh-CN" w:bidi="ar-SA""#,
+            "en-US-posix",
+        ),
+        (
+            "sgn-BE-FR",
+            r#"w:val="sgn-BE" w:eastAsia="zh-CN" w:bidi="ar-SA""#,
+            "sgn-BE",
+        ),
+        (
+            "zh-yue",
+            r#"w:val="zh-yue" w:eastAsia="zh-CN" w:bidi="ar-SA""#,
+            "zh-yue",
+        ),
+        (
+            "fa",
+            r#"w:val="fa" w:eastAsia="zh-CN" w:bidi="ar-SA""#,
+            "fa",
+        ),
         (
             "ar-EG",
             r#"w:val="en-US" w:eastAsia="zh-CN" w:bidi="ar-EG""#,
+            "en-US",
         ),
         (
-            "he-IL",
-            r#"w:val="en-US" w:eastAsia="zh-CN" w:bidi="he-IL""#,
+            "he",
+            r#"w:val="en-US" w:eastAsia="zh-CN" w:bidi="he""#,
+            "en-US",
         ),
-        ("ja", r#"w:val="en-US" w:eastAsia="ja" w:bidi="ar-SA""#),
         (
-            "zh-Hant",
-            r#"w:val="en-US" w:eastAsia="zh-Hant" w:bidi="ar-SA""#,
+            "ja",
+            r#"w:val="en-US" w:eastAsia="ja" w:bidi="ar-SA""#,
+            "en-US",
+        ),
+        (
+            "zh-Hant-TW-x-a-b",
+            r#"w:val="en-US" w:eastAsia="zh-Hant-TW-x-a-b" w:bidi="ar-SA""#,
+            "en-US",
         ),
         (
             "x-foo",
             r#"w:val="en-US" w:eastAsia="zh-CN" w:bidi="ar-SA""#,
+            "en-US",
         ),
         (
             "de DE",
             r#"w:val="en-US" w:eastAsia="zh-CN" w:bidi="ar-SA""#,
+            "en-US",
+        ),
+        (
+            "fr--CA",
+            r#"w:val="en-US" w:eastAsia="zh-CN" w:bidi="ar-SA""#,
+            "en-US",
+        ),
+        (
+            "abcdefghi",
+            r#"w:val="en-US" w:eastAsia="zh-CN" w:bidi="ar-SA""#,
+            "en-US",
+        ),
+        (
+            "a&b",
+            r#"w:val="en-US" w:eastAsia="zh-CN" w:bidi="ar-SA""#,
+            "en-US",
         ),
     ];
-    for (lang, expected) in cases {
-        let mut context = Context::pure();
-        context.set_compat_mode(CompatMode::Pandoc3_14);
-        let mut meta = Meta::default();
-        meta.0
-            .insert("lang".into(), MetaValue::MetaString(lang.into()));
-        let doc = Pandoc {
-            meta,
-            blocks: Vec::new(),
-        };
-        let bytes = super::DocxWriter
-            .write(&doc, &WriterOptions::default(), &mut context)
-            .unwrap();
-        let mut archive = weavon_archive::zip::Archive::open(
-            &bytes,
-            weavon_archive::zip::ArchiveLimits::default(),
-        )
-        .unwrap();
-        let styles = String::from_utf8(archive.read("word/styles.xml").unwrap().unwrap()).unwrap();
-        let defaults = &styles[..styles.find("</w:docDefaults>").unwrap_or(0)];
-        assert!(
-            defaults.contains(&format!("<w:lang {expected} />")),
-            "{lang}: {defaults}"
+    for (lang, expected, val) in cases {
+        let expected = format!("<w:lang {expected} />");
+        assert_eq!(
+            default_language(&styles_with_lang(lang, None)),
+            expected,
+            "{lang}"
+        );
+        assert_eq!(
+            default_language(&styles_with_lang(lang, Some(&reference))),
+            expected,
+            "{lang} with a reference document"
+        );
+        assert_eq!(
+            default_language(&styles_with_lang(lang, Some(&only_val))),
+            format!(r#"<w:lang w:val="{val}" />"#),
+            "{lang} with a reference document that has only w:val"
         );
     }
 }
