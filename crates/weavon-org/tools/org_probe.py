@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs Org inputs through Pandoc and Weavon and prints each input that differs.
 
-Usage: org_probe.py [--set drawers|lists|all] [--weavon PATH] [--self-check]
+Usage: org_probe.py [--set drawers|lists|all] [--weavon PATH] [--self-check | --toml]
 
 Each case runs `-f org -t native`, and the first 20 cases of each set also run
 `-f org -t html`. The comparison uses the exit code, standard output and
@@ -14,10 +14,15 @@ fails with exit code 251 (heap exhausted) is inconclusive, not a match.
 `--self-check` changes one byte of each Weavon output and requires a
 difference for each case, to prove that the comparison sees a change.
 
+`--toml` prints the cases as a conformance case file instead (read units
+only). The list set gives the cases that `CONFORMANCE` selects.
+
 Exit code: 0 when each case is equal, 1 when a case differs or is inconclusive.
 """
 
 import argparse
+import json
+import re
 import os
 import subprocess
 import sys
@@ -90,6 +95,11 @@ def drawer_cases():
     add("include-open", "#+include: \"f.org\"\n:END:\n", {"f.org": ":foo:\nx\n"})
     add("example-inside", ":foo:\n#+begin_example\n:END:\n#+end_example\n:END:\n")
     add("src-around", "#+begin_src\n:foo:\n#+end_src\n:END:\n")
+    add("para-cut-by-dotted-name", "a\n:x.y:\nb\n")
+    add("para-cut-by-dotted-drawer", "a\n:x.y:\nb\n:END:\n")
+    add("heading-properties-dotted", "* H\n:PROPERTIES:\n:a.b: c\n:END:\n")
+    add("heading-in-list-drawer", "- a\n  :foo:\n  x\n* H\n  :END:\n")
+    add("end-name-lower-twice", ":end:\nx\n:end:\n")
     return cases
 
 
@@ -115,6 +125,21 @@ def list_cases():
                 cases.append((f"lists/include-last/{tag}", "#+include: \"f.org\"\n", {"f.org": body + newline}))
             cases.append((f"lists/direct/{tag}", body, {}))
     return cases
+
+
+CONFORMANCE = re.compile(r"lists/(LIM-|include-last/h\d+t\d+$|direct/h7|direct/h\d+t4)")
+
+
+def toml(cases, selected):
+    print('from = "org"\nto = []')
+    for number, (name, text, files) in enumerate(cases):
+        if not selected(name):
+            continue
+        case_id = f"{number:03}-" + re.sub(r"[^A-Za-z0-9-]+", "-", name).strip("-").lower()
+        print(f'\n[[case]]\nid = "{case_id}"\ninput = {json.dumps(text, ensure_ascii=False)}')
+        if files:
+            pairs = ", ".join(f"{json.dumps(k)} = {json.dumps(v, ensure_ascii=False)}" for k, v in files.items())
+            print(f"files = {{ {pairs} }}")
 
 
 def run(program, args, text, folder):
@@ -164,8 +189,13 @@ def main():
     parser.add_argument("--set", choices=["drawers", "lists", "all"], default="all")
     parser.add_argument("--weavon", default=str(WT / "target" / "debug" / "weavon"))
     parser.add_argument("--self-check", action="store_true")
+    parser.add_argument("--toml", action="store_true")
     options = parser.parse_args()
     sets = {"drawers": [drawer_cases], "lists": [list_cases], "all": [drawer_cases, list_cases]}
+    if options.toml:
+        for make in sets[options.set]:
+            toml(make(), lambda name: name.startswith("drawer/") or CONFORMANCE.match(name))
+        return
     ok = all([compare(make(), options.weavon, options.self_check) for make in sets[options.set]])
     sys.exit(0 if ok else 1)
 

@@ -1,0 +1,898 @@
+from = "org"
+to = []
+
+[[case]]
+id = "000-lists-lim-251"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "# c" }
+
+[[case]]
+id = "001-lists-lim-251b"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "x\n# c" }
+
+[[case]]
+id = "002-lists-lim-253"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = ": x" }
+
+[[case]]
+id = "003-lists-lim-254"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n #+macro: m" }
+
+[[case]]
+id = "005-lists-include-last-h0t0"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "# c" }
+
+[[case]]
+id = "010-lists-include-last-h0t1"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = ": x" }
+
+[[case]]
+id = "015-lists-include-last-h0t2"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = " #+macro: m" }
+
+[[case]]
+id = "020-lists-include-last-h0t3"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = " #+link: a b" }
+
+[[case]]
+id = "025-lists-include-last-h0t4"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = " #+options: x" }
+
+[[case]]
+id = "028-lists-direct-h0t4n"
+input = " #+options: x"
+
+[[case]]
+id = "030-lists-include-last-h0t5"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "#+macro: m" }
+
+[[case]]
+id = "035-lists-include-last-h0t6"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = " #+title: t" }
+
+[[case]]
+id = "040-lists-include-last-h0t7"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = " # c" }
+
+[[case]]
+id = "045-lists-include-last-h0t8"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = " : x" }
+
+[[case]]
+id = "050-lists-include-last-h0t9"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "#" }
+
+[[case]]
+id = "055-lists-include-last-h0t10"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "-----" }
+
+[[case]]
+id = "060-lists-include-last-h0t11"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = ":foo:" }
+
+[[case]]
+id = "065-lists-include-last-h0t12"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = ":END:" }
+
+[[case]]
+id = "070-lists-include-last-h1t0"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "x\n# c" }
+
+[[case]]
+id = "075-lists-include-last-h1t1"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "x\n: x" }
+
+[[case]]
+id = "080-lists-include-last-h1t2"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "x\n #+macro: m" }
+
+[[case]]
+id = "085-lists-include-last-h1t3"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "x\n #+link: a b" }
+
+[[case]]
+id = "090-lists-include-last-h1t4"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "x\n #+options: x" }
+
+[[case]]
+id = "093-lists-direct-h1t4n"
+input = "x\n #+options: x"
+
+[[case]]
+id = "095-lists-include-last-h1t5"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "x\n#+macro: m" }
+
+[[case]]
+id = "100-lists-include-last-h1t6"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "x\n #+title: t" }
+
+[[case]]
+id = "105-lists-include-last-h1t7"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "x\n # c" }
+
+[[case]]
+id = "110-lists-include-last-h1t8"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "x\n : x" }
+
+[[case]]
+id = "115-lists-include-last-h1t9"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "x\n#" }
+
+[[case]]
+id = "120-lists-include-last-h1t10"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "x\n-----" }
+
+[[case]]
+id = "125-lists-include-last-h1t11"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "x\n:foo:" }
+
+[[case]]
+id = "130-lists-include-last-h1t12"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "x\n:END:" }
+
+[[case]]
+id = "135-lists-include-last-h2t0"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n# c" }
+
+[[case]]
+id = "140-lists-include-last-h2t1"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n: x" }
+
+[[case]]
+id = "145-lists-include-last-h2t2"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n #+macro: m" }
+
+[[case]]
+id = "150-lists-include-last-h2t3"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n #+link: a b" }
+
+[[case]]
+id = "155-lists-include-last-h2t4"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n #+options: x" }
+
+[[case]]
+id = "158-lists-direct-h2t4n"
+input = "- a\n #+options: x"
+
+[[case]]
+id = "160-lists-include-last-h2t5"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n#+macro: m" }
+
+[[case]]
+id = "165-lists-include-last-h2t6"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n #+title: t" }
+
+[[case]]
+id = "170-lists-include-last-h2t7"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n # c" }
+
+[[case]]
+id = "175-lists-include-last-h2t8"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n : x" }
+
+[[case]]
+id = "180-lists-include-last-h2t9"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n#" }
+
+[[case]]
+id = "185-lists-include-last-h2t10"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n-----" }
+
+[[case]]
+id = "190-lists-include-last-h2t11"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n:foo:" }
+
+[[case]]
+id = "195-lists-include-last-h2t12"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n:END:" }
+
+[[case]]
+id = "200-lists-include-last-h3t0"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n\n# c" }
+
+[[case]]
+id = "205-lists-include-last-h3t1"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n\n: x" }
+
+[[case]]
+id = "210-lists-include-last-h3t2"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n\n #+macro: m" }
+
+[[case]]
+id = "215-lists-include-last-h3t3"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n\n #+link: a b" }
+
+[[case]]
+id = "220-lists-include-last-h3t4"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n\n #+options: x" }
+
+[[case]]
+id = "223-lists-direct-h3t4n"
+input = "- a\n\n #+options: x"
+
+[[case]]
+id = "225-lists-include-last-h3t5"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n\n#+macro: m" }
+
+[[case]]
+id = "230-lists-include-last-h3t6"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n\n #+title: t" }
+
+[[case]]
+id = "235-lists-include-last-h3t7"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n\n # c" }
+
+[[case]]
+id = "240-lists-include-last-h3t8"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n\n : x" }
+
+[[case]]
+id = "245-lists-include-last-h3t9"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n\n#" }
+
+[[case]]
+id = "250-lists-include-last-h3t10"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n\n-----" }
+
+[[case]]
+id = "255-lists-include-last-h3t11"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n\n:foo:" }
+
+[[case]]
+id = "260-lists-include-last-h3t12"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n\n:END:" }
+
+[[case]]
+id = "265-lists-include-last-h4t0"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n  - b\n# c" }
+
+[[case]]
+id = "270-lists-include-last-h4t1"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n  - b\n: x" }
+
+[[case]]
+id = "275-lists-include-last-h4t2"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n  - b\n #+macro: m" }
+
+[[case]]
+id = "280-lists-include-last-h4t3"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n  - b\n #+link: a b" }
+
+[[case]]
+id = "285-lists-include-last-h4t4"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n  - b\n #+options: x" }
+
+[[case]]
+id = "288-lists-direct-h4t4n"
+input = "- a\n  - b\n #+options: x"
+
+[[case]]
+id = "290-lists-include-last-h4t5"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n  - b\n#+macro: m" }
+
+[[case]]
+id = "295-lists-include-last-h4t6"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n  - b\n #+title: t" }
+
+[[case]]
+id = "300-lists-include-last-h4t7"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n  - b\n # c" }
+
+[[case]]
+id = "305-lists-include-last-h4t8"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n  - b\n : x" }
+
+[[case]]
+id = "310-lists-include-last-h4t9"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n  - b\n#" }
+
+[[case]]
+id = "315-lists-include-last-h4t10"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n  - b\n-----" }
+
+[[case]]
+id = "320-lists-include-last-h4t11"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n  - b\n:foo:" }
+
+[[case]]
+id = "325-lists-include-last-h4t12"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n  - b\n:END:" }
+
+[[case]]
+id = "330-lists-include-last-h5t0"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n  #+begin_quote\n  q\n  #+end_quote\n# c" }
+
+[[case]]
+id = "335-lists-include-last-h5t1"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n  #+begin_quote\n  q\n  #+end_quote\n: x" }
+
+[[case]]
+id = "340-lists-include-last-h5t2"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n  #+begin_quote\n  q\n  #+end_quote\n #+macro: m" }
+
+[[case]]
+id = "345-lists-include-last-h5t3"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n  #+begin_quote\n  q\n  #+end_quote\n #+link: a b" }
+
+[[case]]
+id = "350-lists-include-last-h5t4"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n  #+begin_quote\n  q\n  #+end_quote\n #+options: x" }
+
+[[case]]
+id = "353-lists-direct-h5t4n"
+input = "- a\n  #+begin_quote\n  q\n  #+end_quote\n #+options: x"
+
+[[case]]
+id = "355-lists-include-last-h5t5"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n  #+begin_quote\n  q\n  #+end_quote\n#+macro: m" }
+
+[[case]]
+id = "360-lists-include-last-h5t6"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n  #+begin_quote\n  q\n  #+end_quote\n #+title: t" }
+
+[[case]]
+id = "365-lists-include-last-h5t7"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n  #+begin_quote\n  q\n  #+end_quote\n # c" }
+
+[[case]]
+id = "370-lists-include-last-h5t8"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n  #+begin_quote\n  q\n  #+end_quote\n : x" }
+
+[[case]]
+id = "375-lists-include-last-h5t9"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n  #+begin_quote\n  q\n  #+end_quote\n#" }
+
+[[case]]
+id = "380-lists-include-last-h5t10"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n  #+begin_quote\n  q\n  #+end_quote\n-----" }
+
+[[case]]
+id = "385-lists-include-last-h5t11"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n  #+begin_quote\n  q\n  #+end_quote\n:foo:" }
+
+[[case]]
+id = "390-lists-include-last-h5t12"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a\n  #+begin_quote\n  q\n  #+end_quote\n:END:" }
+
+[[case]]
+id = "395-lists-include-last-h6t0"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [ ] a\n# c" }
+
+[[case]]
+id = "400-lists-include-last-h6t1"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [ ] a\n: x" }
+
+[[case]]
+id = "405-lists-include-last-h6t2"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [ ] a\n #+macro: m" }
+
+[[case]]
+id = "410-lists-include-last-h6t3"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [ ] a\n #+link: a b" }
+
+[[case]]
+id = "415-lists-include-last-h6t4"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [ ] a\n #+options: x" }
+
+[[case]]
+id = "418-lists-direct-h6t4n"
+input = "- [ ] a\n #+options: x"
+
+[[case]]
+id = "420-lists-include-last-h6t5"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [ ] a\n#+macro: m" }
+
+[[case]]
+id = "425-lists-include-last-h6t6"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [ ] a\n #+title: t" }
+
+[[case]]
+id = "430-lists-include-last-h6t7"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [ ] a\n # c" }
+
+[[case]]
+id = "435-lists-include-last-h6t8"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [ ] a\n : x" }
+
+[[case]]
+id = "440-lists-include-last-h6t9"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [ ] a\n#" }
+
+[[case]]
+id = "445-lists-include-last-h6t10"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [ ] a\n-----" }
+
+[[case]]
+id = "450-lists-include-last-h6t11"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [ ] a\n:foo:" }
+
+[[case]]
+id = "455-lists-include-last-h6t12"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [ ] a\n:END:" }
+
+[[case]]
+id = "460-lists-include-last-h7t0"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [@3] a\n# c" }
+
+[[case]]
+id = "463-lists-direct-h7t0n"
+input = "- [@3] a\n# c"
+
+[[case]]
+id = "465-lists-include-last-h7t1"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [@3] a\n: x" }
+
+[[case]]
+id = "468-lists-direct-h7t1n"
+input = "- [@3] a\n: x"
+
+[[case]]
+id = "470-lists-include-last-h7t2"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [@3] a\n #+macro: m" }
+
+[[case]]
+id = "473-lists-direct-h7t2n"
+input = "- [@3] a\n #+macro: m"
+
+[[case]]
+id = "475-lists-include-last-h7t3"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [@3] a\n #+link: a b" }
+
+[[case]]
+id = "478-lists-direct-h7t3n"
+input = "- [@3] a\n #+link: a b"
+
+[[case]]
+id = "480-lists-include-last-h7t4"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [@3] a\n #+options: x" }
+
+[[case]]
+id = "483-lists-direct-h7t4n"
+input = "- [@3] a\n #+options: x"
+
+[[case]]
+id = "485-lists-include-last-h7t5"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [@3] a\n#+macro: m" }
+
+[[case]]
+id = "488-lists-direct-h7t5n"
+input = "- [@3] a\n#+macro: m"
+
+[[case]]
+id = "490-lists-include-last-h7t6"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [@3] a\n #+title: t" }
+
+[[case]]
+id = "493-lists-direct-h7t6n"
+input = "- [@3] a\n #+title: t"
+
+[[case]]
+id = "495-lists-include-last-h7t7"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [@3] a\n # c" }
+
+[[case]]
+id = "498-lists-direct-h7t7n"
+input = "- [@3] a\n # c"
+
+[[case]]
+id = "500-lists-include-last-h7t8"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [@3] a\n : x" }
+
+[[case]]
+id = "503-lists-direct-h7t8n"
+input = "- [@3] a\n : x"
+
+[[case]]
+id = "505-lists-include-last-h7t9"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [@3] a\n#" }
+
+[[case]]
+id = "508-lists-direct-h7t9n"
+input = "- [@3] a\n#"
+
+[[case]]
+id = "510-lists-include-last-h7t10"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [@3] a\n-----" }
+
+[[case]]
+id = "513-lists-direct-h7t10n"
+input = "- [@3] a\n-----"
+
+[[case]]
+id = "515-lists-include-last-h7t11"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [@3] a\n:foo:" }
+
+[[case]]
+id = "518-lists-direct-h7t11n"
+input = "- [@3] a\n:foo:"
+
+[[case]]
+id = "520-lists-include-last-h7t12"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [@3] a\n:END:" }
+
+[[case]]
+id = "523-lists-direct-h7t12n"
+input = "- [@3] a\n:END:"
+
+[[case]]
+id = "525-lists-include-last-h8t0"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "1. a\n# c" }
+
+[[case]]
+id = "530-lists-include-last-h8t1"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "1. a\n: x" }
+
+[[case]]
+id = "535-lists-include-last-h8t2"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "1. a\n #+macro: m" }
+
+[[case]]
+id = "540-lists-include-last-h8t3"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "1. a\n #+link: a b" }
+
+[[case]]
+id = "545-lists-include-last-h8t4"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "1. a\n #+options: x" }
+
+[[case]]
+id = "548-lists-direct-h8t4n"
+input = "1. a\n #+options: x"
+
+[[case]]
+id = "550-lists-include-last-h8t5"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "1. a\n#+macro: m" }
+
+[[case]]
+id = "555-lists-include-last-h8t6"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "1. a\n #+title: t" }
+
+[[case]]
+id = "560-lists-include-last-h8t7"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "1. a\n # c" }
+
+[[case]]
+id = "565-lists-include-last-h8t8"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "1. a\n : x" }
+
+[[case]]
+id = "570-lists-include-last-h8t9"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "1. a\n#" }
+
+[[case]]
+id = "575-lists-include-last-h8t10"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "1. a\n-----" }
+
+[[case]]
+id = "580-lists-include-last-h8t11"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "1. a\n:foo:" }
+
+[[case]]
+id = "585-lists-include-last-h8t12"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "1. a\n:END:" }
+
+[[case]]
+id = "590-lists-include-last-h9t0"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a :: b\n# c" }
+
+[[case]]
+id = "595-lists-include-last-h9t1"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a :: b\n: x" }
+
+[[case]]
+id = "600-lists-include-last-h9t2"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a :: b\n #+macro: m" }
+
+[[case]]
+id = "605-lists-include-last-h9t3"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a :: b\n #+link: a b" }
+
+[[case]]
+id = "610-lists-include-last-h9t4"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a :: b\n #+options: x" }
+
+[[case]]
+id = "613-lists-direct-h9t4n"
+input = "- a :: b\n #+options: x"
+
+[[case]]
+id = "615-lists-include-last-h9t5"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a :: b\n#+macro: m" }
+
+[[case]]
+id = "620-lists-include-last-h9t6"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a :: b\n #+title: t" }
+
+[[case]]
+id = "625-lists-include-last-h9t7"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a :: b\n # c" }
+
+[[case]]
+id = "630-lists-include-last-h9t8"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a :: b\n : x" }
+
+[[case]]
+id = "635-lists-include-last-h9t9"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a :: b\n#" }
+
+[[case]]
+id = "640-lists-include-last-h9t10"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a :: b\n-----" }
+
+[[case]]
+id = "645-lists-include-last-h9t11"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a :: b\n:foo:" }
+
+[[case]]
+id = "650-lists-include-last-h9t12"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- a :: b\n:END:" }
+
+[[case]]
+id = "655-lists-include-last-h10t0"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [X] a\n  b\n# c" }
+
+[[case]]
+id = "660-lists-include-last-h10t1"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [X] a\n  b\n: x" }
+
+[[case]]
+id = "665-lists-include-last-h10t2"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [X] a\n  b\n #+macro: m" }
+
+[[case]]
+id = "670-lists-include-last-h10t3"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [X] a\n  b\n #+link: a b" }
+
+[[case]]
+id = "675-lists-include-last-h10t4"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [X] a\n  b\n #+options: x" }
+
+[[case]]
+id = "678-lists-direct-h10t4n"
+input = "- [X] a\n  b\n #+options: x"
+
+[[case]]
+id = "680-lists-include-last-h10t5"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [X] a\n  b\n#+macro: m" }
+
+[[case]]
+id = "685-lists-include-last-h10t6"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [X] a\n  b\n #+title: t" }
+
+[[case]]
+id = "690-lists-include-last-h10t7"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [X] a\n  b\n # c" }
+
+[[case]]
+id = "695-lists-include-last-h10t8"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [X] a\n  b\n : x" }
+
+[[case]]
+id = "700-lists-include-last-h10t9"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [X] a\n  b\n#" }
+
+[[case]]
+id = "705-lists-include-last-h10t10"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [X] a\n  b\n-----" }
+
+[[case]]
+id = "710-lists-include-last-h10t11"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [X] a\n  b\n:foo:" }
+
+[[case]]
+id = "715-lists-include-last-h10t12"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "- [X] a\n  b\n:END:" }
+
+[[case]]
+id = "720-lists-include-last-h11t0"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "| t |\n# c" }
+
+[[case]]
+id = "725-lists-include-last-h11t1"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "| t |\n: x" }
+
+[[case]]
+id = "730-lists-include-last-h11t2"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "| t |\n #+macro: m" }
+
+[[case]]
+id = "735-lists-include-last-h11t3"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "| t |\n #+link: a b" }
+
+[[case]]
+id = "740-lists-include-last-h11t4"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "| t |\n #+options: x" }
+
+[[case]]
+id = "743-lists-direct-h11t4n"
+input = "| t |\n #+options: x"
+
+[[case]]
+id = "745-lists-include-last-h11t5"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "| t |\n#+macro: m" }
+
+[[case]]
+id = "750-lists-include-last-h11t6"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "| t |\n #+title: t" }
+
+[[case]]
+id = "755-lists-include-last-h11t7"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "| t |\n # c" }
+
+[[case]]
+id = "760-lists-include-last-h11t8"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "| t |\n : x" }
+
+[[case]]
+id = "765-lists-include-last-h11t9"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "| t |\n#" }
+
+[[case]]
+id = "770-lists-include-last-h11t10"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "| t |\n-----" }
+
+[[case]]
+id = "775-lists-include-last-h11t11"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "| t |\n:foo:" }
+
+[[case]]
+id = "780-lists-include-last-h11t12"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = "| t |\n:END:" }
