@@ -248,7 +248,7 @@ fn a_directory_gives_the_error_texts_of_ghc() {
         #[cfg(not(unix))]
         assert!(
             got.starts_with(&format!("{path}: withBinaryFile: ")),
-            "expected directory open error for {call}, got {got}"
+            "expected a directory open error like `{text}` for {call}, got {got}"
         );
     }
 }
