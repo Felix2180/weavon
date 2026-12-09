@@ -613,6 +613,47 @@ fn build_reports_skipped_rendered_siblings_for_spaces_unicode_uppercase_and_subf
 }
 
 #[test]
+fn build_matches_file_names_that_differ_only_in_unicode_normal_form() {
+    const NFC: &str = "caf\u{e9}";
+    const NFD: &str = "cafe\u{301}";
+    let work = Work::new("normal-form");
+
+    work.write(&format!("glob/{NFD}.md"), "# Cafe\n");
+    let res = work.run(&[
+        "build",
+        &format!("glob/{NFC}*.md"),
+        "--output-dir",
+        "glob-out",
+        "--no-cache",
+    ]);
+    assert_eq!(res.code, 0, "{}", res.stderr);
+    assert!(res.stderr.contains("Converted 1/1"), "{}", res.stderr);
+
+    work.write(&format!("pair/{NFD}.md"), "# Cafe\n");
+    work.write(&format!("pair/{NFC}.html"), "<h1>Hand Cafe</h1>\n");
+    let res = work.run(&["build", "pair", "--output-dir", "pair-out", "--no-cache"]);
+    assert_eq!(res.code, 0, "{}", res.stderr);
+    assert!(
+        weavon::shared::nfc(&res.stderr).contains(&format!("skipped 'pair/{NFC}.html'")),
+        "{}",
+        res.stderr
+    );
+
+    work.write(
+        "book/weavon.yaml",
+        &format!("title: T\nchapters:\n  - one.md\n  - {NFD}.md\ntargets:\n  html: {{}}\n"),
+    );
+    work.write("book/one.md", &format!("# One\n\nSee [cafe]({NFC}.md).\n"));
+    work.write(&format!("book/{NFD}.md"), "# Cafe Chapter\n");
+    let res = work.run_with(&["build", "--no-cache"], None, |cmd| {
+        cmd.current_dir(work.0.join("book"));
+    });
+    assert_eq!(res.code, 0, "{}", res.stderr);
+    let html = read(&work, "book/dist/index.html");
+    assert!(html.contains("href=\"#cafe-chapter\""), "{html}");
+}
+
+#[test]
 fn version_formats_and_options_hints_preserve_compat_parity() {
     let work = Work::new("cli-ux");
 
