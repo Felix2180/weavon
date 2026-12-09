@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "code-block#read": {
       "key": "4ac5e6bf267ee8ed",

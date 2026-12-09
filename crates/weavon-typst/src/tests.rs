@@ -630,6 +630,44 @@ fn writer_escapes_markup_after_line_breaks() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn writer_spaces_dividers_and_raw_typst_like_pandoc() -> Result<()> {
+    let plain = |text: &str| Block::Plain(vec![Inline::Str(text.into())]);
+    let para = |text: &str| Block::Para(vec![Inline::Str(text.into())]);
+    let raw = || Block::RawBlock(Box::new((Format("typst".into()), "#r".into())));
+    let header = || {
+        Block::Header(Box::new((
+            1,
+            Attr::default(),
+            vec![Inline::Str("h".into())],
+        )))
+    };
+    let cases = [
+        (vec![Block::HorizontalRule], "#divider()\n"),
+        (vec![plain("a"), Block::HorizontalRule], "a\n\n#divider()\n"),
+        (vec![header(), Block::HorizontalRule], "= h\n\n#divider()\n"),
+        (
+            vec![Block::BlockQuote(vec![Block::HorizontalRule])],
+            "#quote(block: true)[\n\n#divider()\n]\n",
+        ),
+        (
+            vec![Block::BulletList(vec![vec![Block::HorizontalRule]])],
+            "- \n\n  #divider()\n",
+        ),
+        (
+            vec![Block::Para(vec![Inline::Note(vec![Block::HorizontalRule])])],
+            "#footnote[\n\n#divider()]\n",
+        ),
+        (vec![raw(), para("z")], "#r\nz\n"),
+        (vec![raw(), raw()], "#r\n#r"),
+        (vec![para("a"), raw(), para("z")], "a\n\n#r\nz\n"),
+    ];
+    for (blocks, expected) in cases {
+        assert_eq!(write_blocks(blocks)?, expected);
+    }
+    Ok(())
+}
+
 fn write_blocks(blocks: Vec<Block>) -> Result<String> {
     let doc = Pandoc {
         blocks,
@@ -638,6 +676,59 @@ fn write_blocks(blocks: Vec<Block>) -> Result<String> {
     let mut options = WriterOptions::default();
     options.extensions = default_extensions("typst");
     super::writer::write(&doc, &options, &mut Context::pure()).map_err(Into::into)
+}
+
+#[test]
+fn writer_keeps_the_break_after_the_last_block_of_a_cell() -> Result<()> {
+    let text = |text: &str| vec![Inline::Str(text.into())];
+    let cases = [
+        (vec![Block::Plain(text("x"))], "[x],"),
+        (vec![Block::Para(text("y"))], "[y\n\n    ],"),
+        (
+            vec![
+                Block::Plain(text("x")),
+                Block::BulletList(vec![vec![Block::Plain(text("a"))]]),
+            ],
+            "[x\n    - a\n\n    ],",
+        ),
+        (
+            vec![Block::Header(Box::new((2, Attr::default(), text("h"))))],
+            "[== h\n    ],",
+        ),
+        (
+            vec![Block::header(2, Attr::new("a", vec![], vec![]), text("h"))],
+            "[== h\n    <a>],",
+        ),
+        (
+            vec![Block::RawBlock(Box::new((
+                Format("typst".into()),
+                "#r".into(),
+            )))],
+            "[#r],",
+        ),
+    ];
+    for (content, expected) in cases {
+        let table = Table {
+            col_specs: vec![ColSpec::default()],
+            bodies: vec![TableBody {
+                body: vec![Row {
+                    cells: vec![Cell {
+                        content,
+                        ..Cell::default()
+                    }],
+                    ..Row::default()
+                }],
+                ..TableBody::default()
+            }],
+            ..Table::default()
+        };
+        let out = write_blocks(vec![Block::Table(Box::new(table))])?;
+        assert!(
+            out.contains(&format!("\n    {expected}\n")),
+            "{expected:?} in {out:?}"
+        );
+    }
+    Ok(())
 }
 
 fn write_equation(id: &str) -> Result<String> {

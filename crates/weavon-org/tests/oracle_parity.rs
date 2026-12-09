@@ -1,4 +1,4 @@
-//! Compares Org conversions with Pandoc 3.13.
+//! Compares Org conversions with <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 
 use std::env;
 use std::fs;
@@ -174,7 +174,7 @@ fn check_writer(name: &str, expected: &str, doc: &Pandoc, standalone: bool) -> T
 }
 
 #[test]
-#[ignore = "Requires the sourced Weavon environment and the Pandoc 3.13 oracle."]
+#[ignore = "Requires the sourced Weavon environment and the Pandoc 3.14 oracle."]
 fn oracle_parity() -> TestResult {
     let corpus = env::var("WEAVON_CORPUS")?;
     let fixtures = Path::new(&env::var("WEAVON_PANDOC_SRC")?).join("test");
@@ -256,7 +256,7 @@ fn oracle_parity() -> TestResult {
 }
 
 #[test]
-#[ignore = "Requires the sourced Weavon environment and the Pandoc 3.13 oracle."]
+#[ignore = "Requires the sourced Weavon environment and the Pandoc 3.14 oracle."]
 fn review_reader_parity() -> TestResult {
     let cases = [
         (
@@ -332,7 +332,7 @@ fn review_reader_parity() -> TestResult {
 }
 
 #[test]
-#[ignore = "Requires the sourced Weavon environment and the Pandoc 3.13 oracle."]
+#[ignore = "Requires the sourced Weavon environment and the Pandoc 3.14 oracle."]
 fn review_include_parity() -> TestResult {
     let temp = Path::new(&env::var("WEAVON_ENV")?).join("tmp");
     let file = temp.join(format!("org-review-include-{}", std::process::id()));
@@ -360,7 +360,7 @@ fn review_include_parity() -> TestResult {
 }
 
 #[test]
-#[ignore = "Requires the sourced Weavon environment and the Pandoc 3.13 oracle."]
+#[ignore = "Requires the sourced Weavon environment and the Pandoc 3.14 oracle."]
 fn review_writer_parity() -> TestResult {
     use weavon_core::WrapOption;
 

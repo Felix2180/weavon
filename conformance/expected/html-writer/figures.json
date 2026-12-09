@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "figure-caption-markup#e2e:html": {
       "key": "ef955eea858aeb02",

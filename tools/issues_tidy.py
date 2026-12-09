@@ -101,6 +101,31 @@ def tidy(text):
     return "\n".join(line for section in sections for line in section) + "\n"
 
 
+CLOSED_BY_RE = re.compile(r"\bClosed by\b", re.IGNORECASE)
+
+
+def find_closed_in_open_tables(text, label="docs/ISSUES.md"):
+    """Return file:line findings for any row containing 'Closed by' in a non-closed table."""
+    findings = []
+    in_closed_section = False
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if line.startswith("## "):
+            in_closed_section = line.strip() == CLOSED
+            continue
+        if in_closed_section or not line.startswith("|"):
+            continue
+        row_cells = cells(line)
+        if not row_cells or row_cells[0] == "ID" or set(row_cells[0]) <= {"-", " "}:
+            continue
+        if ISSUE_ID.fullmatch(row_cells[0]) is None:
+            continue
+        if CLOSED_BY_RE.search(line):
+            findings.append(
+                f"{label}:{lineno}: row `{row_cells[0]}` contains 'Closed by' in an open table"
+            )
+    return findings
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("path", nargs="?", type=Path, default=DEFAULT_ISSUES)
@@ -112,7 +137,10 @@ def main(argv=None):
         old = args.path.read_text(encoding="utf-8")
         new = tidy(old)
         if args.check:
-            return int(new != old)
+            closed_findings = find_closed_in_open_tables(old, label=str(args.path))
+            for finding in closed_findings:
+                print(finding, file=sys.stderr)
+            return int(new != old or bool(closed_findings))
         if args.dry_run:
             sys.stdout.writelines(difflib.unified_diff(
                 old.splitlines(keepends=True), new.splitlines(keepends=True),

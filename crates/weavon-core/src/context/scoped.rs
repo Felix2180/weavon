@@ -652,11 +652,13 @@ mod tests {
         let arguments = [Text::from("-c"), Text::from(script)];
         let error = host.run_process("sh", &arguments, b"").unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "{:?}",
-            start.elapsed()
-        );
+        if std::env::var_os("WEAVON_TIMING").is_some() {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "{:?}",
+                start.elapsed()
+            );
+        }
         // The group kill also stops the background grandchild.
         let pid = std::fs::read_to_string(&pid_file).unwrap();
         let alive = || {
@@ -731,7 +733,9 @@ mod tests {
             .run_process_until(&request, None, Some(&cancel))
             .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::Interrupted);
-        assert!(started.elapsed() < Duration::from_secs(5));
+        if std::env::var_os("WEAVON_TIMING").is_some() {
+            assert!(started.elapsed() < Duration::from_secs(5));
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

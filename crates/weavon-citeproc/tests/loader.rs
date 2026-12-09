@@ -45,8 +45,12 @@ fn dependent(href: &str) -> String {
 /// The result of `read_style`: the exit code and the text, or `0` and `ok`.
 fn load(folder: &str, path: &str) -> (i32, String) {
     let mut context = Context::native();
+    let previous = std::env::current_dir().unwrap();
     std::env::set_current_dir(folder).unwrap();
-    match weavon_citeproc::read_style(&mut context, path) {
+    let result = weavon_citeproc::read_style(&mut context, path);
+    // Restore cwd before returning so Windows can remove `folder` at test end.
+    std::env::set_current_dir(&previous).unwrap();
+    match result {
         Ok(_) => (0, "ok".into()),
         Err(error) => (
             error.exit_code(),

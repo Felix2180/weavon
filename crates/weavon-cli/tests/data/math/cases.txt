@@ -1,7 +1,7 @@
 # The math torture cases of `tests/math_parity.rs`. Each case starts with a
 # line `=== NAME` and an optional `from=FORMAT`. The lines up to the next
 # case are the Markdown input. `tools/math-parity/make_golden.py` runs
-# Pandoc 3.13 on each case and writes `golden.json`.
+# the declared oracle on each case and writes `golden.json`.
 === inline-dollar
 Inline $x^2 + y^2 = z^2$ math.
 === display-dollar

@@ -98,7 +98,7 @@ pub(crate) fn default_extensions_of(format: &str) -> Extensions {
 
 /// All extensions of a format; an unknown format gets
 /// `east_asian_line_breaks`.
-fn all(format: &str) -> Extensions {
+pub(crate) fn all(format: &str) -> Extensions {
     let all = supported_extensions(format);
     if all.is_empty() {
         Extensions::from_list(&[Extension::EastAsianLineBreaks])

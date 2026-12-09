@@ -14,9 +14,9 @@ use weavon_core::{CompatMode, Context};
 use weavon_lua::{FilterEnvironment, LuaFilter, apply_filter};
 use weavon_templates::Val;
 
-/// The lines that differ for a known reason: the abbreviation table of
-/// `weavon-core` has 76 of the 80 entries of Pandoc (row I-LUA-27).
-const KNOWN: [&str; 1] = ["R abbreviations = "];
+/// All fields of `PANDOC_READER_OPTIONS` and `PANDOC_WRITER_OPTIONS` match
+/// the oracle without exceptions.
+const KNOWN: [&str; 0] = [];
 
 fn position(value: &str) -> CaptionPosition {
     if value == "above" {
@@ -316,4 +316,48 @@ assert(opts.html_math_method.url == "\239\191\189", tostring(opts.html_math_meth
         error.contains("failed to decode"),
         "unexpected error for numeric method: {error}"
     );
+}
+
+#[test]
+fn reader_and_writer_options_abbreviations_highlight_method_and_tostring() {
+    let source = br#"
+-- Library ReaderOptions{} uses Pandoc's 28 default abbreviations.
+local ro = pandoc.ReaderOptions{}
+local ro_keys = {}
+for k in pairs(ro.abbreviations) do ro_keys[#ro_keys + 1] = k end
+table.sort(ro_keys)
+assert(#ro_keys == 28, 'expected 28 library abbreviations, got ' .. #ro_keys)
+assert(ro.abbreviations['M.D.'] and ro.abbreviations['Ph.D.'])
+assert(not ro.abbreviations['Apr.'])
+
+-- CLI PANDOC_READER_OPTIONS uses all 80 default abbreviations.
+local cli_keys = {}
+for k in pairs(PANDOC_READER_OPTIONS.abbreviations) do cli_keys[#cli_keys + 1] = k end
+assert(#cli_keys == 80, 'expected 80 CLI abbreviations, got ' .. #cli_keys)
+assert(PANDOC_READER_OPTIONS.abbreviations['M.D.'])
+assert(PANDOC_READER_OPTIONS.abbreviations['Ph.D.'])
+assert(PANDOC_READER_OPTIONS.abbreviations['aetat.'])
+
+-- highlight_method for a named style is a skylighting style table.
+local hm = PANDOC_WRITER_OPTIONS.highlight_method
+assert(type(hm) == 'table', 'expected style table, got ' .. type(hm))
+assert(hm['background-color'] == '#ffffff', tostring(hm['background-color']))
+assert(hm['text-styles']['Alert'].bold == true)
+
+-- WriterOptions accepts a style table and formats tostring in Pandoc Show form.
+local wo = pandoc.WriterOptions{ highlight_method = hm }
+assert(type(wo.highlight_method) == 'table')
+assert(wo.highlight_method['background-color'] == '#ffffff')
+local ws = tostring(pandoc.WriterOptions{})
+assert(ws:sub(1, 15) == 'WriterOptions {', ws)
+assert(ws:find('writerHighlightMethod = DefaultHighlighting', 1, true), ws)
+"#;
+    let filter = LuaFilter {
+        path: "opts_parity.lua",
+        source,
+    };
+    let mut env = FilterEnvironment::new("html");
+    env.writer_options.highlight_method = weavon_core::HighlightMethod::Style("kate".into());
+    env.writer_options.highlight_style = Some("kate".into());
+    apply_filter(&mut Pandoc::default(), &filter, &env, &mut Context::pure()).unwrap();
 }

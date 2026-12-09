@@ -1,7 +1,7 @@
 # Installs the weavon program from a GitHub Release of Weavon on Windows.
 #
 #   irm https://weavon.org/install.ps1 | iex
-#   & ([scriptblock]::Create((irm https://weavon.org/install.ps1))) -AsPandoc
+#   irm https://weavon.org/install.ps1 | iex; weavon setup --as-pandoc
 #
 # The script works in Windows PowerShell 5.1 and in PowerShell 7. It uses
 # `return` and `throw`, never `exit`, so `iex` does not close your shell.

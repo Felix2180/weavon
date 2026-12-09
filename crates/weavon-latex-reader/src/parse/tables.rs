@@ -35,10 +35,20 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             self.argument_tokens();
             placement = None;
         }
-        self.floats.push(Float::default());
+        self.floats.push(Float::figure());
         let content = self.blocks(End::Environment(name));
         let float = self.floats.pop().unwrap_or_default();
         let content = content?;
+        if name == "subfigure"
+            && let Some(parent) = self.floats.last_mut()
+        {
+            if float.caption.is_some() {
+                parent.caption = float.caption.clone();
+            }
+            if float.label.is_some() {
+                parent.label = float.label.clone();
+            }
+        }
         let label = float.label.unwrap_or_default();
         self.number_float(0, &label);
         let mut attr = Attr {
@@ -76,9 +86,12 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         if let Some(label) = &float.label {
             self.number_float(1, label);
         }
-        for block in &mut content {
+        walk_blocks_mut(&mut content, |block| {
             if let Block::Table(table) = block {
-                if let Some((short, long)) = float.caption.clone() {
+                if let Some((short, mut long)) = float.caption.clone() {
+                    if let Some(label) = &float.label {
+                        remove_caption_label_span(&mut long, label);
+                    }
                     table.caption = Caption {
                         short,
                         long: vec![Block::Plain(long)],
@@ -88,7 +101,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                     table.attr.id = label.clone();
                 }
             }
-        }
+        });
         Ok(content)
     }
 
@@ -118,7 +131,10 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         };
         let mut block = result?;
         if is_longtable && let Block::Table(table) = &mut block {
-            if let Some((short, long)) = float.caption {
+            if let Some((short, mut long)) = float.caption {
+                if let Some(label) = &float.label {
+                    remove_caption_label_span(&mut long, label);
+                }
                 table.caption = Caption {
                     short,
                     long: vec![Block::Plain(long)],
@@ -427,11 +443,33 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                     self.bump();
                     rule = true;
                 }
-                "endfoot" | "endlastfoot" if is_longtable => {
+                "cline" => {
                     self.bump();
+                    return Ok(true);
                 }
-                "cline" | "cmidrule" => {
+                "cmidrule" => {
                     self.bump();
+                    self.skip_options()?;
+                    self.skip_spaces();
+                    if self
+                        .peek_raw()
+                        .is_some_and(|tok| tok.kind() == Kind::Other('('))
+                    {
+                        self.bump();
+                        let mut depth = 1usize;
+                        while let Some(tok) = self.bump() {
+                            match tok.kind() {
+                                Kind::Other('(') => depth += 1,
+                                Kind::Other(')') => {
+                                    depth -= 1;
+                                    if depth == 0 {
+                                        break;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
                     return Ok(true);
                 }
                 _ => return Ok(rule),
@@ -613,4 +651,33 @@ fn relative_column_width(text: &str) -> ColWidth {
         .and_then(|width| width.parse::<f64>().ok())
         .filter(|width| width.is_finite() && *width >= 0.0)
         .map_or(ColWidth::ColWidthDefault, ColWidth::ColWidth)
+}
+
+fn remove_caption_label_span(inlines: &mut Vec<Inline>, label: &str) {
+    let mut out = Vec::with_capacity(inlines.len());
+    let mut removed_prev = false;
+    for inline in inlines.drain(..) {
+        let is_target = matches!(
+            &inline,
+            Inline::Span(b)
+                if b.0.id.as_str() == label
+                    && b.0.classes.is_empty()
+                    && b.1.is_empty()
+                    && matches!(
+                        b.0.attributes.as_slice(),
+                        [(k, v)] if k.as_str() == "label" && v.as_str() == label
+                    )
+        );
+        if is_target {
+            removed_prev = true;
+            continue;
+        }
+        if removed_prev && inline == Inline::Space && out.last() == Some(&Inline::Space) {
+            removed_prev = false;
+            continue;
+        }
+        removed_prev = false;
+        out.push(inline);
+    }
+    *inlines = out;
 }

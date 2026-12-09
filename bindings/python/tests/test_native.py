@@ -90,8 +90,8 @@ class ManagedDocumentTest(unittest.TestCase):
         self.assertTrue(docx.startswith(b"PK\x03\x04"))
 
     def test_parse_bytes_and_compat_mode(self) -> None:
-        doc = Document.parse(b"# Title\n\n*ok*", "markdown", compat="pandoc-3.13")
-        html = doc.to_format("html", compat="pandoc-3.13")
+        doc = Document.parse(b"# Title\n\n*ok*", "markdown", compat="pandoc-3.14")
+        html = doc.to_format("html", compat="pandoc-3.14")
         self.assertIn("<em>ok</em>", html)
 
     def test_to_format_standalone_and_svg_math(self) -> None:

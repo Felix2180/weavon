@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import contextlib
 import functools
-import hashlib
 import http.server
 import io
 import json
@@ -17,11 +16,9 @@ import os
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 import threading
 import unittest
-import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -60,9 +57,7 @@ def _build_minimal_repo_copy(dst_root: Path) -> None:
         "spec/server-summary.json",
         "spec/corpus.json",
         "spec/pandoc-testsuite.json",
-        "benchmarks/results/0.3.0-wall-macos-arm64.json",
-        "benchmarks/results/0.3.0-wasm.json",
-        "benchmarks/results/0.3.0-release-assets.json",
+        *D.BENCH_RESULT_FILES.values(),
         "spec/inventory/oracle.json",
         "spec/inventory/input-formats.json",
         "spec/inventory/output-formats.json",
@@ -249,14 +244,15 @@ class TestSingleSourceFacts(unittest.TestCase):
         """Point 1 + Item 3: mutating WALL_ROWS and rebuilding site JSON fails bound spans in README.md and docs/BENCHMARKS.md."""
         def mutate_wall(text: str) -> str:
             doc = json.loads(text)
-            for row in doc["wallRows"]:
-                if row["slug"] == "md-html":
-                    row["weavonMs"] = 19.50
-                if row["slug"] == "json-latex-plain":
-                    row["weavonRssMiB"] = 7.9
+            for wl in doc["workloads"]:
+                if wl["id"] == "md-html":
+                    wl["tools"]["weavon"]["median_ms"] = 19.50
+                    wl["comparison"]["speedup_median"] = 77.7
+                if wl["id"] == "json-latex-nohl":
+                    wl["tools"]["weavon"]["peak_memory_mib"] = 7.9
             return json.dumps(doc, indent=2) + "\n"
 
-        self._mutate_file("benchmarks/results/0.3.0-wall-macos-arm64.json", mutate_wall)
+        self._mutate_file(D.RESULT_FILES["bench"], mutate_wall)
         mutated_repo = D.load_repo_facts(self.tmp_root)
         with (
             mock.patch.object(build_site, "ROOT", self.tmp_root),
@@ -276,27 +272,48 @@ class TestSingleSourceFacts(unittest.TestCase):
         self.assertIn("docs/BENCHMARKS.md", stale_paths, msg=stale)
 
     # -------------------------------------------------------------------------
-    # Point 2 & Point 4: Allowlist unused-entry failure & fix/pandoc-3.14-proof
+    # Point 2 & Point 4: Allowlist unused-entry failure & pending branch entries
     # -------------------------------------------------------------------------
 
-    def test_point2_and_point4_allowlist_unused_entry_and_pandoc_branch_entries(self) -> None:
-        """Point 2 + Point 4: exact allowlist entries exist for fix/pandoc-3.14-proof and fail when those lines change."""
-        full_allow = json.loads((ROOT / check_facts.ALLOWLIST_REL).read_text(encoding="utf-8"))
-        branch_entries = [
-            e for e in full_allow["entries"]
-            if e["reason"] == "owned by branch fix/pandoc-3.14-proof"
-        ]
-        branch_paths = {e["path"] for e in branch_entries}
-        self.assertIn("tools/math-parity/make_audit_golden.py", branch_paths)
-        self.assertIn("tools/fetch-csl-locales.sh", branch_paths)
+    _DEMO_BRANCH = "fix/demo-pending"
+    _DEMO_LINE = "The demo oracle is Pandoc 3.13."
 
-        # Simulate fix/pandoc-3.14-proof updating tools/fetch-csl-locales.sh -> unused allowlist entry MUST fail.
+    def _plant_pending_entry(self) -> None:
+        """Adds an old-version line to README.md and a pending allowlist entry for it."""
+        self._mutate_file("README.md", lambda text: text + "\n" + self._DEMO_LINE + "\n")
+
+        def add_entry(text: str) -> str:
+            doc = json.loads(text)
+            doc["entries"].append({
+                "path": "README.md",
+                "text": self._DEMO_LINE,
+                "class": "pending",
+                "reason": f"owned by branch {self._DEMO_BRANCH}",
+                "branch": self._DEMO_BRANCH,
+            })
+            return json.dumps(doc, indent=2) + "\n"
+
+        self._mutate_file(check_facts.ALLOWLIST_REL, add_entry)
+
+    def test_point2_and_point4_allowlist_unused_entry_and_pandoc_branch_entries(self) -> None:
+        """Point 2 + Point 4: a pending branch entry holds its line and fails when that line changes."""
+        self._plant_pending_entry()
+        _, findings = check_facts.check_repo(self.tmp_root)
+        self.assertFalse(
+            [f for f in findings if f.status == "stale" and f.path == "README.md"],
+            msg=findings,
+        )
+
+        # The branch updates the line, so the allowlist entry is unused and MUST fail.
         self._mutate_file(
-            "tools/fetch-csl-locales.sh",
-            lambda text: text.replace("Pandoc 3.13", "<!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->"),
+            "README.md",
+            lambda text: text.replace(
+                self._DEMO_LINE,
+                "The demo oracle is <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.",
+            ),
         )
         _, findings = check_facts.check_repo(self.tmp_root)
-        unused = [f for f in findings if f.status == "stale" and f.fact == "allowlist" and f.path == "tools/fetch-csl-locales.sh"]
+        unused = [f for f in findings if f.status == "stale" and f.fact == "allowlist" and f.path == "README.md"]
         self.assertTrue(unused, msg=findings)
         self.assertIn("remove unused allowlist entry", unused[0].expected)
 
@@ -512,6 +529,7 @@ class TestSingleSourceFacts(unittest.TestCase):
 
     def test_item3_allowlist_classes_release_gate_and_merged_branch(self) -> None:
         """Allowlist classes are validated, release gate rejects pending, and merged pending branch fails normal check."""
+        self._plant_pending_entry()
         # 1. Normal CLI check prints pending count
         proc = self._run_cli("--check-facts", "--root", str(self.tmp_root))
         self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
@@ -559,10 +577,10 @@ class TestSingleSourceFacts(unittest.TestCase):
             self.assertTrue(check_facts._is_branch_merged_into_main(groot, "fix/demo-merged"))
 
         # And check_repo fails normal check when a pending branch is marked merged
-        _, findings = check_facts.check_repo(self.tmp_root, merged_branches={"fix/pandoc-3.14-proof"})
+        _, findings = check_facts.check_repo(self.tmp_root, merged_branches={self._DEMO_BRANCH})
         merged_stale = [f for f in findings if f.status == "stale" and f.fact == "allowlist_pending"]
         self.assertTrue(merged_stale, msg="expected allowlist_pending failure for merged branch")
-        self.assertIn("fix/pandoc-3.14-proof", merged_stale[0].found)
+        self.assertIn(self._DEMO_BRANCH, merged_stale[0].found)
 
     def test_item5_unified_counts_match_across_cli_modes_and_allowlist_file(self) -> None:
         """--check-facts, --list-facts, --update-facts, and spec/facts-allowlist.json report one consistent set of counts."""
@@ -651,6 +669,9 @@ class TestSingleSourceFacts(unittest.TestCase):
             "tools/measure/licence-allow.tsv",
             "tools/site/check_facts.py",
             "tools/measure/test_facts.py",
+            "tools/check_repo_hygiene.py",
+            "tools/test_check_repo_hygiene.py",
+            "tools/repo-hygiene-baseline.json",
         }
         record_only_re = _re.compile(r"(?:/tests/(?:fixtures|replay|data)/|\.jsonl$|\.tsv$|replay\.json$)")
 
@@ -777,26 +798,33 @@ class TestSingleSourceFacts(unittest.TestCase):
             ]
 
         def bump_binary_size():
-            return [mut_text("benchmarks/results/0.3.0-release-assets.json", lambda s: s.replace(str(h_bytes), "9876543"))]
+            def mut_size(s: str) -> str:
+                b = json.loads(s)
+                for t in b["release_assets"]["targets"]:
+                    if t["target"] == D.HEADLINE_TARGET:
+                        t["binary_bytes"] = 9876543
+                return json.dumps(b, indent=2) + "\n"
+            return [mut_text(D.RESULT_FILES["bench"], mut_size)]
 
         def bump_wall():
             def mut_wall(s: str) -> str:
                 w = json.loads(s)
-                for row in w.get("wallRows", []):
-                    row["weavonMs"] = round(float(row["weavonMs"]) * 1.73, 2)
-                if "coldStart" in w:
-                    w["coldStart"]["weavonMs"] = 9.99
+                for wl in w["workloads"]:
+                    if wl["suite"] in ("conversion", "cold-start"):
+                        wl["tools"]["weavon"]["median_ms"] = round(float(wl["tools"]["weavon"]["median_ms"]) * 1.73, 2)
+                        if "comparison" in wl:
+                            wl["comparison"]["speedup_median"] = round(float(wl["comparison"]["speedup_median"]) / 1.73, 3)
                 return json.dumps(w, indent=2) + "\n"
-            return [mut_text("benchmarks/results/0.3.0-wall-macos-arm64.json", mut_wall)]
+            return [mut_text(D.RESULT_FILES["bench"], mut_wall)]
 
         def bump_wasm():
             def mut_wasm(s: str) -> str:
                 w = json.loads(s)
-                for b in w.get("bundles", []):
-                    b["rawBytes"] = int(b["rawBytes"]) + 777777
-                    b["gzipBytes"] = int(b["gzipBytes"]) + 333333
+                for b in w["wasm_bundles"]:
+                    b["raw_bytes"] = int(b["raw_bytes"]) + 777777
+                    b["gzip_bytes"] = int(b["gzip_bytes"]) + 333333
                 return json.dumps(w, indent=2) + "\n"
-            return [mut_text("benchmarks/results/0.3.0-wasm.json", mut_wasm)]
+            return [mut_text(D.RESULT_FILES["bench"], mut_wasm)]
 
         groups = [
             ("pandoc_version", bump_pandoc, _re.compile(rf"(?<![A-Za-z0-9_.-])(?i:pandoc)[\s-]+v?{_re.escape(pver)}\b")),
@@ -982,7 +1010,7 @@ class TestSingleSourceFacts(unittest.TestCase):
         after_same = {rel: (self.tmp_root / rel).read_bytes() for rel in check_facts._USER_HELP_PANDOC_FILES}
         self.assertEqual(before, after_same)
 
-        # Bump oracle.json 3.14 -> 3.15: without rewrite, all 9 help lines are reported stale.
+        # Bump oracle.json 3.14 -> 3.15: without rewrite, all 8 help lines are reported stale.
         oracle_path = self.tmp_root / "spec/inventory/oracle.json"
         orig_oracle = oracle_path.read_text(encoding="utf-8")
         try:
@@ -994,19 +1022,18 @@ class TestSingleSourceFacts(unittest.TestCase):
             self.assertEqual(
                 stale_lines,
                 [
-                    ("crates/weavon-cli/cold_texts.txt", 86),
-                    ("crates/weavon-cli/cold_texts.txt", 98),
-                    ("crates/weavon-cli/cold_texts.txt", 107),
+                    ("crates/weavon-cli/cold_texts.txt", 93),
+                    ("crates/weavon-cli/cold_texts.txt", 105),
+                    ("crates/weavon-cli/cold_texts.txt", 114),
                     ("crates/weavon-data/data/cold/cli_info_native_help_start.txt", 1),
                     ("crates/weavon-data/data/cold/cli_info_native_help_start.txt", 13),
                     ("crates/weavon-data/data/cold/cli_info_native_options_help.txt", 2),
                     ("crates/weavon-data/data/cold/cli_lib_convert_help.txt", 14),
-                    ("crates/weavon-data/data/cold/cli_lib_native_server_help.txt", 21),
                     ("crates/weavon-data/data/cold/cli_usage_setup.txt", 5),
                 ],
             )
 
-            # With rewrite, all 9 lines update to 3.15 (preserving pandoc-3.13 alias) and pass check_repo.
+            # With rewrite, all 8 lines update to 3.15 and pass check_repo.
             check_facts.rewrite_repo(self.tmp_root)
             _, findings_after = check_facts.check_repo(self.tmp_root)
             stale_help_after = [f for f in findings_after if f.status == "stale" and f.path in help_set]
@@ -1015,10 +1042,6 @@ class TestSingleSourceFacts(unittest.TestCase):
                 line_text = (self.tmp_root / rel).read_text(encoding="utf-8").splitlines()[ln - 1]
                 self.assertIn("3.15", line_text, msg=f"{rel}:{ln} not updated")
                 self.assertNotIn("3.14", line_text, msg=f"{rel}:{ln} kept 3.14")
-            self.assertIn(
-                "(pandoc-3.13 alias)",
-                (self.tmp_root / "crates/weavon-cli/cold_texts.txt").read_text(encoding="utf-8"),
-            )
         finally:
             oracle_path.write_text(orig_oracle, encoding="utf-8")
             for rel, raw_b in before.items():
@@ -1102,7 +1125,7 @@ class TestSingleSourceFacts(unittest.TestCase):
 
     def test_missing_result_file_fails_facts_check(self) -> None:
         """Deleting any required result file makes load_repo_facts and CLI check fail."""
-        target = self.tmp_root / "benchmarks/results/0.3.0-wall-macos-arm64.json"
+        target = self.tmp_root / D.RESULT_FILES["bench.linux-x86_64"]
         saved = target.read_text(encoding="utf-8")
         self.addCleanup(lambda: target.write_text(saved, encoding="utf-8"))
         target.unlink()
@@ -1112,148 +1135,27 @@ class TestSingleSourceFacts(unittest.TestCase):
         self.assertEqual(proc.returncode, 1)
         self.assertIn("missing required result file", proc.stderr)
 
-    def test_record_release_assets_script_and_headline_size(self) -> None:
-        """Release asset script computes binary sizes and SHA-256; headline sizes match release row."""
-        sys.path.insert(0, str(ROOT / "tools/release"))
-        import record_release_assets  # noqa: E402
-
-        record_release_assets.validate_record(ROOT / "benchmarks/results/0.3.0-release-assets.json")
-        with tempfile.TemporaryDirectory(prefix="weavon-rel-assets-") as td:
-            adir = Path(td)
-            expected_sizes: dict[str, int] = {}
-            expected_shas: dict[str, str] = {}
-            for idx, (target, _, bin_name, ext) in enumerate(record_release_assets.TARGET_META):
-                payload = b"W" * (1000 + idx * 17)
-                expected_sizes[target] = len(payload)
-                archive = adir / f"weavon-v9.9.9-{target}{ext}"
-                if ext == ".tar.gz":
-                    with tarfile.open(archive, "w:gz") as tf:
-                        info = tarfile.TarInfo(name=f"weavon-v9.9.9-{target}/{bin_name}")
-                        info.size = len(payload)
-                        tf.addfile(info, io.BytesIO(payload))
-                else:
-                    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-                        zf.writestr(f"weavon-v9.9.9-{target}/{bin_name}", payload)
-                expected_shas[target] = hashlib.sha256(archive.read_bytes()).hexdigest()
-
-            out_json = adir / "out.json"
-            self.assertEqual(record_release_assets.main(["--dir", str(adir), "--version", "9.9.9", "--out", str(out_json)]), 0)
-            doc = record_release_assets.validate_record(out_json)
-            for asset in doc["assets"]:
-                self.assertEqual(asset["binaryBytes"], expected_sizes[asset["target"]])
-                self.assertEqual(asset["archiveSha256"], expected_shas[asset["target"]])
-
-        release_doc = json.loads((ROOT / "benchmarks/results/0.3.0-release-assets.json").read_text(encoding="utf-8"))
-        headline_bytes = next(a["binaryBytes"] for a in release_doc["assets"] if a["target"] == "aarch64-apple-darwin")
-        self.assertEqual(headline_bytes, 8979200)
-        self.assertIn("8.98 MB", (ROOT / "README.md").read_text(encoding="utf-8").splitlines()[10])
-        self.assertIn("8.98 MB", (ROOT / "site/assets/og-card.svg").read_text(encoding="utf-8"))
-        self.assertIn("8.98 MB", (ROOT / "site/manifest.webmanifest").read_text(encoding="utf-8"))
-
     # -------------------------------------------------------------------------
     # Point 5: Release-gate unrecorded check & bench/result-files schema v2
     # -------------------------------------------------------------------------
 
     def test_point5_release_gate_rejects_unrecorded_and_accepts_bench_suite_v2(self) -> None:
-        """Point 5: release gate fails on unrecorded result files, CI does not, and site_data accepts bench/result-files schema v2."""
+        """Point 5: release gate fails on unrecorded result files, CI does not, and site_data reads the schema-v2 bench file."""
         release_yml = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         ci_yml = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        self.assertIn("build_site.py --check --require-recorded", release_yml)
+        gate = (ROOT / "scripts/gate.py").read_text(encoding="utf-8")
+        recorded = next(line for line in gate.splitlines() if 'Check("site-recorded"' in line)
+        self.assertIn('"--check", "--require-recorded"]', recorded)
+        self.assertIn('("release", "publish")', recorded)
+        self.assertIn("scripts/gate.py --profile release", release_yml)
         self.assertNotIn("--require-recorded", ci_yml)
 
         proc = self._run_cli("--check-facts", "--require-recorded", "--root", str(self.tmp_root))
         self.assertNotEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
         self.assertIn("unrecorded run, replace", proc.stderr)
-        for key in ("wall", "wasm", "conformance_summary", "server_summary"):
+        for key in ("conformance_summary", "server_summary"):
             self.assertIn(key, proc.stderr)
 
-        dummy_sha = "a" * 64
-        v2_doc = {
-            "schema_version": 2,
-            "kind": "weavon-benchmark-result",
-            "measured_utc": "2026-12-08T12:00:00Z",
-            "platform_id": "macos-arm64",
-            "weavon": {
-                "version": "0.3.0",
-                "commit": "1234567890abcdef",
-                "short_commit": "1234567",
-                "dirty": False,
-                "profile": "dist",
-                "binary_bytes": 8950000,
-                "binary_sha256": dummy_sha,
-                "shared_libs": ["/usr/lib/libSystem.B.dylib"],
-            },
-            "machine": {"cpu": "Apple M1"},
-            "tools": {"pandoc": {"version": "3.14", "binary_bytes": 196964448}},
-            "settings": {
-                "suites": ["cold-start", "conversion", "release-assets", "wasm"],
-                "conversion_runs": 10,
-                "conversion_warmup": 2,
-                "command": "python3 tools/bench/suite.py --suites cold-start,conversion,release-assets,wasm",
-            },
-            "workloads": [
-                {
-                    "id": "cold-start",
-                    "suite": "cold-start",
-                    "label": "Cold start (--version)",
-                    "tools": {
-                        "weavon": {"median_ms": 4.90, "peak_memory_mib": 2.7},
-                        "pandoc": {"median_ms": 34.10, "peak_memory_mib": 36.5},
-                    },
-                },
-                {
-                    "id": "md-html",
-                    "suite": "conversion",
-                    "label": "Markdown to HTML",
-                    "tools": {
-                        "weavon": {"median_ms": 22.50, "peak_memory_mib": 9.8},
-                        "pandoc": {"median_ms": 620.0, "peak_memory_mib": 140.0},
-                    },
-                },
-                {
-                    "id": "wasm-instantiate",
-                    "suite": "wasm",
-                    "label": "WASM compile and instantiate",
-                    "tools": {"weavon-wasm-dist": {"median_ms": 14.2}, "weavon-wasm-dist-wasm": {"median_ms": 16.5}},
-                },
-                {
-                    "id": "wasm-md-html",
-                    "suite": "wasm",
-                    "label": "WASM Markdown to HTML (122 KB)",
-                    "tools": {"weavon-wasm-dist": {"median_ms": 9.5}, "weavon-wasm-dist-wasm": {"median_ms": 12.1}},
-                },
-                {
-                    "id": "wasm-cm-html",
-                    "suite": "wasm",
-                    "label": "WASM CommonMark to HTML (122 KB)",
-                    "tools": {"weavon-wasm-dist": {"median_ms": 4.8}, "weavon-wasm-dist-wasm": {"median_ms": 6.2}},
-                },
-            ],
-            "wasm_bundles": [
-                {"id": "core-dist", "label": "Core (dist)", "profile": "dist", "features": ["core-bundle"], "raw_bytes": 5000000, "gzip_bytes": 1900000, "sha256": dummy_sha},
-                {"id": "pdf-dist-wasm", "label": "PDF (dist-wasm)", "profile": "dist-wasm", "features": ["core-bundle", "pdf"], "raw_bytes": 6200000, "gzip_bytes": 2500000, "sha256": dummy_sha},
-            ],
-            "release_assets": {
-                "tag": "v0.3.0",
-                "repo": "weavon/weavon",
-                "source": "local-dir",
-                "checksums_sha256": dummy_sha,
-                "targets": [
-                    {
-                        "platform": "macOS ARM64",
-                        "target": "aarch64-apple-darwin",
-                        "archive_name": "weavon-v0.3.0-aarch64-apple-darwin.tar.gz",
-                        "archive_ext": ".tar.gz",
-                        "archive_bytes": 5990000,
-                        "archive_sha256": dummy_sha,
-                        "binary_name": "weavon",
-                        "binary_bytes": 8950000,
-                        "binary_sha256": dummy_sha,
-                    }
-                ],
-            },
-        }
-        self._mutate_file("benchmarks/results/0.3.0-macos-arm64.json", lambda _: json.dumps(v2_doc, indent=2) + "\n")
         for rel in ("spec/conformance-summary.json", "spec/server-summary.json"):
             self._mutate_file(
                 rel,
@@ -1261,11 +1163,15 @@ class TestSingleSourceFacts(unittest.TestCase):
             )
 
         loaded = D.load_repo_facts(self.tmp_root)
-        self.assertEqual(loaded["wallRows"][0][1], 22.50)
-        self.assertEqual(loaded["coldStart"]["weavonMs"], 4.90)
-        self.assertEqual(loaded["wasmSpeed"]["mdMs"], 9.5)
-        self.assertEqual(loaded["headlineBinaryBytes"], 8950000)
         self.assertEqual(D.unrecorded_result_sources(loaded), [])
+        doc = json.loads((self.tmp_root / D.RESULT_FILES["bench"]).read_text(encoding="utf-8"))
+        self.assertEqual(doc["schema_version"], 2)
+        by_id = {wl["id"]: wl for wl in doc["workloads"]}
+        cold = by_id["cold-start"]["tools"]
+        self.assertEqual(loaded["coldStart"]["weavonMs"], cold["weavon"]["median_ms"])
+        self.assertEqual(loaded["coldStart"]["pandocMs"], cold["pandoc"]["median_ms"])
+        target = next(t for t in doc["release_assets"]["targets"] if t["target"] == D.HEADLINE_TARGET)
+        self.assertEqual(loaded["headlineBinaryBytes"], target["binary_bytes"])
 
     # -------------------------------------------------------------------------
     # Point 6: Live site verifier covers all site/ files
@@ -1338,15 +1244,21 @@ class TestSingleSourceFacts(unittest.TestCase):
                 server.server_close()
 
     def test_ci_pages_and_gate_wire_site_and_facts_checks(self) -> None:
-        """PR 45 defect 4: PR CI, Pages trigger paths, and gate.sh cover generator inputs and outputs."""
-        gate = (ROOT / "scripts/gate.sh").read_text(encoding="utf-8")
-        self.assertIn("python3 -B tools/site/build_site.py --check", gate)
+        """PR 45 defect 4: PR CI, Pages trigger paths, and the gate cover generator inputs and outputs."""
+        gate = (ROOT / "scripts/gate.py").read_text(encoding="utf-8")
+        site_build = next(line for line in gate.splitlines() if 'Check("site-build"' in line)
+        self.assertIn('"tools/site/build_site.py", "--check"]', site_build)
+        self.assertIn('"ci"', site_build)
+        site_seo = next(line for line in gate.splitlines() if 'Check("site-seo"' in line)
+        self.assertIn('"tools/measure/test_site_seo.py"', site_seo)
+        self.assertIn('"ci"', site_seo)
+        tool_tests = next(line for line in gate.splitlines() if 'Check("tool-tests"' in line)
+        self.assertIn('"ci"', tool_tests)
+        self.assertIn('ctx.root / "tools/measure/test_facts.py"', gate)
 
         ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         self.assertIn("pull_request:", ci)
-        self.assertIn("python3 -B tools/site/build_site.py --check", ci)
-        self.assertIn("python3 -B -m unittest tools/measure/test_facts.py", ci)
-        self.assertIn("python3 -B -m unittest tools/measure/test_site_seo.py", ci)
+        self.assertIn("scripts/gate.py --profile ci", ci)
 
         pages = (ROOT / ".github/workflows/pages.yml").read_text(encoding="utf-8")
         for required_path in (

@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "code-attrs-data#e2e:html": {
       "key": "0f2b203d45466576",

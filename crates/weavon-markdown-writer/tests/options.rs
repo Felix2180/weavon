@@ -11,29 +11,6 @@ use weavon_core::{
     Context, FormatSpec, Output, ReferenceLocation, TopLevelDivision, WrapOption, WriterOptions,
 };
 
-/// The units that differ from Pandoc, with the reason in `docs/ISSUES.md`
-/// (`I-MDW-06` to `I-MDW-08`).
-const KNOWN: &[&str] = &[
-    "columns-table#write:gfm",
-    "dpi-image#write:gfm",
-    "dpi-image#write:markdown-link_attributes+raw_html",
-    "reference-links#write:gfm",
-    "reference-links#write:markdown",
-    "reference-links#write:plain",
-    "reference-links-block#write:gfm",
-    "reference-links-block#write:markdown",
-    "reference-links-block#write:plain",
-    "reference-links-commonmark#write:commonmark",
-    "reference-links-commonmark#write:markdown_strict",
-    "reference-links-figure#write:markdown",
-    "reference-links-same-text#write:gfm",
-    "reference-links-same-text#write:markdown",
-    "reference-links-same-text#write:plain",
-    "setext-attr#write:commonmark",
-    "setext-attr#write:gfm",
-    "wrap-none-table#write:gfm",
-];
-
 fn root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -224,7 +201,7 @@ fn writer_options_give_the_oracle_output() {
     let results = run_file("options");
     let failing: Vec<&String> = results
         .iter()
-        .filter(|(unit, pass)| !**pass && !KNOWN.contains(&unit.as_str()))
+        .filter(|(_, pass)| !**pass)
         .map(|(unit, _)| unit)
         .collect();
     let passing = results.values().filter(|p| **p).count();

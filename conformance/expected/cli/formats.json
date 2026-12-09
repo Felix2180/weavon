@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "extension-not-supported#cmd": {
       "key": "f76239203b631ecf",

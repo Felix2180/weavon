@@ -10,7 +10,7 @@ For each command line of `CASES` the script runs
 
     pandoc -f json -t FORMAT OPTIONS --lua-filter DUMP.lua
 
-with Pandoc 3.13 (`$WEAVON_ORACLE_PANDOC`) on an empty document from the
+with Pandoc 3.14 (`$WEAVON_ORACLE_PANDOC`) on an empty document from the
 standard input, in a temporary folder under `$TMPDIR/lua-s5`, and writes
 the field lines that the filter writes to the file `$OPTIONS_DUMP` to
 `crates/weavon-lua/tests/replay/options-expected.txt`. The filter shows

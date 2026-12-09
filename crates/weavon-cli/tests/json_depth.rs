@@ -15,7 +15,7 @@ fn convert(input: &str) -> std::io::Result<std::process::Output> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_weavon"))
         .args(["-f", "json", "-t", "json"])
         // ADR 28: the expected results are the results of Pandoc 3.13.
-        .env("WEAVON_COMPAT", "pandoc-3.13")
+        .env("WEAVON_COMPAT", "pandoc-3.14")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -28,7 +28,7 @@ fn convert(input: &str) -> std::io::Result<std::process::Output> {
 
 #[test]
 fn a_document_at_the_depth_limit_converts() {
-    // Pandoc 3.13 gives the same bytes. 16383 block quotes use 32768 JSON levels.
+    // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> gives the same bytes. 16383 block quotes use 32768 JSON levels.
     let input = nested_block_quotes(16_383);
     let output = convert(&input).unwrap();
     assert!(
@@ -37,7 +37,9 @@ fn a_document_at_the_depth_limit_converts() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(
-        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .replace("\r\n", "\n"),
         format!("{input}\n")
     );
 }

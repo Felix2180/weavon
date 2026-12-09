@@ -26,10 +26,46 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
 
     fn inlines_into_inner(&mut self, out: &mut Inlines, until: Until, trim_leading: bool) -> R<()> {
+        let mut open_quotes: Vec<(QuoteType, Inlines, usize)> = Vec::new();
+        let result = self.inlines_into_loop(out, &mut open_quotes, until, trim_leading);
+        if !matches!(result, Err(Stop::TooDeep)) {
+            self.flush_open_quotes(out, &mut open_quotes);
+        }
+        result
+    }
+
+    fn flush_open_quotes(
+        &mut self,
+        out: &mut Inlines,
+        open_quotes: &mut Vec<(QuoteType, Inlines, usize)>,
+    ) {
+        for (kind, mut inner, _) in open_quotes.drain(..) {
+            out.push_str(if kind == QuoteType::DoubleQuote {
+                "\u{201c}"
+            } else {
+                "\u{2018}"
+            });
+            out.append_from(&mut inner);
+            self.recycle_inlines(inner);
+        }
+    }
+
+    fn inlines_into_loop(
+        &mut self,
+        root_out: &mut Inlines,
+        open_quotes: &mut Vec<(QuoteType, Inlines, usize)>,
+        until: Until,
+        root_trim_leading: bool,
+    ) -> R<()> {
         let mut rounds = Rounds::default();
         let is_bracket = until == Until::Bracket;
-        let is_quote = matches!(until, Until::Quote(_));
         loop {
+            self.mark_body_progress();
+            let effective_until = open_quotes
+                .last()
+                .map_or(until, |&(kind, _, _)| Until::Quote(kind));
+            let is_quote = matches!(effective_until, Until::Quote(_));
+            let trim_leading = root_trim_leading && open_quotes.is_empty();
             // Tight inner fast loop for contiguous plain-text & whitespace source tokens:
             // skips `peek_kind`, `expand`, `round`, and per-token field reloads.
             if !self.finished
@@ -37,6 +73,9 @@ impl<'a, 'c> Parser<'a, 'c> {
                 && self.skips.is_empty()
                 && self.recorders.is_empty()
             {
+                let out: &mut Inlines = open_quotes
+                    .last_mut()
+                    .map_or(&mut *root_out, |(_, buf, _)| buf);
                 let tokens = &self.tokens;
                 let input = self.input;
                 let input_is_ascii = self.input_is_ascii;
@@ -143,62 +182,68 @@ impl<'a, 'c> Parser<'a, 'c> {
                                     }
                                     let mut closed_ok = true;
                                     while let Some(&t) = tokens.get(scan) {
-                                        match t.tag() {
-                                            KindTag::Open => {
+                                        if t.tag() == KindTag::Other
+                                            && t.raw_payload() == u32::from(b'[')
+                                        {
+                                            scan += 1;
+                                            let mut nesting = 0usize;
+                                            while let Some(&inner) = tokens.get(scan) {
                                                 scan += 1;
-                                                let mut nesting = 0usize;
-                                                let mut closed = false;
-                                                while let Some(&inner) = tokens.get(scan) {
-                                                    scan += 1;
-                                                    match inner.tag() {
-                                                        KindTag::Open => nesting += 1,
-                                                        KindTag::Close if nesting == 0 => {
-                                                            closed = true;
-                                                            break;
-                                                        }
-                                                        KindTag::Close => nesting -= 1,
-                                                        KindTag::TextRun => {
-                                                            suffix_extra +=
-                                                                inner.raw_payload() as usize * 2
-                                                                    - 2;
-                                                        }
-                                                        _ => {}
+                                                match inner.tag() {
+                                                    KindTag::Open => nesting += 1,
+                                                    KindTag::Close => {
+                                                        nesting = nesting.saturating_sub(1);
                                                     }
-                                                }
-                                                if !closed {
-                                                    closed_ok = false;
-                                                    break;
+                                                    KindTag::Other
+                                                        if inner.raw_payload()
+                                                            == u32::from(b']')
+                                                            && nesting == 0 =>
+                                                    {
+                                                        break;
+                                                    }
+                                                    KindTag::TextRun => {
+                                                        suffix_extra +=
+                                                            inner.raw_payload() as usize * 2 - 2;
+                                                    }
+                                                    _ => {}
                                                 }
                                             }
-                                            KindTag::Other
-                                                if t.raw_payload() == u32::from(b'[') =>
-                                            {
+                                        } else {
+                                            break;
+                                        }
+                                    }
+                                    if raw_fast::may_start_raw_dimension(
+                                        tokens, scan, input, &self.pool,
+                                    ) {
+                                        break;
+                                    }
+                                    while let Some(&t) = tokens.get(scan) {
+                                        if t.tag() == KindTag::Open {
+                                            scan += 1;
+                                            let mut nesting = 0usize;
+                                            let mut closed = false;
+                                            while let Some(&inner) = tokens.get(scan) {
                                                 scan += 1;
-                                                let mut nesting = 0usize;
-                                                while let Some(&inner) = tokens.get(scan) {
-                                                    scan += 1;
-                                                    match inner.tag() {
-                                                        KindTag::Open => nesting += 1,
-                                                        KindTag::Close => {
-                                                            nesting = nesting.saturating_sub(1);
-                                                        }
-                                                        KindTag::Other
-                                                            if inner.raw_payload()
-                                                                == u32::from(b']')
-                                                                && nesting == 0 =>
-                                                        {
-                                                            break;
-                                                        }
-                                                        KindTag::TextRun => {
-                                                            suffix_extra +=
-                                                                inner.raw_payload() as usize * 2
-                                                                    - 2;
-                                                        }
-                                                        _ => {}
+                                                match inner.tag() {
+                                                    KindTag::Open => nesting += 1,
+                                                    KindTag::Close if nesting == 0 => {
+                                                        closed = true;
+                                                        break;
                                                     }
+                                                    KindTag::Close => nesting -= 1,
+                                                    KindTag::TextRun => {
+                                                        suffix_extra +=
+                                                            inner.raw_payload() as usize * 2 - 2;
+                                                    }
+                                                    _ => {}
                                                 }
                                             }
-                                            _ => break,
+                                            if !closed {
+                                                closed_ok = false;
+                                                break;
+                                            }
+                                        } else {
+                                            break;
                                         }
                                     }
                                     if closed_ok
@@ -537,6 +582,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                     self.bumps += (pos - self.position) + extra_bumps;
                     self.position = pos;
                     self.expansion_call = None;
+                    self.mark_body_progress();
                 }
                 if fast_symbols
                     && let Some(&tok) = self.tokens.get(pos)
@@ -554,7 +600,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                         {
                             break;
                         }
-                        self.inline_word(tok, source, name, out, until)?;
+                        self.inline_word(tok, source, name, out, effective_until)?;
                         continue;
                     }
                 }
@@ -563,6 +609,69 @@ impl<'a, 'c> Parser<'a, 'c> {
                 break;
             };
             self.round(&mut rounds)?;
+            if kind == Kind::Other('`')
+                && self.code_text == 0
+                && self.extensions.contains(Extension::Smart)
+            {
+                self.bump();
+                let qkind = if self
+                    .peek_raw()
+                    .is_some_and(|tok| tok.kind() == Kind::Other('`'))
+                {
+                    self.bump();
+                    QuoteType::DoubleQuote
+                } else {
+                    QuoteType::SingleQuote
+                };
+                // An empty buffer allocates nothing: a run of open quotes uses
+                // memory in proportion to the input.
+                open_quotes.push((qkind, Inlines::default(), 0));
+                continue;
+            }
+            if kind == Kind::Other('\'') && self.code_text == 0 {
+                match effective_until {
+                    Until::Quote(QuoteType::DoubleQuote) if self.next_is_other_after('\'') => {
+                        if let Some((qkind, inner, child_depth)) = open_quotes.pop() {
+                            let quoted_depth = child_depth + 1;
+                            if self.depth + quoted_depth > self.max_depth {
+                                self.recycle_inlines(inner);
+                                return Err(Stop::TooDeep);
+                            }
+                            self.bump();
+                            self.bump();
+                            let exact = self.finish_inlines(inner);
+                            if let Some((_, parent, parent_depth)) = open_quotes.last_mut() {
+                                parent.push(Inline::Quoted(qkind, exact));
+                                *parent_depth = (*parent_depth).max(quoted_depth);
+                            } else {
+                                root_out.push(Inline::Quoted(qkind, exact));
+                            }
+                            continue;
+                        }
+                        break;
+                    }
+                    Until::Quote(QuoteType::SingleQuote) if !self.next_is_letters_after() => {
+                        if let Some((qkind, inner, child_depth)) = open_quotes.pop() {
+                            let quoted_depth = child_depth + 1;
+                            if self.depth + quoted_depth > self.max_depth {
+                                self.recycle_inlines(inner);
+                                return Err(Stop::TooDeep);
+                            }
+                            self.bump();
+                            let exact = self.finish_inlines(inner);
+                            if let Some((_, parent, parent_depth)) = open_quotes.last_mut() {
+                                parent.push(Inline::Quoted(qkind, exact));
+                                *parent_depth = (*parent_depth).max(quoted_depth);
+                            } else {
+                                root_out.push(Inline::Quoted(qkind, exact));
+                            }
+                            continue;
+                        }
+                        break;
+                    }
+                    _ => {}
+                }
+            }
             match (until, kind) {
                 (
                     Until::Close | Until::Argument | Until::Quote(_) | Until::Bracket,
@@ -575,18 +684,11 @@ impl<'a, 'c> Parser<'a, 'c> {
                     return Err(self.unexpected());
                 }
                 (Until::Paragraph, Kind::Close) => break,
-                (Until::Quote(QuoteType::DoubleQuote), Kind::Other('\''))
-                    if self.next_is_other_after('\'') =>
-                {
-                    break;
-                }
-                (Until::Quote(QuoteType::SingleQuote), Kind::Other('\''))
-                    if !self.next_is_other_after('\'') =>
-                {
-                    break;
-                }
                 (Until::Paragraph | Until::Quote(_), Kind::Par) => break,
                 (Until::Argument | Until::Bracket, Kind::Par) => {
+                    if !open_quotes.is_empty() {
+                        self.flush_open_quotes(root_out, open_quotes);
+                    }
                     if let Some(tok) = self.bump() {
                         let text = self.tok_text(&tok);
                         if text == "\\par" {
@@ -614,7 +716,10 @@ impl<'a, 'c> Parser<'a, 'c> {
                         {
                             break;
                         }
-                        self.inline_word(tok, &source, name, out, until)?;
+                        let out = open_quotes
+                            .last_mut()
+                            .map_or(&mut *root_out, |(_, buf, _)| buf);
+                        self.inline_word(tok, &source, name, out, effective_until)?;
                         continue;
                     }
                 }
@@ -628,7 +733,10 @@ impl<'a, 'c> Parser<'a, 'c> {
                 }
                 _ => {}
             }
-            self.inline(out, until)?;
+            let out = open_quotes
+                .last_mut()
+                .map_or(&mut *root_out, |(_, buf, _)| buf);
+            self.inline(out, effective_until)?;
         }
         Ok(())
     }
@@ -637,6 +745,12 @@ impl<'a, 'c> Parser<'a, 'c> {
         self.ahead()
             .nth(1)
             .is_some_and(|tok| tok.kind() == Kind::Other(c))
+    }
+
+    pub fn next_is_letters_after(&self) -> bool {
+        self.ahead()
+            .nth(1)
+            .is_some_and(|tok| tok.kind() == Kind::Letters)
     }
 
     #[inline(always)]
@@ -718,6 +832,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         let mut rounds = Rounds::default();
         let mut span_round = None;
         loop {
+            self.mark_body_progress();
             if self.spans.is_none()
                 && !self.finished
                 && self.pending.is_empty()
@@ -742,6 +857,9 @@ impl<'a, 'c> Parser<'a, 'c> {
                     self.bumps += pos - self.position;
                     self.position = pos;
                     self.expansion_call = None;
+                    // A space, a line end or a comment is a complete first
+                    // element of an environment body.
+                    self.mark_body_progress();
                 }
             } else if self.spans.is_some() {
                 self.finish_span_round(span_round.take(), blocks);
@@ -759,6 +877,9 @@ impl<'a, 'c> Parser<'a, 'c> {
                     .peek_raw()
                     .and_then(|tok| self.tok_word_cow(tok))
                     .unwrap_or_default();
+                if self.fast_is_active_definition(&word) {
+                    self.commit_body();
+                }
                 self.check_argument(&word, 1)?;
                 if word == "end" {
                     let ahead = self.environment_name_ahead_cow();
@@ -778,30 +899,6 @@ impl<'a, 'c> Parser<'a, 'c> {
                             || self.copies == self.cell_copies && self.copies > 0)
                     {
                         return Err(Stop::NestedDocument);
-                    }
-                    if environment == "quote"
-                        && !self.environments.contains_key("quote")
-                        && !self.theorems.contains("quote")
-                    {
-                        let prev_len = blocks.len();
-                        let res = self.group(|parser| {
-                            parser.bump();
-                            parser.skip_argument_tokens();
-                            let inner = parser.blocks(End::Environment("quote"))?;
-                            blocks.push(Block::BlockQuote(inner));
-                            if parser.peek_raw().is_none() {
-                                parser.ends_inside(
-                                    "unexpected end of input\nexpecting \\end{quote}",
-                                )?;
-                            }
-                            parser.end_environment();
-                            Ok(())
-                        });
-                        if let Err(err) = res {
-                            blocks.truncate(prev_len);
-                            return Err(err);
-                        }
-                        continue;
                     }
                     if !self.raw_tex()
                         && matches!(&*environment, "enumerate" | "itemize")
@@ -939,9 +1036,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 if !matches!(
                     &*word,
                     "emph" | "textbf" | "textit" | "texttt" | "href" | "url" | "cite" | "footnote"
-                ) && (self.raw_tex()
-                    || known_words::is_maybe_known_word_for(word.as_bytes(), self.native_features))
-                    && (self.cold.block_command)(self, &word, blocks)?
+                ) && (self.cold.block_command)(self, &word, blocks)?
                 {
                     continue;
                 }
@@ -1443,6 +1538,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 && next.span.is_source()
                 && next.tag() != KindTag::Open
                 && !(next.tag() == KindTag::Other && matches!(next.raw_payload(), 0x2A | 0x5B))
+                && !raw_fast::may_start_raw_dimension(&self.tokens, scan, self.input, &self.pool)
             {
                 let suffix_end = if scan == self.position + 1 {
                     start + tok.span.len()
@@ -1595,7 +1691,11 @@ impl<'a, 'c> Parser<'a, 'c> {
         {
             return Err(self.block_in_argument());
         }
+        if self.fast_is_active_definition(name) {
+            self.commit_body();
+        }
         self.check_argument(name, 1)?;
+        let depth = self.next_depth();
         if !self.finished
             && self.pending.is_empty()
             && self.skips.is_empty()
@@ -1624,7 +1724,6 @@ impl<'a, 'c> Parser<'a, 'c> {
             let origin = self.tok_origin(&tok);
             (self.cold.definition)(self, name, origin)?;
         } else {
-            let depth = u32::from(tok.depth);
             self.nested(|parser| {
                 if !known_words::is_maybe_known_word_for(name.as_bytes(), parser.native_features) {
                     return parser.unknown_inline(source, out);
@@ -1727,12 +1826,21 @@ impl<'a, 'c> Parser<'a, 'c> {
             out.push(Inline::raw_inline(Format::new("latex"), raw));
             return Ok(());
         }
-        if let Some(&tok) = self.peek_raw()
-            && tok.kind() == Kind::Word
-        {
-            let source = self.tok_text_cow(&tok);
-            let name = source.strip_prefix('\\').unwrap_or(&source);
-            return self.inline_word(tok, &source, name, out, until);
+        if let Some(&tok) = self.peek_raw() {
+            if tok.kind() == Kind::Word {
+                let source = self.tok_text_cow(&tok);
+                let name = source.strip_prefix('\\').unwrap_or(&source);
+                return self.inline_word(tok, &source, name, out, until);
+            }
+            if let Kind::Param(n @ 1..) = tok.kind() {
+                if self.field.is_some() {
+                    return Err(self.error_at(&tok, "unexpected macro parameter"));
+                }
+                if self.group_level > 0 {
+                    return Err(self.error_at(&tok, &format!("unexpected #{n}")));
+                }
+                return Err(self.unexpected());
+            }
         }
         let Some(tok) = self.bump() else {
             return Ok(());
@@ -1793,7 +1901,16 @@ impl<'a, 'c> Parser<'a, 'c> {
                 }
             }
             Kind::Dollar => self.dollar_math(out)?,
-            Kind::Tab => out.push_char('&'),
+            Kind::Tab => {
+                if self.field.is_none() {
+                    let (line, column) = self.tok_position(&tok);
+                    self.context.report(LogMessage::ParsingUnescaped(
+                        "&".into(),
+                        SourcePos::new(self.source_name.as_str(), line, column),
+                    ));
+                }
+                out.push_char('&');
+            }
             Kind::Param(_) if self.field.is_some() && tok.span.len() > 1 => {
                 return Err(self.error_at(&tok, "unexpected macro parameter"));
             }
@@ -2040,6 +2157,7 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
 
     pub fn accent(&mut self, accent: char, out: &mut Inlines) -> R<()> {
+        self.commit_body();
         let combining = match accent {
             '\'' => '\u{301}',
             '`' => '\u{300}',
@@ -2071,6 +2189,15 @@ impl<'a, 'c> Parser<'a, 'c> {
             to -= 1;
         }
         let tokens: Vec<_> = tokens.into_iter().skip(from).take(to - from).collect();
+        if grouped
+            && tokens.first().is_some_and(|tok| tok.kind() == Kind::Space)
+            && !tokens
+                .iter()
+                .all(|tok| matches!(tok.kind(), Kind::Space | Kind::Newline | Kind::Comment))
+        {
+            out.append(Inlines(self.inlines_of(tokens)?));
+            return Ok(());
+        }
         let markup = |tok: &Tok| {
             matches!(
                 tok.kind(),

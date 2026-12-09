@@ -1,4 +1,4 @@
-//! Compares the XML formats with Pandoc 3.13 without loading Haskell sources.
+//! Compares the XML formats with <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> without loading Haskell sources.
 
 use std::{
     env, fs,
@@ -175,7 +175,7 @@ impl Oracle {
 }
 
 #[test]
-#[ignore = "Requires the external command fixtures and Pandoc 3.13 oracle."]
+#[ignore = "Requires the external command fixtures and Pandoc 3.14 oracle."]
 fn wave9_xmlformats() -> TestResult {
     let oracle = Oracle::new()?;
     let readers = [

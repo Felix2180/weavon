@@ -12,7 +12,7 @@ and each of its documents it runs
 
     pandoc -f json -t json --lua-filter FILTER.lua DOCUMENT.json
 
-with Pandoc 3.13 (`$WEAVON_ORACLE_PANDOC`) in a temporary folder, and it
+with Pandoc 3.14 (`$WEAVON_ORACLE_PANDOC`) in a temporary folder, and it
 writes the exit code and the output to
 `crates/weavon-lua/tests/replay/expected.txt` (for `cases`) or
 `SET-expected.txt`. The output is the standard

@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "epub-cover#cmd": {
       "key": "1a7308945afaeb7a",

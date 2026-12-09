@@ -358,7 +358,7 @@ impl Html<'_> {
     }
 }
 
-/// Default values of the Reveal.js configuration fields in Pandoc 3.13.
+/// Default values of the Reveal.js configuration fields in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 const REVEAL_DEFAULTS: &[(&str, &str)] = &[
     ("autoPlayMedia", "null"),
     ("autoSlide", "0"),
@@ -711,8 +711,13 @@ mod tests {
         levels: usize,
         version: Version,
     ) -> std::result::Result<weavon_core::Text, String> {
+        let stack_size = if cfg!(all(windows, debug_assertions)) {
+            8 << 20
+        } else {
+            2 << 20
+        };
         std::thread::Builder::new()
-            .stack_size(2 << 20)
+            .stack_size(stack_size)
             .spawn(move || {
                 let mut options = WriterOptions::default();
                 options.table_of_contents = true;
@@ -823,7 +828,7 @@ mod tests {
         );
     }
 
-    /// Replays `src/standalone.jsonl` (`tools/standalone.py`): Pandoc 3.13
+    /// Replays `src/standalone.jsonl` (`tools/standalone.py`): <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->
     /// `pandoc.write` with a template, for metadata forms, bodies, options and
     /// both formats.
     #[test]

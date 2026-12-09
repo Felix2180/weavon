@@ -17,7 +17,11 @@ import json, os, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "..", "src", "meta_fields.jsonl")
-P = os.environ["WEAVON_ORACLE_PANDOC"]
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../tools"))
+import oracle  # noqa: E402
+
+P = os.environ.get("WEAVON_ORACLE_PANDOC")
+ORACLE = oracle.checked_oracle(P)
 
 PROBE = ("pagetitle=[$pagetitle$]\nauthor-meta=$for(author-meta)$<$author-meta$>$endfor$\n"
          "date-meta=[$date-meta$]\ndescription-meta=[$description-meta$]")
@@ -121,7 +125,7 @@ def record():
     lines = run.stdout.decode().splitlines()
     assert len(lines) == len(todo), run.stderr.decode()
     with open(DATA, "w") as f:
-        f.write(json.dumps({"oracle": "pandoc 3.13", "probe": PROBE}) + "\n")
+        f.write(json.dumps({"oracle": ORACLE, "probe": PROBE}) + "\n")
         for (name, fmt, d), line in zip(todo, lines):
             result = json.loads(line)
             assert "out" in result, (name, result)

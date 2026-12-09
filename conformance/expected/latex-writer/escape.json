@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "char-0-code#e2e:latex": {
       "key": "f44b4168f94b99b4",

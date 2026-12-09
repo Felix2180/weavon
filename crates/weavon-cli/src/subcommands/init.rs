@@ -378,10 +378,11 @@ fn write_file_checked(path: &Path, contents: &[u8], force: bool) -> Result<()> {
     if let Err(error) = std::fs::rename(&tmp, path) {
         #[cfg(windows)]
         {
-            if path.exists() && std::fs::remove_file(path).is_ok() {
-                if std::fs::rename(&tmp, path).is_ok() {
-                    return Ok(());
-                }
+            if path.exists()
+                && std::fs::remove_file(path).is_ok()
+                && std::fs::rename(&tmp, path).is_ok()
+            {
+                return Ok(());
             }
         }
         let _ = std::fs::remove_file(&tmp);

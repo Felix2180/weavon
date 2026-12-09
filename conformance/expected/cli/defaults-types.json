@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "abbreviations-bool-json#cmd": {
       "key": "9b3cd5e830704efc",

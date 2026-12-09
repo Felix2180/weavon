@@ -2082,7 +2082,7 @@ fn pptx_native_reads_slide_jump_links_breaks_and_fallbacks() {
 }
 
 /// Regression: native mode read a boolean cell as `1.0` or `0.0` and an
-/// integral number as `10.0`. Compat mode keeps the Pandoc 3.13 text.
+/// integral number as `10.0`. Compat mode keeps the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> text.
 #[test]
 fn xlsx_native_reads_booleans_and_integral_numbers() {
     let cells = concat!(

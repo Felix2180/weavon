@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "body-citation#e2e:biblatex": {
       "key": "6ce68c7a4ed01997",

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Compare default_template with `pandoc -D` for each output format of the inventory.
-# Run it from any directory after `. env/env.sh`. The oracle needs WEAVON_ORACLE_PANDOC.
+# Run it from any directory with WEAVON_ORACLE_PANDOC set to the Pandoc executable.
 set -u
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 cd "$root" || exit 2

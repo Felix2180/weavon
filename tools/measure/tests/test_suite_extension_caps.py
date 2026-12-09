@@ -51,8 +51,8 @@ class ExtensionCaps(unittest.TestCase):
 
     def test_inventory_is_exact_and_includes_both_directions(self):
         pairs = inventory(measure.ROOT, measure.read_json)
-        self.assertEqual(len(pairs), 1719)
-        self.assertEqual(sum(pair.direction == "reader" for pair in pairs), 771)
+        self.assertEqual(len(pairs), 1723)
+        self.assertEqual(sum(pair.direction == "reader" for pair in pairs), 773)
         self.assertIn(Pair("reader", "docx", "styles"), pairs)
         self.assertIn(Pair("writer", "context", "tagging"), pairs)
         self.assertEqual(list(Pair("writer", "gfm", "alerts").commands()),

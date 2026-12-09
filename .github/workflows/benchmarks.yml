@@ -36,7 +36,7 @@ jobs:
   benchmark:
     name: Benchmark (${{ matrix.platform_id }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -277,13 +277,15 @@ jobs:
             --wasm-runs "$WASM_RUNS" \
             --out "$OUT_FILE"
 
-          "$PY" -B tools/bench/verify_results.py "$OUT_FILE"
-
           # A squash merge removes branch commits, so only main and release-tag results can be committed.
           case "$GITHUB_REF" in
             refs/heads/main|refs/tags/v*) ;;
             *) echo "::warning title=Do not commit this result file::The run is on $GITHUB_REF. Commit only result files of a run on main or on a release tag (see docs/BENCHMARKS.md)." ;;
           esac
+
+      - name: Verify the benchmark result
+        shell: bash
+        run: python -B scripts/gate.py --check bench-results --results bench-results
 
       - name: Upload benchmark result artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

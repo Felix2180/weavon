@@ -71,7 +71,7 @@ class PivotTests(unittest.TestCase):
 
     def test_rejected_random_seed_uses_the_next_seed(self):
         def accept(tree):
-            return tree["meta"]["identifier"]["c"] != "urn:randoc:pivot:seed/0001"
+            return tree["meta"]["identifier"]["c"] != "urn:weavon:pivot:seed/0001"
 
         rows = [json.loads(line) for line in pivot.generate(ROOT, accept).splitlines()]
         seeds = [row["id"] for row in rows if row["id"].startswith("seed/")]

@@ -96,7 +96,7 @@ de-DE	editor	verb-short	Hrsg.					linguistic
 de-DE	editor-translator	long	Herausgeber und Übersetzer					linguistic
 de-DE	editorial-director	long	Redaktionsleiter					linguistic
 de-DE	editortranslator	long	Herausgeber und Übersetzer					linguistic
-de-DE	editortranslator	short	Hrsg. & Übers.					observed
+de-DE	editortranslator	short	Hrsg. u. Übers.					observed
 de-DE	editortranslator	verb	herausgegeben und übersetzt von					linguistic
 de-DE	editortranslator	verb-short	Hrsg. und Übers.					linguistic
 de-DE	elocation	long	elektronische Fundstelle	elektronische Fundstellen				linguistic
@@ -1128,7 +1128,7 @@ eu	page	short	or.	or.				observed
 fa-IR	page	long	صفحه	صفحات				observed
 fa-IR	page	short	ص	صص				observed
 fi-FI	page	long	sivu	sivut				observed
-fi-FI	page	short	s.	s.				observed
+fi-FI	page	short	s.	ss.				observed
 fr-CA	page	long	page	pages				observed
 fr-CA	page	short	p.	p.				observed
 fr-FR	accessed	long	consulté le					observed
@@ -1692,7 +1692,7 @@ it-IT	volume	short	vol.	voll.				linguistic
 it-IT	webpage	long	pagina web					linguistic
 it-IT	working-paper	long	documento di lavoro					linguistic
 ja-JP	page	long	ページ	ページ				observed
-ja-JP	page	short	p.	pp.				observed
+ja-JP	page	short	ページ	ページ				observed
 km-KH	page	long	ទំព័រ	ទំព័រ				observed
 km-KH	page	short	p.	pp.				observed
 ko-KR	page	long	페이지	페이지				observed
@@ -1740,7 +1740,7 @@ th-TH	page	short	น.	น.				observed
 tr-TR	page	long	sayfa	sayfalar				observed
 tr-TR	page	short	s.	ss.				observed
 uk-UA	page	long	С.	С.				observed
-uk-UA	page	short	с.	с.				observed
+uk-UA	page	short	С.	С.				observed
 vi-VN	page	long	trang	trang				observed
 vi-VN	page	short	tr	tr				observed
 zh-CN	accessed	long	见于					observed

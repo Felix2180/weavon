@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "date-literal-number#e2e:csljson": {
       "key": "66d182d4aee85683",

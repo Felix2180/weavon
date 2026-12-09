@@ -160,7 +160,7 @@ fn media_links_use_plain_labels_and_keep_size_attributes() {
 
 /// Replays the oracle matrices of `tools/sections.py`, `tools/classes.py`,
 /// `tools/notes.py` and `tools/joint.py`: each case with the oracle
-/// output of Pandoc 3.13.
+/// output of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 /// The data files are not part of the package (`exclude` in `Cargo.toml`),
 /// so the test reads them at run time.
 #[test]
@@ -268,7 +268,7 @@ fn replay(data: &str, quiet: bool) -> Vec<String> {
     failures
 }
 
-/// Pandoc 3.13 joins the blocks of a caption with no separator before it
+/// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> joins the blocks of a caption with no separator before it
 /// compares them with the image description.
 #[test]
 fn a_caption_of_two_blocks_repeats_the_joined_alt_text() {
@@ -299,7 +299,7 @@ fn a_caption_of_two_blocks_repeats_the_joined_alt_text() {
     );
 }
 
-// Pandoc 3.13 with `--citeproc -M link-citations=true`: `-t html` gives
+// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> with `--citeproc -M link-citations=true`: `-t html` gives
 // `<a href="#ref-z" role="doc-biblioref">`, `-t html4` gives no role,
 // and a link to another target in a citation gets no role.
 #[test]
@@ -509,11 +509,20 @@ fn nested(kind: &str, levels: usize) -> Vec<Block> {
     vec![para(vec![inline])]
 }
 
+/// Stack size for small-stack recursion tests: 2 MB on Unix and release
+/// builds, 8 MB on unoptimized Windows MSVC debug builds where x64 frames are
+/// larger.
+const SMALL_STACK: usize = if cfg!(all(windows, debug_assertions)) {
+    8 << 20
+} else {
+    2 << 20
+};
+
 /// Renders on a thread with a 2 MB stack and the default limits. The tree
 /// is not dropped, so that its recursive drop does not count.
 fn render_on_small_stack(blocks: Vec<Block>) -> Result<Text> {
     std::thread::Builder::new()
-        .stack_size(2 << 20)
+        .stack_size(SMALL_STACK)
         .spawn(move || render_owned(blocks))
         .unwrap()
         .join()
@@ -564,7 +573,7 @@ fn the_default_limit_is_safe_on_a_small_stack() {
     // past it: the writer gives output or the depth error, never a stack overflow.
     for kind in KINDS {
         let deepest_ok = std::thread::Builder::new()
-            .stack_size(2 << 20)
+            .stack_size(SMALL_STACK)
             .spawn(move || {
                 let mut deepest = 0;
                 for levels in 1..=130 {
@@ -955,7 +964,7 @@ fn native_callouts_and_changes_are_safe_on_a_small_stack() {
     }
     for callouts in [true, false] {
         let (deepest_ok, deep_error) = std::thread::Builder::new()
-            .stack_size(2 << 20)
+            .stack_size(SMALL_STACK)
             .spawn(move || {
                 let mut deepest = 0;
                 for levels in 1..=130 {

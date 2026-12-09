@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Finds the default abbreviations of Pandoc 3.13 with the oracle only.
+"""Finds the default abbreviations of Pandoc 3.14 with the oracle only.
 
 Usage: abbreviations.py [--words] [--max-inner N]
 
@@ -22,7 +22,7 @@ The script writes:
   - crates/weavon-core/tests/abbreviations_oracle.json: a sample of 300 kept
     and 300 refused candidates with the result of the oracle, for the replay
     test. The sample comes from a random generator with a fixed seed.
-WEAVON_ORACLE_PANDOC is the path of Pandoc 3.13.
+WEAVON_ORACLE_PANDOC is the path of Pandoc 3.14.
 """
 import itertools
 import json

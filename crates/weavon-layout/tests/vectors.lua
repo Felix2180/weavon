@@ -1,4 +1,4 @@
--- Writes the test vectors of weavon-layout. Run it with Pandoc 3.13:
+-- Writes the test vectors of weavon-layout. Run it with <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->:
 --   pandoc lua crates/weavon-layout/tests/vectors.lua > crates/weavon-layout/tests/vectors.txt
 --
 -- Line formats of the output (widths none, 0, 1, 5, 10, 20, 40 and 72):

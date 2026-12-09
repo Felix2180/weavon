@@ -149,10 +149,12 @@ input = "[{\"id\": \"k\", \"note\": \"note: note: note: note: note: note: note: 
 
 [[case]]
 id = "number-id-00"
+reader_error = true
 input = "[{\"id\":1e-324}]"
 
 [[case]]
 id = "number-volume-00"
+reader_error = true
 input = "[{\"id\":\"k\",\"volume\":1e-324}]"
 
 [[case]]
@@ -173,10 +175,12 @@ input = "[{\"id\":\"k\",\"author\":[{\"family\":\"F\",\"comma-suffix\":900719925
 
 [[case]]
 id = "number-id-02"
+reader_error = true
 input = "[{\"id\":1e400}]"
 
 [[case]]
 id = "number-volume-02"
+reader_error = true
 input = "[{\"id\":\"k\",\"volume\":1e400}]"
 
 [[case]]
@@ -185,10 +189,12 @@ input = "[{\"id\":\"k\",\"author\":[{\"family\":\"F\",\"comma-suffix\":1e400}]}]
 
 [[case]]
 id = "number-id-03"
+reader_error = true
 input = "[{\"id\":12345678901234567890}]"
 
 [[case]]
 id = "number-volume-03"
+reader_error = true
 input = "[{\"id\":\"k\",\"volume\":12345678901234567890}]"
 
 [[case]]
@@ -197,10 +203,12 @@ input = "[{\"id\":\"k\",\"author\":[{\"family\":\"F\",\"comma-suffix\":123456789
 
 [[case]]
 id = "number-id-04"
+reader_error = true
 input = "[{\"id\":9223372036854775808}]"
 
 [[case]]
 id = "number-volume-04"
+reader_error = true
 input = "[{\"id\":\"k\",\"volume\":9223372036854775808}]"
 
 [[case]]
@@ -221,10 +229,12 @@ input = "[{\"id\":\"k\",\"author\":[{\"family\":\"F\",\"comma-suffix\":-92233720
 
 [[case]]
 id = "number-id-06"
+reader_error = true
 input = "[{\"id\":0.05}]"
 
 [[case]]
 id = "number-volume-06"
+reader_error = true
 input = "[{\"id\":\"k\",\"volume\":0.05}]"
 
 [[case]]
@@ -233,10 +243,12 @@ input = "[{\"id\":\"k\",\"author\":[{\"family\":\"F\",\"comma-suffix\":0.05}]}]"
 
 [[case]]
 id = "number-id-07"
+reader_error = true
 input = "[{\"id\":1234567.5}]"
 
 [[case]]
 id = "number-volume-07"
+reader_error = true
 input = "[{\"id\":\"k\",\"volume\":1234567.5}]"
 
 [[case]]
@@ -245,10 +257,12 @@ input = "[{\"id\":\"k\",\"author\":[{\"family\":\"F\",\"comma-suffix\":1234567.5
 
 [[case]]
 id = "number-id-08"
+reader_error = true
 input = "[{\"id\":12345678.5}]"
 
 [[case]]
 id = "number-volume-08"
+reader_error = true
 input = "[{\"id\":\"k\",\"volume\":12345678.5}]"
 
 [[case]]
@@ -293,10 +307,12 @@ input = "[{\"id\":\"k\",\"author\":[{\"family\":\"F\",\"comma-suffix\":-0.0}]}]"
 
 [[case]]
 id = "number-id-12"
+reader_error = true
 input = "[{\"id\":1.5}]"
 
 [[case]]
 id = "number-volume-12"
+reader_error = true
 input = "[{\"id\":\"k\",\"volume\":1.5}]"
 
 [[case]]
@@ -305,10 +321,12 @@ input = "[{\"id\":\"k\",\"author\":[{\"family\":\"F\",\"comma-suffix\":1.5}]}]"
 
 [[case]]
 id = "number-id-13"
+reader_error = true
 input = "[{\"id\":100.5}]"
 
 [[case]]
 id = "number-volume-13"
+reader_error = true
 input = "[{\"id\":\"k\",\"volume\":100.5}]"
 
 [[case]]

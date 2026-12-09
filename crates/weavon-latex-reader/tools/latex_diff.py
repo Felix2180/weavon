@@ -48,17 +48,23 @@ a limit of 60 seconds. `env.sh` limits the heap of each oracle process.
 import argparse
 import collections
 import concurrent.futures
+import hashlib
 import json
 import os
 import random
 import re
+import sqlite3
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "tools"))
+from paths import cargo_binary  # noqa: E402
 PROBES = ROOT / "conformance/cases/latex-reader/probes.toml"
-WEAVON = ROOT / "target/debug/weavon"
+WEAVON = cargo_binary("weavon", "debug", root=ROOT)
+LATEX_EVAL = cargo_binary("latex_eval", "debug", example=True, root=ROOT)
 TIME_LIMIT = 60
 ORACLE_PROCESSES = 2
 
@@ -834,6 +840,8 @@ def probe_slug(name):
 
 NAMES = ROOT / "crates/weavon-latex-reader/tools/names.tsv"
 CONTEXTS = ["para", "alone", "item", "cell", "argument", "optional", "star", "rawtex"]
+EXTRA_CONTEXTS = ["footnote", "caption", "macro", "empty", "unicode", "math", "malformed"]
+ALL_CONTEXTS = CONTEXTS + EXTRA_CONTEXTS
 
 
 def work_list():
@@ -851,12 +859,340 @@ def probe_list():
         probe(name, environment, args)
 
 
+def known_source_literals():
+    literals = set()
+    for base in (
+        ROOT / "crates/weavon-latex-reader/src",
+        ROOT / "crates/weavon-latex-reader-core/src",
+    ):
+        for path in base.rglob("*.rs"):
+            source = path.read_text()
+            for m in re.findall(r'"((?:[^"\\]|\\.)*)"', source):
+                literals.add(m.replace("\\\\", "\\"))
+    return literals
+
+
+def probe_cases_for(name, environment, args, contexts):
+    if environment:
+        use = f"\\begin{{{name}}}{args}\nbody text\n\\end{{{name}}}"
+        star = f"\\begin{{{name}*}}{args}\nbody text\n\\end{{{name}*}}"
+        args_u = args.replace("word", "café")
+        use_u = f"café \\begin{{{name}}}{args_u}\ncafé αβγ 中文\n\\end{{{name}}} 中文\n"
+        empty = f"\\begin{{{name}}}{args}\n\\end{{{name}}}\n"
+        math = f"$\\begin{{{name}}}{args} x \\end{{{name}}}$\n"
+        malformed = f"\\begin{{{name}}}{args}\nbody text\n"
+        optional = f"\\begin{{{name}}}[opt]{args}\nb\n\\end{{{name}}}\n"
+    else:
+        use = f"\\{name}{args}"
+        star = f"\\{name}*{args}"
+        args_u = args.replace("word", "café")
+        use_u = f"café \\{name}{args_u} 中文\n"
+        empty = f"\\{name}{{}}\n"
+        math = f"${use}$\n"
+        malformed = f"a \\{name}| b\n"
+        optional = f"\\{name}[opt]{args}\n"
+    all_map = {
+        "para": (f"Before {use} after.\n", "latex"),
+        "alone": (f"{use}\n", "latex"),
+        "item": (f"\\begin{{itemize}}\n\\item {use}\n\\end{{itemize}}\n", "latex"),
+        "cell": (f"\\begin{{tabular}}{{ll}}\n{use} & x\\\\\n\\end{{tabular}}\n", "latex"),
+        "argument": (f"\\emph{{{use}}}\n", "latex"),
+        "optional": (optional, "latex"),
+        "star": (f"{star}\n", "latex"),
+        "rawtex": (f"Before {use} after.\n", "latex+raw_tex"),
+        "footnote": (f"Text\\footnote{{{use}}} end.\n", "latex"),
+        "caption": (f"\\begin{{figure}}\\includegraphics{{a.png}}\\caption{{{use}}}\\end{{figure}}\n", "latex"),
+        "macro": (f"\\newcommand{{\\myouter}}{{{use}}}\\myouter\n", "latex"),
+        "empty": (empty, "latex"),
+        "unicode": (use_u, "latex"),
+        "math": (math, "latex"),
+        "malformed": (malformed, "latex"),
+    }
+    return [(ctx, all_map[ctx][0], all_map[ctx][1]) for ctx in contexts]
+
+
+def oracle_identity(oracle_path):
+    st = os.stat(oracle_path)
+    out = subprocess.run([oracle_path, "--version"], capture_output=True, text=True, check=True)
+    first = out.stdout.splitlines()[0] if out.stdout else ""
+    return f"{first}|{st.st_size}|{int(st.st_mtime)}"
+
+
+def open_oracle_cache():
+    cache_dir = Path(os.environ.get("TMPDIR", "/tmp"))
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    db_path = cache_dir / "weavon-latex-oracle-3.14.sqlite"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS oracle_cache (
+            oracle_id TEXT NOT NULL,
+            fmt TEXT NOT NULL,
+            standalone INTEGER NOT NULL,
+            verbose INTEGER NOT NULL,
+            files_json TEXT NOT NULL,
+            input TEXT NOT NULL,
+            exit_code INTEGER NOT NULL,
+            stdout TEXT NOT NULL,
+            stderr TEXT NOT NULL,
+            PRIMARY KEY (oracle_id, fmt, standalone, verbose, files_json, input)
+        )
+        """
+    )
+    conn.commit()
+    return conn
+
+
+def run_oracle_one(oracle_path, text, fmt, standalone=True, verbose=False, files=None):
+    cmd = [oracle_path, "-f", fmt, "-t", "native"]
+    if standalone:
+        cmd.append("-s")
+    if verbose:
+        cmd.append("--verbose")
+    env = dict(os.environ, SOURCE_DATE_EPOCH="1700000000")
+    if "GHCRTS" not in env:
+        env["GHCRTS"] = "-M3g"
+    if files:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for fname, content in files.items():
+                p = Path(tmpdir) / fname
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(content, encoding="utf-8")
+            try:
+                done = subprocess.run(
+                    cmd, input=text.encode(), capture_output=True, timeout=TIME_LIMIT, env=env, cwd=tmpdir
+                )
+            except subprocess.TimeoutExpired:
+                return (-1, "", "timeout\n")
+    else:
+        try:
+            done = subprocess.run(
+                cmd, input=text.encode(), capture_output=True, timeout=TIME_LIMIT, env=env
+            )
+        except subprocess.TimeoutExpired:
+            return (-1, "", "timeout\n")
+    return (done.returncode, done.stdout.decode(errors="replace"), done.stderr.decode(errors="replace"))
+
+
+def run_oracle_batch(requests):
+    """requests: list of dicts with keys id, input, from, standalone, verbose, files (optional)."""
+    oracle = os.environ["WEAVON_ORACLE_PANDOC"]
+    oid = oracle_identity(oracle)
+    conn = open_oracle_cache()
+    results = {}
+    missing = []
+    for req in requests:
+        fmt = req.get("from", "latex")
+        standalone = bool(req.get("standalone", True))
+        verbose = bool(req.get("verbose", False))
+        files = req.get("files") or {}
+        files_json = json.dumps(files, sort_keys=True)
+        text = req["input"]
+        row = conn.execute(
+            "SELECT exit_code, stdout, stderr FROM oracle_cache "
+            "WHERE oracle_id=? AND fmt=? AND standalone=? AND verbose=? AND files_json=? AND input=?",
+            (oid, fmt, int(standalone), int(verbose), files_json, text),
+        ).fetchone()
+        if row is not None:
+            results[req["id"]] = (row[0], row[1], row[2])
+        else:
+            missing.append((req, fmt, standalone, verbose, files, files_json, text))
+    if missing:
+        sys.stderr.write(f"Querying Pandoc 3.14 oracle for {len(missing)} uncached cases...\n")
+        def worker(item):
+            req, fmt, standalone, verbose, files, files_json, text = item
+            res = run_oracle_one(oracle, text, fmt, standalone=standalone, verbose=verbose, files=files or None)
+            return (req["id"], fmt, standalone, verbose, files_json, text, res)
+
+        done_count = 0
+        with concurrent.futures.ThreadPoolExecutor(ORACLE_PROCESSES) as pool:
+            for cid, fmt, standalone, verbose, files_json, text, res in pool.map(worker, missing):
+                results[cid] = res
+                conn.execute(
+                    "INSERT OR REPLACE INTO oracle_cache VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (oid, fmt, int(standalone), int(verbose), files_json, text, res[0], res[1], res[2]),
+                )
+                done_count += 1
+                if done_count % 200 == 0:
+                    conn.commit()
+                    sys.stderr.write(f"  oracle progress: {done_count}/{len(missing)}\n")
+        conn.commit()
+    conn.close()
+    return results
+
+
+def run_weavon_batch(requests):
+    if not LATEX_EVAL.exists():
+        sys.exit(f"build the evaluator first: cargo build -p weavon-latex-reader --example latex_eval ({LATEX_EVAL})")
+    payload = "".join(
+        json.dumps(
+            {
+                "id": req["id"],
+                "input": req["input"],
+                "from": req.get("from", "latex"),
+                "source": req.get("source", ""),
+                "standalone": bool(req.get("standalone", True)),
+                "verbose": bool(req.get("verbose", False)),
+                "files": req.get("files") or {},
+            }
+        )
+        + "\n"
+        for req in requests
+    )
+    done = subprocess.run(
+        [str(LATEX_EVAL), "--batch"],
+        input=payload.encode("utf-8"),
+        capture_output=True,
+        check=True,
+    )
+    results = {}
+    for line in done.stdout.decode("utf-8").splitlines():
+        if not line.strip():
+            continue
+        obj = json.loads(line)
+        results[obj["id"]] = (obj["exit"], obj["stdout"], obj["stderr"])
+    return results
+
+
+def evaluate_ranked(contexts, filter_name=None):
+    rows = work_list()
+    requests = []
+    meta = []
+    for rank, (name, is_env, args) in enumerate(rows, 1):
+        shown = ("{" + name + "}") if is_env else ("\\" + name)
+        if filter_name and filter_name not in shown and filter_name != name:
+            continue
+        for ctx, text, fmt in probe_cases_for(name, is_env, args, contexts):
+            cid = f"{rank:03d}:{shown}:{ctx}"
+            requests.append({"id": cid, "input": text, "from": fmt, "standalone": True, "verbose": False})
+            meta.append((rank, name, is_env, shown, ctx, text, fmt, cid))
+    want = run_oracle_batch(requests)
+    got = run_weavon_batch(requests)
+    by_rank = collections.OrderedDict()
+    for rank, name, is_env, shown, ctx, text, fmt, cid in meta:
+        entry = by_rank.setdefault(rank, {"rank": rank, "name": name, "is_env": is_env, "shown": shown, "cases": []})
+        w = want[cid]
+        g = got[cid]
+        entry["cases"].append({"ctx": ctx, "input": text, "from": fmt, "want": w, "got": g, "equal": w == g})
+    return list(by_rank.values())
+
+
+def cmd_list_open(contexts, filter_name=None):
+    entries = evaluate_ranked(contexts, filter_name=filter_name)
+    literals = known_source_literals()
+    for e in entries:
+        passed = sum(1 for c in e["cases"] if c["equal"])
+        total = len(e["cases"])
+        if passed == total:
+            continue
+        known = e["name"] in literals or ("\\" + e["name"]) in literals
+        if not known:
+            state = "not started"
+        elif passed:
+            state = "partial"
+        else:
+            state = "different"
+        failing = ",".join(c["ctx"] for c in e["cases"] if not c["equal"])
+        print(f"{e['rank']:3d}\t{e['shown']}\t{state}\t{passed}/{total}\t{failing}")
+
+
+def cmd_audit(contexts, filter_name=None, show_diffs=20, detail=False):
+    entries = evaluate_ranked(contexts, filter_name=filter_name)
+    literals = known_source_literals()
+    counts = collections.Counter()
+    ctx_fails = collections.Counter()
+    classes = collections.defaultdict(list)
+    total_cases = 0
+    equal_cases = 0
+    for e in entries:
+        passed = sum(1 for c in e["cases"] if c["equal"])
+        total = len(e["cases"])
+        total_cases += total
+        equal_cases += passed
+        known = e["name"] in literals or ("\\" + e["name"]) in literals
+        if passed == total:
+            state = "equal"
+        elif not known:
+            state = "not started"
+        elif passed:
+            state = "partial"
+        else:
+            state = "different"
+        counts[state] += 1
+        for c in e["cases"]:
+            if not c["equal"]:
+                ctx_fails[c["ctx"]] += 1
+                key = difference_class(c["want"], c["got"])
+                classes[key].append((e["rank"], e["shown"], c))
+    print(
+        "Commands: "
+        + ", ".join(f"{s} {counts[s]}" for s in ["equal", "partial", "different", "not started"])
+        + f" (total {len(entries)})"
+    )
+    print(f"Cases: {equal_cases}/{total_cases} equal ({total_cases - equal_cases} different)")
+    if ctx_fails:
+        print("Fails by context: " + ", ".join(f"{k}={v}" for k, v in ctx_fails.most_common()))
+        print("\nTop difference classes:")
+        for key, items in sorted(classes.items(), key=lambda kv: -len(kv[1]))[:show_diffs]:
+            sample_names = ", ".join(dict.fromkeys(f"{shown}[{c['ctx']}]" for _, shown, c in items[:6]))
+            print(f"  {len(items):4d}  {key}  ({sample_names})")
+            if detail:
+                _, shown, c = items[0]
+                print(f"        input ({c['from']}): {c['input']!r}")
+                print(f"        want: exit={c['want'][0]} out={c['want'][1]!r} err={c['want'][2]!r}")
+                print(f"        got:  exit={c['got'][0]} out={c['got'][1]!r} err={c['got'][2]!r}")
+
+
+def cmd_table_live(contexts):
+    entries = evaluate_ranked(contexts)
+    literals = known_source_literals()
+    counts = collections.Counter()
+    lines = []
+    for e in entries:
+        passed = sum(1 for c in e["cases"] if c["equal"])
+        total = len(e["cases"])
+        known = e["name"] in literals or ("\\" + e["name"]) in literals
+        if passed == total:
+            state = "equal"
+        elif not known:
+            state = "not started"
+        elif passed:
+            state = "partial"
+        else:
+            state = "different"
+        counts[state] += 1
+        lines.append(f"| {e['rank']} | `{e['shown']}` | {state} | {passed}/{total} |")
+    out = [
+        "# Work list of the LaTeX reader",
+        "",
+        "Made by `tools/latex_diff.py table-live` from the Pandoc 3.14 oracle results. Do not edit.",
+        "The order is the estimated frequency in real documents. A state",
+        "counts the probe contexts that give the bytes of Pandoc 3.14:",
+        "equal (all), not started (not all, and no string in the reader sources",
+        "names it), partial (some), different (none).",
+        "The scope is 15 fixed contexts. Each context has the name with one",
+        "fixed argument list, usually `{word}`. Other arguments and other",
+        "contexts are not in these counts.",
+        "",
+        "Counts: "
+        + ", ".join(
+            f"{state} {counts[state]}"
+            for state in ["equal", "partial", "different", "not started", "not probed"]
+        ),
+        "",
+        "| rank | name | state | contexts equal |",
+        "| --- | --- | --- | --- |",
+        *lines,
+    ]
+    target = ROOT / "crates/weavon-latex-reader/COMMANDS.md"
+    target.write_text("\n".join(out) + "\n")
+    print(", ".join(f"{state} {counts[state]}" for state in ["equal", "partial", "different", "not started", "not probed"]))
+
+
 def write_table():
     report = json.loads((ROOT / "target/harness/report.json").read_text())
     status = {unit["id"]: unit["status"] for unit in report["units"]}
-    source = (ROOT / "crates/weavon-latex-reader/src/parse.rs").read_text()
-    literals = set(re.findall(r'"((?:[^"\\]|\\.)*)"', source))
-    literals = {text.replace("\\\\", "\\") for text in literals}
+    literals = known_source_literals()
     counts = collections.Counter()
     lines = []
     for rank, (name, environment, _) in enumerate(work_list(), 1):
@@ -883,9 +1219,12 @@ def write_table():
         "",
         "Made by `tools/latex_diff.py table` from the probe results. Do not edit.",
         "The order is the estimated frequency in real documents. A state",
-        "counts the probe contexts that give the bytes of Pandoc 3.13:",
-        "equal (all), not started (not all, and no string of src/parse.rs",
+        "counts the probe contexts that give the bytes of Pandoc 3.14:",
+        "equal (all), not started (not all, and no string in the reader sources",
         "names it), partial (some), different (none).",
+        "The scope is 15 fixed contexts. Each context has the name with one",
+        "fixed argument list, usually `{word}`. Other arguments and other",
+        "contexts are not in these counts.",
         "",
         "Counts: " + ", ".join(f"{state} {counts[state]}" for state in
                                ["equal", "partial", "different", "not started", "not probed"]),
@@ -949,6 +1288,16 @@ def main():
     commands.add_parser("matrix")
     commands.add_parser("probe-list")
     commands.add_parser("table")
+    lo = commands.add_parser("list-open")
+    lo.add_argument("--suite", choices=["probe", "all"], default="all")
+    lo.add_argument("--filter", default=None)
+    au = commands.add_parser("audit")
+    au.add_argument("--suite", choices=["probe", "all"], default="all")
+    au.add_argument("--filter", default=None)
+    au.add_argument("--show", type=int, default=30)
+    au.add_argument("--detail", action="store_true")
+    tl = commands.add_parser("table-live")
+    tl.add_argument("--suite", choices=["probe", "all"], default="all")
     p = commands.add_parser("probe")
     p.add_argument("name")
     p.add_argument("--env", action="store_true")
@@ -962,6 +1311,15 @@ def main():
         probe_list()
     elif a.command == "table":
         write_table()
+    elif a.command == "list-open":
+        ctxs = CONTEXTS if a.suite == "probe" else ALL_CONTEXTS
+        cmd_list_open(ctxs, filter_name=a.filter)
+    elif a.command == "audit":
+        ctxs = CONTEXTS if a.suite == "probe" else ALL_CONTEXTS
+        cmd_audit(ctxs, filter_name=a.filter, show_diffs=a.show, detail=a.detail)
+    elif a.command == "table-live":
+        ctxs = CONTEXTS if a.suite == "probe" else ALL_CONTEXTS
+        cmd_table_live(ctxs)
     elif a.command == "matrix":
         write_matrix()
     elif a.command == "diff":

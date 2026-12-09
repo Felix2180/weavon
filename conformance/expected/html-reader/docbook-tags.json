@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "docbook-tags-001#read": {
       "key": "e4a47102a8d692a2",

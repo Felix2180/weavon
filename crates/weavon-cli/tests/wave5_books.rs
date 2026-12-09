@@ -613,7 +613,7 @@ targets:
 fn compat_mode_isolates_build_init_and_x_include() {
     let work = Work::new("compat-isolation");
     for sub in ["build", "init"] {
-        let res = run_in(&work.0, &["--compat=pandoc-3.13", sub]);
+        let res = run_in(&work.0, &["--compat=pandoc-3.14", sub]);
         assert_eq!(res.code, 1, "{sub}: {}", res.stderr);
         assert!(res.stdout.is_empty());
         assert!(
@@ -627,7 +627,7 @@ fn compat_mode_isolates_build_init_and_x_include() {
     work.write("b.csv", "A,B\n1,2\n");
     let res = run_in(
         &work.0,
-        &["--compat=pandoc-3.13", "-f", "markdown+x_include", "a.md"],
+        &["--compat=pandoc-3.14", "-f", "markdown+x_include", "a.md"],
     );
     assert_ne!(res.code, 0, "x_include must be rejected in compat mode");
     let _ = Block::HorizontalRule;
@@ -880,9 +880,19 @@ targets:
     // Drop a stale target output AND an unrelated asset in dist/ to test `--clean`.
     work.write("dist/primary.html", "stale-primary");
     work.write("dist/keep-asset.txt", "user-asset");
-    let ok = run_in(
+    let refused = run_in(
         &work.0,
         &["build", "--config", "multi-html.yaml", "--clean"],
+    );
+    assert_eq!(refused.code, 6, "stderr: {}", refused.stderr);
+    assert_eq!(
+        std::fs::read_to_string(work.path("dist/primary.html")).expect("keep primary"),
+        "stale-primary",
+        "--clean without --force must not delete or overwrite untracked files"
+    );
+    let ok = run_in(
+        &work.0,
+        &["build", "--config", "multi-html.yaml", "--clean", "--force"],
     );
     assert_eq!(ok.code, 0, "stderr: {}", ok.stderr);
     assert_eq!(
@@ -923,7 +933,17 @@ targets:
         "chapters: [a.md]\noutput-dir: .\ntargets: [html]\n",
     );
     work.write("index.html", "stale-index");
-    let dot_res = run_in(&work.0, &["build", "--config", "dot-out.yaml", "--clean"]);
+    let dot_refused = run_in(&work.0, &["build", "--config", "dot-out.yaml", "--clean"]);
+    assert_eq!(dot_refused.code, 6, "stderr: {}", dot_refused.stderr);
+    assert_eq!(
+        std::fs::read_to_string(work.path("index.html")).expect("protected index"),
+        "stale-index",
+        "hand-written index.html must survive --clean without --force"
+    );
+    let dot_res = run_in(
+        &work.0,
+        &["build", "--config", "dot-out.yaml", "--clean", "--force"],
+    );
     assert_eq!(dot_res.code, 0, "stderr: {}", dot_res.stderr);
     assert!(
         work.path("a.md").is_file(),

@@ -119,11 +119,13 @@ struct Oracle {
 
 impl Oracle {
     fn from_env() -> Self {
-        let fixtures =
-            PathBuf::from(std::env::var_os("WEAVON_PANDOC_SRC").expect("Source env/env.sh"))
-                .join("test");
+        let fixtures = PathBuf::from(
+            std::env::var_os("WEAVON_PANDOC_SRC")
+                .expect("Set WEAVON_PANDOC_SRC and WEAVON_ORACLE_PANDOC"),
+        )
+        .join("test");
         let path = std::env::var_os("WEAVON_ORACLE_PANDOC")
-            .expect("Source env/env.sh")
+            .expect("Set WEAVON_ORACLE_PANDOC to the Pandoc executable")
             .into();
         Self { path, fixtures }
     }

@@ -151,7 +151,7 @@ fn heading_order(nodes: &[Node], root: &[usize]) -> Vec<usize> {
 impl Converter<'_> {
     /// Gives each heading without an identifier a unique identifier using
     /// first-pass inlines (without implicit heading references, matching
-    /// Pandoc 3.13 / I-SHARED-05), and then registers implicit heading
+    /// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> / I-SHARED-05), and then registers implicit heading
     /// references for the final inline conversion pass.
     fn assign_heading_ids(&mut self, root: &[usize]) {
         let headings = heading_order(self.nodes, root);

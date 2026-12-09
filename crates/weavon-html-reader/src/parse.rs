@@ -1,4 +1,4 @@
-//! The tree rules above the tokens. Each rule was found with Pandoc 3.13 as
+//! The tree rules above the tokens. Each rule was found with <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> as
 //! a black box.
 //!
 //! The parser is a recursive descent over the token list. An element whose

@@ -248,7 +248,7 @@ fn a_directory_gives_the_error_texts_of_ghc() {
         #[cfg(not(unix))]
         assert!(
             got.starts_with(&format!("{path}: withBinaryFile: ")),
-            "expected directory open error for {call}, got {got}"
+            "expected a directory open error like `{text}` for {call}, got {got}"
         );
     }
 }
@@ -448,7 +448,7 @@ fn an_environment_that_is_not_utf8_gives_the_text_of_pandoc() {
         "tests::host::child_reads_an_environment_that_is_not_utf8",
         &[("LUAS5_RAW", raw)],
     );
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n");
     assert!(stderr.contains("[\u{FFFD}][true]"), "{stderr}");
 }
 
@@ -475,7 +475,7 @@ fn child_runs_pipe_and_warn() {
 #[test]
 fn pipe_and_warn_write_the_standard_error_of_pandoc() {
     let output = run_child_test("tests::host::child_runs_pipe_and_warn", &[]);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n");
     let expected = "pipe-err\ncaptured cmd-err\nLua warning: two parts\n\
         [WARNING] Scripting warning at child.lua line 5 column 1: two parts\n\
         [WARNING] Scripting warning at child.lua line 7 column 1: quiet\nLua warning: held\n";
@@ -738,4 +738,47 @@ fn pandoc_read_keeps_the_outer_office_shadow() {
         &context.office_shadow.unwrap().package,
         &package
     ));
+}
+
+#[test]
+fn constructor_errors_and_table_bodies_are_those_of_pandoc_3_14() {
+    // Each expected text is the output of `pandoc lua` of Pandoc 3.14.
+    let error = |call: &str| {
+        system_probe(
+            Mode::Full,
+            &format!("select(2, pcall({call}))"),
+            &mut Context::pure(),
+        )
+    };
+    assert_eq!(
+        error("pandoc.Div, {}, 12"),
+        "Cannot get Attr from TypeNumber\n\twhile retrieving Attr\n\
+         \twhile retrieving function argument attr\n\
+         \twhile retrieving arguments for function Div"
+    );
+    assert_eq!(
+        error("pandoc.TableFoot, {5}"),
+        "Row or table expected, got number\n\twhile retrieving index 1\n\
+         \twhile retrieving list\n\twhile retrieving function argument rows\n\
+         \twhile retrieving arguments for function TableFoot"
+    );
+    assert_eq!(
+        error("pandoc.Table, {}, {}, pandoc.TableHead(), {5}, pandoc.TableFoot()"),
+        "all choices failed\n\twhile retrieving function argument bodies\n\
+         \twhile retrieving arguments for function Table"
+    );
+    // One table body is a choice before a list of table bodies.
+    let count = |bodies: &str| {
+        let code = format!(
+            "#pandoc.Table({{}}, {{}}, pandoc.TableHead(), {bodies}, pandoc.TableFoot()).bodies"
+        );
+        system_probe(Mode::Full, &code, &mut Context::pure())
+    };
+    let body = "{attr = {}, body = {}, head = {}, row_head_columns = 0}";
+    assert_eq!(count(body), "1");
+    assert_eq!(count(&format!("{{{body}, {body}}}")), "2");
+    assert_eq!(
+        count("{attr = {}, body = 7, head = {}, row_head_columns = 0}"),
+        "0"
+    );
 }

@@ -656,7 +656,7 @@ fn reports_each_local_image_once_as_a_loaded_resource() {
     );
 }
 
-/// Pandoc 3.13 adds the `SourceCode` paragraph style that a reference lacks
+/// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> adds the `SourceCode` paragraph style that a reference lacks
 /// when highlighting is on, based on `Normal` and linked to the verbatim
 /// character style.
 #[test]
@@ -710,7 +710,7 @@ fn highlighting_adds_a_linked_source_code_style() {
     }
 }
 
-/// Pandoc 3.13 writes the section of its default reference document with
+/// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> writes the section of its default reference document with
 /// the indentation of the text nodes inside the footnote properties.
 #[test]
 fn the_default_section_keeps_the_reference_indentation() {
@@ -1068,7 +1068,7 @@ fn compat_image_pixels_follow_the_dpi_option() {
     }
 }
 
-/// Pandoc 3.13 takes the text width for images from the first `w:sectPr` of
+/// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> takes the text width for images from the first `w:sectPr` of
 /// the reference document, in document order: the page width less the left
 /// and right margins, divided by 20 and rounded down. Without all three
 /// integers, the width is 420 points. Table grids do not change.
@@ -1133,7 +1133,7 @@ fn compat_image_text_width_follows_the_first_section_of_the_reference() {
     }
 }
 
-/// Pandoc 3.13 sizes table columns for a text width of 7920 twips and
+/// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> sizes table columns for a text width of 7920 twips and
 /// truncates. When one width is 0 or missing, all columns get the same
 /// width, and the table width is `auto`.
 #[test]
@@ -1214,7 +1214,7 @@ fn compat_table_grid_matches_pandoc() {
     }
 }
 
-/// In a figure with `n` blocks, Pandoc 3.13 scales each image by `1 / n`: a
+/// In a figure with `n` blocks, <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> scales each image by `1 / n`: a
 /// missing width becomes `100 / n` percent. Pandoc writes the scaled length
 /// with 5 decimals (rounded half to even) and reads it again, and it rounds
 /// pixels half to even. The grid columns are `7920 / n` twips, rounded down.

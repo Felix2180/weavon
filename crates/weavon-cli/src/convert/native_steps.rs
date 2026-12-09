@@ -600,7 +600,12 @@ mod tests {
         );
         let typo = error_diagnostic(&Error::UnknownWriter("htlm".into()), None, None);
         assert_eq!(typo.suggestion.as_deref(), Some("html"));
-        assert_eq!(typo.help.as_deref(), Some("Did you mean 'html'?"));
+        assert_eq!(
+            typo.help.as_deref(),
+            Some(
+                "Did you mean 'html'? Run 'weavon --list-output-formats' to see supported formats."
+            )
+        );
         let json = render_error(
             &Error::Io("x: gone".into()),
             None,

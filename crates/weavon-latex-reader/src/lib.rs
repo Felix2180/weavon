@@ -1,5 +1,5 @@
 //! The `latex` reader: LaTeX text to the document tree, with the results of
-//! Pandoc 3.13.
+//! <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 //!
 //! The module `tokens` splits the input into TeX tokens. The module `parse`
 //! expands the macros of the input (`latex_macros`) and builds the tree with
@@ -386,6 +386,10 @@ mod tests {
                         Err(Error::Parse(message)) => {
                             assert_eq!(message, "the document is nested too deeply", "{open}");
                         }
+                        // A conditional branch is an expansion, as in Pandoc.
+                        Err(Error::MacroLoop(name)) if open == "\\iftrue " => {
+                            assert_eq!(name, "iftrue");
+                        }
                         Err(other) => panic!("{open}: {other}"),
                     }
                 }
@@ -423,7 +427,10 @@ mod tests {
             for &(open, close) in NESTINGS {
                 let input = nested(open, close, limit);
                 assert!(
-                    matches!(convert(&input, "latex"), Ok(_) | Err(Error::Parse(_))),
+                    matches!(
+                        convert(&input, "latex"),
+                        Ok(_) | Err(Error::Parse(_) | Error::MacroLoop(_))
+                    ),
                     "{open}"
                 );
             }
@@ -431,6 +438,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "LIM-279: this test overflows its 2 MB stack in a Windows debug build"
+    )]
     fn round_two_constructs_use_the_default_stack_limit() {
         on_small_stack(|| {
             let limit = Context::pure().limits.max_nesting_depth;
@@ -505,7 +516,7 @@ mod tests {
         }
     }
 
-    /// Pandoc 3.13 stops with a parse error when a command that needs an
+    /// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> stops with a parse error when a command that needs an
     /// argument group, or a definition that needs a name, has another token.
     #[test]
     fn a_missing_argument_group_is_the_parse_error_of_pandoc() {
@@ -620,7 +631,7 @@ mod tests {
     }
 
     /// A declaration in a table cell ends at the end of the cell, as in
-    /// Pandoc 3.13. Before, it read the rest of the document into the cell.
+    /// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. Before, it read the rest of the document into the cell.
     #[test]
     fn a_declaration_ends_at_the_end_of_a_cell() {
         let tree = convert(

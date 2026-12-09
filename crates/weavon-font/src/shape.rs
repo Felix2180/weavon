@@ -6,6 +6,10 @@ use std::sync::Arc;
 
 use crate::face::{Face, GlyphId};
 use crate::facedata::FaceData;
+use crate::fallback::{
+    grapheme_clusters, is_extended_pictographic, is_ignorable_char, is_preserved_variation_or_tag,
+    resolve_cluster_in_faces,
+};
 use crate::nfc::nfc_clusters;
 use crate::otl;
 use crate::text::{Direction, needs_complex_shaper};
@@ -34,6 +38,12 @@ impl FontStack {
             .iter()
             .enumerate()
             .find_map(|(i, f)| f.face().glyph(c).map(|g| (i, g)))
+    }
+
+    /// Returns the index of the first font that covers every visible
+    /// (non-ignorable) code point of the grapheme cluster `cluster`.
+    pub fn resolve_cluster(&self, cluster: &str) -> Option<usize> {
+        resolve_cluster_in_faces(self.faces.iter(), cluster)
     }
 }
 
@@ -179,21 +189,7 @@ fn joining(c: char) -> Joining {
 /// Returns true for characters that never have a visible glyph: controls,
 /// format characters and variation selectors.
 fn ignorable(c: char) -> bool {
-    matches!(
-        u32::from(c),
-        0x0000..=0x001F
-            | 0x007F..=0x009F
-            | 0x00AD
-            | 0x034F
-            | 0x061C
-            | 0x180B..=0x180F
-            | 0x200B..=0x200F
-            | 0x202A..=0x202E
-            | 0x2060..=0x206F
-            | 0xFE00..=0xFE0F
-            | 0xFEFF
-            | 0xE0000..=0xE0FFF
-    )
+    is_ignorable_char(c)
 }
 
 /// Arabic Presentation Forms-B and Forms-A (for Persian and Urdu): the base
@@ -452,14 +448,17 @@ fn ligature_at(
 
 /// Shapes one run of text with one direction.
 ///
-/// The function maps each character through the font stack, gives Arabic
-/// letters their joining forms (`isol`, `init`, `medi`, `fina` from `GSUB`,
-/// or Arabic Presentation Forms-B when the font has no `GSUB`), makes the
-/// `rlig` and `liga` ligatures of Arabic text (lam-alef), and applies the
-/// kerning of each font. `run` is in logical order; the result is in visual
-/// order.
+/// The function segments `run` into extended grapheme clusters and resolves
+/// each cluster atomically against `stack` so base letters with combining
+/// marks, emoji modifier/ZWJ sequences, and variation sequences stay in one
+/// font. It then gives Arabic letters their joining forms (`isol`, `init`,
+/// `medi`, `fina` from `GSUB`, or Arabic Presentation Forms-B when the font
+/// has no `GSUB`), makes the `rlig` and `liga` ligatures of Arabic text
+/// (lam-alef), and applies the kerning of each font. `run` is in logical
+/// order; the result is in visual order.
 pub fn shape(run: &str, stack: &FontStack, dir: Direction) -> ShapedRun {
     let chars = nfc_clusters(run);
+    let clusters = grapheme_clusters(run);
     let faces: Vec<Face<'_>> = stack.faces.iter().map(|f| f.face()).collect();
     let mut missing_chars = Vec::new();
     let mut complex_scripts = Vec::new();
@@ -467,56 +466,107 @@ pub fn shape(run: &str, stack: &FontStack, dir: Direction) -> ShapedRun {
     let mut char_to_item: Vec<Option<usize>> = Vec::with_capacity(chars.len());
     let mut ligature_group = 0;
     let mut has_joining = false;
-    for (span, c) in &chars {
-        let c = *c;
-        if matches!(joining(c), Joining::R | Joining::D) {
-            has_joining = true;
+    let mut char_cursor = 0usize;
+
+    for cluster_range in clusters {
+        let group_start = char_cursor;
+        while char_cursor < chars.len() && chars[char_cursor].0.start < cluster_range.end {
+            char_cursor += 1;
         }
-        if let Some(script) = needs_complex_shaper(c)
-            && !complex_scripts.contains(&script)
-        {
-            complex_scripts.push(script);
-        }
-        if ignorable(c) {
-            // Both join controls interrupt Arabic ligatures, even though neither draws a glyph.
-            if matches!(c, '\u{200c}' | '\u{200d}') {
-                ligature_group += 1;
-            }
-            char_to_item.push(None);
+        let group = &chars[group_start..char_cursor];
+        if group.is_empty() {
             continue;
         }
-        let mirrored_char = if dir == Direction::Rtl {
-            mirror_bidi_char(c)
+        let cluster_has_pictograph = group.iter().any(|(_, c)| is_extended_pictographic(*c));
+
+        // When a grapheme cluster has multiple visible code points (such as a
+        // base letter plus combining mark or an emoji sequence), pick the first
+        // face in `stack` that covers every visible code point in the cluster.
+        let visible_count = group.iter().filter(|(_, c)| !ignorable(*c)).count();
+        let atomic_face = if visible_count > 1 {
+            faces.iter().position(|face| {
+                group
+                    .iter()
+                    .filter(|(_, c)| !ignorable(*c))
+                    .all(|(_, c)| face.glyph(*c).is_some())
+            })
         } else {
             None
         };
-        let (face, glyph, mirrored) = match mirrored_char.and_then(|m| stack.resolve_char(m)) {
-            Some((f, g)) => (f, g, true),
-            None => match stack.resolve_char(c) {
-                Some((f, g)) => (f, g, false),
-                None => {
-                    if !missing_chars.contains(&c) {
-                        missing_chars.push(c);
-                    }
-                    if faces.is_empty() {
-                        char_to_item.push(None);
-                        continue;
-                    }
-                    (0, GlyphId(0), false)
+
+        let mut last_item_in_cluster: Option<usize> = None;
+        for (span, c) in group {
+            let c = *c;
+            if matches!(joining(c), Joining::R | Joining::D) {
+                has_joining = true;
+            }
+            if let Some(script) = needs_complex_shaper(c)
+                && !complex_scripts.contains(&script)
+            {
+                complex_scripts.push(script);
+            }
+            if ignorable(c) {
+                // Both join controls interrupt Arabic ligatures, even though neither draws a glyph.
+                if matches!(c, '\u{200c}' | '\u{200d}') {
+                    ligature_group += 1;
                 }
-            },
-        };
-        let idx = items.len();
-        items.push(Item {
-            face,
-            glyph,
-            cluster: span.clone(),
-            ch: c,
-            ligature_group,
-            form: None,
-            mirrored,
-        });
-        char_to_item.push(Some(idx));
+                // Preserve cluster-internal variation selectors, tags, and emoji
+                // ZWJ in the preceding glyph's cluster range so PDF `/ToUnicode`
+                // recovers the exact source text.
+                let preserve_in_cluster =
+                    is_preserved_variation_or_tag(c) || (c == '\u{200D}' && cluster_has_pictograph);
+                if preserve_in_cluster
+                    && let Some(prev_idx) = last_item_in_cluster
+                    && let Some(prev_item) = items.get_mut(prev_idx)
+                    && prev_item.cluster.end == span.start
+                {
+                    prev_item.cluster.end = span.end;
+                }
+                char_to_item.push(None);
+                continue;
+            }
+            let mirrored_char = if dir == Direction::Rtl && visible_count == 1 {
+                mirror_bidi_char(c)
+            } else {
+                None
+            };
+            let (face, glyph, mirrored) = if let Some(f) = atomic_face {
+                if let Some(g) = faces.get(f).and_then(|face| face.glyph(c)) {
+                    (f, g, false)
+                } else {
+                    (f, GlyphId(0), false)
+                }
+            } else {
+                match mirrored_char.and_then(|m| stack.resolve_char(m)) {
+                    Some((f, g)) => (f, g, true),
+                    None => match stack.resolve_char(c) {
+                        Some((f, g)) => (f, g, false),
+                        None => {
+                            if !missing_chars.contains(&c) {
+                                missing_chars.push(c);
+                            }
+                            if faces.is_empty() {
+                                char_to_item.push(None);
+                                continue;
+                            }
+                            (0, GlyphId(0), false)
+                        }
+                    },
+                }
+            };
+            let idx = items.len();
+            items.push(Item {
+                face,
+                glyph,
+                cluster: span.clone(),
+                ch: c,
+                ligature_group,
+                form: None,
+                mirrored,
+            });
+            last_item_in_cluster = Some(idx);
+            char_to_item.push(Some(idx));
+        }
     }
 
     // The `GSUB` lookups of each face, read once for the run. A font uses
