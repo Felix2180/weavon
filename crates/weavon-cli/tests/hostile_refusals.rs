@@ -704,8 +704,12 @@ fn a_legacy_binary_office_file_is_not_called_encrypted() {
 }
 
 fn mcp_convert_by_extension(dir: &Path, path: &str) -> String {
+    mcp_convert(dir, &format!(r#"{{"path":"{path}","to":"plain"}}"#))
+}
+
+fn mcp_convert(dir: &Path, arguments: &str) -> String {
     let call = format!(
-        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"convert","arguments":{{"path":"{path}","to":"plain"}}}}}}"#
+        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"convert","arguments":{arguments}}}}}"#
     );
     let mut child = Command::new(WEAVON)
         .args(["mcp", "--root", "."])
@@ -742,4 +746,77 @@ fn weavon_mcp_names_the_three_refusals() {
     assert!(mcp_convert_by_extension(&work.0, &cut).contains("is cut off"));
     let entity = work.write("entity.docx", &docx(&document(EXTERNAL_DTD, "&xxe;")));
     assert!(mcp_convert_by_extension(&work.0, &entity).contains("external entity &xxe;"));
+}
+
+const LEGACY_FILES: [(&str, &str); 4] = [
+    ("old.doc", "Microsoft Word"),
+    ("old.xls", "Microsoft Excel"),
+    ("old.ppt", "Microsoft PowerPoint"),
+    ("old", "Microsoft Office"),
+];
+
+#[test]
+fn a_legacy_office_file_gets_the_legacy_refusal_by_name_in_native_mode() {
+    let work = Work::new("legacy-name");
+    let binary = compound_file(&["WordDocument", "1Table"]);
+    for (name, program) in LEGACY_FILES {
+        let input = work.write(name, &binary);
+        let native = weavon(&work.0, &[&input, "-t", "plain"]);
+        assert_native_refusal(&native, &["legacy binary Office file", program]);
+    }
+    let locked = work.write(
+        "locked.doc",
+        &compound_file(&["EncryptionInfo", "EncryptedPackage"]),
+    );
+    let native = weavon(&work.0, &[&locked, "-t", "plain"]);
+    assert_native_refusal(&native, &["encrypted with a password", "Microsoft Word"]);
+    let input = work.write("old.doc", &binary);
+    let compat = weavon(&work.0, &["--compat=pandoc-3.14", &input, "-t", "plain"]);
+    assert_compat(
+        &compat,
+        21,
+        "Unknown input format 'doc'\nPandoc can convert from DOCX, but not from DOC.\nTry using Word to save your DOC file as DOCX, and convert that with pandoc.\n",
+    );
+}
+
+#[test]
+fn a_doc_file_that_holds_html_converts_in_native_mode() {
+    let work = Work::new("html-doc");
+    let input = work.write(
+        "page.doc",
+        b"<html><body><p>Saved as a web page.</p></body></html>",
+    );
+    let native = weavon(&work.0, &[&input, "-t", "plain"]);
+    assert_eq!(
+        (native.code, native.stdout.as_str()),
+        (0, "Saved as a web page.\n"),
+        "{}",
+        native.stderr
+    );
+}
+
+#[test]
+fn weavon_mcp_picks_the_format_as_the_command_line_does() {
+    let work = Work::new("mcp-format");
+    let text = work.write("text.docx", b"# Heading in a text file\n\nBody.\n");
+    let junk = work.write("junk.docx", &[0, 1, 2, 3].repeat(20));
+    for input in [&text, &junk] {
+        let reply = mcp_convert_by_extension(&work.0, input);
+        assert!(reply.contains(r#""isError":true"#), "{reply}");
+        assert!(reply.contains("couldn't unpack docx container"), "{reply}");
+    }
+    let explicit = mcp_convert(
+        &work.0,
+        &format!(r#"{{"path":"{text}","from":"markdown","to":"plain"}}"#),
+    );
+    assert!(explicit.contains("Heading in a text file"), "{explicit}");
+    assert!(!explicit.contains(r#""isError":true"#), "{explicit}");
+    let binary = compound_file(&["WordDocument", "1Table"]);
+    for (name, program) in LEGACY_FILES {
+        let input = work.write(name, &binary);
+        let reply = mcp_convert_by_extension(&work.0, &input);
+        assert!(reply.contains(r#""isError":true"#), "{reply}");
+        assert!(reply.contains("legacy binary Office file"), "{reply}");
+        assert!(reply.contains(program), "{reply}");
+    }
 }
