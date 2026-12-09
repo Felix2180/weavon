@@ -3416,10 +3416,6 @@ fn item12_narrow_table_cells_do_not_break_numbers() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "LIM-269: default_ko bracket step differs on Windows"
-)]
 fn item7_bracket_compression_uses_gpos_and_em_box_across_default_fonts() {
     // Regression for Item 7: nested brackets `（「（例）」` must step by 0.50 em
     // (5.50 pt at 11 pt) per JLReq §3.1.4 regardless of centered glyph ink
