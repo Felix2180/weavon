@@ -117,6 +117,11 @@ fn drawers_footnotes_and_source_blocks_scale_with_input_size() -> Result<()> {
     assert_scales(|size| "#+begin_quote\n".repeat(size))
 }
 
+/// A deep list and a flat list of the same bytes take about the same time.
+/// `WEAVON_TIMING=1` turns on the time compare. The tool
+/// `crates/weavon-org/tools/scaling.py` measures the same growth by
+/// instruction count over 5 input sizes, so machine load does not change
+/// its result.
 #[test]
 fn deep_lists_cost_about_as_much_per_byte_as_flat_lists() -> Result<()> {
     let deep: String = (0..400).map(|i| "  ".repeat(i) + "- x\n").collect();
