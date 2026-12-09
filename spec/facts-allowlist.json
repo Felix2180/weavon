@@ -6865,18 +6865,6 @@
       "reason": "tool constant of tools/fonts/metric_widths.py (1,000 units per em, 0.5 unit tolerance, 1,000 test strings)"
     },
     {
-      "path": "tools/fonts/README.md",
-      "text": "- **Strings.** 1,000 strings: the 50 words in `WORDS` that both fonts map, and random strings with the fixed seed 20261209. The characters of the random strings come from a set of 361 code points: ASCII, Latin-1, Latin Extended-A, and the WGL4 Latin and punctuation characters in `WGL4_LATIN_AND_PUNCTUATION`. A string is equal when the sums of the widths differ by less than 0.5 units. The string check finds small differences that add up along a line.",
-      "class": "not-a-fact",
-      "reason": "tool constant of tools/fonts/metric_widths.py (1,000 units per em, 0.5 unit tolerance, 1,000 test strings)"
-    },
-    {
-      "path": "tools/fonts/README.md",
-      "text": "The pairs with 1,000 of 1,000 strings in each face are equal on the set of 361 characters. Outside that set they differ on 83 to 185 characters. The differences are Hebrew letters and Hebrew presentation forms, a few Cyrillic letters, combining marks, and bidirectional control characters. Courier New gives a combining mark a width of 600 units, and Liberation Mono and Cousine give it 0 units.",
-      "class": "not-a-fact",
-      "reason": "tool constant of tools/fonts/metric_widths.py (1,000 units per em, 0.5 unit tolerance, 1,000 test strings)"
-    },
-    {
       "path": "tools/fonts/tests/test_metric_widths.py",
       "text": "self.assertIn(\"equal 1000 of 1000\", result.stdout)",
       "class": "not-a-fact",
@@ -6887,6 +6875,42 @@
       "text": "self.assertNotIn(\"equal 1000 of 1000\", result.stdout)",
       "class": "not-a-fact",
       "reason": "expected output of tools/fonts/metric_widths.py for 1,000 test strings"
+    },
+    {
+      "path": "tools/fonts/README.md",
+      "text": "- **Strings.** 1,000 strings: the 50 words in `WORDS` that both fonts map, and random strings with the fixed seed 20261209. The characters of the random strings come from a set of 361 code points: ASCII, Latin-1, Latin Extended-A, and the WGL4 Latin and punctuation characters in `WGL4_LATIN_AND_PUNCTUATION`. A string is equal when the sums of the widths differ by less than 0.5 units. The string check finds small differences that add up along a line. When the two fonts share no character of the set, for example two symbol fonts that map U+F020 to U+F0FF, the random strings use the shared characters.",
+      "class": "not-a-fact",
+      "reason": "measured width or tool constant of tools/fonts/metric_widths.py, stated once in its README"
+    },
+    {
+      "path": "tools/fonts/README.md",
+      "text": "- **Calibri and Carlito.** Carlito differs in two characters: U+0192 `ƒ` (305 units in Calibri 6.20, 498 in Carlito) and U+026A `ɪ`.",
+      "class": "not-a-fact",
+      "reason": "measured width or tool constant of tools/fonts/metric_widths.py, stated once in its README"
+    },
+    {
+      "path": "tools/fonts/README.md",
+      "text": "- **Cambria and Caladea.** Caladea 1.002 (2013) has the widths of Cambria rounded to whole units of a 1,000-unit em. `C`, `Ç`, and `&` differ by 0.5 units, so a string with one of them counts as not equal. U+0192 `ƒ`, the primes, the fractions, the arrows, and some math signs differ by more. Caladea 1.001 (2020, OFL) has other widths, for example `e` with 441 units against 488 in Cambria.",
+      "class": "not-a-fact",
+      "reason": "measured width or tool constant of tools/fonts/metric_widths.py, stated once in its README"
+    },
+    {
+      "path": "tools/fonts/README.md",
+      "text": "- **Georgia.** Gelasio differs from Georgia 5.00 in 52 to 69 characters, none of them a printable ASCII character, for example U+00AF `¯` (500 against 643 units) and U+00B8 `¸`. Gelasio CF follows Georgia 5.59 of Windows. Against Georgia 5.00 it differs in 4 to 6 characters, for example U+00B5 `µ` and U+00AF `¯`. No measured open font is equal to Georgia 5.00 in each face.",
+      "class": "not-a-fact",
+      "reason": "measured width or tool constant of tools/fonts/metric_widths.py, stated once in its README"
+    },
+    {
+      "path": "tools/fonts/font_census.py",
+      "text": "pair for it with a usable open font and 1,000 of 1,000 equal strings in each",
+      "class": "not-a-fact",
+      "reason": "tool constant of tools/fonts/metric_widths.py (1,000 test strings)"
+    },
+    {
+      "path": "tools/fonts/metric_widths.py",
+      "text": "    \"$4,750,000, which is 6.5% more than the budget of 2025. Most of the increase pays for two new \"",
+      "class": "not-a-fact",
+      "reason": "invented sample text of the line error in tools/fonts/metric_widths.py"
     }
   ],
   "classes": [
