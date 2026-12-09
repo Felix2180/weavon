@@ -1394,11 +1394,9 @@ struct Layout<'d, 'c> {
     section_numbers: Vec<i64>,
     /// Minimum heading level seen in the document (for Pandoc-compatible section numbering).
     min_heading_level: i64,
-    /// The headings in document order, keyed by the address of the heading
-    /// block. A heading without an id takes its table of contents anchor from
-    /// this list, so the contents and the page agree.
-    heading_order: Vec<usize>,
-    /// The address of each heading block to its index in `heading_order`.
+    /// The address of each heading block to its index in document order. A
+    /// heading without an id takes its table of contents anchor from this
+    /// index, so the contents and the page agree.
     heading_index: HashMap<usize, usize>,
     /// Sequential counter for figures (used to synthesize LOF anchors when `attr.id` is empty).
     figure_counter: usize,
@@ -1489,7 +1487,6 @@ impl<'d, 'c> Layout<'d, 'c> {
             pending_diagnostics: Vec::new(),
             section_numbers: initial_section_numbers,
             min_heading_level: 1,
-            heading_order: Vec::new(),
             heading_index: HashMap::new(),
             figure_counter: 0,
             table_counter: 0,
@@ -1513,12 +1510,10 @@ impl<'d, 'c> Layout<'d, 'c> {
         if self.s.table_of_contents {
             // The contents and the pages share one heading order, so a
             // heading without an id gets the same anchor on both sides.
-            self.heading_order = heading_order(&doc.blocks);
-            self.heading_index = self
-                .heading_order
-                .iter()
+            self.heading_index = heading_order(&doc.blocks)
+                .into_iter()
                 .enumerate()
-                .map(|(index, key)| (*key, index))
+                .map(|(index, key)| (key, index))
                 .collect();
             self.toc_block(doc, info)?;
         }
@@ -5959,14 +5954,6 @@ impl<'d> Layout<'d, '_> {
         self.heading_index.get(&heading_key(inlines)).copied()
     }
 
-    /// Returns the address of the heading that holds `inlines` when the
-    /// layout draws it, or `None` for a heading outside the document blocks,
-    /// such as a figure caption.
-    fn drawn_heading(&self, inlines: &[Inline]) -> Option<usize> {
-        let key = heading_key(inlines);
-        self.heading_index.contains_key(&key).then_some(key)
-    }
-
     fn heading(
         &mut self,
         level: i64,
@@ -5975,7 +5962,6 @@ impl<'d> Layout<'d, '_> {
         x: f64,
         w: f64,
     ) -> Result<()> {
-        let drawn = self.drawn_heading(inlines);
         let index = usize::try_from(level.clamp(1, 6)).unwrap_or(1) - 1;
         let heading = self.s.headings[index].clone();
         let size = heading.size;
@@ -6042,12 +6028,9 @@ impl<'d> Layout<'d, '_> {
         }
         self.anchor_at(&attr.id, sx, top);
         if attr.id.is_empty()
-            && let Some(drawn) = drawn
             && let Some(h_idx) = self.heading_anchor(inlines)
         {
             self.anchor_at(&cat_u("__weavon_toc_h_", h_idx as u64, ""), sx, top);
-            self.heading_order[h_idx] = drawn;
-            self.heading_index.insert(drawn, h_idx);
         }
         const TAGS: [&str; 6] = ["H1", "H2", "H3", "H4", "H5", "H6"];
         self.tagged(TAGS[index], |layout| {
