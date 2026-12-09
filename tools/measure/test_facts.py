@@ -195,6 +195,10 @@ class TestSingleSourceFacts(unittest.TestCase):
     # Clean repo & CLI smoke checks
     # -------------------------------------------------------------------------
 
+    def test_minimal_copy_holds_the_facts_of_the_repository(self) -> None:
+        """A copy with other facts skips the byte compare of the generated site files."""
+        self.assertEqual(D.load_repo_facts(self.tmp_root), D._REPO)
+
     def test_clean_repo_passes_build_site_check(self) -> None:
         proc = self._run_cli("--check")
         self.assertEqual(proc.returncode, 0, msg=f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
