@@ -7501,6 +7501,30 @@ fn a_number_in_a_toc_title_keeps_the_leader() {
 }
 
 #[test]
+fn a_roman_page_number_gets_the_leader() {
+    let css = "a::after { content: leader('.') target-counter(attr(href), page, upper-roman); } \
+               h1 { break-before: page; }";
+    let document = doc(
+        &[("pdf-css", meta_text(css))],
+        vec![
+            Block::Para(vec![link("#second", "Second")]),
+            header(1, "first", "First"),
+            header(1, "second", "Second chapter"),
+        ],
+    );
+    let mut ctx = Context::pure();
+    let pdf = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut ctx).unwrap();
+    let first = &content_streams(&pdf)[0];
+    assert!(
+        first.contains("..."),
+        "no leader before the roman number:\n{first}"
+    );
+    let (width, _) = media_boxes(&pdf)[0];
+    let page_x = last_text_x_of(first, "III").expect("roman page number");
+    assert!(page_x > width - 72.0 - 30.0, "{page_x}:\n{first}");
+}
+
+#[test]
 fn a_word_of_dots_survives_a_page_width_change() {
     let css = "@page :first { margin-right: 250pt; }";
     let mut text = Vec::new();
