@@ -1,0 +1,124 @@
+{
+  "pairs": [
+    {"office": "Calibri", "open": "Carlito"},
+    {"office": "Cambria", "open": "Caladea"},
+    {"office": "Arial", "open": "Liberation Sans"},
+    {"office": "Arial", "open": "Arimo"},
+    {"office": "Times New Roman", "open": "Liberation Serif"},
+    {"office": "Times New Roman", "open": "Tinos"},
+    {"office": "Courier New", "open": "Liberation Mono"},
+    {"office": "Courier New", "open": "Cousine"},
+    {"office": "Georgia", "open": "Gelasio"},
+    {"office": "Segoe UI", "open": "Selawik"}
+  ],
+  "open_fonts": {
+    "Carlito": {
+      "version": "1.104",
+      "licence": "OFL-1.1",
+      "usable": true,
+      "home": "https://github.com/googlefonts/carlito",
+      "files": [
+        {"url": "https://raw.githubusercontent.com/google/fonts/605c9f29dd5770762bd7ee8ea8ac4ae7664b2b7b/ofl/carlito/Carlito-Regular.ttf", "sha256": "f6418f708baede9789daef5d458c0f53d2a888af9820e8062934e504fedc6595"},
+        {"url": "https://raw.githubusercontent.com/google/fonts/605c9f29dd5770762bd7ee8ea8ac4ae7664b2b7b/ofl/carlito/Carlito-Bold.ttf", "sha256": "bb5d20f79b82599ec72983597437373a80f2d2085fa91fc144fd74e876a594db"},
+        {"url": "https://raw.githubusercontent.com/google/fonts/605c9f29dd5770762bd7ee8ea8ac4ae7664b2b7b/ofl/carlito/Carlito-Italic.ttf", "sha256": "0b019225e58d702bfedcbd35c21696769f8ee115cb6343f84c2f240312450d1c"},
+        {"url": "https://raw.githubusercontent.com/google/fonts/605c9f29dd5770762bd7ee8ea8ac4ae7664b2b7b/ofl/carlito/Carlito-BoldItalic.ttf", "sha256": "b32928186c119599e03ca6a1ffc680fdcb7fac95772f4b95d989cf6cd3861517"}
+      ]
+    },
+    "Caladea": {
+      "version": "1.001",
+      "licence": "OFL-1.1",
+      "usable": true,
+      "home": "https://github.com/huertatipografica/Caladea",
+      "files": [
+        {"url": "https://raw.githubusercontent.com/huertatipografica/Caladea/336a529cfad3d103d6527752686f8331d13e820a/fonts/ttf/Caladea-Regular.ttf", "sha256": "f1e899278b7b4491aba5b6a8253c4b04c050cc59b21865be5c37559a775153cd"},
+        {"url": "https://raw.githubusercontent.com/huertatipografica/Caladea/336a529cfad3d103d6527752686f8331d13e820a/fonts/ttf/Caladea-Bold.ttf", "sha256": "ae3cb2dcbc925809dd29d2a44e9802211cab66be541bacbfc9c08c74b27c3742"},
+        {"url": "https://raw.githubusercontent.com/huertatipografica/Caladea/336a529cfad3d103d6527752686f8331d13e820a/fonts/ttf/Caladea-Italic.ttf", "sha256": "4359a8e24f748b6447b1ff6d7a174febe70961d29f8bb8634b56dacd740a3deb"},
+        {"url": "https://raw.githubusercontent.com/huertatipografica/Caladea/336a529cfad3d103d6527752686f8331d13e820a/fonts/ttf/Caladea-BoldItalic.ttf", "sha256": "ccabaa7b7e2fdf253d2b1a5fa699dd8a3df8d835a9eb285ad82631a677eb76c0"}
+      ]
+    },
+    "Liberation Sans": {
+      "version": "2.1.5",
+      "licence": "OFL-1.1",
+      "usable": true,
+      "home": "https://github.com/liberationfonts/liberation-fonts",
+      "files": [
+        {"url": "https://github.com/liberationfonts/liberation-fonts/files/7261482/liberation-fonts-ttf-2.1.5.tar.gz", "sha256": "7191c669bf38899f73a2094ed00f7b800553364f90e2637010a69c0e268f25d0"}
+      ]
+    },
+    "Liberation Serif": {
+      "version": "2.1.5",
+      "licence": "OFL-1.1",
+      "usable": true,
+      "home": "https://github.com/liberationfonts/liberation-fonts",
+      "files": [
+        {"url": "https://github.com/liberationfonts/liberation-fonts/files/7261482/liberation-fonts-ttf-2.1.5.tar.gz", "sha256": "7191c669bf38899f73a2094ed00f7b800553364f90e2637010a69c0e268f25d0"}
+      ]
+    },
+    "Liberation Mono": {
+      "version": "2.1.5",
+      "licence": "OFL-1.1",
+      "usable": true,
+      "home": "https://github.com/liberationfonts/liberation-fonts",
+      "files": [
+        {"url": "https://github.com/liberationfonts/liberation-fonts/files/7261482/liberation-fonts-ttf-2.1.5.tar.gz", "sha256": "7191c669bf38899f73a2094ed00f7b800553364f90e2637010a69c0e268f25d0"}
+      ]
+    },
+    "Arimo": {
+      "version": "1.33",
+      "licence": "OFL-1.1",
+      "usable": true,
+      "home": "https://github.com/googlefonts/Arimo",
+      "files": [
+        {"url": "https://raw.githubusercontent.com/googlefonts/Arimo/22e482e2ce0ebb2e6f88ba49d029d60f558d5d67/fonts/ttf/Arimo-Regular.ttf", "sha256": "41b22bc8f0b51f932825d37bc55b5eb6ba67dfe599a626e4aff2b43b624f9f8c"},
+        {"url": "https://raw.githubusercontent.com/googlefonts/Arimo/22e482e2ce0ebb2e6f88ba49d029d60f558d5d67/fonts/ttf/Arimo-Bold.ttf", "sha256": "d7a8b187cf8444d4cfee102e8eae9e3043682fd5106d5d33ed677fe268a0e2ba"},
+        {"url": "https://raw.githubusercontent.com/googlefonts/Arimo/22e482e2ce0ebb2e6f88ba49d029d60f558d5d67/fonts/ttf/Arimo-Italic.ttf", "sha256": "ffdf690e4357a392e4edcc3df0b3adb0302920f75e54f2e6eec355afbe7edcba"},
+        {"url": "https://raw.githubusercontent.com/googlefonts/Arimo/22e482e2ce0ebb2e6f88ba49d029d60f558d5d67/fonts/ttf/Arimo-BoldItalic.ttf", "sha256": "77c967d49d4ef4a63c39fbcd1e27892102e503e35a20983cb058430c4f268b34"}
+      ]
+    },
+    "Tinos": {
+      "version": "1.340",
+      "licence": "OFL-1.1",
+      "usable": true,
+      "home": "https://github.com/googlefonts/Tinos",
+      "files": [
+        {"url": "https://raw.githubusercontent.com/googlefonts/Tinos/4106aab86ddefe26d58a69745e04ae9479d22993/fonts/ttf/Tinos-Regular.ttf", "sha256": "60a0e8ef0c04dd5dd69ffe91025fa2ae5836cbd35600a82ba031977557e2cb61"},
+        {"url": "https://raw.githubusercontent.com/googlefonts/Tinos/4106aab86ddefe26d58a69745e04ae9479d22993/fonts/ttf/Tinos-Bold.ttf", "sha256": "393269dbab8899f938db19783eca5eac92eb431f7ae0ab45b8349ca895f1a06b"},
+        {"url": "https://raw.githubusercontent.com/googlefonts/Tinos/4106aab86ddefe26d58a69745e04ae9479d22993/fonts/ttf/Tinos-Italic.ttf", "sha256": "5942266ed398b155d7dc23e36833e7ec6be988f2439bdbeb8ef1bede808eaa91"},
+        {"url": "https://raw.githubusercontent.com/googlefonts/Tinos/4106aab86ddefe26d58a69745e04ae9479d22993/fonts/ttf/Tinos-BoldItalic.ttf", "sha256": "a5de79f0fe863ea0954757acb3d47b3ccd0a930ce3dd5b97230cd3866790a06e"}
+      ]
+    },
+    "Cousine": {
+      "version": "1.241",
+      "licence": "OFL-1.1",
+      "usable": true,
+      "home": "https://github.com/googlefonts/Cousine",
+      "files": [
+        {"url": "https://raw.githubusercontent.com/googlefonts/Cousine/c0fbdb438443968c884a5c13f5f9bee916a7f89b/fonts/ttf/Cousine-Regular.ttf", "sha256": "5a57f0184000371cb22fe3fcea4c500354cab1a69efaf7beaf3e6eca6ecfefea"},
+        {"url": "https://raw.githubusercontent.com/googlefonts/Cousine/c0fbdb438443968c884a5c13f5f9bee916a7f89b/fonts/ttf/Cousine-Bold.ttf", "sha256": "331215ec6445f41e98d8971251bb6237e722907f4101faae990583accfe79545"},
+        {"url": "https://raw.githubusercontent.com/googlefonts/Cousine/c0fbdb438443968c884a5c13f5f9bee916a7f89b/fonts/ttf/Cousine-Italic.ttf", "sha256": "afb869eee8643d09915c3286edb61dad66278ceb1511c79b474ce21548421bcd"},
+        {"url": "https://raw.githubusercontent.com/googlefonts/Cousine/c0fbdb438443968c884a5c13f5f9bee916a7f89b/fonts/ttf/Cousine-BoldItalic.ttf", "sha256": "7f804549c941ceaac0a9635389ed09c4bbc86e4bfe37589191dacd1b5b0e26a5"}
+      ]
+    },
+    "Gelasio": {
+      "version": "1.008",
+      "licence": "OFL-1.1",
+      "usable": true,
+      "home": "https://github.com/SorkinType/Gelasio",
+      "files": [
+        {"url": "https://raw.githubusercontent.com/SorkinType/Gelasio/7ab20e7e5c42791e603b9ee3201a0b49849cfdb2/fonts/ttf/Gelasio-Regular.ttf", "sha256": "48c797fbe0e07c48a18cb962e7bdfa23f19618327dddf54093265328dc9eb39d"},
+        {"url": "https://raw.githubusercontent.com/SorkinType/Gelasio/7ab20e7e5c42791e603b9ee3201a0b49849cfdb2/fonts/ttf/Gelasio-Bold.ttf", "sha256": "e0ef3addf1acf35f5c6aef2be00d0a2c01363bf70a5950e16650976051a0c462"},
+        {"url": "https://raw.githubusercontent.com/SorkinType/Gelasio/7ab20e7e5c42791e603b9ee3201a0b49849cfdb2/fonts/ttf/Gelasio-Italic.ttf", "sha256": "1d8bda4ff258bb8251eae4f7d7500c8d97d084136192bb264bc2305168765d1b"},
+        {"url": "https://raw.githubusercontent.com/SorkinType/Gelasio/7ab20e7e5c42791e603b9ee3201a0b49849cfdb2/fonts/ttf/Gelasio-BoldItalic.ttf", "sha256": "aa87e21b46aef3dcb50a68dc6e1946f0c0a9819d067e4be6a98a6daa8f5b3c16"}
+      ]
+    },
+    "Selawik": {
+      "version": "1.01",
+      "licence": "OFL-1.1",
+      "usable": true,
+      "home": "https://github.com/microsoft/Selawik",
+      "files": [
+        {"url": "https://github.com/microsoft/Selawik/releases/download/1.01/Selawik_Release.zip", "sha256": "3f62c51e05e3b5a1e6241cf92a371f0be2ea1183aa87b30718bbd40832a8d423"}
+      ]
+    }
+  }
+}
