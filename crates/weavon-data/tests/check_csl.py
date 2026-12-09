@@ -17,6 +17,8 @@ from xml.etree import ElementTree as ET
 
 CRATE = Path(__file__).resolve().parents[1]
 ROOT = CRATE.parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+from paths import cargo_binary  # noqa: E402
 DATA = CRATE / "data/csl"
 NS = "{http://purl.org/net/xbiblio/csl}"
 XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
@@ -153,7 +155,7 @@ def result_cells(html):
 def replay(data, selected, verbose):
 
     oracle = os.environ["WEAVON_ORACLE_PANDOC"]
-    weavon = ROOT / "target/debug/weavon"
+    weavon = cargo_binary()
     probes = rows(ROOT / "docs/csl/probe-log.tsv")
     if selected:
         probes = [row for row in probes if re.fullmatch(selected, row["id"])]
@@ -242,7 +244,7 @@ def upstream(data, verbose):
     assert len(ids) == 46
     suite = Path(os.environ["WEAVON_PANDOC_SRC"]) / "test"
     oracle = os.environ["WEAVON_ORACLE_PANDOC"]
-    weavon = ROOT / "target/debug/weavon"
+    weavon = cargo_binary()
 
     def case(ident):
         name, number = ident.split("#")
@@ -281,7 +283,7 @@ def upstream_locales(data, verbose):
     ).read_text(encoding="utf-8"), re.M))
     suite = Path(os.environ["WEAVON_PANDOC_SRC"]) / "test"
     oracle = os.environ["WEAVON_ORACLE_PANDOC"]
-    weavon = ROOT / "target/debug/weavon"
+    weavon = cargo_binary()
     candidates = []
     for source in sorted((suite / "command").glob("*.md")):
         if source.name.startswith("._"):
