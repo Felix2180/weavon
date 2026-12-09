@@ -1861,6 +1861,121 @@ fn sizes_images_from_attributes_and_the_page() {
     assert!(body.contains("q 16 0 0 12 298 "));
 }
 
+/// The `cm` matrix that places the first inline image of a one-page PDF:
+/// its width, height, x, and bottom edge.
+fn first_image_rect(pdf: &[u8]) -> [f64; 4] {
+    let body = text(pdf);
+    let at = body.find(" Do Q").expect("an image");
+    let line_start = body[..at].rfind('q').expect("a matrix");
+    let numbers: Vec<f64> = body[line_start..at]
+        .split_whitespace()
+        .filter_map(|word| word.parse().ok())
+        .collect();
+    [numbers[0], numbers[3], numbers[4], numbers[5]]
+}
+
+#[test]
+fn inline_images_keep_their_own_baseline_and_line_height() {
+    let dot = png_rows(1, 0, &[vec![200]], 0);
+    // One paragraph holds a baseline image and a middle image of the same
+    // size, so the two bottoms differ by the alignment alone.
+    let document = doc(
+        &[],
+        vec![Block::Para(vec![
+            image(
+                "dot.png",
+                "base",
+                &[("height", "20pt"), ("style", "vertical-align: baseline")],
+            ),
+            Inline::Space,
+            image(
+                "dot.png",
+                "middle",
+                &[("height", "20pt"), ("style", "vertical-align: middle")],
+            ),
+        ])],
+    );
+    let mut context = media_context(&[("dot.png", &dot)]);
+    let pdf = render_with(&document, &mut context);
+    let streams = content_streams(&pdf);
+    assert_eq!(streams.len(), 1, "{:?}", streams);
+    eprintln!("STREAM\n{}", streams[0]);
+    let mut bottoms = Vec::new();
+    for line in streams[0].lines().filter(|line| line.contains(" Do Q")) {
+        let numbers: Vec<f64> = line
+            .split_whitespace()
+            .filter_map(|word| word.parse().ok())
+            .collect();
+        if (numbers[3] - 20.0).abs() < 0.01 {
+            bottoms.push(numbers[5]);
+        }
+    }
+    assert_eq!(bottoms.len(), 2, "{:?}", streams[0]);
+    // The middle image rises by half its height plus the text allowance
+    // relative to the baseline image: 10 points of image and 0.5 em of text.
+    let rise = bottoms[0] - bottoms[1];
+    assert!((rise - 23.3).abs() < 0.5, "{bottoms:?}");
+}
+
+#[test]
+fn a_negative_vertical_align_lowers_an_inline_image() {
+    let dot = png_rows(1, 0, &[vec![200]], 0);
+    let document = doc(
+        &[],
+        vec![Block::Para(vec![
+            image(
+                "dot.png",
+                "base",
+                &[("height", "20pt"), ("style", "vertical-align: baseline")],
+            ),
+            Inline::Space,
+            image(
+                "dot.png",
+                "lower",
+                &[("height", "20pt"), ("style", "vertical-align: -6pt")],
+            ),
+        ])],
+    );
+    let mut context = media_context(&[("dot.png", &dot)]);
+    let pdf = render_with(&document, &mut context);
+    let streams = content_streams(&pdf);
+    assert_eq!(streams.len(), 1, "{:?}", streams);
+    let mut bottoms = Vec::new();
+    for line in streams[0].lines().filter(|line| line.contains(" Do Q")) {
+        let numbers: Vec<f64> = line
+            .split_whitespace()
+            .filter_map(|word| word.parse().ok())
+            .collect();
+        if (numbers[3] - 20.0).abs() < 0.01 {
+            bottoms.push(numbers[5]);
+        }
+    }
+    assert_eq!(bottoms.len(), 2, "{:?}", streams[0]);
+    // The lowered image sits six points below the baseline image.
+    let drop = bottoms[0] - bottoms[1];
+    assert!((drop - 23.3).abs() < 0.5, "{bottoms:?}");
+}
+
+#[test]
+fn a_block_image_ignores_vertical_align() {
+    let dot = png_rows(1, 0, &[vec![200]], 0);
+    let document = doc(
+        &[],
+        vec![Block::Para(vec![image(
+            "dot.png",
+            "dot",
+            &[("height", "40pt"), ("style", "vertical-align: middle")],
+        )])],
+    );
+    let mut context = media_context(&[("dot.png", &dot)]);
+    let pdf = render_with(&document, &mut context);
+    let [w, h, _, _] = first_image_rect(&pdf);
+    // The image keeps its own size; the alignment does not change it.
+    // A 1 x 1 pixel image at 40 points tall is 40 points wide.
+    assert!((w - 40.0).abs() < 0.01, "{w}");
+    assert!((h - 40.0).abs() < 0.01, "{h}");
+}
+
 #[test]
 fn moves_a_tall_figure_to_the_next_page_and_fits_it_to_the_page() {
     // A gray PNG of 1 x 10 pixels: 1 x 10 points at its natural size.

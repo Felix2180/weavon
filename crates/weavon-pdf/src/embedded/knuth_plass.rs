@@ -72,6 +72,9 @@ pub(super) struct BreakConfig {
     pub(super) max_left_protrusion: f64,
     /// Maximum right protrusion permitted by available physical right page margin.
     pub(super) max_right_protrusion: f64,
+    /// The extra height that an inline image above the text baseline needs,
+    /// in points. A line that holds an image must fit this height.
+    pub(super) image_extra: f64,
 }
 
 /// Returns the right-margin protrusion factor (fraction of the character's
@@ -114,6 +117,7 @@ enum BoxPayload {
         height: f64,
         alt: String,
         style: StyleId,
+        align: super::css::VerticalAlign,
     },
     Math(super::layout::MathPiece),
     Checkbox(Checkbox, StyleId),
@@ -610,6 +614,7 @@ fn build_items(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> Optio
                         height: h,
                         alt: image.alt.clone(),
                         style: image.style,
+                        align: image.align,
                     },
                 });
                 has_box = true;
@@ -812,6 +817,24 @@ fn fitness_class(r: f64) -> u8 {
 /// finishing forced break `items.len() - 1`), or `None` if no feasible break
 /// sequence exists under `(allow_auto, max_r, emergency_stretch)` or if
 /// `work_budget` is exhausted.
+/// The extra height that the images in `items[start..b]` need above the
+/// text baseline, in points. The line must fit this height, so a tall image
+/// starts a new line instead of overlapping the line above it.
+fn line_image_extra(items: &[KpItem], start: usize, b: usize, config: BreakConfig) -> f64 {
+    let mut extra = 0.0f64;
+    for item in items.get(start..b).unwrap_or_default() {
+        if let KpItem::Box {
+            payload: BoxPayload::Image { height, align, .. },
+            ..
+        } = item
+        {
+            let (_, top) = super::layout::image_edges_parts(*height, *align, config.base_size);
+            extra = extra.max(top - 0.9 * config.base_size);
+        }
+    }
+    extra.max(0.0)
+}
+
 fn solve_dp(
     items: &[KpItem],
     prefix: &Prefix,
@@ -953,8 +976,13 @@ fn solve_dp(
             } else {
                 0.0
             };
+            // A line that holds a tall inline image must also fit its height
+            // above the baseline, so the image starts a new line rather than
+            // overlapping the line above it.
+            let image_extra = line_image_extra(items, start, b, config);
             let overfull_beyond_slack = actual_w - shrink_allowance
-                > config.width + a.next_left_prot + max_right_prot_slack + 0.01;
+                > config.width + a.next_left_prot + max_right_prot_slack + 0.01
+                || image_extra > config.image_extra;
             if !is_final && !overfull_beyond_slack {
                 next_active.push(a_idx);
             }
@@ -1310,6 +1338,7 @@ fn push_payload(line: &mut Line, payload: &BoxPayload, width: f64, ts: &mut Type
             height,
             alt,
             style,
+            align,
         } => {
             line.push(Seg {
                 text: String::new(),
@@ -1321,6 +1350,7 @@ fn push_payload(line: &mut Line, payload: &BoxPayload, width: f64, ts: &mut Type
                     index: *index,
                     height: *height,
                     alt: alt.clone(),
+                    align: *align,
                 })),
                 discretionary_hyphen: false,
             });
@@ -1378,6 +1408,7 @@ fn push_justified_payload(out: &mut Vec<(Seg, bool)>, payload: &BoxPayload, widt
             height,
             alt,
             style,
+            align,
         } => {
             out.push((
                 Seg {
@@ -1390,6 +1421,7 @@ fn push_justified_payload(out: &mut Vec<(Seg, bool)>, payload: &BoxPayload, widt
                         index: *index,
                         height: *height,
                         alt: alt.clone(),
+                        align: *align,
                     })),
                     discretionary_hyphen: false,
                 },
@@ -1500,6 +1532,7 @@ mod tests {
                 expansion: false,
                 max_left_protrusion: 40.0,
                 max_right_protrusion: 40.0,
+                image_extra: 0.0,
             },
             &mut ts,
         );
@@ -1535,6 +1568,7 @@ mod tests {
                 expansion: true,
                 max_left_protrusion: 40.0,
                 max_right_protrusion: 40.0,
+                image_extra: 0.0,
             },
             &mut ts,
         );
@@ -1550,6 +1584,7 @@ mod tests {
                 expansion: true,
                 max_left_protrusion: 40.0,
                 max_right_protrusion: 40.0,
+                image_extra: 0.0,
             },
             &mut ts,
         );
@@ -1588,6 +1623,7 @@ mod tests {
                 expansion: true,
                 max_left_protrusion: 40.0,
                 max_right_protrusion: 40.0,
+                image_extra: 0.0,
             },
             &mut ts,
         );
@@ -1651,6 +1687,7 @@ mod tests {
                 expansion: true,
                 max_left_protrusion: 40.0,
                 max_right_protrusion: 40.0,
+                image_extra: 0.0,
             },
             &mut ts,
         );
@@ -1682,6 +1719,7 @@ mod tests {
             expansion: true,
             max_left_protrusion: 40.0,
             max_right_protrusion: 40.0,
+            image_extra: 0.0,
         };
         let t0 = Instant::now();
         assert!(
@@ -1751,6 +1789,7 @@ mod tests {
                 expansion: true,
                 max_left_protrusion: 0.0,
                 max_right_protrusion: 0.0,
+                image_extra: 0.0,
             },
             &mut ts,
         );
@@ -1791,6 +1830,7 @@ mod tests {
                 expansion: false,
                 max_left_protrusion: 0.0,
                 max_right_protrusion: 0.0,
+                image_extra: 0.0,
             },
             &mut ts,
         );

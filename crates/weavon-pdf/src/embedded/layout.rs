@@ -48,7 +48,7 @@ use weavon_vector::{
 use super::css::{
     self, AlignItems, BoxRule, BreakAfter, BreakBefore, BreakInside, ContentItem, Display,
     FlexBasis, FlexDirection, FlexWrap, JustifyContent, LinkPseudoPos, MarginBoxPos, MarginBoxRule,
-    Sheet, StringPolicy,
+    Sheet, StringPolicy, VerticalAlign,
 };
 use super::font::{Font, Fonts, Rgb};
 use super::hyphen::{self, HyphenLang, Hyphens};
@@ -474,6 +474,8 @@ pub(super) struct ImagePiece {
     pub(super) style: StyleId,
     /// The font size of the text around the image.
     pub(super) size: f64,
+    /// The CSS `vertical-align` of the image.
+    pub(super) align: VerticalAlign,
 }
 
 impl ImagePiece {
@@ -482,6 +484,28 @@ impl ImagePiece {
     pub(super) fn inline_cap(&self) -> f64 {
         self.size * 1.15
     }
+}
+
+/// The distance of an inline image above and below the text baseline, in
+/// points, after its `vertical-align` shift.
+fn image_edges(image: &SegImage, base: f64) -> (f64, f64) {
+    image_edges_parts(image.height, image.align, base)
+}
+
+/// The bottom and the top of an inline image of `height`, as distances from
+/// the text baseline (positive is up), after its `vertical-align` shift.
+pub(super) fn image_edges_parts(height: f64, align: VerticalAlign, base: f64) -> (f64, f64) {
+    let (bottom, top) = match align {
+        VerticalAlign::Baseline => (-0.2 * base, -0.2 * base + height),
+        VerticalAlign::Middle => {
+            let half = 0.3 * base + height / 2.0;
+            (-half, half)
+        }
+        VerticalAlign::Top | VerticalAlign::TextTop => (0.3 * base, 0.9 * base + height),
+        VerticalAlign::Bottom | VerticalAlign::TextBottom => (-0.3 * base - height, -0.3 * base),
+        VerticalAlign::Length(shift) => (-0.2 * base + shift, -0.2 * base + height + shift),
+    };
+    (bottom, top)
 }
 
 /// A laid-out formula in a text flow, in points.
@@ -507,6 +531,8 @@ pub(super) struct SegImage {
     pub(super) index: usize,
     pub(super) height: f64,
     pub(super) alt: String,
+    /// The CSS `vertical-align` of the image.
+    pub(super) align: VerticalAlign,
 }
 
 /// A box in a line instead of text.
@@ -636,18 +662,29 @@ impl Line {
         matches!(&self.segs[..], [Seg { boxed: Some(SegBox::Math(piece)), .. }] if piece.display)
     }
 
-    /// Returns the height of the formulas above and below the normal line
-    /// box: (above, below).
+    /// Returns the height above and below the normal line box that the
+    /// formulas and inline images need: (above, below).
     fn math_extra(&self, base: f64) -> (f64, f64) {
         let mut extra = (0.0f64, 0.0f64);
         let mut is_display = false;
+        // The line box holds the text: 0.9 em above the baseline and 0.3 em
+        // below. An image or a formula that reaches past that edge adds the
+        // room it needs.
         for seg in &self.segs {
-            if let Some(SegBox::Math(piece)) = &seg.boxed {
-                extra.0 = extra.0.max(piece.ascent - 0.9 * base);
-                extra.1 = extra.1.max(piece.descent - 0.3 * base);
-                if piece.display {
-                    is_display = true;
+            match &seg.boxed {
+                Some(SegBox::Math(piece)) => {
+                    extra.0 = extra.0.max(piece.ascent - 0.9 * base);
+                    extra.1 = extra.1.max(piece.descent - 0.3 * base);
+                    if piece.display {
+                        is_display = true;
+                    }
                 }
+                Some(SegBox::Image(image)) => {
+                    let (top, bottom) = image_edges(image, base);
+                    extra.0 = extra.0.max(top - 0.9 * base);
+                    extra.1 = extra.1.max(0.3 * base - bottom);
+                }
+                _ => {}
             }
         }
         if is_display {
@@ -2818,6 +2855,7 @@ impl<'d> Layout<'d, '_> {
         let content_h = self.top() - self.bottom();
         let natural = self.images.get(index).natural;
         let (width, height) = requested_size(attr, natural, (content_w, content_h));
+        let align = self.image_align(attr);
         Ok(Some(ImagePiece {
             index,
             width,
@@ -2825,7 +2863,25 @@ impl<'d> Layout<'d, '_> {
             alt: alt.to_owned(),
             style: self.ts.intern(style)?,
             size: style.font_size(),
+            align,
         }))
+    }
+
+    /// The `vertical-align` of an image from its `style` attribute, then
+    /// from its class and tag rules. The default is `baseline`.
+    fn image_align(&self, attr: &Attr) -> VerticalAlign {
+        let mut align = None;
+        for (key, value) in &attr.attributes {
+            if key.eq_ignore_ascii_case("style") {
+                let decls = css::declarations(value);
+                let mut rule = BoxRule::default();
+                css::parse_box_declarations(&decls, &mut rule);
+                align = rule.vertical_align.or(align);
+            }
+        }
+        align
+            .or_else(|| self.resolve_element_box_rule("img", attr).vertical_align)
+            .unwrap_or(VerticalAlign::Baseline)
     }
 
     /// Lays out a formula with the embedded fonts. Returns `None` and
@@ -3446,12 +3502,8 @@ impl<'d> Layout<'d, '_> {
             }
             match &seg.boxed {
                 Some(SegBox::Image(image)) => {
-                    let bottom = (baseline - 0.2 * size).max(top - lh);
-                    let bottom = if bottom + image.height > top {
-                        top - image.height
-                    } else {
-                        bottom
-                    };
+                    let (bottom, _) = image_edges(image, size);
+                    let bottom = baseline + bottom;
                     let parent = link_elem.unwrap_or_else(|| self.tags.top());
                     let rect = [cursor, bottom, cursor + advance, bottom + image.height];
                     self.draw_image(image.index, rect, &image.alt, parent);
@@ -3943,6 +3995,10 @@ impl<'d> Layout<'d, '_> {
                 expansion: self.s.expansion,
                 max_left_protrusion,
                 max_right_protrusion,
+                // The line box keeps the normal text height. An image taller
+                // than the text extends the line, and `math_extra` adds the
+                // room above and below it.
+                image_extra: f64::INFINITY,
             },
             &mut self.ts,
         );
@@ -3981,6 +4037,7 @@ impl<'d> Layout<'d, '_> {
                             alt: im.alt.clone(),
                             style: seg.style,
                             size: self.ts.style(seg.style).font_size(),
+                            align: im.align,
                         }));
                     }
                     Some(SegBox::Math(m)) => {
@@ -5421,6 +5478,7 @@ impl<'d> Layout<'d, '_> {
             alt,
             style: self.ts.intern(&style)?,
             size: style.font_size(),
+            align: VerticalAlign::Baseline,
         };
         self.tagged("Div", |layout| layout.block_image(&piece, x, w))?;
         let gap = self.para_gap();
@@ -9212,6 +9270,7 @@ pub(super) fn wrap_with_soft_hyphens(
                             index: image.index,
                             height: h,
                             alt: image.alt.clone(),
+                            align: image.align,
                         })),
                         discretionary_hyphen: false,
                     },

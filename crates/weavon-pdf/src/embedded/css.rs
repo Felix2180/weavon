@@ -355,6 +355,44 @@ pub(super) struct Rule {
     pub(super) display: Option<Display>,
 }
 
+/// A CSS `vertical-align` value for an inline image or box.
+///
+/// A keyword shifts the box relative to the text baseline; a length or a
+/// percentage shifts the box from its natural baseline position.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum VerticalAlign {
+    Baseline,
+    Middle,
+    Top,
+    Bottom,
+    TextTop,
+    TextBottom,
+    /// A shift from the natural position, in points.
+    Length(f64),
+}
+
+impl VerticalAlign {
+    pub(super) fn parse(value: &str) -> Option<Self> {
+        let value = value.trim().to_ascii_lowercase();
+        match value.as_str() {
+            "baseline" => Some(VerticalAlign::Baseline),
+            "middle" => Some(VerticalAlign::Middle),
+            "top" => Some(VerticalAlign::Top),
+            "bottom" => Some(VerticalAlign::Bottom),
+            "text-top" => Some(VerticalAlign::TextTop),
+            "text-bottom" => Some(VerticalAlign::TextBottom),
+            _ => {
+                let points = if let Some(percent) = value.strip_suffix('%') {
+                    percent.trim().parse::<f64>().ok()? / 100.0
+                } else {
+                    parse_points(&value)?
+                };
+                points.is_finite().then_some(VerticalAlign::Length(points))
+            }
+        }
+    }
+}
+
 /// Box, flexbox, visual, and pagination declarations for divs and block elements.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct BoxRule {
@@ -383,6 +421,7 @@ pub(super) struct BoxRule {
     pub(super) bold: Option<bool>,
     pub(super) italic: Option<bool>,
     pub(super) mono: Option<bool>,
+    pub(super) vertical_align: Option<VerticalAlign>,
     pub(super) underline: bool,
     pub(super) strike: bool,
     pub(super) break_before: Option<BreakBefore>,
@@ -427,6 +466,7 @@ impl BoxRule {
             bold,
             italic,
             mono,
+            vertical_align,
             break_before,
             break_inside,
             break_after,
@@ -1793,6 +1833,9 @@ pub(super) fn parse_box_declarations(decls: &[(String, String)], out: &mut BoxRu
                 if let Some(pts) = parse_non_neg_pts(value) {
                     out.min_width = Some(pts);
                 }
+            }
+            "vertical-align" => {
+                out.vertical_align = VerticalAlign::parse(value).or(out.vertical_align);
             }
             "background" => {
                 if let Some(color) = parse_background_shorthand(value) {
