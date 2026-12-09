@@ -88,17 +88,33 @@ fn escape(text: &str, out: &mut String) {
     }
 }
 
-/// Writes inlines as the HTML writer of the oracle does at 1 column: each
-/// `Space` is a line break.
+/// Writes inlines as the HTML writer of the oracle does at 1 column. Each
+/// `Space`, and each space of a `Str` with no space beside it, is a line
+/// break. Breaks side by side give one line break.
 fn html(inlines: &[Inline], out: &mut String) {
+    let line_break = |out: &mut String| {
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+    };
     for inline in inlines {
         let (tag, inner) = match inline {
             Inline::Str(s) => {
-                escape(s, out);
+                let chars: Vec<char> = s.chars().collect();
+                for (i, &c) in chars.iter().enumerate() {
+                    let alone = c == ' '
+                        && (i == 0 || chars[i - 1] != ' ')
+                        && chars.get(i + 1) != Some(&' ');
+                    if alone {
+                        line_break(out);
+                    } else {
+                        escape(c.encode_utf8(&mut [0; 4]), out);
+                    }
+                }
                 continue;
             }
             Inline::Space => {
-                out.push('\n');
+                line_break(out);
                 continue;
             }
             Inline::Code(b) => {

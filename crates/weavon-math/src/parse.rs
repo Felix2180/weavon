@@ -3,6 +3,7 @@
 mod commands;
 mod groups;
 mod text;
+mod text_commands;
 
 use weavon_ast::Text;
 
@@ -67,7 +68,9 @@ enum Stop {
 const TOK_SKIP: &str = r#""%", "\\label", "\\tag", "\\nonumber", whitespace, "\\allowbreak""#;
 const TOK_OPS_BASE: &str = r#""!", "'", "''", "'''", "''''", "*", "+", ",", "-", ".", "/", ":", ":=", ";", "<", "=", ">", "?", "@", "~""#;
 const TOK_HYPER: &str = r#""\\hyperref", "``", "''", "`", "~""#;
-const TOK_ESC: &str = r#""\\ ", "\\\"", "\\#", "\\$", "\\%", "\\&", "\\'", "\\.", "\\=", "\\AA", "\\AE", "\\L", "\\O", "\\OE", "\\^", "\\_", "\\`", "\\aa", "\\ae", "\\c", "\\char", "\\l", "\\ldots", "\\o", "\\oe", "\\quad", "\\ss", "\\textasciicircum", "\\textasciitilde", "\\textbackslash", "\\u", "\\v", "\\{", "\\}", "\\~""#;
+
+const TEXT_AFTER_WORD: &str =
+    r#"letter, white space, "{", text, "}", "\\", "$", "$$", "\\(" or "\\[""#;
 
 #[derive(Clone, Copy)]
 pub(super) enum Expect {
@@ -75,6 +78,7 @@ pub(super) enum Expect {
     Delimiter,
     Columns,
     BraceAfter,
+    BraceAfterInOperatorName,
     BraceStartSpaced,
     BraceStartPlain,
     EndAfter,
@@ -87,6 +91,21 @@ pub(super) enum Expect {
     Argument,
     Script,
     Text,
+    /// After a text command with a name of letters, at the end of the input.
+    TextAfterWord,
+    /// After a text command with a name of one other character, at the end
+    /// of the input.
+    TextAfterSymbol,
+    /// After an accent and an empty group, at the end of the input.
+    TextAfterGroup,
+    /// After a text command and white space, at the end of the input.
+    TextAfterSpace,
+    /// After a space command such as `\,` in text, at the end of the input.
+    TextAfterSpaceCommand,
+    /// After a backslash in text, at the end of the input.
+    TextEscape,
+    /// One expected item with no list, as `expecting text`.
+    Bare(&'static str),
     Style,
     Environment,
 }
@@ -106,7 +125,7 @@ pub(super) fn expecting(kind: Expect) -> String {
         out.push_str(", ");
         out.push_str(TOK_HYPER);
         out.push_str(", ");
-        out.push_str(TOK_ESC);
+        text_commands::push_text_command_tokens(out);
     };
     let push_brace_start = |out: &mut String| {
         out.push_str(TOK_SKIP);
@@ -124,6 +143,9 @@ pub(super) fn expecting(kind: Expect) -> String {
         Expect::Columns => {
             s.push_str(TOK_SKIP);
             s.push_str(r#", white space or "{""#);
+        }
+        Expect::BraceAfterInOperatorName => {
+            s = expecting(Expect::BraceAfter).replacen(r#""\\operatorname", "#, "", 1);
         }
         Expect::BraceAfter => {
             s.push_str(r#""\\", "{", "\\operatorname", "#);
@@ -156,7 +178,7 @@ pub(super) fn expecting(kind: Expect) -> String {
             s.push_str(", ");
             s.push_str(TOK_HYPER);
             s.push_str(" or ");
-            s.push_str(TOK_ESC);
+            text_commands::push_text_command_tokens(&mut s);
         }
         Expect::Cell => {
             s.push_str(r#""\\", "\\end", "\\\\", "\\cr", "{", "\\operatorname", "#);
@@ -187,9 +209,21 @@ pub(super) fn expecting(kind: Expect) -> String {
             s.push_str(r#", "_", "^", "'", "\\left", "\\lVert", "\\", "#);
             s.push_str(TOK_HYPER);
             s.push_str(" or ");
-            s.push_str(TOK_ESC);
+            text_commands::push_text_command_tokens(&mut s);
         }
         Expect::Text => s.push_str(r#"text, "}", "\\", "{", "$", "$$", "\\(" or "\\[""#),
+        Expect::TextAfterWord => s.push_str(TEXT_AFTER_WORD),
+        Expect::TextAfterSymbol => s.push_str(&TEXT_AFTER_WORD["letter, ".len()..]),
+        Expect::TextAfterGroup => s.push_str(&TEXT_AFTER_WORD["letter, white space, ".len()..]),
+        Expect::TextAfterSpace => {
+            s.push_str("space, ");
+            s.push_str(&TEXT_AFTER_WORD["letter, white space, ".len()..]);
+        }
+        Expect::TextAfterSpaceCommand => {
+            s.push_str(r#""}", text, "\\", "{", "$", "$$", "\\(" or "\\[""#);
+        }
+        Expect::TextEscape => s.push_str(r#"text, " ", "!", ",", ":", ";" or ">""#),
+        Expect::Bare(name) => s.push_str(name),
         Expect::Style => {
             s.push_str("letter, ");
             s.push_str(TOK_SKIP);
@@ -198,7 +232,7 @@ pub(super) fn expecting(kind: Expect) -> String {
             s.push_str(r#", "\\", "#);
             s.push_str(TOK_HYPER);
             s.push_str(" or ");
-            s.push_str(TOK_ESC);
+            text_commands::push_text_command_tokens(&mut s);
         }
         Expect::Environment => s.push_str(
             r#"white space or "Bmatrix", "Vmatrix", "align", "alignat", "aligned", "alignedat", "array", "bmatrix", "cases", "eqnarray", "equation", "flalign", "flaligned", "gather", "gathered", "matrix", "multline", "multlined", "pmatrix", "smallmatrix", "split", "vmatrix""#,
@@ -266,6 +300,7 @@ pub(crate) fn parse(tex: &str, max_depth: usize) -> Parsed<Vec<Exp>> {
         depth: 0,
         max_depth,
         paired_bars: None,
+        in_operator_name: false,
     };
     parser.list(Stop::End)
 }
@@ -314,6 +349,9 @@ struct Parser {
     /// The place of each `\lVert` that has its `\rVert`, in rising order.
     /// The parser finds the places when it reads the first `\lVert`.
     paired_bars: Option<Vec<usize>>,
+    /// The parser reads the argument of `\operatorname`, where the oracle
+    /// does not expect `\operatorname`.
+    in_operator_name: bool,
 }
 
 /// Reports whether the oracle reads `c` as white space: the line and
@@ -601,6 +639,14 @@ impl Parser {
             Stop::End if start => self.fail_expect(&format!("unexpected '{c}'"), Expect::EndStart),
             Stop::End => self.fail_expect(&format!("unexpected '{c}'"), Expect::EndAfter),
             Stop::Dollar => self.fail_expect(&format!("unexpected \"{c}\""), Expect::Dollar),
+            Stop::Brace if !start && c == '$' => {
+                let expect = if self.in_operator_name {
+                    Expect::BraceAfterInOperatorName
+                } else {
+                    Expect::BraceAfter
+                };
+                self.fail_expect("unexpected \"$\"", expect)
+            }
             _ => self.unexpected(),
         }
     }
@@ -719,6 +765,12 @@ impl Parser {
     /// One argument of a command: a group, one digit, one character or one
     /// control sequence that takes no argument.
     fn argument(&mut self) -> Parsed<Exp> {
+        self.argument_with(false)
+    }
+
+    /// An argument of a command. Only `\sqrt` with no index and `\mathop`
+    /// take a text command (`text_command`) as their argument.
+    fn argument_with(&mut self, text_command: bool) -> Parsed<Exp> {
         self.skip_space();
         let start = self.pos;
         if self.peek().is_none() {
@@ -726,7 +778,7 @@ impl Parser {
             let letters = self.chars[..start]
                 .iter()
                 .rev()
-                .take_while(|c| c.is_ascii_alphabetic())
+                .take_while(|c| c.is_alphabetic())
                 .count();
             let name_start = start - letters;
             let found =
@@ -740,8 +792,11 @@ impl Parser {
         }
         let exp = self.expression()?;
         if self.chars.get(start) == Some(&'\\') {
+            if !text_command && matches!(exp, Exp::Sym(Class::Text, _) | Exp::PaddedText(_)) {
+                return self.refuse_text_argument(start);
+            }
             let mut end = start + 1;
-            while self.chars.get(end).is_some_and(char::is_ascii_alphabetic) {
+            while self.chars.get(end).is_some_and(|c| c.is_alphabetic()) {
                 end += 1;
             }
             if end > start + 1 && self.pos != end {
@@ -756,6 +811,19 @@ impl Parser {
             }
         }
         Ok(exp)
+    }
+
+    /// The oracle refuses a text command as an argument here. Its message
+    /// names the character after the command name and its white space.
+    fn refuse_text_argument<T>(&mut self, start: usize) -> Parsed<T> {
+        self.pos = start + 1;
+        self.control_name()?;
+        self.skip_plain_space();
+        let found = self.peek().map_or_else(
+            || "unexpected eof".to_string(),
+            |c| format!("unexpected {}", quoted(c)),
+        );
+        self.fail_expect(&found, Expect::Space)
     }
 
     /// A group, one digit or one atom with its own arguments.
@@ -860,8 +928,9 @@ impl Parser {
         let start = self.pos;
         match self.peek() {
             None => self.fail("unexpected eof"),
-            Some(c) if c.is_ascii_alphabetic() => {
-                while self.peek().is_some_and(|c| c.is_ascii_alphabetic()) {
+            // The oracle reads a letter of any script as part of a control word.
+            Some(c) if c.is_alphabetic() => {
+                while self.peek().is_some_and(char::is_alphabetic) {
                     self.pos += 1;
                 }
                 Ok(self.text(start))

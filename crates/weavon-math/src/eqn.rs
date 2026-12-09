@@ -137,9 +137,16 @@ impl Eqn {
             Exp::Sym(Class::Op, text) if operator_text(text) => group(&value),
             Exp::Sym(..) | Exp::Num(..) | Exp::Space(..) if !value.is_empty() => value,
             Exp::Group(..) => value,
-            Exp::Styled(style, _)
+            // An alphabet with no eqn font is a group. It needs a second group
+            // unless it is empty or holds one atom, as `\mathsf{x}` does.
+            Exp::Styled(style, items)
                 if !style.upright_bold
-                    && !matches!(style.other, "normal" | "bold" | "italic" | "bold-italic") =>
+                    && !matches!(style.other, "normal" | "bold" | "italic" | "bold-italic")
+                    && match &items[..] {
+                        [] | [Exp::Num(_)] => true,
+                        [Exp::Sym(class, _)] => *class != Class::Text,
+                        _ => false,
+                    } =>
             {
                 value
             }

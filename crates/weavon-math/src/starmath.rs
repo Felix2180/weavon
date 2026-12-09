@@ -301,18 +301,27 @@ fn kind(item: &Exp, display: bool) -> Kind {
             Kind::Function => Kind::Function,
             _ => Kind::Scripts,
         },
-        Exp::Styled(style, items) if style.ident == "normal" && items.len() == 1 => Kind::Upright,
+        Exp::Styled(style, items) if style.ident == "normal" && items.len() == 1 => {
+            match &items[..] {
+                [Exp::Sym(Class::Text, _)] => Kind::Text,
+                _ => Kind::Upright,
+            }
+        }
         Exp::Styled(style, _) if matches!(style.ident, "sans-serif" | "monospace") => Kind::Font,
         Exp::Styled(style, items) if style.ident == "normal" && styled_quote(items).is_some() => {
             Kind::Text
         }
         Exp::Text(Some(_), _) => Kind::StyledText,
+        Exp::PaddedText(items) => items
+            .iter()
+            .find(|item| matches!(item, Exp::Text(..)))
+            .map_or(Kind::Text, |text| kind(text, display)),
         Exp::Accent { mark, .. } if tex_accent(mark.mathml).is_some() || mark.mathml == "_" => {
             Kind::Glued
         }
 
         Exp::Group(_) | Exp::Table { .. } => Kind::Group,
-        Exp::PaddedText(_) | Exp::Text(..) | Exp::Stack { .. } | Exp::Enclose(..) => Kind::Text,
+        Exp::Text(..) | Exp::Stack { .. } | Exp::Enclose(..) => Kind::Text,
         Exp::Frac { .. } => Kind::Fraction,
         Exp::Sqrt(_) | Exp::Root(..) => Kind::Root,
         Exp::Fenced { .. } => Kind::Fenced,
@@ -458,6 +467,7 @@ fn expression(item: &Exp, display: bool) -> Result<String, Unsupported> {
     match item {
         Exp::Num(value) => Ok(value.to_string()),
         Exp::Sym(Class::Func | Class::FuncLimits, text) => Ok(function(text)),
+        Exp::Sym(Class::Text, text) => Ok(quote(text)),
         Exp::Sym(_, text) => Ok(symbol(text)),
         Exp::Group(items) => group(items, display),
         Exp::PaddedText(items) => padded_text(items, display),
@@ -587,10 +597,12 @@ fn stack(
 }
 
 fn text_item(style: Option<&Alphabet>, text: &str) -> String {
-    match style.map(|style| style.wrap) {
-        Some(Wrap::Strong) => format!("bold {}", braced(quote(text))),
-        Some(Wrap::Emph) if text.chars().count() > 1 => format!("ital {{{text}}}"),
-        Some(Wrap::Emph) => format!("ital {text}"),
+    match style.map(|style| (style.wrap, style.other)) {
+        Some((Wrap::Strong, _)) => format!("bold {}", braced(quote(text))),
+        Some((Wrap::Emph, _)) if text.chars().count() > 1 => format!("ital {{{text}}}"),
+        Some((Wrap::Emph, _)) => format!("ital {text}"),
+        Some((_, "sans-serif")) => format!("font sans {}", quote(text)),
+        Some((_, "monospace")) => format!("font fixed {}", quote(text)),
         _ => quote(text),
     }
 }
@@ -652,28 +664,43 @@ fn tex_accent(mark: &str) -> Option<&'static str> {
 }
 
 /// The text of upright items that are all numbers and symbols, which
-/// StarMath writes in quotes.
+/// StarMath writes in quotes. A symbol with a StarMath name, as `dotslow`,
+/// keeps its name, and each item then stands alone with no space.
 fn styled_quote(items: &[Exp]) -> Option<String> {
-    (items.len() > 1
-        && items
-            .iter()
-            .all(|item| matches!(item, Exp::Num(_) | Exp::Sym(..))))
-    .then(|| {
-        items
-            .iter()
-            .map(|item| match item {
-                Exp::Num(text) | Exp::Sym(_, text) => text.as_str(),
-                _ => "",
-            })
-            .collect()
-    })
+    if items.len() < 2 {
+        return None;
+    }
+    let mut named_item = false;
+    for item in items {
+        match item {
+            Exp::Num(_) => {}
+            Exp::Sym(_, text) => named_item |= named(text).is_some(),
+            _ => return None,
+        }
+    }
+    let texts = items.iter().filter_map(|item| match item {
+        Exp::Num(text) | Exp::Sym(_, text) => Some((item, text.as_str())),
+        _ => None,
+    });
+    if named_item {
+        return Some(
+            texts
+                .map(|(item, text)| match item {
+                    Exp::Sym(Class::Text, _) => quote(text),
+                    Exp::Sym(..) => symbol(text),
+                    _ => text.to_owned(),
+                })
+                .collect(),
+        );
+    }
+    Some(quote(&texts.map(|(_, text)| text).collect::<String>()))
 }
 
 fn styled(style: &Alphabet, items: &[Exp], display: bool) -> Result<String, Unsupported> {
     let body = list(items, display)?;
     if style.ident == "normal" && items.len() > 1 {
-        if let Some(raw) = styled_quote(items) {
-            return Ok(format!("\"{raw}\""));
+        if let Some(quoted) = styled_quote(items) {
+            return Ok(quoted);
         }
         return Ok(format!("nitalic{{{body}}}"));
     }
@@ -710,6 +737,10 @@ fn styled(style: &Alphabet, items: &[Exp], display: bool) -> Result<String, Unsu
         };
         return Ok(format!("{prefix} {{{body}}}"));
     }
+    let text = matches!(items, [Exp::Sym(Class::Text, _)]);
+    if text && style.ident == "normal" {
+        return Ok(body);
+    }
     let greek = body.starts_with('%');
     let prefix = match style.ident {
         "italic" => "ital",
@@ -719,8 +750,12 @@ fn styled(style: &Alphabet, items: &[Exp], display: bool) -> Result<String, Unsu
         "monospace" => "font fixed nitalic",
         _ => "nitalic",
     };
-    let group = items.len() > 1 || greek || matches!(items, [Exp::Scripts { .. }]);
-    let body = if group { braced(body) } else { body };
+    let group = items.len() > 1 || greek || text || matches!(items, [Exp::Scripts { .. }]);
+    let body = if group {
+        braced(group_list(items, display)?)
+    } else {
+        body
+    };
     Ok(format!("{prefix} {body}"))
 }
 
@@ -876,8 +911,10 @@ fn function(text: &str) -> String {
         "sin" | "cos" | "cot" | "sinh" | "cosh" | "exp" | "ln" | "log"
     ) {
         text.into()
-    } else {
+    } else if text.chars().all(char::is_alphabetic) {
         format!("func {text}")
+    } else {
+        format!("func {}", quote(text))
     }
 }
 

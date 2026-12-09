@@ -61,7 +61,7 @@ pub(super) fn word_at(chars: &[char], at: usize, name: &str) -> bool {
         }
         i += 1;
     }
-    !chars.get(i).is_some_and(char::is_ascii_alphabetic)
+    !chars.get(i).is_some_and(|c| c.is_alphabetic())
 }
 
 /// The place of each `\lVert` that has its `\rVert` in the same group.

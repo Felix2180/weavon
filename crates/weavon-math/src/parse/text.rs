@@ -1,6 +1,11 @@
 use weavon_ast::Text;
 
-use super::commands::{MEDIUM, NEGATIVE, NORMAL, TEXT_EDGE, THICK, THIN, lookup_alphabet, symbol};
+use super::commands::{
+    MEDIUM, NEGATIVE, NORMAL, TEXT_EDGE, THICK, THIN, lookup_alphabet, symbol, symbol_text_command,
+};
+use super::text_commands::{
+    Skipped, TextCommand, accented, longest_word_prefix, starts_command_name, text_command,
+};
 use super::{Expect, LIMIT_FUNCS, Parsed, Parser, Stop, char_text, flatten, is_tex_space, single};
 use crate::render::{variant_char, variant_chars};
 use crate::tree::{Alphabet, Class, Exp};
@@ -22,6 +27,17 @@ impl Parser {
                 Some(c) if c.is_ascii_alphanumeric() => {
                     self.pos += 1;
                     Ok(Exp::Sym(class, char_text(c)))
+                }
+                Some('\\') => {
+                    let start = self.pos;
+                    self.pos += 1;
+                    let name = self.control_name()?;
+                    self.pos = start;
+                    if symbol_text_command(&name) {
+                        self.refuse_text_argument(start)
+                    } else {
+                        self.unexpected()
+                    }
                 }
                 _ => self.unexpected(),
             };
@@ -57,7 +73,10 @@ impl Parser {
         if !upright {
             return self.fail("this operator has no conversion");
         }
-        let arg = self.argument()?;
+        self.in_operator_name = true;
+        let arg = self.argument();
+        self.in_operator_name = false;
+        let arg = arg?;
         let construct = matches!(
             arg,
             Exp::Sqrt(_)
@@ -126,7 +145,10 @@ impl Parser {
                             self.pos += 1;
                         }
                         (_, _, Some((_, text))) => out.push_str(text),
-                        _ => return Ok(None),
+                        (name, _, None) => match text_command(name) {
+                            Some(command) => out.push_str(&self.math_text_command(name, command)?),
+                            None => return Ok(None),
+                        },
                     }
                     continue;
                 }
@@ -158,6 +180,10 @@ impl Parser {
                 self.pos += 1;
                 return Ok(Exp::Text(style, char_text(c)));
             }
+            Some('\\') => {
+                self.pos += 1;
+                return self.unbraced_text_command(style);
+            }
             _ => return self.unexpected(),
         }
         let mut pieces = Vec::new();
@@ -176,24 +202,9 @@ impl Parser {
         self.enter()?;
         let mut text = Text::default();
         let flush = |text: &mut Text, pieces: &mut Vec<Exp>| {
-            if text.is_empty() {
-                return;
+            if !text.is_empty() {
+                pieces.push(padded_text(style, std::mem::take(text)));
             }
-            let (before, after) = (text.starts_with(' '), text.ends_with(' '));
-            let piece = Exp::Text(style, std::mem::take(text));
-            if !before && !after {
-                pieces.push(piece);
-                return;
-            }
-            let mut items = Vec::new();
-            if before {
-                items.push(Exp::Space(TEXT_EDGE));
-            }
-            items.push(piece);
-            if after {
-                items.push(Exp::Space(TEXT_EDGE));
-            }
-            pieces.push(Exp::PaddedText(items));
         };
         loop {
             let Some(c) = self.peek() else {
@@ -230,60 +241,29 @@ impl Parser {
                 }
                 '\\' => {
                     let Some(next) = self.peek() else {
-                        return self.fail("unexpected eof");
+                        return self.fail_expect("unexpected eof", Expect::TextEscape);
                     };
-                    if next.is_ascii_alphabetic() {
-                        let start = self.pos;
-                        let name = self.control_name()?;
-                        if let Some(value) = text_word(&name) {
-                            text.push_str(value);
-                            if self.peek() == Some('{') && self.peek_at(1) == Some('}') {
-                                self.pos += 2;
-                            } else {
-                                while self.peek().is_some_and(is_tex_space) {
-                                    self.pos += 1;
-                                }
-                            }
-                            continue;
-                        }
-                        self.pos = start;
-                    }
                     let width = match next {
-                        '$' | '%' | '{' | '}' | '&' | '_' | '#' | ' ' => {
-                            text.push(next);
-                            None
-                        }
                         '(' => {
                             self.pos += 1;
                             flush(&mut text, pieces);
                             pieces.push(single(self.list(Stop::MathClose)?));
                             continue;
                         }
-                        ',' => Some(THIN),
-                        '!' => Some(NEGATIVE),
-                        ':' | '>' => Some(MEDIUM),
-                        ';' => Some(THICK),
+                        ',' => THIN,
+                        '!' => NEGATIVE,
+                        ':' | '>' => MEDIUM,
+                        ';' => THICK,
                         _ => {
-                            let shown = if next == '\\' {
-                                "\\\\".to_string()
-                            } else {
-                                next.to_string()
-                            };
-                            return self.fail(format!(
-                                "unexpected \"{shown}\"\n  expecting \" \", \"!\", \",\", \":\", \";\" or \">\""
-                            ));
+                            self.text_mode_command(&mut text)?;
+                            continue;
                         }
                     };
                     self.pos += 1;
-                    if let Some(width) = width {
-                        flush(&mut text, pieces);
-                        pieces.push(Exp::Space(width));
-                    } else {
-                        // The oracle reads an escaped character as a
-                        // control word: the white space after it goes.
-                        while self.peek().is_some_and(is_tex_space) {
-                            self.pos += 1;
-                        }
+                    flush(&mut text, pieces);
+                    pieces.push(Exp::Space(width));
+                    if self.peek().is_none() {
+                        return self.fail_expect("unexpected eof", Expect::TextAfterSpaceCommand);
                     }
                 }
                 '~' => text.push('\u{a0}'),
@@ -300,13 +280,11 @@ impl Parser {
                 '-' if self.peek() == Some('-') => {
                     self.pos += 1;
                     if self.peek() == Some('-') {
-                        return self.fail("this dash in text has no conversion");
+                        self.pos += 1;
+                        text.push('\u{2014}');
+                    } else {
+                        text.push('\u{2013}');
                     }
-                    text.push('\u{2013}');
-                }
-                '%' => {
-                    self.pos -= 1;
-                    return self.fail("a comment in text has no conversion");
                 }
                 // A run of white space that starts with a space or a tab is
                 // one space; a line feed alone stays.
@@ -323,12 +301,105 @@ impl Parser {
         self.depth -= 1;
         Ok(())
     }
+
+    /// The argument of `\text` with no braces is a space command or one
+    /// text command, read as in math.
+    fn unbraced_text_command(&mut self, style: Option<&'static Alphabet>) -> Parsed<Exp> {
+        let width = match self.peek() {
+            Some(',') => THIN,
+            Some('!') => NEGATIVE,
+            Some(':' | '>') => MEDIUM,
+            Some(';') => THICK,
+            _ => {
+                let start = self.pos;
+                let name = self.control_name()?;
+                let Some(command) = text_command(&name) else {
+                    self.pos = start;
+                    return self.unexpected_escape();
+                };
+                let text = self.math_text_command(&name, command)?;
+                return Ok(padded_text(style, text));
+            }
+        };
+        self.pos += 1;
+        Ok(Exp::Space(width))
+    }
+
+    fn unexpected_escape<T>(&self) -> Parsed<T> {
+        let shown = match self.peek() {
+            Some('\\') => "\\\\".to_string(),
+            Some(c) => c.to_string(),
+            None => String::new(),
+        };
+        self.fail(format!(
+            "unexpected \"{shown}\"\n  expecting \" \", \"!\", \",\", \":\", \";\" or \">\""
+        ))
+    }
+
+    fn text_mode_command(&mut self, text: &mut Text) -> Parsed<()> {
+        let start = self.pos;
+        let name = self.control_name()?;
+        let Some(command) = text_command(&name) else {
+            // The oracle reads the longest command name that starts the word.
+            if let Some(prefix) = longest_word_prefix(&name) {
+                self.pos = start + prefix.chars().count();
+                return self.fail("expecting text");
+            }
+            if self.peek().is_none() && starts_command_name(&name) {
+                return self.fail_expect("unexpected eof", Expect::Bare("text"));
+            }
+            self.pos = start;
+            return self.unexpected_escape();
+        };
+        if let TextCommand::Char = command {
+            text.push(self.char_argument()?);
+            return Ok(());
+        }
+        let skipped = self.skip_text_command_end();
+        // The oracle names the white space and the brace after a command
+        // only when the command starts a run of text.
+        let at_end = match skipped {
+            _ if !text.is_empty() => Expect::Text,
+            Skipped::Nothing if name.starts_with(char::is_alphabetic) => Expect::TextAfterWord,
+            Skipped::Nothing => Expect::TextAfterSymbol,
+            Skipped::Space => Expect::TextAfterSpace,
+            Skipped::Group => Expect::TextAfterGroup,
+        };
+        match command {
+            TextCommand::Symbol(value) => {
+                text.push_str(value);
+                if self.peek().is_none() && skipped != Skipped::Group {
+                    return self.fail_expect("unexpected eof", at_end);
+                }
+            }
+            TextCommand::Accent(pairs) => {
+                let Some(base) = self.accent_base() else {
+                    return self.fail_expect("unexpected eof", at_end);
+                };
+                match accented(pairs, base) {
+                    Some(value) => text.push_str(value),
+                    None => text.push(base),
+                }
+            }
+            TextCommand::Char => {}
+        }
+        Ok(())
+    }
 }
 
-fn text_word(name: &str) -> Option<&'static str> {
-    match name {
-        "quad" => Some("\u{2000}"),
-        "ldots" => Some("…"),
-        _ => symbol(name).and_then(|(class, text)| (class == Class::Text).then_some(text)),
+pub(super) fn padded_text(style: Option<&'static Alphabet>, text: Text) -> Exp {
+    let (before, after) = (text.starts_with(' '), text.ends_with(' '));
+    let piece = Exp::Text(style, text);
+    if !before && !after {
+        return piece;
     }
+    let mut items = Vec::new();
+    if before {
+        items.push(Exp::Space(TEXT_EDGE));
+    }
+    items.push(piece);
+    if after {
+        items.push(Exp::Space(TEXT_EDGE));
+    }
+    Exp::PaddedText(items)
 }

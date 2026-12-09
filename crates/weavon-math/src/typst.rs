@@ -29,10 +29,11 @@ fn list(items: &[Exp]) -> String {
             }
             _ => expression(item),
         };
+        // An empty item, as `{}` gives, keeps its space after `\(` too.
         if previous.is_some()
             && override_base != Some("")
             && !starts_tight(&value)
-            && !previous_is_tight
+            && (!previous_is_tight || value.is_empty())
         {
             output.push(' ');
         }
