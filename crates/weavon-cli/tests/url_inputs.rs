@@ -1035,8 +1035,14 @@ fn whitespace_url_and_quoted_charset_match_pandoc() {
     let space_url = format!("{}/a b.md", server.base());
     let out = run(&work.0, &["--compat=pandoc-3.14", &space_url]);
     assert_eq!(out.code, 1, "stderr={}", out.stderr);
+    // Windows refuses `:` in a file name, so Pandoc 3.14 there reports an invalid argument.
+    let missing = if cfg!(windows) {
+        "withBinaryFile: invalid argument (Invalid argument)"
+    } else {
+        "withBinaryFile: does not exist"
+    };
     assert!(
-        out.stderr.contains("withBinaryFile: does not exist"),
+        out.stderr.contains(missing),
         "stderr={}",
         out.stderr
     );

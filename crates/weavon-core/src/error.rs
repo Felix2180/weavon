@@ -30,6 +30,7 @@ fn io_detail(error: &std::io::Error) -> String {
         }
         ErrorKind::AlreadyExists => "already exists (File exists)".to_owned(),
         ErrorKind::StorageFull => format!("resource exhausted ({system})"),
+        ErrorKind::InvalidFilename => "invalid argument (Invalid argument)".to_owned(),
         _ => format!("failed ({system})"),
     }
 }

@@ -19,6 +19,9 @@ This file records each notable change to Weavon. The version numbers follow
   `pandoc.system.with_temporary_directory` and from the resolution of
   symbolic links. Before, a Lua filter that joined such a folder with
   `/a.txt` got "Invalid argument".
+- On Windows, report a file name that Windows refuses, such as a URL with a
+  space, as `invalid argument (Invalid argument)`, as Pandoc 3.14 on Windows
+  does.
 
 ### AsciiDoc
 
