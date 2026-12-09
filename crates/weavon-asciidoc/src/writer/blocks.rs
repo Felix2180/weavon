@@ -2,7 +2,21 @@ use weavon_ast::{Attr, Block, Caption, Inline, ListAttributes, ListNumberStyle, 
 use weavon_core::{Extension, shared};
 use weavon_layout::{Doc, Parts, blankline, cr, empty, hcat, literal, nest, nowrap, vcat};
 
+use super::ordered::{asciidoctor_ordered, may_start_ordered, starts_ordered};
 use super::{Dialect, Renderer};
+
+/// Where a paragraph stands, which decides whether it gets `{empty}` when its
+/// text starts like an ordered list item.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Place {
+    /// A `Para` block on its own lines.
+    Para,
+    /// A `Plain` block on its own lines.
+    Plain,
+    /// A paragraph on the marker line of a list item or in a simple table
+    /// cell, where Asciidoctor reads no list.
+    Inline,
+}
 
 /// Number of enclosing lists of each kind.
 #[derive(Clone, Copy, Default)]
@@ -31,21 +45,48 @@ impl Renderer<'_> {
         }
     }
 
+    pub(super) fn paragraph_block(
+        &mut self,
+        inlines: &[Inline],
+        place: Place,
+        list: ListDepth,
+        table: usize,
+    ) -> Doc {
+        let body = self.guard_ordered(place, inlines, self.paragraph(inlines, table > 0));
+        if list.ordered + list.bullet + list.definition > 0
+            && matches!(inlines, [Inline::Math(MathType::DisplayMath, _)])
+        {
+            vcat([literal("+"), body])
+        } else {
+            body
+        }
+    }
+
+    /// Puts `{empty}` before a paragraph whose text starts like an ordered
+    /// list item. Compat mode escapes a `Para` as Pandoc does. Native mode
+    /// also escapes a `Plain` block on its own lines, and any text that
+    /// Asciidoctor reads as an ordered list, such as `A. x`.
+    fn guard_ordered(&self, place: Place, inlines: &[Inline], body: Doc) -> Doc {
+        let native = self.options.native_features;
+        let escapes = match place {
+            Place::Para => true,
+            Place::Plain => native,
+            Place::Inline => false,
+        };
+        if escapes && may_start_ordered(inlines) && {
+            let text = body.render(None);
+            starts_ordered(&text) || native && asciidoctor_ordered(&text)
+        } {
+            hcat([literal("{empty}"), body])
+        } else {
+            body
+        }
+    }
+
     fn block(&mut self, block: &Block, list: ListDepth, table: usize) -> Doc {
         match block {
-            Block::Plain(inlines) | Block::Para(inlines) => {
-                let mut body = self.paragraph(inlines, table > 0);
-                if starts_ordered(inlines) {
-                    body = hcat([literal("{empty}"), body]);
-                }
-                if list.ordered + list.bullet + list.definition > 0
-                    && matches!(inlines.as_slice(), [Inline::Math(MathType::DisplayMath, _)])
-                {
-                    vcat([literal("+"), body])
-                } else {
-                    body
-                }
-            }
+            Block::Plain(inlines) => self.paragraph_block(inlines, Place::Plain, list, table),
+            Block::Para(inlines) => self.paragraph_block(inlines, Place::Para, list, table),
             Block::LineBlock(lines) => {
                 let mut verse = literal("[verse]\n--");
                 for line in lines {
@@ -333,7 +374,13 @@ impl Renderer<'_> {
         for (index, block) in blocks.iter().enumerate() {
             let opens = written == 0 && opens_item(block);
             let block_doc = match block {
-                Block::Plain(inlines) | Block::Para(inlines) if opens => {
+                Block::Plain(inlines) | Block::Para(inlines) if opens => self.guard_ordered(
+                    if matches!(block, Block::Para(_)) {
+                        Place::Para
+                    } else {
+                        Place::Inline
+                    },
+                    inlines,
                     if let Some(split) = inlines
                         .iter()
                         .position(|inline| matches!(inline, Inline::Math(MathType::DisplayMath, _)))
@@ -355,8 +402,8 @@ impl Renderer<'_> {
                         ])
                     } else {
                         self.inlines(inlines, false, table > 0)
-                    }
-                }
+                    },
+                ),
                 Block::BulletList(items) => self.list(items, None, level, table),
                 Block::OrderedList(b) => {
                     let (options, items) = &**b;
@@ -419,8 +466,4 @@ fn anchor(id: &str) -> Doc {
     } else {
         literal(weavon_data::concat3("[[", id, "]]"))
     }
-}
-
-fn starts_ordered(inlines: &[Inline]) -> bool {
-    matches!(inlines, [Inline::Str(text), Inline::Space, ..] if text.strip_suffix('.').is_some_and(|prefix| !prefix.is_empty() && prefix.bytes().all(|ch| ch.is_ascii_digit())))
 }
