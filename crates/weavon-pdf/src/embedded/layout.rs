@@ -531,40 +531,39 @@ pub(super) struct ImagePiece {
     pub(super) style: StyleId,
     /// The font size of the text around the image.
     pub(super) size: f64,
-    /// The CSS `vertical-align` of the image.
-    pub(super) align: VerticalAlign,
+    pub(super) align: Option<VerticalAlign>,
 }
 
 impl ImagePiece {
-    /// The tallest image that stays in the text line. An explicit
-    /// `vertical-align` asks for an inline placement, so such an image keeps
-    /// its line at any height.
     pub(super) fn inline_cap(&self) -> f64 {
-        if matches!(self.align, VerticalAlign::Baseline) {
-            self.size * 1.15
-        } else {
+        if self.align.is_some() {
             f64::INFINITY
+        } else {
+            self.size * INLINE_IMAGE_CAP
         }
     }
 }
 
+const INLINE_IMAGE_CAP: f64 = 1.15;
+const FONT_ASCENT: f64 = 0.78;
+const FONT_DESCENT: f64 = 0.22;
+const IMAGE_BASELINE_DROP: f64 = 0.2;
+const HALF_X_HEIGHT: f64 = 0.25;
+
 impl SegImage {
-    /// The bottom and the top of the image as distances from the text
-    /// baseline, positive up. The font reaches `0.78 * base` above the
-    /// baseline and `0.22 * base` below it, the line box adds half the
-    /// leading on each side, and the x-height is `0.5 * base`.
     fn edges(&self, base: f64, line_height: f64) -> (f64, f64) {
         let half_leading = (line_height - base) / 2.0;
         let height = self.height;
-        let bottom = match self.align {
-            VerticalAlign::Baseline => -0.2 * base,
-            VerticalAlign::Middle => 0.25 * base - height / 2.0,
-            VerticalAlign::Top => half_leading + 0.78 * base - height,
-            VerticalAlign::TextTop => 0.78 * base - height,
-            VerticalAlign::Bottom => -half_leading - 0.22 * base,
-            VerticalAlign::TextBottom => -0.22 * base,
-            VerticalAlign::Length(_) | VerticalAlign::Em(_) | VerticalAlign::Percent(_) => {
-                -0.2 * base + self.align.shift(base, line_height)
+        let align = self.align.unwrap_or(VerticalAlign::Baseline);
+        let bottom = match align {
+            VerticalAlign::Baseline => -IMAGE_BASELINE_DROP * base,
+            VerticalAlign::Middle => HALF_X_HEIGHT * base - height / 2.0,
+            VerticalAlign::Top => half_leading + FONT_ASCENT * base - height,
+            VerticalAlign::TextTop => FONT_ASCENT * base - height,
+            VerticalAlign::Bottom => -half_leading - FONT_DESCENT * base,
+            VerticalAlign::TextBottom => -FONT_DESCENT * base,
+            VerticalAlign::Length(_) | VerticalAlign::Em(_) | VerticalAlign::LineHeight(_) => {
+                -IMAGE_BASELINE_DROP * base + align.shift(base, line_height)
             }
         };
         (bottom, bottom + height)
@@ -594,8 +593,7 @@ pub(super) struct SegImage {
     pub(super) index: usize,
     pub(super) height: f64,
     pub(super) alt: String,
-    /// The CSS `vertical-align` of the image.
-    pub(super) align: VerticalAlign,
+    pub(super) align: Option<VerticalAlign>,
 }
 
 /// A box in a line instead of text.
@@ -767,7 +765,7 @@ impl Line {
     /// `lh` leaves enough clearance; extra room is added only when `lh` is too
     /// tight to hold the annotation without touching an adjacent line.
     fn line_vertical_extra(&self, base: f64, lh: f64, ts: &Typeset) -> (f64, f64) {
-        let mut extra = self.math_extra(base, lh);
+        let mut extra = self.inline_box_extra(base, lh);
         let interline_gap = (lh - base * 0.98).max(0.0);
         for seg in &self.segs {
             if let Some(SegBox::Ruby(ruby)) = &seg.boxed {
@@ -789,11 +787,7 @@ impl Line {
         extra
     }
 
-    /// Returns the height above and below the normal line box that the
-    /// formulas and inline images need: (above, below). `base` is the font
-    /// size, and `line_height` is the line height in points, which a
-    /// percentage `vertical-align` refers to.
-    fn math_extra(&self, base: f64, line_height: f64) -> (f64, f64) {
+    fn inline_box_extra(&self, base: f64, line_height: f64) -> (f64, f64) {
         let mut extra = (0.0f64, 0.0f64);
         let mut is_display = false;
         for seg in &self.segs {
@@ -808,8 +802,8 @@ impl Line {
                 Some(SegBox::Image(piece)) => {
                     let half_leading = (line_height - base) / 2.0;
                     let (bottom, top) = piece.edges(base, line_height);
-                    extra.0 = extra.0.max(top - half_leading - 0.78 * base);
-                    extra.1 = extra.1.max(-bottom - half_leading - 0.22 * base);
+                    extra.0 = extra.0.max(top - half_leading - FONT_ASCENT * base);
+                    extra.1 = extra.1.max(-bottom - half_leading - FONT_DESCENT * base);
                 }
                 _ => {}
             }
@@ -3402,9 +3396,7 @@ impl<'d> Layout<'d, '_> {
         }))
     }
 
-    /// The `vertical-align` of an image from its `style` attribute, then
-    /// from its class and tag rules. The default is `baseline`.
-    fn image_align(&self, attr: &Attr) -> VerticalAlign {
+    fn image_align(&self, attr: &Attr) -> Option<VerticalAlign> {
         let mut align = None;
         for (key, value) in &attr.attributes {
             if key.eq_ignore_ascii_case("style") {
@@ -3414,9 +3406,7 @@ impl<'d> Layout<'d, '_> {
                 align = rule.vertical_align.or(align);
             }
         }
-        align
-            .or_else(|| self.resolve_element_box_rule("img", attr).vertical_align)
-            .unwrap_or(VerticalAlign::Baseline)
+        align.or_else(|| self.resolve_element_box_rule("img", attr).vertical_align)
     }
 
     /// Lays out a formula with the embedded fonts. Returns `None` and
@@ -6191,7 +6181,7 @@ impl<'d> Layout<'d, '_> {
             alt,
             style: self.ts.intern(&style)?,
             size: style.font_size(),
-            align: VerticalAlign::Baseline,
+            align: None,
         };
         self.tagged("Div", |layout| layout.block_image(&piece, x, w))?;
         let gap = self.para_gap();
@@ -10648,7 +10638,6 @@ pub(super) fn widest_word(pieces: &[Piece], ts: &mut Typeset) -> f64 {
         match piece {
             Piece::Text(text, style) => current += ts.measure(text, *style),
             Piece::Image(image) => {
-                // The image keeps its width unless the height cap scales it.
                 let scale = (image.inline_cap() / image.height.max(0.01)).min(1.0);
                 current += image.width * scale;
             }

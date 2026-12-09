@@ -365,10 +365,8 @@ pub(super) struct Rule {
     pub(super) display: Option<Display>,
 }
 
-/// A CSS `vertical-align` value for an inline image or box.
-///
-/// A keyword shifts the box relative to the text baseline; a length or a
-/// percentage shifts the box from its natural baseline position.
+const MAX_VERTICAL_SHIFT: f64 = 720.0;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum VerticalAlign {
     Baseline,
@@ -377,12 +375,9 @@ pub(super) enum VerticalAlign {
     Bottom,
     TextTop,
     TextBottom,
-    /// A shift from the natural position, in points.
     Length(f64),
-    /// A shift from the natural position, as a multiple of the font size.
     Em(f64),
-    /// A shift from the natural position, as a fraction of the line height.
-    Percent(f64),
+    LineHeight(f64),
 }
 
 impl VerticalAlign {
@@ -400,7 +395,7 @@ impl VerticalAlign {
                     let fraction = percent.trim().parse::<f64>().ok()? / 100.0;
                     return fraction
                         .is_finite()
-                        .then_some(VerticalAlign::Percent(fraction));
+                        .then_some(VerticalAlign::LineHeight(fraction));
                 }
                 if let Some(em) = value.strip_suffix("em") {
                     let factor = em.trim().parse::<f64>().ok()?;
@@ -418,18 +413,14 @@ impl VerticalAlign {
         }
     }
 
-    /// The shift from the natural position, in points. A percentage is a
-    /// fraction of `line_height`, as in CSS.
-    /// The shift is at most 720 points, ten inches, in each direction, so a
-    /// hostile value cannot overflow the page geometry.
     pub(super) fn shift(self, font_size: f64, line_height: f64) -> f64 {
         let shift = match self {
             VerticalAlign::Length(points) => points,
             VerticalAlign::Em(factor) => factor * font_size,
-            VerticalAlign::Percent(fraction) => fraction * line_height,
+            VerticalAlign::LineHeight(fraction) => fraction * line_height,
             _ => 0.0,
         };
-        shift.clamp(-720.0, 720.0)
+        shift.clamp(-MAX_VERTICAL_SHIFT, MAX_VERTICAL_SHIFT)
     }
 }
 

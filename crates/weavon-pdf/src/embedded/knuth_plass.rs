@@ -137,7 +137,7 @@ enum BoxPayload {
         height: f64,
         alt: String,
         style: StyleId,
-        align: super::css::VerticalAlign,
+        align: Option<super::css::VerticalAlign>,
     },
     Math(super::layout::MathPiece),
     Checkbox(Checkbox, StyleId),
