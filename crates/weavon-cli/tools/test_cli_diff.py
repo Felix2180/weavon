@@ -36,5 +36,14 @@ class WrittenFiles(unittest.TestCase):
         self.assertEqual(written_files(b"same\n"), written_files(b"same\n"))
 
 
+class Streams(unittest.TestCase):
+    def test_standard_output_and_error_are_compared_as_bytes(self):
+        def result(out, err):
+            with tempfile.TemporaryDirectory() as root:
+                return cli_diff.normalise(root, CASE, 0, out, err, {})
+        self.assertNotEqual(result(b"\xff", b"")["out"], result(b"\xfe", b"")["out"])
+        self.assertNotEqual(result(b"", b"\xff")["err"], result(b"", b"\xfe")["err"])
+
+
 if __name__ == "__main__":
     unittest.main()
