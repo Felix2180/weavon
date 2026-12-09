@@ -670,41 +670,44 @@ mod tests {
     fn each_type_of_the_model_has_both_json_traits() {
         // A type without one of the traits does not compile.
         fn both<T: FromJson + ToJson>() {}
-        fn with_vec<T: FromJson + ToJson>() {
+        fn with_vec<T: FromJson + ToJson>() -> usize {
             both::<T>();
             both::<Vec<T>>();
+            1
         }
         use crate::*;
-        with_vec::<Pandoc>();
-        with_vec::<Meta>();
-        with_vec::<MetaValue>();
-        with_vec::<std::collections::BTreeMap<Text, MetaValue>>();
-        with_vec::<Block>();
-        with_vec::<Inline>();
-        with_vec::<Attr>();
-        with_vec::<Target>();
-        with_vec::<Format>();
-        with_vec::<ListAttributes>();
-        with_vec::<ListNumberStyle>();
-        with_vec::<ListNumberDelim>();
-        with_vec::<QuoteType>();
-        with_vec::<MathType>();
-        with_vec::<Citation>();
-        with_vec::<CitationMode>();
-        with_vec::<Alignment>();
-        with_vec::<ColWidth>();
-        with_vec::<ColSpec>();
-        with_vec::<Caption>();
-        with_vec::<Table>();
-        with_vec::<TableHead>();
-        with_vec::<TableBody>();
-        with_vec::<TableFoot>();
-        with_vec::<Row>();
-        with_vec::<Cell>();
-        with_vec::<Text>();
-        with_vec::<i64>();
-        with_vec::<f64>();
-        with_vec::<bool>();
+        let mut types = 0;
+        types += with_vec::<Pandoc>();
+        types += with_vec::<Meta>();
+        types += with_vec::<MetaValue>();
+        types += with_vec::<std::collections::BTreeMap<Text, MetaValue>>();
+        types += with_vec::<Block>();
+        types += with_vec::<Inline>();
+        types += with_vec::<Attr>();
+        types += with_vec::<Target>();
+        types += with_vec::<Format>();
+        types += with_vec::<ListAttributes>();
+        types += with_vec::<ListNumberStyle>();
+        types += with_vec::<ListNumberDelim>();
+        types += with_vec::<QuoteType>();
+        types += with_vec::<MathType>();
+        types += with_vec::<Citation>();
+        types += with_vec::<CitationMode>();
+        types += with_vec::<Alignment>();
+        types += with_vec::<ColWidth>();
+        types += with_vec::<ColSpec>();
+        types += with_vec::<Caption>();
+        types += with_vec::<Table>();
+        types += with_vec::<TableHead>();
+        types += with_vec::<TableBody>();
+        types += with_vec::<TableFoot>();
+        types += with_vec::<Row>();
+        types += with_vec::<Cell>();
+        types += with_vec::<Text>();
+        types += with_vec::<i64>();
+        types += with_vec::<f64>();
+        types += with_vec::<bool>();
+        assert_eq!(types, 30);
     }
 
     #[test]

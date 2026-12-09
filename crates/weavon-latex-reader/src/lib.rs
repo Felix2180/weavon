@@ -400,7 +400,7 @@ mod tests {
     /// One nesting of `NESTINGS` at one depth, for a memory measurement:
     /// `LTXR_NESTING` is the index, `LTXR_LEVELS` the depth.
     #[test]
-    #[ignore]
+    #[ignore = "memory measurement; run it by hand with LTXR_NESTING and LTXR_LEVELS set"]
     fn one_nesting_for_a_memory_measurement() {
         let index: usize = std::env::var("LTXR_NESTING")
             .ok()
