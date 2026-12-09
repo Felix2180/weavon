@@ -1041,11 +1041,7 @@ fn whitespace_url_and_quoted_charset_match_pandoc() {
     } else {
         "withBinaryFile: does not exist"
     };
-    assert!(
-        out.stderr.contains(missing),
-        "stderr={}",
-        out.stderr
-    );
+    assert!(out.stderr.contains(missing), "stderr={}", out.stderr);
 
     // Item 3: Quoted charset fails with exit 94 in compat, succeeds in native.
     let quoted_url = format!("{}/quoted", server.base());
