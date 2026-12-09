@@ -1865,8 +1865,6 @@ fn sizes_images_from_attributes_and_the_page() {
     assert!(body.contains("q 16 0 0 12 298 "));
 }
 
-/// The `cm` matrix that places the first inline image of a one-page PDF:
-/// its width, height, x, and bottom edge.
 fn first_image_rect(pdf: &[u8]) -> [f64; 4] {
     let body = text(pdf);
     let at = body.find(" Do Q").expect("an image");
@@ -1878,17 +1876,18 @@ fn first_image_rect(pdf: &[u8]) -> [f64; 4] {
     [numbers[0], numbers[3], numbers[4], numbers[5]]
 }
 
-/// Renders one line of text with an 8-point image that has the `style`
-/// attribute `style`. Returns the text baseline and the image rectangle
-/// `[width, height, x, y]`.
 fn inline_image_line(style: &str) -> (f64, [f64; 4]) {
+    sized_inline_image_line("8pt", style)
+}
+
+fn sized_inline_image_line(height: &str, style: &str) -> (f64, [f64; 4]) {
     let dot = png_rows(1, 0, &[vec![200]], 0);
     let mut line = words("Xx");
     line.push(Inline::Space);
     line.push(image(
         "dot.png",
         "dot",
-        &[("height", "8pt"), ("style", style)],
+        &[("height", height), ("style", style)],
     ));
     line.push(Inline::Space);
     line.extend(words("yy"));
@@ -1899,21 +1898,24 @@ fn inline_image_line(style: &str) -> (f64, [f64; 4]) {
 
 #[test]
 fn vertical_align_places_an_inline_image_against_the_text_line() {
-    // The body is 11 points with a 1.4 line height. The font reaches 8.58
-    // points above the baseline and 2.42 points below it, the line box adds
-    // 2.2 points of half leading on each side, the x-height is half an em,
-    // and a percentage refers to the 15.4-point line height.
+    let size = 11.0;
+    let line_height = 1.4 * size;
+    let half_leading = (line_height - size) / 2.0;
+    let ascent = 0.78 * size;
+    let descent = 0.22 * size;
+    let image = 8.0;
+    let baseline_drop = -0.2 * size;
     let (plain, _) = inline_image_line("");
     for (align, bottom) in [
-        ("baseline", -2.2),
-        ("middle", 2.75 - 4.0),
-        ("top", 10.78 - 8.0),
-        ("text-top", 8.58 - 8.0),
-        ("bottom", -4.62),
-        ("text-bottom", -2.42),
-        ("-6pt", -2.2 - 6.0),
-        ("-1em", -2.2 - 11.0),
-        ("-50%", -2.2 - 7.7),
+        ("baseline", baseline_drop),
+        ("middle", 0.25 * size - image / 2.0),
+        ("top", half_leading + ascent - image),
+        ("text-top", ascent - image),
+        ("bottom", -half_leading - descent),
+        ("text-bottom", -descent),
+        ("-6pt", baseline_drop - 6.0),
+        ("-1em", baseline_drop - size),
+        ("-50%", baseline_drop - line_height / 2.0),
     ] {
         let (baseline, [_, height, _, y]) = inline_image_line(&format!("vertical-align: {align}"));
         assert!((height - 8.0).abs() < 0.01, "{align}: {height}");
@@ -1922,7 +1924,6 @@ fn vertical_align_places_an_inline_image_against_the_text_line() {
             "{align}: the image bottom is {} from the baseline, not {bottom}",
             y - baseline
         );
-        // An image that stays inside the text line does not move the line.
         assert!(
             (baseline - plain).abs() < 0.01,
             "{align}: {baseline} {plain}"
@@ -1946,7 +1947,13 @@ fn an_extreme_vertical_align_stays_bounded() {
     }
 }
 
-/// Returns the distinct text baselines of `pdf` from the top down.
+#[test]
+fn an_explicit_baseline_keeps_a_tall_image_in_the_text_line() {
+    let (baseline, [_, height, _, y]) = sized_inline_image_line("20pt", "vertical-align: baseline");
+    assert!((height - 20.0).abs() < 0.01, "{height}");
+    assert!((y - baseline + 2.2).abs() < 0.01, "{y} {baseline}");
+}
+
 fn baselines(pdf: &[u8]) -> Vec<f64> {
     let mut lines: Vec<f64> = Vec::new();
     for y in text_positions(pdf) {
@@ -1960,9 +1967,14 @@ fn baselines(pdf: &[u8]) -> Vec<f64> {
 #[test]
 fn an_inline_image_inside_the_line_box_keeps_the_line_pitch() {
     let dot = png_rows(1, 0, &[vec![200]], 0);
-    // 12.5 points is below the 12.65-point inline cap of 11-point text and
-    // inside the 10.78 points of the line box above the baseline.
-    let small = || image("dot.png", "dot", &[("height", "12.5pt")]);
+    let below_inline_cap_and_line_box_top = "12.5pt";
+    let small = || {
+        image(
+            "dot.png",
+            "dot",
+            &[("height", below_inline_cap_and_line_box_top)],
+        )
+    };
     let mut lines = words("one");
     lines.push(Inline::LineBreak);
     lines.extend(words("two"));
@@ -2015,8 +2027,6 @@ fn a_block_image_ignores_vertical_align() {
     let mut context = media_context(&[("dot.png", &dot)]);
     let pdf = render_with(&document, &mut context);
     let [w, h, _, _] = first_image_rect(&pdf);
-    // The image keeps its own size; the alignment does not change it.
-    // A 1 x 1 pixel image at 40 points tall is 40 points wide.
     assert!((w - 40.0).abs() < 0.01, "{w}");
     assert!((h - 40.0).abs() < 0.01, "{h}");
 }
