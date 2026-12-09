@@ -205,6 +205,12 @@
       "reason": "source code, header, or tool constant, limit, or example"
     },
     {
+      "path": "Cargo.toml",
+      "text": "# The host-call rule covers the library code of the layer 0 to 2 crates. Each of",
+      "class": "not-a-fact",
+      "reason": "names the crate layers 0 to 2 that the host-call rule covers, not a count"
+    },
+    {
       "path": "LICENSE-APACHE",
       "text": "otherwise, or (ii) ownership of fifty percent (50%) or more of the",
       "class": "not-a-fact",
@@ -1325,12 +1331,6 @@
       "text": "time limit of 60 seconds. The case folders are under `$TMPDIR/cli-s4b/yaml/`.",
       "class": "not-a-fact",
       "reason": "tool, binding, or test timeout, repetition count, or diagnostic wording (60 seconds)"
-    },
-    {
-      "path": "crates/weavon-commonmark/src/blocks.rs",
-      "text": "// Boxed to keep `Node` 16 bytes smaller for paragraphs and other leaves without blanks.",
-      "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
       "path": "crates/weavon-core/src/compat.rs",
