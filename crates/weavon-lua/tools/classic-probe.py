@@ -48,7 +48,6 @@ def function_body(text, name):
 
 
 def cases():
-    """Returns (name, kind, file name, script, expected) for each case."""
     text = TESTS.read_text(encoding="utf-8")
     consts = {
         m.group(1): string(m.group(2))
@@ -75,7 +74,6 @@ def cases():
 
 
 def run(program, compat, kind, name, script):
-    """Returns the result of a case, or the error output with its exit code."""
     with tempfile.TemporaryDirectory() as folder:
         Path(folder, name).write_text(
             FILTER.format(code=script) if kind == "filter" else script, encoding="utf-8"

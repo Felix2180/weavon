@@ -44,8 +44,6 @@ REFERENCE_PARTS = {
 # the given reference document does not have.
 PANDOC_DATA_PARTS = {"word/settings.xml"}
 
-# Differences that Weavon makes on purpose. Each key is a case and a problem
-# key; the value is the reason. A case whose problems are all here is KNOWN.
 KNOWN = {
     ("reader_tests.notes_with_the_same_id_expand_until_the_reference_cycles/00", "exit"): (
         "Pandoc exhausts its 3 GB heap; Weavon stops at the note cycle (docs/ISSUES.md I-DOCX-01)"
@@ -69,8 +67,6 @@ KNOWN = {
 
 
 def measurements(xml):
-    """Returns the measured values of word/document.xml: image extents,
-    table grid columns and table widths."""
     extents = re.findall(r'<wp:extent cx="(-?\d+)" cy="(-?\d+)"', xml)
     grid = re.findall(r'<w:gridCol w:w="(-?\d+)"', xml)
     widths = re.findall(r"<w:tblW [^>]*/>", xml)
@@ -125,7 +121,6 @@ def compare_archives(oracle, weavon, has_epoch, has_reference):
 
 
 def verdict(case_id, problems, passed):
-    """Returns (state, detail) for a list of (key, text) problems."""
     if not problems:
         return "PASS", passed
     detail = "; ".join(f"{key}: {text}" for key, text in problems)
@@ -136,7 +131,6 @@ def verdict(case_id, problems, passed):
 
 
 def check_case(case, oracle, weavon, to, measure, seed_bad):
-    """Returns (state, detail) for one case folder."""
     case_id = f"{case.parent.name}/{case.name}"
     if (case / "skip").exists():
         return "SKIP", (case / "skip").read_text().strip()

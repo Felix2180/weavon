@@ -35,7 +35,6 @@ REFERENCE_TEST = "fn reference_labels_follow_pandoc_across_blocks()"
 
 
 def bracketed(text, start):
-    """Returns the text from the `[` at `start` to its closing `]`."""
     depth = 0
     for match in re.finditer(r'r(#*)".*?"\1|"(?:[^"\\]|\\.)*"|[\[\]]', text[start:], re.S):
         if match.group() == "[":
@@ -48,7 +47,6 @@ def bracketed(text, start):
 
 
 def link_paragraphs(paragraphs):
-    """The JSON blocks of `link_paragraphs` in the test file."""
     return json.dumps([
         {"t": "Para", "c": [
             item
@@ -62,7 +60,6 @@ def link_paragraphs(paragraphs):
 
 
 def cases():
-    """Returns (name, format, args, blocks, expected, trim) for each case."""
     text = TESTS.read_text(encoding="utf-8")
     out = []
     for match in re.finditer(r"\nfn (\w+)\(\) \{\n    check\(&", text):
@@ -90,7 +87,6 @@ def run(program, compat, form, args, blocks):
 
 
 def compared(output, trim):
-    """The output in the form that the test compares."""
     if trim:
         return output.rstrip()
     if output.endswith("\n") and not output.endswith("\n\n"):

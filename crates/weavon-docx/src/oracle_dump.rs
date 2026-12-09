@@ -33,8 +33,6 @@ thread_local! {
     static NEXT: Cell<usize> = const { Cell::new(0) };
 }
 
-/// Reads `bytes` as `crate::convert::read_docx` does, and first saves the
-/// input when the dump is on.
 pub(crate) fn read_docx(
     bytes: &[u8],
     options: &ReaderOptions,
@@ -58,8 +56,6 @@ pub(crate) fn read_docx(
     crate::convert::read_docx(bytes, options, context)
 }
 
-/// Saves the input of a DOCX writer test: the document as Pandoc JSON, the
-/// resource `files`, and the options that have a command-line form.
 pub(crate) fn writer_input(
     doc: &Pandoc,
     options: &WriterOptions,
@@ -88,8 +84,6 @@ pub(crate) fn writer_input(
         "out.docx".to_owned(),
         "input.json".to_owned(),
     ]);
-    // Compat mode reads the host variable in the writer, not in
-    // `Context::source_date_epoch`.
     let epoch = context
         .source_date_epoch()
         .map(|seconds| seconds.to_string())
@@ -100,8 +94,6 @@ pub(crate) fn writer_input(
     finish(&dir, options.extensions, &args, epoch);
 }
 
-/// Returns a new case folder for the running test, or `None` when the dump
-/// is off or the mode is native.
 fn case_dir(mode: CompatMode) -> Option<PathBuf> {
     let root = std::env::var_os("WEAVON_DOCX_ORACLE_DUMP")?;
     if mode.is_native() {
@@ -115,8 +107,6 @@ fn case_dir(mode: CompatMode) -> Option<PathBuf> {
     Some(dir)
 }
 
-/// Returns `docx` with each DOCX extension turned on or off as in
-/// `extensions`, for example `docx-ascii_identifiers+auto_identifiers…`.
 fn docx_format(extensions: Extensions) -> String {
     let mut out = "docx".to_owned();
     for extension in DOCX_EXTENSIONS {

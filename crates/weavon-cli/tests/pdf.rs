@@ -13,7 +13,6 @@ use std::process::{Command, Output, Stdio};
 
 const PDF: &[u8] = b"%PDF-mock\n";
 const ENGINE_STDERR: &str = "PDF engine stderr\n";
-/// The program under test. `WEAVON_TEST_PROGRAM="$WEAVON_ORACLE_PANDOC"` runs the same cases with the oracle.
 fn program() -> OsString {
     std::env::var_os("WEAVON_TEST_PROGRAM").unwrap_or_else(|| env!("CARGO_BIN_EXE_weavon").into())
 }
