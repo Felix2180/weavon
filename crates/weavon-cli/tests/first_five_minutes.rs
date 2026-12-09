@@ -2,7 +2,12 @@
 //! Start, CLI error hints, `weavon build --clean`, `weavon.yaml` trust
 //! warnings, PDF standard spellings, and doc consistency).
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "a failed step stops the test with a panic"
+)]
 
 use std::fs;
 use std::path::{Path, PathBuf};

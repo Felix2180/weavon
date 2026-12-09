@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used)]
-
 use weavon_ast::*;
 use weavon_core::{Context, Reader, ReaderOptions, Sources, WrapOption, WriterOptions};
 use weavon_templates::Template;

@@ -690,7 +690,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::unwrap_used)]
     fn loop_continue_break_and_return_evaluate_correctly() {
         let source = r#"#let f() = {
   let hits = 0

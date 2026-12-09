@@ -15,6 +15,8 @@ The scan:
    `assert_ne!`, `debug_assert!`, or `panic!` in an `if`) reads a measured
    time: `.elapsed()`, `Instant::now`, `SystemTime::now`, or a local variable
    bound from one of them or from a function that returns a measured time.
+   An `if` on a measured time that pushes to a list counts too, when an
+   assertion reads the list or the function returns it.
 3. A function is also time-asserting when it calls a time-asserting helper of
    the same file (for example `assert_within(elapsed, limit)`).
 4. Each `#[test]` function that is time-asserting is a finding. An assertion
@@ -47,7 +49,9 @@ FN = re.compile(r"\bfn\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>{;]*>)?\s*\("
 ASSERT = re.compile(r"\b(?:debug_)?assert(?:_eq|_ne)?!\s*[\(\[{]")
 # A measured time: a clock read. A constant such as `Duration::from_secs(30)`
 # compared with a configured value is not a measured time.
-MEASURED = re.compile(r"\.elapsed\s*\(|\bInstant\s*::\s*now\b|\bSystemTime\s*::\s*now\b")
+MEASURED = re.compile(
+    r"\.elapsed\s*\(|\bInstant\s*::\s*now\b|\bSystemTime\s*::\s*now\b|\bCLOCK_[A-Z_]+\s*\.\s*now\b"
+)
 TIMING_ENV = "WEAVON_TIMING"
 # The only accepted form of a real time limit: an assertion inside this block.
 # The default gate does not set the variable; the `timing` profile sets it.
@@ -186,6 +190,15 @@ def guarded_spans(body: str) -> list[tuple[int, int]]:
     return [(m.end() - 1, matching(body, m.end() - 1)) for m in TIMING_GUARD.finditer(body)]
 
 
+def asserted_names(body: str, guarded: list[tuple[int, int]]) -> set[str]:
+    names: set[str] = set()
+    for match in ASSERT.finditer(body):
+        if not any(start < match.start() < end for start, end in guarded):
+            args = body[match.end() - 1: matching(body, match.end() - 1) + 1]
+            names.update(re.findall(r"[A-Za-z_]\w*", top_level_parts(args[1:-1], COMMA)[0]))
+    return names
+
+
 def asserts_on_time(body: str, reads_time: re.Pattern[str], timed_calls: set[str]) -> bool:
     guarded = guarded_spans(body)
     for match in ASSERT.finditer(body):
@@ -202,7 +215,14 @@ def asserts_on_time(body: str, reads_time: re.Pattern[str], timed_calls: set[str
         if re.match(GUARD_CONDITION, match.group(1)) or any(start < match.start() < end for start, end in guarded):
             continue
         block = body[match.end() - 1: matching(body, match.end() - 1) + 1]
-        if reads_time.search(match.group(1)) and re.search(r"\bpanic!\s*\(", block):
+        if not reads_time.search(match.group(1)):
+            continue
+        if re.search(r"\bpanic!\s*\(", block):
+            return True
+        # The block records the slow case in a list that an assertion reads,
+        # or in the list that a helper returns to its caller.
+        checked = asserted_names(body, guarded) | set(re.findall(r"([A-Za-z_]\w*)\s*\}\s*$", body))
+        if any(push in checked for push in re.findall(r"\b([A-Za-z_]\w*)\s*\.\s*push\s*\(", block)):
             return True
     # A call of a time-asserting helper (a free function, not a method).
     return any(re.search(rf"(?<![.\w]){re.escape(name)}\s*\(", body) for name in timed_calls)
@@ -227,6 +247,8 @@ class GuardedAssert:
 
 SEMICOLON = re.compile(r";")
 LET = re.compile(r"\blet\s+(?:mut\s+)?(?P<pattern>\([^=]*?\)|[A-Za-z_]\w*)\s*(?::[^=]+)?=(?!=)")
+BEST_OF = re.compile(r"\.\s*(?:min|max)\s*\(")
+REASSIGNMENT = re.compile(r"(?<=[;{}])\s*(?P<pattern>[A-Za-z_]\w*)\s*=(?![=>])")
 
 
 def timed_returns(code: str, funcs: list[Function]) -> dict[str, int | None]:
@@ -255,7 +277,7 @@ def measured_names(f: Function, returns: dict[str, int | None]) -> set[str]:
             calls[p.group(1)] = None
     bindings = [
         (m.group("pattern"), top_level_parts(f.body[m.end():], SEMICOLON)[0].strip())
-        for m in LET.finditer(f.body)
+        for m in (*LET.finditer(f.body), *REASSIGNMENT.finditer(f.body))
     ]
 
     def direct(value: str) -> bool:
@@ -264,6 +286,8 @@ def measured_names(f: Function, returns: dict[str, int | None]) -> set[str]:
             return bool(time_reader(names).search(value)) or any(
                 re.search(rf"(?<![.\w]){re.escape(name)}\s*\(", value) for name in calls)
         top = blank_bracket_contents(value)
+        if BEST_OF.search(top):
+            top = value
         return bool(time_reader(names).search(top)) or any(
             re.search(rf"(?<![.\w]){re.escape(name)}\s*\(", top) and calls[name] is None for name in calls)
 

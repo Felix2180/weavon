@@ -11,6 +11,12 @@ sys.path.insert(0, str(ROOT / "tools/measure"))
 import licence_scan
 
 REFERENCE = " ".join(f"word{i}" for i in range(40))
+TOOL = ROOT / "tools/measure/licence_scan.py"
+
+
+def scan(cwd, *args, env=None):
+    return subprocess.run([sys.executable, "-I", str(TOOL), "scan", *args], cwd=cwd, capture_output=True,
+                          text=True, env=env)
 
 
 def git(cwd, *args):
@@ -44,7 +50,11 @@ class CommitHits(unittest.TestCase):
                               capture_output=True, text=True).stdout.strip()
 
     def hits(self, sha):
-        return [line.split("\t")[1] for line in licence_scan.commit_hits([sha], self.index, set())]
+        blobs = licence_scan.Blobs()
+        try:
+            return [hit.path for hit in licence_scan.commit_hits(blobs, [sha], self.index, set())]
+        finally:
+            blobs.close()
 
     def test_a_rename_adds_no_text(self):
         self.commit({"old/a.txt": f"randoc notes\n{REFERENCE}\nmore randoc text\n"})
@@ -63,11 +73,97 @@ class CommitHits(unittest.TestCase):
         sha = self.commit({"b.txt": REFERENCE})
         self.assertEqual(self.hits(sha), ["b.txt"])
 
+    def test_text_added_over_commits_under_the_limit_is_a_hit(self):
+        self.commit({"a.txt": "notes\n"})
+        git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        words = REFERENCE.split()
+        for end in (9, 11, 13):
+            self.commit({"a.txt": "notes\n" + " ".join(words[:end]) + "\n"})
+        index = Path(self.dir.name) / "licence-index"
+        licence_scan.write_index(index, "ref", licence_scan.shingle_hashes(REFERENCE))
+        result = scan(self.repo, "--index", str(index))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual([line.split("\t")[2] for line in result.stdout.splitlines() if line.startswith("HIT")],
+                         ["a.txt"])
+
+
     def test_on_main_the_scan_reads_the_commit_that_landed(self):
         self.commit({"a.txt": "notes\n"})
         sha = self.commit({"b.txt": REFERENCE})
         git(self.repo, "update-ref", "refs/remotes/origin/main", sha)
         self.assertEqual(licence_scan.scan_commits(None, self.index, licence_scan.MIN_HITS), 1)
+
+class IndexErrors(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.index = Path(self.dir.name) / "licence-index"
+        self.repo = Path(self.dir.name) / "repo"
+        self.repo.mkdir()
+        git(self.repo, "init", "-q")
+        git(self.repo, "commit", "-q", "--allow-empty", "-m", "c")
+        git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def assertToolError(self):
+        result = scan(self.repo, "--index", str(self.index))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+
+    def test_a_missing_index_is_a_tool_error(self):
+        self.assertToolError()
+
+    def test_an_index_folder_with_no_part_is_a_tool_error(self):
+        self.index.mkdir()
+        self.assertToolError()
+
+    def test_an_empty_part_is_a_tool_error(self):
+        licence_scan.write_index(self.index, "ref", licence_scan.shingle_hashes(REFERENCE))
+        (self.index / "other.bin").write_bytes(b"")
+        self.assertToolError()
+
+    def test_a_truncated_part_is_a_tool_error(self):
+        self.index.mkdir()
+        (self.index / "ref.bin").write_bytes(b"\1" * 12)
+        self.assertToolError()
+
+
+class IndexLocation(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        top = Path(self.dir.name)
+        self.env_dir = top / "workspace/env"
+        main = top / "workspace/weavon"
+        main.mkdir(parents=True)
+        git(main, "init", "-q")
+        git(main, "commit", "-q", "--allow-empty", "-m", "c")
+        git(main, "update-ref", "refs/remotes/origin/main", "HEAD")
+        self.worktree = top / "worktrees/name/weavon"
+        git(main, "worktree", "add", "-q", "-b", "topic", str(self.worktree))
+        (self.worktree / "tools/measure").mkdir(parents=True)
+        (self.worktree / "tools/measure/licence_scan.py").write_text(TOOL.read_text(encoding="utf-8"))
+        (self.worktree / "copied.txt").write_text(REFERENCE)
+        git(self.worktree, "add", "copied.txt")
+        git(self.worktree, "commit", "-q", "-m", "c")
+        self.env = {k: v for k, v in os.environ.items() if k != "WEAVON_ENV"}
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def scan(self):
+        return subprocess.run([sys.executable, "-I", "tools/measure/licence_scan.py", "scan"], cwd=self.worktree,
+                              capture_output=True, text=True, env=self.env)
+
+    def test_the_index_next_to_the_main_clone_is_found(self):
+        licence_scan.write_index(self.env_dir / "licence-index", "ref", licence_scan.shingle_hashes(REFERENCE))
+        result = self.scan()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("HIT\t", result.stdout)
+
+    def test_no_index_names_the_variable(self):
+        result = self.scan()
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("WEAVON_ENV", result.stderr)
 
 
 if __name__ == "__main__":

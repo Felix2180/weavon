@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used, clippy::panic)]
-
 use std::collections::BTreeMap;
 
 use weavon_archive::xml::{XmlLimits, XmlOptions, parse};

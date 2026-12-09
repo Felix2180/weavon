@@ -6,6 +6,7 @@
 //! Compiled at `opt-level = "z"` so `weavon-html-reader` keeps its hot
 //! tokenizer/parser path at `opt-level = "s"` without bloating the binary.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 #![forbid(unsafe_code)]
 
 pub mod gdocs;

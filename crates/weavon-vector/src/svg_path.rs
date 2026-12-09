@@ -343,7 +343,10 @@ pub(crate) fn parse_path_data(
 
 /// Converts an SVG elliptical arc from `(x1, y1)` to `(x2, y2)` into exact
 /// cubic Bézier segments following SVG 1.1 Appendix F.6.5 / F.6.6.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the function takes the start point, the seven values of the SVG arc command and the output callback"
+)]
 fn arc_to_cubics(
     x1: f64,
     y1: f64,

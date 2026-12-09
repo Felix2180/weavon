@@ -3,7 +3,6 @@
 //!
 //! `ttf-parser`, an independent font parser, draws each glyph of the
 //! source font and of the subset. The outlines must be equal.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::time::{Duration, Instant};
 

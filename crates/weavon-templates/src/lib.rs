@@ -6,6 +6,8 @@
 //! [`Context`]. The result is a [`Doc`], which the writer renders at its
 //! line width.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+
 use std::collections::BTreeMap;
 use std::fmt;
 

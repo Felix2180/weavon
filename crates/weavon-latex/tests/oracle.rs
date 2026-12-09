@@ -5,7 +5,10 @@
 //! writer directly, so that coverage and mutation tests see the units too.
 
 // Test code: a missing or broken record file must stop the test.
-#![allow(clippy::unwrap_used)]
+#![allow(
+    clippy::unwrap_used,
+    reason = "a failed step stops the test with a panic"
+)]
 
 use std::collections::HashMap;
 use std::path::Path;

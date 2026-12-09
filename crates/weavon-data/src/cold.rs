@@ -1,7 +1,10 @@
 //! Lazily inflated Zopfli-compressed cold static texts and lookup tables
 //! shared across Weavon crates.
 
-#![allow(missing_docs)]
+#![allow(
+    missing_docs,
+    reason = "the table ids that `build.rs` writes to `cold-tables.rs` and the accessors that take them have no docs"
+)]
 
 use std::sync::OnceLock;
 

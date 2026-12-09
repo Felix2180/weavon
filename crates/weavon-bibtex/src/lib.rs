@@ -1,6 +1,7 @@
 //! BibTeX, BibLaTeX and RIS format entry points.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 
 mod bib;
 mod endnote;
@@ -324,7 +325,6 @@ impl From<BoxError> for weavon_core::Error {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::panic)]
 
     use super::*;
 
