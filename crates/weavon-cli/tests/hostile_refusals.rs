@@ -86,7 +86,8 @@ fn docx(document: &str) -> Vec<u8> {
         ("word/document.xml", document),
     ];
     for (name, text) in parts {
-        zip.write_deflated(name, text.as_bytes()).expect("write part");
+        zip.write_deflated(name, text.as_bytes())
+            .expect("write part");
     }
     zip.finish().expect("finish package")
 }
@@ -153,7 +154,11 @@ fn assert_native_refusal(run: &Run, needles: &[&str]) {
     assert_eq!(run.code, 64, "{}", run.stderr);
     assert!(run.stdout.is_empty(), "stdout: {}", run.stdout);
     for needle in needles {
-        assert!(run.stderr.contains(needle), "{needle:?} not in {:?}", run.stderr);
+        assert!(
+            run.stderr.contains(needle),
+            "{needle:?} not in {:?}",
+            run.stderr
+        );
     }
 }
 

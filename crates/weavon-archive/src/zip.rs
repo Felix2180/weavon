@@ -15,8 +15,10 @@ use std::io::{self, Write};
 use flate2::write::DeflateEncoder;
 use flate2::{Compression, Decompress, FlushDecompress, Status};
 use weavon_ast::Text;
-use weavon_core::Limits;
 use weavon_core::shared::civil_date;
+use weavon_core::{CompatMode, Error, Limits};
+
+use crate::cfb::{self, CompoundFile};
 
 /// Threshold above which compression-ratio protection is checked (1 MiB).
 const RATIO_CHECK_MIN_BYTES: u64 = 1 << 20;
@@ -111,6 +113,12 @@ pub enum ArchiveError {
     NotEnoughBytes,
     /// Input is not a valid ZIP archive (`Did not find end of central directory signature`).
     NoCentralDirectory,
+    /// Input starts with a ZIP local file header, but no end-of-central-directory
+    /// record follows: the archive is cut off (`not enough bytes` in Pandoc).
+    Truncated,
+    /// Input is an OLE compound file, not a ZIP archive (`Did not find end of
+    /// central directory signature` in Pandoc).
+    CompoundFile(CompoundFile),
     /// Archive contained more entries than `max_entries`.
     TooManyEntries {
         /// Entry count in the archive.
@@ -161,8 +169,10 @@ impl fmt::Display for ArchiveError {
             ArchiveError::InputTooLarge { size, limit } => {
                 write!(f, "archive size {size} exceeds limit of {limit} bytes")
             }
-            ArchiveError::NotEnoughBytes => f.write_str("not enough bytes"),
-            ArchiveError::NoCentralDirectory => {
+            ArchiveError::NotEnoughBytes | ArchiveError::Truncated => {
+                f.write_str("not enough bytes")
+            }
+            ArchiveError::NoCentralDirectory | ArchiveError::CompoundFile(_) => {
                 f.write_str("Did not find end of central directory signature")
             }
             ArchiveError::TooManyEntries { count, limit } => {
@@ -196,6 +206,43 @@ impl fmt::Display for ArchiveError {
 }
 
 impl std::error::Error for ArchiveError {}
+
+impl ArchiveError {
+    /// Returns the native-mode refusal that names why a `format` file (for
+    /// example `DOCX`) is not a readable archive and says what the user can
+    /// do. Returns `None` in compat mode and for an error with no named
+    /// cause.
+    pub fn native_refusal(&self, format: &str, mode: CompatMode) -> Option<Error> {
+        if !mode.is_native() {
+            return None;
+        }
+        let message = match self {
+            ArchiveError::Truncated => format!(
+                "The {format} file is cut off. Its ZIP archive has no end-of-central-directory record, so the archive is incomplete and invalid. Get a complete copy of the file and convert it again."
+            ),
+            ArchiveError::CompoundFile(CompoundFile::Encrypted) => format!(
+                "The {format} file is encrypted with a password. It is an encrypted OLE compound file, not a ZIP archive, so Weavon cannot read it. Open it in {} and save it with no password.",
+                office_program(format)
+            ),
+            ArchiveError::CompoundFile(CompoundFile::Binary) => format!(
+                "The {format} file is a legacy binary Office file (an OLE compound file), not a ZIP archive. Open it in {} and save it in the {format} format.",
+                office_program(format)
+            ),
+            _ => return None,
+        };
+        Some(Error::Parse(message.into()))
+    }
+}
+
+/// Returns the program that writes `format`, for a refusal message.
+fn office_program(format: &str) -> &'static str {
+    match format {
+        "DOCX" => "Microsoft Word",
+        "PPTX" => "Microsoft PowerPoint",
+        "XLSX" => "Microsoft Excel",
+        _ => "the program that made it",
+    }
+}
 
 fn corrupt(name: &str, detail: impl AsRef<str>) -> ArchiveError {
     corrupt_str(name, detail.as_ref())
@@ -504,6 +551,19 @@ fn unicode_path_overrides(raw: &[u8], extra: &[u8]) -> bool {
     }
 }
 
+/// Names why `bytes` have no readable central directory: an OLE compound
+/// file, or an archive that starts with a local file header and has no
+/// end-of-central-directory record at all.
+fn missing_directory(bytes: &[u8], saw_eocd: bool) -> ArchiveError {
+    if let Some(file) = cfb::sniff(bytes) {
+        return ArchiveError::CompoundFile(file);
+    }
+    if !saw_eocd && le_u32(bytes, 0) == Some(LOCAL_SIG) {
+        return ArchiveError::Truncated;
+    }
+    ArchiveError::NoCentralDirectory
+}
+
 /// Sets each entry end to the next local header start or to the directory
 /// start. Entries that share a local header get no data, so overlapping
 /// entries cannot reuse compressed bytes.
@@ -558,16 +618,19 @@ impl<'a> Archive<'a> {
         precheck_eocd_entry_count(bytes, limits.max_entries)?;
         let (mut cursor, first) = eocd_start(bytes);
         let mut directory = None;
+        let mut saw_eocd = false;
         for _ in 0..MAX_EOCD_ATTEMPTS {
             let Some(eocd) = next_eocd(bytes, &mut cursor, first) else {
                 break;
             };
+            saw_eocd = true;
             if let Some(dir) = parse_directory(bytes, eocd) {
                 directory = Some(dir);
                 break;
             }
         }
-        let Directory { mut entries, start } = directory.ok_or(ArchiveError::NoCentralDirectory)?;
+        let Directory { mut entries, start } =
+            directory.ok_or_else(|| missing_directory(bytes, saw_eocd))?;
         let count = entries.len();
         if count > limits.max_entries {
             return Err(ArchiveError::TooManyEntries {
@@ -1951,7 +2014,59 @@ mod tests {
         long_name[central + 28..central + 30].copy_from_slice(&u16::MAX.to_le_bytes());
         no_directory(&long_name);
 
-        no_directory(&bytes[..eocd]);
+        assert_eq!(
+            Archive::open(&bytes[..eocd], ArchiveLimits::default()).err(),
+            Some(ArchiveError::Truncated)
+        );
+    }
+
+    #[test]
+    fn a_cut_off_archive_and_a_compound_file_name_their_cause() {
+        let bytes = make_zip(&[("a.txt", b"one", true), ("b.txt", b"two", false)]);
+        for cut in [1, EOCD_LEN, 64, bytes.len() - 4] {
+            let input = &bytes[..bytes.len() - cut];
+            assert_eq!(
+                Archive::open(input, ArchiveLimits::default()).err(),
+                Some(ArchiveError::Truncated),
+                "cut {cut}"
+            );
+        }
+        let mut prefixed = b"stub".to_vec();
+        prefixed.extend(&bytes[..bytes.len() - 1]);
+        assert_eq!(
+            Archive::open(&prefixed, ArchiveLimits::default()).err(),
+            Some(ArchiveError::NoCentralDirectory)
+        );
+        let mut compound = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1".to_vec();
+        compound.resize(1024, 0);
+        assert_eq!(
+            Archive::open(&compound, ArchiveLimits::default()).err(),
+            Some(ArchiveError::CompoundFile(CompoundFile::Binary))
+        );
+    }
+
+    #[test]
+    fn a_native_refusal_exists_only_in_native_mode_and_for_a_named_cause() {
+        let encrypted = ArchiveError::CompoundFile(CompoundFile::Encrypted);
+        assert_eq!(
+            encrypted.native_refusal("DOCX", CompatMode::Pandoc3_14),
+            None
+        );
+        let Some(Error::Parse(message)) = encrypted.native_refusal("DOCX", CompatMode::Native)
+        else {
+            panic!("an encrypted file has a native refusal");
+        };
+        assert!(message.contains("encrypted with a password"), "{message}");
+        assert!(message.contains("Microsoft Word"), "{message}");
+        assert_eq!(
+            encrypted.to_string(),
+            "Did not find end of central directory signature"
+        );
+        assert_eq!(ArchiveError::Truncated.to_string(), "not enough bytes");
+        assert_eq!(
+            ArchiveError::NoCentralDirectory.native_refusal("DOCX", CompatMode::Native),
+            None
+        );
     }
 
     #[test]

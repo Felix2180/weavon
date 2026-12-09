@@ -40,7 +40,7 @@ fn read_pptx_inner(
     context: &mut Context,
 ) -> Result<Pandoc> {
     let native = context.compat_mode().is_native();
-    let mut package = Package::open(bytes, &context.limits, "PPTX")?;
+    let mut package = Package::open(bytes, context, "PPTX")?;
     let preserve_shadow = context.preserve_office_shadow();
     let shadow = if preserve_shadow {
         context.office_shadow = None;
@@ -63,7 +63,7 @@ fn read_pptx_inner(
         None
     };
     if let Some(shadow) = &shadow {
-        package = Package::from_shadow(&shadow.package, &context.limits);
+        package = Package::from_shadow(&shadow.package, context);
     }
     let root = package.relationships("")?;
     let part = root

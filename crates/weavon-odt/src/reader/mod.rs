@@ -7,7 +7,7 @@ use crate::CrateResult as Result;
 use weavon_archive::xml::{self, XmlError, XmlLimits, XmlOptions};
 use weavon_archive::zip::{Archive, ArchiveLimits};
 use weavon_ast::Pandoc;
-use weavon_core::{Context, Error, ReaderOptions, Sources};
+use weavon_core::{CompatMode, Context, Error, ReaderOptions, Sources};
 
 use crate::ns::{OFFICE, is_el};
 use crate::reader::convert::convert_office_text;
@@ -16,8 +16,11 @@ use crate::reader::styles::StyleTable;
 /// Reads a binary `.odt` ZIP archive into a [`Pandoc`] document.
 pub fn read_odt(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<Pandoc> {
     let limits = ArchiveLimits::from_limits(&context.limits);
-    let mut archive = Archive::open(bytes, limits)
-        .map_err(|err| crate::parse_err_fmt(format_args!("Could not unzip ODT: {err}")))?;
+    let mode = context.compat_mode();
+    let mut archive = Archive::open(bytes, limits).map_err(|err| {
+        err.native_refusal("ODT", mode)
+            .unwrap_or_else(|| crate::parse_err_fmt(format_args!("Could not unzip ODT: {err}")))
+    })?;
 
     let content_bytes = archive
         .read("content.xml")
@@ -34,8 +37,8 @@ pub fn read_odt(bytes: &[u8], options: &ReaderOptions, context: &mut Context) ->
     let xml_limits = XmlLimits::from_limits(&context.limits);
     let xml_opts = XmlOptions::default();
 
-    let styles_doc = parse_part("styles.xml", styles_str, &xml_limits, xml_opts)?;
-    let content_doc = parse_part("content.xml", content_str, &xml_limits, xml_opts)?;
+    let styles_doc = parse_part("styles.xml", styles_str, &xml_limits, xml_opts, mode)?;
+    let content_doc = parse_part("content.xml", content_str, &xml_limits, xml_opts, mode)?;
 
     if !is_el(&styles_doc.root, OFFICE, "document-styles") {
         return Err(crate::BoxError::from(crate::parse_err(
@@ -135,10 +138,19 @@ fn decode_part(bytes: &[u8]) -> Result<&str> {
     .map_err(Into::into)
 }
 
-fn parse_part(name: &str, text: &str, limits: &XmlLimits, opts: XmlOptions) -> Result<xml::XmlDoc> {
-    (xml::parse(text, limits, opts).map_err(|err| Error::Xml {
-        file: weavon_core::shared::text_owned(weavon_data::concat3("'", &*name, "'")),
-        message: err.format_pandoc(),
+fn parse_part(
+    name: &str,
+    text: &str,
+    limits: &XmlLimits,
+    opts: XmlOptions,
+    mode: CompatMode,
+) -> Result<xml::XmlDoc> {
+    (xml::parse(text, limits, opts).map_err(|err| {
+        err.native_refusal("ODT", mode)
+            .unwrap_or_else(|| Error::Xml {
+                file: weavon_core::shared::text_owned(weavon_data::concat3("'", &*name, "'")),
+                message: err.format_pandoc(),
+            })
     }))
     .map_err(Into::into)
 }

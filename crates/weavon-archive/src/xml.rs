@@ -9,9 +9,9 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use weavon_ast::Text;
-use weavon_core::Limits;
 use weavon_core::shared::named_entity;
 use weavon_core::shared::xml_scan::{self, AttributeNames, Attributes, Kind, Scanner};
+use weavon_core::{CompatMode, Error, Limits};
 
 /// Default maximum bytes expanded by entity references in one document (16 MiB).
 pub const DEFAULT_MAX_ENTITY_BYTES: usize = 16 << 20;
@@ -199,6 +199,18 @@ pub enum XmlError {
         /// Name of the entity.
         name: Text,
     },
+    /// Reference to an entity that the DTD declares as external
+    /// (`SYSTEM` or `PUBLIC`). The parser never loads it.
+    ExternalEntity {
+        /// Start of the error span.
+        start: XmlPos,
+        /// End of the error span, exclusive.
+        end: XmlPos,
+        /// Name of the entity.
+        name: Text,
+        /// The system identifier of the declaration, or an empty string.
+        system_id: Text,
+    },
     /// Input bytes are not valid UTF-8.
     NotUtf8 {
         /// First invalid byte.
@@ -213,9 +225,10 @@ impl XmlError {
     pub fn format_pandoc(&self) -> Text {
         match self {
             XmlError::Syntax { start, end, detail } => format!("{start}-{end}: {detail}").into(),
-            XmlError::UnknownEntity { start, end, name } => {
-                format!("{start}-{end}: Unresolved entity &{name};").into()
-            }
+            XmlError::UnknownEntity { start, end, name }
+            | XmlError::ExternalEntity {
+                start, end, name, ..
+            } => format!("{start}-{end}: Unresolved entity &{name};").into(),
             XmlError::Depth(limit) => {
                 format!("XML nesting exceeded limit of {limit} levels").into()
             }
@@ -237,6 +250,33 @@ impl fmt::Display for XmlError {
 }
 
 impl std::error::Error for XmlError {}
+
+/// The most characters of a system identifier that a refusal message shows.
+const MAX_SHOWN_SYSTEM_ID: usize = 200;
+
+impl XmlError {
+    /// Returns the native-mode refusal for a reference to an external entity
+    /// in an XML part of a `format` file (for example `DOCX`). Returns
+    /// `None` in compat mode and for each other error.
+    pub fn native_refusal(&self, format: &str, mode: CompatMode) -> Option<Error> {
+        let XmlError::ExternalEntity {
+            name, system_id, ..
+        } = self
+        else {
+            return None;
+        };
+        if !mode.is_native() {
+            return None;
+        }
+        let shown: String = system_id.chars().take(MAX_SHOWN_SYSTEM_ID).collect();
+        Some(Error::Parse(
+            format!(
+                "The {format} file uses the external entity &{name}; (SYSTEM {shown:?}) in its XML. Weavon does not load external entities, so it refuses the file. Remove the DOCTYPE declaration and the entity reference from the XML."
+            )
+            .into(),
+        ))
+    }
+}
 
 /// Iterator over direct child elements of an [`XmlElement`].
 #[derive(Clone)]
@@ -693,6 +733,8 @@ struct Parser<'a, 'pi> {
     namespaces: NsBindings,
     interned: Vec<Arc<str>>,
     entities: BTreeMap<Text, Text>,
+    /// The external entities of the DTD: the name and the system identifier.
+    external_entities: BTreeMap<Text, Text>,
     entity_bytes: usize,
     dom_nodes: usize,
     dom_bytes: usize,
@@ -727,6 +769,7 @@ impl<'a, 'pi> Parser<'a, 'pi> {
             namespaces: Vec::new(),
             interned: Vec::new(),
             entities: BTreeMap::new(),
+            external_entities: BTreeMap::new(),
             entity_bytes: 0,
             dom_nodes: 0,
             dom_bytes: 0,
@@ -800,10 +843,20 @@ impl<'a, 'pi> Parser<'a, 'pi> {
     }
 
     fn unknown_entity(&self, span: &Range<usize>, name: &str) -> XmlError {
-        XmlError::UnknownEntity {
-            start: position(self.root_input, span.start),
-            end: position(self.root_input, span.end),
-            name: Text::from(name),
+        let start = position(self.root_input, span.start);
+        let end = position(self.root_input, span.end);
+        match self.external_entities.get(name) {
+            Some(system_id) => XmlError::ExternalEntity {
+                start,
+                end,
+                name: Text::from(name),
+                system_id: system_id.clone(),
+            },
+            None => XmlError::UnknownEntity {
+                start,
+                end,
+                name: Text::from(name),
+            },
         }
     }
 
@@ -1429,7 +1482,7 @@ impl<'a, 'pi> Parser<'a, 'pi> {
             let (name, after_name) = xml_scan::split_name(rest);
             let after_name = after_name.trim_start();
             let Some(&quote @ (b'"' | b'\'')) = after_name.as_bytes().first() else {
-                // Skip external entities.
+                self.declare_external(name, system_literal(after_name))?;
                 continue;
             };
             let body = &after_name[1..];
@@ -1447,6 +1500,48 @@ impl<'a, 'pi> Parser<'a, 'pi> {
         }
         Ok(())
     }
+
+    /// Records an external entity declaration, so that a reference to it
+    /// gives [`XmlError::ExternalEntity`]. The first declaration wins.
+    fn declare_external(&mut self, name: &str, system_id: &str) -> Result<(), XmlError> {
+        if self.entities.contains_key(name) || self.external_entities.contains_key(name) {
+            return Ok(());
+        }
+        if self.entities.len() + self.external_entities.len() >= self.limits.max_entities {
+            return Err(XmlError::EntityBudget);
+        }
+        self.charge_dom(1, name.len().saturating_add(system_id.len()))?;
+        self.external_entities
+            .insert(Text::from(name), Text::from(system_id));
+        Ok(())
+    }
+}
+
+/// Returns the system literal of an external entity declaration that starts
+/// with `SYSTEM "uri"` or `PUBLIC "id" "uri"`, or an empty string.
+fn system_literal(declaration: &str) -> &str {
+    let (mut rest, index) = if let Some(rest) = declaration.strip_prefix("SYSTEM") {
+        (rest, 0)
+    } else if let Some(rest) = declaration.strip_prefix("PUBLIC") {
+        (rest, 1)
+    } else {
+        return "";
+    };
+    for at in 0..=index {
+        rest = rest.trim_start();
+        let Some(&quote @ (b'"' | b'\'')) = rest.as_bytes().first() else {
+            return "";
+        };
+        let body = &rest[1..];
+        let Some(end) = body.find(char::from(quote)) else {
+            return "";
+        };
+        if at == index {
+            return &body[..end];
+        }
+        rest = &body[end + 1..];
+    }
+    ""
 }
 
 pub(crate) fn resolve_builtin_or_char_ref(name: &str) -> Option<Result<String, &'static str>> {
@@ -1605,6 +1700,73 @@ fn is_valid_xml_char(ch: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reference_to_an_external_entity_names_the_entity_and_its_system_id() {
+        let limits = XmlLimits::default();
+        for (decl, system_id) in [
+            (r#"SYSTEM "file:///etc/hosts""#, "file:///etc/hosts"),
+            (
+                r#"PUBLIC "-//X//Y" 'http://127.0.0.1/x'"#,
+                "http://127.0.0.1/x",
+            ),
+            ("SYSTEM", ""),
+        ] {
+            for body in ["<r>&x;</r>", r#"<r a="&x;"/>"#] {
+                let input = format!("<!DOCTYPE r [<!ENTITY x {decl}>]>{body}");
+                let err = parse(&input, &limits, XmlOptions::default()).err();
+                let Some(XmlError::ExternalEntity {
+                    name,
+                    system_id: id,
+                    ..
+                }) = &err
+                else {
+                    unreachable!("{input}: {err:?}");
+                };
+                assert_eq!((name.as_str(), id.as_str()), ("x", system_id), "{input}");
+                let pandoc = err
+                    .as_ref()
+                    .map(XmlError::format_pandoc)
+                    .unwrap_or_default();
+                assert!(pandoc.ends_with(": Unresolved entity &x;"), "{pandoc}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_unused_or_overridden_external_entity_is_not_an_error() {
+        let limits = XmlLimits::default();
+        let unused = r#"<!DOCTYPE r [<!ENTITY x SYSTEM "file:///etc/hosts">]><r>a</r>"#;
+        assert!(parse(unused, &limits, XmlOptions::default()).is_ok());
+        let internal_first =
+            r#"<!DOCTYPE r [<!ENTITY x "in"><!ENTITY x SYSTEM "file:///etc/hosts">]><r>&x;</r>"#;
+        let doc = parse(internal_first, &limits, XmlOptions::default()).expect("internal wins");
+        assert_eq!(doc.root.text(), "in");
+        let undeclared = parse("<!DOCTYPE r []><r>&y;</r>", &limits, XmlOptions::default());
+        assert!(matches!(undeclared, Err(XmlError::UnknownEntity { .. })));
+    }
+
+    #[test]
+    fn the_external_entity_refusal_exists_only_in_native_mode() {
+        let input = r#"<!DOCTYPE r [<!ENTITY x SYSTEM "file:///etc/hosts">]><r>&x;</r>"#;
+        let Err(err) = parse(input, &XmlLimits::default(), XmlOptions::default()) else {
+            unreachable!("a used external entity is an error");
+        };
+        assert_eq!(err.native_refusal("ODT", CompatMode::Pandoc3_14), None);
+        let Some(Error::Parse(message)) = err.native_refusal("ODT", CompatMode::Native) else {
+            unreachable!("an external entity has a native refusal");
+        };
+        assert!(
+            message.starts_with(
+                "The ODT file uses the external entity &x; (SYSTEM \"file:///etc/hosts\")"
+            ),
+            "{message}"
+        );
+        assert_eq!(
+            XmlError::EntityBudget.native_refusal("ODT", CompatMode::Native),
+            None
+        );
+    }
 
     #[test]
     fn duplicate_attributes_report_both_offsets() {

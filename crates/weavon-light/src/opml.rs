@@ -130,7 +130,11 @@ fn read_label(text: &str, limits: &XmlLimits, smart: bool) -> Result<Vec<Inline>
                 "The outline label is nested too deeply.",
             )));
         }
-        Err(xml::XmlError::Syntax { .. } | xml::XmlError::UnknownEntity { .. }) => {
+        Err(
+            xml::XmlError::Syntax { .. }
+            | xml::XmlError::UnknownEntity { .. }
+            | xml::XmlError::ExternalEntity { .. },
+        ) => {
             let trimmed = text.trim();
             if let Some((tag, closing, token)) = label_tag(trimmed)
                 && token == trimmed

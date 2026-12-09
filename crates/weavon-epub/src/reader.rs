@@ -7,7 +7,7 @@ use weavon_archive::zip::{Archive, ArchiveError, ArchiveLimits};
 use weavon_ast::walk::{VisitorMut, walk_blocks_mut, walk_inlines_mut, walk_mut};
 use weavon_ast::{Attr, Block, Inline, Meta, MetaValue, Pandoc, Target, Text};
 use weavon_core::{
-    BinaryReader, Context, Error, Extension, MediaItem, Reader, ReaderOptions, Sources,
+    BinaryReader, CompatMode, Context, Error, Extension, MediaItem, Reader, ReaderOptions, Sources,
 };
 
 use crate::{path, tree, xhtml};
@@ -66,22 +66,34 @@ fn utf8(bytes: &[u8]) -> Result<&str> {
     .map_err(Into::into)
 }
 
-fn document(bytes: &[u8], name: &str, limits: &XmlLimits) -> Result<XmlElement> {
+fn document(bytes: &[u8], name: &str, limits: &XmlLimits, mode: CompatMode) -> Result<XmlElement> {
     (xml::parse(utf8(bytes)?, limits, XmlOptions::default())
         .map(|doc| doc.root)
-        .map_err(|err| Error::Xml {
-            file: weavon_core::shared::text_owned(weavon_data::concat3("'", &*name, "'")),
-            message: err.format_pandoc(),
+        .map_err(|err| {
+            err.native_refusal("EPUB", mode)
+                .unwrap_or_else(|| Error::Xml {
+                    file: weavon_core::shared::text_owned(weavon_data::concat3("'", &*name, "'")),
+                    message: err.format_pandoc(),
+                })
         }))
     .map_err(Into::into)
 }
 
 fn read(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<Pandoc> {
+    let mode = context.compat_mode();
     let mut archive =
-        Archive::open(bytes, ArchiveLimits::from_limits(&context.limits)).map_err(archive_error)?;
+        Archive::open(bytes, ArchiveLimits::from_limits(&context.limits)).map_err(|err| {
+            err.native_refusal("EPUB", mode)
+                .unwrap_or_else(|| archive_error(err))
+        })?;
     let mut xml_limits = XmlLimits::from_limits(&context.limits);
     xml_limits.max_depth = xml_limits.max_depth.min(tree::STACK_DEPTH);
-    let container = document(&entry(&mut archive, CONTAINER)?, CONTAINER, &xml_limits)?;
+    let container = document(
+        &entry(&mut archive, CONTAINER)?,
+        CONTAINER,
+        &xml_limits,
+        mode,
+    )?;
     let rootfile = container
         .child(CONTAINER_NS, "rootfiles")
         .and_then(|files| files.child(CONTAINER_NS, "rootfile"))
@@ -94,7 +106,7 @@ fn read(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<
         })?;
     let opf = rootfile.attr_unqualified("full-path").unwrap_or_default();
     let opf = path::resolve("", opf).ok_or_else(|| missing(opf))?;
-    let package = document(&entry(&mut archive, &opf)?, &opf, &xml_limits)?;
+    let package = document(&entry(&mut archive, &opf)?, &opf, &xml_limits, mode)?;
     let dir = path::parent(&opf);
     let metadata = package.child_local("metadata");
     let items: Vec<_> = package

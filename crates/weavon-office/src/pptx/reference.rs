@@ -524,7 +524,7 @@ impl Reference {
     pub fn load(options: &WriterOptions, context: &mut Context) -> Result<Self> {
         if let Some(shadow) = super::writer::source_shadow(options, context) {
             let source = Arc::clone(&shadow.package);
-            let mut package = Package::from_shadow(&source, &context.limits);
+            let mut package = Package::from_shadow(&source, context);
             let mut reference = Self::import(&mut package, context, true)?;
             reference.reserved_notes = source
                 .entries
@@ -557,11 +557,13 @@ impl Reference {
         let mut limits = context.limits;
         limits.max_input_size = limits.max_resource_size;
         let name = options.reference_doc.as_deref().unwrap_or(&path);
-        let mut package = Package::open_with_error(&data, &limits, "PPTX reference", |error| {
-            crate::parse_err_fmt(format_args!(
-                "Could not parse reference-doc {name:?}: {error}"
-            ))
-        })?;
+        let mode = context.compat_mode();
+        let mut package =
+            Package::open_with_error(&data, &limits, mode, "PPTX reference", |error| {
+                crate::parse_err_fmt(format_args!(
+                    "Could not parse reference-doc {name:?}: {error}"
+                ))
+            })?;
         Self::import(&mut package, context, false)
     }
 

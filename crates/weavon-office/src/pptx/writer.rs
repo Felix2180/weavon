@@ -221,7 +221,7 @@ fn write_inner(doc: &Pandoc, options: &WriterOptions, context: &mut Context) -> 
                 package,
                 &mut reference,
                 &state.slide_paths[index],
-                &state.context.limits,
+                state.context,
             )?;
             continue;
         }
@@ -303,9 +303,9 @@ fn replay_slide(
     package: &SourcePackage,
     reference: &mut Reference,
     path: &str,
-    limits: &weavon_core::Limits,
+    context: &Context,
 ) -> Result<()> {
-    let mut source = crate::package::Package::from_shadow(package, limits);
+    let mut source = crate::package::Package::from_shadow(package, context);
     for rel in source.relationships(path)? {
         if rel_kind(&rel, "notesSlide")
             && let Some(notes_path) = crate::package::internal_target(path, &rel)

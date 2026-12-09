@@ -6,7 +6,7 @@ use weavon_archive::opc::{self, Relationship};
 use weavon_archive::xml::{self, XmlDoc, XmlElement, XmlError, XmlLimits, XmlOptions};
 use weavon_archive::zip::{Archive, ArchiveLimits};
 use weavon_ast::{Block, ColSpec, Row, Table, TableBody, TableHead, Text};
-use weavon_core::{Context, Error, Limits, PathKind, SourcePackage};
+use weavon_core::{CompatMode, Context, Error, Limits, PathKind, SourcePackage};
 
 pub(crate) const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 pub(crate) const RELS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
@@ -17,6 +17,7 @@ pub(crate) struct Package<'a> {
     source: PackageSource<'a>,
     pub xml_limits: XmlLimits,
     format: &'static str,
+    mode: CompatMode,
 }
 
 enum PackageSource<'a> {
@@ -25,15 +26,19 @@ enum PackageSource<'a> {
 }
 
 impl<'a> Package<'a> {
-    pub fn open(bytes: &'a [u8], limits: &Limits, format: &'static str) -> Result<Self> {
-        Self::open_with_error(bytes, limits, format, |error| {
-            crate::parse_err_fmt(format_args!("Failed to parse {format}: {error}"))
+    pub fn open(bytes: &'a [u8], context: &Context, format: &'static str) -> Result<Self> {
+        let mode = context.compat_mode();
+        Self::open_with_error(bytes, &context.limits, mode, format, |error| {
+            error.native_refusal(format, mode).unwrap_or_else(|| {
+                crate::parse_err_fmt(format_args!("Failed to unpack {format} archive: {error}"))
+            })
         })
     }
 
     pub fn open_with_error(
         bytes: &'a [u8],
         limits: &Limits,
+        mode: CompatMode,
         format: &'static str,
         on_error: impl FnOnce(weavon_archive::zip::ArchiveError) -> Error,
     ) -> Result<Self> {
@@ -42,14 +47,16 @@ impl<'a> Package<'a> {
             source: PackageSource::Zip(Box::new(archive)),
             xml_limits: xml_limits(limits),
             format,
+            mode,
         })
     }
 
-    pub(crate) fn from_shadow(source: &'a SourcePackage, limits: &Limits) -> Self {
+    pub(crate) fn from_shadow(source: &'a SourcePackage, context: &Context) -> Self {
         Self {
             source: PackageSource::Shadow(source),
-            xml_limits: xml_limits(limits),
+            xml_limits: xml_limits(&context.limits),
             format: "PPTX",
+            mode: context.compat_mode(),
         }
     }
 
@@ -88,8 +95,11 @@ impl<'a> Package<'a> {
 
     pub fn xml(&mut self, name: &str) -> Result<PartXml> {
         let bytes = self.read(name)?;
-        (PartXml::from_bytes(&bytes, &self.xml_limits)
-            .map_err(|error| self.error(error.format_pandoc())))
+        (PartXml::from_bytes(&bytes, &self.xml_limits).map_err(|error| {
+            error
+                .native_refusal(self.format, self.mode)
+                .unwrap_or_else(|| self.error(error.format_pandoc()))
+        }))
         .map_err(Into::into)
     }
 

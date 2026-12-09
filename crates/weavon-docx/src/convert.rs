@@ -16,8 +16,8 @@ use weavon_archive::xml::{XmlError, XmlLimits};
 use weavon_archive::zip::{Archive, ArchiveError, ArchiveLimits};
 use weavon_ast::{Attr, Block, Inline, MathType, MetaValue, Pandoc, Table, Target, Text};
 use weavon_core::{
-    Context, Error, Extension, OfficeFamily, OfficeShadow, ReaderOptions, Result, SourcePackage,
-    TrackChanges,
+    CompatMode, Context, Error, Extension, OfficeFamily, OfficeShadow, ReaderOptions, Result,
+    SourcePackage, TrackChanges,
 };
 
 use self::blocks::{is_caption_style, is_source_code_style};
@@ -58,8 +58,12 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         ));
     }
 
-    let mut zip = Archive::open(bytes, ArchiveLimits::from_limits(&context.limits))
-        .map_err(map_open_error)?;
+    let mode = context.compat_mode();
+    let mut zip =
+        Archive::open(bytes, ArchiveLimits::from_limits(&context.limits)).map_err(|err| {
+            err.native_refusal("DOCX", mode)
+                .unwrap_or_else(|| map_open_error(err))
+        })?;
     let source = if context.preserve_office_shadow() {
         context.office_shadow = None;
         let mut entries = BTreeMap::new();
@@ -84,7 +88,7 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         .read("_rels/.rels")
         .map_err(map_read_error)?
         .ok_or_else(|| Error::Some(DOC_ERROR.into()))?;
-    let root_rels_doc = parse_xml_strict(root_rels_bytes, &xml_limits)?;
+    let root_rels_doc = parse_xml_strict(root_rels_bytes, &xml_limits, mode)?;
     let root_rels = parse_relationships(&root_rels_doc);
     let main_target = root_rels
         .iter()
@@ -303,7 +307,7 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         },
     )
     .map_err(|err| match err {
-        StreamError::Xml(xml_err) => map_xml_error(xml_err),
+        StreamError::Xml(xml_err) => map_xml_error(xml_err, mode),
         StreamError::App(app_err) => app_err,
     })?;
     if !found_body {
@@ -532,20 +536,18 @@ fn extract_page_width_from_sect(sect: ElemRef<'_>, ns: &DocxNs) -> f64 {
 
 fn map_open_error(err: ArchiveError) -> Error {
     match err {
-        ArchiveError::NotEnoughBytes => {
-            Error::Some("couldn't unpack docx container: not enough bytes".into())
-        }
-        ArchiveError::NoCentralDirectory => Error::Some(
-            "couldn't unpack docx container: Did not find end of central directory signature"
-                .into(),
-        ),
         ArchiveError::InputTooLarge { .. }
         | ArchiveError::TooManyEntries { .. }
         | ArchiveError::DuplicateNames
         | ArchiveError::EntryTooLarge { .. }
         | ArchiveError::TotalTooLarge { .. }
         | ArchiveError::CompressionRatioExceeded { .. } => Error::Parse(err.to_string().into()),
-        ArchiveError::Corrupt { .. } | ArchiveError::Write { .. } => {
+        ArchiveError::NotEnoughBytes
+        | ArchiveError::NoCentralDirectory
+        | ArchiveError::Truncated
+        | ArchiveError::CompoundFile(_)
+        | ArchiveError::Corrupt { .. }
+        | ArchiveError::Write { .. } => {
             Error::Some(format!("couldn't unpack docx container: {err}").into())
         }
     }
@@ -560,7 +562,10 @@ fn map_read_error(err: ArchiveError) -> Error {
     }
 }
 
-fn map_xml_error(err: XmlError) -> Error {
+fn map_xml_error(err: XmlError, mode: CompatMode) -> Error {
+    if let Some(refusal) = err.native_refusal("DOCX", mode) {
+        return refusal;
+    }
     match err {
         XmlError::NotUtf8 { byte, .. } => Error::Fatal(
             format!(
@@ -577,8 +582,8 @@ fn map_xml_error(err: XmlError) -> Error {
     }
 }
 
-fn parse_xml_strict(bytes: Vec<u8>, limits: &XmlLimits) -> Result<CompactDoc> {
-    CompactDoc::parse_bytes(bytes, limits).map_err(map_xml_error)
+fn parse_xml_strict(bytes: Vec<u8>, limits: &XmlLimits, mode: CompatMode) -> Result<CompactDoc> {
+    CompactDoc::parse_bytes(bytes, limits).map_err(|err| map_xml_error(err, mode))
 }
 
 fn parse_xml_optional(bytes: Vec<u8>, limits: &XmlLimits) -> Option<CompactDoc> {
