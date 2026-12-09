@@ -1,5 +1,3 @@
-//! The kinds of the StarMath list items and the spaces between them.
-
 use super::{styled_quote, tex_accent};
 use crate::render::{has_limits, prime_count};
 use crate::starmath_symbols::{greek, named};
@@ -148,8 +146,6 @@ impl Kind {
         }
     }
 
-    /// True when [`SPACE`] puts a space between `self` on the left and
-    /// `right`.
     pub(super) fn space_before(self, right: Kind) -> bool {
         SPACE[self.row()] & (1 << right.column()) != 0
     }

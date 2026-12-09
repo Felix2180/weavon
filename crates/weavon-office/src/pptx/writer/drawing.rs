@@ -1781,8 +1781,6 @@ impl<'c> Builder<'_, '_, 'c> {
         Ok(xml)
     }
 
-    /// Writes a math inline as OMML, or as its TeX with a warning when the
-    /// conversion fails.
     fn push_math(
         &mut self,
         xml: &mut String,

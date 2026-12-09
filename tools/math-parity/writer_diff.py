@@ -141,9 +141,7 @@ def read_formulas(path: pathlib.Path) -> list[str]:
     return [line for line in lines if line and not line.startswith("#")]
 
 
-# The most formulas in one document. The oracle is slow on the odt package
-# of a large document.
-CHUNK = 256
+FORMULAS_PER_DOCUMENT = 256
 
 
 class Programs:
@@ -161,8 +159,8 @@ class Programs:
         return want != got
 
     def check(self, target: str, formulas: list[str]) -> list[str]:
-        if len(formulas) > CHUNK:
-            return [f for start in range(0, len(formulas), CHUNK) for f in self.check(target, formulas[start : start + CHUNK])]
+        if len(formulas) > FORMULAS_PER_DOCUMENT:
+            return [f for start in range(0, len(formulas), FORMULAS_PER_DOCUMENT) for f in self.check(target, formulas[start : start + FORMULAS_PER_DOCUMENT])]
         if not self.differ(target, formulas):
             return []
         if len(formulas) == 1:

@@ -1,5 +1,3 @@
-//! Parse failures and the Parsec-style `expecting` lists of their messages.
-
 use super::text_commands::push_text_command_tokens;
 
 /// A parse failure: the character offset of the problem in the formula after
