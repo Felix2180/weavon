@@ -296,3 +296,14 @@ from = "latex+raw_tex"
 id = "raw-declaration"
 input = "a {\\bf<2> x} b\n"
 from = "latex+raw_tex"
+[[case]]
+id = "inline-math-open"
+input = "a \\(<2>x\\) b\n"
+
+[[case]]
+id = "display-math-open"
+input = "\\[<2>x\\]\n"
+
+[[case]]
+id = "not-after-math-close"
+input = "a \\(x\\)<2> b\n"
