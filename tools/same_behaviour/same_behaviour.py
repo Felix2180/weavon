@@ -29,7 +29,7 @@ import part_conformance
 import part_size
 import part_speed
 import part_tests
-from sides import REPO, KitError, checkouts, clean, disk_usage, kit_folder, target_folder
+from sides import REPO, KitError, checkouts, clean, disk_usage, kit_folder, end_children_with_the_kit, target_folder
 
 PARTS = {part.NAME: part for part in (part_tests, part_conformance, part_bytes, part_api, part_size, part_speed)}
 
@@ -55,7 +55,7 @@ def main(argv=None, parts=PARTS, repo=REPO, folder=None, target=None):
         parser.error(f"unknown part: {', '.join(unknown)}")
     differences = []
     try:
-        with checkouts(args.base, args.head, repo, folder, target) as sides:
+        with end_children_with_the_kit(), checkouts(args.base, args.head, repo, folder, target) as sides:
             for name in args.parts:
                 started = time.monotonic()
                 found = parts[name].run(sides, args.crates)

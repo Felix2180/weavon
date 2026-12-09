@@ -13,9 +13,10 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import NamedTuple
 
 from part_conformance import build_programs
-from sides import REPO, KitError, load_module
+from sides import REPO, KitError, load_module, run_limited
 
 NAME = "bytes"
 TARGETS = ("json", "html", "markdown", "docx", "epub", "odt", "pdf")
@@ -59,33 +60,33 @@ def jobs(corpus=None, fixtures=REPO / FIXTURES, targets=TARGETS):
     return [Job(path, input_format, target) for path, input_format in ordered for target in targets]
 
 
+class Block(NamedTuple):
+    env: dict
+    fetched: Path
+
+
 def block_network(folder):
-    """Returns the settings that block the network, and the file in which a `curl` call leaves its URL."""
     curl = Path(folder) / "bin" / "curl"
     curl.parent.mkdir()
     curl.write_text(CURL_TRIPWIRE, encoding="utf-8")
     curl.chmod(0o755)
-    return {"PATH": f"{curl.parent}:{SYSTEM_PATH}", "WEAVON_OFFLINE": "1"}, Path(f"{curl}.called")
+    return Block({"PATH": f"{curl.parent}:{SYSTEM_PATH}", "WEAVON_OFFLINE": "1"}, Path(f"{curl}.called"))
 
 
 def convert(program, job):
     argv = [str(program), *(["-f", job.input_format] if job.input_format else []), str(job.path), "-t", job.target, "-o", "out"]
     with tempfile.TemporaryDirectory(prefix="same-behaviour-run-") as folder:
-        blocked, fetched = block_network(folder)
-        env = {"HOME": "/var/empty", "LANG": "C.UTF-8", "SOURCE_DATE_EPOCH": SOURCE_DATE_EPOCH, **blocked}
-        try:
-            done = subprocess.run(argv, cwd=folder, env=env, stdin=subprocess.DEVNULL, capture_output=True,
-                                  timeout=TIMEOUT_SECONDS, check=False)
-            out = Path(folder) / "out"
-            outcome = Outcome(done.returncode, done.stderr, out.read_bytes() if out.is_file() else None)
-        except subprocess.TimeoutExpired:
-            outcome = Outcome(-1, b"timeout", None)
-        if fetched.is_file():
+        block = block_network(folder)
+        env = {"HOME": "/var/empty", "LANG": "C.UTF-8", "SOURCE_DATE_EPOCH": SOURCE_DATE_EPOCH, **block.env}
+        done = run_limited(argv, f"bytes: {job.label}: {program}", TIMEOUT_SECONDS, cwd=folder, env=env,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if block.fetched.is_file():
             raise KitError(
-                f"bytes: {job.label}: {program} tried the network ({fetched.read_text().split()[0]}) "
+                f"bytes: {job.label}: {program} tried the network ({block.fetched.read_text().split()[0]}) "
                 "with WEAVON_OFFLINE=1. The offline block does not work, so the kit does not compare this case."
             )
-        return outcome
+        out = Path(folder) / "out"
+        return Outcome(done.returncode, done.stderr, out.read_bytes() if out.is_file() else None)
 
 
 def explain(base, head):

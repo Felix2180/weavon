@@ -39,6 +39,19 @@ A corpus document can name a remote image. The `docx`, `epub`, `odt` and `pdf` w
 
 The `bytes` part sets `WEAVON_OFFLINE=1` for each conversion, so the program fetches nothing. The program fetches through `curl`. Each conversion has a `curl` first on the `PATH` that records its call and fails. When a program calls it, the offline block does not work. The kit then stops with exit code 2 and names the case, the program and the URL. It does not compare that case.
 
+## Time limits and signals
+
+Each child process of the kit runs as the leader of its own process group. A limit that ends, or a signal (`SIGTERM`, `SIGHUP` or `SIGINT`), makes the kit stop the whole group with `SIGKILL`, so no test binary or program stays behind. The kit then prints a message and exits with code 2. It never reports a match after a limit. The lock of the kit is a `flock`, so the system releases it when the kit ends. A `SIGKILL` of the kit itself cannot be caught, so stop the process group of the kit instead.
+
+| Child process | Limit |
+| --- | --- |
+| One test binary of the `tests` part (`TEST_BINARY_SECONDS`) | 1800 s |
+| `cargo` before the first test binary, and each other command that runs in a side (`COMMAND_SECONDS`) | 3600 s |
+| One conversion of the `bytes` part (`TIMEOUT_SECONDS`) | 120 s |
+| `size_ledger.py` (`LEDGER_SECONDS`) | 600 s |
+
+The message of a test binary names the binary and each test that runs without a result. Rust prints `has been running for over 60 seconds` for such a test.
+
 ## Notes
 
 - When `BASE` and `HEAD` name the same commit, the kit builds once and each part compares the commit with itself. This checks that the kit works. It proves nothing about a change.
@@ -51,4 +64,4 @@ The `bytes` part sets `WEAVON_OFFLINE=1` for each conversion, so the program fet
 python3 -m unittest discover tools/same_behaviour
 ```
 
-Each test plants one fault and checks that the part reports it. The faults are a changed output byte, a removed `pub` item, a small growth of the program, a slow program, a failing test and a program that tries the network. The `api` tests that use a real crate need `cargo` and skip without it.
+Each test plants one fault and checks that the part reports it. The faults are a changed output byte, a removed `pub` item, a small growth of the program, a slow program, a failing test and a program that tries the network. Other tests plant a test binary, a conversion and a command that never end, and a signal. The `api` tests that use a real crate need `cargo` and skip without it.

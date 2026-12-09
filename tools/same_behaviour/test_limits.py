@@ -68,8 +68,7 @@ class Limits(unittest.TestCase):
                 part_tests.run_side(self.side(), ["weavon-server"], binary_seconds=1)
         message = str(stop.exception)
         self.assertIn("weavon_server unittests src/lib.rs", message)
-        self.assertIn("sleeps_for_ever", message)
-        self.assertNotIn("quick", message)
+        self.assertIn("Tests still running: sleeps_for_ever.", message)
         self.assertTrue(is_gone(int((self.root / "child.pid").read_text())))
 
     def test_a_conversion_that_hangs_makes_the_kit_fail_and_leaves_no_child(self):
@@ -100,7 +99,7 @@ class Signals(Repository):
         children = []
 
         def interrupt(_):
-            children.append(sides.start(["sleep", "300"]))
+            children.append(sides.start_in_own_group(["sleep", "300"]))
             os.kill(os.getpid(), signal.SIGTERM)
 
         before = signal.getsignal(signal.SIGTERM)

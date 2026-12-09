@@ -9,10 +9,11 @@ import json
 import subprocess
 import sys
 
-from sides import REPO, KitError, tail
+from sides import REPO, KitError, run_limited, tail
 
 NAME = "size"
 TOLERANCE_BYTES = 512
+LEDGER_SECONDS = 600
 LEDGER = REPO / "tools" / "measure" / "size_ledger.py"
 
 
@@ -22,8 +23,8 @@ def build_dist(side):
 
 
 def ledger(program):
-    done = subprocess.run([sys.executable, str(LEDGER), str(program), "--json"], capture_output=True, text=True,
-                          check=False)
+    done = run_limited([sys.executable, str(LEDGER), str(program), "--json"], f"size_ledger.py {program}", LEDGER_SECONDS,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     if done.returncode != 0:
         raise KitError(f"size_ledger.py failed for {program}:\n{tail(done.stderr)}")
     return json.loads(done.stdout)

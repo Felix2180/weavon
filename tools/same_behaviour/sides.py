@@ -4,12 +4,15 @@ import fcntl
 import importlib.util
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+COMMAND_SECONDS = 3600
 
 
 class KitError(Exception):
@@ -25,6 +28,77 @@ def git(*args, repo=REPO):
 
 def tail(text, lines=12):
     return "\n".join(text.rstrip().splitlines()[-lines:])
+
+
+_children = {}
+_stopping = False
+_children_lock = threading.Lock()
+
+
+def start_in_own_group(argv, **options):
+    with _children_lock:
+        if _stopping:
+            raise KitError("the kit is stopping")
+        process = subprocess.Popen(argv, start_new_session=True, **options)
+        _children[process.pid] = process
+    return process
+
+
+def stop(process):
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(process.pid, signal.SIGKILL)
+    process.wait()
+    with _children_lock:
+        _children.pop(process.pid, None)
+
+
+def stop_all():
+    global _stopping
+    with _children_lock:
+        _stopping = True
+        running = list(_children.values())
+    for process in running:
+        stop(process)
+
+
+def run_limited(argv, what, limit, **options):
+    process = start_in_own_group(argv, **options)
+    try:
+        out, err = process.communicate(timeout=limit)
+    except subprocess.TimeoutExpired as error:
+        stop(process)
+        for stream in (process.stdout, process.stderr):
+            if stream:
+                stream.close()
+        shown = error.stdout.decode(errors="replace") if isinstance(error.stdout, bytes) else error.stdout or ""
+        raise KitError(f"{what} ran longer than {limit} s, and the kit stopped it. Last output:\n{tail(shown)}") from None
+    except BaseException:
+        stop(process)
+        raise
+    with _children_lock:
+        _children.pop(process.pid, None)
+        if _stopping:
+            raise KitError(f"{what} was stopped")
+    return subprocess.CompletedProcess(argv, process.returncode, out, err)
+
+
+@contextlib.contextmanager
+def end_children_with_the_kit():
+    def handler(number, _frame):
+        stop_all()
+        raise KitError(f"stopped by {signal.Signals(number).name}")
+
+    global _stopping
+    numbers = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+    saved = {number: signal.signal(number, handler) for number in numbers}
+    try:
+        yield
+    finally:
+        stop_all()
+        with _children_lock:
+            _stopping = False
+        for number, previous in saved.items():
+            signal.signal(number, previous)
 
 
 def load_module(name, path):
@@ -75,9 +149,12 @@ class Side:
         env.update(extra or {})
         return env
 
-    def run(self, argv, extra_env=None, merge=True):
-        return subprocess.run(
-            [str(arg) for arg in argv],
+    def run(self, argv, extra_env=None, merge=True, limit=COMMAND_SECONDS):
+        argv = [str(arg) for arg in argv]
+        return run_limited(
+            argv,
+            f"{self.role} {Path(argv[0]).name} {' '.join(argv[1:3])}",
+            limit,
             cwd=self.root,
             env=self.env(extra_env),
             stdin=subprocess.DEVNULL,
@@ -85,7 +162,6 @@ class Side:
             stderr=subprocess.STDOUT if merge else subprocess.PIPE,
             text=True,
             errors="replace",
-            check=False,
         )
 
     def cargo(self, args, extra_env=None, check=True, merge=True):
