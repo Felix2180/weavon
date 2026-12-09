@@ -759,6 +759,34 @@ fn writer_closes_a_div_after_a_divider_quote_line_block_or_figure_like_pandoc() 
     Ok(())
 }
 
+#[test]
+fn writer_closes_an_empty_quote_on_the_next_line_like_pandoc() -> Result<()> {
+    let quote = Block::BlockQuote;
+    let cases = [
+        (vec![quote(vec![])], "#quote(block: true)[\n]\n"),
+        (
+            vec![quote(vec![Block::Para(vec![])])],
+            "#quote(block: true)[\n]\n",
+        ),
+        (
+            vec![quote(vec![quote(vec![])])],
+            "#quote(block: true)[\n#quote(block: true)[\n]\n]\n",
+        ),
+        (
+            vec![Block::BulletList(vec![vec![quote(vec![])]])],
+            "- #quote(block: true)[\n  ]\n",
+        ),
+        (
+            vec![quote(vec![Block::Para(vec![Inline::Str("q".into())])])],
+            "#quote(block: true)[\nq\n]\n",
+        ),
+    ];
+    for (blocks, expected) in cases {
+        assert_eq!(write_blocks(blocks)?, expected);
+    }
+    Ok(())
+}
+
 fn write_blocks(blocks: Vec<Block>) -> Result<String> {
     let doc = Pandoc {
         blocks,
