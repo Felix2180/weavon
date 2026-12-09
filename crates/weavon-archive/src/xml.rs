@@ -248,7 +248,6 @@ impl fmt::Display for XmlError {
 
 impl std::error::Error for XmlError {}
 
-/// The most characters of a system identifier that a refusal message shows.
 const MAX_SHOWN_SYSTEM_ID: usize = 200;
 
 impl XmlError {
@@ -268,7 +267,7 @@ impl XmlError {
         let shown: String = system_id.chars().take(MAX_SHOWN_SYSTEM_ID).collect();
         Some(Error::Parse(
             format!(
-                "The {format} file uses the external entity &{name}; (SYSTEM {shown:?}) in its XML. Weavon does not load external entities, so it refuses the file. Remove the DOCTYPE declaration and the entity reference from the XML."
+                "The {format} file uses the external entity &{name}; (system identifier {shown:?}) in its XML. Weavon does not load external entities, so it refuses the file. Remove the DOCTYPE declaration and the entity reference from the XML."
             )
             .into(),
         ))
@@ -730,8 +729,7 @@ struct Parser<'a, 'pi> {
     namespaces: NsBindings,
     interned: Vec<Arc<str>>,
     entities: BTreeMap<Text, Text>,
-    /// The external entities of the DTD: the name and the system identifier.
-    external_entities: BTreeMap<Text, Text>,
+    external_system_ids: BTreeMap<Text, Text>,
     entity_bytes: usize,
     dom_nodes: usize,
     dom_bytes: usize,
@@ -766,7 +764,7 @@ impl<'a, 'pi> Parser<'a, 'pi> {
             namespaces: Vec::new(),
             interned: Vec::new(),
             entities: BTreeMap::new(),
-            external_entities: BTreeMap::new(),
+            external_system_ids: BTreeMap::new(),
             entity_bytes: 0,
             dom_nodes: 0,
             dom_bytes: 0,
@@ -842,7 +840,7 @@ impl<'a, 'pi> Parser<'a, 'pi> {
     fn unknown_entity(&self, span: &Range<usize>, name: &str) -> XmlError {
         let start = position(self.root_input, span.start);
         let end = position(self.root_input, span.end);
-        match self.external_entities.get(name) {
+        match self.external_system_ids.get(name) {
             Some(system_id) => XmlError::ExternalEntity {
                 start,
                 end,
@@ -1498,17 +1496,16 @@ impl<'a, 'pi> Parser<'a, 'pi> {
         Ok(())
     }
 
-    /// Records an external entity declaration, so that a reference to it
-    /// gives [`XmlError::ExternalEntity`]. The first declaration wins.
+    /// XML 1.0 section 4.2 binds the first declaration of an entity name.
     fn declare_external(&mut self, name: &str, system_id: &str) -> Result<(), XmlError> {
-        if self.entities.contains_key(name) || self.external_entities.contains_key(name) {
+        if self.entities.contains_key(name) || self.external_system_ids.contains_key(name) {
             return Ok(());
         }
-        if self.entities.len() + self.external_entities.len() >= self.limits.max_entities {
+        if self.entities.len() + self.external_system_ids.len() >= self.limits.max_entities {
             return Err(XmlError::EntityBudget);
         }
         self.charge_dom(1, name.len().saturating_add(system_id.len()))?;
-        self.external_entities
+        self.external_system_ids
             .insert(Text::from(name), Text::from(system_id));
         Ok(())
     }
@@ -1755,7 +1752,7 @@ mod tests {
         };
         assert!(
             message.starts_with(
-                "The ODT file uses the external entity &x; (SYSTEM \"file:///etc/hosts\")"
+                "The ODT file uses the external entity &x; (system identifier \"file:///etc/hosts\")"
             ),
             "{message}"
         );

@@ -2,19 +2,20 @@
 //!
 //! An OLE compound file holds a legacy binary Office document (`.doc`,
 //! `.xls`, `.ppt`) or a password-protected OOXML document. A protected
-//! document keeps its encrypted package in the stream `EncryptedPackage` and
-//! the key data in the stream `EncryptionInfo` ([MS-OFFCRYPTO] 2.3.4.4).
+//! document keeps its encrypted package in the stream `EncryptedPackage`
+//! ([MS-OFFCRYPTO] 2.3.4.4) and its key data in the stream `EncryptionInfo`.
 
 const SIGNATURE: &[u8; 8] = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1";
 const HEADER_LEN: usize = 512;
-/// Directory entries are 128 bytes long. The scan steps by 64 bytes so that
-/// it also finds the names in a directory that is not aligned.
-const SLOT: usize = 64;
+const DIRECTORY_ENTRY_LEN: usize = 128;
+const NAME_LEN_AT: usize = 64;
+const OBJECT_TYPE_AT: usize = 66;
+const STREAM_OBJECT: u8 = 2;
 
 /// The kind of an OLE compound file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompoundFile {
-    /// A password-protected Office document: the file has the streams
+    /// A password-protected Office document. The file has the streams
     /// `EncryptionInfo` and `EncryptedPackage`.
     Encrypted,
     /// A different compound file, for example a Word 97-2003 document.
@@ -35,19 +36,26 @@ pub fn sniff(bytes: &[u8]) -> Option<CompoundFile> {
     })
 }
 
-/// Returns `true` when a directory slot starts with `name` in UTF-16LE with
-/// its terminating NUL.
 fn has_stream(bytes: &[u8], name: &str) -> bool {
     let wanted: Vec<u8> = name
         .encode_utf16()
         .chain([0])
         .flat_map(u16::to_le_bytes)
         .collect();
+    let wanted_len = u16::try_from(wanted.len())
+        .unwrap_or(u16::MAX)
+        .to_le_bytes();
     bytes
         .get(HEADER_LEN..)
         .unwrap_or_default()
-        .chunks(SLOT)
-        .any(|slot| slot.starts_with(&wanted))
+        .as_chunks::<DIRECTORY_ENTRY_LEN>()
+        .0
+        .iter()
+        .any(|entry| {
+            entry.starts_with(&wanted)
+                && entry[NAME_LEN_AT..NAME_LEN_AT + 2] == wanted_len
+                && entry[OBJECT_TYPE_AT] == STREAM_OBJECT
+        })
 }
 
 #[cfg(test)]
@@ -63,7 +71,10 @@ mod tests {
                 .chain([0])
                 .flat_map(u16::to_le_bytes)
                 .collect();
-            entry.resize(128, 0);
+            let name_len = entry.len() as u16;
+            entry.resize(DIRECTORY_ENTRY_LEN, 0);
+            entry[NAME_LEN_AT..NAME_LEN_AT + 2].copy_from_slice(&name_len.to_le_bytes());
+            entry[OBJECT_TYPE_AT] = STREAM_OBJECT;
             file.extend(entry);
         }
         file
@@ -87,6 +98,14 @@ mod tests {
         assert_eq!(sniff(&shifted), Some(CompoundFile::Binary));
         let longer = with_entries(&["EncryptionInfoX", "EncryptedPackageX"]);
         assert_eq!(sniff(&longer), Some(CompoundFile::Binary));
+        let mut not_streams = with_entries(&["Root Entry", "EncryptionInfo", "EncryptedPackage"]);
+        for entry in not_streams[HEADER_LEN..]
+            .as_chunks_mut::<DIRECTORY_ENTRY_LEN>()
+            .0
+        {
+            entry[OBJECT_TYPE_AT] = 0;
+        }
+        assert_eq!(sniff(&not_streams), Some(CompoundFile::Binary));
     }
 
     #[test]
