@@ -602,6 +602,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 }
                 out.push(Inline::raw_inline(Format::new("latex"), raw));
             }
+            "citetext" => self.citetext(source, out)?,
             "footcite" => {
                 let mut cite = Inlines::default();
                 self.citation(source, CitationMode::NormalCitation, true, &mut cite)?;
@@ -854,15 +855,32 @@ pub(super) fn is_latex_unknown_command(name: &str, native: bool) -> bool {
         )
 }
 
+pub(super) fn is_meta_command(name: &str) -> bool {
+    matches!(
+        name,
+        "title"
+            | "subtitle"
+            | "author"
+            | "date"
+            | "address"
+            | "dedication"
+            | "extratitle"
+            | "lowertitleback"
+            | "publishers"
+            | "subject"
+            | "titlehead"
+            | "uppertitleback"
+    )
+}
+
 pub(crate) fn is_block_only(name: &str) -> bool {
     sectioning_level(name).is_some()
+        || is_meta_command(name)
         || matches!(
             name,
             "item"
                 | "rule"
-                | "title"
-                | "author"
-                | "date"
+                | "centerline"
                 | "maketitle"
                 | "caption"
                 | "documentclass"
@@ -1101,6 +1119,7 @@ fn is_unknown_command_for_mode(name: &str, native: bool) -> bool {
                 | "char"
                 | "ifdim"
                 | "footcite"
+                | "citetext"
                 | "begin"
                 | "end"
                 | "item"

@@ -2812,6 +2812,7 @@ pub fn letter_symbol(name: &str) -> Option<&'static str> {
         "colonhyp" => ":\u{00ad}",
         "textbullet" => "•",
         "slash" => "/",
+        "sep" => ",",
         _ => return None,
     })
 }
