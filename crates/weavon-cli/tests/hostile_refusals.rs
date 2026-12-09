@@ -689,6 +689,35 @@ fn a_password_protected_office_file_is_refused_by_name_in_each_zip_reader() {
 }
 
 #[test]
+fn a_compound_file_with_an_archive_at_its_end_is_refused_as_a_compound_file() {
+    let work = Work::new("compound-zip");
+    for (streams, refusal) in [
+        (
+            &["EncryptionInfo", "EncryptedPackage"][..],
+            "encrypted with a password",
+        ),
+        (&["WordDocument", "1Table"][..], "legacy binary Office file"),
+    ] {
+        let mut bytes = compound_file(streams);
+        bytes.extend(docx(&document("", "")));
+        for (format, prefix, code) in UNPACK_PREFIXES {
+            let input = work.write(&format!("hidden.{format}"), &bytes);
+            let native = weavon(&work.0, &["-f", format, &input, "-t", "plain"]);
+            assert_native_refusal(&native, &[&format.to_ascii_uppercase(), refusal]);
+            let compat = weavon(
+                &work.0,
+                &["--compat=pandoc-3.14", "-f", format, &input, "-t", "plain"],
+            );
+            assert_compat(
+                &compat,
+                code,
+                &format!("{prefix}Did not find end of central directory signature\n"),
+            );
+        }
+    }
+}
+
+#[test]
 fn a_legacy_binary_office_file_is_not_called_encrypted() {
     let work = Work::new("legacy");
     let input = work.write("legacy.docx", &compound_file(&["WordDocument", "1Table"]));
