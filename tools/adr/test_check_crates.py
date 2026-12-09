@@ -38,7 +38,7 @@ LINKS = {
 PLANNED = {"weavon-pages": "none", "weavon-typeset": "`weavon-ast`, `weavon-core`, `weavon-pages`"}
 ALLOWLIST = [("weavon-latex-core", "weavon-layout-core")]
 FORBIDDEN = [("weavon-markdown", "fetch_resource")]
-MODELS = {"P1": "weavon-ast", "P3": "weavon-pages"}
+MODELS = {"P1": "weavon-ast", "P2": "weavon-scene", "P3": "weavon-pages", "P6": "weavon-cos"}
 ARROWS = [("Typesetting", "P1, P2", "P3", "weavon-typeset")]
 
 
@@ -82,14 +82,15 @@ def planes_text(arrows: list) -> str:
     return "\n".join(lines)
 
 
-def metadata(links: dict, dev: dict, folder: Path) -> dict:
+def metadata(links: dict, dev: dict, build: dict, folder: Path) -> dict:
     return {
         "packages": [
             {
                 "name": crate,
                 "manifest_path": str(folder / crate / "Cargo.toml"),
                 "dependencies": [{"name": dep, "kind": None} for dep in deps]
-                + [{"name": dep, "kind": "dev"} for dep in dev.get(crate, [])],
+                + [{"name": dep, "kind": "dev"} for dep in dev.get(crate, [])]
+                + [{"name": dep, "kind": "build"} for dep in build.get(crate, [])],
             }
             for crate, deps in links.items()
         ]
@@ -97,7 +98,7 @@ def metadata(links: dict, dev: dict, folder: Path) -> dict:
 
 
 class CheckCratesTest(unittest.TestCase):
-    def run_check(self, layers=None, links=None, planned=None, allowlist=None, dev=None, arrows=None, sources=None, text=None):
+    def run_check(self, layers=None, links=None, planned=None, allowlist=None, dev=None, build=None, arrows=None, sources=None, text=None):
         with tempfile.TemporaryDirectory(prefix="weavon-adr-") as tmp:
             record = Path(tmp, "0006-crates.md")
             record.write_text(
@@ -118,7 +119,7 @@ class CheckCratesTest(unittest.TestCase):
                 path.parent.mkdir(parents=True)
                 path.write_text(content, encoding="utf-8")
             meta = Path(tmp, "metadata.json")
-            meta.write_text(json.dumps(metadata(links or LINKS, dev or {}, Path(tmp, "crates"))), encoding="utf-8")
+            meta.write_text(json.dumps(metadata(links or LINKS, dev or {}, build or {}, Path(tmp, "crates"))), encoding="utf-8")
             return subprocess.run(
                 [sys.executable, "-B", str(SCRIPT), "--record", str(record), "--planes", str(planes), "--metadata", str(meta)],
                 capture_output=True,
@@ -151,6 +152,10 @@ class CheckCratesTest(unittest.TestCase):
     def test_an_upward_dev_dependency_fails(self) -> None:
         result = self.run_check(dev={"weavon-core": ["weavon-cli"]})
         self.assertFailsWith(result, "weavon-core -> weavon-cli: goes up from layer 1 to layer 5")
+
+    def test_an_upward_build_dependency_fails(self) -> None:
+        result = self.run_check(build={"weavon-ast": ["weavon-core"]})
+        self.assertFailsWith(result, "weavon-ast -> weavon-core: goes up from layer 0 to layer 1")
 
     def test_a_temporary_allowlist_entry_covers_a_dev_dependency(self) -> None:
         result = self.run_check(dev={"weavon-core": ["weavon-cli"]}, allowlist=[*ALLOWLIST, ("weavon-core", "weavon-cli")])
@@ -194,6 +199,13 @@ class CheckCratesTest(unittest.TestCase):
         result = self.run_check(links={**LINKS, "weavon-html": ["weavon-core", "weavon-layout-core"]})
         self.assertFailsWith(result, "weavon-html -> weavon-layout-core: only weavon-layout can depend on its split crate weavon-layout-core")
 
+    def test_a_cold_split_crate_used_by_a_different_crate_fails(self) -> None:
+        result = self.run_check(
+            layers={**LAYERS, "weavon-html-cold": ("2a", "")},
+            links={**LINKS, "weavon-html-cold": [], "weavon-latex": ["weavon-latex-core", "weavon-html-cold"]},
+        )
+        self.assertFailsWith(result, "weavon-latex -> weavon-html-cold: only weavon-html can depend on its split crate weavon-html-cold")
+
     def test_the_allowlist_entry_is_the_exception(self) -> None:
         result = self.run_check(allowlist=[])
         self.assertFailsWith(result, "weavon-latex-core -> weavon-layout-core: only weavon-layout can depend on its split crate")
@@ -226,6 +238,13 @@ class CheckCratesTest(unittest.TestCase):
             links={**LINKS, "weavon-html": ["weavon-ast", "weavon-pages"], "weavon-pages": []},
         )
         self.assertFailsWith(result, "weavon-html: depends on the model crates of P1 and P3, but owns no arrow between them")
+
+    def test_a_crate_with_the_tree_and_a_typed_layer_needs_no_arrow(self) -> None:
+        result = self.run_check(
+            layers={**LAYERS, "weavon-scene": ("1", ""), "weavon-docx": ("2a", "")},
+            links={**LINKS, "weavon-scene": ["weavon-ast"], "weavon-docx": ["weavon-ast", "weavon-scene"]},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_a_planned_crate_across_two_planes_with_no_arrow_fails(self) -> None:
         result = self.run_check(arrows=[("Typesetting", "P1, P2", "P3", "weavon-pages")])
