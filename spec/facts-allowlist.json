@@ -6796,7 +6796,7 @@
     },
     {
       "path": "scripts/workflow_audit.py",
-      "text": "# GitHub stops a hosted job after 360 minutes. A job without its own limit can",
+      "text": "# GitHub stops a hosted job after 360 minutes.",
       "class": "not-a-fact",
       "reason": "job time limit of GitHub-hosted runners, not a Weavon fact"
     },

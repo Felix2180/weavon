@@ -616,8 +616,8 @@ class SecondReviewTests(unittest.TestCase):
         self.assertEqual(sum(1 for t in timeouts.values() if t), 1)
 
 
-# The program runs as `pandoc` with no PATH, so on Linux its own
-# sys.executable is empty. The child scripts get the interpreter path here.
+# On Linux, CPython sets sys.executable from a PATH search for argv[0].
+# The program runs as `pandoc`, so that search does not find this interpreter.
 PYTHON = repr(sys.executable)
 
 ESCAPED_CHILD = (
