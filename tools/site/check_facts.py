@@ -1913,15 +1913,11 @@ def _git_ref_exists(root: Path, ref: str) -> bool:
     return proc.returncode == 0
 
 
-def _is_branch_merged_into_main(root: Path, branch: str) -> bool:
-    """Returns True when `branch` resolves in git and is an ancestor of `main`."""
-    main_ref = None
-    for cand in ("refs/heads/main", "refs/remotes/origin/main"):
-        if _git_ref_exists(root, cand):
-            main_ref = cand
-            break
-    if main_ref is None:
-        return False
+def _is_branch_merged_into_head(root: Path, branch: str) -> bool:
+    """Returns True when `branch` resolves in git and is an ancestor of the commit under test (`HEAD`).
+
+    A pull request and the merge commit on `main` both contain the branch, so both get the same result.
+    """
     branch_ref = None
     for cand in (f"refs/heads/{branch}", f"refs/remotes/origin/{branch}"):
         if _git_ref_exists(root, cand):
@@ -1930,7 +1926,7 @@ def _is_branch_merged_into_main(root: Path, branch: str) -> bool:
     if branch_ref is None:
         return False
     proc = subprocess.run(
-        ["git", "-C", str(root), "merge-base", "--is-ancestor", branch_ref, main_ref],
+        ["git", "-C", str(root), "merge-base", "--is-ancestor", branch_ref, "HEAD"],
         capture_output=True,
         text=True,
     )
@@ -1992,7 +1988,7 @@ def check_repo(
         )
 
     # Every allowlist entry that matched 0 lines fails the check.
-    # Also fail any class='pending' entry whose branch is already merged into main.
+    # Also fail any class='pending' entry whose branch is already merged into HEAD.
     merged_cache: dict[str, bool] = {}
     for key, entry in sorted(allowlist.items()):
         if key not in used_allowlist:
@@ -2011,7 +2007,7 @@ def check_repo(
             if br not in merged_cache:
                 merged_cache[br] = (
                     (merged_branches is not None and br in merged_branches)
-                    or _is_branch_merged_into_main(root, br)
+                    or _is_branch_merged_into_head(root, br)
                 )
             if merged_cache[br]:
                 findings.append(
@@ -2021,7 +2017,7 @@ def check_repo(
                         line=0,
                         status="stale",
                         found=f"pending entry for merged branch {br!r}: {entry.text[:100]}",
-                        expected=f"branch {br!r} is merged into main; update or bind this line and remove the pending entry from {ALLOWLIST_REL}",
+                        expected=f"branch {br!r} is merged into HEAD; update or bind this line and remove the pending entry from {ALLOWLIST_REL}",
                     )
                 )
 

@@ -559,7 +559,7 @@ class TestSingleSourceFacts(unittest.TestCase):
         finally:
             al_path.write_text(orig_al, encoding="utf-8")
 
-        # 4. Pending entry whose branch IS merged into main fails normal check (real git repo proof)
+        # 4. Pending entry whose branch IS merged into HEAD fails normal check (real git repo proof)
         with tempfile.TemporaryDirectory(prefix="weavon-git-merge-") as td:
             groot = Path(td)
             env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
@@ -572,9 +572,9 @@ class TestSingleSourceFacts(unittest.TestCase):
             subprocess.run(["git", "-C", str(groot), "add", "b.txt"], check=True, capture_output=True)
             subprocess.run(["git", "-C", str(groot), "commit", "-m", "branch"], check=True, capture_output=True, env=env)
             subprocess.run(["git", "-C", str(groot), "checkout", "main"], check=True, capture_output=True)
-            self.assertFalse(check_facts._is_branch_merged_into_main(groot, "fix/demo-merged"))
+            self.assertFalse(check_facts._is_branch_merged_into_head(groot, "fix/demo-merged"))
             subprocess.run(["git", "-C", str(groot), "merge", "--no-ff", "fix/demo-merged", "-m", "merge"], check=True, capture_output=True, env=env)
-            self.assertTrue(check_facts._is_branch_merged_into_main(groot, "fix/demo-merged"))
+            self.assertTrue(check_facts._is_branch_merged_into_head(groot, "fix/demo-merged"))
 
         # And check_repo fails normal check when a pending branch is marked merged
         _, findings = check_facts.check_repo(self.tmp_root, merged_branches={self._DEMO_BRANCH})
@@ -606,8 +606,8 @@ class TestSingleSourceFacts(unittest.TestCase):
             git("checkout", "-q", "--detach", "main")
             git("merge", "-q", "--no-ff", "fix/brought-by-pr", "-m", "pull request merge commit")
 
-            self.assertTrue(check_facts._is_branch_merged_into_main(groot, "fix/brought-by-pr"))
-            self.assertFalse(check_facts._is_branch_merged_into_main(groot, "fix/still-open"))
+            self.assertTrue(check_facts._is_branch_merged_into_head(groot, "fix/brought-by-pr"))
+            self.assertFalse(check_facts._is_branch_merged_into_head(groot, "fix/still-open"))
 
     def test_item5_unified_counts_match_across_cli_modes_and_allowlist_file(self) -> None:
         """--check-facts, --list-facts, --update-facts, and spec/facts-allowlist.json report one consistent set of counts."""
