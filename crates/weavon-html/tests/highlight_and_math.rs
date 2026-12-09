@@ -1,5 +1,9 @@
 //! Checks highlighted blocks and TeX fallback warnings against <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "the test helpers stop the test with a panic on a failure"
+)]
 
 use std::path::Path;
 

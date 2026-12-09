@@ -1,5 +1,3 @@
-#![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
-
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write;
 use std::thread;

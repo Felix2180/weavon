@@ -1,6 +1,10 @@
 //! End-to-end tests of the native pipeline and engines.
 
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "the test helpers stop the test with a panic on a failure"
+)]
 
 use std::sync::{Arc, Mutex};
 

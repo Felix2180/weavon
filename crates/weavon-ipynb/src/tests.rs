@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 use weavon_ast::{
     Attr, Block, Format, Inline, MetaValue, Pandoc, Target,
     json::{JsonKind, parse_value},

@@ -9,7 +9,11 @@
 //! exit code, with the record.
 #![cfg(not(target_arch = "wasm32"))]
 // The helpers of the test stop the test with a panic.
-#![allow(clippy::panic, clippy::unwrap_used)]
+#![allow(
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "the test helpers stop the test with a panic on a failure"
+)]
 
 use std::collections::HashMap;
 use std::sync::Arc;

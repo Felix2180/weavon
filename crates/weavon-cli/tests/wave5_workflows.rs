@@ -1,6 +1,9 @@
 //! Tests for the extract, redact, and Git setup commands.
 
-#![allow(clippy::expect_used)]
+#![allow(
+    clippy::expect_used,
+    reason = "the test helpers stop the test with a panic on a failure"
+)]
 
 use std::fs;
 use std::path::PathBuf;

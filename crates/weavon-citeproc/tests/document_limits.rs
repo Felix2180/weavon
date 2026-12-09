@@ -3,7 +3,10 @@
 //! on a thread with a 2 MB stack (standing order 21b).
 
 #![cfg(unix)]
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    reason = "the test helpers stop the test with a panic on a failure"
+)]
 
 use std::time::Duration;
 

@@ -742,7 +742,10 @@ impl RangeEnc {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "takes the encoder state of one LZMA1 step"
+    )]
     fn emit_op(
         &mut self,
         m: &mut ProbModel,

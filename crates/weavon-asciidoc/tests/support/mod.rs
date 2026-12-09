@@ -2,7 +2,15 @@
 //! expected string in those tests was produced by running the Pandoc 3.14
 //! binary on the same input.
 
-#![allow(dead_code, clippy::unwrap_used, clippy::panic)]
+#![allow(
+    dead_code,
+    reason = "each test target uses a different part of these helpers"
+)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "the test helpers stop the test with a panic on a failure"
+)]
 
 use weavon_asciidoc::writer;
 use weavon_ast::Pandoc;

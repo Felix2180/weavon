@@ -1,7 +1,11 @@
 //! The `curdir` writer variable of a Lua filter under `--sandbox`. Native mode
 //! hides it. Compat mode keeps the working directory, as the oracle does.
 
-#![allow(clippy::panic, clippy::unwrap_used)]
+#![allow(
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "the test helpers stop the test with a panic on a failure"
+)]
 
 use std::process::Command;
 

@@ -2,7 +2,10 @@
 //! output of Rust code. This test has its own process, so the first
 //! conversion runs before any Lua state exists.
 #![cfg(not(target_arch = "wasm32"))]
-#![allow(clippy::unwrap_used)]
+#![allow(
+    clippy::unwrap_used,
+    reason = "the test helpers stop the test with a panic on a failure"
+)]
 
 use weavon_ast::json;
 use weavon_lua::{LuaRuntime, Mode};

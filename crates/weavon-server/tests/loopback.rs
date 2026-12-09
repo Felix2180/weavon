@@ -1,6 +1,9 @@
 //! Sends requests over a loopback connection to the server.
 
-#![allow(clippy::unwrap_used)]
+#![allow(
+    clippy::unwrap_used,
+    reason = "the test helpers stop the test with a panic on a failure"
+)]
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;

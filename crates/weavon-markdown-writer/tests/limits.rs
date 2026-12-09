@@ -1,5 +1,8 @@
 //! Depth and time limits of the writer.
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    reason = "the test helpers stop the test with a panic on a failure"
+)]
 
 use std::time::{Duration, Instant};
 

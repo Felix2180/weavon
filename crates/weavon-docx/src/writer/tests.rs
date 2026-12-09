@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used)]
-
 use weavon_ast::Pandoc;
 use weavon_core::{BinaryWriter, Context, WriterOptions};
 

@@ -1,7 +1,10 @@
 //! Ignored integration tests that compare highlight styles, HTML CSS, and
 //! LaTeX macros directly against `$WEAVON_ORACLE_PANDOC`.
 
-#![allow(clippy::unwrap_used)]
+#![allow(
+    clippy::unwrap_used,
+    reason = "the test helpers stop the test with a panic on a failure"
+)]
 
 use std::io::Write;
 use std::process::{Command, Stdio};

@@ -5,7 +5,10 @@
 //! --citeproc --csl PATH`, run in the folder `D`). The test makes the same
 //! files in a new temporary folder; `D` stands for that folder.
 
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    reason = "the test helpers stop the test with a panic on a failure"
+)]
 
 use weavon_core::Context;
 

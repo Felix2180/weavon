@@ -1,6 +1,9 @@
 //! Compares the parser with the oracle results of `tests/replay/parse-errors.txt`.
 
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(
+    clippy::panic,
+    reason = "the test helpers stop the test with a panic on a failure"
+)]
 
 use weavon_core::Context;
 

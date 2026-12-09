@@ -1,6 +1,9 @@
 //! Host tests of the safe operations of `weavon-wasm`.
 
-#![allow(clippy::unwrap_used, clippy::panic, missing_docs)]
+#![allow(
+    clippy::unwrap_used,
+    reason = "the test helpers stop the test with a panic on a failure"
+)]
 
 use serde_json::{Value, json};
 use weavon_wasm::api::{

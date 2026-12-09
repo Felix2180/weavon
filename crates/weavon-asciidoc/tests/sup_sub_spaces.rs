@@ -1,7 +1,11 @@
 //! Spaces in superscript and subscript: plain in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> mode, U+00A0
 //! in native mode (Asciidoctor needs them to see the markup).
 
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "the test helpers stop the test with a panic on a failure"
+)]
 
 use weavon_asciidoc::writer;
 use weavon_ast::json;

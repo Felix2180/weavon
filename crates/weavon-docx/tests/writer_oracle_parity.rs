@@ -1,6 +1,11 @@
 //! Compare DOCX output with the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> executable.
 
-#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+#![allow(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "the test helpers stop the test with a panic on a failure"
+)]
 
 use std::collections::BTreeMap;
 use std::io::Write;

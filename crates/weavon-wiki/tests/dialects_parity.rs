@@ -1,6 +1,10 @@
 //! Compares the additional wiki formats with their reference fixtures.
 
-#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "the test helpers stop the test with a panic on a failure"
+)]
 
 use std::fs;
 use std::io::Write as _;

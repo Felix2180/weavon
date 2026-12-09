@@ -3,7 +3,11 @@
 //! of the command line: it sets the options fields as the program must set
 //! them for each option of the matrix.
 
-#![allow(clippy::panic, clippy::unwrap_used)]
+#![allow(
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "the test helpers stop the test with a panic on a failure"
+)]
 
 use weavon_ast::{MetaValue, Pandoc};
 use weavon_core::{

@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
-
 use weavon_ast::{
     Alignment, Attr, Block, ColSpec, Inline, MathType, Pandoc, Row, Table, TableBody,
 };

@@ -1,6 +1,11 @@
 //! Differential checks against an external <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> installation.
 
-#![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "the test helpers stop the test with a panic on a failure"
+)]
 
 use std::env;
 use std::fmt::Write as _;

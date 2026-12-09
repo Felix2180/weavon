@@ -1,7 +1,11 @@
 //! Compares the reStructuredText reader and writer with the oracle.
 //! The test needs `WEAVON_ORACLE_PANDOC`, so it is ignored by default.
 
-#![allow(clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "the test helpers stop the test with a panic on a failure"
+)]
 
 use std::io::Write as _;
 use std::process::{Command, Stdio};

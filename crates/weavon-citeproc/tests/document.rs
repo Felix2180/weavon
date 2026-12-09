@@ -6,7 +6,11 @@
 //! collapse, cite positions in a note style, the bibliography, links,
 //! locators, `nocite` and inline references.
 
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "the test helpers stop the test with a panic on a failure"
+)]
 
 use weavon_citeproc::filter::{Hooks, process_citations};
 use weavon_core::{Context, PureHost};

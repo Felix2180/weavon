@@ -1,6 +1,11 @@
 //! Compare the RTF crate with the pinned Pandoc fixtures and corpus.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "the test helpers stop the test with a panic on a failure"
+)]
 
 use std::fs;
 use std::io::Write as _;

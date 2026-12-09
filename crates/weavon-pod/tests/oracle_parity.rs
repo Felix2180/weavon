@@ -1,6 +1,10 @@
 //! Black-box comparisons with <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. These tests run the reader in process.
 
-#![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+#![allow(
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "the test helpers stop the test with a panic on a failure"
+)]
 
 use std::env;
 use std::fs;

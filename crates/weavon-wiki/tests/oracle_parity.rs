@@ -1,6 +1,10 @@
 //! Checks wiki readers and writers against the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> oracle.
 
-#![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "the test helpers stop the test with a panic on a failure"
+)]
 
 use std::collections::BTreeMap;
 use std::fs;

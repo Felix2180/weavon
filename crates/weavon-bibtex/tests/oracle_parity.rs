@@ -1,6 +1,10 @@
 //! Black-box comparisons with <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. The command catalog reads Markdown only.
 
-#![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+#![allow(
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "the test helpers stop the test with a panic on a failure"
+)]
 
 use std::env;
 use std::fs;

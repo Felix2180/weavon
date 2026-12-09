@@ -1,6 +1,10 @@
 //! Checks runtime growth for inputs with unmatched wiki delimiters.
 
-#![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+#![allow(
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "the test helpers stop the test with a panic on a failure"
+)]
 
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};

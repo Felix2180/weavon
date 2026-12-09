@@ -2,7 +2,11 @@
 //! minimum of 5 runs at two sizes, with a wide margin for a loaded machine.
 
 #![cfg(unix)]
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "the test helpers stop the test with a panic on a failure"
+)]
 
 use std::time::Duration;
 
