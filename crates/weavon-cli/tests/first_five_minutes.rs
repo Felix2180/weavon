@@ -1338,6 +1338,29 @@ fn book_build_refuses_links_and_clean_output_removes_the_output_of_a_dropped_tar
 }
 
 #[test]
+fn forced_build_replaces_a_hard_linked_output_and_keeps_the_other_name() {
+    let work = Work::new("hard-link");
+    work.write("src/a.md", "# A\n");
+    work.write("victim.txt", "victim\n");
+    fs::create_dir_all(work.0.join("out")).unwrap();
+    if let Err(error) = fs::hard_link(work.0.join("victim.txt"), work.0.join("out/a.html")) {
+        eprintln!("skip: the drive makes no hard link: {error}");
+        return;
+    }
+    let res = work.run(&[
+        "build",
+        "src",
+        "--output-dir",
+        "out",
+        "--no-cache",
+        "--force",
+    ]);
+    assert_eq!(res.code, 0, "{}", res.stderr);
+    assert_eq!(read(&work, "victim.txt"), "victim\n");
+    assert!(read(&work, "out/a.html").contains("<h1"));
+}
+
+#[test]
 fn build_refuses_a_file_changed_after_an_interrupted_build() {
     let work = Work::new("interrupted-edit");
     work.write("docs/a.md", "# A\n");
