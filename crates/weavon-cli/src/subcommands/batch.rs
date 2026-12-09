@@ -3651,7 +3651,8 @@ fn convert_one(
     let hooks = crate::convert::RunHooks {
         capture,
         post_process,
-        output: (target_format != "chunkedhtml").then_some(&mut bytes),
+        output: (!matches!(target_format.parse(), Ok(weavon::FormatId::Chunkedhtml)))
+            .then_some(&mut bytes),
         // Each worker has its own working directory and environment, so a
         // filter of one worker does not change the paths of another worker.
         host: Some(Box::new(CachedHost::new(

@@ -2,7 +2,7 @@
 //!
 //! A port of `HsLua.Module.Path` of `hslua-module-path` 1.2.0 (MIT) and of
 //! the POSIX and Windows rules of `System.FilePath` of `filepath` 1.5.4.0
-//! (BSD-3-Clause), which that module calls. The rules are in `rules.rs`.
+//! (BSD-3-Clause), which that module calls. The rules are in the module `rules`.
 
 use mlua::Value;
 use weavon_core::search_path::{Platform, split_search_path};

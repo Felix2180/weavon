@@ -1,6 +1,7 @@
 use super::rules;
 use weavon_core::search_path::Platform;
 
+// `tools/path-oracle-table.py` writes the two tables from oracle runs.
 const WINDOWS: &str = include_str!("../../tests/data/path-windows.tsv");
 const UNIX: &str = include_str!("../../tests/data/path-unix.tsv");
 
