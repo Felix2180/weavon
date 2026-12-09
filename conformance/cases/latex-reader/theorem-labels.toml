@@ -1,0 +1,244 @@
+# Labels in theorem environments (issue 112). The first label in the top-level
+# paragraphs of the body names the environment. Each empty span of that label
+# leaves the body with the space or line end after it. The number of a theorem
+# is set at its end, so a nested theorem takes the lower number.
+from = "latex"
+to = []
+
+[[case]]
+id = "issue-112"
+input = "\\documentclass{article}\n\\newtheorem{thm}{Theorem}\n\\begin{document}\n\\begin{thm}A theorem's text.\\label{lo:thm}\\end{thm}\n\nSee \\ref{lo:thm}.\n\\end{document}\n"
+to = ["gfm", "html"]
+
+[[case]]
+id = "issue-112-control"
+input = "\\documentclass{article}\n\\newtheorem{thm}{Theorem}\n\\begin{document}\n\\begin{thm}\\label{lo:thm}A theorem's text.\\end{thm}\n\nSee \\ref{lo:thm}.\n\\end{document}\n"
+to = ["gfm"]
+
+[[case]]
+id = "thm-label-end"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{thm}A text.\\label{x}\\end{thm}\n\nSee \\ref{x} and \\ref{y}.\n"
+
+[[case]]
+id = "thm-label-middle"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{thm}A \\label{x} text.\\end{thm}\n\nSee \\ref{x} and \\ref{y}.\n"
+
+[[case]]
+id = "thm-label-middle-no-space"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{thm}A text.\\label{x} more.\\end{thm}\n\nSee \\ref{x} and \\ref{y}.\n"
+
+[[case]]
+id = "thm-label-second-paragraph"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{thm}A text.\n\nB text.\\label{x}\\end{thm}\n\nSee \\ref{x} and \\ref{y}.\n"
+
+[[case]]
+id = "thm-label-first-of-two-paragraphs"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{thm}A text.\\label{x}\n\nB text.\\end{thm}\n\nSee \\ref{x} and \\ref{y}.\n"
+
+[[case]]
+id = "thm-label-two-labels"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{thm}A text.\\label{x}\\label{y}\\end{thm}\n\nSee \\ref{x} and \\ref{y}.\n"
+
+[[case]]
+id = "thm-label-own-line"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{thm}A text.\n\\label{x}\n\\end{thm}\n\nSee \\ref{x} and \\ref{y}.\n"
+
+[[case]]
+id = "thm-label-alone"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{thm}\\label{x}\\end{thm}\n\nSee \\ref{x} and \\ref{y}.\n"
+
+[[case]]
+id = "defn-label-end"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{defn}A text.\\label{x}\\end{defn}\n\nSee \\ref{x} and \\ref{y}.\n"
+
+[[case]]
+id = "defn-label-middle"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{defn}A \\label{x} text.\\end{defn}\n\nSee \\ref{x} and \\ref{y}.\n"
+
+[[case]]
+id = "defn-label-middle-no-space"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{defn}A text.\\label{x} more.\\end{defn}\n\nSee \\ref{x} and \\ref{y}.\n"
+
+[[case]]
+id = "defn-label-second-paragraph"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{defn}A text.\n\nB text.\\label{x}\\end{defn}\n\nSee \\ref{x} and \\ref{y}.\n"
+
+[[case]]
+id = "defn-label-first-of-two-paragraphs"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{defn}A text.\\label{x}\n\nB text.\\end{defn}\n\nSee \\ref{x} and \\ref{y}.\n"
+
+[[case]]
+id = "defn-label-two-labels"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{defn}A text.\\label{x}\\label{y}\\end{defn}\n\nSee \\ref{x} and \\ref{y}.\n"
+
+[[case]]
+id = "defn-label-own-line"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{defn}A text.\n\\label{x}\n\\end{defn}\n\nSee \\ref{x} and \\ref{y}.\n"
+
+[[case]]
+id = "defn-label-alone"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{defn}\\label{x}\\end{defn}\n\nSee \\ref{x} and \\ref{y}.\n"
+
+[[case]]
+id = "rem-label-end"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{rem}A text.\\label{x}\\end{rem}\n\nSee \\ref{x} and \\ref{y}.\n"
+
+[[case]]
+id = "rem-label-middle"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{rem}A \\label{x} text.\\end{rem}\n\nSee \\ref{x} and \\ref{y}.\n"
+
+[[case]]
+id = "rem-label-middle-no-space"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{rem}A text.\\label{x} more.\\end{rem}\n\nSee \\ref{x} and \\ref{y}.\n"
+
+[[case]]
+id = "rem-label-second-paragraph"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{rem}A text.\n\nB text.\\label{x}\\end{rem}\n\nSee \\ref{x} and \\ref{y}.\n"
+
+[[case]]
+id = "rem-label-first-of-two-paragraphs"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{rem}A text.\\label{x}\n\nB text.\\end{rem}\n\nSee \\ref{x} and \\ref{y}.\n"
+
+[[case]]
+id = "rem-label-two-labels"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{rem}A text.\\label{x}\\label{y}\\end{rem}\n\nSee \\ref{x} and \\ref{y}.\n"
+
+[[case]]
+id = "rem-label-own-line"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{rem}A text.\n\\label{x}\n\\end{rem}\n\nSee \\ref{x} and \\ref{y}.\n"
+
+[[case]]
+id = "rem-label-alone"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{rem}\\label{x}\\end{rem}\n\nSee \\ref{x} and \\ref{y}.\n"
+
+[[case]]
+id = "nthm-label-end"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{nthm}A text.\\label{x}\\end{nthm}\n\nSee \\ref{x} and \\ref{y}.\n"
+
+[[case]]
+id = "nthm-label-middle"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{nthm}A \\label{x} text.\\end{nthm}\n\nSee \\ref{x} and \\ref{y}.\n"
+
+[[case]]
+id = "nthm-label-middle-no-space"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{nthm}A text.\\label{x} more.\\end{nthm}\n\nSee \\ref{x} and \\ref{y}.\n"
+
+[[case]]
+id = "nthm-label-second-paragraph"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{nthm}A text.\n\nB text.\\label{x}\\end{nthm}\n\nSee \\ref{x} and \\ref{y}.\n"
+
+[[case]]
+id = "nthm-label-first-of-two-paragraphs"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{nthm}A text.\\label{x}\n\nB text.\\end{nthm}\n\nSee \\ref{x} and \\ref{y}.\n"
+
+[[case]]
+id = "nthm-label-two-labels"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{nthm}A text.\\label{x}\\label{y}\\end{nthm}\n\nSee \\ref{x} and \\ref{y}.\n"
+
+[[case]]
+id = "nthm-label-own-line"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{nthm}A text.\n\\label{x}\n\\end{nthm}\n\nSee \\ref{x} and \\ref{y}.\n"
+
+[[case]]
+id = "nthm-label-alone"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{nthm}\\label{x}\\end{nthm}\n\nSee \\ref{x} and \\ref{y}.\n"
+
+[[case]]
+id = "label-in-emph-stays"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{thm}A \\emph{text.\\label{x}}\\end{thm}\n\nSee \\ref{x}.\n"
+
+[[case]]
+id = "label-after-label-in-emph"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{thm}\\emph{a\\label{y}} b\\label{x}\\end{thm}\n\nSee \\ref{x} and \\ref{y}.\n"
+
+[[case]]
+id = "label-twice"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{thm}a\\label{x} b\\label{x} c\\end{thm}\n\nSee \\ref{x}.\n"
+
+[[case]]
+id = "label-again-in-emph"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{defn}a\\label{x} \\emph{b\\label{x}}\\end{defn}\n\nSee \\ref{x}.\n"
+
+[[case]]
+id = "label-after-list"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{thm}\\begin{itemize}\\item A\\label{y}\\end{itemize} B\\label{x}\\end{thm}\n\nSee \\ref{x} and \\ref{y}.\n"
+
+[[case]]
+id = "label-in-center-stays"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{thm}\\begin{center}A\\label{x}\\end{center}\\end{thm}\n\nSee \\ref{x}.\n"
+
+[[case]]
+id = "label-in-equation-stays"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{thm}\\begin{equation}a\\label{x}\\end{equation}\\end{thm}\n\nSee \\ref{x}.\n"
+
+[[case]]
+id = "label-in-list-stays"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{rem}\\begin{itemize}\\item A\\label{x}\\end{itemize}\\end{rem}\n\nSee \\ref{x}.\n"
+
+[[case]]
+id = "label-paragraph-first"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{thm}\\label{x}\n\nB\\end{thm}\n\nSee \\ref{x}.\n"
+
+[[case]]
+id = "label-paragraph-last"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{defn}A\n\n\\label{x}\\end{defn}\n\nSee \\ref{x}.\n"
+
+[[case]]
+id = "label-paragraph-between"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{thm}A\n\n\\label{x}\n\nB\\end{thm}\n\nSee \\ref{x}.\n"
+
+[[case]]
+id = "label-after-strong"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{defn}\\textbf{A}\\label{x}\\end{defn}\n\nSee \\ref{x}.\n"
+
+[[case]]
+id = "label-after-footnote-label"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{thm}A\\footnote{n\\label{y}} B\\label{x}\\end{thm}\n\nSee \\ref{x} and \\ref{y}.\n"
+
+[[case]]
+id = "first-label-wins"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{defn}A\\label{y}\\par B\\label{x}\\end{defn}\n\nSee \\ref{x} and \\ref{y}.\n"
+
+[[case]]
+id = "leading-labels"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{thm}\\label{y}\\label{x}A\\end{thm}\n\nSee \\ref{x} and \\ref{y}.\n"
+
+[[case]]
+id = "label-after-line-break"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{thm}A\\\\\\label{x} B\\end{thm}\n\nSee \\ref{x}.\n"
+
+[[case]]
+id = "label-after-noindent"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{defn}\\noindent\\label{x}A\\end{defn}\n\nSee \\ref{x}.\n"
+
+[[case]]
+id = "label-after-subtitle"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{thm}[Sub]A text.\\label{x}\\end{thm}\n\nSee \\ref{x}.\n"
+
+[[case]]
+id = "label-before-bracket"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{thm}\\label{x}[Sub]A text.\\end{thm}\n\nSee \\ref{x}.\n"
+
+[[case]]
+id = "ref-before-theorem"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\nSee \\ref{x}.\n\n\\begin{thm}A text.\\label{x}\\end{thm}\n"
+
+[[case]]
+id = "hypertarget-stays"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{thm}\\hypertarget{x}{t} A\\end{thm}\n\nSee \\ref{x}.\n"
+
+[[case]]
+id = "proof-label-stays"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{proof}A text.\\label{x}\\end{proof}\n\nSee \\ref{x}.\n"
+
+[[case]]
+id = "nested-number-order"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{thm}A\\begin{thm}B\\label{x}\\end{thm}\\end{thm}\n\nSee \\ref{x}.\n"
+
+[[case]]
+id = "nested-number-order-no-label"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{thm}A\\begin{thm}B\\end{thm}\\end{thm}\n\\begin{thm}C\\end{thm}\n"
+
+[[case]]
+id = "nested-other-counter"
+input = "\\newtheorem{thm}{Theorem}\n\\theoremstyle{definition}\\newtheorem{defn}{Definition}\n\\theoremstyle{remark}\\newtheorem{rem}{Remark}\n\\newtheorem*{nthm}{Named}\n\\begin{thm}A\\begin{defn}B\\end{defn}\\end{thm}\n"

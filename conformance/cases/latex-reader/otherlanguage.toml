@@ -1,0 +1,140 @@
+# The otherlanguage environment. It takes its language from an option or a
+# group directly after \begin{otherlanguage}. Otherwise it is an unknown
+# environment. After an option, a missing group stops the document.
+from = "latex"
+to = []
+
+[[case]]
+id = "no-argument"
+input = "\\begin{otherlanguage}\nbody x\n\\end{otherlanguage}\n"
+
+[[case]]
+id = "no-argument-one-line"
+input = "\\begin{otherlanguage}body x\\end{otherlanguage}\n"
+
+[[case]]
+id = "space-before-group"
+input = "\\begin{otherlanguage} {german} body x\\end{otherlanguage}\n"
+
+[[case]]
+id = "line-end-before-group"
+input = "\\begin{otherlanguage}\n{german}\nbody x\n\\end{otherlanguage}\n"
+
+[[case]]
+id = "comment-before-group"
+input = "\\begin{otherlanguage}%c\n{german}body\\end{otherlanguage}\n"
+
+[[case]]
+id = "command-first"
+input = "\\begin{otherlanguage}\\textbf{x} y\\end{otherlanguage}\n"
+
+[[case]]
+id = "label-first"
+input = "\\begin{otherlanguage}\\label{q}body\\end{otherlanguage}\n"
+
+[[case]]
+id = "in-paragraph"
+input = "a \\begin{otherlanguage}body\\end{otherlanguage} b\n"
+
+[[case]]
+id = "group"
+input = "\\begin{otherlanguage}{german}body x\\end{otherlanguage}\n"
+
+[[case]]
+id = "group-unknown-language"
+input = "\\begin{otherlanguage}{klingon}body x\\end{otherlanguage}\n"
+
+[[case]]
+id = "option-group"
+input = "\\begin{otherlanguage}[v]{german}body\\end{otherlanguage}\n"
+
+[[case]]
+id = "option-line-end-group"
+input = "\\begin{otherlanguage}[v]\n{german}body\\end{otherlanguage}\n"
+
+[[case]]
+id = "option-space-group"
+input = "\\begin{otherlanguage}[v] {german}body\\end{otherlanguage}\n"
+
+[[case]]
+id = "option-no-group"
+input = "\\begin{otherlanguage}[v]body\\end{otherlanguage}\n"
+
+[[case]]
+id = "star"
+input = "\\begin{otherlanguage*}{german}body\\end{otherlanguage*}\n"
+
+[[case]]
+id = "no-argument-raw"
+input = "\\begin{otherlanguage}\nbody x\n\\end{otherlanguage}\n"
+from = "latex+raw_tex"
+
+[[case]]
+id = "no-argument-one-line-raw"
+input = "\\begin{otherlanguage}body x\\end{otherlanguage}\n"
+from = "latex+raw_tex"
+
+[[case]]
+id = "space-before-group-raw"
+input = "\\begin{otherlanguage} {german} body x\\end{otherlanguage}\n"
+from = "latex+raw_tex"
+
+[[case]]
+id = "line-end-before-group-raw"
+input = "\\begin{otherlanguage}\n{german}\nbody x\n\\end{otherlanguage}\n"
+from = "latex+raw_tex"
+
+[[case]]
+id = "comment-before-group-raw"
+input = "\\begin{otherlanguage}%c\n{german}body\\end{otherlanguage}\n"
+from = "latex+raw_tex"
+
+[[case]]
+id = "command-first-raw"
+input = "\\begin{otherlanguage}\\textbf{x} y\\end{otherlanguage}\n"
+from = "latex+raw_tex"
+
+[[case]]
+id = "label-first-raw"
+input = "\\begin{otherlanguage}\\label{q}body\\end{otherlanguage}\n"
+from = "latex+raw_tex"
+
+[[case]]
+id = "in-paragraph-raw"
+input = "a \\begin{otherlanguage}body\\end{otherlanguage} b\n"
+from = "latex+raw_tex"
+
+[[case]]
+id = "group-raw"
+input = "\\begin{otherlanguage}{german}body x\\end{otherlanguage}\n"
+from = "latex+raw_tex"
+
+[[case]]
+id = "group-unknown-language-raw"
+input = "\\begin{otherlanguage}{klingon}body x\\end{otherlanguage}\n"
+from = "latex+raw_tex"
+
+[[case]]
+id = "option-group-raw"
+input = "\\begin{otherlanguage}[v]{german}body\\end{otherlanguage}\n"
+from = "latex+raw_tex"
+
+[[case]]
+id = "option-line-end-group-raw"
+input = "\\begin{otherlanguage}[v]\n{german}body\\end{otherlanguage}\n"
+from = "latex+raw_tex"
+
+[[case]]
+id = "option-space-group-raw"
+input = "\\begin{otherlanguage}[v] {german}body\\end{otherlanguage}\n"
+from = "latex+raw_tex"
+
+[[case]]
+id = "option-no-group-raw"
+input = "\\begin{otherlanguage}[v]body\\end{otherlanguage}\n"
+from = "latex+raw_tex"
+
+[[case]]
+id = "star-raw"
+input = "\\begin{otherlanguage*}{german}body\\end{otherlanguage*}\n"
+from = "latex+raw_tex"

@@ -40,12 +40,21 @@ impl<'a, 'c> ColdRef<'_, 'a, 'c> {
             matches!(tok.kind(), Kind::Space)
                 || (!grammar.spaces_only && matches!(tok.kind(), Kind::Newline | Kind::Comment))
         };
-        if grammar.star
-            && tokens
-                .peek()
-                .is_some_and(|tok| tok.kind() == Kind::Other('*'))
-        {
-            tokens.next();
+        if grammar.star {
+            // Pandoc reads the star of `\label` also after spaces.
+            let mut after_star = tokens.clone();
+            if name == "label" {
+                while after_star
+                    .next_if(|tok| tok.kind() == Kind::Space)
+                    .is_some()
+                {}
+            }
+            if after_star
+                .next_if(|tok| tok.kind() == Kind::Other('*'))
+                .is_some()
+            {
+                tokens = after_star;
+            }
         }
         // Pandoc reads an option after one line end only, also when a
         // comment line follows it (matrix `errors/optcomment-*`).

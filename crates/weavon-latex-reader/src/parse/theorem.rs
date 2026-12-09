@@ -1,3 +1,4 @@
+use super::tables::{is_label_span, remove_label_spans};
 use super::{Cold, End, R, TheoremDefinition as Definition, TheoremStyle as Style};
 use weavon_ast::walk::walk_blocks_mut;
 use weavon_ast::{Attr, Block, Inline, Text};
@@ -47,15 +48,11 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         };
         let subtitle = self.bracket_inlines()?;
         self.skip_blank();
-        let label = if self
-            .peek_raw()
-            .is_some_and(|token| self.is_word(token, "label"))
-        {
-            self.bump();
-            self.argument_text()?
-        } else {
-            Text::default()
-        };
+        let mut body = self.blocks(End::Environment(name))?;
+        let label = first_label(&body).unwrap_or_default();
+        if !label.is_empty() {
+            remove_label_spans(&mut body, &label);
+        }
         let chapter = self.sections[0];
         let count = if definition.counter == "chapter" {
             1
@@ -91,7 +88,6 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         } else {
             heading.push(Inline::Str(".".into()));
         }
-        let mut body = self.blocks(End::Environment(name))?;
         if matches!(definition.style, Style::Plain) {
             walk_blocks_mut(&mut body, |block| {
                 if let Block::Para(text) = block {
@@ -105,9 +101,6 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             heading.append(first);
             *first = heading;
         } else {
-            if !label.is_empty() && matches!(definition.style, Style::Plain) {
-                heading.extend([Inline::Space, Inline::Emph(Vec::new())]);
-            }
             body.insert(0, Block::Para(heading));
         }
         blocks.push(Block::div(
@@ -116,6 +109,21 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         ));
         self.close_environment(name)
     }
+}
+
+/// The first `\label` span in the top-level paragraphs of `body`. As in
+/// Pandoc, a label inside another inline or a nested block does not count.
+fn first_label(body: &[Block]) -> Option<Text> {
+    body.iter()
+        .filter_map(|block| match block {
+            Block::Para(inlines) => Some(inlines),
+            _ => None,
+        })
+        .flatten()
+        .find_map(|inline| match inline {
+            Inline::Span(span) if is_label_span(inline, &span.0.id) => Some(span.0.id.clone()),
+            _ => None,
+        })
 }
 
 pub(super) fn numbered(chapter: u64, count: u64) -> Text {

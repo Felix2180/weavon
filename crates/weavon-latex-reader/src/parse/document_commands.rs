@@ -16,6 +16,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         }
         if let Some(base) = sectioning_level(name) {
             self.bump();
+            self.skip_overlay(true);
             self.skip_word_spaces();
             let star = self.star();
             self.skip_options()?;
@@ -118,11 +119,16 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 self.bump();
                 self.star();
                 self.skip_options()?;
-                let value = if name == "author" {
-                    self.author_meta_value()?
-                } else {
-                    let tokens = self.argument_tokens().unwrap_or_default();
-                    MetaValue::MetaInlines(self.inlines_of(tokens)?)
+                let value = match name {
+                    "author" => self.author_meta_value()?,
+                    "title" => {
+                        let tokens = self.argument_tokens().unwrap_or_default();
+                        MetaValue::MetaInlines(self.inlines_of_untrimmed(tokens)?)
+                    }
+                    _ => {
+                        let tokens = self.meta_argument_tokens()?;
+                        MetaValue::MetaInlines(self.inlines_of_untrimmed(tokens)?)
+                    }
                 };
                 self.append_meta(name, value);
                 Ok(true)
@@ -148,14 +154,11 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                     float.caption = Some((short, long));
                 }
                 self.skip_blank();
-                let takes_label = {
-                    let mut after = self.scan();
-                    after.next().is_some_and(|tok| self.is_word(tok, "label"))
-                        && (!self.floats.is_empty()
-                            || after
-                                .find(|tok| tok.kind() != Kind::Space)
-                                .is_none_or(|tok| tok.kind() != Kind::Other('*')))
-                };
+                let takes_label = self
+                    .scan()
+                    .next()
+                    .is_some_and(|tok| self.is_word(tok, "label"))
+                    && !self.starred_label_at(1);
                 if takes_label {
                     self.bump();
                     self.star();
@@ -166,7 +169,10 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 }
                 Ok(true)
             }
-            "label" if self.floats.last().is_some_and(|float| float.is_figure) => {
+            "label"
+                if self.floats.last().is_some_and(|float| float.is_figure)
+                    && !self.starred_label_at(1) =>
+            {
                 self.bump();
                 self.star();
                 let label = self.argument_text()?;
@@ -177,6 +183,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             }
             "item" | "raggedright" => {
                 self.bump();
+                self.skip_overlay(true);
                 self.skip_word_spaces();
                 self.star();
                 if name == "item" {
@@ -911,4 +918,36 @@ pub(super) fn sectioning_level(name: &str) -> Option<i64> {
         "subparagraph" => 5,
         _ => return None,
     })
+}
+
+impl Cold<'_, '_, '_> {
+    /// Pandoc reads the argument after spaces, comments, line ends and blank
+    /// lines, as one group or one token. It stops at the end of the input and
+    /// at a blank line in the group.
+    fn meta_argument_tokens(&mut self) -> R<Vec<Tok>> {
+        let mut line_ends = 0;
+        while let Some(tok) = self.peek_raw().filter(|tok| {
+            matches!(
+                tok.kind(),
+                Kind::Space | Kind::Newline | Kind::Comment | Kind::Par
+            )
+        }) {
+            line_ends += self.tok_text(tok).matches('\n').count();
+            self.bump();
+        }
+        if self.peek_raw().is_none() {
+            self.ends_inside(if line_ends > 1 {
+                "unexpected end of input"
+            } else {
+                "unexpected ()"
+            })?;
+        }
+        let tokens = self.argument_tokens().unwrap_or_default();
+        if let Some(blank) = tokens.iter().find(|tok| tok.kind() == Kind::Par) {
+            // Pandoc stops at the line after the first blank line.
+            let (line, _) = self.tok_position(blank);
+            self.stop_at(line + 2, 1, "unexpected ()")?;
+        }
+        Ok(tokens)
+    }
 }

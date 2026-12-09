@@ -105,7 +105,28 @@ impl<'a, 'c> Parser<'a, 'c> {
     /// Skips the spaces after a control word, as TeX does.
     #[inline]
     pub fn skip_word_spaces(&mut self) {
+        if self.bumps == self.overlay_end {
+            return;
+        }
         while matches!(self.peek_raw().map(|tok| tok.kind()), Some(Kind::Space)) {
+            self.bump();
+        }
+    }
+
+    /// Pandoc keeps a starred `\label` as a label span in the text, also in
+    /// a float.
+    pub fn starred_label_at(&self, skip: usize) -> bool {
+        self.scan()
+            .skip(skip)
+            .find(|tok| tok.kind() != Kind::Space)
+            .is_some_and(|tok| tok.kind() == Kind::Other('*'))
+    }
+
+    pub fn label_star(&mut self) {
+        if self.starred_label_at(0) {
+            while self.peek_raw().is_some_and(|tok| tok.kind() == Kind::Space) {
+                self.bump();
+            }
             self.bump();
         }
     }
@@ -310,11 +331,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             && !matches!(inner.kind(), Kind::Open | Kind::Close)
             && close.kind() == Kind::Close
         {
-            let inner_bumps = if inner.tag() == KindTag::TextRun {
-                inner.raw_payload() as usize * 2 - 1
-            } else {
-                1
-            };
+            let inner_bumps = inner.bump_count();
             self.position += 3;
             self.bumps += 2 + inner_bumps;
             self.expansion_call = None;
@@ -448,6 +465,15 @@ impl<'a, 'c> Parser<'a, 'c> {
             parser.with_tokens(tokens, |parser| {
                 let inlines = parser.inlines(Until::Close)?;
                 Ok(parser.finish_inlines_trimmed(inlines))
+            })
+        })
+    }
+
+    pub fn inlines_of_untrimmed(&mut self, tokens: Vec<Tok>) -> R<Vec<Inline>> {
+        self.scope(|parser| {
+            parser.with_tokens(tokens, |parser| {
+                let inlines = parser.inlines(Until::Close)?;
+                Ok(parser.finish_inlines(inlines))
             })
         })
     }
@@ -710,6 +736,7 @@ impl<'a, 'c> Parser<'a, 'c> {
     /// An argument that a macro or a conditional can give is not checked.
     /// The end of the input, or a paragraph break, is `unexpected ()`.
     pub fn check_argument(&self, name: &str, skip: usize) -> R<()> {
+        let skip = skip + self.overlay_len(skip, true).unwrap_or(0);
         if matches!(
             name,
             "item"

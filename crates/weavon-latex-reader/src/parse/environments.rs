@@ -350,7 +350,23 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             EnvironmentKind::Proof => blocks.push(self.proof(name)?),
             EnvironmentKind::Sloppy => blocks.extend(self.blocks(End::Environment(name))?),
             EnvironmentKind::OtherLanguage => {
-                self.skip_options()?;
+                // Pandoc reads the language only from an option or a group
+                // directly after the name. Otherwise the environment is an
+                // unknown one. After an option, a missing group stops the
+                // document.
+                match self.peek_raw().map(|tok| tok.kind()) {
+                    Some(Kind::Open) => {}
+                    Some(Kind::Other('[')) => {
+                        self.skip_options()?;
+                        self.commit_body();
+                        self.skip_blank();
+                        if !self.peek_raw().is_some_and(|tok| tok.kind() == Kind::Open) {
+                            return Err(self.unexpected_word());
+                        }
+                    }
+                    _ if self.raw_tex() => return Err(self.unexpected()),
+                    _ => return self.div_body(name, blocks),
+                }
                 let language = babel_language(&self.argument_text()?, self.native_features);
                 let content = self.blocks(End::Environment(name))?;
                 if let Some(language) = language {
@@ -559,8 +575,8 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 continue;
             }
             self.bump();
+            self.skip_overlay(true);
             self.skip_word_spaces();
-            self.skip_overlay();
             let term = if name == "description" {
                 match self.bracket_tokens() {
                     Some(tokens) => Some(self.inlines_of(tokens)?),

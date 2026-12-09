@@ -1,0 +1,77 @@
+# A label with a star, also after spaces, is the label command of the text.
+# It gives an empty span, or the raw \label{x} without the star. Without
+# raw_tex it also names the float. A float never takes it as its own label.
+from = "latex"
+to = []
+
+[[case]]
+id = "figure-star-after-caption"
+input = "\\begin{figure}\\includegraphics{fig.png}\\caption{a}\\label*{x}\\end{figure}\n"
+
+[[case]]
+id = "figure-star-space-after-caption"
+input = "\\begin{figure}\\includegraphics{fig.png}\\caption{a}\\label *{x}\\end{figure}\n"
+
+[[case]]
+id = "figure-star-before-caption"
+input = "\\begin{figure}\\includegraphics{fig.png}\\label*{x}\\caption{a}\\end{figure}\n"
+
+[[case]]
+id = "figure-star-next-line"
+input = "\\begin{figure}\\includegraphics{fig.png}\\caption{a}\n\\label*{x}\n\\end{figure}\n"
+
+[[case]]
+id = "table-star-space-after-caption"
+input = "\\begin{table}\\caption{a}\\label *{x}\\begin{tabular}{l}c\\\\\\end{tabular}\\end{table}\n"
+
+[[case]]
+id = "table-star-after-caption"
+input = "\\begin{table}\\caption{a}\\label*{x}\\begin{tabular}{l}c\\\\\\end{tabular}\\end{table}\n"
+
+[[case]]
+id = "table-star-space-before-caption"
+input = "\\begin{table}\\label *{x}\\caption{a}\\begin{tabular}{l}c\\\\\\end{tabular}\\end{table}\n"
+
+[[case]]
+id = "text-star-space"
+input = "a \\label *{x} b\n"
+
+[[case]]
+id = "figure-star-after-caption-raw"
+input = "\\begin{figure}\\includegraphics{fig.png}\\caption{a}\\label*{x}\\end{figure}\n"
+from = "latex+raw_tex"
+
+[[case]]
+id = "figure-star-space-after-caption-raw"
+input = "\\begin{figure}\\includegraphics{fig.png}\\caption{a}\\label *{x}\\end{figure}\n"
+from = "latex+raw_tex"
+
+[[case]]
+id = "figure-star-before-caption-raw"
+input = "\\begin{figure}\\includegraphics{fig.png}\\label*{x}\\caption{a}\\end{figure}\n"
+from = "latex+raw_tex"
+
+[[case]]
+id = "figure-star-next-line-raw"
+input = "\\begin{figure}\\includegraphics{fig.png}\\caption{a}\n\\label*{x}\n\\end{figure}\n"
+from = "latex+raw_tex"
+
+[[case]]
+id = "table-star-space-after-caption-raw"
+input = "\\begin{table}\\caption{a}\\label *{x}\\begin{tabular}{l}c\\\\\\end{tabular}\\end{table}\n"
+from = "latex+raw_tex"
+
+[[case]]
+id = "table-star-after-caption-raw"
+input = "\\begin{table}\\caption{a}\\label*{x}\\begin{tabular}{l}c\\\\\\end{tabular}\\end{table}\n"
+from = "latex+raw_tex"
+
+[[case]]
+id = "table-star-space-before-caption-raw"
+input = "\\begin{table}\\label *{x}\\caption{a}\\begin{tabular}{l}c\\\\\\end{tabular}\\end{table}\n"
+from = "latex+raw_tex"
+
+[[case]]
+id = "text-star-space-raw"
+input = "a \\label *{x} b\n"
+from = "latex+raw_tex"
