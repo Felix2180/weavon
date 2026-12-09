@@ -210,7 +210,7 @@ impl Parser<'_> {
 
     #[allow(
         clippy::too_many_arguments,
-        reason = "the scan, the blocks and the line offsets are separate inputs; no type groups them"
+        reason = "the scan, the blocks and the line offsets are separate inputs"
     )]
     fn regular_block(
         &mut self,

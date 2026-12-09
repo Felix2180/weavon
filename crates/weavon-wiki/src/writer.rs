@@ -780,7 +780,7 @@ impl Writer<'_> {
 
     #[allow(
         clippy::too_many_arguments,
-        reason = "the output, the table, the row and the occupancy are separate inputs; no type groups them"
+        reason = "the output, the table, the row and the occupancy are separate inputs"
     )]
     fn media_row(
         &mut self,

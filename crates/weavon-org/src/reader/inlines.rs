@@ -139,7 +139,7 @@ impl Parser<'_> {
 
     #[allow(
         clippy::too_many_arguments,
-        reason = "the text, its index, the position and the context flags are separate inputs; no type groups them"
+        reason = "the text, its index, the position and the context flags are separate inputs"
     )]
     fn inline_token(
         &mut self,

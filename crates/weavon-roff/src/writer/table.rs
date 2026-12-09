@@ -111,7 +111,7 @@ impl<'doc> Renderer<'_, 'doc> {
 
     #[allow(
         clippy::too_many_arguments,
-        reason = "the row, the widths, the occupancy and the output are separate inputs; no type groups them"
+        reason = "the row, the widths, the occupancy and the output are separate inputs"
     )]
     fn row(
         &mut self,

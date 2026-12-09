@@ -67,7 +67,7 @@ impl fmt::Display for SourcePos {
 #[derive(Debug, PartialEq, Eq)]
 #[allow(
     missing_docs,
-    reason = "the variant names and the doc comment above describe each message"
+    reason = "each variant has the name of the Pandoc log message type that the doc comment above names"
 )]
 pub enum LogMessage {
     SkippedContent(Text, SourcePos),

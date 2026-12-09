@@ -5,7 +5,7 @@
 #![forbid(unsafe_code)]
 #![allow(
     missing_docs,
-    reason = "this crate is an internal split of `weavon-latex-reader`; its items are not public API"
+    reason = "this crate is an internal split of `weavon-latex-reader`; the public items that `weavon-latex-reader` re-exports have docs"
 )]
 
 pub mod inlines;

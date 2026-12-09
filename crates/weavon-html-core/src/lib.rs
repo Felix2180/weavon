@@ -870,7 +870,7 @@ fn append_single_line_inlines(
 /// leaving `out` untouched.
 #[allow(
     clippy::too_many_arguments,
-    reason = "the sink, the buffer, the list tags and the wrap limits are separate inputs; no type groups them"
+    reason = "the sink, the buffer, the list tags and the wrap limits are separate inputs"
 )]
 pub fn try_render_simple_list_fast(
     out: &mut Sink,
@@ -1344,7 +1344,7 @@ pub fn write_plain_code_block_fast(
 /// Returns any highlighter error string from [`stream_html_fast`].
 #[allow(
     clippy::too_many_arguments,
-    reason = "the sink, the buffers, the highlighter session and the block text are separate inputs; no type groups them"
+    reason = "the sink, the buffers, the highlighter session and the block text are separate inputs"
 )]
 pub fn write_highlighted_block_html5_fast<'s>(
     out: &mut Sink,
@@ -1741,7 +1741,7 @@ pub fn try_render_plain_cell_fast(
 /// untouched) if any cell needs the general renderer.
 #[allow(
     clippy::too_many_arguments,
-    reason = "the sink, the buffer, the row and the layout flags are separate inputs; no type groups them"
+    reason = "the sink, the buffer, the row and the layout flags are separate inputs"
 )]
 pub fn try_render_raw_row_fast(
     out: &mut Sink,
@@ -2029,7 +2029,7 @@ fn cell_open_tag(is_th: bool, html5: bool, align: Alignment) -> &'static str {
 /// Returns any highlighter error message.
 #[allow(
     clippy::too_many_arguments,
-    reason = "the highlighter registry, the session and the line numbering options are separate inputs; no type groups them"
+    reason = "the highlighter registry, the session and the line numbering options are separate inputs"
 )]
 pub fn stream_html_fast<'s>(
     out: &mut String,

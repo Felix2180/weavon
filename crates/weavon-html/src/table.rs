@@ -645,7 +645,7 @@ impl Html<'_> {
 
     #[allow(
         clippy::too_many_arguments,
-        reason = "the cell, its spans, its content and the column data are separate inputs; no type groups them"
+        reason = "the cell, its spans, its content and the column data are separate inputs"
     )]
     fn render_cell(
         &mut self,

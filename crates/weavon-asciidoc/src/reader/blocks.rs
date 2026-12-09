@@ -638,7 +638,7 @@ impl State<'_> {
 
     #[allow(
         clippy::too_many_arguments,
-        reason = "the cursor, the path, the attributes and the list scope are separate inputs; no type groups them"
+        reason = "the cursor, the path, the attributes and the list scope are separate inputs"
     )]
     fn list(
         &mut self,

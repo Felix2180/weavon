@@ -351,7 +351,7 @@ impl Html<'_> {
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "the output, the highlighter registry and the session are separate inputs; no type groups them"
+    reason = "the output, the highlighter registry and the session are separate inputs"
 )]
 fn stream_html<'s>(
     out: &mut String,

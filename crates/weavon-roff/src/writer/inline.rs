@@ -90,7 +90,7 @@ impl<'doc> Renderer<'_, 'doc> {
 
     #[allow(
         clippy::too_many_arguments,
-        reason = "the inlines, the font, the wrap and break modes are separate inputs; no type groups them"
+        reason = "the inlines, the font, the wrap and break modes are separate inputs"
     )]
     pub(super) fn render_inlines_mode(
         &mut self,
@@ -125,7 +125,7 @@ impl<'doc> Renderer<'_, 'doc> {
 
     #[allow(
         clippy::too_many_arguments,
-        reason = "the inlines, the font, the wrap and break modes and the output are separate inputs; no type groups them"
+        reason = "the inlines, the font, the wrap and break modes and the output are separate inputs"
     )]
     fn inlines_mode(
         &mut self,
