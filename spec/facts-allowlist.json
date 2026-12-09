@@ -6707,6 +6707,66 @@
       "text": "/// The error of Pandoc 3.14 for PDF input, from `pandoc server`.",
       "class": "record",
       "reason": "names the oracle version of the recorded Pandoc server error"
+    },
+    {
+      "path": "tools/same_behaviour/README.md",
+      "text": "At the start of a run, after it holds the lock, the kit measures the target folder. When it uses more than `TARGET_LIMIT_BYTES` in `sides.py` (20 GiB), the kit cannot tell which output the run needs, so it deletes the whole folder, prints one line that says so, and builds again. A run that waits for the lock deletes nothing. A full run on one commit leaves 9.25 GiB (measured on 2026-12-09). Two commits need at most twice that, so 20 GiB is above the size of one clean pair.",
+      "class": "not-a-fact",
+      "reason": "time limit or size limit constant of the same-behaviour kit"
+    },
+    {
+      "path": "tools/same_behaviour/README.md",
+      "text": "| One test binary of the `tests` part (`TEST_BINARY_SECONDS`) | 1800 s |",
+      "class": "not-a-fact",
+      "reason": "time limit or size limit constant of the same-behaviour kit"
+    },
+    {
+      "path": "tools/same_behaviour/README.md",
+      "text": "| `cargo` before the first test binary, and each other command that runs in a side (`COMMAND_SECONDS`) | 3600 s |",
+      "class": "not-a-fact",
+      "reason": "time limit or size limit constant of the same-behaviour kit"
+    },
+    {
+      "path": "tools/same_behaviour/README.md",
+      "text": "| One conversion of the `bytes` part (`TIMEOUT_SECONDS`) | 120 s |",
+      "class": "not-a-fact",
+      "reason": "time limit or size limit constant of the same-behaviour kit"
+    },
+    {
+      "path": "tools/same_behaviour/README.md",
+      "text": "| `size_ledger.py` (`LEDGER_SECONDS`) | 600 s |",
+      "class": "not-a-fact",
+      "reason": "time limit or size limit constant of the same-behaviour kit"
+    },
+    {
+      "path": "tools/same_behaviour/README.md",
+      "text": "The message of a test binary names the binary and each test that runs without a result. Rust prints `has been running for over 60 seconds` for such a test.",
+      "class": "not-a-fact",
+      "reason": "time limit or size limit constant of the same-behaviour kit"
+    },
+    {
+      "path": "tools/same_behaviour/test_limits.py",
+      "text": "print(\"   Compiling weavon-server v0.1.0\", flush=True)",
+      "class": "not-a-fact",
+      "reason": "planted output or time limit in a same-behaviour kit test"
+    },
+    {
+      "path": "tools/same_behaviour/test_limits.py",
+      "text": "print(\"test sleeps_for_ever has been running for over 60 seconds\", flush=True)",
+      "class": "not-a-fact",
+      "reason": "planted output or time limit in a same-behaviour kit test"
+    },
+    {
+      "path": "tools/same_behaviour/test_limits.py",
+      "text": "self.assertIn(\"ran longer than 1 s\", str(stop.exception))",
+      "class": "not-a-fact",
+      "reason": "planted output or time limit in a same-behaviour kit test"
+    },
+    {
+      "path": "tools/same_behaviour/test_limits.py",
+      "text": "self.assertIn(\"the sleeper ran longer than 1 s\", str(stop.exception))",
+      "class": "not-a-fact",
+      "reason": "planted output or time limit in a same-behaviour kit test"
     }
   ],
   "classes": [
