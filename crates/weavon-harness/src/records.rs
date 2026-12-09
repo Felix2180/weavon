@@ -210,4 +210,38 @@ mod tests {
         assert!(stale_records(&root, "pandoc 9.9").is_err());
         fs::remove_dir_all(&root).unwrap();
     }
+
+    #[test]
+    fn a_new_record_in_spec_with_an_old_label_is_stale() {
+        let root =
+            std::env::temp_dir().join(format!("weavon-harness-records-new-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let write = |relative: &str, text: &str| {
+            let path = root.join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        for (relative, stamp) in RECORDS {
+            let text = match stamp {
+                Stamp::JsonKey | Stamp::JsonLinesKey => r#"{"oracle":"pandoc 9.9"}"#,
+                Stamp::MarkdownLine => "Oracle: pandoc 9.9\n",
+                Stamp::TsvColumn => "id\toracle_version\na\tpandoc 9.9\n",
+            };
+            write(relative, text);
+        }
+        write(
+            "conformance/expected/s/f.json",
+            r#"{"oracle":"pandoc 9.9","units":{}}"#,
+        );
+        write("spec/no-oracle.json", r#"{"passing":[]}"#);
+        write(
+            "spec/new-summary.json",
+            r#"{"schema":1,"oracle":"Pandoc 3.13"}"#,
+        );
+        assert_eq!(
+            stale_records(&root, "pandoc 9.9").unwrap(),
+            ["spec/new-summary.json (Pandoc 3.13)"]
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
 }
