@@ -493,6 +493,38 @@ pub fn chomp_trailing(doc: Doc) -> (Doc, Trailing) {
     (result, trailing)
 }
 
+/// Removes `suffix` from the end of the last text in `doc`, and reports
+/// whether it was there.
+pub fn strip_suffix(doc: Doc, suffix: &str) -> (Doc, bool) {
+    let mut before = Vec::new();
+    match split_last(doc, &mut before).into_node() {
+        Node::Text(_, text) if text.as_str().ends_with(suffix) => {
+            let rest = &text.as_str()[..text.as_str().len() - suffix.len()];
+            (join_before(before, literal(rest.to_owned())), true)
+        }
+        other => (join_before(before, Doc(other)), false),
+    }
+}
+
+/// Removes `prefix` from the start of the first text in `doc`, and reports
+/// whether it was there.
+pub fn strip_prefix(doc: Doc, prefix: &str) -> (Doc, bool) {
+    let mut after = Vec::new();
+    let rejoin = |first: Doc, after: Vec<Doc>| {
+        after.into_iter().rev().fold(first, |mut doc, next| {
+            doc += next;
+            doc
+        })
+    };
+    match split_first(doc, &mut after).into_node() {
+        Node::Text(_, text) if text.as_str().starts_with(prefix) => {
+            let rest = &text.as_str()[prefix.len()..];
+            (rejoin(literal(rest.to_owned()), after), true)
+        }
+        other => (rejoin(Doc(other), after), false),
+    }
+}
+
 /// Removes leading line breaks and blank lines from `doc`. A carriage
 /// return stays when it is the last item, as in `doclayout`.
 pub fn nestle(doc: Doc) -> Doc {

@@ -23,6 +23,12 @@ This file records each notable change to Weavon. The version numbers follow
   other places. Formats next to a combining mark, `{plus}`, `;`, `:`, a macro
   such as `image:` or a format of another kind now show as formats in
   Asciidoctor. `tools/asciidoc-grid/grid.py` checks this in CI.
+- In native mode, the AsciiDoc writer writes a trailing hard break after the
+  closing mark of a quote, a superscript and a subscript, as in `^a^ +`. These
+  formats have no unconstrained mark, so Asciidoctor printed the marks as text
+  when the closing mark started a line. A paragraph that starts with a hard
+  break starts with `{empty} +`, because Asciidoctor read ` +` at the start of
+  a paragraph as a literal block. Compat mode is unchanged.
 
 ### <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> compatibility
 

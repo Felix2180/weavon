@@ -6,7 +6,9 @@
 //! delimiter first, `**a +**`, and Asciidoctor then prints ` +` literally
 //! and loses the break. Native mode keeps the break at the end of the
 //! line, `**a +` and then `**`, which Asciidoctor renders as bold text
-//! with a line break.
+//! with a line break. A quote, a superscript and a subscript have no
+//! unconstrained mark, so native mode writes the break after their closing
+//! mark.
 
 mod support;
 
@@ -115,5 +117,76 @@ fn spans_quotes_and_links_keep_the_break_first_in_both_modes() {
         ("<p>x<a href=\"foo\">a<br></a>y</p>", "xlink:foo[a +\n]y\n"),
     ] {
         check(&from_html(html), expected, expected);
+    }
+}
+
+/// Asciidoctor cannot close a quote, a superscript or a subscript at the
+/// start of a line, and these formats have no unconstrained mark. Native mode
+/// writes the break after the closing mark, and drops a superscript or
+/// subscript that holds only a break.
+#[test]
+fn quotes_superscripts_and_subscripts_close_before_the_break_in_native_mode() {
+    for (html, pandoc, native) in [
+        (
+            "<p>x <sup>a<br></sup> y</p>",
+            "x ^a +^\ny\n",
+            "x ^a^ +\ny\n",
+        ),
+        (
+            "<p>x<sub>a<br><br></sub>y</p>",
+            "x~a +\n +~\ny\n",
+            "x~a~ +\n +\ny\n",
+        ),
+        ("<p>x <sup><br></sup> y</p>", "x ^ +^\ny\n", "x  +\ny\n"),
+    ] {
+        check(&from_html(html), pandoc, native);
+    }
+    let quoted = from_html("<p>x <q>a<br></q> y</p>");
+    for (format, pandoc, native) in [
+        ("asciidoc", "x \"`a +\n`\" y\n", "x \"`a`\" +\ny\n"),
+        ("asciidoctor", "x \"`a +\n`\" y\n", "x \"`a`\" +\ny\n"),
+        ("asciidoc_legacy", "x ``a +\n'' y\n", "x ``a'' +\ny\n"),
+    ] {
+        assert_eq!(
+            write(&quoted, format, WrapOption::WrapNone, false),
+            pandoc,
+            "{format}"
+        );
+        assert_eq!(
+            write(&quoted, format, WrapOption::WrapNone, true),
+            native,
+            "{format}"
+        );
+    }
+}
+
+/// A quote that holds only a break keeps its marks, as in Pandoc.
+#[test]
+fn a_quote_of_only_a_break_keeps_its_marks() {
+    let doc = from_html("<p>x <q><br></q> y</p>");
+    for (format, expected) in [
+        ("asciidoc", "x \"` +\n`\" y\n"),
+        ("asciidoc_legacy", "x `` +\n'' y\n"),
+    ] {
+        for native in [false, true] {
+            assert_eq!(
+                write(&doc, format, WrapOption::WrapNone, native),
+                expected,
+                "{format} {native}"
+            );
+        }
+    }
+}
+
+/// Asciidoctor reads a paragraph that starts with a space as a literal block,
+/// so native mode starts a paragraph that begins with a break with `{empty}`.
+#[test]
+fn a_paragraph_that_starts_with_a_break_starts_with_empty_in_native_mode() {
+    for (html, pandoc, native) in [
+        ("<p><br>b</p>", " +\nb\n", "{empty} +\nb\n"),
+        ("<p><br><br>b</p>", " +\n +\nb\n", "{empty} +\n +\nb\n"),
+        ("<p>a<br>b</p>", "a +\nb\n", "a +\nb\n"),
+    ] {
+        check(&from_html(html), pandoc, native);
     }
 }
