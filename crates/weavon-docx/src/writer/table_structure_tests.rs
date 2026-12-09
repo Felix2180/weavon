@@ -21,9 +21,7 @@ fn document(blocks: Vec<Block>, mode: CompatMode) -> String {
     String::from_utf8(archive.read("word/document.xml").unwrap().unwrap()).unwrap()
 }
 
-/// Word reports unreadable content for a table with no row and for a cell
-/// whose last element is not a paragraph.
-fn assert_word_reads_the_tables(label: &str, xml: &str) {
+fn assert_each_table_has_a_row(label: &str, xml: &str) {
     for (start, _) in xml.match_indices("<w:tbl>") {
         let rest = &xml[start..];
         let row = rest.find("<w:tr>");
@@ -33,6 +31,11 @@ fn assert_word_reads_the_tables(label: &str, xml: &str) {
             "{label}: table with no row in {xml}"
         );
     }
+}
+
+/// MS-OI29500 section 17.4.65: Word cannot open a file in which the last
+/// block element of a `w:tc` is not a paragraph.
+fn assert_each_cell_ends_with_a_paragraph(label: &str, xml: &str) {
     assert!(
         !xml.contains("</w:tbl></w:tc>"),
         "{label}: cell ends with a table in {xml}"
@@ -156,11 +159,47 @@ fn inputs() -> Vec<(&'static str, Vec<Block>)> {
 }
 
 #[test]
-fn every_table_has_a_row_and_every_cell_ends_with_a_paragraph() {
+fn native_mode_writes_no_table_without_a_row() {
+    for (label, blocks) in inputs() {
+        assert_each_table_has_a_row(label, &document(blocks, CompatMode::Native));
+    }
+}
+
+#[test]
+fn every_cell_ends_with_a_paragraph() {
     for mode in [CompatMode::Pandoc3_14, CompatMode::Native] {
         for (label, blocks) in inputs() {
-            assert_word_reads_the_tables(label, &document(blocks, mode));
+            assert_each_cell_ends_with_a_paragraph(label, &document(blocks, mode));
         }
+    }
+}
+
+#[test]
+fn compat_mode_writes_the_empty_tables_of_pandoc() {
+    let look = r#"<w:tblLook w:firstRow="0" w:lastRow="0" w:firstColumn="0" w:lastColumn="0""#;
+    let cases = [
+        (
+            empty_figure(),
+            format!(
+                r#"<w:tbl><w:tblPr><w:tblStyle w:val="FigureTable" /><w:tblW w:type="auto" w:w="0" /><w:jc w:val="center" />{look} /></w:tblPr><w:tblGrid /></w:tbl>"#
+            ),
+        ),
+        (
+            table(1, Vec::new(), "Cap"),
+            format!(
+                r#"<w:tbl><w:tblPr><w:tblStyle w:val="Table" /><w:tblW w:type="auto" w:w="0" />{look} w:noHBand="0" w:noVBand="0" w:val="0000" /><w:tblCaption w:val="Cap" /></w:tblPr><w:tblGrid><w:gridCol w:w="7920" /></w:tblGrid></w:tbl>"#
+            ),
+        ),
+        (
+            table(0, vec![vec![]], "Cap"),
+            format!(
+                r#"<w:tbl><w:tblPr><w:tblStyle w:val="Table" /><w:tblW w:type="pct" w:w="0" />{look} w:noHBand="0" w:noVBand="0" w:val="0000" /><w:tblCaption w:val="Cap" /></w:tblPr><w:tblGrid /></w:tbl>"#
+            ),
+        ),
+    ];
+    for (block, expected) in cases {
+        let xml = document(vec![block], CompatMode::Pandoc3_14);
+        assert!(xml.contains(&expected), "{xml}");
     }
 }
 
