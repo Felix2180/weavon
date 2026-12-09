@@ -1,10 +1,8 @@
 //! Review findings as tests, with oracle output from `tools/regressions.py`.
-//! The generator writes one file. The tests are in one child module for each
-//! subject, so put the new output of the generator in the same modules.
 
 #![allow(
     clippy::unwrap_used,
-    reason = "the test helpers stop the test with a panic on a failure"
+    reason = "a failed step stops the test with a panic"
 )]
 
 use weavon_ast::json::from_json;

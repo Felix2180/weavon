@@ -16,9 +16,6 @@ fn read(input: &str, context: &mut Context) -> Result<weavon_ast::Pandoc> {
     reader.read(&Sources::from_text(input), &options, context)
 }
 
-/// Reads the input of size 1,000 and of size 4,000. The large input must give
-/// a document. With `WEAVON_TIMING`, the large read must also take less than
-/// 9 times the small read, measured in CPU time of the thread on Unix.
 fn assert_scales(input: impl Fn(usize) -> String) -> Result<()> {
     let small_input = input(1_000);
     let large_input = input(4_000);

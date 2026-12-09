@@ -316,7 +316,7 @@ fn replay_samples_and_some_mutations() {
     assert_eq!(replay(8), KNOWN_DIFFERENCES_SAMPLED);
 }
 
-/// The full replay. Run it with
+/// Run it with
 /// `cargo test -p weavon-highlight --test replay -- --ignored --nocapture`.
 /// Add `WEAVON_REPLAY_DIFFS=all` to print each difference with its input.
 #[test]
@@ -465,7 +465,7 @@ fn long_inputs_match_the_oracle() {
     assert_eq!((compared, differ), (6, Vec::<String>::new()));
 }
 
-/// All long inputs with an oracle result. Minutes in a debug build.
+/// All long inputs with an oracle result.
 #[test]
 #[ignore = "15 s in a debug build"]
 fn all_long_inputs_match_the_oracle() {

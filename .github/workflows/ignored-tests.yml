@@ -1,9 +1,7 @@
 name: Ignored tests
 
-# The ignored tests are slow, or they need the Pandoc oracle and the Pandoc
-# test folder at run time. This job runs each of them once a week and on a
-# manual start. It reads the Pandoc files as a black box and copies nothing
-# into the repository.
+# The job reads the Pandoc files as a black box and copies nothing into the
+# repository.
 on:
   schedule:
     - cron: "0 3 * * 1"

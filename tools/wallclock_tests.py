@@ -229,8 +229,8 @@ class GuardedAssert:
 
 SEMICOLON = re.compile(r";")
 LET = re.compile(r"\blet\s+(?:mut\s+)?(?P<pattern>\([^=]*?\)|[A-Za-z_]\w*)\s*(?::[^=]+)?=(?!=)")
-# A new value for a variable, such as `best = best.min(time())` in a loop.
-ASSIGN = re.compile(r"(?<=[;{}])\s*(?P<pattern>[A-Za-z_]\w*)\s*=(?![=>])")
+BEST_OF = re.compile(r"\.\s*(?:min|max)\s*\(")
+REASSIGNMENT = re.compile(r"(?<=[;{}])\s*(?P<pattern>[A-Za-z_]\w*)\s*=(?![=>])")
 
 
 def timed_returns(code: str, funcs: list[Function]) -> dict[str, int | None]:
@@ -259,7 +259,7 @@ def measured_names(f: Function, returns: dict[str, int | None]) -> set[str]:
             calls[p.group(1)] = None
     bindings = [
         (m.group("pattern"), top_level_parts(f.body[m.end():], SEMICOLON)[0].strip())
-        for m in (*LET.finditer(f.body), *ASSIGN.finditer(f.body))
+        for m in (*LET.finditer(f.body), *REASSIGNMENT.finditer(f.body))
     ]
 
     def direct(value: str) -> bool:
@@ -268,8 +268,7 @@ def measured_names(f: Function, returns: dict[str, int | None]) -> set[str]:
             return bool(time_reader(names).search(value)) or any(
                 re.search(rf"(?<![.\w]){re.escape(name)}\s*\(", value) for name in calls)
         top = blank_bracket_contents(value)
-        # The best of several times: `best.min(time())` reads the time inside.
-        if re.search(r"\.\s*(?:min|max)\s*\(", top):
+        if BEST_OF.search(top):
             top = value
         return bool(time_reader(names).search(top)) or any(
             re.search(rf"(?<![.\w]){re.escape(name)}\s*\(", top) and calls[name] is None for name in calls)

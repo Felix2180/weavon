@@ -3,7 +3,7 @@
 #![allow(
     clippy::panic,
     clippy::unwrap_used,
-    reason = "the test helpers stop the test with a panic on a failure"
+    reason = "a failed step stops the test with a panic"
 )]
 
 use std::sync::{Mutex, PoisonError};
@@ -33,9 +33,6 @@ fn elapsed(format: &str, input: &str) -> Duration {
     start.elapsed()
 }
 
-/// Reads the unit `repeats` times and `4 * repeats` times. The large input
-/// must give a document. With `WEAVON_TIMING`, the large read must also take
-/// less than 9 times the small read.
 fn assert_scales(format: &str, unit: &str, repeats: usize) {
     let small = unit.repeat(repeats);
     let large = unit.repeat(4 * repeats);

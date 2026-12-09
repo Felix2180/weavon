@@ -74,10 +74,12 @@ fn dump(lines: Option<Vec<SourceLine>>, inline: bool) -> String {
     out
 }
 
-/// Highlights each case and fails with the dump of each case whose dump
-/// differs from the expected dump. With `exact` false, the comparison
-/// ignores white space at the end.
-fn assert_cases(tables: &[&[Case]], exact: bool) {
+enum Comparison {
+    Exact,
+    IgnoreTrailingSpace,
+}
+
+fn assert_cases(tables: &[&[Case]], comparison: Comparison) {
     let registry = Registry::embedded();
     let mut failed = Vec::new();
     for (name, classes, inline, code, expected) in tables.iter().copied().flatten() {
@@ -87,10 +89,9 @@ fn assert_cases(tables: &[&[Case]], exact: bool) {
             .and_then(Result::ok)
             .map(|c| c.lines);
         let got = dump(lines, *inline);
-        let same = if exact {
-            got == *expected
-        } else {
-            got.trim_end() == expected.trim_end()
+        let same = match comparison {
+            Comparison::Exact => got == *expected,
+            Comparison::IgnoreTrailingSpace => got.trim_end() == expected.trim_end(),
         };
         if !same {
             failed.push(format!("{name}:\n{got}"));
@@ -109,28 +110,37 @@ fn clean_languages_give_the_tokens_of_the_oracle() {
             unit_a_4::CASES,
             unit_a_5::CASES,
         ],
-        false,
+        Comparison::IgnoreTrailingSpace,
     );
 }
 
 #[test]
 fn unit_c_gives_the_tokens_of_the_oracle() {
-    assert_cases(&[unit_c_1::CASES, unit_c_2::CASES], false);
+    assert_cases(
+        &[unit_c_1::CASES, unit_c_2::CASES],
+        Comparison::IgnoreTrailingSpace,
+    );
 }
 
 #[test]
 fn unit_d_gives_the_tokens_of_the_oracle() {
-    assert_cases(&[unit_d_1::CASES, unit_d_2::CASES], false);
+    assert_cases(
+        &[unit_d_1::CASES, unit_d_2::CASES],
+        Comparison::IgnoreTrailingSpace,
+    );
 }
 
 #[test]
 fn unit_e_gives_the_exact_tokens_of_the_oracle() {
-    assert_cases(&[unit_e::CASES], true);
+    assert_cases(&[unit_e::CASES], Comparison::Exact);
 }
 
 #[test]
 fn unit_fg_gives_the_tokens_of_the_oracle() {
-    assert_cases(&[unit_fg_1::CASES, unit_fg_2::CASES], false);
+    assert_cases(
+        &[unit_fg_1::CASES, unit_fg_2::CASES],
+        Comparison::IgnoreTrailingSpace,
+    );
 }
 
 #[test]
