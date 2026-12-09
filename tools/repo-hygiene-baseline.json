@@ -160,17 +160,15 @@
     },
     "flat-match": {},
     "allow-reason": {
-      "weavon": 12,
       "weavon-asciidoc": 2,
       "weavon-ast": 1,
       "weavon-c": 20,
       "weavon-citeproc": 37,
-      "weavon-cli": 5,
       "weavon-commonmark": 2,
       "weavon-commonmark-cold": 1,
       "weavon-core": 1,
       "weavon-data": 1,
-      "weavon-docx": 21,
+      "weavon-docx": 20,
       "weavon-highlight": 2,
       "weavon-html": 2,
       "weavon-html-core": 5,
@@ -183,7 +181,6 @@
       "weavon-markdown-writer": 1,
       "weavon-office": 3,
       "weavon-org": 1,
-      "weavon-pdf": 5,
       "weavon-roff": 3,
       "weavon-rtf": 3,
       "weavon-tail-writers": 1,
@@ -312,8 +309,6 @@
       "weavon-wiki": 2,
       "weavon-xmlformats": 1
     },
-    "host-call": {
-      "weavon-pdf": 1
-    }
+    "host-call": {}
   }
 }
