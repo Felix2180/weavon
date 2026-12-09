@@ -563,9 +563,6 @@ fn unicode_path_overrides(raw: &[u8], extra: &[u8]) -> bool {
 }
 
 fn missing_directory(bytes: &[u8], saw_eocd: bool) -> ArchiveError {
-    if let Some(file) = cfb::sniff(bytes) {
-        return ArchiveError::CompoundFile(file);
-    }
     if !saw_eocd && le_u32(bytes, 0) == Some(LOCAL_SIG) {
         return ArchiveError::Truncated;
     }
@@ -617,6 +614,11 @@ impl<'a> Archive<'a> {
         }
         if bytes.len() < 4 {
             return Err(ArchiveError::NotEnoughBytes);
+        }
+        // A compound file is not an archive, also when a ZIP archive follows
+        // it. Pandoc 3.14 does not read such a file either.
+        if let Some(file) = cfb::sniff(bytes) {
+            return Err(ArchiveError::CompoundFile(file));
         }
         if let Some(ratio) = limits.max_ratio {
             limits.max_total = limits
