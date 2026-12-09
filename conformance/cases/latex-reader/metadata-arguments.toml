@@ -1,0 +1,247 @@
+# Metadata arguments. The reader keeps the spaces and line ends at the ends of
+# the argument. The commands other than \title and \author read one group or
+# one token after spaces and blank lines, and stop at the end of the input and
+# at a blank line in the group.
+from = "latex"
+to = []
+args = ["-s"]
+
+[[case]]
+id = "title-spaces"
+input = "\\title{ H }\\date{ D }\n"
+
+[[case]]
+id = "title-line-ends"
+input = "\\title{\nH\n}\n"
+
+[[case]]
+id = "title-comment"
+input = "\\title{%\nH}\n"
+
+[[case]]
+id = "date-only-line-end"
+input = "\\date{\n}\n"
+
+[[case]]
+id = "date-empty"
+input = "\\date{}\n"
+
+[[case]]
+id = "date-token"
+input = "\\date x\n"
+
+[[case]]
+id = "date-token-then-text"
+input = "\\date x y\n"
+
+[[case]]
+id = "date-space-group"
+input = "\\date {x}\n"
+
+[[case]]
+id = "date-line-end-group"
+input = "\\date\n{x}\n"
+
+[[case]]
+id = "date-after-blank-line"
+input = "\\date\n\nx\n"
+
+[[case]]
+id = "date-option"
+input = "\\date[o]{x}\n"
+
+[[case]]
+id = "date-star"
+input = "\\date*{x}\n"
+
+[[case]]
+id = "date-option-at-end"
+input = "\\date[a]\n"
+
+[[case]]
+id = "date-option-blank-line"
+input = "\\date[a]\n\nx\n"
+
+[[case]]
+id = "date-at-end"
+input = "\\date\n"
+
+[[case]]
+id = "date-space-at-end"
+input = "\\date \n"
+
+[[case]]
+id = "date-blank-at-end"
+input = "\\date\n\n\n"
+
+[[case]]
+id = "date-comment-at-end"
+input = "\\date%c\n\n"
+
+[[case]]
+id = "date-after-text-at-end"
+input = "x\n\\date\n"
+
+[[case]]
+id = "date-blank-line-inside"
+input = "\\date{a\n\nb}\n"
+
+[[case]]
+id = "date-blank-line-at-end-inside"
+input = "\\date{a\n\n}\n"
+
+[[case]]
+id = "date-blank-line-at-start-inside"
+input = "\\date{\n\nb}\n"
+
+[[case]]
+id = "date-blank-line-nested"
+input = "\\date{a {b\n\nc}}\n"
+
+[[case]]
+id = "date-twice"
+input = "\\date{a}\n\n\\date{b}\n"
+
+[[case]]
+id = "subtitle-spaces"
+input = "\\subtitle{ a }\n"
+
+[[case]]
+id = "subtitle-at-end"
+input = "\\subtitle\n"
+
+[[case]]
+id = "subtitle-blank-line-inside"
+input = "\\subtitle{a\n\nb}\n"
+
+[[case]]
+id = "subtitle-after-blank-line"
+input = "\\subtitle\n\nx\n"
+
+[[case]]
+id = "address-spaces"
+input = "\\address{ a }\n"
+
+[[case]]
+id = "address-at-end"
+input = "\\address\n"
+
+[[case]]
+id = "address-blank-line-inside"
+input = "\\address{a\n\nb}\n"
+
+[[case]]
+id = "address-after-blank-line"
+input = "\\address\n\nx\n"
+
+[[case]]
+id = "dedication-spaces"
+input = "\\dedication{ a }\n"
+
+[[case]]
+id = "dedication-at-end"
+input = "\\dedication\n"
+
+[[case]]
+id = "dedication-blank-line-inside"
+input = "\\dedication{a\n\nb}\n"
+
+[[case]]
+id = "dedication-after-blank-line"
+input = "\\dedication\n\nx\n"
+
+[[case]]
+id = "extratitle-spaces"
+input = "\\extratitle{ a }\n"
+
+[[case]]
+id = "extratitle-at-end"
+input = "\\extratitle\n"
+
+[[case]]
+id = "extratitle-blank-line-inside"
+input = "\\extratitle{a\n\nb}\n"
+
+[[case]]
+id = "extratitle-after-blank-line"
+input = "\\extratitle\n\nx\n"
+
+[[case]]
+id = "lowertitleback-spaces"
+input = "\\lowertitleback{ a }\n"
+
+[[case]]
+id = "lowertitleback-at-end"
+input = "\\lowertitleback\n"
+
+[[case]]
+id = "lowertitleback-blank-line-inside"
+input = "\\lowertitleback{a\n\nb}\n"
+
+[[case]]
+id = "lowertitleback-after-blank-line"
+input = "\\lowertitleback\n\nx\n"
+
+[[case]]
+id = "publishers-spaces"
+input = "\\publishers{ a }\n"
+
+[[case]]
+id = "publishers-at-end"
+input = "\\publishers\n"
+
+[[case]]
+id = "publishers-blank-line-inside"
+input = "\\publishers{a\n\nb}\n"
+
+[[case]]
+id = "publishers-after-blank-line"
+input = "\\publishers\n\nx\n"
+
+[[case]]
+id = "subject-spaces"
+input = "\\subject{ a }\n"
+
+[[case]]
+id = "subject-at-end"
+input = "\\subject\n"
+
+[[case]]
+id = "subject-blank-line-inside"
+input = "\\subject{a\n\nb}\n"
+
+[[case]]
+id = "subject-after-blank-line"
+input = "\\subject\n\nx\n"
+
+[[case]]
+id = "titlehead-spaces"
+input = "\\titlehead{ a }\n"
+
+[[case]]
+id = "titlehead-at-end"
+input = "\\titlehead\n"
+
+[[case]]
+id = "titlehead-blank-line-inside"
+input = "\\titlehead{a\n\nb}\n"
+
+[[case]]
+id = "titlehead-after-blank-line"
+input = "\\titlehead\n\nx\n"
+
+[[case]]
+id = "uppertitleback-spaces"
+input = "\\uppertitleback{ a }\n"
+
+[[case]]
+id = "uppertitleback-at-end"
+input = "\\uppertitleback\n"
+
+[[case]]
+id = "uppertitleback-blank-line-inside"
+input = "\\uppertitleback{a\n\nb}\n"
+
+[[case]]
+id = "uppertitleback-after-blank-line"
+input = "\\uppertitleback\n\nx\n"
