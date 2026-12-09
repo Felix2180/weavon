@@ -6900,9 +6900,21 @@ impl<'d> Layout<'d, '_> {
 
     /// Applies a CSS `page` property. The name starts a page group at the
     /// current position, which is the page where the box begins.
+    ///
+    /// The page opened with the rules of the name before it. When the box
+    /// starts the page, the flow moves to the top of the named page, so its
+    /// size and top margin place the first line.
     fn start_page_group(&mut self, page: Option<&Option<String>>) {
         if let Some(Some(name)) = page {
+            let at_start = self.frames.is_empty() && self.at_physical_page_top();
+            let old_top = self.top();
             self.page_names.start(self.page, name);
+            if at_start {
+                let dy = self.top() - old_top;
+                self.y += dy;
+                self.col_top += dy;
+                self.page_top += dy;
+            }
         }
     }
 
