@@ -1673,7 +1673,6 @@ verbosity: ERROR\nfail-if-warnings: true\nlog-file: l\n";
 
     /// The wall-time form of `a_long_filters_list_takes_linear_steps`.
     #[test]
-    #[ignore = "wall time depends on the load of the machine"]
     fn a_long_filters_list_takes_linear_time() {
         let fastest = |size: usize| {
             // JSON form: the YAML parser has its own time row (I-CLI-24).
