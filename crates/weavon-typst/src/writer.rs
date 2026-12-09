@@ -303,7 +303,9 @@ impl Renderer<'_> {
                 heading.above(literal(block_label(attr)))
             }
             Block::BlockQuote(blocks) => {
-                surround("#quote(block: true)[\n", self.blocks(blocks, depth)?, "\n]")
+                let body = self.blocks(blocks, depth)?;
+                let end = if body.is_empty() { "]" } else { "\n]" };
+                surround("#quote(block: true)[\n", body, end)
             }
             Block::CodeBlock(b) => {
                 let (attr, text) = &**b;
