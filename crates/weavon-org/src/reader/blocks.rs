@@ -65,9 +65,7 @@ pub(super) fn note_definition(line: &str) -> Option<(&str, &str)> {
 
 fn drawer(line: &str) -> Option<&str> {
     let name = line.trim().strip_prefix(':')?.strip_suffix(':')?;
-    name.chars()
-        .all(|c| c.is_alphanumeric() || "-_".contains(c))
-        .then_some(name)
+    (!name.contains(|c: char| c == ':' || c.is_whitespace())).then_some(name)
 }
 
 pub(super) fn fixed(line: &str) -> Option<&str> {
@@ -253,14 +251,10 @@ impl Boundaries {
             if first == b':'
                 && let Some(name) = drawer(trimmed)
             {
+                drawers[index] = end_drawer;
                 if name.eq_ignore_ascii_case("end") {
                     end_drawer = Some(index);
-                } else {
-                    drawers[index] = end_drawer;
                 }
-            }
-            if start == 0 && first == b'*' && heading(line).is_some() {
-                end_drawer = None;
             }
         }
         ends.reverse();
@@ -720,7 +714,6 @@ impl Parser<'_> {
             }
             if let Some(name) = drawer(line)
                 && let Some(end) = boundaries.drawers[index]
-                && !name.eq_ignore_ascii_case("end")
             {
                 let name = name.to_uppercase();
                 let settings = self.setting("d", "t");
@@ -748,8 +741,10 @@ impl Parser<'_> {
                 } else if settings == "t"
                     || (settings.starts_with('(') && (settings.starts_with("(not ") != has_name))
                 {
-                    let contents =
-                        self.blocks(lines.get(index + 1..end).unwrap_or_default(), depth + 1)?;
+                    // In Pandoc, a headline ends the contents, and the lines up to the end line are lost.
+                    let body = lines.get(index + 1..end).unwrap_or_default();
+                    let body = body.split(|line| heading(line).is_some()).next();
+                    let contents = self.blocks(body.unwrap_or_default(), depth + 1)?;
                     output.push(Block::div(
                         Attr::new(
                             "",

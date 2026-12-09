@@ -2463,9 +2463,14 @@ fn a_drawer_line_named_end_opens_a_drawer_that_the_next_end_line_closes() -> Res
         ),
         (
             "- a\n  :END:\n  x\n  :END:",
-            &format!("[ BulletList [ [ Para [ Str \"a\" ] , {end_drawer} [ Para [ Str \"x\" ] ] ] ] ]"),
+            &format!(
+                "[ BulletList [ [ Para [ Str \"a\" ] , {end_drawer} [ Para [ Str \"x\" ] ] ] ] ]"
+            ),
         ),
-        (":END:\nx", "[ Para [ Str \":END:\" , SoftBreak , Str \"x\" ] ]"),
+        (
+            ":END:\nx",
+            "[ Para [ Str \":END:\" , SoftBreak , Str \"x\" ] ]",
+        ),
     ])
 }
 
