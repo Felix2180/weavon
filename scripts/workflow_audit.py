@@ -49,7 +49,6 @@ DOCKER = ".github/workflows/docker.yml"
 BENCH = ".github/workflows/benchmarks.yml"
 _RUST = "setup: installs the Rust toolchain of rust-toolchain.toml"
 NON_CHECK_STEPS: dict[tuple[str, str, str], str] = {
-    (".github/workflows/windows-probe.yml", "probe", "Print the probe facts"): "probe: temporary Windows font dump",
     (CI, "musl", "Install musl toolchain"): "setup: installs musl-gcc for the musl-binary check",
     (CI, "musl", "Install the Rust toolchain and musl target"): _RUST + " and the musl target",
     (BENCH, "benchmark", "Preserve LF line endings on Windows checkout"): "setup: sets core.autocrlf before the checkout",
