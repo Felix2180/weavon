@@ -130,6 +130,20 @@ impl Xml {
         self.content.ends_with(suffix)
     }
 
+    /// Returns `true` when the buffer, after its trailing bookmarks, is empty
+    /// or ends with a table. Word requires a paragraph at the end of a table
+    /// cell, so such cell content needs one.
+    pub(super) fn ends_without_paragraph(&self) -> bool {
+        let mut rest = self.content.trim_end();
+        while let Some(start) = rest.rfind("<w:bookmark")
+            && rest[start..].ends_with(" />")
+            && rest[start..].matches('>').count() == 1
+        {
+            rest = rest[..start].trim_end();
+        }
+        rest.is_empty() || rest.ends_with("</w:tbl>")
+    }
+
     /// Replaces each `(from, to)` pair in the bytes from `start` to the end,
     /// in order. The budget pays for the extra bytes.
     pub(super) fn replace_from(&mut self, start: usize, pairs: &[(&str, &str)]) -> Result<()> {

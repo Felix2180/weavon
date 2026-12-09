@@ -27,10 +27,6 @@ impl Renderer<'_> {
         let cols = table.col_specs.len();
         let num_rows = super::limits::rows(table).count();
         self.charge_cells(num_rows, cols)?;
-        if cols == 0 {
-            return Ok(());
-        }
-
         self.table_count += 1;
         let above = self.options.table_caption_position == CaptionPosition::CaptionAbove;
         let bookmark = self.block_bookmark(out, &table.attr.id);
@@ -54,6 +50,38 @@ impl Renderer<'_> {
                 depth + 1,
             )?;
         }
+        // Word cannot read a table with no row, so such a table keeps only
+        // its caption.
+        if cols > 0 && num_rows > 0 {
+            let tbl = self.table_grid_and_rows(table, num_rows, table_bidi, table_flow, depth)?;
+            out.append(tbl);
+        }
+        if !above {
+            self.caption(
+                out,
+                &table.attr,
+                &table.caption,
+                false,
+                table_flow,
+                depth + 1,
+            )?;
+        }
+        block_bookmark_end(out, bookmark);
+        self.first = true;
+        Ok(())
+    }
+
+    /// Writes the `w:tbl` element of a table with at least one column and
+    /// one row.
+    fn table_grid_and_rows(
+        &mut self,
+        table: &Table,
+        num_rows: usize,
+        table_bidi: bool,
+        table_flow: Flow<'_>,
+        depth: usize,
+    ) -> Result<Xml> {
+        let cols = table.col_specs.len();
         let fixed = table
             .col_specs
             .iter()
@@ -176,20 +204,7 @@ impl Renderer<'_> {
             }
         }
         tbl.raw("</w:tbl>");
-        out.append(tbl);
-        if !above {
-            self.caption(
-                out,
-                &table.attr,
-                &table.caption,
-                false,
-                table_flow,
-                depth + 1,
-            )?;
-        }
-        block_bookmark_end(out, bookmark);
-        self.first = true;
-        Ok(())
+        Ok(tbl)
     }
 
     fn charge_cells(&mut self, rows: usize, cols: usize) -> Result<()> {
@@ -323,14 +338,14 @@ impl Renderer<'_> {
                 },
                 depth + 1,
             )?;
-        } else {
+        } else if !blocks.is_empty() {
             self.charge_cells(1, blocks.len())?;
             content.raw(r#"<w:tbl><w:tblPr><w:tblStyle w:val=""#);
             content.escaped(self.styles.id(Kind::Table, "FigureTable"));
             content.raw(r#"" /><w:tblW w:type="auto" w:w="0" /><w:jc w:val="center" /><w:tblLook w:firstRow="0" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" /></w:tblPr><w:tblGrid>"#);
-            let fraction = 1.0 / blocks.len().max(1) as f64;
+            let fraction = 1.0 / blocks.len() as f64;
             let width = if self.native {
-                (self.width as f64 / blocks.len().max(1) as f64).round()
+                (self.width as f64 / blocks.len() as f64).round()
             } else {
                 pandoc_grid_width(fraction)
             };
@@ -372,9 +387,6 @@ impl Renderer<'_> {
         flow: Flow<'_>,
         depth: usize,
     ) -> Result<()> {
-        if blocks.is_empty() {
-            return Ok(());
-        }
         content.raw("<w:tr>");
         for block in blocks {
             open_cell(content, 1, None);
@@ -414,11 +426,10 @@ impl Renderer<'_> {
         let mut content = self.budget.xml();
         self.first = true;
         self.blocks(&mut content, blocks, flow, depth)?;
-        if content.is_empty() {
-            out.raw("<w:p />");
-        } else {
-            out.append(content);
+        if content.ends_without_paragraph() {
+            content.raw("<w:p />");
         }
+        out.append(content);
         Ok(())
     }
 
