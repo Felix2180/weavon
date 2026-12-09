@@ -6,10 +6,9 @@ a register id (`LIM-<n>`) or an issue id (`I-<AREA>-<n>`, `issue #<n>`,
 `issues/<n>`) in the same line or entry. Without an id, the weaker check has
 no record, and this check fails.
 
-Marks compare as counts per file and kind: an edit of an existing mark (for
-example a new reason text) keeps the count and passes. When the count of a
-file goes up, each mark line of the working tree that the base does not have
-must carry an id.
+Marks compare by their first line, per file and kind. A mark line that the
+base does not have must carry an id, unless it takes the place of a removed
+mark that had no id (a new reason text). A mark that loses its id fails.
 """
 
 from __future__ import annotations
@@ -33,8 +32,8 @@ class MarkKind:
     name: str
     pathspec: str
     pattern: str
-    # A line that matches `pattern` is a mark only when its entry (the line and
-    # the next ENTRY_LINES - 1 lines) also matches `confirm` from its start.
+    # Empty, or a pattern that the entry of the match (the line and the next
+    # ENTRY_LINES - 1 lines) must also match.
     confirm: str = ""
 
 
@@ -61,8 +60,6 @@ class NumberFile:
 
     path: str
     read: Callable[[str], list[Number]]
-    # True when a key that the base does not have makes the check weaker (an
-    # exclusion entry); False when a new key is a new gate (a size target).
     new_key_is_weaker: bool
 
 
@@ -157,22 +154,33 @@ def read_file(root: Path, path: str, revision: str | None) -> str | None:
     return proc.stdout if proc.returncode == 0 else None
 
 
+def first_line(entry: str) -> str:
+    return entry.splitlines()[0].strip()
+
+
 def weakened_marks(root: Path, base: str) -> list[str]:
     findings: list[str] = []
     for kind in MARK_KINDS:
         before = grep_marks(root, kind, base)
         after = grep_marks(root, kind, None)
         for path, marks in sorted(after.items()):
-            old = before.get(path, [])
-            if len(marks) <= len(old):
-                continue
-            old_lines = Counter(entry.splitlines()[0].strip() for _, entry in old)
+            new_lines = Counter(first_line(entry) for _, entry in marks)
+            unmatched = Counter(first_line(entry) for _, entry in before.get(path, []))
+            # An edited bare mark (a new reason text) takes the place of a
+            # removed bare mark. A mark with an id that turns bare does not.
+            removed_bare = sum(
+                1 for _, entry in before.get(path, [])
+                if not ID_RE.search(entry) and new_lines[first_line(entry)] == 0
+            )
             for number, entry in marks:
-                first = entry.splitlines()[0].strip()
-                if old_lines[first] > 0:
-                    old_lines[first] -= 1
+                first = first_line(entry)
+                if unmatched[first] > 0:
+                    unmatched[first] -= 1
+                elif ID_RE.search(entry):
                     continue
-                if not ID_RE.search(entry):
+                elif removed_bare > 0:
+                    removed_bare -= 1
+                else:
                     findings.append(f"{path}:{number}: new {kind.name} mark with no register or issue id: {first[:100]}")
     return findings
 

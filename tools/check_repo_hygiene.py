@@ -822,7 +822,7 @@ def main(argv: list[str] | None = None) -> int:
         nargs="?",
         const="origin/main",
         metavar="REF",
-        help="Only compare ignore marks, skips, exclusions and baselines with the merge base of REF (origin/main)",
+        help="Only compare ignore marks, skips, exclusions and baselines with the merge base of REF (origin/main), or with HEAD^ on REF itself",
     )
     args = parser.parse_args(argv)
 
