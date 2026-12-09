@@ -113,15 +113,14 @@ This file records each notable change to Weavon. The version numbers follow
 
 ### Embedded PDF
 
-- Support CSS Paged Media named pages and page groups. `@page <name>`,
-  `@page <name>:first`, and `@page :nth(An+B of <name>)` select page rules
-  through the inherited `page` property, and `counter-reset: page N` restarts
-  the page counter at the first page of a group. The `page` property applies
-  to divs, paragraphs, and headings. `counter(page, style)` and
-  `target-counter(attr(href), page, style)` format counters as `decimal`,
-  `upper-roman`, `lower-roman`, `upper-alpha`, or `lower-alpha`, and
-  `counter(pages)` still counts the whole document. A document without named
-  pages prints the same page numbers and footers as before.
+- Print the page of the heading itself in a table of contents entry. A
+  heading inside a list, a figure, or the abstract used to shift the anchor
+  of a later heading without an id, so the entry printed the page of a
+  different heading.
+- Print the page of the heading itself in a table of contents entry. A
+  heading inside a list, a figure, or the abstract used to shift the anchor
+  of a later heading without an id, so the entry printed the page of a
+  different heading.
 - Find installed system CJK fonts in native mode when the font pack for the
   document's language is absent. The search covers the standard font folders
   of Windows, macOS and Linux, chooses the face of the document's language
