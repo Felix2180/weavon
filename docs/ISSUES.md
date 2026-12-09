@@ -7,7 +7,7 @@ Change only the rows that your change is about. Do not sort or rewrap the other 
 
 ## Complete accounting of the <!-- fact:conformance_deliberate -->46<!-- /fact --> non-passing baseline units
 
-Of the <!-- fact:conformance_total -->66,119<!-- /fact --> non-skipped units in `conformance/expected/`, `spec/baseline.json` records <!-- fact:conformance_passing -->66,073<!-- /fact --> passing units (<!-- fact:conformance_pct -->99.93%<!-- /fact -->). Every one of the remaining <!-- fact:conformance_deliberate -->46<!-- /fact --> units is an intentional difference in one of four categories.
+Of the <!-- fact:conformance_total -->66,872<!-- /fact --> non-skipped units in `conformance/expected/`, `spec/baseline.json` records <!-- fact:conformance_passing -->66,826<!-- /fact --> passing units (<!-- fact:conformance_pct -->99.93%<!-- /fact -->). Every one of the remaining <!-- fact:conformance_deliberate -->46<!-- /fact --> units is an intentional difference in one of four categories.
 
 ### 1. Omitted GHC `HasCallStack` backtraces (15 units, `I-CLI-06`)
 
