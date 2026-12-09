@@ -2513,3 +2513,125 @@ fn a_drawer_runs_past_a_headline_to_its_end_line() -> Result<()> {
         ),
     ])
 }
+
+#[test]
+fn a_logbook_drawer_is_hidden_unless_the_drawer_option_names_it() -> Result<()> {
+    let logbook = "[ Div ( \"\" , [ \"LOGBOOK\" , \"drawer\" ] , [] ) [ Para [ Str \"x\" ] ] ]";
+    assert_pandoc_blocks(&[
+        (":LOGBOOK:\nx\n:END:", "[]"),
+        (
+            "* H\n:logbook:\nx\n:end:",
+            "[ Header 1 ( \"h\" , [] , [] ) [ Str \"H\" ] ]",
+        ),
+        ("#+options: d:t\n:LOGBOOK:\nx\n:END:", logbook),
+        ("#+options: d:(not \"FOO\")\n:LOGBOOK:\nx\n:END:", logbook),
+    ])
+}
+
+#[test]
+fn a_counter_cookie_is_digits_or_one_letter_and_a_bullet_item_drops_it() -> Result<()> {
+    assert_pandoc_blocks(&[
+        ("- [@3] a", "[ BulletList [ [ Plain [ Str \"a\" ] ] ] ]"),
+        ("- [@3]", "[ BulletList [ [] ] ]"),
+        (
+            "- [@3] [ ] a",
+            "[ BulletList [ [ Plain [ Str \"\\9744\" , Space , Str \"a\" ] ] ] ]",
+        ),
+        (
+            "- [@3] a :: b",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ Plain [ Str \"b\" ] ] ] ) ] ]",
+        ),
+        (
+            "- a\n- [@x] b",
+            "[ BulletList [ [ Plain [ Str \"a\" ] ] , [ Plain [ Str \"b\" ] ] ] ]",
+        ),
+        (
+            "1. [@x] a",
+            "[ OrderedList ( 24 , DefaultStyle , DefaultDelim ) [ [ Plain [ Str \"a\" ] ] ] ]",
+        ),
+        (
+            "1. [@A] a",
+            "[ OrderedList ( 1 , DefaultStyle , DefaultDelim ) [ [ Plain [ Str \"a\" ] ] ] ]",
+        ),
+        (
+            "1. [@99999999999999999999] a",
+            "[ OrderedList ( 7766279631452241919 , DefaultStyle , DefaultDelim ) [ [ Plain [ Str \"a\" ] ] ] ]",
+        ),
+        (
+            "1. [@ab] a",
+            "[ OrderedList ( 1 , DefaultStyle , DefaultDelim ) [ [ Plain [ Str \"[@ab]\" , Space , Str \"a\" ] ] ] ]",
+        ),
+        (
+            "- [@-1] a",
+            "[ BulletList [ [ Plain [ Str \"[@-1]\" , Space , Str \"a\" ] ] ] ]",
+        ),
+    ])
+}
+
+#[test]
+fn an_export_option_without_a_colon_is_reported_as_unknown() -> Result<()> {
+    let mut context = Context::pure();
+    read("#+options: x toc:nil z\n", &mut context)?;
+    let messages: Vec<String> = context
+        .log()
+        .iter()
+        .map(|message| message.text().to_string())
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "Ignoring unknown Org export option: x",
+            "Ignoring unknown Org export option: z"
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn an_unterminated_last_comment_or_fixed_width_line_of_an_included_file_is_plain_text() -> Result<()>
+{
+    let raw = "[ RawBlock (Format \"org\") \"#+include: \\\"f.org\\\"\" ]";
+    let comment = "Plain [ Str \"#\" , Space , Str \"c\" ]";
+    let fixed = "Plain [ Str \":\" , Space , Str \"x\" ]";
+    assert_included_blocks(&[
+        ("# c", raw),
+        (" # c", raw),
+        ("#\n# c", raw),
+        ("# d\n# c", raw),
+        ("\n# c", &format!("[ {comment} ]")),
+        ("#+title: t\n# c", &format!("[ {comment} ]")),
+        ("x\n# c", &format!("[ Para [ Str \"x\" ] , {comment} ]")),
+        ("x\n # c", &format!("[ Para [ Str \"x\" ] , {comment} ]")),
+        (
+            "- a\n# d\n# c",
+            &format!("[ BulletList [ [ Plain [ Str \"a\" ] ] ] , {comment} ]"),
+        ),
+        (": x", &format!("[ {fixed} ]")),
+        (" : x", &format!("[ {fixed} ]")),
+        (
+            ": y\n: x",
+            &format!("[ CodeBlock ( \"\" , [] , [] ) \"y\\n\" , {fixed} ]"),
+        ),
+        (
+            "- a\n\n: x",
+            &format!("[ BulletList [ [ Plain [ Str \"a\" ] ] ] , {fixed} ]"),
+        ),
+        ("# c\n", "[]"),
+        (": x\n", "[ CodeBlock ( \"\" , [] , [] ) \"x\\n\" ]"),
+    ])
+}
+
+#[test]
+fn an_unterminated_last_keyword_that_reads_to_the_end_after_a_list_item_gives_no_block()
+-> Result<()> {
+    let list = "[ BulletList [ [ Plain [ Str \"a\" ] ] ] ]";
+    assert_included_blocks(&[
+        ("- a\n #+macro: m", list),
+        ("- a\n #+link: a b", list),
+        ("- a\n #+options: x", list),
+        (
+            "- a\n  - b\n #+macro: m",
+            "[ BulletList [ [ Plain [ Str \"a\" ] , BulletList [ [ Plain [ Str \"b\" ] ] ] ] ] ]",
+        ),
+    ])
+}
