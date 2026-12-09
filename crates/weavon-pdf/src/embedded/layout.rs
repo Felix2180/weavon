@@ -550,15 +550,19 @@ impl ImagePiece {
 
 impl SegImage {
     /// The bottom and the top of the image as distances from the text
-    /// baseline, positive up. The text line reaches `0.9 * base` above the
-    /// baseline and `0.3 * base` below it, and the x-height is `0.5 * base`.
+    /// baseline, positive up. The font reaches `0.78 * base` above the
+    /// baseline and `0.22 * base` below it, the line box adds half the
+    /// leading on each side, and the x-height is `0.5 * base`.
     fn edges(&self, base: f64, line_height: f64) -> (f64, f64) {
+        let half_leading = (line_height - base) / 2.0;
         let height = self.height;
         let bottom = match self.align {
             VerticalAlign::Baseline => -0.2 * base,
             VerticalAlign::Middle => 0.25 * base - height / 2.0,
-            VerticalAlign::Top | VerticalAlign::TextTop => 0.9 * base - height,
-            VerticalAlign::Bottom | VerticalAlign::TextBottom => -0.3 * base,
+            VerticalAlign::Top => half_leading + 0.78 * base - height,
+            VerticalAlign::TextTop => 0.78 * base - height,
+            VerticalAlign::Bottom => -half_leading - 0.22 * base,
+            VerticalAlign::TextBottom => -0.22 * base,
             VerticalAlign::Length(_) | VerticalAlign::Em(_) | VerticalAlign::Percent(_) => {
                 -0.2 * base + self.align.shift(base, line_height)
             }
@@ -802,9 +806,10 @@ impl Line {
                     }
                 }
                 Some(SegBox::Image(piece)) => {
+                    let half_leading = (line_height - base) / 2.0;
                     let (bottom, top) = piece.edges(base, line_height);
-                    extra.0 = extra.0.max(top - 0.9 * base);
-                    extra.1 = extra.1.max(-0.3 * base - bottom);
+                    extra.0 = extra.0.max(top - half_leading - 0.78 * base);
+                    extra.1 = extra.1.max(-bottom - half_leading - 0.22 * base);
                 }
                 _ => {}
             }
