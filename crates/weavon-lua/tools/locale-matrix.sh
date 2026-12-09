@@ -12,7 +12,7 @@
 # outputs for each environment. It removes nothing.
 set -eu
 DIR=$1
-DRIVER=target/debug/examples/weavon-lua
+DRIVER="${CARGO_TARGET_DIR:-target}/debug/examples/weavon-lua"
 cat > "$DIR/locale-probe.lua" <<'LUA'
 local out = {}
 local function bytes(s) return (s:gsub('.', function(c) return c:byte() .. ' ' end)) end
