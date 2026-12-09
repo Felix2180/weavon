@@ -106,7 +106,9 @@
       "weavon-wasm-filter": 1,
       "weavon-wiki": 5
     },
-    "test-file-lines": {},
+    "test-file-lines": {
+      "weavon-org": 1
+    },
     "fn-lines": {
       "weavon": 9,
       "weavon-archive": 2,
@@ -134,7 +136,7 @@
       "weavon-markdown-core": 9,
       "weavon-markdown-writer": 1,
       "weavon-office": 4,
-      "weavon-org": 3,
+      "weavon-org": 4,
       "weavon-pdf": 31,
       "weavon-roff": 2,
       "weavon-rst": 4,
