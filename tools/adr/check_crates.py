@@ -26,6 +26,9 @@ FORMAT_LAYERS = {"2a", "2b"}
 PLANE_RULE_LAYERS = {"0", "1", "2a", "2b"}
 SPLIT_SUFFIXES = ("-core", "-cold")
 NAME = re.compile(r"`([^`]+)`")
+ALLOWED = re.compile(r"`([^`]+)`( \(build only\))?")
+ALL_KINDS = frozenset({"normal", "build", "dev"})
+BUILD_ONLY = frozenset({"build"})
 PLANE = re.compile(r"\bP\d\b")
 PLANE_GROUP = {"P2": "P1"}
 
@@ -51,7 +54,7 @@ class Arrow:
 @dataclass(frozen=True)
 class Record:
     layers: dict[str, Row]
-    planned: dict[str, frozenset[str]]
+    planned: dict[str, dict[str, frozenset[str]]]
     allowlist: frozenset[tuple[str, str]]
     forbidden: tuple[tuple[str, str], ...]
 
@@ -64,7 +67,7 @@ class Planes:
 
 @dataclass(frozen=True)
 class Workspace:
-    links: dict[str, frozenset[str]]
+    links: dict[str, dict[str, frozenset[str]]]
     folders: dict[str, Path]
 
 
@@ -111,6 +114,10 @@ def single_plane(cell: str) -> str:
     return name
 
 
+def allowed_kinds(cell: str) -> dict[str, frozenset[str]]:
+    return {name: BUILD_ONLY if build_only else ALL_KINDS for name, build_only in ALLOWED.findall(cell)}
+
+
 def parse_record(text: str) -> Record:
     rows = []
     for crate, layer, links in table(text, LAYER_HEADER, 3):
@@ -119,7 +126,7 @@ def parse_record(text: str) -> Record:
             raise InputError(f"{name}: unknown layer {layer!r}")
         rows.append((name, Row(layer, frozenset(NAME.findall(links)))))
     layers = unique(LAYER_HEADER, rows)
-    planned = unique(PLANNED_HEADER, ((one_name(row[0]), frozenset(NAME.findall(row[4]))) for row in table(text, PLANNED_HEADER, 5)))
+    planned = unique(PLANNED_HEADER, ((one_name(row[0]), allowed_kinds(row[4])) for row in table(text, PLANNED_HEADER, 5)))
     allowlist = frozenset(unique(ALLOWLIST_HEADER, (((one_name(row[0]), one_name(row[1])), None) for row in table(text, ALLOWLIST_HEADER, 3))))
     forbidden = tuple((one_name(row[0]), one_name(row[1])) for row in table(text, FORBIDDEN_HEADER, 3))
     return Record(layers, planned, allowlist, forbidden)
@@ -136,10 +143,13 @@ def parse_planes(text: str) -> Planes:
 
 def parse_workspace(metadata: dict) -> Workspace:
     crates = {package["name"] for package in metadata["packages"]}
-    links = {
-        package["name"]: frozenset(dep["name"] for dep in package["dependencies"] if dep["name"] in crates)
-        for package in metadata["packages"]
-    }
+    links = {}
+    for package in metadata["packages"]:
+        kinds = {}
+        for dep in package["dependencies"]:
+            if dep["name"] in crates:
+                kinds.setdefault(dep["name"], set()).add(dep["kind"] or "normal")
+        links[package["name"]] = {name: frozenset(found) for name, found in kinds.items()}
     folders = {
         package["name"]: Path(package["manifest_path"]).parent
         for package in metadata["packages"]
@@ -155,7 +165,7 @@ def split_parent(crate: str, crates: set[str]) -> str | None:
     return None
 
 
-def check_layers(record: Record, links: dict[str, frozenset[str]]) -> list[str]:
+def check_layers(record: Record, links: dict[str, dict[str, frozenset[str]]]) -> list[str]:
     crates = set(links)
     errors = [f"{crate}: crate folder with no row in the layer table" for crate in sorted(crates - record.layers.keys())]
     errors += [
@@ -168,8 +178,11 @@ def check_layers(record: Record, links: dict[str, frozenset[str]]) -> list[str]:
         if parent is not None and record.layers[parent].layer != row.layer:
             errors.append(f"{crate}: split crate in layer {row.layer}, but its parent {parent} is in layer {record.layers[parent].layer}")
     for crate, allowed in sorted(record.planned.items()):
-        if crate in crates:
-            errors += [f"{crate} -> {dep}: not an allowed dependency of this planned crate" for dep in sorted(links[crate] - allowed)]
+        for dep, kinds in sorted(links.get(crate, {}).items()):
+            if dep not in allowed:
+                errors.append(f"{crate} -> {dep}: not an allowed dependency of this planned crate")
+            else:
+                errors += [f"{crate} -> {dep}: {kind} dependency, but the record allows only a build dependency" for kind in sorted(kinds - allowed[dep])]
         for dep in sorted(allowed):
             target = record.layers.get(dep)
             if target is None:
@@ -225,7 +238,7 @@ def check_layers(record: Record, links: dict[str, frozenset[str]]) -> list[str]:
     return errors
 
 
-def check_planes(record: Record, planes: Planes, links: dict[str, frozenset[str]]) -> list[str]:
+def check_planes(record: Record, planes: Planes, links: dict[str, dict[str, frozenset[str]]]) -> list[str]:
     errors = [
         f"{arrow.owner}: owner of the arrow {arrow.name!r} with no row in the layer table"
         for arrow in planes.arrows
@@ -238,7 +251,7 @@ def check_planes(record: Record, planes: Planes, links: dict[str, frozenset[str]
     for crate, found in sorted(deps.items()):
         if crate not in record.layers or record.layers[crate].layer not in PLANE_RULE_LAYERS:
             continue
-        reached = {group(planes.models[dep]) for dep in found | {crate} if dep in planes.models}
+        reached = {group(planes.models[dep]) for dep in {*found, crate} if dep in planes.models}
         owned = {
             frozenset((group(source), group(target)))
             for arrow in planes.arrows

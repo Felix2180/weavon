@@ -10,19 +10,19 @@ The workspace has many crates. A contributor must know which crate owns new code
 
 ### Planned crates
 
-Each planned crate has a plane of [0005](0005-four-planes.md). A planned crate with no folder in `crates/` is not built yet. When its folder exists, its `weavon-*` dependencies must be in the column "Allowed dependencies". Each allowed dependency has a row in the layer table below. It is not in a higher layer, and it is not a split crate of a different crate.
+Each planned crate has a plane of [0005](0005-four-planes.md). A planned crate with no folder in `crates/` is not built yet. When its folder exists, its `weavon-*` dependencies must be in the column "Allowed dependencies". Each allowed dependency has a row in the layer table below. It is not in a higher layer, and it is not a split crate of a different crate. A crate can use an allowed dependency marked "(build only)" only as a build dependency.
 
 | Crate | Plane | Inputs | Outputs | Allowed dependencies |
 | --- | --- | --- | --- | --- |
 | `weavon-scene` | P2 | The page setup, styles, runs, tables and floats that a reader of a page format (DOCX, PPTX, XLSX) finds in the source | `SceneDoc`, the data model of [0007](0007-layout-input.md), which `weavon-align` and `weavon-typeset` read | `weavon-ast`, `weavon-core` |
 | `weavon-pages` | P3 | None. It is a data model | Positioned pages | none |
 | `weavon-cos` | P6 | PDF files | PDF objects | `weavon-core` |
-| `weavon-typeset` | P3, as its producer | The document tree (P1) and the typed layers (P2) | Positioned pages (P3) | `weavon-ast`, `weavon-core`, `weavon-data`, `weavon-pages`, `weavon-scene`, `weavon-align`, `weavon-font`, `weavon-math`, `weavon-vector`, `weavon-highlight`, `weavon-archive`, `weavon-tagsoup`, `weavon-buildutil` |
+| `weavon-typeset` | P3, as its producer | The document tree (P1) and the typed layers (P2) | Positioned pages (P3) | `weavon-ast`, `weavon-core`, `weavon-data`, `weavon-pages`, `weavon-scene`, `weavon-align`, `weavon-font`, `weavon-math`, `weavon-vector`, `weavon-highlight`, `weavon-archive`, `weavon-tagsoup`, `weavon-buildutil` (build only) |
 | `weavon-understand` | From P3 to P1 | Positioned pages (P3) | The document tree (P1) | `weavon-ast`, `weavon-core`, `weavon-pages` |
 | `weavon-align` | P1 and P2 | The document tree (P1) and the typed layers (P2) | The links between the tree and each layer, for example the draw order of `link` | `weavon-ast`, `weavon-core`, `weavon-scene` |
 | `weavon-trust` | P6 | PDF objects | Signatures of PDF objects | `weavon-core`, `weavon-cos` |
 
-`weavon-typeset` uses `weavon-buildutil` only as a build dependency. `weavon-typeset` does not fetch a resource. An image or a file that a document names is in the media bag of `Context` before the tree reaches `weavon-typeset`. It can still read the size of an image with `weavon-archive`.
+`weavon-typeset` does not fetch a resource. An image or a file that a document names is in the media bag of `Context` before the tree reaches `weavon-typeset`. It can still read the size of an image with `weavon-archive`.
 
 ### Layers
 

@@ -13,6 +13,7 @@ SCRIPT = Path(__file__).resolve().parent / "check_crates.py"
 
 LAYERS = {
     "weavon-ast": ("0", ""),
+    "weavon-buildutil": ("0", ""),
     "weavon-pages": ("0", ""),
     "weavon-layout": ("0", ""),
     "weavon-layout-core": ("0", ""),
@@ -26,6 +27,7 @@ LAYERS = {
 }
 LINKS = {
     "weavon-ast": [],
+    "weavon-buildutil": [],
     "weavon-layout": ["weavon-layout-core"],
     "weavon-layout-core": [],
     "weavon-core": ["weavon-ast"],
@@ -35,7 +37,8 @@ LINKS = {
     "weavon-markdown": ["weavon-html"],
     "weavon-cli": ["weavon-markdown"],
 }
-PLANNED = {"weavon-pages": "none", "weavon-typeset": "`weavon-ast`, `weavon-core`, `weavon-pages`"}
+PLANNED = {"weavon-pages": "none", "weavon-typeset": "`weavon-ast`, `weavon-core`, `weavon-pages`, `weavon-buildutil` (build only)"}
+TYPESET = ["weavon-ast", "weavon-core", "weavon-pages"]
 ALLOWLIST = [("weavon-latex-core", "weavon-layout-core")]
 FORBIDDEN = [("weavon-markdown", "fetch_resource")]
 MODELS = {"P1": "weavon-ast", "P2": "weavon-scene", "P3": "weavon-pages", "P6": "weavon-cos"}
@@ -243,6 +246,21 @@ class CheckCratesTest(unittest.TestCase):
         result = self.run_check(links={**LINKS, "weavon-pages": []})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("planned: weavon-pages", result.stdout)
+
+    def test_a_build_only_dependency_as_a_build_dependency_passes(self) -> None:
+        result = self.run_check(links={**LINKS, "weavon-pages": [], "weavon-typeset": TYPESET}, build={"weavon-typeset": ["weavon-buildutil"]})
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_build_only_dependency_as_a_normal_or_dev_dependency_fails(self) -> None:
+        built = {**LINKS, "weavon-pages": []}
+        cases = {
+            "normal": {"links": {**built, "weavon-typeset": [*TYPESET, "weavon-buildutil"]}},
+            "dev": {"links": {**built, "weavon-typeset": TYPESET}, "dev": {"weavon-typeset": ["weavon-buildutil"]}},
+        }
+        for kind, case in cases.items():
+            with self.subTest(kind=kind):
+                result = self.run_check(**case)
+                self.assertFailsWith(result, f"weavon-typeset -> weavon-buildutil: {kind} dependency, but the record allows only a build dependency")
 
     def test_a_crate_across_two_planes_with_no_arrow_fails(self) -> None:
         result = self.run_check(
