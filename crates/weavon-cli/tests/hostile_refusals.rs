@@ -1,0 +1,283 @@
+//! Named refusals of three hostile package inputs: an XML part that uses an
+//! external entity, a ZIP archive that is cut off before its
+//! end-of-central-directory record, and a password-protected Office file (an
+//! OLE compound file). Native mode names the cause and exits with 64. Compat
+//! mode keeps the message and the exit code of Pandoc 3.14. Each test builds
+//! its own package bytes.
+
+#![allow(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    reason = "a failed command or temp file operation stops the test"
+)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use weavon_archive::zip::ArchiveWriter;
+
+const WEAVON: &str = env!("CARGO_BIN_EXE_weavon");
+static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+
+struct Work(PathBuf);
+
+impl Work {
+    fn new(label: &str) -> Self {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "weavon-hostile-{label}-{}-{id}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        Self(dir)
+    }
+
+    fn write(&self, name: &str, bytes: &[u8]) -> String {
+        fs::write(self.0.join(name), bytes).expect("write input");
+        name.to_owned()
+    }
+}
+
+impl Drop for Work {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Run {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+fn weavon(dir: &Path, args: &[&str]) -> Run {
+    let out = Command::new(WEAVON)
+        .args(args)
+        .current_dir(dir)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", dir.join("home"))
+        .stdin(Stdio::null())
+        .output()
+        .expect("run weavon");
+    Run {
+        code: out.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    }
+}
+
+const SENTENCE: &str = "The copper lantern marks the harbor.";
+
+fn docx(document: &str) -> Vec<u8> {
+    let mut zip = ArchiveWriter::new();
+    let parts = [
+        (
+            "[Content_Types].xml",
+            r#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#,
+        ),
+        (
+            "_rels/.rels",
+            r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#,
+        ),
+        ("word/document.xml", document),
+    ];
+    for (name, text) in parts {
+        zip.write_deflated(name, text.as_bytes()).expect("write part");
+    }
+    zip.finish().expect("finish package")
+}
+
+fn document(doctype: &str, extra_text: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>{doctype}<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>{SENTENCE}</w:t></w:r></w:p><w:p><w:r><w:t>{extra_text}</w:t></w:r></w:p></w:body></w:document>"#
+    )
+}
+
+const EXTERNAL_DTD: &str =
+    r#"<!DOCTYPE w:document [<!ENTITY lol "lol"><!ENTITY xxe SYSTEM "file:///etc/hosts">]>"#;
+
+/// An OLE compound file with one FAT sector and one directory sector that
+/// holds a root entry and the named streams.
+fn compound_file(streams: &[&str]) -> Vec<u8> {
+    const FREE: u32 = 0xFFFF_FFFF;
+    const END_OF_CHAIN: u32 = 0xFFFF_FFFE;
+    const FAT_SECTOR: u32 = 0xFFFF_FFFD;
+    let mut file = vec![0u8; 512 * 3];
+    file[..8].copy_from_slice(b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1");
+    let header: [(usize, u32); 8] = [
+        (0x2C, 1),
+        (0x30, 1),
+        (0x38, 0x1000),
+        (0x3C, END_OF_CHAIN),
+        (0x44, END_OF_CHAIN),
+        (0x4C, 0),
+        (0x40, 0),
+        (0x48, 0),
+    ];
+    file[0x18..0x20].copy_from_slice(&[0x3E, 0, 3, 0, 0xFE, 0xFF, 9, 0]);
+    file[0x20..0x22].copy_from_slice(&[6, 0]);
+    for (at, value) in header {
+        file[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    for slot in 1..109 {
+        let at = 0x4C + slot * 4;
+        file[at..at + 4].copy_from_slice(&FREE.to_le_bytes());
+    }
+    let fat = 512;
+    for (index, value) in [FAT_SECTOR, END_OF_CHAIN].into_iter().enumerate() {
+        file[fat + index * 4..fat + index * 4 + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    for index in 2..128 {
+        file[fat + index * 4..fat + index * 4 + 4].copy_from_slice(&FREE.to_le_bytes());
+    }
+    let names = std::iter::once(("Root Entry", 5u8)).chain(streams.iter().map(|name| (*name, 2)));
+    for (index, (name, kind)) in names.enumerate() {
+        let entry = 1024 + index * 128;
+        let utf16: Vec<u8> = name
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        file[entry..entry + utf16.len()].copy_from_slice(&utf16);
+        file[entry + 64..entry + 66].copy_from_slice(&(utf16.len() as u16).to_le_bytes());
+        file[entry + 66] = kind;
+    }
+    file
+}
+
+fn assert_native_refusal(run: &Run, needles: &[&str]) {
+    assert_eq!(run.code, 64, "{}", run.stderr);
+    assert!(run.stdout.is_empty(), "stdout: {}", run.stdout);
+    for needle in needles {
+        assert!(run.stderr.contains(needle), "{needle:?} not in {:?}", run.stderr);
+    }
+}
+
+fn assert_compat(run: &Run, code: i32, stderr: &str) {
+    assert_eq!((run.code, run.stderr.as_str()), (code, stderr));
+    assert!(run.stdout.is_empty(), "stdout: {}", run.stdout);
+}
+
+#[test]
+fn a_used_external_entity_is_refused_by_name() {
+    let work = Work::new("xxe");
+    let input = work.write("b5.docx", &docx(&document(EXTERNAL_DTD, "&lol;&xxe;")));
+
+    let native = weavon(&work.0, &[&input, "-t", "plain"]);
+    assert_native_refusal(
+        &native,
+        &["DOCX", "external entity &xxe;", "file:///etc/hosts"],
+    );
+
+    let compat = weavon(&work.0, &["--compat=pandoc-3.14", &input, "-t", "plain"]);
+    assert_compat(&compat, 63, "couldn't parse docx file: DocxError\n");
+}
+
+#[test]
+fn an_unused_external_entity_declaration_still_converts() {
+    let work = Work::new("xxe-unused");
+    let input = work.write("unused.docx", &docx(&document(EXTERNAL_DTD, "&lol;")));
+    for mode in [None, Some("--compat=pandoc-3.14")] {
+        let mut args = vec![input.as_str(), "-t", "plain"];
+        args.extend(mode);
+        let run = weavon(&work.0, &args);
+        assert_eq!(run.code, 0, "{mode:?}: {}", run.stderr);
+        assert_eq!(run.stdout, format!("{SENTENCE}\n\nlol\n"), "{mode:?}");
+    }
+}
+
+fn cut_off(bytes: &[u8]) -> Vec<u8> {
+    bytes[..bytes.len() - 64].to_vec()
+}
+
+const UNPACK_PREFIXES: [(&str, &str, i32); 5] = [
+    ("docx", "couldn't unpack docx container: ", 63),
+    ("odt", "Could not unzip ODT: ", 64),
+    ("epub", "Couldn't extract ePub file: ", 64),
+    ("pptx", "Failed to unpack PPTX archive: ", 64),
+    ("xlsx", "Failed to unpack XLSX archive: ", 64),
+];
+
+#[test]
+fn a_cut_off_archive_is_refused_by_name_in_each_zip_reader() {
+    let work = Work::new("cut");
+    let truncated = cut_off(&docx(&document("", "")));
+    for (format, prefix, code) in UNPACK_PREFIXES {
+        let input = work.write(&format!("cut.{format}"), &truncated);
+        let native = weavon(&work.0, &["-f", format, &input, "-t", "plain"]);
+        assert_native_refusal(
+            &native,
+            &[
+                &format.to_ascii_uppercase(),
+                "cut off",
+                "end-of-central-directory record",
+            ],
+        );
+        let compat = weavon(
+            &work.0,
+            &["--compat=pandoc-3.14", "-f", format, &input, "-t", "plain"],
+        );
+        assert_compat(&compat, code, &format!("{prefix}not enough bytes\n"));
+    }
+}
+
+#[test]
+fn bytes_that_are_not_an_archive_are_not_called_cut_off() {
+    let work = Work::new("not-zip");
+    let input = work.write("random.docx", &[b'x'; 100]);
+    let native = weavon(&work.0, &[&input, "-t", "plain"]);
+    assert_eq!(native.code, 63, "{}", native.stderr);
+    assert!(!native.stderr.contains("cut off"), "{}", native.stderr);
+    let whole = work.write("whole.docx", &docx(&document("", "")));
+    let run = weavon(&work.0, &[&whole, "-t", "plain"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.starts_with(SENTENCE), "{}", run.stdout);
+}
+
+#[test]
+fn a_password_protected_office_file_is_refused_by_name_in_each_zip_reader() {
+    let work = Work::new("encrypted");
+    let encrypted = compound_file(&["EncryptionInfo", "EncryptedPackage"]);
+    for (format, prefix, code) in UNPACK_PREFIXES {
+        let input = work.write(&format!("locked.{format}"), &encrypted);
+        let native = weavon(&work.0, &["-f", format, &input, "-t", "plain"]);
+        assert_native_refusal(
+            &native,
+            &[
+                &format.to_ascii_uppercase(),
+                "encrypted with a password",
+                "save it with no password",
+            ],
+        );
+        let compat = weavon(
+            &work.0,
+            &["--compat=pandoc-3.14", "-f", format, &input, "-t", "plain"],
+        );
+        assert_compat(
+            &compat,
+            code,
+            &format!("{prefix}Did not find end of central directory signature\n"),
+        );
+    }
+    let docx = weavon(&work.0, &["locked.docx", "-t", "plain"]);
+    assert!(docx.stderr.contains("Microsoft Word"), "{}", docx.stderr);
+}
+
+#[test]
+fn a_legacy_binary_office_file_is_not_called_encrypted() {
+    let work = Work::new("legacy");
+    let input = work.write("legacy.docx", &compound_file(&["WordDocument", "1Table"]));
+    let native = weavon(&work.0, &[&input, "-t", "plain"]);
+    assert_native_refusal(&native, &["DOCX", "legacy binary Office file"]);
+    assert!(!native.stderr.contains("password"), "{}", native.stderr);
+    let compat = weavon(&work.0, &["--compat=pandoc-3.14", &input, "-t", "plain"]);
+    assert_compat(
+        &compat,
+        63,
+        "couldn't unpack docx container: Did not find end of central directory signature\n",
+    );
+}
