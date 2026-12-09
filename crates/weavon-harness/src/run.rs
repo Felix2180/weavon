@@ -242,6 +242,26 @@ fn failure_reason(result: &UnitResult<'_>) -> String {
     }
 }
 
+fn run_matrix(spec_dir: &Path, results: &[UnitResult<'_>]) -> Result<serde_json::Value, String> {
+    let facts: Vec<UnitFact> = results
+        .iter()
+        .filter(|r| {
+            !matches!(
+                r.outcome,
+                RunOutcome::Skipped(_) | RunOutcome::WithoutOracleData(_) | RunOutcome::UnixOnly(_)
+            )
+        })
+        .map(|r| UnitFact {
+            kind: r.unit.kind.clone(),
+            from: r.unit.from.clone(),
+            to: r.unit.to.clone(),
+            covers: r.unit.covers.clone(),
+            pass: r.outcome.passes(),
+        })
+        .collect();
+    matrix::build(spec_dir, &facts)
+}
+
 pub(super) fn run(mut session: Session) -> Result<bool, String> {
     session.require_declared_oracle()?;
     load_oracle_data(&mut session)?;
@@ -354,28 +374,10 @@ pub(super) fn run(mut session: Session) -> Result<bool, String> {
             return Err("--matrix needs the whole suite. Remove the filter.".to_owned());
         }
         Some(matrix_path) => {
-            let facts: Vec<UnitFact> = results
-                .iter()
-                .filter(|r| {
-                    !matches!(
-                        r.outcome,
-                        RunOutcome::Skipped(_)
-                            | RunOutcome::WithoutOracleData(_)
-                            | RunOutcome::UnixOnly(_)
-                    )
-                })
-                .map(|r| UnitFact {
-                    kind: r.unit.kind.clone(),
-                    from: r.unit.from.clone(),
-                    to: r.unit.to.clone(),
-                    covers: r.unit.covers.clone(),
-                    pass: r.outcome.passes(),
-                })
-                .collect();
-            Some((
-                matrix_path,
-                matrix::build(&config.root.join("spec"), &facts)?,
-            ))
+            let mut matrix = run_matrix(&config.root.join("spec"), &results)?;
+            matrix["summary"]["units"]["byte_identical"] = serde_json::json!(byte_identical);
+            matrix["summary"]["units"]["skipped"] = serde_json::json!(skipped);
+            Some((matrix_path, matrix))
         }
         None => None,
     };
