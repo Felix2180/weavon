@@ -254,6 +254,72 @@ fn the_first_declaration_of_an_entity_binds_it_in_native_mode() {
     }
 }
 
+#[test]
+fn a_used_external_parameter_entity_is_refused_by_name() {
+    let work = Work::new("parameter");
+    let declaration = r#"<!ENTITY % pe SYSTEM "file:///etc/hosts">"#;
+    let used = work.write(
+        "used.docx",
+        &docx(&document(
+            &format!("<!DOCTYPE w:document [{declaration} %pe;]>"),
+            "ok",
+        )),
+    );
+    let native = weavon(&work.0, &[&used, "-t", "plain"]);
+    assert_native_refusal(
+        &native,
+        &["DOCX", "external entity %pe;", "file:///etc/hosts"],
+    );
+    let converted = format!("{SENTENCE}\n\nok\n");
+    let compat = weavon(&work.0, &["--compat=pandoc-3.14", &used, "-t", "plain"]);
+    assert_eq!(
+        (compat.code, compat.stdout.as_str()),
+        (0, converted.as_str())
+    );
+
+    let unused = work.write(
+        "unused.docx",
+        &docx(&document(
+            &format!("<!DOCTYPE w:document [{declaration}]>"),
+            "ok",
+        )),
+    );
+    let external_subset = work.write(
+        "subset.docx",
+        &docx(&document(
+            r#"<!DOCTYPE w:document SYSTEM "file:///etc/hosts">"#,
+            "ok",
+        )),
+    );
+    for input in [&unused, &external_subset] {
+        let run = weavon(&work.0, &[input, "-t", "plain"]);
+        assert_eq!(
+            (run.code, run.stdout.as_str()),
+            (0, converted.as_str()),
+            "{input}"
+        );
+    }
+}
+
+#[test]
+fn the_html_reader_skips_an_internal_dtd_subset_in_native_mode() {
+    let work = Work::new("html-subset");
+    let input = work.write(
+        "subset.html",
+        b"<!DOCTYPE html [<!ENTITY xxe SYSTEM \"file:///etc/hosts\">]>\n<p>&xxe; text</p>\n",
+    );
+    let native = weavon(&work.0, &["-f", "html", &input, "-t", "plain"]);
+    assert_eq!((native.code, native.stdout.as_str()), (0, "&xxe; text\n"));
+    let compat = weavon(
+        &work.0,
+        &["--compat=pandoc-3.14", "-f", "html", &input, "-t", "plain"],
+    );
+    assert_eq!(
+        (compat.code, compat.stdout.as_str()),
+        (0, "]>\n\n&xxe; text\n")
+    );
+}
+
 const W_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const R_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const RELS_NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
