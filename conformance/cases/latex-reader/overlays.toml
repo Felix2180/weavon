@@ -1,0 +1,298 @@
+# Beamer overlay specifications. An overlay such as <2> or <+-> directly after
+# a command name, or after its spaces, leaves the text. The command then reads
+# its arguments as usual. An overlay holds letters, digits, spaces, tabs and
+# the characters , + - | @ :, and is not empty.
+from = "latex"
+to = []
+
+[[case]]
+id = "uncover"
+input = "a \\uncover<2>{u} b\n"
+to = ["plain"]
+
+[[case]]
+id = "only-alone"
+input = "\\only<1>{o}\n"
+to = ["plain"]
+
+[[case]]
+id = "only-in-text"
+input = "a \\only<1>{o} b\n"
+
+[[case]]
+id = "visible-range"
+input = "a \\visible<2->{v} b\n"
+
+[[case]]
+id = "uncover-letter"
+input = "a \\uncover<2>u b\n"
+
+[[case]]
+id = "uncover-text-after"
+input = "a \\uncover<2>{u}c\n"
+
+[[case]]
+id = "unknown-two-groups"
+input = "a \\foo<2>{x}{y} b\n"
+
+[[case]]
+id = "unknown-option"
+input = "a \\foo<2>[o]{x} b\n"
+
+[[case]]
+id = "unknown-space-before"
+input = "a \\foo <2> b\n"
+
+[[case]]
+id = "unknown-group-after-space"
+input = "a \\foo<2> {x} b\n"
+
+[[case]]
+id = "textbf"
+input = "a \\textbf<2>{u} b\n"
+
+[[case]]
+id = "textbf-words"
+input = "a \\textbf<x y>{u} b\n"
+
+[[case]]
+id = "textbf-list"
+input = "a \\textbf<2,3>{u} b\n"
+
+[[case]]
+id = "textbf-plus"
+input = "a \\textbf<+->{u} b\n"
+
+[[case]]
+id = "textbf-action"
+input = "a \\textbf<2| alert@3>{u} b\n"
+
+[[case]]
+id = "textbf-open-start"
+input = "a \\textbf<-2>{u} b\n"
+
+[[case]]
+id = "textbf-spaces"
+input = "a \\textbf< 2 >{u} b\n"
+
+[[case]]
+id = "textbf-tab"
+input = "a \\textbf<2\t>{u} b\n"
+
+[[case]]
+id = "textbf-colon"
+input = "a \\textbf<2:3>{u} b\n"
+
+[[case]]
+id = "textbf-accented-letter"
+input = "a \\textbf<é>{u} b\n"
+
+[[case]]
+id = "textbf-line-end-after"
+input = "a \\textbf<2>\n{u} b\n"
+
+[[case]]
+id = "textbf-comment-after"
+input = "a \\textbf<2>%c\n{u} b\n"
+
+[[case]]
+id = "textbf-space-before"
+input = "a \\textbf <2> {u} b\n"
+
+[[case]]
+id = "not-empty"
+input = "a \\textbf<>{u} b\n"
+
+[[case]]
+id = "not-unclosed"
+input = "a \\textbf<2{u} b\n"
+
+[[case]]
+id = "not-line-end-inside"
+input = "a \\textbf<2\n>{u} b\n"
+
+[[case]]
+id = "not-nested"
+input = "a \\textbf<<2>>{u} b\n"
+
+[[case]]
+id = "not-group-inside"
+input = "a \\textbf<{2}>{u} b\n"
+
+[[case]]
+id = "not-dot"
+input = "a \\textbf<2.3>{u} b\n"
+
+[[case]]
+id = "not-star"
+input = "a \\textbf<2*3>{u} b\n"
+
+[[case]]
+id = "one-overlay-only"
+input = "a \\textbf<2><3>{u} b\n"
+
+[[case]]
+id = "close-twice"
+input = "a \\textbf<2>>{u} b\n"
+
+[[case]]
+id = "not-after-line-end"
+input = "a \\textbf\n<2>{u} b\n"
+
+[[case]]
+id = "not-after-symbol-space"
+input = "a \\& <2> b\n"
+
+[[case]]
+id = "not-after-group"
+input = "a \\foo{x}<2> b\n"
+
+[[case]]
+id = "not-after-argument"
+input = "a \\textbf{x}<2> b\n"
+
+[[case]]
+id = "latex-logo"
+input = "a \\LaTeX<2> b\n"
+
+[[case]]
+id = "latex-logo-space"
+input = "a \\LaTeX <2> b\n"
+
+[[case]]
+id = "section-sign"
+input = "a \\S<2> b\n"
+
+[[case]]
+id = "textless"
+input = "a \\textless<2> b\n"
+
+[[case]]
+id = "ampersand"
+input = "a \\&<2> b\n"
+
+[[case]]
+id = "percent"
+input = "a \\%<2> b\n"
+
+[[case]]
+id = "control-space"
+input = "a \\ <2> b\n"
+
+[[case]]
+id = "line-break"
+input = "a \\\\<2> b\n"
+
+[[case]]
+id = "emph"
+input = "a \\emph<2>{u} b\n"
+
+[[case]]
+id = "textit"
+input = "a \\textit<2>{u} b\n"
+
+[[case]]
+id = "mbox"
+input = "a \\mbox<2>{u} b\n"
+
+[[case]]
+id = "url"
+input = "a \\url<2>{http://x} b\n"
+
+[[case]]
+id = "href"
+input = "a \\href<2>{http://x}{t} b\n"
+
+[[case]]
+id = "footnote"
+input = "a \\footnote<2>{n} b\n"
+
+[[case]]
+id = "ref"
+input = "a \\ref<2>{x} b\n"
+
+[[case]]
+id = "label"
+input = "a \\label<2>{x} b\n"
+
+[[case]]
+id = "includegraphics"
+input = "a \\includegraphics<2>{f.png} b\n"
+
+[[case]]
+id = "textcolor"
+input = "a \\textcolor<2>{red}{u} b\n"
+
+[[case]]
+id = "hspace"
+input = "a \\hspace<2>{1em} b\n"
+
+[[case]]
+id = "section"
+input = "\\section<2>{S}\n"
+
+[[case]]
+id = "section-in-text"
+input = "a \\section<2>{S} b\n"
+
+[[case]]
+id = "section-option"
+input = "\\section<2>[s]{S}\n"
+
+[[case]]
+id = "item-outside-list"
+input = "a \\item<2> b\n"
+
+[[case]]
+id = "alert-empty"
+input = "a \\alert<>{u} b\n"
+
+[[case]]
+id = "alert-nested"
+input = "a \\alert<<2>>{u} b\n"
+
+[[case]]
+id = "alert-words"
+input = "a \\alert<x y>{u} b\n"
+
+[[case]]
+id = "declaration"
+input = "a {\\bf<2> x} b\n"
+
+[[case]]
+id = "math-keeps-overlay"
+input = "$\\alpha<n> b$\n"
+
+[[case]]
+id = "display-math-keeps-overlay"
+input = "\\[\\alpha<n>\\]\n"
+
+[[case]]
+id = "raw-uncover"
+input = "a \\uncover<2>{u} b\n"
+from = "latex+raw_tex"
+
+[[case]]
+id = "raw-unknown-arguments"
+input = "a \\foo<2>[o]{x}{y} b\n"
+from = "latex+raw_tex"
+
+[[case]]
+id = "raw-unknown-group-after-space"
+input = "a \\foo<2> {x} b\n"
+from = "latex+raw_tex"
+
+[[case]]
+id = "raw-in-code"
+input = "\\texttt{\\x<2> y}\n"
+from = "latex+raw_tex"
+
+[[case]]
+id = "raw-textbf"
+input = "a \\textbf<2>{u} b\n"
+from = "latex+raw_tex"
+
+[[case]]
+id = "raw-declaration"
+input = "a {\\bf<2> x} b\n"
+from = "latex+raw_tex"
