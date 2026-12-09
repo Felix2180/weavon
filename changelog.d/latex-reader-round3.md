@@ -10,3 +10,7 @@
   `\newenvironment` at the start of a block whose body starts on a new line. The
   body is plain text with no span, and the line ends at its edges go. A body
   with a declaration such as `\em` also gives no span (#113).
+- Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the LaTeX reader for Beamer overlay specifications such
+  as `<2>` or `<+->` after a command name. The reader skips them, so
+  `\uncover<2>{u}`, `\only<1>{o}` and `\visible<2->{v}` leave no text, and
+  `\textbf<2>{u}` is bold text.

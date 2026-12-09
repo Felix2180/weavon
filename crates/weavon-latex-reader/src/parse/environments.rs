@@ -559,8 +559,8 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 continue;
             }
             self.bump();
+            self.skip_overlay(true);
             self.skip_word_spaces();
-            self.skip_overlay();
             let term = if name == "description" {
                 match self.bracket_tokens() {
                     Some(tokens) => Some(self.inlines_of(tokens)?),

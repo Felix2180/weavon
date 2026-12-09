@@ -377,6 +377,9 @@ pub struct Parser<'a, 'c> {
     pub after_newcommand_at: Option<usize>,
     /// True while the block loop reads the first token of a block.
     pub block_start: bool,
+    /// The value of `bumps` directly after the last overlay that the parser
+    /// skipped.
+    pub overlay_end: usize,
     pub fi_profile: Vec<(i64, i64)>,
     pub profile_valid: usize,
     pub macros: Scoped<Macro>,
@@ -498,6 +501,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             expansion_call: None,
             after_newcommand_at: None,
             block_start: false,
+            overlay_end: usize::MAX,
             fi_profile: Vec::new(),
             profile_valid: 0,
             macros: Scoped::default(),

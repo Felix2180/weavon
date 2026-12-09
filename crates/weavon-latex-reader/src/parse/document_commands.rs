@@ -16,6 +16,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         }
         if let Some(base) = sectioning_level(name) {
             self.bump();
+            self.skip_overlay(true);
             self.skip_word_spaces();
             let star = self.star();
             self.skip_options()?;
@@ -177,6 +178,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             }
             "item" | "raggedright" => {
                 self.bump();
+                self.skip_overlay(true);
                 self.skip_word_spaces();
                 self.star();
                 if name == "item" {

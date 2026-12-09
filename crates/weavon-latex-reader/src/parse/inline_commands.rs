@@ -59,10 +59,6 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 self.reference_command(name, source, out)
             }
             "alert" | "hl" => {
-                if name == "alert" {
-                    self.skip_word_spaces();
-                    self.skip_overlay();
-                }
                 let text = self.argument_inlines_untrimmed()?;
                 let class = if name == "hl" { "mark" } else { name };
                 out.push(Inline::span(
@@ -179,31 +175,6 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         let p = &mut *self.0;
         translations::switch(p.context, &mut p.translation_tables, &language);
         Ok(())
-    }
-
-    pub(super) fn skip_overlay(&mut self) {
-        if !self
-            .peek_raw()
-            .is_some_and(|tok| tok.tag() == KindTag::Other && tok.raw_payload() == u32::from(b'<'))
-        {
-            return;
-        }
-        let mut tokens = self.scan();
-        let _ = tokens.next();
-        let close = tokens
-            .take_while(|token| {
-                !matches!(
-                    token.kind(),
-                    Kind::Par | Kind::Newline | Kind::Open | Kind::Close
-                )
-            })
-            .position(|token| token.kind() == Kind::Other('>'));
-        if let Some(close) = close {
-            for _ in 0..close + 2 {
-                self.bump();
-            }
-            self.skip_word_spaces();
-        }
     }
 
     fn text_command(&mut self, name: &str, source: &str, out: &mut Inlines, until: Until) -> R<()> {

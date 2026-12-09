@@ -9,6 +9,18 @@ impl<'a, 'c> Parser<'a, 'c> {
             .get(1..)
             .and_then(|rest| rest.chars().next())
             .is_some_and(|ch| ch.is_alphabetic() || ch == '@');
+        self.unknown_inline_after(source, skip_spaces, out)
+    }
+
+    /// An unknown command whose name the parser read. `skip_spaces` is
+    /// false after an overlay, because only a control word takes the spaces
+    /// directly after it.
+    pub fn unknown_inline_after(
+        &mut self,
+        source: &str,
+        skip_spaces: bool,
+        out: &mut Inlines,
+    ) -> R<()> {
         let spaces_after_option = matches!(
             source,
             "\\linebreak" | "\\nolinebreak" | "\\pagebreak" | "\\nopagebreak"

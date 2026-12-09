@@ -102,9 +102,13 @@ impl<'a, 'c> Parser<'a, 'c> {
         }
     }
 
-    /// Skips the spaces after a control word, as TeX does.
+    /// Skips the spaces after a control word, as TeX does. The spaces after
+    /// an overlay stay, because the control word took its spaces before it.
     #[inline]
     pub fn skip_word_spaces(&mut self) {
+        if self.bumps == self.overlay_end {
+            return;
+        }
         while matches!(self.peek_raw().map(|tok| tok.kind()), Some(Kind::Space)) {
             self.bump();
         }
@@ -710,6 +714,8 @@ impl<'a, 'c> Parser<'a, 'c> {
     /// An argument that a macro or a conditional can give is not checked.
     /// The end of the input, or a paragraph break, is `unexpected ()`.
     pub fn check_argument(&self, name: &str, skip: usize) -> R<()> {
+        // The argument follows the overlay of the command.
+        let skip = skip + self.overlay_len(skip, true).unwrap_or(0);
         if matches!(
             name,
             "item"
