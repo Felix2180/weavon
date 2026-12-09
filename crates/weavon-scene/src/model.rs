@@ -286,8 +286,12 @@ pub struct Section {
 #[derive(Debug, Clone, PartialEq)]
 pub struct BodyNode {
     /// The tree block that the reader made from the node. `None` marks a node
-    /// that is not in the tree, for example an empty spacer paragraph, a
-    /// paragraph with only deleted text, or an anchor on an empty paragraph.
+    /// that is not in the tree. The DOCX reader of Pandoc 3.14 makes no block
+    /// for an empty spacer paragraph or for a shape anchor on an empty
+    /// paragraph. It makes no block for a paragraph with only deleted text
+    /// under the default `--track-changes=accept`, but it makes a `Para` under
+    /// `all` and `reject`. A picture anchor on an empty paragraph is in the
+    /// tree as a `Para` that holds the `Image`.
     pub block: Option<BlockRef>,
     /// The node.
     pub node: SceneNode,
