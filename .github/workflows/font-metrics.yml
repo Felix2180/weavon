@@ -1,6 +1,6 @@
 name: Font metrics
 
-# Not a required check. Windows has the Office fonts that tools/fonts/ compares.
+# Windows has the Office fonts that tools/fonts/ compares.
 on:
   pull_request:
     paths:

@@ -1,10 +1,3 @@
-"""Read names, units per em, and advance widths from TrueType and OpenType files.
-
-The reader knows the sfnt table directory, TrueType collections (`ttcf`), and
-the tables `head`, `hhea`, `hmtx`, `name`, and `cmap` (formats 4 and 12). The
-gate runs the tests of `tools/fonts/` with the Python standard library only.
-"""
-
 from __future__ import annotations
 
 import struct

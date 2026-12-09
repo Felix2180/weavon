@@ -1,5 +1,3 @@
-"""Tests for `tools/fonts/metric_widths.py` with small fonts that the tests write."""
-
 from __future__ import annotations
 
 import hashlib
@@ -171,6 +169,11 @@ class MetricWidthsTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("sha256", result.stderr)
         self.assertEqual(result.stdout, "")
+
+    def test_a_missing_manifest_is_a_tool_error(self) -> None:
+        result = run("--all", "--manifest", str(self.tmp / "missing.json"), "--ref-dir", str(self.tmp))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("cannot read the manifest", result.stderr)
 
     def write_manifest(self, font: Path, sha256: str) -> Path:
         manifest = {

@@ -1,17 +1,5 @@
 """Compare the advance widths of each Office font with its open replacement.
 
-A Word file breaks its lines at the advance widths of its fonts. When an open
-font has the same advance widths as the Office font, a converter that uses the
-open font gets the same line breaks.
-
-    python3 tools/fonts/metric_widths.py --all --json result.json
-    python3 tools/fonts/metric_widths.py --pair Arial/Arimo
-    python3 tools/fonts/metric_widths.py --pair NAME --ref a.ttf --open b.ttf
-
-`open_fonts.json` lists the pairs and the pinned download of each open font.
-The tool searches the system font folders for the Office fonts, downloads each
-open font into a cache folder, checks its SHA-256, and compares the fonts.
-
 Exit codes: 0 when each selected pair and style has equal widths on all test
 strings, 1 when one differs or cannot be measured, 2 for a tool error.
 """
@@ -280,7 +268,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.ref:
             rows = measure_files(args.pair, args.ref, args.open)
         else:
-            manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
+            try:
+                manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as error:
+                raise ToolError(f"{args.manifest}: cannot read the manifest: {error}") from error
             pairs = manifest["pairs"]
             if args.pair:
                 pairs = [p for p in pairs if f"{p['office']}/{p['open']}".lower() == args.pair.lower()]
