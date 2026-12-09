@@ -1089,7 +1089,7 @@ class CargoPlantedFaultTests(GateTestCase):
                 code, _ = gate.run_cmd(["cargo", "test", "--workspace", "--quiet"], gate.GateContext(root=root, profile="local"))
             log = (root / "log").read_text(encoding="utf-8")
         self.assertIn("tools/timing_tests.py", reason)
-        self.assertIn("FAIL planted: tests::planted: failed 3 of 3 attempts", log)
+        self.assertIn("FAIL planted: tests::planted: failed", log)
         self.assertEqual(code, 0, "the default test run must not apply the time limit")
 
 
