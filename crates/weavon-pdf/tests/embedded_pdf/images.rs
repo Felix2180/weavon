@@ -394,6 +394,172 @@ fn sizes_images_from_attributes_and_the_page() {
     assert!(body.contains("q 16 0 0 12 298 "));
 }
 
+fn first_image_rect(pdf: &[u8]) -> [f64; 4] {
+    let body = text(pdf);
+    let at = body.find(" Do Q").expect("an image");
+    let line_start = body[..at].rfind('q').expect("a matrix");
+    let numbers: Vec<f64> = body[line_start..at]
+        .split_whitespace()
+        .filter_map(|word| word.parse().ok())
+        .collect();
+    [numbers[0], numbers[3], numbers[4], numbers[5]]
+}
+
+fn inline_image_line(style: &str) -> (f64, [f64; 4]) {
+    sized_inline_image_line("8pt", style)
+}
+
+fn sized_inline_image_line(height: &str, style: &str) -> (f64, [f64; 4]) {
+    let dot = png_rows(1, 0, &[vec![200]], 0);
+    let mut line = words("Xx");
+    line.push(Inline::Space);
+    line.push(image(
+        "dot.png",
+        "dot",
+        &[("height", height), ("style", style)],
+    ));
+    line.push(Inline::Space);
+    line.extend(words("yy"));
+    let mut context = media_context(&[("dot.png", &dot)]);
+    let pdf = render_with(&doc(&[], vec![Block::Para(line)]), &mut context);
+    (text_positions(&pdf)[0], first_image_rect(&pdf))
+}
+
+#[test]
+fn vertical_align_places_an_inline_image_against_the_text_line() {
+    let size = 11.0;
+    let line_height = 1.4 * size;
+    let half_leading = (line_height - size) / 2.0;
+    let ascent = 0.78 * size;
+    let descent = 0.22 * size;
+    let image = 8.0;
+    let baseline_drop = -0.2 * size;
+    let (plain, _) = inline_image_line("");
+    for (align, bottom) in [
+        ("baseline", baseline_drop),
+        ("middle", 0.25 * size - image / 2.0),
+        ("top", half_leading + ascent - image),
+        ("text-top", ascent - image),
+        ("bottom", -half_leading - descent),
+        ("text-bottom", -descent),
+        ("-6pt", baseline_drop - 6.0),
+        ("-1em", baseline_drop - size),
+        ("-50%", baseline_drop - line_height / 2.0),
+    ] {
+        let (baseline, [_, height, _, y]) = inline_image_line(&format!("vertical-align: {align}"));
+        assert!((height - 8.0).abs() < 0.01, "{align}: {height}");
+        assert!(
+            (y - baseline - bottom).abs() < 0.01,
+            "{align}: the image bottom is {} from the baseline, not {bottom}",
+            y - baseline
+        );
+        assert!(
+            (baseline - plain).abs() < 0.01,
+            "{align}: {baseline} {plain}"
+        );
+    }
+}
+
+#[test]
+fn an_extreme_vertical_align_stays_bounded() {
+    let (_, bounded) = inline_image_line("vertical-align: 720pt");
+    let huge_length = format!("1{}pt", "0".repeat(300));
+    for align in ["1e308em", huge_length.as_str(), "1e300%"] {
+        let (_, rect) = inline_image_line(&format!("vertical-align: {align}"));
+        assert!(
+            rect.iter().all(|value| value.is_finite()),
+            "{align}: {rect:?}"
+        );
+        assert_eq!(rect, bounded, "{align}");
+        let (_, low) = inline_image_line(&format!("vertical-align: -{align}"));
+        assert!((low[1] - 8.0).abs() < 0.01, "-{align}: {low:?}");
+    }
+}
+
+#[test]
+fn an_explicit_baseline_keeps_a_tall_image_in_the_text_line() {
+    let (baseline, [_, height, _, y]) = sized_inline_image_line("20pt", "vertical-align: baseline");
+    assert!((height - 20.0).abs() < 0.01, "{height}");
+    assert!((y - baseline + 2.2).abs() < 0.01, "{y} {baseline}");
+}
+
+fn baselines(pdf: &[u8]) -> Vec<f64> {
+    let mut lines: Vec<f64> = Vec::new();
+    for y in text_positions(pdf) {
+        if lines.last().is_none_or(|last| (last - y).abs() > 0.01) {
+            lines.push(y);
+        }
+    }
+    lines
+}
+
+#[test]
+fn an_inline_image_inside_the_line_box_keeps_the_line_pitch() {
+    let dot = png_rows(1, 0, &[vec![200]], 0);
+    let below_inline_cap_and_line_box_top = "12.5pt";
+    let small = || {
+        image(
+            "dot.png",
+            "dot",
+            &[("height", below_inline_cap_and_line_box_top)],
+        )
+    };
+    let mut lines = words("one");
+    lines.push(Inline::LineBreak);
+    lines.extend(words("two"));
+    lines.push(Inline::Space);
+    lines.push(small());
+    lines.push(Inline::LineBreak);
+    lines.extend(words("three"));
+    let mut heading = words("Heading");
+    heading.push(Inline::Space);
+    heading.push(small());
+    let blocks = vec![
+        Block::header(2, Attr::new("h", vec![], vec![]), heading),
+        Block::Para(lines),
+    ];
+    let mut context = media_context(&[("dot.png", &dot)]);
+    let with_images = baselines(&render_with(&doc(&[], blocks), &mut context));
+    let plain = baselines(&render(&doc(
+        &[],
+        vec![
+            header(2, "h", "Heading"),
+            Block::Para(vec![
+                Inline::Str("one".into()),
+                Inline::LineBreak,
+                Inline::Str("two".into()),
+                Inline::LineBreak,
+                Inline::Str("three".into()),
+            ]),
+        ],
+    )));
+    assert_eq!(with_images.len(), plain.len(), "{with_images:?} {plain:?}");
+    for (with_image, plain) in with_images.iter().zip(&plain) {
+        assert!(
+            (with_image - plain).abs() < 0.01,
+            "{with_images:?} {plain:?}"
+        );
+    }
+}
+
+#[test]
+fn a_block_image_ignores_vertical_align() {
+    let dot = png_rows(1, 0, &[vec![200]], 0);
+    let document = doc(
+        &[],
+        vec![Block::Para(vec![image(
+            "dot.png",
+            "dot",
+            &[("height", "40pt"), ("style", "vertical-align: middle")],
+        )])],
+    );
+    let mut context = media_context(&[("dot.png", &dot)]);
+    let pdf = render_with(&document, &mut context);
+    let [w, h, _, _] = first_image_rect(&pdf);
+    assert!((w - 40.0).abs() < 0.01, "{w}");
+    assert!((h - 40.0).abs() < 0.01, "{h}");
+}
+
 #[test]
 fn moves_a_tall_figure_to_the_next_page_and_fits_it_to_the_page() {
     // A gray PNG of 1 x 10 pixels: 1 x 10 points at its natural size.

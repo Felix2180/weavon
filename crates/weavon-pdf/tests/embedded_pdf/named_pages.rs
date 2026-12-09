@@ -96,6 +96,35 @@ fn named_pages_print_independent_page_counters() {
 }
 
 #[test]
+fn group_pages_counts_the_current_named_group() {
+    let css = r#"
+        @page { margin: 72pt; @bottom-center { content: counter(page) " / " counter(group-pages); } }
+        .body { page: body; }
+        .plain { break-before: page; }
+    "#;
+    let document = doc(
+        &[],
+        vec![
+            named_page_div("body", "BodyOne"),
+            named_page_div("body", "BodyTwo"),
+            page_break_div("plain", "Plain"),
+        ],
+    );
+    let pages = render_pages_with_css(&document, css);
+    assert_eq!(pages.len(), 3, "{pages:?}");
+    let footer = |index: usize| {
+        let text = &pages[index];
+        let start = text.rfind(" Tf (").map_or(0, |i| i + " Tf (".len());
+        text[start..].split(')').next().unwrap_or("").to_owned()
+    };
+    assert_eq!(footer(0), "1 / 3");
+    assert_eq!(footer(1), "2 / 3");
+    // A block without a `page` property keeps the name of the page before it,
+    // so the body group runs to the last page.
+    assert_eq!(footer(2), "3 / 3");
+}
+
+#[test]
 fn a_named_group_that_spans_pages_counts_on_when_the_name_starts_again() {
     let css = r#"
         @page { margin: 72pt; @bottom-center { content: counter(page); } }
@@ -119,6 +148,30 @@ fn a_named_group_that_spans_pages_counts_on_when_the_name_starts_again() {
     };
     for index in 0..pages.len() {
         assert_eq!(footer(index), (index + 1).to_string(), "page {index}");
+    }
+}
+
+#[test]
+fn group_pages_counts_every_page_of_a_group_that_spans_pages() {
+    let css = r#"
+        @page { margin: 72pt; @bottom-center { content: counter(page) " / " counter(group-pages); } }
+        .body { page: body; }
+    "#;
+    let long: Vec<Block> = (0..120).map(|i| para(&format!("Line {i}"))).collect();
+    let document = doc(
+        &[],
+        vec![Block::div(Attr::new("", vec!["body".into()], vec![]), long)],
+    );
+    let pages = render_pages_with_css(&document, css);
+    assert!(pages.len() >= 2, "{}", pages.len());
+    let footer = |index: usize| {
+        let text = &pages[index];
+        let start = text.rfind(" Tf (").map_or(0, |i| i + " Tf (".len());
+        text[start..].split(')').next().unwrap_or("").to_owned()
+    };
+    for index in 0..pages.len() {
+        let expected = format!("{} / {}", index + 1, pages.len());
+        assert_eq!(footer(index), expected, "page {index}");
     }
 }
 
@@ -166,4 +219,42 @@ fn stylesheets_without_named_pages_keep_the_document_page_count() {
         let expected = format!("Page {} of 3", index + 1);
         assert!(page.contains(&expected), "{expected:?} not in {page:?}");
     }
+}
+
+#[test]
+fn a_heading_in_a_list_keeps_the_table_of_contents_anchor_of_its_own_page() {
+    // The list heading is drawn but not listed. The body heading has no id,
+    // so its anchor comes from the shared heading order, and the entry must
+    // print the page where the heading is drawn, not the list heading page.
+    let css = r##"
+        h1 { break-before: page; }
+    "##;
+    let document = doc(
+        &[("pdf-css", meta_text(css))],
+        vec![
+            Block::BulletList(vec![vec![header(1, "", "Hidden")]]),
+            header(1, "", "Chapter One"),
+            para("Body text."),
+        ],
+    );
+    let mut writer_options = WriterOptions::default();
+    writer_options.table_of_contents = true;
+    let mut ctx = Context::pure();
+    let pdf = write_embedded_pdf_from_writer_options(&document, &writer_options, &mut ctx).unwrap();
+    check_structure(&pdf);
+    let pages = content_streams(&pdf);
+    assert_eq!(pages.len(), 3, "contents and two chapter pages");
+    let chapter_page = pages
+        .iter()
+        .position(|page| page.contains("Chapter One") && page.contains("Body text"))
+        .expect("the chapter page");
+    let contents = pages.first().expect("the contents page").clone();
+    // The entry prints its page number right after the ` … ` text.
+    let printed = contents
+        .split("( \u{2026} ")
+        .nth(1)
+        .and_then(|tail| tail.split(')').next())
+        .and_then(|digits| digits.parse::<usize>().ok())
+        .unwrap_or_else(|| panic!("no page number in {contents}"));
+    assert_eq!(printed, chapter_page + 1, "{contents}");
 }
