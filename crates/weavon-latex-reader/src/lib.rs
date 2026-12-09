@@ -440,10 +440,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        windows,
-        ignore = "LIM-279: this test overflows its 2 MB stack in a Windows debug build"
-    )]
     fn round_two_constructs_use_the_default_stack_limit() {
         on_small_stack(|| {
             let limit = Context::pure().limits.max_nesting_depth;

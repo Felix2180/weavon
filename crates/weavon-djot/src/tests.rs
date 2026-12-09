@@ -95,6 +95,87 @@ fn writer_alternates_bullet_markers_like_pandoc() {
 }
 
 #[test]
+fn writer_keeps_spans_without_attributes_like_pandoc() {
+    let span = |nodes| Inline::span(Attr::default(), nodes);
+    let cases = [
+        (vec![span(vec![plain("x")])], "[x]{}\n"),
+        (
+            vec![plain("a"), span(vec![plain("x")]), plain("z")],
+            "a[x]{}z\n",
+        ),
+        (vec![span(vec![])], "[]{}\n"),
+        (
+            vec![Inline::Emph(vec![span(vec![plain("x")])])],
+            "_[x]{}_\n",
+        ),
+        (
+            vec![Inline::span(
+                Attr::new("i", vec![], vec![]),
+                vec![plain("x")],
+            )],
+            "[x]{#i}\n",
+        ),
+    ];
+    for (nodes, expected) in cases {
+        let doc = Pandoc {
+            blocks: vec![Block::Para(nodes)],
+            ..Pandoc::default()
+        };
+        assert_eq!(write(&doc, &mut Context::pure()).unwrap(), expected);
+    }
+}
+
+#[test]
+fn writer_braces_delimiters_like_pandoc() {
+    let para = |nodes: Vec<Inline>| {
+        let mut all = vec![plain("a")];
+        all.extend(nodes);
+        all.push(plain("z"));
+        Block::Para(all)
+    };
+    let cases = [
+        (para(vec![Inline::Emph(vec![])]), "a{__}z\n"),
+        (para(vec![Inline::Strong(vec![Inline::Space])]), "a{* *}z\n"),
+        (
+            para(vec![Inline::Superscript(vec![Inline::Space, plain("x")])]),
+            "a{^ x^}z\n",
+        ),
+        (
+            para(vec![Inline::Subscript(vec![plain("x"), Inline::SoftBreak])]),
+            "a{~x ~}z\n",
+        ),
+        (
+            para(vec![Inline::Quoted(
+                weavon_ast::QuoteType::DoubleQuote,
+                vec![plain("x ")],
+            )]),
+            "a{\"x \"}z\n",
+        ),
+        (
+            para(vec![Inline::Emph(vec![
+                plain("x"),
+                Inline::Emph(vec![plain("y")]),
+            ])]),
+            "a_x{_y_}_z\n",
+        ),
+        (
+            para(vec![Inline::Strong(vec![Inline::Emph(vec![
+                Inline::Strong(vec![plain("x")]),
+            ])])]),
+            "a*_{*x*}_*z\n",
+        ),
+        (para(vec![Inline::Emph(vec![plain("x")])]), "a_x_z\n"),
+    ];
+    for (block, expected) in cases {
+        let doc = Pandoc {
+            blocks: vec![block],
+            ..Pandoc::default()
+        };
+        assert_eq!(write(&doc, &mut Context::pure()).unwrap(), expected);
+    }
+}
+
+#[test]
 fn writer_always_writes_the_figure_caption_div() {
     let figure = |blocks| {
         Block::Figure(Box::new((

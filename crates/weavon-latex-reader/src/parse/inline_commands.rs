@@ -58,6 +58,24 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             | "ref" | "vref" | "eqref" | "autoref" | "cref" | "Cref" | "includegraphics" => {
                 self.reference_command(name, source, out)
             }
+            "enquote" | "foreignquote" | "hyphenquote" => self.quoted_argument(name, out),
+            "textcolor" | "colorbox" | "MakeUppercase" | "uppercase" | "MakeLowercase"
+            | "lowercase" | "MakeTitlecase" | "NoCaseChange" | "SI" | "qty" | "si" | "unit"
+            | "num" | "ang" | "SIlist" | "SIrange" | "qtylist" | "qtyrange" | "numlist"
+            | "numrange" | "ensuremath" => self.semantic_command(name, out),
+            _ => self.command_with_own_locals(name, source, depth, out),
+        }
+    }
+
+    #[inline(never)]
+    fn command_with_own_locals(
+        &mut self,
+        name: &str,
+        source: &str,
+        depth: u32,
+        out: &mut Inlines,
+    ) -> R<()> {
+        match name {
             "alert" | "hl" => {
                 if name == "alert" {
                     self.skip_word_spaces();
@@ -110,7 +128,6 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 out.push(Inline::Note(content?));
                 Ok(())
             }
-            "enquote" | "foreignquote" | "hyphenquote" => self.quoted_argument(name, out),
             "foreignlanguage" => {
                 let language = babel_language(&self.argument_text()?, self.native_features);
                 let text = self.argument_inlines_untrimmed()?;
@@ -127,10 +144,6 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 out.push(Inline::span(dir_attr(dir), text));
                 Ok(())
             }
-            "textcolor" | "colorbox" | "MakeUppercase" | "uppercase" | "MakeLowercase"
-            | "lowercase" | "MakeTitlecase" | "NoCaseChange" | "SI" | "qty" | "si" | "unit"
-            | "num" | "ang" | "SIlist" | "SIrange" | "qtylist" | "qtyrange" | "numlist"
-            | "numrange" | "ensuremath" => self.semantic_command(name, out),
             _ => {
                 if self.field.is_none()
                     && let Some(term) = caption_term(name)
