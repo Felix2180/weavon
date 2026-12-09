@@ -203,7 +203,7 @@ impl<'a> Render<'a> {
             Block::RawBlock(b) => {
                 let (format, content) = &**b;
                 let raw = if is_raw_djot(format) {
-                    layout::literal(content.trim_end_matches('\n'))
+                    layout::literal(content.as_str())
                 } else {
                     code_block(content, &weavon_data::concat2("=", &format.0))
                 };
