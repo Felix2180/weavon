@@ -1,8 +1,9 @@
 //! The Lua entrances of the program: `pandoc.read` and `pandoc.write` in a
 //! filter, a custom reader (`-f FILE.lua`), a custom writer
-//! (`-t FILE.lua`) and the interpreter (`pandoc lua`). Each expected result
-//! was the output of <!-- facts:history-start -->Pandoc 3.13<!-- facts:history-end --> for the same command line. Nobody has
-//! repeated the runs with <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
+//! (`-t FILE.lua`) and the interpreter (`pandoc lua`). In compat mode each
+//! expected result is the output of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> for the same command line
+//! (`tools/oracle_tests.py lua_scripts`). The tests of the native mode and of
+//! the Weavon limits have no Pandoc result.
 
 #![cfg(feature = "lua")]
 #![allow(clippy::expect_used, reason = "a failed program start stops the test")]
@@ -89,7 +90,7 @@ impl Folder {
     /// Runs the program in the folder and returns the exit code, the
     /// standard output and the standard error.
     fn run(&self, args: &[&str], stdin: &str) -> (i32, String, String) {
-        run_in(&self.0, env!("CARGO_BIN_EXE_weavon"), args, stdin)
+        run_in(&self.0, &program(), args, stdin)
     }
 }
 
@@ -99,12 +100,22 @@ impl Drop for Folder {
     }
 }
 
-fn run_in(folder: &Path, program: &str, args: &[&str], stdin: &str) -> (i32, String, String) {
+/// The program under test. `WEAVON_TEST_PROGRAM="$WEAVON_ORACLE_PANDOC"` runs the same cases with the oracle.
+fn program() -> std::ffi::OsString {
+    std::env::var_os("WEAVON_TEST_PROGRAM").unwrap_or_else(|| env!("CARGO_BIN_EXE_weavon").into())
+}
+
+fn run_in(
+    folder: &Path,
+    program: &std::ffi::OsStr,
+    args: &[&str],
+    stdin: &str,
+) -> (i32, String, String) {
     let mut child = Command::new(program)
         .args(args)
         .current_dir(folder)
         .env_clear()
-        // ADR 28: the expected results were recorded with <!-- facts:history-start -->Pandoc 3.13<!-- facts:history-end -->.
+        // ADR 28: the expected results are the results of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
         .env("WEAVON_COMPAT", "pandoc-3.14")
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HOME", folder)
@@ -378,8 +389,8 @@ os.close(master)
 rc = p.wait()
 sys.stdout.write(f"RC={rc}\n{out.decode(errors='replace')}")
 "#,
-            env!("CARGO_BIN_EXE_weavon"),
         ])
+        .arg(program())
         .output()
         .expect("python3 pty runner");
     let text = String::from_utf8_lossy(&output.stdout);
@@ -395,10 +406,9 @@ sys.stdout.write(f"RC={rc}\n{out.decode(errors='replace')}")
 fn a_program_called_pandoc_lua_is_the_interpreter() {
     let folder = Folder::new("lua-program-name");
     let link = folder.0.join("pandoc-lua");
-    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_weavon"), &link).expect("the link is made");
-    let program = link.to_string_lossy().into_owned();
+    std::os::unix::fs::symlink(program(), &link).expect("the link is made");
     assert_eq!(
-        run_in(&folder.0, &program, &["args.lua", "q"], ""),
+        run_in(&folder.0, link.as_os_str(), &["args.lua", "q"], ""),
         ok("pandoc-lua\targs.lua\t1\tq\n")
     );
 }

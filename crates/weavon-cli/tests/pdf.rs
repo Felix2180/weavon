@@ -4,16 +4,20 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, reason = "a fixture error must stop the test")]
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
-const WEAVON: &str = env!("CARGO_BIN_EXE_weavon");
 const PDF: &[u8] = b"%PDF-mock\n";
 const ENGINE_STDERR: &str = "PDF engine stderr\n";
+/// The program under test. `WEAVON_TEST_PROGRAM="$WEAVON_ORACLE_PANDOC"` runs the same cases with the oracle.
+fn program() -> OsString {
+    std::env::var_os("WEAVON_TEST_PROGRAM").unwrap_or_else(|| env!("CARGO_BIN_EXE_weavon").into())
+}
+
 const TERMINAL_ERROR: &str = concat!(
     "Cannot write pdf output to terminal.\n",
     "Specify an output file using the -o option, or use '-o -' to force output to stdout.\n",
@@ -82,9 +86,8 @@ impl Fixture {
         let mut command = Command::new(program);
         command
             .current_dir(&self.0)
-            // ADR 28: the expected results were recorded with <!-- facts:history-start -->Pandoc 3.13<!-- facts:history-end -->, not again
-            // with <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
-            .env("WEAVON_COMPAT", "pandoc-3.13")
+            // ADR 28: the expected results are the results of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> (`tools/oracle_tests.py pdf`).
+            .env("WEAVON_COMPAT", "pandoc-3.14")
             .env("TMPDIR", &self.0)
             .env("HOME", &self.0)
             .env("XDG_DATA_HOME", &self.0)
@@ -95,7 +98,7 @@ impl Fixture {
 
     fn run(&self, args: &[&str], input: &str) -> Output {
         let mut child = self
-            .command(WEAVON)
+            .command(program())
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -212,9 +215,15 @@ fn pdf_without_an_output_option_refuses_a_terminal() {
     let fixture = Fixture::new("terminal");
     let mut command = fixture.command(&script_bin);
     if cfg!(target_os = "macos") {
-        command.args(["-q", "/dev/null", WEAVON, "-t", "pdf"]);
+        command.args([
+            OsString::from("-q"),
+            "/dev/null".into(),
+            program(),
+            "-t".into(),
+            "pdf".into(),
+        ]);
     } else {
-        command.env("WEAVON_PDF_TEST_CLI", WEAVON).args([
+        command.env("WEAVON_PDF_TEST_CLI", program()).args([
             "-q",
             "-e",
             "-c",
