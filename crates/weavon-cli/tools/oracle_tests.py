@@ -9,15 +9,18 @@ names. This tool sets it to a small wrapper that starts `$WEAVON_ORACLE_PANDOC`
 `pandoc-lua` starts the interpreter) and drops a `--compat=pandoc-*` argument. A run with
 `--compat=native` has no oracle result, so the wrapper exits with code 125.
 
-Each test runs alone, with a limit of 120 seconds. A test in WEAVON_ONLY
-checks a Weavon limit or the native mode, so its result does not count.
-The tool exits with code 1 when a counted test fails or times out.
+Each test runs alone in its own process group, with standard input from
+/dev/null and a limit of 120 seconds. At the limit the tool stops the whole
+group, the oracle processes included. A test in WEAVON_ONLY checks a Weavon
+limit or the native mode, so the tool does not run it. The tool exits with
+code 1 when a test fails or times out.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -60,12 +63,16 @@ def test_binary(test: str) -> str:
 
 
 def run(binary: str, name: str, env: dict[str, str]) -> str:
-    try:
-        done = subprocess.run([binary, "--exact", name], cwd=ROOT / "crates/weavon-cli", env=env,
-                              capture_output=True, text=True, timeout=LIMIT_SECONDS)
-    except subprocess.TimeoutExpired:
-        return "TIMEOUT"
-    return "PASS" if done.returncode == 0 and "1 passed" in done.stdout else "FAIL"
+    with subprocess.Popen([binary, "--exact", name], cwd=ROOT / "crates/weavon-cli", env=env,
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          text=True, start_new_session=True) as test:
+        try:
+            stdout, _ = test.communicate(timeout=LIMIT_SECONDS)
+        except subprocess.TimeoutExpired:
+            os.killpg(test.pid, signal.SIGKILL)
+            test.communicate()
+            return "TIMEOUT"
+    return "PASS" if test.returncode == 0 and "1 passed" in stdout else "FAIL"
 
 
 def main(tests: list[str]) -> int:
@@ -83,14 +90,14 @@ def main(tests: list[str]) -> int:
             listed = subprocess.run([binary, "--list", "--format", "terse"], capture_output=True, text=True, check=True)
             names = [line.removesuffix(": test") for line in listed.stdout.splitlines() if line.endswith(": test")]
             for name in names:
-                result = run(binary, name, env)
                 reason = WEAVON_ONLY.get(test, {}).get(name)
-                if reason is None:
-                    counted += 1
-                    failed += result != "PASS"
-                    print(f"{result}\t{test}::{name}")
-                else:
-                    print(f"{result}\t{test}::{name}\t(not counted: {reason})")
+                if reason is not None:
+                    print(f"SKIP\t{test}::{name}\t({reason})")
+                    continue
+                result = run(binary, name, env)
+                counted += 1
+                failed += result != "PASS"
+                print(f"{result}\t{test}::{name}", flush=True)
     print(f"{counted - failed} PASS, {failed} FAIL of {counted} counted tests")
     return 1 if failed or not counted else 0
 
