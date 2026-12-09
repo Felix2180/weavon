@@ -88,9 +88,7 @@ fn escape(text: &str, out: &mut String) {
     }
 }
 
-/// Writes inlines as the HTML writer of the oracle does at 1 column. Each
-/// `Space`, and each space of a `Str` with no space beside it, is a line
-/// break. Breaks side by side give one line break.
+/// Writes inlines as the HTML writer of the oracle does at 1 column.
 fn html(inlines: &[Inline], out: &mut String) {
     let line_break = |out: &mut String| {
         if !out.ends_with('\n') {

@@ -2,15 +2,17 @@
 """Compares Weavon and the Pandoc oracle on TeX math formulas in each writer that shows math.
 
 Usage:
-    python3 tools/math-parity/writer_diff.py [--weavon PROGRAM] [--jobs N] [FORMULAS]
+    python3 tools/math-parity/writer_diff.py [--weavon PROGRAM] [--jobs N]
+        [--target TARGET]... [--self-test] [FORMULAS]
 
 FORMULAS is a file with one formula on each line. Lines that start with `#`
 are comments. The default is `text_mode.txt` next to this file.
 
 The script runs the declared oracle ($WEAVON_ORACLE_PANDOC) and Weavon in
 compat mode on each formula, as inline math and as display math in a native
-document (so that no reader changes the formula), for each target of `TARGETS`. It compares the exit code, the standard output and
-the standard error as bytes. For a package (docx, pptx, odt, epub3), it
+document (so that no reader changes the formula), for each target of
+`TARGETS`. It compares the exit code, the standard output and the standard
+error as bytes. For a package (docx, pptx, odt, epub3), it
 compares the XML parts that hold the text. First, one document holds the
 formulas, up to 256. When the two programs give different bytes for a
 document, the script halves the document until each difference has one
@@ -42,9 +44,6 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import oracle  # noqa: E402
 
-# Each target is the argument list of one conversion from the native document. The list
-# holds each writer that converts TeX math (MathML, OMML, the inline list,
-# Typst, eqn, starmath) and each writer that keeps the TeX source.
 TARGETS = {
     "html": ["-t", "html"],
     "html-plain": ["-t", "html", "--math-method=plain"],
@@ -76,21 +75,16 @@ TARGETS = {
     "epub3": ["-t", "epub3", "-o", "-"],
 }
 
-# The parts of a package that hold the converted formulas.
 PARTS = re.compile(
     r"word/document\.xml|ppt/slides/slide\d+\.xml|content\.xml|Formula-\d+/content\.xml"
     r"|EPUB/text/ch\d+\.xhtml"
 )
 
 
-# The slide XML of Weavon differs from the oracle for each input (the order
-# of the namespace declarations), so a slide compares by its formulas and
-# its text runs.
 SLIDE_ITEMS = re.compile(rb"<m:oMathPara[ >].*?</m:oMathPara>|<m:oMath[ >].*?</m:oMath>|<a:t>.*?</a:t>", re.S)
 
 
 def parts(package: bytes) -> bytes:
-    """The text parts of a package, in archive order, or the bytes when they are no archive."""
     try:
         archive = zipfile.ZipFile(io.BytesIO(package))
     except zipfile.BadZipFile:
@@ -134,7 +128,6 @@ def haskell_string(text: str) -> str:
 
 
 def document(formulas: list[str]) -> bytes:
-    """A native document with one paragraph of inline math and one of display math for each formula."""
     blocks = [
         f"Para [ Math {kind} {haskell_string(formula)} ]"
         for formula in formulas
@@ -148,8 +141,8 @@ def read_formulas(path: pathlib.Path) -> list[str]:
     return [line for line in lines if line and not line.startswith("#")]
 
 
-# The most formulas in one document. The oracle writes a package of 9,000
-# formulas in more than 2 minutes.
+# The most formulas in one document. The oracle writes an odt package of
+# 9,000 formulas in more than 2 minutes.
 CHUNK = 256
 
 
@@ -168,7 +161,6 @@ class Programs:
         return want != got
 
     def check(self, target: str, formulas: list[str]) -> list[str]:
-        """The formulas with different bytes, found by halving each document with different bytes."""
         if len(formulas) > CHUNK:
             return [f for start in range(0, len(formulas), CHUNK) for f in self.check(target, formulas[start : start + CHUNK])]
         if not self.differ(target, formulas):
@@ -177,7 +169,6 @@ class Programs:
             return formulas
         half = len(formulas) // 2
         found = self.check(target, formulas[:half]) + self.check(target, formulas[half:])
-        # A difference that only the formulas together give names each of them.
         return found or formulas
 
 

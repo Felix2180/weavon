@@ -813,7 +813,6 @@ fn exp_inlines(
             if text.is_empty() {
                 return Ok(());
             }
-            // The oracle gives one `Str` for each piece of text, spaces included.
             match own.map(|alphabet| alphabet.wrap) {
                 None | Some(Wrap::Plain) => out.push(str_(text.as_str())),
                 Some(kind) => wrap(kind, vec![str_(text.as_str())], out),
