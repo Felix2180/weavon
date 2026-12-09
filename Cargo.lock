@@ -995,7 +995,6 @@ version = "0.3.0"
 dependencies = [
  "weavon-ast",
  "weavon-core",
- "weavon-latex-reader",
 ]
 
 [[package]]
