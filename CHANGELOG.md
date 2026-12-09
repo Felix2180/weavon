@@ -32,6 +32,13 @@ This file records each notable change to Weavon. The version numbers follow
 - Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the Org reader for definition text before a block, a comment
   or a silent block in a definition list item. The text stays a paragraph
   (#92).
+- Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the Org reader for drawers. A line `:END:` opens a drawer
+  when a later `:END:` line closes it, a drawer name is any text without a
+  space or a colon, a drawer runs past a headline, and a `LOGBOOK` drawer is
+  hidden by default. The reader also reads a counter cookie `[@x]` with one
+  letter, drops a counter cookie in a bullet item, reports an export option
+  without a colon, and reads the last line of an included file without a
+  final newline as Pandoc does.
 - Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the AsciiDoc writer for short table rows, omitting
   trailing empty `|` cells instead of padding them to the column count.
 - Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the AsciiDoc writer for table cell wrapping under
