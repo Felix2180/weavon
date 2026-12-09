@@ -84,6 +84,12 @@ fn rule(line: &str) -> bool {
     line.len() >= 5 && line.bytes().all(|b| b == b'-')
 }
 
+/// Whether the line ends a block only when a newline follows it, as an empty
+/// comment, a rule, or the start of a drawer does.
+fn needs_newline_to_end_a_block(line: &str) -> bool {
+    line.trim_start() == "#" || rule(line) || drawer(line).is_some()
+}
+
 pub(super) fn comment(line: &str) -> bool {
     line.trim_start()
         .strip_prefix('#')
@@ -535,7 +541,7 @@ impl Parser<'_> {
                 index = boundaries.opaque_end(index).unwrap_or(index) + 1;
                 continue;
             }
-            if line.trim().is_empty() || comment(line) {
+            if line.trim().is_empty() || (comment(line) && !self.is_unfinished(line)) {
                 index += 1;
                 continue;
             }
@@ -773,7 +779,7 @@ impl Parser<'_> {
                 ));
                 continue;
             }
-            if rule(line) {
+            if rule(line) && !self.is_unfinished(line) {
                 output.push(Block::HorizontalRule);
                 index += 1;
                 continue;
@@ -888,6 +894,13 @@ impl Parser<'_> {
         Ok(index)
     }
 
+    /// Whether the line is the last line of an included file without a final
+    /// newline, and so cannot end a block that needs a newline.
+    fn is_unfinished(&self, line: &str) -> bool {
+        needs_newline_to_end_a_block(line)
+            && self.unterminated_end == Some(line.as_ptr() as usize + line.len())
+    }
+
     pub(super) fn paragraph_end(
         &self,
         lines: &[&str],
@@ -911,15 +924,15 @@ impl Parser<'_> {
             }
             if line.trim().is_empty()
                 || heading(line).is_some()
-                || comment(line)
+                || (comment(line) && !self.is_unfinished(line))
                 || line.trim_start().starts_with('|')
                 || line.trim_start().starts_with("+-")
                 || line.trim_start().starts_with("#+")
                 || marker(line, self.enabled(Extension::FancyLists)).is_some()
                 || note_definition(line).is_some()
                 || fixed(line).is_some()
-                || rule(line)
-                || drawer(line).is_some()
+                || (rule(line) && !self.is_unfinished(line))
+                || (drawer(line).is_some() && !self.is_unfinished(line))
                 || (!verbatim && latex_env(line).is_some_and(|env| !math_environment(env)))
             {
                 break;

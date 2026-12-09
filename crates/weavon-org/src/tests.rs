@@ -78,7 +78,7 @@ fn include_cycles_use_the_host_and_stop() -> Result<()> {
     let mut host = PureHost::default();
     host.files.insert(
         "dir/b.org".into(),
-        b"second\n\n#+include: \"./a.org\"".to_vec(),
+        b"second\n\n#+include: \"./a.org\"\n".to_vec(),
     );
     host.files.insert(
         "dir/a.org".into(),
@@ -2395,5 +2395,53 @@ fn a_drawer_may_have_an_empty_name() -> Result<()> {
             "a\n::\n\nz",
             "[ Para [ Str \"a\" ] , Para [ Str \"::\" ] , Para [ Str \"z\" ] ]",
         ),
+    ])
+}
+
+#[test]
+fn an_included_file_that_ends_in_a_keyword_or_headline_without_a_newline_is_not_included()
+-> Result<()> {
+    let raw = "[ RawBlock (Format \"org\") \"#+include: \\\"f.org\\\"\" ]";
+    assert_included_blocks(&[
+        ("- a\n  #+key: v", raw),
+        ("#+key: v", raw),
+        ("a\n#+title: x", raw),
+        ("#+begin_src", raw),
+        ("x\n\n** h", raw),
+        ("* ", raw),
+        ("#+macro:", raw),
+        ("#+link: ", raw),
+        ("#+options: x", "[]"),
+        ("#+macro: m", "[]"),
+        ("#+link: a b", "[]"),
+        ("*x", "[ Plain [ Str \"*x\" ] ]"),
+        (
+            "#+begin_quote\nq\n#+end_quote",
+            "[ BlockQuote [ Para [ Str \"q\" ] ] ]",
+        ),
+        (
+            "- a\n  #+key: v\n",
+            "[ BulletList [ [ Para [ Str \"a\" ] , RawBlock (Format \"org\") \"#+key: v\" ] ] ]",
+        ),
+    ])
+}
+
+#[test]
+fn the_last_line_of_an_included_file_without_a_newline_cannot_end_a_block_that_needs_one()
+-> Result<()> {
+    assert_included_blocks(&[
+        (
+            "x\n-----",
+            "[ Plain [ Str \"x\" , SoftBreak , Str \"\\8212\\8211\" ] ]",
+        ),
+        ("-----", "[ Plain [ Str \"\\8212\\8211\" ] ]"),
+        ("x\n#", "[ Plain [ Str \"x\" , SoftBreak , Str \"#\" ] ]"),
+        ("#", "[ Plain [ Str \"#\" ] ]"),
+        (
+            "x\n:d:",
+            "[ Plain [ Str \"x\" , SoftBreak , Str \":d:\" ] ]",
+        ),
+        ("x\n::", "[ Plain [ Str \"x\" , SoftBreak , Str \"::\" ] ]"),
+        ("x\n-----\n", "[ Para [ Str \"x\" ] , HorizontalRule ]"),
     ])
 }
