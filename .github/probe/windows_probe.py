@@ -56,8 +56,13 @@ def font_report(path):
         upem = face["head"].unitsPerEm
         glyphs = {cmap.get(ord(c)): c for c in CHARS if cmap.get(ord(c))}
         print(f"== {path} | {name} | upem {upem}")
+        glyf = face["glyf"] if "glyf" in face else None
         for g, c in glyphs.items():
-            print(f"  {c} {g} advance {face['hmtx'][g][0]}")
+            box = ""
+            if glyf is not None:
+                gl = glyf[g]
+                box = f" ink {getattr(gl, 'xMin', None)}..{getattr(gl, 'xMax', None)}"
+            print(f"  {c} U+{ord(c):04X} {g} advance {face['hmtx'][g][0]}{box}")
         if "GPOS" not in face:
             print("  no GPOS")
             continue

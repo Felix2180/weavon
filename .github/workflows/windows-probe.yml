@@ -1,12 +1,15 @@
 name: Windows probe
 on:
   pull_request:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 jobs:
   probe:
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -14,21 +17,9 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - run: rustup show
-      - uses: Swatinem/rust-cache@401aff9a7a08acb9d27b64936a90db81024cff97 # v2.8.2
-      - name: Download the Pandoc oracle
-        shell: pwsh
-        run: |
-          Invoke-WebRequest https://github.com/jgm/pandoc/releases/download/3.14/pandoc-3.14-windows-x86_64.zip -OutFile pandoc.zip
-          Expand-Archive pandoc.zip -DestinationPath pandoc
-          "PROBE_PANDOC=$((Get-ChildItem pandoc -Recurse -Filter pandoc.exe).FullName)" | Out-File -Append $env:GITHUB_ENV
-      - name: Build weavon and render the Korean sample
-        shell: pwsh
-        run: |
-          cargo build -q -p weavon-cli
-          "前（「（例）」後。" | Out-File -Encoding utf8NoBOM sample.md
-          target\debug\weavon.exe -M lang=ko -M fontsize=11pt --pdf-engine=embedded -o ko.pdf sample.md
       - name: Print the probe facts
+        env:
+          PYTHONIOENCODING: utf-8
         run: |
           pip install -q fonttools
-          python .github/probe/windows_probe.py ko.pdf
+          python .github/probe/windows_probe.py
