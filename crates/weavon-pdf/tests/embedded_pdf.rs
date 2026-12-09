@@ -1899,17 +1899,18 @@ fn inline_image_line(style: &str) -> (f64, [f64; 4]) {
 
 #[test]
 fn vertical_align_places_an_inline_image_against_the_text_line() {
-    // The body is 11 points with a 1.4 line height. The text line reaches
-    // 9.9 points above the baseline and 3.3 points below it, the x-height is
-    // half an em, and 100% is the 15.4-point line height.
+    // The body is 11 points with a 1.4 line height. The font reaches 8.58
+    // points above the baseline and 2.42 points below it, the line box adds
+    // 2.2 points of half leading on each side, the x-height is half an em,
+    // and 100% is the 15.4-point line height.
     let (plain, _) = inline_image_line("");
     for (align, bottom) in [
         ("baseline", -2.2),
         ("middle", 2.75 - 4.0),
-        ("top", 9.9 - 8.0),
-        ("text-top", 9.9 - 8.0),
-        ("bottom", -3.3),
-        ("text-bottom", -3.3),
+        ("top", 10.78 - 8.0),
+        ("text-top", 8.58 - 8.0),
+        ("bottom", -4.62),
+        ("text-bottom", -2.42),
         ("-6pt", -2.2 - 6.0),
         ("-1em", -2.2 - 11.0),
         ("-50%", -2.2 - 7.7),
@@ -1957,9 +1958,11 @@ fn baselines(pdf: &[u8]) -> Vec<f64> {
 }
 
 #[test]
-fn a_small_inline_image_keeps_the_line_pitch() {
+fn an_inline_image_inside_the_line_box_keeps_the_line_pitch() {
     let dot = png_rows(1, 0, &[vec![200]], 0);
-    let small = || image("dot.png", "dot", &[("height", "8pt")]);
+    // 12.5 points is below the 12.65-point inline cap of 11-point text and
+    // inside the 10.78 points of the line box above the baseline.
+    let small = || image("dot.png", "dot", &[("height", "12.5pt")]);
     let mut lines = words("one");
     lines.push(Inline::LineBreak);
     lines.extend(words("two"));
