@@ -1256,6 +1256,7 @@ def check_tool_tests(ctx: GateContext) -> Result:
     tool_dirs = sorted(
         {p.parent for p in ctx.root.glob("tools/*/test_*.py") if p.parent.name != "measure"}
         | {p.parent for p in ctx.root.glob("tools/*/tests/test_*.py")}
+        | {p.parent for p in ctx.root.glob("crates/*/tools/test_*.py")}
     )
     folders.extend(tool_dirs)
     failures: list[str] = []
