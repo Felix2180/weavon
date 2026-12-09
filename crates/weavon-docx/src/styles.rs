@@ -885,16 +885,8 @@ fn build_resolved_from_chain(id: &str, chain: &[&StyleDef]) -> ResolvedStyle {
 
 impl StyleSheet {
     /// Parses `styles.xml` with default lazy-resolution budgets.
-    #[cfg(test)]
     pub fn parse(doc: &CompactDoc) -> Self {
         Self::parse_with_budget(doc, DEFAULT_STYLE_STEP_BUDGET, DEFAULT_STYLE_ENTRY_BUDGET)
-    }
-
-    /// Parses `styles.xml` with lazy-resolution budgets derived from the XML node limit.
-    pub fn parse_with_limits(doc: &CompactDoc, max_nodes: usize) -> Self {
-        let step_budget = max_nodes.clamp(MAX_STYLE_CHAIN, DEFAULT_STYLE_STEP_BUDGET);
-        let entry_budget = max_nodes.clamp(MAX_STYLE_CHAIN, DEFAULT_STYLE_ENTRY_BUDGET);
-        Self::parse_with_budget(doc, step_budget, entry_budget)
     }
 
     /// Parses `styles.xml` without eagerly resolving style chains; each style is

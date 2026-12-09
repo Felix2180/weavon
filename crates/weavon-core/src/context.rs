@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use weavon_ast::Text;
@@ -553,9 +554,10 @@ pub struct Limits {
     /// custom reader or custom writer can run. The Lua runtime limits also
     /// apply. [`usize::MAX`] adds no limit.
     pub max_filter_steps: usize,
-    /// The largest number of nodes (elements, attributes, text nodes and
-    /// declarations) that a reader makes for one XML part of a package.
-    pub max_xml_nodes: usize,
+    /// The largest memory, in bytes, of the XML trees that the readers make
+    /// for one document, summed over all of its parts. A reader charges each
+    /// element, attribute and text node at its size in memory.
+    pub max_xml_memory: u64,
 }
 
 impl Default for Limits {
@@ -571,7 +573,7 @@ impl Default for Limits {
             max_output_size: 4 << 30,
             max_macro_expansions: 1_000_000,
             max_filter_steps: usize::MAX,
-            max_xml_nodes: 1_000_000,
+            max_xml_memory: 1 << 30,
         }
     }
 }
@@ -595,7 +597,7 @@ impl Limits {
             // compat mode does not change. A caller can set a lower budget.
             max_macro_expansions: 1_000_000,
             max_filter_steps: 500_000_000,
-            max_xml_nodes: 1_000_000,
+            max_xml_memory: 16 << 20,
         }
     }
 
@@ -603,8 +605,8 @@ impl Limits {
     /// computer starts for the files of its user (`weavon mcp`).
     ///
     /// The input and resource limits are `max_input`. The output and embedded
-    /// limits are 2 times `max_input`, and the archive limit is 4 times
-    /// `max_input`. All other limits come from [`Limits::restricted`].
+    /// limits are 2 times `max_input`, and the archive and XML memory limits
+    /// are 4 times `max_input`. All other limits come from [`Limits::restricted`].
     pub fn local_server(max_input: u64) -> Self {
         let restricted = Limits::restricted();
         let max_output = max_input.saturating_mul(2);
@@ -612,10 +614,29 @@ impl Limits {
             max_input_size: max_input,
             max_output_size: max_output,
             max_archive_size: max_input.saturating_mul(4),
+            max_xml_memory: max_input.saturating_mul(4),
             max_resource_size: max_input,
             max_embedded_size: max_output,
             ..restricted
         }
+    }
+}
+
+/// The bytes of XML trees that the readers of one conversion made. All
+/// clones share one count, so that each part of a document uses the same
+/// [`Limits::max_xml_memory`].
+#[derive(Debug, Clone, Default)]
+pub struct XmlMemory(Arc<AtomicU64>);
+
+impl XmlMemory {
+    /// Returns the bytes that all clones added.
+    pub fn used(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    /// Adds `bytes` to the shared count.
+    pub fn add(&self, bytes: u64) {
+        self.0.fetch_add(bytes, Ordering::Relaxed);
     }
 }
 
@@ -901,6 +922,7 @@ struct ContextPrivate {
     /// and preserve round-trip style scaffolding. Enabled only when the
     /// conversion target is the matching Office format.
     preserve_office_shadow: bool,
+    xml_memory: XmlMemory,
     /// Trusted PDF fallback mode set explicitly by the CLI, a trusted project
     /// configuration, or the embedding application. Document metadata never
     /// populates this field.
@@ -1114,9 +1136,16 @@ impl Context {
                 progress_sink: None,
                 source_date_epoch: None,
                 preserve_office_shadow: false,
+                xml_memory: XmlMemory::default(),
                 trusted_pdf_fallback: None,
             }),
         }
+    }
+
+    /// Returns the XML memory count of this conversion. Readers add the
+    /// size of each XML tree that they make to it.
+    pub fn xml_memory(&self) -> XmlMemory {
+        self.inner.xml_memory.clone()
     }
 
     /// Controls whether native DOCX and PPTX readers capture

@@ -339,7 +339,7 @@ impl<'a, 'b> Converter<'a, 'b> {
         let Ok(text) = xml::decode_utf8(&bytes) else {
             return Ok(FrameFormula::Fallback);
         };
-        let xml_limits = XmlLimits::from_limits(&self.context.limits);
+        let xml_limits = XmlLimits::for_document(self.context);
         let Ok(doc) = xml::parse(text, &xml_limits, XmlOptions::default()) else {
             return Ok(FrameFormula::Fallback);
         };
@@ -690,7 +690,7 @@ mod tests {
         content.push_str("</office:text>");
         let content = xml::parse(
             &content,
-            &XmlLimits::from_limits(&context.limits),
+            &XmlLimits::for_document(&context),
             XmlOptions::default(),
         )
         .map_err(|error| Error::Parse(error.to_string().into()))?;

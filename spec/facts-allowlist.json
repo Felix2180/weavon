@@ -481,12 +481,6 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-archive/src/xml.rs",
-      "text": "/// Default maximum total allocated DOM string bytes in one document (64 MiB).",
-      "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
       "path": "crates/weavon-archive/src/zip.rs",
       "text": "// 100 MiB entry under a 128 MiB cap doubles: 4 -> 8 -> 16 -> 32 -> 64 -> 100 MiB.",
       "class": "not-a-fact",
@@ -1665,12 +1659,6 @@
     {
       "path": "crates/weavon-docx/src/numbering.rs",
       "text": "// Fast path for `<w:num w:numId=\"...\">` (99%+ of top-level children in large numbering.xml).",
-      "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-docx/src/numbering.rs",
-      "text": "// `max_dom_bytes`: every element is >= 4 bytes and charges at most ~18x its raw size.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
@@ -5198,7 +5186,7 @@
     },
     {
       "path": "docs/SERVER.md",
-      "text": "Each request runs with a cooperative `CancelToken` tied to the `--timeout` deadline and server shutdown. Default byte limits cap incoming request bodies at 16 MiB and outgoing response bodies at 32 MiB. Readers enforce nesting depth, input size, table size, and archive expansion limits so hostile uploads return an error instead of exhausting memory.",
+      "text": "Each request runs with a cooperative `CancelToken` tied to the `--timeout` deadline and server shutdown. Default byte limits cap incoming request bodies at 16 MiB and outgoing response bodies at 32 MiB. Readers enforce nesting depth, input size, table size, and archive expansion limits so hostile uploads return an error instead of exhausting memory. The XML trees of one document can use 16 MiB of memory, summed over all parts of a package.",
       "class": "not-a-fact",
       "reason": "documentation example, parser/resource limit, or specification note"
     },
@@ -6854,7 +6842,7 @@
     },
     {
       "path": "docs/SERVER.md",
-      "text": "`weavon mcp` serves the files of one user on the same computer, so it uses a different limit profile. The largest input file is 64 MiB, and `--max-input MIB` changes it. The output can be 2 times as large as the input limit, and a package such as a DOCX file can unpack to 4 times as large. A package that unpacks past its limit is refused before Weavon inflates it.",
+      "text": "`weavon mcp` serves the files of one user on the same computer, so it uses a different limit profile. The largest input file is 64 MiB, and `--max-input MIB` changes it. The output can be 2 times as large as the input limit, and a package such as a DOCX file can unpack to 4 times as large. Its XML trees can also use 4 times the input limit in memory. A package that unpacks past its limit is refused before Weavon inflates it.",
       "class": "not-a-fact",
       "reason": "default input limit of weavon mcp, a code constant (LOCAL_SERVER_INPUT)"
     },
@@ -6863,6 +6851,12 @@
       "text": "self.assertEqual(lines[-1], \"check_ooxml_package: 1 of 2 packages pass\")",
       "class": "not-a-fact",
       "reason": "expected output of a unit test"
+    },
+    {
+      "path": "CHANGELOG.md",
+      "text": "- `weavon mcp` converts a long DOCX file that it refused before with \"DOCX XML DOM allocation exceeded limit\". The XML limit is now a memory budget for each document, `Limits::max_xml_memory`, and not a node count for each part. A reader charges each XML element, attribute and text node at its size in memory, and all parts of one document share the budget. The budget is 1 GiB on the command line, 16 MiB in `weavon server` and 4 times `--max-input` in `weavon mcp`.",
+      "class": "not-a-fact",
+      "reason": "XML memory budgets of the three limit profiles, code constants (Limits::max_xml_memory)"
     }
   ],
   "classes": [

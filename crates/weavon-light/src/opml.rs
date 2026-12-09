@@ -9,7 +9,7 @@ use weavon_templates::Val;
 use crate::{check_depth, document_budget, expansion_budget, inline};
 
 pub(crate) fn read(input: &str, options: &ReaderOptions, context: &mut Context) -> Result<Pandoc> {
-    let mut limits = XmlLimits::from_limits(&context.limits);
+    let mut limits = XmlLimits::for_document(context);
     let budget = expansion_budget(input.len(), context.limits.max_input_size);
     limits.max_entity_bytes = limits.max_entity_bytes.min(budget);
     limits.max_dom_bytes = limits.max_dom_bytes.min(budget);
@@ -58,7 +58,7 @@ pub(crate) fn read(input: &str, options: &ReaderOptions, context: &mut Context) 
             remaining = remaining
                 .checked_sub(text.len().saturating_add(note.len()))
                 .ok_or_else(|| crate::app_err("The outline attributes are too large."))?;
-            let mut label_limits = limits;
+            let mut label_limits = limits.clone();
             label_limits.max_depth = label_limits.max_depth.saturating_sub(depth);
             let mut xs = read_label(
                 text,
@@ -213,7 +213,7 @@ fn recover_label(mut text: &str, limits: &XmlLimits) -> Result<Vec<XmlNode>> {
     };
     let mut root = Vec::new();
     let mut open: Vec<XmlElement> = Vec::new();
-    let mut nodes_left = limits.max_nodes;
+    let mut nodes_left = limits.nodes_left();
     while !text.is_empty() {
         nodes_left = nodes_left
             .checked_sub(1)

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use weavon_ast::Text;
 use weavon_core::shared::named_entity;
 use weavon_core::shared::xml_scan::{self, AttributeNames, Attributes, Kind, Scanner};
-use weavon_core::{CompatMode, Error, Limits};
+use weavon_core::{CompatMode, Context, Error, Limits, XmlMemory};
 
 /// Default maximum bytes expanded by entity references in one document (16 MiB).
 pub const DEFAULT_MAX_ENTITY_BYTES: usize = 16 << 20;
@@ -22,11 +22,11 @@ pub const DEFAULT_MAX_ENTITIES: usize = 100_000;
 /// Default maximum size of a single attribute value in bytes (16 MiB).
 pub const DEFAULT_MAX_ATTR_BYTES: usize = 16 << 20;
 
-/// Default maximum total allocated DOM string bytes in one document (64 MiB).
-pub const DEFAULT_MAX_DOM_BYTES: usize = 64 << 20;
-
-/// Approximate per-element structural overhead charged to `dom_bytes`.
-const ELEMENT_OVERHEAD_BYTES: usize = 64;
+const NODE_BYTES: usize = std::mem::size_of::<XmlNode>();
+const ATTR_BYTES: usize = std::mem::size_of::<(QName, Text)>();
+const NS_DECL_BYTES: usize = std::mem::size_of::<(Option<Arc<str>>, Arc<str>)>();
+const SHARED_STR_BYTES: usize = 2 * std::mem::size_of::<usize>();
+const ENTITY_BYTES: usize = std::mem::size_of::<(Text, Text)>();
 
 /// Maximum depth of nested entity expansion.
 const MAX_ENTITY_DEPTH: usize = 64;
@@ -43,7 +43,7 @@ const XML_NS_URI: &str = "http://www.w3.org/XML/1998/namespace";
 const XMLNS_NS_URI: &str = "http://www.w3.org/2000/xmlns/";
 
 /// Resource limits enforced by [`parse`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct XmlLimits {
     /// Maximum element nesting depth.
     pub max_depth: usize,
@@ -53,24 +53,54 @@ pub struct XmlLimits {
     pub max_entities: usize,
     /// Maximum byte length of any single attribute value.
     pub max_attr_bytes: usize,
-    /// Maximum total DOM nodes (elements, text nodes, attributes, namespace declarations).
-    pub max_nodes: usize,
-    /// Maximum cumulative bytes allocated for DOM strings and interned names.
+    /// The largest memory, in bytes, of all trees that share `memory`. Each
+    /// element, attribute, text node and string counts at its size.
     pub max_dom_bytes: usize,
+    /// The count that each parse with these limits adds its trees to.
+    pub memory: XmlMemory,
 }
 
 impl XmlLimits {
-    /// Derives XML limits from [`weavon_core::Limits`].
+    /// Derives XML limits from [`weavon_core::Limits`] with a new memory
+    /// count. Use [`XmlLimits::for_document`] for the parts of a document.
     pub fn from_limits(limits: &Limits) -> Self {
+        Self::with_memory(limits, XmlMemory::default())
+    }
+
+    /// Derives XML limits from the limits of `context` that add each tree
+    /// to the XML memory of the conversion, so that all parts of one
+    /// document share [`Limits::max_xml_memory`].
+    pub fn for_document(context: &Context) -> Self {
+        Self::with_memory(&context.limits, context.xml_memory())
+    }
+
+    fn with_memory(limits: &Limits, memory: XmlMemory) -> Self {
         let cap = usize::try_from(limits.max_resource_size).unwrap_or(usize::MAX);
         Self {
             max_depth: limits.max_nesting_depth,
             max_entity_bytes: DEFAULT_MAX_ENTITY_BYTES.min(cap),
             max_entities: DEFAULT_MAX_ENTITIES,
             max_attr_bytes: DEFAULT_MAX_ATTR_BYTES.min(cap),
-            max_nodes: limits.max_xml_nodes,
-            max_dom_bytes: DEFAULT_MAX_DOM_BYTES.min(cap),
+            max_dom_bytes: usize::try_from(limits.max_xml_memory).unwrap_or(usize::MAX),
+            memory,
         }
+    }
+
+    /// Returns the bytes that a new tree can still use.
+    pub fn remaining(&self) -> usize {
+        let used = usize::try_from(self.memory.used()).unwrap_or(usize::MAX);
+        self.max_dom_bytes.saturating_sub(used)
+    }
+
+    /// Returns the number of nodes that fit in [`XmlLimits::remaining`],
+    /// for a reader that builds nodes without [`parse`].
+    pub fn nodes_left(&self) -> usize {
+        self.remaining() / NODE_BYTES
+    }
+
+    /// Adds `bytes` of a finished tree to the shared memory count.
+    pub fn commit(&self, bytes: usize) {
+        self.memory.add(u64::try_from(bytes).unwrap_or(u64::MAX));
     }
 }
 
@@ -643,8 +673,16 @@ fn parse_nodes(
             "invalid XML 1.0 character",
         ));
     }
-    let mut parser = Parser::new(input, *limits, options, fragment, on_pi, default_namespaces);
+    let mut parser = Parser::new(
+        input,
+        limits.clone(),
+        options,
+        fragment,
+        on_pi,
+        default_namespaces,
+    );
     parser.parse_stream(input, 0, None)?;
+    limits.commit(parser.dom_bytes);
     Ok(parser.nodes)
 }
 
@@ -731,7 +769,7 @@ struct Parser<'a, 'pi> {
     entities: BTreeMap<Text, Text>,
     external_system_ids: BTreeMap<Text, Text>,
     entity_bytes: usize,
-    dom_nodes: usize,
+    dom_budget: usize,
     dom_bytes: usize,
     expanding: Vec<Text>,
     seen_doctype: bool,
@@ -751,6 +789,7 @@ impl<'a, 'pi> Parser<'a, 'pi> {
         on_pi: Option<PiCallback<'pi>>,
         default_namespaces: &[(&str, &str)],
     ) -> Self {
+        let dom_budget = limits.remaining();
         let mut parser = Self {
             root_input,
             limits,
@@ -766,7 +805,7 @@ impl<'a, 'pi> Parser<'a, 'pi> {
             entities: BTreeMap::new(),
             external_system_ids: BTreeMap::new(),
             entity_bytes: 0,
-            dom_nodes: 0,
+            dom_budget,
             dom_bytes: 0,
             expanding: Vec::new(),
             seen_doctype: false,
@@ -806,10 +845,9 @@ impl<'a, 'pi> Parser<'a, 'pi> {
         }
     }
 
-    fn charge_dom(&mut self, nodes: usize, bytes: usize) -> Result<(), XmlError> {
-        self.dom_nodes = self.dom_nodes.saturating_add(nodes);
+    fn charge_dom(&mut self, bytes: usize) -> Result<(), XmlError> {
         self.dom_bytes = self.dom_bytes.saturating_add(bytes);
-        if self.dom_nodes > self.limits.max_nodes || self.dom_bytes > self.limits.max_dom_bytes {
+        if self.dom_bytes > self.dom_budget {
             return Err(XmlError::DomBudget);
         }
         Ok(())
@@ -819,7 +857,7 @@ impl<'a, 'pi> Parser<'a, 'pi> {
         match self.interned.binary_search_by(|a| a.as_ref().cmp(s)) {
             Ok(i) => Ok(Arc::clone(&self.interned[i])),
             Err(i) => {
-                self.charge_dom(0, s.len())?;
+                self.charge_dom(SHARED_STR_BYTES.saturating_add(s.len()))?;
                 let arc: Arc<str> = Arc::from(s);
                 self.interned.insert(i, Arc::clone(&arc));
                 Ok(arc)
@@ -1024,7 +1062,7 @@ impl<'a, 'pi> Parser<'a, 'pi> {
                     return Err(self.syntax_span(span.clone(), msg));
                 }
                 let uri = self.intern(&value)?;
-                self.charge_dom(1, 0)?;
+                self.charge_dom(NS_DECL_BYTES)?;
                 self.push_ns(None, Arc::clone(&uri));
                 bound_prefixes.push(None);
                 self.ns_generation += 1;
@@ -1035,13 +1073,13 @@ impl<'a, 'pi> Parser<'a, 'pi> {
                 }
                 let p = self.intern(prefix)?;
                 let uri = self.intern(&value)?;
-                self.charge_dom(1, 0)?;
+                self.charge_dom(NS_DECL_BYTES)?;
                 self.push_ns(Some(Arc::clone(&p)), Arc::clone(&uri));
                 bound_prefixes.push(Some(Arc::clone(&p)));
                 self.ns_generation += 1;
                 ns_decls.push((Some(p), uri));
             } else {
-                self.charge_dom(1, key.len().saturating_add(value.len()))?;
+                self.charge_dom(ATTR_BYTES + key.len().saturating_add(value.len()))?;
                 if attrs.capacity() == 0 {
                     attrs.reserve_exact(attr_bound.min(INITIAL_ATTR_RESERVE_MAX));
                 }
@@ -1055,7 +1093,7 @@ impl<'a, 'pi> Parser<'a, 'pi> {
         }
 
         let elem_name = self.resolve_qname(raw_name, span)?;
-        self.charge_dom(1, ELEMENT_OVERHEAD_BYTES + elem_name.local.len())?;
+        self.charge_dom(NODE_BYTES + elem_name.local.len())?;
         for (name, _) in &mut attrs {
             self.resolve_attr_qname(name, span)?;
         }
@@ -1130,8 +1168,8 @@ impl<'a, 'pi> Parser<'a, 'pi> {
             }
             return Err(self.syntax_span(span.clone(), "character data outside root element"));
         }
-        let adding_node = usize::from(!matches!(self.last_child(), Some(XmlNode::Text(_))));
-        self.charge_dom(adding_node, text.len())?;
+        let adding_node = !matches!(self.last_child(), Some(XmlNode::Text(_)));
+        self.charge_dom(usize::from(adding_node) * NODE_BYTES + text.len())?;
         if let Some(XmlNode::Text(prev)) = self.last_child() {
             prev.push_str(text);
         } else {
@@ -1488,7 +1526,7 @@ impl<'a, 'pi> Parser<'a, 'pi> {
                 }
                 // The first declaration wins.
                 if !self.entities.contains_key(name) {
-                    self.charge_dom(1, name.len().saturating_add(value.len()))?;
+                    self.charge_dom(ENTITY_BYTES + name.len().saturating_add(value.len()))?;
                     self.entities.insert(Text::from(name), Text::from(value));
                 }
             }
@@ -1504,7 +1542,7 @@ impl<'a, 'pi> Parser<'a, 'pi> {
         if self.entities.len() + self.external_system_ids.len() >= self.limits.max_entities {
             return Err(XmlError::EntityBudget);
         }
-        self.charge_dom(1, name.len().saturating_add(system_id.len()))?;
+        self.charge_dom(ENTITY_BYTES + name.len().saturating_add(system_id.len()))?;
         self.external_system_ids
             .insert(Text::from(name), Text::from(system_id));
         Ok(())
@@ -1861,8 +1899,8 @@ mod tests {
             parse_fragment(
                 "<p/><p/><p/>",
                 &XmlLimits {
-                    max_nodes: 2,
-                    ..limits
+                    max_dom_bytes: 2 * (NODE_BYTES + 1),
+                    ..limits.clone()
                 },
                 options
             ),
@@ -2067,7 +2105,6 @@ mod tests {
         // Without interning, 501 elements * 4 KiB > 2 MiB; with interning, well under 128 KiB.
         let limits = XmlLimits {
             max_dom_bytes: 128 * 1024,
-            max_nodes: 2_000,
             ..XmlLimits::default()
         };
         let doc = parse(&xml, &limits, XmlOptions::default()).expect("interned ns fits");
@@ -2075,16 +2112,6 @@ mod tests {
         let first_child = doc.root.elements().next().expect("child");
         let child_ns = first_child.name.ns.as_ref().expect("child ns");
         assert!(Arc::ptr_eq(root_ns, child_ns));
-
-        // Node cap rejects excess DOM nodes.
-        let tight_nodes = XmlLimits {
-            max_nodes: 100,
-            ..XmlLimits::default()
-        };
-        assert_eq!(
-            parse(&xml, &tight_nodes, XmlOptions::default()).err(),
-            Some(XmlError::DomBudget)
-        );
 
         // Byte cap rejects excess DOM string bytes.
         let tight_bytes = XmlLimits {
@@ -2100,21 +2127,48 @@ mod tests {
     #[test]
     fn charges_attributes_before_reading_the_rest_of_the_tag() {
         let xml = r#"<tag first="value" second="value" broken/>"#;
-        for limits in [
-            XmlLimits {
-                max_nodes: 1,
-                ..XmlLimits::default()
-            },
-            XmlLimits {
-                max_dom_bytes: 3,
-                ..XmlLimits::default()
-            },
-        ] {
-            assert_eq!(
-                parse(xml, &limits, XmlOptions::default()).err(),
-                Some(XmlError::DomBudget)
-            );
-        }
+        let limits = XmlLimits {
+            max_dom_bytes: 3,
+            ..XmlLimits::default()
+        };
+        assert_eq!(
+            parse(xml, &limits, XmlOptions::default()).err(),
+            Some(XmlError::DomBudget)
+        );
+    }
+
+    #[test]
+    fn each_element_costs_its_size_in_memory_not_its_bytes_in_the_input() {
+        let xml = format!("<r>{}</r>", "<a/>".repeat(1_000));
+        let limits = XmlLimits {
+            max_dom_bytes: 1_000 * NODE_BYTES,
+            ..XmlLimits::default()
+        };
+        assert!(xml.len() < limits.max_dom_bytes);
+        assert_eq!(
+            parse(&xml, &limits, XmlOptions::default()).err(),
+            Some(XmlError::DomBudget)
+        );
+    }
+
+    #[test]
+    fn the_parts_of_one_document_share_one_memory_budget() {
+        let mut context = Context::pure();
+        context.limits.max_xml_memory = 64 * 1024;
+        let part = format!("<r>{}</r>", "<a/>".repeat(64 * 1024 / NODE_BYTES * 2 / 3));
+        let limits = XmlLimits::for_document(&context);
+        assert!(parse(&part, &limits, XmlOptions::default()).is_ok());
+        assert_eq!(
+            parse(
+                &part,
+                &XmlLimits::for_document(&context),
+                XmlOptions::default()
+            )
+            .err(),
+            Some(XmlError::DomBudget)
+        );
+        let alone = XmlLimits::from_limits(&context.limits);
+        assert!(parse(&part, &alone, XmlOptions::default()).is_ok());
     }
 
     #[test]

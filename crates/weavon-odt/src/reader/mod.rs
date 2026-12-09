@@ -34,7 +34,7 @@ pub fn read_odt(bytes: &[u8], options: &ReaderOptions, context: &mut Context) ->
     let content_str = decode_part(&content_bytes)?;
     let styles_str = decode_part(&styles_bytes)?;
 
-    let xml_limits = XmlLimits::from_limits(&context.limits);
+    let xml_limits = XmlLimits::for_document(context);
     let xml_opts = XmlOptions::default();
 
     let styles_doc = parse_part("styles.xml", styles_str, &xml_limits, xml_opts, mode)?;
@@ -98,7 +98,7 @@ pub fn read_fodt(
             )),
         )));
     }
-    let xml_limits = XmlLimits::from_limits(&context.limits);
+    let xml_limits = XmlLimits::for_document(context);
     let xml_opts = XmlOptions::default();
     let doc = xml::parse(&sources.concat(), &xml_limits, xml_opts).map_err(|err| Error::Xml {
         file: weavon_ast::Text::default(),

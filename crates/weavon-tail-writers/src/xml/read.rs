@@ -54,11 +54,11 @@ pub(crate) fn read(sources: &Sources, _: &ReaderOptions, context: &mut Context) 
         )));
     }
     let depth = context.limits.max_nesting_depth;
-    let mut limits = XmlLimits::from_limits(&context.limits);
+    let mut limits = XmlLimits::for_document(context);
     // XML containers such as list items and table rows add markup levels.
     limits.max_depth = depth.saturating_mul(6).saturating_add(3);
     let mut doc = Pandoc::default();
-    let mut count_budget = limits.max_nodes;
+    let mut count_budget = limits.nodes_left();
     for source in &sources.0 {
         let fragment = parse_fragment(&source.text, &limits, XmlOptions::default())
             .map_err(|cause| error(cause.format_pandoc()))?;

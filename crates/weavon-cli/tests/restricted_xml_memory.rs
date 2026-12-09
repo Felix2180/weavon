@@ -213,7 +213,9 @@ fn many_small_xml_nodes_stay_below_64_mib_or_get_the_budget_refusal() {
     }
     let peak = peak_memory_of_children();
     if peak > PEAK_LIMIT {
-        wrong.push(format!("peak memory {peak} bytes, limit {PEAK_LIMIT} bytes"));
+        wrong.push(format!(
+            "peak memory {peak} bytes, limit {PEAK_LIMIT} bytes"
+        ));
     }
     assert!(wrong.is_empty(), "{wrong:#?}\n{outcomes:#?}");
 }

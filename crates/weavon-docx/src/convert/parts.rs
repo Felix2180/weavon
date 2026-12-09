@@ -4,20 +4,20 @@ use std::collections::HashMap;
 
 use weavon_archive::media::image_size_and_mime;
 use weavon_archive::opc::{Relationship, media_name, rels_part_for, resolve_target};
-use weavon_archive::xml::XmlLimits;
+use weavon_archive::xml::{XmlError, XmlLimits};
 use weavon_archive::zip::ArchiveError;
 use weavon_ast::{Attr, Block, Inline, Target, Text};
-use weavon_core::{Error, MediaItem, Result, TrackChanges};
+use weavon_core::{CompatMode, Error, MediaItem, Result, TrackChanges};
 
 use super::blocks::is_caption_style;
 use super::document::trim_all_block_edges;
 use super::formatting::tokenize_plain_inlines;
 use super::runs::RunAtom;
-use super::{BodyItem, Converter, PartSource, map_read_error, parse_xml_optional};
+use super::{BodyItem, Converter, PartSource, map_read_error, optional_part};
 use crate::ns::DocxNs;
 use crate::xml::{
-    CompactDoc, ElemId, ElemRef, KnownTag, MAX_INDEX, decode_owned_utf8, first_invalid_xml_char,
-    parse_char_ref, prolog_has_doctype, swar_eq_mask,
+    CompactDoc, ElemId, ElemRef, FULL_PARSE_COST_PER_BYTE, KnownTag, MAX_INDEX, decode_owned_utf8,
+    first_invalid_xml_char, parse_char_ref, prolog_has_doctype, swar_eq_mask,
 };
 
 const MAX_DENSE_RIDS: usize = 16_384;
@@ -148,38 +148,26 @@ impl RelsIndex {
             })
     }
 
-    fn parse_bytes(bytes: Vec<u8>, limits: &XmlLimits) -> Self {
-        let Ok((source, start_offset)) = decode_owned_utf8(bytes) else {
-            return Self::default();
-        };
-        if source.len() > MAX_INDEX {
-            return Self::default();
-        }
+    fn parse_bytes(bytes: Vec<u8>, limits: &XmlLimits) -> std::result::Result<Self, XmlError> {
+        let (source, start_offset) = decode_owned_utf8(bytes)?;
         let content = &source[start_offset..];
-        if first_invalid_xml_char(content).is_some() {
-            return Self::default();
-        }
-
-        let within_budget = !prolog_has_doctype(content)
-            && content.len() / 4 <= limits.max_nodes
-            && content.len().saturating_mul(18) <= limits.max_dom_bytes;
-
-        if within_budget {
+        let fast = source.len() <= MAX_INDEX
+            && first_invalid_xml_char(content).is_none()
+            && !prolog_has_doctype(content)
+            && content.len().saturating_mul(FULL_PARSE_COST_PER_BYTE) <= limits.remaining();
+        let source = if fast {
+            let size = source.len();
             match try_parse_rels_fast(source, start_offset, limits.max_attr_bytes) {
-                Ok(index) => return index,
-                Err(source) => {
-                    return CompactDoc::parse_owned(source, start_offset, limits)
-                        .ok()
-                        .map(|doc| Self::from_doc(&doc))
-                        .unwrap_or_default();
+                Ok(index) => {
+                    limits.commit(size);
+                    return Ok(index);
                 }
+                Err(source) => source,
             }
-        }
-
-        CompactDoc::parse_owned(source, start_offset, limits)
-            .ok()
-            .map(|doc| Self::from_doc(&doc))
-            .unwrap_or_default()
+        } else {
+            source
+        };
+        CompactDoc::parse_owned(source, start_offset, limits).map(|doc| Self::from_doc(&doc))
     }
 
     fn from_doc(doc: &CompactDoc) -> Self {
@@ -673,7 +661,9 @@ impl<'a> PartRels<'a> {
         let rels = match self {
             Self::Loaded(rels) => rels,
             Self::Lazy(rels) => rels.get_or_init(|| {
-                load_part_rels(archive, part_path, &XmlLimits::from_limits(&context.limits))
+                let limits = XmlLimits::for_document(context);
+                load_part_rels(archive, part_path, &limits, context.compat_mode())
+                    .unwrap_or_default()
             }),
         };
         rels.get(rid)
@@ -719,12 +709,13 @@ pub(super) fn load_part_rels(
     archive: &mut PartSource<'_>,
     part: &str,
     limits: &XmlLimits,
-) -> RelsIndex {
+    mode: CompatMode,
+) -> Result<RelsIndex> {
     let rels_path = rels_part_for(part);
     let Ok(Some(bytes)) = archive.read(&rels_path) else {
-        return RelsIndex::default();
+        return Ok(RelsIndex::default());
     };
-    RelsIndex::parse_bytes(bytes, limits)
+    Ok(optional_part(RelsIndex::parse_bytes(bytes, limits), mode)?.unwrap_or_default())
 }
 
 fn find_rel_target(part: &str, rels: &RelsIndex, suffix: &str) -> Option<String> {
@@ -747,9 +738,12 @@ pub(super) fn load_optional_part(
     rels: &RelsIndex,
     kind_suffix: &str,
     limits: &XmlLimits,
-) -> Option<CompactDoc> {
-    let bytes = load_optional_part_bytes(archive, parent_part, rels, kind_suffix)?;
-    parse_xml_optional(bytes, limits)
+    mode: CompatMode,
+) -> Result<Option<CompactDoc>> {
+    let Some(bytes) = load_optional_part_bytes(archive, parent_part, rels, kind_suffix) else {
+        return Ok(None);
+    };
+    optional_part(CompactDoc::parse_bytes(bytes, limits), mode)
 }
 
 const NOTE_EMPTY: ElemId = u32::MAX;
@@ -807,15 +801,16 @@ pub(super) fn load_notes_part(
     kind_suffix: &str,
     elem_local: &str,
     limits: &XmlLimits,
-) -> NotesPart {
+    mode: CompatMode,
+) -> Result<NotesPart> {
     let Some(part_path) = find_rel_target(parent_part, parent_rels, kind_suffix) else {
-        return NotesPart::default();
+        return Ok(NotesPart::default());
     };
     let Ok(Some(bytes)) = archive.read(&part_path) else {
-        return NotesPart::default();
+        return Ok(NotesPart::default());
     };
-    let Some(doc) = parse_xml_optional(bytes, limits) else {
-        return NotesPart::default();
+    let Some(doc) = optional_part(CompactDoc::parse_bytes(bytes, limits), mode)? else {
+        return Ok(NotesPart::default());
     };
     let ns = DocxNs::from_doc(&doc);
     let mut dense_notes: Vec<ElemId> = Vec::new();
@@ -843,16 +838,16 @@ pub(super) fn load_notes_part(
         }
     }
     if count == 0 {
-        return NotesPart::default();
+        return Ok(NotesPart::default());
     }
-    NotesPart {
+    Ok(NotesPart {
         part_path,
         rels: OnceCell::new(),
         ns,
         doc: Some(doc),
         dense_notes,
         notes,
-    }
+    })
 }
 
 pub(super) struct CommentDef {
@@ -881,15 +876,16 @@ pub(super) fn load_comments_part(
     parent_part: &str,
     parent_rels: &RelsIndex,
     limits: &XmlLimits,
-) -> CommentsPart {
+    mode: CompatMode,
+) -> Result<CommentsPart> {
     let Some(part_path) = find_rel_target(parent_part, parent_rels, "/comments") else {
-        return CommentsPart::default();
+        return Ok(CommentsPart::default());
     };
     let Ok(Some(bytes)) = archive.read(&part_path) else {
-        return CommentsPart::default();
+        return Ok(CommentsPart::default());
     };
-    let Some(doc) = parse_xml_optional(bytes, limits) else {
-        return CommentsPart::default();
+    let Some(doc) = optional_part(CompactDoc::parse_bytes(bytes, limits), mode)? else {
+        return Ok(CommentsPart::default());
     };
     let ns = DocxNs::from_doc(&doc);
     let mut comments = HashMap::new();
@@ -909,15 +905,15 @@ pub(super) fn load_comments_part(
         );
     }
     if comments.is_empty() {
-        return CommentsPart::default();
+        return Ok(CommentsPart::default());
     }
-    CommentsPart {
+    Ok(CommentsPart {
         part_path,
         rels: OnceCell::new(),
         ns,
         doc: Some(doc),
         comments,
-    }
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -1511,7 +1507,8 @@ mod tests {
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com" TargetMode="External"/>
 </Relationships>"#;
         let limits = XmlLimits::default();
-        let fast = RelsIndex::parse_bytes(rels_replaced_by_external.as_bytes().to_vec(), &limits);
+        let fast = RelsIndex::parse_bytes(rels_replaced_by_external.as_bytes().to_vec(), &limits)
+            .expect("valid rels");
         assert!(
             fast.find_internal_target("word/document.xml", "/styles")
                 .is_none()
@@ -1538,7 +1535,8 @@ mod tests {
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="old_styles.xml"/>
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="new_styles.xml"/>
 </Relationships>"#;
-        let fast2 = RelsIndex::parse_bytes(rels_replaced_by_internal.as_bytes().to_vec(), &limits);
+        let fast2 = RelsIndex::parse_bytes(rels_replaced_by_internal.as_bytes().to_vec(), &limits)
+            .expect("valid rels");
         assert_eq!(
             fast2.find_internal_target("word/document.xml", "/styles"),
             Some("word/new_styles.xml".to_string())
@@ -1555,15 +1553,15 @@ mod tests {
     #[test]
     fn rels_root_rejects_duplicate_and_oversized_attributes() {
         let dup_xml = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships" a="1" a="2"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/" TargetMode="External"/></Relationships>"#;
-        let idx = RelsIndex::parse_bytes(dup_xml.as_bytes().to_vec(), &XmlLimits::default());
-        assert!(idx.get("rId1").is_none());
+        assert!(
+            RelsIndex::parse_bytes(dup_xml.as_bytes().to_vec(), &XmlLimits::default()).is_err()
+        );
 
         let tight = XmlLimits {
             max_attr_bytes: 16,
             ..XmlLimits::default()
         };
         let oversized_xml = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/" TargetMode="External"/></Relationships>"#;
-        let idx2 = RelsIndex::parse_bytes(oversized_xml.as_bytes().to_vec(), &tight);
-        assert!(idx2.get("rId1").is_none());
+        assert!(RelsIndex::parse_bytes(oversized_xml.as_bytes().to_vec(), &tight).is_err());
     }
 }

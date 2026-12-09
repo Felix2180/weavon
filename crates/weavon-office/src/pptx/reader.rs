@@ -142,7 +142,7 @@ impl SlideReader<'_, '_> {
             path,
             rels,
             slides,
-            xml_limits: XmlLimits::from_limits(&self.context.limits),
+            xml_limits: XmlLimits::for_document(self.context),
             max_depth: self.context.limits.max_nesting_depth,
             native: self.native,
         }

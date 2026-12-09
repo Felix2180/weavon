@@ -28,33 +28,35 @@ enum PackageSource<'a> {
 impl<'a> Package<'a> {
     pub fn open(bytes: &'a [u8], context: &Context, format: &'static str) -> Result<Self> {
         let mode = context.compat_mode();
-        Self::open_with_error(bytes, &context.limits, mode, format, |error| {
+        Self::open_with_error(bytes, &context.limits, context, format, |error| {
             error.native_refusal(format, mode).unwrap_or_else(|| {
                 crate::parse_err_fmt(format_args!("Failed to unpack {format} archive: {error}"))
             })
         })
     }
 
+    /// Opens a ZIP package with the archive limits `limits` and the XML
+    /// memory of `context`.
     pub fn open_with_error(
         bytes: &'a [u8],
         limits: &Limits,
-        mode: CompatMode,
+        context: &Context,
         format: &'static str,
         on_error: impl FnOnce(weavon_archive::zip::ArchiveError) -> Error,
     ) -> Result<Self> {
         let archive = Archive::open(bytes, ArchiveLimits::from_limits(limits)).map_err(on_error)?;
         Ok(Self {
             source: PackageSource::Zip(Box::new(archive)),
-            xml_limits: XmlLimits::from_limits(limits),
+            xml_limits: XmlLimits::for_document(context),
             format,
-            mode,
+            mode: context.compat_mode(),
         })
     }
 
     pub(crate) fn from_shadow(source: &'a SourcePackage, context: &Context) -> Self {
         Self {
             source: PackageSource::Shadow(source),
-            xml_limits: XmlLimits::from_limits(&context.limits),
+            xml_limits: XmlLimits::for_document(context),
             format: "PPTX",
             mode: context.compat_mode(),
         }

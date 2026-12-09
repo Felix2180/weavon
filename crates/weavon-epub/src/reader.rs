@@ -86,7 +86,7 @@ fn read(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<
             err.native_refusal("EPUB", mode)
                 .unwrap_or_else(|| archive_error(err))
         })?;
-    let mut xml_limits = XmlLimits::from_limits(&context.limits);
+    let mut xml_limits = XmlLimits::for_document(context);
     xml_limits.max_depth = xml_limits.max_depth.min(tree::STACK_DEPTH);
     let container = document(
         &entry(&mut archive, CONTAINER)?,

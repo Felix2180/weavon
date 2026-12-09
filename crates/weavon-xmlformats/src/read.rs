@@ -61,7 +61,7 @@ fn read_xml_inner(
         input.push_str(&source.text);
     }
     let input = input.strip_prefix('\u{feff}').unwrap_or(&input);
-    let limits = XmlLimits::from_limits(&context.limits);
+    let limits = XmlLimits::for_document(context);
     let mut raw_table_widths: Vec<(usize, f64)> = Vec::new();
     let nodes = if dialect == Dialect::Fb2 {
         vec![Node::Element(
@@ -99,10 +99,10 @@ fn read_xml_inner(
         quote_depth: 0,
         section_base: 0,
         call_depth: 0,
-        work_left: limits.max_nodes,
-        work_limit: limits.max_nodes,
+        work_left: MAX_WORK,
+        work_limit: MAX_WORK,
         literal_layout: false,
-        expansions_left: limits.max_dom_bytes,
+        expansions_left: MAX_EXPANSION_BYTES,
         note_costs: Vec::new(),
         table_cells_left: context.limits.max_table_cells,
         table_widths: Vec::new(),
@@ -169,13 +169,13 @@ fn fb2_xml_error(error: XmlError, input: &str) -> weavon_core::Error {
     error
 }
 
+const MAX_WORK: usize = 1_000_000;
+const MAX_EXPANSION_BYTES: usize = 64 << 20;
+
 fn consume_expansion(remaining: &mut usize, cost: usize) -> Result<()> {
-    *remaining = remaining.checked_sub(cost).ok_or_else(|| {
-        limit_error(
-            "XML reference expansion",
-            XmlLimits::default().max_dom_bytes,
-        )
-    })?;
+    *remaining = remaining
+        .checked_sub(cost)
+        .ok_or_else(|| limit_error("XML reference expansion", MAX_EXPANSION_BYTES))?;
     Ok(())
 }
 

@@ -36,7 +36,7 @@ pub use context::{
     FetchRequest, FetchResponse, Host, LOCAL_SERVER_INPUT, Limits, MediaBag, MediaItem, NativeHost,
     NetworkGuard, NetworkPolicy, PathKind, PathTimes, PolicyHost, ProcessOutput, ProcessRequest,
     PureHost, ReadDigest, RecordingHost, ScopedNativeHost, Term, Timestamp, TranslationLoader,
-    canonicalize_real_path, check_address, effective_address_policy, follow_redirects,
+    XmlMemory, canonicalize_real_path, check_address, effective_address_policy, follow_redirects,
     is_safe_media_segment, open_regular_nofollow, read_real_file_limited,
     read_regular_nofollow_file, resolve_redirect, resolve_resource_url, write_real_media_file,
 };

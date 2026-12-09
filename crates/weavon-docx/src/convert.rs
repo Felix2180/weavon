@@ -82,7 +82,7 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         Some(source) => PartSource::Snapshot(source),
         None => PartSource::Zip(Box::new(zip)),
     };
-    let xml_limits = XmlLimits::from_limits(&context.limits);
+    let xml_limits = XmlLimits::for_document(context);
 
     let root_rels_bytes = archive
         .read("_rels/.rels")
@@ -98,12 +98,22 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
     let main_part = resolve_target("", main_target).ok_or_else(|| Error::Some(DOC_ERROR.into()))?;
     drop(root_rels_doc);
 
-    let doc_rels = load_part_rels(&mut archive, &main_part, &xml_limits);
-    let styles = load_optional_part(&mut archive, &main_part, &doc_rels, "/styles", &xml_limits)
-        .map(|doc| StyleSheet::parse_with_limits(&doc, xml_limits.max_nodes))
-        .unwrap_or_default();
-    let numbering = load_optional_part_bytes(&mut archive, &main_part, &doc_rels, "/numbering")
-        .and_then(|bytes| Numbering::parse_bytes(bytes, &xml_limits))
+    let doc_rels = load_part_rels(&mut archive, &main_part, &xml_limits, mode)?;
+    let styles = load_optional_part(
+        &mut archive,
+        &main_part,
+        &doc_rels,
+        "/styles",
+        &xml_limits,
+        mode,
+    )?
+    .map(|doc| StyleSheet::parse(&doc))
+    .unwrap_or_default();
+    let numbering =
+        match load_optional_part_bytes(&mut archive, &main_part, &doc_rels, "/numbering") {
+            Some(bytes) => optional_part(Numbering::parse_bytes(bytes, &xml_limits), mode)?,
+            None => None,
+        }
         .unwrap_or_default();
 
     let footnotes = load_notes_part(
@@ -113,7 +123,8 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         "/footnotes",
         "footnote",
         &xml_limits,
-    );
+        mode,
+    )?;
     let endnotes = load_notes_part(
         &mut archive,
         &main_part,
@@ -121,8 +132,9 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         "/endnotes",
         "endnote",
         &xml_limits,
-    );
-    let comments = load_comments_part(&mut archive, &main_part, &doc_rels, &xml_limits);
+        mode,
+    )?;
+    let comments = load_comments_part(&mut archive, &main_part, &doc_rels, &xml_limits, mode)?;
 
     let main_bytes = archive
         .read(&main_part)
@@ -586,8 +598,20 @@ fn parse_xml_strict(bytes: Vec<u8>, limits: &XmlLimits, mode: CompatMode) -> Res
     CompactDoc::parse_bytes(bytes, limits).map_err(|err| map_xml_error(err, mode))
 }
 
-fn parse_xml_optional(bytes: Vec<u8>, limits: &XmlLimits) -> Option<CompactDoc> {
-    CompactDoc::parse_bytes(bytes, limits).ok()
+/// Returns the result of parsing an optional part. A syntax error drops the
+/// part, as Pandoc does. A resource limit stops the conversion, so that the
+/// output does not lose the part without a message.
+fn optional_part<T>(
+    parsed: std::result::Result<T, XmlError>,
+    mode: CompatMode,
+) -> Result<Option<T>> {
+    match parsed {
+        Ok(part) => Ok(Some(part)),
+        Err(err @ (XmlError::Depth(_) | XmlError::EntityBudget | XmlError::DomBudget)) => {
+            Err(map_xml_error(err, mode))
+        }
+        Err(_) => Ok(None),
+    }
 }
 
 #[derive(Debug, Clone)]

@@ -291,7 +291,7 @@ fn rewrite_confluence_links(
 
 fn parse_storage_xml(xml: &str, options: &ReaderOptions, context: &mut Context) -> Result<Pandoc> {
     let wrapped = wrap_storage_fragment(xml);
-    let limits = XmlLimits::from_limits(&context.limits);
+    let limits = XmlLimits::for_document(context);
     let xml_opts = XmlOptions {
         html_entities: true,
         extra_entities: None,
