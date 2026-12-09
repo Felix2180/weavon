@@ -375,10 +375,7 @@ pub struct Parser<'a, 'c> {
     pub last_origin: Option<Origin>,
     pub expansion_call: Option<(Tok, Origin, bool)>,
     pub after_newcommand_at: Option<usize>,
-    /// True while the block loop reads the first token of a block.
     pub block_start: bool,
-    /// The value of `bumps` directly after the last overlay that the parser
-    /// skipped.
     pub overlay_end: usize,
     pub fi_profile: Vec<(i64, i64)>,
     pub profile_valid: usize,

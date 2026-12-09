@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Makes tests/regressions.rs and tests/regressions/*.rs: review findings as
-tests with oracle output.
+"""Makes tests/regressions.rs and tests/regressions/*.rs from review findings,
+with the oracle output as the expected result.
 
-Usage: WEAVON_ORACLE_PANDOC=... python3 tools/regressions.py
+Run `WEAVON_ORACLE_PANDOC=... python3 tools/regressions.py`.
 
 Each entry is a name, the blocks of a document as JSON, the output format and
 the options. The script runs the oracle with the matching command-line
-options and writes one test for each entry, in the file of its subject. The
-root file holds the shared helper. rustfmt then formats each file.
+options and writes one test for each entry, in the file of its subject.
+rustfmt then formats each file.
 """
 import json
 import os

@@ -61,12 +61,8 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             }
             "label" if self.raw_tex() => {
                 // Pandoc keeps the label without its star.
-                if self.starred_label_at(0) {
-                    self.label_star();
-                    self.unknown_inline_after(source, false, out)?;
-                } else {
-                    self.unknown_inline(source, out)?;
-                }
+                self.label_star();
+                self.unknown_inline(source, out)?;
             }
             "label" => {
                 self.label_star();

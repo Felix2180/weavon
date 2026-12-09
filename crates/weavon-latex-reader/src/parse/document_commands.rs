@@ -921,10 +921,9 @@ pub(super) fn sectioning_level(name: &str) -> Option<i64> {
 }
 
 impl Cold<'_, '_, '_> {
-    /// The argument of a metadata command other than `\title` and `\author`.
-    /// Pandoc reads it after spaces, line ends and blank lines, as one group
-    /// or one token. It stops at the end of the input and at a blank line in
-    /// the group.
+    /// Pandoc reads the argument after spaces, comments, line ends and blank
+    /// lines, as one group or one token. It stops at the end of the input and
+    /// at a blank line in the group.
     fn meta_argument_tokens(&mut self) -> R<Vec<Tok>> {
         let mut line_ends = 0;
         while let Some(tok) = self.peek_raw().filter(|tok| {

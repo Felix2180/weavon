@@ -1158,11 +1158,8 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
 
     /// Skips a Beamer overlay specification such as `<2>` or `<+->` after a
-    /// command name, as Pandoc does after each control sequence. A control
-    /// word may have spaces before the overlay. The overlay holds only
-    /// letters, digits, spaces, tabs and the characters `, + - | @ :`, and
-    /// is not empty and not only letters. The spaces after the overlay stay.
-    /// Returns true when it skipped an overlay.
+    /// command name, as Pandoc does after each control sequence. The spaces
+    /// after it stay.
     pub fn skip_overlay(&mut self, after_word: bool) -> bool {
         let Some(len) = self.overlay_len(0, after_word) else {
             return false;
@@ -1174,8 +1171,9 @@ impl<'a, 'c> Parser<'a, 'c> {
         true
     }
 
-    /// The count of tokens that `bump` reads for the overlay after `skip`
-    /// tokens, with the spaces before it.
+    /// A control word may have spaces before the overlay. The overlay holds
+    /// only letters, digits, spaces, tabs and the characters `, + - | @ :`,
+    /// and is not empty and not only letters.
     pub fn overlay_len(&self, skip: usize, after_word: bool) -> Option<usize> {
         let mut tokens = self.scan().skip(skip).peekable();
         let mut spaces = 0;
@@ -1192,9 +1190,8 @@ impl<'a, 'c> Parser<'a, 'c> {
                 Kind::Other('>') if inside > 0 && !only_letters => {
                     return Some(spaces + inside + 2);
                 }
-                // `bump` reads a run of words as its words and spaces.
                 Kind::Letters if tok.tag() == KindTag::TextRun => {
-                    inside += tok.raw_payload() as usize * 2 - 1;
+                    inside += tok.bump_count();
                     only_letters = false;
                 }
                 Kind::Letters => {
@@ -1310,9 +1307,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             }
             self.bump();
             self.skip_word_spaces();
-            if self.skip_overlay(false) {
-                self.skip_word_spaces();
-            }
+            self.skip_overlay(false);
             let _ = self.bracket_inlines()?;
             self.skip_options()?;
             let content = self.blocks(End::Item(name))?;
@@ -1765,14 +1760,14 @@ impl<'a, 'c> Parser<'a, 'c> {
         {
             return Err(self.error_at(&tok, "unexpected \\begin"));
         }
-        let overlay = self.skip_overlay(true);
+        self.skip_overlay(true);
         if self.fast_is_active_definition(name) {
             let origin = self.tok_origin(&tok);
             (self.cold.definition)(self, name, origin)?;
         } else {
             self.nested(|parser| {
                 if !known_words::is_maybe_known_word_for(name.as_bytes(), parser.native_features) {
-                    return parser.unknown_inline_after(source, !overlay, out);
+                    return parser.unknown_inline(source, out);
                 }
                 match name {
                     "emph" | "textit" | "textsl" | "textbf" => {
@@ -2867,8 +2862,6 @@ pub fn letter_symbol(name: &str) -> Option<&'static str> {
     })
 }
 
-/// True when a `<` follows the control sequence at `pos`, after the spaces
-/// of a control word. The slow path then reads the overlay.
 fn overlay_may_follow(tokens: &[Tok], pos: usize) -> bool {
     let after_word = match tokens.get(pos).map(Tok::tag) {
         Some(KindTag::Word) => true,
