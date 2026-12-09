@@ -31,7 +31,7 @@ def _make_valid_result(root: pathlib.Path = ROOT) -> dict:
     """Construct a complete, mathematically consistent schema-v2 result against real repo inputs."""
     dummy_sha = "a" * 64
     dummy_commit = subprocess.run(
-        ["git", "-C", str(root), "rev-parse", "HEAD"],
+        ["git", "-C", str(root), "merge-base", "HEAD", verify_results.MAIN_REF],
         capture_output=True,
         text=True,
         check=True,
@@ -357,7 +357,7 @@ class VerifyResultsPlantedFaultTests(unittest.TestCase):
         data["weavon"]["commit"] = bogus
         data["weavon"]["short_commit"] = bogus[:7]
         errors = verify_results.validate_result(data)
-        self.assertTrue(any("not an ancestor of HEAD" in e and "on main or on a release tag" in e for e in errors), errors)
+        self.assertTrue(any("not an ancestor of refs/remotes/origin/main" in e and "on main or on a release tag" in e for e in errors), errors)
 
 
 class SquashMergeTests(unittest.TestCase):
