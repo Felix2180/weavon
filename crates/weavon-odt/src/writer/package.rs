@@ -185,14 +185,23 @@ pub(super) fn zip_error(error: ArchiveError) -> Error {
 }
 
 pub(super) fn parse_xml(value: &str, name: &str, context: &Context) -> Result<XmlDoc> {
-    (xml::parse(
-        value,
-        &XmlLimits::from_limits(&context.limits),
-        XmlOptions::default(),
-    )
-    .map_err(|error| Error::Xml {
-        file: weavon_core::shared::text_owned(weavon_data::concat3("'", &*name, "'")),
-        message: error.format_pandoc(),
+    parse_xml_with(value, name, &XmlLimits::from_limits(&context.limits))
+}
+
+/// Parses an XML part of the reference document. It uses the XML memory of
+/// the conversion, and native mode refuses an external entity.
+pub(super) fn parse_reference_xml(value: &str, name: &str, context: &Context) -> Result<XmlDoc> {
+    parse_xml_with(value, name, &XmlLimits::for_document(context))
+}
+
+fn parse_xml_with(value: &str, name: &str, limits: &XmlLimits) -> Result<XmlDoc> {
+    (xml::parse(value, limits, XmlOptions::default()).map_err(|error| {
+        error
+            .native_refusal("ODT reference")
+            .unwrap_or_else(|| Error::Xml {
+                file: weavon_core::shared::text_owned(weavon_data::concat3("'", &*name, "'")),
+                message: error.format_pandoc(),
+            })
     }))
     .map_err(Into::into)
 }
@@ -222,11 +231,9 @@ fn reference(
         let input = context.read_file_limited(&path, limit)?;
         let mut limits = ArchiveLimits::from_limits(&context.limits);
         limits.max_input = context.limits.max_resource_size;
-        let mut archive = Archive::open(&input, limits).map_err(|error| {
-            crate::parse_err_fmt(format_args!(
-                "Could not parse reference-doc {path:?}: {error}"
-            ))
-        })?;
+        let mode = context.compat_mode();
+        let mut archive = Archive::open(&input, limits)
+            .map_err(|error| error.reference_doc_error("ODT", &path, mode))?;
         let styles = archive.read("styles.xml").map_err(zip_error)?;
         resources.text_width = styles
             .as_deref()

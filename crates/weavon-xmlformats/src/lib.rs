@@ -61,6 +61,15 @@ impl Dialect {
         matches!(self, Self::DocBook4 | Self::DocBook5)
     }
 
+    fn name(self) -> &'static str {
+        match self {
+            Self::DocBook4 | Self::DocBook5 => "DocBook",
+            Self::Archiving | Self::Publishing | Self::ArticleAuthoring => "JATS",
+            Self::Fb2 => "FB2",
+            Self::Tei => "TEI",
+        }
+    }
+
     fn jats(self) -> bool {
         matches!(
             self,

@@ -232,6 +232,18 @@ impl ArchiveError {
         };
         Some(Error::Parse(message.into()))
     }
+
+    /// Returns the error for a reference document `name` whose archive does
+    /// not open. The message starts with `Could not parse reference-doc
+    /// "NAME": `, as in Pandoc. In native mode the [`ArchiveError::native_refusal`]
+    /// of a `format` file follows, when the error has a named cause.
+    pub fn reference_doc_error(&self, format: &str, name: &str, mode: CompatMode) -> Error {
+        let cause = match self.native_refusal(format, mode) {
+            Some(Error::Parse(refusal)) => refusal.to_string(),
+            _ => self.to_string(),
+        };
+        Error::Parse(format!("Could not parse reference-doc {name:?}: {cause}").into())
+    }
 }
 
 fn office_program(format: &str) -> &'static str {

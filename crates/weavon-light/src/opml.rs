@@ -13,9 +13,11 @@ pub(crate) fn read(input: &str, options: &ReaderOptions, context: &mut Context) 
     let budget = expansion_budget(input.len(), context.limits.max_input_size);
     limits.max_entity_bytes = limits.max_entity_bytes.min(budget);
     limits.max_dom_bytes = limits.max_dom_bytes.min(budget);
-    let doc = xml::parse(input, &limits, XmlOptions::default()).map_err(|error| Error::Xml {
-        file: Default::default(),
-        message: error.format_pandoc(),
+    let doc = xml::parse(input, &limits, XmlOptions::default()).map_err(|error| {
+        error.native_refusal("OPML").unwrap_or_else(|| Error::Xml {
+            file: Default::default(),
+            message: error.format_pandoc(),
+        })
     })?;
     let mut meta = Meta::default();
     let head = doc.root.child_local("head");

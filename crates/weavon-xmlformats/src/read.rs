@@ -63,12 +63,8 @@ fn read_xml_inner(
     let input = input.strip_prefix('\u{feff}').unwrap_or(&input);
     let limits = XmlLimits::for_document(context);
     let mut raw_table_widths: Vec<(usize, f64)> = Vec::new();
-    let nodes = if dialect == Dialect::Fb2 {
-        vec![Node::Element(
-            xml::parse(input, &limits, XmlOptions::default())
-                .map_err(|error| fb2_xml_error(error, input))?
-                .root,
-        )]
+    let parsed = if dialect == Dialect::Fb2 {
+        xml::parse(input, &limits, XmlOptions::default()).map(|doc| vec![Node::Element(doc.root)])
     } else {
         let options = XmlOptions {
             html_entities: dialect.docbook(),
@@ -84,14 +80,16 @@ fn read_xml_inner(
                     raw_table_widths.push((parent, width));
                 }
             })
-            .map_err(xml_error)?
-            .nodes
+            .map(|fragment| fragment.nodes)
         } else {
-            xml::parse_fragment(input, &limits, options)
-                .map_err(xml_error)?
-                .nodes
+            xml::parse_fragment(input, &limits, options).map(|fragment| fragment.nodes)
         }
     };
+    let nodes = parsed.map_err(|error| match error.native_refusal(dialect.name()) {
+        Some(refusal) => refusal,
+        None if dialect == Dialect::Fb2 => fb2_xml_error(error, input),
+        None => xml_error(error),
+    })?;
     let mut state = Read {
         dialect,
         ids: Vec::new(),

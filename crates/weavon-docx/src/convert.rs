@@ -16,8 +16,8 @@ use weavon_archive::xml::{XmlError, XmlLimits};
 use weavon_archive::zip::{Archive, ArchiveError, ArchiveLimits};
 use weavon_ast::{Attr, Block, Inline, MathType, MetaValue, Pandoc, Table, Target, Text};
 use weavon_core::{
-    CompatMode, Context, Error, Extension, OfficeFamily, OfficeShadow, ReaderOptions, Result,
-    SourcePackage, TrackChanges,
+    Context, Error, Extension, OfficeFamily, OfficeShadow, ReaderOptions, Result, SourcePackage,
+    TrackChanges,
 };
 
 use self::blocks::{is_caption_style, is_source_code_style};
@@ -88,7 +88,7 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         .read("_rels/.rels")
         .map_err(map_read_error)?
         .ok_or_else(|| Error::Some(DOC_ERROR.into()))?;
-    let root_rels_doc = parse_xml_strict(root_rels_bytes, &xml_limits, mode)?;
+    let root_rels_doc = parse_xml_strict(root_rels_bytes, &xml_limits)?;
     let root_rels = parse_relationships(&root_rels_doc);
     let main_target = root_rels
         .iter()
@@ -98,20 +98,13 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
     let main_part = resolve_target("", main_target).ok_or_else(|| Error::Some(DOC_ERROR.into()))?;
     drop(root_rels_doc);
 
-    let doc_rels = load_part_rels(&mut archive, &main_part, &xml_limits, mode)?;
-    let styles = load_optional_part(
-        &mut archive,
-        &main_part,
-        &doc_rels,
-        "/styles",
-        &xml_limits,
-        mode,
-    )?
-    .map(|doc| StyleSheet::parse(&doc))
-    .unwrap_or_default();
+    let doc_rels = load_part_rels(&mut archive, &main_part, &xml_limits)?;
+    let styles = load_optional_part(&mut archive, &main_part, &doc_rels, "/styles", &xml_limits)?
+        .map(|doc| StyleSheet::parse(&doc))
+        .unwrap_or_default();
     let numbering =
         match load_optional_part_bytes(&mut archive, &main_part, &doc_rels, "/numbering") {
-            Some(bytes) => optional_part(Numbering::parse_bytes(bytes, &xml_limits), mode)?,
+            Some(bytes) => optional_part(Numbering::parse_bytes(bytes, &xml_limits))?,
             None => None,
         }
         .unwrap_or_default();
@@ -123,7 +116,6 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         "/footnotes",
         "footnote",
         &xml_limits,
-        mode,
     )?;
     let endnotes = load_notes_part(
         &mut archive,
@@ -132,9 +124,8 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         "/endnotes",
         "endnote",
         &xml_limits,
-        mode,
     )?;
-    let comments = load_comments_part(&mut archive, &main_part, &doc_rels, &xml_limits, mode)?;
+    let comments = load_comments_part(&mut archive, &main_part, &doc_rels, &xml_limits)?;
 
     let main_bytes = archive
         .read(&main_part)
@@ -319,7 +310,7 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         },
     )
     .map_err(|err| match err {
-        StreamError::Xml(xml_err) => map_xml_error(xml_err, mode),
+        StreamError::Xml(xml_err) => map_xml_error(xml_err),
         StreamError::App(app_err) => app_err,
     })?;
     if !found_body {
@@ -574,8 +565,8 @@ fn map_read_error(err: ArchiveError) -> Error {
     }
 }
 
-fn map_xml_error(err: XmlError, mode: CompatMode) -> Error {
-    if let Some(refusal) = err.native_refusal("DOCX", mode) {
+fn map_xml_error(err: XmlError) -> Error {
+    if let Some(refusal) = err.native_refusal("DOCX") {
         return refusal;
     }
     match err {
@@ -594,21 +585,18 @@ fn map_xml_error(err: XmlError, mode: CompatMode) -> Error {
     }
 }
 
-fn parse_xml_strict(bytes: Vec<u8>, limits: &XmlLimits, mode: CompatMode) -> Result<CompactDoc> {
-    CompactDoc::parse_bytes(bytes, limits).map_err(|err| map_xml_error(err, mode))
+fn parse_xml_strict(bytes: Vec<u8>, limits: &XmlLimits) -> Result<CompactDoc> {
+    CompactDoc::parse_bytes(bytes, limits).map_err(map_xml_error)
 }
 
 /// Returns the result of parsing an optional part. A syntax error drops the
 /// part, as Pandoc does. A resource limit stops the conversion, so that the
 /// output does not lose the part without a message.
-fn optional_part<T>(
-    parsed: std::result::Result<T, XmlError>,
-    mode: CompatMode,
-) -> Result<Option<T>> {
+fn optional_part<T>(parsed: std::result::Result<T, XmlError>) -> Result<Option<T>> {
     match parsed {
         Ok(part) => Ok(Some(part)),
         Err(err @ (XmlError::Depth(_) | XmlError::EntityBudget | XmlError::DomBudget)) => {
-            Err(map_xml_error(err, mode))
+            Err(map_xml_error(err))
         }
         Err(_) => Ok(None),
     }

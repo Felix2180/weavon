@@ -302,7 +302,10 @@ fn parse_storage_xml(xml: &str, options: &ReaderOptions, context: &mut Context) 
             render_storage_children(&doc.root.children, 0, &mut out);
             out
         }
-        Err(_) => {
+        Err(error) => {
+            if let Some(refusal) = error.native_refusal("Confluence") {
+                return Err(refusal);
+            }
             // Lenient fallback for slightly malformed XHTML Storage Format fragments.
             storage_fallback_tagsoup(xml)
         }

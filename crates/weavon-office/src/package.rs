@@ -6,7 +6,7 @@ use weavon_archive::opc::{self, Relationship};
 use weavon_archive::xml::{self, XmlDoc, XmlElement, XmlError, XmlLimits, XmlOptions};
 use weavon_archive::zip::{Archive, ArchiveLimits};
 use weavon_ast::{Block, ColSpec, Row, Table, TableBody, TableHead, Text};
-use weavon_core::{CompatMode, Context, Error, Limits, PathKind, SourcePackage};
+use weavon_core::{Context, Error, Limits, PathKind, SourcePackage};
 
 pub(crate) const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 pub(crate) const RELS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
@@ -17,7 +17,6 @@ pub(crate) struct Package<'a> {
     source: PackageSource<'a>,
     pub xml_limits: XmlLimits,
     format: &'static str,
-    mode: CompatMode,
 }
 
 enum PackageSource<'a> {
@@ -49,7 +48,6 @@ impl<'a> Package<'a> {
             source: PackageSource::Zip(Box::new(archive)),
             xml_limits: XmlLimits::for_document(context),
             format,
-            mode: context.compat_mode(),
         })
     }
 
@@ -58,7 +56,6 @@ impl<'a> Package<'a> {
             source: PackageSource::Shadow(source),
             xml_limits: XmlLimits::for_document(context),
             format: "PPTX",
-            mode: context.compat_mode(),
         }
     }
 
@@ -99,7 +96,7 @@ impl<'a> Package<'a> {
         let bytes = self.read(name)?;
         (PartXml::from_bytes(&bytes, &self.xml_limits).map_err(|error| {
             error
-                .native_refusal(self.format, self.mode)
+                .native_refusal(self.format)
                 .unwrap_or_else(|| self.error(error.format_pandoc()))
         }))
         .map_err(Into::into)

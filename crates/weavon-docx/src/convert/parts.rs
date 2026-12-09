@@ -7,7 +7,7 @@ use weavon_archive::opc::{Relationship, media_name, rels_part_for, resolve_targe
 use weavon_archive::xml::{XmlError, XmlLimits};
 use weavon_archive::zip::ArchiveError;
 use weavon_ast::{Attr, Block, Inline, Target, Text};
-use weavon_core::{CompatMode, Error, MediaItem, Result, TrackChanges};
+use weavon_core::{Error, MediaItem, Result, TrackChanges};
 
 use super::blocks::is_caption_style;
 use super::document::trim_all_block_edges;
@@ -662,8 +662,7 @@ impl<'a> PartRels<'a> {
             Self::Loaded(rels) => rels,
             Self::Lazy(rels) => rels.get_or_init(|| {
                 let limits = XmlLimits::for_document(context);
-                load_part_rels(archive, part_path, &limits, context.compat_mode())
-                    .unwrap_or_default()
+                load_part_rels(archive, part_path, &limits).unwrap_or_default()
             }),
         };
         rels.get(rid)
@@ -709,13 +708,12 @@ pub(super) fn load_part_rels(
     archive: &mut PartSource<'_>,
     part: &str,
     limits: &XmlLimits,
-    mode: CompatMode,
 ) -> Result<RelsIndex> {
     let rels_path = rels_part_for(part);
     let Ok(Some(bytes)) = archive.read(&rels_path) else {
         return Ok(RelsIndex::default());
     };
-    Ok(optional_part(RelsIndex::parse_bytes(bytes, limits), mode)?.unwrap_or_default())
+    Ok(optional_part(RelsIndex::parse_bytes(bytes, limits))?.unwrap_or_default())
 }
 
 fn find_rel_target(part: &str, rels: &RelsIndex, suffix: &str) -> Option<String> {
@@ -738,12 +736,11 @@ pub(super) fn load_optional_part(
     rels: &RelsIndex,
     kind_suffix: &str,
     limits: &XmlLimits,
-    mode: CompatMode,
 ) -> Result<Option<CompactDoc>> {
     let Some(bytes) = load_optional_part_bytes(archive, parent_part, rels, kind_suffix) else {
         return Ok(None);
     };
-    optional_part(CompactDoc::parse_bytes(bytes, limits), mode)
+    optional_part(CompactDoc::parse_bytes(bytes, limits))
 }
 
 const NOTE_EMPTY: ElemId = u32::MAX;
@@ -801,7 +798,6 @@ pub(super) fn load_notes_part(
     kind_suffix: &str,
     elem_local: &str,
     limits: &XmlLimits,
-    mode: CompatMode,
 ) -> Result<NotesPart> {
     let Some(part_path) = find_rel_target(parent_part, parent_rels, kind_suffix) else {
         return Ok(NotesPart::default());
@@ -809,7 +805,7 @@ pub(super) fn load_notes_part(
     let Ok(Some(bytes)) = archive.read(&part_path) else {
         return Ok(NotesPart::default());
     };
-    let Some(doc) = optional_part(CompactDoc::parse_bytes(bytes, limits), mode)? else {
+    let Some(doc) = optional_part(CompactDoc::parse_bytes(bytes, limits))? else {
         return Ok(NotesPart::default());
     };
     let ns = DocxNs::from_doc(&doc);
@@ -876,7 +872,6 @@ pub(super) fn load_comments_part(
     parent_part: &str,
     parent_rels: &RelsIndex,
     limits: &XmlLimits,
-    mode: CompatMode,
 ) -> Result<CommentsPart> {
     let Some(part_path) = find_rel_target(parent_part, parent_rels, "/comments") else {
         return Ok(CommentsPart::default());
@@ -884,7 +879,7 @@ pub(super) fn load_comments_part(
     let Ok(Some(bytes)) = archive.read(&part_path) else {
         return Ok(CommentsPart::default());
     };
-    let Some(doc) = optional_part(CompactDoc::parse_bytes(bytes, limits), mode)? else {
+    let Some(doc) = optional_part(CompactDoc::parse_bytes(bytes, limits))? else {
         return Ok(CommentsPart::default());
     };
     let ns = DocxNs::from_doc(&doc);

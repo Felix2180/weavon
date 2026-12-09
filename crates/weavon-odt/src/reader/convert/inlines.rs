@@ -340,8 +340,14 @@ impl<'a, 'b> Converter<'a, 'b> {
             return Ok(FrameFormula::Fallback);
         };
         let xml_limits = XmlLimits::for_document(self.context);
-        let Ok(doc) = xml::parse(text, &xml_limits, XmlOptions::default()) else {
-            return Ok(FrameFormula::Fallback);
+        let doc = match xml::parse(text, &xml_limits, XmlOptions::default()) {
+            Ok(doc) => doc,
+            Err(error) => {
+                return match error.native_refusal("ODT") {
+                    Some(refusal) => Err(crate::BoxError::from(refusal)),
+                    None => Ok(FrameFormula::Fallback),
+                };
+            }
         };
         if doc.root.name.local == "math" {
             Ok(FrameFormula::decode(&doc.root, self.max_depth))

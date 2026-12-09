@@ -554,11 +554,10 @@ impl Reference {
         let mut limits = context.limits;
         limits.max_input_size = limits.max_resource_size;
         let name = options.reference_doc.as_deref().unwrap_or(&path);
+        let mode = context.compat_mode();
         let mut package =
             Package::open_with_error(&data, &limits, context, "PPTX reference", |error| {
-                crate::parse_err_fmt(format_args!(
-                    "Could not parse reference-doc {name:?}: {error}"
-                ))
+                error.reference_doc_error("PPTX", name, mode)
             })?;
         Self::import(&mut package, context, false)
     }

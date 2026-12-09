@@ -11,7 +11,7 @@ use std::sync::Arc;
 use weavon_ast::Text;
 use weavon_core::shared::named_entity;
 use weavon_core::shared::xml_scan::{self, AttributeNames, Attributes, Kind, Scanner};
-use weavon_core::{CompatMode, Context, Error, Limits, XmlMemory};
+use weavon_core::{Context, Error, Limits, XmlMemory};
 
 /// Default maximum bytes expanded by entity references in one document (16 MiB).
 pub const DEFAULT_MAX_ENTITY_BYTES: usize = 16 << 20;
@@ -305,19 +305,17 @@ impl std::error::Error for XmlError {}
 const MAX_SHOWN_SYSTEM_ID: usize = 200;
 
 impl XmlError {
-    /// Returns the native-mode refusal for a reference to an external entity
-    /// in an XML part of a `format` file (for example `DOCX`). Returns
-    /// `None` in compat mode and for each other error.
-    pub fn native_refusal(&self, format: &str, mode: CompatMode) -> Option<Error> {
+    /// Returns the refusal for a reference to an external entity in the XML
+    /// of a `format` file (for example `DOCX`), and `None` for each other
+    /// error. Only native mode gives [`XmlError::ExternalEntity`], because
+    /// only there [`XmlLimits::for_document`] sets [`ExternalEntities::Refuse`].
+    pub fn native_refusal(&self, format: &str) -> Option<Error> {
         let XmlError::ExternalEntity {
             name, system_id, ..
         } = self
         else {
             return None;
         };
-        if !mode.is_native() {
-            return None;
-        }
         let shown: String = system_id.chars().take(MAX_SHOWN_SYSTEM_ID).collect();
         Some(Error::Parse(
             format!(
@@ -1539,8 +1537,10 @@ impl<'a, 'pi> Parser<'a, 'pi> {
             let (name, after_name) = xml_scan::split_name(rest);
             let after_name = after_name.trim_start();
             let Some(&quote @ (b'"' | b'\'')) = after_name.as_bytes().first() else {
-                if self.limits.external_entities == ExternalEntities::Refuse {
-                    self.declare(name, system_literal(after_name), true)?;
+                if self.limits.external_entities == ExternalEntities::Refuse
+                    && let Some(system_id) = system_literal(after_name)
+                {
+                    self.declare(name, system_id, true)?;
                 }
                 continue;
             };
@@ -1574,30 +1574,27 @@ impl<'a, 'pi> Parser<'a, 'pi> {
 }
 
 /// Returns the system literal of an external entity declaration that starts
-/// with `SYSTEM "uri"` or `PUBLIC "id" "uri"`, or an empty string.
-fn system_literal(declaration: &str) -> &str {
-    let (mut rest, index) = if let Some(rest) = declaration.strip_prefix("SYSTEM") {
-        (rest, 0)
-    } else if let Some(rest) = declaration.strip_prefix("PUBLIC") {
-        (rest, 1)
-    } else {
-        return "";
+/// with `SYSTEM "uri"` or `PUBLIC "id" "uri"`, as XML 1.0 rule 75 defines
+/// them. Returns `None` for each other text, for example `SYSTEMX "uri"`.
+fn system_literal(declaration: &str) -> Option<&str> {
+    let (mut rest, literals) = match declaration.strip_prefix("SYSTEM") {
+        Some(rest) => (rest, 1),
+        None => (declaration.strip_prefix("PUBLIC")?, 2),
     };
-    for at in 0..=index {
-        rest = rest.trim_start();
-        let Some(&quote @ (b'"' | b'\'')) = rest.as_bytes().first() else {
-            return "";
-        };
-        let body = &rest[1..];
-        let Some(end) = body.find(char::from(quote)) else {
-            return "";
-        };
-        if at == index {
-            return &body[..end];
+    let mut literal = "";
+    for _ in 0..literals {
+        let after_space = rest.trim_start_matches([' ', '\t', '\n', '\r']);
+        if after_space.len() == rest.len() {
+            return None;
         }
-        rest = &body[end + 1..];
+        let quote @ ('"' | '\'') = after_space.chars().next()? else {
+            return None;
+        };
+        let (body, after) = after_space[1..].split_once(quote)?;
+        literal = body;
+        rest = after;
     }
-    ""
+    Some(literal)
 }
 
 pub(crate) fn resolve_builtin_or_char_ref(name: &str) -> Option<Result<String, &'static str>> {
@@ -1773,7 +1770,7 @@ mod tests {
                 r#"PUBLIC "-//X//Y" 'http://127.0.0.1/x'"#,
                 "http://127.0.0.1/x",
             ),
-            ("SYSTEM", ""),
+            ("SYSTEM\n\t'a b'", "a b"),
         ] {
             for body in ["<r>&x;</r>", r#"<r a="&x;"/>"#] {
                 let input = format!("<!DOCTYPE r [<!ENTITY x {decl}>]>{body}");
@@ -1827,13 +1824,39 @@ mod tests {
     }
 
     #[test]
+    fn a_declaration_with_a_malformed_external_identifier_binds_nothing() {
+        for decl in [
+            r#"SYSTEMX "file:///etc/hosts""#,
+            r#"SYSTEM"file:///etc/hosts""#,
+            "SYSTEM",
+            r#"PUBLIC "-//X//Y""#,
+            r#"PUBLIC "-//X//Y""file:///etc/hosts""#,
+            r#"system "file:///etc/hosts""#,
+        ] {
+            let input = format!("<!DOCTYPE r [<!ENTITY x {decl}>]><r>&x;</r>");
+            let err = parse(&input, &native(), XmlOptions::default()).err();
+            assert!(
+                matches!(err, Some(XmlError::UnknownEntity { .. })),
+                "{input}: {err:?}"
+            );
+        }
+    }
+
+    #[test]
     fn the_external_entity_refusal_exists_only_in_native_mode() {
         let input = r#"<!DOCTYPE r [<!ENTITY x SYSTEM "file:///etc/hosts">]><r>&x;</r>"#;
+        let Err(pandoc) = parse(input, &XmlLimits::default(), XmlOptions::default()) else {
+            unreachable!("a used external entity is an error");
+        };
+        assert!(
+            matches!(pandoc, XmlError::UnknownEntity { .. }),
+            "{pandoc:?}"
+        );
+        assert_eq!(pandoc.native_refusal("ODT"), None);
         let Err(err) = parse(input, &native(), XmlOptions::default()) else {
             unreachable!("a used external entity is an error");
         };
-        assert_eq!(err.native_refusal("ODT", CompatMode::Pandoc3_14), None);
-        let Some(Error::Parse(message)) = err.native_refusal("ODT", CompatMode::Native) else {
+        let Some(Error::Parse(message)) = err.native_refusal("ODT") else {
             unreachable!("an external entity has a native refusal");
         };
         assert!(
@@ -1842,10 +1865,7 @@ mod tests {
             ),
             "{message}"
         );
-        assert_eq!(
-            XmlError::EntityBudget.native_refusal("ODT", CompatMode::Native),
-            None
-        );
+        assert_eq!(XmlError::EntityBudget.native_refusal("ODT"), None);
     }
 
     #[test]
