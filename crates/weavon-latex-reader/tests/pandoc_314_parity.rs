@@ -1092,4 +1092,60 @@ mod tests {
         assert_ok("latex", "\\sep*\n", "[ Para [ Str \",\" ] ]\n");
         assert_ok("latex+raw_tex", "a\\sep b\n", "[ Para [ Str \"a,b\" ] ]\n");
     }
+
+    #[test]
+    fn issue101_label_after_caption_outside_a_float() {
+        assert_ok(
+            "latex",
+            "\\begin{wrapfigure}{r}{0.4\\textwidth}\n\\includegraphics{fig.png}\n\\caption{Cap}\\label{f1}\n\\end{wrapfigure}\n",
+            "[ Div\n    ( \"\" , [ \"wrapfigure\" ] , [] )\n    [ Para\n        [ Span ( \"\" , [] , [] ) [ Str \"r\" ]\n        , Span ( \"\" , [] , [] ) [ Str \"0.4\" ]\n        , SoftBreak\n        , Image ( \"\" , [] , [] ) [ Str \"image\" ] ( \"fig.png\" , \"\" )\n        ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{wraptable}{r}{3cm}\n\\begin{tabular}{l}a\\end{tabular}\n\\caption{Cap}\\label{t1}\n\\end{wraptable}\n",
+            "[ Div\n    ( \"\" , [ \"wraptable\" ] , [] )\n    [ Para\n        [ Span ( \"\" , [] , [] ) [ Str \"r\" ]\n        , Span ( \"\" , [] , [] ) [ Str \"3cm\" ]\n        ]\n    , Table\n        ( \"\" , [] , [] )\n        (Caption Nothing [])\n        [ ( AlignLeft , ColWidthDefault ) ]\n        (TableHead ( \"\" , [] , [] ) [])\n        [ TableBody\n            ( \"\" , [] , [] )\n            (RowHeadColumns 0)\n            []\n            [ Row\n                ( \"\" , [] , [] )\n                [ Cell\n                    ( \"\" , [] , [] )\n                    AlignDefault\n                    (RowSpan 1)\n                    (ColSpan 1)\n                    [ Plain [ Str \"a\" ] ]\n                ]\n            ]\n        ]\n        (TableFoot ( \"\" , [] , [] ) [])\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{wrapfigure}[10]{r}{3cm}\n\\includegraphics{fig.png}\n\\caption{Cap}\n\\label{f1}\n\\end{wrapfigure}\n",
+            "[ Div\n    ( \"\" , [ \"wrapfigure\" ] , [] )\n    [ Para\n        [ Span ( \"\" , [] , [] ) [ Str \"r\" ]\n        , Span ( \"\" , [] , [] ) [ Str \"3cm\" ]\n        , SoftBreak\n        , Image ( \"\" , [] , [] ) [ Str \"image\" ] ( \"fig.png\" , \"\" )\n        ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{center}\n\\caption{Cap}\\label{c1}\n\\end{center}\n",
+            "[ Div ( \"\" , [ \"center\" ] , [] ) [] ]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{minipage}{3cm}\n\\caption{Cap}\\label{m1}\n\\end{minipage}\n",
+            "[ Div ( \"\" , [ \"minipage\" ] , [] ) [] ]\n",
+        );
+        assert_ok("latex", "\\caption{Cap}\\label{x1}\n", "[]\n");
+        assert_ok(
+            "latex",
+            "\\begin{quote}\n\\caption{Cap}\\label{q1}\n\\end{quote}\n",
+            "[ BlockQuote [] ]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{wrapfigure}{r}{3cm}\n\\caption{Cap}\\label{f1}\\label{f2}\n\\end{wrapfigure}\n",
+            "[ Div\n    ( \"\" , [ \"wrapfigure\" ] , [] )\n    [ Para\n        [ Span ( \"\" , [] , [] ) [ Str \"r\" ]\n        , Span ( \"\" , [] , [] ) [ Str \"3cm\" ]\n        ]\n    , Para [ Span ( \"f2\" , [] , [ ( \"label\" , \"f2\" ) ] ) [] ]\n    ]\n]\n",
+        );
+        assert_ok("latex", "\\caption{a}\n\n\\label{x}\n", "[]\n");
+        assert_ok(
+            "latex",
+            "a \\caption{b}\\label{y} c\n",
+            "[ Para [ Str \"a\" ] , Para [ Str \"c\" ] ]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{center}\n\\caption{a}\n% comment\n\\label{z}\ntext\n\\end{center}\n",
+            "[ Div ( \"\" , [ \"center\" ] , [] ) [ Para [ Str \"text\" ] ] ]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\caption{a}  \\label*{x}\n",
+            "[ Para [ Span ( \"x\" , [] , [ ( \"label\" , \"x\" ) ] ) [] ] ]\n",
+        );
+    }
 }
