@@ -192,6 +192,14 @@ class MetricWidthsTests(unittest.TestCase):
         self.assertEqual(row["line_error_max"], max(counts))
         self.assertAlmostEqual(row["line_error_mean"], sum(counts) / len(counts), places=3)
 
+    def test_a_font_with_other_widths_gives_counts_and_no_width_list(self) -> None:
+        other = build_font(self.tmp / "other.ttf", "Test Open", 1000, lambda c: base_width(c) + 7)
+        out = self.tmp / "result.json"
+        run("--pair", "X/Y", "--ref", str(self.office), "--open", str(other), "--json", str(out))
+        row = json.loads(out.read_text(encoding="utf-8"))["rows"][0]
+        self.assertEqual(row["chars_equal"], 0)
+        self.assertIsNone(row["differing_chars"])
+
     def test_candidates_compare_a_local_folder_by_its_family_name(self) -> None:
         refs, local = self.tmp / "refs", self.tmp / "local"
         refs.mkdir()

@@ -31,6 +31,7 @@ SEED = 20261209
 STRING_COUNT = 1000
 TOLERANCE = Fraction(1, 2)
 SHOWN_STRINGS = 5
+LISTED_SHARE = Fraction(1, 5)
 MANIFEST = Path(__file__).with_name("open_fonts.json")
 
 WGL4_LATIN_AND_PUNCTUATION = (
@@ -228,7 +229,7 @@ def compare(ref: Face, alt: Face) -> dict[str, object]:
         "differing_chars": [
             [f"U+{cp:04X}", thousandths(ref.widths[cp]), thousandths(alt.widths[cp])]
             for cp in differing
-        ],
+        ] if len(differing) <= LISTED_SHARE * len(shared) else None,
     }
 
 
