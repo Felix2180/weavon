@@ -42,19 +42,22 @@ pub enum Placement<'a> {
 /// `scene` is `None`, for example for a Markdown source, each block gets
 /// [`Placement::Default`].
 ///
-/// Body nodes with one [`crate::BlockRef`] make one span. The blocks of
-/// [`SceneDoc::blocks`] align with the tree blocks by hash. The alignment is
-/// a longest common subsequence. Among the longest, it has the smallest sum
-/// of `|tree index - ordinal|`, then the largest sum of ordinals, then the
-/// smallest sum of tree indices. A matched block is [`Placement::Styled`]
-/// with all nodes of its span.
+/// Body nodes with the same [`crate::BlockRef`] make one span. The blocks
+/// of [`SceneDoc::blocks`] align with the tree blocks by hash. The
+/// alignment is a longest common subsequence. Among the longest, it has the
+/// smallest sum of `|tree index - ordinal|`, then the largest sum of
+/// ordinals, then the smallest sum of tree indices. A matched block with a
+/// span gets [`Placement::Styled`] with all nodes of that span. A matched
+/// block with no span gets [`Placement::Default`].
 ///
-/// Unmatched blocks pair inside each gap between two matched blocks. The
-/// last unmatched tree block of a gap pairs with the last unmatched source
+/// The unmatched blocks pair inside each gap. A gap is the part before the
+/// first match, between two matches, or after the last match. The last
+/// unmatched tree block of a gap pairs with the last unmatched source
 /// block, the one before with the one before, and extra tree blocks pair
-/// with the first source block. A pair with a span of the same kind is
-/// [`Placement::Replaced`], else the tree block is [`Placement::Default`].
-/// A span that is in no such pair is not drawn. A body node with no [`crate::BlockRef`] outside a span is
+/// with the first source block. A pair with a span of the same kind gets
+/// [`Placement::Replaced`]. Each other tree block gets
+/// [`Placement::Default`]. A span that gets no styled or replaced block is
+/// not drawn. A body node with no [`crate::BlockRef`] outside a span gets
 /// [`Placement::Loose`] and stays between its neighbours.
 pub fn link<'a>(scene: Option<&'a SceneDoc>, tree: &[TreeBlock]) -> Vec<Placement<'a>> {
     let Some(scene) = scene else {
@@ -190,8 +193,6 @@ fn hashes(blocks: &[TreeBlock]) -> Vec<BlockHash> {
     blocks.iter().map(TreeBlock::hash).collect()
 }
 
-/// The indices of the unmatched entries, grouped by the gap between two
-/// matched entries that holds them.
 fn unmatched_by_gap(matched: &[Option<usize>], pairs: usize) -> Vec<Vec<usize>> {
     let mut gaps = vec![Vec::new(); pairs + 1];
     let mut gap = 0;
@@ -204,9 +205,6 @@ fn unmatched_by_gap(matched: &[Option<usize>], pairs: usize) -> Vec<Vec<usize>> 
     gaps
 }
 
-/// The order of alignments: more pairs, then less displacement, then larger
-/// ordinals, then smaller tree indices. Each part is a sum over the pairs, so
-/// Hirschberg's split finds the best alignment exactly.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct Score {
     pairs: i64,
@@ -261,12 +259,18 @@ fn lcs(source: &[BlockHash], tree: &[BlockHash]) -> Vec<(usize, usize)> {
         n -= 1;
         m -= 1;
     }
-    align(&a[..n], &b[..m], prefix, prefix, &mut pairs);
+    hirschberg(&a[..n], &b[..m], prefix, prefix, &mut pairs);
     pairs.extend((0..a.len() - n).map(|i| (prefix + n + i, prefix + m + i)));
     pairs
 }
 
-fn align(a: &[BlockHash], b: &[BlockHash], a0: usize, b0: usize, out: &mut Vec<(usize, usize)>) {
+fn hirschberg(
+    a: &[BlockHash],
+    b: &[BlockHash],
+    a0: usize,
+    b0: usize,
+    out: &mut Vec<(usize, usize)>,
+) {
     let prefix = if a0 == b0 {
         a.iter().zip(b).take_while(|(x, y)| x == y).count()
     } else {
@@ -292,13 +296,13 @@ fn align(a: &[BlockHash], b: &[BlockHash], a0: usize, b0: usize, out: &mut Vec<(
         out.extend(best.map(|j| (a0, b0 + j)));
     } else if !am.is_empty() && !bm.is_empty() {
         let mid = am.len() / 2;
-        let front = score_row(indexed(&am[..mid], a0), indexed(bm, b0));
-        let back = score_row(indexed(&am[mid..], a0 + mid).rev(), indexed(bm, b0).rev());
+        let front = scores_of_b_prefixes(indexed(&am[..mid], a0), indexed(bm, b0));
+        let back = scores_of_b_prefixes(indexed(&am[mid..], a0 + mid).rev(), indexed(bm, b0).rev());
         let split = (0..=bm.len())
             .max_by_key(|&k| (front[k] + back[bm.len() - k], Reverse(k)))
             .unwrap_or(0);
-        align(&am[..mid], &bm[..split], a0, b0, out);
-        align(&am[mid..], &bm[split..], a0 + mid, b0 + split, out);
+        hirschberg(&am[..mid], &bm[..split], a0, b0, out);
+        hirschberg(&am[mid..], &bm[split..], a0 + mid, b0 + split, out);
     }
 
     let (a0, b0) = (a0 + am.len(), b0 + bm.len());
@@ -315,9 +319,7 @@ fn indexed(
         .map(move |(i, hash)| (base + i, hash))
 }
 
-/// `row[j]` is the best score of all of `a` against the first `j` items of
-/// `b`, in iteration order. Each item carries its absolute index.
-fn score_row<'h>(
+fn scores_of_b_prefixes<'h>(
     a: impl Iterator<Item = (usize, &'h BlockHash)>,
     b: impl Iterator<Item = (usize, &'h BlockHash)> + Clone,
 ) -> Vec<Score> {

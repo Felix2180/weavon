@@ -592,9 +592,6 @@ fn changed_block_takes_the_place_of_its_span() {
     );
 }
 
-/// A scene with one paragraph node for each word of `source`, with the node
-/// id one more than its ordinal. A word in upper case and the same word in
-/// lower case are different blocks.
 fn words_scene(source: &str) -> (SceneDoc, Vec<Block>) {
     let blocks: Vec<Block> = source.split_whitespace().map(para_block).collect();
     let nodes = source
@@ -701,9 +698,6 @@ fn paragraph_wrapped_in_a_div_keeps_its_format() {
     );
 }
 
-/// The tie rule: among the longest alignments, the least displacement, then
-/// the largest ordinals, then the smallest tree indices. Lower case marks a
-/// block that the filter changed.
 #[test]
 fn equal_blocks_follow_the_tie_rule() {
     use Shape::{Replaced as R, Styled as S};
@@ -1013,8 +1007,7 @@ mod properties {
         }
     }
 
-    /// The order of the stated tie rule for a set of matched pairs.
-    fn order(pairs: &[(usize, usize)]) -> (usize, i64, i64, i64) {
+    fn tie_rule_rank(pairs: &[(usize, usize)]) -> (usize, i64, i64, i64) {
         let displacement: usize = pairs.iter().map(|(o, t)| o.abs_diff(*t)).sum();
         let ordinals: usize = pairs.iter().map(|(o, _)| o).sum();
         let blocks: usize = pairs.iter().map(|(_, t)| t).sum();
@@ -1026,7 +1019,7 @@ mod properties {
         )
     }
 
-    fn best_order(
+    fn best_tie_rule_rank(
         a: &[TreeBlock],
         b: &[TreeBlock],
         i: usize,
@@ -1034,12 +1027,13 @@ mod properties {
         acc: &mut Vec<(usize, usize)>,
     ) -> (usize, i64, i64, i64) {
         if i == a.len() || j == b.len() {
-            return order(acc);
+            return tie_rule_rank(acc);
         }
-        let mut best = best_order(a, b, i + 1, j, acc).max(best_order(a, b, i, j + 1, acc));
+        let mut best =
+            best_tie_rule_rank(a, b, i + 1, j, acc).max(best_tie_rule_rank(a, b, i, j + 1, acc));
         if a[i] == b[j] {
             acc.push((i, j));
-            best = best.max(best_order(a, b, i + 1, j + 1, acc));
+            best = best.max(best_tie_rule_rank(a, b, i + 1, j + 1, acc));
             acc.pop();
         }
         best
@@ -1064,8 +1058,8 @@ mod properties {
                 })
                 .collect();
             assert_eq!(
-                order(&pairs),
-                best_order(&blocks, &filtered, 0, 0, &mut Vec::new()),
+                tie_rule_rank(&pairs),
+                best_tie_rule_rank(&blocks, &filtered, 0, 0, &mut Vec::new()),
                 "source {source:?}, pairs {pairs:?}"
             );
         }

@@ -8,7 +8,8 @@ use weavon_core::{BlockHash, hash_block};
 
 /// A length. The unit is half an English Metric Unit (EMU), so one inch is
 /// 1,828,800 units. An EMU, a twip, a point and an eighth of a point (the
-/// unit of a Word border width) are each a whole number of units.
+/// unit of a Word border width) are each a whole number of units. The
+/// constructors saturate at the limits of `i64`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct Length(i64);
 
@@ -125,8 +126,8 @@ pub struct SceneDoc {
 pub struct SceneParts {
     /// The source format.
     pub family: Family,
-    /// Each top-level block of the tree that the reader returned, also a
-    /// block with no node.
+    /// Each top-level block of the tree that the reader returned. The list
+    /// also holds each block that no body node links to.
     pub blocks: Vec<TreeBlock>,
     /// The sections in source order.
     pub sections: Vec<Section>,
