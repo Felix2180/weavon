@@ -618,6 +618,10 @@ fn compat_table_grid_matches_pandoc() {
                     ..ColSpec::default()
                 })
                 .collect(),
+            bodies: vec![weavon_ast::TableBody {
+                body: vec![weavon_ast::Row::default()],
+                ..weavon_ast::TableBody::default()
+            }],
             ..Table::default()
         }))
     };

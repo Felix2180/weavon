@@ -54,7 +54,7 @@ fn settings_with_reference(reference: Vec<u8>) -> String {
 }
 
 /// Returns `archive` with the entry `name` replaced by `xml`.
-fn replace_entry(archive: &[u8], name: &str, xml: &str) -> Vec<u8> {
+pub(super) fn replace_entry(archive: &[u8], name: &str, xml: &str) -> Vec<u8> {
     use weavon_archive::zip::{Archive, ArchiveLimits, ArchiveWriter};
 
     let mut source = Archive::open(archive, ArchiveLimits::default()).unwrap();

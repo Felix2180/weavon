@@ -5,7 +5,7 @@ use weavon_core::shared::stringify_blocks;
 use weavon_core::{CaptionPosition, Error, Extension, Result, Term};
 
 use super::Renderer;
-use super::blocks::Flow;
+use super::blocks::{Flow, Justifications};
 use super::inlines::Piece;
 use super::styles::Kind;
 use super::xml::{Xml, block_bookmark_end, bookmark_end};
@@ -27,10 +27,6 @@ impl Renderer<'_> {
         let cols = table.col_specs.len();
         let num_rows = super::limits::rows(table).count();
         self.charge_cells(num_rows, cols)?;
-        if cols == 0 {
-            return Ok(());
-        }
-
         self.table_count += 1;
         let above = self.options.table_caption_position == CaptionPosition::CaptionAbove;
         let bookmark = self.block_bookmark(out, &table.attr.id);
@@ -53,6 +49,37 @@ impl Renderer<'_> {
                 table_flow,
                 depth + 1,
             )?;
+        }
+        if let Some(tbl) = self.table_element(table, num_rows, table_bidi, table_flow, depth)? {
+            out.append(tbl);
+        }
+        if !above {
+            self.caption(
+                out,
+                &table.attr,
+                &table.caption,
+                false,
+                table_flow,
+                depth + 1,
+            )?;
+        }
+        block_bookmark_end(out, bookmark);
+        self.first = true;
+        Ok(())
+    }
+
+    fn table_element(
+        &mut self,
+        table: &Table,
+        num_rows: usize,
+        table_bidi: bool,
+        table_flow: Flow<'_>,
+        depth: usize,
+    ) -> Result<Option<Xml>> {
+        let cols = table.col_specs.len();
+        // Pandoc writes a table with no row or no column, so compat mode keeps it.
+        if self.native && (cols == 0 || num_rows == 0) {
+            return Ok(None);
         }
         let fixed = table
             .col_specs
@@ -104,13 +131,23 @@ impl Renderer<'_> {
                 .sum();
             let _ = write!(
                 tbl,
-                r#"<w:tblW w:type="pct" w:w="{}" /><w:tblLayout w:type="fixed" />"#,
+                r#"<w:tblW w:type="pct" w:w="{}" />"#,
                 (total * 5000.0).round_ties_even() as i64
             );
-        } else if fixed {
-            tbl.raw(r#"<w:tblW w:type="auto" w:w="0" /><w:tblLayout w:type="fixed" />"#);
+        } else if cols == 0 && !fixed {
+            tbl.raw(r#"<w:tblW w:type="pct" w:w="0" />"#);
         } else {
             tbl.raw(r#"<w:tblW w:type="auto" w:w="0" />"#);
+        }
+        if !self.native && table_flow.level > 0 {
+            let indent = 720 * table_flow.level;
+            let _ = write!(
+                tbl,
+                r#"<w:jc w:val="left" /><w:tblInd w:w="{indent}" w:type="dxa" />"#
+            );
+        }
+        if fixed {
+            tbl.raw(r#"<w:tblLayout w:type="fixed" />"#);
         }
         let first_row = u8::from(!table.head.rows.is_empty());
         let first_col = u8::from(table.bodies.iter().any(|body| body.row_head_columns > 0));
@@ -123,6 +160,10 @@ impl Renderer<'_> {
             tbl.raw(r#"<w:tblCaption w:val=""#);
             tbl.escaped(&stringify_blocks(&table.caption.long));
             tbl.raw("\" />");
+        }
+        if cols == 0 {
+            tbl.raw("</w:tblPr><w:tblGrid /></w:tbl>");
+            return Ok(Some(tbl));
         }
         tbl.raw("</w:tblPr><w:tblGrid>");
         for column in &table.col_specs {
@@ -176,20 +217,7 @@ impl Renderer<'_> {
             }
         }
         tbl.raw("</w:tbl>");
-        out.append(tbl);
-        if !above {
-            self.caption(
-                out,
-                &table.attr,
-                &table.caption,
-                false,
-                table_flow,
-                depth + 1,
-            )?;
-        }
-        block_bookmark_end(out, bookmark);
-        self.first = true;
-        Ok(())
+        Ok(Some(tbl))
     }
 
     fn charge_cells(&mut self, rows: usize, cols: usize) -> Result<()> {
@@ -235,7 +263,7 @@ impl Renderer<'_> {
             }
             let align = table.col_specs[column].align;
             let mut cell_flow = Flow {
-                compact: true,
+                plain_is_compact: true,
                 alignment: alignment(align),
                 run: flow.run,
                 bidi: flow.bidi,
@@ -261,6 +289,9 @@ impl Renderer<'_> {
                 }
                 if cell.align != Alignment::AlignDefault {
                     cell_flow.alignment = alignment(cell.align);
+                }
+                if !self.native {
+                    cell_flow.alignment = cell_flow.alignment.union(flow.alignment);
                 }
                 open_cell(out, cols, (rows > 1).then_some("restart"));
                 if cell.content.is_empty() {
@@ -323,14 +354,19 @@ impl Renderer<'_> {
                 },
                 depth + 1,
             )?;
+        } else if blocks.is_empty() {
+            // Pandoc writes an empty figure table for a figure with no content.
+            if !self.native {
+                self.open_figure_table(&mut content);
+                content.raw("<w:tblGrid /></w:tbl>");
+            }
         } else {
             self.charge_cells(1, blocks.len())?;
-            content.raw(r#"<w:tbl><w:tblPr><w:tblStyle w:val=""#);
-            content.escaped(self.styles.id(Kind::Table, "FigureTable"));
-            content.raw(r#"" /><w:tblW w:type="auto" w:w="0" /><w:jc w:val="center" /><w:tblLook w:firstRow="0" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" /></w:tblPr><w:tblGrid>"#);
-            let fraction = 1.0 / blocks.len().max(1) as f64;
+            self.open_figure_table(&mut content);
+            content.raw("<w:tblGrid>");
+            let fraction = 1.0 / blocks.len() as f64;
             let width = if self.native {
-                (self.width as f64 / blocks.len().max(1) as f64).round()
+                (self.width as f64 / blocks.len() as f64).round()
             } else {
                 pandoc_grid_width(fraction)
             };
@@ -363,6 +399,12 @@ impl Renderer<'_> {
         Ok(())
     }
 
+    fn open_figure_table(&self, content: &mut Xml) {
+        content.raw(r#"<w:tbl><w:tblPr><w:tblStyle w:val=""#);
+        content.escaped(self.styles.id(Kind::Table, "FigureTable"));
+        content.raw(r#"" /><w:tblW w:type="auto" w:w="0" /><w:jc w:val="center" /><w:tblLook w:firstRow="0" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" /></w:tblPr>"#);
+    }
+
     /// Writes the row of a figure table: one cell for each block.
     fn figure_row(
         &mut self,
@@ -372,15 +414,17 @@ impl Renderer<'_> {
         flow: Flow<'_>,
         depth: usize,
     ) -> Result<()> {
-        if blocks.is_empty() {
-            return Ok(());
-        }
         content.raw("<w:tr>");
         for block in blocks {
             open_cell(content, 1, None);
             let mut cell_flow = Flow {
                 style: matches!(block, Block::Plain(_)).then_some("Compact"),
-                alignment: Some("center"),
+                alignment: if self.native {
+                    Justifications::CENTER
+                } else {
+                    Justifications::CENTER.union(flow.alignment)
+                },
+                level: if self.native { 0 } else { flow.level },
                 run: flow.run,
                 bidi: flow.bidi,
                 ..Flow::default()
@@ -414,11 +458,10 @@ impl Renderer<'_> {
         let mut content = self.budget.xml();
         self.first = true;
         self.blocks(&mut content, blocks, flow, depth)?;
-        if content.is_empty() {
-            out.raw("<w:p />");
-        } else {
-            out.append(content);
+        if content.needs_paragraph_at_cell_end() {
+            content.raw("<w:p />");
         }
+        out.append(content);
         Ok(())
     }
 
@@ -437,6 +480,15 @@ impl Renderer<'_> {
             "TableCaption"
         };
         flow.style = Some(style);
+        if !self.native {
+            // Pandoc indents a figure caption in a list item but not a table
+            // caption. A `Plain` block in a figure caption keeps the caption style.
+            if figure {
+                flow.plain_is_compact = false;
+            } else {
+                flow.level = 0;
+            }
+        }
         // Live fields number each caption with a `SEQ` field, as
         // `native_numbering` does. So does native mode for a Word caption
         // whose label a `REF` field shows: the DOCX reader drops the label,
@@ -619,12 +671,12 @@ fn is_seq_field(inline: &Inline) -> bool {
     }
 }
 
-fn alignment(align: Alignment) -> Option<&'static str> {
+fn alignment(align: Alignment) -> Justifications {
     match align {
-        Alignment::AlignDefault => None,
-        Alignment::AlignLeft => Some("left"),
-        Alignment::AlignRight => Some("right"),
-        Alignment::AlignCenter => Some("center"),
+        Alignment::AlignDefault => Justifications::NONE,
+        Alignment::AlignLeft => Justifications::LEFT,
+        Alignment::AlignRight => Justifications::RIGHT,
+        Alignment::AlignCenter => Justifications::CENTER,
     }
 }
 

@@ -299,6 +299,10 @@ fn compat_image_text_width_follows_the_first_section_of_the_reference() {
         let reference = replace_entry(&base, "word/document.xml", &document);
         let table = weavon_ast::Table {
             col_specs: vec![weavon_ast::ColSpec::default(); 2],
+            bodies: vec![weavon_ast::TableBody {
+                body: vec![weavon_ast::Row::default()],
+                ..weavon_ast::TableBody::default()
+            }],
             ..weavon_ast::Table::default()
         };
         let xml = sized_document(

@@ -1,6 +1,7 @@
 mod blocks;
 mod collab;
 mod inlines;
+mod language;
 mod limits;
 mod media;
 pub(crate) mod metadata;
@@ -23,6 +24,12 @@ pub(crate) fn parse_err_fmt(args: std::fmt::Arguments<'_>) -> weavon_core::Error
     weavon_core::Error::Parse(args.to_string().into())
 }
 
+#[cfg(test)]
+mod default_styles_tests;
+#[cfg(test)]
+mod list_item_tests;
+#[cfg(test)]
+mod table_structure_tests;
 #[cfg(test)]
 mod tests;
 
@@ -129,10 +136,25 @@ impl BinaryWriter for DocxWriter {
         } else {
             HashMap::new()
         };
+        let lang = match options.variables.0.get("lang") {
+            Some(weavon_templates::Val::Simple(value)) => Some(value.render(None)),
+            Some(weavon_templates::Val::Bool(_)) => None,
+            _ => doc
+                .meta
+                .0
+                .get("lang")
+                .map(|value| stringify_meta(value).into_string()),
+        };
         let mut renderer = Renderer {
             options,
             context,
-            styles: styles::Styles::new(reference.styles.as_ref(), options, &budget, native)?,
+            styles: styles::Styles::new(
+                reference.styles.as_ref(),
+                options,
+                &budget,
+                native,
+                lang.as_deref(),
+            )?,
             numbering: numbering::Numbering::new(
                 reference.numbering.as_ref().filter(|_| replay.is_some()),
             ),

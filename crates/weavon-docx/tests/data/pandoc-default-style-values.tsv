@@ -1,0 +1,52 @@
+# Effective values of the default styles of the oracle, read by tools/default_style_values.py record.
+id	type	size	font	colour	bold	italic	before	after	line	jc	ind
+Normal	paragraph	24	Aptos	000000	0	0	0	200	240	left	-
+BodyText	paragraph	24	Aptos	000000	0	0	180	180	240	left	-
+FirstParagraph	paragraph	24	Aptos	000000	0	0	180	180	240	left	-
+Compact	paragraph	24	Aptos	000000	0	0	36	36	240	left	-
+Title	paragraph	56	Aptos Display	000000	0	0	0	80	240	center	-
+TitleChar	character	56	Aptos Display	000000	0	0	0	200	240	left	-
+Subtitle	paragraph	28	Aptos Display	000000	0	0	0	80	240	center	-
+SubtitleChar	character	28	Aptos	595959	0	0	0	200	240	left	-
+Author	paragraph	24	Aptos Display	000000	0	0	0	80	240	center	-
+Date	paragraph	24	Aptos Display	000000	0	0	0	80	240	center	-
+AbstractTitle	paragraph	20	Aptos	000000	1	0	300	0	240	center	-
+Abstract	paragraph	20	Aptos	000000	0	0	100	300	240	left	-
+Bibliography	paragraph	24	Aptos	000000	0	0	0	200	240	left	-
+Heading1	paragraph	40	Aptos Display	0F4761	0	0	360	80	240	left	-
+Heading2	paragraph	32	Aptos Display	0F4761	0	0	160	80	240	left	-
+Heading3	paragraph	28	Aptos	0F4761	0	0	160	80	240	left	-
+Heading4	paragraph	24	Aptos	0F4761	0	1	80	40	240	left	-
+Heading5	paragraph	24	Aptos	0F4761	0	0	80	40	240	left	-
+Heading6	paragraph	24	Aptos	595959	0	1	40	0	240	left	-
+Heading7	paragraph	24	Aptos	595959	0	0	40	0	240	left	-
+Heading8	paragraph	24	Aptos	272727	0	1	0	0	240	left	-
+Heading9	paragraph	24	Aptos	272727	0	0	0	0	240	left	-
+Heading1Char	character	40	Aptos Display	0F4761	0	0	0	200	240	left	-
+Heading2Char	character	32	Aptos Display	0F4761	0	0	0	200	240	left	-
+Heading3Char	character	28	Aptos	0F4761	0	0	0	200	240	left	-
+Heading4Char	character	24	Aptos	0F4761	0	1	0	200	240	left	-
+Heading5Char	character	24	Aptos	0F4761	0	0	0	200	240	left	-
+Heading6Char	character	24	Aptos	595959	0	1	0	200	240	left	-
+Heading7Char	character	24	Aptos	595959	0	0	0	200	240	left	-
+Heading8Char	character	24	Aptos	272727	0	1	0	200	240	left	-
+Heading9Char	character	24	Aptos	272727	0	0	0	200	240	left	-
+BlockText	paragraph	24	Aptos	000000	0	0	100	100	240	left	left=480,right=480,firstLine=0
+FootnoteText	paragraph	24	Aptos	000000	0	0	0	200	240	left	-
+FootnoteBlockText	paragraph	24	Aptos	000000	0	0	100	100	240	left	left=480,right=480,firstLine=0
+DefaultParagraphFont	character	24	Aptos	000000	0	0	0	200	240	left	-
+Table	table	24	Aptos	000000	0	0	0	200	240	left	-
+DefinitionTerm	paragraph	24	Aptos	000000	1	0	0	0	240	left	-
+Definition	paragraph	24	Aptos	000000	0	0	0	200	240	left	-
+Caption	paragraph	24	Aptos	000000	0	1	0	120	240	left	-
+TableCaption	paragraph	24	Aptos	000000	0	1	0	120	240	left	-
+ImageCaption	paragraph	24	Aptos	000000	0	1	0	120	240	left	-
+Figure	paragraph	24	Aptos	000000	0	0	0	200	240	left	-
+CaptionedFigure	paragraph	24	Aptos	000000	0	0	0	200	240	left	-
+BodyTextChar	character	24	Aptos	000000	0	0	0	200	240	left	-
+VerbatimChar	character	22	Consolas	000000	0	0	0	200	240	left	-
+SectionNumber	character	24	Aptos	000000	0	0	0	200	240	left	-
+FootnoteReference	character	24	Aptos	000000	0	0	0	200	240	left	-
+Hyperlink	character	24	Aptos	156082	0	0	0	200	240	left	-
+TOCHeading	paragraph	40	Aptos Display	0F4761	0	0	240	80	259	left	-
+SourceCode	paragraph	24	Aptos	000000	0	0	0	200	240	left	-
