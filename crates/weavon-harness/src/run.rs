@@ -19,6 +19,9 @@ pub(super) enum RunOutcome<'a> {
     NotRecorded,
     /// The unit cannot run. The text gives the cause.
     Skipped(String),
+    /// The unit tests a Unix behaviour, and the run is on Windows. The
+    /// stored oracle result is the Unix result, so the unit does not apply.
+    UnixOnly(&'static str),
     NoResult {
         expected: &'a Outcome,
         error: String,
@@ -32,6 +35,7 @@ impl RunOutcome<'_> {
             Self::Compared { .. } => "fail",
             Self::NotRecorded => "not_recorded",
             Self::Skipped(_) => "skipped",
+            Self::UnixOnly(_) => "unix_only",
             Self::NoResult { .. } => "no_result",
         }
     }
@@ -43,13 +47,13 @@ impl RunOutcome<'_> {
     fn expected(&self) -> Option<&Outcome> {
         match self {
             Self::Compared { expected, .. } | Self::NoResult { expected, .. } => Some(expected),
-            Self::NotRecorded | Self::Skipped(_) => None,
+            Self::NotRecorded | Self::Skipped(_) | Self::UnixOnly(_) => None,
         }
     }
 }
 
 pub(super) struct UnitResult<'a> {
-    unit: &'a Unit,
+    pub(super) unit: &'a Unit,
     pub(super) outcome: RunOutcome<'a>,
 }
 
@@ -82,12 +86,16 @@ pub(crate) fn unix_only_reason(unit: &Unit) -> Option<&'static str> {
     None
 }
 
+/// The reason why `unit` does not apply when the run is on Windows
+/// (`windows`), or `None` when it applies.
+pub(super) fn unix_only_on(windows: bool, unit: &Unit) -> Option<&'static str> {
+    windows.then(|| unix_only_reason(unit)).flatten()
+}
+
 pub(super) fn run_units<'a>(session: &'a Session, weavon: &Program) -> Vec<UnitResult<'a>> {
     let run = |worker, unit: &Unit| {
-        if cfg!(windows)
-            && let Some(reason) = unix_only_reason(unit)
-        {
-            return RunOutcome::Skipped(format!("Unix only: {reason}"));
+        if let Some(reason) = unix_only_on(cfg!(windows), unit) {
+            return RunOutcome::UnixOnly(reason);
         }
         let Some(stdin) = session.stdin(unit) else {
             return RunOutcome::Skipped(session.skip_cause(unit));
@@ -191,6 +199,7 @@ fn failure_reason(result: &UnitResult<'_>) -> String {
             reason
         }
         RunOutcome::Skipped(cause) => format!("skipped: {cause}"),
+        RunOutcome::UnixOnly(reason) => format!("Unix only: {reason}"),
     }
 }
 
@@ -201,6 +210,7 @@ pub(super) fn run(session: Session) -> Result<bool, String> {
     let config = &session.config;
 
     let (mut passing, mut failing, mut skipped, mut not_recorded, mut no_result) = (0, 0, 0, 0, 0);
+    let mut unix_only = 0;
     let (mut byte_identical, mut content_identical) = (0, 0);
     let mut problems = Vec::new();
     let mut skipped_units = Vec::new();
@@ -222,14 +232,18 @@ pub(super) fn run(session: Session) -> Result<bool, String> {
                 skipped_units.push(result);
                 continue;
             }
+            RunOutcome::UnixOnly(_) => {
+                unix_only += 1;
+                continue;
+            }
             RunOutcome::NotRecorded => not_recorded += 1,
             RunOutcome::NoResult { .. } => no_result += 1,
         }
         problems.push(result);
     }
-    // Each unit is in one of the three counts, so the counts add up to the units.
+    // Each unit is in one of the four counts, so the counts add up to the units.
     println!(
-        "harness: {} units: {passing} pass, {} fail, {skipped} skipped",
+        "harness: {} units: {passing} pass, {} fail, {skipped} skipped, {unix_only} Unix only",
         results.len(),
         failing + no_result + not_recorded
     );
@@ -287,7 +301,7 @@ pub(super) fn run(session: Session) -> Result<bool, String> {
         &serde_json::json!({
             "summary": {
                 "units": results.len(), "pass": passing, "fail": failing, "no_result": no_result,
-                "not_recorded": not_recorded, "skipped": skipped,
+                "not_recorded": not_recorded, "skipped": skipped, "unix_only": unix_only,
                 "byte_identical": byte_identical, "content_identical": content_identical,
             },
             "units": report_units,
@@ -303,7 +317,7 @@ pub(super) fn run(session: Session) -> Result<bool, String> {
         Some(matrix_path) => {
             let facts: Vec<UnitFact> = results
                 .iter()
-                .filter(|r| !matches!(r.outcome, RunOutcome::Skipped(_)))
+                .filter(|r| !matches!(r.outcome, RunOutcome::Skipped(_) | RunOutcome::UnixOnly(_)))
                 .map(|r| UnitFact {
                     kind: r.unit.kind.clone(),
                     from: r.unit.from.clone(),
@@ -483,7 +497,16 @@ pub fn check_baseline(
     if local.exists() {
         baseline.extend(load_baseline(&local)?);
     }
-    let regressions = baseline_regressions(&baseline, &results, |_, _| true)
+    Ok(baseline_check(&baseline, &results))
+}
+
+/// Compares `results` with `baseline`. A unit that does not apply on this
+/// platform is neither a regression nor skipped.
+pub(super) fn baseline_check(
+    baseline: &BTreeSet<String>,
+    results: &[UnitResult<'_>],
+) -> BaselineCheck {
+    let regressions = baseline_regressions(baseline, results, |_, _| true)
         .into_iter()
         .map(|(id, result)| match result {
             Some(result) => format!("{id} ({})", failure_reason(result)),
@@ -499,12 +522,12 @@ pub fn check_baseline(
         .filter(|result| matches!(result.outcome, RunOutcome::Skipped(_)))
         .map(|result| format!("{} ({})", result.unit.id, failure_reason(result)))
         .collect();
-    Ok(BaselineCheck {
+    BaselineCheck {
         units: results.len(),
         passing,
         regressions,
         skipped,
-    })
+    }
 }
 
 fn baseline_regressions<'a, 'b>(
@@ -520,13 +543,9 @@ fn baseline_regressions<'a, 'b>(
         .iter()
         .filter_map(|id| {
             let result = by_id.get(id.as_str()).copied();
-            let skipped_unix_only = cfg!(windows)
-                && result.is_some_and(|r| {
-                    matches!(r.outcome, RunOutcome::Skipped(_))
-                        && unix_only_reason(r.unit).is_some()
-                });
+            let applies = !result.is_some_and(|r| matches!(r.outcome, RunOutcome::UnixOnly(_)));
             (selected(id, result.is_some())
-                && !skipped_unix_only
+                && applies
                 && !result.is_some_and(|r| r.outcome.passes()))
             .then_some((id.as_str(), result))
         })
