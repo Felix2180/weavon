@@ -684,8 +684,10 @@ impl Parser<'_> {
             let lines = slice.lines().collect::<Vec<_>>();
             if !slice.ends_with('\n')
                 && let Some((&last, head)) = lines.split_last()
-                && needs_newline(last)
-                && !Boundaries::new(&lines).closes_opaque_block(head.len())
+                && ((needs_newline(last)
+                    && !Boundaries::new(&lines).closes_opaque_block(head.len()))
+                    // The read of a file of comment lines fails in the same way.
+                    || (last.trim() != "#" && lines.iter().all(|line| comment(line))))
             {
                 return Ok(raw());
             }
@@ -755,7 +757,7 @@ impl Parser<'_> {
             }
         {
             let item = marker(last, fancy).is_some();
-            if item || last.starts_with([' ', '\t']) {
+            if (item || last.starts_with([' ', '\t'])) && !keyword_reads_to_end(last) {
                 let mut blocks = self.source_blocks(head, depth, select, false, None, false)?;
                 if item || blocks.last().is_some_and(is_list_block) {
                     let text = self.inlines(last.trim(), depth + 1)?;
@@ -770,23 +772,23 @@ impl Parser<'_> {
 
 /// Pandoc reads a keyword line or a headline up to its newline. At the end of
 /// a file without a final newline the read fails, and so does the include.
-/// The keywords `options`, `macro`, and `link` read to the end of the input
-/// instead, and `macro` and `link` need a value.
 fn needs_newline(line: &str) -> bool {
-    if heading(line).is_some() {
-        return true;
-    }
-    let Some(keyword) = line.trim_start().strip_prefix("#+") else {
+    heading(line).is_some() || (line.trim_start().starts_with("#+") && !keyword_reads_to_end(line))
+}
+
+/// The keyword `options`, and `macro` and `link` with a value, read to the end
+/// of the input instead of to the newline.
+fn keyword_reads_to_end(line: &str) -> bool {
+    let Some((name, value)) = line
+        .trim_start()
+        .strip_prefix("#+")
+        .and_then(|keyword| keyword.split_once(':'))
+    else {
         return false;
     };
-    let Some((name, value)) = keyword.split_once(':') else {
-        return true;
-    };
-    if name.eq_ignore_ascii_case("options") {
-        return false;
-    }
-    let reads_to_end = name.eq_ignore_ascii_case("macro") || name.eq_ignore_ascii_case("link");
-    !(reads_to_end && !value.trim().is_empty())
+    name.eq_ignore_ascii_case("options")
+        || ((name.eq_ignore_ascii_case("macro") || name.eq_ignore_ascii_case("link"))
+            && !value.trim().is_empty())
 }
 
 fn normalized(path: &Path) -> String {

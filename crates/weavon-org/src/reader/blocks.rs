@@ -533,6 +533,15 @@ impl Parser<'_> {
                 index = boundaries.opaque_end(index).unwrap_or(index) + 1;
                 continue;
             }
+            // A comment line and a fixed-width line need a newline, so the
+            // last line of an included file without one is text.
+            if self.is_include_end(line)
+                && ((comment(line) && line.trim() != "#") || fixed(line).is_some())
+            {
+                output.push(Block::Plain(self.inlines(line.trim(), depth + 1)?));
+                index += 1;
+                continue;
+            }
             if line.trim().is_empty() || (comment(line) && !self.is_unterminated_include_end(line))
             {
                 index += 1;
@@ -762,7 +771,11 @@ impl Parser<'_> {
             }
             if fixed(line).is_some() {
                 let mut text = String::new();
-                while let Some(value) = lines.get(index).and_then(|line| fixed(line)) {
+                while let Some(value) = lines
+                    .get(index)
+                    .filter(|line| !self.is_include_end(line))
+                    .and_then(|line| fixed(line))
+                {
                     text.push_str(value);
                     text.push('\n');
                     index += 1;
@@ -889,8 +902,12 @@ impl Parser<'_> {
     }
 
     fn is_unterminated_include_end(&self, line: &str) -> bool {
-        needs_newline_to_end_a_block(line)
-            && self.unterminated_end_address == Some(line.as_ptr() as usize + line.len())
+        needs_newline_to_end_a_block(line) && self.is_include_end(line)
+    }
+
+    /// Tells whether `line` is the last line of an included file without a final newline.
+    fn is_include_end(&self, line: &str) -> bool {
+        self.unterminated_end_address == Some(line.as_ptr() as usize + line.len())
     }
 
     pub(super) fn paragraph_end(
