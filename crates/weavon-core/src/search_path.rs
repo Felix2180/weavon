@@ -1,8 +1,4 @@
 //! The split of a list of folders, such as the argument of `--resource-path`.
-//!
-//! The rule depends on the platform. The platform is a value, so that the
-//! tests of both rules run on each platform. Only a call site reads the
-//! platform that the program runs on, with [`Platform::current`].
 
 /// The platform whose rule splits a list of folders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,11 +68,6 @@ mod tests {
     fn unix(list: &str) -> Vec<String> {
         split_search_path(list, Platform::Unix)
     }
-
-    // The names carry the case numbers of the table that Pandoc 3.14 gave on
-    // Windows for the same arguments (GitHub issue 94). The folders of the
-    // cases hold one image each. The program finds the image of the first
-    // folder of the list that holds it.
 
     #[test]
     fn windows_r01_r02_semicolon_separates_entries() {

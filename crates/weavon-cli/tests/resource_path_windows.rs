@@ -1,8 +1,4 @@
 //! The program on Windows reads `--resource-path` as <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> does.
-//!
-//! The case numbers are the numbers of the table that Pandoc 3.14 gave on
-//! Windows (GitHub issue 94). The working folder holds `proj\fig.png`, an empty
-//! folder `empty` and a document that names `fig.png`.
 
 #![cfg(windows)]
 #![allow(
@@ -46,9 +42,12 @@ impl Drop for Work {
     }
 }
 
-/// Converts the document with `--resource-path=ARGUMENT` and returns
-/// whether the HTML embeds the image, with the standard error.
-fn convert(dir: &Path, argument: &str) -> (bool, String) {
+struct Converted {
+    embedded: bool,
+    stderr: String,
+}
+
+fn convert(dir: &Path, argument: &str) -> Converted {
     let output = Command::new(env!("CARGO_BIN_EXE_weavon"))
         .current_dir(dir)
         .env("WEAVON_COMPAT", "pandoc-3.14")
@@ -65,26 +64,31 @@ fn convert(dir: &Path, argument: &str) -> (bool, String) {
         .output()
         .expect("run weavon");
     let stdout = String::from_utf8_lossy(&output.stdout);
-    (
-        stdout.contains("data:image/png;base64,"),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
-    )
+    Converted {
+        embedded: stdout.contains("data:image/png;base64,"),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    }
 }
 
 #[test]
 fn r01_a_semicolon_list_is_searched() {
     let work = Work::new("r01");
-    let (embedded, stderr) = convert(&work.0, "proj;empty");
-    assert!(embedded, "the image of proj is not embedded: {stderr}");
+    let result = convert(&work.0, "proj;empty");
+    assert!(
+        result.embedded,
+        "the image of proj is not embedded: {}",
+        result.stderr
+    );
 }
 
 #[test]
 fn r03_a_colon_does_not_separate_entries() {
     let work = Work::new("r03");
-    let (embedded, stderr) = convert(&work.0, "empty:proj");
-    assert!(!embedded, "the image of proj is embedded");
+    let result = convert(&work.0, "empty:proj");
+    assert!(!result.embedded, "the image of proj is embedded");
     assert!(
-        stderr.contains("Could not fetch resource fig.png"),
-        "no warning for the missing image: {stderr}"
+        result.stderr.contains("Could not fetch resource fig.png"),
+        "no warning for the missing image: {}",
+        result.stderr
     );
 }
