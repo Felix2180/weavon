@@ -3081,6 +3081,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the variable `WEAVON_TIMING` switches on the timing assertion of the test"
+    )]
     fn hostile_selector_lists_stay_linear() {
         // 100 000 selectors on one long declaration block.
         let selectors = vec!["p.x"; 100_000].join(",");

@@ -1,6 +1,10 @@
 //! Tests of the embedded PDF engine with in-memory hosts.
 
 #![cfg(test)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the `Host` rule covers library code, not tests"
+)]
 
 use std::collections::BTreeMap;
 use std::time::Instant;
