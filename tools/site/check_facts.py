@@ -354,6 +354,9 @@ _SKIP_EXACT_RULES: dict[str, tuple[str, str, str]] = {
     "tools/test_check_repo_hygiene.py": ("tools/test_check_repo_hygiene.py", "record", "unit tests containing synthetic planted stale inputs"),
     "tools/repo-hygiene-baseline.json": ("tools/repo-hygiene-baseline.json", "record", "repository hygiene ratchet counts"),
     "tools/fonts/metric_widths.macos.json": ("tools/fonts/metric_widths.macos.json", "record", "measured font metrics result written by tools/fonts/metric_widths.py"),
+    "tools/fonts/open_fonts.json": ("tools/fonts/open_fonts.json", "record", "pinned font manifest of tools/fonts/metric_widths.py"),
+    "tools/fonts/metric_widths.word.json": ("tools/fonts/metric_widths.word.json", "record", "measured font metrics result written by tools/fonts/metric_widths.py"),
+    "tools/fonts/metric_widths.candidates.json": ("tools/fonts/metric_widths.candidates.json", "record", "measured font metrics result written by tools/fonts/metric_widths.py"),
 }
 _FIXTURE_RE = re.compile(
     r"(?:/tests/(?:fixtures|replay|data)/|/data/|\.jsonl$|\.tsv$|"

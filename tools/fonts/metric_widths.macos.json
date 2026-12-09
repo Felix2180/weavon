@@ -49,11 +49,55 @@
    "reason": "no Calibri Bold Italic in the searched folders"
   },
   {
-   "office": "Cambria",
-   "open": "Caladea",
+   "office": "Calibri",
+   "open": "Celeborn CF",
    "style": "Regular",
-   "version": "1.001",
+   "version": "6.27.1",
    "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "no reference font",
+   "reason": "no Calibri Regular in the searched folders"
+  },
+  {
+   "office": "Calibri",
+   "open": "Celeborn CF",
+   "style": "Bold",
+   "version": "6.27.1",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "no reference font",
+   "reason": "no Calibri Bold in the searched folders"
+  },
+  {
+   "office": "Calibri",
+   "open": "Celeborn CF",
+   "style": "Italic",
+   "version": "6.27.1",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "no reference font",
+   "reason": "no Calibri Italic in the searched folders"
+  },
+  {
+   "office": "Calibri",
+   "open": "Celeborn CF",
+   "style": "Bold Italic",
+   "version": "6.27.1",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "no reference font",
+   "reason": "no Calibri Bold Italic in the searched folders"
+  },
+  {
+   "office": "Cambria",
+   "open": "Caladea 1.002",
+   "style": "Regular",
+   "version": "1.002",
+   "licence": "Apache-2.0",
    "usable": true,
    "home": "https://github.com/huertatipografica/Caladea",
    "status": "no reference font",
@@ -61,10 +105,10 @@
   },
   {
    "office": "Cambria",
-   "open": "Caladea",
+   "open": "Caladea 1.002",
    "style": "Bold",
-   "version": "1.001",
-   "licence": "OFL-1.1",
+   "version": "1.002",
+   "licence": "Apache-2.0",
    "usable": true,
    "home": "https://github.com/huertatipografica/Caladea",
    "status": "no reference font",
@@ -72,10 +116,10 @@
   },
   {
    "office": "Cambria",
-   "open": "Caladea",
+   "open": "Caladea 1.002",
    "style": "Italic",
-   "version": "1.001",
-   "licence": "OFL-1.1",
+   "version": "1.002",
+   "licence": "Apache-2.0",
    "usable": true,
    "home": "https://github.com/huertatipografica/Caladea",
    "status": "no reference font",
@@ -83,12 +127,56 @@
   },
   {
    "office": "Cambria",
-   "open": "Caladea",
+   "open": "Caladea 1.002",
    "style": "Bold Italic",
-   "version": "1.001",
-   "licence": "OFL-1.1",
+   "version": "1.002",
+   "licence": "Apache-2.0",
    "usable": true,
    "home": "https://github.com/huertatipografica/Caladea",
+   "status": "no reference font",
+   "reason": "no Cambria Bold Italic in the searched folders"
+  },
+  {
+   "office": "Cambria",
+   "open": "Caladea CF",
+   "style": "Regular",
+   "version": "6.99.1",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "no reference font",
+   "reason": "no Cambria Regular in the searched folders"
+  },
+  {
+   "office": "Cambria",
+   "open": "Caladea CF",
+   "style": "Bold",
+   "version": "6.99.1",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "no reference font",
+   "reason": "no Cambria Bold in the searched folders"
+  },
+  {
+   "office": "Cambria",
+   "open": "Caladea CF",
+   "style": "Italic",
+   "version": "6.99.1",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "no reference font",
+   "reason": "no Cambria Italic in the searched folders"
+  },
+  {
+   "office": "Cambria",
+   "open": "Caladea CF",
+   "style": "Bold Italic",
+   "version": "6.99.1",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/osolmaz/compatifont",
    "status": "no reference font",
    "reason": "no Cambria Bold Italic in the searched folders"
   },
@@ -115,6 +203,8 @@
     "licence": "http://scripts.sil.org/OFL",
     "sha256": "76d04c18ea243f426b7de1f3ad208e927008f961dc5945e5aad352d0dfde8ee8"
    },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
    "strings_compared": 1000,
    "strings_equal": 1000,
    "chars_compared": 2268,
@@ -564,6 +654,8 @@
     "licence": "http://scripts.sil.org/OFL",
     "sha256": "788abee4c806d660e8aee46689dd8540cd4bb98da03dcc9d171ce3efd99a9173"
    },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
    "strings_compared": 1000,
    "strings_equal": 1000,
    "chars_compared": 2268,
@@ -1018,6 +1110,8 @@
     "licence": "http://scripts.sil.org/OFL",
     "sha256": "e5bae5c4cde31f22142753855f4f8fb86da6ff39955ed3c0a11248b0d16948b0"
    },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
    "strings_compared": 1000,
    "strings_equal": 1000,
    "chars_compared": 2268,
@@ -1472,6 +1566,8 @@
     "licence": "http://scripts.sil.org/OFL",
     "sha256": "698da70fc191cc5f33ad4d6d3fe830fe4624b898ea2e3169955928b7c491f1ee"
    },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
    "strings_compared": 1000,
    "strings_equal": 1000,
    "chars_compared": 2268,
@@ -1931,6 +2027,8 @@
     "licence": "https://openfontlicense.org",
     "sha256": "41b22bc8f0b51f932825d37bc55b5eb6ba67dfe599a626e4aff2b43b624f9f8c"
    },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
    "strings_compared": 1000,
    "strings_equal": 972,
    "chars_compared": 2268,
@@ -2461,6 +2559,8 @@
     "licence": "https://openfontlicense.org",
     "sha256": "d7a8b187cf8444d4cfee102e8eae9e3043682fd5106d5d33ed677fe268a0e2ba"
    },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
    "strings_compared": 1000,
    "strings_equal": 942,
    "chars_compared": 2268,
@@ -3006,6 +3106,8 @@
     "licence": "https://openfontlicense.org",
     "sha256": "ffdf690e4357a392e4edcc3df0b3adb0302920f75e54f2e6eec355afbe7edcba"
    },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
    "strings_compared": 1000,
    "strings_equal": 972,
    "chars_compared": 2268,
@@ -3546,6 +3648,8 @@
     "licence": "https://openfontlicense.org",
     "sha256": "77c967d49d4ef4a63c39fbcd1e27892102e503e35a20983cb058430c4f268b34"
    },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
    "strings_compared": 1000,
    "strings_equal": 972,
    "chars_compared": 2268,
@@ -4091,6 +4195,8 @@
     "licence": "http://scripts.sil.org/OFL",
     "sha256": "058ea80864aef09a23f45cbec2bb5400bc3dfbdea01c3f10538a21fcb497fb74"
    },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
    "strings_compared": 1000,
    "strings_equal": 1000,
    "chars_compared": 2268,
@@ -4595,6 +4701,8 @@
     "licence": "http://scripts.sil.org/OFL",
     "sha256": "d754ba427cfe0bca54ae052384baa8f842da5bd6550ad4da024ac441e7a7d5ce"
    },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
    "strings_compared": 1000,
    "strings_equal": 1000,
    "chars_compared": 2268,
@@ -5104,6 +5212,8 @@
     "licence": "http://scripts.sil.org/OFL",
     "sha256": "0e3dea9f8d613e006ccfa62201f33e265d19167bd0907725c3e145368b04fc2e"
    },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
    "strings_compared": 1000,
    "strings_equal": 1000,
    "chars_compared": 2257,
@@ -5558,6 +5668,8 @@
     "licence": "http://scripts.sil.org/OFL",
     "sha256": "f17db8af71e24d2066b587546021d4f0b296be389512b658dec3c09affeb11a7"
    },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
    "strings_compared": 1000,
    "strings_equal": 1000,
    "chars_compared": 2257,
@@ -6017,6 +6129,8 @@
     "licence": "https://openfontlicense.org",
     "sha256": "60a0e8ef0c04dd5dd69ffe91025fa2ae5836cbd35600a82ba031977557e2cb61"
    },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
    "strings_compared": 1000,
    "strings_equal": 1000,
    "chars_compared": 2268,
@@ -6521,6 +6635,8 @@
     "licence": "https://openfontlicense.org",
     "sha256": "393269dbab8899f938db19783eca5eac92eb431f7ae0ab45b8349ca895f1a06b"
    },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
    "strings_compared": 1000,
    "strings_equal": 1000,
    "chars_compared": 2268,
@@ -7030,6 +7146,8 @@
     "licence": "https://openfontlicense.org",
     "sha256": "5942266ed398b155d7dc23e36833e7ec6be988f2439bdbeb8ef1bede808eaa91"
    },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
    "strings_compared": 1000,
    "strings_equal": 1000,
    "chars_compared": 2257,
@@ -7489,6 +7607,8 @@
     "licence": "https://openfontlicense.org",
     "sha256": "a5de79f0fe863ea0954757acb3d47b3ccd0a930ce3dd5b97230cd3866790a06e"
    },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
    "strings_compared": 1000,
    "strings_equal": 1000,
    "chars_compared": 2257,
@@ -7953,6 +8073,8 @@
     "licence": "http://scripts.sil.org/OFL",
     "sha256": "f2b83c763e8afd21709333370bed4774337fae82267937e2b5aea7e2fbd922c1"
    },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
    "strings_compared": 1000,
    "strings_equal": 1000,
    "chars_compared": 2170,
@@ -8912,6 +9034,8 @@
     "licence": "http://scripts.sil.org/OFL",
     "sha256": "bd62a0672d0b9b6710b01df434c80ad54fa5f0835207eb7b17b7a761463067bb"
    },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
    "strings_compared": 1000,
    "strings_equal": 1000,
    "chars_compared": 2169,
@@ -9866,6 +9990,8 @@
     "licence": "http://scripts.sil.org/OFL",
     "sha256": "605c01c711b44480a7508d349dfbf3264e81fa43d69e61cfa7d10b86e764c4d1"
    },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
    "strings_compared": 1000,
    "strings_equal": 1000,
    "chars_compared": 2170,
@@ -10820,6 +10946,8 @@
     "licence": "http://scripts.sil.org/OFL",
     "sha256": "79451f3c09fe25116098853b7a2ca6e2436220ccc11af022979adbcf195be130"
    },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
    "strings_compared": 1000,
    "strings_equal": 1000,
    "chars_compared": 2170,
@@ -11774,6 +11902,8 @@
     "licence": "https://openfontlicense.org",
     "sha256": "5a57f0184000371cb22fe3fcea4c500354cab1a69efaf7beaf3e6eca6ecfefea"
    },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
    "strings_compared": 1000,
    "strings_equal": 1000,
    "chars_compared": 2171,
@@ -12738,6 +12868,8 @@
     "licence": "https://openfontlicense.org",
     "sha256": "331215ec6445f41e98d8971251bb6237e722907f4101faae990583accfe79545"
    },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
    "strings_compared": 1000,
    "strings_equal": 1000,
    "chars_compared": 2170,
@@ -13697,6 +13829,8 @@
     "licence": "https://openfontlicense.org",
     "sha256": "afb869eee8643d09915c3286edb61dad66278ceb1511c79b474ce21548421bcd"
    },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
    "strings_compared": 1000,
    "strings_equal": 1000,
    "chars_compared": 2170,
@@ -14651,6 +14785,8 @@
     "licence": "https://openfontlicense.org",
     "sha256": "7f804549c941ceaac0a9635389ed09c4bbc86e4bfe37589191dacd1b5b0e26a5"
    },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
    "strings_compared": 1000,
    "strings_equal": 1000,
    "chars_compared": 2170,
@@ -15605,6 +15741,8 @@
     "licence": "https://openfontlicense.org",
     "sha256": "48c797fbe0e07c48a18cb962e7bdfa23f19618327dddf54093265328dc9eb39d"
    },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
    "strings_compared": 1000,
    "strings_equal": 783,
    "chars_compared": 795,
@@ -16015,6 +16153,8 @@
     "licence": "https://openfontlicense.org",
     "sha256": "e0ef3addf1acf35f5c6aef2be00d0a2c01363bf70a5950e16650976051a0c462"
    },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
    "strings_compared": 1000,
    "strings_equal": 777,
    "chars_compared": 795,
@@ -16340,6 +16480,8 @@
     "licence": "https://openfontlicense.org",
     "sha256": "1d8bda4ff258bb8251eae4f7d7500c8d97d084136192bb264bc2305168765d1b"
    },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
    "strings_compared": 1000,
    "strings_equal": 701,
    "chars_compared": 795,
@@ -16720,6 +16862,8 @@
     "licence": "https://openfontlicense.org",
     "sha256": "aa87e21b46aef3dcb50a68dc6e1946f0c0a9819d067e4be6a98a6daa8f5b3c16"
    },
+   "line_error_mean": 0.021,
+   "line_error_max": 0.488,
    "strings_compared": 1000,
    "strings_equal": 681,
    "chars_compared": 795,
@@ -17078,6 +17222,333 @@
    ]
   },
   {
+   "office": "Georgia",
+   "open": "Gelasio CF",
+   "style": "Regular",
+   "version": "5.59.1",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "measured",
+   "reference": {
+    "family": "Georgia",
+    "style": "Regular",
+    "version": "Version 5.00x-4",
+    "licence": "http://www.microsoft.com/typography/fonts/",
+    "sha256": "4f54eb299fccea7f103edeb0d92437359bfd4441811d53222b82b335369f6218"
+   },
+   "open_face": {
+    "family": "Gelasio CF",
+    "style": "Regular",
+    "version": "Version 5.59.1",
+    "licence": "https://openfontlicense.org",
+    "sha256": "bafea24f8680420101c0352d309795e2c10961a3460e1ca5cf4e813821a60f5b"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 937,
+   "chars_compared": 612,
+   "chars_equal": 606,
+   "chars_exact": 606,
+   "max_diff": 143.066,
+   "pool_missing_in_open": [],
+   "differing_strings": [
+    [
+     "Ţ»Z˜-6ŪĥµăiċĥŶæāū#^",
+     10708.984,
+     10696.289
+    ],
+    [
+     "éįĊmĔLù9Ź7ń˜©µÜĲY",
+     10672.363,
+     10659.668
+    ],
+    [
+     "ŏˇÎĵÛòç_Įč0^ïn3W‚µKĦ]ð",
+     11846.68,
+     11833.984
+    ],
+    [
+     "ũµ!äÒ˚ŕǾē6hÐżħĶá|īð",
+     10191.406,
+     10178.711
+    ],
+    [
+     "©¯]ǾŪ ÙâǾĨđ$U5’Ď:áîĄP‗",
+     12430.176,
+     12573.242
+    ]
+   ],
+   "differing_chars": [
+    [
+     "U+00AF",
+     500.0,
+     643.066
+    ],
+    [
+     "U+00B5",
+     579.102,
+     566.406
+    ],
+    [
+     "U+20B9",
+     701.66,
+     613.77
+    ],
+    [
+     "U+FB00",
+     650.391,
+     620.117
+    ],
+    [
+     "U+FB03",
+     865.723,
+     883.789
+    ],
+    [
+     "U+FB04",
+     897.949,
+     883.789
+    ]
+   ]
+  },
+  {
+   "office": "Georgia",
+   "open": "Gelasio CF",
+   "style": "Bold",
+   "version": "5.59.1",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "measured",
+   "reference": {
+    "family": "Georgia",
+    "style": "Bold",
+    "version": "Version 5.00x-4",
+    "licence": "http://www.microsoft.com/typography/fonts/",
+    "sha256": "1cfa9abd55be746c798c22ef4eba88fce82257934897404be2dae53ed0a4142a"
+   },
+   "open_face": {
+    "family": "Gelasio CF",
+    "style": "Bold",
+    "version": "Version 5.59.1",
+    "licence": "https://openfontlicense.org",
+    "sha256": "acbf33dff5387c6fedd212267644b4b9c722a64d0185a540d31d74962b288c66"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 613,
+   "chars_equal": 609,
+   "chars_exact": 609,
+   "max_diff": 162.598,
+   "pool_missing_in_open": [],
+   "differing_strings": [],
+   "differing_chars": [
+    [
+     "U+20B9",
+     797.363,
+     634.766
+    ],
+    [
+     "U+FB00",
+     786.133,
+     734.863
+    ],
+    [
+     "U+FB03",
+     1075.684,
+     1037.109
+    ],
+    [
+     "U+FB04",
+     1084.961,
+     1037.109
+    ]
+   ]
+  },
+  {
+   "office": "Georgia",
+   "open": "Gelasio CF",
+   "style": "Italic",
+   "version": "5.59.1",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "measured",
+   "reference": {
+    "family": "Georgia",
+    "style": "Italic",
+    "version": "Version 5.00x-4",
+    "licence": "http://www.microsoft.com/typography/fonts/",
+    "sha256": "7758840cacb7382db65aa038e9fd1194d077ba9b55fe748f9cfb196d2773ac4e"
+   },
+   "open_face": {
+    "family": "Gelasio CF",
+    "style": "Italic",
+    "version": "Version 5.59.1",
+    "licence": "https://openfontlicense.org",
+    "sha256": "6a8f9a607bee04f8948ae5005d05cc9d015e05fb1f771f0498ad5dfebea00857"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 929,
+   "chars_compared": 612,
+   "chars_equal": 606,
+   "chars_exact": 606,
+   "max_diff": 87.891,
+   "pool_missing_in_open": [],
+   "differing_strings": [
+    [
+     "ĎſXŌ–¨ĪĀ´ŋÑÔ$©kŤŰ",
+     10731.934,
+     10718.262
+    ],
+    [
+     "3ÿOĢÔŇǾÍċØŐÅÖ™Ñ×‰¨",
+     12635.254,
+     12621.582
+    ],
+    [
+     "ŊÅ´ˆ´êĤné˘ÔQF",
+     7859.863,
+     7846.191
+    ],
+    [
+     "®Ŧ|ßĪÄvŷźÒ¸1Ūĕ",
+     7981.445,
+     7967.773
+    ],
+    [
+     "{ºeŲâă1ÒRŤÇUŧz/ëè",
+     9399.414,
+     9385.742
+    ]
+   ],
+   "differing_chars": [
+    [
+     "U+00D2",
+     744.141,
+     730.469
+    ],
+    [
+     "U+00D4",
+     744.141,
+     730.469
+    ],
+    [
+     "U+20B9",
+     701.66,
+     613.77
+    ],
+    [
+     "U+FB00",
+     657.227,
+     620.117
+    ],
+    [
+     "U+FB03",
+     886.23,
+     883.789
+    ],
+    [
+     "U+FB04",
+     900.391,
+     883.789
+    ]
+   ]
+  },
+  {
+   "office": "Georgia",
+   "open": "Gelasio CF",
+   "style": "Bold Italic",
+   "version": "5.59.1",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "measured",
+   "reference": {
+    "family": "Georgia",
+    "style": "Bold Italic",
+    "version": "Version 5.00x-4",
+    "licence": "http://www.microsoft.com/typography/fonts/",
+    "sha256": "a2036878f47d0da1765869a8747cfb0079b6125776675bad352468b59ca4493d"
+   },
+   "open_face": {
+    "family": "Gelasio CF",
+    "style": "Bold Italic",
+    "version": "Version 5.59.1",
+    "licence": "https://openfontlicense.org",
+    "sha256": "89b69c1324fd0d4c4b17c65dc36a73066fa9a6776a50f41cc22c21fb6d2db327"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 971,
+   "chars_compared": 613,
+   "chars_equal": 608,
+   "chars_exact": 607,
+   "max_diff": 162.598,
+   "pool_missing_in_open": [],
+   "differing_strings": [
+    [
+     "ōS―6ũ‗5‡~`ſùŠ’|Tï",
+     9937.988,
+     9941.895
+    ],
+    [
+     "à]ó\"ĹŋŠĂķǻ",
+     6324.219,
+     6328.125
+    ],
+    [
+     "ġÛ3;ŠñČ",
+     4528.809,
+     4532.715
+    ],
+    [
+     "şÊQUœÕğ‘ąÓ:ZÀĕ@•ŠÕ¿å",
+     13495.605,
+     13499.512
+    ],
+    [
+     "Űy8ĞÆĵ=ŠǾŘ˝įô¢±Ÿvŷ˙ô",
+     13354.492,
+     13358.398
+    ]
+   ],
+   "differing_chars": [
+    [
+     "U+0160",
+     648.926,
+     652.832
+    ],
+    [
+     "U+20B9",
+     797.363,
+     634.766
+    ],
+    [
+     "U+FB00",
+     761.719,
+     717.773
+    ],
+    [
+     "U+FB03",
+     1083.984,
+     1039.062
+    ],
+    [
+     "U+FB04",
+     1100.586,
+     1057.129
+    ]
+   ]
+  },
+  {
    "office": "Segoe UI",
    "open": "Selawik",
    "style": "Regular",
@@ -17120,6 +17591,226 @@
    "home": "https://github.com/microsoft/Selawik",
    "status": "no reference font",
    "reason": "no Segoe UI Bold Italic in the searched folders"
+  },
+  {
+   "office": "Segoe UI",
+   "open": "Casement",
+   "style": "Regular",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "no reference font",
+   "reason": "no Segoe UI Regular in the searched folders"
+  },
+  {
+   "office": "Segoe UI",
+   "open": "Casement",
+   "style": "Bold",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "no reference font",
+   "reason": "no Segoe UI Bold in the searched folders"
+  },
+  {
+   "office": "Segoe UI",
+   "open": "Casement",
+   "style": "Italic",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "no reference font",
+   "reason": "no Segoe UI Italic in the searched folders"
+  },
+  {
+   "office": "Segoe UI",
+   "open": "Casement",
+   "style": "Bold Italic",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "no reference font",
+   "reason": "no Segoe UI Bold Italic in the searched folders"
+  },
+  {
+   "office": "Segoe UI",
+   "open": "Sindar CF",
+   "style": "Regular",
+   "version": "5.71.1",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "no reference font",
+   "reason": "no Segoe UI Regular in the searched folders"
+  },
+  {
+   "office": "Segoe UI",
+   "open": "Sindar CF",
+   "style": "Bold",
+   "version": "5.71.1",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "no reference font",
+   "reason": "no Segoe UI Bold in the searched folders"
+  },
+  {
+   "office": "Segoe UI",
+   "open": "Sindar CF",
+   "style": "Italic",
+   "version": "5.71.1",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "no reference font",
+   "reason": "no Segoe UI Italic in the searched folders"
+  },
+  {
+   "office": "Segoe UI",
+   "open": "Sindar CF",
+   "style": "Bold Italic",
+   "version": "5.71.1",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "no reference font",
+   "reason": "no Segoe UI Bold Italic in the searched folders"
+  },
+  {
+   "office": "Aptos",
+   "open": "Intos",
+   "style": "Regular",
+   "version": "1.000",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/muglug/intos",
+   "status": "no reference font",
+   "reason": "no Aptos Regular in the searched folders"
+  },
+  {
+   "office": "Aptos",
+   "open": "Intos",
+   "style": "Bold",
+   "version": "1.000",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/muglug/intos",
+   "status": "no reference font",
+   "reason": "no Aptos Bold in the searched folders"
+  },
+  {
+   "office": "Aptos",
+   "open": "Intos",
+   "style": "Italic",
+   "version": "1.000",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/muglug/intos",
+   "status": "no reference font",
+   "reason": "no Aptos Italic in the searched folders"
+  },
+  {
+   "office": "Aptos",
+   "open": "Intos",
+   "style": "Bold Italic",
+   "version": "1.000",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/muglug/intos",
+   "status": "no reference font",
+   "reason": "no Aptos Bold Italic in the searched folders"
+  },
+  {
+   "office": "Aptos",
+   "open": "Intos CF",
+   "style": "Regular",
+   "version": "2.01.1",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "no reference font",
+   "reason": "no Aptos Regular in the searched folders"
+  },
+  {
+   "office": "Aptos",
+   "open": "Intos CF",
+   "style": "Bold",
+   "version": "2.01.1",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "no reference font",
+   "reason": "no Aptos Bold in the searched folders"
+  },
+  {
+   "office": "Aptos",
+   "open": "Intos CF",
+   "style": "Italic",
+   "version": "2.01.1",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "no reference font",
+   "reason": "no Aptos Italic in the searched folders"
+  },
+  {
+   "office": "Aptos",
+   "open": "Intos CF",
+   "style": "Bold Italic",
+   "version": "2.01.1",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "no reference font",
+   "reason": "no Aptos Bold Italic in the searched folders"
+  },
+  {
+   "office": "Aptos",
+   "open": "Morrow Sans",
+   "style": "Regular",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "no reference font",
+   "reason": "no Aptos Regular in the searched folders"
+  },
+  {
+   "office": "Aptos",
+   "open": "Morrow Sans",
+   "style": "Bold",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "no reference font",
+   "reason": "no Aptos Bold in the searched folders"
+  },
+  {
+   "office": "Aptos",
+   "open": "Morrow Sans",
+   "style": "Italic",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "no reference font",
+   "reason": "no Aptos Italic in the searched folders"
+  },
+  {
+   "office": "Aptos",
+   "open": "Morrow Sans",
+   "style": "Bold Italic",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "no reference font",
+   "reason": "no Aptos Bold Italic in the searched folders"
   }
  ]
 }
