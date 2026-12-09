@@ -1936,6 +1936,7 @@ CHECKS: list[Check] = [
     Check("issues-tidy", cmd_check([PYTHON, "-B", "tools/issues_tidy.py", "--check"]), ("local", "quick", "ci", "platform", "release", "publish", "measure"), "docs/ISSUES.md table sorting and closed rows"),
     Check("site-build", cmd_check([PYTHON, "-B", "tools/site/build_site.py", "--check"]), ("local", "ci", "platform", "pages", "release", "publish", "measure"), "site/ matches site generator output"),
     Check("repo-hygiene", cmd_check([PYTHON, "-B", "tools/check_repo_hygiene.py"]), ("local", "quick", "ci", "platform", "release", "publish", "measure"), "Ratcheted repository hygiene: stale Pandoc versions, old names, local paths"),
+    Check("weakened-checks", cmd_check([PYTHON, "-B", "tools/check_repo_hygiene.py", "--weakened"]), ("local", "quick", "ci"), "No ignore mark, skip, exclusion or baseline number gets weaker without a register or issue id"),
     Check("site-recorded", cmd_check([PYTHON, "-B", "tools/site/build_site.py", "--check", "--require-recorded"]), ("release", "publish"), "No unrecorded benchmark or parity result file before a release"),
     Check("facts-check", check_facts, ("local", "release", "publish", "measure"), "Single-source repository facts"),
     Check("site-assets", check_site_assets, ("ci", "pages"), "Hosted site assets, CNAME, JS syntax, and IndexNow"),

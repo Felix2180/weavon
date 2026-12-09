@@ -17,6 +17,7 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import check_notices  # noqa: E402
+import hygiene_weakened  # noqa: E402
 import issues_tidy  # noqa: E402
 
 BINARY_SUFFIXES = {
@@ -816,9 +817,29 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Ignore the ratchet baseline and fail on every raw finding",
     )
+    parser.add_argument(
+        "--weakened",
+        nargs="?",
+        const="origin/main",
+        metavar="REF",
+        help="Only compare ignore marks, skips, exclusions and baselines with the merge base of REF (origin/main)",
+    )
     args = parser.parse_args(argv)
 
     root = args.root.resolve()
+    if args.weakened:
+        try:
+            weakened = hygiene_weakened.check_weakened(root, args.weakened)
+        except ValueError as error:
+            print(f"weakened-checks: {error}", file=sys.stderr)
+            return 2
+        for item in weakened:
+            print(f"[weakened-checks] {item}", file=sys.stderr)
+        if weakened:
+            print(f"weakened-checks: {len(weakened)} check(s) got weaker with no record", file=sys.stderr)
+            return 1
+        print("weakened-checks: ok (no check got weaker without a register or issue id)")
+        return 0
     results = run_checks(root, only=args.only)
 
     baseline_path: Path | None = None
