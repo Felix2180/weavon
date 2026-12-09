@@ -983,6 +983,11 @@ def normalize_for_quantity_scan(line: str) -> str:
     return _WS_RE.sub(" ", s)
 
 
+def allowlist_path(rel: str) -> str:
+    """The `path` of the allowlist entries for the file `rel`. A changelog fragment uses the entries of CHANGELOG.md."""
+    return "CHANGELOG.md" if rel.startswith("changelog.d/") else rel
+
+
 def load_allowlist(root: Path) -> tuple[dict[tuple[str, str], AllowlistEntry], list[Finding]]:
     """Loads and validates `spec/facts-allowlist.json`."""
     path = root / ALLOWLIST_REL
@@ -1263,7 +1268,7 @@ def scan_unbound_quantities(
         ]
 
     def record_hit(ln: int, raw_line: str, found: str) -> None:
-        allow_key = ("CHANGELOG.md" if rel.startswith("changelog.d/") else rel, raw_line.strip())
+        allow_key = (allowlist_path(rel), raw_line.strip())
         entry = allowlist.get(allow_key)
         if entry is not None:
             used_allowlist.add(allow_key)

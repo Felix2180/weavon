@@ -960,7 +960,7 @@ class TestSingleSourceFacts(unittest.TestCase):
                         if (rel, ln) in reported_locs or rel in reported_files:
                             reported_hits += 1
                             continue
-                        entry = allowlist0.get((rel, rline.strip()))
+                        entry = allowlist0.get((check_facts.allowlist_path(rel), rline.strip()))
                         if entry and entry.entry_class in ("record", "history"):
                             rec_hist_hits += 1
                             continue
