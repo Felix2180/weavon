@@ -375,7 +375,7 @@ impl Parser<'_> {
     /// Reads the blocks of a list item and records whether any paragraph at
     /// this level makes the list loose. The text on the line of the marker of
     /// a bullet or ordered item always starts a paragraph. The text after the
-    /// term of a definition item starts any block.
+    /// term of a definition item can start any kind of block.
     fn item_blocks(
         &mut self,
         lines: &[&str],

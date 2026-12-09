@@ -2245,7 +2245,7 @@ fn a_results_line_in_a_block_in_a_list_item_keeps_its_result() -> Result<()> {
     ])
 }
 
-/// Checks each included file against the blocks that Pandoc 3.14 gives for a
+/// Checks each included file against the blocks that the oracle gives for a
 /// document that includes it.
 fn assert_included_blocks(cases: &[(&str, &str)]) -> Result<()> {
     let Some(Reader::Text(native)) = weavon_native::reader("native") else {

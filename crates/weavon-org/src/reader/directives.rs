@@ -706,9 +706,8 @@ impl Parser<'_> {
 }
 
 impl Parser<'_> {
-    /// Reads the lines of an included file. In Pandoc, the last line of a file
-    /// without a final newline cannot start a list item or continue one. It is
-    /// a paragraph of its own.
+    /// In Pandoc, the last line of a file without a final newline cannot start
+    /// or continue a list item. It becomes a separate plain block.
     fn included_blocks(
         &mut self,
         lines: &[&str],
@@ -726,7 +725,7 @@ impl Parser<'_> {
                     .iter()
                     .rposition(|line| note_definition(line).is_some())
                     .is_some_and(|start| boundaries.note_end(lines, start, fancy) >= lines.len());
-                !in_note && !boundaries.closes_block(head.len())
+                !in_note && !boundaries.closes_opaque_block(head.len())
             }
         {
             let item = marker(last, fancy).is_some();

@@ -202,7 +202,6 @@ impl Boundaries {
                 .position(|&b| b != b' ' && b != b'\t')
                 .unwrap_or(bytes.len());
             let trimmed = weavon_core::shared::str_from(line, start).trim();
-            // The text after a footnote label can start a block.
             let trimmed = note_definition(trimmed).map_or(trimmed, |(_, body)| body.trim());
             if trimmed.is_empty() {
                 continue;
@@ -277,8 +276,7 @@ impl Boundaries {
         lookup_pos(&self.ends, index)
     }
 
-    /// Returns whether `lines[index]` is the last line of a block.
-    pub(super) fn closes_block(&self, index: usize) -> bool {
+    pub(super) fn closes_opaque_block(&self, index: usize) -> bool {
         self.ends
             .iter()
             .chain(&self.latex)
@@ -429,7 +427,7 @@ impl Parser<'_> {
         filter: bool,
         final_plain: bool,
         tightness: Option<(&mut ItemTightness, usize)>,
-        text_first: bool,
+        in_list_item_body: bool,
     ) -> Result<Vec<Block>> {
         self.check_depth(depth)?;
         let boundaries = Boundaries::new(lines);
@@ -448,7 +446,7 @@ impl Parser<'_> {
             filter,
             final_plain,
             tightness,
-            text_first,
+            in_list_item_body,
         );
         (self.item_offset, self.item_parent, self.moved_columns) = item;
         blocks
@@ -467,7 +465,7 @@ impl Parser<'_> {
         filter: bool,
         final_plain: bool,
         mut tightness: Option<(&mut ItemTightness, usize)>,
-        text_first: bool,
+        in_list_item_body: bool,
     ) -> Result<Vec<Block>> {
         self.check_depth(depth)?;
         let mut output = Vec::new();
@@ -571,10 +569,10 @@ impl Parser<'_> {
                 );
                 break;
             };
-            // In Pandoc, a table cannot be the first element of the body of a
-            // block in a bullet or ordered item. Its first line is text, and
-            // keywords before it stay raw blocks.
-            let first_element = text_first && start == 0;
+            // In Pandoc, the first line of a block body inside a bullet or
+            // ordered item cannot start a table. Keywords before a table in
+            // that position stay raw blocks.
+            let first_element = in_list_item_body && start == 0;
             let table_start = !(first_element && start == index);
             let no_keywords = Affiliated::default();
             if table_start
@@ -1106,8 +1104,7 @@ impl Parser<'_> {
         Ok(Block::Para(inlines))
     }
 
-    /// Reads the body of a block. Pandoc removes the smallest indentation of
-    /// the body lines first.
+    /// Pandoc removes the smallest indentation of the body lines.
     fn body_blocks(&mut self, lines: &[&str], depth: usize) -> Result<Vec<Block>> {
         let indent = common_indent(lines);
         let body: Vec<&str> = lines
