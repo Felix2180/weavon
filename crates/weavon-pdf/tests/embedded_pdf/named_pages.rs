@@ -220,3 +220,41 @@ fn stylesheets_without_named_pages_keep_the_document_page_count() {
         assert!(page.contains(&expected), "{expected:?} not in {page:?}");
     }
 }
+
+#[test]
+fn a_heading_in_a_list_keeps_the_table_of_contents_anchor_of_its_own_page() {
+    // The list heading is drawn but not listed. The body heading has no id,
+    // so its anchor comes from the shared heading order, and the entry must
+    // print the page where the heading is drawn, not the list heading page.
+    let css = r##"
+        h1 { break-before: page; }
+    "##;
+    let document = doc(
+        &[("pdf-css", meta_text(css))],
+        vec![
+            Block::BulletList(vec![vec![header(1, "", "Hidden")]]),
+            header(1, "", "Chapter One"),
+            para("Body text."),
+        ],
+    );
+    let mut writer_options = WriterOptions::default();
+    writer_options.table_of_contents = true;
+    let mut ctx = Context::pure();
+    let pdf = write_embedded_pdf_from_writer_options(&document, &writer_options, &mut ctx).unwrap();
+    check_structure(&pdf);
+    let pages = content_streams(&pdf);
+    assert_eq!(pages.len(), 3, "contents and two chapter pages");
+    let chapter_page = pages
+        .iter()
+        .position(|page| page.contains("Chapter One") && page.contains("Body text"))
+        .expect("the chapter page");
+    let contents = pages.first().expect("the contents page").clone();
+    // The entry prints its page number right after the ` … ` text.
+    let printed = contents
+        .split("( \u{2026} ")
+        .nth(1)
+        .and_then(|tail| tail.split(')').next())
+        .and_then(|digits| digits.parse::<usize>().ok())
+        .unwrap_or_else(|| panic!("no page number in {contents}"));
+    assert_eq!(printed, chapter_page + 1, "{contents}");
+}

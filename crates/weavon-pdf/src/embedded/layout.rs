@@ -1406,8 +1406,10 @@ struct Layout<'d, 'c> {
     section_numbers: Vec<i64>,
     /// Minimum heading level seen in the document (for Pandoc-compatible section numbering).
     min_heading_level: i64,
-    /// Sequential counter for headings (used to synthesize TOC anchors when `attr.id` is empty).
-    heading_counter: usize,
+    /// The address of each heading block to its index in document order. A
+    /// heading without an id takes its table of contents anchor from this
+    /// index, so the contents and the page agree.
+    heading_index: HashMap<usize, usize>,
     /// Sequential counter for figures (used to synthesize LOF anchors when `attr.id` is empty).
     figure_counter: usize,
     /// Sequential counter for tables (used to synthesize LOT anchors when `attr.id` is empty).
@@ -1497,7 +1499,7 @@ impl<'d, 'c> Layout<'d, 'c> {
             pending_diagnostics: Vec::new(),
             section_numbers: initial_section_numbers,
             min_heading_level: 1,
-            heading_counter: 0,
+            heading_index: HashMap::new(),
             figure_counter: 0,
             table_counter: 0,
             has_title_on_page_1: false,
@@ -1518,6 +1520,13 @@ impl<'d, 'c> Layout<'d, 'c> {
         self.title_block(info)?;
         self.abstract_block(doc, info)?;
         if self.s.table_of_contents {
+            // The contents and the pages share one heading order, so a
+            // heading without an id gets the same anchor on both sides.
+            self.heading_index = heading_order(&doc.blocks)
+                .into_iter()
+                .enumerate()
+                .map(|(index, key)| (key, index))
+                .collect();
             self.toc_block(doc, info)?;
         }
         if self.s.list_of_figures {
@@ -5265,14 +5274,12 @@ impl<'d> Layout<'d, '_> {
     fn toc_block(&mut self, doc: &'d weavon_ast::Pandoc, info: &DocInfo) -> Result<()> {
         let mut entries: Vec<(usize, String, String)> = Vec::new();
         let mut counters = init_section_numbers(&self.s.number_offset);
-        let mut heading_idx = 0usize;
         let max_level = self.s.toc_depth.clamp(1, 6) as i64;
         fn collect(
             layout: &Layout<'_, '_>,
             blocks: &[Block],
             max_level: i64,
             counters: &mut Vec<i64>,
-            heading_idx: &mut usize,
             entries: &mut Vec<(usize, String, String)>,
             depth: usize,
         ) {
@@ -5286,8 +5293,6 @@ impl<'d> Layout<'d, '_> {
                 match block {
                     Block::Header(b) => {
                         let (level, attr, inlines) = &**b;
-                        let idx = *heading_idx;
-                        *heading_idx += 1;
                         let number = layout.advance_section_number(counters, *level, attr);
                         if *level <= max_level && !attr.classes.iter().any(|c| c == "unlisted") {
                             let raw_title = heading_plain_text(inlines);
@@ -5296,11 +5301,14 @@ impl<'d> Layout<'d, '_> {
                                     Some(num) if !num.is_empty() => cat3(&num, " ", &raw_title),
                                     _ => raw_title,
                                 };
-                                let anchor = if attr.id.is_empty() {
-                                    cat_u("__weavon_toc_h_", idx as u64, "")
-                                } else {
-                                    attr.id.to_string()
-                                };
+                                let anchor =
+                                    match (attr.id.is_empty(), layout.heading_anchor(inlines)) {
+                                        (false, _) => attr.id.to_string(),
+                                        (true, Some(idx)) => {
+                                            cat_u("__weavon_toc_h_", idx as u64, "")
+                                        }
+                                        (true, None) => continue,
+                                    };
                                 entries.push((
                                     usize::try_from((*level).clamp(1, 6)).unwrap_or(1),
                                     label,
@@ -5309,37 +5317,15 @@ impl<'d> Layout<'d, '_> {
                             }
                         }
                     }
-                    Block::Div(b) => collect(
-                        layout,
-                        &b.1,
-                        max_level,
-                        counters,
-                        heading_idx,
-                        entries,
-                        depth + 1,
-                    ),
-                    Block::BlockQuote(children) => collect(
-                        layout,
-                        children,
-                        max_level,
-                        counters,
-                        heading_idx,
-                        entries,
-                        depth + 1,
-                    ),
+                    Block::Div(b) => collect(layout, &b.1, max_level, counters, entries, depth + 1),
+                    Block::BlockQuote(children) => {
+                        collect(layout, children, max_level, counters, entries, depth + 1)
+                    }
                     _ => {}
                 }
             }
         }
-        collect(
-            self,
-            &doc.blocks,
-            max_level,
-            &mut counters,
-            &mut heading_idx,
-            &mut entries,
-            0,
-        );
+        collect(self, &doc.blocks, max_level, &mut counters, &mut entries, 0);
         if entries.is_empty() {
             return Ok(());
         }
@@ -5982,6 +5968,12 @@ impl<'d> Layout<'d, '_> {
         Ok(true)
     }
 
+    /// Returns the index of the heading that holds `inlines` in the table of
+    /// contents order. Returns `None` when the table of contents is off.
+    fn heading_anchor(&self, inlines: &[Inline]) -> Option<usize> {
+        self.heading_index.get(&heading_key(inlines)).copied()
+    }
+
     fn heading(
         &mut self,
         level: i64,
@@ -5990,8 +5982,6 @@ impl<'d> Layout<'d, '_> {
         x: f64,
         w: f64,
     ) -> Result<()> {
-        let h_idx = self.heading_counter;
-        self.heading_counter += 1;
         let index = usize::try_from(level.clamp(1, 6)).unwrap_or(1) - 1;
         let heading = self.s.headings[index].clone();
         let size = heading.size;
@@ -6057,7 +6047,9 @@ impl<'d> Layout<'d, '_> {
             });
         }
         self.anchor_at(&attr.id, sx, top);
-        if attr.id.is_empty() {
+        if attr.id.is_empty()
+            && let Some(h_idx) = self.heading_anchor(inlines)
+        {
             self.anchor_at(&cat_u("__weavon_toc_h_", h_idx as u64, ""), sx, top);
         }
         const TAGS: [&str; 6] = ["H1", "H2", "H3", "H4", "H5", "H6"];
@@ -10247,6 +10239,55 @@ fn needs_redline_gap(out: &[Piece], next: &Inline) -> bool {
     first_inline_char(next).is_some_and(|c| {
         !c.is_whitespace() && !matches!(c, ',' | '.' | ';' | ':' | '!' | '?' | ')' | ']' | '}')
     })
+}
+
+/// Returns the index of the heading block that holds `inlines` in the table
+/// of contents order.
+fn heading_key(inlines: &[Inline]) -> usize {
+    inlines.as_ptr() as usize
+}
+
+/// Returns the address of every heading in document order, including the
+/// headings inside lists, figures, and the abstract, which the table of
+/// contents does not list.
+fn heading_order(blocks: &[Block]) -> Vec<usize> {
+    fn walk(blocks: &[Block], out: &mut Vec<usize>, depth: usize) {
+        if depth > 64 {
+            return;
+        }
+        for block in blocks {
+            match block {
+                Block::Header(b) => out.push(heading_key(&b.2)),
+                Block::Div(b) => walk(&b.1, out, depth + 1),
+                Block::BlockQuote(children) => walk(children, out, depth + 1),
+                Block::BulletList(items) => {
+                    for item in items {
+                        walk(item, out, depth + 1);
+                    }
+                }
+                Block::OrderedList(b) => {
+                    for item in &b.1 {
+                        walk(item, out, depth + 1);
+                    }
+                }
+                Block::DefinitionList(items) => {
+                    for (_, definitions) in items {
+                        for definition in definitions {
+                            walk(definition, out, depth + 1);
+                        }
+                    }
+                }
+                Block::Figure(b) => {
+                    walk(&b.1.long, out, depth + 1);
+                    walk(&b.2, out, depth + 1);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(blocks, &mut out, 0);
+    out
 }
 
 fn heading_plain_text(inlines: &[Inline]) -> String {
