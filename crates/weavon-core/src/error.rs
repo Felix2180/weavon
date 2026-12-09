@@ -359,6 +359,16 @@ mod tests {
     }
 
     #[test]
+    fn a_file_name_that_windows_refuses_is_an_invalid_argument() {
+        // Pandoc 3.14 on Windows, for the input `http://127.0.0.1:1/a b.md`.
+        let error = std::io::Error::from(std::io::ErrorKind::InvalidFilename);
+        assert_eq!(
+            io_error("a b.md", "withBinaryFile", &error).to_string(),
+            "a b.md: withBinaryFile: invalid argument (Invalid argument)"
+        );
+    }
+
+    #[test]
     fn a_utf8_error_pads_the_byte_with_a_space() {
         // Each byte text is the standard error output of Pandoc 3.13 for an
         // include file with that byte after a lead byte.
