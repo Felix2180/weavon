@@ -263,7 +263,7 @@ fn is_rooted(platform: Platform, path: &str) -> bool {
     has_leading_separator(platform, path) || has_drive(platform, path)
 }
 
-pub(super) fn combine(platform: Platform, first: &str, second: &str) -> String {
+pub(crate) fn combine(platform: Platform, first: &str, second: &str) -> String {
     if is_rooted(platform, second) {
         second.to_string()
     } else {
@@ -329,7 +329,7 @@ fn normalise_drive(platform: Platform, drive: &str) -> String {
     }
 }
 
-pub(super) fn normalise(platform: Platform, path: &str) -> String {
+pub(crate) fn normalise(platform: Platform, path: &str) -> String {
     crate::steps::add(path.len());
     let separator = platform.path_separator().to_string();
     let (drive, rest) = split_drive(platform, path);

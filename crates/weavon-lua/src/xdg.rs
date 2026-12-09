@@ -4,6 +4,12 @@
 //! `tests/data/xdg-windows.tsv`. The function reads the environment through a
 //! closure, so that the test runs on each platform.
 
+use weavon_core::search_path::Platform;
+
+use crate::path::rules;
+
+const PLATFORM: Platform = Platform::Windows;
+
 /// The result of `xdg`: one directory, or a list of directories.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Found {
@@ -13,13 +19,34 @@ pub(crate) enum Found {
 
 /// The directory of the kind `key` (`config`, `data`, `cache`, `state`,
 /// `datadirs` or `configdirs`) on Windows, with the optional `file` below it.
+/// A `file` that is a rooted path replaces the directory, and the result with
+/// a `file` is normalised.
 pub(crate) fn windows(
     key: &str,
     file: Option<&str>,
     variable: &dyn Fn(&str) -> Option<String>,
 ) -> Found {
-    let _ = (key, file, variable);
-    Found::One(String::new())
+    let known = |name: &str| variable(name).filter(|value| !value.is_empty());
+    let base = match key {
+        "datadirs" | "configdirs" => {
+            return Found::Many(vec![
+                known("ProgramData").unwrap_or_else(|| r"C:\ProgramData".to_string()),
+            ]);
+        }
+        "config" | "data" => (known("APPDATA"), r"AppData\Roaming"),
+        _ => (known("LOCALAPPDATA"), r"AppData\Local"),
+    };
+    let directory = base.0.unwrap_or_else(|| {
+        let home = known("USERPROFILE").unwrap_or_default();
+        rules::combine(PLATFORM, &home, base.1)
+    });
+    match file.filter(|file| !file.is_empty()) {
+        Some(file) => Found::One(rules::normalise(
+            PLATFORM,
+            &rules::combine(PLATFORM, &directory, file),
+        )),
+        None => Found::One(directory),
+    }
 }
 
 #[cfg(test)]
