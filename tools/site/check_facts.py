@@ -184,6 +184,8 @@ def build_fact_tokens(repo: dict) -> dict[str, FactToken]:
     add("pandoc_testsuite_of", "pandoc_testsuite", f"{ts['passing']:,} of {ts['total']:,}", "spec/pandoc-testsuite.json")
     add("pandoc_testsuite_failing", "pandoc_testsuite", str(ts["failing"]), "spec/pandoc-testsuite.json")
     add("pandoc_testsuite_pct", "pandoc_testsuite", ts_pct, "spec/pandoc-testsuite.json")
+    add("pandoc_testsuite_oracle", "pandoc_testsuite", ts["oracle"], "spec/pandoc-testsuite.json")
+    add("pandoc_testsuite_excluded", "pandoc_testsuite", str(ts["excluded"]), "spec/pandoc-testsuite.json")
 
     srv = repo["server"]
     srv_pct = f"{100 * srv['matrixEqual'] / srv['matrixTotal']:.2f}%"
@@ -1988,7 +1990,6 @@ def check_repo(
         )
 
     # Every allowlist entry that matched 0 lines fails the check.
-    # Also fail any class='pending' entry whose branch is already merged into HEAD.
     merged_cache: dict[str, bool] = {}
     for key, entry in sorted(allowlist.items()):
         if key not in used_allowlist:

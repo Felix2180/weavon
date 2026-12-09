@@ -5948,21 +5948,9 @@
     },
     {
       "path": "tools/site/site_data.py",
-      "text": "\"recordedFor\": \"v0.2.0\",",
-      "class": "history",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_data.py",
       "text": "# Result-file-backed v0.3.0 measurements (loaded from `benchmarks/results/` and `spec/`).",
       "class": "record",
       "reason": "recorded v0.3.0 benchmark result-file comment"
-    },
-    {
-      "path": "tools/site/site_data.py",
-      "text": "# The upstream Pandoc 3.13 test suite run, recorded for v0.2.0 (`spec/pandoc-testsuite.json`).",
-      "class": "record",
-      "reason": "site generator template or historical benchmark copy"
     },
     {
       "path": "tools/site/site_data.py",

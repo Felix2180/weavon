@@ -919,6 +919,7 @@ class TestSingleSourceFacts(unittest.TestCase):
                         rewritten_lines += sum(1 for a, b in zip(old_t.splitlines(), new_t.splitlines()) if a != b)
 
                 repo_new, findings = check_facts.check_repo(root)
+                tokens_new = check_facts.build_fact_tokens(repo_new)
                 stale = [f for f in findings if f.status == "stale"]
                 reported_locs = {(f.path, f.line) for f in stale if f.line > 0}
                 reported_files = {f.path for f in stale if f.line == 0}
@@ -938,8 +939,11 @@ class TestSingleSourceFacts(unittest.TestCase):
                         raw = p.read_text(encoding="utf-8")
                     except (UnicodeDecodeError, OSError):
                         continue
-                    hist_ranges, _ = check_facts._history_ranges(rel, raw, repo_new["weavonVersion"])
-                    masked = check_facts._mask_ranges(raw, hist_ranges, sentinel=" ") if hist_ranges else raw
+                    # A bound span follows its own source, so a value in it is current.
+                    _, span_ranges, _ = check_facts.process_bound_spans(rel, raw, tokens_new, rewrite=False)
+                    masked = check_facts._mask_ranges(raw, span_ranges, sentinel="«FACT»")
+                    hist_ranges, _ = check_facts._history_ranges(rel, masked, repo_new["weavonVersion"])
+                    masked = check_facts._mask_ranges(masked, hist_ranges, sentinel=" ") if hist_ranges else masked
                     raw_lines = raw.splitlines()
                     if rel.endswith(".rs"):
                         cands = [(ln, ct, raw_lines[ln - 1] if 1 <= ln <= len(raw_lines) else "") for ln, ct, _ in check_facts._extract_rust_comments(masked)]
