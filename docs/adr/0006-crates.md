@@ -22,7 +22,7 @@ Each planned crate has a plane of [0005](0005-four-planes.md). A planned crate w
 | `weavon-align` | P1 and P2 | The document tree (P1) and the typed layers (P2) | The links between the tree and each layer, for example the draw order of `link` | `weavon-ast`, `weavon-core`, `weavon-scene` |
 | `weavon-trust` | P6 | PDF objects | Signatures of PDF objects | `weavon-core`, `weavon-cos` |
 
-`weavon-typeset` does not fetch a resource. An image or a file that a document names is in the media bag of `Context` before the tree reaches `weavon-typeset`. It can still read the size of an image with `weavon-archive`.
+`weavon-typeset` does not fetch a resource. An image or a file that a document names is in the media bag of `Context` before the tree reaches `weavon-typeset`. It can still read the size of an image with `weavon-archive`. The table of disallowed methods below makes Clippy enforce this rule.
 
 ### Layers
 
@@ -130,13 +130,15 @@ This table has one row for each crate, and the check reads it. In each table tha
 | `weavon-docx` | `weavon-markdown` | Temporary. A dev dependency only. It goes away when the style hierarchy test and the CriticMarkup round trip move to the tests of `weavon`. |
 | `weavon-docx` | `weavon-markdown-writer` | Temporary. A dev dependency only. It goes away with the entry above. |
 
-### Forbidden names
+### Disallowed methods
 
-The check fails when the source of a crate in this table holds the name.
+When the folder of a crate in this table exists, its `clippy.toml` has a `disallowed-methods` entry for each method of the crate in this table. Clippy reads only the nearest `clippy.toml`, so that file also repeats each key of the root `clippy.toml`. The `src/lib.rs` of the crate denies `clippy::disallowed_methods`, because the workspace level of that lint is `allow`. The check fails when an entry, a root key or the deny attribute is missing.
 
-| Crate | Name | Reason |
+| Crate | Disallowed method | Reason |
 | --- | --- | --- |
-| `weavon-typeset` | `fetch_resource` | A typesetter that fetches a URL waits on the network in the middle of a page, and it cannot run in the WebAssembly module. |
+| `weavon-typeset` | `weavon_core::Host::fetch` | A typesetter that fetches a URL waits on the network in the middle of a page, and it cannot run in the WebAssembly module. |
+| `weavon-typeset` | `weavon_core::Host::fetch_url` | The same reason as `weavon_core::Host::fetch`. |
+| `weavon-typeset` | `weavon_archive::fetch::fetch_resource` | It reads a file or a URL that a document names. Such a resource is in the media bag before the tree reaches `weavon-typeset`. |
 
 ## Reasons
 

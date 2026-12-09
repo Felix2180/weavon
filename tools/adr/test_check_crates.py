@@ -40,12 +40,16 @@ LINKS = {
 PLANNED = {"weavon-pages": "none", "weavon-typeset": "`weavon-ast`, `weavon-core`, `weavon-pages`, `weavon-buildutil` (build only)"}
 TYPESET = ["weavon-ast", "weavon-core", "weavon-pages"]
 ALLOWLIST = [("weavon-latex-core", "weavon-layout-core")]
-FORBIDDEN = [("weavon-markdown", "fetch_resource")]
+DISALLOWED = [("weavon-typeset", "weavon_core::Host::fetch"), ("weavon-typeset", "weavon_core::Host::fetch_url")]
+ROOT_CLIPPY = "allow-unwrap-in-tests = true\ntoo-many-lines-threshold = 200\n"
+TYPESET_CLIPPY = ROOT_CLIPPY + 'disallowed-methods = [\n    "weavon_core::Host::fetch",\n    { path = "weavon_core::Host::fetch_url", reason = "no network" },\n]\n'
+TYPESET_LIB = "#![cfg_attr(not(test), deny(clippy::disallowed_methods))]\n"
+TYPESET_SOURCES = {"weavon-typeset/clippy.toml": TYPESET_CLIPPY, "weavon-typeset/src/lib.rs": TYPESET_LIB}
 MODELS = {"P1": "weavon-ast", "P2": "weavon-scene", "P3": "weavon-pages", "P6": "weavon-cos"}
 ARROWS = [("Typesetting", "P1, P2", "P3", "weavon-typeset")]
 
 
-def record_text(layers: dict, planned: dict, allowlist: list, forbidden: list) -> str:
+def record_text(layers: dict, planned: dict, allowlist: list, disallowed: list) -> str:
     lines = [
         "# 0006. Crates and layers",
         "",
@@ -61,9 +65,9 @@ def record_text(layers: dict, planned: dict, allowlist: list, forbidden: list) -
         "| --- | --- | --- |",
         *(f"| `{source}` | `{target}` | Test |" for source, target in allowlist),
         "",
-        "| Crate | Name | Reason |",
+        "| Crate | Disallowed method | Reason |",
         "| --- | --- | --- |",
-        *(f"| `{crate}` | `{name}` | Test |" for crate, name in forbidden),
+        *(f"| `{crate}` | `{method}` | Test |" for crate, method in disallowed),
         "",
     ]
     return "\n".join(lines)
@@ -87,6 +91,7 @@ def planes_text(arrows: list) -> str:
 
 def metadata(links: dict, dev: dict, build: dict, folder: Path) -> dict:
     return {
+        "workspace_root": str(folder.parent),
         "packages": [
             {
                 "name": crate,
@@ -111,15 +116,16 @@ class CheckCratesTest(unittest.TestCase):
                     layers or LAYERS,
                     PLANNED if planned is None else planned,
                     ALLOWLIST if allowlist is None else allowlist,
-                    FORBIDDEN,
+                    DISALLOWED,
                 ),
                 encoding="utf-8",
             )
             planes_path = Path(tmp, "0005-four-planes.md")
             planes_path.write_text(planes if planes is not None else planes_text(ARROWS if arrows is None else arrows), encoding="utf-8")
+            Path(tmp, "clippy.toml").write_text(ROOT_CLIPPY, encoding="utf-8")
             for relative, content in (sources or {}).items():
                 path = Path(tmp, "crates", relative)
-                path.parent.mkdir(parents=True)
+                path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content, encoding="utf-8")
             meta = Path(tmp, "metadata.json")
             meta.write_text(json.dumps(metadata(links or LINKS, dev or {}, build or {}, Path(tmp, "crates"))), encoding="utf-8")
@@ -248,7 +254,11 @@ class CheckCratesTest(unittest.TestCase):
         self.assertNotIn("planned: weavon-pages", result.stdout)
 
     def test_a_build_only_dependency_as_a_build_dependency_passes(self) -> None:
-        result = self.run_check(links={**LINKS, "weavon-pages": [], "weavon-typeset": TYPESET}, build={"weavon-typeset": ["weavon-buildutil"]})
+        result = self.run_check(
+            links={**LINKS, "weavon-pages": [], "weavon-typeset": TYPESET},
+            build={"weavon-typeset": ["weavon-buildutil"]},
+            sources=TYPESET_SOURCES,
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_a_build_only_dependency_as_a_normal_or_dev_dependency_fails(self) -> None:
@@ -259,7 +269,7 @@ class CheckCratesTest(unittest.TestCase):
         }
         for kind, case in cases.items():
             with self.subTest(kind=kind):
-                result = self.run_check(**case)
+                result = self.run_check(**case, sources=TYPESET_SOURCES)
                 self.assertFailsWith(result, f"weavon-typeset -> weavon-buildutil: {kind} dependency, but the record allows only a build dependency")
 
     def test_a_crate_across_two_planes_with_no_arrow_fails(self) -> None:
@@ -288,16 +298,34 @@ class CheckCratesTest(unittest.TestCase):
         result = self.run_check(arrows=[*ARROWS, ("Alignment", "P1", "P2", "weavon-align")])
         self.assertFailsWith(result, "weavon-align: owner of the arrow 'Alignment' with no row in the layer table")
 
-    def test_a_forbidden_name_in_the_source_fails(self) -> None:
-        result = self.run_check(sources={"weavon-markdown/src/lib.rs": "fn x() {\n    ctx.fetch_resource(url);\n}\n"})
-        self.assertFailsWith(result, "lib.rs:2 uses the forbidden name fetch_resource")
+    def run_typeset(self, clippy: str | None = TYPESET_CLIPPY, lib: str = TYPESET_LIB):
+        sources = {"weavon-typeset/src/lib.rs": lib}
+        if clippy is not None:
+            sources["weavon-typeset/clippy.toml"] = clippy
+        return self.run_check(links={**LINKS, "weavon-pages": [], "weavon-typeset": TYPESET}, sources=sources)
 
-    def test_a_longer_name_that_holds_a_forbidden_name_passes(self) -> None:
-        result = self.run_check(sources={"weavon-markdown/src/lib.rs": "fn fetch_resource_size() {}\n"})
+    def test_a_built_crate_with_its_disallowed_methods_in_clippy_toml_passes(self) -> None:
+        result = self.run_typeset()
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_a_built_crate_with_no_clippy_toml_fails(self) -> None:
+        result = self.run_typeset(clippy=None)
+        self.assertFailsWith(result, "weavon-typeset: clippy.toml has no disallowed-methods entry for weavon_core::Host::fetch\n")
+
+    def test_a_disallowed_method_missing_from_clippy_toml_fails(self) -> None:
+        result = self.run_typeset(clippy=ROOT_CLIPPY + 'disallowed-methods = ["weavon_core::Host::fetch"]\n')
+        self.assertFailsWith(result, "weavon-typeset: clippy.toml has no disallowed-methods entry for weavon_core::Host::fetch_url")
+
+    def test_a_root_clippy_key_missing_from_the_crate_clippy_toml_fails(self) -> None:
+        result = self.run_typeset(clippy=TYPESET_CLIPPY.replace("too-many-lines-threshold = 200\n", ""))
+        self.assertFailsWith(result, "weavon-typeset: clippy.toml does not repeat the key too-many-lines-threshold of the root clippy.toml")
+
+    def test_a_crate_whose_lib_does_not_deny_disallowed_methods_fails(self) -> None:
+        result = self.run_typeset(lib="//! Typesetting.\n")
+        self.assertFailsWith(result, "weavon-typeset: src/lib.rs does not deny clippy::disallowed_methods")
+
     def test_a_second_row_for_one_key_is_an_input_error(self) -> None:
-        record = record_text(LAYERS, PLANNED, ALLOWLIST, FORBIDDEN)
+        record = record_text(LAYERS, PLANNED, ALLOWLIST, DISALLOWED)
         planes = planes_text(ARROWS)
         cases = {
             "layer": ("record", "| `weavon-html` | 2a |  |", "| `weavon-html` | 2b | `weavon-latex` |"),

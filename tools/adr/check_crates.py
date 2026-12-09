@@ -9,6 +9,7 @@ import json
 import re
 import subprocess
 import sys
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -18,7 +19,7 @@ PLANES = ROOT / "docs/adr/0005-four-planes.md"
 LAYER_HEADER = "| Crate | Layer | Format links |"
 PLANNED_HEADER = "| Crate | Plane | Inputs | Outputs | Allowed dependencies |"
 ALLOWLIST_HEADER = "| From | To | Reason |"
-FORBIDDEN_HEADER = "| Crate | Name | Reason |"
+DISALLOWED_HEADER = "| Crate | Disallowed method | Reason |"
 ARROW_HEADER = "| Arrow | From | To | Owner |"
 MODEL_HEADER = "| Plane | Model crate |"
 RANK = {"0": 0, "1": 1, "2a": 2, "2b": 2, "3": 3, "4": 4, "5": 5}
@@ -31,6 +32,7 @@ ALL_KINDS = frozenset({"normal", "build", "dev"})
 BUILD_ONLY = frozenset({"build"})
 PLANE = re.compile(r"\bP\d\b")
 PLANE_GROUP = {"P2": "P1"}
+DENY_LINES = {"#![cfg_attr(not(test), deny(clippy::disallowed_methods))]", "#![deny(clippy::disallowed_methods)]"}
 
 
 class InputError(Exception):
@@ -56,7 +58,7 @@ class Record:
     layers: dict[str, Row]
     planned: dict[str, dict[str, frozenset[str]]]
     allowlist: frozenset[tuple[str, str]]
-    forbidden: tuple[tuple[str, str], ...]
+    disallowed: frozenset[tuple[str, str]]
 
 
 @dataclass(frozen=True)
@@ -69,6 +71,7 @@ class Planes:
 class Workspace:
     links: dict[str, dict[str, frozenset[str]]]
     folders: dict[str, Path]
+    root: Path
 
 
 def table(text: str, header: str, width: int) -> list[list[str]]:
@@ -128,8 +131,8 @@ def parse_record(text: str) -> Record:
     layers = unique(LAYER_HEADER, rows)
     planned = unique(PLANNED_HEADER, ((one_name(row[0]), allowed_kinds(row[4])) for row in table(text, PLANNED_HEADER, 5)))
     allowlist = frozenset(unique(ALLOWLIST_HEADER, (((one_name(row[0]), one_name(row[1])), None) for row in table(text, ALLOWLIST_HEADER, 3))))
-    forbidden = tuple((one_name(row[0]), one_name(row[1])) for row in table(text, FORBIDDEN_HEADER, 3))
-    return Record(layers, planned, allowlist, forbidden)
+    disallowed = frozenset(unique(DISALLOWED_HEADER, (((one_name(row[0]), one_name(row[1])), None) for row in table(text, DISALLOWED_HEADER, 3))))
+    return Record(layers, planned, allowlist, disallowed)
 
 
 def parse_planes(text: str) -> Planes:
@@ -154,7 +157,7 @@ def parse_workspace(metadata: dict) -> Workspace:
         package["name"]: Path(package["manifest_path"]).parent
         for package in metadata["packages"]
     }
-    return Workspace(links, folders)
+    return Workspace(links, folders, Path(metadata.get("workspace_root", ROOT)))
 
 
 def split_parent(crate: str, crates: set[str]) -> str | None:
@@ -267,17 +270,27 @@ def check_planes(record: Record, planes: Planes, links: dict[str, dict[str, froz
     return errors
 
 
-def check_forbidden(record: Record, folders: dict[str, Path]) -> list[str]:
+def read_toml(path: Path) -> dict:
+    return tomllib.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+
+def check_disallowed(record: Record, workspace: Workspace) -> list[str]:
     errors = []
-    for crate, name in record.forbidden:
-        folder = folders.get(crate)
-        if folder is None:
-            continue
-        word = re.compile(rf"\b{re.escape(name)}\b")
-        for path in sorted(folder.rglob("*.rs")):
-            for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
-                if word.search(line):
-                    errors.append(f"{crate}: {path}:{number} uses the forbidden name {name}")
+    root_keys = read_toml(workspace.root / "clippy.toml").keys()
+    for crate in sorted({crate for crate, _ in record.disallowed} & workspace.folders.keys()):
+        folder = workspace.folders[crate]
+        config = read_toml(folder / "clippy.toml")
+        listed = {entry if isinstance(entry, str) else entry.get("path") for entry in config.get("disallowed-methods", [])}
+        errors += [
+            f"{crate}: clippy.toml has no disallowed-methods entry for {method}"
+            for owner, method in sorted(record.disallowed)
+            if owner == crate and method not in listed
+        ]
+        errors += [f"{crate}: clippy.toml does not repeat the key {key} of the root clippy.toml" for key in sorted(root_keys - config.keys())]
+        lib = folder / "src/lib.rs"
+        lines = {line.strip() for line in lib.read_text(encoding="utf-8").splitlines()} if lib.is_file() else set()
+        if not DENY_LINES & lines:
+            errors.append(f"{crate}: src/lib.rs does not deny clippy::disallowed_methods")
     return errors
 
 
@@ -303,12 +316,11 @@ def main(argv: list[str] | None = None) -> int:
         planes = parse_planes(args.planes.read_text(encoding="utf-8"))
         metadata = json.loads(args.metadata.read_text(encoding="utf-8")) if args.metadata else cargo_metadata()
         workspace = parse_workspace(metadata)
+        clippy_errors = check_disallowed(record, workspace)
     except (OSError, ValueError, KeyError, InputError, subprocess.CalledProcessError) as error:
         print(f"check_crates: {error}", file=sys.stderr)
         return 2
-    errors = check_layers(record, workspace.links)
-    errors += check_planes(record, planes, workspace.links)
-    errors += check_forbidden(record, workspace.folders)
+    errors = check_layers(record, workspace.links) + check_planes(record, planes, workspace.links) + clippy_errors
     for error in errors:
         print(f"check_crates: {error}", file=sys.stderr)
     if errors:
