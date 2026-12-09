@@ -6,6 +6,7 @@ use std::time::Duration;
 use weavon_core::{Context, Error, Reader, ReaderOptions, Result, Sources, default_extensions};
 
 static TIMING_LOCK: Mutex<()> = Mutex::new(());
+const MAX_DEEP_TO_FLAT_TIME: u32 = 6;
 
 fn read(input: &str, context: &mut Context) -> Result<weavon_ast::Pandoc> {
     let Some(Reader::Text(reader)) = weavon_org::reader("org") else {
@@ -16,9 +17,7 @@ fn read(input: &str, context: &mut Context) -> Result<weavon_ast::Pandoc> {
     reader.read(&Sources::from_text(input), &options, context)
 }
 
-/// Returns the CPU time of this thread for one read of `input`, also when the
-/// read fails.
-fn cpu_time(input: &str) -> Result<Duration> {
+fn read_time(input: &str) -> Result<Duration> {
     #[cfg(unix)]
     let clock = || {
         nix::time::ClockId::CLOCK_THREAD_CPUTIME_ID
@@ -51,8 +50,8 @@ fn assert_scales(input: impl Fn(usize) -> String) -> Result<()> {
         let mut small = Duration::MAX;
         let mut large = Duration::MAX;
         for _ in 0..5 {
-            small = small.min(cpu_time(&small_input)?);
-            large = large.min(cpu_time(&large_input)?);
+            small = small.min(read_time(&small_input)?);
+            large = large.min(read_time(&large_input)?);
         }
         assert!(
             large < small * 9 + Duration::from_millis(40) / 3,
@@ -120,8 +119,6 @@ fn drawers_footnotes_and_source_blocks_scale_with_input_size() -> Result<()> {
 
 #[test]
 fn deep_lists_cost_about_as_much_per_byte_as_flat_lists() -> Result<()> {
-    // Line i of both inputs has 2 * i spaces. In the deep list they indent the
-    // items, so the reader goes down to its nesting limit and stops there.
     let deep: String = (0..400).map(|i| "  ".repeat(i) + "- x\n").collect();
     let flat: String = (0..400)
         .map(|i| "- x".to_owned() + &"  ".repeat(i) + "\n")
@@ -137,13 +134,11 @@ fn deep_lists_cost_about_as_much_per_byte_as_flat_lists() -> Result<()> {
         let mut deep_time = Duration::MAX;
         let mut flat_time = Duration::MAX;
         for _ in 0..5 {
-            deep_time = deep_time.min(cpu_time(&deep)?);
-            flat_time = flat_time.min(cpu_time(&flat)?);
+            deep_time = deep_time.min(read_time(&deep)?);
+            flat_time = flat_time.min(read_time(&flat)?);
         }
-        // The instruction ratio is 2.7, and it was 15 with the keyword check
-        // of #91 on each line of a list item.
         assert!(
-            deep_time < flat_time * 6,
+            deep_time < flat_time * MAX_DEEP_TO_FLAT_TIME,
             "{deep_time:?} versus {flat_time:?}"
         );
     }

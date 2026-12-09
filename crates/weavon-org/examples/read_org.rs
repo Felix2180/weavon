@@ -1,8 +1,3 @@
-//! Reads each Org file that the arguments name and prints one line per file:
-//! the path, the input bytes, and the error text or a hash of the document
-//! tree. `tools/scaling.py` runs it under `/usr/bin/time -l` to count the
-//! instructions of the reader.
-
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use weavon_core::{Context, Reader, ReaderOptions, Sources, default_extensions};

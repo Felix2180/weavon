@@ -18,7 +18,7 @@ are equal. A result is the error text or a hash of the document tree.
 Usage:
     cargo build -p weavon-org --example read_org
     python3 crates/weavon-org/tools/scaling.py generate DIR
-    python3 crates/weavon-org/tools/scaling.py run DIR BIN [HEAD_BIN] [--check 1.3] [--shape NAME]
+    python3 crates/weavon-org/tools/scaling.py run DIR BIN [HEAD_BIN] [--runs N] [--check 1.3] [--shape NAME]
 """
 
 from __future__ import annotations
@@ -37,9 +37,6 @@ DEEP_SIZES = (100, 200, 400, 800, 1600)
 
 
 def deep_list(n: int) -> str:
-    # The input of org_and_rst_deep_nested_lists_reject_fast_without_quadratic_scan
-    # in crates/weavon/tests/v03_brutal_stress.rs. Line i has 2 * i spaces, so the
-    # bytes grow with n * n.
     return "".join("  " * i + "- x\n" for i in range(n))
 
 
@@ -90,7 +87,6 @@ def generate(directory: pathlib.Path) -> None:
 
 
 def count(binary: str, path: pathlib.Path) -> tuple[int, str]:
-    """Returns the instructions of one run and its result line."""
     run = subprocess.run(
         ["/usr/bin/time", "-l", binary, str(path)],
         capture_output=True,
@@ -104,7 +100,6 @@ def count(binary: str, path: pathlib.Path) -> tuple[int, str]:
 
 
 def fewest(binaries: list[str], path: pathlib.Path, runs: int) -> list[tuple[int, str]]:
-    """Runs the binaries in turn on one input and keeps the fewest instructions of each."""
     best: list[tuple[int, str]] = []
     for turn in range(runs):
         for index, binary in enumerate(binaries):

@@ -1,5 +1,4 @@
 ### Fixed
 
-- The Org reader checks for a keyword block in a list item only on a line that
-  starts with `#+`. Since #91 it read the indentation of each item line three
-  more times at each list level, so a deep list took longer to read.
+- The Org reader reads a deep list as fast as before #91 again. Since #91 it
+  checked each line of a list item for a keyword block at each list level.
