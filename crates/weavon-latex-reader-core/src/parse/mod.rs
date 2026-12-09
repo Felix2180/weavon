@@ -375,6 +375,8 @@ pub struct Parser<'a, 'c> {
     pub last_origin: Option<Origin>,
     pub expansion_call: Option<(Tok, Origin, bool)>,
     pub after_newcommand_at: Option<usize>,
+    /// True while the block loop reads the first token of a block.
+    pub block_start: bool,
     pub fi_profile: Vec<(i64, i64)>,
     pub profile_valid: usize,
     pub macros: Scoped<Macro>,
@@ -495,6 +497,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             last_origin: None,
             expansion_call: None,
             after_newcommand_at: None,
+            block_start: false,
             fi_profile: Vec::new(),
             profile_valid: 0,
             macros: Scoped::default(),

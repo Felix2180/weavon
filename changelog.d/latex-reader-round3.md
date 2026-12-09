@@ -6,3 +6,7 @@
 - Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the LaTeX reader for the label of a theorem. The theorem
   takes its id from the first label in the paragraphs of its body, also when
   text comes before the label, and drops each empty span of that label (#112).
+- Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the LaTeX reader for an environment from
+  `\newenvironment` at the start of a block whose body starts on a new line. The
+  body is plain text with no span, and the line ends at its edges go. A body
+  with a declaration such as `\em` also gives no span (#113).

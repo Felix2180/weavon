@@ -868,7 +868,10 @@ impl<'a, 'c> Parser<'a, 'c> {
                     .zip(self.spans.as_ref().map(weavon_core::SpanRecorder::mark))
                     .map(|(start, mark)| (start, blocks.len(), mark));
             }
-            let Some(kind) = self.peek_kind()? else {
+            self.block_start = true;
+            let peeked = self.peek_kind();
+            self.block_start = false;
+            let Some(kind) = peeked? else {
                 break;
             };
             self.round(&mut rounds)?;
