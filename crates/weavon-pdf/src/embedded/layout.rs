@@ -201,21 +201,34 @@ impl PageNames {
         }
     }
 
-    /// The name that governs `page_index` when it is used as a range bound.
-    /// A page with no entry of its own is unnamed, not a continuation.
-    fn bound(&self, page_index: usize) -> Option<&str> {
-        match self.0.binary_search_by_key(&page_index, |(p, _)| *p) {
-            Ok(i) => self.0.get(i).map(|(_, n)| n.as_str()),
-            Err(_) => None,
+    /// Records that a page named `name` starts at `page_index`. A name set
+    /// earlier on the same page wins, and a name that the page already
+    /// carries on from the page before it changes nothing.
+    fn start(&mut self, page_index: usize, name: &str) {
+        let before = self.0.partition_point(|(p, _)| *p <= page_index);
+        let previous = before.checked_sub(1).and_then(|i| self.0.get(i));
+        if previous.is_some_and(|(p, n)| *p == page_index || n == name) {
+            return;
         }
+        self.0.insert(before, (page_index, name.to_owned()));
     }
 
-    /// Records that a page named `name` starts at `page_index`. A name set
-    /// earlier on the same page wins.
-    fn start(&mut self, page_index: usize, name: &str) {
-        if let Err(i) = self.0.binary_search_by_key(&page_index, |(p, _)| *p) {
-            self.0.insert(i, (page_index, name.to_owned()));
+    /// The first page of the named group that holds `page_index`: the page
+    /// of the earliest entry in the unbroken run of entries with the name of
+    /// `page_index`. A page without a name is its own group.
+    fn group_start(&self, page_index: usize) -> usize {
+        let mut at = self.0.partition_point(|(p, _)| *p <= page_index);
+        let Some(last) = at.checked_sub(1) else {
+            return page_index;
+        };
+        at = last;
+        while let Some(previous) = at.checked_sub(1) {
+            if self.0.get(previous).map(|(_, n)| n) != self.0.get(at).map(|(_, n)| n) {
+                break;
+            }
+            at = previous;
         }
+        self.0.get(at).map_or(page_index, |(p, _)| *p)
     }
 
     /// The 1-based position of `page_index` inside its named group.
@@ -223,37 +236,24 @@ impl PageNames {
     /// A page without a name is its own group, so every unnamed page counts
     /// from one.
     pub(super) fn group_position(&self, page_index: usize) -> usize {
-        if self.name(page_index).is_none() {
-            return 1;
+        match self.name(page_index) {
+            Some(_) => page_index - self.group_start(page_index) + 1,
+            None => 1,
         }
-        // Walk back over the entries that share the current name. The first
-        // one starts the group; a gap in page numbers ends the walk.
-        page_index - self.group_start(page_index) + 1
-    }
-
-    /// The first page of the named group that holds `page_index`.
-    fn group_start(&self, page_index: usize) -> usize {
-        let name = self.name(page_index);
-        let mut start = self.0.partition_point(|(p, _)| *p <= page_index);
-        while let Some(&(p, ref n)) = start.checked_sub(1).and_then(|i| self.0.get(i)) {
-            if Some(n.as_str()) != name || self.0.get(start).is_some_and(|(next, _)| *next != p + 1)
-            {
-                break;
-            }
-            start -= 1;
-        }
-        self.0.get(start).map_or(page_index, |(p, _)| *p)
     }
 
     /// The number of pages in the named group of `page_index`, or `None`
-    /// when the page has no name.
+    /// when the page has no name. The group runs until the next name or the
+    /// last page.
     pub(super) fn group_len(&self, page_index: usize, count: usize) -> Option<usize> {
         let name = self.name(page_index)?;
-        let start = self.group_start(page_index);
-        let end = (start..count)
-            .find(|&p| self.bound(p) != Some(name))
-            .unwrap_or(count);
-        Some(end.saturating_sub(start))
+        let after = self.0.partition_point(|(p, _)| *p <= page_index);
+        let end = self
+            .0
+            .get(after..)
+            .and_then(|rest| rest.iter().find(|(_, n)| n != name))
+            .map_or(count, |(p, _)| (*p).min(count));
+        Some(end.saturating_sub(self.group_start(page_index)))
     }
 
     fn group(&self, page_index: usize) -> PageGroup<'_> {

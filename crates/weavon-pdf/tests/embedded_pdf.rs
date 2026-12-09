@@ -11345,11 +11345,62 @@ fn group_pages_counts_the_current_named_group() {
         let start = text.rfind(" Tf (").map_or(0, |i| i + " Tf (".len());
         text[start..].split(')').next().unwrap_or("").to_owned()
     };
-    assert_eq!(footer(0), "1 / 2");
-    assert_eq!(footer(1), "2 / 2");
-    // The page after the body has no name of its own, so the body group ends
-    // there and the page counter keeps counting across it.
-    assert_eq!(footer(2), "3 / 2");
+    assert_eq!(footer(0), "1 / 3");
+    assert_eq!(footer(1), "2 / 3");
+    // A block without a `page` property keeps the name of the page before it,
+    // so the body group runs to the last page.
+    assert_eq!(footer(2), "3 / 3");
+}
+
+#[test]
+fn a_named_group_that_spans_pages_counts_on_when_the_name_starts_again() {
+    let css = r#"
+        @page { margin: 72pt; @bottom-center { content: counter(page); } }
+        .body { page: body; }
+        @page body:first { counter-reset: page 1; }
+    "#;
+    let long: Vec<Block> = (0..120).map(|i| para(&format!("Line {i}"))).collect();
+    let document = doc(
+        &[],
+        vec![
+            Block::div(Attr::new("", vec!["body".into()], vec![]), long),
+            named_page_div("body", "Last"),
+        ],
+    );
+    let pages = render_pages_with_css(&document, css);
+    assert!(pages.len() >= 3, "{}", pages.len());
+    let footer = |index: usize| {
+        let text = &pages[index];
+        let start = text.rfind(" Tf (").map_or(0, |i| i + " Tf (".len());
+        text[start..].split(')').next().unwrap_or("").to_owned()
+    };
+    for index in 0..pages.len() {
+        assert_eq!(footer(index), (index + 1).to_string(), "page {index}");
+    }
+}
+
+#[test]
+fn group_pages_counts_every_page_of_a_group_that_spans_pages() {
+    let css = r#"
+        @page { margin: 72pt; @bottom-center { content: counter(page) " / " counter(group-pages); } }
+        .body { page: body; }
+    "#;
+    let long: Vec<Block> = (0..120).map(|i| para(&format!("Line {i}"))).collect();
+    let document = doc(
+        &[],
+        vec![Block::div(Attr::new("", vec!["body".into()], vec![]), long)],
+    );
+    let pages = render_pages_with_css(&document, css);
+    assert!(pages.len() >= 2, "{}", pages.len());
+    let footer = |index: usize| {
+        let text = &pages[index];
+        let start = text.rfind(" Tf (").map_or(0, |i| i + " Tf (".len());
+        text[start..].split(')').next().unwrap_or("").to_owned()
+    };
+    for index in 0..pages.len() {
+        let expected = format!("{} / {}", index + 1, pages.len());
+        assert_eq!(footer(index), expected, "page {index}");
+    }
 }
 
 #[test]

@@ -392,15 +392,11 @@ pub(super) struct NthOf {
 
 impl NthOf {
     fn matches(self, position: usize) -> bool {
-        let Ok(n) = i64::try_from(position) else {
-            return false;
-        };
-        match self.a {
-            0 => n == self.b,
-            _ => {
-                let diff = n - self.b;
-                diff % self.a == 0 && diff / self.a >= 0
-            }
+        let (a, b) = (i128::from(self.a), i128::from(self.b));
+        let diff = i128::try_from(position).unwrap_or(i128::MAX) - b;
+        match a {
+            0 => diff == 0,
+            _ => diff % a == 0 && diff / a >= 0,
         }
     }
 }
@@ -1719,7 +1715,10 @@ fn parse_target_counter_page(args: &str) -> Option<CounterStyle> {
         return None;
     }
     match parts.get(2) {
-        Some(style) => CounterStyle::parse(style),
+        Some(style) if is_css_ident(style.trim()) => {
+            Some(CounterStyle::parse(style).unwrap_or_default())
+        }
+        Some(_) => None,
         None => Some(CounterStyle::Decimal),
     }
 }
@@ -3486,6 +3485,16 @@ mod tests {
         assert!(NthOf { a: 2, b: 1 }.matches(3));
         assert!(!NthOf { a: 2, b: 1 }.matches(4));
         assert!(NthOf { a: -1, b: 3 }.matches(2));
+        for (a, b) in [
+            (-1, i64::MIN),
+            (1, i64::MIN),
+            (i64::MIN, i64::MIN),
+            (-1, i64::MAX),
+        ] {
+            let _ = NthOf { a, b }.matches(1);
+        }
+        assert!(NthOf { a: 1, b: i64::MIN }.matches(1));
+        assert!(!NthOf { a: -1, b: i64::MIN }.matches(1));
         assert!(!NthOf { a: -1, b: 3 }.matches(4));
     }
 
@@ -3533,6 +3542,12 @@ mod tests {
         );
         assert_eq!(
             parse_content("target-counter(attr(href), page, bogus-style)"),
+            Some(Some(vec![ContentItem::TargetCounterPage(
+                CounterStyle::Decimal
+            )]))
+        );
+        assert_eq!(
+            parse_content("target-counter(attr(href), page, bo gus)"),
             None
         );
     }
