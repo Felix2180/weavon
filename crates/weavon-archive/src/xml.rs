@@ -58,6 +58,21 @@ pub struct XmlLimits {
     pub max_dom_bytes: usize,
     /// The count that each parse with these limits adds its trees to.
     pub memory: XmlMemory,
+    /// What a `SYSTEM` or `PUBLIC` entity declaration does.
+    pub external_entities: ExternalEntities,
+}
+
+/// What the parser does with an entity declaration that names an external
+/// resource. The parser never loads the resource.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ExternalEntities {
+    /// The declaration binds nothing, so a reference to its name is an
+    /// unknown entity. Pandoc does this.
+    #[default]
+    Ignore,
+    /// The declaration binds its name, and a reference to the name is an
+    /// [`XmlError::ExternalEntity`].
+    Refuse,
 }
 
 impl XmlLimits {
@@ -71,7 +86,15 @@ impl XmlLimits {
     /// to the XML memory of the conversion, so that all parts of one
     /// document share [`Limits::max_xml_memory`].
     pub fn for_document(context: &Context) -> Self {
-        Self::with_memory(&context.limits, context.xml_memory())
+        let external_entities = if context.compat_mode().is_native() {
+            ExternalEntities::Refuse
+        } else {
+            ExternalEntities::Ignore
+        };
+        Self {
+            external_entities,
+            ..Self::with_memory(&context.limits, context.xml_memory())
+        }
     }
 
     fn with_memory(limits: &Limits, memory: XmlMemory) -> Self {
@@ -83,6 +106,7 @@ impl XmlLimits {
             max_attr_bytes: DEFAULT_MAX_ATTR_BYTES.min(cap),
             max_dom_bytes: usize::try_from(limits.max_xml_memory).unwrap_or(usize::MAX),
             memory,
+            external_entities: ExternalEntities::Ignore,
         }
     }
 
@@ -1515,36 +1539,36 @@ impl<'a, 'pi> Parser<'a, 'pi> {
             let (name, after_name) = xml_scan::split_name(rest);
             let after_name = after_name.trim_start();
             let Some(&quote @ (b'"' | b'\'')) = after_name.as_bytes().first() else {
-                self.declare_external(name, system_literal(after_name))?;
+                if self.limits.external_entities == ExternalEntities::Refuse {
+                    self.declare(name, system_literal(after_name), true)?;
+                }
                 continue;
             };
             let body = &after_name[1..];
             if let Some(end_q) = body.find(char::from(quote)) {
-                let value = &body[..end_q];
-                if self.entities.len() >= self.limits.max_entities {
-                    return Err(XmlError::EntityBudget);
-                }
-                // The first declaration wins.
-                if !self.entities.contains_key(name) {
-                    self.charge_dom(ENTITY_BYTES + name.len().saturating_add(value.len()))?;
-                    self.entities.insert(Text::from(name), Text::from(value));
-                }
+                self.declare(name, &body[..end_q], false)?;
             }
         }
         Ok(())
     }
 
-    /// XML 1.0 section 4.2 binds the first declaration of an entity name.
-    fn declare_external(&mut self, name: &str, system_id: &str) -> Result<(), XmlError> {
+    /// Binds `name` to an internal value or to the system identifier of an
+    /// external declaration. XML 1.0 section 4.2 binds the first declaration
+    /// of a name.
+    fn declare(&mut self, name: &str, value: &str, external: bool) -> Result<(), XmlError> {
         if self.entities.contains_key(name) || self.external_system_ids.contains_key(name) {
             return Ok(());
         }
         if self.entities.len() + self.external_system_ids.len() >= self.limits.max_entities {
             return Err(XmlError::EntityBudget);
         }
-        self.charge_dom(ENTITY_BYTES + name.len().saturating_add(system_id.len()))?;
-        self.external_system_ids
-            .insert(Text::from(name), Text::from(system_id));
+        self.charge_dom(ENTITY_BYTES + name.len().saturating_add(value.len()))?;
+        let table = if external {
+            &mut self.external_system_ids
+        } else {
+            &mut self.entities
+        };
+        table.insert(Text::from(name), Text::from(value));
         Ok(())
     }
 }
@@ -1733,9 +1757,16 @@ fn is_valid_xml_char(ch: char) -> bool {
 mod tests {
     use super::*;
 
+    fn native() -> XmlLimits {
+        XmlLimits {
+            external_entities: ExternalEntities::Refuse,
+            ..XmlLimits::default()
+        }
+    }
+
     #[test]
     fn a_reference_to_an_external_entity_names_the_entity_and_its_system_id() {
-        let limits = XmlLimits::default();
+        let limits = native();
         for (decl, system_id) in [
             (r#"SYSTEM "file:///etc/hosts""#, "file:///etc/hosts"),
             (
@@ -1766,22 +1797,39 @@ mod tests {
     }
 
     #[test]
-    fn an_unused_or_overridden_external_entity_is_not_an_error() {
-        let limits = XmlLimits::default();
+    fn an_unused_external_entity_is_not_an_error() {
         let unused = r#"<!DOCTYPE r [<!ENTITY x SYSTEM "file:///etc/hosts">]><r>a</r>"#;
-        assert!(parse(unused, &limits, XmlOptions::default()).is_ok());
-        let internal_first =
-            r#"<!DOCTYPE r [<!ENTITY x "in"><!ENTITY x SYSTEM "file:///etc/hosts">]><r>&x;</r>"#;
-        let doc = parse(internal_first, &limits, XmlOptions::default()).expect("internal wins");
-        assert_eq!(doc.root.text(), "in");
-        let undeclared = parse("<!DOCTYPE r []><r>&y;</r>", &limits, XmlOptions::default());
+        assert!(parse(unused, &native(), XmlOptions::default()).is_ok());
+        let undeclared = parse(
+            "<!DOCTYPE r []><r>&y;</r>",
+            &native(),
+            XmlOptions::default(),
+        );
         assert!(matches!(undeclared, Err(XmlError::UnknownEntity { .. })));
+    }
+
+    #[test]
+    fn the_first_declaration_of_an_entity_binds_it() {
+        let internal = r#"<!ENTITY x "in">"#;
+        let external = r#"<!ENTITY x SYSTEM "file:///etc/hosts">"#;
+        let text = |first: &str, second: &str, limits: &XmlLimits| {
+            let input = format!("<!DOCTYPE r [{first}{second}]><r>&x;</r>");
+            parse(&input, limits, XmlOptions::default()).map(|doc| doc.root.text())
+        };
+        assert_eq!(text(internal, external, &native()), Ok("in".into()));
+        assert!(matches!(
+            text(external, internal, &native()),
+            Err(XmlError::ExternalEntity { .. })
+        ));
+        let pandoc = XmlLimits::default();
+        assert_eq!(text(internal, external, &pandoc), Ok("in".into()));
+        assert_eq!(text(external, internal, &pandoc), Ok("in".into()));
     }
 
     #[test]
     fn the_external_entity_refusal_exists_only_in_native_mode() {
         let input = r#"<!DOCTYPE r [<!ENTITY x SYSTEM "file:///etc/hosts">]><r>&x;</r>"#;
-        let Err(err) = parse(input, &XmlLimits::default(), XmlOptions::default()) else {
+        let Err(err) = parse(input, &native(), XmlOptions::default()) else {
             unreachable!("a used external entity is an error");
         };
         assert_eq!(err.native_refusal("ODT", CompatMode::Pandoc3_14), None);

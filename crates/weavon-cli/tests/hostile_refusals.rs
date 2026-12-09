@@ -230,7 +230,10 @@ fn the_first_declaration_of_an_entity_binds_it_in_native_mode() {
         &["DOCX", "external entity &xxe;", "file:///etc/hosts"],
     );
     let native = weavon(&work.0, &[&internal_first, "-t", "plain"]);
-    assert_eq!((native.code, native.stdout.as_str()), (0, converted.as_str()));
+    assert_eq!(
+        (native.code, native.stdout.as_str()),
+        (0, converted.as_str())
+    );
 
     for input in [&external_first, &internal_first] {
         let compat = weavon(&work.0, &["--compat=pandoc-3.14", input, "-t", "plain"]);
