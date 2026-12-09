@@ -38,24 +38,17 @@ pub fn split_search_path(list: &str, platform: Platform) -> Vec<String> {
             .map(|entry| if entry.is_empty() { "." } else { entry })
             .map(str::to_owned)
             .collect(),
-        Platform::Windows => {
-            let has_drive = |s: &str| {
-                let b = s.as_bytes();
-                b.len() >= 3
-                    && b[0].is_ascii_alphabetic()
-                    && b[1] == b':'
-                    && matches!(b[2], b'\\' | b'/')
-            };
-            let separator = if list.contains(';') || has_drive(list) {
-                ';'
-            } else {
-                ':'
-            };
-            list.split(separator)
-                .map(|entry| if entry.is_empty() { "." } else { entry })
-                .map(str::to_owned)
-                .collect()
-        }
+        Platform::Windows => list
+            .split(';')
+            .filter(|entry| !entry.is_empty())
+            .map(|entry| {
+                entry
+                    .strip_prefix('"')
+                    .and_then(|rest| rest.strip_suffix('"'))
+                    .unwrap_or(entry)
+                    .to_owned()
+            })
+            .collect(),
     }
 }
 
