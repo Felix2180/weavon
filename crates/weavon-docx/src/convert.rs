@@ -590,14 +590,18 @@ fn parse_xml_strict(bytes: Vec<u8>, limits: &XmlLimits) -> Result<CompactDoc> {
 }
 
 /// Returns the result of parsing an optional part. A syntax error drops the
-/// part, as Pandoc does. A resource limit stops the conversion, so that the
-/// output does not lose the part without a message.
+/// part, as Pandoc does. A resource limit and, in native mode, an external
+/// entity stop the conversion, so that the output does not lose the part
+/// without a message.
 fn optional_part<T>(parsed: std::result::Result<T, XmlError>) -> Result<Option<T>> {
     match parsed {
         Ok(part) => Ok(Some(part)),
-        Err(err @ (XmlError::Depth(_) | XmlError::EntityBudget | XmlError::DomBudget)) => {
-            Err(map_xml_error(err))
-        }
+        Err(
+            err @ (XmlError::Depth(_)
+            | XmlError::EntityBudget
+            | XmlError::DomBudget
+            | XmlError::ExternalEntity { .. }),
+        ) => Err(map_xml_error(err)),
         Err(_) => Ok(None),
     }
 }

@@ -657,15 +657,19 @@ impl<'a> PartRels<'a> {
         part_path: &str,
         archive: &mut PartSource<'_>,
         context: &weavon_core::Context,
-    ) -> Option<RelRef<'a>> {
+    ) -> Result<Option<RelRef<'a>>> {
         let rels = match self {
             Self::Loaded(rels) => rels,
-            Self::Lazy(rels) => rels.get_or_init(|| {
-                let limits = XmlLimits::for_document(context);
-                load_part_rels(archive, part_path, &limits).unwrap_or_default()
-            }),
+            Self::Lazy(cell) => match cell.get() {
+                Some(rels) => rels,
+                None => {
+                    let limits = XmlLimits::for_document(context);
+                    let rels = load_part_rels(archive, part_path, &limits)?;
+                    cell.get_or_init(|| rels)
+                }
+            },
         };
-        rels.get(rid)
+        Ok(rels.get(rid))
     }
 }
 
@@ -1273,7 +1277,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                     self.load_image(rid, part_path, rels, width, height, descr, title)?
             {
                 let wrapped = if let Some(lrid) = link_rid
-                    && let Some(rel) = rels.get(lrid, part_path, self.archive, self.context)
+                    && let Some(rel) = rels.get(lrid, part_path, self.archive, self.context)?
                 {
                     if rel.target.starts_with('#') {
                         self.has_hash_links = true;
@@ -1361,7 +1365,7 @@ impl<'a, 'b> Converter<'a, 'b> {
         descr: &str,
         title: &str,
     ) -> Result<Option<Inline>> {
-        let Some(rel) = rels.get(rid, part_path, self.archive, self.context) else {
+        let Some(rel) = rels.get(rid, part_path, self.archive, self.context)? else {
             return Ok(None);
         };
         let mut kvs = Vec::new();

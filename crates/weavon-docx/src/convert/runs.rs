@@ -90,10 +90,12 @@ impl<'a, 'b> Converter<'a, 'b> {
                     )?;
                 }
                 KnownTag::Hyperlink => {
-                    let base_url = ns
-                        .r_attr(el, "id")
-                        .and_then(|rid| rels.get(rid, part_path, self.archive, self.context))
-                        .map(|r| r.target);
+                    let base_url = match ns.r_attr(el, "id") {
+                        Some(rid) => rels
+                            .get(rid, part_path, self.archive, self.context)?
+                            .map(|r| r.target),
+                        None => None,
+                    };
                     let anchor = ns.w_attr(el, "anchor");
                     let target = match (base_url, anchor) {
                         (Some(u), Some(a)) if !a.is_empty() => {
