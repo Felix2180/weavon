@@ -2608,19 +2608,19 @@
   "command/completion.md#3"
  ],
  "excluded_tests": {
-  "command/1023.md#3": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here.",
-  "command/2378.md#1": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here.",
-  "command/5367.md#1": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here.",
-  "command/5476.md#1": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here.",
-  "command/5753.md#1": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here.",
-  "command/8240.md#1": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here.",
-  "command/pandoc-citeproc-119.md#1": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here.",
-  "old/html/writer/basic": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here.",
-  "old/html/writer/basic#2": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here.",
-  "old/s5/s5 writer (basic)": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here.",
-  "old/s5/s5 writer (fancy)": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here.",
-  "old/s5/html4 writer (inserts)": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here.",
-  "readers/pptx/text extraction": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here.",
-  "readers/xlsx/sheet extraction": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here."
+  "command/1023.md#3": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here (LIM-287).",
+  "command/2378.md#1": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here (LIM-287).",
+  "command/5367.md#1": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here (LIM-287).",
+  "command/5476.md#1": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here (LIM-287).",
+  "command/5753.md#1": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here (LIM-287).",
+  "command/8240.md#1": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here (LIM-287).",
+  "command/pandoc-citeproc-119.md#1": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here (LIM-287).",
+  "old/html/writer/basic": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here (LIM-287).",
+  "old/html/writer/basic#2": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here (LIM-287).",
+  "old/s5/s5 writer (basic)": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here (LIM-287).",
+  "old/s5/s5 writer (fancy)": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here (LIM-287).",
+  "old/s5/html4 writer (inserts)": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here (LIM-287).",
+  "readers/pptx/text extraction": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here (LIM-287); Weavon still differs from the oracle in SmartArt words (LIM-288).",
+  "readers/xlsx/sheet extraction": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here (LIM-287)."
  }
 }

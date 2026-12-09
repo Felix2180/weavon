@@ -24,6 +24,24 @@ Use `weavon::convert_bytes` for binary output formats such as `docx` or `epub`,
 and `weavon::pipeline::convert_bytes` when you need custom reader, writer, or
 compatibility options.
 
+## Readers and writers
+
+Use `weavon::formats` to get one reader or one writer by its format name:
+
+```rust
+use weavon::{Context, ReaderOptions, Sources, WriterOptions};
+
+let reader = weavon::formats::text_reader("json").unwrap();
+let writer = weavon::formats::writer("json").unwrap();
+let mut context = Context::pure();
+let input = r#"{"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[]}"#;
+let doc = reader
+    .read(&Sources::from_text(input), &ReaderOptions::default(), &mut context)
+    .unwrap();
+let output = writer.write(&doc, &WriterOptions::default(), &mut context).unwrap();
+assert_eq!(output.into_bytes(), input.as_bytes());
+```
+
 ## Cargo features
 
 The default feature `all-formats` enables every Pandoc format family. Disable

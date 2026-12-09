@@ -228,9 +228,11 @@ tests of `Tests/Readers/Docx.hs`, which the tool runs in part.
 ### Excluded tests
 
 `tools/pandoc-testsuite/exclusions.json` lists the tests that the tool does
-not run, each with a reason. The list has
+not run, each with a reason and a register id. The list has
 <!-- fact:pandoc_testsuite_excluded -->14<!-- /fact --> tests. The oracle,
 <!-- fact:pandoc_testsuite_oracle -->Pandoc 3.14<!-- /fact -->, fails each of them.
+Weavon gives the bytes of the oracle in each test except
+`readers/pptx/text extraction`, where the words of a SmartArt list differ.
 
 ## Limits
 

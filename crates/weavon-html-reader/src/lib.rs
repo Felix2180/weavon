@@ -1566,11 +1566,9 @@ mod tests {
             .unwrap_or_default()
     }
 
-    /// A wall-clock test fails under the load of the full gate. The step
-    /// test below does not see a scan that skips tokens without a step, so
-    /// run this test with `--ignored` after a change to definition lists.
+    /// The step test below does not see a scan that skips tokens without a
+    /// step, so this test also checks the time in the timing profile.
     #[test]
-    #[ignore = "wall-clock time; run with --ignored"]
     fn repeated_definition_list_tags_take_linear_time() {
         for unit in ["<dl>", "<dl><dt>a</dt>", "<dl><p>x</p>"] {
             let (small, large) = (read_time(unit, 1000), read_time(unit, 8000));

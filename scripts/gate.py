@@ -127,6 +127,7 @@ GATE_WORKFLOWS: dict[str, dict[str, bool]] = {
         "--profile musl": True,
     },
     ".github/workflows/benchmarks.yml": {"--check bench-results": True},
+    ".github/workflows/timing.yml": {"--profile timing": True},
     ".github/workflows/ignored-tests.yml": {"--check ignored-tests-list": True, "--check ignored-tests": True},
     ".github/workflows/release.yml": {"--profile release": True, "--profile release-build": True},
     ".github/workflows/publish.yml": {
@@ -298,9 +299,13 @@ def cmd_check(
     argv: list[str],
     *,
     env: dict[str, str] | None = None,
+    tool_from_checkout: bool = False,
 ) -> Callable[[GateContext], Result]:
     def _run(ctx: GateContext) -> Result:
-        code, _ = run_cmd(argv, ctx, env=env)
+        if tool_from_checkout:
+            code, _ = run_cmd([*argv, "--root", str(ctx.root)], ctx, cwd=ROOT, env=env)
+        else:
+            code, _ = run_cmd(argv, ctx, env=env)
         if code == EXIT_TOOL_MISSING:
             return skipped(f"{' '.join(argv)[:160]} reports a missing tool (exit {EXIT_TOOL_MISSING})")
         return PASSED if code == 0 else failed(f"exit code {code} of {' '.join(argv)[:160]}")
@@ -1978,6 +1983,7 @@ CHECKS: list[Check] = [
     Check("issues-tidy", cmd_check([PYTHON, "-B", "tools/issues_tidy.py", "--check"]), ("local", "quick", "ci", "platform", "release", "publish", "measure"), "docs/ISSUES.md table sorting and closed rows"),
     Check("site-build", cmd_check([PYTHON, "-B", "tools/site/build_site.py", "--check"]), ("local", "ci", "platform", "pages", "release", "publish", "measure"), "site/ matches site generator output"),
     Check("repo-hygiene", cmd_check([PYTHON, "-B", "tools/check_repo_hygiene.py"]), ("local", "quick", "ci", "platform", "release", "publish", "measure"), "Ratcheted repository hygiene: stale Pandoc versions, old names, local paths"),
+    Check("weakened-checks", cmd_check([PYTHON, "-B", "tools/check_repo_hygiene.py", "--weakened"], tool_from_checkout=True), ("local", "quick", "ci"), "No ignore mark, skip, exclusion or baseline number gets weaker without a register or issue id"),
     Check("site-recorded", cmd_check([PYTHON, "-B", "tools/site/build_site.py", "--check", "--require-recorded"]), ("release", "publish"), "No unrecorded benchmark or parity result file before a release"),
     Check("facts-check", check_facts, ("local", "quick", "release", "publish", "measure"), "Single-source repository facts"),
     Check("site-assets", check_site_assets, ("ci", "pages"), "Hosted site assets, CNAME, JS syntax, and IndexNow"),
@@ -1998,7 +2004,7 @@ CHECKS: list[Check] = [
     Check("ecosystem-tests", check_ecosystem_tests, ("local", "ci", "release", "publish"), "Installer and ecosystem integration tests"),
     Check("bench-results", check_bench_results, ("local", "ci", "measure"), "Benchmark result files: fields, medians, inputs, and a measured commit in the history"),
     Check("wallclock-tests", cmd_check([PYTHON, "-B", "tools/wallclock_tests.py"]), ("local", "quick", "ci", "platform", "measure"), "No test outside the timing profile asserts on a wall-clock time"),
-    Check("timing-tests", cmd_check(["cargo", "test", "--workspace", "--locked", "--quiet", "--", "--test-threads=1"], env={"WEAVON_TIMING": "1"}), ("timing",), "Real time limits of the tests, one test at a time (run on a quiet machine)"),
+    Check("timing-tests", cmd_check([PYTHON, "-B", "tools/timing_tests.py"], tool_from_checkout=True), ("timing",), "Real time limits of the guarded tests, one test at a time, a failed test run 3 times"),
     Check("ignored-tests-list", cmd_check(["cargo", "test", "--workspace", "--release", "--", "--ignored", "--list", "--format", "terse"]), ("ignored",), "List the ignored tests that the weekly job runs"),
     Check("ignored-tests", cmd_check(["cargo", "test", "--workspace", "--release", "--no-fail-fast", "--", "--ignored"]), ("ignored",), "The ignored tests, with the oracle and the Pandoc test folder (weekly job)"),
     Check("asciidoc-grid", check_asciidoc_grid, ("local", "ci"), "Asciidoctor judges the native inline marks of the AsciiDoc writer"),

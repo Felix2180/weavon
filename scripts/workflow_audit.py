@@ -47,9 +47,12 @@ PUBLISH = ".github/workflows/publish.yml"
 PAGES = ".github/workflows/pages.yml"
 DOCKER = ".github/workflows/docker.yml"
 BENCH = ".github/workflows/benchmarks.yml"
+TIMING = ".github/workflows/timing.yml"
 IGNORED = ".github/workflows/ignored-tests.yml"
 _RUST = "setup: installs the Rust toolchain of rust-toolchain.toml"
 NON_CHECK_STEPS: dict[tuple[str, str, str], str] = {
+    (TIMING, "timing", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
+    (TIMING, "timing", "Install open CJK fonts for embedded PDF tests"): "setup: installs Noto CJK fonts for the timing-tests check",
     (CI, "musl", "Install musl toolchain"): "setup: installs musl-gcc for the musl-binary check",
     (CI, "musl", "Install the Rust toolchain and musl target"): _RUST + " and the musl target",
     (BENCH, "benchmark", "Preserve LF line endings on Windows checkout"): "setup: sets core.autocrlf before the checkout",

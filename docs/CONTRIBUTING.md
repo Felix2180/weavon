@@ -56,7 +56,7 @@ Each check reports `PASS`, `FAIL`, or `SKIP` with the reason. A skip is a failur
 
 The pinned versions of `cargo-deny` and `cargo-audit` are `PINNED_TOOLS` in `scripts/gate.py`. To update a pin, change it there and in the `tool:` input of each `taiki-e/install-action` step. The workflow audit fails until both agree.
 
-A test does not assert on a wall-clock time, because a loaded machine makes it fail on correct code. Assert on a deterministic measure, for example a step count, and put a real time limit inside `if std::env::var_os("WEAVON_TIMING").is_some() { ... }`. The `wallclock-tests` check finds a time limit outside that block. `scripts/gate.sh --profile timing` sets `WEAVON_TIMING` and runs the tests one at a time; run it on a quiet machine.
+A test does not assert on a wall-clock time, because a loaded machine makes it fail on correct code. Assert on a deterministic measure, for example a step count, and put a real time limit inside `if std::env::var_os("WEAVON_TIMING").is_some() { ... }`. The `wallclock-tests` check finds a time limit outside that block. `scripts/gate.sh --profile timing` runs `tools/timing_tests.py`. It sets `WEAVON_TIMING`, runs each guarded test one at a time, and runs a failed test 2 more times. A guarded test that does not run is a failure. The workflow `timing.yml` runs this profile on each push to `main` and once each day. It is not a required check.
 
 The macOS runners are the slowest part of CI. The macOS job of `ci.yml` starts only after the `check` job passes on the same commit, and a new push to a pull request cancels the older run of that pull request. Each commit of `main` gets its own run, so each merged commit has a macOS result.
 
