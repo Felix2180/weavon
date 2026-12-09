@@ -226,3 +226,19 @@ fn a_cell_that_ends_with_a_table_gets_an_empty_paragraph_after_it() {
     );
     assert!(xml.contains("</w:tbl><w:p /></w:tc>"), "{xml}");
 }
+
+#[test]
+fn compat_nested_table_cells_take_the_alignment_of_the_outer_cell() {
+    const INNER_CELL: &str = r#"<w:pStyle w:val="Compact" /><w:jc w:val="center" /></w:pPr><w:r><w:t xml:space="preserve">x</w:t>"#;
+    let inner = || table(1, vec![vec![text("x")]], "");
+    let figure = Block::figure(Attr::default(), caption("Cap"), vec![inner()]);
+    let xml = document(vec![figure], CompatMode::Pandoc3_14);
+    assert!(xml.contains(INNER_CELL), "figure: {xml}");
+
+    let Block::Table(mut outer) = table(1, vec![vec![inner()]], "") else {
+        unreachable!()
+    };
+    outer.col_specs[0].align = Alignment::AlignCenter;
+    let xml = document(vec![Block::Table(outer)], CompatMode::Pandoc3_14);
+    assert!(xml.contains(INNER_CELL), "centred column: {xml}");
+}
