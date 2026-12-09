@@ -870,7 +870,7 @@ fn jpeg(width: u16, height: u16, unit: u8, density: u16) -> Vec<u8> {
 }
 
 /// The images of the size tests. The pixel sizes and resolutions are those
-/// of the files that gave the <!-- facts:history-start -->Pandoc 3.13<!-- facts:history-end --> measurements.
+/// of the files that gave the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> measurements.
 fn size_test_images() -> Vec<(&'static str, Vec<u8>)> {
     vec![
         // 3779 dots per meter: Pandoc reads 95 dpi.
@@ -918,7 +918,7 @@ fn sized_document(
         options.reference_doc = Some("ref.docx".into());
     }
     let host = weavon_core::PureHost {
-        files,
+        files: files.clone(),
         ..weavon_core::PureHost::default()
     };
     let mut context = Context::new(Box::new(host));
@@ -928,6 +928,11 @@ fn sized_document(
         blocks,
         ..Pandoc::default()
     };
+    let saved: Vec<_> = files
+        .iter()
+        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+        .collect();
+    crate::oracle_dump::writer_input(&doc, &options, &mut context, &saved);
     let bytes = super::DocxWriter
         .write(&doc, &options, &mut context)
         .unwrap();
@@ -964,10 +969,10 @@ fn grid(xml: &str) -> Vec<i64> {
 }
 
 /// Each case gives an image, its attributes and the `cx` and `cy` values of
-/// `pandoc -t docx` 3.13 with the default reference document (a text width
+/// `pandoc -t docx` of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> with the default reference document (a text width
 /// of 420 points). Pandoc truncates; a percentage has priority over an
 /// absolute size; one em is 11/64 inch; a number must have digits on both
-/// sides of a point.
+/// sides of a point; spaces can come between the number and the unit.
 #[test]
 fn compat_image_extents_match_pandoc() {
     use weavon_ast::Block;
@@ -1006,7 +1011,12 @@ fn compat_image_extents_match_pandoc() {
         ("odd.png", &[("width", "2.in")], NATURAL),
         ("odd.png", &[("width", "1e3px")], NATURAL),
         ("odd.png", &[("width", "-2in")], NATURAL),
-        ("odd.png", &[("width", "2 in")], NATURAL),
+        ("odd.png", &[("width", "2 in")], (1_828_800, 422_875)),
+        ("odd.png", &[("width", "2.5 \t in")], (2_286_000, 528_594)),
+        ("odd.png", &[("width", "120 px")], (1_143_000, 264_297)),
+        ("odd.png", &[("width", "2.5\u{a0}%")], (133_350, 30_834)),
+        ("odd.png", &[("width", "2in ")], NATURAL),
+        ("odd.png", &[("width", "2\u{2028}in")], NATURAL),
         ("odd.png", &[("width", "3foo")], NATURAL),
         ("big.png", &[], (5_334_000, 4_000_499)),
         ("big.png", &[("height", "50%")], (3_556_000, 2_667_000)),
@@ -1023,6 +1033,7 @@ fn compat_image_extents_match_pandoc() {
             &[("width", "1in"), ("height", "99999999999in")],
             (914_400, MAX_EMU),
         ),
+        // Pandoc writes a value of 309 digits, which Word cannot read.
         ("odd.png", &[("width", huge.as_str())], (5_334_000, 0)),
     ];
     let images = cases

@@ -409,7 +409,8 @@ enum Dimension {
 
 impl Dimension {
     /// Reads digits with an optional fraction (`2`, `2.5`, but not `.5`,
-    /// `2.` or `1e3`) and a unit. A number without a unit is in pixels.
+    /// `2.` or `1e3`), optional spaces (Haskell `isSpace`) and a unit. A
+    /// number without a unit is in pixels.
     fn parse(value: &str) -> Option<Self> {
         let integer = value.bytes().take_while(u8::is_ascii_digit).count();
         if integer == 0 {
@@ -641,8 +642,19 @@ mod tests {
         assert_eq!(Dimension::parse("2.5in"), Some(Dimension::Inch(2.5)));
         assert_eq!(Dimension::parse("3em"), Some(Dimension::Em(3.0)));
         assert_eq!(Dimension::parse("50%"), Some(Dimension::Percent(50.0)));
+        assert_eq!(Dimension::parse("2 \t\u{a0}in"), Some(Dimension::Inch(2.0)));
+        assert_eq!(Dimension::parse("120 "), Some(Dimension::Pixel(120.0)));
         for invalid in [
-            "", ".5in", "2.in", "1e3px", "-2in", " 2in", "2 in", "2IN", "50%25",
+            "",
+            ".5in",
+            "2.in",
+            "1e3px",
+            "-2in",
+            " 2in",
+            "2in ",
+            "2\u{2028}in",
+            "2IN",
+            "50%25",
         ] {
             assert_eq!(Dimension::parse(invalid), None, "{invalid}");
         }
