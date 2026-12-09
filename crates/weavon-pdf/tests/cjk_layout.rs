@@ -3429,27 +3429,32 @@ fn item7_bracket_compression_uses_gpos_and_em_box_across_default_fonts() {
             .iter()
             .find(|l| l.text().contains("例"))
             .unwrap_or_else(|| panic!("{label}: line containing 例 not found"));
-        let xs: Vec<(char, f64)> = line
+        let xs: Vec<(char, f64, f64)> = line
             .glyphs
             .iter()
-            .filter_map(|g| g.text.chars().next().map(|c| (c, g.x)))
+            .filter_map(|g| g.text.chars().next().map(|c| (c, g.x, g.width_pt)))
             .collect();
-        let seq: Vec<char> = xs.iter().map(|&(c, _)| c).collect();
+        let seq: Vec<char> = xs.iter().map(|&(c, _, _)| c).collect();
         let pos = seq
             .windows(6)
             .position(|w| w == ['（', '「', '（', '例', '）', '」'])
             .unwrap_or_else(|| panic!("{label}: expected （「（例）」 in {seq:?}"));
-        let d0 = xs[pos + 1].1 - xs[pos].1; // （ -> 「
-        let d1 = xs[pos + 2].1 - xs[pos + 1].1; // 「 -> （
-        let d2 = xs[pos + 3].1 - xs[pos + 2].1; // （ -> 例
-        let d3 = xs[pos + 4].1 - xs[pos + 3].1; // 例 -> ）
-        let d4 = xs[pos + 5].1 - xs[pos + 4].1; // ） -> 」
+        let x = |i: usize| xs[pos + i].1;
+        let width = |i: usize| xs[pos + i].2;
+        // Only a full-width bracket has a blank half to remove. A
+        // proportional bracket, such as `「` in Malgun Gothic, keeps its width.
+        let half = |i: usize| if width(i) >= 0.75 * em { 0.5 * em } else { 0.0 };
+        let d0 = x(1) - x(0); // （ -> 「
+        let d1 = x(2) - x(1); // 「 -> （
+        let d2 = x(3) - x(2); // （ -> 例
+        let d3 = x(4) - x(3); // 例 -> ）
+        let d4 = x(5) - x(4); // ） -> 」
         for (pair, step, target) in [
-            ("（->「", d0, 0.5 * em),
-            ("「->（", d1, 0.5 * em),
-            ("（->例", d2, em),
-            ("例->）", d3, em),
-            ("）->」", d4, 0.5 * em),
+            ("（->「", d0, width(0) - half(1)),
+            ("「->（", d1, width(1) - half(2)),
+            ("（->例", d2, width(2)),
+            ("例->）", d3, width(3)),
+            ("）->」", d4, width(4) - half(4)),
         ] {
             assert!(
                 (step - target).abs() <= 0.25,
