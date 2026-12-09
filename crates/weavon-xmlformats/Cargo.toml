@@ -12,7 +12,6 @@ authors.workspace = true
 [dependencies]
 weavon-archive = { workspace = true }
 weavon-ast = { workspace = true }
-weavon-citeproc = { workspace = true }
 weavon-core = { workspace = true }
 weavon-data = { workspace = true }
 weavon-html = { workspace = true }

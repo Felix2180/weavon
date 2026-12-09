@@ -1281,7 +1281,6 @@ dependencies = [
  "serde_json",
  "weavon-archive",
  "weavon-ast",
- "weavon-citeproc",
  "weavon-core",
  "weavon-data",
  "weavon-html",
