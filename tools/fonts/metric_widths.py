@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import sfnt  # noqa: E402
 
 STYLES = ("Regular", "Bold", "Italic", "Bold Italic")
+STYLE_NAMES = {*STYLES, "Oblique", "Bold Oblique"}
 SEED = 20261209
 STRING_COUNT = 1000
 TOLERANCE = Fraction(1, 2)
@@ -50,6 +51,31 @@ WORDS = (
     "¥7", "©2026", "«quote»", "“quoted”", "‘single’", "a—b", "1–2", "wait…",
     "5‰", "†‡", "•item", "x² y³", "½ ¼ ¾", "™", "§ ¶",
 )
+
+LINE_LENGTH = 80
+PROSE = (
+    "A letter of 12 May 2026 asks the board to approve the budget for the next year. The total is "
+    "$4,750,000, which is 6.5% more than the budget of 2025. Most of the increase pays for two new "
+    "staff members and for the repair of the roof of the north building. The finance committee read "
+    "the draft on 3 April and asked for three changes: a clear table of costs, a list of the risks, "
+    "and a date for each payment. Section 2 of the report gives the table; section 3 gives the risks. "
+    "If the board approves the budget at its meeting in June, the work on the roof can start in July "
+    "and end before the winter. The committee recommends approval. Questions about the figures go to "
+    "the treasurer (phone 555-0142) before 30 May. Each member receives a printed copy, and the full "
+    "report is on the shared drive under Finance/2026/Budget. The minutes of the last meeting state "
+    "that the vote needs a majority of the members who are present, and at least seven votes in total. "
+    "Table 4 lists the quotes from three companies. Quality Roofing Ltd. asks for $212,400 and needs "
+    "nine weeks; Jackson & Wilde asks for $198,950 and needs eleven weeks; the third company did not "
+    "give a price for the gutters. The committee prefers the second quote, because its warranty is "
+    "valid for 15 years and it includes the removal of the old materials. Figure 1 shows the plan of "
+    "the roof with the areas that need new tiles (marked A to F). Area C is the most urgent: water "
+    "comes into room 214 when it rains for more than an hour. The insurance company paid for an "
+    "inspection in March, but it will not pay for the repair. Next year the board must also decide "
+    "about the heating system, which is now 22 years old. An expert from the city visited the site "
+    "on Friday, 17 October, and wrote a short report with four questions. Please send your answers "
+    "to the secretary by e-mail, or put them in the box at the main office, before the next meeting."
+)
+LINES = tuple(PROSE[at : at + LINE_LENGTH] for at in range(0, len(PROSE) - LINE_LENGTH + 1, LINE_LENGTH))
 
 
 def system_font_dirs() -> list[Path]:
@@ -120,7 +146,9 @@ def index_faces(dirs: list[Path]) -> dict[tuple[str, str], tuple[Path, int]]:
             try:
                 for number, member in enumerate(sfnt.members(map_file(path))):
                     table = sfnt.names(member)
-                    found.setdefault((table.get(1, ""), table.get(2, "")), (path, number))
+                    if table.get(2) in STYLE_NAMES:
+                        style = STYLES[sfnt.mac_style(member) & 3]
+                        found.setdefault((table.get(1, ""), style), (path, number))
             except (OSError, ValueError):
                 continue
     return found
@@ -155,7 +183,7 @@ def fetch(url: str, sha256: str, cache: Path) -> Path:
 
 def test_strings(shared: set[int]) -> list[str]:
     strings = [word for word in WORDS if all(ord(char) in shared for char in word)]
-    pool = [cp for cp in POOL if cp in shared]
+    pool = [cp for cp in POOL if cp in shared] or sorted(shared)
     rng = random.Random(SEED)
     while pool and len(strings) < STRING_COUNT:
         strings.append("".join(chr(rng.choice(pool)) for _ in range(rng.randint(1, 24))))
@@ -179,7 +207,14 @@ def compare(ref: Face, alt: Face) -> dict[str, object]:
         if abs(ref_width - alt_width) >= TOLERANCE:
             differing_strings.append([text, thousandths(ref_width), thousandths(alt_width)])
     max_diff = max((abs(ref.widths[cp] - alt.widths[cp]) for cp in shared), default=Fraction(0))
+    line_errors = [
+        abs(sum(ref.widths[ord(char)] - alt.widths[ord(char)] for char in line))
+        for line in LINES
+        if all(ord(char) in shared for char in line)
+    ]
     return {
+        "line_error_mean": thousandths(sum(line_errors) / len(line_errors)) if line_errors else None,
+        "line_error_max": thousandths(max(line_errors)) if line_errors else None,
         "strings_compared": len(strings),
         "strings_equal": len(strings) - len(differing_strings),
         "chars_compared": len(shared),
@@ -210,7 +245,7 @@ def print_row(row: dict[str, object]) -> None:
         f"{label:<44} equal {row['strings_equal']} of {row['strings_compared']}"
         f"  chars {row['chars_equal']} of {row['chars_compared']}"
         f" (exact {row['chars_exact']})  max diff {row['max_diff']}"
-        f"  missing {len(row['pool_missing_in_open'])}"
+        f"  missing {len(row['pool_missing_in_open'])}  line error {row['line_error_mean']}"
     )
     for text, ref_width, alt_width in row["differing_strings"]:
         print(f"    {text!r}: {ref_width} vs {alt_width}")
@@ -231,12 +266,16 @@ def measure_pairs(
     rows = []
     for pair in pairs:
         source = manifest["open_fonts"][pair["open"]]
-        folders = [fetch(item["url"], item["sha256"], cache) for item in source["files"]]
+        if "dir" in source:
+            folders = [Path(source["dir"])]
+        else:
+            folders = [fetch(item["url"], item["sha256"], cache) for item in source["files"]]
         opens = index_faces(folders)
+        family = source.get("family", pair["open"])
         for style in STYLES:
             row: dict[str, object] = {"office": pair["office"], "open": pair["open"], "style": style}
             row |= {key: source[key] for key in ("version", "licence", "usable", "home")}
-            ref_at, alt_at = references.get((pair["office"], style)), opens.get((pair["open"], style))
+            ref_at, alt_at = references.get((pair["office"], style)), opens.get((family, style))
             if ref_at is None:
                 reason = f"no {pair['office']} {style} in the searched folders"
                 rows.append(row | {"status": "no reference font", "reason": reason})
@@ -254,6 +293,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     which = parser.add_mutually_exclusive_group(required=True)
     which.add_argument("--all", action="store_true", help="measure each pair of the manifest")
+    which.add_argument("--candidates", action="store_true", help="measure each candidate pair of the manifest")
     which.add_argument("--pair", metavar="NAME", help="measure one pair, for example Arial/Arimo")
     parser.add_argument("--ref", type=Path, help="the Office font file (with --open)")
     parser.add_argument("--open", type=Path, help="the open font file (with --ref)")
@@ -272,11 +312,12 @@ def main(argv: list[str] | None = None) -> int:
                 manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
             except (OSError, ValueError) as error:
                 raise ToolError(f"{args.manifest}: cannot read the manifest: {error}") from error
-            pairs = manifest["pairs"]
+            pairs = manifest.get("candidates", []) if args.candidates else manifest["pairs"]
             if args.pair:
-                pairs = [p for p in pairs if f"{p['office']}/{p['open']}".lower() == args.pair.lower()]
+                known_pairs = manifest["pairs"] + manifest.get("candidates", [])
+                pairs = [p for p in known_pairs if f"{p['office']}/{p['open']}".lower() == args.pair.lower()]
                 if not pairs:
-                    known = ", ".join(f"{p['office']}/{p['open']}" for p in manifest["pairs"])
+                    known = ", ".join(f"{p['office']}/{p['open']}" for p in known_pairs)
                     raise ToolError(f"no pair {args.pair!r} in {args.manifest}; pairs: {known}")
             rows = measure_pairs(manifest, pairs, args.ref_dir or system_font_dirs(), args.cache)
     except ToolError as error:

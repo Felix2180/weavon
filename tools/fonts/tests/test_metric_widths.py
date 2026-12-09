@@ -12,17 +12,23 @@ import unittest
 from pathlib import Path
 
 TOOL = Path(__file__).resolve().parents[1] / "metric_widths.py"
+sys.path.insert(0, str(TOOL.parent))
+from metric_widths import LINES  # noqa: E402
+
 CHARS = string.ascii_letters + string.digits + " .,"
 
 
-def font_tables(family: str, units: int, width_of, cmap_format: int = 4) -> dict[bytes, bytes]:
-    codes = sorted(ord(char) for char in CHARS)
+def font_tables(
+    family: str, units: int, width_of, cmap_format: int = 4, style: str = "Regular", mac_style: int = 0, chars: str = CHARS
+) -> dict[bytes, bytes]:
+    codes = sorted(ord(char) for char in chars)
     head = bytearray(54)
     struct.pack_into(">H", head, 18, units)
+    struct.pack_into(">H", head, 44, mac_style)
     hhea = bytearray(36)
     struct.pack_into(">H", hhea, 34, len(codes) + 1)
     hmtx = b"".join(struct.pack(">Hh", width, 0) for width in [units // 2] + [width_of(chr(cp)) for cp in codes])
-    texts = [(1, family.encode("utf-16-be")), (2, "Regular".encode("utf-16-be"))]
+    texts = [(1, family.encode("utf-16-be")), (2, style.encode("utf-16-be"))]
     name = struct.pack(">HHH", 0, len(texts), 6 + 12 * len(texts))
     offset = 0
     for name_id, text in texts:
@@ -74,8 +80,8 @@ def write_font_file(path: Path, fonts: list[dict[bytes, bytes]]) -> Path:
     return path
 
 
-def build_font(path: Path, family: str, units: int, width_of, cmap_format: int = 4) -> Path:
-    return write_font_file(path, [font_tables(family, units, width_of, cmap_format)])
+def build_font(path: Path, family: str, units: int, width_of, cmap_format: int = 4, **face) -> Path:
+    return write_font_file(path, [font_tables(family, units, width_of, cmap_format, **face)])
 
 
 def base_width(char: str) -> int:
@@ -174,6 +180,62 @@ class MetricWidthsTests(unittest.TestCase):
         result = run("--all", "--manifest", str(self.tmp / "missing.json"), "--ref-dir", str(self.tmp))
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("cannot read the manifest", result.stderr)
+
+    def test_line_error_adds_the_width_differences_of_each_line(self) -> None:
+        changed = build_font(self.tmp / "changed.ttf", "Test Open", 1000, lambda c: base_width(c) + 7 * (c == "e"))
+        out = self.tmp / "result.json"
+        result = run("--pair", "X/Y", "--ref", str(self.office), "--open", str(changed), "--json", str(out))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        row = json.loads(out.read_text(encoding="utf-8"))["rows"][0]
+        counts = [7 * line.count("e") for line in LINES if set(line) <= set(CHARS)]
+        self.assertGreater(len(counts), 1)
+        self.assertEqual(row["line_error_max"], max(counts))
+        self.assertAlmostEqual(row["line_error_mean"], sum(counts) / len(counts), places=3)
+
+    def test_candidates_compare_a_local_folder_by_its_family_name(self) -> None:
+        refs, local = self.tmp / "refs", self.tmp / "local"
+        refs.mkdir()
+        local.mkdir()
+        build_font(refs / "office.ttf", "Test Office", 1000, base_width)
+        build_font(local / "older.ttf", "Test Office", 2000, lambda c: 2 * base_width(c) + 2 * (c == "e"))
+        manifest = {
+            "pairs": [],
+            "candidates": [{"office": "Test Office", "open": "Test Office (local)"}],
+            "open_fonts": {"Test Office (local)": {
+                "family": "Test Office", "version": "local", "licence": "none", "usable": False,
+                "home": str(local), "dir": str(local),
+            }},
+        }
+        path = self.tmp / "manifest.json"
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        out = self.tmp / "result.json"
+        result = run("--candidates", "--manifest", str(path), "--ref-dir", str(refs), "--json", str(out))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        regular = json.loads(out.read_text(encoding="utf-8"))["rows"][0]
+        self.assertEqual(regular["status"], "measured")
+        self.assertEqual(regular["differing_chars"], [["U+0065", 460.0, 461.0]])
+
+    def test_an_oblique_face_with_the_italic_bit_is_the_italic_face(self) -> None:
+        refs = self.tmp / "refs"
+        refs.mkdir()
+        build_font(refs / "office-oblique.ttf", "Test Office", 1000, base_width, style="Oblique", mac_style=2)
+        open_font = build_font(self.tmp / "open.ttf", "Test Open", 1000, base_width, style="Italic", mac_style=2)
+        manifest = self.write_manifest(open_font, hashlib.sha256(open_font.read_bytes()).hexdigest())
+        out = self.tmp / "result.json"
+        run("--all", "--manifest", str(manifest), "--ref-dir", str(refs), "--cache", str(self.tmp / "cache"),
+            "--json", str(out))
+        rows = {row["style"]: row for row in json.loads(out.read_text(encoding="utf-8"))["rows"]}
+        self.assertEqual(rows["Italic"]["status"], "measured")
+        self.assertEqual(rows["Italic"]["strings_equal"], 1000)
+        self.assertEqual(rows["Regular"]["status"], "no reference font")
+
+    def test_a_symbol_font_gets_strings_of_its_own_characters(self) -> None:
+        symbols = "".join(chr(cp) for cp in range(0xF020, 0xF07F))
+        ref = build_font(self.tmp / "ref.ttf", "Test Symbol", 1000, base_width, chars=symbols)
+        same = build_font(self.tmp / "same.ttf", "Test Open Symbol", 1000, base_width, chars=symbols)
+        result = run("--pair", "X/Y", "--ref", str(ref), "--open", str(same))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("equal 1000 of 1000", result.stdout)
 
     def write_manifest(self, font: Path, sha256: str) -> Path:
         manifest = {

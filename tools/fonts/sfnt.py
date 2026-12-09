@@ -3,7 +3,7 @@ from __future__ import annotations
 import struct
 from dataclasses import dataclass
 
-CMAP_PREFERENCE = ((3, 10), (0, 6), (0, 4), (3, 1), (0, 3))
+CMAP_PREFERENCE = ((3, 10), (0, 6), (0, 4), (3, 1), (0, 3), (3, 0))
 
 
 class FontError(ValueError):
@@ -67,6 +67,14 @@ def names(member: Member) -> dict[int, str]:
     except (struct.error, UnicodeDecodeError) as error:
         raise FontError(f"bad name table: {error}") from error
     return {name_id: text for name_id, (_, text) in found.items()}
+
+
+def mac_style(member: Member) -> int:
+    try:
+        (style,) = struct.unpack_from(">H", member.data, member.table(b"head") + 44)
+    except struct.error as error:
+        raise FontError(f"bad head table: {error}") from error
+    return style
 
 
 def units_per_em(member: Member) -> int:
