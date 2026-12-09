@@ -6637,6 +6637,12 @@
       "reason": "count of planted checks in a gate unit test, not a Weavon fact"
     },
     {
+      "path": "scripts/workflow_audit.py",
+      "text": "(IGNORED, \"ignored\", \"Install the Pandoc 3.14 oracle with a SHA-256 check\"): \"setup: installs the oracle for the ignored-tests check\",",
+      "class": "record",
+      "reason": "Pandoc oracle provenance, compatibility note, or test fixture that names the oracle version"
+    },
+    {
       "path": "crates/weavon-pdf/tests/pdf_reader/limits.rs",
       "text": "// One /Pages node with a 20 KB inline /Resources and 50,000 kids that",
       "class": "not-a-fact",

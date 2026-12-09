@@ -1065,6 +1065,18 @@ class CargoPlantedFaultTests(GateTestCase):
         self.assertEqual(code, 0, "the default test run must not apply the time limit")
 
 
+    @planted_fault("ignored-tests", "ignored-tests-list")
+    def test_planted_fault_ignored_test_fails_only_in_the_ignored_checks(self) -> None:
+        lib_rs = (
+            "#[cfg(test)]\nmod tests {\n    #[test]\n    #[ignore = \"planted\"]\n    fn planted() {\n"
+            "        panic!(\"the ignored test fails\");\n    }\n}\n"
+        )
+        reason = self.assertFails(self._run("ignored-tests", lib_rs))
+        self.assertIn("--ignored", reason)
+        self.assertPasses(self._run("ignored-tests-list", lib_rs))
+        self.assertIn("--ignored", self.assertFails(self._run("ignored-tests-list", "pub fn f() -> u8 {\n    missing\n}\n")))
+
+
 class MockedCommandPlantedFaultTests(GateTestCase):
     """The decision code of each check runs; only the result of an external command is fixed."""
 

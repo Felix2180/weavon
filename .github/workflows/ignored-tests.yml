@@ -54,6 +54,6 @@ jobs:
           echo "WEAVON_ORACLE_PANDOC=$RUNNER_TEMP/pandoc-3.14/bin/pandoc" >> "$GITHUB_ENV"
           echo "WEAVON_PANDOC_SRC=$GITHUB_WORKSPACE/.pandoc-src" >> "$GITHUB_ENV"
       - name: List the ignored tests
-        run: cargo test --workspace --release -- --ignored --list --format terse
+        run: python3 -B scripts/gate.py --check ignored-tests-list
       - name: Run the ignored tests
-        run: cargo test --workspace --release --no-fail-fast -- --ignored
+        run: python3 -B scripts/gate.py --check ignored-tests
