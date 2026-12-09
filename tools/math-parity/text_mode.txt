@@ -1,0 +1,4744 @@
+# The text mode formula set of writer_diff.py. tools/math-parity/text_mode.py writes it.
+\text{\'{A}}
+\text{\'{B}}
+\text{\'{C}}
+\text{\'{D}}
+\text{\'{E}}
+\text{\'{F}}
+\text{\'{G}}
+\text{\'{H}}
+\text{\'{I}}
+\text{\'{J}}
+\text{\'{K}}
+\text{\'{L}}
+\text{\'{M}}
+\text{\'{N}}
+\text{\'{O}}
+\text{\'{P}}
+\text{\'{Q}}
+\text{\'{R}}
+\text{\'{S}}
+\text{\'{T}}
+\text{\'{U}}
+\text{\'{V}}
+\text{\'{W}}
+\text{\'{X}}
+\text{\'{Y}}
+\text{\'{Z}}
+\text{\'{a}}
+\text{\'{b}}
+\text{\'{c}}
+\text{\'{d}}
+\text{\'{e}}
+\text{\'{f}}
+\text{\'{g}}
+\text{\'{h}}
+\text{\'{i}}
+\text{\'{j}}
+\text{\'{k}}
+\text{\'{l}}
+\text{\'{m}}
+\text{\'{n}}
+\text{\'{o}}
+\text{\'{p}}
+\text{\'{q}}
+\text{\'{r}}
+\text{\'{s}}
+\text{\'{t}}
+\text{\'{u}}
+\text{\'{v}}
+\text{\'{w}}
+\text{\'{x}}
+\text{\'{y}}
+\text{\'{z}}
+\'{A}
+\'{B}
+\'{C}
+\'{D}
+\'{E}
+\'{F}
+\'{G}
+\'{H}
+\'{I}
+\'{J}
+\'{K}
+\'{L}
+\'{M}
+\'{N}
+\'{O}
+\'{P}
+\'{Q}
+\'{R}
+\'{S}
+\'{T}
+\'{U}
+\'{V}
+\'{W}
+\'{X}
+\'{Y}
+\'{Z}
+\'{a}
+\'{b}
+\'{c}
+\'{d}
+\'{e}
+\'{f}
+\'{g}
+\'{h}
+\'{i}
+\'{j}
+\'{k}
+\'{l}
+\'{m}
+\'{n}
+\'{o}
+\'{p}
+\'{q}
+\'{r}
+\'{s}
+\'{t}
+\'{u}
+\'{v}
+\'{w}
+\'{x}
+\'{y}
+\'{z}
+\text{\'e}
+\text{caf\'es}
+\'e
+{\'e}x
+\text{caf\'{e}s}
+{\'{e}}x
+\text{\'a}
+\text{caf\'as}
+\'a
+{\'a}x
+\text{caf\'{A}s}
+{\'{A}}x
+\text{\'o}
+\text{caf\'os}
+\'o
+{\'o}x
+\text{\'u}
+\text{caf\'us}
+\'u
+{\'u}x
+\text{\'c}
+\text{caf\'cs}
+\'c
+{\'c}x
+\text{\'g}
+\text{caf\'gs}
+\'g
+{\'g}x
+\text{\'n}
+\text{caf\'ns}
+\'n
+{\'n}x
+\text{\'s}
+\text{caf\'ss}
+\'s
+{\'s}x
+\text{\'z}
+\text{caf\'zs}
+\'z
+{\'z}x
+\text{\'x}
+\text{caf\'xs}
+\'x
+{\'x}x
+\text{caf\'{x}s}
+{\'{x}}x
+\text{\'1}
+\text{caf\'1s}
+\'1
+{\'1}x
+\text{\'\i}
+\text{caf\'\is}
+\'\i
+{\'\i}x
+\text{\'{\i}}
+\text{caf\'{\i}s}
+\'{\i}
+{\'{\i}}x
+\text{\'\j}
+\text{caf\'\js}
+\'\j
+{\'\j}x
+\text{\'{\j}}
+\text{caf\'{\j}s}
+\'{\j}
+{\'{\j}}x
+\text{\'{}}
+\text{caf\'{}s}
+\'{}
+{\'{}}x
+\text{\'}
+\text{caf\'s}
+\'
+{\'}x
+\text{\' e}
+\text{caf\' es}
+\' e
+{\' e}x
+\text{\'{ab}}
+\text{caf\'{ab}s}
+\'{ab}
+{\'{ab}}x
+\text{\'{\ae}}
+\text{caf\'{\ae}s}
+\'{\ae}
+{\'{\ae}}x
+\text{\'{{e}}}
+\text{caf\'{{e}}s}
+\'{{e}}
+{\'{{e}}}x
+\text{\'é}
+\text{caf\'és}
+\'é
+{\'é}x
+\text{\'{oo}}
+\text{caf\'{oo}s}
+\'{oo}
+{\'{oo}}x
+\text{\'{}x}
+\text{caf\'{}xs}
+\'{}x
+{\'{}x}x
+\text{\'{ }}
+\text{caf\'{ }s}
+\'{ }
+{\'{ }}x
+\text{\'{}}}
+\text{caf\'{}}s}
+\'{}}
+{\'{}}}x
+\text{\'{{}}
+\text{caf\'{{}s}
+\'{{}
+{\'{{}}x
+\text{\'{e}y}
+\text{caf\'{e}ys}
+\'{e}y
+{\'{e}y}x
+\text{\'{ e }}
+\text{caf\'{ e }s}
+\'{ e }
+{\'{ e }}x
+\text{\' {} x}
+\text{caf\' {} xs}
+\' {} x
+{\' {} x}x
+\text{\'{}{}x}
+\text{caf\'{}{}xs}
+\'{}{}x
+{\'{}{}x}x
+\text{\'{\ss}}
+\text{caf\'{\ss}s}
+\'{\ss}
+{\'{\ss}}x
+\text{\'{ab}
+\text{caf\'{abs}
+\'{ab
+{\'{ab}x
+\text{\'{}
+\text{caf\'{s}
+\'{
+{\'{}x
+\text{\'$}
+\text{caf\'$s}
+\'$
+{\'$}x
+\text{\'\}
+\text{caf\'\s}
+\'\
+{\'\}x
+\text{\'\\'e}
+\text{caf\'\\'es}
+\'\\'e
+{\'\\'e}x
+\text{\'
+\text{\' 
+\text{\'{{}}}
+\text{\'{e}{b}}
+\text{\`{A}}
+\text{\`{B}}
+\text{\`{C}}
+\text{\`{D}}
+\text{\`{E}}
+\text{\`{F}}
+\text{\`{G}}
+\text{\`{H}}
+\text{\`{I}}
+\text{\`{J}}
+\text{\`{K}}
+\text{\`{L}}
+\text{\`{M}}
+\text{\`{N}}
+\text{\`{O}}
+\text{\`{P}}
+\text{\`{Q}}
+\text{\`{R}}
+\text{\`{S}}
+\text{\`{T}}
+\text{\`{U}}
+\text{\`{V}}
+\text{\`{W}}
+\text{\`{X}}
+\text{\`{Y}}
+\text{\`{Z}}
+\text{\`{a}}
+\text{\`{b}}
+\text{\`{c}}
+\text{\`{d}}
+\text{\`{e}}
+\text{\`{f}}
+\text{\`{g}}
+\text{\`{h}}
+\text{\`{i}}
+\text{\`{j}}
+\text{\`{k}}
+\text{\`{l}}
+\text{\`{m}}
+\text{\`{n}}
+\text{\`{o}}
+\text{\`{p}}
+\text{\`{q}}
+\text{\`{r}}
+\text{\`{s}}
+\text{\`{t}}
+\text{\`{u}}
+\text{\`{v}}
+\text{\`{w}}
+\text{\`{x}}
+\text{\`{y}}
+\text{\`{z}}
+\`{A}
+\`{B}
+\`{C}
+\`{D}
+\`{E}
+\`{F}
+\`{G}
+\`{H}
+\`{I}
+\`{J}
+\`{K}
+\`{L}
+\`{M}
+\`{N}
+\`{O}
+\`{P}
+\`{Q}
+\`{R}
+\`{S}
+\`{T}
+\`{U}
+\`{V}
+\`{W}
+\`{X}
+\`{Y}
+\`{Z}
+\`{a}
+\`{b}
+\`{c}
+\`{d}
+\`{e}
+\`{f}
+\`{g}
+\`{h}
+\`{i}
+\`{j}
+\`{k}
+\`{l}
+\`{m}
+\`{n}
+\`{o}
+\`{p}
+\`{q}
+\`{r}
+\`{s}
+\`{t}
+\`{u}
+\`{v}
+\`{w}
+\`{x}
+\`{y}
+\`{z}
+\text{\`e}
+\text{caf\`es}
+\`e
+{\`e}x
+\text{caf\`{e}s}
+{\`{e}}x
+\text{\`a}
+\text{caf\`as}
+\`a
+{\`a}x
+\text{caf\`{A}s}
+{\`{A}}x
+\text{\`o}
+\text{caf\`os}
+\`o
+{\`o}x
+\text{\`u}
+\text{caf\`us}
+\`u
+{\`u}x
+\text{\`c}
+\text{caf\`cs}
+\`c
+{\`c}x
+\text{\`g}
+\text{caf\`gs}
+\`g
+{\`g}x
+\text{\`n}
+\text{caf\`ns}
+\`n
+{\`n}x
+\text{\`s}
+\text{caf\`ss}
+\`s
+{\`s}x
+\text{\`z}
+\text{caf\`zs}
+\`z
+{\`z}x
+\text{\`x}
+\text{caf\`xs}
+\`x
+{\`x}x
+\text{caf\`{x}s}
+{\`{x}}x
+\text{\`1}
+\text{caf\`1s}
+\`1
+{\`1}x
+\text{\`\i}
+\text{caf\`\is}
+\`\i
+{\`\i}x
+\text{\`{\i}}
+\text{caf\`{\i}s}
+\`{\i}
+{\`{\i}}x
+\text{\`\j}
+\text{caf\`\js}
+\`\j
+{\`\j}x
+\text{\`{\j}}
+\text{caf\`{\j}s}
+\`{\j}
+{\`{\j}}x
+\text{\`{}}
+\text{caf\`{}s}
+\`{}
+{\`{}}x
+\text{\`}
+\text{caf\`s}
+\`
+{\`}x
+\text{\` e}
+\text{caf\` es}
+\` e
+{\` e}x
+\text{\`{ab}}
+\text{caf\`{ab}s}
+\`{ab}
+{\`{ab}}x
+\text{\`{\ae}}
+\text{caf\`{\ae}s}
+\`{\ae}
+{\`{\ae}}x
+\text{\`{{e}}}
+\text{caf\`{{e}}s}
+\`{{e}}
+{\`{{e}}}x
+\text{\`é}
+\text{caf\`és}
+\`é
+{\`é}x
+\text{\`{oo}}
+\text{caf\`{oo}s}
+\`{oo}
+{\`{oo}}x
+\text{\`{}x}
+\text{caf\`{}xs}
+\`{}x
+{\`{}x}x
+\text{\`{ }}
+\text{caf\`{ }s}
+\`{ }
+{\`{ }}x
+\text{\`{}}}
+\text{caf\`{}}s}
+\`{}}
+{\`{}}}x
+\text{\`{{}}
+\text{caf\`{{}s}
+\`{{}
+{\`{{}}x
+\text{\`{e}y}
+\text{caf\`{e}ys}
+\`{e}y
+{\`{e}y}x
+\text{\`{ e }}
+\text{caf\`{ e }s}
+\`{ e }
+{\`{ e }}x
+\text{\` {} x}
+\text{caf\` {} xs}
+\` {} x
+{\` {} x}x
+\text{\`{}{}x}
+\text{caf\`{}{}xs}
+\`{}{}x
+{\`{}{}x}x
+\text{\`{\ss}}
+\text{caf\`{\ss}s}
+\`{\ss}
+{\`{\ss}}x
+\text{\`{ab}
+\text{caf\`{abs}
+\`{ab
+{\`{ab}x
+\text{\`{}
+\text{caf\`{s}
+\`{
+{\`{}x
+\text{\`$}
+\text{caf\`$s}
+\`$
+{\`$}x
+\text{\`\}
+\text{caf\`\s}
+\`\
+{\`\}x
+\text{\`\\`e}
+\text{caf\`\\`es}
+\`\\`e
+{\`\\`e}x
+\text{\`
+\text{\` 
+\text{\`{{}}}
+\text{\`{e}{b}}
+\text{\^{A}}
+\text{\^{B}}
+\text{\^{C}}
+\text{\^{D}}
+\text{\^{E}}
+\text{\^{F}}
+\text{\^{G}}
+\text{\^{H}}
+\text{\^{I}}
+\text{\^{J}}
+\text{\^{K}}
+\text{\^{L}}
+\text{\^{M}}
+\text{\^{N}}
+\text{\^{O}}
+\text{\^{P}}
+\text{\^{Q}}
+\text{\^{R}}
+\text{\^{S}}
+\text{\^{T}}
+\text{\^{U}}
+\text{\^{V}}
+\text{\^{W}}
+\text{\^{X}}
+\text{\^{Y}}
+\text{\^{Z}}
+\text{\^{a}}
+\text{\^{b}}
+\text{\^{c}}
+\text{\^{d}}
+\text{\^{e}}
+\text{\^{f}}
+\text{\^{g}}
+\text{\^{h}}
+\text{\^{i}}
+\text{\^{j}}
+\text{\^{k}}
+\text{\^{l}}
+\text{\^{m}}
+\text{\^{n}}
+\text{\^{o}}
+\text{\^{p}}
+\text{\^{q}}
+\text{\^{r}}
+\text{\^{s}}
+\text{\^{t}}
+\text{\^{u}}
+\text{\^{v}}
+\text{\^{w}}
+\text{\^{x}}
+\text{\^{y}}
+\text{\^{z}}
+\^{A}
+\^{B}
+\^{C}
+\^{D}
+\^{E}
+\^{F}
+\^{G}
+\^{H}
+\^{I}
+\^{J}
+\^{K}
+\^{L}
+\^{M}
+\^{N}
+\^{O}
+\^{P}
+\^{Q}
+\^{R}
+\^{S}
+\^{T}
+\^{U}
+\^{V}
+\^{W}
+\^{X}
+\^{Y}
+\^{Z}
+\^{a}
+\^{b}
+\^{c}
+\^{d}
+\^{e}
+\^{f}
+\^{g}
+\^{h}
+\^{i}
+\^{j}
+\^{k}
+\^{l}
+\^{m}
+\^{n}
+\^{o}
+\^{p}
+\^{q}
+\^{r}
+\^{s}
+\^{t}
+\^{u}
+\^{v}
+\^{w}
+\^{x}
+\^{y}
+\^{z}
+\text{\^e}
+\text{caf\^es}
+\^e
+{\^e}x
+\text{caf\^{e}s}
+{\^{e}}x
+\text{\^a}
+\text{caf\^as}
+\^a
+{\^a}x
+\text{caf\^{A}s}
+{\^{A}}x
+\text{\^o}
+\text{caf\^os}
+\^o
+{\^o}x
+\text{\^u}
+\text{caf\^us}
+\^u
+{\^u}x
+\text{\^c}
+\text{caf\^cs}
+\^c
+{\^c}x
+\text{\^g}
+\text{caf\^gs}
+\^g
+{\^g}x
+\text{\^n}
+\text{caf\^ns}
+\^n
+{\^n}x
+\text{\^s}
+\text{caf\^ss}
+\^s
+{\^s}x
+\text{\^z}
+\text{caf\^zs}
+\^z
+{\^z}x
+\text{\^x}
+\text{caf\^xs}
+\^x
+{\^x}x
+\text{caf\^{x}s}
+{\^{x}}x
+\text{\^1}
+\text{caf\^1s}
+\^1
+{\^1}x
+\text{\^\i}
+\text{caf\^\is}
+\^\i
+{\^\i}x
+\text{\^{\i}}
+\text{caf\^{\i}s}
+\^{\i}
+{\^{\i}}x
+\text{\^\j}
+\text{caf\^\js}
+\^\j
+{\^\j}x
+\text{\^{\j}}
+\text{caf\^{\j}s}
+\^{\j}
+{\^{\j}}x
+\text{\^{}}
+\text{caf\^{}s}
+\^{}
+{\^{}}x
+\text{\^}
+\text{caf\^s}
+\^
+{\^}x
+\text{\^ e}
+\text{caf\^ es}
+\^ e
+{\^ e}x
+\text{\^{ab}}
+\text{caf\^{ab}s}
+\^{ab}
+{\^{ab}}x
+\text{\^{\ae}}
+\text{caf\^{\ae}s}
+\^{\ae}
+{\^{\ae}}x
+\text{\^{{e}}}
+\text{caf\^{{e}}s}
+\^{{e}}
+{\^{{e}}}x
+\text{\^é}
+\text{caf\^és}
+\^é
+{\^é}x
+\text{\^{oo}}
+\text{caf\^{oo}s}
+\^{oo}
+{\^{oo}}x
+\text{\^{}x}
+\text{caf\^{}xs}
+\^{}x
+{\^{}x}x
+\text{\^{ }}
+\text{caf\^{ }s}
+\^{ }
+{\^{ }}x
+\text{\^{}}}
+\text{caf\^{}}s}
+\^{}}
+{\^{}}}x
+\text{\^{{}}
+\text{caf\^{{}s}
+\^{{}
+{\^{{}}x
+\text{\^{e}y}
+\text{caf\^{e}ys}
+\^{e}y
+{\^{e}y}x
+\text{\^{ e }}
+\text{caf\^{ e }s}
+\^{ e }
+{\^{ e }}x
+\text{\^ {} x}
+\text{caf\^ {} xs}
+\^ {} x
+{\^ {} x}x
+\text{\^{}{}x}
+\text{caf\^{}{}xs}
+\^{}{}x
+{\^{}{}x}x
+\text{\^{\ss}}
+\text{caf\^{\ss}s}
+\^{\ss}
+{\^{\ss}}x
+\text{\^{ab}
+\text{caf\^{abs}
+\^{ab
+{\^{ab}x
+\text{\^{}
+\text{caf\^{s}
+\^{
+{\^{}x
+\text{\^$}
+\text{caf\^$s}
+\^$
+{\^$}x
+\text{\^\}
+\text{caf\^\s}
+\^\
+{\^\}x
+\text{\^\\^e}
+\text{caf\^\\^es}
+\^\\^e
+{\^\\^e}x
+\text{\^
+\text{\^ 
+\text{\^{{}}}
+\text{\^{e}{b}}
+\text{\"{A}}
+\text{\"{B}}
+\text{\"{C}}
+\text{\"{D}}
+\text{\"{E}}
+\text{\"{F}}
+\text{\"{G}}
+\text{\"{H}}
+\text{\"{I}}
+\text{\"{J}}
+\text{\"{K}}
+\text{\"{L}}
+\text{\"{M}}
+\text{\"{N}}
+\text{\"{O}}
+\text{\"{P}}
+\text{\"{Q}}
+\text{\"{R}}
+\text{\"{S}}
+\text{\"{T}}
+\text{\"{U}}
+\text{\"{V}}
+\text{\"{W}}
+\text{\"{X}}
+\text{\"{Y}}
+\text{\"{Z}}
+\text{\"{a}}
+\text{\"{b}}
+\text{\"{c}}
+\text{\"{d}}
+\text{\"{e}}
+\text{\"{f}}
+\text{\"{g}}
+\text{\"{h}}
+\text{\"{i}}
+\text{\"{j}}
+\text{\"{k}}
+\text{\"{l}}
+\text{\"{m}}
+\text{\"{n}}
+\text{\"{o}}
+\text{\"{p}}
+\text{\"{q}}
+\text{\"{r}}
+\text{\"{s}}
+\text{\"{t}}
+\text{\"{u}}
+\text{\"{v}}
+\text{\"{w}}
+\text{\"{x}}
+\text{\"{y}}
+\text{\"{z}}
+\"{A}
+\"{B}
+\"{C}
+\"{D}
+\"{E}
+\"{F}
+\"{G}
+\"{H}
+\"{I}
+\"{J}
+\"{K}
+\"{L}
+\"{M}
+\"{N}
+\"{O}
+\"{P}
+\"{Q}
+\"{R}
+\"{S}
+\"{T}
+\"{U}
+\"{V}
+\"{W}
+\"{X}
+\"{Y}
+\"{Z}
+\"{a}
+\"{b}
+\"{c}
+\"{d}
+\"{e}
+\"{f}
+\"{g}
+\"{h}
+\"{i}
+\"{j}
+\"{k}
+\"{l}
+\"{m}
+\"{n}
+\"{o}
+\"{p}
+\"{q}
+\"{r}
+\"{s}
+\"{t}
+\"{u}
+\"{v}
+\"{w}
+\"{x}
+\"{y}
+\"{z}
+\text{\"e}
+\text{caf\"es}
+\"e
+{\"e}x
+\text{caf\"{e}s}
+{\"{e}}x
+\text{\"a}
+\text{caf\"as}
+\"a
+{\"a}x
+\text{caf\"{A}s}
+{\"{A}}x
+\text{\"o}
+\text{caf\"os}
+\"o
+{\"o}x
+\text{\"u}
+\text{caf\"us}
+\"u
+{\"u}x
+\text{\"c}
+\text{caf\"cs}
+\"c
+{\"c}x
+\text{\"g}
+\text{caf\"gs}
+\"g
+{\"g}x
+\text{\"n}
+\text{caf\"ns}
+\"n
+{\"n}x
+\text{\"s}
+\text{caf\"ss}
+\"s
+{\"s}x
+\text{\"z}
+\text{caf\"zs}
+\"z
+{\"z}x
+\text{\"x}
+\text{caf\"xs}
+\"x
+{\"x}x
+\text{caf\"{x}s}
+{\"{x}}x
+\text{\"1}
+\text{caf\"1s}
+\"1
+{\"1}x
+\text{\"\i}
+\text{caf\"\is}
+\"\i
+{\"\i}x
+\text{\"{\i}}
+\text{caf\"{\i}s}
+\"{\i}
+{\"{\i}}x
+\text{\"\j}
+\text{caf\"\js}
+\"\j
+{\"\j}x
+\text{\"{\j}}
+\text{caf\"{\j}s}
+\"{\j}
+{\"{\j}}x
+\text{\"{}}
+\text{caf\"{}s}
+\"{}
+{\"{}}x
+\text{\"}
+\text{caf\"s}
+\"
+{\"}x
+\text{\" e}
+\text{caf\" es}
+\" e
+{\" e}x
+\text{\"{ab}}
+\text{caf\"{ab}s}
+\"{ab}
+{\"{ab}}x
+\text{\"{\ae}}
+\text{caf\"{\ae}s}
+\"{\ae}
+{\"{\ae}}x
+\text{\"{{e}}}
+\text{caf\"{{e}}s}
+\"{{e}}
+{\"{{e}}}x
+\text{\"é}
+\text{caf\"és}
+\"é
+{\"é}x
+\text{\"{oo}}
+\text{caf\"{oo}s}
+\"{oo}
+{\"{oo}}x
+\text{\"{}x}
+\text{caf\"{}xs}
+\"{}x
+{\"{}x}x
+\text{\"{ }}
+\text{caf\"{ }s}
+\"{ }
+{\"{ }}x
+\text{\"{}}}
+\text{caf\"{}}s}
+\"{}}
+{\"{}}}x
+\text{\"{{}}
+\text{caf\"{{}s}
+\"{{}
+{\"{{}}x
+\text{\"{e}y}
+\text{caf\"{e}ys}
+\"{e}y
+{\"{e}y}x
+\text{\"{ e }}
+\text{caf\"{ e }s}
+\"{ e }
+{\"{ e }}x
+\text{\" {} x}
+\text{caf\" {} xs}
+\" {} x
+{\" {} x}x
+\text{\"{}{}x}
+\text{caf\"{}{}xs}
+\"{}{}x
+{\"{}{}x}x
+\text{\"{\ss}}
+\text{caf\"{\ss}s}
+\"{\ss}
+{\"{\ss}}x
+\text{\"{ab}
+\text{caf\"{abs}
+\"{ab
+{\"{ab}x
+\text{\"{}
+\text{caf\"{s}
+\"{
+{\"{}x
+\text{\"$}
+\text{caf\"$s}
+\"$
+{\"$}x
+\text{\"\}
+\text{caf\"\s}
+\"\
+{\"\}x
+\text{\"\\"e}
+\text{caf\"\\"es}
+\"\\"e
+{\"\\"e}x
+\text{\"
+\text{\" 
+\text{\"{{}}}
+\text{\"{e}{b}}
+\text{\~{A}}
+\text{\~{B}}
+\text{\~{C}}
+\text{\~{D}}
+\text{\~{E}}
+\text{\~{F}}
+\text{\~{G}}
+\text{\~{H}}
+\text{\~{I}}
+\text{\~{J}}
+\text{\~{K}}
+\text{\~{L}}
+\text{\~{M}}
+\text{\~{N}}
+\text{\~{O}}
+\text{\~{P}}
+\text{\~{Q}}
+\text{\~{R}}
+\text{\~{S}}
+\text{\~{T}}
+\text{\~{U}}
+\text{\~{V}}
+\text{\~{W}}
+\text{\~{X}}
+\text{\~{Y}}
+\text{\~{Z}}
+\text{\~{a}}
+\text{\~{b}}
+\text{\~{c}}
+\text{\~{d}}
+\text{\~{e}}
+\text{\~{f}}
+\text{\~{g}}
+\text{\~{h}}
+\text{\~{i}}
+\text{\~{j}}
+\text{\~{k}}
+\text{\~{l}}
+\text{\~{m}}
+\text{\~{n}}
+\text{\~{o}}
+\text{\~{p}}
+\text{\~{q}}
+\text{\~{r}}
+\text{\~{s}}
+\text{\~{t}}
+\text{\~{u}}
+\text{\~{v}}
+\text{\~{w}}
+\text{\~{x}}
+\text{\~{y}}
+\text{\~{z}}
+\~{A}
+\~{B}
+\~{C}
+\~{D}
+\~{E}
+\~{F}
+\~{G}
+\~{H}
+\~{I}
+\~{J}
+\~{K}
+\~{L}
+\~{M}
+\~{N}
+\~{O}
+\~{P}
+\~{Q}
+\~{R}
+\~{S}
+\~{T}
+\~{U}
+\~{V}
+\~{W}
+\~{X}
+\~{Y}
+\~{Z}
+\~{a}
+\~{b}
+\~{c}
+\~{d}
+\~{e}
+\~{f}
+\~{g}
+\~{h}
+\~{i}
+\~{j}
+\~{k}
+\~{l}
+\~{m}
+\~{n}
+\~{o}
+\~{p}
+\~{q}
+\~{r}
+\~{s}
+\~{t}
+\~{u}
+\~{v}
+\~{w}
+\~{x}
+\~{y}
+\~{z}
+\text{\~e}
+\text{caf\~es}
+\~e
+{\~e}x
+\text{caf\~{e}s}
+{\~{e}}x
+\text{\~a}
+\text{caf\~as}
+\~a
+{\~a}x
+\text{caf\~{A}s}
+{\~{A}}x
+\text{\~o}
+\text{caf\~os}
+\~o
+{\~o}x
+\text{\~u}
+\text{caf\~us}
+\~u
+{\~u}x
+\text{\~c}
+\text{caf\~cs}
+\~c
+{\~c}x
+\text{\~g}
+\text{caf\~gs}
+\~g
+{\~g}x
+\text{\~n}
+\text{caf\~ns}
+\~n
+{\~n}x
+\text{\~s}
+\text{caf\~ss}
+\~s
+{\~s}x
+\text{\~z}
+\text{caf\~zs}
+\~z
+{\~z}x
+\text{\~x}
+\text{caf\~xs}
+\~x
+{\~x}x
+\text{caf\~{x}s}
+{\~{x}}x
+\text{\~1}
+\text{caf\~1s}
+\~1
+{\~1}x
+\text{\~\i}
+\text{caf\~\is}
+\~\i
+{\~\i}x
+\text{\~{\i}}
+\text{caf\~{\i}s}
+\~{\i}
+{\~{\i}}x
+\text{\~\j}
+\text{caf\~\js}
+\~\j
+{\~\j}x
+\text{\~{\j}}
+\text{caf\~{\j}s}
+\~{\j}
+{\~{\j}}x
+\text{\~{}}
+\text{caf\~{}s}
+\~{}
+{\~{}}x
+\text{\~}
+\text{caf\~s}
+\~
+{\~}x
+\text{\~ e}
+\text{caf\~ es}
+\~ e
+{\~ e}x
+\text{\~{ab}}
+\text{caf\~{ab}s}
+\~{ab}
+{\~{ab}}x
+\text{\~{\ae}}
+\text{caf\~{\ae}s}
+\~{\ae}
+{\~{\ae}}x
+\text{\~{{e}}}
+\text{caf\~{{e}}s}
+\~{{e}}
+{\~{{e}}}x
+\text{\~é}
+\text{caf\~és}
+\~é
+{\~é}x
+\text{\~{oo}}
+\text{caf\~{oo}s}
+\~{oo}
+{\~{oo}}x
+\text{\~{}x}
+\text{caf\~{}xs}
+\~{}x
+{\~{}x}x
+\text{\~{ }}
+\text{caf\~{ }s}
+\~{ }
+{\~{ }}x
+\text{\~{}}}
+\text{caf\~{}}s}
+\~{}}
+{\~{}}}x
+\text{\~{{}}
+\text{caf\~{{}s}
+\~{{}
+{\~{{}}x
+\text{\~{e}y}
+\text{caf\~{e}ys}
+\~{e}y
+{\~{e}y}x
+\text{\~{ e }}
+\text{caf\~{ e }s}
+\~{ e }
+{\~{ e }}x
+\text{\~ {} x}
+\text{caf\~ {} xs}
+\~ {} x
+{\~ {} x}x
+\text{\~{}{}x}
+\text{caf\~{}{}xs}
+\~{}{}x
+{\~{}{}x}x
+\text{\~{\ss}}
+\text{caf\~{\ss}s}
+\~{\ss}
+{\~{\ss}}x
+\text{\~{ab}
+\text{caf\~{abs}
+\~{ab
+{\~{ab}x
+\text{\~{}
+\text{caf\~{s}
+\~{
+{\~{}x
+\text{\~$}
+\text{caf\~$s}
+\~$
+{\~$}x
+\text{\~\}
+\text{caf\~\s}
+\~\
+{\~\}x
+\text{\~\\~e}
+\text{caf\~\\~es}
+\~\\~e
+{\~\\~e}x
+\text{\~
+\text{\~ 
+\text{\~{{}}}
+\text{\~{e}{b}}
+\text{\={A}}
+\text{\={B}}
+\text{\={C}}
+\text{\={D}}
+\text{\={E}}
+\text{\={F}}
+\text{\={G}}
+\text{\={H}}
+\text{\={I}}
+\text{\={J}}
+\text{\={K}}
+\text{\={L}}
+\text{\={M}}
+\text{\={N}}
+\text{\={O}}
+\text{\={P}}
+\text{\={Q}}
+\text{\={R}}
+\text{\={S}}
+\text{\={T}}
+\text{\={U}}
+\text{\={V}}
+\text{\={W}}
+\text{\={X}}
+\text{\={Y}}
+\text{\={Z}}
+\text{\={a}}
+\text{\={b}}
+\text{\={c}}
+\text{\={d}}
+\text{\={e}}
+\text{\={f}}
+\text{\={g}}
+\text{\={h}}
+\text{\={i}}
+\text{\={j}}
+\text{\={k}}
+\text{\={l}}
+\text{\={m}}
+\text{\={n}}
+\text{\={o}}
+\text{\={p}}
+\text{\={q}}
+\text{\={r}}
+\text{\={s}}
+\text{\={t}}
+\text{\={u}}
+\text{\={v}}
+\text{\={w}}
+\text{\={x}}
+\text{\={y}}
+\text{\={z}}
+\={A}
+\={B}
+\={C}
+\={D}
+\={E}
+\={F}
+\={G}
+\={H}
+\={I}
+\={J}
+\={K}
+\={L}
+\={M}
+\={N}
+\={O}
+\={P}
+\={Q}
+\={R}
+\={S}
+\={T}
+\={U}
+\={V}
+\={W}
+\={X}
+\={Y}
+\={Z}
+\={a}
+\={b}
+\={c}
+\={d}
+\={e}
+\={f}
+\={g}
+\={h}
+\={i}
+\={j}
+\={k}
+\={l}
+\={m}
+\={n}
+\={o}
+\={p}
+\={q}
+\={r}
+\={s}
+\={t}
+\={u}
+\={v}
+\={w}
+\={x}
+\={y}
+\={z}
+\text{\=e}
+\text{caf\=es}
+\=e
+{\=e}x
+\text{caf\={e}s}
+{\={e}}x
+\text{\=a}
+\text{caf\=as}
+\=a
+{\=a}x
+\text{caf\={A}s}
+{\={A}}x
+\text{\=o}
+\text{caf\=os}
+\=o
+{\=o}x
+\text{\=u}
+\text{caf\=us}
+\=u
+{\=u}x
+\text{\=c}
+\text{caf\=cs}
+\=c
+{\=c}x
+\text{\=g}
+\text{caf\=gs}
+\=g
+{\=g}x
+\text{\=n}
+\text{caf\=ns}
+\=n
+{\=n}x
+\text{\=s}
+\text{caf\=ss}
+\=s
+{\=s}x
+\text{\=z}
+\text{caf\=zs}
+\=z
+{\=z}x
+\text{\=x}
+\text{caf\=xs}
+\=x
+{\=x}x
+\text{caf\={x}s}
+{\={x}}x
+\text{\=1}
+\text{caf\=1s}
+\=1
+{\=1}x
+\text{\=\i}
+\text{caf\=\is}
+\=\i
+{\=\i}x
+\text{\={\i}}
+\text{caf\={\i}s}
+\={\i}
+{\={\i}}x
+\text{\=\j}
+\text{caf\=\js}
+\=\j
+{\=\j}x
+\text{\={\j}}
+\text{caf\={\j}s}
+\={\j}
+{\={\j}}x
+\text{\={}}
+\text{caf\={}s}
+\={}
+{\={}}x
+\text{\=}
+\text{caf\=s}
+\=
+{\=}x
+\text{\= e}
+\text{caf\= es}
+\= e
+{\= e}x
+\text{\={ab}}
+\text{caf\={ab}s}
+\={ab}
+{\={ab}}x
+\text{\={\ae}}
+\text{caf\={\ae}s}
+\={\ae}
+{\={\ae}}x
+\text{\={{e}}}
+\text{caf\={{e}}s}
+\={{e}}
+{\={{e}}}x
+\text{\=é}
+\text{caf\=és}
+\=é
+{\=é}x
+\text{\={oo}}
+\text{caf\={oo}s}
+\={oo}
+{\={oo}}x
+\text{\={}x}
+\text{caf\={}xs}
+\={}x
+{\={}x}x
+\text{\={ }}
+\text{caf\={ }s}
+\={ }
+{\={ }}x
+\text{\={}}}
+\text{caf\={}}s}
+\={}}
+{\={}}}x
+\text{\={{}}
+\text{caf\={{}s}
+\={{}
+{\={{}}x
+\text{\={e}y}
+\text{caf\={e}ys}
+\={e}y
+{\={e}y}x
+\text{\={ e }}
+\text{caf\={ e }s}
+\={ e }
+{\={ e }}x
+\text{\= {} x}
+\text{caf\= {} xs}
+\= {} x
+{\= {} x}x
+\text{\={}{}x}
+\text{caf\={}{}xs}
+\={}{}x
+{\={}{}x}x
+\text{\={\ss}}
+\text{caf\={\ss}s}
+\={\ss}
+{\={\ss}}x
+\text{\={ab}
+\text{caf\={abs}
+\={ab
+{\={ab}x
+\text{\={}
+\text{caf\={s}
+\={
+{\={}x
+\text{\=$}
+\text{caf\=$s}
+\=$
+{\=$}x
+\text{\=\}
+\text{caf\=\s}
+\=\
+{\=\}x
+\text{\=\\=e}
+\text{caf\=\\=es}
+\=\\=e
+{\=\\=e}x
+\text{\=
+\text{\= 
+\text{\={{}}}
+\text{\={e}{b}}
+\text{\.{A}}
+\text{\.{B}}
+\text{\.{C}}
+\text{\.{D}}
+\text{\.{E}}
+\text{\.{F}}
+\text{\.{G}}
+\text{\.{H}}
+\text{\.{I}}
+\text{\.{J}}
+\text{\.{K}}
+\text{\.{L}}
+\text{\.{M}}
+\text{\.{N}}
+\text{\.{O}}
+\text{\.{P}}
+\text{\.{Q}}
+\text{\.{R}}
+\text{\.{S}}
+\text{\.{T}}
+\text{\.{U}}
+\text{\.{V}}
+\text{\.{W}}
+\text{\.{X}}
+\text{\.{Y}}
+\text{\.{Z}}
+\text{\.{a}}
+\text{\.{b}}
+\text{\.{c}}
+\text{\.{d}}
+\text{\.{e}}
+\text{\.{f}}
+\text{\.{g}}
+\text{\.{h}}
+\text{\.{i}}
+\text{\.{j}}
+\text{\.{k}}
+\text{\.{l}}
+\text{\.{m}}
+\text{\.{n}}
+\text{\.{o}}
+\text{\.{p}}
+\text{\.{q}}
+\text{\.{r}}
+\text{\.{s}}
+\text{\.{t}}
+\text{\.{u}}
+\text{\.{v}}
+\text{\.{w}}
+\text{\.{x}}
+\text{\.{y}}
+\text{\.{z}}
+\.{A}
+\.{B}
+\.{C}
+\.{D}
+\.{E}
+\.{F}
+\.{G}
+\.{H}
+\.{I}
+\.{J}
+\.{K}
+\.{L}
+\.{M}
+\.{N}
+\.{O}
+\.{P}
+\.{Q}
+\.{R}
+\.{S}
+\.{T}
+\.{U}
+\.{V}
+\.{W}
+\.{X}
+\.{Y}
+\.{Z}
+\.{a}
+\.{b}
+\.{c}
+\.{d}
+\.{e}
+\.{f}
+\.{g}
+\.{h}
+\.{i}
+\.{j}
+\.{k}
+\.{l}
+\.{m}
+\.{n}
+\.{o}
+\.{p}
+\.{q}
+\.{r}
+\.{s}
+\.{t}
+\.{u}
+\.{v}
+\.{w}
+\.{x}
+\.{y}
+\.{z}
+\text{\.e}
+\text{caf\.es}
+\.e
+{\.e}x
+\text{caf\.{e}s}
+{\.{e}}x
+\text{\.a}
+\text{caf\.as}
+\.a
+{\.a}x
+\text{caf\.{A}s}
+{\.{A}}x
+\text{\.o}
+\text{caf\.os}
+\.o
+{\.o}x
+\text{\.u}
+\text{caf\.us}
+\.u
+{\.u}x
+\text{\.c}
+\text{caf\.cs}
+\.c
+{\.c}x
+\text{\.g}
+\text{caf\.gs}
+\.g
+{\.g}x
+\text{\.n}
+\text{caf\.ns}
+\.n
+{\.n}x
+\text{\.s}
+\text{caf\.ss}
+\.s
+{\.s}x
+\text{\.z}
+\text{caf\.zs}
+\.z
+{\.z}x
+\text{\.x}
+\text{caf\.xs}
+\.x
+{\.x}x
+\text{caf\.{x}s}
+{\.{x}}x
+\text{\.1}
+\text{caf\.1s}
+\.1
+{\.1}x
+\text{\.\i}
+\text{caf\.\is}
+\.\i
+{\.\i}x
+\text{\.{\i}}
+\text{caf\.{\i}s}
+\.{\i}
+{\.{\i}}x
+\text{\.\j}
+\text{caf\.\js}
+\.\j
+{\.\j}x
+\text{\.{\j}}
+\text{caf\.{\j}s}
+\.{\j}
+{\.{\j}}x
+\text{\.{}}
+\text{caf\.{}s}
+\.{}
+{\.{}}x
+\text{\.}
+\text{caf\.s}
+\.
+{\.}x
+\text{\. e}
+\text{caf\. es}
+\. e
+{\. e}x
+\text{\.{ab}}
+\text{caf\.{ab}s}
+\.{ab}
+{\.{ab}}x
+\text{\.{\ae}}
+\text{caf\.{\ae}s}
+\.{\ae}
+{\.{\ae}}x
+\text{\.{{e}}}
+\text{caf\.{{e}}s}
+\.{{e}}
+{\.{{e}}}x
+\text{\.é}
+\text{caf\.és}
+\.é
+{\.é}x
+\text{\.{oo}}
+\text{caf\.{oo}s}
+\.{oo}
+{\.{oo}}x
+\text{\.{}x}
+\text{caf\.{}xs}
+\.{}x
+{\.{}x}x
+\text{\.{ }}
+\text{caf\.{ }s}
+\.{ }
+{\.{ }}x
+\text{\.{}}}
+\text{caf\.{}}s}
+\.{}}
+{\.{}}}x
+\text{\.{{}}
+\text{caf\.{{}s}
+\.{{}
+{\.{{}}x
+\text{\.{e}y}
+\text{caf\.{e}ys}
+\.{e}y
+{\.{e}y}x
+\text{\.{ e }}
+\text{caf\.{ e }s}
+\.{ e }
+{\.{ e }}x
+\text{\. {} x}
+\text{caf\. {} xs}
+\. {} x
+{\. {} x}x
+\text{\.{}{}x}
+\text{caf\.{}{}xs}
+\.{}{}x
+{\.{}{}x}x
+\text{\.{\ss}}
+\text{caf\.{\ss}s}
+\.{\ss}
+{\.{\ss}}x
+\text{\.{ab}
+\text{caf\.{abs}
+\.{ab
+{\.{ab}x
+\text{\.{}
+\text{caf\.{s}
+\.{
+{\.{}x
+\text{\.$}
+\text{caf\.$s}
+\.$
+{\.$}x
+\text{\.\}
+\text{caf\.\s}
+\.\
+{\.\}x
+\text{\.\\.e}
+\text{caf\.\\.es}
+\.\\.e
+{\.\\.e}x
+\text{\.
+\text{\. 
+\text{\.{{}}}
+\text{\.{e}{b}}
+\text{\c{A}}
+\text{\c{B}}
+\text{\c{C}}
+\text{\c{D}}
+\text{\c{E}}
+\text{\c{F}}
+\text{\c{G}}
+\text{\c{H}}
+\text{\c{I}}
+\text{\c{J}}
+\text{\c{K}}
+\text{\c{L}}
+\text{\c{M}}
+\text{\c{N}}
+\text{\c{O}}
+\text{\c{P}}
+\text{\c{Q}}
+\text{\c{R}}
+\text{\c{S}}
+\text{\c{T}}
+\text{\c{U}}
+\text{\c{V}}
+\text{\c{W}}
+\text{\c{X}}
+\text{\c{Y}}
+\text{\c{Z}}
+\text{\c{a}}
+\text{\c{b}}
+\text{\c{c}}
+\text{\c{d}}
+\text{\c{e}}
+\text{\c{f}}
+\text{\c{g}}
+\text{\c{h}}
+\text{\c{i}}
+\text{\c{j}}
+\text{\c{k}}
+\text{\c{l}}
+\text{\c{m}}
+\text{\c{n}}
+\text{\c{o}}
+\text{\c{p}}
+\text{\c{q}}
+\text{\c{r}}
+\text{\c{s}}
+\text{\c{t}}
+\text{\c{u}}
+\text{\c{v}}
+\text{\c{w}}
+\text{\c{x}}
+\text{\c{y}}
+\text{\c{z}}
+\c{A}
+\c{B}
+\c{C}
+\c{D}
+\c{E}
+\c{F}
+\c{G}
+\c{H}
+\c{I}
+\c{J}
+\c{K}
+\c{L}
+\c{M}
+\c{N}
+\c{O}
+\c{P}
+\c{Q}
+\c{R}
+\c{S}
+\c{T}
+\c{U}
+\c{V}
+\c{W}
+\c{X}
+\c{Y}
+\c{Z}
+\c{a}
+\c{b}
+\c{c}
+\c{d}
+\c{e}
+\c{f}
+\c{g}
+\c{h}
+\c{i}
+\c{j}
+\c{k}
+\c{l}
+\c{m}
+\c{n}
+\c{o}
+\c{p}
+\c{q}
+\c{r}
+\c{s}
+\c{t}
+\c{u}
+\c{v}
+\c{w}
+\c{x}
+\c{y}
+\c{z}
+\text{\c e}
+\text{caf\c es}
+\c e
+{\c e}x
+\text{caf\c{e}s}
+{\c{e}}x
+\text{\c a}
+\text{caf\c as}
+\c a
+{\c a}x
+\text{caf\c{A}s}
+{\c{A}}x
+\text{\c o}
+\text{caf\c os}
+\c o
+{\c o}x
+\text{\c u}
+\text{caf\c us}
+\c u
+{\c u}x
+\text{\c c}
+\text{caf\c cs}
+\c c
+{\c c}x
+\text{\c g}
+\text{caf\c gs}
+\c g
+{\c g}x
+\text{\c n}
+\text{caf\c ns}
+\c n
+{\c n}x
+\text{\c s}
+\text{caf\c ss}
+\c s
+{\c s}x
+\text{\c z}
+\text{caf\c zs}
+\c z
+{\c z}x
+\text{\c x}
+\text{caf\c xs}
+\c x
+{\c x}x
+\text{caf\c{x}s}
+{\c{x}}x
+\text{\c 1}
+\text{caf\c 1s}
+\c 1
+{\c 1}x
+\text{\c\i}
+\text{caf\c\is}
+\c\i
+{\c\i}x
+\text{\c{\i}}
+\text{caf\c{\i}s}
+\c{\i}
+{\c{\i}}x
+\text{\c\j}
+\text{caf\c\js}
+\c\j
+{\c\j}x
+\text{\c{\j}}
+\text{caf\c{\j}s}
+\c{\j}
+{\c{\j}}x
+\text{\c{}}
+\text{caf\c{}s}
+\c{}
+{\c{}}x
+\text{\c}
+\text{caf\cs}
+\c
+{\c}x
+\text{\c{ab}}
+\text{caf\c{ab}s}
+\c{ab}
+{\c{ab}}x
+\text{\c{\ae}}
+\text{caf\c{\ae}s}
+\c{\ae}
+{\c{\ae}}x
+\text{\c{{e}}}
+\text{caf\c{{e}}s}
+\c{{e}}
+{\c{{e}}}x
+\text{\cé}
+\text{caf\cés}
+\cé
+{\cé}x
+\text{\c{oo}}
+\text{caf\c{oo}s}
+\c{oo}
+{\c{oo}}x
+\text{\c{}x}
+\text{caf\c{}xs}
+\c{}x
+{\c{}x}x
+\text{\c{ }}
+\text{caf\c{ }s}
+\c{ }
+{\c{ }}x
+\text{\c{}}}
+\text{caf\c{}}s}
+\c{}}
+{\c{}}}x
+\text{\c{{}}
+\text{caf\c{{}s}
+\c{{}
+{\c{{}}x
+\text{\c{e}y}
+\text{caf\c{e}ys}
+\c{e}y
+{\c{e}y}x
+\text{\c{ e }}
+\text{caf\c{ e }s}
+\c{ e }
+{\c{ e }}x
+\text{\c {} x}
+\text{caf\c {} xs}
+\c {} x
+{\c {} x}x
+\text{\c{}{}x}
+\text{caf\c{}{}xs}
+\c{}{}x
+{\c{}{}x}x
+\text{\c{\ss}}
+\text{caf\c{\ss}s}
+\c{\ss}
+{\c{\ss}}x
+\text{\c{ab}
+\text{caf\c{abs}
+\c{ab
+{\c{ab}x
+\text{\c{}
+\text{caf\c{s}
+\c{
+{\c{}x
+\text{\c$}
+\text{caf\c$s}
+\c$
+{\c$}x
+\text{\c\}
+\text{caf\c\s}
+\c\
+{\c\}x
+\text{\c\\ce}
+\text{caf\c\\ces}
+\c\\ce
+{\c\\ce}x
+\text{\c
+\text{\c 
+\text{\c{{}}}
+\text{\c{e}{b}}
+\text{\u{A}}
+\text{\u{B}}
+\text{\u{C}}
+\text{\u{D}}
+\text{\u{E}}
+\text{\u{F}}
+\text{\u{G}}
+\text{\u{H}}
+\text{\u{I}}
+\text{\u{J}}
+\text{\u{K}}
+\text{\u{L}}
+\text{\u{M}}
+\text{\u{N}}
+\text{\u{O}}
+\text{\u{P}}
+\text{\u{Q}}
+\text{\u{R}}
+\text{\u{S}}
+\text{\u{T}}
+\text{\u{U}}
+\text{\u{V}}
+\text{\u{W}}
+\text{\u{X}}
+\text{\u{Y}}
+\text{\u{Z}}
+\text{\u{a}}
+\text{\u{b}}
+\text{\u{c}}
+\text{\u{d}}
+\text{\u{e}}
+\text{\u{f}}
+\text{\u{g}}
+\text{\u{h}}
+\text{\u{i}}
+\text{\u{j}}
+\text{\u{k}}
+\text{\u{l}}
+\text{\u{m}}
+\text{\u{n}}
+\text{\u{o}}
+\text{\u{p}}
+\text{\u{q}}
+\text{\u{r}}
+\text{\u{s}}
+\text{\u{t}}
+\text{\u{u}}
+\text{\u{v}}
+\text{\u{w}}
+\text{\u{x}}
+\text{\u{y}}
+\text{\u{z}}
+\u{A}
+\u{B}
+\u{C}
+\u{D}
+\u{E}
+\u{F}
+\u{G}
+\u{H}
+\u{I}
+\u{J}
+\u{K}
+\u{L}
+\u{M}
+\u{N}
+\u{O}
+\u{P}
+\u{Q}
+\u{R}
+\u{S}
+\u{T}
+\u{U}
+\u{V}
+\u{W}
+\u{X}
+\u{Y}
+\u{Z}
+\u{a}
+\u{b}
+\u{c}
+\u{d}
+\u{e}
+\u{f}
+\u{g}
+\u{h}
+\u{i}
+\u{j}
+\u{k}
+\u{l}
+\u{m}
+\u{n}
+\u{o}
+\u{p}
+\u{q}
+\u{r}
+\u{s}
+\u{t}
+\u{u}
+\u{v}
+\u{w}
+\u{x}
+\u{y}
+\u{z}
+\text{\u e}
+\text{caf\u es}
+\u e
+{\u e}x
+\text{caf\u{e}s}
+{\u{e}}x
+\text{\u a}
+\text{caf\u as}
+\u a
+{\u a}x
+\text{caf\u{A}s}
+{\u{A}}x
+\text{\u o}
+\text{caf\u os}
+\u o
+{\u o}x
+\text{\u u}
+\text{caf\u us}
+\u u
+{\u u}x
+\text{\u c}
+\text{caf\u cs}
+\u c
+{\u c}x
+\text{\u g}
+\text{caf\u gs}
+\u g
+{\u g}x
+\text{\u n}
+\text{caf\u ns}
+\u n
+{\u n}x
+\text{\u s}
+\text{caf\u ss}
+\u s
+{\u s}x
+\text{\u z}
+\text{caf\u zs}
+\u z
+{\u z}x
+\text{\u x}
+\text{caf\u xs}
+\u x
+{\u x}x
+\text{caf\u{x}s}
+{\u{x}}x
+\text{\u 1}
+\text{caf\u 1s}
+\u 1
+{\u 1}x
+\text{\u\i}
+\text{caf\u\is}
+\u\i
+{\u\i}x
+\text{\u{\i}}
+\text{caf\u{\i}s}
+\u{\i}
+{\u{\i}}x
+\text{\u\j}
+\text{caf\u\js}
+\u\j
+{\u\j}x
+\text{\u{\j}}
+\text{caf\u{\j}s}
+\u{\j}
+{\u{\j}}x
+\text{\u{}}
+\text{caf\u{}s}
+\u{}
+{\u{}}x
+\text{\u}
+\text{caf\us}
+\u
+{\u}x
+\text{\u{ab}}
+\text{caf\u{ab}s}
+\u{ab}
+{\u{ab}}x
+\text{\u{\ae}}
+\text{caf\u{\ae}s}
+\u{\ae}
+{\u{\ae}}x
+\text{\u{{e}}}
+\text{caf\u{{e}}s}
+\u{{e}}
+{\u{{e}}}x
+\text{\ué}
+\text{caf\ués}
+\ué
+{\ué}x
+\text{\u{oo}}
+\text{caf\u{oo}s}
+\u{oo}
+{\u{oo}}x
+\text{\u{}x}
+\text{caf\u{}xs}
+\u{}x
+{\u{}x}x
+\text{\u{ }}
+\text{caf\u{ }s}
+\u{ }
+{\u{ }}x
+\text{\u{}}}
+\text{caf\u{}}s}
+\u{}}
+{\u{}}}x
+\text{\u{{}}
+\text{caf\u{{}s}
+\u{{}
+{\u{{}}x
+\text{\u{e}y}
+\text{caf\u{e}ys}
+\u{e}y
+{\u{e}y}x
+\text{\u{ e }}
+\text{caf\u{ e }s}
+\u{ e }
+{\u{ e }}x
+\text{\u {} x}
+\text{caf\u {} xs}
+\u {} x
+{\u {} x}x
+\text{\u{}{}x}
+\text{caf\u{}{}xs}
+\u{}{}x
+{\u{}{}x}x
+\text{\u{\ss}}
+\text{caf\u{\ss}s}
+\u{\ss}
+{\u{\ss}}x
+\text{\u{ab}
+\text{caf\u{abs}
+\u{ab
+{\u{ab}x
+\text{\u{}
+\text{caf\u{s}
+\u{
+{\u{}x
+\text{\u$}
+\text{caf\u$s}
+\u$
+{\u$}x
+\text{\u\}
+\text{caf\u\s}
+\u\
+{\u\}x
+\text{\u\\ue}
+\text{caf\u\\ues}
+\u\\ue
+{\u\\ue}x
+\text{\u
+\text{\u 
+\text{\u{{}}}
+\text{\u{e}{b}}
+\text{\v{A}}
+\text{\v{B}}
+\text{\v{C}}
+\text{\v{D}}
+\text{\v{E}}
+\text{\v{F}}
+\text{\v{G}}
+\text{\v{H}}
+\text{\v{I}}
+\text{\v{J}}
+\text{\v{K}}
+\text{\v{L}}
+\text{\v{M}}
+\text{\v{N}}
+\text{\v{O}}
+\text{\v{P}}
+\text{\v{Q}}
+\text{\v{R}}
+\text{\v{S}}
+\text{\v{T}}
+\text{\v{U}}
+\text{\v{V}}
+\text{\v{W}}
+\text{\v{X}}
+\text{\v{Y}}
+\text{\v{Z}}
+\text{\v{a}}
+\text{\v{b}}
+\text{\v{c}}
+\text{\v{d}}
+\text{\v{e}}
+\text{\v{f}}
+\text{\v{g}}
+\text{\v{h}}
+\text{\v{i}}
+\text{\v{j}}
+\text{\v{k}}
+\text{\v{l}}
+\text{\v{m}}
+\text{\v{n}}
+\text{\v{o}}
+\text{\v{p}}
+\text{\v{q}}
+\text{\v{r}}
+\text{\v{s}}
+\text{\v{t}}
+\text{\v{u}}
+\text{\v{v}}
+\text{\v{w}}
+\text{\v{x}}
+\text{\v{y}}
+\text{\v{z}}
+\v{A}
+\v{B}
+\v{C}
+\v{D}
+\v{E}
+\v{F}
+\v{G}
+\v{H}
+\v{I}
+\v{J}
+\v{K}
+\v{L}
+\v{M}
+\v{N}
+\v{O}
+\v{P}
+\v{Q}
+\v{R}
+\v{S}
+\v{T}
+\v{U}
+\v{V}
+\v{W}
+\v{X}
+\v{Y}
+\v{Z}
+\v{a}
+\v{b}
+\v{c}
+\v{d}
+\v{e}
+\v{f}
+\v{g}
+\v{h}
+\v{i}
+\v{j}
+\v{k}
+\v{l}
+\v{m}
+\v{n}
+\v{o}
+\v{p}
+\v{q}
+\v{r}
+\v{s}
+\v{t}
+\v{u}
+\v{v}
+\v{w}
+\v{x}
+\v{y}
+\v{z}
+\text{\v e}
+\text{caf\v es}
+\v e
+{\v e}x
+\text{caf\v{e}s}
+{\v{e}}x
+\text{\v a}
+\text{caf\v as}
+\v a
+{\v a}x
+\text{caf\v{A}s}
+{\v{A}}x
+\text{\v o}
+\text{caf\v os}
+\v o
+{\v o}x
+\text{\v u}
+\text{caf\v us}
+\v u
+{\v u}x
+\text{\v c}
+\text{caf\v cs}
+\v c
+{\v c}x
+\text{\v g}
+\text{caf\v gs}
+\v g
+{\v g}x
+\text{\v n}
+\text{caf\v ns}
+\v n
+{\v n}x
+\text{\v s}
+\text{caf\v ss}
+\v s
+{\v s}x
+\text{\v z}
+\text{caf\v zs}
+\v z
+{\v z}x
+\text{\v x}
+\text{caf\v xs}
+\v x
+{\v x}x
+\text{caf\v{x}s}
+{\v{x}}x
+\text{\v 1}
+\text{caf\v 1s}
+\v 1
+{\v 1}x
+\text{\v\i}
+\text{caf\v\is}
+\v\i
+{\v\i}x
+\text{\v{\i}}
+\text{caf\v{\i}s}
+\v{\i}
+{\v{\i}}x
+\text{\v\j}
+\text{caf\v\js}
+\v\j
+{\v\j}x
+\text{\v{\j}}
+\text{caf\v{\j}s}
+\v{\j}
+{\v{\j}}x
+\text{\v{}}
+\text{caf\v{}s}
+\v{}
+{\v{}}x
+\text{\v}
+\text{caf\vs}
+\v
+{\v}x
+\text{\v{ab}}
+\text{caf\v{ab}s}
+\v{ab}
+{\v{ab}}x
+\text{\v{\ae}}
+\text{caf\v{\ae}s}
+\v{\ae}
+{\v{\ae}}x
+\text{\v{{e}}}
+\text{caf\v{{e}}s}
+\v{{e}}
+{\v{{e}}}x
+\text{\vé}
+\text{caf\vés}
+\vé
+{\vé}x
+\text{\v{oo}}
+\text{caf\v{oo}s}
+\v{oo}
+{\v{oo}}x
+\text{\v{}x}
+\text{caf\v{}xs}
+\v{}x
+{\v{}x}x
+\text{\v{ }}
+\text{caf\v{ }s}
+\v{ }
+{\v{ }}x
+\text{\v{}}}
+\text{caf\v{}}s}
+\v{}}
+{\v{}}}x
+\text{\v{{}}
+\text{caf\v{{}s}
+\v{{}
+{\v{{}}x
+\text{\v{e}y}
+\text{caf\v{e}ys}
+\v{e}y
+{\v{e}y}x
+\text{\v{ e }}
+\text{caf\v{ e }s}
+\v{ e }
+{\v{ e }}x
+\text{\v {} x}
+\text{caf\v {} xs}
+\v {} x
+{\v {} x}x
+\text{\v{}{}x}
+\text{caf\v{}{}xs}
+\v{}{}x
+{\v{}{}x}x
+\text{\v{\ss}}
+\text{caf\v{\ss}s}
+\v{\ss}
+{\v{\ss}}x
+\text{\v{ab}
+\text{caf\v{abs}
+\v{ab
+{\v{ab}x
+\text{\v{}
+\text{caf\v{s}
+\v{
+{\v{}x
+\text{\v$}
+\text{caf\v$s}
+\v$
+{\v$}x
+\text{\v\}
+\text{caf\v\s}
+\v\
+{\v\}x
+\text{\v\\ve}
+\text{caf\v\\ves}
+\v\\ve
+{\v\\ve}x
+\text{\v
+\text{\v 
+\text{\v{{}}}
+\text{\v{e}{b}}
+\text{\H{A}}
+\text{\H{B}}
+\text{\H{C}}
+\text{\H{D}}
+\text{\H{E}}
+\text{\H{F}}
+\text{\H{G}}
+\text{\H{H}}
+\text{\H{I}}
+\text{\H{J}}
+\text{\H{K}}
+\text{\H{L}}
+\text{\H{M}}
+\text{\H{N}}
+\text{\H{O}}
+\text{\H{P}}
+\text{\H{Q}}
+\text{\H{R}}
+\text{\H{S}}
+\text{\H{T}}
+\text{\H{U}}
+\text{\H{V}}
+\text{\H{W}}
+\text{\H{X}}
+\text{\H{Y}}
+\text{\H{Z}}
+\text{\H{a}}
+\text{\H{b}}
+\text{\H{c}}
+\text{\H{d}}
+\text{\H{e}}
+\text{\H{f}}
+\text{\H{g}}
+\text{\H{h}}
+\text{\H{i}}
+\text{\H{j}}
+\text{\H{k}}
+\text{\H{l}}
+\text{\H{m}}
+\text{\H{n}}
+\text{\H{o}}
+\text{\H{p}}
+\text{\H{q}}
+\text{\H{r}}
+\text{\H{s}}
+\text{\H{t}}
+\text{\H{u}}
+\text{\H{v}}
+\text{\H{w}}
+\text{\H{x}}
+\text{\H{y}}
+\text{\H{z}}
+\H{A}
+\H{B}
+\H{C}
+\H{D}
+\H{E}
+\H{F}
+\H{G}
+\H{H}
+\H{I}
+\H{J}
+\H{K}
+\H{L}
+\H{M}
+\H{N}
+\H{O}
+\H{P}
+\H{Q}
+\H{R}
+\H{S}
+\H{T}
+\H{U}
+\H{V}
+\H{W}
+\H{X}
+\H{Y}
+\H{Z}
+\H{a}
+\H{b}
+\H{c}
+\H{d}
+\H{e}
+\H{f}
+\H{g}
+\H{h}
+\H{i}
+\H{j}
+\H{k}
+\H{l}
+\H{m}
+\H{n}
+\H{o}
+\H{p}
+\H{q}
+\H{r}
+\H{s}
+\H{t}
+\H{u}
+\H{v}
+\H{w}
+\H{x}
+\H{y}
+\H{z}
+\text{\H e}
+\text{caf\H es}
+\H e
+{\H e}x
+\text{caf\H{e}s}
+{\H{e}}x
+\text{\H a}
+\text{caf\H as}
+\H a
+{\H a}x
+\text{caf\H{A}s}
+{\H{A}}x
+\text{\H o}
+\text{caf\H os}
+\H o
+{\H o}x
+\text{\H u}
+\text{caf\H us}
+\H u
+{\H u}x
+\text{\H c}
+\text{caf\H cs}
+\H c
+{\H c}x
+\text{\H g}
+\text{caf\H gs}
+\H g
+{\H g}x
+\text{\H n}
+\text{caf\H ns}
+\H n
+{\H n}x
+\text{\H s}
+\text{caf\H ss}
+\H s
+{\H s}x
+\text{\H z}
+\text{caf\H zs}
+\H z
+{\H z}x
+\text{\H x}
+\text{caf\H xs}
+\H x
+{\H x}x
+\text{caf\H{x}s}
+{\H{x}}x
+\text{\H 1}
+\text{caf\H 1s}
+\H 1
+{\H 1}x
+\text{\H\i}
+\text{caf\H\is}
+\H\i
+{\H\i}x
+\text{\H{\i}}
+\text{caf\H{\i}s}
+\H{\i}
+{\H{\i}}x
+\text{\H\j}
+\text{caf\H\js}
+\H\j
+{\H\j}x
+\text{\H{\j}}
+\text{caf\H{\j}s}
+\H{\j}
+{\H{\j}}x
+\text{\H{}}
+\text{caf\H{}s}
+\H{}
+{\H{}}x
+\text{\H}
+\text{caf\Hs}
+\H
+{\H}x
+\text{\H{ab}}
+\text{caf\H{ab}s}
+\H{ab}
+{\H{ab}}x
+\text{\H{\ae}}
+\text{caf\H{\ae}s}
+\H{\ae}
+{\H{\ae}}x
+\text{\H{{e}}}
+\text{caf\H{{e}}s}
+\H{{e}}
+{\H{{e}}}x
+\text{\Hé}
+\text{caf\Hés}
+\Hé
+{\Hé}x
+\text{\H{oo}}
+\text{caf\H{oo}s}
+\H{oo}
+{\H{oo}}x
+\text{\H{}x}
+\text{caf\H{}xs}
+\H{}x
+{\H{}x}x
+\text{\H{ }}
+\text{caf\H{ }s}
+\H{ }
+{\H{ }}x
+\text{\H{}}}
+\text{caf\H{}}s}
+\H{}}
+{\H{}}}x
+\text{\H{{}}
+\text{caf\H{{}s}
+\H{{}
+{\H{{}}x
+\text{\H{e}y}
+\text{caf\H{e}ys}
+\H{e}y
+{\H{e}y}x
+\text{\H{ e }}
+\text{caf\H{ e }s}
+\H{ e }
+{\H{ e }}x
+\text{\H {} x}
+\text{caf\H {} xs}
+\H {} x
+{\H {} x}x
+\text{\H{}{}x}
+\text{caf\H{}{}xs}
+\H{}{}x
+{\H{}{}x}x
+\text{\H{\ss}}
+\text{caf\H{\ss}s}
+\H{\ss}
+{\H{\ss}}x
+\text{\H{ab}
+\text{caf\H{abs}
+\H{ab
+{\H{ab}x
+\text{\H{}
+\text{caf\H{s}
+\H{
+{\H{}x
+\text{\H$}
+\text{caf\H$s}
+\H$
+{\H$}x
+\text{\H\}
+\text{caf\H\s}
+\H\
+{\H\}x
+\text{\H\\He}
+\text{caf\H\\Hes}
+\H\\He
+{\H\\He}x
+\text{\H
+\text{\H 
+\text{\H{{}}}
+\text{\H{e}{b}}
+\text{\r{A}}
+\text{\r{B}}
+\text{\r{C}}
+\text{\r{D}}
+\text{\r{E}}
+\text{\r{F}}
+\text{\r{G}}
+\text{\r{H}}
+\text{\r{I}}
+\text{\r{J}}
+\text{\r{K}}
+\text{\r{L}}
+\text{\r{M}}
+\text{\r{N}}
+\text{\r{O}}
+\text{\r{P}}
+\text{\r{Q}}
+\text{\r{R}}
+\text{\r{S}}
+\text{\r{T}}
+\text{\r{U}}
+\text{\r{V}}
+\text{\r{W}}
+\text{\r{X}}
+\text{\r{Y}}
+\text{\r{Z}}
+\text{\r{a}}
+\text{\r{b}}
+\text{\r{c}}
+\text{\r{d}}
+\text{\r{e}}
+\text{\r{f}}
+\text{\r{g}}
+\text{\r{h}}
+\text{\r{i}}
+\text{\r{j}}
+\text{\r{k}}
+\text{\r{l}}
+\text{\r{m}}
+\text{\r{n}}
+\text{\r{o}}
+\text{\r{p}}
+\text{\r{q}}
+\text{\r{r}}
+\text{\r{s}}
+\text{\r{t}}
+\text{\r{u}}
+\text{\r{v}}
+\text{\r{w}}
+\text{\r{x}}
+\text{\r{y}}
+\text{\r{z}}
+\r{A}
+\r{B}
+\r{C}
+\r{D}
+\r{E}
+\r{F}
+\r{G}
+\r{H}
+\r{I}
+\r{J}
+\r{K}
+\r{L}
+\r{M}
+\r{N}
+\r{O}
+\r{P}
+\r{Q}
+\r{R}
+\r{S}
+\r{T}
+\r{U}
+\r{V}
+\r{W}
+\r{X}
+\r{Y}
+\r{Z}
+\r{a}
+\r{b}
+\r{c}
+\r{d}
+\r{e}
+\r{f}
+\r{g}
+\r{h}
+\r{i}
+\r{j}
+\r{k}
+\r{l}
+\r{m}
+\r{n}
+\r{o}
+\r{p}
+\r{q}
+\r{r}
+\r{s}
+\r{t}
+\r{u}
+\r{v}
+\r{w}
+\r{x}
+\r{y}
+\r{z}
+\text{\r e}
+\text{caf\r es}
+\r e
+{\r e}x
+\text{caf\r{e}s}
+{\r{e}}x
+\text{\r a}
+\text{caf\r as}
+\r a
+{\r a}x
+\text{caf\r{A}s}
+{\r{A}}x
+\text{\r o}
+\text{caf\r os}
+\r o
+{\r o}x
+\text{\r u}
+\text{caf\r us}
+\r u
+{\r u}x
+\text{\r c}
+\text{caf\r cs}
+\r c
+{\r c}x
+\text{\r g}
+\text{caf\r gs}
+\r g
+{\r g}x
+\text{\r n}
+\text{caf\r ns}
+\r n
+{\r n}x
+\text{\r s}
+\text{caf\r ss}
+\r s
+{\r s}x
+\text{\r z}
+\text{caf\r zs}
+\r z
+{\r z}x
+\text{\r x}
+\text{caf\r xs}
+\r x
+{\r x}x
+\text{caf\r{x}s}
+{\r{x}}x
+\text{\r 1}
+\text{caf\r 1s}
+\r 1
+{\r 1}x
+\text{\r\i}
+\text{caf\r\is}
+\r\i
+{\r\i}x
+\text{\r{\i}}
+\text{caf\r{\i}s}
+\r{\i}
+{\r{\i}}x
+\text{\r\j}
+\text{caf\r\js}
+\r\j
+{\r\j}x
+\text{\r{\j}}
+\text{caf\r{\j}s}
+\r{\j}
+{\r{\j}}x
+\text{\r{}}
+\text{caf\r{}s}
+\r{}
+{\r{}}x
+\text{\r}
+\text{caf\rs}
+\r
+{\r}x
+\text{\r{ab}}
+\text{caf\r{ab}s}
+\r{ab}
+{\r{ab}}x
+\text{\r{\ae}}
+\text{caf\r{\ae}s}
+\r{\ae}
+{\r{\ae}}x
+\text{\r{{e}}}
+\text{caf\r{{e}}s}
+\r{{e}}
+{\r{{e}}}x
+\text{\ré}
+\text{caf\rés}
+\ré
+{\ré}x
+\text{\r{oo}}
+\text{caf\r{oo}s}
+\r{oo}
+{\r{oo}}x
+\text{\r{}x}
+\text{caf\r{}xs}
+\r{}x
+{\r{}x}x
+\text{\r{ }}
+\text{caf\r{ }s}
+\r{ }
+{\r{ }}x
+\text{\r{}}}
+\text{caf\r{}}s}
+\r{}}
+{\r{}}}x
+\text{\r{{}}
+\text{caf\r{{}s}
+\r{{}
+{\r{{}}x
+\text{\r{e}y}
+\text{caf\r{e}ys}
+\r{e}y
+{\r{e}y}x
+\text{\r{ e }}
+\text{caf\r{ e }s}
+\r{ e }
+{\r{ e }}x
+\text{\r {} x}
+\text{caf\r {} xs}
+\r {} x
+{\r {} x}x
+\text{\r{}{}x}
+\text{caf\r{}{}xs}
+\r{}{}x
+{\r{}{}x}x
+\text{\r{\ss}}
+\text{caf\r{\ss}s}
+\r{\ss}
+{\r{\ss}}x
+\text{\r{ab}
+\text{caf\r{abs}
+\r{ab
+{\r{ab}x
+\text{\r{}
+\text{caf\r{s}
+\r{
+{\r{}x
+\text{\r$}
+\text{caf\r$s}
+\r$
+{\r$}x
+\text{\r\}
+\text{caf\r\s}
+\r\
+{\r\}x
+\text{\r\\re}
+\text{caf\r\\res}
+\r\\re
+{\r\\re}x
+\text{\r
+\text{\r 
+\text{\r{{}}}
+\text{\r{e}{b}}
+\text{\d{A}}
+\text{\d{B}}
+\text{\d{C}}
+\text{\d{D}}
+\text{\d{E}}
+\text{\d{F}}
+\text{\d{G}}
+\text{\d{H}}
+\text{\d{I}}
+\text{\d{J}}
+\text{\d{K}}
+\text{\d{L}}
+\text{\d{M}}
+\text{\d{N}}
+\text{\d{O}}
+\text{\d{P}}
+\text{\d{Q}}
+\text{\d{R}}
+\text{\d{S}}
+\text{\d{T}}
+\text{\d{U}}
+\text{\d{V}}
+\text{\d{W}}
+\text{\d{X}}
+\text{\d{Y}}
+\text{\d{Z}}
+\text{\d{a}}
+\text{\d{b}}
+\text{\d{c}}
+\text{\d{d}}
+\text{\d{e}}
+\text{\d{f}}
+\text{\d{g}}
+\text{\d{h}}
+\text{\d{i}}
+\text{\d{j}}
+\text{\d{k}}
+\text{\d{l}}
+\text{\d{m}}
+\text{\d{n}}
+\text{\d{o}}
+\text{\d{p}}
+\text{\d{q}}
+\text{\d{r}}
+\text{\d{s}}
+\text{\d{t}}
+\text{\d{u}}
+\text{\d{v}}
+\text{\d{w}}
+\text{\d{x}}
+\text{\d{y}}
+\text{\d{z}}
+\d{A}
+\d{B}
+\d{C}
+\d{D}
+\d{E}
+\d{F}
+\d{G}
+\d{H}
+\d{I}
+\d{J}
+\d{K}
+\d{L}
+\d{M}
+\d{N}
+\d{O}
+\d{P}
+\d{Q}
+\d{R}
+\d{S}
+\d{T}
+\d{U}
+\d{V}
+\d{W}
+\d{X}
+\d{Y}
+\d{Z}
+\d{a}
+\d{b}
+\d{c}
+\d{d}
+\d{e}
+\d{f}
+\d{g}
+\d{h}
+\d{i}
+\d{j}
+\d{k}
+\d{l}
+\d{m}
+\d{n}
+\d{o}
+\d{p}
+\d{q}
+\d{r}
+\d{s}
+\d{t}
+\d{u}
+\d{v}
+\d{w}
+\d{x}
+\d{y}
+\d{z}
+\text{\d e}
+\text{caf\d es}
+\d e
+{\d e}x
+\text{caf\d{e}s}
+{\d{e}}x
+\text{\d a}
+\text{caf\d as}
+\d a
+{\d a}x
+\text{caf\d{A}s}
+{\d{A}}x
+\text{\d o}
+\text{caf\d os}
+\d o
+{\d o}x
+\text{\d u}
+\text{caf\d us}
+\d u
+{\d u}x
+\text{\d c}
+\text{caf\d cs}
+\d c
+{\d c}x
+\text{\d g}
+\text{caf\d gs}
+\d g
+{\d g}x
+\text{\d n}
+\text{caf\d ns}
+\d n
+{\d n}x
+\text{\d s}
+\text{caf\d ss}
+\d s
+{\d s}x
+\text{\d z}
+\text{caf\d zs}
+\d z
+{\d z}x
+\text{\d x}
+\text{caf\d xs}
+\d x
+{\d x}x
+\text{caf\d{x}s}
+{\d{x}}x
+\text{\d 1}
+\text{caf\d 1s}
+\d 1
+{\d 1}x
+\text{\d\i}
+\text{caf\d\is}
+\d\i
+{\d\i}x
+\text{\d{\i}}
+\text{caf\d{\i}s}
+\d{\i}
+{\d{\i}}x
+\text{\d\j}
+\text{caf\d\js}
+\d\j
+{\d\j}x
+\text{\d{\j}}
+\text{caf\d{\j}s}
+\d{\j}
+{\d{\j}}x
+\text{\d{}}
+\text{caf\d{}s}
+\d{}
+{\d{}}x
+\text{\d}
+\text{caf\ds}
+\d
+{\d}x
+\text{\d{ab}}
+\text{caf\d{ab}s}
+\d{ab}
+{\d{ab}}x
+\text{\d{\ae}}
+\text{caf\d{\ae}s}
+\d{\ae}
+{\d{\ae}}x
+\text{\d{{e}}}
+\text{caf\d{{e}}s}
+\d{{e}}
+{\d{{e}}}x
+\text{\dé}
+\text{caf\dés}
+\dé
+{\dé}x
+\text{\d{oo}}
+\text{caf\d{oo}s}
+\d{oo}
+{\d{oo}}x
+\text{\d{}x}
+\text{caf\d{}xs}
+\d{}x
+{\d{}x}x
+\text{\d{ }}
+\text{caf\d{ }s}
+\d{ }
+{\d{ }}x
+\text{\d{}}}
+\text{caf\d{}}s}
+\d{}}
+{\d{}}}x
+\text{\d{{}}
+\text{caf\d{{}s}
+\d{{}
+{\d{{}}x
+\text{\d{e}y}
+\text{caf\d{e}ys}
+\d{e}y
+{\d{e}y}x
+\text{\d{ e }}
+\text{caf\d{ e }s}
+\d{ e }
+{\d{ e }}x
+\text{\d {} x}
+\text{caf\d {} xs}
+\d {} x
+{\d {} x}x
+\text{\d{}{}x}
+\text{caf\d{}{}xs}
+\d{}{}x
+{\d{}{}x}x
+\text{\d{\ss}}
+\text{caf\d{\ss}s}
+\d{\ss}
+{\d{\ss}}x
+\text{\d{ab}
+\text{caf\d{abs}
+\d{ab
+{\d{ab}x
+\text{\d{}
+\text{caf\d{s}
+\d{
+{\d{}x
+\text{\d$}
+\text{caf\d$s}
+\d$
+{\d$}x
+\text{\d\}
+\text{caf\d\s}
+\d\
+{\d\}x
+\text{\d\\de}
+\text{caf\d\\des}
+\d\\de
+{\d\\de}x
+\text{\d
+\text{\d 
+\text{\d{{}}}
+\text{\d{e}{b}}
+\text{\b{A}}
+\text{\b{B}}
+\text{\b{C}}
+\text{\b{D}}
+\text{\b{E}}
+\text{\b{F}}
+\text{\b{G}}
+\text{\b{H}}
+\text{\b{I}}
+\text{\b{J}}
+\text{\b{K}}
+\text{\b{L}}
+\text{\b{M}}
+\text{\b{N}}
+\text{\b{O}}
+\text{\b{P}}
+\text{\b{Q}}
+\text{\b{R}}
+\text{\b{S}}
+\text{\b{T}}
+\text{\b{U}}
+\text{\b{V}}
+\text{\b{W}}
+\text{\b{X}}
+\text{\b{Y}}
+\text{\b{Z}}
+\text{\b{a}}
+\text{\b{b}}
+\text{\b{c}}
+\text{\b{d}}
+\text{\b{e}}
+\text{\b{f}}
+\text{\b{g}}
+\text{\b{h}}
+\text{\b{i}}
+\text{\b{j}}
+\text{\b{k}}
+\text{\b{l}}
+\text{\b{m}}
+\text{\b{n}}
+\text{\b{o}}
+\text{\b{p}}
+\text{\b{q}}
+\text{\b{r}}
+\text{\b{s}}
+\text{\b{t}}
+\text{\b{u}}
+\text{\b{v}}
+\text{\b{w}}
+\text{\b{x}}
+\text{\b{y}}
+\text{\b{z}}
+\b{A}
+\b{B}
+\b{C}
+\b{D}
+\b{E}
+\b{F}
+\b{G}
+\b{H}
+\b{I}
+\b{J}
+\b{K}
+\b{L}
+\b{M}
+\b{N}
+\b{O}
+\b{P}
+\b{Q}
+\b{R}
+\b{S}
+\b{T}
+\b{U}
+\b{V}
+\b{W}
+\b{X}
+\b{Y}
+\b{Z}
+\b{a}
+\b{b}
+\b{c}
+\b{d}
+\b{e}
+\b{f}
+\b{g}
+\b{h}
+\b{i}
+\b{j}
+\b{k}
+\b{l}
+\b{m}
+\b{n}
+\b{o}
+\b{p}
+\b{q}
+\b{r}
+\b{s}
+\b{t}
+\b{u}
+\b{v}
+\b{w}
+\b{x}
+\b{y}
+\b{z}
+\text{\b e}
+\text{caf\b es}
+\b e
+{\b e}x
+\text{caf\b{e}s}
+{\b{e}}x
+\text{\b a}
+\text{caf\b as}
+\b a
+{\b a}x
+\text{caf\b{A}s}
+{\b{A}}x
+\text{\b o}
+\text{caf\b os}
+\b o
+{\b o}x
+\text{\b u}
+\text{caf\b us}
+\b u
+{\b u}x
+\text{\b c}
+\text{caf\b cs}
+\b c
+{\b c}x
+\text{\b g}
+\text{caf\b gs}
+\b g
+{\b g}x
+\text{\b n}
+\text{caf\b ns}
+\b n
+{\b n}x
+\text{\b s}
+\text{caf\b ss}
+\b s
+{\b s}x
+\text{\b z}
+\text{caf\b zs}
+\b z
+{\b z}x
+\text{\b x}
+\text{caf\b xs}
+\b x
+{\b x}x
+\text{caf\b{x}s}
+{\b{x}}x
+\text{\b 1}
+\text{caf\b 1s}
+\b 1
+{\b 1}x
+\text{\b\i}
+\text{caf\b\is}
+\b\i
+{\b\i}x
+\text{\b{\i}}
+\text{caf\b{\i}s}
+\b{\i}
+{\b{\i}}x
+\text{\b\j}
+\text{caf\b\js}
+\b\j
+{\b\j}x
+\text{\b{\j}}
+\text{caf\b{\j}s}
+\b{\j}
+{\b{\j}}x
+\text{\b{}}
+\text{caf\b{}s}
+\b{}
+{\b{}}x
+\text{\b}
+\text{caf\bs}
+\b
+{\b}x
+\text{\b{ab}}
+\text{caf\b{ab}s}
+\b{ab}
+{\b{ab}}x
+\text{\b{\ae}}
+\text{caf\b{\ae}s}
+\b{\ae}
+{\b{\ae}}x
+\text{\b{{e}}}
+\text{caf\b{{e}}s}
+\b{{e}}
+{\b{{e}}}x
+\text{\bé}
+\text{caf\bés}
+\bé
+{\bé}x
+\text{\b{oo}}
+\text{caf\b{oo}s}
+\b{oo}
+{\b{oo}}x
+\text{\b{}x}
+\text{caf\b{}xs}
+\b{}x
+{\b{}x}x
+\text{\b{ }}
+\text{caf\b{ }s}
+\b{ }
+{\b{ }}x
+\text{\b{}}}
+\text{caf\b{}}s}
+\b{}}
+{\b{}}}x
+\text{\b{{}}
+\text{caf\b{{}s}
+\b{{}
+{\b{{}}x
+\text{\b{e}y}
+\text{caf\b{e}ys}
+\b{e}y
+{\b{e}y}x
+\text{\b{ e }}
+\text{caf\b{ e }s}
+\b{ e }
+{\b{ e }}x
+\text{\b {} x}
+\text{caf\b {} xs}
+\b {} x
+{\b {} x}x
+\text{\b{}{}x}
+\text{caf\b{}{}xs}
+\b{}{}x
+{\b{}{}x}x
+\text{\b{\ss}}
+\text{caf\b{\ss}s}
+\b{\ss}
+{\b{\ss}}x
+\text{\b{ab}
+\text{caf\b{abs}
+\b{ab
+{\b{ab}x
+\text{\b{}
+\text{caf\b{s}
+\b{
+{\b{}x
+\text{\b$}
+\text{caf\b$s}
+\b$
+{\b$}x
+\text{\b\}
+\text{caf\b\s}
+\b\
+{\b\}x
+\text{\b\\be}
+\text{caf\b\\bes}
+\b\\be
+{\b\\be}x
+\text{\b
+\text{\b 
+\text{\b{{}}}
+\text{\b{e}{b}}
+\text{\k{A}}
+\text{\k{B}}
+\text{\k{C}}
+\text{\k{D}}
+\text{\k{E}}
+\text{\k{F}}
+\text{\k{G}}
+\text{\k{H}}
+\text{\k{I}}
+\text{\k{J}}
+\text{\k{K}}
+\text{\k{L}}
+\text{\k{M}}
+\text{\k{N}}
+\text{\k{O}}
+\text{\k{P}}
+\text{\k{Q}}
+\text{\k{R}}
+\text{\k{S}}
+\text{\k{T}}
+\text{\k{U}}
+\text{\k{V}}
+\text{\k{W}}
+\text{\k{X}}
+\text{\k{Y}}
+\text{\k{Z}}
+\text{\k{a}}
+\text{\k{b}}
+\text{\k{c}}
+\text{\k{d}}
+\text{\k{e}}
+\text{\k{f}}
+\text{\k{g}}
+\text{\k{h}}
+\text{\k{i}}
+\text{\k{j}}
+\text{\k{k}}
+\text{\k{l}}
+\text{\k{m}}
+\text{\k{n}}
+\text{\k{o}}
+\text{\k{p}}
+\text{\k{q}}
+\text{\k{r}}
+\text{\k{s}}
+\text{\k{t}}
+\text{\k{u}}
+\text{\k{v}}
+\text{\k{w}}
+\text{\k{x}}
+\text{\k{y}}
+\text{\k{z}}
+\k{A}
+\k{B}
+\k{C}
+\k{D}
+\k{E}
+\k{F}
+\k{G}
+\k{H}
+\k{I}
+\k{J}
+\k{K}
+\k{L}
+\k{M}
+\k{N}
+\k{O}
+\k{P}
+\k{Q}
+\k{R}
+\k{S}
+\k{T}
+\k{U}
+\k{V}
+\k{W}
+\k{X}
+\k{Y}
+\k{Z}
+\k{a}
+\k{b}
+\k{c}
+\k{d}
+\k{e}
+\k{f}
+\k{g}
+\k{h}
+\k{i}
+\k{j}
+\k{k}
+\k{l}
+\k{m}
+\k{n}
+\k{o}
+\k{p}
+\k{q}
+\k{r}
+\k{s}
+\k{t}
+\k{u}
+\k{v}
+\k{w}
+\k{x}
+\k{y}
+\k{z}
+\text{\k e}
+\text{caf\k es}
+\k e
+{\k e}x
+\text{caf\k{e}s}
+{\k{e}}x
+\text{\k a}
+\text{caf\k as}
+\k a
+{\k a}x
+\text{caf\k{A}s}
+{\k{A}}x
+\text{\k o}
+\text{caf\k os}
+\k o
+{\k o}x
+\text{\k u}
+\text{caf\k us}
+\k u
+{\k u}x
+\text{\k c}
+\text{caf\k cs}
+\k c
+{\k c}x
+\text{\k g}
+\text{caf\k gs}
+\k g
+{\k g}x
+\text{\k n}
+\text{caf\k ns}
+\k n
+{\k n}x
+\text{\k s}
+\text{caf\k ss}
+\k s
+{\k s}x
+\text{\k z}
+\text{caf\k zs}
+\k z
+{\k z}x
+\text{\k x}
+\text{caf\k xs}
+\k x
+{\k x}x
+\text{caf\k{x}s}
+{\k{x}}x
+\text{\k 1}
+\text{caf\k 1s}
+\k 1
+{\k 1}x
+\text{\k\i}
+\text{caf\k\is}
+\k\i
+{\k\i}x
+\text{\k{\i}}
+\text{caf\k{\i}s}
+\k{\i}
+{\k{\i}}x
+\text{\k\j}
+\text{caf\k\js}
+\k\j
+{\k\j}x
+\text{\k{\j}}
+\text{caf\k{\j}s}
+\k{\j}
+{\k{\j}}x
+\text{\k{}}
+\text{caf\k{}s}
+\k{}
+{\k{}}x
+\text{\k}
+\text{caf\ks}
+\k
+{\k}x
+\text{\k{ab}}
+\text{caf\k{ab}s}
+\k{ab}
+{\k{ab}}x
+\text{\k{\ae}}
+\text{caf\k{\ae}s}
+\k{\ae}
+{\k{\ae}}x
+\text{\k{{e}}}
+\text{caf\k{{e}}s}
+\k{{e}}
+{\k{{e}}}x
+\text{\ké}
+\text{caf\kés}
+\ké
+{\ké}x
+\text{\k{oo}}
+\text{caf\k{oo}s}
+\k{oo}
+{\k{oo}}x
+\text{\k{}x}
+\text{caf\k{}xs}
+\k{}x
+{\k{}x}x
+\text{\k{ }}
+\text{caf\k{ }s}
+\k{ }
+{\k{ }}x
+\text{\k{}}}
+\text{caf\k{}}s}
+\k{}}
+{\k{}}}x
+\text{\k{{}}
+\text{caf\k{{}s}
+\k{{}
+{\k{{}}x
+\text{\k{e}y}
+\text{caf\k{e}ys}
+\k{e}y
+{\k{e}y}x
+\text{\k{ e }}
+\text{caf\k{ e }s}
+\k{ e }
+{\k{ e }}x
+\text{\k {} x}
+\text{caf\k {} xs}
+\k {} x
+{\k {} x}x
+\text{\k{}{}x}
+\text{caf\k{}{}xs}
+\k{}{}x
+{\k{}{}x}x
+\text{\k{\ss}}
+\text{caf\k{\ss}s}
+\k{\ss}
+{\k{\ss}}x
+\text{\k{ab}
+\text{caf\k{abs}
+\k{ab
+{\k{ab}x
+\text{\k{}
+\text{caf\k{s}
+\k{
+{\k{}x
+\text{\k$}
+\text{caf\k$s}
+\k$
+{\k$}x
+\text{\k\}
+\text{caf\k\s}
+\k\
+{\k\}x
+\text{\k\\ke}
+\text{caf\k\\kes}
+\k\\ke
+{\k\\ke}x
+\text{\k
+\text{\k 
+\text{\k{{}}}
+\text{\k{e}{b}}
+\text{\t{A}}
+\text{\t{B}}
+\text{\t{C}}
+\text{\t{D}}
+\text{\t{E}}
+\text{\t{F}}
+\text{\t{G}}
+\text{\t{H}}
+\text{\t{I}}
+\text{\t{J}}
+\text{\t{K}}
+\text{\t{L}}
+\text{\t{M}}
+\text{\t{N}}
+\text{\t{O}}
+\text{\t{P}}
+\text{\t{Q}}
+\text{\t{R}}
+\text{\t{S}}
+\text{\t{T}}
+\text{\t{U}}
+\text{\t{V}}
+\text{\t{W}}
+\text{\t{X}}
+\text{\t{Y}}
+\text{\t{Z}}
+\text{\t{a}}
+\text{\t{b}}
+\text{\t{c}}
+\text{\t{d}}
+\text{\t{e}}
+\text{\t{f}}
+\text{\t{g}}
+\text{\t{h}}
+\text{\t{i}}
+\text{\t{j}}
+\text{\t{k}}
+\text{\t{l}}
+\text{\t{m}}
+\text{\t{n}}
+\text{\t{o}}
+\text{\t{p}}
+\text{\t{q}}
+\text{\t{r}}
+\text{\t{s}}
+\text{\t{t}}
+\text{\t{u}}
+\text{\t{v}}
+\text{\t{w}}
+\text{\t{x}}
+\text{\t{y}}
+\text{\t{z}}
+\t{A}
+\t{B}
+\t{C}
+\t{D}
+\t{E}
+\t{F}
+\t{G}
+\t{H}
+\t{I}
+\t{J}
+\t{K}
+\t{L}
+\t{M}
+\t{N}
+\t{O}
+\t{P}
+\t{Q}
+\t{R}
+\t{S}
+\t{T}
+\t{U}
+\t{V}
+\t{W}
+\t{X}
+\t{Y}
+\t{Z}
+\t{a}
+\t{b}
+\t{c}
+\t{d}
+\t{e}
+\t{f}
+\t{g}
+\t{h}
+\t{i}
+\t{j}
+\t{k}
+\t{l}
+\t{m}
+\t{n}
+\t{o}
+\t{p}
+\t{q}
+\t{r}
+\t{s}
+\t{t}
+\t{u}
+\t{v}
+\t{w}
+\t{x}
+\t{y}
+\t{z}
+\text{\t e}
+\text{caf\t es}
+\t e
+{\t e}x
+\text{caf\t{e}s}
+{\t{e}}x
+\text{\t a}
+\text{caf\t as}
+\t a
+{\t a}x
+\text{caf\t{A}s}
+{\t{A}}x
+\text{\t o}
+\text{caf\t os}
+\t o
+{\t o}x
+\text{\t u}
+\text{caf\t us}
+\t u
+{\t u}x
+\text{\t c}
+\text{caf\t cs}
+\t c
+{\t c}x
+\text{\t g}
+\text{caf\t gs}
+\t g
+{\t g}x
+\text{\t n}
+\text{caf\t ns}
+\t n
+{\t n}x
+\text{\t s}
+\text{caf\t ss}
+\t s
+{\t s}x
+\text{\t z}
+\text{caf\t zs}
+\t z
+{\t z}x
+\text{\t x}
+\text{caf\t xs}
+\t x
+{\t x}x
+\text{caf\t{x}s}
+{\t{x}}x
+\text{\t 1}
+\text{caf\t 1s}
+\t 1
+{\t 1}x
+\text{\t\i}
+\text{caf\t\is}
+\t\i
+{\t\i}x
+\text{\t{\i}}
+\text{caf\t{\i}s}
+\t{\i}
+{\t{\i}}x
+\text{\t\j}
+\text{caf\t\js}
+\t\j
+{\t\j}x
+\text{\t{\j}}
+\text{caf\t{\j}s}
+\t{\j}
+{\t{\j}}x
+\text{\t{}}
+\text{caf\t{}s}
+\t{}
+{\t{}}x
+\text{\t}
+\text{caf\ts}
+\t
+{\t}x
+\text{\t{ab}}
+\text{caf\t{ab}s}
+\t{ab}
+{\t{ab}}x
+\text{\t{\ae}}
+\text{caf\t{\ae}s}
+\t{\ae}
+{\t{\ae}}x
+\text{\t{{e}}}
+\text{caf\t{{e}}s}
+\t{{e}}
+{\t{{e}}}x
+\text{\té}
+\text{caf\tés}
+\té
+{\té}x
+\text{\t{oo}}
+\text{caf\t{oo}s}
+\t{oo}
+{\t{oo}}x
+\text{\t{}x}
+\text{caf\t{}xs}
+\t{}x
+{\t{}x}x
+\text{\t{ }}
+\text{caf\t{ }s}
+\t{ }
+{\t{ }}x
+\text{\t{}}}
+\text{caf\t{}}s}
+\t{}}
+{\t{}}}x
+\text{\t{{}}
+\text{caf\t{{}s}
+\t{{}
+{\t{{}}x
+\text{\t{e}y}
+\text{caf\t{e}ys}
+\t{e}y
+{\t{e}y}x
+\text{\t{ e }}
+\text{caf\t{ e }s}
+\t{ e }
+{\t{ e }}x
+\text{\t {} x}
+\text{caf\t {} xs}
+\t {} x
+{\t {} x}x
+\text{\t{}{}x}
+\text{caf\t{}{}xs}
+\t{}{}x
+{\t{}{}x}x
+\text{\t{\ss}}
+\text{caf\t{\ss}s}
+\t{\ss}
+{\t{\ss}}x
+\text{\t{ab}
+\text{caf\t{abs}
+\t{ab
+{\t{ab}x
+\text{\t{}
+\text{caf\t{s}
+\t{
+{\t{}x
+\text{\t$}
+\text{caf\t$s}
+\t$
+{\t$}x
+\text{\t\}
+\text{caf\t\s}
+\t\
+{\t\}x
+\text{\t\\te}
+\text{caf\t\\tes}
+\t\\te
+{\t\\te}x
+\text{\t
+\text{\t 
+\text{\t{{}}}
+\text{\t{e}{b}}
+\text{\ss}
+\text{a\ss b}
+\text{\ss{}x}
+\ss
+\text{\ae}
+\text{a\ae b}
+\text{\ae{}x}
+\ae
+\text{\AE}
+\text{a\AE b}
+\text{\AE{}x}
+\AE
+\text{\oe}
+\text{a\oe b}
+\text{\oe{}x}
+\oe
+\text{\OE}
+\text{a\OE b}
+\text{\OE{}x}
+\OE
+\text{\o}
+\text{a\o b}
+\text{\o{}x}
+\o
+\text{\O}
+\text{a\O b}
+\text{\O{}x}
+\O
+\text{\aa}
+\text{a\aa b}
+\text{\aa{}x}
+\aa
+\text{\AA}
+\text{a\AA b}
+\text{\AA{}x}
+\AA
+\text{\l}
+\text{a\l b}
+\text{\l{}x}
+\l
+\text{\L}
+\text{a\L b}
+\text{\L{}x}
+\L
+\text{\i}
+\text{a\i b}
+\text{\i{}x}
+\i
+\text{\j}
+\text{a\j b}
+\text{\j{}x}
+\j
+\text{\SS}
+\text{a\SS b}
+\text{\SS{}x}
+\SS
+\text{\dh}
+\text{a\dh b}
+\text{\dh{}x}
+\dh
+\text{\DH}
+\text{a\DH b}
+\text{\DH{}x}
+\DH
+\text{\th}
+\text{a\th b}
+\text{\th{}x}
+\th
+\text{\TH}
+\text{a\TH b}
+\text{\TH{}x}
+\TH
+\text{\ng}
+\text{a\ng b}
+\text{\ng{}x}
+\ng
+\text{\NG}
+\text{a\NG b}
+\text{\NG{}x}
+\NG
+\text{\dj}
+\text{a\dj b}
+\text{\dj{}x}
+\dj
+\text{\DJ}
+\text{a\DJ b}
+\text{\DJ{}x}
+\DJ
+\text{\dots}
+\text{a\dots b}
+\text{\dots{}x}
+\dots
+\text{\ldots}
+\text{a\ldots b}
+\text{\ldots{}x}
+\ldots
+\text{\textbackslash}
+\text{a\textbackslash b}
+\text{\textbackslash{}x}
+\textbackslash
+\text{\textbar}
+\text{a\textbar b}
+\text{\textbar{}x}
+\textbar
+\text{\textless}
+\text{a\textless b}
+\text{\textless{}x}
+\textless
+\text{\textgreater}
+\text{a\textgreater b}
+\text{\textgreater{}x}
+\textgreater
+\text{\textasciitilde}
+\text{a\textasciitilde b}
+\text{\textasciitilde{}x}
+\textasciitilde
+\text{\textasciicircum}
+\text{a\textasciicircum b}
+\text{\textasciicircum{}x}
+\textasciicircum
+\text{\textunderscore}
+\text{a\textunderscore b}
+\text{\textunderscore{}x}
+\textunderscore
+\text{\textbraceleft}
+\text{a\textbraceleft b}
+\text{\textbraceleft{}x}
+\textbraceleft
+\text{\textbraceright}
+\text{a\textbraceright b}
+\text{\textbraceright{}x}
+\textbraceright
+\text{\textdollar}
+\text{a\textdollar b}
+\text{\textdollar{}x}
+\textdollar
+\text{\textendash}
+\text{a\textendash b}
+\text{\textendash{}x}
+\textendash
+\text{\textemdash}
+\text{a\textemdash b}
+\text{\textemdash{}x}
+\textemdash
+\text{\textquoteleft}
+\text{a\textquoteleft b}
+\text{\textquoteleft{}x}
+\textquoteleft
+\text{\textquoteright}
+\text{a\textquoteright b}
+\text{\textquoteright{}x}
+\textquoteright
+\text{\textquotedblleft}
+\text{a\textquotedblleft b}
+\text{\textquotedblleft{}x}
+\textquotedblleft
+\text{\textquotedblright}
+\text{a\textquotedblright b}
+\text{\textquotedblright{}x}
+\textquotedblright
+\text{\textexclamdown}
+\text{a\textexclamdown b}
+\text{\textexclamdown{}x}
+\textexclamdown
+\text{\textquestiondown}
+\text{a\textquestiondown b}
+\text{\textquestiondown{}x}
+\textquestiondown
+\text{\textbullet}
+\text{a\textbullet b}
+\text{\textbullet{}x}
+\textbullet
+\text{\textperiodcentered}
+\text{a\textperiodcentered b}
+\text{\textperiodcentered{}x}
+\textperiodcentered
+\text{\textsection}
+\text{a\textsection b}
+\text{\textsection{}x}
+\textsection
+\text{\textparagraph}
+\text{a\textparagraph b}
+\text{\textparagraph{}x}
+\textparagraph
+\text{\textdagger}
+\text{a\textdagger b}
+\text{\textdagger{}x}
+\textdagger
+\text{\textdaggerdbl}
+\text{a\textdaggerdbl b}
+\text{\textdaggerdbl{}x}
+\textdaggerdbl
+\text{\textcopyright}
+\text{a\textcopyright b}
+\text{\textcopyright{}x}
+\textcopyright
+\text{\textregistered}
+\text{a\textregistered b}
+\text{\textregistered{}x}
+\textregistered
+\text{\texttrademark}
+\text{a\texttrademark b}
+\text{\texttrademark{}x}
+\texttrademark
+\text{\pounds}
+\text{a\pounds b}
+\text{\pounds{}x}
+\pounds
+\text{\S}
+\text{a\S b}
+\text{\S{}x}
+\S
+\text{\P}
+\text{a\P b}
+\text{\P{}x}
+\P
+\text{\copyright}
+\text{a\copyright b}
+\text{\copyright{}x}
+\copyright
+\text{\dag}
+\text{a\dag b}
+\text{\dag{}x}
+\dag
+\text{\ddag}
+\text{a\ddag b}
+\text{\ddag{}x}
+\ddag
+\text{\guillemotleft}
+\text{a\guillemotleft b}
+\text{\guillemotleft{}x}
+\guillemotleft
+\text{\guillemotright}
+\text{a\guillemotright b}
+\text{\guillemotright{}x}
+\guillemotright
+\text{\euro}
+\text{a\euro b}
+\text{\euro{}x}
+\euro
+\text{\cent}
+\text{a\cent b}
+\text{\cent{}x}
+\cent
+\text{\textdegree}
+\text{a\textdegree b}
+\text{\textdegree{}x}
+\textdegree
+\text{\quad}
+\text{a\quad b}
+\text{\quad{}x}
+\quad
+\text{\qquad}
+\text{a\qquad b}
+\text{\qquad{}x}
+\qquad
+\text{\LaTeX}
+\text{a\LaTeX b}
+\text{\LaTeX{}x}
+\LaTeX
+\text{\TeX}
+\text{a\TeX b}
+\text{\TeX{}x}
+\TeX
+\text{\today}
+\text{a\today b}
+\text{\today{}x}
+\today
+\text{\par}
+\text{a\par b}
+\text{\par{}x}
+\par
+\text{\newline}
+\text{a\newline b}
+\text{\newline{}x}
+\newline
+\text{\relax}
+\text{a\relax b}
+\text{\relax{}x}
+\relax
+\text{\{}
+\text{a\{ b}
+\text{\}}
+\text{a\} b}
+\text{\$}
+\text{a\$ b}
+\text{\%}
+\text{a\% b}
+\text{\&}
+\text{a\& b}
+\text{\#}
+\text{a\# b}
+\text{\_}
+\text{a\_ b}
+\text{\ }
+\text{a\  b}
+\text{\,}
+\text{a\, b}
+\text{\;}
+\text{a\; b}
+\text{\:}
+\text{a\: b}
+\text{\!}
+\text{a\! b}
+\text{\>}
+\text{a\> b}
+\text{\\}
+\text{a\\ b}
+\text{\-}
+\text{a\- b}
+\text{\/}
+\text{a\/ b}
+\text{\@}
+\text{a\@ b}
+\text{~}
+\text{a~b}
+\text{`a'}
+\text{``a''}
+\text{a'b}
+\text{a-b}
+\text{a--b}
+\text{a---b}
+\text{!`}
+\text{?`}
+\text{<<a>>}
+\text{,,a}
+\text{a\-b}
+\text{a\/b}
+\text{"a"}
+\text{caf\'e}
+\text{\"o\ss}
+\text{\c{c} \dots}
+\text{\ae\o}
+\text{a $x$ b}
+\text{\'{e}$x$}
+\text\'e
+\textrm{caf\'e}
+\textrm{\"o\ss}
+\textrm{\c{c} \dots}
+\textrm{\ae\o}
+\textrm{a $x$ b}
+\textrm{\'{e}$x$}
+\textrm\'e
+\textit{caf\'e}
+\textit{\"o\ss}
+\textit{\c{c} \dots}
+\textit{\ae\o}
+\textit{a $x$ b}
+\textit{\'{e}$x$}
+\textit\'e
+\textbf{caf\'e}
+\textbf{\"o\ss}
+\textbf{\c{c} \dots}
+\textbf{\ae\o}
+\textbf{a $x$ b}
+\textbf{\'{e}$x$}
+\textbf\'e
+\texttt{caf\'e}
+\texttt{\"o\ss}
+\texttt{\c{c} \dots}
+\texttt{\ae\o}
+\texttt{a $x$ b}
+\texttt{\'{e}$x$}
+\texttt\'e
+\textsf{caf\'e}
+\textsf{\"o\ss}
+\textsf{\c{c} \dots}
+\textsf{\ae\o}
+\textsf{a $x$ b}
+\textsf{\'{e}$x$}
+\textsf\'e
+\textmd{caf\'e}
+\textmd{\"o\ss}
+\textmd{\c{c} \dots}
+\textmd{\ae\o}
+\textmd{a $x$ b}
+\textmd{\'{e}$x$}
+\textmd\'e
+\textup{caf\'e}
+\textup{\"o\ss}
+\textup{\c{c} \dots}
+\textup{\ae\o}
+\textup{a $x$ b}
+\textup{\'{e}$x$}
+\textup\'e
+\textsl{caf\'e}
+\textsl{\"o\ss}
+\textsl{\c{c} \dots}
+\textsl{\ae\o}
+\textsl{a $x$ b}
+\textsl{\'{e}$x$}
+\textsl\'e
+\textsc{caf\'e}
+\textsc{\"o\ss}
+\textsc{\c{c} \dots}
+\textsc{\ae\o}
+\textsc{a $x$ b}
+\textsc{\'{e}$x$}
+\textsc\'e
+\textnormal{caf\'e}
+\textnormal{\"o\ss}
+\textnormal{\c{c} \dots}
+\textnormal{\ae\o}
+\textnormal{a $x$ b}
+\textnormal{\'{e}$x$}
+\textnormal\'e
+\emph{caf\'e}
+\emph{\"o\ss}
+\emph{\c{c} \dots}
+\emph{\ae\o}
+\emph{a $x$ b}
+\emph{\'{e}$x$}
+\emph\'e
+\mbox{caf\'e}
+\mbox{\"o\ss}
+\mbox{\c{c} \dots}
+\mbox{\ae\o}
+\mbox{a $x$ b}
+\mbox{\'{e}$x$}
+\mbox\'e
+\hbox{caf\'e}
+\hbox{\"o\ss}
+\hbox{\c{c} \dots}
+\hbox{\ae\o}
+\hbox{a $x$ b}
+\hbox{\'{e}$x$}
+\hbox\'e
+\mathrm{caf\'e}
+\mathrm{\"o\ss}
+\mathrm{\c{c} \dots}
+\mathrm{\ae\o}
+\mathrm{a $x$ b}
+\mathrm{\'{e}$x$}
+\mathrm\'e
+\mathit{caf\'e}
+\mathit{\"o\ss}
+\mathit{\c{c} \dots}
+\mathit{\ae\o}
+\mathit{a $x$ b}
+\mathit{\'{e}$x$}
+\mathit\'e
+\mathbf{caf\'e}
+\mathbf{\"o\ss}
+\mathbf{\c{c} \dots}
+\mathbf{\ae\o}
+\mathbf{a $x$ b}
+\mathbf{\'{e}$x$}
+\mathbf\'e
+\operatorname{caf\'e}
+\operatorname{\"o\ss}
+\operatorname{\c{c} \dots}
+\operatorname{\ae\o}
+\operatorname{a $x$ b}
+\operatorname{\'{e}$x$}
+\operatorname\'e
+\mathop{caf\'e}
+\mathop{\"o\ss}
+\mathop{\c{c} \dots}
+\mathop{\ae\o}
+\mathop{a $x$ b}
+\mathop{\'{e}$x$}
+\mathop\'e
+\char`a
+\text{\char`a}
+\text{\char`a
+\char `a
+\text{\char `a}
+\text{\char `a
+\char{}`a
+\text{\char{}`a}
+\text{\char{}`a
+\char {} `a
+\text{\char {} `a}
+\text{\char {} `a
+\char{`a}
+\text{\char{`a}}
+\text{\char{`a}
+\char{ }a
+\text{\char{ }a}
+\text{\char{ }a
+\char
+\text{\char}
+\text{\char
+\char 
+\text{\char }
+\text{\char 
+\char`
+\text{\char`}
+\text{\char`
+\char`\x
+\text{\char`\x}
+\text{\char`\x
+\char`ab
+\text{\char`ab}
+\text{\char`ab
+\char65
+\text{\char65}
+\text{\char65
+\char"41
+\text{\char"41}
+\text{\char"41
+\charx
+\text{\charx}
+\text{\charx
+\char{}
+\text{\char{}}
+\text{\char{}
+\text{\ssx}
+\text{\ss
+\ssx
+\text{\ldotsx}
+\text{\ldots
+\ldotsx
+\text{\lx}
+\text{\l
+\lx
+\text{\aex}
+\text{\ae
+\aex
+\text{\textbackslashx}
+\text{\textbackslash
+\textbackslashx
+\text{\quadx}
+\text{\quad
+\quadx
+\text{\cx}
+\cx
+\text{\{
+\text{a\{
+\text{\}
+\text{a\}
+\text{\$
+\text{a\$
+\text{\%
+\text{a\%
+\text{\&
+\text{a\&
+\text{\#
+\text{a\#
+\text{\_
+\text{a\_
+\text{\ 
+\text{a\ 
+\text{\,
+\text{a\,
+\text{\;
+\text{a\;
+\text{\:
+\text{a\:
+\text{\!
+\text{a\!
+\text{\>
+\text{a\>
+\text{\\
+\text{a\\
+\text{\-
+\text{a\-
+\text{\/
+\text{a\/
+\text{\@
+\text{a\@
+\text{\
+\text{a\
+\text{\'e\
+\text{a----b}
+\text{a-b--c}
+\text{%}
+\text{a%b}
+\text{50\%}
+\text{a % b}
+\text{a $\text{\'e}$ b}
+\text{a \(x\) b}
+\text{a $\'e$ b}
+\text{\'{\'e}}
+\text{\'\"e}
+\text{\'$x$}
+\text{\unknowncommand}
+\text{{\'e}}
+\text{\'{e}\'{e}}
+\text{na\"\i ve}
+\text{\'E\`A\^O}
+\text{\v{s}\v{c}\v{z}}
+\text{Erd\H{o}s}
+\text{\k{a}\k{e}}
+\text{\r{u}\r{a}}
+\text{\d{s}\b{t}}
+\text{\=a\.z\u{g}}
