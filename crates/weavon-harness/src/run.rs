@@ -19,8 +19,6 @@ pub(super) enum RunOutcome<'a> {
     NotRecorded,
     /// The unit cannot run. The text gives the cause.
     Skipped(String),
-    /// The unit tests a Unix behaviour, and the run is on Windows. The
-    /// stored oracle result is the Unix result, so the unit does not apply.
     UnixOnly(&'static str),
     NoResult {
         expected: &'a Outcome,
@@ -86,8 +84,6 @@ pub(crate) fn unix_only_reason(unit: &Unit) -> Option<&'static str> {
     None
 }
 
-/// The reason why `unit` does not apply when the run is on Windows
-/// (`windows`), or `None` when it applies.
 pub(super) fn unix_only_on(windows: bool, unit: &Unit) -> Option<&'static str> {
     windows.then(|| unix_only_reason(unit)).flatten()
 }
@@ -241,7 +237,6 @@ pub(super) fn run(session: Session) -> Result<bool, String> {
         }
         problems.push(result);
     }
-    // Each unit is in one of the four counts, so the counts add up to the units.
     println!(
         "harness: {} units: {passing} pass, {} fail, {skipped} skipped, {unix_only} Unix only",
         results.len(),
@@ -500,8 +495,6 @@ pub fn check_baseline(
     Ok(baseline_check(&baseline, &results))
 }
 
-/// Compares `results` with `baseline`. A unit that does not apply on this
-/// platform is neither a regression nor skipped.
 pub(super) fn baseline_check(
     baseline: &BTreeSet<String>,
     results: &[UnitResult<'_>],
