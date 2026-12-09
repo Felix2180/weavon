@@ -212,6 +212,12 @@ This file records each notable change to Weavon. The version numbers follow
   symbolic link. `weavon build -o FILE` now stops with a hint to use
   `--output-dir`.
 
+### Fixed
+
+- Native `--sandbox` mode no longer gives a Lua filter the host working
+  directory in `PANDOC_WRITER_OPTIONS.variables.curdir`. Compatibility mode
+  still gives the working directory, as <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> does.
+
 ## [0.3.0] - 2026-12-07
 
 This release moves compatibility mode to <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->, adds major embedded PDF,
