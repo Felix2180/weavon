@@ -88,10 +88,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         }
         walk_blocks_mut(&mut content, |block| {
             if let Block::Table(table) = block {
-                if let Some((short, mut long)) = float.caption.clone() {
-                    if let Some(label) = &float.label {
-                        remove_caption_label_span(&mut long, label);
-                    }
+                if let Some((short, long)) = float.caption.clone() {
                     table.caption = Caption {
                         short,
                         long: vec![Block::Plain(long)],
@@ -99,6 +96,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 }
                 if let Some(label) = &float.label {
                     table.attr.id = label.clone();
+                    remove_label_spans(&mut **table, label);
                 }
             }
         });
@@ -131,10 +129,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         };
         let mut block = result?;
         if is_longtable && let Block::Table(table) = &mut block {
-            if let Some((short, mut long)) = float.caption {
-                if let Some(label) = &float.label {
-                    remove_caption_label_span(&mut long, label);
-                }
+            if let Some((short, long)) = float.caption {
                 table.caption = Caption {
                     short,
                     long: vec![Block::Plain(long)],
@@ -142,6 +137,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             }
             if let Some(label) = float.label {
                 self.number_float(1, &label);
+                remove_label_spans(&mut **table, &label);
                 table.attr.id = label;
             }
         }
@@ -653,31 +649,38 @@ fn relative_column_width(text: &str) -> ColWidth {
         .map_or(ColWidth::ColWidthDefault, ColWidth::ColWidth)
 }
 
-fn remove_caption_label_span(inlines: &mut Vec<Inline>, label: &str) {
-    let mut out = Vec::with_capacity(inlines.len());
-    let mut removed_prev = false;
-    for inline in inlines.drain(..) {
-        let is_target = matches!(
-            &inline,
-            Inline::Span(b)
-                if b.0.id.as_str() == label
-                    && b.0.classes.is_empty()
-                    && b.1.is_empty()
-                    && matches!(
-                        b.0.attributes.as_slice(),
-                        [(k, v)] if k.as_str() == "label" && v.as_str() == label
-                    )
-        );
-        if is_target {
-            removed_prev = true;
-            continue;
+/// Removes from `node` each empty span of `\label{label}` and the space or
+/// line end directly after it, as Pandoc does when the label names the table
+/// or the theorem that holds the span.
+pub(super) fn remove_label_spans<T: Walkable + ?Sized>(node: &mut T, label: &str) {
+    struct LabelSpans<'l>(&'l str);
+    impl VisitorMut for LabelSpans<'_> {
+        fn inlines(&mut self, inlines: &mut Vec<Inline>) {
+            let mut after_label = false;
+            inlines.retain(|inline| {
+                let keep = if is_label_span(inline, self.0) {
+                    false
+                } else {
+                    !(after_label && matches!(inline, Inline::Space | Inline::SoftBreak))
+                };
+                after_label = !keep;
+                keep
+            });
         }
-        if removed_prev && inline == Inline::Space && out.last() == Some(&Inline::Space) {
-            removed_prev = false;
-            continue;
-        }
-        removed_prev = false;
-        out.push(inline);
     }
-    *inlines = out;
+    walk_mut(node, &mut LabelSpans(label));
+}
+
+pub(super) fn is_label_span(inline: &Inline, label: &str) -> bool {
+    matches!(
+        inline,
+        Inline::Span(b)
+            if b.0.id.as_str() == label
+                && b.0.classes.is_empty()
+                && b.1.is_empty()
+                && matches!(
+                    b.0.attributes.as_slice(),
+                    [(k, v)] if k.as_str() == "label" && v.as_str() == label
+                )
+    )
 }

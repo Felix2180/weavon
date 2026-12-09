@@ -54,7 +54,7 @@ use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
-use weavon_ast::walk::{walk_blocks_mut, walk_inlines_mut};
+use weavon_ast::walk::{VisitorMut, Walkable, walk_blocks_mut, walk_inlines_mut, walk_mut};
 use weavon_ast::{
     Alignment, Attr, Block, Caption, Cell, Citation, CitationMode, ColSpec, ColWidth, Format,
     Inline, ListAttributes, ListNumberDelim, ListNumberStyle, MathType, MetaValue, QuoteType, Row,
