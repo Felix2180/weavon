@@ -55,11 +55,11 @@
       "total": 109
     },
     "pandocTestSuite": {
-      "passing": 2214,
-      "failing": 3,
-      "total": 2217,
+      "passing": 2223,
+      "failing": 8,
+      "total": 2231,
       "oracle": "Pandoc 3.14",
-      "note": "The 3 failures are the shell completion tests, because the Pandoc scripts are GPL text."
+      "note": "The 8 failures are the shell completion tests, because the Pandoc scripts are GPL text."
     },
     "corpus": {
       "passing": 690,

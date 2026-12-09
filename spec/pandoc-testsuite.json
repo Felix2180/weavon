@@ -3,25 +3,25 @@
  "program": "weavon",
  "totals": {
   "units": 4170,
-  "run": 2217,
-  "pass": 2214,
-  "fail": 3,
-  "skipped": 1953,
-  "excluded": 14,
+  "run": 2231,
+  "pass": 2223,
+  "fail": 8,
+  "skipped": 1939,
+  "excluded": 0,
   "unsupported": 1939
  },
  "groups": {
   "command": {
-   "run": 1877,
-   "pass": 1874,
-   "fail": 3,
-   "excluded": 7
+   "run": 1884,
+   "pass": 1879,
+   "fail": 5,
+   "excluded": 0
   },
   "old": {
-   "run": 169,
-   "pass": 169,
-   "fail": 0,
-   "excluded": 5
+   "run": 174,
+   "pass": 172,
+   "fail": 2,
+   "excluded": 0
   },
   "readers/docx": {
    "run": 105,
@@ -42,10 +42,10 @@
    "excluded": 0
   },
   "readers/pptx": {
-   "run": 0,
+   "run": 1,
    "pass": 0,
-   "fail": 0,
-   "excluded": 1
+   "fail": 1,
+   "excluded": 0
   },
   "readers/rtf": {
    "run": 16,
@@ -54,10 +54,10 @@
    "excluded": 0
   },
   "readers/xlsx": {
-   "run": 0,
-   "pass": 0,
+   "run": 1,
+   "pass": 1,
    "fail": 0,
-   "excluded": 1
+   "excluded": 0
   }
  },
  "unsupported": {
@@ -413,6 +413,7 @@
   "command/10185.md#2",
   "command/1023.md#1",
   "command/1023.md#2",
+  "command/1023.md#3",
   "command/10236.md#1",
   "command/10236.md#2",
   "command/10236.md#3",
@@ -670,6 +671,7 @@
   "command/2118.md#1",
   "command/2228.md#1",
   "command/2337.md#1",
+  "command/2378.md#1",
   "command/2397.md#1",
   "command/2434.md#1",
   "command/2434.md#2",
@@ -984,7 +986,6 @@
   "command/4653.md#1",
   "command/4667.md#1",
   "command/4669.md#1",
-  "command/4669.md#2",
   "command/4677.md#1",
   "command/4690.md#1",
   "command/4715.md#1",
@@ -1097,6 +1098,7 @@
   "command/5321.md#2",
   "command/5340.md#1",
   "command/5360.md#1",
+  "command/5367.md#1",
   "command/5368.md#1",
   "command/5369.md#1",
   "command/5407.md#1",
@@ -1108,6 +1110,7 @@
   "command/5446.md#1",
   "command/5474-figures.md#1",
   "command/5474-tables.md#1",
+  "command/5476.md#1",
   "command/5495.md#1",
   "command/5519.md#1",
   "command/5529.md#1",
@@ -1143,6 +1146,7 @@
   "command/5711.md#1",
   "command/5714.md#1",
   "command/5740.md#1",
+  "command/5753.md#1",
   "command/5793.md#1",
   "command/5793.md#2",
   "command/5795.md#1",
@@ -1471,6 +1475,7 @@
   "command/8216.md#2",
   "command/8219.md#1",
   "command/8236.md#1",
+  "command/8240.md#1",
   "command/8243.md#1",
   "command/8251.md#1",
   "command/8251.md#2",
@@ -1957,7 +1962,6 @@
   "command/latex-math-trailing-space.md#1",
   "command/latex-math-trailing-space.md#2",
   "command/latex-math-trailing-space.md#3",
-  "command/latex-opt-arg-state.md#1",
   "command/latex-opt-arg-state.md#2",
   "command/latex-tabular-column-specs.md#1",
   "command/latex-tokenize-hash-positions.md#1",
@@ -2079,6 +2083,7 @@
   "command/opendocument-styles.md#5",
   "command/opendocument-styles.md#6",
   "command/pandoc-citeproc-118.md#1",
+  "command/pandoc-citeproc-119.md#1",
   "command/pandoc-citeproc-13.md#1",
   "command/pandoc-citeproc-136.md#1",
   "command/pandoc-citeproc-14.md#1",
@@ -2261,7 +2266,6 @@
   "command/yaml-metadata-blocks.md#4",
   "command/yaml-metadata-blocks.md#5",
   "command/yaml-with-chomp.md#1",
-  "old/ansi/ansi",
   "old/asciidoc/reader/basic",
   "old/asciidoc/writer/basic",
   "old/asciidoc/writer/basic#2",
@@ -2301,6 +2305,8 @@
   "old/haddock/writer/basic",
   "old/haddock/writer/tables",
   "old/html/reader",
+  "old/html/writer/basic",
+  "old/html/writer/basic#2",
   "old/html/writer/lhs to lhs",
   "old/html/writer/lhs to normal",
   "old/html/writer/nordics table",
@@ -2327,7 +2333,6 @@
   "old/jats/writer/jats_publishing/basic",
   "old/jats/writer/jats_publishing/tables",
   "old/jira/reader",
-  "old/jira/writer/basic",
   "old/jira/writer/tables",
   "old/latex/reader/basic",
   "old/latex/reader/lhs",
@@ -2405,6 +2410,9 @@
   "old/rtf/writer/basic",
   "old/rtf/writer/tables",
   "old/s5/html4 writer (fragment)",
+  "old/s5/html4 writer (inserts)",
+  "old/s5/s5 writer (basic)",
+  "old/s5/s5 writer (fancy)",
   "old/textile/reader",
   "old/textile/writer/basic",
   "old/textile/writer/tables",
@@ -2600,27 +2608,18 @@
   "readers/rtf/table_nested",
   "readers/rtf/table_nested_malformed_itap",
   "readers/rtf/table_simple",
-  "readers/rtf/unicode"
+  "readers/rtf/unicode",
+  "readers/xlsx/sheet extraction"
  ],
  "failing": [
+  "command/4669.md#2",
   "command/completion.md#1",
   "command/completion.md#2",
-  "command/completion.md#3"
+  "command/completion.md#3",
+  "command/latex-opt-arg-state.md#1",
+  "old/ansi/ansi",
+  "old/jira/writer/basic",
+  "readers/pptx/text extraction"
  ],
- "excluded_tests": {
-  "command/1023.md#3": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here (LIM-287).",
-  "command/2378.md#1": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here (LIM-287).",
-  "command/5367.md#1": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here (LIM-287).",
-  "command/5476.md#1": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here (LIM-287).",
-  "command/5753.md#1": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here (LIM-287).",
-  "command/8240.md#1": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here (LIM-287).",
-  "command/pandoc-citeproc-119.md#1": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here (LIM-287).",
-  "old/html/writer/basic": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here (LIM-287).",
-  "old/html/writer/basic#2": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here (LIM-287).",
-  "old/s5/s5 writer (basic)": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here (LIM-287).",
-  "old/s5/s5 writer (fancy)": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here (LIM-287).",
-  "old/s5/html4 writer (inserts)": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here (LIM-287).",
-  "readers/pptx/text extraction": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here (LIM-287); Weavon still differs from the oracle in SmartArt words (LIM-288).",
-  "readers/xlsx/sheet extraction": "Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here (LIM-287)."
- }
+ "excluded_tests": {}
 }

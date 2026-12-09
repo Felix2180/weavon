@@ -58,6 +58,7 @@ def _build_minimal_repo_copy(dst_root: Path) -> None:
         "spec/server-summary.json",
         "spec/corpus.json",
         "spec/pandoc-testsuite.json",
+        "tools/pandoc-testsuite/exclusions.json",
         *D.BENCH_RESULT_FILES.values(),
         "spec/inventory/oracle.json",
         "spec/inventory/input-formats.json",

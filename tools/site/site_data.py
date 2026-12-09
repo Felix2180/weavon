@@ -620,7 +620,7 @@ def load_repo_facts(root: Path = ROOT) -> dict:
         "failing": int(suite_data["totals"]["fail"]),
         "total": int(suite_data["totals"]["run"]),
         "oracle": suite_oracle.replace("pandoc ", "Pandoc "),
-        "excluded": int(suite_data["totals"]["excluded"]),
+        "excluded": len(json.loads((root / "tools/pandoc-testsuite/exclusions.json").read_text(encoding="utf-8"))["exclusions"]),
     }
 
     release_yml = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")

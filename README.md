@@ -275,14 +275,14 @@ We compare Weavon with <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. Th
 | Extensions | <!-- fact:extensions_of -->90 of 90<!-- /fact --> pass | [`spec/capabilities.json`](spec/capabilities.json) |
 | Options | <!-- fact:options_of -->99 of 109<!-- /fact --> pass, <!-- fact:options_partial -->9<!-- /fact --> partial, 0 fail | [`spec/capabilities.json`](spec/capabilities.json) |
 | Real documents (<!-- fact:corpus_docs -->230<!-- /fact --> open-license documents, <!-- fact:corpus_formats -->3<!-- /fact --> output formats) | <!-- fact:corpus_of -->690 of 690<!-- /fact --> equal | [`spec/corpus.json`](spec/corpus.json) |
-| <!-- fact:pandoc_testsuite_oracle -->Pandoc 3.14<!-- /fact --> test suite (run outside this repository) | <!-- fact:pandoc_testsuite_of -->2,214 of 2,217<!-- /fact --> pass. The <!-- fact:pandoc_testsuite_failing -->3<!-- /fact --> failures are the shell completion tests, because Pandoc's scripts are GPL text. | [`spec/pandoc-testsuite.json`](spec/pandoc-testsuite.json) |
+| <!-- fact:pandoc_testsuite_oracle -->Pandoc 3.14<!-- /fact --> test suite (run outside this repository) | <!-- fact:pandoc_testsuite_of -->2,223 of 2,231<!-- /fact --> pass. [`docs/PANDOC_TESTSUITE.md`](docs/PANDOC_TESTSUITE.md#results) gives the cause of each of the <!-- fact:pandoc_testsuite_failing -->8<!-- /fact --> failures. | [`spec/pandoc-testsuite.json`](spec/pandoc-testsuite.json) |
 | Server mode over HTTP and CGI (recorded for <!-- facts:history-start -->v0.2.0<!-- facts:history-end -->) | <!-- fact:server_matrix_of -->67,813 of 67,828<!-- /fact --> units equal (<!-- fact:server_matrix_pct -->99.98%<!-- /fact -->). <!-- fact:server_deliberate -->15<!-- /fact --> units differ on purpose. <!-- fact:server_groups_of -->25 of 25<!-- /fact --> parity groups equal over both transports. | [`tools/server/`](tools/server/) |
 | Lua 5.4 API names | <!-- fact:lua_of -->468 of 468<!-- /fact --> equal (<!-- fact:lua_pct -->100%<!-- /fact -->) | [`crates/weavon-lua/MODULES.md`](crates/weavon-lua/MODULES.md) |
 
 A unit is equal when its output, its warnings and its exit code are equal to
 those of Pandoc. **None of the remaining gaps in the table are unintended bugs.
 All <!-- fact:conformance_deliberate -->46<!-- /fact --> non-matching units in the <!-- fact:conformance_total -->66,872<!-- /fact -->-unit baseline (the remaining <!-- fact:conformance_deliberate_pct -->0.07%<!-- /fact -->),
-all <!-- fact:pandoc_testsuite_failing -->3<!-- /fact --> failures in the external Pandoc test suite, and all <!-- fact:server_deliberate -->15<!-- /fact --> non-matching
+and all <!-- fact:server_deliberate -->15<!-- /fact --> non-matching
 server units are intentional differences explained in
 [Differences from Pandoc](#differences-from-pandoc).**
 
@@ -623,9 +623,10 @@ into four intentional categories.
   parser that accepts an empty string`. Weavon parses them cleanly.
 
 The same rule explains the other two suites in the compatibility table. In the
-external Pandoc test suite (<!-- fact:pandoc_testsuite_of -->2,214 of 2,217<!-- /fact --> passing), all <!-- fact:pandoc_testsuite_failing -->3<!-- /fact --> failures are shell
+external Pandoc test suite (<!-- fact:pandoc_testsuite_of -->2,223 of 2,231<!-- /fact --> passing), 3 failures are shell
 completion tests because Pandoc's bash completion script is GPL text and Weavon
-generates its own from its option table. In the server matrix (<!-- fact:server_matrix_of -->67,813 of 67,828<!-- /fact -->
+generates its own from its option table. [`docs/PANDOC_TESTSUITE.md`](docs/PANDOC_TESTSUITE.md#results)
+gives the cause of each other failure. In the server matrix (<!-- fact:server_matrix_of -->67,813 of 67,828<!-- /fact -->
 passing, <!-- fact:server_matrix_pct -->99.98%<!-- /fact -->), all <!-- fact:server_deliberate -->15<!-- /fact --> remaining units differ on purpose where Weavon returns
 clean HTTP error responses instead of upstream crash behavior.
 

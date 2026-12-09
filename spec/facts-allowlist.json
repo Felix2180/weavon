@@ -4688,12 +4688,6 @@
     },
     {
       "path": "docs/PANDOC_TESTSUITE.md",
-      "text": "The 3 failing tests are the shell completion tests, because Pandoc's completion",
-      "class": "not-a-fact",
-      "reason": "documentation example, parser/resource limit, or specification note"
-    },
-    {
-      "path": "docs/PANDOC_TESTSUITE.md",
       "text": "The tree has 2,231 tests that the tool supports and an estimated 1,939 tests",
       "class": "not-a-fact",
       "reason": "documentation example, parser/resource limit, or specification note"
@@ -4718,9 +4712,9 @@
     },
     {
       "path": "docs/PANDOC_TESTSUITE.md",
-      "text": "| `command` | 1884 | 1877 | 1874 | 7 |",
+      "text": "| `command` | 1884 | 1884 | 1879 | 0 |",
       "class": "record",
-      "reason": "upstream Pandoc 3.13 Haskell-only test group count in Pandoc testsuite breakdown"
+      "reason": "upstream Pandoc 3.14 Haskell-only test group count in Pandoc testsuite breakdown"
     },
     {
       "path": "docs/PANDOC_TESTSUITE.md",
@@ -5042,9 +5036,9 @@
     },
     {
       "path": "docs/PANDOC_TESTSUITE.md",
-      "text": "| `old` | 174 | 169 | 169 | 5 |",
+      "text": "| `old` | 174 | 174 | 172 | 0 |",
       "class": "record",
-      "reason": "upstream Pandoc 3.13 Haskell-only test group count in Pandoc testsuite breakdown"
+      "reason": "upstream Pandoc 3.14 Haskell-only test group count in Pandoc testsuite breakdown"
     },
     {
       "path": "docs/PANDOC_TESTSUITE.md",
@@ -5072,9 +5066,9 @@
     },
     {
       "path": "docs/PANDOC_TESTSUITE.md",
-      "text": "| `readers/pptx` | 1 | 0 | 0 | 1 |",
+      "text": "| `readers/pptx` | 1 | 1 | 0 | 0 |",
       "class": "record",
-      "reason": "upstream Pandoc 3.13 Haskell-only test group count in Pandoc testsuite breakdown"
+      "reason": "upstream Pandoc 3.14 Haskell-only test group count in Pandoc testsuite breakdown"
     },
     {
       "path": "docs/PANDOC_TESTSUITE.md",
@@ -5084,9 +5078,9 @@
     },
     {
       "path": "docs/PANDOC_TESTSUITE.md",
-      "text": "| `readers/xlsx` | 1 | 0 | 0 | 1 |",
+      "text": "| `readers/xlsx` | 1 | 1 | 1 | 0 |",
       "class": "record",
-      "reason": "upstream Pandoc 3.13 Haskell-only test group count in Pandoc testsuite breakdown"
+      "reason": "upstream Pandoc 3.14 Haskell-only test group count in Pandoc testsuite breakdown"
     },
     {
       "path": "docs/PRIOR_ART.md",
@@ -6567,18 +6561,6 @@
     {
       "path": "tools/oracle.py",
       "text": "\"\"\"Returns the declared version line, for example `pandoc 3.14`.\"\"\"",
-      "class": "record",
-      "reason": "Pandoc oracle provenance, compatibility note, or test fixture that names the oracle version"
-    },
-    {
-      "path": "tools/pandoc-testsuite/exclusions.json",
-      "text": "\"reason\": \"Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here (LIM-287).\"",
-      "class": "record",
-      "reason": "Pandoc oracle provenance, compatibility note, or test fixture that names the oracle version"
-    },
-    {
-      "path": "tools/pandoc-testsuite/exclusions.json",
-      "text": "\"reason\": \"Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here (LIM-287); Weavon still differs from the oracle in SmartArt words (LIM-288).\"",
       "class": "record",
       "reason": "Pandoc oracle provenance, compatibility note, or test fixture that names the oracle version"
     },

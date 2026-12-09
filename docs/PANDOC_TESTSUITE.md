@@ -131,34 +131,46 @@ with the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> oracle (arm64) an
 The oracle fails 14 tests of that tree, so in these tests the tree differs
 from the test suite of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 [`exclusions.json`](../tools/pandoc-testsuite/exclusions.json) lists them by
-identifier, and the run counts them as skipped.
+identifier. With `--oracle`, these tests compare with the output of the
+oracle (see [Tests that compare with the oracle](#tests-that-compare-with-the-oracle)).
 
 The tree has 2,231 tests that the tool supports and an estimated 1,939 tests
-that it cannot run.
+that it cannot run. These tests are Haskell unit tests: they call
+functions of the Pandoc library or give their input and their expected result
+as Haskell values. No command line can run them, so they are skipped.
 
 | Program | Run | Pass | Fail | Skipped |
 | --- | ---: | ---: | ---: | ---: |
 | Oracle | 2,231 | 2,217 | 14 | 1,939 |
-| Weavon | 2,217 | 2,214 | 3 | 1,953 |
+| Weavon | 2,231 | 2,223 | 8 | 1,939 |
 
-The 3 failing tests are the shell completion tests, because Pandoc's completion
-scripts are GPL text that Weavon does not copy. `spec/pandoc-testsuite.json`
-records the totals and the identifiers of the passing, failing and excluded
-tests. `spec/pandoc-testsuite-baseline.json` holds each passing identifier of
-the same run.
+These tests fail in Weavon:
+
+| Test | Cause |
+| --- | --- |
+| `command/completion.md#1`, `#2`, `#3` | Pandoc's completion scripts are GPL text that Weavon does not copy. |
+| `readers/pptx/text extraction` | The words of a SmartArt list differ from the oracle. |
+| `command/4669.md#2` | Weavon keeps a `<handout>` tag as text. The test is in the baseline, so this is a regression. |
+| `command/latex-opt-arg-state.md#1` | Weavon loses the text after an optional argument. The test is in the baseline, so this is a regression. |
+| `old/ansi/ansi` | Weavon drops a blank line. The test is in the baseline, so this is a regression. |
+| `old/jira/writer/basic` | Weavon escapes `+` and writes one more blank line. The test is in the baseline, so this is a regression. |
+
+`spec/pandoc-testsuite.json` records the totals and the identifiers of the
+passing, failing and excluded tests. `spec/pandoc-testsuite-baseline.json`
+holds the passing identifiers that a run must keep.
 
 ### Supported tests and unsupported groups
 
 | Group | Tests | Run | Pass | Excluded |
 |---|---:|---:|---:|---:|
-| `command` | 1884 | 1877 | 1874 | 7 |
-| `old` | 174 | 169 | 169 | 5 |
+| `command` | 1884 | 1884 | 1879 | 0 |
+| `old` | 174 | 174 | 172 | 0 |
 | `readers/docx` | 105 | 105 | 105 | 0 |
 | `readers/fb2` | 6 | 6 | 6 | 0 |
 | `readers/odt` | 44 | 44 | 44 | 0 |
-| `readers/pptx` | 1 | 0 | 0 | 1 |
+| `readers/pptx` | 1 | 1 | 0 | 0 |
 | `readers/rtf` | 16 | 16 | 16 | 0 |
-| `readers/xlsx` | 1 | 0 | 0 | 1 |
+| `readers/xlsx` | 1 | 1 | 1 | 0 |
 
 | Group | Tests | Reason |
 |---|---:|---|
