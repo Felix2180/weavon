@@ -361,8 +361,6 @@ class VerifyResultsPlantedFaultTests(unittest.TestCase):
 
 
 class SquashMergeTests(unittest.TestCase):
-    """A result commit that passes on a pull request must also pass on main after a squash merge."""
-
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

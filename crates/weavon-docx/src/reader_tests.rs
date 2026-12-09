@@ -1,4 +1,4 @@
-//! Reader rules found with black-box probes of <!-- facts:history-start -->Pandoc 3.13<!-- facts:history-end -->: emoji runs,
+//! Reader rules found with black-box probes of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->: emoji runs,
 //! horizontal rules, table rows, captions, list continuations, comment ends
 //! and table styles. Each input is a small document written for the test.
 
@@ -68,7 +68,7 @@ pub(crate) fn docx(body: &str, parts: &Parts<'_>) -> Vec<u8> {
 }
 
 pub(crate) fn read_with(bytes: &[u8], options: &ReaderOptions) -> Vec<Block> {
-    crate::convert::read_docx(bytes, options, &mut Context::pure())
+    crate::oracle_dump::read_docx(bytes, options, &mut Context::pure())
         .unwrap()
         .blocks
 }
@@ -145,7 +145,7 @@ fn a_passed_deadline_stops_the_reader_at_a_paragraph() {
     let mut context = Context::pure();
     context.set_deadline(Some(std::time::Instant::now()));
     let error =
-        crate::convert::read_docx(&bytes, &ReaderOptions::default(), &mut context).unwrap_err();
+        crate::oracle_dump::read_docx(&bytes, &ReaderOptions::default(), &mut context).unwrap_err();
     assert_eq!(error.to_string(), "The conversion deadline passed.");
 }
 
@@ -197,6 +197,8 @@ fn goback_bookmark_drops_empty_para_merges_words_and_preserves_multi_child_stron
     );
 }
 
+/// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> does not end on this input. Weavon stops at the note
+/// cycle (I-DOCX-01).
 #[test]
 fn notes_with_the_same_id_expand_until_the_reference_cycles() {
     let footnotes = r#"<w:footnote w:id="1"><w:p><w:r><w:t>foot</w:t><w:endnoteReference w:id="1"/></w:r></w:p></w:footnote>"#;
@@ -1285,7 +1287,7 @@ fn comment_end_nests_in_the_anchor_before_it_and_in_the_title() {
     let mut options = ReaderOptions::default();
     options.track_changes = TrackChanges::AllChanges;
     let read_doc = |body: String| {
-        crate::convert::read_docx(&docx(&body, &parts), &options, &mut Context::pure()).unwrap()
+        crate::oracle_dump::read_docx(&docx(&body, &parts), &options, &mut Context::pure()).unwrap()
     };
     let without_starts = |inlines: &[Inline]| -> Vec<Inline> {
         inlines
@@ -1431,7 +1433,8 @@ fn read_in_mode(body: &str, mode: weavon_core::CompatMode) -> Pandoc {
         ..Parts::default()
     };
     let mut context = Context::pure().with_compat(mode);
-    crate::convert::read_docx(&docx(body, &parts), &ReaderOptions::default(), &mut context).unwrap()
+    crate::oracle_dump::read_docx(&docx(body, &parts), &ReaderOptions::default(), &mut context)
+        .unwrap()
 }
 
 fn heading(id: &str, inlines: Vec<Inline>) -> Block {
@@ -1709,11 +1712,12 @@ fn fast_paragraph_enforces_exact_footnote_nesting_depth_limit() {
 
     let mut ctx_fast = Context::pure();
     ctx_fast.limits.max_nesting_depth = 12;
-    let fast_res = crate::convert::read_docx(&fast_bytes, &ReaderOptions::default(), &mut ctx_fast);
+    let fast_res =
+        crate::oracle_dump::read_docx(&fast_bytes, &ReaderOptions::default(), &mut ctx_fast);
 
     let mut ctx_fallback = Context::pure();
     ctx_fallback.limits.max_nesting_depth = 12;
-    let fallback_res = crate::convert::read_docx(
+    let fallback_res = crate::oracle_dump::read_docx(
         &fallback_bytes,
         &ReaderOptions::default(),
         &mut ctx_fallback,
@@ -1746,7 +1750,7 @@ fn native_mode_comments_match_fallback_across_notes_bailouts_and_fast_tables() {
     options.track_changes = TrackChanges::AllChanges;
     let read_native = |body: &str| {
         let mut ctx = Context::pure().with_compat(weavon_core::CompatMode::Native);
-        crate::convert::read_docx(&docx(body, &parts), &options, &mut ctx)
+        crate::oracle_dump::read_docx(&docx(body, &parts), &options, &mut ctx)
             .unwrap()
             .blocks
     };
@@ -1815,7 +1819,7 @@ fn deferred_heading_bookmarks_preserve_str_boundaries_and_duplicate_precedence()
     };
     let read_compat = |body: &str| {
         let mut ctx = Context::pure().with_compat(weavon_core::CompatMode::Pandoc3_14);
-        crate::convert::read_docx(&docx(body, &parts), &ReaderOptions::default(), &mut ctx)
+        crate::oracle_dump::read_docx(&docx(body, &parts), &ReaderOptions::default(), &mut ctx)
             .unwrap()
             .blocks
     };
@@ -1871,7 +1875,7 @@ fn fast_table_low_cell_budget_rejects_cleanly() {
     let bytes = docx(&body, &Parts::default());
     let mut ctx = Context::pure();
     ctx.limits.max_table_cells = 10;
-    let res = crate::convert::read_docx(&bytes, &ReaderOptions::default(), &mut ctx);
+    let res = crate::oracle_dump::read_docx(&bytes, &ReaderOptions::default(), &mut ctx);
     assert!(
         res.is_err(),
         "expected budget rejection for 2000-cell table"

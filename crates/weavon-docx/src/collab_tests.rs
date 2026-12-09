@@ -48,6 +48,7 @@ fn native() -> Context {
 fn write(doc: &Pandoc, options: &WriterOptions, context: &mut Context) -> Vec<u8> {
     let mut options = options.clone();
     options.native_features = context.compat_mode().is_native();
+    crate::oracle_dump::writer_input(doc, &options, context, &[]);
     crate::writer::DocxWriter
         .write(doc, &options, context)
         .unwrap()
@@ -519,7 +520,7 @@ fn heading_style_survives_after_deleted_paragraph_in_compat_and_native() {
         let mut options = ReaderOptions::default();
         options.track_changes = TrackChanges::AcceptChanges;
         let back =
-            crate::convert::read_docx(&bytes, &options, &mut Context::pure().with_compat(mode))
+            crate::oracle_dump::read_docx(&bytes, &options, &mut Context::pure().with_compat(mode))
                 .unwrap();
         assert_eq!(back.blocks.len(), 1, "{mode:?}: {:?}", back.blocks);
         let Block::Header(h) = &back.blocks[0] else {
@@ -602,7 +603,7 @@ fn surviving_heading_with_deleted_mark_before_next_heading_keeps_both_headings()
         let mut options = ReaderOptions::default();
         options.track_changes = TrackChanges::AcceptChanges;
         let back =
-            crate::convert::read_docx(&bytes, &options, &mut Context::pure().with_compat(mode))
+            crate::oracle_dump::read_docx(&bytes, &options, &mut Context::pure().with_compat(mode))
                 .unwrap();
         assert_eq!(back.blocks.len(), 2, "{mode:?}: {:?}", back.blocks);
         let Block::Header(first) = &back.blocks[0] else {
@@ -671,7 +672,7 @@ fn non_empty_body_paragraph_with_deleted_mark_does_not_absorb_following_heading(
         let mut options = ReaderOptions::default();
         options.track_changes = TrackChanges::AcceptChanges;
         let back =
-            crate::convert::read_docx(&bytes, &options, &mut Context::pure().with_compat(mode))
+            crate::oracle_dump::read_docx(&bytes, &options, &mut Context::pure().with_compat(mode))
                 .unwrap();
         assert_eq!(back.blocks.len(), 2, "{mode:?}: {:?}", back.blocks);
         assert_eq!(back.blocks[0], para("Body text"), "{mode:?}");
@@ -1052,7 +1053,7 @@ fn read_google(body: &str, mode: CompatMode, track_changes: TrackChanges) -> Vec
     let mut options = ReaderOptions::default();
     options.track_changes = track_changes;
     options.native_features = mode.is_native();
-    crate::convert::read_docx(
+    crate::oracle_dump::read_docx(
         &docx(body, &parts),
         &options,
         &mut Context::pure().with_compat(mode),
