@@ -6857,6 +6857,36 @@
       "text": "self.assertIn(\"the sleeper ran longer than 1 s\", str(stop.exception))",
       "class": "not-a-fact",
       "reason": "planted output or time limit in a same-behaviour kit test"
+    },
+    {
+      "path": "tools/fonts/README.md",
+      "text": "- **Characters.** Each code point that both `cmap` tables map. `sfnt.py` reads the advance width from `hmtx`, and the tool scales it to 1,000 units per em. On the 803 faces of this Mac that `sfnt.py` can read, it gives the same widths as fontTools 4.60.1. A width is equal when the difference is less than 0.5 units. `exact` counts the widths with no difference.",
+      "class": "not-a-fact",
+      "reason": "tool constant of tools/fonts/metric_widths.py (1,000 units per em, 0.5 unit tolerance, 1,000 test strings)"
+    },
+    {
+      "path": "tools/fonts/README.md",
+      "text": "- **Strings.** 1,000 strings: the 50 words in `WORDS` that both fonts map, and random strings with the fixed seed 20261209. The characters of the random strings come from a set of 361 code points: ASCII, Latin-1, Latin Extended-A, and the WGL4 Latin and punctuation characters in `WGL4_LATIN_AND_PUNCTUATION`. A string is equal when the sums of the widths differ by less than 0.5 units. The string check finds small differences that add up along a line.",
+      "class": "not-a-fact",
+      "reason": "tool constant of tools/fonts/metric_widths.py (1,000 units per em, 0.5 unit tolerance, 1,000 test strings)"
+    },
+    {
+      "path": "tools/fonts/README.md",
+      "text": "The pairs with 1,000 of 1,000 strings in each face are equal on the set of 361 characters. Outside that set they differ on 83 to 185 characters. The differences are Hebrew letters and Hebrew presentation forms, a few Cyrillic letters, combining marks, and bidirectional control characters. Courier New gives a combining mark a width of 600 units, and Liberation Mono and Cousine give it 0 units.",
+      "class": "not-a-fact",
+      "reason": "tool constant of tools/fonts/metric_widths.py (1,000 units per em, 0.5 unit tolerance, 1,000 test strings)"
+    },
+    {
+      "path": "tools/fonts/tests/test_metric_widths.py",
+      "text": "self.assertIn(\"equal 1000 of 1000\", result.stdout)",
+      "class": "not-a-fact",
+      "reason": "expected output of tools/fonts/metric_widths.py for 1,000 test strings"
+    },
+    {
+      "path": "tools/fonts/tests/test_metric_widths.py",
+      "text": "self.assertNotIn(\"equal 1000 of 1000\", result.stdout)",
+      "class": "not-a-fact",
+      "reason": "expected output of tools/fonts/metric_widths.py for 1,000 test strings"
     }
   ],
   "classes": [
