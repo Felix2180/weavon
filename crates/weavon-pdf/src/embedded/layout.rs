@@ -201,9 +201,8 @@ impl PageNames {
         }
     }
 
-    /// Records that a page named `name` starts at `page_index`. A name set
-    /// earlier on the same page wins, and a name that the page already
-    /// carries on from the page before it changes nothing.
+    /// The first name set on a page wins. A name that the page already
+    /// carries on from the page before it is not recorded again.
     fn start(&mut self, page_index: usize, name: &str) {
         let before = self.0.partition_point(|(p, _)| *p <= page_index);
         let previous = before.checked_sub(1).and_then(|i| self.0.get(i));
@@ -213,9 +212,8 @@ impl PageNames {
         self.0.insert(before, (page_index, name.to_owned()));
     }
 
-    /// The first page of the named group that holds `page_index`: the page
-    /// of the earliest entry in the unbroken run of entries with the name of
-    /// `page_index`. A page without a name is its own group.
+    /// The page of the earliest entry in the run of entries that share the
+    /// name of `page_index`.
     fn group_start(&self, page_index: usize) -> usize {
         let mut at = self.0.partition_point(|(p, _)| *p <= page_index);
         let Some(last) = at.checked_sub(1) else {
