@@ -810,11 +810,9 @@ dependencies = [
 name = "weavon-highlight"
 version = "0.3.0"
 dependencies = [
- "flate2",
  "serde",
  "serde_json",
  "weavon-ast",
- "weavon-buildutil",
  "weavon-highlight-core",
 ]
 
