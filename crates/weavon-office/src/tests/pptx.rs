@@ -1575,3 +1575,32 @@ fn pptx_escapes_quotes_in_text_and_in_refused_math() {
     assert!(slide.contains("a&quot;b&#39;c"), "{slide}");
     assert!(slide.contains(r"$\text{\&quot;{}}$"), "{slide}");
 }
+
+#[test]
+fn pptx_writes_the_tex_of_refused_math_in_its_own_run() {
+    let doc = Pandoc {
+        blocks: vec![Block::Para(vec![
+            Inline::Str("a".into()),
+            Inline::Space,
+            Inline::Math(MathType::InlineMath, r"\text{\textbf{x}}".into()),
+            Inline::Space,
+            Inline::Str("b".into()),
+        ])],
+        ..Pandoc::default()
+    };
+    let mut context = Context::pure();
+    let bytes = write(&doc, &WriterOptions::default(), &mut context).unwrap();
+    let mut archive = Archive::open(&bytes, ArchiveLimits::from_limits(&context.limits)).unwrap();
+    let slide = String::from_utf8(archive.read("ppt/slides/slide1.xml").unwrap().unwrap()).unwrap();
+    let texts: Vec<&str> = slide
+        .split("<a:t>")
+        .skip(1)
+        .filter_map(|part| part.split_once("</a:t>").map(|(text, _)| text))
+        .collect();
+    assert!(
+        texts
+            .windows(3)
+            .any(|run| run == ["a ", r"$\text{\textbf{x}}$", " b"]),
+        "{texts:?}"
+    );
+}
