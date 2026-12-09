@@ -716,7 +716,7 @@ impl Parser<'_> {
                 && let Some(end) = boundaries.drawers[index]
             {
                 let name = name.to_uppercase();
-                let settings = self.setting("d", "t");
+                let settings = self.setting("d", "(not \"LOGBOOK\")");
                 let names = settings
                     .trim_matches(['(', ')'])
                     .split_whitespace()
