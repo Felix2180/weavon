@@ -325,9 +325,6 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         Ok(())
     }
 
-    /// natbib `\citetext{...}`: one citation that holds the citations of
-    /// each citation command in the group. Other text and `{...}` groups
-    /// add nothing, and a group with no citation is an error.
     pub(super) fn citetext(&mut self, source: &str, out: &mut Inlines) -> R<()> {
         self.as_ref().require_group_arg(false, true)?;
         self.skip_spaces();
