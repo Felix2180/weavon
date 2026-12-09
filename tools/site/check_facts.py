@@ -891,12 +891,10 @@ _NUM, _NB, _UNITS_CS, _NOUNS, _MOD_WORD, QTY_RE, _TABLE_CUE_RE, _BARE_NUM_CELL_R
     QUANTITY_GRAMMAR
 )
 _QTY_PREFILTER_RE = re.compile(rf"\d|\b(?i:{_ONES_W}|{_TEENS_W}|{_TENS_W})\b")
-# Each alternative of QTY_RE starts with a digit or a letter, and none can start after an ASCII letter, digit or underscore.
 _QTY_START_RE = re.compile(r"(?<![A-Za-z0-9_])\w")
 
 
 def first_quantity(text: str) -> re.Match[str] | None:
-    """The match of `QTY_RE.search(text)`, tried only where a match can start."""
     for start in _QTY_START_RE.finditer(text):
         found = QTY_RE.match(text, start.start())
         if found:
@@ -1820,7 +1818,6 @@ def _generated_site_paths() -> set[str]:
 
 
 def _check_generated_site(root: Path, repo: dict) -> tuple[set[str], list[Finding]]:
-    """Verifies generated `site/` and `assets/` files byte-for-byte. When `repo` differs from the module data, reports that no compare ran."""
     import build_site  # noqa: E402
 
     site_out = build_site.outputs()
@@ -1828,7 +1825,6 @@ def _check_generated_site(root: Path, repo: dict) -> tuple[set[str], list[Findin
     gen_paths = {"site/" + k for k in site_out.keys()} | {"assets/" + k for k in repo_out.keys()}
     findings: list[Finding] = []
 
-    # build_site renders from the facts that it loaded at import, so the compare is valid only for a tree with those facts.
     if repo != D._REPO:
         differing = sorted(key for key in repo.keys() | D._REPO.keys() if repo.get(key) != D._REPO.get(key))
         findings.append(
