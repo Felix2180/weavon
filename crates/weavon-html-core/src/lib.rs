@@ -1,6 +1,7 @@
 //! Hot HTML writer inner loops: plain inline fast path, tag/text emission,
 //! and streaming syntax-highlighted code emission.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 #![forbid(unsafe_code)]
 
 use std::borrow::Cow;
@@ -867,7 +868,10 @@ fn append_single_line_inlines(
 /// nested `<ul>`) directly into `buf` in a single pass and emit it via one
 /// `Sink::text_ascii_multiline` call. Returns `true` if handled, or `false`
 /// leaving `out` untouched.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the sink, the buffer, the list tags and the wrap limits are separate inputs"
+)]
 pub fn try_render_simple_list_fast(
     out: &mut Sink,
     buf: &mut String,
@@ -1338,7 +1342,10 @@ pub fn write_plain_code_block_fast(
 /// # Errors
 ///
 /// Returns any highlighter error string from [`stream_html_fast`].
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the sink, the buffers, the highlighter session and the block text are separate inputs"
+)]
 pub fn write_highlighted_block_html5_fast<'s>(
     out: &mut Sink,
     code_buf: &mut String,
@@ -1732,7 +1739,10 @@ pub fn try_render_plain_cell_fast(
 ///
 /// Returns `true` if the entire row was emitted, or `false` (leaving `out`
 /// untouched) if any cell needs the general renderer.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the sink, the buffer, the row and the layout flags are separate inputs"
+)]
 pub fn try_render_raw_row_fast(
     out: &mut Sink,
     buf: &mut String,
@@ -1929,7 +1939,6 @@ fn append_simple_grid_rows(
 /// Attempts to render an entire simple pipe/grid table (no table/caption/section
 /// attributes, no explicit column widths, single body, no foot, plain ASCII cells)
 /// directly in `weavon-html-core` (`"s"`) in a single pass via `text_ascii_multiline`.
-#[allow(clippy::too_many_arguments)]
 pub fn try_render_simple_table_fast(
     out: &mut Sink,
     buf: &mut String,
@@ -2018,7 +2027,10 @@ fn cell_open_tag(is_th: bool, html5: bool, align: Alignment) -> &'static str {
 /// # Errors
 ///
 /// Returns any highlighter error message.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the highlighter registry, the session and the line numbering options are separate inputs"
+)]
 pub fn stream_html_fast<'s>(
     out: &mut String,
     version: Option<HtmlVersion>,

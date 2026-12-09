@@ -1858,7 +1858,10 @@ pub(crate) fn blocks_to_ast(items: &[SBlock]) -> Vec<Block> {
 }
 
 /// Shared metadata value.
-#[allow(clippy::enum_variant_names)]
+#[allow(
+    clippy::enum_variant_names,
+    reason = "the variants keep the names of the `MetaValue` constructors of the Pandoc AST"
+)]
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum SMetaValue {
     MetaMap(BTreeMap<Text, SMetaValue>),

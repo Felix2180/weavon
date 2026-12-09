@@ -28,6 +28,7 @@
 //! `weavon_core::Error::App` (exit code 4), as in Pandoc.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 
 pub mod abbreviations;
 mod case_fold;

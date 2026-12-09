@@ -1,5 +1,9 @@
 //! Compares HTML slide decks with the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> executable.
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a failed step stops the test with a panic"
+)]
 
 use std::collections::BTreeMap;
 use std::io::Write;

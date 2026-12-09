@@ -77,7 +77,10 @@ impl From<BoxError> for weavon_core::Error {
 
 /// Compact 8-byte boxed string error for internal diagram/chart parsers.
 #[derive(Debug)]
-#[allow(clippy::box_collection)]
+#[allow(
+    clippy::box_collection,
+    reason = "the box keeps the error at 8 bytes, so each `Result` stays small"
+)]
 pub(crate) struct StrErr(pub(crate) Box<String>);
 
 pub(crate) type StrResult<T> = std::result::Result<T, StrErr>;

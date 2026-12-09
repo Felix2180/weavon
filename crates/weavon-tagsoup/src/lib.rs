@@ -1,5 +1,6 @@
 //! HTML tokenization and rendering.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 #![forbid(unsafe_code)]
 
 mod tokens;

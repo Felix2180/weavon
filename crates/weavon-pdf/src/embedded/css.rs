@@ -258,6 +258,15 @@ fn alpha(value: u64) -> String {
     out.chars().rev().collect()
 }
 
+/// The glyph that fills the gap before a table of contents page number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LeaderKind {
+    /// `leader('.')` fills the gap with evenly spaced dots.
+    Dots,
+    /// `leader(" ")` fills the gap with spaces.
+    Space,
+}
+
 /// One token in a CSS `content:` expression.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum ContentItem {
@@ -266,6 +275,7 @@ pub(super) enum ContentItem {
     CounterPages,
     StringRef(String, StringPolicy),
     TargetCounterPage(CounterStyle),
+    Leader(LeaderKind),
 }
 
 /// Declarations of one `@top-*` / `@bottom-*` margin box.
@@ -566,6 +576,65 @@ pub(super) struct Rule {
     pub(super) page: Option<Option<String>>,
 }
 
+const MAX_VERTICAL_SHIFT: f64 = 720.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum VerticalAlign {
+    Baseline,
+    Middle,
+    Top,
+    Bottom,
+    TextTop,
+    TextBottom,
+    Length(f64),
+    Em(f64),
+    LineHeight(f64),
+}
+
+impl VerticalAlign {
+    pub(super) fn parse(value: &str) -> Option<Self> {
+        let value = value.trim().to_ascii_lowercase();
+        match value.as_str() {
+            "baseline" => Some(VerticalAlign::Baseline),
+            "middle" => Some(VerticalAlign::Middle),
+            "top" => Some(VerticalAlign::Top),
+            "bottom" => Some(VerticalAlign::Bottom),
+            "text-top" => Some(VerticalAlign::TextTop),
+            "text-bottom" => Some(VerticalAlign::TextBottom),
+            _ => {
+                if let Some(percent) = value.strip_suffix('%') {
+                    let fraction = percent.trim().parse::<f64>().ok()? / 100.0;
+                    return fraction
+                        .is_finite()
+                        .then_some(VerticalAlign::LineHeight(fraction));
+                }
+                if let Some(em) = value.strip_suffix("em") {
+                    let factor = em.trim().parse::<f64>().ok()?;
+                    return factor.is_finite().then_some(VerticalAlign::Em(factor));
+                }
+                if let Some(ex) = value.strip_suffix("ex") {
+                    // The x-height is about half the font size without a
+                    // font metric, so `ex` counts as `0.5em`.
+                    let factor = ex.trim().parse::<f64>().ok()? * 0.5;
+                    return factor.is_finite().then_some(VerticalAlign::Em(factor));
+                }
+                let points = parse_points(&value)?;
+                points.is_finite().then_some(VerticalAlign::Length(points))
+            }
+        }
+    }
+
+    pub(super) fn shift(self, font_size: f64, line_height: f64) -> f64 {
+        let shift = match self {
+            VerticalAlign::Length(points) => points,
+            VerticalAlign::Em(factor) => factor * font_size,
+            VerticalAlign::LineHeight(fraction) => fraction * line_height,
+            _ => 0.0,
+        };
+        shift.clamp(-MAX_VERTICAL_SHIFT, MAX_VERTICAL_SHIFT)
+    }
+}
+
 /// Box, flexbox, visual, and pagination declarations for divs and block elements.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct BoxRule {
@@ -594,6 +663,7 @@ pub(super) struct BoxRule {
     pub(super) bold: Option<bool>,
     pub(super) italic: Option<bool>,
     pub(super) mono: Option<bool>,
+    pub(super) vertical_align: Option<VerticalAlign>,
     pub(super) underline: bool,
     pub(super) strike: bool,
     pub(super) break_before: Option<BreakBefore>,
@@ -641,6 +711,7 @@ impl BoxRule {
             bold,
             italic,
             mono,
+            vertical_align,
             break_before,
             break_inside,
             break_after,
@@ -744,6 +815,9 @@ pub(super) struct LinkPseudoRule {
     pub(super) link_class: Option<String>,
     pub(super) internal_only: bool,
     pub(super) content: Vec<ContentItem>,
+    /// The first item of `content` when it is a `leader()`, which the layout
+    /// draws as a stretched fill up to the page number.
+    pub(super) leader: Option<LeaderKind>,
     pub(super) color: Option<Rgb>,
     pub(super) bold: Option<bool>,
     pub(super) italic: Option<bool>,
@@ -1135,6 +1209,10 @@ pub(super) fn parse_sheet(css: &str) -> Sheet {
                         ancestor_id: target.ancestor_id,
                         link_class: target.link_class,
                         internal_only: target.internal_only,
+                        leader: match lp_style.content.first() {
+                            Some(ContentItem::Leader(kind)) => Some(*kind),
+                            _ => None,
+                        },
                         content: lp_style.content.clone(),
                         color: lp_style.color,
                         bold: lp_style.bold,
@@ -1693,6 +1771,26 @@ fn split_top_level_commas(args: &str) -> Vec<&str> {
     out
 }
 
+/// Parses the argument of `leader()` as a single quoted string. A dot string
+/// fills with dots and a space string fills with spaces. Every other value,
+/// including an empty string, is unsupported.
+fn parse_leader(args: &str) -> Option<LeaderKind> {
+    let trimmed = args.trim();
+    let quote = trimmed.as_bytes().first().copied()?;
+    if quote != b'"' && quote != b'\'' {
+        return None;
+    }
+    let (text, end) = parse_css_string(trimmed, 0)?;
+    if end != trimmed.len() {
+        return None;
+    }
+    match text.as_str() {
+        "." => Some(LeaderKind::Dots),
+        " " => Some(LeaderKind::Space),
+        _ => None,
+    }
+}
+
 /// Parses `target-counter(attr(href [url]), page [, style])`. Returns the
 /// counter style, or `None` when the expression is not one the engine uses.
 fn parse_target_counter_page(args: &str) -> Option<CounterStyle> {
@@ -1732,7 +1830,8 @@ fn parse_target_counter_page(args: &str) -> Option<CounterStyle> {
 
 /// Parses a CSS `content:` value into `Some(None)` for `none`/`normal`, or
 /// `Some(Some(items))` for quoted strings, `counter(page)`, `counter(pages)`,
-/// `string(...)`, and `target-counter(attr(href), page)`.
+/// `string(...)`, `target-counter(attr(href), page)`, and `leader('.')` /
+/// `leader(" ")`.
 pub(super) fn parse_content(value: &str) -> Option<Option<Vec<ContentItem>>> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
@@ -1818,6 +1917,12 @@ pub(super) fn parse_content(value: &str) -> Option<Option<Vec<ContentItem>>> {
                 "target-counter" => {
                     if let Some(style) = parse_target_counter_page(args) {
                         items.push(ContentItem::TargetCounterPage(style));
+                        parsed_any = true;
+                    }
+                }
+                "leader" => {
+                    if let Some(kind) = parse_leader(args) {
+                        items.push(ContentItem::Leader(kind));
                         parsed_any = true;
                     }
                 }
@@ -2197,6 +2302,9 @@ pub(super) fn parse_box_declarations(decls: &[(String, String)], out: &mut BoxRu
                 if let Some(pts) = parse_non_neg_pts(value) {
                     out.min_width = Some(pts);
                 }
+            }
+            "vertical-align" => {
+                out.vertical_align = VerticalAlign::parse(value).or(out.vertical_align);
             }
             "background" => {
                 if let Some(color) = parse_background_shorthand(value) {
@@ -3263,6 +3371,21 @@ mod tests {
     }
 
     #[test]
+    fn parses_vertical_align_units() {
+        let shift = |value: &str| VerticalAlign::parse(value).map(|align| align.shift(10.0, 14.0));
+        assert_eq!(shift("baseline"), Some(0.0));
+        assert_eq!(shift("middle"), Some(0.0));
+        assert_eq!(shift("-6pt"), Some(-6.0));
+        assert_eq!(shift("-0.2em"), Some(-2.0));
+        assert_eq!(shift("1.5em"), Some(15.0));
+        assert_eq!(shift("2ex"), Some(10.0));
+        assert_eq!(shift("50%"), Some(7.0));
+        assert_eq!(shift("-25%"), Some(-3.5));
+        assert_eq!(shift("2vw"), None);
+        assert_eq!(shift("em"), None);
+    }
+
+    #[test]
     fn parses_the_page_body_and_heading_rules() {
         let sheet = parse_sheet(
             "/* x */ @page { size: A4; margin: 2cm 1cm } body { font-size: 12pt; line-height: 1.5; columns: 2; color: #333 }\nh1, h2 { font-size: 2em; color: rgb(255, 0, 0); margin: 10pt 0 4pt }",
@@ -3761,6 +3884,53 @@ mod tests {
             parse_content("target-counter(attr(href), page, decimal, extra)"),
             None
         );
+    }
+
+    #[test]
+    fn parses_leader_before_target_counter() {
+        assert_eq!(
+            parse_content("leader('.') target-counter(attr(href), page)"),
+            Some(Some(vec![
+                ContentItem::Leader(LeaderKind::Dots),
+                ContentItem::TargetCounterPage(CounterStyle::Decimal),
+            ]))
+        );
+        assert_eq!(
+            parse_content("leader(\".\") target-counter(attr(href), page)"),
+            Some(Some(vec![
+                ContentItem::Leader(LeaderKind::Dots),
+                ContentItem::TargetCounterPage(CounterStyle::Decimal),
+            ]))
+        );
+        assert_eq!(
+            parse_content("leader(\" \") target-counter(attr(href), page)"),
+            Some(Some(vec![
+                ContentItem::Leader(LeaderKind::Space),
+                ContentItem::TargetCounterPage(CounterStyle::Decimal),
+            ]))
+        );
+        // An unsupported leader value yields no item, like other unparsed functions.
+        assert_eq!(
+            parse_content("leader('*') target-counter(attr(href), page)"),
+            Some(Some(vec![ContentItem::TargetCounterPage(
+                CounterStyle::Decimal
+            )]))
+        );
+        assert_eq!(parse_content("leader('*')"), None);
+        assert_eq!(parse_content("leader('..')"), None);
+        assert_eq!(parse_content("leader('')"), None);
+        assert_eq!(parse_content("leader(.)"), None);
+    }
+
+    #[test]
+    fn link_pseudo_rule_records_a_leading_leader() {
+        let sheet = parse_sheet(
+            ".toc a::after { content: leader('.') target-counter(attr(href), page); } \
+             a.plain::after { content: ' ' target-counter(attr(href), page); }",
+        );
+        assert_eq!(sheet.link_pseudo.len(), 2);
+        assert_eq!(sheet.link_pseudo[0].leader, Some(LeaderKind::Dots));
+        assert_eq!(sheet.link_pseudo[1].leader, None);
     }
 
     #[test]

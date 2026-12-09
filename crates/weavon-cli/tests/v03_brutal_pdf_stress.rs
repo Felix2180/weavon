@@ -3,7 +3,11 @@
 //! Mermaid/charts/CriticMarkup, PDF assembly/standards, redaction `--verify`, and mail merge.
 
 #![forbid(unsafe_code)]
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "a failed step stops the test with a panic"
+)]
 
 use std::fs;
 use std::io::Write as _;

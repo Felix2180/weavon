@@ -1,7 +1,11 @@
 //! Compares ODT output with the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> executable when both use the
 //! same project-owned reference document.
 
-#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+#![allow(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    reason = "a failed step stops the test with a panic"
+)]
 
 use std::collections::BTreeMap;
 use std::io::Write;

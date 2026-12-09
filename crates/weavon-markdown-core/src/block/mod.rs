@@ -40,7 +40,10 @@ pub struct InlineSink {
 }
 
 /// Static function-pointer hooks into cold modules compiled at `opt-level = "z"`.
-#[allow(clippy::type_complexity)]
+#[allow(
+    clippy::type_complexity,
+    reason = "each field is the signature of one cold-module entry point; an alias only renames it"
+)]
 pub struct ColdHooks {
     pub yaml_block: fn(&mut Parser, &[Ln]) -> Result<Option<usize>>,
     pub html_block: fn(&mut Parser, &[Ln], &mut Vec<Block>) -> Result<Option<usize>>,
@@ -660,7 +663,6 @@ impl Parser {
     }
 
     /// Makes a placeholder inline from an already-owned `Text`, avoiding a copy.
-    #[allow(dead_code)]
     pub fn placeholder_owned(&mut self, text: Text) -> Inline {
         self.push_pending(PendingText::Owned(text), false)
     }

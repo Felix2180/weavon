@@ -694,7 +694,10 @@ fn convert_request_with_context(
     result.map(|output| (output, context))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the pipeline takes each conversion option of the request as a separate value"
+)]
 fn run_conversion_pipeline(
     input: &[u8],
     mode: CompatMode,

@@ -19,7 +19,7 @@ use crate::runtime::VmControl;
 
 const MSGH_KEY: &str = "weavon.msgh";
 
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "declares the C functions of `src/bridge.c`")]
 mod ffi {
     unsafe extern "C-unwind" {
         pub(super) fn weavon_c_wrap(state: *mut mlua::ffi::lua_State) -> std::ffi::c_int;
@@ -36,7 +36,7 @@ mod ffi {
     }
 }
 
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "writes to a raw C buffer from the caller")]
 unsafe fn write_to_c_buf(msg: &str, buf: *mut c_char, cap: usize) -> usize {
     if buf.is_null() || cap == 0 {
         return 0;
@@ -57,7 +57,10 @@ unsafe fn write_to_c_buf(msg: &str, buf: *mut c_char, cap: usize) -> usize {
 /// Polled from C loops in `lstrlib.c`, `ltablib.c`, `lpvm.c`, and `lpcap.c`.
 /// Never panics and never invokes Lua `longjmp`; returns the length of the
 /// interrupt message written to `buf`, or `0` to continue.
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "exports an unmangled C symbol that `src/bridge.c` calls with a raw control pointer"
+)]
 #[unsafe(no_mangle)]
 pub extern "C" fn weavon_check_interrupt_rs(
     ctrl: *mut c_void,
@@ -81,7 +84,10 @@ pub extern "C" fn weavon_check_interrupt_rs(
 }
 
 /// Returns `1` when `ctrl` has recorded a terminal stop or fatal error, else `0`.
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "exports an unmangled C symbol that `src/bridge.c` calls with a raw control pointer"
+)]
 #[unsafe(no_mangle)]
 pub extern "C" fn weavon_is_stopped_rs(ctrl: *mut c_void) -> std::ffi::c_int {
     if ctrl.is_null() {
@@ -98,7 +104,10 @@ pub extern "C" fn weavon_is_stopped_rs(ctrl: *mut c_void) -> std::ffi::c_int {
 
 /// Returns the already-recorded interrupt or fatal message for unwinding
 /// uncatchable stops out of `pcall`/`xpcall`/`coroutine.resume`.
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "exports an unmangled C symbol that `src/bridge.c` calls with a raw control pointer"
+)]
 #[unsafe(no_mangle)]
 pub extern "C" fn weavon_stopped_message_rs(
     ctrl: *mut c_void,
@@ -122,7 +131,10 @@ pub extern "C" fn weavon_stopped_message_rs(
 
 /// Returns `1` when `lua_used + host_used + extra_bytes` fits inside
 /// `RuntimeLimits::max_memory` (or when no memory limit is set), else `0`.
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "exports an unmangled C symbol that `src/bridge.c` calls with a raw control pointer"
+)]
 #[unsafe(no_mangle)]
 pub extern "C" fn weavon_check_alloc_rs(
     ctrl: *mut c_void,
@@ -142,7 +154,10 @@ pub extern "C" fn weavon_check_alloc_rs(
 }
 
 /// Releases the `Rc<VmControl>` reference owned by Lua's registry userdata on `lua_close`.
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "exports an unmangled C symbol that `src/bridge.c` calls with a raw control pointer"
+)]
 #[unsafe(no_mangle)]
 pub extern "C" fn weavon_ctrl_drop_rs(ctrl: *mut c_void) {
     if ctrl.is_null() {
@@ -159,7 +174,10 @@ pub extern "C" fn weavon_ctrl_drop_rs(ctrl: *mut c_void) {
 
 /// Installs `control` in `lua`'s registry so instrumented C loops in Lua and LPeg
 /// can poll deadlines, cancellation tokens, and instruction budgets.
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "takes back the `Rc` from a raw pointer when Lua does not take it"
+)]
 pub(crate) fn install_control(lua: &Lua, control: Rc<VmControl>) -> mlua::Result<()> {
     let install = bridge_fn(lua, ffi::weavon_install_ctrl)?;
     let raw = Rc::into_raw(control) as *mut c_void;
@@ -177,7 +195,10 @@ pub(crate) fn install_control(lua: &Lua, control: Rc<VmControl>) -> mlua::Result
 
 /// Resolves the current user's home directory from the OS user database when
 /// `HOME` is absent from the active Lua environment (I-LUA-19).
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "calls the C function `weavon_user_home` with a raw buffer"
+)]
 pub(crate) fn user_home_dir() -> Option<String> {
     let mut buf = [0u8; 4096];
     // SAFETY: `buf` is a writable stack buffer of length `buf.len()`, and
@@ -192,7 +213,10 @@ pub(crate) fn user_home_dir() -> Option<String> {
 }
 
 /// Wraps one audited `src/bridge.c` function as a Lua C function.
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "makes a Lua function from a C function with `create_c_function`"
+)]
 fn bridge_fn(lua: &Lua, func: mlua::ffi::lua_CFunction) -> mlua::Result<Function> {
     // SAFETY: `func` is one of the functions defined in `src/bridge.c`,
     // compiled by `build.rs` against the exact Lua 5.4.8 headers linked into
@@ -248,7 +272,10 @@ pub(crate) fn install(lua: &Lua, native: &Table) -> mlua::Result<()> {
 /// Calls `func` with `args` through a direct host `lua_pcall` using
 /// `weavon_msgh`, so user code calling `debug.traceback()` never sees an extra
 /// `[C]: in ?` wrapper frame beneath the chunk or filter callback.
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "calls the raw Lua C API, `lua_pcall` among others, on the Lua state"
+)]
 pub(crate) fn pcall_traced(
     lua: &Lua,
     func: Value,
