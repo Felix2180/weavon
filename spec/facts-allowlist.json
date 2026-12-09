@@ -3073,6 +3073,12 @@
       "reason": "source code, header, or tool constant, limit, or example"
     },
     {
+      "path": "crates/weavon-scene/src/model.rs",
+      "text": "/// 1,828,800 units. An EMU, a twip, a point and an eighth of a point (the",
+      "class": "not-a-fact",
+      "reason": "unit definition of Length: half EMU per inch"
+    },
+    {
       "path": "crates/weavon-server/src/http.rs",
       "text": "/// Review Neon 1.3.1: a client that pauses for more than one second",
       "class": "not-a-fact",
