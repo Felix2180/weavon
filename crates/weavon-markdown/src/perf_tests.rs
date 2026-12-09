@@ -553,17 +553,6 @@ fn headings_with_distinct_unmatched_code_grow_linearly() {
     );
 }
 
-#[test]
-#[ignore]
-fn print_times() {
-    for (name, pattern) in PATTERNS {
-        for n in [1000, 4000, 16000] {
-            let text = format!("{}x\n", pattern.repeat(n));
-            println!("{name} {n} {:?} {}", read_time(&text), read_steps(&text));
-        }
-    }
-}
-
 /// Prints the work count of each form of the rule 21c table at 12,500 and
 /// 50,000 repetitions with the depth limit of the program.
 #[test]
