@@ -91,20 +91,12 @@ pub(super) enum Expect {
     Argument,
     Script,
     Text,
-    /// After a text command with a name of letters, at the end of the input.
-    TextAfterWord,
-    /// After a text command with a name of one other character, at the end
-    /// of the input.
-    TextAfterSymbol,
-    /// After an accent and an empty group, at the end of the input.
-    TextAfterGroup,
-    /// After a text command and white space, at the end of the input.
-    TextAfterSpace,
-    /// After a space command such as `\,` in text, at the end of the input.
-    TextAfterSpaceCommand,
-    /// After a backslash in text, at the end of the input.
-    TextEscape,
-    /// One expected item with no list, as `expecting text`.
+    EofAfterTextWord,
+    EofAfterTextSymbol,
+    EofAfterEmptyGroup,
+    EofAfterTextSpace,
+    EofAfterSpaceCommand,
+    EofAfterTextBackslash,
     Bare(&'static str),
     Style,
     Environment,
@@ -212,17 +204,17 @@ pub(super) fn expecting(kind: Expect) -> String {
             text_commands::push_text_command_tokens(&mut s);
         }
         Expect::Text => s.push_str(r#"text, "}", "\\", "{", "$", "$$", "\\(" or "\\[""#),
-        Expect::TextAfterWord => s.push_str(TEXT_AFTER_WORD),
-        Expect::TextAfterSymbol => s.push_str(&TEXT_AFTER_WORD["letter, ".len()..]),
-        Expect::TextAfterGroup => s.push_str(&TEXT_AFTER_WORD["letter, white space, ".len()..]),
-        Expect::TextAfterSpace => {
+        Expect::EofAfterTextWord => s.push_str(TEXT_AFTER_WORD),
+        Expect::EofAfterTextSymbol => s.push_str(&TEXT_AFTER_WORD["letter, ".len()..]),
+        Expect::EofAfterEmptyGroup => s.push_str(&TEXT_AFTER_WORD["letter, white space, ".len()..]),
+        Expect::EofAfterTextSpace => {
             s.push_str("space, ");
             s.push_str(&TEXT_AFTER_WORD["letter, white space, ".len()..]);
         }
-        Expect::TextAfterSpaceCommand => {
+        Expect::EofAfterSpaceCommand => {
             s.push_str(r#""}", text, "\\", "{", "$", "$$", "\\(" or "\\[""#);
         }
-        Expect::TextEscape => s.push_str(r#"text, " ", "!", ",", ":", ";" or ">""#),
+        Expect::EofAfterTextBackslash => s.push_str(r#"text, " ", "!", ",", ":", ";" or ">""#),
         Expect::Bare(name) => s.push_str(name),
         Expect::Style => {
             s.push_str("letter, ");
@@ -349,8 +341,6 @@ struct Parser {
     /// The place of each `\lVert` that has its `\rVert`, in rising order.
     /// The parser finds the places when it reads the first `\lVert`.
     paired_bars: Option<Vec<usize>>,
-    /// The parser reads the argument of `\operatorname`, where the oracle
-    /// does not expect `\operatorname`.
     in_operator_name: bool,
 }
 
@@ -768,8 +758,6 @@ impl Parser {
         self.argument_with(false)
     }
 
-    /// An argument of a command. Only `\sqrt` with no index and `\mathop`
-    /// take a text command (`text_command`) as their argument.
     fn argument_with(&mut self, text_command: bool) -> Parsed<Exp> {
         self.skip_space();
         let start = self.pos;
@@ -813,8 +801,6 @@ impl Parser {
         Ok(exp)
     }
 
-    /// The oracle refuses a text command as an argument here. Its message
-    /// names the character after the command name and its white space.
     fn refuse_text_argument<T>(&mut self, start: usize) -> Parsed<T> {
         self.pos = start + 1;
         self.control_name()?;

@@ -137,16 +137,10 @@ impl Eqn {
             Exp::Sym(Class::Op, text) if operator_text(text) => group(&value),
             Exp::Sym(..) | Exp::Num(..) | Exp::Space(..) if !value.is_empty() => value,
             Exp::Group(..) => value,
-            // An alphabet with no eqn font is a group. It needs a second group
-            // unless it is empty or holds one atom, as `\mathsf{x}` does.
             Exp::Styled(style, items)
                 if !style.upright_bold
                     && !matches!(style.other, "normal" | "bold" | "italic" | "bold-italic")
-                    && match &items[..] {
-                        [] | [Exp::Num(_)] => true,
-                        [Exp::Sym(class, _)] => *class != Class::Text,
-                        _ => false,
-                    } =>
+                    && empty_or_one_atom(items) =>
             {
                 value
             }
@@ -216,6 +210,14 @@ impl Eqn {
         }
         output.push('}');
         output
+    }
+}
+
+fn empty_or_one_atom(items: &[Exp]) -> bool {
+    match items {
+        [] | [Exp::Num(_)] => true,
+        [Exp::Sym(class, _)] => *class != Class::Text,
+        _ => false,
     }
 }
 

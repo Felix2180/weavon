@@ -1,6 +1,3 @@
-//! The text symbols, the accents and `\char`. The oracle knows these
-//! commands in text and in math, with the results of this table.
-
 use weavon_ast::Text;
 
 use super::{Parsed, Parser, char_text, is_tex_space, quoted};
@@ -8,10 +5,7 @@ use super::{Parsed, Parser, char_text, is_tex_space, quoted};
 #[derive(Clone, Copy)]
 pub(super) enum TextCommand {
     Symbol(&'static str),
-    /// Words of a letter and the letter with the accent, with a space
-    /// between the words. Each other character stays as it is.
-    Accent(&'static str),
-    /// `\char`, a backquote and a character: the character.
+    Accent(&'static [(char, &'static str)]),
     Char,
 }
 
@@ -56,17 +50,182 @@ const TEXT_COMMANDS: &[(&str, TextCommand)] = &[
     ("~", Accent(TILDE)),
 ];
 
-const DIAERESIS: &str = "AÄ EË IÏ OÖ UÜ aä eë iï oö uü yÿ";
-const ACUTE: &str = "AÁ CĆ EÉ IÍ LĹ NŃ OÓ RŔ SŚ UÚ YÝ ZŹ aá cć eé ií lĺ nń oó rŕ sś uú yý zź";
-const DOT: &str = "CĊ EĖ GĠ Iİ ZŻ cċ eė gġ zż";
-const MACRON: &str = "AĀ EĒ IĪ OŌ UŪ aā eē iī oō uū";
-const CIRCUMFLEX: &str = "AÂ CĈ EÊ GĜ HĤ IÎ JĴ OÔ SŜ UÛ WŴ YŶ aâ cĉ eê gĝ hĥ iî jĵ oô sŝ uû wŵ yŷ";
-const GRAVE: &str = "AÀ EÈ IÌ OÒ UÙ aà eè iì oò uù";
+const DIAERESIS: &[(char, &str)] = &[
+    ('A', "Ä"),
+    ('E', "Ë"),
+    ('I', "Ï"),
+    ('O', "Ö"),
+    ('U', "Ü"),
+    ('a', "ä"),
+    ('e', "ë"),
+    ('i', "ï"),
+    ('o', "ö"),
+    ('u', "ü"),
+    ('y', "ÿ"),
+];
+const ACUTE: &[(char, &str)] = &[
+    ('A', "Á"),
+    ('C', "Ć"),
+    ('E', "É"),
+    ('I', "Í"),
+    ('L', "Ĺ"),
+    ('N', "Ń"),
+    ('O', "Ó"),
+    ('R', "Ŕ"),
+    ('S', "Ś"),
+    ('U', "Ú"),
+    ('Y', "Ý"),
+    ('Z', "Ź"),
+    ('a', "á"),
+    ('c', "ć"),
+    ('e', "é"),
+    ('i', "í"),
+    ('l', "ĺ"),
+    ('n', "ń"),
+    ('o', "ó"),
+    ('r', "ŕ"),
+    ('s', "ś"),
+    ('u', "ú"),
+    ('y', "ý"),
+    ('z', "ź"),
+];
+const DOT: &[(char, &str)] = &[
+    ('C', "Ċ"),
+    ('E', "Ė"),
+    ('G', "Ġ"),
+    ('I', "İ"),
+    ('Z', "Ż"),
+    ('c', "ċ"),
+    ('e', "ė"),
+    ('g', "ġ"),
+    ('z', "ż"),
+];
+const MACRON: &[(char, &str)] = &[
+    ('A', "Ā"),
+    ('E', "Ē"),
+    ('I', "Ī"),
+    ('O', "Ō"),
+    ('U', "Ū"),
+    ('a', "ā"),
+    ('e', "ē"),
+    ('i', "ī"),
+    ('o', "ō"),
+    ('u', "ū"),
+];
+const CIRCUMFLEX: &[(char, &str)] = &[
+    ('A', "Â"),
+    ('C', "Ĉ"),
+    ('E', "Ê"),
+    ('G', "Ĝ"),
+    ('H', "Ĥ"),
+    ('I', "Î"),
+    ('J', "Ĵ"),
+    ('O', "Ô"),
+    ('S', "Ŝ"),
+    ('U', "Û"),
+    ('W', "Ŵ"),
+    ('Y', "Ŷ"),
+    ('a', "â"),
+    ('c', "ĉ"),
+    ('e', "ê"),
+    ('g', "ĝ"),
+    ('h', "ĥ"),
+    ('i', "î"),
+    ('j', "ĵ"),
+    ('o', "ô"),
+    ('s', "ŝ"),
+    ('u', "û"),
+    ('w', "ŵ"),
+    ('y', "ŷ"),
+];
+const GRAVE: &[(char, &str)] = &[
+    ('A', "À"),
+    ('E', "È"),
+    ('I', "Ì"),
+    ('O', "Ò"),
+    ('U', "Ù"),
+    ('a', "à"),
+    ('e', "è"),
+    ('i', "ì"),
+    ('o', "ò"),
+    ('u', "ù"),
+];
 /// The oracle writes `o` and `O` with the combining cedilla.
-const CEDILLA: &str = "CÇ EȨ HḨ OO\u{327} SŞ TŢ cç eȩ hḩ oo\u{327} sş tţ";
-const BREVE: &str = "AĂ EĔ GĞ IĬ OŎ UŬ aă eĕ gğ iĭ oŏ uŭ";
-const CARON: &str = "AǍ CČ DĎ EĚ GǦ HȞ IǏ KǨ LĽ NŇ OǑ RŘ SŠ TŤ UǓ ZŽ aǎ cč dď eě gǧ hȟ iǐ jǰ kǩ lľ nň oǒ rř sš tť uǔ zž";
-const TILDE: &str = "AÃ IĨ NÑ OÕ UŨ aã iĩ nñ oõ uũ";
+const CEDILLA: &[(char, &str)] = &[
+    ('C', "Ç"),
+    ('E', "Ȩ"),
+    ('H', "Ḩ"),
+    ('O', "O\u{327}"),
+    ('S', "Ş"),
+    ('T', "Ţ"),
+    ('c', "ç"),
+    ('e', "ȩ"),
+    ('h', "ḩ"),
+    ('o', "o\u{327}"),
+    ('s', "ş"),
+    ('t', "ţ"),
+];
+const BREVE: &[(char, &str)] = &[
+    ('A', "Ă"),
+    ('E', "Ĕ"),
+    ('G', "Ğ"),
+    ('I', "Ĭ"),
+    ('O', "Ŏ"),
+    ('U', "Ŭ"),
+    ('a', "ă"),
+    ('e', "ĕ"),
+    ('g', "ğ"),
+    ('i', "ĭ"),
+    ('o', "ŏ"),
+    ('u', "ŭ"),
+];
+const CARON: &[(char, &str)] = &[
+    ('A', "Ǎ"),
+    ('C', "Č"),
+    ('D', "Ď"),
+    ('E', "Ě"),
+    ('G', "Ǧ"),
+    ('H', "Ȟ"),
+    ('I', "Ǐ"),
+    ('K', "Ǩ"),
+    ('L', "Ľ"),
+    ('N', "Ň"),
+    ('O', "Ǒ"),
+    ('R', "Ř"),
+    ('S', "Š"),
+    ('T', "Ť"),
+    ('U', "Ǔ"),
+    ('Z', "Ž"),
+    ('a', "ǎ"),
+    ('c', "č"),
+    ('d', "ď"),
+    ('e', "ě"),
+    ('g', "ǧ"),
+    ('h', "ȟ"),
+    ('i', "ǐ"),
+    ('j', "ǰ"),
+    ('k', "ǩ"),
+    ('l', "ľ"),
+    ('n', "ň"),
+    ('o', "ǒ"),
+    ('r', "ř"),
+    ('s', "š"),
+    ('t', "ť"),
+    ('u', "ǔ"),
+    ('z', "ž"),
+];
+const TILDE: &[(char, &str)] = &[
+    ('A', "Ã"),
+    ('I', "Ĩ"),
+    ('N', "Ñ"),
+    ('O', "Õ"),
+    ('U', "Ũ"),
+    ('a', "ã"),
+    ('i', "ĩ"),
+    ('n', "ñ"),
+    ('o', "õ"),
+    ('u', "ũ"),
+];
 
 pub(super) fn text_command(name: &str) -> Option<TextCommand> {
     TEXT_COMMANDS
@@ -75,7 +234,6 @@ pub(super) fn text_command(name: &str) -> Option<TextCommand> {
         .map(|(_, command)| *command)
 }
 
-/// The longest command name with letters that starts the control word `word`.
 pub(super) fn longest_word_prefix(word: &str) -> Option<&'static str> {
     TEXT_COMMANDS
         .iter()
@@ -92,7 +250,6 @@ pub(super) fn starts_command_name(word: &str) -> bool {
         .any(|(name, _)| name.len() > word.len() && name.starts_with(word))
 }
 
-/// Writes the commands as the expecting list of the oracle shows them.
 pub(super) fn push_text_command_tokens(out: &mut String) {
     for (index, (name, _)) in TEXT_COMMANDS.iter().enumerate() {
         if index > 0 {
@@ -104,17 +261,18 @@ pub(super) fn push_text_command_tokens(out: &mut String) {
     }
 }
 
-/// The text of the accent with the words `pairs` on `base`.
-pub(super) fn accented(pairs: &'static str, base: char) -> Option<&'static str> {
-    pairs.split(' ').find_map(|word| word.strip_prefix(base))
+pub(super) fn accented(pairs: &'static [(char, &'static str)], base: char) -> Option<&'static str> {
+    pairs
+        .iter()
+        .find(|(plain, _)| *plain == base)
+        .map(|(_, accented)| *accented)
 }
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Skipped {
     Nothing,
     Space,
-    /// An empty group, after white space or not.
-    Group,
+    EmptyGroup,
 }
 
 impl Parser {
@@ -122,7 +280,7 @@ impl Parser {
         let start = self.pos;
         self.skip_plain_space();
         if self.skip_empty_group() {
-            Skipped::Group
+            Skipped::EmptyGroup
         } else if self.pos == start {
             Skipped::Nothing
         } else {
@@ -130,7 +288,8 @@ impl Parser {
         }
     }
 
-    /// A brace that does not close after the character is the argument.
+    /// When the brace does not close right after one character, the oracle
+    /// takes the `{` itself as the base.
     pub(super) fn accent_base(&mut self) -> Option<char> {
         if self.peek() == Some('{') {
             let open = self.pos;
@@ -182,7 +341,6 @@ impl Parser {
         }
     }
 
-    /// An accent with no argument stands for its own name.
     pub(super) fn math_text_command(&mut self, name: &str, command: TextCommand) -> Parsed<Text> {
         Ok(match command {
             TextCommand::Symbol(value) => {

@@ -241,7 +241,7 @@ impl Parser {
                 }
                 '\\' => {
                     let Some(next) = self.peek() else {
-                        return self.fail_expect("unexpected eof", Expect::TextEscape);
+                        return self.fail_expect("unexpected eof", Expect::EofAfterTextBackslash);
                     };
                     let width = match next {
                         '(' => {
@@ -263,7 +263,7 @@ impl Parser {
                     flush(&mut text, pieces);
                     pieces.push(Exp::Space(width));
                     if self.peek().is_none() {
-                        return self.fail_expect("unexpected eof", Expect::TextAfterSpaceCommand);
+                        return self.fail_expect("unexpected eof", Expect::EofAfterSpaceCommand);
                     }
                 }
                 '~' => text.push('\u{a0}'),
@@ -302,8 +302,6 @@ impl Parser {
         Ok(())
     }
 
-    /// The argument of `\text` with no braces is a space command or one
-    /// text command, read as in math.
     fn unbraced_text_command(&mut self, style: Option<&'static Alphabet>) -> Parsed<Exp> {
         let width = match self.peek() {
             Some(',') => THIN,
@@ -340,7 +338,6 @@ impl Parser {
         let start = self.pos;
         let name = self.control_name()?;
         let Some(command) = text_command(&name) else {
-            // The oracle reads the longest command name that starts the word.
             if let Some(prefix) = longest_word_prefix(&name) {
                 self.pos = start + prefix.chars().count();
                 return self.fail("expecting text");
@@ -360,15 +357,15 @@ impl Parser {
         // only when the command starts a run of text.
         let at_end = match skipped {
             _ if !text.is_empty() => Expect::Text,
-            Skipped::Nothing if name.starts_with(char::is_alphabetic) => Expect::TextAfterWord,
-            Skipped::Nothing => Expect::TextAfterSymbol,
-            Skipped::Space => Expect::TextAfterSpace,
-            Skipped::Group => Expect::TextAfterGroup,
+            Skipped::Nothing if name.starts_with(char::is_alphabetic) => Expect::EofAfterTextWord,
+            Skipped::Nothing => Expect::EofAfterTextSymbol,
+            Skipped::Space => Expect::EofAfterTextSpace,
+            Skipped::EmptyGroup => Expect::EofAfterEmptyGroup,
         };
         match command {
             TextCommand::Symbol(value) => {
                 text.push_str(value);
-                if self.peek().is_none() && skipped != Skipped::Group {
+                if self.peek().is_none() && skipped != Skipped::EmptyGroup {
                     return self.fail_expect("unexpected eof", at_end);
                 }
             }
