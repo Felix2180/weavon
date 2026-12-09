@@ -451,7 +451,8 @@ impl Renderer<'_> {
                             empty()
                         }
                     }
-                    _ => surround("[", self.blocks(blocks, depth)?, "]"),
+                    // Pandoc indents the body and `]`, and ends it like a cell.
+                    _ => literal("[") + nest(2, self.cell_blocks(blocks, depth)? + literal("]")),
                 };
                 let caption = self.blocks(&caption.long, depth)?;
                 hcat([
