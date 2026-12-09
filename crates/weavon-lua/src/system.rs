@@ -10,6 +10,7 @@
 use std::io;
 
 use mlua::Value;
+use weavon_core::search_path::Platform;
 use weavon_core::{Host, PathKind, Timestamp};
 
 use crate::construct::Call;
@@ -617,6 +618,15 @@ fn xdg(cx: &Cx, os: &Os, call: &Call) -> Peek<Vec<Value>> {
         }
     })?;
     let file = call.optional(1, "filepath", |v| cx.text(v))?;
+    if Platform::current() == Platform::Windows {
+        let found = crate::xdg::windows(&key, file.as_deref(), &|name| os.variable_text(name));
+        return Ok(vec![match found {
+            crate::xdg::Found::One(directory) => push::text(lua, &directory)?,
+            crate::xdg::Found::Many(directories) => {
+                push::list(lua, &directories, |lua, d| push::text(lua, d))?
+            }
+        }]);
+    }
     let home = os
         .variable_text("HOME")
         .filter(|dir| !dir.is_empty())

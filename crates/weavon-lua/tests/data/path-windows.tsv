@@ -1,0 +1,762 @@
+directory.p01	directory	"C:\dir\file.txt"	"C:\dir"
+filename.p01	filename	"C:\dir\file.txt"	"file.txt"
+is_absolute.p01	is_absolute	"C:\dir\file.txt"	true
+is_relative.p01	is_relative	"C:\dir\file.txt"	false
+normalize.p01	normalize	"C:\dir\file.txt"	"C:\dir\file.txt"
+split.p01	split	"C:\dir\file.txt"	["C:\","dir","file.txt"]
+split_extension.p01	split_extension	"C:\dir\file.txt"	"C:\dir\file" ".txt"
+directory.p02	directory	"C:\dir\"	"C:\dir"
+filename.p02	filename	"C:\dir\"	""
+is_absolute.p02	is_absolute	"C:\dir\"	true
+is_relative.p02	is_relative	"C:\dir\"	false
+normalize.p02	normalize	"C:\dir\"	"C:\dir\"
+split.p02	split	"C:\dir\"	["C:\","dir"]
+split_extension.p02	split_extension	"C:\dir\"	"C:\dir\" ""
+directory.p03	directory	"C:\"	"C:\"
+filename.p03	filename	"C:\"	""
+is_absolute.p03	is_absolute	"C:\"	true
+is_relative.p03	is_relative	"C:\"	false
+normalize.p03	normalize	"C:\"	"C:\"
+split.p03	split	"C:\"	["C:\"]
+split_extension.p03	split_extension	"C:\"	"C:\" ""
+directory.p04	directory	"C:"	"C:"
+filename.p04	filename	"C:"	""
+is_absolute.p04	is_absolute	"C:"	false
+is_relative.p04	is_relative	"C:"	true
+normalize.p04	normalize	"C:"	"C:"
+split.p04	split	"C:"	["C:"]
+split_extension.p04	split_extension	"C:"	"C:" ""
+directory.p05	directory	"C:dir\file"	"C:dir"
+filename.p05	filename	"C:dir\file"	"file"
+is_absolute.p05	is_absolute	"C:dir\file"	false
+is_relative.p05	is_relative	"C:dir\file"	true
+normalize.p05	normalize	"C:dir\file"	"C:dir\file"
+split.p05	split	"C:dir\file"	["C:","dir","file"]
+split_extension.p05	split_extension	"C:dir\file"	"C:dir\file" ""
+directory.p06	directory	"C:dir"	"C:"
+filename.p06	filename	"C:dir"	"dir"
+is_absolute.p06	is_absolute	"C:dir"	false
+is_relative.p06	is_relative	"C:dir"	true
+normalize.p06	normalize	"C:dir"	"C:dir"
+split.p06	split	"C:dir"	["C:","dir"]
+split_extension.p06	split_extension	"C:dir"	"C:dir" ""
+directory.p07	directory	"C:file.txt"	"C:"
+filename.p07	filename	"C:file.txt"	"file.txt"
+is_absolute.p07	is_absolute	"C:file.txt"	false
+is_relative.p07	is_relative	"C:file.txt"	true
+normalize.p07	normalize	"C:file.txt"	"C:file.txt"
+split.p07	split	"C:file.txt"	["C:","file.txt"]
+split_extension.p07	split_extension	"C:file.txt"	"C:file" ".txt"
+directory.p08	directory	"c:\dir"	"c:\"
+filename.p08	filename	"c:\dir"	"dir"
+is_absolute.p08	is_absolute	"c:\dir"	true
+is_relative.p08	is_relative	"c:\dir"	false
+normalize.p08	normalize	"c:\dir"	"C:\dir"
+split.p08	split	"c:\dir"	["c:\","dir"]
+split_extension.p08	split_extension	"c:\dir"	"c:\dir" ""
+directory.p09	directory	"\dir\file"	"\dir"
+filename.p09	filename	"\dir\file"	"file"
+is_absolute.p09	is_absolute	"\dir\file"	false
+is_relative.p09	is_relative	"\dir\file"	true
+normalize.p09	normalize	"\dir\file"	"\dir\file"
+split.p09	split	"\dir\file"	["\","dir","file"]
+split_extension.p09	split_extension	"\dir\file"	"\dir\file" ""
+directory.p10	directory	"\"	"\"
+filename.p10	filename	"\"	""
+is_absolute.p10	is_absolute	"\"	false
+is_relative.p10	is_relative	"\"	true
+normalize.p10	normalize	"\"	"\"
+split.p10	split	"\"	["\"]
+split_extension.p10	split_extension	"\"	"\" ""
+directory.p11	directory	"dir\file"	"dir"
+filename.p11	filename	"dir\file"	"file"
+is_absolute.p11	is_absolute	"dir\file"	false
+is_relative.p11	is_relative	"dir\file"	true
+normalize.p11	normalize	"dir\file"	"dir\file"
+split.p11	split	"dir\file"	["dir","file"]
+split_extension.p11	split_extension	"dir\file"	"dir\file" ""
+directory.p12	directory	"dir/file"	"dir"
+filename.p12	filename	"dir/file"	"file"
+is_absolute.p12	is_absolute	"dir/file"	false
+is_relative.p12	is_relative	"dir/file"	true
+normalize.p12	normalize	"dir/file"	"dir\file"
+split.p12	split	"dir/file"	["dir","file"]
+split_extension.p12	split_extension	"dir/file"	"dir/file" ""
+directory.p13	directory	"dir\\file"	"dir"
+filename.p13	filename	"dir\\file"	"file"
+is_absolute.p13	is_absolute	"dir\\file"	false
+is_relative.p13	is_relative	"dir\\file"	true
+normalize.p13	normalize	"dir\\file"	"dir\file"
+split.p13	split	"dir\\file"	["dir","file"]
+split_extension.p13	split_extension	"dir\\file"	"dir\\file" ""
+directory.p14	directory	"C:/dir/sub/file.tar.gz"	"C:/dir/sub"
+filename.p14	filename	"C:/dir/sub/file.tar.gz"	"file.tar.gz"
+is_absolute.p14	is_absolute	"C:/dir/sub/file.tar.gz"	true
+is_relative.p14	is_relative	"C:/dir/sub/file.tar.gz"	false
+normalize.p14	normalize	"C:/dir/sub/file.tar.gz"	"C:\dir\sub\file.tar.gz"
+split.p14	split	"C:/dir/sub/file.tar.gz"	["C:/","dir","sub","file.tar.gz"]
+split_extension.p14	split_extension	"C:/dir/sub/file.tar.gz"	"C:/dir/sub/file.tar" ".gz"
+directory.p15	directory	"C:\dir/sub\file"	"C:\dir/sub"
+filename.p15	filename	"C:\dir/sub\file"	"file"
+is_absolute.p15	is_absolute	"C:\dir/sub\file"	true
+is_relative.p15	is_relative	"C:\dir/sub\file"	false
+normalize.p15	normalize	"C:\dir/sub\file"	"C:\dir\sub\file"
+split.p15	split	"C:\dir/sub\file"	["C:\","dir","sub","file"]
+split_extension.p15	split_extension	"C:\dir/sub\file"	"C:\dir/sub\file" ""
+directory.p16	directory	"\\server\share\dir\file.txt"	"\\server\share\dir"
+filename.p16	filename	"\\server\share\dir\file.txt"	"file.txt"
+is_absolute.p16	is_absolute	"\\server\share\dir\file.txt"	true
+is_relative.p16	is_relative	"\\server\share\dir\file.txt"	false
+normalize.p16	normalize	"\\server\share\dir\file.txt"	"\\server\share\dir\file.txt"
+split.p16	split	"\\server\share\dir\file.txt"	["\\server\","share","dir","file.txt"]
+split_extension.p16	split_extension	"\\server\share\dir\file.txt"	"\\server\share\dir\file" ".txt"
+directory.p17	directory	"\\server\share"	"\\server\"
+filename.p17	filename	"\\server\share"	"share"
+is_absolute.p17	is_absolute	"\\server\share"	true
+is_relative.p17	is_relative	"\\server\share"	false
+normalize.p17	normalize	"\\server\share"	"\\server\share"
+split.p17	split	"\\server\share"	["\\server\","share"]
+split_extension.p17	split_extension	"\\server\share"	"\\server\share" ""
+directory.p18	directory	"\\server\share\"	"\\server\share"
+filename.p18	filename	"\\server\share\"	""
+is_absolute.p18	is_absolute	"\\server\share\"	true
+is_relative.p18	is_relative	"\\server\share\"	false
+normalize.p18	normalize	"\\server\share\"	"\\server\share\"
+split.p18	split	"\\server\share\"	["\\server\","share"]
+split_extension.p18	split_extension	"\\server\share\"	"\\server\share\" ""
+directory.p19	directory	"\\server\"	"\\server\"
+filename.p19	filename	"\\server\"	""
+is_absolute.p19	is_absolute	"\\server\"	true
+is_relative.p19	is_relative	"\\server\"	false
+normalize.p19	normalize	"\\server\"	"\\server\"
+split.p19	split	"\\server\"	["\\server\"]
+split_extension.p19	split_extension	"\\server\"	"\\server\" ""
+directory.p20	directory	"\\server"	"\\server"
+filename.p20	filename	"\\server"	""
+is_absolute.p20	is_absolute	"\\server"	true
+is_relative.p20	is_relative	"\\server"	false
+normalize.p20	normalize	"\\server"	"\\server"
+split.p20	split	"\\server"	["\\server"]
+split_extension.p20	split_extension	"\\server"	"\\server" ""
+directory.p21	directory	"//server/share/x"	"//server/share"
+filename.p21	filename	"//server/share/x"	"x"
+is_absolute.p21	is_absolute	"//server/share/x"	true
+is_relative.p21	is_relative	"//server/share/x"	false
+normalize.p21	normalize	"//server/share/x"	"\\server\share\x"
+split.p21	split	"//server/share/x"	["//server/","share","x"]
+split_extension.p21	split_extension	"//server/share/x"	"//server/share/x" ""
+directory.p22	directory	"\\?\C:\dir\file"	"\\?\C:\dir"
+filename.p22	filename	"\\?\C:\dir\file"	"file"
+is_absolute.p22	is_absolute	"\\?\C:\dir\file"	true
+is_relative.p22	is_relative	"\\?\C:\dir\file"	false
+normalize.p22	normalize	"\\?\C:\dir\file"	"\\?\C:\dir\file"
+split.p22	split	"\\?\C:\dir\file"	["\\?\C:\","dir","file"]
+split_extension.p22	split_extension	"\\?\C:\dir\file"	"\\?\C:\dir\file" ""
+directory.p23	directory	"\\?\C:\"	"\\?\C:\"
+filename.p23	filename	"\\?\C:\"	""
+is_absolute.p23	is_absolute	"\\?\C:\"	true
+is_relative.p23	is_relative	"\\?\C:\"	false
+normalize.p23	normalize	"\\?\C:\"	"\\?\C:\"
+split.p23	split	"\\?\C:\"	["\\?\C:\"]
+split_extension.p23	split_extension	"\\?\C:\"	"\\?\C:\" ""
+directory.p24	directory	"\\?\UNC\server\share\dir"	"\\?\UNC\server\share"
+filename.p24	filename	"\\?\UNC\server\share\dir"	"dir"
+is_absolute.p24	is_absolute	"\\?\UNC\server\share\dir"	true
+is_relative.p24	is_relative	"\\?\UNC\server\share\dir"	false
+normalize.p24	normalize	"\\?\UNC\server\share\dir"	"\\?\UNC\server\share\dir"
+split.p24	split	"\\?\UNC\server\share\dir"	["\\?\UNC\server\","share","dir"]
+split_extension.p24	split_extension	"\\?\UNC\server\share\dir"	"\\?\UNC\server\share\dir" ""
+directory.p25	directory	"\\?\C:"	"\\?\C:"
+filename.p25	filename	"\\?\C:"	""
+is_absolute.p25	is_absolute	"\\?\C:"	true
+is_relative.p25	is_relative	"\\?\C:"	false
+normalize.p25	normalize	"\\?\C:"	"\\?\C:"
+split.p25	split	"\\?\C:"	["\\?\C:"]
+split_extension.p25	split_extension	"\\?\C:"	"\\?\C:" ""
+directory.p26	directory	"\\.\COM1"	"\\.\"
+filename.p26	filename	"\\.\COM1"	"COM1"
+is_absolute.p26	is_absolute	"\\.\COM1"	true
+is_relative.p26	is_relative	"\\.\COM1"	false
+normalize.p26	normalize	"\\.\COM1"	"\\.\COM1"
+split.p26	split	"\\.\COM1"	["\\.\","COM1"]
+split_extension.p26	split_extension	"\\.\COM1"	"\\.\COM1" ""
+directory.p27	directory	"\\.\pipe\x"	"\\.\pipe"
+filename.p27	filename	"\\.\pipe\x"	"x"
+is_absolute.p27	is_absolute	"\\.\pipe\x"	true
+is_relative.p27	is_relative	"\\.\pipe\x"	false
+normalize.p27	normalize	"\\.\pipe\x"	"\\.\pipe\x"
+split.p27	split	"\\.\pipe\x"	["\\.\","pipe","x"]
+split_extension.p27	split_extension	"\\.\pipe\x"	"\\.\pipe\x" ""
+directory.p28	directory	"."	"."
+filename.p28	filename	"."	"."
+is_absolute.p28	is_absolute	"."	false
+is_relative.p28	is_relative	"."	true
+normalize.p28	normalize	"."	"."
+split.p28	split	"."	["."]
+split_extension.p28	split_extension	"."	"" "."
+directory.p29	directory	".."	"."
+filename.p29	filename	".."	".."
+is_absolute.p29	is_absolute	".."	false
+is_relative.p29	is_relative	".."	true
+normalize.p29	normalize	".."	".."
+split.p29	split	".."	[".."]
+split_extension.p29	split_extension	".."	"." "."
+directory.p30	directory	".\x"	"."
+filename.p30	filename	".\x"	"x"
+is_absolute.p30	is_absolute	".\x"	false
+is_relative.p30	is_relative	".\x"	true
+normalize.p30	normalize	".\x"	"x"
+split.p30	split	".\x"	[".","x"]
+split_extension.p30	split_extension	".\x"	".\x" ""
+directory.p31	directory	"..\x"	".."
+filename.p31	filename	"..\x"	"x"
+is_absolute.p31	is_absolute	"..\x"	false
+is_relative.p31	is_relative	"..\x"	true
+normalize.p31	normalize	"..\x"	"..\x"
+split.p31	split	"..\x"	["..","x"]
+split_extension.p31	split_extension	"..\x"	"..\x" ""
+directory.p32	directory	"a\..\b"	"a\.."
+filename.p32	filename	"a\..\b"	"b"
+is_absolute.p32	is_absolute	"a\..\b"	false
+is_relative.p32	is_relative	"a\..\b"	true
+normalize.p32	normalize	"a\..\b"	"a\..\b"
+split.p32	split	"a\..\b"	["a","..","b"]
+split_extension.p32	split_extension	"a\..\b"	"a\..\b" ""
+directory.p33	directory	"a\.\b"	"a\."
+filename.p33	filename	"a\.\b"	"b"
+is_absolute.p33	is_absolute	"a\.\b"	false
+is_relative.p33	is_relative	"a\.\b"	true
+normalize.p33	normalize	"a\.\b"	"a\b"
+split.p33	split	"a\.\b"	["a",".","b"]
+split_extension.p33	split_extension	"a\.\b"	"a\.\b" ""
+directory.p34	directory	"C:\a\..\b"	"C:\a\.."
+filename.p34	filename	"C:\a\..\b"	"b"
+is_absolute.p34	is_absolute	"C:\a\..\b"	true
+is_relative.p34	is_relative	"C:\a\..\b"	false
+normalize.p34	normalize	"C:\a\..\b"	"C:\a\..\b"
+split.p34	split	"C:\a\..\b"	["C:\","a","..","b"]
+split_extension.p34	split_extension	"C:\a\..\b"	"C:\a\..\b" ""
+directory.p35	directory	"C:\.\a"	"C:\."
+filename.p35	filename	"C:\.\a"	"a"
+is_absolute.p35	is_absolute	"C:\.\a"	true
+is_relative.p35	is_relative	"C:\.\a"	false
+normalize.p35	normalize	"C:\.\a"	"C:\a"
+split.p35	split	"C:\.\a"	["C:\",".","a"]
+split_extension.p35	split_extension	"C:\.\a"	"C:\.\a" ""
+directory.p36	directory	""	"."
+filename.p36	filename	""	""
+is_absolute.p36	is_absolute	""	false
+is_relative.p36	is_relative	""	true
+normalize.p36	normalize	""	"."
+split.p36	split	""	[]
+split_extension.p36	split_extension	""	"" ""
+directory.p37	directory	"file"	"."
+filename.p37	filename	"file"	"file"
+is_absolute.p37	is_absolute	"file"	false
+is_relative.p37	is_relative	"file"	true
+normalize.p37	normalize	"file"	"file"
+split.p37	split	"file"	["file"]
+split_extension.p37	split_extension	"file"	"file" ""
+directory.p38	directory	"file."	"."
+filename.p38	filename	"file."	"file."
+is_absolute.p38	is_absolute	"file."	false
+is_relative.p38	is_relative	"file."	true
+normalize.p38	normalize	"file."	"file."
+split.p38	split	"file."	["file."]
+split_extension.p38	split_extension	"file."	"file" "."
+directory.p39	directory	".hidden"	"."
+filename.p39	filename	".hidden"	".hidden"
+is_absolute.p39	is_absolute	".hidden"	false
+is_relative.p39	is_relative	".hidden"	true
+normalize.p39	normalize	".hidden"	".hidden"
+split.p39	split	".hidden"	[".hidden"]
+split_extension.p39	split_extension	".hidden"	"" ".hidden"
+directory.p40	directory	"a.b.c"	"."
+filename.p40	filename	"a.b.c"	"a.b.c"
+is_absolute.p40	is_absolute	"a.b.c"	false
+is_relative.p40	is_relative	"a.b.c"	true
+normalize.p40	normalize	"a.b.c"	"a.b.c"
+split.p40	split	"a.b.c"	["a.b.c"]
+split_extension.p40	split_extension	"a.b.c"	"a.b" ".c"
+directory.p41	directory	"dir.d\file"	"dir.d"
+filename.p41	filename	"dir.d\file"	"file"
+is_absolute.p41	is_absolute	"dir.d\file"	false
+is_relative.p41	is_relative	"dir.d\file"	true
+normalize.p41	normalize	"dir.d\file"	"dir.d\file"
+split.p41	split	"dir.d\file"	["dir.d","file"]
+split_extension.p41	split_extension	"dir.d\file"	"dir.d\file" ""
+directory.p42	directory	"dir.d\file.ext"	"dir.d"
+filename.p42	filename	"dir.d\file.ext"	"file.ext"
+is_absolute.p42	is_absolute	"dir.d\file.ext"	false
+is_relative.p42	is_relative	"dir.d\file.ext"	true
+normalize.p42	normalize	"dir.d\file.ext"	"dir.d\file.ext"
+split.p42	split	"dir.d\file.ext"	["dir.d","file.ext"]
+split_extension.p42	split_extension	"dir.d\file.ext"	"dir.d\file" ".ext"
+directory.p43	directory	"NUL"	"."
+filename.p43	filename	"NUL"	"NUL"
+is_absolute.p43	is_absolute	"NUL"	false
+is_relative.p43	is_relative	"NUL"	true
+normalize.p43	normalize	"NUL"	"NUL"
+split.p43	split	"NUL"	["NUL"]
+split_extension.p43	split_extension	"NUL"	"NUL" ""
+directory.p44	directory	"CON"	"."
+filename.p44	filename	"CON"	"CON"
+is_absolute.p44	is_absolute	"CON"	false
+is_relative.p44	is_relative	"CON"	true
+normalize.p44	normalize	"CON"	"CON"
+split.p44	split	"CON"	["CON"]
+split_extension.p44	split_extension	"CON"	"CON" ""
+directory.p45	directory	"nul.txt"	"."
+filename.p45	filename	"nul.txt"	"nul.txt"
+is_absolute.p45	is_absolute	"nul.txt"	false
+is_relative.p45	is_relative	"nul.txt"	true
+normalize.p45	normalize	"nul.txt"	"nul.txt"
+split.p45	split	"nul.txt"	["nul.txt"]
+split_extension.p45	split_extension	"nul.txt"	"nul" ".txt"
+directory.p46	directory	"C:\NUL"	"C:\"
+filename.p46	filename	"C:\NUL"	"NUL"
+is_absolute.p46	is_absolute	"C:\NUL"	true
+is_relative.p46	is_relative	"C:\NUL"	false
+normalize.p46	normalize	"C:\NUL"	"C:\NUL"
+split.p46	split	"C:\NUL"	["C:\","NUL"]
+split_extension.p46	split_extension	"C:\NUL"	"C:\NUL" ""
+directory.p47	directory	"C:\dir\CON.txt"	"C:\dir"
+filename.p47	filename	"C:\dir\CON.txt"	"CON.txt"
+is_absolute.p47	is_absolute	"C:\dir\CON.txt"	true
+is_relative.p47	is_relative	"C:\dir\CON.txt"	false
+normalize.p47	normalize	"C:\dir\CON.txt"	"C:\dir\CON.txt"
+split.p47	split	"C:\dir\CON.txt"	["C:\","dir","CON.txt"]
+split_extension.p47	split_extension	"C:\dir\CON.txt"	"C:\dir\CON" ".txt"
+directory.p48	directory	"\xC3\xBCn\xC3\xAF\\xC3\xA7\xC3\xB6de.txt"	"\xC3\xBCn\xC3\xAF"
+filename.p48	filename	"\xC3\xBCn\xC3\xAF\\xC3\xA7\xC3\xB6de.txt"	"\xC3\xA7\xC3\xB6de.txt"
+is_absolute.p48	is_absolute	"\xC3\xBCn\xC3\xAF\\xC3\xA7\xC3\xB6de.txt"	false
+is_relative.p48	is_relative	"\xC3\xBCn\xC3\xAF\\xC3\xA7\xC3\xB6de.txt"	true
+normalize.p48	normalize	"\xC3\xBCn\xC3\xAF\\xC3\xA7\xC3\xB6de.txt"	"\xC3\xBCn\xC3\xAF\\xC3\xA7\xC3\xB6de.txt"
+split.p48	split	"\xC3\xBCn\xC3\xAF\\xC3\xA7\xC3\xB6de.txt"	["\xC3\xBCn\xC3\xAF","\xC3\xA7\xC3\xB6de.txt"]
+split_extension.p48	split_extension	"\xC3\xBCn\xC3\xAF\\xC3\xA7\xC3\xB6de.txt"	"\xC3\xBCn\xC3\xAF\\xC3\xA7\xC3\xB6de" ".txt"
+directory.p49	directory	"C:\d\xC3\xAFr\f\xC3\xAFle.t\xC3\xABxt"	"C:\d\xC3\xAFr"
+filename.p49	filename	"C:\d\xC3\xAFr\f\xC3\xAFle.t\xC3\xABxt"	"f\xC3\xAFle.t\xC3\xABxt"
+is_absolute.p49	is_absolute	"C:\d\xC3\xAFr\f\xC3\xAFle.t\xC3\xABxt"	true
+is_relative.p49	is_relative	"C:\d\xC3\xAFr\f\xC3\xAFle.t\xC3\xABxt"	false
+normalize.p49	normalize	"C:\d\xC3\xAFr\f\xC3\xAFle.t\xC3\xABxt"	"C:\d\xC3\xAFr\f\xC3\xAFle.t\xC3\xABxt"
+split.p49	split	"C:\d\xC3\xAFr\f\xC3\xAFle.t\xC3\xABxt"	["C:\","d\xC3\xAFr","f\xC3\xAFle.t\xC3\xABxt"]
+split_extension.p49	split_extension	"C:\d\xC3\xAFr\f\xC3\xAFle.t\xC3\xABxt"	"C:\d\xC3\xAFr\f\xC3\xAFle" ".t\xC3\xABxt"
+directory.p50	directory	"\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E\\xE3\x83\x95\xE3\x82\xA1\xE3\x82\xA4\xE3\x83\xAB.txt"	"\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E"
+filename.p50	filename	"\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E\\xE3\x83\x95\xE3\x82\xA1\xE3\x82\xA4\xE3\x83\xAB.txt"	"\xE3\x83\x95\xE3\x82\xA1\xE3\x82\xA4\xE3\x83\xAB.txt"
+is_absolute.p50	is_absolute	"\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E\\xE3\x83\x95\xE3\x82\xA1\xE3\x82\xA4\xE3\x83\xAB.txt"	false
+is_relative.p50	is_relative	"\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E\\xE3\x83\x95\xE3\x82\xA1\xE3\x82\xA4\xE3\x83\xAB.txt"	true
+normalize.p50	normalize	"\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E\\xE3\x83\x95\xE3\x82\xA1\xE3\x82\xA4\xE3\x83\xAB.txt"	"\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E\\xE3\x83\x95\xE3\x82\xA1\xE3\x82\xA4\xE3\x83\xAB.txt"
+split.p50	split	"\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E\\xE3\x83\x95\xE3\x82\xA1\xE3\x82\xA4\xE3\x83\xAB.txt"	["\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E","\xE3\x83\x95\xE3\x82\xA1\xE3\x82\xA4\xE3\x83\xAB.txt"]
+split_extension.p50	split_extension	"\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E\\xE3\x83\x95\xE3\x82\xA1\xE3\x82\xA4\xE3\x83\xAB.txt"	"\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E\\xE3\x83\x95\xE3\x82\xA1\xE3\x82\xA4\xE3\x83\xAB" ".txt"
+directory.p51	directory	"C:\dir\ "	"C:\dir"
+filename.p51	filename	"C:\dir\ "	" "
+is_absolute.p51	is_absolute	"C:\dir\ "	true
+is_relative.p51	is_relative	"C:\dir\ "	false
+normalize.p51	normalize	"C:\dir\ "	"C:\dir\ "
+split.p51	split	"C:\dir\ "	["C:\","dir"," "]
+split_extension.p51	split_extension	"C:\dir\ "	"C:\dir\ " ""
+directory.p52	directory	"a b\c d.txt"	"a b"
+filename.p52	filename	"a b\c d.txt"	"c d.txt"
+is_absolute.p52	is_absolute	"a b\c d.txt"	false
+is_relative.p52	is_relative	"a b\c d.txt"	true
+normalize.p52	normalize	"a b\c d.txt"	"a b\c d.txt"
+split.p52	split	"a b\c d.txt"	["a b","c d.txt"]
+split_extension.p52	split_extension	"a b\c d.txt"	"a b\c d" ".txt"
+directory.p53	directory	"C:\dir\\"	"C:\dir"
+filename.p53	filename	"C:\dir\\"	""
+is_absolute.p53	is_absolute	"C:\dir\\"	true
+is_relative.p53	is_relative	"C:\dir\\"	false
+normalize.p53	normalize	"C:\dir\\"	"C:\dir\"
+split.p53	split	"C:\dir\\"	["C:\","dir"]
+split_extension.p53	split_extension	"C:\dir\\"	"C:\dir\\" ""
+directory.p54	directory	"C:\\dir"	"C:\\"
+filename.p54	filename	"C:\\dir"	"dir"
+is_absolute.p54	is_absolute	"C:\\dir"	true
+is_relative.p54	is_relative	"C:\\dir"	false
+normalize.p54	normalize	"C:\\dir"	"C:\dir"
+split.p54	split	"C:\\dir"	["C:\\","dir"]
+split_extension.p54	split_extension	"C:\\dir"	"C:\\dir" ""
+directory.p55	directory	"\\\\x"	"\\\\"
+filename.p55	filename	"\\\\x"	"x"
+is_absolute.p55	is_absolute	"\\\\x"	true
+is_relative.p55	is_relative	"\\\\x"	false
+normalize.p55	normalize	"\\\\x"	"\\\\x"
+split.p55	split	"\\\\x"	["\\\\","x"]
+split_extension.p55	split_extension	"\\\\x"	"\\\\x" ""
+directory.p56	directory	"C:\a:b"	"C:\"
+filename.p56	filename	"C:\a:b"	"a:b"
+is_absolute.p56	is_absolute	"C:\a:b"	true
+is_relative.p56	is_relative	"C:\a:b"	false
+normalize.p56	normalize	"C:\a:b"	"C:\a:b"
+split.p56	split	"C:\a:b"	["C:\","a:b"]
+split_extension.p56	split_extension	"C:\a:b"	"C:\a:b" ""
+directory.p57	directory	"file:stream"	"."
+filename.p57	filename	"file:stream"	"file:stream"
+is_absolute.p57	is_absolute	"file:stream"	false
+is_relative.p57	is_relative	"file:stream"	true
+normalize.p57	normalize	"file:stream"	"file:stream"
+split.p57	split	"file:stream"	["file:stream"]
+split_extension.p57	split_extension	"file:stream"	"file:stream" ""
+directory.p58	directory	"a/b/"	"a/b"
+filename.p58	filename	"a/b/"	""
+is_absolute.p58	is_absolute	"a/b/"	false
+is_relative.p58	is_relative	"a/b/"	true
+normalize.p58	normalize	"a/b/"	"a\b\"
+split.p58	split	"a/b/"	["a","b"]
+split_extension.p58	split_extension	"a/b/"	"a/b/" ""
+directory.p59	directory	"/"	"/"
+filename.p59	filename	"/"	""
+is_absolute.p59	is_absolute	"/"	false
+is_relative.p59	is_relative	"/"	true
+normalize.p59	normalize	"/"	"\"
+split.p59	split	"/"	["/"]
+split_extension.p59	split_extension	"/"	"/" ""
+directory.p60	directory	"/a"	"/"
+filename.p60	filename	"/a"	"a"
+is_absolute.p60	is_absolute	"/a"	false
+is_relative.p60	is_relative	"/a"	true
+normalize.p60	normalize	"/a"	"\a"
+split.p60	split	"/a"	["/","a"]
+split_extension.p60	split_extension	"/a"	"/a" ""
+directory.p61	directory	"a//"	"a"
+filename.p61	filename	"a//"	""
+is_absolute.p61	is_absolute	"a//"	false
+is_relative.p61	is_relative	"a//"	true
+normalize.p61	normalize	"a//"	"a\"
+split.p61	split	"a//"	["a"]
+split_extension.p61	split_extension	"a//"	"a//" ""
+directory.p62	directory	"C:\dir\."	"C:\dir"
+filename.p62	filename	"C:\dir\."	"."
+is_absolute.p62	is_absolute	"C:\dir\."	true
+is_relative.p62	is_relative	"C:\dir\."	false
+normalize.p62	normalize	"C:\dir\."	"C:\dir\"
+split.p62	split	"C:\dir\."	["C:\","dir","."]
+split_extension.p62	split_extension	"C:\dir\."	"C:\dir\" "."
+directory.p63	directory	"C:\dir\.."	"C:\dir"
+filename.p63	filename	"C:\dir\.."	".."
+is_absolute.p63	is_absolute	"C:\dir\.."	true
+is_relative.p63	is_relative	"C:\dir\.."	false
+normalize.p63	normalize	"C:\dir\.."	"C:\dir\.."
+split.p63	split	"C:\dir\.."	["C:\","dir",".."]
+split_extension.p63	split_extension	"C:\dir\.."	"C:\dir\." "."
+directory.p64	directory	"c:/"	"c:/"
+filename.p64	filename	"c:/"	""
+is_absolute.p64	is_absolute	"c:/"	true
+is_relative.p64	is_relative	"c:/"	false
+normalize.p64	normalize	"c:/"	"C:\"
+split.p64	split	"c:/"	["c:/"]
+split_extension.p64	split_extension	"c:/"	"c:/" ""
+directory.p65	directory	"1:\x"	"1:"
+filename.p65	filename	"1:\x"	"x"
+is_absolute.p65	is_absolute	"1:\x"	false
+is_relative.p65	is_relative	"1:\x"	true
+normalize.p65	normalize	"1:\x"	"1:\x"
+split.p65	split	"1:\x"	["1:","x"]
+split_extension.p65	split_extension	"1:\x"	"1:\x" ""
+directory.p66	directory	"ab:\x"	"ab:"
+filename.p66	filename	"ab:\x"	"x"
+is_absolute.p66	is_absolute	"ab:\x"	false
+is_relative.p66	is_relative	"ab:\x"	true
+normalize.p66	normalize	"ab:\x"	"ab:\x"
+split.p66	split	"ab:\x"	["ab:","x"]
+split_extension.p66	split_extension	"ab:\x"	"ab:\x" ""
+directory.p67	directory	"\\?\"	"\\?\"
+filename.p67	filename	"\\?\"	""
+is_absolute.p67	is_absolute	"\\?\"	true
+is_relative.p67	is_relative	"\\?\"	false
+normalize.p67	normalize	"\\?\"	"\\?\"
+split.p67	split	"\\?\"	["\\?\"]
+split_extension.p67	split_extension	"\\?\"	"\\?\" ""
+directory.p68	directory	"\\?"	"\\?"
+filename.p68	filename	"\\?"	""
+is_absolute.p68	is_absolute	"\\?"	true
+is_relative.p68	is_relative	"\\?"	false
+normalize.p68	normalize	"\\?"	"\\?"
+split.p68	split	"\\?"	["\\?"]
+split_extension.p68	split_extension	"\\?"	"\\?" ""
+directory.p69	directory	"C:\a\b\"	"C:\a\b"
+filename.p69	filename	"C:\a\b\"	""
+is_absolute.p69	is_absolute	"C:\a\b\"	true
+is_relative.p69	is_relative	"C:\a\b\"	false
+normalize.p69	normalize	"C:\a\b\"	"C:\a\b\"
+split.p69	split	"C:\a\b\"	["C:\","a","b"]
+split_extension.p69	split_extension	"C:\a\b\"	"C:\a\b\" ""
+directory.p70	directory	"C:\a\.\b\..\c\"	"C:\a\.\b\..\c"
+filename.p70	filename	"C:\a\.\b\..\c\"	""
+is_absolute.p70	is_absolute	"C:\a\.\b\..\c\"	true
+is_relative.p70	is_relative	"C:\a\.\b\..\c\"	false
+normalize.p70	normalize	"C:\a\.\b\..\c\"	"C:\a\b\..\c\"
+split.p70	split	"C:\a\.\b\..\c\"	["C:\","a",".","b","..","c"]
+split_extension.p70	split_extension	"C:\a\.\b\..\c\"	"C:\a\.\b\..\c\" ""
+directory.p71	directory	"a\b\."	"a\b"
+filename.p71	filename	"a\b\."	"."
+is_absolute.p71	is_absolute	"a\b\."	false
+is_relative.p71	is_relative	"a\b\."	true
+normalize.p71	normalize	"a\b\."	"a\b\"
+split.p71	split	"a\b\."	["a","b","."]
+split_extension.p71	split_extension	"a\b\."	"a\b\" "."
+directory.p72	directory	"x.y\"	"x.y"
+filename.p72	filename	"x.y\"	""
+is_absolute.p72	is_absolute	"x.y\"	false
+is_relative.p72	is_relative	"x.y\"	true
+normalize.p72	normalize	"x.y\"	"x.y\"
+split.p72	split	"x.y\"	["x.y"]
+split_extension.p72	split_extension	"x.y\"	"x.y\" ""
+directory.p73	directory	"C:\dir.d\"	"C:\dir.d"
+filename.p73	filename	"C:\dir.d\"	""
+is_absolute.p73	is_absolute	"C:\dir.d\"	true
+is_relative.p73	is_relative	"C:\dir.d\"	false
+normalize.p73	normalize	"C:\dir.d\"	"C:\dir.d\"
+split.p73	split	"C:\dir.d\"	["C:\","dir.d"]
+split_extension.p73	split_extension	"C:\dir.d\"	"C:\dir.d\" ""
+directory.p74	directory	"C:\a.b\c"	"C:\a.b"
+filename.p74	filename	"C:\a.b\c"	"c"
+is_absolute.p74	is_absolute	"C:\a.b\c"	true
+is_relative.p74	is_relative	"C:\a.b\c"	false
+normalize.p74	normalize	"C:\a.b\c"	"C:\a.b\c"
+split.p74	split	"C:\a.b\c"	["C:\","a.b","c"]
+split_extension.p74	split_extension	"C:\a.b\c"	"C:\a.b\c" ""
+directory.p75	directory	"\\server\share\a.b\c.d"	"\\server\share\a.b"
+filename.p75	filename	"\\server\share\a.b\c.d"	"c.d"
+is_absolute.p75	is_absolute	"\\server\share\a.b\c.d"	true
+is_relative.p75	is_relative	"\\server\share\a.b\c.d"	false
+normalize.p75	normalize	"\\server\share\a.b\c.d"	"\\server\share\a.b\c.d"
+split.p75	split	"\\server\share\a.b\c.d"	["\\server\","share","a.b","c.d"]
+split_extension.p75	split_extension	"\\server\share\a.b\c.d"	"\\server\share\a.b\c" ".d"
+directory.p76	directory	"C:."	"C:"
+filename.p76	filename	"C:."	"."
+is_absolute.p76	is_absolute	"C:."	false
+is_relative.p76	is_relative	"C:."	true
+normalize.p76	normalize	"C:."	"C:"
+split.p76	split	"C:."	["C:","."]
+split_extension.p76	split_extension	"C:."	"C:" "."
+directory.p77	directory	"C:..\x"	"C:.."
+filename.p77	filename	"C:..\x"	"x"
+is_absolute.p77	is_absolute	"C:..\x"	false
+is_relative.p77	is_relative	"C:..\x"	true
+normalize.p77	normalize	"C:..\x"	"C:..\x"
+split.p77	split	"C:..\x"	["C:","..","x"]
+split_extension.p77	split_extension	"C:..\x"	"C:..\x" ""
+directory.p78	directory	"C:\.."	"C:\"
+filename.p78	filename	"C:\.."	".."
+is_absolute.p78	is_absolute	"C:\.."	true
+is_relative.p78	is_relative	"C:\.."	false
+normalize.p78	normalize	"C:\.."	"C:\.."
+split.p78	split	"C:\.."	["C:\",".."]
+split_extension.p78	split_extension	"C:\.."	"C:\." "."
+directory.p79	directory	"C:\..\a"	"C:\.."
+filename.p79	filename	"C:\..\a"	"a"
+is_absolute.p79	is_absolute	"C:\..\a"	true
+is_relative.p79	is_relative	"C:\..\a"	false
+normalize.p79	normalize	"C:\..\a"	"C:\..\a"
+split.p79	split	"C:\..\a"	["C:\","..","a"]
+split_extension.p79	split_extension	"C:\..\a"	"C:\..\a" ""
+directory.p80	directory	"\\?\C:\a\..\b"	"\\?\C:\a\.."
+filename.p80	filename	"\\?\C:\a\..\b"	"b"
+is_absolute.p80	is_absolute	"\\?\C:\a\..\b"	true
+is_relative.p80	is_relative	"\\?\C:\a\..\b"	false
+normalize.p80	normalize	"\\?\C:\a\..\b"	"\\?\C:\a\..\b"
+split.p80	split	"\\?\C:\a\..\b"	["\\?\C:\","a","..","b"]
+split_extension.p80	split_extension	"\\?\C:\a\..\b"	"\\?\C:\a\..\b" ""
+directory.p81	directory	"\\?\C:\a/b"	"\\?\C:\a"
+filename.p81	filename	"\\?\C:\a/b"	"b"
+is_absolute.p81	is_absolute	"\\?\C:\a/b"	true
+is_relative.p81	is_relative	"\\?\C:\a/b"	false
+normalize.p81	normalize	"\\?\C:\a/b"	"\\?\C:\a\b"
+split.p81	split	"\\?\C:\a/b"	["\\?\C:\","a","b"]
+split_extension.p81	split_extension	"\\?\C:\a/b"	"\\?\C:\a/b" ""
+directory.p82	directory	"\\?\UNC\s\h"	"\\?\UNC\s\h"
+filename.p82	filename	"\\?\UNC\s\h"	""
+is_absolute.p82	is_absolute	"\\?\UNC\s\h"	true
+is_relative.p82	is_relative	"\\?\UNC\s\h"	false
+normalize.p82	normalize	"\\?\UNC\s\h"	"\\?\UNC\s\h"
+split.p82	split	"\\?\UNC\s\h"	["\\?\UNC\s\","h"]
+split_extension.p82	split_extension	"\\?\UNC\s\h"	"\\?\UNC\s\h" ""
+directory.p83	directory	"\\?\UNC\"	"\\?\UNC\"
+filename.p83	filename	"\\?\UNC\"	""
+is_absolute.p83	is_absolute	"\\?\UNC\"	true
+is_relative.p83	is_relative	"\\?\UNC\"	false
+normalize.p83	normalize	"\\?\UNC\"	"\\?\UNC\"
+split.p83	split	"\\?\UNC\"	["\\?\UNC\"]
+split_extension.p83	split_extension	"\\?\UNC\"	"\\?\UNC\" ""
+directory.p84	directory	"\\?\a"	"\\?\"
+filename.p84	filename	"\\?\a"	"a"
+is_absolute.p84	is_absolute	"\\?\a"	true
+is_relative.p84	is_relative	"\\?\a"	false
+normalize.p84	normalize	"\\?\a"	"\\?\a"
+split.p84	split	"\\?\a"	["\\?\","a"]
+split_extension.p84	split_extension	"\\?\a"	"\\?\a" ""
+directory.p85	directory	"\\.\C:\x"	"\\.\C:"
+filename.p85	filename	"\\.\C:\x"	"x"
+is_absolute.p85	is_absolute	"\\.\C:\x"	true
+is_relative.p85	is_relative	"\\.\C:\x"	false
+normalize.p85	normalize	"\\.\C:\x"	"\\.\C:\x"
+split.p85	split	"\\.\C:\x"	["\\.\","C:\","x"]
+split_extension.p85	split_extension	"\\.\C:\x"	"\\.\C:\x" ""
+directory.p86	directory	"\\\x"	"\\\"
+filename.p86	filename	"\\\x"	"x"
+is_absolute.p86	is_absolute	"\\\x"	true
+is_relative.p86	is_relative	"\\\x"	false
+normalize.p86	normalize	"\\\x"	"\\\x"
+split.p86	split	"\\\x"	["\\\","x"]
+split_extension.p86	split_extension	"\\\x"	"\\\x" ""
+directory.p87	directory	"///x"	"///"
+filename.p87	filename	"///x"	"x"
+is_absolute.p87	is_absolute	"///x"	true
+is_relative.p87	is_relative	"///x"	false
+normalize.p87	normalize	"///x"	"\\\x"
+split.p87	split	"///x"	["///","x"]
+split_extension.p87	split_extension	"///x"	"///x" ""
+directory.p88	directory	"//x"	"//x"
+filename.p88	filename	"//x"	""
+is_absolute.p88	is_absolute	"//x"	true
+is_relative.p88	is_relative	"//x"	false
+normalize.p88	normalize	"//x"	"\\x"
+split.p88	split	"//x"	["//x"]
+split_extension.p88	split_extension	"//x"	"//x" ""
+make_relative.q01	make_relative	"C:\a\b","C:\a"	"b"
+make_relative_unsafe.q01	make_relative_unsafe	"C:\a\b","C:\a"	"b"
+make_relative.q02	make_relative	"C:\a","C:\a\b"	"C:\a"
+make_relative_unsafe.q02	make_relative_unsafe	"C:\a","C:\a\b"	".."
+make_relative.q03	make_relative	"C:\a\b","c:\A"	"b"
+make_relative_unsafe.q03	make_relative_unsafe	"C:\a\b","c:\A"	"C:\a\b"
+make_relative.q04	make_relative	"C:\a\b","D:\a"	"C:\a\b"
+make_relative_unsafe.q04	make_relative_unsafe	"C:\a\b","D:\a"	"C:\a\b"
+make_relative.q05	make_relative	"C:\a\b","C:\"	"a\b"
+make_relative_unsafe.q05	make_relative_unsafe	"C:\a\b","C:\"	"a\b"
+make_relative.q06	make_relative	"a\b","a"	"b"
+make_relative_unsafe.q06	make_relative_unsafe	"a\b","a"	"b"
+make_relative.q07	make_relative	"C:/a/b","C:\a"	"b"
+make_relative_unsafe.q07	make_relative_unsafe	"C:/a/b","C:\a"	"C:/a/b"
+make_relative.q08	make_relative	"\\server\share\x","\\server\share"	"x"
+make_relative_unsafe.q08	make_relative_unsafe	"\\server\share\x","\\server\share"	"x"
+make_relative.q09	make_relative	"\\server\share\x","\\SERVER\SHARE"	"x"
+make_relative_unsafe.q09	make_relative_unsafe	"\\server\share\x","\\SERVER\SHARE"	"\\server\share\x"
+make_relative.q10	make_relative	"C:\a\b\c","C:\a\x\y"	"C:\a\b\c"
+make_relative_unsafe.q10	make_relative_unsafe	"C:\a\b\c","C:\a\x\y"	"..\..\b\c"
+make_relative.q11	make_relative	"C:\a","C:\a"	"."
+make_relative_unsafe.q11	make_relative_unsafe	"C:\a","C:\a"	"."
+make_relative.q12	make_relative	"C:\a\b","C:\a\"	"b"
+make_relative_unsafe.q12	make_relative_unsafe	"C:\a\b","C:\a\"	"b"
+make_relative.q13	make_relative	"C:a","C:"	"a"
+make_relative_unsafe.q13	make_relative_unsafe	"C:a","C:"	"a"
+make_relative.q14	make_relative	"\a\b","\a"	"b"
+make_relative_unsafe.q14	make_relative_unsafe	"\a\b","\a"	"b"
+make_relative.q15	make_relative	"\a","C:\a"	"\a"
+make_relative_unsafe.q15	make_relative_unsafe	"\a","C:\a"	"\a"
+make_relative.q16	make_relative	"",""	"."
+make_relative_unsafe.q16	make_relative_unsafe	"",""	"."
+make_relative.q17	make_relative	"a",""	"a"
+make_relative_unsafe.q17	make_relative_unsafe	"a",""	"..\a"
+make_relative.q18	make_relative	"","a"	""
+make_relative_unsafe.q18	make_relative_unsafe	"","a"	"..\."
+make_relative.q19	make_relative	"\xC3\xA4\\xC3\xB6","\xC3\x84"	"\xC3\xB6"
+make_relative_unsafe.q19	make_relative_unsafe	"\xC3\xA4\\xC3\xB6","\xC3\x84"	"..\\xC3\xA4\\xC3\xB6"
+make_relative.q20	make_relative	"C:\a\B","C:\a\b"	"."
+make_relative_unsafe.q20	make_relative_unsafe	"C:\a\B","C:\a\b"	"."
+make_relative.q21	make_relative	"a\b\c","a\b"	"c"
+make_relative_unsafe.q21	make_relative_unsafe	"a\b\c","a\b"	"c"
+make_relative.q22	make_relative	"a\b","a\b\c"	"a\b"
+make_relative_unsafe.q22	make_relative_unsafe	"a\b","a\b\c"	".."
+make_relative.q23	make_relative	"a","b"	"a"
+make_relative_unsafe.q23	make_relative_unsafe	"a","b"	"..\a"
+make_relative.q24	make_relative	".\a","."	"a"
+make_relative_unsafe.q24	make_relative_unsafe	".\a","."	"..\a"
+make_relative.q25	make_relative	"a\.\b","a"	".\b"
+make_relative_unsafe.q25	make_relative_unsafe	"a\.\b","a"	"b"
+make_relative.q26	make_relative	"C:\a\..\b","C:\b"	"C:\a\..\b"
+make_relative_unsafe.q26	make_relative_unsafe	"C:\a\..\b","C:\b"	"..\a\..\b"
+make_relative.q27	make_relative	"\\?\C:\a\b","\\?\C:\a"	"b"
+make_relative_unsafe.q27	make_relative_unsafe	"\\?\C:\a\b","\\?\C:\a"	"b"
+make_relative.q28	make_relative	"C:\a\b","C:"	"C:\a\b"
+make_relative_unsafe.q28	make_relative_unsafe	"C:\a\b","C:"	"C:\a\b"
+make_relative.q29	make_relative	"C:","C:\a"	"C:"
+make_relative_unsafe.q29	make_relative_unsafe	"C:","C:\a"	"C:"
+make_relative.q30	make_relative	"C:a\b","C:a"	"b"
+make_relative_unsafe.q30	make_relative_unsafe	"C:a\b","C:a"	"b"
+make_relative.q31	make_relative	"C:\a/b/c","C:\a"	"b/c"
+make_relative_unsafe.q31	make_relative_unsafe	"C:\a/b/c","C:\a"	"b\c"
+make_relative.q32	make_relative	"C:\a\b","C:/a"	"b"
+make_relative_unsafe.q32	make_relative_unsafe	"C:\a\b","C:/a"	"C:\a\b"
+join.j01	join	["C:\","dir"]	"C:\dir"
+join.j02	join	["C:","dir"]	"C:dir"
+join.j03	join	["C:\a","b","c"]	"C:\a\b\c"
+join.j04	join	["a","\b"]	"\b"
+join.j05	join	["a","C:\b"]	"C:\b"
+join.j06	join	["C:\a","D:\b"]	"D:\b"
+join.j07	join	["C:\a","D:b"]	"D:b"
+join.j08	join	["C:a","b"]	"C:a\b"
+join.j09	join	["a\","b"]	"a\b"
+join.j10	join	["a","b\"]	"a\b\"
+join.j11	join	["a",""]	"a"
+join.j12	join	["","b"]	"b"
+join.j13	join	[]	""
+join.j14	join	["a"]	"a"
+join.j15	join	["\\server\share","x"]	"\\server\share\x"
+join.j16	join	["\\server\share\","x"]	"\\server\share\x"
+join.j17	join	["C:\","\x"]	"\x"
+join.j18	join	["a","/b"]	"/b"
+join.j19	join	["a/","b"]	"a/b"
+join.j20	join	["C:\a","..","b"]	"C:\a\..\b"
+join.j21	join	["\\?\C:\","x"]	"\\?\C:\x"
+join.j22	join	["NUL","x"]	"NUL\x"
+join.j23	join	["\xC3\xA4","\xC3\xB6"]	"\xC3\xA4\\xC3\xB6"
+join.j24	join	["C:a","C:b"]	"C:b"
+join.j25	join	["C:a","D:b"]	"D:b"
+join.j26	join	["C:\a","C:b"]	"C:b"
+join.j27	join	["C:\a","C:\b"]	"C:\b"
+join.j28	join	["\a","b"]	"\a\b"
+join.j29	join	["a","C:b"]	"C:b"
+join.j30	join	["",""]	""
+join.j31	join	["a","","b"]	"a\b"
+join.j32	join	["C:",""]	"C:"
+join.j33	join	["C:","\x"]	"\x"
+join.j34	join	["C:\a\","\b"]	"\b"
+join.j35	join	["\\server\share","\\other\s"]	"\\other\s"
+join.j36	join	["a","\\server\share"]	"\\server\share"
+div.o01	div	"C:\a","b"	"C:\a\b"
+add.o01	add	"C:\a","b"	"C:\a.b"
+div.o02	div	"C:\a\","b"	"C:\a\b"
+add.o02	add	"C:\a\","b"	"C:\a\.b"
+div.o03	div	"C:\a","\b"	"\b"
+add.o03	add	"C:\a","\b"	"C:\a.\b"
+div.o04	div	"C:\a","D:\b"	"D:\b"
+add.o04	add	"C:\a","D:\b"	"C:\a.D:\b"
+div.o05	div	"a","C:b"	"C:b"
+add.o05	add	"a","C:b"	"a.C:b"
+div.o06	div	"C:","b"	"C:b"
+add.o06	add	"C:","b"	"C:.b"
+div.o07	div	"C:a","b"	"C:a\b"
+add.o07	add	"C:a","b"	"C:a.b"
+div.o08	div	"","b"	"b"
+add.o08	add	"","b"	".b"
+div.o09	div	"a",""	"a"
+add.o09	add	"a",""	"a"
+div.o10	div	"a/","b"	"a/b"
+add.o10	add	"a/","b"	"a/.b"
+div.o11	div	"\\server\share","x"	"\\server\share\x"
+add.o11	add	"\\server\share","x"	"\\server\share.x"
+div.o12	div	"a","/b"	"/b"
+add.o12	add	"a","/b"	"a./b"
+div.o13	div	"file","txt"	"file\txt"
+add.o13	add	"file","txt"	"file.txt"
+div.o14	div	"file",".txt"	"file\.txt"
+add.o14	add	"file",".txt"	"file.txt"
+div.o15	div	"C:\dir\","txt"	"C:\dir\txt"
+add.o15	add	"C:\dir\","txt"	"C:\dir\.txt"
+div.o16	div	"C:\dir",""	"C:\dir"
+add.o16	add	"C:\dir",""	"C:\dir"
+div.o17	div	"file.a","b"	"file.a\b"
+add.o17	add	"file.a","b"	"file.a.b"
+div.o18	div	"C:","txt"	"C:txt"
+add.o18	add	"C:","txt"	"C:.txt"
+div.o19	div	"\\server\share","txt"	"\\server\share\txt"
+add.o19	add	"\\server\share","txt"	"\\server\share.txt"
+div.o20	div	"a\b",".c"	"a\b\.c"
+add.o20	add	"a\b",".c"	"a\b.c"
+div.o21	div	"","txt"	"txt"
+add.o21	add	"","txt"	".txt"
+div.o22	div	"file","tar.gz"	"file\tar.gz"
+add.o22	add	"file","tar.gz"	"file.tar.gz"
+div.o23	div	"a ","txt"	"a \txt"
+add.o23	add	"a ","txt"	"a .txt"

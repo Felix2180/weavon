@@ -30,8 +30,7 @@ pub mod template;
 
 use std::io::{IsTerminal, Write};
 
-use weavon::search_path::Platform;
-use weavon::{CompatMode, Error, Result};
+use weavon::{CompatMode, Error, Result, search_path::Platform};
 
 use crate::cli::{Environment, Step};
 use crate::settings::Settings;

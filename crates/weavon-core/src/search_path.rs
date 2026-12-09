@@ -20,6 +20,15 @@ impl Platform {
         }
     }
 
+    /// The character that separates the folders of a path.
+    #[must_use]
+    pub const fn path_separator(self) -> char {
+        match self {
+            Platform::Unix => '/',
+            Platform::Windows => '\\',
+        }
+    }
+
     /// The character that separates the entries of a list of folders.
     #[must_use]
     pub const fn separator(self) -> char {
