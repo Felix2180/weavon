@@ -5,7 +5,8 @@ Fails with a non-zero exit code when:
 - any required field is missing or has the wrong type,
 - a median, spread, peak memory median, or speedup ratio does not follow from its samples,
 - an input file is missing from the repository or its SHA-256 / byte size disagrees,
-- expected workloads, 5 PDF engines, 7 release targets, or 3 WASM bundles are missing.
+- expected workloads, 5 PDF engines, 7 release targets, or 3 WASM bundles are missing,
+- weavon.commit is not an ancestor of refs/remotes/origin/main.
 
 Usage:
     python3 tools/bench/verify_results.py [FILE ...]
@@ -33,6 +34,9 @@ import suite as bench_suite  # noqa: E402
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 HEX40_RE = re.compile(r"^[0-9a-f]{40}$")
 ISO_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+# A commit on main stays on main. A commit of a pull-request branch can be an ancestor
+# of the pull-request merge commit and not of main after a squash merge.
+MAIN_REF = "refs/remotes/origin/main"
 
 EXPECTED_CONVERSION_IDS = tuple(w["id"] for w in bench_suite.CONVERSION_WORKLOADS)
 EXPECTED_PDF_IDS = tuple(w["id"] for w in bench_suite.PDF_WORKLOADS)
@@ -194,15 +198,17 @@ def validate_result(data: object, *, root: pathlib.Path = ROOT) -> list[str]:
                 errors.append(f"weavon.short_commit ({short!r}) must equal commit[:7] ({commit[:7]!r})")
             if (root / ".git").exists():
                 anc = subprocess.run(
-                    ["git", "-C", str(root), "merge-base", "--is-ancestor", commit, "HEAD"],
+                    ["git", "-C", str(root), "merge-base", "--is-ancestor", commit, MAIN_REF],
                     capture_output=True,
+                    text=True,
                     check=False,
                 )
                 if anc.returncode != 0:
                     errors.append(
-                        f"weavon.commit ({commit}) is not an ancestor of HEAD; "
+                        f"weavon.commit ({commit}) is not an ancestor of {MAIN_REF}; "
                         "commit only result files of a Benchmarks run on main or on a release tag "
                         "(a squash merge removes the commits of a pull-request branch)"
+                        + (f"; git: {anc.stderr.strip()}" if anc.stderr.strip() else "")
                     )
         if not isinstance(weavon.get("dirty"), bool):
             errors.append("weavon.dirty must be a boolean")
