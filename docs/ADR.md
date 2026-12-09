@@ -540,6 +540,13 @@ No record has the number 15. The next record after ADR 14 is ADR 16.
   archive was verified by SHA-256 before porting. Each file header was read
   before its code. The code of Pandoc for these modules (GPL) was not
   opened.
+- **Extension (2026-12-09).** `pandoc.path` also uses the Windows rules of
+  `System.FilePath` in `filepath` 1.5.4.0 (BSD-3-Clause). The rules are in
+  `crates/weavon-lua/src/path/rules.rs`, and the `Platform` value of
+  `weavon_core::search_path` selects them. The Windows source of `filepath`
+  was read. The Windows oracle table is in
+  `crates/weavon-lua/tests/data/path-windows.tsv`. The code of Pandoc was not
+  opened.
 
 ## ADR 17: The CSL processor is a port of `citeproc` 0.14.1.1 (2026-11-11)
 

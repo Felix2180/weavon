@@ -114,6 +114,9 @@ impl<'a, 'c> Parser<'a, 'c> {
                     Some(_) => 5,
                 };
                 while let Some(&tok) = tokens.get(pos) {
+                    if overlay_may_follow(tokens, pos) {
+                        break;
+                    }
                     match tok.tag() {
                         KindTag::Word if fast_symbols && tok.span.is_source() && !tok.frozen => {
                             let word_start = tok.span.byte_start();
@@ -868,7 +871,10 @@ impl<'a, 'c> Parser<'a, 'c> {
                     .zip(self.spans.as_ref().map(weavon_core::SpanRecorder::mark))
                     .map(|(start, mark)| (start, blocks.len(), mark));
             }
-            let Some(kind) = self.peek_kind()? else {
+            self.block_start = true;
+            let peeked = self.peek_kind();
+            self.block_start = false;
+            let Some(kind) = peeked? else {
                 break;
             };
             self.round(&mut rounds)?;
@@ -939,6 +945,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                                 blocks.truncate(prev_len);
                                 self.position = saved_pos;
                                 self.bumps = saved_bumps;
+                                self.overlay_end = usize::MAX;
                                 self.pending.clear();
                                 self.pending_origins.clear();
                                 self.last_origin = None;
@@ -1021,6 +1028,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 }
                 if let Some(base) = sectioning_level_fast(&word) {
                     self.bump();
+                    self.skip_overlay(true);
                     self.skip_word_spaces();
                     let star = self.star();
                     self.skip_options()?;
@@ -1149,29 +1157,61 @@ impl<'a, 'c> Parser<'a, 'c> {
         Ok(())
     }
 
-    fn skip_overlay_fast(&mut self) {
-        if !self
-            .peek_raw()
-            .is_some_and(|tok| tok.tag() == KindTag::Other && tok.raw_payload() == u32::from(b'<'))
-        {
-            return;
+    /// Skips a Beamer overlay specification such as `<2>` or `<+->` after a
+    /// command name, as Pandoc does after each control sequence. The spaces
+    /// after it stay.
+    pub fn skip_overlay(&mut self, after_word: bool) -> bool {
+        let Some(len) = self.overlay_len(0, after_word) else {
+            return false;
+        };
+        for _ in 0..len {
+            self.bump();
         }
-        let mut tokens = self.scan();
-        let _ = tokens.next();
-        let close = tokens
-            .take_while(|token| {
-                !matches!(
-                    token.kind(),
-                    Kind::Par | Kind::Newline | Kind::Open | Kind::Close
-                )
-            })
-            .position(|token| token.kind() == Kind::Other('>'));
-        if let Some(steps) = close {
-            for _ in 0..steps + 2 {
-                self.bump();
+        self.overlay_end = self.bumps;
+        true
+    }
+
+    /// A control word may have spaces before the overlay. The overlay holds
+    /// only letters, digits, spaces, tabs and the characters `, + - | @ :`,
+    /// and is not empty and not only letters.
+    pub fn overlay_len(&self, skip: usize, after_word: bool) -> Option<usize> {
+        let mut tokens = self.scan().skip(skip).peekable();
+        let mut spaces = 0;
+        if after_word {
+            while tokens.next_if(|tok| tok.kind() == Kind::Space).is_some() {
+                spaces += 1;
             }
-            self.skip_word_spaces();
         }
+        tokens.next_if(|tok| tok.kind() == Kind::Other('<'))?;
+        let mut inside = 0;
+        let mut only_letters = true;
+        for tok in tokens {
+            match tok.kind() {
+                Kind::Other('>') if inside > 0 && !only_letters => {
+                    return Some(spaces + inside + 2);
+                }
+                Kind::Letters if tok.tag() == KindTag::TextRun => {
+                    inside += tok.bump_count();
+                    only_letters = false;
+                }
+                Kind::Letters => {
+                    inside += 1;
+                    only_letters &= self.tok_text(tok).chars().all(char::is_alphabetic);
+                }
+                Kind::Space => {
+                    inside += 1;
+                    only_letters = false;
+                }
+                Kind::Other(c)
+                    if c.is_alphanumeric() || matches!(c, ',' | '+' | '-' | '|' | '@' | ':') =>
+                {
+                    inside += 1;
+                    only_letters &= c.is_alphabetic();
+                }
+                _ => return None,
+            }
+        }
+        None
     }
 
     fn fast_list(&mut self, name: &str, blocks: &mut Vec<Block>) -> R<bool> {
@@ -1267,7 +1307,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             }
             self.bump();
             self.skip_word_spaces();
-            self.skip_overlay_fast();
+            self.skip_overlay(false);
             let _ = self.bracket_inlines()?;
             self.skip_options()?;
             let content = self.blocks(End::Item(name))?;
@@ -1720,6 +1760,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         {
             return Err(self.error_at(&tok, "unexpected \\begin"));
         }
+        self.skip_overlay(true);
         if self.fast_is_active_definition(name) {
             let origin = self.tok_origin(&tok);
             (self.cold.definition)(self, name, origin)?;
@@ -2035,6 +2076,9 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
 
     fn symbol(&mut self, c: char, out: &mut Inlines) -> R<()> {
+        if !matches!(c, ' ' | '\n' | '\t') {
+            self.skip_overlay(false);
+        }
         match c {
             '%' | '&' | '$' | '#' | '_' | '{' | '}' => out.push_char(c),
             ',' => out.push_str("\u{2006}"),
@@ -2047,6 +2091,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 {
                     self.bump();
                 }
+                self.skip_overlay(false);
             }
             '\\' => {
                 self.skip_spaces();
@@ -2812,6 +2857,19 @@ pub fn letter_symbol(name: &str) -> Option<&'static str> {
         "colonhyp" => ":\u{00ad}",
         "textbullet" => "•",
         "slash" => "/",
+        "sep" => ",",
         _ => return None,
     })
+}
+
+fn overlay_may_follow(tokens: &[Tok], pos: usize) -> bool {
+    let after_word = match tokens.get(pos).map(Tok::tag) {
+        Some(KindTag::Word) => true,
+        Some(KindTag::Symbol) => false,
+        _ => return false,
+    };
+    tokens[pos + 1..]
+        .iter()
+        .find(|tok| !(after_word && tok.tag() == KindTag::Space))
+        .is_some_and(|tok| tok.tag() == KindTag::Other && tok.raw_payload() == u32::from(b'<'))
 }

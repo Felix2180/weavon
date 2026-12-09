@@ -548,8 +548,10 @@ fn command_line_files_follow_the_defaults_input_files() {
 }
 
 #[test]
-// The counter in the key does not change the order of the keys.
-#[allow(clippy::mutable_key_type)]
+#[allow(
+    clippy::mutable_key_type,
+    reason = "the counter in the key does not change the order of the keys"
+)]
 fn many_metadata_values_take_linear_time() {
     // A key that counts its comparisons, so that the test counts steps
     // and does not depend on the load of the machine.

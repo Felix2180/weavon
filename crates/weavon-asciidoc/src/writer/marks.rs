@@ -303,6 +303,9 @@ impl Edges {
             Inline::Strikeout(_) | Inline::Underline(_) | Inline::SmallCaps(_) => {
                 format(MARK, pick('[', '#'))
             }
+            Inline::Superscript(body) if at_end && ends_in_break(body) => Some(Edge::Text('\n')),
+            Inline::Subscript(body) if at_end && ends_in_break(body) => Some(Edge::Text('\n')),
+            Inline::Quoted(_, body) if at_end && ends_in_break(body) => Some(Edge::Text('\n')),
             Inline::Superscript(_) => format(SCRIPT, '^'),
             Inline::Subscript(_) => format(SCRIPT + 1, '~'),
             Inline::Quoted(..) => format(QUOTE, pick('"', '"')),
@@ -391,6 +394,23 @@ impl Edges {
             }
             _ => ch,
         }
+    }
+}
+
+/// True when the writer moves a trailing hard break out of `body`, as it does
+/// for a quote, a superscript and a subscript in native mode, so that the
+/// format ends in a line break.
+fn ends_in_break(body: &[Inline]) -> bool {
+    match body
+        .iter()
+        .rev()
+        .find(|item| !matches!(item, Inline::Space | Inline::SoftBreak))
+    {
+        Some(Inline::LineBreak) => true,
+        Some(Inline::Quoted(_, inner) | Inline::Superscript(inner) | Inline::Subscript(inner)) => {
+            ends_in_break(inner)
+        }
+        _ => false,
     }
 }
 

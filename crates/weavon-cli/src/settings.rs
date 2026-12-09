@@ -93,7 +93,10 @@ pub enum VarValue {
 
 /// The settings of one run.
 #[derive(Debug, Clone, PartialEq)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "each field holds one setting of the run, named as the command line names it"
+)]
 pub struct Settings {
     pub from: Option<String>,
     pub to: Option<String>,

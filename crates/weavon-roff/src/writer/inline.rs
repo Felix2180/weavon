@@ -88,7 +88,10 @@ impl<'doc> Renderer<'_, 'doc> {
         self.render_inlines_mode(text, font, level, wrap, wrap, false, LineBreakMode::Normal)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the inlines, the font, the wrap and break modes are separate inputs"
+    )]
     pub(super) fn render_inlines_mode(
         &mut self,
         text: &'doc [Inline],
@@ -120,7 +123,10 @@ impl<'doc> Renderer<'_, 'doc> {
         self.inlines_mode(text, font, level, wrap, wrap, LineBreakMode::Normal, out)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the inlines, the font, the wrap and break modes and the output are separate inputs"
+    )]
     fn inlines_mode(
         &mut self,
         text: &'doc [Inline],

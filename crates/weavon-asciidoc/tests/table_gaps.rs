@@ -1,7 +1,5 @@
 //! Regression tests for AsciiDoc table writer parity with Pandoc 3.14.
 
-#![allow(clippy::unwrap_used)]
-
 mod support;
 
 use support::check;

@@ -4,6 +4,7 @@
 use std::io::Write;
 
 use weavon::ast::Pandoc;
+use weavon::search_path::Platform;
 use weavon::{Context, Error, LogMessage, ReaderOptions, Result, Text, TrackChanges, Verbosity};
 
 use crate::convert::data_file;
@@ -89,20 +90,20 @@ pub(crate) fn candidates_with_extra(
     for dir in extra_data_dirs {
         out.push(data_file(dir, "filters", path));
     }
-    let path_sep = if cfg!(windows) && path_variable.contains(';') {
-        ';'
-    } else {
-        ':'
-    };
     if !path.contains(['/', '\\']) {
         out.extend(
-            path_variable
-                .split(path_sep)
-                .filter(|dir| !dir.is_empty())
-                .map(|dir| format!("{dir}/{path}")),
+            path_folders(path_variable, Platform::current()).map(|dir| format!("{dir}/{path}")),
         );
     }
     out
+}
+
+/// The folders of a `PATH` value. A drive letter on Windows has a colon, so
+/// the platform decides the separator.
+fn path_folders(path_variable: &str, platform: Platform) -> impl Iterator<Item = &str> {
+    path_variable
+        .split(platform.separator())
+        .filter(|dir| !dir.is_empty())
 }
 
 /// A filter program that the search found.
@@ -163,18 +164,10 @@ fn on_path(name: &str, context: &mut Context) -> bool {
         .host()
         .environment_variable("PATH")
         .unwrap_or_default();
-    let path_sep = if cfg!(windows) && path_variable.contains(';') {
-        ';'
-    } else {
-        ':'
-    };
-    path_variable
-        .split(path_sep)
-        .filter(|dir| !dir.is_empty())
-        .any(|dir| {
-            context.host().file_exists(&format!("{dir}/{name}"))
-                || (cfg!(windows) && context.host().file_exists(&format!("{dir}/{name}.exe")))
-        })
+    path_folders(&path_variable, Platform::current()).any(|dir| {
+        context.host().file_exists(&format!("{dir}/{name}"))
+            || (cfg!(windows) && context.host().file_exists(&format!("{dir}/{name}.exe")))
+    })
 }
 
 /// The error status of a filter: the error of the system for a program that
@@ -689,7 +682,11 @@ mod tests {
     #[test]
     fn the_search_checks_the_path_the_data_folder_and_the_path_variable() {
         assert_eq!(
-            candidates("f.sh", "/d", "/a::/b"),
+            candidates(
+                "f.sh",
+                "/d",
+                &format!("/a{0}{0}/b", Platform::current().separator())
+            ),
             ["f.sh", "/d/filters/f.sh", "/a/f.sh", "/b/f.sh"]
         );
         assert_eq!(
@@ -699,6 +696,29 @@ mod tests {
         assert_eq!(interpreter("x.py"), Some("python"));
         assert_eq!(interpreter("x.r"), Some("Rscript"));
         assert_eq!(interpreter("x.sh"), None);
+    }
+
+    #[test]
+    fn windows_p03_p05_p06_p07_p12_the_path_variable_splits_on_semicolons_only() {
+        let folders = |text| path_folders(text, Platform::Windows).collect::<Vec<_>>();
+        assert_eq!(folders(r"C:\probe\bin"), [r"C:\probe\bin"]);
+        assert_eq!(folders(r"C:\probe\bin;"), [r"C:\probe\bin"]);
+        assert_eq!(folders(r"C:\a;;C:\b"), [r"C:\a", r"C:\b"]);
+        assert_eq!(folders(r"C:\a:C:\b"), [r"C:\a:C:\b"]);
+        assert_eq!(folders("C:/probe/bin"), ["C:/probe/bin"]);
+    }
+
+    #[test]
+    fn windows_p04_p09_a_quote_in_the_path_variable_is_part_of_the_folder() {
+        let folders = |text| path_folders(text, Platform::Windows).collect::<Vec<_>>();
+        assert_eq!(folders(r#""C:\probe\bin""#), [r#""C:\probe\bin""#]);
+    }
+
+    #[test]
+    fn unix_the_path_variable_splits_on_colons_and_drops_empty_entries() {
+        let folders = |text| path_folders(text, Platform::Unix).collect::<Vec<_>>();
+        assert_eq!(folders("/a::/b:"), ["/a", "/b"]);
+        assert_eq!(folders("/a;/b"), ["/a;/b"]);
     }
 
     #[test]

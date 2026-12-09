@@ -44,7 +44,6 @@ impl Parser<'_, '_> {
         Ok(Parsed::Node(value, start))
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn quoted_content(
         &mut self,
         quote: char,

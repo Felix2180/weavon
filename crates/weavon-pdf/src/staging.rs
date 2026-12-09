@@ -13,6 +13,10 @@ pub trait PdfHost: Host {
 }
 
 impl PdfHost for NativeHost {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "`NativeHost` is the host adapter for native conversion"
+    )]
     fn create_new_file(&mut self, path: &str, contents: &[u8]) -> io::Result<()> {
         let result = {
             let mut file = std::fs::File::create_new(path)?;

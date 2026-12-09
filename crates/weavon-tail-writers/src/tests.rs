@@ -1,5 +1,3 @@
-#![allow(clippy::expect_used, clippy::panic)]
-
 use weavon_archive::zip::{Archive, ArchiveLimits};
 use weavon_ast::{Attr, Block, Inline, MetaValue, Pandoc, Target};
 use weavon_core::{Context, Error, Reader, ReaderOptions, Sources, WriterOptions};

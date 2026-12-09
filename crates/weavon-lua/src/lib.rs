@@ -76,6 +76,7 @@ mod tree;
 mod utils;
 mod vfs;
 mod walk;
+mod xdg;
 mod zip;
 
 pub use convert::{ReaderLookup, WriterLookup};

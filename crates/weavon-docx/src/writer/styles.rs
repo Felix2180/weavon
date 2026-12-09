@@ -2,11 +2,54 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt::Write;
 
-use weavon_archive::xml::XmlDoc;
+use weavon_archive::xml::{XmlDoc, XmlElement, XmlNode};
 use weavon_core::{Error, HighlightMethod, Result, WriterOptions};
 use weavon_highlight::{Color, Registry, Style, TokenType};
 
+use super::language::{DefaultLanguage, Script, default_language};
 use super::xml::{Budget, DECL, W, Xml, end_tag, start_tag, write_nodes};
+
+/// The values that the default Pandoc output defines for a heading level.
+struct Heading {
+    before: Option<u32>,
+    after: u32,
+    display_font: bool,
+    italic: bool,
+    colour: &'static str,
+    half_points: Option<u32>,
+}
+
+const fn heading(
+    before: Option<u32>,
+    after: u32,
+    display_font: bool,
+    italic: bool,
+    colour: &'static str,
+    half_points: Option<u32>,
+) -> Heading {
+    Heading {
+        before,
+        after,
+        display_font,
+        italic,
+        colour,
+        half_points,
+    }
+}
+
+const PANDOC_HEADINGS: [Heading; 9] = [
+    heading(Some(360), 80, true, false, "0F4761", Some(40)),
+    heading(Some(160), 80, true, false, "0F4761", Some(32)),
+    heading(Some(160), 80, false, false, "0F4761", Some(28)),
+    heading(Some(80), 40, false, true, "0F4761", None),
+    heading(Some(80), 40, false, false, "0F4761", None),
+    heading(Some(40), 0, false, true, "595959", None),
+    heading(Some(40), 0, false, false, "595959", None),
+    heading(None, 0, false, true, "272727", None),
+    heading(None, 0, false, false, "272727", None),
+];
+
+const DISPLAY_FONT: &str = "Aptos Display";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -33,6 +76,8 @@ pub(super) struct Styles {
     pending_source_code: Option<(String, String)>,
     extra: Xml,
     theme: Option<Style>,
+    doc_defaults: Option<String>,
+    language: Option<DefaultLanguage>,
 }
 
 impl Styles {
@@ -41,7 +86,9 @@ impl Styles {
         options: &WriterOptions,
         budget: &Budget,
         native: bool,
+        lang: Option<&str>,
     ) -> Result<Self> {
+        let language = lang.and_then(default_language);
         let mut styles = Self {
             names: Vec::new(),
             ids: HashSet::new(),
@@ -50,6 +97,10 @@ impl Styles {
             pending_source_code: None,
             extra: budget.xml(),
             theme: highlight_theme(options)?,
+            doc_defaults: reference
+                .is_none()
+                .then(|| doc_defaults(native, language.as_ref())),
+            language,
         };
         if let Some(reference) = reference {
             for element in reference.root.children_local("style") {
@@ -74,9 +125,18 @@ impl Styles {
             }
         }
         let builtin_native = native && reference.is_none();
-        for (id, name, properties) in
-            triples(weavon_data::cold::get(weavon_data::cold::DOCX_STYLES_PARA))
-        {
+        let (paragraph_table, character_table) = if native {
+            (
+                weavon_data::cold::DOCX_STYLES_PARA,
+                weavon_data::cold::DOCX_STYLES_CHAR,
+            )
+        } else {
+            (
+                weavon_data::cold::DOCX_COMPAT_PARA,
+                weavon_data::cold::DOCX_COMPAT_CHAR,
+            )
+        };
+        for (id, name, properties) in triples(weavon_data::cold::get(paragraph_table)) {
             let properties = if builtin_native {
                 native_paragraph(id).unwrap_or(properties)
             } else {
@@ -113,6 +173,9 @@ impl Styles {
                 }
             } else {
                 styles.standard(Kind::Paragraph, id, name, properties, reference.is_none());
+                if !native && id == "Title" {
+                    styles.linked_character(id, name, properties, reference.is_none());
+                }
             }
         }
         for level in 1..=10 {
@@ -120,24 +183,42 @@ impl Styles {
             let properties = if builtin_native {
                 let size = [44, 34, 28, 26, 24, 22, 22, 22, 22, 22][outline];
                 format!(
-                    r#"<w:pPr><w:keepNext /><w:keepLines /><w:spacing w:before="300" w:after="100" /><w:outlineLvl w:val="{outline}" /></w:pPr><w:rPr><w:b /><w:bCs /><w:color w:val="17344A" /><w:sz w:val="{size}" /><w:szCs w:val="{size}" /></w:rPr>"#
+                    r#"<w:basedOn w:val="Normal" /><w:pPr><w:keepNext /><w:keepLines /><w:spacing w:before="300" w:after="100" /><w:outlineLvl w:val="{outline}" /></w:pPr><w:rPr><w:b /><w:bCs /><w:color w:val="17344A" /><w:sz w:val="{size}" /><w:szCs w:val="{size}" /></w:rPr>"#
                 )
+            } else if let Some(heading) = PANDOC_HEADINGS.get(outline) {
+                compat_heading(level, heading)
             } else {
                 format!(
-                    "<w:pPr><w:keepNext /><w:outlineLvl w:val=\"{outline}\" /></w:pPr><w:rPr><w:b /><w:sz w:val=\"28\" /></w:rPr>"
+                    r#"<w:pPr><w:keepNext /><w:outlineLvl w:val="{outline}" /></w:pPr><w:rPr><w:b /></w:rPr>"#
                 )
             };
+            let id = format!("Heading{level}");
             styles.standard(
                 Kind::Paragraph,
-                &format!("Heading{level}"),
+                &id,
                 &format!("heading {level}"),
                 &properties,
                 reference.is_none(),
             );
+            if !native && level < 10 {
+                styles.linked_character(
+                    &id,
+                    &format!("Heading {level}"),
+                    &properties,
+                    reference.is_none(),
+                );
+            }
         }
-        for (id, name, properties) in
-            triples(weavon_data::cold::get(weavon_data::cold::DOCX_STYLES_CHAR))
-        {
+        if !native {
+            styles.standard(
+                Kind::Character,
+                "DefaultParagraphFont",
+                "Default Paragraph Font",
+                "<w:semiHidden /><w:unhideWhenUsed />",
+                reference.is_none(),
+            );
+        }
+        for (id, name, properties) in triples(weavon_data::cold::get(character_table)) {
             styles.standard(Kind::Character, id, name, properties, reference.is_none());
         }
         styles.standard(
@@ -150,7 +231,12 @@ impl Styles {
         let table = if builtin_native {
             weavon_data::cold::get(weavon_data::cold::DOCX_STYLES_TABLE)
         } else {
-            r#"<w:tblPr><w:tblBorders><w:top w:val="single" /><w:bottom w:val="single" /></w:tblBorders></w:tblPr>"#
+            concat!(
+                r#"<w:tblPr><w:tblInd w:w="0" w:type="dxa" /><w:tblCellMar><w:top w:w="0" w:type="dxa" />"#,
+                r#"<w:left w:w="108" w:type="dxa" /><w:bottom w:w="0" w:type="dxa" /><w:right w:w="108" w:type="dxa" />"#,
+                r#"</w:tblCellMar></w:tblPr><w:tblStylePr w:type="firstRow"><w:tcPr><w:tcBorders>"#,
+                r#"<w:bottom w:val="single" /></w:tcBorders><w:vAlign w:val="bottom" /></w:tcPr></w:tblStylePr>"#
+            )
         };
         styles.standard(Kind::Table, "Table", "Table", table, reference.is_none());
         budget.check()?;
@@ -183,11 +269,25 @@ impl Styles {
                 name,
                 base,
                 properties,
-                id == "Normal",
+                matches!(id, "Normal" | "DefaultParagraphFont"),
             );
         }
         self.set_name(kind, id.to_lowercase(), resolved.clone());
         self.set_name(kind, lower, resolved);
+    }
+
+    fn linked_character(&mut self, id: &str, name: &str, properties: &str, fallback: bool) {
+        let run = properties
+            .find("<w:rPr>")
+            .map_or("", |start| &properties[start..]);
+        self.styled(
+            Kind::Character,
+            &format!("{id}Char"),
+            &format!("{name} Char"),
+            Some("DefaultParagraphFont"),
+            &format!(r#"<w:link w:val="{id}" />{run}"#),
+            fallback,
+        );
     }
 
     fn get_name(&self, kind: Kind, lower: &str) -> Option<&String> {
@@ -357,7 +457,14 @@ impl Styles {
         budget.check()
     }
 
-    pub(super) fn finish(mut self, reference: Option<XmlDoc>, budget: &Budget) -> Result<String> {
+    pub(super) fn finish(
+        mut self,
+        mut reference: Option<XmlDoc>,
+        budget: &Budget,
+    ) -> Result<String> {
+        if let (Some(reference), Some(language)) = (&mut reference, &self.language) {
+            set_default_language(&mut reference.root, language);
+        }
         if !self.native || self.used_highlighting {
             self.token_styles(budget)?;
         }
@@ -365,6 +472,9 @@ impl Styles {
         out.raw(DECL);
         if reference.is_none() {
             let _ = write!(out, "<w:styles xmlns:w=\"{W}\">");
+            if let Some(doc_defaults) = &self.doc_defaults {
+                out.raw(doc_defaults);
+            }
         }
         if let Some(reference) = reference {
             start_tag(&mut out, &reference.root);
@@ -377,6 +487,90 @@ impl Styles {
             out.raw("</w:styles>");
         }
         out.into_string()
+    }
+}
+
+fn compat_heading(level: usize, heading: &Heading) -> String {
+    let outline = level - 1;
+    let mut out = format!(
+        r#"<w:basedOn w:val="Normal" /><w:next w:val="BodyText" /><w:link w:val="Heading{level}Char" /><w:qFormat /><w:pPr><w:keepNext /><w:keepLines /><w:spacing"#
+    );
+    if let Some(before) = heading.before {
+        let _ = write!(out, r#" w:before="{before}""#);
+    }
+    let _ = write!(
+        out,
+        r#" w:after="{}" /><w:outlineLvl w:val="{outline}" /></w:pPr><w:rPr>"#,
+        heading.after
+    );
+    if heading.display_font {
+        let _ = write!(
+            out,
+            r#"<w:rFonts w:ascii="{DISPLAY_FONT}" w:hAnsi="{DISPLAY_FONT}" />"#
+        );
+    }
+    if heading.italic {
+        out.push_str("<w:i /><w:iCs />");
+    }
+    let _ = write!(out, r#"<w:color w:val="{}" />"#, heading.colour);
+    if let Some(size) = heading.half_points {
+        let _ = write!(out, r#"<w:sz w:val="{size}" /><w:szCs w:val="{size}" />"#);
+    }
+    out.push_str("</w:rPr>");
+    out
+}
+
+fn doc_defaults(native: bool, language: Option<&DefaultLanguage>) -> String {
+    let mut languages = [
+        (Script::Latin, "en-US"),
+        (Script::EastAsian, "zh-CN"),
+        (Script::Bidi, "ar-SA"),
+    ];
+    if let Some(language) = language {
+        for (script, tag) in &mut languages {
+            if *script == language.script {
+                *tag = &language.tag;
+            }
+        }
+    }
+    let [(_, latin), (_, east_asian), (_, bidi)] = languages;
+    let (run, paragraph) = if native {
+        let normal = native_paragraph("Normal").unwrap_or_default();
+        let inner = |open: &str, close: &str| {
+            normal
+                .split_once(open)
+                .and_then(|(_, rest)| rest.split_once(close))
+                .map_or("", |(inner, _)| inner)
+        };
+        (inner("<w:rPr>", "</w:rPr>"), inner("<w:pPr>", "</w:pPr>"))
+    } else {
+        (
+            r#"<w:rFonts w:ascii="Aptos" w:hAnsi="Aptos" /><w:sz w:val="24" /><w:szCs w:val="24" />"#,
+            r#"<w:spacing w:after="200" />"#,
+        )
+    };
+    format!(
+        r#"<w:docDefaults><w:rPrDefault><w:rPr>{run}<w:lang w:val="{latin}" w:eastAsia="{east_asian}" w:bidi="{bidi}" /></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr>{paragraph}</w:pPr></w:pPrDefault></w:docDefaults>"#
+    )
+}
+
+/// Pandoc replaces only a `w:lang` attribute that the reference document
+/// already has. It does not add a missing attribute.
+fn set_default_language(root: &mut XmlElement, language: &DefaultLanguage) {
+    let lang = ["docDefaults", "rPrDefault", "rPr", "lang"]
+        .into_iter()
+        .try_fold(root, |element, local| {
+            element.children.iter_mut().find_map(|node| match node {
+                XmlNode::Element(child) if child.name.local == local => Some(child),
+                _ => None,
+            })
+        });
+    if let Some(lang) = lang
+        && let Some((_, value)) = lang.attrs.iter_mut().find(|(name, _)| {
+            name.local == language.script.attribute() && name.ns.as_deref() == Some(W)
+        })
+    {
+        *value = language.tag.as_str().into();
     }
 }
 

@@ -771,7 +771,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[allow(clippy::unwrap_used)]
     fn cached_category_table_matches_cold_lookup_and_parses_many_paragraphs() {
         let table = category_table();
         assert!(!table.is_empty());

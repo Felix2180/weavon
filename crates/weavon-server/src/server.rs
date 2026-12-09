@@ -1114,7 +1114,6 @@ impl<T> Drop for Workers<T> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::panic)]
 
     use super::*;
 

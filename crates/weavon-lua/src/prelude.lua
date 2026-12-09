@@ -499,8 +499,8 @@ pandoc.path = module_of('path', {
   'directory', 'filename', 'is_absolute', 'is_relative', 'join', 'make_relative', 'normalize',
   'split', 'split_extension', 'split_search_path',
 })
-pandoc.path.separator = '/'
-pandoc.path.search_path_separator = ':'
+pandoc.path.separator = native.path_separator
+pandoc.path.search_path_separator = native.search_path_separator
 function pandoc.path.treat_strings_as_paths()
   local string_mt = getmetatable('')
   string_mt.__add = c_wrap(call, 'path', 'add_extension')

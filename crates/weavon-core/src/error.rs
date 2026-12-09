@@ -30,6 +30,10 @@ fn io_detail(error: &std::io::Error) -> String {
         }
         ErrorKind::AlreadyExists => "already exists (File exists)".to_owned(),
         ErrorKind::StorageFull => format!("resource exhausted ({system})"),
+        ErrorKind::InvalidFilename if cfg!(windows) => {
+            "invalid argument (Invalid argument)".to_owned()
+        }
+        ErrorKind::InvalidFilename => format!("invalid argument ({system})"),
         _ => format!("failed ({system})"),
     }
 }
@@ -356,6 +360,29 @@ mod tests {
         );
         assert_eq!(Error::Timeout.exit_code(), 4);
         assert_eq!(Error::Timeout.to_string(), DEADLINE_MESSAGE);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_name_that_is_too_long_keeps_the_system_text() {
+        // Pandoc 3.14 on macOS and Linux, for a file name of 300 characters.
+        let name = "a".repeat(300);
+        let error = std::fs::File::open(std::env::temp_dir().join(&name)).unwrap_err();
+        assert_eq!(
+            io_error("x.md", "withBinaryFile", &error).to_string(),
+            "x.md: withBinaryFile: invalid argument (File name too long)"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_name_that_windows_refuses_is_an_invalid_argument() {
+        // Pandoc 3.14 on Windows, for the input `http://127.0.0.1:1/a b.md`.
+        let error = std::io::Error::from(std::io::ErrorKind::InvalidFilename);
+        assert_eq!(
+            io_error("a b.md", "withBinaryFile", &error).to_string(),
+            "a b.md: withBinaryFile: invalid argument (Invalid argument)"
+        );
     }
 
     #[test]

@@ -1,6 +1,10 @@
 //! Baseline conversion tests.
 
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a failed step stops the test with a panic"
+)]
 
 use std::path::Path;
 

@@ -137,6 +137,7 @@ enum BoxPayload {
         height: f64,
         alt: String,
         style: StyleId,
+        align: Option<super::css::VerticalAlign>,
     },
     Math(super::layout::MathPiece),
     Checkbox(Checkbox, StyleId),
@@ -289,7 +290,7 @@ struct Node {
 /// fullwidth CJK punctuation, or ruby annotation.
 pub(super) fn pieces_have_cjk(pieces: &[Piece]) -> bool {
     pieces.iter().any(|piece| match piece {
-        Piece::Text(text, _) => cjk::has_cjk(text),
+        Piece::Text(text, _) | Piece::TocPage(text, _, _) => cjk::has_cjk(text),
         Piece::Ruby(_) => true,
         _ => false,
     })
@@ -619,7 +620,11 @@ fn scan_token_forbids_auto_hyphen(
                     min_new_boxes += 1;
                 }
             }
-            Piece::Image(_) | Piece::Math(_) | Piece::Checkbox(..) | Piece::Ruby(_) => {
+            Piece::Image(_)
+            | Piece::Math(_)
+            | Piece::Checkbox(..)
+            | Piece::Ruby(_)
+            | Piece::TocPage(..) => {
                 min_new_boxes += 1;
             }
             Piece::Soft | Piece::Anchor(_) | Piece::Space(_) | Piece::Break => {}
@@ -804,6 +809,7 @@ fn build_items(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> Optio
                         height: h,
                         alt: image.alt.clone(),
                         style: image.style,
+                        align: image.align,
                     },
                 });
                 has_box = true;
@@ -840,6 +846,16 @@ fn build_items(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> Optio
                     expandable_width: 0.0,
                     payload: BoxPayload::Ruby(ruby.clone()),
                 });
+                has_box = true;
+            }
+            // A table of contents page number breaks like text. The leader that
+            // fills the gap is sized after the lines are built.
+            Piece::TocPage(text, style_id, _) => {
+                if let Some(space_style) = pending_space.take() {
+                    push_space_glue(&mut items, space_style, ts);
+                }
+                let expandable = !ts.style(*style_id).mono;
+                push_text_box(&mut items, text, *style_id, expandable, ts);
                 has_box = true;
             }
         }
@@ -898,7 +914,7 @@ fn peek_next_piece_char(pieces: &[Piece], start: usize) -> Option<char> {
     for piece in pieces.get(start..)? {
         match piece {
             Piece::Anchor(_) | Piece::Soft => continue,
-            Piece::Text(text, _) => {
+            Piece::Text(text, _) | Piece::TocPage(text, _, _) => {
                 if let Some(ch) = text.chars().find(|&c| c != '\u{00AD}') {
                     return Some(ch);
                 }
@@ -932,7 +948,11 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
                     text.chars().count()
                 };
             }
-            Piece::Image(_) | Piece::Math(_) | Piece::Checkbox(..) | Piece::Ruby(_) => {
+            Piece::Image(_)
+            | Piece::Math(_)
+            | Piece::Checkbox(..)
+            | Piece::Ruby(_)
+            | Piece::TocPage(..) => {
                 est_atoms += 1;
             }
             Piece::Space(_) | Piece::Soft | Piece::Break | Piece::Anchor(_) => {}
@@ -1401,6 +1421,7 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
                         height: h,
                         alt: image.alt.clone(),
                         style: image.style,
+                        align: image.align,
                     },
                 });
                 prev_side = Some(BoundarySide {
@@ -1518,6 +1539,29 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
                     is_sup_sub: false,
                 });
                 prev_was_ruby = true;
+            }
+            Piece::TocPage(text, style_id, _) => {
+                prev_was_ruby = false;
+                let size = ts.style(*style_id).font_size();
+                let side = BoundarySide {
+                    ch: '0',
+                    class: CjkClass::Numeric,
+                    trim: 0.0,
+                    size,
+                    is_sup_sub: false,
+                };
+                emit_cjk_transition(
+                    &mut items,
+                    prev_side,
+                    side,
+                    &mut pending_space,
+                    &mut pending_soft,
+                    config,
+                    ts,
+                );
+                let expandable = !ts.style(*style_id).mono;
+                push_text_box(&mut items, text, *style_id, expandable, ts);
+                prev_side = Some(side);
             }
         }
         if items.len() > MAX_KP_ITEMS {
@@ -3171,6 +3215,7 @@ fn payload_to_seg(payload: &BoxPayload, width: f64, ts: &Typeset) -> Seg {
             height,
             alt,
             style,
+            align,
         } => Seg {
             text: String::new(),
             style: *style,
@@ -3183,6 +3228,7 @@ fn payload_to_seg(payload: &BoxPayload, width: f64, ts: &Typeset) -> Seg {
                 index: *index,
                 height: *height,
                 alt: alt.clone(),
+                align: *align,
             })),
             discretionary_hyphen: false,
             prefer_cjk_font: false,
@@ -3267,6 +3313,7 @@ fn push_justified_payload(out: &mut Vec<(Seg, bool)>, payload: &BoxPayload, widt
             height,
             alt,
             style,
+            align,
         } => {
             out.push((
                 Seg {
@@ -3281,6 +3328,7 @@ fn push_justified_payload(out: &mut Vec<(Seg, bool)>, payload: &BoxPayload, widt
                         index: *index,
                         height: *height,
                         alt: alt.clone(),
+                        align: *align,
                     })),
                     discretionary_hyphen: false,
                     prefer_cjk_font: false,

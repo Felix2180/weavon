@@ -8,8 +8,15 @@ So the owner side builds a one-way index once, outside the sandbox:
 
 and the build scans its own work against that index:
 
-    licence_scan.py scan [--base REV]      each commit of REV..HEAD that is not on origin/main
+    licence_scan.py scan [--base REV]      each commit of REV..HEAD that is not on origin/main,
+                                           and the files of HEAD against REV and origin/main,
+                                           or HEAD alone when HEAD is on origin/main
     licence_scan.py scan --all             the whole tree at HEAD
+
+The index is in $WEAVON_ENV/licence-index. Without WEAVON_ENV, the tool uses
+the `env` folder next to the main clone of the repository (the parent folder
+of `git rev-parse --git-common-dir`), so it finds the same index from each
+linked worktree. REV defaults to the merge base of HEAD and origin/main.
 
 A shingle is a run of 8 words (lower case, split on white space). The index
 holds only 8-byte BLAKE2b hashes of shingles, one sorted file for each part,
@@ -22,6 +29,12 @@ one commit adds and a later commit removes is still found, as the push
 publishes both commits. The Git guard runs the same scan on each outgoing
 commit before a push (its protected copy of this file).
 
+A commit hit needs `--min-hits` (default 3) indexed shingles in one commit.
+So the default scan also counts, for each file that HEAD changes, the
+shingles that the file has at HEAD and does not have at REV or on
+origin/main. This finds text that comes in over several commits, each under
+the limit. Its hit line names the range `REV..HEAD` in place of a commit.
+
 `scan --all` counts all shingles of each file at HEAD. A hit whose shingles
 the same file on origin/main has already is `inherited`: it is listed, but it
 does not fail the scan (main's history is audited apart, with the owner).
@@ -30,7 +43,9 @@ A row of tools/measure/licence-allow.tsv (path, part, sha256, reason)
 allows the hits of one exact file content: the SHA-256 of the file. A change
 of the file makes the row stale, so the changed file needs a new review.
 
-Exit codes of `scan`: 0 no hit to fix; 1 a hit to fix; 2 a tool error.
+Exit codes of `scan`: 0 the scan ran and found no hit to fix; 1 a hit to fix;
+2 a tool error, for example a missing, empty or truncated index. A tool error
+never gives 0 or 1.
 """
 
 from __future__ import annotations
@@ -41,8 +56,10 @@ import hashlib
 import os
 import subprocess
 import sys
+import traceback
 from array import array
 from pathlib import Path
+from typing import NamedTuple
 
 N = 8
 # The suffixes of the CSL data files (styles, locales, their JSON forms).
@@ -50,13 +67,10 @@ DATA_SUFFIXES = {".csl", ".xml", ".json"}
 MIN_HITS = 3
 MAX_BYTES = 5 * 1024 * 1024
 SNIFF_BYTES = 8192
-# The `env` folder sits next to the clone of the repository.
-ENV = Path(os.environ.get("WEAVON_ENV") or str(Path(__file__).resolve().parents[3] / "env"))
-INDEX = ENV / "licence-index"
 ALLOW_FILE = "tools/measure/licence-allow.tsv"
 
 
-def parts(src: Path) -> list[tuple[str, list[Path], set[Path]]]:
+def parts(src: Path, env: Path) -> list[tuple[str, list[Path], set[Path]]]:
     skip = {src / "data" / "templates", src / "data" / "dzslides"}
     out = [
         ("pandoc-manual", [src / "MANUAL.txt"], set()),
@@ -68,17 +82,17 @@ def parts(src: Path) -> list[tuple[str, list[Path], set[Path]]]:
             set(),
         ),
         ("pandoc-data", [src / "data"], skip),
-        ("commonmark-spec", [ENV / "commonmark-spec"], set()),
+        ("commonmark-spec", [env / "commonmark-spec"], set()),
         (
             "csl-data",
-            [ENV / "research" / "csl-locales", ENV / "research" / "citeproc" / "citeproc-0.14.1.1" / "locales",
-             ENV / "tmp" / "citeproc" / "locales", ENV / "tmp" / "citeproc" / "styles"],
+            [env / "research" / "csl-locales", env / "research" / "citeproc" / "citeproc-0.14.1.1" / "locales",
+             env / "tmp" / "citeproc" / "locales", env / "tmp" / "citeproc" / "styles"],
             set(),
         ),
     ]
     marshal = [
         Path(root) / f
-        for root, _dirs, files in os.walk(ENV / "research")
+        for root, _dirs, files in os.walk(env / "research")
         if "pandoc-lua-marshal" in root
         for f in files
         if f in ("Walk.hs", "SpliceList.hs", "Topdown.hs")
@@ -125,8 +139,8 @@ def write_index(folder: Path, name: str, hashes: set[int]) -> int:
     return len(values)
 
 
-def build_index(src: Path, folder: Path) -> None:
-    for name, roots, skip in parts(src):
+def build_index(src: Path, folder: Path, env: Path) -> None:
+    for name, roots, skip in parts(src, env):
         hashes: set[int] = set()
         count = 0
         for path in files_under(roots, skip):
@@ -140,17 +154,35 @@ def build_index(src: Path, folder: Path) -> None:
         print(f"{name}: {count} files, {write_index(folder, name, hashes)} shingles")
 
 
-def load_index(folder: Path = INDEX) -> dict[str, array]:
+class ToolError(Exception):
+    pass
+
+
+def env_dir(root: Path | None = None) -> Path:
+    """Each linked worktree shares the Git folder of the main clone, so this finds
+    the same folder from any worktree.
+    """
+    if os.environ.get("WEAVON_ENV"):
+        return Path(os.environ["WEAVON_ENV"])
+    common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=root,
+                            capture_output=True, text=True).stdout.strip()
+    if not common:
+        raise ToolError("not in a Git clone; set WEAVON_ENV to the folder that holds licence-index")
+    return Path(common).parent.parent / "env"
+
+
+def load_index(folder: Path) -> dict[str, array]:
     out = {}
     for path in sorted(folder.glob("*.bin")):
         if path.name.startswith("._"):
             continue
-        values = array("Q")
-        with open(path, "rb") as handle:
-            values.frombytes(handle.read())
-        out[path.stem] = values
+        data = path.read_bytes()
+        if not data or len(data) % 8:
+            raise ToolError(f"the index part {path} is empty or truncated; the owner side must run build-index")
+        out[path.stem] = array("Q", data)
     if not out:
-        raise SystemExit(f"licence_scan: no index in {folder}; the owner side must run build-index")
+        raise ToolError(f"no index in {folder}; set WEAVON_ENV to the folder that holds licence-index, "
+                        "or the owner side must run build-index")
     return out
 
 
@@ -225,38 +257,54 @@ def changed_files(*trees: str) -> list[tuple[str, str]]:
     return out
 
 
-def commit_hits(commits: list[str], index: dict[str, array], allow: set[tuple[str, str, str]],
-                min_hits: int = MIN_HITS) -> list[str]:
-    """One line for each file and part where a commit adds at least `min_hits` indexed shingles."""
-    blobs = Blobs()
+class Hit(NamedTuple):
+    label: str
+    path: str
+    part: str
+    shingles: int
+    sha256: str
+
+
+def added_hits(blobs: Blobs, label: str, sha: str, parents: list[str], index: dict[str, array],
+               allow: set[tuple[str, str, str]], min_hits: int) -> list[Hit]:
+    """Each file and part where `sha` has at least `min_hits` indexed shingles that `parents` do not have."""
+    sources: dict[str, set[tuple[str, str]]] = {}
+    for parent in parents or [None]:
+        trees = [parent, sha] if parent else ["--root", sha]
+        for name, source in changed_files(*trees):
+            sources.setdefault(name, set())
+            if parent and source != name:
+                sources[name].add((parent, source))
     found = []
-    try:
-        for sha in commits:
-            parents = git("rev-list", "--parents", "-n", "1", sha).split()[1:]
-            sources: dict[str, set[tuple[str, str]]] = {}
-            for parent in parents or [None]:
-                trees = [parent, sha] if parent else ["--root", sha]
-                for name, source in changed_files(*trees):
-                    sources.setdefault(name, set())
-                    if parent and source != name:
-                        sources[name].add((parent, source))
-            for name in sorted(sources):
-                if Path(name).name.startswith("._"):
-                    continue
-                raw = blobs.get(sha, name)
-                text = decode(raw)
-                if text is None:
-                    continue
-                mine = shingle_hashes(text)
-                for parent, path in {(p, name) for p in parents} | sources[name]:
-                    mine -= shingle_hashes(decode(blobs.get(parent, path)) or "")
-                digest = hashlib.sha256(raw).hexdigest()
-                for part, hits in part_hits(mine, index).items():
-                    if len(hits) >= min_hits and (name, part, digest) not in allow:
-                        found.append(f"{sha[:12]}\t{name}\t{part}\t{len(hits)} shingles\tsha256={digest}")
-    finally:
-        blobs.close()
+    for name in sorted(sources):
+        if Path(name).name.startswith("._"):
+            continue
+        raw = blobs.get(sha, name)
+        text = decode(raw)
+        if text is None:
+            continue
+        mine = shingle_hashes(text)
+        for parent, path in {(p, name) for p in parents} | sources[name]:
+            mine -= shingle_hashes(decode(blobs.get(parent, path)) or "")
+        digest = hashlib.sha256(raw).hexdigest()
+        for part, hits in part_hits(mine, index).items():
+            if len(hits) >= min_hits and (name, part, digest) not in allow:
+                found.append(Hit(label, name, part, len(hits), digest))
     return found
+
+
+def commit_hits(blobs: Blobs, commits: list[str], index: dict[str, array], allow: set[tuple[str, str, str]],
+                min_hits: int = MIN_HITS) -> list[Hit]:
+    return [hit for sha in commits
+            for hit in added_hits(blobs, sha[:12], sha, git("rev-list", "--parents", "-n", "1", sha).split()[1:],
+                                  index, allow, min_hits)]
+
+
+def range_hits(blobs: Blobs, base: str, main: str, index: dict[str, array], allow: set[tuple[str, str, str]],
+               min_hits: int) -> list[Hit]:
+    """The text of HEAD that neither `base` nor `main` has, also when it came in over several commits."""
+    return added_hits(blobs, f"{base[:12]}..HEAD", git("rev-parse", "HEAD").strip(), [base, main], index, allow,
+                      min_hits)
 
 
 def scan_commits(base: str | None, index: dict[str, array], min_hits: int) -> int:
@@ -264,13 +312,28 @@ def scan_commits(base: str | None, index: dict[str, array], min_hits: int) -> in
     if main is None:
         print("licence_scan: refs/remotes/origin/main is missing; run `git fetch origin main`", file=sys.stderr)
         return 2
-    base = base or git("merge-base", "HEAD", main).strip()
-    commits = git("rev-list", "--reverse", "HEAD", "--not", base, main).split()
-    hits = commit_hits(commits, index, allowed(show("HEAD", ALLOW_FILE)),
-                       min_hits)
+    head = git("rev-parse", "HEAD").strip()
+    merge_base = git("merge-base", "HEAD", main).strip()
+    on_main = base is None and merge_base == head
+    if on_main:
+        commits, scope = [head], f"HEAD {head[:12]} is on origin/main, so 1 commit"
+    else:
+        base = base or merge_base
+        commits = git("rev-list", "--reverse", "HEAD", "--not", base, main).split()
+        scope = f"{len(commits)} commits after {base[:12]}"
+    allow = allowed(show("HEAD", ALLOW_FILE))
+    blobs = Blobs()
+    try:
+        hits = commit_hits(blobs, commits, index, allow, min_hits)
+        if not on_main:
+            reported = {(hit.path, hit.part) for hit in hits}
+            hits += [hit for hit in range_hits(blobs, base, main, index, allow, min_hits)
+                     if (hit.path, hit.part) not in reported]
+    finally:
+        blobs.close()
     for hit in hits:
-        print(f"HIT\t{hit}")
-    print(f"licence_scan: {len(commits)} commits after {base[:12]}, {len(hits)} file and part hits to fix")
+        print(f"HIT\t{hit.label}\t{hit.path}\t{hit.part}\t{hit.shingles} shingles\tsha256={hit.sha256}")
+    print(f"licence_scan: {scope}, {len(hits)} file and part hits to fix")
     return 1 if hits else 0
 
 
@@ -312,24 +375,31 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build-index")
-    b.add_argument("--src", default=str(ENV / "pandoc-src"))
-    b.add_argument("--index", default=str(INDEX))
+    b.add_argument("--src", help="default: $WEAVON_ENV/pandoc-src")
+    b.add_argument("--index", help="default: $WEAVON_ENV/licence-index")
     s = sub.add_parser("scan")
-    s.add_argument("--base", help="scan the commits after REV (default: the merge base with origin/main)")
+    s.add_argument("--base", help="scan the commits after REV (default: the merge base with origin/main, or HEAD alone when HEAD is on origin/main)")
     s.add_argument("--all", action="store_true", help="scan the whole tree at HEAD")
     s.add_argument("--min-hits", type=int, default=MIN_HITS)
-    s.add_argument("--index", default=str(INDEX))
+    s.add_argument("--index", help="default: $WEAVON_ENV/licence-index")
     args = parser.parse_args()
     try:
         if args.cmd == "build-index":
-            build_index(Path(args.src), Path(args.index))
+            env = env_dir()
+            build_index(Path(args.src or env / "pandoc-src"), Path(args.index or env / "licence-index"), env)
             return 0
-        index = load_index(Path(args.index))
+        index = load_index(Path(args.index or env_dir() / "licence-index"))
         if args.all:
             return scan_tree(index, args.min_hits)
         return scan_commits(args.base, index, args.min_hits)
     except subprocess.CalledProcessError as error:
         print(f"licence_scan: {error}: {error.stderr}", file=sys.stderr)
+        return 2
+    except ToolError as error:
+        print(f"licence_scan: {error}", file=sys.stderr)
+        return 2
+    except Exception:
+        traceback.print_exc()
         return 2
 
 

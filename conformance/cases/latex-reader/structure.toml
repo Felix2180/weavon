@@ -365,3 +365,167 @@ input = "\\unknown*{a}\n"
 [[case]]
 id = "structure-091"
 input = "Figure:\n\\includegraphics[height=2cm]%\n  {figures/plot.pdf}\n"
+
+[[case]]
+id = "structure-092"
+input = "\\documentclass{beamer}\n\\title{Main}\n\\subtitle{Sub}\n\\begin{document}\n\\maketitle\n\\end{document}\n"
+
+[[case]]
+id = "structure-093"
+input = "\\subtitle[Short]{Long \\emph{Sub}}\n\\subtitle*{B}\n"
+
+[[case]]
+id = "structure-094"
+input = "Before \\subtitle{x} after\n"
+
+[[case]]
+id = "structure-095"
+input = "\\title{T}\\subtitle{}\n"
+
+[[case]]
+id = "structure-096"
+input = "\\documentclass{elsarticle}\n\\begin{document}\n\\begin{frontmatter}\n\\title{T}\n\\author{A}\n\\address{Dept., University}\n\\end{frontmatter}\nBody.\n\\end{document}\n"
+
+[[case]]
+id = "structure-097"
+input = "\\address{Line one\\\\Line two}\n\\address[l1]{B}\n"
+
+[[case]]
+id = "structure-098"
+input = "\\dedication{D}\\publishers{P}\\subject{S}\\titlehead{H}\n\\extratitle{E}\\uppertitleback{U}\\lowertitleback{L}\n"
+
+[[case]]
+id = "structure-099"
+input = "\\begin{wrapfigure}{r}{0.4\\textwidth}\n\\includegraphics{fig.png}\n\\caption{Cap}\\label{f1}\n\\end{wrapfigure}\n"
+
+[[case]]
+id = "structure-100"
+input = "\\begin{wraptable}{r}{3cm}\n\\begin{tabular}{l}a\\end{tabular}\n\\caption{Cap}\\label{t1}\n\\end{wraptable}\n"
+
+[[case]]
+id = "structure-101"
+input = "\\begin{wrapfigure}[10]{r}{3cm}\n\\includegraphics{fig.png}\n\\caption{Cap}\n\\label{f1}\n\\end{wrapfigure}\n"
+
+[[case]]
+id = "structure-102"
+input = "\\begin{center}\n\\caption{Cap}\\label{c1}\n\\end{center}\n"
+
+[[case]]
+id = "structure-103"
+input = "\\begin{minipage}{3cm}\n\\caption{Cap}\\label{m1}\n\\end{minipage}\n"
+
+[[case]]
+id = "structure-104"
+input = "\\caption{Cap}\\label{x1}\n"
+
+[[case]]
+id = "structure-105"
+input = "\\begin{quote}\n\\caption{Cap}\\label{q1}\n\\end{quote}\n"
+
+[[case]]
+id = "structure-106"
+input = "\\begin{wrapfigure}{r}{3cm}\n\\caption{Cap}\\label{f1}\\label{f2}\n\\end{wrapfigure}\n"
+
+[[case]]
+id = "structure-107"
+input = "\\caption{a}\n\n\\label{x}\n"
+
+[[case]]
+id = "structure-108"
+input = "a \\caption{b}\\label{y} c\n"
+
+[[case]]
+id = "structure-109"
+input = "\\begin{center}\n\\caption{a}\n% comment\n\\label{z}\ntext\n\\end{center}\n"
+
+[[case]]
+id = "structure-110"
+input = "\\caption{a}  \\label*{x}\n"
+
+[[case]]
+id = "structure-111"
+input = "\\centerline{\\includegraphics{fig.png}}\n"
+
+[[case]]
+id = "structure-112"
+input = "\\centerline{hello}\n"
+
+[[case]]
+id = "structure-113"
+input = "\\begin{figure}\n\\centerline{\\includegraphics{fig.png}}\n\\caption{Cap}\n\\end{figure}\n"
+
+[[case]]
+id = "structure-114"
+input = "a \\centerline{b} c\n"
+
+[[case]]
+id = "structure-115"
+input = "\\centerline{a \\emph{b} c}\n"
+
+[[case]]
+id = "structure-116"
+input = "\\centerline x\n"
+
+[[case]]
+id = "structure-117"
+input = "\\centerline{}\n"
+
+[[case]]
+id = "structure-118"
+input = "\\centerline{a}\\centerline{b}\n"
+
+[[case]]
+id = "structure-119"
+input = "para\n\n\\centerline{one}\n\nafter\n"
+
+[[case]]
+id = "structure-120"
+input = "\\begin{center}\\centerline{x}\\end{center}\n"
+
+[[case]]
+id = "structure-121"
+input = "\\centerline*{a}\n"
+
+[[case]]
+id = "structure-122"
+input = "\\centerline[o]{a}\n"
+
+[[case]]
+id = "structure-123"
+input = "\\begin{itemize}\\item x \\centerline{y} z\\end{itemize}\n"
+
+[[case]]
+id = "structure-124"
+input = "\\documentclass{article}\n\\begin{document}\n\\begin{table}\n\\caption{Cap}\\label{t1}\n\\begin{center}\n\\begin{tabular}{ll}\na & b\n\\end{tabular}\n\\end{center}\n\\end{table}\n\\end{document}\n"
+
+[[case]]
+id = "structure-125"
+input = "\\documentclass{article}\n\\begin{document}\n\\begin{table}\n\\caption{Cap}\\label{t1}\n\\begin{tabular}{ll}\na & b\n\\end{tabular}\n\\end{table}\n\\end{document}\n"
+
+[[case]]
+id = "structure-126"
+input = "\\begin{table}\n\\label{t1}\\caption{Cap}\n\\begin{center}\n\\begin{tabular}{ll}\na & b\n\\end{tabular}\n\\end{center}\n\\end{table}\n"
+
+[[case]]
+id = "structure-127"
+input = "\\begin{table}\n\\begin{center}\n\\caption{Cap}\\label{t1}\n\\begin{tabular}{ll}\na & b\n\\end{tabular}\n\\end{center}\n\\end{table}\n"
+
+[[case]]
+id = "structure-128"
+input = "\\begin{table*}\n\\caption{Cap}\\label{t1}\n\\begin{center}\n\\begin{tabular}{ll}\na & b\n\\end{tabular}\n\\end{center}\n\\end{table*}\n"
+
+[[case]]
+id = "structure-129"
+input = "\\begin{table}\n\\caption{Cap}\n\\label{t1}\n\\begin{center}\n\\begin{tabular}{ll}\na & b\n\\end{tabular}\n\\end{center}\n\\end{table}\n"
+
+[[case]]
+id = "structure-130"
+input = "\\caption{Cap}\\label{t1}\nx\n"
+
+[[case]]
+id = "structure-131"
+input = "\\caption{Cap}\\label{t1}\n\nx\n"
+
+[[case]]
+id = "structure-132"
+input = "\\begin{foo}\n\\caption{Cap}\\label{t1}\nx\n\\end{foo}\n"

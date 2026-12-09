@@ -130,6 +130,18 @@ impl Xml {
         self.content.ends_with(suffix)
     }
 
+    /// Word requires a paragraph at the end of a table cell.
+    pub(super) fn needs_paragraph_at_cell_end(&self) -> bool {
+        let mut rest = self.content.trim_end();
+        while let Some(start) = rest.rfind("<w:bookmark")
+            && rest[start..].ends_with(" />")
+            && rest[start..].matches('>').count() == 1
+        {
+            rest = rest[..start].trim_end();
+        }
+        rest.is_empty() || rest.ends_with("</w:tbl>")
+    }
+
     /// Replaces each `(from, to)` pair in the bytes from `start` to the end,
     /// in order. The budget pays for the extra bytes.
     pub(super) fn replace_from(&mut self, start: usize, pairs: &[(&str, &str)]) -> Result<()> {

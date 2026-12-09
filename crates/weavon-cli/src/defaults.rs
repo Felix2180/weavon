@@ -938,7 +938,6 @@ fn paths(decoded: Decoded, path: &mut dyn FnMut(String) -> String) -> Vec<String
     }
 }
 
-#[allow(clippy::too_many_lines)]
 fn set(
     s: &mut Settings,
     key: &str,

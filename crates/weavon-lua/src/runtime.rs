@@ -445,7 +445,10 @@ pub(crate) fn load_code<'a>(lua: &'a Lua, mode: Mode, source: &'a [u8]) -> mlua:
 ///
 /// This function holds the first `unsafe` call of the crate (ADR 11); the
 /// second is in `lpeg.rs` (ADR 19).
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "calls `Lua::unsafe_new_with` to load the libraries `debug` and `package`"
+)]
 fn full_state() -> Lua {
     // SAFETY: `Lua::unsafe_new_with` is `unsafe` because the libraries
     // `debug` and `package` let Lua code break the invariants of `mlua`:

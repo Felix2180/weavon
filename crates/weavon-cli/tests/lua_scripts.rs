@@ -849,7 +849,6 @@ fn sandbox_write_loop_on_deep_div_stops_within_budget() {
 }
 
 #[test]
-#[cfg_attr(windows, ignore = "LIM-267: stdout has CRLF line ends on Windows")]
 fn native_sandbox_hides_host_paths_env_vars_and_non_input_files_while_compat_matches_pandoc() {
     let folder = Folder::new("lua-sandbox-isolation");
     let secret_sub = folder.0.join("secret_sub");
@@ -926,7 +925,12 @@ end
         "",
     );
     assert_eq!(rc, 0, "native --sandbox failed (rc={rc}): {stderr}");
-    assert_eq!(std::fs::read_to_string(&out_path).unwrap(), "SANDBOX_OK\n");
+    let expected = if cfg!(windows) {
+        "SANDBOX_OK\r\n"
+    } else {
+        "SANDBOX_OK\n"
+    };
+    assert_eq!(std::fs::read_to_string(&out_path).unwrap(), expected);
 
     // In compat mode with --sandbox, curdir matches Pandoc 3.14 (real cwd).
     let compat_filter = secret_sub.join("compat_curdir.lua");

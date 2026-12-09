@@ -1,0 +1,164 @@
+# Labels inside floats (issue 111). A label that is not the label of the float
+# stays as an empty span. When a table float or a longtable takes its id from
+# a label, the empty span of that label and the space after it leave the table.
+from = "latex"
+to = []
+
+[[case]]
+id = "issue-111"
+input = "\\documentclass{article}\n\\begin{document}\n\\begin{figure}\nA figure.\\label{lo:pre}\n\\caption{The figure.}\\label{fig:two}\n\\end{figure}\n\nSee \\hyperref[lo:pre]{the figure label}.\n\\end{document}\n"
+to = ["gfm", "html"]
+
+[[case]]
+id = "figure-label-before-caption"
+input = "\\begin{figure}\n\\label{a}A.\\caption{C}\\label{b}\n\\end{figure}\n"
+
+[[case]]
+id = "figure-label-after-caption-text"
+input = "\\begin{figure}\nA.\\caption{C}\\label{b}A.\\label{a}\n\\end{figure}\n"
+
+[[case]]
+id = "figure-two-labels-before-caption"
+input = "\\begin{figure}\nA.\\label{a}\\label{c}\\caption{C}\\label{b}\n\\end{figure}\n"
+
+[[case]]
+id = "figure-label-only"
+input = "\\begin{figure}\nA.\\label{a}\n\\end{figure}\n"
+
+[[case]]
+id = "figure-label-in-minipage"
+input = "\\begin{figure}\n\\begin{minipage}{3cm}A.\\label{a}\\end{minipage}\\caption{C}\\label{b}\n\\end{figure}\n"
+
+[[case]]
+id = "figure-star-label-before-caption"
+input = "\\begin{figure*}\n\\includegraphics{x.png}\\label{a}\\caption{C}\\label{b}\n\\end{figure*}\n"
+
+[[case]]
+id = "figure-label-in-cell"
+input = "\\begin{figure}\n\\begin{tabular}{ll}\nx\\label{a} & y \\\\\n\\end{tabular}\n\\end{figure}\n"
+
+[[case]]
+id = "table-label-before-caption-paragraph"
+input = "\\begin{table}\nA.\\label{a}\n\\caption{C}\\label{b}\n\\end{table}\n"
+
+[[case]]
+id = "table-cell-label-after-caption-label"
+input = "\\begin{table}\n\\caption{C}\\label{b}\n\\begin{tabular}{l}\nx\\label{a} \\\\\n\\end{tabular}\n\\end{table}\n"
+to = ["gfm"]
+
+[[case]]
+id = "table-cell-label-only"
+input = "\\begin{table}\n\\begin{tabular}{l}\nx\\label{a} \\\\\n\\end{tabular}\n\\end{table}\n"
+
+[[case]]
+id = "table-cell-label-twice"
+input = "\\begin{table}\n\\begin{tabular}{ll}\nx\\label{a} & y\\label{a} \\\\\n\\end{tabular}\n\\end{table}\n"
+
+[[case]]
+id = "table-cell-labels-last-wins"
+input = "\\begin{table}\n\\caption{C}\\label{b}\n\\begin{tabular}{ll}\nx\\label{a} & y \\\\\nz & w\\label{c} \\\\\n\\end{tabular}\n\\end{table}\n"
+
+[[case]]
+id = "table-cell-label-then-paragraph-label"
+input = "\\begin{table}\n\\begin{tabular}{ll}\nx\\label{a} & y \\\\\n\\end{tabular}\nB.\\label{c}\n\\end{table}\n"
+
+[[case]]
+id = "table-cell-label-after-paragraph-label"
+input = "\\begin{table}\n\\label{c}\n\\caption{C}\\label{b}\n\\begin{tabular}{ll}\nx\\label{a} & y \\\\\n\\end{tabular}\n\\end{table}\n"
+
+[[case]]
+id = "table-cell-label-in-head"
+input = "\\begin{table}\n\\begin{tabular}{ll}\nx\\label{a} & y \\\\\n\\hline z & w \\\\\n\\end{tabular}\n\\end{table}\n"
+
+[[case]]
+id = "table-cell-label-in-emph"
+input = "\\begin{table}\n\\begin{tabular}{l}\n\\emph{x \\label{a}} y \\\\\n\\end{tabular}\n\\end{table}\n"
+
+[[case]]
+id = "table-cell-label-in-minipage"
+input = "\\begin{table}\n\\begin{tabular}{ll}\nx & \\begin{minipage}{2cm}p\\label{a}\\end{minipage} \\\\\n\\end{tabular}\n\\end{table}\n"
+
+[[case]]
+id = "table-cell-label-in-multicolumn"
+input = "\\begin{table}\n\\begin{tabular}{ll}\n\\multicolumn{2}{c}{x\\label{a}} \\\\\n\\end{tabular}\n\\end{table}\n"
+
+[[case]]
+id = "table-cell-label-in-nested-tabular"
+input = "\\begin{table}\n\\begin{tabular}{ll}\n\\begin{tabular}{l}x\\label{a}\\end{tabular} & y \\\\\n\\end{tabular}\n\\end{table}\n"
+
+[[case]]
+id = "table-cell-label-in-center"
+input = "\\begin{table}\n\\begin{center}\n\\begin{tabular}{ll}\nx\\label{a} & y \\\\\n\\end{tabular}\n\\end{center}\n\\end{table}\n"
+
+[[case]]
+id = "table-cell-label-two-tabulars"
+input = "\\begin{table}\n\\begin{tabular}{ll}\nx\\label{a} & y \\\\\n\\end{tabular}\n\\begin{tabular}{ll}\nz & w\\label{c} \\\\\n\\end{tabular}\n\\end{table}\n"
+
+[[case]]
+id = "table-cell-label-space-after"
+input = "\\begin{table}\n\\begin{tabular}{l}\nx\\label{a} y \\\\\n\\end{tabular}\n\\end{table}\n"
+
+[[case]]
+id = "table-cell-label-spaces-around"
+input = "\\begin{table}\n\\begin{tabular}{l}\nx \\label{a} y \\\\\n\\end{tabular}\n\\end{table}\n"
+
+[[case]]
+id = "table-cell-label-line-end-after"
+input = "\\begin{table}\n\\begin{tabular}{l}\nx\\label{a}\ny \\\\\n\\end{tabular}\n\\end{table}\n"
+
+[[case]]
+id = "table-cell-label-tie-after"
+input = "\\begin{table}\n\\begin{tabular}{l}\nx\\label{a}~y \\\\\n\\end{tabular}\n\\end{table}\n"
+
+[[case]]
+id = "table-cell-other-hypertarget"
+input = "\\begin{table}\n\\begin{tabular}{ll}\nx & y\\hypertarget{a}{t} \\\\\nz & w\\label{a} \\\\\n\\end{tabular}\n\\end{table}\n"
+
+[[case]]
+id = "table-star-cell-label-stays"
+input = "\\begin{table*}\n\\begin{tabular}{ll}\nx\\label{a} & y \\\\\n\\end{tabular}\n\\end{table*}\n"
+
+[[case]]
+id = "tabular-cell-label-stays"
+input = "\\begin{tabular}{ll}\nx\\label{a} & y \\\\\n\\end{tabular}\n"
+
+[[case]]
+id = "table-caption-label-space-after"
+input = "\\begin{table}\\caption{C\\label{a} D}\n\\begin{tabular}{l}\nx \\\\\n\\end{tabular}\n\\end{table}\n"
+
+[[case]]
+id = "table-caption-label-first"
+input = "\\begin{table}\\caption{\\label{a} D}\n\\begin{tabular}{l}\nx \\\\\n\\end{tabular}\n\\end{table}\n"
+
+[[case]]
+id = "table-caption-label-line-end-after"
+input = "\\begin{table}\\caption{C\\label{a}\nD}\n\\begin{tabular}{l}\nx \\\\\n\\end{tabular}\n\\end{table}\n"
+
+[[case]]
+id = "table-caption-label-twice"
+input = "\\begin{table}\\caption{C\\label{a}\\label{a} D}\n\\begin{tabular}{l}\nx \\\\\n\\end{tabular}\n\\end{table}\n"
+
+[[case]]
+id = "table-caption-label-in-emph"
+input = "\\begin{table}\\caption{\\emph{C\\label{a}} D}\n\\begin{tabular}{l}\nx \\\\\n\\end{tabular}\n\\end{table}\n"
+
+[[case]]
+id = "longtable-cell-label"
+input = "\\begin{longtable}{ll}\nx\\label{a} & y\\label{c} \\\\\nz & w \\\\\n\\end{longtable}\n"
+to = ["gfm"]
+
+[[case]]
+id = "longtable-cell-label-after-caption-label"
+input = "\\begin{longtable}{l}\n\\caption{C}\\label{b}\\\\\nx\\label{a} \\\\\n\\end{longtable}\n"
+
+[[case]]
+id = "longtable-head-cell-label"
+input = "\\begin{longtable}{ll}\nh & k\\label{a} \\\\\n\\hline\n\\endhead\nx & y \\\\\n\\end{longtable}\n"
+
+[[case]]
+id = "longtable-in-table-cell-label"
+input = "\\begin{table}\n\\begin{longtable}{ll}\nx & y\\label{a} \\\\\n\\end{longtable}\n\\end{table}\n"
+
+[[case]]
+id = "longtable-caption-label-space-after"
+input = "\\begin{longtable}{l}\\caption{C\\label{a} D}\\\\\nx \\\\\n\\end{longtable}\n"

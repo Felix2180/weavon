@@ -316,7 +316,10 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> crate::StrResult<String> {
     }
 
     #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "each SVG text attribute is a separate argument"
+    )]
     fn svg_text(
         out: &mut String,
         x: f64,

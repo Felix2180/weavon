@@ -590,6 +590,67 @@ class ReleaseNotesTests(GateTestCase):
             self.assertIn("CHANGELOG.md", reason)
 
 
+class ChangelogTests(GateTestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory(prefix="weavon-changelog-")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root / "changelog.d").mkdir()
+        self.write_unreleased("")
+
+    def write_unreleased(self, lines: str) -> None:
+        (self.root / "CHANGELOG.md").write_text(
+            f"# Changelog\n\n## [Unreleased]\n\n{lines}## [0.3.0] - 2026-12-07\n\n- Old.\n", encoding="utf-8"
+        )
+
+    def git(self, *argv: str) -> None:
+        subprocess.run(["git", *argv], cwd=self.root, check=True, stdout=subprocess.DEVNULL)
+
+    def commit_and_check_as_pull_request(self) -> gate.Result:
+        self.git("add", "-A")
+        self.git("-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "-m", "change")
+        with mock.patch.dict(os.environ, {"GITHUB_BASE_REF": "main"}):
+            return gate.check_changelog_fragments(gate.GateContext(root=self.root, profile="ci"))
+
+    def start_pull_request(self) -> None:
+        self.git("init", "-q")
+        self.git("add", "-A")
+        self.git("-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "-m", "base")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+    @planted_fault("changelog-fragments")
+    def test_planted_fault_pull_request_edit_of_unreleased_fails(self) -> None:
+        self.start_pull_request()
+        self.write_unreleased("### Fixed\n\n- Direct line.\n\n")
+        self.assertIn("[Unreleased]", self.assertFails(self.commit_and_check_as_pull_request()))
+
+    def test_pull_request_with_a_fragment_passes(self) -> None:
+        self.start_pull_request()
+        (self.root / "changelog.d/org.md").write_text("### Fixed\n\n- Org entry.\n", encoding="utf-8")
+        self.assertPasses(self.commit_and_check_as_pull_request())
+
+    def test_push_to_main_skips_the_diff_test(self) -> None:
+        self.write_unreleased("### Fixed\n\n- Direct line.\n\n")
+        with mock.patch.dict(os.environ):
+            os.environ.pop("GITHUB_BASE_REF", None)
+            self.assertPasses(gate.check_changelog_fragments(gate.GateContext(root=self.root, profile="ci")))
+
+    @planted_fault("changelog-fragments")
+    def test_planted_fault_malformed_fragment_fails(self) -> None:
+        (self.root / "changelog.d/bad.md").write_text("- No heading.\n", encoding="utf-8")
+        with mock.patch.dict(os.environ):
+            os.environ.pop("GITHUB_BASE_REF", None)
+            reason = self.assertFails(gate.check_changelog_fragments(gate.GateContext(root=self.root)))
+        self.assertIn("changelog.d/bad.md", reason)
+
+    @planted_fault("changelog-released")
+    def test_planted_fault_fragment_left_at_release_fails(self) -> None:
+        ctx = gate.GateContext(root=self.root, profile="release")
+        self.assertPasses(gate.check_changelog_released(ctx))
+        (self.root / "changelog.d/org.md").write_text("### Fixed\n\n- Org entry.\n", encoding="utf-8")
+        self.assertIn("join.py --release", self.assertFails(gate.check_changelog_released(ctx)))
+
+
 class FactsAndOracleStampsTests(GateTestCase):
     def test_facts_check_fails_when_missing_in_release_profile(self) -> None:
         with tempfile.TemporaryDirectory(prefix="weavon-facts-missing-") as tmp:
@@ -1021,6 +1082,18 @@ class CargoPlantedFaultTests(GateTestCase):
             with mock.patch.dict(gate.os.environ, {"CARGO_TARGET_DIR": str(root / "target")}):
                 code, _ = gate.run_cmd(["cargo", "test", "--workspace", "--quiet"], gate.GateContext(root=root, profile="local"))
         self.assertEqual(code, 0, "the default test run must not apply the time limit")
+
+
+    @planted_fault("ignored-tests", "ignored-tests-list")
+    def test_planted_fault_ignored_test_fails_only_in_the_ignored_checks(self) -> None:
+        lib_rs = (
+            "#[cfg(test)]\nmod tests {\n    #[test]\n    #[ignore = \"planted\"]\n    fn planted() {\n"
+            "        panic!(\"the ignored test fails\");\n    }\n}\n"
+        )
+        reason = self.assertFails(self._run("ignored-tests", lib_rs))
+        self.assertIn("--ignored", reason)
+        self.assertPasses(self._run("ignored-tests-list", lib_rs))
+        self.assertIn("--ignored", self.assertFails(self._run("ignored-tests-list", "pub fn f() -> u8 {\n    missing\n}\n")))
 
 
 class MockedCommandPlantedFaultTests(GateTestCase):

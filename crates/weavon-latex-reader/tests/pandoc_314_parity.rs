@@ -1016,4 +1016,407 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn issue98_metadata_commands() {
+        assert_standalone(
+            "latex",
+            "\\documentclass{beamer}\n\\title{Main}\n\\subtitle{Sub}\n\\begin{document}\n\\maketitle\n\\end{document}\n",
+            "Pandoc\n  Meta\n    { unMeta =\n        fromList\n          [ ( \"subtitle\" , MetaInlines [ Str \"Sub\" ] )\n          , ( \"title\" , MetaInlines [ Str \"Main\" ] )\n          ]\n    }\n  []\n",
+        );
+        assert_standalone(
+            "latex",
+            "\\subtitle[Short]{Long \\emph{Sub}}\n\\subtitle*{B}\n",
+            "Pandoc\n  Meta\n    { unMeta =\n        fromList\n          [ ( \"subtitle\"\n            , MetaList\n                [ MetaInlines\n                    [ Str \"Long\" , Space , Emph [ Str \"Sub\" ] ]\n                , MetaInlines [ Str \"B\" ]\n                ]\n            )\n          ]\n    }\n  []\n",
+        );
+        assert_standalone(
+            "latex",
+            "Before \\subtitle{x} after\n",
+            "Pandoc\n  Meta\n    { unMeta =\n        fromList [ ( \"subtitle\" , MetaInlines [ Str \"x\" ] ) ]\n    }\n  [ Para [ Str \"Before\" ] , Para [ Str \"after\" ] ]\n",
+        );
+        assert_standalone(
+            "latex",
+            "\\title{T}\\subtitle{}\n",
+            "Pandoc\n  Meta\n    { unMeta =\n        fromList\n          [ ( \"subtitle\" , MetaInlines [] )\n          , ( \"title\" , MetaInlines [ Str \"T\" ] )\n          ]\n    }\n  []\n",
+        );
+        assert_standalone(
+            "latex",
+            "\\documentclass{elsarticle}\n\\begin{document}\n\\begin{frontmatter}\n\\title{T}\n\\author{A}\n\\address{Dept., University}\n\\end{frontmatter}\nBody.\n\\end{document}\n",
+            "Pandoc\n  Meta\n    { unMeta =\n        fromList\n          [ ( \"address\"\n            , MetaInlines [ Str \"Dept.,\" , Space , Str \"University\" ]\n            )\n          , ( \"author\" , MetaList [ MetaInlines [ Str \"A\" ] ] )\n          , ( \"title\" , MetaInlines [ Str \"T\" ] )\n          ]\n    }\n  [ Div ( \"\" , [ \"frontmatter\" ] , [] ) []\n  , Para [ Str \"Body.\" ]\n  ]\n",
+        );
+        assert_standalone(
+            "latex",
+            "\\address{Line one\\\\Line two}\n\\address[l1]{B}\n",
+            "Pandoc\n  Meta\n    { unMeta =\n        fromList\n          [ ( \"address\"\n            , MetaList\n                [ MetaInlines\n                    [ Str \"Line\"\n                    , Space\n                    , Str \"one\"\n                    , LineBreak\n                    , Str \"Line\"\n                    , Space\n                    , Str \"two\"\n                    ]\n                , MetaInlines [ Str \"B\" ]\n                ]\n            )\n          ]\n    }\n  []\n",
+        );
+        assert_standalone(
+            "latex",
+            "\\dedication{D}\\publishers{P}\\subject{S}\\titlehead{H}\n\\extratitle{E}\\uppertitleback{U}\\lowertitleback{L}\n",
+            "Pandoc\n  Meta\n    { unMeta =\n        fromList\n          [ ( \"dedication\" , MetaInlines [ Str \"D\" ] )\n          , ( \"extratitle\" , MetaInlines [ Str \"E\" ] )\n          , ( \"lowertitleback\" , MetaInlines [ Str \"L\" ] )\n          , ( \"publishers\" , MetaInlines [ Str \"P\" ] )\n          , ( \"subject\" , MetaInlines [ Str \"S\" ] )\n          , ( \"titlehead\" , MetaInlines [ Str \"H\" ] )\n          , ( \"uppertitleback\" , MetaInlines [ Str \"U\" ] )\n          ]\n    }\n  []\n",
+        );
+    }
+
+    #[test]
+    fn issue100_sep_is_a_comma() {
+        assert_ok(
+            "latex",
+            "\\documentclass{elsarticle}\n\\begin{document}\n\\begin{frontmatter}\n\\title{T}\n\\author{A}\n\\address{Dept., University}\n\\begin{keyword}\nalpha \\sep beta\n\\end{keyword}\n\\end{frontmatter}\nBody.\n\\end{document}\n",
+            "[ Div\n    ( \"\" , [ \"frontmatter\" ] , [] )\n    [ Div\n        ( \"\" , [ \"keyword\" ] , [] )\n        [ Para [ Str \"alpha\" , Space , Str \",beta\" ] ]\n    ]\n, Para [ Str \"Body.\" ]\n]\n",
+        );
+        assert_ok("latex", "a\\sep b\n", "[ Para [ Str \"a,b\" ] ]\n");
+        assert_ok(
+            "latex",
+            "\\documentclass{elsarticle}\n\\begin{document}\n\\begin{keyword}\na\\sep\nb\n\\end{keyword}\n\\end{document}\n",
+            "[ Div\n    ( \"\" , [ \"keyword\" ] , [] )\n    [ Para [ Str \"a,\" , SoftBreak , Str \"b\" ] ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "x \\sep{} y\n",
+            "[ Para [ Str \"x\" , Space , Str \",\" , Space , Str \"y\" ] ]\n",
+        );
+        assert_ok(
+            "latex",
+            "x \\sep{y}\n",
+            "[ Para\n    [ Str \"x\"\n    , Space\n    , Str \",\"\n    , Span ( \"\" , [] , [] ) [ Str \"y\" ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "a \\sep\\sep b\n",
+            "[ Para [ Str \"a\" , Space , Str \",,b\" ] ]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\emph{a \\sep b}\n",
+            "[ Para [ Emph [ Str \"a\" , Space , Str \",b\" ] ] ]\n",
+        );
+        assert_ok("latex", "\\sep*\n", "[ Para [ Str \",\" ] ]\n");
+        assert_ok("latex+raw_tex", "a\\sep b\n", "[ Para [ Str \"a,b\" ] ]\n");
+    }
+
+    #[test]
+    fn issue101_label_after_caption_outside_a_float() {
+        assert_ok(
+            "latex",
+            "\\begin{wrapfigure}{r}{0.4\\textwidth}\n\\includegraphics{fig.png}\n\\caption{Cap}\\label{f1}\n\\end{wrapfigure}\n",
+            "[ Div\n    ( \"\" , [ \"wrapfigure\" ] , [] )\n    [ Para\n        [ Span ( \"\" , [] , [] ) [ Str \"r\" ]\n        , Span ( \"\" , [] , [] ) [ Str \"0.4\" ]\n        , SoftBreak\n        , Image ( \"\" , [] , [] ) [ Str \"image\" ] ( \"fig.png\" , \"\" )\n        ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{wraptable}{r}{3cm}\n\\begin{tabular}{l}a\\end{tabular}\n\\caption{Cap}\\label{t1}\n\\end{wraptable}\n",
+            "[ Div\n    ( \"\" , [ \"wraptable\" ] , [] )\n    [ Para\n        [ Span ( \"\" , [] , [] ) [ Str \"r\" ]\n        , Span ( \"\" , [] , [] ) [ Str \"3cm\" ]\n        ]\n    , Table\n        ( \"\" , [] , [] )\n        (Caption Nothing [])\n        [ ( AlignLeft , ColWidthDefault ) ]\n        (TableHead ( \"\" , [] , [] ) [])\n        [ TableBody\n            ( \"\" , [] , [] )\n            (RowHeadColumns 0)\n            []\n            [ Row\n                ( \"\" , [] , [] )\n                [ Cell\n                    ( \"\" , [] , [] )\n                    AlignDefault\n                    (RowSpan 1)\n                    (ColSpan 1)\n                    [ Plain [ Str \"a\" ] ]\n                ]\n            ]\n        ]\n        (TableFoot ( \"\" , [] , [] ) [])\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{wrapfigure}[10]{r}{3cm}\n\\includegraphics{fig.png}\n\\caption{Cap}\n\\label{f1}\n\\end{wrapfigure}\n",
+            "[ Div\n    ( \"\" , [ \"wrapfigure\" ] , [] )\n    [ Para\n        [ Span ( \"\" , [] , [] ) [ Str \"r\" ]\n        , Span ( \"\" , [] , [] ) [ Str \"3cm\" ]\n        , SoftBreak\n        , Image ( \"\" , [] , [] ) [ Str \"image\" ] ( \"fig.png\" , \"\" )\n        ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{center}\n\\caption{Cap}\\label{c1}\n\\end{center}\n",
+            "[ Div ( \"\" , [ \"center\" ] , [] ) [] ]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{minipage}{3cm}\n\\caption{Cap}\\label{m1}\n\\end{minipage}\n",
+            "[ Div ( \"\" , [ \"minipage\" ] , [] ) [] ]\n",
+        );
+        assert_ok("latex", "\\caption{Cap}\\label{x1}\n", "[]\n");
+        assert_ok(
+            "latex",
+            "\\begin{quote}\n\\caption{Cap}\\label{q1}\n\\end{quote}\n",
+            "[ BlockQuote [] ]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{wrapfigure}{r}{3cm}\n\\caption{Cap}\\label{f1}\\label{f2}\n\\end{wrapfigure}\n",
+            "[ Div\n    ( \"\" , [ \"wrapfigure\" ] , [] )\n    [ Para\n        [ Span ( \"\" , [] , [] ) [ Str \"r\" ]\n        , Span ( \"\" , [] , [] ) [ Str \"3cm\" ]\n        ]\n    , Para [ Span ( \"f2\" , [] , [ ( \"label\" , \"f2\" ) ] ) [] ]\n    ]\n]\n",
+        );
+        assert_ok("latex", "\\caption{a}\n\n\\label{x}\n", "[]\n");
+        assert_ok(
+            "latex",
+            "a \\caption{b}\\label{y} c\n",
+            "[ Para [ Str \"a\" ] , Para [ Str \"c\" ] ]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{center}\n\\caption{a}\n% comment\n\\label{z}\ntext\n\\end{center}\n",
+            "[ Div ( \"\" , [ \"center\" ] , [] ) [ Para [ Str \"text\" ] ] ]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\caption{a}  \\label*{x}\n",
+            "[ Para [ Span ( \"x\" , [] , [ ( \"label\" , \"x\" ) ] ) [] ] ]\n",
+        );
+    }
+
+    #[test]
+    fn issue95_centerline_is_a_paragraph() {
+        assert_ok(
+            "latex",
+            "\\centerline{\\includegraphics{fig.png}}\n",
+            "[ Para\n    [ Image ( \"\" , [] , [] ) [ Str \"image\" ] ( \"fig.png\" , \"\" )\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\centerline{hello}\n",
+            "[ Para [ Str \"hello\" ] ]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{figure}\n\\centerline{\\includegraphics{fig.png}}\n\\caption{Cap}\n\\end{figure}\n",
+            "[ Figure\n    ( \"\" , [] , [] )\n    (Caption Nothing [ Plain [ Str \"Cap\" ] ])\n    [ Plain [ Image ( \"\" , [] , [] ) [] ( \"fig.png\" , \"\" ) ] ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "a \\centerline{b} c\n",
+            "[ Para [ Str \"a\" ] , Para [ Str \"b\" ] , Para [ Str \"c\" ] ]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\centerline{a \\emph{b} c}\n",
+            "[ Para\n    [ Str \"a\" , Space , Emph [ Str \"b\" ] , Space , Str \"c\" ]\n]\n",
+        );
+        assert_ok("latex", "\\centerline x\n", "[ Para [ Str \"x\" ] ]\n");
+        assert_ok("latex", "\\centerline{}\n", "[ Para [] ]\n");
+        assert_ok(
+            "latex",
+            "\\centerline{a}\\centerline{b}\n",
+            "[ Para [ Str \"a\" ] , Para [ Str \"b\" ] ]\n",
+        );
+        assert_ok(
+            "latex",
+            "para\n\n\\centerline{one}\n\nafter\n",
+            "[ Para [ Str \"para\" ]\n, Para [ Str \"one\" ]\n, Para [ Str \"after\" ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{center}\\centerline{x}\\end{center}\n",
+            "[ Div ( \"\" , [ \"center\" ] , [] ) [ Para [ Str \"x\" ] ] ]\n",
+        );
+        assert_ok("latex", "\\centerline*{a}\n", "[ Para [ Str \"a\" ] ]\n");
+        assert_ok("latex", "\\centerline[o]{a}\n", "[ Para [ Str \"a\" ] ]\n");
+        assert_ok(
+            "latex",
+            "\\begin{itemize}\\item x \\centerline{y} z\\end{itemize}\n",
+            "[ BulletList\n    [ [ Para [ Str \"x\" ] , Para [ Str \"y\" ] , Para [ Str \"z\" ] ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex+raw_tex",
+            "a \\centerline{b} c\n",
+            "[ Para [ Str \"a\" ] , Para [ Str \"b\" ] , Para [ Str \"c\" ] ]\n",
+        );
+        assert_err(
+            "latex",
+            "\\centerline{a\n\nb}\n",
+            "Error at (line 3, column 1):\nunexpected ()\nb}\n^\n",
+        );
+    }
+
+    #[test]
+    fn issue99_citetext_collects_the_citations() {
+        assert_ok(
+            "latex",
+            "Before \\citetext{see \\citealp{a}} after.\n",
+            "[ Para\n    [ Str \"Before\"\n    , Space\n    , Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline (Format \"latex\") \"\\\\citetext{see \\\\citealp{a}}\"\n        ]\n    , Space\n    , Str \"after.\"\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext{\\citealp{a}}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline (Format \"latex\") \"\\\\citetext{\\\\citealp{a}}\" ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext{\\citealp{a}; \\citealp{b}}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        , Citation\n            { citationId = \"b\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline\n            (Format \"latex\") \"\\\\citetext{\\\\citealp{a}; \\\\citealp{b}}\"\n        ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext{see \\citealp{a,b}}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        , Citation\n            { citationId = \"b\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline\n            (Format \"latex\") \"\\\\citetext{see \\\\citealp{a,b}}\"\n        ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext{\\citealp[p.~2]{a}}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = [ Str \"p.\\160\\&2\" ]\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline\n            (Format \"latex\") \"\\\\citetext{\\\\citealp[p.~2]{a}}\"\n        ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext{see \\citealp{a} and \\citealt{b}}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        , Citation\n            { citationId = \"b\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = AuthorInText\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline\n            (Format \"latex\")\n            \"\\\\citetext{see \\\\citealp{a} and \\\\citealt{b}}\"\n        ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext{\\citet{a}}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline (Format \"latex\") \"\\\\citetext{\\\\citet{a}}\" ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext{\\cite{a}}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline (Format \"latex\") \"\\\\citetext{\\\\cite{a}}\" ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext{see \\emph{x} \\citealp{a}}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline\n            (Format \"latex\") \"\\\\citetext{see \\\\emph{x} \\\\citealp{a}}\"\n        ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext{\\citealp*{a}}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline (Format \"latex\") \"\\\\citetext{\\\\citealp*{a}}\" ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext{\\citealp{a} more}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline (Format \"latex\") \"\\\\citetext{\\\\citealp{a} more}\"\n        ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext{see {x} \\citealp{a}}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline\n            (Format \"latex\") \"\\\\citetext{see {x} \\\\citealp{a}}\"\n        ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext{\\citet{a} \\citet{b}}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        , Citation\n            { citationId = \"b\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = AuthorInText\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline\n            (Format \"latex\") \"\\\\citetext{\\\\citet{a} \\\\citet{b}}\"\n        ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext{\\citep{a} \\citeyear{b}}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        , Citation\n            { citationId = \"b\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = SuppressAuthor\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline\n            (Format \"latex\") \"\\\\citetext{\\\\citep{a} \\\\citeyear{b}}\"\n        ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext{\\citealp[see][p.~2]{a}}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = [ Str \"see\" ]\n            , citationSuffix = [ Str \"p.\\160\\&2\" ]\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline\n            (Format \"latex\") \"\\\\citetext{\\\\citealp[see][p.~2]{a}}\"\n        ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext{\\citealp{a}\\citealp{b}}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        , Citation\n            { citationId = \"b\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline\n            (Format \"latex\") \"\\\\citetext{\\\\citealp{a}\\\\citealp{b}}\"\n        ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext*{\\citealp{a}}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline (Format \"latex\") \"\\\\citetext{\\\\citealp{a}}\" ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext{\\citealp{a} %c\n}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline (Format \"latex\") \"\\\\citetext{\\\\citealp{a} %c\\n}\"\n        ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext{\\citealp{a}}\\citetext{\\citealp{b}}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline (Format \"latex\") \"\\\\citetext{\\\\citealp{a}}\" ]\n    , Cite\n        [ Citation\n            { citationId = \"b\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline (Format \"latex\") \"\\\\citetext{\\\\citealp{b}}\" ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext{$x$ \\citealp{a}}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline (Format \"latex\") \"\\\\citetext{$x$ \\\\citealp{a}}\"\n        ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "x \\citetext {\\citealp{a}}\n",
+            "[ Para\n    [ Str \"x\"\n    , Space\n    , Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline (Format \"latex\") \"\\\\citetext{\\\\citealp{a}}\" ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex+raw_tex",
+            "Before \\citetext{see \\citealp{a}} after.\n",
+            "[ Para\n    [ Str \"Before\"\n    , Space\n    , Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline (Format \"latex\") \"\\\\citetext{see \\\\citealp{a}}\"\n        ]\n    , Space\n    , Str \"after.\"\n    ]\n]\n",
+        );
+        assert_err(
+            "latex",
+            "\\citetext{no cite here}\n",
+            "Error at (line 1, column 10):\nunexpected {\n\\citetext{no cite here}\n         ^\n",
+        );
+        assert_err(
+            "latex",
+            "\\citetext{}\n",
+            "Error at (line 1, column 11):\nunexpected }\n\\citetext{}\n          ^\n",
+        );
+        assert_err(
+            "latex",
+            "\\citetext x\n",
+            "Error at (line 1, column 11):\nunexpected x\n\\citetext x\n          ^\n",
+        );
+        assert_err(
+            "latex",
+            "\\citetext[o]{\\citealp{a}}\n",
+            "Error at (line 1, column 10):\nunexpected [\n\\citetext[o]{\\citealp{a}}\n         ^\n",
+        );
+        assert_err(
+            "latex",
+            "\\citetext{see \\textbf{\\citealp{a}}}\n",
+            "Error at (line 1, column 10):\nunexpected {\n\\citetext{see \\textbf{\\citealp{a}}}\n         ^\n",
+        );
+        assert_err(
+            "latex",
+            "\\citetext{\\nocite{a}}\n",
+            "Error at (line 1, column 10):\nunexpected {\n\\citetext{\\nocite{a}}\n         ^\n",
+        );
+        assert_err(
+            "latex",
+            "\\citetext\n",
+            "Error at (line 2, column 2):\nunexpected ()\n\n ^\n",
+        );
+        assert_err(
+            "latex",
+            "\\citetext{\\citealp{a}\n\nb}\n",
+            "Error at (line 3, column 1):\nunexpected ()\nb}\n^\n",
+        );
+        assert_err(
+            "latex",
+            "\\citetext{\\citealp{a}\n",
+            "Error at (line 2, column 2):\nunexpected ()\n\n ^\n",
+        );
+    }
+
+    #[test]
+    fn issue96_float_caption_before_center() {
+        assert_ok(
+            "latex",
+            "\\documentclass{article}\n\\begin{document}\n\\begin{table}\n\\caption{Cap}\\label{t1}\n\\begin{center}\n\\begin{tabular}{ll}\na & b\n\\end{tabular}\n\\end{center}\n\\end{table}\n\\end{document}\n",
+            "[ Div\n    ( \"\" , [ \"center\" ] , [] )\n    [ Table\n        ( \"t1\" , [] , [] )\n        (Caption Nothing [ Plain [ Str \"Cap\" ] ])\n        [ ( AlignLeft , ColWidthDefault )\n        , ( AlignLeft , ColWidthDefault )\n        ]\n        (TableHead ( \"\" , [] , [] ) [])\n        [ TableBody\n            ( \"\" , [] , [] )\n            (RowHeadColumns 0)\n            []\n            [ Row\n                ( \"\" , [] , [] )\n                [ Cell\n                    ( \"\" , [] , [] )\n                    AlignDefault\n                    (RowSpan 1)\n                    (ColSpan 1)\n                    [ Plain [ Str \"a\" ] ]\n                , Cell\n                    ( \"\" , [] , [] )\n                    AlignDefault\n                    (RowSpan 1)\n                    (ColSpan 1)\n                    [ Plain [ Str \"b\" ] ]\n                ]\n            ]\n        ]\n        (TableFoot ( \"\" , [] , [] ) [])\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\documentclass{article}\n\\begin{document}\n\\begin{table}\n\\caption{Cap}\\label{t1}\n\\begin{tabular}{ll}\na & b\n\\end{tabular}\n\\end{table}\n\\end{document}\n",
+            "[ Table\n    ( \"t1\" , [] , [] )\n    (Caption Nothing [ Plain [ Str \"Cap\" ] ])\n    [ ( AlignLeft , ColWidthDefault )\n    , ( AlignLeft , ColWidthDefault )\n    ]\n    (TableHead ( \"\" , [] , [] ) [])\n    [ TableBody\n        ( \"\" , [] , [] )\n        (RowHeadColumns 0)\n        []\n        [ Row\n            ( \"\" , [] , [] )\n            [ Cell\n                ( \"\" , [] , [] )\n                AlignDefault\n                (RowSpan 1)\n                (ColSpan 1)\n                [ Plain [ Str \"a\" ] ]\n            , Cell\n                ( \"\" , [] , [] )\n                AlignDefault\n                (RowSpan 1)\n                (ColSpan 1)\n                [ Plain [ Str \"b\" ] ]\n            ]\n        ]\n    ]\n    (TableFoot ( \"\" , [] , [] ) [])\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{table}\n\\label{t1}\\caption{Cap}\n\\begin{center}\n\\begin{tabular}{ll}\na & b\n\\end{tabular}\n\\end{center}\n\\end{table}\n",
+            "[ Para [ Span ( \"t1\" , [] , [ ( \"label\" , \"t1\" ) ] ) [] ]\n, Div\n    ( \"\" , [ \"center\" ] , [] )\n    [ Table\n        ( \"t1\" , [] , [] )\n        (Caption Nothing [ Plain [ Str \"Cap\" ] ])\n        [ ( AlignLeft , ColWidthDefault )\n        , ( AlignLeft , ColWidthDefault )\n        ]\n        (TableHead ( \"\" , [] , [] ) [])\n        [ TableBody\n            ( \"\" , [] , [] )\n            (RowHeadColumns 0)\n            []\n            [ Row\n                ( \"\" , [] , [] )\n                [ Cell\n                    ( \"\" , [] , [] )\n                    AlignDefault\n                    (RowSpan 1)\n                    (ColSpan 1)\n                    [ Plain [ Str \"a\" ] ]\n                , Cell\n                    ( \"\" , [] , [] )\n                    AlignDefault\n                    (RowSpan 1)\n                    (ColSpan 1)\n                    [ Plain [ Str \"b\" ] ]\n                ]\n            ]\n        ]\n        (TableFoot ( \"\" , [] , [] ) [])\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{table}\n\\begin{center}\n\\caption{Cap}\\label{t1}\n\\begin{tabular}{ll}\na & b\n\\end{tabular}\n\\end{center}\n\\end{table}\n",
+            "[ Div\n    ( \"\" , [ \"center\" ] , [] )\n    [ Table\n        ( \"t1\" , [] , [] )\n        (Caption Nothing [ Plain [ Str \"Cap\" ] ])\n        [ ( AlignLeft , ColWidthDefault )\n        , ( AlignLeft , ColWidthDefault )\n        ]\n        (TableHead ( \"\" , [] , [] ) [])\n        [ TableBody\n            ( \"\" , [] , [] )\n            (RowHeadColumns 0)\n            []\n            [ Row\n                ( \"\" , [] , [] )\n                [ Cell\n                    ( \"\" , [] , [] )\n                    AlignDefault\n                    (RowSpan 1)\n                    (ColSpan 1)\n                    [ Plain [ Str \"a\" ] ]\n                , Cell\n                    ( \"\" , [] , [] )\n                    AlignDefault\n                    (RowSpan 1)\n                    (ColSpan 1)\n                    [ Plain [ Str \"b\" ] ]\n                ]\n            ]\n        ]\n        (TableFoot ( \"\" , [] , [] ) [])\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{table*}\n\\caption{Cap}\\label{t1}\n\\begin{center}\n\\begin{tabular}{ll}\na & b\n\\end{tabular}\n\\end{center}\n\\end{table*}\n",
+            "[ Div\n    ( \"\" , [ \"table*\" ] , [] )\n    [ Div\n        ( \"\" , [ \"center\" ] , [] )\n        [ Table\n            ( \"\" , [] , [] )\n            (Caption Nothing [])\n            [ ( AlignLeft , ColWidthDefault )\n            , ( AlignLeft , ColWidthDefault )\n            ]\n            (TableHead ( \"\" , [] , [] ) [])\n            [ TableBody\n                ( \"\" , [] , [] )\n                (RowHeadColumns 0)\n                []\n                [ Row\n                    ( \"\" , [] , [] )\n                    [ Cell\n                        ( \"\" , [] , [] )\n                        AlignDefault\n                        (RowSpan 1)\n                        (ColSpan 1)\n                        [ Plain [ Str \"a\" ] ]\n                    , Cell\n                        ( \"\" , [] , [] )\n                        AlignDefault\n                        (RowSpan 1)\n                        (ColSpan 1)\n                        [ Plain [ Str \"b\" ] ]\n                    ]\n                ]\n            ]\n            (TableFoot ( \"\" , [] , [] ) [])\n        ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{table}\n\\caption{Cap}\n\\label{t1}\n\\begin{center}\n\\begin{tabular}{ll}\na & b\n\\end{tabular}\n\\end{center}\n\\end{table}\n",
+            "[ Div\n    ( \"\" , [ \"center\" ] , [] )\n    [ Table\n        ( \"t1\" , [] , [] )\n        (Caption Nothing [ Plain [ Str \"Cap\" ] ])\n        [ ( AlignLeft , ColWidthDefault )\n        , ( AlignLeft , ColWidthDefault )\n        ]\n        (TableHead ( \"\" , [] , [] ) [])\n        [ TableBody\n            ( \"\" , [] , [] )\n            (RowHeadColumns 0)\n            []\n            [ Row\n                ( \"\" , [] , [] )\n                [ Cell\n                    ( \"\" , [] , [] )\n                    AlignDefault\n                    (RowSpan 1)\n                    (ColSpan 1)\n                    [ Plain [ Str \"a\" ] ]\n                , Cell\n                    ( \"\" , [] , [] )\n                    AlignDefault\n                    (RowSpan 1)\n                    (ColSpan 1)\n                    [ Plain [ Str \"b\" ] ]\n                ]\n            ]\n        ]\n        (TableFoot ( \"\" , [] , [] ) [])\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\caption{Cap}\\label{t1}\nx\n",
+            "[ Para [ Str \"x\" ] ]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\caption{Cap}\\label{t1}\n\nx\n",
+            "[ Para [ Str \"x\" ] ]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{foo}\n\\caption{Cap}\\label{t1}\nx\n\\end{foo}\n",
+            "[ Div ( \"\" , [ \"foo\" ] , [] ) [ Para [ Str \"x\" ] ] ]\n",
+        );
+    }
 }

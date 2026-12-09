@@ -303,7 +303,9 @@ impl Renderer<'_> {
                 heading.above(literal(block_label(attr)))
             }
             Block::BlockQuote(blocks) => {
-                surround("#quote(block: true)[\n", self.blocks(blocks, depth)?, "\n]")
+                let body = self.blocks(blocks, depth)?;
+                let end = if body.is_empty() { "]" } else { "\n]" };
+                surround("#quote(block: true)[\n", body, end)
             }
             Block::CodeBlock(b) => {
                 let (attr, text) = &**b;
@@ -408,15 +410,13 @@ impl Renderer<'_> {
                 let separator = if blocks.is_empty() {
                     ""
                 } else if !body.is_empty()
-                    && matches!(
+                    && !matches!(
                         blocks.last(),
                         Some(
-                            Block::Para(_)
-                                | Block::BulletList(_)
-                                | Block::OrderedList(..)
-                                | Block::DefinitionList(_)
-                                | Block::Table(_)
-                                | Block::CodeBlock(..)
+                            Block::Plain(_)
+                                | Block::Header(..)
+                                | Block::RawBlock(..)
+                                | Block::Div(..)
                         )
                     )
                 {
@@ -451,7 +451,8 @@ impl Renderer<'_> {
                             empty()
                         }
                     }
-                    _ => surround("[", self.blocks(blocks, depth)?, "]"),
+                    // Pandoc indents the body and `]`, and ends it like a cell.
+                    _ => literal("[") + nest(2, self.cell_blocks(blocks, depth)? + literal("]")),
                 };
                 let caption = self.blocks(&caption.long, depth)?;
                 hcat([

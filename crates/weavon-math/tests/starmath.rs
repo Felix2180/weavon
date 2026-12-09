@@ -1,7 +1,5 @@
 //! Tests for the OpenDocument annotation and the shared TeX parser.
 
-#![allow(clippy::unwrap_used)]
-
 use weavon_ast::MathType;
 use weavon_math::{MathMlFlavor, to_mathml_flavor, to_starmath};
 

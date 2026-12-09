@@ -1,7 +1,8 @@
 //! A compact CSS subset for the embedded engine, including CSS Paged Media
-//! (`@page`, `:first` / `:left` / `:right`, margin boxes, `counter(page)` /
-//! `counter(pages)`, `target-counter()`, `string-set`), page-break controls,
-//! and Flexbox container/item layout rules.
+//! (`@page`, named pages with the `page` property, `:first` / `:left` /
+//! `:right`, `:nth(An+B of <name>)`, margin boxes, `counter(page, style)` /
+//! `counter(pages)`, `target-counter()`, `counter-reset: page`, `string-set`),
+//! page-break controls, and Flexbox container/item layout rules.
 
 use weavon_ast::SortCold as _;
 
@@ -173,14 +174,111 @@ pub(super) enum StringPolicy {
     Start,
 }
 
+/// The counter style of `counter(page, style)` and `target-counter(..., page, style)`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum CounterStyle {
+    #[default]
+    Decimal,
+    UpperRoman,
+    LowerRoman,
+    UpperAlpha,
+    LowerAlpha,
+}
+
+impl CounterStyle {
+    /// Parses a CSS `counter-style` name. `None` for names the engine does not format.
+    pub(super) fn parse(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "decimal" => Some(CounterStyle::Decimal),
+            "upper-roman" => Some(CounterStyle::UpperRoman),
+            "lower-roman" => Some(CounterStyle::LowerRoman),
+            "upper-alpha" | "upper-latin" => Some(CounterStyle::UpperAlpha),
+            "lower-alpha" | "lower-latin" => Some(CounterStyle::LowerAlpha),
+            _ => None,
+        }
+    }
+
+    /// Formats a one-based counter value, e.g. `4` as `IV` in upper roman.
+    pub(super) fn format(self, value: u64) -> String {
+        match self {
+            CounterStyle::Decimal => value.to_string(),
+            CounterStyle::UpperRoman => roman(value).to_ascii_uppercase(),
+            CounterStyle::LowerRoman => roman(value),
+            CounterStyle::UpperAlpha => alpha(value).to_ascii_uppercase(),
+            CounterStyle::LowerAlpha => alpha(value),
+        }
+    }
+}
+
+/// Formats a one-based value in the roman style. Values outside 1..=3999 use
+/// the decimal form, as CSS counter styles do when the range does not cover them.
+fn roman(value: u64) -> String {
+    const NUMERALS: [(u64, &str); 13] = [
+        (1000, "m"),
+        (900, "cm"),
+        (500, "d"),
+        (400, "cd"),
+        (100, "c"),
+        (90, "xc"),
+        (50, "l"),
+        (40, "xl"),
+        (10, "x"),
+        (9, "ix"),
+        (5, "v"),
+        (4, "iv"),
+        (1, "i"),
+    ];
+    if !(1..=3999).contains(&value) {
+        return value.to_string();
+    }
+    let mut rest = value;
+    let mut out = String::new();
+    for (amount, numeral) in NUMERALS {
+        while rest >= amount {
+            out.push_str(numeral);
+            rest -= amount;
+        }
+    }
+    out
+}
+
+/// Formats a one-based value in the repeating alphabetic style: `1` is `a`,
+/// `26` is `z`, `27` is `aa`.
+fn alpha(value: u64) -> String {
+    if value == 0 {
+        return "0".to_owned();
+    }
+    let mut out = String::new();
+    let mut n = value;
+    while n > 0 {
+        let digit = u32::try_from((n - 1) % 26).unwrap_or(0);
+        out.push(char::from(b'a' + u8::try_from(digit).unwrap_or(0)));
+        n = (n - 1) / 26;
+    }
+    out.chars().rev().collect()
+}
+
+/// The glyph that fills the gap before a table of contents page number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LeaderKind {
+    /// `leader('.')` fills the gap with evenly spaced dots.
+    Dots,
+    /// `leader(" ")` fills the gap with spaces.
+    Space,
+}
+
 /// One token in a CSS `content:` expression.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum ContentItem {
     Text(String),
-    CounterPage,
+    CounterPage(CounterStyle),
     CounterPages,
+    /// `counter(group-pages)`: the page count of the current named page
+    /// group. This is a Weavon extension with no CSS specification.
+    CounterGroupPages,
     StringRef(String, StringPolicy),
-    TargetCounterPage,
+    TargetCounterPage(CounterStyle),
+    Leader(LeaderKind),
 }
 
 /// Declarations of one `@top-*` / `@bottom-*` margin box.
@@ -240,6 +338,8 @@ pub(super) struct PageRule {
     pub(super) margin_right: Option<f64>,
     pub(super) margin_bottom: Option<f64>,
     pub(super) margin_left: Option<f64>,
+    /// The `counter-reset: page N` value, which restarts the page counter.
+    pub(super) page_counter_start: Option<u64>,
     pub(super) boxes: [Option<MarginBoxRule>; 6],
 }
 
@@ -247,6 +347,9 @@ impl PageRule {
     pub(super) fn merge(&mut self, other: &PageRule) {
         if other.size.is_some() {
             self.size = other.size;
+        }
+        if other.page_counter_start.is_some() {
+            self.page_counter_start = other.page_counter_start;
         }
         if other.margin_top.is_some() {
             self.margin_top = other.margin_top;
@@ -281,6 +384,37 @@ pub(super) struct PageDims {
     pub(super) margin_left: Option<f64>,
 }
 
+/// The page rules of one named page group (`@page <name>` and its
+/// `:first`, `:left`, `:right` and `:nth(1 of <name>)` variants).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct NamedPageRules {
+    pub(super) base: PageRule,
+    pub(super) first: PageRule,
+    pub(super) left: PageRule,
+    pub(super) right: PageRule,
+    /// `@page :nth(An+B of <name>)`, merged over the other rules.
+    pub(super) nth: Vec<(NthOf, PageRule)>,
+}
+
+/// The `An+B` of a `:nth(An+B of <name>)` page selector, applied to the
+/// 1-based position of the page inside its named group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct NthOf {
+    pub(super) a: i64,
+    pub(super) b: i64,
+}
+
+impl NthOf {
+    fn matches(self, position: usize) -> bool {
+        let (a, b) = (i128::from(self.a), i128::from(self.b));
+        let diff = i128::try_from(position).unwrap_or(i128::MAX) - b;
+        match a {
+            0 => diff == 0,
+            _ => diff % a == 0 && diff / a >= 0,
+        }
+    }
+}
+
 /// All `@page` pseudo-class rules in specificity order.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct PageRules {
@@ -288,29 +422,85 @@ pub(super) struct PageRules {
     pub(super) first: PageRule,
     pub(super) left: PageRule,
     pub(super) right: PageRule,
+    /// Named page rules, sorted by name.
+    pub(super) named: Vec<(String, NamedPageRules)>,
+    /// `@page :nth(An+B of <name>)` rules, in source order.
+    pub(super) nth: Vec<(NthOf, Option<String>, PageRule)>,
+}
+
+/// The named page group of one page: its name and 1-based position in the group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PageGroup<'a> {
+    pub(super) name: Option<&'a str>,
+    pub(super) position: usize,
 }
 
 impl PageRules {
+    /// Returns the rules of the named group `name`.
+    pub(super) fn named_rule(&self, name: &str) -> Option<&NamedPageRules> {
+        self.named
+            .binary_search_by(|(k, _)| k.as_str().cmp(name))
+            .ok()
+            .map(|i| &self.named[i].1)
+    }
+
+    /// The bucket that stores the rules of the named group `name`.
+    pub(super) fn named_rule_mut(&mut self, name: &str) -> &mut NamedPageRules {
+        match self.named.binary_search_by(|(k, _)| k.as_str().cmp(name)) {
+            Ok(i) => &mut self.named[i].1,
+            Err(i) => {
+                self.named
+                    .insert(i, (name.to_owned(), NamedPageRules::default()));
+                &mut self.named[i].1
+            }
+        }
+    }
+
     /// Resolves only page size and margins for 0-based `page_index` with zero
     /// heap allocations.
-    pub(super) fn page_dims(&self, page_index: usize) -> PageDims {
+    pub(super) fn page_dims(&self, page_index: usize, group: PageGroup<'_>) -> PageDims {
         let parity = if page_index.is_multiple_of(2) {
             &self.right
         } else {
             &self.left
         };
         let first = (page_index == 0).then_some(&self.first);
+        let named = group.name.and_then(|name| self.named_rule(name));
+        let named_first = named.filter(|_| group.position == 1);
         let pick = |f: fn(&PageRule) -> Option<f64>| {
-            first
-                .and_then(f)
+            named_first
+                .and_then(|r| f(&r.first))
+                .or_else(|| {
+                    named.and_then(|r| {
+                        f(if page_index.is_multiple_of(2) {
+                            &r.right
+                        } else {
+                            &r.left
+                        })
+                    })
+                })
+                .or_else(|| named.and_then(|r| f(&r.base)))
+                .or_else(|| first.and_then(f))
                 .or_else(|| f(parity))
                 .or_else(|| f(&self.default))
         };
+        let size = named_first
+            .and_then(|r| r.first.size)
+            .or_else(|| {
+                named.and_then(|r| {
+                    if page_index.is_multiple_of(2) {
+                        r.right.size
+                    } else {
+                        r.left.size
+                    }
+                })
+            })
+            .or_else(|| named.and_then(|r| r.base.size))
+            .or_else(|| first.and_then(|r| r.size))
+            .or(parity.size)
+            .or(self.default.size);
         PageDims {
-            size: first
-                .and_then(|r| r.size)
-                .or(parity.size)
-                .or(self.default.size),
+            size,
             margin_top: pick(|r| r.margin_top),
             margin_right: pick(|r| r.margin_right),
             margin_bottom: pick(|r| r.margin_bottom),
@@ -319,9 +509,26 @@ impl PageRules {
     }
 
     /// Resolves the effective `@page` rule for 0-based `page_index`:
-    /// `@page` < `@page :left` (even) / `@page :right` (odd) < `@page :first`.
-    pub(super) fn resolve(&self, page_index: usize) -> PageRule {
+    /// `@page` < named rule < `@page :left` (even) / `@page :right` (odd) <
+    /// `@page :first` < `:nth(An+B of <name>)`.
+    pub(super) fn resolve(&self, page_index: usize, group: PageGroup<'_>) -> PageRule {
         let mut out = self.default.clone();
+        if let Some(named) = group.name.and_then(|name| self.named_rule(name)) {
+            out.merge(&named.base);
+            if page_index.is_multiple_of(2) {
+                out.merge(&named.right);
+            } else {
+                out.merge(&named.left);
+            }
+            if group.position == 1 {
+                out.merge(&named.first);
+            }
+            for (nth, rule) in &named.nth {
+                if nth.matches(group.position) {
+                    out.merge(rule);
+                }
+            }
+        }
         if page_index.is_multiple_of(2) {
             // 1-based page 1, 3, 5, ... are right-hand (recto) pages.
             out.merge(&self.right);
@@ -331,6 +538,11 @@ impl PageRules {
         }
         if page_index == 0 {
             out.merge(&self.first);
+        }
+        for (nth, name, rule) in &self.nth {
+            if name.as_deref() == group.name && nth.matches(group.position) {
+                out.merge(rule);
+            }
         }
         out
     }
@@ -363,6 +575,67 @@ pub(super) struct Rule {
     pub(super) break_after: Option<BreakAfter>,
     pub(super) string_set: Option<String>,
     pub(super) display: Option<Display>,
+    /// The CSS `page` property, as in [`BoxRule::page`].
+    pub(super) page: Option<Option<String>>,
+}
+
+const MAX_VERTICAL_SHIFT: f64 = 720.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum VerticalAlign {
+    Baseline,
+    Middle,
+    Top,
+    Bottom,
+    TextTop,
+    TextBottom,
+    Length(f64),
+    Em(f64),
+    LineHeight(f64),
+}
+
+impl VerticalAlign {
+    pub(super) fn parse(value: &str) -> Option<Self> {
+        let value = value.trim().to_ascii_lowercase();
+        match value.as_str() {
+            "baseline" => Some(VerticalAlign::Baseline),
+            "middle" => Some(VerticalAlign::Middle),
+            "top" => Some(VerticalAlign::Top),
+            "bottom" => Some(VerticalAlign::Bottom),
+            "text-top" => Some(VerticalAlign::TextTop),
+            "text-bottom" => Some(VerticalAlign::TextBottom),
+            _ => {
+                if let Some(percent) = value.strip_suffix('%') {
+                    let fraction = percent.trim().parse::<f64>().ok()? / 100.0;
+                    return fraction
+                        .is_finite()
+                        .then_some(VerticalAlign::LineHeight(fraction));
+                }
+                if let Some(em) = value.strip_suffix("em") {
+                    let factor = em.trim().parse::<f64>().ok()?;
+                    return factor.is_finite().then_some(VerticalAlign::Em(factor));
+                }
+                if let Some(ex) = value.strip_suffix("ex") {
+                    // The x-height is about half the font size without a
+                    // font metric, so `ex` counts as `0.5em`.
+                    let factor = ex.trim().parse::<f64>().ok()? * 0.5;
+                    return factor.is_finite().then_some(VerticalAlign::Em(factor));
+                }
+                let points = parse_points(&value)?;
+                points.is_finite().then_some(VerticalAlign::Length(points))
+            }
+        }
+    }
+
+    pub(super) fn shift(self, font_size: f64, line_height: f64) -> f64 {
+        let shift = match self {
+            VerticalAlign::Length(points) => points,
+            VerticalAlign::Em(factor) => factor * font_size,
+            VerticalAlign::LineHeight(fraction) => fraction * line_height,
+            _ => 0.0,
+        };
+        shift.clamp(-MAX_VERTICAL_SHIFT, MAX_VERTICAL_SHIFT)
+    }
 }
 
 /// Box, flexbox, visual, and pagination declarations for divs and block elements.
@@ -393,6 +666,7 @@ pub(super) struct BoxRule {
     pub(super) bold: Option<bool>,
     pub(super) italic: Option<bool>,
     pub(super) mono: Option<bool>,
+    pub(super) vertical_align: Option<VerticalAlign>,
     pub(super) underline: bool,
     pub(super) strike: bool,
     pub(super) break_before: Option<BreakBefore>,
@@ -400,6 +674,9 @@ pub(super) struct BoxRule {
     pub(super) break_after: Option<BreakAfter>,
     pub(super) string_set: Option<String>,
     pub(super) direction: Option<Direction>,
+    /// The CSS `page` property: the page name that starts inside this box.
+    /// `None` inherits; `Some(None)` is `page: auto`.
+    pub(super) page: Option<Option<String>>,
 }
 
 impl BoxRule {
@@ -437,11 +714,13 @@ impl BoxRule {
             bold,
             italic,
             mono,
+            vertical_align,
             break_before,
             break_inside,
             break_after,
             string_set,
-            direction
+            direction,
+            page
         );
         self.underline |= other.underline;
         self.strike |= other.strike;
@@ -539,6 +818,9 @@ pub(super) struct LinkPseudoRule {
     pub(super) link_class: Option<String>,
     pub(super) internal_only: bool,
     pub(super) content: Vec<ContentItem>,
+    /// The first item of `content` when it is a `leader()`, which the layout
+    /// draws as a stretched fill up to the page number.
+    pub(super) leader: Option<LeaderKind>,
     pub(super) color: Option<Rgb>,
     pub(super) bold: Option<bool>,
     pub(super) italic: Option<bool>,
@@ -581,7 +863,7 @@ impl LinkPseudoRule {
     pub(super) fn uses_target_counter(&self) -> bool {
         self.content
             .iter()
-            .any(|item| matches!(item, ContentItem::TargetCounterPage))
+            .any(|item| matches!(item, ContentItem::TargetCounterPage(_)))
     }
 }
 
@@ -718,12 +1000,23 @@ const MAX_STRING_NAME_BYTES: usize = 64;
 /// Maximum allowed magnitude for `flex-grow` and `flex-shrink`.
 const MAX_FLEX_FACTOR: f64 = 1.0e6;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The `@page` selector of one rule in a selector list.
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum PageTarget {
-    Default,
+    /// `@page`, optionally with a page name (`@page cover`).
+    Named(Option<String>),
+    /// `@page :first`, `@page cover:first`, or the named variants.
+    Pseudo(Option<String>, PagePseudo),
+}
+
+/// The pseudo-class of an `@page` selector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PagePseudo {
     First,
     Left,
     Right,
+    /// `:nth(An+B of <name>)`. The page groups syntax requires the name.
+    Nth(NthOf, String),
 }
 
 /// Parsed target for a link pseudo-element selector.
@@ -845,10 +1138,30 @@ pub(super) fn parse_sheet(css: &str) -> Sheet {
             parse_page_block(body, &mut parsed);
             for target in &targets.pages {
                 match target {
-                    PageTarget::Default => sheet.page.default.merge(&parsed),
-                    PageTarget::First => sheet.page.first.merge(&parsed),
-                    PageTarget::Left => sheet.page.left.merge(&parsed),
-                    PageTarget::Right => sheet.page.right.merge(&parsed),
+                    PageTarget::Named(None) => sheet.page.default.merge(&parsed),
+                    PageTarget::Named(Some(name)) => {
+                        sheet.page.named_rule_mut(name).base.merge(&parsed);
+                    }
+                    PageTarget::Pseudo(name, pseudo) => {
+                        let named = name.as_deref().map(|n| sheet.page.named_rule_mut(n));
+                        match (named, pseudo) {
+                            (None, PagePseudo::First) => sheet.page.first.merge(&parsed),
+                            (None, PagePseudo::Left) => sheet.page.left.merge(&parsed),
+                            (None, PagePseudo::Right) => sheet.page.right.merge(&parsed),
+                            (None, PagePseudo::Nth(nth, of_name)) => {
+                                sheet
+                                    .page
+                                    .nth
+                                    .push((*nth, Some(of_name.clone()), parsed.clone()));
+                            }
+                            (Some(rules), PagePseudo::First) => rules.first.merge(&parsed),
+                            (Some(rules), PagePseudo::Left) => rules.left.merge(&parsed),
+                            (Some(rules), PagePseudo::Right) => rules.right.merge(&parsed),
+                            (Some(rules), PagePseudo::Nth(nth, _)) => {
+                                rules.nth.push((*nth, parsed.clone()));
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -899,6 +1212,10 @@ pub(super) fn parse_sheet(css: &str) -> Sheet {
                         ancestor_id: target.ancestor_id,
                         link_class: target.link_class,
                         internal_only: target.internal_only,
+                        leader: match lp_style.content.first() {
+                            Some(ContentItem::Leader(kind)) => Some(*kind),
+                            _ => None,
+                        },
                         content: lp_style.content.clone(),
                         color: lp_style.color,
                         bold: lp_style.bold,
@@ -1054,20 +1371,105 @@ fn strip_at_page_prefix(s: &str) -> Option<&str> {
     }
 }
 
-fn parse_page_pseudo(pseudo: &str, allow_default: bool) -> Option<PageTarget> {
+/// Splits `s` into its leading CSS identifier and the rest.
+fn split_css_ident(s: &str) -> (&str, &str) {
+    let end = s
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        .unwrap_or(s.len());
+    (str_to(s, end), str_from(s, end))
+}
+
+/// Parses `:first`, `:left`, `:right`, or `:nth(An+B of <name>)`.
+fn parse_page_pseudo(rest: &str) -> Option<PagePseudo> {
+    if rest.eq_ignore_ascii_case(":first") {
+        Some(PagePseudo::First)
+    } else if rest.eq_ignore_ascii_case(":left") {
+        Some(PagePseudo::Left)
+    } else if rest.eq_ignore_ascii_case(":right") {
+        Some(PagePseudo::Right)
+    } else {
+        let (head, args) = rest.split_at_checked(5)?;
+        if !head.eq_ignore_ascii_case(":nth(") {
+            return None;
+        }
+        let inner = args.strip_suffix(')')?;
+        let (an_plus_b, of_name) = split_nth_of(inner)?;
+        let (a, b) = parse_an_plus_b(an_plus_b)?;
+        Some(PagePseudo::Nth(NthOf { a, b }, of_name?))
+    }
+}
+
+/// Splits the inside of `:nth(...)` into `An+B` and the optional `of <name>`.
+fn split_nth_of(inner: &str) -> Option<(&str, Option<String>)> {
+    let lower = inner.to_ascii_lowercase();
+    let Some(at) = lower.find(" of ") else {
+        return Some((inner.trim(), None));
+    };
+    let an_plus_b = inner.get(..at)?.trim();
+    let name = inner.get(at + 4..)?.trim();
+    if !is_css_ident(name) || name.len() > MAX_STRING_NAME_BYTES {
+        return None;
+    }
+    Some((an_plus_b, Some(name.to_owned())))
+}
+
+/// Parses a CSS `An+B` microsyntax expression, e.g. `1`, `odd`, `2n+1`,
+/// `-n+3`, `n`, `3n`.
+fn parse_an_plus_b(expr: &str) -> Option<(i64, i64)> {
+    let compact: String = expr
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    match compact.as_str() {
+        "odd" => return Some((2, 1)),
+        "even" => return Some((2, 0)),
+        "" => return None,
+        _ => {}
+    }
+    let Some(n_at) = compact.find('n') else {
+        return Some((0, compact.parse().ok()?));
+    };
+    let a = match &compact[..n_at] {
+        "" | "+" => 1,
+        "-" => -1,
+        digits => digits.parse().ok()?,
+    };
+    let tail = &compact[n_at + 1..];
+    let b = if tail.is_empty() {
+        0
+    } else {
+        tail.parse().ok()?
+    };
+    Some((a, b))
+}
+
+fn parse_page_pseudo_target(name: Option<String>, pseudo: &str) -> Option<PageTarget> {
     let rest = pseudo.trim();
     if rest.is_empty() {
-        return allow_default.then_some(PageTarget::Default);
+        return Some(PageTarget::Named(name));
     }
-    if rest.eq_ignore_ascii_case(":first") {
-        Some(PageTarget::First)
-    } else if rest.eq_ignore_ascii_case(":left") {
-        Some(PageTarget::Left)
-    } else if rest.eq_ignore_ascii_case(":right") {
-        Some(PageTarget::Right)
-    } else {
-        None
+    if !rest.starts_with(':') {
+        return None;
     }
+    Some(PageTarget::Pseudo(name, parse_page_pseudo(rest)?))
+}
+
+/// Parses the part of an `@page` selector after the `@page` keyword: an
+/// optional page name and an optional pseudo-class.
+fn parse_page_selector_body(rest: &str) -> Option<PageTarget> {
+    let rest = rest.trim();
+    if rest.is_empty() {
+        return Some(PageTarget::Named(None));
+    }
+    if rest.starts_with(':') {
+        return parse_page_pseudo_target(None, rest);
+    }
+    let (name, after) = split_css_ident(rest);
+    if !is_css_ident(name) || name.len() > MAX_STRING_NAME_BYTES {
+        return None;
+    }
+    parse_page_pseudo_target(Some(name.to_owned()), after)
 }
 
 /// Parses an `@page` rule prelude, supporting comma-separated pseudo-class
@@ -1083,11 +1485,8 @@ fn parse_page_prelude(prelude: &str, selector_budget: &mut usize, targets: &mut 
         }
         *selector_budget -= 1;
         let part = part.trim();
-        let (allow_default, pseudo) = match strip_at_page_prefix(part) {
-            Some(rest) => (true, rest),
-            None => (false, part),
-        };
-        if let Some(page) = parse_page_pseudo(pseudo, allow_default)
+        let rest = strip_at_page_prefix(part).unwrap_or(part);
+        if let Some(page) = parse_page_selector_body(rest)
             && !targets.pages.contains(&page)
         {
             targets.pages.push(page);
@@ -1098,7 +1497,19 @@ fn parse_page_prelude(prelude: &str, selector_budget: &mut usize, targets: &mut 
 
 fn parse_page_selector(selector: &str) -> Option<PageTarget> {
     let rest = strip_at_page_prefix(selector.trim())?;
-    parse_page_pseudo(rest, true)
+    parse_page_selector_body(rest)
+}
+
+/// Parses the CSS `page` property: `auto` or a page name.
+fn parse_page_name(value: &str) -> Option<Option<String>> {
+    let name = value.trim();
+    if name.eq_ignore_ascii_case("auto") {
+        return Some(None);
+    }
+    if is_css_ident(name) && name.len() <= MAX_STRING_NAME_BYTES {
+        return Some(Some(name.to_owned()));
+    }
+    None
 }
 
 /// Parses declarations and nested margin-box rules inside an `@page` block.
@@ -1179,6 +1590,10 @@ fn parse_page_block(body: &str, rule: &mut PageRule) {
                 }
                 "margin-left" => {
                     rule.margin_left = parse_non_neg_pts(value).or(rule.margin_left);
+                }
+                "counter-reset" => {
+                    rule.page_counter_start =
+                        parse_page_counter_reset(value).or(rule.page_counter_start);
                 }
                 _ => {}
             }
@@ -1270,6 +1685,24 @@ pub(super) fn parse_page_size(value: &str) -> Option<PageSize> {
     None
 }
 
+/// Parses `counter-reset: page N` (or `counter-reset: none`). The value is
+/// the 1-based number of the page that the reset applies to.
+fn parse_page_counter_reset(value: &str) -> Option<u64> {
+    let mut tokens = value.split_whitespace();
+    let name = tokens.next()?;
+    if name.eq_ignore_ascii_case("none") {
+        return None;
+    }
+    if !name.eq_ignore_ascii_case("page") {
+        return None;
+    }
+    let value = tokens.next()?;
+    if tokens.next().is_some() {
+        return None;
+    }
+    value.parse::<u64>().ok()
+}
+
 fn parse_non_neg_pts(value: &str) -> Option<f64> {
     parse_points(value).filter(|p| p.is_finite() && *p >= 0.0)
 }
@@ -1341,24 +1774,41 @@ fn split_top_level_commas(args: &str) -> Vec<&str> {
     out
 }
 
-/// Structurally validates `target-counter(attr(href [url]), page [, style])`.
-fn parse_target_counter_page(args: &str) -> bool {
+/// Parses the argument of `leader()` as a single quoted string. A dot string
+/// fills with dots and a space string fills with spaces. Every other value,
+/// including an empty string, is unsupported.
+fn parse_leader(args: &str) -> Option<LeaderKind> {
+    let trimmed = args.trim();
+    let quote = trimmed.as_bytes().first().copied()?;
+    if quote != b'"' && quote != b'\'' {
+        return None;
+    }
+    let (text, end) = parse_css_string(trimmed, 0)?;
+    if end != trimmed.len() {
+        return None;
+    }
+    match text.as_str() {
+        "." => Some(LeaderKind::Dots),
+        " " => Some(LeaderKind::Space),
+        _ => None,
+    }
+}
+
+/// Parses `target-counter(attr(href [url]), page [, style])`. Returns the
+/// counter style, or `None` when the expression is not one the engine uses.
+fn parse_target_counter_page(args: &str) -> Option<CounterStyle> {
     let parts = split_top_level_commas(args);
     let (Some(&p0), Some(&p1)) = (parts.first(), parts.get(1)) else {
-        return false;
+        return None;
     };
     if parts.len() > 3 {
-        return false;
+        return None;
     }
     let url_arg = p0.trim();
-    let Some((attr_head, attr_rest)) = url_arg.split_at_checked(5) else {
-        return false;
-    };
-    let Some(attr_inner) = attr_rest.strip_suffix(')') else {
-        return false;
-    };
+    let (attr_head, attr_rest) = url_arg.split_at_checked(5)?;
+    let attr_inner = attr_rest.strip_suffix(')')?;
     if !attr_head.eq_ignore_ascii_case("attr(") {
-        return false;
+        return None;
     }
     let attr_tokens: Vec<&str> = attr_inner.split_whitespace().collect();
     let valid_href = match attr_tokens.as_slice() {
@@ -1367,22 +1817,24 @@ fn parse_target_counter_page(args: &str) -> bool {
         _ => false,
     };
     if !valid_href {
-        return false;
+        return None;
     }
     if !p1.trim().eq_ignore_ascii_case("page") {
-        return false;
+        return None;
     }
-    if let Some(style) = parts.get(2)
-        && !is_css_ident(style.trim())
-    {
-        return false;
+    match parts.get(2) {
+        Some(style) if is_css_ident(style.trim()) => {
+            Some(CounterStyle::parse(style).unwrap_or_default())
+        }
+        Some(_) => None,
+        None => Some(CounterStyle::Decimal),
     }
-    true
 }
 
 /// Parses a CSS `content:` value into `Some(None)` for `none`/`normal`, or
 /// `Some(Some(items))` for quoted strings, `counter(page)`, `counter(pages)`,
-/// `string(...)`, and `target-counter(attr(href), page)`.
+/// `counter(group-pages)`, `string(...)`, `target-counter(attr(href), page)`,
+/// and `leader('.')` / `leader(" ")`.
 pub(super) fn parse_content(value: &str) -> Option<Option<Vec<ContentItem>>> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
@@ -1431,12 +1883,20 @@ pub(super) fn parse_content(value: &str) -> Option<Option<Vec<ContentItem>>> {
             i = next_i;
             match func.to_ascii_lowercase().as_str() {
                 "counter" => {
-                    let first = args.split(',').next().unwrap_or("").trim();
+                    let parts = split_top_level_commas(args);
+                    let first = parts.first().map_or("", |p| p.trim());
+                    let style = parts
+                        .get(1)
+                        .and_then(|s| CounterStyle::parse(s))
+                        .unwrap_or_default();
                     if first.eq_ignore_ascii_case("page") {
-                        items.push(ContentItem::CounterPage);
+                        items.push(ContentItem::CounterPage(style));
                         parsed_any = true;
                     } else if first.eq_ignore_ascii_case("pages") {
                         items.push(ContentItem::CounterPages);
+                        parsed_any = true;
+                    } else if first.eq_ignore_ascii_case("group-pages") {
+                        items.push(ContentItem::CounterGroupPages);
                         parsed_any = true;
                     }
                 }
@@ -1460,9 +1920,17 @@ pub(super) fn parse_content(value: &str) -> Option<Option<Vec<ContentItem>>> {
                         parsed_any = true;
                     }
                 }
-                "target-counter" if parse_target_counter_page(args) => {
-                    items.push(ContentItem::TargetCounterPage);
-                    parsed_any = true;
+                "target-counter" => {
+                    if let Some(style) = parse_target_counter_page(args) {
+                        items.push(ContentItem::TargetCounterPage(style));
+                        parsed_any = true;
+                    }
+                }
+                "leader" => {
+                    if let Some(kind) = parse_leader(args) {
+                        items.push(ContentItem::Leader(kind));
+                        parsed_any = true;
+                    }
                 }
                 _ => {}
             }
@@ -1704,6 +2172,7 @@ fn apply(rule: &mut Rule, decls: &[(String, String)]) {
             "string-set" => {
                 rule.string_set = parse_string_set(value).or_else(|| rule.string_set.clone());
             }
+            "page" => rule.page = parse_page_name(value).or_else(|| rule.page.clone()),
             "display" => match value.to_ascii_lowercase().as_str() {
                 "none" => rule.display = Some(Display::None),
                 "flex" | "inline-flex" => rule.display = Some(Display::Flex),
@@ -1743,6 +2212,7 @@ pub(super) fn parse_box_declarations(decls: &[(String, String)], out: &mut BoxRu
             "direction" => {
                 out.direction = parse_direction(value).or(out.direction);
             }
+            "page" => out.page = parse_page_name(value).or_else(|| out.page.clone()),
             "flex-wrap" => match lower.as_str() {
                 "wrap" => out.flex_wrap = Some(FlexWrap::Wrap),
                 "nowrap" => out.flex_wrap = Some(FlexWrap::Nowrap),
@@ -1838,6 +2308,9 @@ pub(super) fn parse_box_declarations(decls: &[(String, String)], out: &mut BoxRu
                 if let Some(pts) = parse_non_neg_pts(value) {
                     out.min_width = Some(pts);
                 }
+            }
+            "vertical-align" => {
+                out.vertical_align = VerticalAlign::parse(value).or(out.vertical_align);
             }
             "background" => {
                 if let Some(color) = parse_background_shorthand(value) {
@@ -2895,6 +3368,29 @@ pub(super) fn parse_color(value: &str) -> Option<Rgb> {
 mod tests {
     use super::*;
 
+    /// The page group of a page in a document without named pages.
+    fn unnamed() -> PageGroup<'static> {
+        PageGroup {
+            name: None,
+            position: 1,
+        }
+    }
+
+    #[test]
+    fn parses_vertical_align_units() {
+        let shift = |value: &str| VerticalAlign::parse(value).map(|align| align.shift(10.0, 14.0));
+        assert_eq!(shift("baseline"), Some(0.0));
+        assert_eq!(shift("middle"), Some(0.0));
+        assert_eq!(shift("-6pt"), Some(-6.0));
+        assert_eq!(shift("-0.2em"), Some(-2.0));
+        assert_eq!(shift("1.5em"), Some(15.0));
+        assert_eq!(shift("2ex"), Some(10.0));
+        assert_eq!(shift("50%"), Some(7.0));
+        assert_eq!(shift("-25%"), Some(-3.5));
+        assert_eq!(shift("2vw"), None);
+        assert_eq!(shift("em"), None);
+    }
+
     #[test]
     fn parses_the_page_body_and_heading_rules() {
         let sheet = parse_sheet(
@@ -2938,7 +3434,7 @@ mod tests {
         "#;
         let sheet = parse_sheet(css);
         // Page 0 (1st page, odd -> :right then :first overrides)
-        let p0 = sheet.page.resolve(0);
+        let p0 = sheet.page.resolve(0, unnamed());
         assert_eq!(p0.margin_top, Some(108.0));
         assert_eq!(p0.margin_left, Some(54.0));
         assert_eq!(p0.margin_right, Some(90.0));
@@ -2956,14 +3452,14 @@ mod tests {
         );
 
         // Page 1 (2nd page, even -> :left)
-        let p1 = sheet.page.resolve(1);
+        let p1 = sheet.page.resolve(1, unnamed());
         assert_eq!(p1.margin_left, Some(90.0));
         assert_eq!(p1.margin_right, Some(54.0));
         assert_eq!(
             p1.boxes[MarginBoxPos::TopLeft.index()]
                 .as_ref()
                 .and_then(|b| b.content.clone()),
-            Some(Some(vec![ContentItem::CounterPage]))
+            Some(Some(vec![ContentItem::CounterPage(CounterStyle::Decimal)]))
         );
         assert_eq!(
             p1.boxes[MarginBoxPos::TopRight.index()]
@@ -2980,14 +3476,14 @@ mod tests {
                 .and_then(|b| b.content.clone()),
             Some(Some(vec![
                 ContentItem::Text("Page ".into()),
-                ContentItem::CounterPage,
+                ContentItem::CounterPage(CounterStyle::Decimal),
                 ContentItem::Text(" of ".into()),
                 ContentItem::CounterPages,
             ]))
         );
 
         // Page 2 (3rd page, odd -> :right)
-        let p2 = sheet.page.resolve(2);
+        let p2 = sheet.page.resolve(2, unnamed());
         assert_eq!(p2.margin_left, Some(54.0));
         assert_eq!(p2.margin_right, Some(90.0));
         assert_eq!(
@@ -3147,6 +3643,193 @@ mod tests {
     }
 
     #[test]
+    fn parses_named_page_rules_and_the_page_property() {
+        let css = r#"
+            @page { @bottom-center { content: counter(page); } }
+            @page cover { @bottom-center { content: none; } }
+            @page toc { margin-top: 90pt; @bottom-center { content: counter(page, upper-roman); } }
+            @page body:first { counter-reset: page 1; }
+            @page :nth(1 of toc) { counter-reset: page 1; }
+            .cover { page: cover; }
+            .toc { page: toc; }
+        "#;
+        let sheet = parse_sheet(css);
+        // `@page body:first` names a group that has no `@page body` rule.
+        assert_eq!(sheet.page.named.len(), 3);
+
+        let toc = PageGroup {
+            name: Some("toc"),
+            position: 1,
+        };
+        let rule = sheet.page.resolve(1, toc);
+        assert_eq!(rule.margin_top, Some(90.0));
+        assert_eq!(rule.page_counter_start, Some(1));
+        assert_eq!(
+            rule.boxes[MarginBoxPos::BottomCenter.index()]
+                .as_ref()
+                .and_then(|b| b.content.clone()),
+            Some(Some(vec![ContentItem::CounterPage(
+                CounterStyle::UpperRoman
+            )]))
+        );
+        assert_eq!(sheet.page.page_dims(1, toc).margin_top, Some(90.0));
+
+        let cover = PageGroup {
+            name: Some("cover"),
+            position: 1,
+        };
+        let rule = sheet.page.resolve(0, cover);
+        assert_eq!(
+            rule.boxes[MarginBoxPos::BottomCenter.index()]
+                .as_ref()
+                .and_then(|b| b.content.clone()),
+            Some(None)
+        );
+        // The default rule still applies where the named rule says nothing.
+        assert_eq!(sheet.page.resolve(0, cover).margin_top, None);
+
+        let body = PageGroup {
+            name: Some("body"),
+            position: 1,
+        };
+        assert_eq!(sheet.page.resolve(2, body).page_counter_start, Some(1));
+        let body_later = PageGroup {
+            name: Some("body"),
+            position: 2,
+        };
+        assert_eq!(sheet.page.resolve(3, body_later).page_counter_start, None);
+
+        let cover_attr = Attr::new("", vec!["cover".into()], vec![]);
+        assert_eq!(
+            sheet.resolve_box("div", &cover_attr, &[]).page,
+            Some(Some("cover".into()))
+        );
+        let toc_attr = Attr::new("", vec!["toc".into()], vec![]);
+        assert_eq!(
+            sheet.resolve_box("div", &toc_attr, &[]).page,
+            Some(Some("toc".into()))
+        );
+        let auto = Attr::new("", vec![], vec![("style".into(), "page: auto".into())]);
+        let mut rule = BoxRule::default();
+        parse_box_declarations(&declarations("page: auto"), &mut rule);
+        assert_eq!(rule.page, Some(None));
+        assert_eq!(sheet.resolve_box("div", &auto, &[]).page, None);
+    }
+
+    #[test]
+    fn parses_page_group_selectors() {
+        assert_eq!(
+            parse_page_selector("@page :nth(1 of toc)"),
+            Some(PageTarget::Pseudo(
+                None,
+                PagePseudo::Nth(NthOf { a: 0, b: 1 }, "toc".into())
+            ))
+        );
+        assert_eq!(
+            parse_page_selector("@page toc:nth(2n+1 of toc)"),
+            Some(PageTarget::Pseudo(
+                Some("toc".into()),
+                PagePseudo::Nth(NthOf { a: 2, b: 1 }, "toc".into())
+            ))
+        );
+        assert_eq!(
+            parse_page_selector("@page cover:first"),
+            Some(PageTarget::Pseudo(Some("cover".into()), PagePseudo::First))
+        );
+        assert_eq!(
+            parse_page_selector("@page body"),
+            Some(PageTarget::Named(Some("body".into())))
+        );
+        assert_eq!(
+            parse_page_selector("@page :left"),
+            Some(PageTarget::Pseudo(None, PagePseudo::Left))
+        );
+        assert_eq!(parse_page_selector("@page :nth(1)"), None);
+        assert_eq!(parse_page_selector("@page :nth(1 of)"), None);
+        assert_eq!(parse_page_selector("@page :nth(x of toc)"), None);
+
+        assert_eq!(parse_an_plus_b("odd"), Some((2, 1)));
+        assert_eq!(parse_an_plus_b("even"), Some((2, 0)));
+        assert_eq!(parse_an_plus_b(" 2n + 1 "), Some((2, 1)));
+        assert_eq!(parse_an_plus_b("-n+3"), Some((-1, 3)));
+        assert_eq!(parse_an_plus_b("n"), Some((1, 0)));
+        assert_eq!(parse_an_plus_b("3n"), Some((3, 0)));
+        assert_eq!(parse_an_plus_b("4"), Some((0, 4)));
+        assert_eq!(parse_an_plus_b("4n-"), None);
+
+        assert!(NthOf { a: 0, b: 1 }.matches(1));
+        assert!(!NthOf { a: 0, b: 1 }.matches(2));
+        assert!(NthOf { a: 2, b: 1 }.matches(3));
+        assert!(!NthOf { a: 2, b: 1 }.matches(4));
+        assert!(NthOf { a: -1, b: 3 }.matches(2));
+        for (a, b) in [
+            (-1, i64::MIN),
+            (1, i64::MIN),
+            (i64::MIN, i64::MIN),
+            (-1, i64::MAX),
+        ] {
+            let _ = NthOf { a, b }.matches(1);
+        }
+        assert!(NthOf { a: 1, b: i64::MIN }.matches(1));
+        assert!(!NthOf { a: -1, b: i64::MIN }.matches(1));
+        assert!(!NthOf { a: -1, b: 3 }.matches(4));
+    }
+
+    #[test]
+    fn formats_counter_styles() {
+        assert_eq!(CounterStyle::Decimal.format(4), "4");
+        assert_eq!(CounterStyle::UpperRoman.format(4), "IV");
+        assert_eq!(CounterStyle::LowerRoman.format(1994), "mcmxciv");
+        assert_eq!(CounterStyle::UpperAlpha.format(1), "A");
+        assert_eq!(CounterStyle::LowerAlpha.format(26), "z");
+        assert_eq!(CounterStyle::LowerAlpha.format(27), "aa");
+        assert_eq!(CounterStyle::UpperRoman.format(0), "0");
+        assert_eq!(CounterStyle::UpperRoman.format(4000), "4000");
+
+        assert_eq!(
+            parse_content("counter(page, upper-roman)"),
+            Some(Some(vec![ContentItem::CounterPage(
+                CounterStyle::UpperRoman
+            )]))
+        );
+        assert_eq!(
+            parse_content("counter(page, lower-alpha)"),
+            Some(Some(vec![ContentItem::CounterPage(
+                CounterStyle::LowerAlpha
+            )]))
+        );
+        // An unknown style falls back to decimal.
+        assert_eq!(
+            parse_content("counter(page, cjk-ideographic)"),
+            Some(Some(vec![ContentItem::CounterPage(CounterStyle::Decimal)]))
+        );
+        assert_eq!(
+            parse_content("counter(pages, upper-roman)"),
+            Some(Some(vec![ContentItem::CounterPages]))
+        );
+        assert_eq!(
+            parse_content("counter(group-pages)"),
+            Some(Some(vec![ContentItem::CounterGroupPages]))
+        );
+        assert_eq!(
+            parse_content("target-counter(attr(href), page, upper-roman)"),
+            Some(Some(vec![ContentItem::TargetCounterPage(
+                CounterStyle::UpperRoman
+            )]))
+        );
+        assert_eq!(
+            parse_content("target-counter(attr(href), page, bogus-style)"),
+            Some(Some(vec![ContentItem::TargetCounterPage(
+                CounterStyle::Decimal
+            )]))
+        );
+        assert_eq!(
+            parse_content("target-counter(attr(href), page, bo gus)"),
+            None
+        );
+    }
+
+    #[test]
     fn unicode_selector_never_panics_on_page_prefix_check() {
         let sheet = parse_sheet(".abcé { color: red } @page { margin: 36pt }");
         assert_eq!(sheet.page.default.margin_top, Some(36.0));
@@ -3161,18 +3844,21 @@ mod tests {
             "@page :left, :right { margin-top: 80pt; @top-center { content: \"Running\"; } } \
              @page :first { margin-top: 120pt; }",
         );
-        assert_eq!(sheet.page.page_dims(0).margin_top, Some(120.0));
-        assert_eq!(sheet.page.page_dims(1).margin_top, Some(80.0));
-        assert_eq!(sheet.page.page_dims(2).margin_top, Some(80.0));
-        assert_eq!(sheet.page.page_dims(0).size, sheet.page.resolve(0).size);
+        assert_eq!(sheet.page.page_dims(0, unnamed()).margin_top, Some(120.0));
+        assert_eq!(sheet.page.page_dims(1, unnamed()).margin_top, Some(80.0));
+        assert_eq!(sheet.page.page_dims(2, unnamed()).margin_top, Some(80.0));
         assert_eq!(
-            sheet.page.resolve(1).boxes[MarginBoxPos::TopCenter.index()]
+            sheet.page.page_dims(0, unnamed()).size,
+            sheet.page.resolve(0, unnamed()).size
+        );
+        assert_eq!(
+            sheet.page.resolve(1, unnamed()).boxes[MarginBoxPos::TopCenter.index()]
                 .as_ref()
                 .and_then(|b| b.content.clone()),
             Some(Some(vec![ContentItem::Text("Running".into())]))
         );
         assert_eq!(
-            sheet.page.resolve(2).boxes[MarginBoxPos::TopCenter.index()]
+            sheet.page.resolve(2, unnamed()).boxes[MarginBoxPos::TopCenter.index()]
                 .as_ref()
                 .and_then(|b| b.content.clone()),
             Some(Some(vec![ContentItem::Text("Running".into())]))
@@ -3183,15 +3869,21 @@ mod tests {
     fn parses_target_counter_strictly() {
         assert_eq!(
             parse_content("target-counter(attr(href), page)"),
-            Some(Some(vec![ContentItem::TargetCounterPage]))
+            Some(Some(vec![ContentItem::TargetCounterPage(
+                CounterStyle::Decimal
+            )]))
         );
         assert_eq!(
             parse_content("target-counter(attr(href url), page)"),
-            Some(Some(vec![ContentItem::TargetCounterPage]))
+            Some(Some(vec![ContentItem::TargetCounterPage(
+                CounterStyle::Decimal
+            )]))
         );
         assert_eq!(
             parse_content("target-counter( attr( href  url ) , PAGE , decimal )"),
-            Some(Some(vec![ContentItem::TargetCounterPage]))
+            Some(Some(vec![ContentItem::TargetCounterPage(
+                CounterStyle::Decimal
+            )]))
         );
         // Reject substring false positives and unsupported counters/attributes.
         assert_eq!(parse_content("target-counter(attr(data-href), page)"), None);
@@ -3202,6 +3894,53 @@ mod tests {
             parse_content("target-counter(attr(href), page, decimal, extra)"),
             None
         );
+    }
+
+    #[test]
+    fn parses_leader_before_target_counter() {
+        assert_eq!(
+            parse_content("leader('.') target-counter(attr(href), page)"),
+            Some(Some(vec![
+                ContentItem::Leader(LeaderKind::Dots),
+                ContentItem::TargetCounterPage(CounterStyle::Decimal),
+            ]))
+        );
+        assert_eq!(
+            parse_content("leader(\".\") target-counter(attr(href), page)"),
+            Some(Some(vec![
+                ContentItem::Leader(LeaderKind::Dots),
+                ContentItem::TargetCounterPage(CounterStyle::Decimal),
+            ]))
+        );
+        assert_eq!(
+            parse_content("leader(\" \") target-counter(attr(href), page)"),
+            Some(Some(vec![
+                ContentItem::Leader(LeaderKind::Space),
+                ContentItem::TargetCounterPage(CounterStyle::Decimal),
+            ]))
+        );
+        // An unsupported leader value yields no item, like other unparsed functions.
+        assert_eq!(
+            parse_content("leader('*') target-counter(attr(href), page)"),
+            Some(Some(vec![ContentItem::TargetCounterPage(
+                CounterStyle::Decimal
+            )]))
+        );
+        assert_eq!(parse_content("leader('*')"), None);
+        assert_eq!(parse_content("leader('..')"), None);
+        assert_eq!(parse_content("leader('')"), None);
+        assert_eq!(parse_content("leader(.)"), None);
+    }
+
+    #[test]
+    fn link_pseudo_rule_records_a_leading_leader() {
+        let sheet = parse_sheet(
+            ".toc a::after { content: leader('.') target-counter(attr(href), page); } \
+             a.plain::after { content: ' ' target-counter(attr(href), page); }",
+        );
+        assert_eq!(sheet.link_pseudo.len(), 2);
+        assert_eq!(sheet.link_pseudo[0].leader, Some(LeaderKind::Dots));
+        assert_eq!(sheet.link_pseudo[1].leader, None);
     }
 
     #[test]

@@ -29,7 +29,10 @@ fn data() -> &'static Data {
 /// Reads the data file. The JSON reader of `weavon-ast` reads only the types
 /// of the document model, so a general JSON parser reads the lists, and
 /// `weavon-ast` reads each document in them.
-#[allow(clippy::expect_used)]
+#[allow(
+    clippy::expect_used,
+    reason = "a failed step stops the test with a panic"
+)]
 fn load() -> Data {
     use serde_json::Value;
     let value: Value = serde_json::from_str(include_str!("shared_oracle.json"))

@@ -1875,3 +1875,43 @@ fn open_regular_nofollow_reads_regular_and_rejects_dir_and_symlink() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn canonical_windows_paths_lose_the_verbatim_prefix_only_when_the_plain_form_is_the_same_file() {
+    use files::without_verbatim_prefix as plain;
+    assert_eq!(
+        plain(r"\\?\C:\Users\runneradmin\AppData\Local\Temp").as_deref(),
+        Some(r"C:\Users\runneradmin\AppData\Local\Temp")
+    );
+    assert_eq!(plain(r"\\?\d:\").as_deref(), Some(r"d:\"));
+    assert_eq!(plain(r"\\?\C:\éé").as_deref(), Some(r"C:\éé"));
+    assert_eq!(
+        plain(r"\\?\UNC\server\share\dir").as_deref(),
+        Some(r"\\server\share\dir")
+    );
+    for kept in [
+        "/tmp/dir",
+        r"C:\plain",
+        r"\\?\Volume{0b1e}\dir",
+        r"\\?\C:\dir\name.",
+        r"\\?\C:\dir\name ",
+        r"\\?\C:\dir\..\x",
+        r"\\?\C:\dir\nul.txt",
+        r"\\?\C:\dir\COM1",
+        "\\\\?\\C:\\dir\\COM\u{b9}",
+        r"\\?\C:\a/b",
+        r"\\?\C:\dir\\x",
+        r"\\?\C:\dir\",
+        r"\\?\UNC\",
+        r"\\?\UNC\server",
+        r"\\?\UNC\server\",
+        r"\\?\UNC\\share\dir",
+        r"\\?\UNC\.\C:\dir",
+        r"\\?\UNC\?\C:\dir",
+        r"\\?\UNC\server\share\\dir",
+    ] {
+        assert_eq!(plain(kept), None, "{kept}");
+    }
+    let long = format!(r"\\?\C:\{}", "a".repeat(300));
+    assert_eq!(plain(&long), None);
+}
