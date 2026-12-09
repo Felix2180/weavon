@@ -487,10 +487,9 @@ pub(super) struct Fonts {
     /// The faces after the core faces, to make the set again without a
     /// face.
     extras: Vec<(Role, Arc<FaceData>, f64)>,
-    /// The stack of each resolved `font-family` name, by normalised key.
-    /// The stack starts with the faces of that family, then the main stack,
-    /// then the fallback faces.
-    families: Vec<(String, FontStack, Vec<usize>)>,
+    /// The faces of each family after the core faces, by normalised
+    /// family key, in load order.
+    families: Vec<(String, Vec<usize>)>,
 }
 
 fn core_faces() -> Result<&'static [Arc<FaceData>; 3]> {
@@ -840,29 +839,17 @@ impl Fonts {
             (stack, order)
         };
         let stacks = orders.map(&build_stack);
-        // Each family name of an extra face starts a stack with the faces of
-        // that family, then the main stack, then the fallback faces.
-        let mut families: Vec<(String, FontStack, Vec<usize>)> = Vec::new();
-        for face in &faces {
+        // A core face never answers a `font-family` name, so a name of a
+        // bundled family keeps the bundled stacks.
+        let mut families: Vec<(String, Vec<usize>)> = Vec::new();
+        for (index, face) in faces.iter().enumerate().skip(CORE_FACE_COUNT) {
             let Some(key) = family_key(face) else {
                 continue;
             };
-            if families.iter().any(|(known, _, _)| *known == key) {
-                continue;
+            match families.iter_mut().find(|(known, _)| *known == key) {
+                Some((_, indexes)) => indexes.push(index),
+                None => families.push((key, vec![index])),
             }
-            let mut order: Vec<usize> = faces
-                .iter()
-                .enumerate()
-                .filter(|(_, face)| family_key(face).as_deref() == Some(key.as_str()))
-                .map(|(index, _)| index)
-                .collect();
-            for &fallback in &stacks[0].1 {
-                if !order.contains(&fallback) {
-                    order.push(fallback);
-                }
-            }
-            let stack = build_stack(order.clone()).0;
-            families.push((key, stack, order));
         }
         let cjk_stacks = if fallbacks.is_empty()
             && fallbacks_bold.is_empty()
@@ -1492,23 +1479,17 @@ impl Fonts {
         extent
     }
 
-    /// Resolves a CSS `font-family` list to a face, or to `None` when no
-    /// name matches a face after the core faces. The first matching name
-    /// wins.
-    pub(super) fn resolve_family(&mut self, names: &[String]) -> Option<usize> {
-        for name in names {
+    /// Resolves a CSS `font-family` list to the first face of the first
+    /// name that matches a face after the core faces, or to `None` when no
+    /// name matches.
+    pub(super) fn resolve_family(&self, names: &[String]) -> Option<usize> {
+        names.iter().find_map(|name| {
             let key = normalize_font_key(name);
-            if key.is_empty() {
-                continue;
-            }
-            if let Some((_, _, order)) = self.families.iter().find(|(known, _, _)| *known == key) {
-                return order
-                    .iter()
-                    .copied()
-                    .find(|&index| index >= CORE_FACE_COUNT && self.faces.get(index).is_some());
-            }
-        }
-        None
+            self.families
+                .iter()
+                .find(|(known, _)| *known == key)
+                .and_then(|(_, indexes)| indexes.first().copied())
+        })
     }
 
     /// Returns the face `index` when it is a face after the core faces.
