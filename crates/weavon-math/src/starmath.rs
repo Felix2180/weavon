@@ -663,37 +663,32 @@ fn tex_accent(mark: &str) -> Option<&'static str> {
     }
 }
 
-/// The text of upright items that are all numbers and symbols, which
-/// StarMath writes in quotes. A symbol with a StarMath name, as `dotslow`,
-/// keeps its name, and each item then stands alone with no space.
 fn styled_quote(items: &[Exp]) -> Option<String> {
     if items.len() < 2 {
         return None;
     }
     let mut named_item = false;
+    let mut quoted = String::new();
+    let mut separate = String::new();
     for item in items {
         match item {
-            Exp::Num(_) => {}
-            Exp::Sym(_, text) => named_item |= named(text).is_some(),
+            Exp::Num(text) => {
+                quoted.push_str(text);
+                separate.push_str(text);
+            }
+            Exp::Sym(class, text) => {
+                named_item |= named(text).is_some();
+                quoted.push_str(text);
+                separate.push_str(&if *class == Class::Text {
+                    quote(text)
+                } else {
+                    symbol(text)
+                });
+            }
             _ => return None,
         }
     }
-    let texts = items.iter().filter_map(|item| match item {
-        Exp::Num(text) | Exp::Sym(_, text) => Some((item, text.as_str())),
-        _ => None,
-    });
-    if named_item {
-        return Some(
-            texts
-                .map(|(item, text)| match item {
-                    Exp::Sym(Class::Text, _) => quote(text),
-                    Exp::Sym(..) => symbol(text),
-                    _ => text.to_owned(),
-                })
-                .collect(),
-        );
-    }
-    Some(quote(&texts.map(|(_, text)| text).collect::<String>()))
+    Some(if named_item { separate } else { quote(&quoted) })
 }
 
 fn styled(style: &Alphabet, items: &[Exp], display: bool) -> Result<String, Unsupported> {
