@@ -159,8 +159,8 @@ class OracleIgnoreMarksTest(unittest.TestCase):
     def test_the_count_of_oracle_ignore_marks_is_pinned(self) -> None:
         root = Path(__file__).resolve().parents[1]
         self.assertEqual(
-            hygiene_weakened.oracle_ignore_marks(root), hygiene_weakened.ORACLE_IGNORE_MARKS,
-            "set ORACLE_IGNORE_MARKS in tools/hygiene_weakened.py to the new count in the same commit",
+            hygiene_weakened.count_oracle_ignore_marks(root), hygiene_weakened.ORACLE_IGNORE_MARK_COUNT,
+            "set ORACLE_IGNORE_MARK_COUNT in tools/hygiene_weakened.py to the new count in the same commit",
         )
 
 

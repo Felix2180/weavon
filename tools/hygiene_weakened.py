@@ -11,9 +11,7 @@ base does not have must carry an id, unless it takes the place of a removed
 mark that had no id (a new reason text). A mark that loses its id fails.
 
 An ignore mark whose reason needs the oracle or the Pandoc test folder
-(`ORACLE_IGNORE`) needs no id. AGENTS.md permits that class, and the weekly
-ignored-tests job runs it. `ORACLE_IGNORE_MARKS` pins the count of such
-marks, so a new one changes the pin in its commit.
+(`NEEDS_ORACLE_REASON`) needs no id. The weekly ignored-tests job runs it.
 """
 
 from __future__ import annotations
@@ -28,11 +26,11 @@ from typing import Callable
 
 ID_RE = re.compile(r"\bLIM-\d+\b|\bI-[A-Z][A-Z0-9]*-\d+\b|\bissues?/\d+\b|\b[Ii]ssue #\d+\b")
 ENTRY_LINES = 4
-ORACLE_IGNORE = re.compile(
+NEEDS_ORACLE_REASON = re.compile(
     r'\bignore\s*=\s*"(?:requires|needs|uses)\b[^"]*(?:\b(?:oracle|pandoc)\b|WEAVON_ORACLE_PANDOC|WEAVON_PANDOC_SRC)',
     re.IGNORECASE,
 )
-ORACLE_IGNORE_MARKS = 113
+ORACLE_IGNORE_MARK_COUNT = 113
 
 
 @dataclass(frozen=True)
@@ -187,7 +185,7 @@ def weakened_marks(root: Path, base: str) -> list[str]:
                 first = first_line(entry)
                 if unmatched[first] > 0:
                     unmatched[first] -= 1
-                elif ID_RE.search(entry) or (kind is IGNORE and ORACLE_IGNORE.search(first)):
+                elif ID_RE.search(entry) or (kind is IGNORE and NEEDS_ORACLE_REASON.search(first)):
                     continue
                 elif removed_bare > 0:
                     removed_bare -= 1
@@ -196,9 +194,9 @@ def weakened_marks(root: Path, base: str) -> list[str]:
     return findings
 
 
-def oracle_ignore_marks(root: Path) -> int:
+def count_oracle_ignore_marks(root: Path) -> int:
     marks = grep_marks(root, IGNORE, None).values()
-    return sum(1 for entries in marks for _, entry in entries if ORACLE_IGNORE.search(first_line(entry)))
+    return sum(1 for entries in marks for _, entry in entries if NEEDS_ORACLE_REASON.search(first_line(entry)))
 
 
 def weakened_numbers(root: Path, base: str) -> list[str]:
