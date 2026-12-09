@@ -38,6 +38,9 @@ from changelog import join as changelog_join  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import workflow_audit  # noqa: E402
+
+sys.path.append(str(ROOT / "tools/measure"))
+import licence_scan  # noqa: E402
 PYTHON = sys.executable
 
 ORACLE_REFERENCE = re.compile(
@@ -495,15 +498,12 @@ def check_no_oracle_call(ctx: GateContext) -> Result:
 
 
 def check_licence_scan(ctx: GateContext) -> Result:
-    env_dir = Path(os.environ.get("WEAVON_ENV") or str(ctx.root.parent / "env"))
-    index_dir = env_dir / "licence-index"
-    has_index = index_dir.is_dir() and any(
-        p.is_file() and not p.name.startswith("._") for p in index_dir.glob("*.bin")
-    )
-    if not has_index:
+    try:
+        licence_scan.load_index(licence_scan.env_dir(ctx.root) / "licence-index")
+    except licence_scan.ToolError as error:
         if ctx.require_licence_index or ctx.profile in {"maintainer", "measure"}:
-            return failed(f"licence scan index missing in {index_dir}")
-        return skipped(f"no local licence index at {index_dir}")
+            return failed(f"licence scan index missing: {error}")
+        return skipped(f"no local licence index: {error}")
     argv = [PYTHON, "-I", "tools/measure/licence_scan.py", "scan"]
     if ctx.base:
         argv += ["--base", ctx.base]

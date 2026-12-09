@@ -51,13 +51,10 @@ DATA_SUFFIXES = {".csl", ".xml", ".json"}
 MIN_HITS = 3
 MAX_BYTES = 5 * 1024 * 1024
 SNIFF_BYTES = 8192
-# The `env` folder sits next to the clone of the repository.
-ENV = Path(os.environ.get("WEAVON_ENV") or str(Path(__file__).resolve().parents[3] / "env"))
-INDEX = ENV / "licence-index"
 ALLOW_FILE = "tools/measure/licence-allow.tsv"
 
 
-def parts(src: Path) -> list[tuple[str, list[Path], set[Path]]]:
+def parts(src: Path, env: Path) -> list[tuple[str, list[Path], set[Path]]]:
     skip = {src / "data" / "templates", src / "data" / "dzslides"}
     out = [
         ("pandoc-manual", [src / "MANUAL.txt"], set()),
@@ -69,17 +66,17 @@ def parts(src: Path) -> list[tuple[str, list[Path], set[Path]]]:
             set(),
         ),
         ("pandoc-data", [src / "data"], skip),
-        ("commonmark-spec", [ENV / "commonmark-spec"], set()),
+        ("commonmark-spec", [env / "commonmark-spec"], set()),
         (
             "csl-data",
-            [ENV / "research" / "csl-locales", ENV / "research" / "citeproc" / "citeproc-0.14.1.1" / "locales",
-             ENV / "tmp" / "citeproc" / "locales", ENV / "tmp" / "citeproc" / "styles"],
+            [env / "research" / "csl-locales", env / "research" / "citeproc" / "citeproc-0.14.1.1" / "locales",
+             env / "tmp" / "citeproc" / "locales", env / "tmp" / "citeproc" / "styles"],
             set(),
         ),
     ]
     marshal = [
         Path(root) / f
-        for root, _dirs, files in os.walk(ENV / "research")
+        for root, _dirs, files in os.walk(env / "research")
         if "pandoc-lua-marshal" in root
         for f in files
         if f in ("Walk.hs", "SpliceList.hs", "Topdown.hs")
@@ -126,8 +123,8 @@ def write_index(folder: Path, name: str, hashes: set[int]) -> int:
     return len(values)
 
 
-def build_index(src: Path, folder: Path) -> None:
-    for name, roots, skip in parts(src):
+def build_index(src: Path, folder: Path, env: Path) -> None:
+    for name, roots, skip in parts(src, env):
         hashes: set[int] = set()
         count = 0
         for path in files_under(roots, skip):
@@ -145,7 +142,22 @@ class ToolError(Exception):
     """A fault that stops the scan before it can give a result (exit 2)."""
 
 
-def load_index(folder: Path = INDEX) -> dict[str, array]:
+def env_dir(root: Path | None = None) -> Path:
+    """WEAVON_ENV, else the `env` folder next to the main clone of the repository at `root`.
+
+    Each linked worktree shares the Git folder of the main clone, so this finds
+    the same folder from any worktree.
+    """
+    if os.environ.get("WEAVON_ENV"):
+        return Path(os.environ["WEAVON_ENV"])
+    common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=root,
+                            capture_output=True, text=True).stdout.strip()
+    if not common:
+        raise ToolError("not in a Git clone; set WEAVON_ENV to the folder that holds licence-index")
+    return Path(common).parent.parent / "env"
+
+
+def load_index(folder: Path) -> dict[str, array]:
     out = {}
     for path in sorted(folder.glob("*.bin")):
         if path.name.startswith("._"):
@@ -155,7 +167,8 @@ def load_index(folder: Path = INDEX) -> dict[str, array]:
             raise ToolError(f"the index part {path} is empty or truncated; the owner side must run build-index")
         out[path.stem] = array("Q", data)
     if not out:
-        raise ToolError(f"no index in {folder}; the owner side must run build-index")
+        raise ToolError(f"no index in {folder}; set WEAVON_ENV to the folder that holds licence-index, "
+                        "or the owner side must run build-index")
     return out
 
 
@@ -317,19 +330,20 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build-index")
-    b.add_argument("--src", default=str(ENV / "pandoc-src"))
-    b.add_argument("--index", default=str(INDEX))
+    b.add_argument("--src", help="default: $WEAVON_ENV/pandoc-src")
+    b.add_argument("--index", help="default: $WEAVON_ENV/licence-index")
     s = sub.add_parser("scan")
     s.add_argument("--base", help="scan the commits after REV (default: the merge base with origin/main)")
     s.add_argument("--all", action="store_true", help="scan the whole tree at HEAD")
     s.add_argument("--min-hits", type=int, default=MIN_HITS)
-    s.add_argument("--index", default=str(INDEX))
+    s.add_argument("--index", help="default: $WEAVON_ENV/licence-index")
     args = parser.parse_args()
     try:
         if args.cmd == "build-index":
-            build_index(Path(args.src), Path(args.index))
+            env = env_dir()
+            build_index(Path(args.src or env / "pandoc-src"), Path(args.index or env / "licence-index"), env)
             return 0
-        index = load_index(Path(args.index))
+        index = load_index(Path(args.index or env_dir() / "licence-index"))
         if args.all:
             return scan_tree(index, args.min_hits)
         return scan_commits(args.base, index, args.min_hits)
