@@ -77,9 +77,8 @@ impl Renderer<'_> {
         depth: usize,
     ) -> Result<Option<Xml>> {
         let cols = table.col_specs.len();
-        // Word cannot read a table with no row, so such a table keeps only
-        // its caption.
-        if cols == 0 || num_rows == 0 {
+        // Pandoc writes a table with no row, so compat mode keeps it.
+        if self.native && (cols == 0 || num_rows == 0) {
             return Ok(None);
         }
         let fixed = table
@@ -137,6 +136,8 @@ impl Renderer<'_> {
             );
         } else if fixed {
             tbl.raw(r#"<w:tblW w:type="auto" w:w="0" /><w:tblLayout w:type="fixed" />"#);
+        } else if cols == 0 {
+            tbl.raw(r#"<w:tblW w:type="pct" w:w="0" />"#);
         } else {
             tbl.raw(r#"<w:tblW w:type="auto" w:w="0" />"#);
         }
@@ -151,6 +152,10 @@ impl Renderer<'_> {
             tbl.raw(r#"<w:tblCaption w:val=""#);
             tbl.escaped(&stringify_blocks(&table.caption.long));
             tbl.raw("\" />");
+        }
+        if cols == 0 {
+            tbl.raw("</w:tblPr><w:tblGrid /></w:tbl>");
+            return Ok(Some(tbl));
         }
         tbl.raw("</w:tblPr><w:tblGrid>");
         for column in &table.col_specs {
@@ -338,11 +343,16 @@ impl Renderer<'_> {
                 },
                 depth + 1,
             )?;
-        } else if !blocks.is_empty() {
+        } else if blocks.is_empty() {
+            // Pandoc writes a table with no row, so compat mode keeps it.
+            if !self.native {
+                self.open_figure_table(&mut content);
+                content.raw("<w:tblGrid /></w:tbl>");
+            }
+        } else {
             self.charge_cells(1, blocks.len())?;
-            content.raw(r#"<w:tbl><w:tblPr><w:tblStyle w:val=""#);
-            content.escaped(self.styles.id(Kind::Table, "FigureTable"));
-            content.raw(r#"" /><w:tblW w:type="auto" w:w="0" /><w:jc w:val="center" /><w:tblLook w:firstRow="0" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" /></w:tblPr><w:tblGrid>"#);
+            self.open_figure_table(&mut content);
+            content.raw("<w:tblGrid>");
             let fraction = 1.0 / blocks.len() as f64;
             let width = if self.native {
                 (self.width as f64 / blocks.len() as f64).round()
@@ -376,6 +386,12 @@ impl Renderer<'_> {
         block_bookmark_end(out, bookmark);
         self.first = true;
         Ok(())
+    }
+
+    fn open_figure_table(&self, content: &mut Xml) {
+        content.raw(r#"<w:tbl><w:tblPr><w:tblStyle w:val=""#);
+        content.escaped(self.styles.id(Kind::Table, "FigureTable"));
+        content.raw(r#"" /><w:tblW w:type="auto" w:w="0" /><w:jc w:val="center" /><w:tblLook w:firstRow="0" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" /></w:tblPr>"#);
     }
 
     /// Writes the row of a figure table: one cell for each block.
