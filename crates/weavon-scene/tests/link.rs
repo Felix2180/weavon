@@ -10,17 +10,17 @@
 use std::num::{NonZeroU16, NonZeroU32};
 
 use weavon_ast::{Attr, Block, Cell, Inline, ListAttributes, Row, Table, TableBody, Target, Text};
-use weavon_core::hash_block;
 use weavon_scene::{
-    Align, Anchor, BlockHash, BlockRef, BodyNode, Columns, Extent, Family, Field, Indents, Length,
-    ListLabel, Margins, Merge, NodeId, NodeKind, Offset, Orientation, Origin, PageSetup, ParaStyle,
-    Placement, Revision, RevisionKind, Run, RunFlags, SceneDoc, SceneError, SceneNode, SceneParts,
-    Section, Spacing, TableFormat, Wrap, link,
+    Align, Anchor, BlockRef, BodyNode, Columns, Extent, Family, Field, Indents, Length, ListLabel,
+    Margins, Merge, NodeId, NodeKind, Offset, Orientation, Origin, PageSetup, ParaStyle, Placement,
+    Revision, RevisionKind, Run, RunFlags, SceneDoc, SceneError, SceneNode, SceneParts, Section,
+    Spacing, TableFormat, TreeBlock, Wrap, link,
 };
 
 #[derive(Debug, PartialEq)]
 enum Shape {
     Styled(usize, Vec<u64>),
+    Replaced(usize, Vec<u64>),
     Default(usize),
     Loose(u64),
 }
@@ -31,6 +31,9 @@ fn shapes(placements: &[Placement<'_>]) -> Vec<Shape> {
         .map(|placement| match placement {
             Placement::Styled { block, nodes } => {
                 Shape::Styled(*block, nodes.iter().map(|node| node.id.0).collect())
+            }
+            Placement::Replaced { block, nodes } => {
+                Shape::Replaced(*block, nodes.iter().map(|node| node.id.0).collect())
             }
             Placement::Default { block } => Shape::Default(*block),
             Placement::Loose(node) => Shape::Loose(node.id.0),
@@ -98,7 +101,7 @@ fn section(nodes: Vec<BodyNode>) -> Section {
     }
 }
 
-fn parts(family: Family, blocks: Vec<BlockHash>, sections: Vec<Section>) -> SceneParts {
+fn parts(family: Family, blocks: Vec<TreeBlock>, sections: Vec<Section>) -> SceneParts {
     SceneParts {
         family,
         blocks,
@@ -109,7 +112,7 @@ fn parts(family: Family, blocks: Vec<BlockHash>, sections: Vec<Section>) -> Scen
     }
 }
 
-fn doc(family: Family, blocks: Vec<BlockHash>, sections: Vec<Section>) -> SceneDoc {
+fn doc(family: Family, blocks: Vec<TreeBlock>, sections: Vec<Section>) -> SceneDoc {
     SceneDoc::new(parts(family, blocks, sections)).expect("valid scene")
 }
 
@@ -117,8 +120,8 @@ fn para_block(text: &str) -> Block {
     Block::Para(vec![Inline::Str(Text::from(text))])
 }
 
-fn tree(blocks: &[Block]) -> Vec<BlockHash> {
-    blocks.iter().map(hash_block).collect()
+fn tree(blocks: &[Block]) -> Vec<TreeBlock> {
+    blocks.iter().map(TreeBlock::of).collect()
 }
 
 fn anchor(wrap: Wrap) -> Anchor {
@@ -151,8 +154,8 @@ fn runs_of<'a>(placement: &Placement<'a>, index: usize) -> &'a [Run] {
 }
 
 fn style_of<'a>(placement: &Placement<'a>, index: usize) -> &'a ParaStyle {
-    let Placement::Styled { nodes, .. } = placement else {
-        panic!("not styled: {placement:?}")
+    let (Placement::Styled { nodes, .. } | Placement::Replaced { nodes, .. }) = placement else {
+        panic!("no format: {placement:?}")
     };
     let NodeKind::Para(style, _) = &nodes[index].kind else {
         panic!("not a paragraph")
@@ -393,15 +396,20 @@ mod type_sketch_cases {
         let second_changed = link(Some(&scene), &tree(&[same.clone(), changed.clone()]));
         assert_eq!(
             shapes(&second_changed),
-            [Shape::Styled(0, vec![1]), Shape::Default(1)]
+            [Shape::Styled(0, vec![1]), Shape::Replaced(1, vec![2])]
         );
         assert_eq!(style_of(&second_changed[0], 0).spacing.before, Length::ZERO);
+        assert_eq!(
+            style_of(&second_changed[1], 0).spacing.before,
+            Length::twips(240)
+        );
 
         let first_changed = link(Some(&scene), &tree(&[changed, same]));
         assert_eq!(
             shapes(&first_changed),
-            [Shape::Default(0), Shape::Styled(1, vec![2])]
+            [Shape::Replaced(0, vec![1]), Shape::Styled(1, vec![2])]
         );
+        assert_eq!(style_of(&first_changed[0], 0).spacing.before, Length::ZERO);
         assert_eq!(
             style_of(&first_changed[1], 0).spacing.before,
             Length::twips(240)
@@ -577,27 +585,146 @@ fn changed_block_takes_the_place_of_its_span() {
         shapes(&placed),
         [
             Shape::Styled(0, vec![1]),
-            Shape::Default(1),
+            Shape::Replaced(1, vec![2]),
             Shape::Loose(3),
             Shape::Styled(2, vec![4])
         ]
     );
 }
 
+/// A scene with one paragraph node for each word of `source`, with the node
+/// id one more than its ordinal. A word in upper case and the same word in
+/// lower case are different blocks.
+fn words_scene(source: &str) -> (SceneDoc, Vec<Block>) {
+    let blocks: Vec<Block> = source.split_whitespace().map(para_block).collect();
+    let nodes = source
+        .split_whitespace()
+        .enumerate()
+        .map(|(i, word)| linked(i as u32, text_para(i as u64 + 1, word)))
+        .collect();
+    (
+        doc(Family::Docx, tree(&blocks), vec![section(nodes)]),
+        blocks,
+    )
+}
+
+fn words_link(source: &str, filtered: &str) -> Vec<Shape> {
+    let (scene, _) = words_scene(source);
+    let blocks: Vec<Block> = filtered.split_whitespace().map(para_block).collect();
+    shapes(&link(Some(&scene), &tree(&blocks)))
+}
+
 #[test]
-fn unchanged_blocks_at_the_end_match_one_to_one() {
-    let (a, same) = (para_block("A"), para_block("Same"));
+fn changed_text_keeps_the_paragraph_format() {
+    let hello = para_block("Hello");
+    let style = ParaStyle {
+        spacing: Spacing {
+            before: Length::points(12),
+            ..Spacing::default()
+        },
+        ..ParaStyle::default()
+    };
     let scene = doc(
         Family::Docx,
-        tree(&[a, same.clone(), same.clone()]),
-        vec![section(vec![
-            linked(0, text_para(1, "A")),
-            linked(1, text_para(2, "Same")),
-            linked(2, text_para(3, "Same")),
-        ])],
+        tree(std::slice::from_ref(&hello)),
+        vec![section(vec![linked(
+            0,
+            para(1, style.clone(), vec![run("Hello")]),
+        )])],
     );
-    let placed = link(Some(&scene), &tree(&[same]));
-    assert_eq!(shapes(&placed), [Shape::Styled(0, vec![3])]);
+    let placed = link(Some(&scene), &tree(&[para_block("HELLO")]));
+    assert_eq!(shapes(&placed), [Shape::Replaced(0, vec![1])]);
+    assert_eq!(style_of(&placed[0], 0), &style);
+}
+
+#[test]
+fn split_paragraph_keeps_the_format_on_each_part() {
+    assert_eq!(
+        words_link("A P B", "A p1 p2 B"),
+        [
+            Shape::Styled(0, vec![1]),
+            Shape::Replaced(1, vec![2]),
+            Shape::Replaced(2, vec![2]),
+            Shape::Styled(3, vec![3])
+        ]
+    );
+}
+
+#[test]
+fn joined_paragraphs_take_the_format_of_the_last() {
+    assert_eq!(
+        words_link("A P Q B", "A pq B"),
+        [
+            Shape::Styled(0, vec![1]),
+            Shape::Replaced(1, vec![3]),
+            Shape::Styled(2, vec![4])
+        ]
+    );
+}
+
+#[test]
+fn block_of_a_different_kind_gets_the_default_format() {
+    let (scene, blocks) = words_scene("A P B");
+    let table = Block::Table(Box::new(Table {
+        bodies: vec![TableBody {
+            body: vec![Row {
+                cells: vec![Cell {
+                    content: vec![Block::Plain(vec![Inline::Str(Text::from("P"))])],
+                    ..Cell::default()
+                }],
+                ..Row::default()
+            }],
+            ..TableBody::default()
+        }],
+        ..Table::default()
+    }));
+    let filtered = [blocks[0].clone(), table, blocks[2].clone()];
+    let placed = link(Some(&scene), &tree(&filtered));
+    assert_eq!(
+        shapes(&placed),
+        [
+            Shape::Styled(0, vec![1]),
+            Shape::Default(1),
+            Shape::Styled(2, vec![3])
+        ]
+    );
+}
+
+#[test]
+fn paragraph_wrapped_in_a_div_keeps_its_format() {
+    let (scene, blocks) = words_scene("A P");
+    let wrapped = Block::Div(Box::new((Attr::default(), vec![blocks[1].clone()])));
+    let placed = link(Some(&scene), &tree(&[blocks[0].clone(), wrapped]));
+    assert_eq!(
+        shapes(&placed),
+        [Shape::Styled(0, vec![1]), Shape::Replaced(1, vec![2])]
+    );
+}
+
+/// The tie rule: among the longest alignments, the least displacement, then
+/// the largest ordinals, then the smallest tree indices. Lower case marks a
+/// block that the filter changed.
+#[test]
+fn equal_blocks_follow_the_tie_rule() {
+    use Shape::{Replaced as R, Styled as S};
+    let cases: [(&str, &str, Vec<Shape>); 5] = [
+        ("A S S", "S", vec![S(0, vec![2])]),
+        ("S S A", "S a", vec![S(0, vec![1]), R(1, vec![3])]),
+        ("S A S", "a S", vec![R(0, vec![2]), S(1, vec![3])]),
+        (
+            "X S S Y",
+            "x S y",
+            vec![R(0, vec![1]), S(1, vec![2]), R(2, vec![4])],
+        ),
+        ("S S", "S s", vec![S(0, vec![1]), R(1, vec![2])]),
+    ];
+    for (source, filtered, expected) in cases {
+        assert_eq!(
+            words_link(source, filtered),
+            expected,
+            "{source} -> {filtered}"
+        );
+    }
 }
 
 #[test]
@@ -623,15 +750,13 @@ mod properties {
         }
     }
 
-    fn hash(value: u64) -> BlockHash {
-        let mut bytes = [0; 32];
-        bytes[..8].copy_from_slice(&value.to_le_bytes());
-        BlockHash(bytes)
+    fn block(value: u64) -> TreeBlock {
+        TreeBlock::of(&para_block(&value.to_string()))
     }
 
     struct Case {
         scene: SceneDoc,
-        tree: Vec<BlockHash>,
+        tree: Vec<TreeBlock>,
         identity: Vec<Shape>,
         span_of_block: Vec<Option<Vec<u64>>>,
         loose: Vec<u64>,
@@ -665,12 +790,12 @@ mod properties {
             });
             next_id
         };
-        let push_block = |tree: &mut Vec<BlockHash>, rng: &mut Rng| {
+        let push_block = |tree: &mut Vec<TreeBlock>, rng: &mut Rng| {
             let value = match hashes {
                 Hashes::Among(n) => rng.below(n),
                 Hashes::Unique => tree.len() as u64,
             };
-            tree.push(hash(value));
+            tree.push(block(value));
             BlockRef {
                 ordinal: (tree.len() - 1) as u32,
             }
@@ -727,7 +852,9 @@ mod properties {
         let blocks: Vec<usize> = shapes
             .iter()
             .filter_map(|shape| match shape {
-                Shape::Styled(block, _) | Shape::Default(block) => Some(*block),
+                Shape::Styled(block, _) | Shape::Replaced(block, _) | Shape::Default(block) => {
+                    Some(*block)
+                }
                 Shape::Loose(_) => None,
             })
             .collect();
@@ -745,7 +872,7 @@ mod properties {
         assert_eq!(drawn, loose);
     }
 
-    fn lcs_len(a: &[BlockHash], b: &[BlockHash]) -> usize {
+    fn lcs_len(a: &[TreeBlock], b: &[TreeBlock]) -> usize {
         let mut table = vec![vec![0; b.len() + 1]; a.len() + 1];
         for i in 0..a.len() {
             for j in 0..b.len() {
@@ -822,8 +949,8 @@ mod properties {
                         0 if at < filtered.len() => {
                             filtered.remove(at);
                         }
-                        1 if at < filtered.len() => filtered[at] = hash(100 + rng.below(3)),
-                        _ => filtered.insert(at, hash(rng.below(8))),
+                        1 if at < filtered.len() => filtered[at] = block(100 + rng.below(3)),
+                        _ => filtered.insert(at, block(rng.below(8))),
                     }
                 }
                 let placed = shapes(&link(Some(&case.scene), &filtered));
@@ -849,6 +976,98 @@ mod properties {
                     assert_eq!(styled, lcs_len(&case.tree, &filtered));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn changed_text_keeps_each_span_on_its_block() {
+        let mut rng = Rng(0x6a09_e667_f3bc_c908);
+        for (hashes, blocks) in [
+            (Hashes::Unique, Blocks::SomeUnlinked),
+            (Hashes::Among(3), Blocks::AllLinked),
+            (Hashes::Among(3), Blocks::SomeUnlinked),
+        ] {
+            for _ in 0..400 {
+                let case = case(&mut rng, hashes, blocks);
+                let mut filtered = case.tree.clone();
+                for _ in 0..rng.below(4) {
+                    if !filtered.is_empty() {
+                        let at = rng.below(filtered.len() as u64) as usize;
+                        filtered[at] = block(1_000 + at as u64);
+                    }
+                }
+                let placed = shapes(&link(Some(&case.scene), &filtered));
+                blocks_in_order(&placed, filtered.len());
+                loose_kept(&placed, &case.loose);
+                for (ordinal, span) in case.span_of_block.iter().enumerate() {
+                    let Some(members) = span else { continue };
+                    let kept = placed.iter().any(|shape| match shape {
+                        Shape::Styled(block, ids) | Shape::Replaced(block, ids) => {
+                            *block == ordinal && ids == members
+                        }
+                        _ => false,
+                    });
+                    assert!(kept, "span of ordinal {ordinal} left its block: {placed:?}");
+                }
+            }
+        }
+    }
+
+    /// The order of the stated tie rule for a set of matched pairs.
+    fn order(pairs: &[(usize, usize)]) -> (usize, i64, i64, i64) {
+        let displacement: usize = pairs.iter().map(|(o, t)| o.abs_diff(*t)).sum();
+        let ordinals: usize = pairs.iter().map(|(o, _)| o).sum();
+        let blocks: usize = pairs.iter().map(|(_, t)| t).sum();
+        (
+            pairs.len(),
+            -(displacement as i64),
+            ordinals as i64,
+            -(blocks as i64),
+        )
+    }
+
+    fn best_order(
+        a: &[TreeBlock],
+        b: &[TreeBlock],
+        i: usize,
+        j: usize,
+        acc: &mut Vec<(usize, usize)>,
+    ) -> (usize, i64, i64, i64) {
+        if i == a.len() || j == b.len() {
+            return order(acc);
+        }
+        let mut best = best_order(a, b, i + 1, j, acc).max(best_order(a, b, i, j + 1, acc));
+        if a[i] == b[j] {
+            acc.push((i, j));
+            best = best.max(best_order(a, b, i + 1, j + 1, acc));
+            acc.pop();
+        }
+        best
+    }
+
+    #[test]
+    fn alignment_follows_the_stated_tie_rule() {
+        let mut rng = Rng(0xbb67_ae85_84ca_a73b);
+        for _ in 0..1_500 {
+            let source: Vec<u64> = (0..rng.below(7)).map(|_| rng.below(3)).collect();
+            let filtered: Vec<TreeBlock> = (0..rng.below(7)).map(|_| block(rng.below(4))).collect();
+            let blocks: Vec<TreeBlock> = source.iter().map(|value| block(*value)).collect();
+            let nodes = (0..source.len())
+                .map(|i| linked(i as u32, text_para(i as u64, "x")))
+                .collect();
+            let scene = doc(Family::Docx, blocks.clone(), vec![section(nodes)]);
+            let pairs: Vec<(usize, usize)> = link(Some(&scene), &filtered)
+                .iter()
+                .filter_map(|placement| match placement {
+                    Placement::Styled { block, nodes } => Some((nodes[0].id.0 as usize, *block)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                order(&pairs),
+                best_order(&blocks, &filtered, 0, 0, &mut Vec::new()),
+                "source {source:?}, pairs {pairs:?}"
+            );
         }
     }
 }

@@ -1,9 +1,10 @@
 use std::collections::BTreeSet;
 use std::fmt;
+use std::mem::{Discriminant, discriminant};
 use std::num::{NonZeroU16, NonZeroU32};
 
-use weavon_ast::Text;
-use weavon_core::BlockHash;
+use weavon_ast::{Block, Text};
+use weavon_core::{BlockHash, hash_block};
 
 /// A length. The unit is half an English Metric Unit (EMU), so one inch is
 /// 1,828,800 units. An EMU, a twip, a point and an eighth of a point (the
@@ -59,6 +60,41 @@ pub struct BlockRef {
     pub ordinal: u32,
 }
 
+/// A top-level tree block as [`crate::link`] sees it: its hash and its kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TreeBlock {
+    hash: BlockHash,
+    kind: Discriminant<Block>,
+}
+
+impl TreeBlock {
+    /// Reads the hash and the kind of `block`. The kind is the block variant.
+    /// For a `Div` that holds exactly one block, the kind is the kind of that
+    /// block, so a filter that wraps a paragraph in a `Div` keeps its kind.
+    pub fn of(block: &Block) -> Self {
+        let mut inner = block;
+        while let Block::Div(div) = inner
+            && let [only] = div.1.as_slice()
+        {
+            inner = only;
+        }
+        Self {
+            hash: hash_block(block),
+            kind: discriminant(inner),
+        }
+    }
+
+    /// The [`weavon_core::hash_block`] value of the block.
+    pub fn hash(&self) -> BlockHash {
+        self.hash
+    }
+
+    /// True when the two blocks have the same kind.
+    pub fn same_kind(&self, other: &Self) -> bool {
+        self.kind == other.kind
+    }
+}
+
 /// The source format of a [`SceneDoc`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Family {
@@ -77,7 +113,7 @@ pub enum Family {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SceneDoc {
     family: Family,
-    blocks: Vec<BlockHash>,
+    blocks: Vec<TreeBlock>,
     sections: Vec<Section>,
     styles: Vec<NamedStyle>,
     comments: Vec<Comment>,
@@ -89,9 +125,9 @@ pub struct SceneDoc {
 pub struct SceneParts {
     /// The source format.
     pub family: Family,
-    /// The [`weavon_core::hash_block`] value of each top-level block of the
-    /// tree that the reader returned, also of a block with no node.
-    pub blocks: Vec<BlockHash>,
+    /// Each top-level block of the tree that the reader returned, also a
+    /// block with no node.
+    pub blocks: Vec<TreeBlock>,
     /// The sections in source order.
     pub sections: Vec<Section>,
     /// The named paragraph styles of the source.
@@ -188,8 +224,8 @@ impl SceneDoc {
         self.family
     }
 
-    /// The hash of each top-level block of the tree that the reader returned.
-    pub fn blocks(&self) -> &[BlockHash] {
+    /// Each top-level block of the tree that the reader returned.
+    pub fn blocks(&self) -> &[TreeBlock] {
         &self.blocks
     }
 
