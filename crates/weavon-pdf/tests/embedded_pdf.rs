@@ -7440,6 +7440,89 @@ fn css_leader_fills_the_gap_and_right_aligns_toc_page_numbers() {
     }
 }
 
+fn toc_pdf(css: &str, titles: Vec<Vec<Inline>>) -> Vec<u8> {
+    let mut blocks = Vec::new();
+    for (index, title) in titles.into_iter().enumerate() {
+        blocks.push(Block::header(
+            1,
+            Attr::new(&format!("c{index}"), vec![], vec![]),
+            title,
+        ));
+        blocks.push(para("Chapter text."));
+    }
+    let css = format!("{css} h1 {{ break-before: page; }}");
+    let document = doc(&[("pdf-css", meta_text(&css))], blocks);
+    let mut writer_options = WriterOptions::default();
+    writer_options.table_of_contents = true;
+    let mut ctx = Context::pure();
+    let pdf = write_embedded_pdf_from_writer_options(&document, &writer_options, &mut ctx).unwrap();
+    check_structure(&pdf);
+    pdf
+}
+
+#[test]
+fn a_space_leader_puts_the_toc_page_number_at_the_right_edge() {
+    let pdf = toc_pdf(
+        "a::after { content: leader(\" \") target-counter(attr(href), page); }",
+        vec![words("Introduction"), words("Results")],
+    );
+    let toc = &content_streams(&pdf)[0];
+    assert!(!toc.contains("..."), "a space leader draws dots:\n{toc}");
+    assert!(!toc.contains('\u{2026}'), "{toc}");
+    let (width, _) = media_boxes(&pdf)[0];
+    for page_number in ["2", "3"] {
+        let page_x = last_text_x_of(toc, page_number).expect("page number");
+        assert!(
+            page_x < width - 72.0 && page_x + 5.5 > width - 72.0,
+            "{page_x}:\n{toc}"
+        );
+    }
+}
+
+#[test]
+fn a_number_in_a_toc_title_keeps_the_leader() {
+    let mut title = words("Part");
+    title.push(Inline::Space);
+    title.push(Inline::Code(Box::new((Attr::default(), "2".into()))));
+    title.push(Inline::Space);
+    title.extend(words("Overview"));
+    let pdf = toc_pdf(
+        "a::after { content: leader('.') target-counter(attr(href), page); }",
+        vec![title, words("Results")],
+    );
+    let plain = extracted_text(&pdf);
+    let start = plain.find("Overview").expect("toc title");
+    let after = plain.get(start + "Overview".len()..).unwrap_or("");
+    let dots = after.chars().take_while(|&c| c == '.').count();
+    assert!(
+        dots >= 3 && after[dots..].trim_start().starts_with('2'),
+        "the entry reads {after:?}"
+    );
+}
+
+#[test]
+fn a_word_of_dots_survives_a_page_width_change() {
+    let css = "@page :first { margin-right: 250pt; }";
+    let mut text = Vec::new();
+    for _ in 0..150 {
+        text.push(Inline::Emph(words("Wait")));
+        text.push(Inline::Str("...".into()));
+        text.push(Inline::Emph(words("then")));
+        text.push(Inline::Space);
+        text.extend(words("go on with more words in this sentence."));
+        text.push(Inline::Space);
+    }
+    let document = doc(&[("pdf-css", meta_text(css))], vec![Block::Para(text)]);
+    let mut ctx = Context::pure();
+    let pdf = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut ctx).unwrap();
+    assert!(
+        content_streams(&pdf).len() >= 2,
+        "the paragraph crosses a page"
+    );
+    let plain = extracted_text(&pdf);
+    assert_eq!(plain.matches("Wait...then").count(), 150, "{plain}");
+}
+
 #[test]
 fn css_break_inside_avoid_keeps_cards_intact_and_handles_oversized_blocks() {
     let css = r#"
