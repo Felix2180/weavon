@@ -425,8 +425,8 @@ mod tests {
             assert_eq!(symbols::symbol(name), Some((class, mathml)));
             assert_eq!(symbols::symbol(&format!("{name}\0")), None);
         }
-        assert_eq!(value, 0x7d0e_e26e_6ac9_8811);
-        assert_eq!(symbols::symbols().count(), 593);
+        assert_eq!(value, 0xa341_5250_9309_f688);
+        assert_eq!(symbols::symbols().count(), 595);
         assert_eq!(symbols::symbol(""), None);
     }
 
@@ -1287,6 +1287,66 @@ mod tests {
         // Whitespace between `*` and `{`, or missing `{`, is rejected like <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
         assert!(to_mathml(MathType::DisplayMath, r"a = b \tag* {1}", DEFAULT_DEPTH).is_err());
         assert!(to_mathml(MathType::DisplayMath, r"a = b \tag*1", DEFAULT_DEPTH).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn each_atom_and_each_piece_of_text_is_one_str() -> Result<(), MathError> {
+        let s = |text: &str| Inline::Str(text.into());
+        let cases: [(&str, Vec<Inline>); 4] = [
+            (r"1,2", vec![s("1"), s(","), s("\u{2006}"), s("2")]),
+            (r"\text{a{b c}d}", vec![s("a"), s("b c"), s("d")]),
+            (r"\text{ a\ \ b }", vec![s(" a  b ")]),
+            (r"\text{\'{e}{b}c d}", vec![s("é"), s("b"), s("c d")]),
+        ];
+        for (tex, expected) in cases {
+            assert_eq!(
+                to_inlines(MathType::InlineMath, tex, DEFAULT_DEPTH)?,
+                expected,
+                "{tex}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn eqn_groups_a_script_base_in_an_alphabet_twice_unless_it_is_one_atom() -> Result<(), MathError>
+    {
+        for (tex, eqn) in [
+            (r"\mathsf{\ae}^2", r#"{{roman "æ"}} sup 2"#),
+            (r"\mathsf{xy}^2", "{{x y}} sup 2"),
+            (r"x^{\mathsf{\ae}}", r#"x sup {{roman "æ"}}"#),
+            (r"\mathsf{x}^2", "{x} sup 2"),
+            (r"\mathsf{1}^2", "{1} sup 2"),
+        ] {
+            assert_eq!(to_eqn(MathType::InlineMath, tex, DEFAULT_DEPTH)?, eqn);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn typst_names_the_euro_and_cent_signs() -> Result<(), MathError> {
+        for (tex, name) in [
+            (r"\euro", "euro"),
+            ("€", "euro"),
+            (r"\cent", "cent"),
+            ("¢", "cent"),
+        ] {
+            assert_eq!(to_typst(MathType::InlineMath, tex, DEFAULT_DEPTH)?, name);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn omml_text_symbols_take_no_style_and_escape_the_apostrophe() -> Result<(), MathError> {
+        let run = |text: &str| format!("<m:r><m:rPr><m:nor /></m:rPr><m:t>{text}</m:t></m:r>");
+        for tex in [r"\mathbf{\ae}", r"\mathsf{\ae}", r"\boldsymbol{\ae}"] {
+            assert!(
+                to_omml(MathType::InlineMath, tex, DEFAULT_DEPTH)?.contains(&run("æ")),
+                "{tex}"
+            );
+        }
+        assert!(to_omml(MathType::InlineMath, r"\'{}", DEFAULT_DEPTH)?.contains(&run("&#39;")));
         Ok(())
     }
 }

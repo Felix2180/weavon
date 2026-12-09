@@ -631,7 +631,7 @@ pub(crate) struct Unsupported;
 pub(crate) fn inlines(items: &[Exp]) -> Result<Vec<Inline>, Unsupported> {
     let mut out = Vec::new();
     list(items, None, &mut out)?;
-    Ok(merge(out))
+    Ok(drop_empty(out))
 }
 
 fn str_(text: impl Into<weavon_ast::Text>) -> Inline {
@@ -810,34 +810,12 @@ fn exp_inlines(
                 }
                 return Ok(());
             }
-            // Each line feed is a `Space`; a space after a `Space` adds none,
-            // also after the `Space` of an earlier piece of text.
-            let plain = matches!(own.map(|alphabet| alphabet.wrap), None | Some(Wrap::Plain));
-            let mut after_space = plain && ends_with_space(out);
-            let mut words = Vec::new();
-            let mut word = String::new();
-            for c in text.chars() {
-                if c != ' ' && c != '\n' {
-                    word.push(c);
-                    after_space = false;
-                    continue;
-                }
-                if !word.is_empty() {
-                    words.push(str_(std::mem::take(&mut word)));
-                }
-                // A line feed after a line feed of the same piece stays.
-                if !after_space || (c == '\n' && !words.is_empty()) {
-                    words.push(Inline::Space);
-                }
-                after_space = true;
-            }
-            if !word.is_empty() {
-                words.push(str_(word));
+            if text.is_empty() {
+                return Ok(());
             }
             match own.map(|alphabet| alphabet.wrap) {
-                None | Some(Wrap::Plain) => out.append(&mut words),
-                Some(_) if words.is_empty() => {}
-                Some(kind) => wrap(kind, words, out),
+                None | Some(Wrap::Plain) => out.push(str_(text.as_str())),
+                Some(kind) => wrap(kind, vec![str_(text.as_str())], out),
             }
         }
         Exp::Styled(alphabet, items) => list(items, Some(alphabet), out)?,
@@ -902,22 +880,19 @@ fn single_ident(exp: &Exp) -> Option<&str> {
     }
 }
 
-/// Joins adjacent `Str` elements, in each container too. An empty `Str` goes.
-fn merge(items: Vec<Inline>) -> Vec<Inline> {
+/// Pandoc keeps each atom and each piece of text as a separate `Str`, so
+/// only the empty items go.
+fn drop_empty(items: Vec<Inline>) -> Vec<Inline> {
     let mut out: Vec<Inline> = Vec::with_capacity(items.len());
     for item in items {
         let item = match item {
-            Inline::Emph(xs) => Inline::Emph(merge(xs)),
-            Inline::Strong(xs) => Inline::Strong(merge(xs)),
-            Inline::Subscript(xs) => Inline::Subscript(merge(xs)),
-            Inline::Superscript(xs) => Inline::Superscript(merge(xs)),
+            Inline::Emph(xs) => Inline::Emph(drop_empty(xs)),
+            Inline::Strong(xs) => Inline::Strong(drop_empty(xs)),
+            Inline::Subscript(xs) => Inline::Subscript(drop_empty(xs)),
+            Inline::Superscript(xs) => Inline::Superscript(drop_empty(xs)),
             Inline::Str(s) if s.is_empty() => continue,
             other => other,
         };
-        if let (Some(Inline::Str(prev)), Inline::Str(next)) = (out.last_mut(), &item) {
-            prev.push_str(next);
-            continue;
-        }
         out.push(item);
     }
     out

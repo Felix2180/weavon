@@ -552,7 +552,7 @@ impl Renderer<'_> {
                 let mut math = Runs::new(runs.remaining);
                 for item in &items {
                     if let Inline::Str(text) = item {
-                        math_text_runs(text, style, &mut math)?;
+                        math.push(Run::Text(style, xml(text)))?;
                     } else {
                         self.collect(std::slice::from_ref(item), style, &mut math, anchor)?;
                     }
@@ -1074,25 +1074,6 @@ impl Runs {
         }
         Ok(())
     }
-}
-
-fn math_text_runs(text: &str, style: Style, runs: &mut Runs) -> Result<()> {
-    let math_space = |c| matches!(c, '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}');
-    for part in text.split_inclusive(math_space) {
-        if let Some((index, space)) = part
-            .char_indices()
-            .next_back()
-            .filter(|&(_, c)| math_space(c))
-        {
-            if let Some(word) = part.get(..index).filter(|word| !word.is_empty()) {
-                runs.push(Run::Text(style, xml(word)))?;
-            }
-            runs.push(Run::Text(style, space.to_string()))?;
-        } else {
-            runs.push(Run::Text(style, xml(part)))?;
-        }
-    }
-    Ok(())
 }
 
 #[inline(never)]

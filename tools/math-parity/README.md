@@ -14,3 +14,13 @@ python3 tools/math-parity/starmath_rows.py --all [PANDOC]
 ```
 
 `--all` runs the oracle again for each row of the file.
+
+`writer_diff.py` compares Weavon with the oracle on TeX math formulas in
+each writer that shows math. It reads `text_mode.txt` by default.
+`text_mode.py` writes `text_mode.txt`, the formula set of the text mode of
+TeX math.
+
+```sh
+python3 tools/math-parity/text_mode.py
+python3 tools/math-parity/writer_diff.py [--weavon PROGRAM] [--jobs N] [FORMULAS]
+```

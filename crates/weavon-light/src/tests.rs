@@ -1,4 +1,4 @@
-use weavon_ast::{Attr, Block, Inline, Meta, MetaValue, Pandoc};
+use weavon_ast::{Attr, Block, Inline, MathType, Meta, MetaValue, Pandoc};
 use weavon_core::{Context, Reader, ReaderOptions, Sources, WriterOptions, default_extensions};
 use weavon_templates::Template;
 
@@ -681,5 +681,24 @@ fn textile_code_block_at_the_end_keeps_the_pandoc_line_ends() {
     assert_eq!(
         render(vec![code(vec![], "a\n\n")]),
         "<pre>\na\n\n\n</pre>\n"
+    );
+}
+
+#[test]
+fn textile_escapes_double_quotes_in_text_and_math() {
+    let doc = Pandoc {
+        meta: Meta::default(),
+        blocks: vec![Block::Para(vec![
+            Inline::Math(MathType::InlineMath, "a-b+\"'—…".into()),
+            Inline::Str("a-b+\"'—…".into()),
+        ])],
+    };
+    let output = writer("textile")
+        .expect("Missing writer.")
+        .write(&doc, &WriterOptions::default(), &mut Context::pure())
+        .expect("Textile output");
+    assert_eq!(
+        String::from_utf8(output.into_bytes()).expect("UTF-8 output"),
+        "<span class=\"math\">a-b+&quot;'—…</span>a&#45;b&#43;&quot;' -- ...\n"
     );
 }

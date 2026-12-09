@@ -249,6 +249,9 @@ fn pptx_packages_math_links_notes_images_and_animation() {
         .child(m, "jc")
         .unwrap();
     assert_eq!(alignment.attr(m, "val"), Some("center"));
+    assert!(slide.contains(&format!(
+        "<a14:m><m:oMathPara xmlns:m=\"{m}\"><m:oMathParaPr>"
+    )));
     assert!(slide.contains("<p:pRg st=\"1\" end=\"1\""));
     let timing = slide_xml.root.child(P, "timing").unwrap();
     fn child_timing(node: &weavon_archive::xml::XmlElement) -> &weavon_archive::xml::XmlElement {
@@ -1642,5 +1645,51 @@ fn pptx_compat_drops_the_trailing_space_of_a_table_cell() {
     assert_eq!(
         table.bodies[0].body[0].cells[0].content,
         [Block::Plain(words("c"))]
+    );
+}
+
+#[test]
+fn pptx_escapes_quotes_in_text_and_in_refused_math() {
+    let doc = Pandoc {
+        blocks: vec![Block::Para(vec![
+            Inline::Str("a\"b'c".into()),
+            Inline::Math(MathType::InlineMath, r#"\text{\"{}}"#.into()),
+        ])],
+        ..Pandoc::default()
+    };
+    let mut context = Context::pure();
+    let bytes = write(&doc, &WriterOptions::default(), &mut context).unwrap();
+    let mut archive = Archive::open(&bytes, ArchiveLimits::from_limits(&context.limits)).unwrap();
+    let slide = String::from_utf8(archive.read("ppt/slides/slide1.xml").unwrap().unwrap()).unwrap();
+    assert!(slide.contains("a&quot;b&#39;c"), "{slide}");
+    assert!(slide.contains(r"$\text{\&quot;{}}$"), "{slide}");
+}
+
+#[test]
+fn pptx_writes_the_tex_of_refused_math_in_its_own_run() {
+    let doc = Pandoc {
+        blocks: vec![Block::Para(vec![
+            Inline::Str("a".into()),
+            Inline::Space,
+            Inline::Math(MathType::InlineMath, r"\text{\textbf{x}}".into()),
+            Inline::Space,
+            Inline::Str("b".into()),
+        ])],
+        ..Pandoc::default()
+    };
+    let mut context = Context::pure();
+    let bytes = write(&doc, &WriterOptions::default(), &mut context).unwrap();
+    let mut archive = Archive::open(&bytes, ArchiveLimits::from_limits(&context.limits)).unwrap();
+    let slide = String::from_utf8(archive.read("ppt/slides/slide1.xml").unwrap().unwrap()).unwrap();
+    let texts: Vec<&str> = slide
+        .split("<a:t>")
+        .skip(1)
+        .filter_map(|part| part.split_once("</a:t>").map(|(text, _)| text))
+        .collect();
+    assert!(
+        texts
+            .windows(3)
+            .any(|run| run == ["a ", r"$\text{\textbf{x}}$", " b"]),
+        "{texts:?}"
     );
 }

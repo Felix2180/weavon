@@ -293,9 +293,17 @@ impl<'doc> Renderer<'_, 'doc> {
                                     tex.clone(),
                                     err.detail(tex).into(),
                                 ));
-                                out.push(literal(
-                                    self.escape(&weavon_data::concat3("$", tex, "$")),
-                                ));
+                                if *kind == MathType::DisplayMath {
+                                    let tex = self.escape(&weavon_data::concat3("$$", tex, "$$"));
+                                    out.extend([
+                                        cr(),
+                                        literal(weavon_data::concat3(".RS 3\n", &tex, "\n.RE")),
+                                    ]);
+                                } else {
+                                    out.push(literal(
+                                        self.escape(&weavon_data::concat3("$", tex, "$")),
+                                    ));
+                                }
                             }
                         }
                     } else {
@@ -315,12 +323,17 @@ impl<'doc> Renderer<'_, 'doc> {
                             }
                         };
                         if *kind == MathType::DisplayMath {
-                            out.extend([
-                                cr(),
-                                literal(weavon_data::concat3(".RS\n", &eq, "\n.RE")),
-                            ]);
+                            let start = if eq.starts_with('.') {
+                                ".RS\n\\&"
+                            } else {
+                                ".RS\n"
+                            };
+                            out.extend([cr(), literal(weavon_data::concat3(start, &eq, "\n.RE"))]);
                             after_display = true;
                         } else {
+                            if eq.starts_with('.') {
+                                out.push(after_break("\\&"));
+                            }
                             out.push(literal(eq));
                         }
                     }
@@ -565,6 +578,12 @@ fn simple_math(renderer: &Renderer<'_, '_>, inlines: &[Inline], font: Font) -> S
                 out.push_str(open);
                 out.push_str(&simple_math(renderer, contents, font));
                 out.push_str(close);
+            }
+            Inline::Code(b) => {
+                let next = font.with(Font::CODE);
+                out.push_str(&weavon_data::concat3("\\f[", next.name(), "]"));
+                out.push_str(&renderer.escape(&b.1));
+                out.push_str(&weavon_data::concat3("\\f[", font.name(), "]"));
             }
             Inline::Space => out.push(' '),
             Inline::Str(text) => out.push_str(&renderer.escape(text)),

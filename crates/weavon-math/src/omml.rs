@@ -55,6 +55,7 @@ impl Omml {
                 '<' => "&lt;",
                 '>' => "&gt;",
                 '"' => "&quot;",
+                '\'' => "&#39;",
                 _ => {
                     self.output.push(c);
                     continue;
@@ -272,9 +273,10 @@ impl Omml {
         }
         let function = matches!(class, Class::Func | Class::FuncLimits);
         let style = match (self.style, class) {
+            (_, Class::Text) => None,
             (Some(style), Class::Ident) => Some(style.ident),
             (Some(style), _) => Some(style.other),
-            (None, Class::Ident | Class::Text | Class::Func | Class::FuncLimits) => None,
+            (None, Class::Ident | Class::Func | Class::FuncLimits) => None,
             (None, _) => Some("normal"),
         };
         let operator_name = class == Class::Op
