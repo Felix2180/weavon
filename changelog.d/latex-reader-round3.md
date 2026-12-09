@@ -14,3 +14,6 @@
   as `<2>` or `<+->` after a command name. The reader skips them, so
   `\uncover<2>{u}`, `\only<1>{o}` and `\visible<2->{v}` leave no text, and
   `\textbf<2>{u}` is bold text.
+- Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the LaTeX reader for `\begin{otherlanguage}` without an
+  option or a group directly after it. It is an unknown environment. Before, the
+  reader took the first letter of the body as the language and lost it.
