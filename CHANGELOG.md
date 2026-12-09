@@ -26,6 +26,9 @@ This file records each notable change to Weavon. The version numbers follow
 
 ### <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> compatibility
 
+- Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the RST reader for the `math` directive. Each block
+  of the directive loses the leading spaces of its first line and keeps the
+  relative indent of its other lines.
 - Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the Org reader for two blank lines in a list item. They end
   the item only when it holds only its marker line. An item with more content
   stays open (#91).
