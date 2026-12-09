@@ -1,12 +1,29 @@
 use super::*;
 
 impl Renderer<'_> {
-    /// Writes a div as a Typst block.
+    /// Writes a div as a Typst block. Like Pandoc, a div that starts with a
+    /// heading without an identifier is a section: its blocks are written
+    /// without a block, and the heading takes the identifier of the div.
     pub(super) fn div(&mut self, attr: &Attr, blocks: &[Block], depth: usize) -> Result<Doc> {
         if attr.id == "refs"
             && (attr.has_class("hanging-indent") || attr.get("entry-spacing").is_some())
         {
             self.csl = attr.clone();
+        }
+        if let [Block::Header(header), ..] = blocks
+            && header.1.id.is_empty()
+        {
+            let mut blocks = blocks.to_vec();
+            if let Some(Block::Header(header)) = blocks.first_mut() {
+                header.1.id = attr.id.clone();
+            }
+            let body = self.blocks(&blocks, depth)?;
+            return Ok(match blocks.last() {
+                Some(
+                    Block::Plain(_) | Block::Header(..) | Block::RawBlock(..) | Block::Div(..),
+                ) => body,
+                _ => body + blankline(),
+            });
         }
         let (params, settings) = properties(attr, attr.get("lang"), self.native);
         let head = if params.is_empty() {
