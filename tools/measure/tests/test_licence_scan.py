@@ -63,6 +63,12 @@ class CommitHits(unittest.TestCase):
         sha = self.commit({"b.txt": REFERENCE})
         self.assertEqual(self.hits(sha), ["b.txt"])
 
+    def test_on_main_the_scan_reads_the_commit_that_landed(self):
+        self.commit({"a.txt": "notes\n"})
+        sha = self.commit({"b.txt": REFERENCE})
+        git(self.repo, "update-ref", "refs/remotes/origin/main", sha)
+        self.assertEqual(licence_scan.scan_commits(None, self.index, licence_scan.MIN_HITS), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

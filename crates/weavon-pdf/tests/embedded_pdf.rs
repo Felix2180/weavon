@@ -11426,3 +11426,171 @@ fn hebrew_ltr_paragraph_with_number_and_english_round_trips_in_logical_order() {
         );
     }
 }
+
+/// Renders a document with a style sheet and returns the text of each page,
+/// read from the decompressed content streams in page order.
+fn render_pages_with_css(document: &Pandoc, css: &str) -> Vec<String> {
+    let options = EmbeddedPdfOptions {
+        css: Some(css.to_owned()),
+        ..EmbeddedPdfOptions::default()
+    };
+    let mut context = Context::pure();
+    let pdf = write_embedded_pdf(document, &options, &mut context).unwrap();
+    check_structure(&pdf);
+    assert!(context.diagnostics().is_empty(), "{:?}", codes(&context));
+    let inflated = String::from_utf8_lossy(&inflate_streams(&pdf)).into_owned();
+    let maps = unicode_maps(&inflated);
+    let file = decode_with(&maps, &inflated);
+    let mut pages: Vec<String> = Vec::new();
+    let mut rest = file.as_str();
+    while let Some(at) = rest.find("/Type /Page /") {
+        let dict = &rest[at..rest[at..].find(" 0 obj").map_or(rest.len(), |e| at + e)];
+        if let Some(contents_at) = dict.find("/Contents ") {
+            let number: String = dict[contents_at + "/Contents ".len()..]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            if let Some(stream) = stream_of(&file, &number) {
+                pages.push(stream);
+            }
+        }
+        rest = &rest[at + 1..];
+    }
+    pages
+}
+
+/// Returns the decompressed body of object `number` when it is a stream.
+fn stream_of(file: &str, number: &str) -> Option<String> {
+    let object = object_body(file, number)?;
+    let body = object.as_str();
+    let stream_at = body.find("stream")? + "stream".len();
+    let end_at = body[stream_at..].find("endstream")?;
+    Some(body[stream_at..stream_at + end_at].to_owned())
+}
+
+fn page_break_div(class: &str, text: &str) -> Block {
+    Block::div(Attr::new("", vec![class.into()], vec![]), vec![para(text)])
+}
+
+/// A div that starts on a new page and carries the CSS `page` name `class`.
+fn named_page_div(class: &str, text: &str) -> Block {
+    Block::div(
+        Attr::new(
+            "",
+            vec![class.into()],
+            vec![("style".into(), "break-before: page".into())],
+        ),
+        vec![para(text)],
+    )
+}
+
+#[test]
+fn named_pages_print_independent_page_counters() {
+    let css = r#"
+        @page { margin: 72pt; @bottom-center { content: counter(page); } }
+        @page cover { @bottom-center { content: counter(page, upper-alpha); } }
+        @page toc { @bottom-center { content: counter(page, upper-roman); } }
+        .cover { page: cover; }
+        .toc { page: toc; }
+        .body { page: body; }
+        .cover, .toc { break-after: page; }
+        @page cover:first { counter-reset: page 1; }
+        @page toc:first { counter-reset: page 1; }
+        @page body:first { counter-reset: page 1; }
+    "#;
+    let document = doc(
+        &[],
+        vec![
+            page_break_div("cover", "CoverPage"),
+            named_page_div("toc", "ContentsOne"),
+            named_page_div("toc", "ContentsTwo"),
+            named_page_div("body", "BodyOne"),
+            named_page_div("body", "BodyTwo"),
+        ],
+    );
+    let pages = render_pages_with_css(&document, css);
+    assert_eq!(pages.len(), 5, "{pages:?}");
+    let footer = |index: usize| {
+        let text = &pages[index];
+        let start = text.rfind(" Tf (").map_or(0, |i| i + " Tf (".len());
+        text[start..].split(')').next().unwrap_or("").to_owned()
+    };
+    assert_eq!(footer(0), "A");
+    assert_eq!(footer(1), "I");
+    assert_eq!(footer(2), "II");
+    assert_eq!(footer(3), "1");
+    assert_eq!(footer(4), "2");
+}
+
+#[test]
+fn a_named_group_that_spans_pages_counts_on_when_the_name_starts_again() {
+    let css = r#"
+        @page { margin: 72pt; @bottom-center { content: counter(page); } }
+        .body { page: body; }
+        @page body:first { counter-reset: page 1; }
+    "#;
+    let long: Vec<Block> = (0..120).map(|i| para(&format!("Line {i}"))).collect();
+    let document = doc(
+        &[],
+        vec![
+            Block::div(Attr::new("", vec!["body".into()], vec![]), long),
+            named_page_div("body", "Last"),
+        ],
+    );
+    let pages = render_pages_with_css(&document, css);
+    assert!(pages.len() >= 3, "{}", pages.len());
+    let footer = |index: usize| {
+        let text = &pages[index];
+        let start = text.rfind(" Tf (").map_or(0, |i| i + " Tf (".len());
+        text[start..].split(')').next().unwrap_or("").to_owned()
+    };
+    for index in 0..pages.len() {
+        assert_eq!(footer(index), (index + 1).to_string(), "page {index}");
+    }
+}
+
+#[test]
+fn target_counter_reads_the_page_counter_of_the_target_group() {
+    let css = r#"
+        .toc { page: toc; break-after: page; }
+        .body { page: body; break-before: page; }
+        .toc a::after { content: " p." target-counter(attr(href), page, upper-roman); }
+        @page toc:first { counter-reset: page 1; }
+        @page body:first { counter-reset: page 1; }
+    "#;
+    let toc = Block::div(
+        Attr::new("", vec!["toc".into()], vec![]),
+        vec![Block::Para(vec![link("#intro", "Intro")])],
+    );
+    let body = Block::div(
+        Attr::new("", vec!["body".into()], vec![]),
+        vec![header(1, "intro", "Introduction")],
+    );
+    let document = doc(&[], vec![toc, body]);
+    let pages = render_pages_with_css(&document, css);
+    assert_eq!(pages.len(), 2, "{pages:?}");
+    // The body group restarts the page counter, so the entry prints I.
+    assert!(pages[0].contains("(Intro p.I) Tj"), "{}", pages[0]);
+}
+
+#[test]
+fn stylesheets_without_named_pages_keep_the_document_page_count() {
+    let css = r#"
+        @page { margin: 72pt; @bottom-center { content: "Page " counter(page) " of " counter(pages); } }
+        .part { break-after: page; }
+    "#;
+    let document = doc(
+        &[],
+        vec![
+            page_break_div("part", "One"),
+            page_break_div("part", "Two"),
+            page_break_div("part", "Three"),
+        ],
+    );
+    let pages = render_pages_with_css(&document, css);
+    assert_eq!(pages.len(), 3, "{pages:?}");
+    for (index, page) in pages.iter().enumerate() {
+        let expected = format!("Page {} of 3", index + 1);
+        assert!(page.contains(&expected), "{expected:?} not in {page:?}");
+    }
+}
