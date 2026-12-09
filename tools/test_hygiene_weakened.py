@@ -106,6 +106,21 @@ class WeakenedChecksTest(unittest.TestCase):
                    '            return r;\n        }\n    }\n    p\n}\n')
         self.assertEqual(self.findings(), [])
 
+    def test_a_test_that_returns_early_on_a_platform_is_a_skip(self) -> None:
+        self.write("crates/demo/src/lib.rs",
+                   '#[test]\n#[ignore = "slow, LIM-1"]\nfn old() {}\n#[test]\nfn new() {\n'
+                   '    if cfg!(windows) {\n        return;\n    }\n}\n')
+        self.assertEqual(
+            self.findings(),
+            ["crates/demo/src/lib.rs:6: new skip mark with no register or issue id: if cfg!(windows) {"],
+        )
+
+    def test_platform_code_that_returns_a_value_is_no_skip(self) -> None:
+        self.write("crates/demo/src/lib.rs",
+                   '#[test]\n#[ignore = "slow, LIM-1"]\nfn old() {}\nfn f(name: &str) -> Option<&str> {\n'
+                   '    if cfg!(windows) && name == "NUL" {\n        return None;\n    }\n    Some(name)\n}\n')
+        self.assertEqual(self.findings(), [])
+
     def test_a_raised_baseline_number_fails(self) -> None:
         self.write("tools/measure/size_ledger.py", LEDGER.format(size="105", tail=""))
         self.assertEqual(
