@@ -50,7 +50,11 @@ class CommitHits(unittest.TestCase):
                               capture_output=True, text=True).stdout.strip()
 
     def hits(self, sha):
-        return [line.split("\t")[1] for line in licence_scan.commit_hits([sha], self.index, set())]
+        blobs = licence_scan.Blobs()
+        try:
+            return [hit.path for hit in licence_scan.commit_hits(blobs, [sha], self.index, set())]
+        finally:
+            blobs.close()
 
     def test_a_rename_adds_no_text(self):
         self.commit({"old/a.txt": f"randoc notes\n{REFERENCE}\nmore randoc text\n"})
@@ -119,8 +123,6 @@ class IndexErrors(unittest.TestCase):
 
 
 class IndexLocation(unittest.TestCase):
-    """A linked worktree away from the main clone, as T3 and other tools make them."""
-
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
         top = Path(self.dir.name)

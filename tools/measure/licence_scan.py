@@ -58,6 +58,7 @@ import sys
 import traceback
 from array import array
 from pathlib import Path
+from typing import NamedTuple
 
 N = 8
 # The suffixes of the CSL data files (styles, locales, their JSON forms).
@@ -153,13 +154,11 @@ def build_index(src: Path, folder: Path, env: Path) -> None:
 
 
 class ToolError(Exception):
-    """A fault that stops the scan before it can give a result (exit 2)."""
+    pass
 
 
 def env_dir(root: Path | None = None) -> Path:
-    """WEAVON_ENV, else the `env` folder next to the main clone of the repository at `root`.
-
-    Each linked worktree shares the Git folder of the main clone, so this finds
+    """Each linked worktree shares the Git folder of the main clone, so this finds
     the same folder from any worktree.
     """
     if os.environ.get("WEAVON_ENV"):
@@ -257,49 +256,54 @@ def changed_files(*trees: str) -> list[tuple[str, str]]:
     return out
 
 
-def commit_hits(commits: list[str], index: dict[str, array], allow: set[tuple[str, str, str]],
-                min_hits: int = MIN_HITS, since: tuple[str, ...] = ()) -> list[str]:
-    """One line for each file and part where a commit adds at least `min_hits` indexed shingles.
+class Hit(NamedTuple):
+    label: str
+    path: str
+    part: str
+    shingles: int
+    sha256: str
 
-    With `since`, also one line for each file and part where HEAD has at least
-    `min_hits` indexed shingles that no commit of `since` has, so that text
-    which comes in over several commits, each under `min_hits`, is found too.
-    """
-    steps = [(sha[:12], sha, git("rev-list", "--parents", "-n", "1", sha).split()[1:], False) for sha in commits]
-    if since:
-        steps.append((f"{since[0][:12]}..HEAD", git("rev-parse", "HEAD").strip(), list(since), True))
-    blobs = Blobs()
-    found, reported = [], set()
-    try:
-        for label, sha, parents, whole_range in steps:
-            sources: dict[str, set[tuple[str, str]]] = {}
-            for parent in parents or [None]:
-                trees = [parent, sha] if parent else ["--root", sha]
-                for name, source in changed_files(*trees):
-                    sources.setdefault(name, set())
-                    if parent and source != name:
-                        sources[name].add((parent, source))
-            for name in sorted(sources):
-                if Path(name).name.startswith("._"):
-                    continue
-                raw = blobs.get(sha, name)
-                text = decode(raw)
-                if text is None:
-                    continue
-                mine = shingle_hashes(text)
-                for parent, path in {(p, name) for p in parents} | sources[name]:
-                    mine -= shingle_hashes(decode(blobs.get(parent, path)) or "")
-                digest = hashlib.sha256(raw).hexdigest()
-                for part, hits in part_hits(mine, index).items():
-                    if len(hits) < min_hits or (name, part, digest) in allow:
-                        continue
-                    if whole_range and (name, part) in reported:
-                        continue
-                    reported.add((name, part))
-                    found.append(f"{label}\t{name}\t{part}\t{len(hits)} shingles\tsha256={digest}")
-    finally:
-        blobs.close()
+
+def added_hits(blobs: Blobs, label: str, sha: str, parents: list[str], index: dict[str, array],
+               allow: set[tuple[str, str, str]], min_hits: int) -> list[Hit]:
+    """Each file and part where `sha` has at least `min_hits` indexed shingles that `parents` do not have."""
+    sources: dict[str, set[tuple[str, str]]] = {}
+    for parent in parents or [None]:
+        trees = [parent, sha] if parent else ["--root", sha]
+        for name, source in changed_files(*trees):
+            sources.setdefault(name, set())
+            if parent and source != name:
+                sources[name].add((parent, source))
+    found = []
+    for name in sorted(sources):
+        if Path(name).name.startswith("._"):
+            continue
+        raw = blobs.get(sha, name)
+        text = decode(raw)
+        if text is None:
+            continue
+        mine = shingle_hashes(text)
+        for parent, path in {(p, name) for p in parents} | sources[name]:
+            mine -= shingle_hashes(decode(blobs.get(parent, path)) or "")
+        digest = hashlib.sha256(raw).hexdigest()
+        for part, hits in part_hits(mine, index).items():
+            if len(hits) >= min_hits and (name, part, digest) not in allow:
+                found.append(Hit(label, name, part, len(hits), digest))
     return found
+
+
+def commit_hits(blobs: Blobs, commits: list[str], index: dict[str, array], allow: set[tuple[str, str, str]],
+                min_hits: int = MIN_HITS) -> list[Hit]:
+    return [hit for sha in commits
+            for hit in added_hits(blobs, sha[:12], sha, git("rev-list", "--parents", "-n", "1", sha).split()[1:],
+                                  index, allow, min_hits)]
+
+
+def range_hits(blobs: Blobs, base: str, main: str, index: dict[str, array], allow: set[tuple[str, str, str]],
+               min_hits: int) -> list[Hit]:
+    """The text of HEAD that neither `base` nor `main` has, also when it came in over several commits."""
+    return added_hits(blobs, f"{base[:12]}..HEAD", git("rev-parse", "HEAD").strip(), [base, main], index, allow,
+                      min_hits)
 
 
 def scan_commits(base: str | None, index: dict[str, array], min_hits: int) -> int:
@@ -309,9 +313,17 @@ def scan_commits(base: str | None, index: dict[str, array], min_hits: int) -> in
         return 2
     base = base or git("merge-base", "HEAD", main).strip()
     commits = git("rev-list", "--reverse", "HEAD", "--not", base, main).split()
-    hits = commit_hits(commits, index, allowed(show("HEAD", ALLOW_FILE)), min_hits, (base, main))
+    allow = allowed(show("HEAD", ALLOW_FILE))
+    blobs = Blobs()
+    try:
+        hits = commit_hits(blobs, commits, index, allow, min_hits)
+        reported = {(hit.path, hit.part) for hit in hits}
+        hits += [hit for hit in range_hits(blobs, base, main, index, allow, min_hits)
+                 if (hit.path, hit.part) not in reported]
+    finally:
+        blobs.close()
     for hit in hits:
-        print(f"HIT\t{hit}")
+        print(f"HIT\t{hit.label}\t{hit.path}\t{hit.part}\t{hit.shingles} shingles\tsha256={hit.sha256}")
     print(f"licence_scan: {len(commits)} commits after {base[:12]}, {len(hits)} file and part hits to fix")
     return 1 if hits else 0
 
