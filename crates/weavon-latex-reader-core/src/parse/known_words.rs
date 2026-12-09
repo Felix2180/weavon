@@ -29,6 +29,7 @@ const KNOWN_WORDS: &[&str] = &[
     "titlehead",
     "uppertitleback",
     "maketitle",
+    "centerline",
     "caption",
     "documentclass",
     "bibliography",

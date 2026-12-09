@@ -9,3 +9,6 @@
 - Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the LaTeX reader for a `\label` directly after
   `\caption` outside a float, for example in `wrapfigure`. The reader drops the
   label and adds no empty label paragraph (#101).
+- Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the LaTeX reader for `\centerline{...}`. The
+  argument becomes a paragraph. Before, the reader dropped the text or the image
+  with no warning (#95).

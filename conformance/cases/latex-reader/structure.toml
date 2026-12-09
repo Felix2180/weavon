@@ -441,3 +441,55 @@ input = "\\begin{center}\n\\caption{a}\n% comment\n\\label{z}\ntext\n\\end{cente
 [[case]]
 id = "structure-110"
 input = "\\caption{a}  \\label*{x}\n"
+
+[[case]]
+id = "structure-111"
+input = "\\centerline{\\includegraphics{fig.png}}\n"
+
+[[case]]
+id = "structure-112"
+input = "\\centerline{hello}\n"
+
+[[case]]
+id = "structure-113"
+input = "\\begin{figure}\n\\centerline{\\includegraphics{fig.png}}\n\\caption{Cap}\n\\end{figure}\n"
+
+[[case]]
+id = "structure-114"
+input = "a \\centerline{b} c\n"
+
+[[case]]
+id = "structure-115"
+input = "\\centerline{a \\emph{b} c}\n"
+
+[[case]]
+id = "structure-116"
+input = "\\centerline x\n"
+
+[[case]]
+id = "structure-117"
+input = "\\centerline{}\n"
+
+[[case]]
+id = "structure-118"
+input = "\\centerline{a}\\centerline{b}\n"
+
+[[case]]
+id = "structure-119"
+input = "para\n\n\\centerline{one}\n\nafter\n"
+
+[[case]]
+id = "structure-120"
+input = "\\begin{center}\\centerline{x}\\end{center}\n"
+
+[[case]]
+id = "structure-121"
+input = "\\centerline*{a}\n"
+
+[[case]]
+id = "structure-122"
+input = "\\centerline[o]{a}\n"
+
+[[case]]
+id = "structure-123"
+input = "\\begin{itemize}\\item x \\centerline{y} z\\end{itemize}\n"

@@ -866,6 +866,7 @@ pub(crate) fn is_block_only(name: &str) -> bool {
             name,
             "item"
                 | "rule"
+                | "centerline"
                 | "maketitle"
                 | "caption"
                 | "documentclass"

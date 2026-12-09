@@ -127,6 +127,13 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 self.append_meta(name, value);
                 Ok(true)
             }
+            "centerline" => {
+                self.bump();
+                self.star();
+                self.skip_options()?;
+                blocks.push(Block::Para(self.argument_inlines()?));
+                Ok(true)
+            }
             "caption" => {
                 self.bump();
                 self.star();
