@@ -303,3 +303,35 @@ input = "  leading\n"
 [[case]]
 id = "text-075"
 input = "\n\n\nafter blanks\n"
+
+[[case]]
+id = "text-076"
+input = "\\documentclass{elsarticle}\n\\begin{document}\n\\begin{frontmatter}\n\\title{T}\n\\author{A}\n\\address{Dept., University}\n\\begin{keyword}\nalpha \\sep beta\n\\end{keyword}\n\\end{frontmatter}\nBody.\n\\end{document}\n"
+
+[[case]]
+id = "text-077"
+input = "a\\sep b\n"
+
+[[case]]
+id = "text-078"
+input = "\\documentclass{elsarticle}\n\\begin{document}\n\\begin{keyword}\na\\sep\nb\n\\end{keyword}\n\\end{document}\n"
+
+[[case]]
+id = "text-079"
+input = "x \\sep{} y\n"
+
+[[case]]
+id = "text-080"
+input = "x \\sep{y}\n"
+
+[[case]]
+id = "text-081"
+input = "a \\sep\\sep b\n"
+
+[[case]]
+id = "text-082"
+input = "\\emph{a \\sep b}\n"
+
+[[case]]
+id = "text-083"
+input = "\\sep*\n"

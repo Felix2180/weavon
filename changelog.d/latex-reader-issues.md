@@ -4,3 +4,5 @@
   KOMA-Script title-page commands (`\dedication`, `\publishers`, `\subject`,
   `\titlehead`, `\extratitle`, `\uppertitleback`, `\lowertitleback`). Each
   argument goes to the metadata field of the same name (#98, #100).
+- Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the LaTeX reader for `\sep`. It gives the text `,`
+  in the same way as `\slash` gives `/` (#100).
