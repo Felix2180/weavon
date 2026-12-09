@@ -279,7 +279,8 @@ pub(crate) fn copy_file(source: &str, target: &str) -> Result<(), CopyFailure> {
         operation: format!("{STEM}:{step}"),
         error,
     };
-    let directory = crate::path::take_directory(target);
+    let directory =
+        crate::path::rules::take_directory(weavon_core::search_path::Platform::current(), target);
     let (temporary, mut file) =
         temporary_file(&directory).map_err(|e| fail(Some(&directory), "openBinaryTempFile", e))?;
     let copied = (|| {
