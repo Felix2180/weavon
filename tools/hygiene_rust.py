@@ -55,7 +55,8 @@ HOST_EXEMPT_CRATES = frozenset(
         "weavon-wasm-filter",
     }
 )
-HOST_CALL_ALLOW = ("crates/weavon-core/src/context/", "crates/weavon-buildutil/")
+# weavon-pdf defines `PdfHost`, and its `impl` for `NativeHost` in staging.rs calls `std::fs::File::create_new`.
+HOST_CALL_ALLOW = ("crates/weavon-core/src/context/", "crates/weavon-buildutil/", "crates/weavon-pdf/src/staging.rs")
 TOOL_SCRIPT_SUFFIXES = {".py", ".sh", ".js", ".mjs", ".ts", ".rb", ".pl"}
 TOOL_DATA_DIRS = {"fixtures", "data", "cases", "golden", "expected", "results", "inputs", "__pycache__", "node_modules"}
 READER_SUFFIXES = {".py", ".sh", ".js", ".mjs", ".ts", ".rb", ".pl", ".md", ".yml", ".yaml", ".toml", ".rs", ".json"}

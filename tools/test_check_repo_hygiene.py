@@ -544,6 +544,7 @@ class RustCountTests(unittest.TestCase):
         write(self.root, "crates/weavon-demo/examples/e.rs", call)
         write(self.root, "crates/weavon-cli/src/lib.rs", call)
         write(self.root, "crates/weavon-core/src/context/files.rs", call)
+        write(self.root, "crates/weavon-pdf/src/staging.rs", call)
         self.assertEqual(self.counts("host-call"), {"weavon-demo": 2})
 
     def test_count_prints_each_rule_and_a_total(self) -> None:
