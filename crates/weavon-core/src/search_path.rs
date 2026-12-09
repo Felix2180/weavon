@@ -23,6 +23,15 @@ impl Platform {
             Platform::Unix
         }
     }
+
+    /// The character that separates the entries of a list of folders.
+    #[must_use]
+    pub const fn separator(self) -> char {
+        match self {
+            Platform::Unix => ':',
+            Platform::Windows => ';',
+        }
+    }
 }
 
 /// Splits `list` into folder entries with the rule of `platform`.
@@ -34,12 +43,12 @@ impl Platform {
 pub fn split_search_path(list: &str, platform: Platform) -> Vec<String> {
     match platform {
         Platform::Unix => list
-            .split(':')
+            .split(platform.separator())
             .map(|entry| if entry.is_empty() { "." } else { entry })
             .map(str::to_owned)
             .collect(),
         Platform::Windows => list
-            .split(';')
+            .split(platform.separator())
             .filter(|entry| !entry.is_empty())
             .map(|entry| {
                 entry
