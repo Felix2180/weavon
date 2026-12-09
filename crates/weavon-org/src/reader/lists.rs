@@ -110,13 +110,8 @@ impl Parser<'_> {
             }
             position += 1;
             let mut body = item.text;
-            if item.ordering.is_some()
-                && let Some((value, text)) = body
-                    .strip_prefix("[@")
-                    .and_then(|tail| tail.split_once(']'))
-                && let Ok(number) = value.parse()
-            {
-                if items.is_empty() {
+            if let Some((number, text)) = counter_cookie(body) {
+                if item.ordering.is_some() && items.is_empty() {
                     start = number;
                 }
                 body = text.trim_start();
@@ -470,6 +465,26 @@ pub(super) fn is_list_block(block: &Block) -> bool {
         block,
         Block::BulletList(_) | Block::OrderedList(_) | Block::DefinitionList(_)
     )
+}
+
+/// Reads a counter cookie `[@N]`, where N is digits or one ASCII letter.
+/// Digits wrap at 64 bits as in Pandoc, and a letter counts from 1 in either case.
+fn counter_cookie(text: &str) -> Option<(i64, &str)> {
+    let (value, rest) = text.strip_prefix("[@")?.split_once(']')?;
+    let number = match value.as_bytes() {
+        [letter] if letter.is_ascii_alphabetic() => {
+            i64::from(letter.to_ascii_lowercase() - b'a') + 1
+        }
+        digits if !digits.is_empty() && digits.iter().all(u8::is_ascii_digit) => {
+            digits.iter().fold(0_i64, |number, digit| {
+                number
+                    .wrapping_mul(10)
+                    .wrapping_add(i64::from(digit - b'0'))
+            })
+        }
+        _ => return None,
+    };
+    Some((number, rest))
 }
 
 fn definition(text: &str) -> Option<(&str, &str)> {
