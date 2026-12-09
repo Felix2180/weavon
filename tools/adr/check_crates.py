@@ -83,6 +83,15 @@ def table(text: str, header: str, width: int) -> list[list[str]]:
     return rows
 
 
+def unique(header: str, pairs) -> dict:
+    found = {}
+    for key, value in pairs:
+        if key in found:
+            raise InputError(f"the table {header!r} has more than one row for {key}")
+        found[key] = value
+    return found
+
+
 def one_name(cell: str) -> str:
     found = NAME.findall(cell)
     if len(found) != 1:
@@ -97,29 +106,32 @@ def planes_in(cell: str) -> frozenset[str]:
     return found
 
 
+def single_plane(cell: str) -> str:
+    (name,) = planes_in(cell)
+    return name
+
+
 def parse_record(text: str) -> Record:
-    layers = {}
+    rows = []
     for crate, layer, links in table(text, LAYER_HEADER, 3):
         name = one_name(crate)
         if layer not in RANK:
             raise InputError(f"{name}: unknown layer {layer!r}")
-        layers[name] = Row(layer, frozenset(NAME.findall(links)))
-    planned = {one_name(row[0]): frozenset(NAME.findall(row[4])) for row in table(text, PLANNED_HEADER, 5)}
-    allowlist = frozenset((one_name(row[0]), one_name(row[1])) for row in table(text, ALLOWLIST_HEADER, 3))
+        rows.append((name, Row(layer, frozenset(NAME.findall(links)))))
+    layers = unique(LAYER_HEADER, rows)
+    planned = unique(PLANNED_HEADER, ((one_name(row[0]), frozenset(NAME.findall(row[4]))) for row in table(text, PLANNED_HEADER, 5)))
+    allowlist = frozenset(unique(ALLOWLIST_HEADER, (((one_name(row[0]), one_name(row[1])), None) for row in table(text, ALLOWLIST_HEADER, 3))))
     forbidden = tuple((one_name(row[0]), one_name(row[1])) for row in table(text, FORBIDDEN_HEADER, 3))
     return Record(layers, planned, allowlist, forbidden)
 
 
 def parse_planes(text: str) -> Planes:
-    models = {}
-    for plane, crate in table(text, MODEL_HEADER, 2):
-        (name,) = planes_in(plane)
-        models[one_name(crate)] = name
-    arrows = tuple(
-        Arrow(name, planes_in(sources), planes_in(targets), one_name(owner))
-        for name, sources, targets, owner in table(text, ARROW_HEADER, 4)
+    models = unique(MODEL_HEADER, ((one_name(crate), single_plane(plane)) for plane, crate in table(text, MODEL_HEADER, 2)))
+    arrows = unique(
+        ARROW_HEADER,
+        ((name, Arrow(name, planes_in(sources), planes_in(targets), one_name(owner))) for name, sources, targets, owner in table(text, ARROW_HEADER, 4)),
     )
-    return Planes(models, arrows)
+    return Planes(models, tuple(arrows.values()))
 
 
 def parse_workspace(metadata: dict) -> Workspace:

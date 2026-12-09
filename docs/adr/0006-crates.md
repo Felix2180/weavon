@@ -48,7 +48,7 @@ These rules also apply.
 7. Each planned crate has a row in the table below before its folder exists.
 8. Each entry of the allowlist below is an exception to rules 1, 2, 3 and 5 and to the direction rule. The check fails on an entry whose dependency no longer exists, so a temporary entry goes away with its last use.
 
-This table has one row for each crate, and the check reads it.
+This table has one row for each crate, and the check reads it. In each table that the check reads, a second row for the same key is an input error.
 
 | Crate | Layer | Format links |
 | --- | --- | --- |

@@ -98,7 +98,7 @@ def metadata(links: dict, dev: dict, build: dict, folder: Path) -> dict:
 
 
 class CheckCratesTest(unittest.TestCase):
-    def run_check(self, layers=None, links=None, planned=None, allowlist=None, dev=None, build=None, arrows=None, sources=None, text=None):
+    def run_check(self, layers=None, links=None, planned=None, allowlist=None, dev=None, build=None, arrows=None, sources=None, text=None, planes=None):
         with tempfile.TemporaryDirectory(prefix="weavon-adr-") as tmp:
             record = Path(tmp, "0006-crates.md")
             record.write_text(
@@ -112,8 +112,8 @@ class CheckCratesTest(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            planes = Path(tmp, "0005-four-planes.md")
-            planes.write_text(planes_text(ARROWS if arrows is None else arrows), encoding="utf-8")
+            planes_path = Path(tmp, "0005-four-planes.md")
+            planes_path.write_text(planes if planes is not None else planes_text(ARROWS if arrows is None else arrows), encoding="utf-8")
             for relative, content in (sources or {}).items():
                 path = Path(tmp, "crates", relative)
                 path.parent.mkdir(parents=True)
@@ -121,7 +121,7 @@ class CheckCratesTest(unittest.TestCase):
             meta = Path(tmp, "metadata.json")
             meta.write_text(json.dumps(metadata(links or LINKS, dev or {}, build or {}, Path(tmp, "crates"))), encoding="utf-8")
             return subprocess.run(
-                [sys.executable, "-B", str(SCRIPT), "--record", str(record), "--planes", str(planes), "--metadata", str(meta)],
+                [sys.executable, "-B", str(SCRIPT), "--record", str(record), "--planes", str(planes_path), "--metadata", str(meta)],
                 capture_output=True,
                 text=True,
                 check=False,
@@ -265,6 +265,25 @@ class CheckCratesTest(unittest.TestCase):
     def test_a_longer_name_that_holds_a_forbidden_name_passes(self) -> None:
         result = self.run_check(sources={"weavon-markdown/src/lib.rs": "fn fetch_resource_size() {}\n"})
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_second_row_for_one_key_is_an_input_error(self) -> None:
+        record = record_text(LAYERS, PLANNED, ALLOWLIST, FORBIDDEN)
+        planes = planes_text(ARROWS)
+        cases = {
+            "layer": ("record", "| `weavon-html` | 2a |  |", "| `weavon-html` | 2b | `weavon-latex` |"),
+            "planned": ("record", "| `weavon-pages` | P3 | In | Out | none |", "| `weavon-pages` | P3 | In | Out | `weavon-core` |"),
+            "allowlist": ("record", "| `weavon-latex-core` | `weavon-layout-core` | Test |", "| `weavon-latex-core` | `weavon-layout-core` | Again |"),
+            "arrow": ("planes", "| Typesetting | P1, P2 | P3 | `weavon-typeset` |", "| Typesetting | P1 | P3 | `weavon-align` |"),
+            "model": ("planes", "| P1 | `weavon-ast` |", "| P2 | `weavon-ast` |"),
+        }
+        for table, (document, row, second) in cases.items():
+            with self.subTest(table=table):
+                texts = {"record": record, "planes": planes}
+                self.assertIn(row, texts[document])
+                texts[document] = texts[document].replace(row, f"{row}\n   {second}")
+                result = self.run_check(text=texts["record"], planes=texts["planes"])
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("more than one row for", result.stderr)
 
     def test_a_record_with_no_layer_table_is_an_input_error(self) -> None:
         result = self.run_check(text="# 0006. Crates and layers\n")
