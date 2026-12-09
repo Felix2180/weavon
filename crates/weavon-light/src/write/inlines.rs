@@ -189,7 +189,7 @@ impl<'a, 'd> State<'a, 'd> {
             Inline::Math(kind, s) => literal(match f {
                 Textile => weavon_data::concat3(
                     "<span class=\"math\">",
-                    &(weavon_html::shared::escape_text(s, false)),
+                    &(weavon_html::shared::escape_text(s, false).replace('"', "&quot;")),
                     "</span>",
                 ),
                 Haddock => {
@@ -555,6 +555,7 @@ fn escape(format: Format, s: &str) -> String {
             (Format::Textile, '<') => "&lt;",
             (Format::Textile, '>') => "&gt;",
             (Format::Textile, '&') => "&amp;",
+            (Format::Textile, '"') => "&quot;",
             (Format::Textile, '*' | '+' | '-' | '@' | '_' | '|') => {
                 out.push_str(&weavon_data::wrap_u64("&#", u64::from(c as u32), ";"));
                 continue;
