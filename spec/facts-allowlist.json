@@ -6091,18 +6091,6 @@
       "reason": "Pandoc oracle provenance, compatibility note, or test fixture that names the oracle version"
     },
     {
-      "path": "crates/weavon-cli/tests/resources.rs",
-      "text": "// (48 of 4,749 cases in `resources.json`) cannot be materialized, and",
-      "class": "not-a-fact",
-      "reason": "code comment, test fixture, or tool constant (48 of 4,749)"
-    },
-    {
-      "path": "crates/weavon-cli/tests/resources.rs",
-      "text": "// Unix `/dev/null` fixtures (3 of 2,833 cases in `yaml-texts.json`)",
-      "class": "not-a-fact",
-      "reason": "code comment, test fixture, or tool constant (3 of 2,833)"
-    },
-    {
       "path": "crates/weavon-font/src/tests.rs",
       "text": "// Header (10 bytes): major=1, minor=0, scriptList=10, featureList=12, lookupList=42",
       "class": "not-a-fact",
