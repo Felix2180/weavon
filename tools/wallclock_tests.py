@@ -15,6 +15,8 @@ The scan:
    `assert_ne!`, `debug_assert!`, or `panic!` in an `if`) reads a measured
    time: `.elapsed()`, `Instant::now`, `SystemTime::now`, or a local variable
    bound from one of them or from a function that returns a measured time.
+   An `if` on a measured time that pushes to a list counts too, when an
+   assertion reads the list or the function returns it.
 3. A function is also time-asserting when it calls a time-asserting helper of
    the same file (for example `assert_within(elapsed, limit)`).
 4. Each `#[test]` function that is time-asserting is a finding. An assertion
@@ -188,6 +190,15 @@ def guarded_spans(body: str) -> list[tuple[int, int]]:
     return [(m.end() - 1, matching(body, m.end() - 1)) for m in TIMING_GUARD.finditer(body)]
 
 
+def asserted_names(body: str, guarded: list[tuple[int, int]]) -> set[str]:
+    names: set[str] = set()
+    for match in ASSERT.finditer(body):
+        if not any(start < match.start() < end for start, end in guarded):
+            args = body[match.end() - 1: matching(body, match.end() - 1) + 1]
+            names.update(re.findall(r"[A-Za-z_]\w*", top_level_parts(args[1:-1], COMMA)[0]))
+    return names
+
+
 def asserts_on_time(body: str, reads_time: re.Pattern[str], timed_calls: set[str]) -> bool:
     guarded = guarded_spans(body)
     for match in ASSERT.finditer(body):
@@ -204,7 +215,14 @@ def asserts_on_time(body: str, reads_time: re.Pattern[str], timed_calls: set[str
         if re.match(GUARD_CONDITION, match.group(1)) or any(start < match.start() < end for start, end in guarded):
             continue
         block = body[match.end() - 1: matching(body, match.end() - 1) + 1]
-        if reads_time.search(match.group(1)) and re.search(r"\bpanic!\s*\(", block):
+        if not reads_time.search(match.group(1)):
+            continue
+        if re.search(r"\bpanic!\s*\(", block):
+            return True
+        # The block records the slow case in a list that an assertion reads,
+        # or in the list that a helper returns to its caller.
+        checked = asserted_names(body, guarded) | set(re.findall(r"([A-Za-z_]\w*)\s*\}\s*$", body))
+        if any(push in checked for push in re.findall(r"\b([A-Za-z_]\w*)\s*\.\s*push\s*\(", block)):
             return True
     # A call of a time-asserting helper (a free function, not a method).
     return any(re.search(rf"(?<![.\w]){re.escape(name)}\s*\(", body) for name in timed_calls)
