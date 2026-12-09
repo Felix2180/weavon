@@ -2237,8 +2237,6 @@ fn pptx_native_mode_reused_svg_targets_rasterized_png_on_every_slide() {
     assert!(!roundtrip.blocks.is_empty());
 }
 
-/// Pandoc 3.14 compat mode: a line break in a slide title reads as a space,
-/// and a paragraph keeps one space at its end.
 #[test]
 fn pptx_compat_reads_title_breaks_as_spaces_and_keeps_a_trailing_space() {
     let doc = Pandoc {
@@ -2279,7 +2277,6 @@ fn pptx_compat_reads_title_breaks_as_spaces_and_keeps_a_trailing_space() {
     );
 }
 
-/// Pandoc 3.14 compat mode: a table cell drops the space at its end.
 #[test]
 fn pptx_compat_drops_the_trailing_space_of_a_table_cell() {
     let row = |a: &str, b: &str| Row {

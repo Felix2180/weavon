@@ -6560,7 +6560,13 @@
     },
     {
       "path": "tools/pandoc-testsuite/exclusions.json",
-      "text": "\"reason\": \"Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here.\"",
+      "text": "\"reason\": \"Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here (LIM-287).\"",
+      "class": "record",
+      "reason": "Pandoc oracle provenance, compatibility note, or test fixture that names the oracle version"
+    },
+    {
+      "path": "tools/pandoc-testsuite/exclusions.json",
+      "text": "\"reason\": \"Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here (LIM-287); Weavon still differs from the oracle in SmartArt words (LIM-288).\"",
       "class": "record",
       "reason": "Pandoc oracle provenance, compatibility note, or test fixture that names the oracle version"
     },

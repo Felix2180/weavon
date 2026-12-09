@@ -134,8 +134,7 @@ impl RichText<'_> {
     }
 
     /// Returns the inlines of all the paragraphs of `body`, separated by
-    /// spaces (for a slide title). Compat mode reads a line break as a space,
-    /// as Pandoc 3.14 does.
+    /// spaces (for a slide title).
     pub fn line(&self, body: &XmlElement) -> Vec<Inline> {
         let mut inlines = Vec::new();
         for para in body.children_ns(A, "p") {
@@ -548,7 +547,6 @@ fn split_spaces(mut inlines: Vec<Inline>) -> (Vec<Inline>, Vec<Inline>, Vec<Inli
     (before, inlines, after)
 }
 
-/// A title and a table cell drop the space at their end in both modes.
 fn without_end_space(mut inlines: Vec<Inline>) -> Vec<Inline> {
     if inlines.last() == Some(&Inline::Space) {
         inlines.pop();
@@ -557,7 +555,7 @@ fn without_end_space(mut inlines: Vec<Inline>) -> Vec<Inline> {
 }
 
 /// Removes repeated spaces. Native mode also removes the spaces at the two
-/// ends of a paragraph; compat mode keeps one at each end, as Pandoc 3.14 does.
+/// ends of a paragraph. Compat mode keeps one space at each end.
 fn normalize_spaces(inlines: Vec<Inline>, native: bool) -> Vec<Inline> {
     let mut output: Vec<Inline> = Vec::with_capacity(inlines.len());
     for inline in inlines {

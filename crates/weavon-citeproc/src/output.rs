@@ -1013,8 +1013,7 @@ fn walk_lists(inlines: &mut [Inline]) {
 
 /// The parts of the quote that a period or a comma after `inline` moves into:
 /// `inline` itself when it is quoted, else the first quote at the end of an
-/// italic, bold or span part (oracle: `*Notes on **"the Sea"***.` gives
-/// `*Notes on **"the Sea."***`).
+/// italic, bold or span part.
 fn trailing_quote_mut(inline: &mut Inline) -> Option<&mut Vec<Inline>> {
     match inline {
         Inline::Quoted(_, parts) => Some(parts),
@@ -1048,10 +1047,10 @@ fn move_after_quotes(inlines: Vec<Inline>) -> Vec<Inline> {
         };
         let first_len = text.chars().next().map_or(0, char::len_utf8);
         let (first, after) = text.split_at(first_len);
-        if let Some(parts) = trailing_quote_mut(&mut inline) {
-            if !ends_with_punctuation(parts) {
-                parts.push(Inline::Str(weavon_core::shared::text_from(first)));
-            }
+        if let Some(parts) = trailing_quote_mut(&mut inline)
+            && !ends_with_punctuation(parts)
+        {
+            parts.push(Inline::Str(weavon_core::shared::text_from(first)));
         }
         let after = weavon_core::shared::text_from(after);
         out.push(inline);
@@ -1162,7 +1161,7 @@ mod tests {
 
     #[test]
     fn punctuation_moves_into_a_quote_at_the_end_of_a_formatted_part() {
-        // Pandoc 3.14 with the default style: a book titled `Notes on "the sea"`
+        // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> with the default style: a book titled `Notes on "the sea"`
         // gives `*Notes on "the Sea."*`, and `Notes on **"the sea"**` gives
         // `*Notes on **"the Sea."***`.
         let quoted = |parts: Vec<Inline>| Inline::Quoted(QuoteType::DoubleQuote, parts);
@@ -1184,8 +1183,8 @@ mod tests {
 
     #[test]
     fn punctuation_stops_at_the_first_quote_and_at_text_after_it() {
-        // Pandoc 3.14: `"a "deep""` gives `"a "Deep"."`, and `Notes on "the sea" now`
-        // keeps the period after the title.
+        // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->: `"a 'deep'"` gives `"A 'Deep'."`, and
+        // `Notes on "the sea" now` keeps the period after the title.
         let quoted = |parts: Vec<Inline>| Inline::Quoted(QuoteType::DoubleQuote, parts);
         let inner = quoted(vec![Inline::Str("deep".into())]);
         let moved = move_punctuation_inside_quotes(vec![
