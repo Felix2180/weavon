@@ -943,9 +943,6 @@ class SiteAssetsAndSizeLedgerTests(GateTestCase):
     def test_weakened_checks_fails_on_a_new_ignore_with_no_id(self) -> None:
         with tempfile.TemporaryDirectory(prefix="weavon-weakened-") as tmp:
             root = Path(tmp)
-            (root / "tools").mkdir()
-            for name in ("check_repo_hygiene.py", "hygiene_weakened.py", "check_notices.py", "issues_tidy.py"):
-                shutil.copy2(gate.ROOT / "tools" / name, root / "tools" / name)
             lib = root / "crates/demo/src/lib.rs"
             lib.parent.mkdir(parents=True)
             lib.write_text("#[test]\nfn a() {}\n", encoding="utf-8")
@@ -955,8 +952,10 @@ class SiteAssetsAndSizeLedgerTests(GateTestCase):
                 subprocess.run([*git, *argv], cwd=root, check=True, capture_output=True)
             lib.write_text("#[test]\n#[ignore]\nfn a() {}\n", encoding="utf-8")
             check = gate.CHECKS_BY_NAME["weakened-checks"]
-            reason = self.assertFails(check.run(gate.GateContext(root=root, profile="ci")))
-            self.assertIn("exit code 1", reason)
+            reason = self.assertFails(check.run(gate.GateContext(root=root, profile="ci", log_path=root / "log")))
+            log = (root / "log").read_text(encoding="utf-8")
+        self.assertIn("exit code 1", reason)
+        self.assertIn("[weakened-checks] crates/demo/src/lib.rs:2: new ignore mark", log)
 
     @planted_fault("bindings-native")
     def test_bindings_native_fails_when_build_fails(self) -> None:
@@ -1071,16 +1070,26 @@ class CargoPlantedFaultTests(GateTestCase):
     def test_planted_fault_time_limit_fails_only_in_the_timing_profile(self) -> None:
         lib_rs = (
             "#[cfg(test)]\nmod tests {\n    #[test]\n    fn planted() {\n"
-            "        if std::env::var_os(\"WEAVON_TIMING\").is_some() {\n            panic!(\"over the time limit\");\n        }\n"
+            "        let start = std::time::Instant::now();\n"
+            "        if std::env::var_os(\"WEAVON_TIMING\").is_some() {\n"
+            "            assert!(start.elapsed() < std::time::Duration::ZERO, \"over the time limit\");\n        }\n"
             "    }\n}\n"
         )
-        reason = self.assertFails(self._run("timing-tests", lib_rs))
-        self.assertIn("cargo test --workspace", reason)
-        with tempfile.TemporaryDirectory(prefix="weavon-timing-default-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="weavon-timing-tests-") as tmp:
             root = Path(tmp)
-            _cargo_crate(root, "planted", lib_rs)
+            (root / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/planted"]\nresolver = "2"\n', encoding="utf-8")
+            (root / "crates/planted/src").mkdir(parents=True)
+            (root / "crates/planted/Cargo.toml").write_text('[package]\nname = "planted"\nversion = "0.1.0"\nedition = "2021"\n', encoding="utf-8")
+            (root / "crates/planted/src/lib.rs").write_text(lib_rs, encoding="utf-8")
+            shutil.copy2(gate.ROOT / "rust-toolchain.toml", root / "rust-toolchain.toml")
+            subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=root, check=True, capture_output=True)
+            ctx = gate.GateContext(root=root, profile="local", log_path=root / "log")
             with mock.patch.dict(gate.os.environ, {"CARGO_TARGET_DIR": str(root / "target")}):
+                reason = self.assertFails(gate.CHECKS_BY_NAME["timing-tests"].run(ctx))
                 code, _ = gate.run_cmd(["cargo", "test", "--workspace", "--quiet"], gate.GateContext(root=root, profile="local"))
+            log = (root / "log").read_text(encoding="utf-8")
+        self.assertIn("tools/timing_tests.py", reason)
+        self.assertIn("FAIL planted: tests::planted: failed 3 of 3 attempts", log)
         self.assertEqual(code, 0, "the default test run must not apply the time limit")
 
 
