@@ -36,3 +36,11 @@ the original result and records the parts that changed. An oracle run that
 hit a limit gets another pair of runs on the next measurement. If an
 earlier result exists, the tool compares both new results with it and
 keeps its known differences.
+
+`edge_spaces.py` compares the text writers of Weavon and the oracle on
+blocks with edge spaces and breaks. It needs `WEAVON_ORACLE_PANDOC` and a
+built `weavon` program.
+
+```sh
+python3 tools/pivot/edge_spaces.py --writers plain,markdown --show-diffs
+```

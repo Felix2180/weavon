@@ -954,7 +954,6 @@ fn serve_http(state: &HttpState, stream: &TcpStream) {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
 
     use super::*;
 

@@ -2,6 +2,7 @@
 //! signed-area anti-aliased rasterizer, and PNG encoder for Weavon.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 
 pub mod font_bridge;
 pub mod pdf;

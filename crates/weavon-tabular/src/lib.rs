@@ -1,6 +1,7 @@
 //! CSV and TSV readers.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 
 use std::borrow::Cow;
 use std::ops::ControlFlow;
@@ -565,7 +566,6 @@ fn cell(text: &str) -> Cell {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
 
     use super::*;
 

@@ -584,7 +584,10 @@ fn page_title_from_path(path: &str) -> String {
     strip_notion_uuid(stem).to_owned()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the link rewrite passes the page data and the lookup tables as separate arguments"
+)]
 fn rewrite_notion_links(
     doc: &mut Pandoc,
     base_dir: &str,
@@ -628,7 +631,10 @@ fn rewrite_notion_links(
     });
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the link rewrite passes the page data and the lookup tables as separate arguments"
+)]
 fn rewrite_target(
     raw_url: &str,
     base_dir: &str,

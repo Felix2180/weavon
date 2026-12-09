@@ -1,6 +1,7 @@
 //! Rich Text Format (RTF) reader and writer.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 
 use std::sync::Arc;
 

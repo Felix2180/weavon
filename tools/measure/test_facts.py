@@ -44,6 +44,7 @@ def _build_minimal_repo_copy(dst_root: Path) -> None:
         "Cargo.toml",
         "rust-toolchain.toml",
         "CHANGELOG.md",
+        *(f"changelog.d/{f.name}" for f in sorted((ROOT / "changelog.d").glob("*.md"))),
         "README.md",
         "CITATION.cff",
         "Dockerfile",

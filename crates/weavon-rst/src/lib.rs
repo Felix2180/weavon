@@ -1,5 +1,7 @@
 //! Reads and writes reStructuredText documents.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+
 mod reader;
 mod writer;
 

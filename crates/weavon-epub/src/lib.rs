@@ -1,6 +1,7 @@
 //! Reads and writes EPUB archives.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 
 mod path;
 mod reader;

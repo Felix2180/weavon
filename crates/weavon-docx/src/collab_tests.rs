@@ -4,8 +4,6 @@
 //! output that <!-- facts:history-start -->Pandoc 3.13<!-- facts:history-end --> gave. Nobody has repeated the runs with
 //! <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 
-#![allow(clippy::unwrap_used)]
-
 use std::collections::BTreeMap;
 
 use weavon_archive::zip::{Archive, ArchiveLimits};

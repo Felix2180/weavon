@@ -1,8 +1,12 @@
 //! Cold modules split out of `weavon-commonmark` so they compile at
 //! `opt-level = "z"` in `dist` builds.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 #![forbid(unsafe_code)]
-#![allow(missing_docs)]
+#![allow(
+    missing_docs,
+    reason = "this crate is an internal split of `weavon-commonmark`; its items are not public API"
+)]
 
 pub mod attrs;
 pub mod cold_helpers;
