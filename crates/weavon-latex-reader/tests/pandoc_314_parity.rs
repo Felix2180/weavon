@@ -1370,4 +1370,53 @@ mod tests {
             "Error at (line 2, column 2):\nunexpected ()\n\n ^\n",
         );
     }
+
+    #[test]
+    fn issue96_float_caption_before_center() {
+        assert_ok(
+            "latex",
+            "\\documentclass{article}\n\\begin{document}\n\\begin{table}\n\\caption{Cap}\\label{t1}\n\\begin{center}\n\\begin{tabular}{ll}\na & b\n\\end{tabular}\n\\end{center}\n\\end{table}\n\\end{document}\n",
+            "[ Div\n    ( \"\" , [ \"center\" ] , [] )\n    [ Table\n        ( \"t1\" , [] , [] )\n        (Caption Nothing [ Plain [ Str \"Cap\" ] ])\n        [ ( AlignLeft , ColWidthDefault )\n        , ( AlignLeft , ColWidthDefault )\n        ]\n        (TableHead ( \"\" , [] , [] ) [])\n        [ TableBody\n            ( \"\" , [] , [] )\n            (RowHeadColumns 0)\n            []\n            [ Row\n                ( \"\" , [] , [] )\n                [ Cell\n                    ( \"\" , [] , [] )\n                    AlignDefault\n                    (RowSpan 1)\n                    (ColSpan 1)\n                    [ Plain [ Str \"a\" ] ]\n                , Cell\n                    ( \"\" , [] , [] )\n                    AlignDefault\n                    (RowSpan 1)\n                    (ColSpan 1)\n                    [ Plain [ Str \"b\" ] ]\n                ]\n            ]\n        ]\n        (TableFoot ( \"\" , [] , [] ) [])\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\documentclass{article}\n\\begin{document}\n\\begin{table}\n\\caption{Cap}\\label{t1}\n\\begin{tabular}{ll}\na & b\n\\end{tabular}\n\\end{table}\n\\end{document}\n",
+            "[ Table\n    ( \"t1\" , [] , [] )\n    (Caption Nothing [ Plain [ Str \"Cap\" ] ])\n    [ ( AlignLeft , ColWidthDefault )\n    , ( AlignLeft , ColWidthDefault )\n    ]\n    (TableHead ( \"\" , [] , [] ) [])\n    [ TableBody\n        ( \"\" , [] , [] )\n        (RowHeadColumns 0)\n        []\n        [ Row\n            ( \"\" , [] , [] )\n            [ Cell\n                ( \"\" , [] , [] )\n                AlignDefault\n                (RowSpan 1)\n                (ColSpan 1)\n                [ Plain [ Str \"a\" ] ]\n            , Cell\n                ( \"\" , [] , [] )\n                AlignDefault\n                (RowSpan 1)\n                (ColSpan 1)\n                [ Plain [ Str \"b\" ] ]\n            ]\n        ]\n    ]\n    (TableFoot ( \"\" , [] , [] ) [])\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{table}\n\\label{t1}\\caption{Cap}\n\\begin{center}\n\\begin{tabular}{ll}\na & b\n\\end{tabular}\n\\end{center}\n\\end{table}\n",
+            "[ Para [ Span ( \"t1\" , [] , [ ( \"label\" , \"t1\" ) ] ) [] ]\n, Div\n    ( \"\" , [ \"center\" ] , [] )\n    [ Table\n        ( \"t1\" , [] , [] )\n        (Caption Nothing [ Plain [ Str \"Cap\" ] ])\n        [ ( AlignLeft , ColWidthDefault )\n        , ( AlignLeft , ColWidthDefault )\n        ]\n        (TableHead ( \"\" , [] , [] ) [])\n        [ TableBody\n            ( \"\" , [] , [] )\n            (RowHeadColumns 0)\n            []\n            [ Row\n                ( \"\" , [] , [] )\n                [ Cell\n                    ( \"\" , [] , [] )\n                    AlignDefault\n                    (RowSpan 1)\n                    (ColSpan 1)\n                    [ Plain [ Str \"a\" ] ]\n                , Cell\n                    ( \"\" , [] , [] )\n                    AlignDefault\n                    (RowSpan 1)\n                    (ColSpan 1)\n                    [ Plain [ Str \"b\" ] ]\n                ]\n            ]\n        ]\n        (TableFoot ( \"\" , [] , [] ) [])\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{table}\n\\begin{center}\n\\caption{Cap}\\label{t1}\n\\begin{tabular}{ll}\na & b\n\\end{tabular}\n\\end{center}\n\\end{table}\n",
+            "[ Div\n    ( \"\" , [ \"center\" ] , [] )\n    [ Table\n        ( \"t1\" , [] , [] )\n        (Caption Nothing [ Plain [ Str \"Cap\" ] ])\n        [ ( AlignLeft , ColWidthDefault )\n        , ( AlignLeft , ColWidthDefault )\n        ]\n        (TableHead ( \"\" , [] , [] ) [])\n        [ TableBody\n            ( \"\" , [] , [] )\n            (RowHeadColumns 0)\n            []\n            [ Row\n                ( \"\" , [] , [] )\n                [ Cell\n                    ( \"\" , [] , [] )\n                    AlignDefault\n                    (RowSpan 1)\n                    (ColSpan 1)\n                    [ Plain [ Str \"a\" ] ]\n                , Cell\n                    ( \"\" , [] , [] )\n                    AlignDefault\n                    (RowSpan 1)\n                    (ColSpan 1)\n                    [ Plain [ Str \"b\" ] ]\n                ]\n            ]\n        ]\n        (TableFoot ( \"\" , [] , [] ) [])\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{table*}\n\\caption{Cap}\\label{t1}\n\\begin{center}\n\\begin{tabular}{ll}\na & b\n\\end{tabular}\n\\end{center}\n\\end{table*}\n",
+            "[ Div\n    ( \"\" , [ \"table*\" ] , [] )\n    [ Div\n        ( \"\" , [ \"center\" ] , [] )\n        [ Table\n            ( \"\" , [] , [] )\n            (Caption Nothing [])\n            [ ( AlignLeft , ColWidthDefault )\n            , ( AlignLeft , ColWidthDefault )\n            ]\n            (TableHead ( \"\" , [] , [] ) [])\n            [ TableBody\n                ( \"\" , [] , [] )\n                (RowHeadColumns 0)\n                []\n                [ Row\n                    ( \"\" , [] , [] )\n                    [ Cell\n                        ( \"\" , [] , [] )\n                        AlignDefault\n                        (RowSpan 1)\n                        (ColSpan 1)\n                        [ Plain [ Str \"a\" ] ]\n                    , Cell\n                        ( \"\" , [] , [] )\n                        AlignDefault\n                        (RowSpan 1)\n                        (ColSpan 1)\n                        [ Plain [ Str \"b\" ] ]\n                    ]\n                ]\n            ]\n            (TableFoot ( \"\" , [] , [] ) [])\n        ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{table}\n\\caption{Cap}\n\\label{t1}\n\\begin{center}\n\\begin{tabular}{ll}\na & b\n\\end{tabular}\n\\end{center}\n\\end{table}\n",
+            "[ Div\n    ( \"\" , [ \"center\" ] , [] )\n    [ Table\n        ( \"t1\" , [] , [] )\n        (Caption Nothing [ Plain [ Str \"Cap\" ] ])\n        [ ( AlignLeft , ColWidthDefault )\n        , ( AlignLeft , ColWidthDefault )\n        ]\n        (TableHead ( \"\" , [] , [] ) [])\n        [ TableBody\n            ( \"\" , [] , [] )\n            (RowHeadColumns 0)\n            []\n            [ Row\n                ( \"\" , [] , [] )\n                [ Cell\n                    ( \"\" , [] , [] )\n                    AlignDefault\n                    (RowSpan 1)\n                    (ColSpan 1)\n                    [ Plain [ Str \"a\" ] ]\n                , Cell\n                    ( \"\" , [] , [] )\n                    AlignDefault\n                    (RowSpan 1)\n                    (ColSpan 1)\n                    [ Plain [ Str \"b\" ] ]\n                ]\n            ]\n        ]\n        (TableFoot ( \"\" , [] , [] ) [])\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\caption{Cap}\\label{t1}\nx\n",
+            "[ Para [ Str \"x\" ] ]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\caption{Cap}\\label{t1}\n\nx\n",
+            "[ Para [ Str \"x\" ] ]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{foo}\n\\caption{Cap}\\label{t1}\nx\n\\end{foo}\n",
+            "[ Div ( \"\" , [ \"foo\" ] , [] ) [ Para [ Str \"x\" ] ] ]\n",
+        );
+    }
 }

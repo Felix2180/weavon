@@ -493,3 +493,39 @@ input = "\\centerline[o]{a}\n"
 [[case]]
 id = "structure-123"
 input = "\\begin{itemize}\\item x \\centerline{y} z\\end{itemize}\n"
+
+[[case]]
+id = "structure-124"
+input = "\\documentclass{article}\n\\begin{document}\n\\begin{table}\n\\caption{Cap}\\label{t1}\n\\begin{center}\n\\begin{tabular}{ll}\na & b\n\\end{tabular}\n\\end{center}\n\\end{table}\n\\end{document}\n"
+
+[[case]]
+id = "structure-125"
+input = "\\documentclass{article}\n\\begin{document}\n\\begin{table}\n\\caption{Cap}\\label{t1}\n\\begin{tabular}{ll}\na & b\n\\end{tabular}\n\\end{table}\n\\end{document}\n"
+
+[[case]]
+id = "structure-126"
+input = "\\begin{table}\n\\label{t1}\\caption{Cap}\n\\begin{center}\n\\begin{tabular}{ll}\na & b\n\\end{tabular}\n\\end{center}\n\\end{table}\n"
+
+[[case]]
+id = "structure-127"
+input = "\\begin{table}\n\\begin{center}\n\\caption{Cap}\\label{t1}\n\\begin{tabular}{ll}\na & b\n\\end{tabular}\n\\end{center}\n\\end{table}\n"
+
+[[case]]
+id = "structure-128"
+input = "\\begin{table*}\n\\caption{Cap}\\label{t1}\n\\begin{center}\n\\begin{tabular}{ll}\na & b\n\\end{tabular}\n\\end{center}\n\\end{table*}\n"
+
+[[case]]
+id = "structure-129"
+input = "\\begin{table}\n\\caption{Cap}\n\\label{t1}\n\\begin{center}\n\\begin{tabular}{ll}\na & b\n\\end{tabular}\n\\end{center}\n\\end{table}\n"
+
+[[case]]
+id = "structure-130"
+input = "\\caption{Cap}\\label{t1}\nx\n"
+
+[[case]]
+id = "structure-131"
+input = "\\caption{Cap}\\label{t1}\n\nx\n"
+
+[[case]]
+id = "structure-132"
+input = "\\begin{foo}\n\\caption{Cap}\\label{t1}\nx\n\\end{foo}\n"
