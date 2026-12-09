@@ -6043,6 +6043,12 @@
       "reason": "earlier release behaviour or provenance"
     },
     {
+      "path": "CHANGELOG.md",
+      "text": "  all 61 workspace crates, WebAssembly, and Python and Node.js native",
+      "class": "history",
+      "reason": "crate count of the released v0.3.0 workspace"
+    },
+    {
       "path": "crates/weavon-asciidoc/tests/table_gaps.rs",
       "text": "//! Regression tests for AsciiDoc table writer parity with Pandoc 3.14.",
       "class": "record",

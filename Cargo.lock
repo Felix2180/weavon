@@ -1146,6 +1146,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "weavon-scene"
+version = "0.3.0"
+dependencies = [
+ "weavon-ast",
+ "weavon-core",
+]
+
+[[package]]
 name = "weavon-server"
 version = "0.3.0"
 dependencies = [

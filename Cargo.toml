@@ -10,6 +10,7 @@ members = [
     "crates/weavon-data",
     "crates/weavon-buildutil",
     "crates/weavon-core",
+    "crates/weavon-scene",
     "crates/weavon",
     "crates/weavon-cli",
     "crates/weavon-harness",

@@ -167,7 +167,7 @@ Measured results are in [the benchmark tables](docs/BENCHMARKS.md#weavon-v030).
   works. Source installs skip Zopfli compression unless `WEAVON_ZOPFLI=1` is
   set, so they build fast.
 - Lower the minimum supported Rust version (MSRV) from 1.99 to <!-- fact:msrv -->1.88<!-- /fact --> across
-  all <!-- fact:crates -->61<!-- /fact --> workspace crates, WebAssembly, and Python and Node.js native
+  all 61 workspace crates, WebAssembly, and Python and Node.js native
   bindings.
 
 ### Command line
