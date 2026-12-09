@@ -106,17 +106,7 @@
       "weavon-wasm-filter": 1,
       "weavon-wiki": 5
     },
-    "test-file-lines": {
-      "weavon-cli": 1,
-      "weavon-docx": 1,
-      "weavon-highlight": 4,
-      "weavon-html": 1,
-      "weavon-latex": 1,
-      "weavon-markdown-writer": 1,
-      "weavon-office": 1,
-      "weavon-pdf": 3,
-      "weavon-server": 1
-    },
+    "test-file-lines": {},
     "fn-lines": {
       "weavon": 9,
       "weavon-archive": 2,
@@ -160,41 +150,9 @@
     },
     "flat-match": {},
     "allow-reason": {
-      "weavon-asciidoc": 2,
-      "weavon-ast": 1,
-      "weavon-c": 20,
-      "weavon-citeproc": 37,
-      "weavon-commonmark": 2,
-      "weavon-commonmark-cold": 1,
-      "weavon-core": 1,
-      "weavon-data": 1,
-      "weavon-docx": 20,
-      "weavon-highlight": 2,
-      "weavon-html": 2,
-      "weavon-html-core": 5,
-      "weavon-html-reader": 1,
-      "weavon-latex-core": 1,
-      "weavon-latex-reader": 1,
-      "weavon-latex-reader-core": 1,
-      "weavon-lua": 15,
-      "weavon-markdown-core": 3,
-      "weavon-markdown-writer": 1,
-      "weavon-office": 3,
-      "weavon-org": 1,
-      "weavon-roff": 3,
-      "weavon-rtf": 3,
-      "weavon-tail-writers": 1,
-      "weavon-vector": 10,
-      "weavon-wasm": 16,
-      "weavon-wiki": 2,
-      "weavon-yaml": 1
+      "weavon-docx": 20
     },
-    "ignore-reason": {
-      "weavon-highlight": 10,
-      "weavon-latex-reader": 1,
-      "weavon-markdown": 2,
-      "weavon-markdown-writer": 1
-    },
+    "ignore-reason": {},
     "helper-copy": {
       "weavon": 15,
       "weavon-archive": 5,
@@ -243,9 +201,7 @@
       "weavon-wiki": 2,
       "weavon-xmlformats": 2
     },
-    "test-assert": {
-      "weavon-ast": 1
-    },
+    "test-assert": {},
     "format-string": {
       "weavon": 88,
       "weavon-archive": 1,
