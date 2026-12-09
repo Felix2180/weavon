@@ -241,4 +241,18 @@ fn compat_nested_table_cells_take_the_alignment_of_the_outer_cell() {
     outer.col_specs[0].align = Alignment::AlignCenter;
     let xml = document(vec![Block::Table(outer)], CompatMode::Pandoc3_14);
     assert!(xml.contains(INNER_CELL), "centred column: {xml}");
+
+    let Block::Table(mut inner) = inner() else {
+        unreachable!()
+    };
+    inner.col_specs[0].align = Alignment::AlignRight;
+    let Block::Table(mut outer) = table(1, vec![vec![Block::Table(inner)]], "") else {
+        unreachable!()
+    };
+    outer.col_specs[0].align = Alignment::AlignLeft;
+    let xml = document(vec![Block::Table(outer)], CompatMode::Pandoc3_14);
+    assert!(
+        xml.contains(r#"<w:jc w:val="left" /><w:jc w:val="right" /></w:pPr>"#),
+        "two alignments: {xml}"
+    );
 }

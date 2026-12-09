@@ -5,7 +5,7 @@ use weavon_core::shared::stringify_blocks;
 use weavon_core::{CaptionPosition, Error, Extension, Result, Term};
 
 use super::Renderer;
-use super::blocks::Flow;
+use super::blocks::{Flow, Justification};
 use super::inlines::Piece;
 use super::styles::Kind;
 use super::xml::{Xml, block_bookmark_end, bookmark_end};
@@ -290,6 +290,9 @@ impl Renderer<'_> {
                 if cell.align != Alignment::AlignDefault {
                     cell_flow.alignment = alignment(cell.align);
                 }
+                if !self.native {
+                    cell_flow.alignment = cell_flow.alignment.union(flow.alignment);
+                }
                 open_cell(out, cols, (rows > 1).then_some("restart"));
                 if cell.content.is_empty() {
                     self.empty_table_cell(out);
@@ -416,7 +419,11 @@ impl Renderer<'_> {
             open_cell(content, 1, None);
             let mut cell_flow = Flow {
                 style: matches!(block, Block::Plain(_)).then_some("Compact"),
-                alignment: Some("center"),
+                alignment: if self.native {
+                    Justification::CENTER
+                } else {
+                    Justification::CENTER.union(flow.alignment)
+                },
                 level: if self.native { 0 } else { flow.level },
                 run: flow.run,
                 bidi: flow.bidi,
@@ -664,12 +671,12 @@ fn is_seq_field(inline: &Inline) -> bool {
     }
 }
 
-fn alignment(align: Alignment) -> Option<&'static str> {
+fn alignment(align: Alignment) -> Justification {
     match align {
-        Alignment::AlignDefault => None,
-        Alignment::AlignLeft => Some("left"),
-        Alignment::AlignRight => Some("right"),
-        Alignment::AlignCenter => Some("center"),
+        Alignment::AlignDefault => Justification::NONE,
+        Alignment::AlignLeft => Justification::LEFT,
+        Alignment::AlignRight => Justification::RIGHT,
+        Alignment::AlignCenter => Justification::CENTER,
     }
 }
 

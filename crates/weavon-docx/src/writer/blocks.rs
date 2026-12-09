@@ -9,11 +9,38 @@ use super::styles::Kind;
 use super::xml::{Xml, block_bookmark_end, bookmark_end};
 use super::{LinkPart, Renderer};
 
+/// The `w:jc` values of a paragraph, as a set. In compat mode, a cell of a
+/// nested table adds its alignment to those of the outer cells, and Pandoc
+/// writes one `w:jc` for each value, in the order of `JUSTIFICATIONS`.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Justification(u8);
+
+const JUSTIFICATIONS: [&str; 3] = ["center", "left", "right"];
+
+impl Justification {
+    pub(super) const NONE: Self = Self(0);
+    pub(super) const CENTER: Self = Self(1);
+    pub(super) const LEFT: Self = Self(2);
+    pub(super) const RIGHT: Self = Self(4);
+
+    pub(super) fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    fn values(self) -> impl Iterator<Item = &'static str> {
+        JUSTIFICATIONS
+            .into_iter()
+            .enumerate()
+            .filter(move |(bit, _)| self.0 & (1 << bit) != 0)
+            .map(|(_, value)| value)
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct Flow<'a> {
     pub(super) style: Option<&'a str>,
     pub(super) custom: Option<&'a str>,
-    pub(super) alignment: Option<&'a str>,
+    pub(super) alignment: Justification,
     pub(super) run: Run<'a>,
     pub(super) level: usize,
     pub(super) bidi: bool,
@@ -443,7 +470,7 @@ impl Renderer<'_> {
             let indent = 720 * flow.level;
             let _ = write!(out, "<w:ind w:left=\"{indent}\" w:firstLine=\"0\" />");
         }
-        if let Some(align) = flow.alignment {
+        for align in flow.alignment.values() {
             let _ = write!(out, "<w:jc w:val=\"{align}\" />");
         }
         self.paragraph_mark_change(out);

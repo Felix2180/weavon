@@ -12,6 +12,9 @@
   a table or a figure has no number and no empty numbered paragraph. A table
   in a list item is indented to the level of the item. A plain block at any
   depth of a list item takes the `Compact` style.
+- In compat mode, give the paragraphs of a nested table cell the alignment of
+  each outer cell and of a figure, as Pandoc does. Pandoc writes one `w:jc`
+  element for each distinct alignment.
 - Define the `Bibliography` style in the default `styles.xml` (issue 102).
   Before, `--citeproc` output used the style but did not define it.
 - In compat mode without `--reference-doc`, define each style ID of the
