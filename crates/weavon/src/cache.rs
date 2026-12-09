@@ -26,6 +26,7 @@ pub use persistent::{
 
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -259,18 +260,18 @@ impl BatchCache {
     }
 
     /// Keeps a parsed value while the table has space.
-    #[allow(
-        clippy::map_entry,
-        reason = "a new key needs a count check before the insert, so the entry API does not fit"
-    )]
     fn keep_parsed(&self, slot: ParsedKey, value: Parsed) {
-        let key = CacheKey::Parsed(slot);
         let mut map = write(&self.entries);
-        if map.contains_key(&key) {
-            map.insert(key, CacheVal::Parsed(value));
-        } else if self.parsed_count.load(Ordering::Relaxed) < MAX_PARSED_ENTRIES {
-            map.insert(key, CacheVal::Parsed(value));
-            self.parsed_count.fetch_add(1, Ordering::Relaxed);
+        match map.entry(CacheKey::Parsed(slot)) {
+            Entry::Occupied(mut entry) => {
+                entry.insert(CacheVal::Parsed(value));
+            }
+            Entry::Vacant(entry) => {
+                if self.parsed_count.load(Ordering::Relaxed) < MAX_PARSED_ENTRIES {
+                    entry.insert(CacheVal::Parsed(value));
+                    self.parsed_count.fetch_add(1, Ordering::Relaxed);
+                }
+            }
         }
     }
 
@@ -667,18 +668,18 @@ impl BatchCache {
         })
     }
 
-    #[allow(
-        clippy::map_entry,
-        reason = "a new key needs a count check before the insert, so the entry API does not fit"
-    )]
     fn keep_template(&self, key: TemplateDigestKey, template: Arc<Template>) {
-        let slot = CacheKey::Template(key);
         let mut map = write(&self.entries);
-        if map.contains_key(&slot) {
-            map.insert(slot, CacheVal::Parsed(template));
-        } else if self.template_count.load(Ordering::Relaxed) < MAX_PARSED_ENTRIES {
-            map.insert(slot, CacheVal::Parsed(template));
-            self.template_count.fetch_add(1, Ordering::Relaxed);
+        match map.entry(CacheKey::Template(key)) {
+            Entry::Occupied(mut entry) => {
+                entry.insert(CacheVal::Parsed(template));
+            }
+            Entry::Vacant(entry) => {
+                if self.template_count.load(Ordering::Relaxed) < MAX_PARSED_ENTRIES {
+                    entry.insert(CacheVal::Parsed(template));
+                    self.template_count.fetch_add(1, Ordering::Relaxed);
+                }
+            }
         }
     }
 
