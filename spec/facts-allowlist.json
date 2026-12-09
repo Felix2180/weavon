@@ -6611,6 +6611,96 @@
       "text": "        self.assertIn(\"gate: FAIL: 2 of 3 checks failed\", err)",
       "class": "not-a-fact",
       "reason": "count of planted checks in a gate unit test, not a Weavon fact"
+    },
+    {
+      "path": "crates/weavon-cli/tools/oracle_tests.py",
+      "text": "/dev/null and a limit of 120 seconds. At the limit the tool stops the whole",
+      "class": "not-a-fact",
+      "reason": "tool timeout, heap limit, or exit code (120 seconds)"
+    },
+    {
+      "path": "crates/weavon-cli/tools/oracle_tests.py",
+      "text": "code 1 when a test fails or times out.",
+      "class": "not-a-fact",
+      "reason": "tool timeout, heap limit, or exit code (1 when a test)"
+    },
+    {
+      "path": "crates/weavon-docx/tools/csl_id_oracle.py",
+      "text": "Environment: WEAVON_ORACLE_PANDOC (the Pandoc 3.14 binary) and WEAVON_BIN",
+      "class": "record",
+      "reason": "Pandoc 3.14 oracle that an oracle probe tool runs"
+    },
+    {
+      "path": "crates/weavon-docx/tools/csl_id_oracle.py",
+      "text": "got_weavon = citation_ids([weavon, \"--compat=pandoc-3.14\"], path)",
+      "class": "record",
+      "reason": "the --compat=pandoc-3.14 option value of an oracle probe command"
+    },
+    {
+      "path": "crates/weavon-docx/tools/docx_oracle_compare.py",
+      "text": "Environment: WEAVON_ORACLE_PANDOC (the Pandoc 3.14 binary) and WEAVON_BIN",
+      "class": "record",
+      "reason": "Pandoc 3.14 oracle that an oracle probe tool runs"
+    },
+    {
+      "path": "crates/weavon-docx/tools/docx_oracle_compare.py",
+      "text": "\"Pandoc exhausts its 3 GB heap; Weavon stops at the note cycle (docs/ISSUES.md I-DOCX-01)\"",
+      "class": "not-a-fact",
+      "reason": "tool timeout, heap limit, or exit code (3 GB)"
+    },
+    {
+      "path": "crates/weavon-docx/tools/docx_oracle_compare.py",
+      "text": "return \"timeout\", b\"\", b\"no exit after 120 s\"",
+      "class": "not-a-fact",
+      "reason": "tool timeout, heap limit, or exit code (120 s)"
+    },
+    {
+      "path": "crates/weavon-docx/tools/docx_oracle_compare.py",
+      "text": "b = run([weavon, \"--compat=pandoc-3.14\"] + command, case, env)",
+      "class": "record",
+      "reason": "the --compat=pandoc-3.14 option value of an oracle probe command"
+    },
+    {
+      "path": "crates/weavon-docx/tools/docx_oracle_compare.py",
+      "text": "for name, program in ((\"oracle\", [oracle]), (\"weavon\", [weavon, \"--compat=pandoc-3.14\"])):",
+      "class": "record",
+      "reason": "the --compat=pandoc-3.14 option value of an oracle probe command"
+    },
+    {
+      "path": "crates/weavon-docx/tools/paragraph_marks_probe.py",
+      "text": "\"\"\"Show how Pandoc 3.14 and weavon read DOCX paragraphs with a tracked",
+      "class": "record",
+      "reason": "Pandoc 3.14 oracle that an oracle probe tool runs"
+    },
+    {
+      "path": "crates/weavon-docx/tools/paragraph_marks_probe.py",
+      "text": "oracle = [os.environ[\"WEAVON_ORACLE_PANDOC\"]]; weavon = [os.environ[\"WEAVON_BIN\"], \"--compat=pandoc-3.14\"]",
+      "class": "record",
+      "reason": "the --compat=pandoc-3.14 option value of an oracle probe command"
+    },
+    {
+      "path": "crates/weavon-lua/tools/classic-probe.py",
+      "text": "the oracle ($WEAVON_ORACLE_PANDOC) and with `weavon --compat=pandoc-3.14`.",
+      "class": "record",
+      "reason": "the --compat=pandoc-3.14 option value of an oracle probe command"
+    },
+    {
+      "path": "crates/weavon-lua/tools/classic-probe.py",
+      "text": "programs = [(\"pandoc\", pandoc, []), (\"weavon\", weavon, [\"--compat=pandoc-3.14\"])]",
+      "class": "record",
+      "reason": "the --compat=pandoc-3.14 option value of an oracle probe command"
+    },
+    {
+      "path": "crates/weavon-markdown-writer/tools/json_cases_probe.py",
+      "text": "($WEAVON_ORACLE_PANDOC) and with `weavon --compat=pandoc-3.14`, and",
+      "class": "record",
+      "reason": "the --compat=pandoc-3.14 option value of an oracle probe command"
+    },
+    {
+      "path": "crates/weavon-markdown-writer/tools/json_cases_probe.py",
+      "text": "programs = [(\"pandoc\", pandoc, []), (\"weavon\", weavon, [\"--compat=pandoc-3.14\"])]",
+      "class": "record",
+      "reason": "the --compat=pandoc-3.14 option value of an oracle probe command"
     }
   ],
   "classes": [
