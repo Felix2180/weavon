@@ -436,6 +436,7 @@ impl<'a> Render<'a> {
         let mut docs = Vec::with_capacity(nodes.len());
         let mut after_markup = false;
         let mut after_linebreak = false;
+        let mut after_newline = false;
         let mut groups = nodes
             .chunk_by(|a, b| matches!((a, b), (Inline::Str(_), Inline::Str(_))))
             .peekable();
@@ -448,7 +449,7 @@ impl<'a> Render<'a> {
             if after_linebreak && matches!(node, Inline::SoftBreak) {
                 continue;
             }
-            if after_linebreak && matches!(node, Inline::Space) {
+            if (after_linebreak || after_newline) && matches!(node, Inline::Space) {
                 docs.push(layout::literal("{}"));
                 after_linebreak = false;
             }
@@ -456,7 +457,7 @@ impl<'a> Render<'a> {
                 next_node,
                 Some(Inline::Space | Inline::SoftBreak | Inline::LineBreak)
             );
-            let doc = if group.len() > 1 {
+            let doc = if matches!(node, Inline::Str(_)) {
                 let text = group
                     .iter()
                     .filter_map(|node| match node {
@@ -464,8 +465,13 @@ impl<'a> Render<'a> {
                         _ => None,
                     })
                     .collect::<String>();
-                layout::literal(escape(&text, after_markup, trailing_dollar))
+                let line_start = after_linebreak || after_newline;
+                if !text.is_empty() {
+                    after_newline = text.ends_with('\n');
+                }
+                layout::literal(escape(&text, after_markup, trailing_dollar, line_start))
             } else {
+                after_newline = false;
                 self.inline(node, depth, after_markup, trailing_dollar)?
             };
             let empty_str = matches!(node, Inline::Str(s) if s.is_empty()) && group.len() == 1;
@@ -493,7 +499,9 @@ impl<'a> Render<'a> {
             layout::literal(start) + text + layout::literal(end)
         };
         Ok(match node {
-            Inline::Str(text) => layout::literal(escape(text, after_markup, trailing_dollar)),
+            Inline::Str(text) => {
+                layout::literal(escape(text, after_markup, trailing_dollar, false))
+            }
             Inline::Space => layout::space(),
             Inline::SoftBreak if self.options.wrap_text == WrapOption::WrapPreserve => layout::cr(),
             Inline::SoftBreak => layout::space(),
@@ -697,11 +705,19 @@ fn escape_attribute(text: &str) -> String {
     result
 }
 
-fn escape(text: &str, after_markup: bool, trailing_dollar: bool) -> String {
+/// Escapes text for Djot. A space that starts a line gets an empty `{}`
+/// before it, as Pandoc writes, so that the line keeps its leading space.
+/// `line_start` tells whether the text itself starts a line.
+fn escape(text: &str, after_markup: bool, trailing_dollar: bool, line_start: bool) -> String {
     let mut result = String::new();
     let mut after_bracket = after_markup;
+    let mut at_line_start = line_start;
     for (offset, c) in text.char_indices() {
         let rest = weavon_core::shared::str_from(text, offset + c.len_utf8());
+        if at_line_start && c == ' ' {
+            result.push_str("{}");
+        }
+        at_line_start = c == '\n';
         match c {
             '…' => result.push_str("..."),
             '–' => result.push_str("--"),
