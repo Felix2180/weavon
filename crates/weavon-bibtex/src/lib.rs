@@ -1,6 +1,7 @@
 //! BibTeX, BibLaTeX and RIS format entry points.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 
 mod bib;
 mod endnote;

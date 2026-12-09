@@ -9,6 +9,8 @@
 //!
 //! The crate has no dependency, and it does no input or output.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+
 mod compose;
 
 /// A count of the work of the crate. The time tests compare it with the

@@ -8,6 +8,8 @@
 //! The build compresses the data files in groups. The crate decompresses
 //! each group when a caller first asks for a file in that group.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+
 mod blob;
 pub mod cold;
 pub mod csl;

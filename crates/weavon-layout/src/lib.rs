@@ -33,6 +33,8 @@
 //! assert_eq!(doc.render(Some(8)), "  one\n  two\n  three");
 //! ```
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+
 mod operations;
 #[cfg(test)]
 mod oracle_tests;
