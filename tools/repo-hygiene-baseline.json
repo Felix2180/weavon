@@ -247,25 +247,9 @@
       "weavon-wiki": 17,
       "weavon-xmlformats": 21
     },
-    "tool-reader": {
-      "(repo)": 3,
-      "weavon-ast": 1,
-      "weavon-citeproc": 2,
-      "weavon-cli": 2,
-      "weavon-latex-reader": 1,
-      "weavon-lua": 8,
-      "weavon-markdown": 1
-    },
+    "tool-reader": {},
     "unused-dep": {
-      "weavon-ast": 1,
-      "weavon-epub": 2,
-      "weavon-highlight": 2,
-      "weavon-lua": 1,
-      "weavon-markdown-core": 1,
-      "weavon-office": 2,
-      "weavon-pdf": 1,
-      "weavon-wiki": 2,
-      "weavon-xmlformats": 1
+      "weavon-lua": 1
     },
     "host-call": {}
   }
