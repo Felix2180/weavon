@@ -140,18 +140,21 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 if let Some(float) = self.floats.last_mut() {
                     float.caption = Some((short, long));
                 }
-                if !self.floats.is_empty() {
-                    self.skip_blank();
-                    if self
-                        .peek_raw()
-                        .is_some_and(|tok| self.is_word(tok, "label"))
-                    {
-                        self.bump();
-                        self.star();
-                        let label = self.argument_text()?;
-                        if let Some(float) = self.floats.last_mut() {
-                            float.label = Some(label);
-                        }
+                self.skip_blank();
+                let takes_label = {
+                    let mut after = self.scan();
+                    after.next().is_some_and(|tok| self.is_word(tok, "label"))
+                        && (!self.floats.is_empty()
+                            || after
+                                .find(|tok| tok.kind() != Kind::Space)
+                                .is_none_or(|tok| tok.kind() != Kind::Other('*')))
+                };
+                if takes_label {
+                    self.bump();
+                    self.star();
+                    let label = self.argument_text()?;
+                    if let Some(float) = self.floats.last_mut() {
+                        float.label = Some(label);
                     }
                 }
                 Ok(true)

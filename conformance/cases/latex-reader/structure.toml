@@ -393,3 +393,51 @@ input = "\\address{Line one\\\\Line two}\n\\address[l1]{B}\n"
 [[case]]
 id = "structure-098"
 input = "\\dedication{D}\\publishers{P}\\subject{S}\\titlehead{H}\n\\extratitle{E}\\uppertitleback{U}\\lowertitleback{L}\n"
+
+[[case]]
+id = "structure-099"
+input = "\\begin{wrapfigure}{r}{0.4\\textwidth}\n\\includegraphics{fig.png}\n\\caption{Cap}\\label{f1}\n\\end{wrapfigure}\n"
+
+[[case]]
+id = "structure-100"
+input = "\\begin{wraptable}{r}{3cm}\n\\begin{tabular}{l}a\\end{tabular}\n\\caption{Cap}\\label{t1}\n\\end{wraptable}\n"
+
+[[case]]
+id = "structure-101"
+input = "\\begin{wrapfigure}[10]{r}{3cm}\n\\includegraphics{fig.png}\n\\caption{Cap}\n\\label{f1}\n\\end{wrapfigure}\n"
+
+[[case]]
+id = "structure-102"
+input = "\\begin{center}\n\\caption{Cap}\\label{c1}\n\\end{center}\n"
+
+[[case]]
+id = "structure-103"
+input = "\\begin{minipage}{3cm}\n\\caption{Cap}\\label{m1}\n\\end{minipage}\n"
+
+[[case]]
+id = "structure-104"
+input = "\\caption{Cap}\\label{x1}\n"
+
+[[case]]
+id = "structure-105"
+input = "\\begin{quote}\n\\caption{Cap}\\label{q1}\n\\end{quote}\n"
+
+[[case]]
+id = "structure-106"
+input = "\\begin{wrapfigure}{r}{3cm}\n\\caption{Cap}\\label{f1}\\label{f2}\n\\end{wrapfigure}\n"
+
+[[case]]
+id = "structure-107"
+input = "\\caption{a}\n\n\\label{x}\n"
+
+[[case]]
+id = "structure-108"
+input = "a \\caption{b}\\label{y} c\n"
+
+[[case]]
+id = "structure-109"
+input = "\\begin{center}\n\\caption{a}\n% comment\n\\label{z}\ntext\n\\end{center}\n"
+
+[[case]]
+id = "structure-110"
+input = "\\caption{a}  \\label*{x}\n"
