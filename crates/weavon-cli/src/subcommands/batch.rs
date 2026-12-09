@@ -4403,7 +4403,7 @@ fn mark_weavon_output_dir(output_root: &Path, project_root: Option<&Path>) {
         return;
     }
     if output_root.is_dir() {
-        let _ = std::fs::write(output_root.join(OUTPUT_MARKER), b"weavon-output\n");
+        let _ = write_bytes_atomic(&output_root.join(OUTPUT_MARKER), b"weavon-output\n");
     }
 }
 
