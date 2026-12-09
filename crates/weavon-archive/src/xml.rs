@@ -257,9 +257,9 @@ pub enum XmlError {
         start: XmlPos,
         /// End of the error span, exclusive.
         end: XmlPos,
-        /// Name of the entity.
+        /// Name of the entity, after a `%` for a parameter entity.
         name: Text,
-        /// The system identifier of the declaration, or an empty string.
+        /// The system identifier of the declaration.
         system_id: Text,
     },
     /// Input bytes are not valid UTF-8.
@@ -276,10 +276,12 @@ impl XmlError {
     pub fn format_pandoc(&self) -> Text {
         match self {
             XmlError::Syntax { start, end, detail } => format!("{start}-{end}: {detail}").into(),
-            XmlError::UnknownEntity { start, end, name }
-            | XmlError::ExternalEntity {
+            XmlError::UnknownEntity { start, end, name } => {
+                format!("{start}-{end}: Unresolved entity &{name};").into()
+            }
+            XmlError::ExternalEntity {
                 start, end, name, ..
-            } => format!("{start}-{end}: Unresolved entity &{name};").into(),
+            } => format!("{start}-{end}: Unresolved entity {}", reference(name)).into(),
             XmlError::Depth(limit) => {
                 format!("XML nesting exceeded limit of {limit} levels").into()
             }
@@ -304,6 +306,16 @@ impl std::error::Error for XmlError {}
 
 const MAX_SHOWN_SYSTEM_ID: usize = 200;
 
+/// Returns the reference to the entity `name` as XML writes it: `&name;`,
+/// or `%name;` for a parameter entity.
+fn reference(name: &str) -> String {
+    if name.starts_with('%') {
+        format!("{name};")
+    } else {
+        format!("&{name};")
+    }
+}
+
 impl XmlError {
     /// Returns the refusal for a reference to an external entity in the XML
     /// of a `format` file (for example `DOCX`), and `None` for each other
@@ -317,9 +329,10 @@ impl XmlError {
             return None;
         };
         let shown: String = system_id.chars().take(MAX_SHOWN_SYSTEM_ID).collect();
+        let reference = reference(name);
         Some(Error::Parse(
             format!(
-                "The {format} file uses the external entity &{name}; (system identifier {shown:?}) in its XML. Weavon does not load external entities, so it refuses the file. Remove the DOCTYPE declaration and the entity reference from the XML."
+                "The {format} file uses the external entity {reference} (system identifier {shown:?}) in its XML. Weavon does not load external entities, so it refuses the file. Remove the DOCTYPE declaration and the entity reference from the XML."
             )
             .into(),
         ))
@@ -790,6 +803,9 @@ struct Parser<'a, 'pi> {
     interned: Vec<Arc<str>>,
     entities: BTreeMap<Text, Text>,
     external_system_ids: BTreeMap<Text, Text>,
+    /// The parameter entities under [`ExternalEntities::Refuse`]: the system
+    /// identifier of an external one, `None` for an internal one.
+    parameter_entities: BTreeMap<Text, Option<Text>>,
     entity_bytes: usize,
     dom_budget: usize,
     dom_bytes: usize,
@@ -826,6 +842,7 @@ impl<'a, 'pi> Parser<'a, 'pi> {
             interned: Vec::new(),
             entities: BTreeMap::new(),
             external_system_ids: BTreeMap::new(),
+            parameter_entities: BTreeMap::new(),
             entity_bytes: 0,
             dom_budget,
             dom_bytes: 0,
@@ -1516,7 +1533,12 @@ impl<'a, 'pi> Parser<'a, 'pi> {
         };
         let subset = &raw[start..start + rel_end];
         let mut cur = subset;
-        while let Some(at) = cur.find('<') {
+        loop {
+            let at = cur.find('<').unwrap_or(cur.len());
+            self.check_parameter_references(&cur[..at], &span)?;
+            if at == cur.len() {
+                break;
+            }
             cur = &cur[at..];
             let Some(length) = xml_scan::dtd_markup_len(cur.as_bytes()) else {
                 return Err(self.syntax_span(span, "unclosed markup in DTD"));
@@ -1531,7 +1553,10 @@ impl<'a, 'pi> Parser<'a, 'pi> {
                 continue;
             };
             let rest = rest.trim_start();
-            if rest.starts_with('%') {
+            if let Some(parameter) = rest.strip_prefix('%') {
+                if self.limits.external_entities == ExternalEntities::Refuse {
+                    self.declare_parameter(parameter)?;
+                }
                 continue;
             }
             let (name, after_name) = xml_scan::split_name(rest);
@@ -1547,6 +1572,54 @@ impl<'a, 'pi> Parser<'a, 'pi> {
             let body = &after_name[1..];
             if let Some(end_q) = body.find(char::from(quote)) {
                 self.declare(name, &body[..end_q], false)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Binds the parameter entity of the declaration text after `%`. The
+    /// first declaration of a name binds it.
+    fn declare_parameter(&mut self, declaration: &str) -> Result<(), XmlError> {
+        let (name, after_name) = xml_scan::split_name(declaration.trim_start());
+        let after_name = after_name.trim_start();
+        let system_id = if after_name.starts_with(['"', '\'']) {
+            None
+        } else {
+            let Some(system_id) = system_literal(after_name) else {
+                return Ok(());
+            };
+            Some(system_id)
+        };
+        if self.parameter_entities.contains_key(name) {
+            return Ok(());
+        }
+        let declared =
+            self.entities.len() + self.external_system_ids.len() + self.parameter_entities.len();
+        if declared >= self.limits.max_entities {
+            return Err(XmlError::EntityBudget);
+        }
+        self.charge_dom(ENTITY_BYTES + name.len().saturating_add(system_id.map_or(0, str::len)))?;
+        self.parameter_entities
+            .insert(Text::from(name), system_id.map(Text::from));
+        Ok(())
+    }
+
+    /// Returns an [`XmlError::ExternalEntity`] when `text`, which is between
+    /// the declarations of the internal subset, references an external
+    /// parameter entity.
+    fn check_parameter_references(&self, text: &str, span: &Range<usize>) -> Result<(), XmlError> {
+        let mut rest = text;
+        while let Some(at) = rest.find('%') {
+            rest = &rest[at + 1..];
+            if let Some((name, _)) = rest.split_once(';')
+                && let Some(Some(system_id)) = self.parameter_entities.get(name)
+            {
+                return Err(XmlError::ExternalEntity {
+                    start: position(self.root_input, span.start),
+                    end: position(self.root_input, span.end),
+                    name: format!("%{name}").into(),
+                    system_id: system_id.clone(),
+                });
             }
         }
         Ok(())
@@ -1821,6 +1894,41 @@ mod tests {
         let pandoc = XmlLimits::default();
         assert_eq!(text(internal, external, &pandoc), Ok("in".into()));
         assert_eq!(text(external, internal, &pandoc), Ok("in".into()));
+    }
+
+    #[test]
+    fn a_used_external_parameter_entity_is_an_error_in_native_mode() {
+        let used = r#"<!DOCTYPE r [<!ENTITY % pe SYSTEM "file:///etc/hosts"> %pe;]><r/>"#;
+        let err = parse(used, &native(), XmlOptions::default()).err();
+        let Some(XmlError::ExternalEntity {
+            name, system_id, ..
+        }) = &err
+        else {
+            unreachable!("{err:?}");
+        };
+        assert_eq!(
+            (name.as_str(), system_id.as_str()),
+            ("%pe", "file:///etc/hosts")
+        );
+        let Some(Error::Parse(message)) = err.as_ref().and_then(|e| e.native_refusal("DOCX"))
+        else {
+            unreachable!("a parameter entity has a refusal");
+        };
+        assert!(
+            message.contains("external entity %pe; (system"),
+            "{message}"
+        );
+        assert!(parse(used, &XmlLimits::default(), XmlOptions::default()).is_ok());
+        for input in [
+            r#"<!DOCTYPE r [<!ENTITY % pe SYSTEM "file:///etc/hosts">]><r/>"#,
+            r#"<!DOCTYPE r [<!ENTITY % pe "<!ENTITY x 'y'>"> <!ENTITY % pe SYSTEM "file:///etc/hosts"> %pe;]><r/>"#,
+            r#"<!DOCTYPE r SYSTEM "file:///etc/hosts"><r/>"#,
+        ] {
+            assert!(
+                parse(input, &native(), XmlOptions::default()).is_ok(),
+                "{input}"
+            );
+        }
     }
 
     #[test]
