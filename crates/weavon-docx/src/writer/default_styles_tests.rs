@@ -394,3 +394,21 @@ fn compat_default_language_follows_the_lang_field_as_pandoc_does() {
         );
     }
 }
+
+#[test]
+fn native_default_styles_give_each_style_the_native_body_font_and_a_readable_size() {
+    let values = effective_values(&write(sample(), CompatMode::Native).styles);
+    let mut problems = Vec::new();
+    for (id, style) in &values {
+        if style["font"] == "-" {
+            problems.push(format!("{id}: no font"));
+        }
+        if style["size"].parse::<u32>().unwrap() < 19 {
+            problems.push(format!("{id}: {} half points", style["size"]));
+        }
+    }
+    for id in ["Compact", "Bibliography", "Table", "Heading1"] {
+        assert_eq!(values[id]["font"], "Calibri", "{id}");
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
