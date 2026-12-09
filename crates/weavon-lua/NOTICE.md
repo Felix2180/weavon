@@ -19,10 +19,10 @@ licence. The rest of the crate has the licence `MIT OR Apache-2.0`.
   walk (`src/walk.rs`) comes from the oracle matrix, not from
   `pandoc-types`.
 
-- `pandoc.path` (`src/path.rs`): a port of `hslua-module-path` 1.2.0 (MIT)
-  and of the POSIX rules of `System.FilePath` in `filepath` 1.5.4.0
-  (BSD-3-Clause). `pandoc.text` (`src/text.rs`): a port of
-  `hslua-module-text` 1.2.0 (MIT).
+- `pandoc.path` (`src/path.rs` and `src/path/rules.rs`): a port of
+  `hslua-module-path` 1.2.0 (MIT) and of the POSIX and Windows rules of
+  `System.FilePath` in `filepath` 1.5.4.0 (BSD-3-Clause). `pandoc.text`
+  (`src/text.rs`): a port of `hslua-module-text` 1.2.0 (MIT).
 
 - `pandoc.system` (`src/system.rs`, `src/os.rs`): the argument names and
   rules, the names of the functions in argument errors, the name rule of

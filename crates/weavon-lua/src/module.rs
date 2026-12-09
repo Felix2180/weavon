@@ -73,6 +73,17 @@ pub(crate) fn install(lua: &Lua, max_depth: usize) -> mlua::Result<()> {
     push::set_value(&native, "json_null", json::null())?;
     push::set_value(&native, "os", push::text(lua, system_os())?)?;
     push::set_value(&native, "arch", push::text(lua, system_arch())?)?;
+    let platform = weavon_core::search_path::Platform::current();
+    push::set_value(
+        &native,
+        "path_separator",
+        push::text(lua, &platform.path_separator().to_string())?,
+    )?;
+    push::set_value(
+        &native,
+        "search_path_separator",
+        push::text(lua, &platform.separator().to_string())?,
+    )?;
     push::set_value(
         &native,
         "docs",

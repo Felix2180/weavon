@@ -1,8 +1,9 @@
 //! The module `pandoc.path`.
 //!
 //! A port of `HsLua.Module.Path` of `hslua-module-path` 1.2.0 (MIT) and of
-//! the POSIX rules of `System.FilePath` of `filepath` 1.5.4.0
-//! (BSD-3-Clause), which that module calls.
+//! the POSIX and Windows rules of `System.FilePath` of `filepath` 1.5.4.0
+//! (BSD-3-Clause), which that module calls. The rules are in `rules.rs`.
+//! The platform selects the rules, and only `call` reads the real platform.
 
 use mlua::Value;
 use weavon_core::search_path::{Platform, split_search_path};
