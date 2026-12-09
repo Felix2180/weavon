@@ -6,6 +6,8 @@
 //! that Pandoc uses. The module `parse` builds the tree from the tokens with
 //! rules that were found with Pandoc as a black box.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+
 mod gdocs;
 mod iframe;
 mod parse;
@@ -756,7 +758,7 @@ fn ascii_auto_identifier_into(
 /// a heading of a note comes where the note is, not where it is referenced.
 #[allow(
     clippy::too_many_arguments,
-    reason = "the blocks, the notes, the options and the heading flags are separate inputs of one pass; no type groups them"
+    reason = "the blocks, the notes, the options and the heading flags are separate inputs of one pass"
 )]
 fn identify_headings(
     blocks: &mut Vec<Block>,

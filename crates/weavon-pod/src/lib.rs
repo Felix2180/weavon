@@ -1,5 +1,6 @@
 //! Perl Plain Old Documentation (POD) reader.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 #![forbid(unsafe_code)]
 
 mod inlines;

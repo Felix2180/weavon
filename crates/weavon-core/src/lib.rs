@@ -8,6 +8,7 @@
 //! not change the types here. See `docs/ARCHITECTURE.md`.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 
 mod bwt;
 pub mod compat;

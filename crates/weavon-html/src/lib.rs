@@ -19,6 +19,8 @@
 //! assert_eq!(output, Output::Text("<p>Hi</p>".into()));
 //! ```
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+
 mod attributes;
 #[cfg(test)]
 mod digests;

@@ -1,6 +1,7 @@
 //! Hot LaTeX tokenizer, token stream, and inline parser core compiled at
 //! `opt-level = "s"` in `dist` builds.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 #![forbid(unsafe_code)]
 #![allow(
     missing_docs,

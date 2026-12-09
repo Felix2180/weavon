@@ -6,6 +6,8 @@
 //! rules that were found with Pandoc as a black box. Math stays TeX source
 //! in a `Math` element, as in Pandoc.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+
 mod parse;
 mod raw;
 #[cfg(test)]

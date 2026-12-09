@@ -1,6 +1,7 @@
 //! Hot LaTeX writer inner loops: plain inline fast path, LaTeX text escaping,
 //! and streaming syntax-highlighted code emission.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 #![forbid(unsafe_code)]
 
 pub mod escape;

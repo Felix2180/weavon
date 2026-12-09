@@ -41,6 +41,8 @@
 //! [`drop_deep`]. The `weavon` program uses a thread with a 1 GiB stack and
 //! permits 16384 levels.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+
 pub mod callout;
 pub mod diff;
 mod drop;
