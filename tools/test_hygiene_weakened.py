@@ -66,9 +66,16 @@ class WeakenedChecksTest(unittest.TestCase):
                    '#[test]\n#[ignore = "slow, LIM-1"]\nfn old() {}\n#[test]\n#[ignore =\n    "see I-MDW-13"]\nfn new() {}\n')
         self.assertEqual(self.findings(), [])
 
-    def test_a_new_reason_for_an_existing_ignore_passes(self) -> None:
-        self.write("crates/demo/src/lib.rs", '#[test]\n#[ignore = "slower now"]\nfn old() {}\n')
+    def test_a_new_reason_that_keeps_its_id_passes(self) -> None:
+        self.write("crates/demo/src/lib.rs", '#[test]\n#[ignore = "slower now, LIM-1"]\nfn old() {}\n')
         self.assertEqual(self.findings(), [])
+
+    def test_a_mark_with_an_id_swapped_for_a_bare_mark_fails(self) -> None:
+        self.write("crates/demo/src/lib.rs", '#[test]\nfn old() {}\n#[test]\n#[ignore]\nfn new() {}\n')
+        self.assertEqual(
+            self.findings(),
+            ["crates/demo/src/lib.rs:4: new ignore mark with no register or issue id: #[ignore]"],
+        )
 
     def test_a_new_windows_skip_with_no_id_fails(self) -> None:
         self.write("crates/demo/src/lib.rs",
