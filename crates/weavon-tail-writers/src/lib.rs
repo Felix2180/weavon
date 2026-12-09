@@ -205,7 +205,10 @@ fn render_template_with(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each tail writer gives its own block and inline callbacks, line width and template fields"
+)]
 fn render_template_width(
     doc: &Pandoc,
     options: &WriterOptions,

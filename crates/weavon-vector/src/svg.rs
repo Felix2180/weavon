@@ -1355,7 +1355,10 @@ impl<'a> SvgParser<'a> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a marker takes its end point and the stroke width, the style and the transform of its parent path"
+    )]
     fn emit_marker(
         &mut self,
         marker_id: &str,

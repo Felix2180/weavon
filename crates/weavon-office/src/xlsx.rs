@@ -1131,7 +1131,10 @@ fn coordinate(value: &str) -> Option<(usize, usize)> {
     (row > 0).then_some((row, col))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "a sheet needs the package, the sheet XML, the shared strings and styles, the date base and the two input limits"
+)]
 fn sheet_table(
     package: &Package<'_>,
     root: &XmlElement,

@@ -150,7 +150,10 @@ const MAX_OPTIONS_STRUCT_SIZE: usize = 4096;
 /// If `options` is non-null, it points to at least the leading `struct_size`
 /// field, and if `struct_size == 0` or `struct_size >= size_of::<WeavonConvertOptions>()`
 /// it points to at least `size_of::<WeavonConvertOptions>()` readable bytes.
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "is an unsafe function over a raw pointer from the C caller"
+)]
 unsafe fn read_convert_options(
     options: *const WeavonConvertOptions,
 ) -> Result<WeavonConvertOptions, Failure> {
@@ -218,7 +221,7 @@ fn parse_timeout_deadline(timeout_ms: u64) -> Result<Option<Instant>, Failure> {
 }
 
 /// Returns a [`WeavonConvertOptions`] initialized with default values.
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "exports an unmangled C ABI symbol")]
 // SAFETY: the symbol name is unique in this library, and the signature
 // matches `weavon_convert_options_default` in `weavon.h`.
 #[unsafe(no_mangle)]
@@ -248,7 +251,10 @@ pub extern "C" fn weavon_convert_options_default() -> WeavonConvertOptions {
 /// `options` is non-null, it must point to a valid [`WeavonConvertOptions`]
 /// whose pointer fields (`base_url`, `cancel_token`, `math_method`) are null or
 /// valid for the duration of the call.
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "exports an unmangled C ABI symbol that takes raw pointers from the C caller"
+)]
 // SAFETY: the symbol name is unique in this library, and the signature
 // matches `weavon_convert_ex` in `weavon.h`.
 #[unsafe(no_mangle)]
@@ -308,7 +314,7 @@ pub struct WeavonCancelToken {
 }
 
 /// Returns the Weavon version as a static C string. Do not free it.
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "exports an unmangled C ABI symbol")]
 // SAFETY: the symbol name is unique in this library, and the signature
 // matches `weavon_version` in `weavon.h`.
 #[unsafe(no_mangle)]
@@ -322,7 +328,7 @@ pub extern "C" fn weavon_version() -> *const c_char {
 /// Returns the supported input format names for `mode`, sorted alphabetically,
 /// one per line (each ending with `\n`). Release the result with
 /// [`weavon_result_free`].
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "exports an unmangled C ABI symbol")]
 // SAFETY: the symbol name is unique in this library, and the signature
 // matches `weavon_list_input_formats` in `weavon.h`.
 #[unsafe(no_mangle)]
@@ -334,7 +340,7 @@ pub extern "C" fn weavon_list_input_formats(mode: i32) -> WeavonResult {
 /// Returns the supported output format names for `mode`, sorted alphabetically,
 /// one per line (each ending with `\n`). Release the result with
 /// [`weavon_result_free`].
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "exports an unmangled C ABI symbol")]
 // SAFETY: the symbol name is unique in this library, and the signature
 // matches `weavon_list_output_formats` in `weavon.h`.
 #[unsafe(no_mangle)]
@@ -345,7 +351,7 @@ pub extern "C" fn weavon_list_output_formats(mode: i32) -> WeavonResult {
 
 /// Creates a new uncancelled [`WeavonCancelToken`]. Release it with
 /// [`weavon_cancel_token_free`].
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "exports an unmangled C ABI symbol")]
 // SAFETY: the symbol name is unique in this library, and the signature
 // matches `weavon_cancel_token_new` in `weavon.h`.
 #[unsafe(no_mangle)]
@@ -365,7 +371,10 @@ pub extern "C" fn weavon_cancel_token_new() -> *mut WeavonCancelToken {
 ///
 /// `token` is null or points to a live token returned by
 /// [`weavon_cancel_token_new`] that has not been freed.
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "exports an unmangled C ABI symbol that takes raw pointers from the C caller"
+)]
 // SAFETY: the symbol name is unique in this library, and the signature
 // matches `weavon_cancel_token_cancel` in `weavon.h`.
 #[unsafe(no_mangle)]
@@ -387,7 +396,10 @@ pub unsafe extern "C" fn weavon_cancel_token_cancel(token: *mut WeavonCancelToke
 ///
 /// `token` is null or points to a live token returned by
 /// [`weavon_cancel_token_new`] that has not been freed.
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "exports an unmangled C ABI symbol that takes raw pointers from the C caller"
+)]
 // SAFETY: the symbol name is unique in this library, and the signature
 // matches `weavon_cancel_token_is_cancelled` in `weavon.h`.
 #[unsafe(no_mangle)]
@@ -412,7 +424,10 @@ pub unsafe extern "C" fn weavon_cancel_token_is_cancelled(token: *const WeavonCa
 /// `token` is null or points to a token returned by [`weavon_cancel_token_new`]
 /// that is no longer referenced by any thread or in-flight call. The caller
 /// must not use `token` after this call.
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "exports an unmangled C ABI symbol that takes raw pointers from the C caller"
+)]
 // SAFETY: the symbol name is unique in this library, and the signature
 // matches `weavon_cancel_token_free` in `weavon.h`.
 #[unsafe(no_mangle)]
@@ -434,7 +449,10 @@ pub unsafe extern "C" fn weavon_cancel_token_free(token: *mut WeavonCancelToken)
 /// `input` is null or points to `input_len` readable bytes. `from` is null
 /// or a NUL-terminated string. `to` is a NUL-terminated string. The data
 /// does not change during the call.
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "exports an unmangled C ABI symbol that takes raw pointers from the C caller"
+)]
 // SAFETY: the symbol name is unique in this library, and the signature
 // matches `weavon_convert` in `weavon.h`.
 #[unsafe(no_mangle)]
@@ -457,7 +475,10 @@ pub unsafe extern "C" fn weavon_convert(
 /// `input` is null or points to `input_len` readable bytes. `from` and
 /// `base_url` are null or NUL-terminated strings. `to` is a NUL-terminated
 /// string. The data does not change during the call.
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "exports an unmangled C ABI symbol that takes raw pointers from the C caller"
+)]
 // SAFETY: the symbol name is unique in this library, and the signature
 // matches `weavon_convert_with_options` in `weavon.h`.
 #[unsafe(no_mangle)]
@@ -489,7 +510,10 @@ pub unsafe extern "C" fn weavon_convert_with_options(
 /// `new_len` readable bytes. `old_from`, `new_from` and `author` are null
 /// or NUL-terminated strings. `to` is a NUL-terminated string. The data
 /// does not change during the call.
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "exports an unmangled C ABI symbol that takes raw pointers from the C caller"
+)]
 // SAFETY: the symbol name is unique in this library, and the signature
 // matches `weavon_diff` in `weavon.h`.
 #[unsafe(no_mangle)]
@@ -538,7 +562,10 @@ pub unsafe extern "C" fn weavon_diff(
 ///
 /// `input` is null or points to `input_len` readable bytes. `from` is null
 /// or a NUL-terminated string. The data does not change during the call.
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "exports an unmangled C ABI symbol that takes raw pointers from the C caller"
+)]
 // SAFETY: the symbol name is unique in this library, and the signature
 // matches `weavon_chunk` in `weavon.h`.
 #[unsafe(no_mangle)]
@@ -581,7 +608,10 @@ pub unsafe extern "C" fn weavon_chunk(
 /// `input` is null or points to `input_len` readable bytes. `from` is null
 /// or a NUL-terminated string. `format` is a NUL-terminated string. The
 /// data does not change during the call.
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "exports an unmangled C ABI symbol that takes raw pointers from the C caller"
+)]
 // SAFETY: the symbol name is unique in this library, and the signature
 // matches `weavon_lint` in `weavon.h`.
 #[unsafe(no_mangle)]
@@ -622,7 +652,10 @@ pub unsafe extern "C" fn weavon_lint(
 /// `result` is null or points to a valid result that came from a function
 /// of this library, or to a result with null buffers. The caller does not
 /// use the old buffers after the call.
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "exports an unmangled C ABI symbol that takes raw pointers from the C caller"
+)]
 // SAFETY: the symbol name is unique in this library, and the signature
 // matches `weavon_result_free` in `weavon.h`.
 #[unsafe(no_mangle)]
@@ -657,7 +690,10 @@ pub unsafe extern "C" fn weavon_result_free(result: *mut WeavonResult) {
 ///
 /// A non-null `data` points to `len` readable bytes that do not change
 /// during the call.
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "is an unsafe function over a raw pointer from the C caller"
+)]
 unsafe fn bytes_arg<'a>(name: &str, data: *const u8, len: usize) -> Result<&'a [u8], Failure> {
     if data.is_null() {
         return match len {
@@ -683,7 +719,10 @@ unsafe fn bytes_arg<'a>(name: &str, data: *const u8, len: usize) -> Result<&'a [
 ///
 /// A non-null `text` points to a NUL-terminated string that does not
 /// change during the call.
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "is an unsafe function over a raw pointer from the C caller"
+)]
 unsafe fn optional_str<'a>(name: &str, text: *const c_char) -> Result<Option<&'a str>, Failure> {
     if text.is_null() {
         return Ok(None);
@@ -701,7 +740,10 @@ unsafe fn optional_str<'a>(name: &str, text: *const c_char) -> Result<Option<&'a
 /// # Safety
 ///
 /// The contract of [`optional_str`].
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "is an unsafe function over a raw pointer from the C caller"
+)]
 unsafe fn required_str<'a>(name: &str, text: *const c_char) -> Result<&'a str, Failure> {
     // SAFETY: the caller keeps the contract of `optional_str`.
     unsafe { optional_str(name, text) }?
@@ -714,7 +756,10 @@ unsafe fn required_str<'a>(name: &str, text: *const c_char) -> Result<&'a str, F
 ///
 /// A non-null `token` points to a live [`WeavonCancelToken`] returned by
 /// [`weavon_cancel_token_new`] that remains valid for the duration of the call.
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "is an unsafe function over a raw pointer from the C caller"
+)]
 unsafe fn optional_cancel_token(token: *const WeavonCancelToken) -> Option<CancelToken> {
     if token.is_null() {
         return None;
@@ -1264,11 +1309,14 @@ fn lint(document: Document<'_>, format: DiagnosticFormat) -> Result<Vec<u8>, Fai
 
 #[cfg(test)]
 mod tests {
+    #![allow(
+        unsafe_code,
+        reason = "the tests call the unsafe C ABI functions and read and write raw memory"
+    )]
 
     use super::*;
 
     #[test]
-    #[allow(unsafe_code)]
     fn a_panic_becomes_a_status_and_does_not_unwind() {
         let mut result = guarded(|| Ok(()), |()| panic!("boom"));
         assert_eq!(result.status, WEAVON_ERR_PANIC);
@@ -1295,10 +1343,7 @@ mod tests {
         assert_eq!(result.status, WEAVON_ERR_CONVERT);
         assert!(result.data.is_null());
         // SAFETY: the result came from `finish`.
-        #[allow(unsafe_code)]
-        unsafe {
-            weavon_result_free(&raw mut result)
-        };
+        unsafe { weavon_result_free(&raw mut result) };
     }
 
     #[test]
@@ -1306,14 +1351,10 @@ mod tests {
         let mut result = failure(WEAVON_ERR_CONVERT, "a\0b");
         assert_eq!(result.status, WEAVON_ERR_CONVERT);
         // SAFETY: as above.
-        #[allow(unsafe_code)]
         let message = unsafe { CStr::from_ptr(result.error) }.to_bytes().to_vec();
         assert_eq!(message, b"ab");
         // SAFETY: as above.
-        #[allow(unsafe_code)]
-        unsafe {
-            weavon_result_free(&raw mut result)
-        };
+        unsafe { weavon_result_free(&raw mut result) };
     }
 
     #[test]
@@ -1359,12 +1400,10 @@ mod tests {
         assert_eq!(opts._reserved, [0; 6]);
         opts.standalone = 1;
         opts.math_method = svg.as_ptr();
-        #[allow(unsafe_code)]
         let mut res = unsafe {
             weavon_convert_ex(src.as_ptr(), src.len(), from.as_ptr(), to.as_ptr(), &opts)
         };
         assert_eq!(res.status, WEAVON_OK);
-        #[allow(unsafe_code)]
         let html = unsafe {
             let s = std::str::from_utf8(std::slice::from_raw_parts(res.data, res.len))
                 .unwrap()
@@ -1386,7 +1425,6 @@ mod tests {
         compat_opts.mode = WEAVON_MODE_COMPAT_PANDOC_3_14;
         compat_opts.standalone = 1;
         compat_opts.math_method = plain.as_ptr();
-        #[allow(unsafe_code)]
         let mut res2 = unsafe {
             weavon_convert_ex(
                 src.as_ptr(),
@@ -1397,7 +1435,6 @@ mod tests {
             )
         };
         assert_eq!(res2.status, WEAVON_OK);
-        #[allow(unsafe_code)]
         let compat_html = unsafe {
             let s = std::str::from_utf8(std::slice::from_raw_parts(res2.data, res2.len))
                 .unwrap()
@@ -1420,7 +1457,6 @@ mod tests {
         // Unknown math method returns WEAVON_ERR_INVALID_ARG.
         let mut bad_opts = weavon_convert_options_default();
         bad_opts.math_method = bad.as_ptr();
-        #[allow(unsafe_code)]
         let mut res3 = unsafe {
             weavon_convert_ex(
                 src.as_ptr(),
@@ -1431,15 +1467,11 @@ mod tests {
             )
         };
         assert_eq!(res3.status, WEAVON_ERR_INVALID_ARG);
-        #[allow(unsafe_code)]
-        unsafe {
-            weavon_result_free(&raw mut res3)
-        };
+        unsafe { weavon_result_free(&raw mut res3) };
 
         // Overflowing timeout_ms returns WEAVON_ERR_INVALID_ARG instead of no deadline.
         let mut huge_timeout = weavon_convert_options_default();
         huge_timeout.timeout_ms = u64::MAX;
-        #[allow(unsafe_code)]
         let mut res4 = unsafe {
             weavon_convert_ex(
                 src.as_ptr(),
@@ -1450,14 +1482,10 @@ mod tests {
             )
         };
         assert_eq!(res4.status, WEAVON_ERR_INVALID_ARG);
-        #[allow(unsafe_code)]
-        unsafe {
-            weavon_result_free(&raw mut res4)
-        };
+        unsafe { weavon_result_free(&raw mut res4) };
 
         // Short struct_size is rejected before dereferencing the full struct.
         let short_size: usize = std::mem::size_of::<usize>();
-        #[allow(unsafe_code)]
         let mut res5 = unsafe {
             weavon_convert_ex(
                 src.as_ptr(),
@@ -1468,14 +1496,10 @@ mod tests {
             )
         };
         assert_eq!(res5.status, WEAVON_ERR_INVALID_ARG);
-        #[allow(unsafe_code)]
-        unsafe {
-            weavon_result_free(&raw mut res5)
-        };
+        unsafe { weavon_result_free(&raw mut res5) };
 
         // Non-standalone text fragments end with a trailing newline like CLI/WASM/PyO3.
         let frag = b"*hi*";
-        #[allow(unsafe_code)]
         let mut res6 = unsafe {
             weavon_convert_ex(
                 frag.as_ptr(),
@@ -1486,7 +1510,6 @@ mod tests {
             )
         };
         assert_eq!(res6.status, WEAVON_OK);
-        #[allow(unsafe_code)]
         let frag_html = unsafe {
             let s = std::str::from_utf8(std::slice::from_raw_parts(res6.data, res6.len))
                 .unwrap()
@@ -1501,7 +1524,6 @@ mod tests {
         let mut toc_opts = weavon_convert_options_default();
         toc_opts.standalone = 1;
         toc_opts.table_of_contents = 1;
-        #[allow(unsafe_code)]
         let mut res_toc = unsafe {
             weavon_convert_ex(
                 toc_src.as_ptr(),
@@ -1512,7 +1534,6 @@ mod tests {
             )
         };
         assert_eq!(res_toc.status, WEAVON_OK);
-        #[allow(unsafe_code)]
         let toc_html = unsafe {
             let s = std::str::from_utf8(std::slice::from_raw_parts(res_toc.data, res_toc.len))
                 .unwrap()
@@ -1554,7 +1575,6 @@ mod tests {
         let mut zero_sized = weavon_convert_options_default();
         zero_sized.struct_size = 0;
         zero_sized.standalone = 1;
-        #[allow(unsafe_code)]
         let mut res = unsafe {
             weavon_convert_ex(
                 src.as_ptr(),
@@ -1565,7 +1585,6 @@ mod tests {
             )
         };
         assert_eq!(res.status, WEAVON_OK);
-        #[allow(unsafe_code)]
         unsafe {
             weavon_result_free(&raw mut res);
         }
@@ -1582,7 +1601,6 @@ mod tests {
             standalone: 1,
             table_of_contents: 0,
         };
-        #[allow(unsafe_code)]
         let mut res_prefix = unsafe {
             weavon_convert_ex(
                 src.as_ptr(),
@@ -1593,7 +1611,6 @@ mod tests {
             )
         };
         assert_eq!(res_prefix.status, WEAVON_ERR_INVALID_ARG);
-        #[allow(unsafe_code)]
         unsafe {
             weavon_result_free(&raw mut res_prefix);
         }
@@ -1605,7 +1622,6 @@ mod tests {
         let mut base_opts = weavon_convert_options_default();
         base_opts.struct_size = std::mem::size_of::<FutureOptions>();
         base_opts.standalone = 1;
-        #[allow(unsafe_code)]
         unsafe {
             ptr::write(base_ptr, base_opts);
             let mut res_future_ok = weavon_convert_ex(
@@ -1624,7 +1640,6 @@ mod tests {
         let mut unaligned_buf = vec![0u8; full + 1];
         let mut aligned_opts = weavon_convert_options_default();
         aligned_opts.standalone = 1;
-        #[allow(unsafe_code)]
         unsafe {
             ptr::copy_nonoverlapping(
                 (&raw const aligned_opts).cast::<u8>(),
@@ -1655,12 +1670,10 @@ mod tests {
         ] {
             let mut bad = weavon_convert_options_default();
             bad.struct_size = bad_size;
-            #[allow(unsafe_code)]
             let mut r = unsafe {
                 weavon_convert_ex(src.as_ptr(), src.len(), from.as_ptr(), to.as_ptr(), &bad)
             };
             assert_eq!(r.status, WEAVON_ERR_INVALID_ARG, "bad_size={bad_size}");
-            #[allow(unsafe_code)]
             unsafe {
                 weavon_result_free(&raw mut r);
             }
