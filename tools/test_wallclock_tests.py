@@ -96,6 +96,20 @@ class WallclockScanTests(unittest.TestCase):
             "    let small = run(1);\n    let large = run(8);\n    assert!(large < small * 10);\n}\n"
         ), ["a"])
 
+    def test_best_of_several_runs_kept_by_reassignment(self) -> None:
+        self.assertEqual(findings(
+            "fn time(n: usize) -> Duration {\n    let s = Instant::now();\n    work(n);\n    s.elapsed()\n}\n"
+            "#[test]\nfn a() {\n    let mut best = Duration::MAX;\n    for _ in 0..3 {\n        best = best.min(time(8));\n    }\n"
+            "    assert!(best < Duration::from_millis(40));\n}\n"
+        ), ["a"])
+
+    def test_thread_cpu_clock_is_a_measured_time(self) -> None:
+        self.assertEqual(findings(
+            "#[test]\nfn a() {\n    let clock = || nix::time::ClockId::CLOCK_THREAD_CPUTIME_ID\n        .now()\n        .map(Duration::from);\n"
+            "    let start = clock().unwrap();\n    work();\n    let took = clock().unwrap() - start;\n"
+            "    assert!(took < Duration::from_millis(40));\n}\n"
+        ), ["a"])
+
     def test_tuple_position_of_a_returned_time(self) -> None:
         source = (
             "fn timed(b: &[u8]) -> (Result<Doc>, Duration) {\n    let s = Instant::now();\n    (read(b), s.elapsed())\n}\n"
