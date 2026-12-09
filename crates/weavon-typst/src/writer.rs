@@ -408,15 +408,13 @@ impl Renderer<'_> {
                 let separator = if blocks.is_empty() {
                     ""
                 } else if !body.is_empty()
-                    && matches!(
+                    && !matches!(
                         blocks.last(),
                         Some(
-                            Block::Para(_)
-                                | Block::BulletList(_)
-                                | Block::OrderedList(..)
-                                | Block::DefinitionList(_)
-                                | Block::Table(_)
-                                | Block::CodeBlock(..)
+                            Block::Plain(_)
+                                | Block::Header(..)
+                                | Block::RawBlock(..)
+                                | Block::Div(..)
                         )
                     )
                 {

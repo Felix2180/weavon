@@ -712,6 +712,53 @@ fn writer_indents_figure_bodies_like_pandoc() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn writer_closes_a_div_after_a_divider_quote_line_block_or_figure_like_pandoc() -> Result<()> {
+    let para = |text: &str| Block::Para(vec![Inline::Str(text.into())]);
+    let div = |blocks| Block::Div(Box::new((Attr::default(), blocks)));
+    let figure = Block::Figure(Box::new((
+        Attr::new("g", vec![], vec![]),
+        Caption::default(),
+        vec![Block::Plain(vec![Inline::Str("x".into())])],
+    )));
+    let cases = [
+        (
+            vec![div(vec![Block::HorizontalRule]), para("z")],
+            "#block[\n\n#divider()\n\n]\nz\n",
+        ),
+        (
+            vec![div(vec![para("a"), Block::HorizontalRule]), para("z")],
+            "#block[\na\n\n#divider()\n\n]\nz\n",
+        ),
+        (
+            vec![div(vec![Block::BlockQuote(vec![para("q")])]), para("z")],
+            "#block[\n#quote(block: true)[\nq\n]\n\n]\nz\n",
+        ),
+        (
+            vec![
+                div(vec![Block::LineBlock(vec![
+                    vec![Inline::Str("l".into())],
+                    vec![Inline::Str("m".into())],
+                ])]),
+                para("z"),
+            ],
+            "#block[\nl \\ m\n\n]\nz\n",
+        ),
+        (
+            vec![div(vec![figure]), para("z")],
+            "#block[\n#figure([x],\n  caption: [\n  ]\n)\n<g>\n\n]\nz\n",
+        ),
+        (
+            vec![div(vec![para("a")]), para("z")],
+            "#block[\na\n\n]\nz\n",
+        ),
+    ];
+    for (blocks, expected) in cases {
+        assert_eq!(write_blocks(blocks)?, expected);
+    }
+    Ok(())
+}
+
 fn write_blocks(blocks: Vec<Block>) -> Result<String> {
     let doc = Pandoc {
         blocks,
