@@ -49,8 +49,9 @@ use weavon_vector::{
 use super::cjk::{self, EmphasisPosition, EmphasisStyle, TextAutospace, TextSpacingTrim};
 use super::css::{
     self, AlignItems, BoxRule, BreakAfter, BreakBefore, BreakInside, ContentItem, CounterStyle,
-    Display, FlexBasis, FlexDirection, FlexWrap, JustifyContent, LeaderKind, LinkPseudoPos,
-    MarginBoxPos, MarginBoxRule, PageGroup, PageRules, Sheet, StringPolicy, VerticalAlign,
+    Display, FlexBasis, FlexDirection, FlexWrap, FontFamily, JustifyContent, LeaderKind,
+    LinkPseudoPos, MarginBoxPos, MarginBoxRule, PageGroup, PageRules, Sheet, StringPolicy,
+    VerticalAlign,
 };
 use super::font::{Font, Fonts, Rgb};
 use super::hyphen::{self, HyphenLang, Hyphens};
@@ -384,7 +385,7 @@ pub(super) struct HeadingStyle {
     pub(super) before: f64,
     pub(super) after: f64,
     pub(super) color: Rgb,
-    pub(super) mono: bool,
+    pub(super) family: Option<FontFamily>,
     pub(super) align: Align,
     pub(super) break_before: Option<BreakBefore>,
     pub(super) break_after: Option<BreakAfter>,
@@ -443,6 +444,9 @@ pub(super) struct RunStyle {
     pub(super) bold: bool,
     pub(super) italic: bool,
     pub(super) mono: bool,
+    /// The face that a CSS `font-family` name selected, or `None` for the
+    /// bundled faces. See [`Fonts::resolve_family`].
+    pub(super) family: Option<usize>,
     pub(super) caps: bool,
     pub(super) color: Rgb,
     pub(super) underline: bool,
@@ -462,6 +466,9 @@ pub(super) struct RunStyle {
 }
 
 impl RunStyle {
+    /// The bundled font of this style. A style with a `font-family` face
+    /// keeps its bundled font for the fallback and for the CJK chains; see
+    /// [`Fonts::family_face`] for the face itself.
     pub(super) fn font(&self) -> Font {
         Font::pick(self.bold, self.italic, self.mono).with_cjk(self.cjk)
     }
@@ -478,7 +485,8 @@ impl RunStyle {
             | u64::from(self.caps) << 3
             | u64::from(self.underline) << 4
             | u64::from(self.strike) << 5
-            | u64::from(self.cjk) << 6;
+            | u64::from(self.cjk) << 6
+            | u64::from(self.family.unwrap_or(u16::MAX as usize) as u16) << 22;
         let bg = self.bg.map_or([u64::MAX; 3], |c| c.map(f64::to_bits));
         let em = EmphasisStyle::key_words(self.emphasis);
         [
@@ -547,8 +555,8 @@ impl Typeset {
         let Some(style) = self.styles.get(usize::from(id.0)) else {
             return 0.0;
         };
-        let (font, size) = (style.font(), style.font_size());
-        self.fonts.measure(text, font) * size
+        let (font, size, family) = (style.font(), style.font_size(), style.family);
+        self.fonts.measure_face(text, family, font) * size
     }
 
     #[inline(never)]
@@ -556,8 +564,8 @@ impl Typeset {
         let Some(style) = self.styles.get(usize::from(id.0)) else {
             return 0.0;
         };
-        let (font, size) = (style.font(), style.font_size());
-        self.fonts.measure_prefer_cjk(text, font) * size
+        let (font, size, family) = (style.font(), style.font_size(), style.family);
+        self.fonts.measure_face_prefer_cjk(text, family, font) * size
     }
 
     #[inline(never)]
@@ -1012,22 +1020,22 @@ enum LinkTarget {
     Note(usize),
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct DivTextStyle {
     color: Option<Rgb>,
     bold: Option<bool>,
     italic: Option<bool>,
-    mono: Option<bool>,
+    family: Option<FontFamily>,
     underline: bool,
     strike: bool,
 }
 
 impl DivTextStyle {
-    fn has_any(self) -> bool {
+    fn has_any(&self) -> bool {
         self.color.is_some()
             || self.bold.is_some()
             || self.italic.is_some()
-            || self.mono.is_some()
+            || self.family.is_some()
             || self.underline
             || self.strike
     }
@@ -1079,7 +1087,7 @@ impl DivStyle {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Mod {
     Inserted,
     Deleted,
@@ -1791,8 +1799,19 @@ fn measure_text_with_checkboxes_dir(
 /// Measures text at `size`, replacing Unicode ballot boxes (`☐`, `☑`, `☒`)
 /// with their vector checkbox advance widths.
 fn measure_text_with_checkboxes(fonts: &mut Fonts, text: &str, font: Font, size: f64) -> f64 {
+    measure_text_with_checkboxes_in(fonts, text, font, size, None)
+}
+
+/// [`measure_text_with_checkboxes`] with the face `family` when it is set.
+fn measure_text_with_checkboxes_in(
+    fonts: &mut Fonts,
+    text: &str,
+    font: Font,
+    size: f64,
+    family: Option<usize>,
+) -> f64 {
     if !text.chars().any(|c| Checkbox::from_char(c).is_some()) {
-        return fonts.measure(text, font) * size;
+        return fonts.measure_face(text, family, font) * size;
     }
     let mut total = 0.0;
     let mut start = 0;
@@ -1829,10 +1848,51 @@ fn draw_text_with_checkboxes(
     artifact: bool,
     base_dir: Direction,
 ) {
+    draw_text_with_checkboxes_in(
+        fonts,
+        out,
+        text,
+        font,
+        size,
+        color,
+        (x, y),
+        artifact,
+        base_dir,
+        None,
+    )
+}
+
+/// [`draw_text_with_checkboxes`] with the face `family` when it is set.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one text object needs each value"
+)]
+fn draw_text_with_checkboxes_in(
+    fonts: &mut Fonts,
+    out: &mut String,
+    text: &str,
+    font: Font,
+    size: f64,
+    color: Rgb,
+    (x, y): (f64, f64),
+    artifact: bool,
+    base_dir: Direction,
+    family: Option<usize>,
+) {
     let has_rtl = base_dir == Direction::Rtl || text.chars().any(is_rtl);
     if !text.chars().any(|c| Checkbox::from_char(c).is_some()) {
         if !has_rtl {
-            fonts.show(out, text, font, size, color, (x, y), Direction::Ltr, 1.0);
+            fonts.show_in_family(
+                out,
+                text,
+                font,
+                size,
+                color,
+                (x, y),
+                Direction::Ltr,
+                1.0,
+                family,
+            );
             return;
         }
         let mut cursor = x;
@@ -2212,6 +2272,26 @@ impl<'d> Layout<'d, '_> {
         at: (f64, f64),
         dir: Direction,
     ) {
+        self.show_text_in_family(mark, text, font, size, color, at, dir, None);
+    }
+
+    /// Writes a text object like [`Layout::show_text`] with the face
+    /// `family` when it is set, which shapes the text with that face alone.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one text object needs each value"
+    )]
+    fn show_text_in_family(
+        &mut self,
+        mark: Mark,
+        text: &str,
+        font: Font,
+        size: f64,
+        color: Rgb,
+        at: (f64, f64),
+        dir: Direction,
+        family: Option<usize>,
+    ) {
         let index = self.page;
         let Some(page) = self.pages.get_mut(index) else {
             return;
@@ -2219,7 +2299,7 @@ impl<'d> Layout<'d, '_> {
         self.tags.mark(&mut page.fg, index, mark);
         self.ts
             .fonts
-            .show(&mut page.fg, text, font, size, color, at, dir, 1.0);
+            .show_in_family(&mut page.fg, text, font, size, color, at, dir, 1.0, family);
     }
 
     /// Writes a text object into the foreground like [`Layout::show_text`],
@@ -2310,6 +2390,7 @@ impl<'d> Layout<'d, '_> {
         tz: f64,
         cjk_precise: bool,
         prefer_cjk: bool,
+        family: Option<usize>,
     ) {
         let index = self.page;
         let Some(page) = self.pages.get_mut(index) else {
@@ -2321,7 +2402,7 @@ impl<'d> Layout<'d, '_> {
         // glyphs directly without temporary string formatting/re-parsing, uses
         // PDF `Tc` for the line's dominant inter-character spacing, and
         // coalesces consecutive zero-adjustment glyphs into one hex string.
-        if cjk_precise && !pieces.is_empty() {
+        if cjk_precise && !pieces.is_empty() && family.is_none() {
             let mut fast_variant: Option<usize> = None;
             let mut fast_gids: Vec<(u16, f64, f64)> = Vec::with_capacity(pieces.len());
             let mut fast_ok = true;
@@ -2457,7 +2538,19 @@ impl<'d> Layout<'d, '_> {
         let mut rendered: Vec<String> = Vec::with_capacity(pieces.len());
         for (text, x, lead_shift, _, _) in pieces {
             let mut buf = String::new();
-            if prefer_cjk {
+            if let Some(family) = family {
+                self.ts.fonts.show_in_family(
+                    &mut buf,
+                    text,
+                    font,
+                    size,
+                    color,
+                    (*x + *lead_shift, y),
+                    Direction::Ltr,
+                    1.0,
+                    Some(family),
+                );
+            } else if prefer_cjk {
                 self.ts.fonts.show_prefer_cjk(
                     &mut buf,
                     text,
@@ -2903,13 +2996,14 @@ impl<'d> Layout<'d, '_> {
 
     // Styles and inline flattening.
 
-    fn style(&self, size: f64) -> RunStyle {
+    fn style(&mut self, size: f64) -> RunStyle {
         let mut style = RunStyle {
             cjk: 0,
             size,
             bold: false,
             italic: false,
             mono: false,
+            family: None,
             caps: false,
             color: self.s.color,
             underline: false,
@@ -2944,8 +3038,9 @@ impl<'d> Layout<'d, '_> {
                     if let Some(italic) = div_style.italic {
                         style.italic = italic;
                     }
-                    if let Some(mono) = div_style.mono {
-                        style.mono = mono;
+                    if let Some(family) = &div_style.family {
+                        style.mono = family.mono;
+                        style.family = self.ts.fonts_mut().resolve_family(&family.names);
                     }
                     style.underline |= div_style.underline;
                     style.strike |= div_style.strike;
@@ -3068,7 +3163,7 @@ impl<'d> Layout<'d, '_> {
                                 }
                             }
                             let mut next = current.clone();
-                            apply_tag(&tag, &mut next);
+                            self.apply_tag(&tag, &mut next);
                             let mut next_hidden = hidden;
                             if let Tag::Span(attr) = &tag
                                 && self.is_hidden_attr("span", attr)
@@ -3455,7 +3550,7 @@ impl<'d> Layout<'d, '_> {
                 if !measure && !attr.id.is_empty() {
                     out.push(Piece::Anchor(attr.id.to_string()));
                 }
-                apply_classes(attr, &mut inner);
+                self.apply_classes(attr, &mut inner);
                 let span_dir = attr_direction(attr);
                 if let Some(dir) = span_dir {
                     let iso = match dir {
@@ -3711,6 +3806,9 @@ impl<'d> Layout<'d, '_> {
                     inner.bold |= run.bold;
                     inner.italic ^= run.italic;
                     inner.mono |= run.mono;
+                    if run.mono {
+                        inner.family = None;
+                    }
                     self.words(out, &run.text, &inner)?;
                 }
                 Tex::Break => out.push(Piece::Break),
@@ -3985,7 +4083,7 @@ impl<'d> Layout<'d, '_> {
                 Block::Div(b) => {
                     let (attr, children) = &**b;
                     let mut child_style = style.clone();
-                    apply_classes(attr, &mut child_style);
+                    self.apply_classes(attr, &mut child_style);
                     let div_style = self.resolve_div_style(attr);
                     if let Some(color) = div_style.text.color {
                         child_style.color = color;
@@ -3996,8 +4094,9 @@ impl<'d> Layout<'d, '_> {
                     if let Some(italic) = div_style.text.italic {
                         child_style.italic = italic;
                     }
-                    if let Some(mono) = div_style.text.mono {
-                        child_style.mono = mono;
+                    if let Some(family) = &div_style.text.family {
+                        child_style.mono = family.mono;
+                        child_style.family = self.ts.fonts_mut().resolve_family(&family.names);
                     }
                     child_style.underline |= div_style.text.underline;
                     child_style.strike |= div_style.text.strike;
@@ -4199,6 +4298,7 @@ impl<'d> Layout<'d, '_> {
                         want_tz,
                         line.has_cjk_spacing,
                         seg.prefer_cjk_font,
+                        style.family,
                     );
                     if let Some(emphasis) = style.emphasis {
                         let mut em_ops = String::new();
@@ -4377,6 +4477,17 @@ impl<'d> Layout<'d, '_> {
                             style.color,
                             (draw_x, y),
                             dir,
+                        );
+                    } else if style.family.is_some() {
+                        self.show_text_in_family(
+                            mark,
+                            part,
+                            style.font(),
+                            size,
+                            style.color,
+                            (draw_x, y),
+                            dir,
+                            style.family,
                         );
                     } else if seg.prefer_cjk_font {
                         self.show_text_prefer_cjk(
@@ -5995,7 +6106,10 @@ impl<'d> Layout<'d, '_> {
         let mut style = self.style(size);
         style.bold = true;
         style.color = heading.color;
-        style.mono = heading.mono;
+        if let Some(family) = &heading.family {
+            style.mono = family.mono;
+            style.family = self.ts.fonts_mut().resolve_family(&family.names);
+        }
         style.emphasis = self.s.sheet.body.text_emphasis.flatten();
         let mut counters = std::mem::take(&mut self.section_numbers);
         let section_number = self.advance_section_number(&mut counters, level, attr);
@@ -6428,6 +6542,7 @@ impl<'d> Layout<'d, '_> {
                     style.bold = run.bold;
                     style.italic = run.italic;
                     style.mono = run.mono;
+                    style.family = None;
                     self.words(&mut pieces, &run.text, &style)?;
                 }
                 Tex::Break => pieces.push(Piece::Break),
@@ -7039,7 +7154,7 @@ impl<'d> Layout<'d, '_> {
             }
         }
         if style.text.has_any() {
-            self.mods.push(Mod::Style(style.text));
+            self.mods.push(Mod::Style(style.text.clone()));
             pushed += 1;
         }
         pushed
@@ -7802,7 +7917,7 @@ impl<'d> Layout<'d, '_> {
                 }
                 let style = self.resolve_div_style(attr);
                 let pushed = if style.text.has_any() {
-                    self.mods.push(Mod::Style(style.text));
+                    self.mods.push(Mod::Style(style.text.clone()));
                     1
                 } else {
                     0
@@ -7908,7 +8023,10 @@ impl<'d> Layout<'d, '_> {
         let mut style = self.style(heading.size);
         style.bold = true;
         style.color = heading.color;
-        style.mono = heading.mono;
+        if let Some(family) = &heading.family {
+            style.mono = family.mono;
+            style.family = self.ts.fonts_mut().resolve_family(&family.names);
+        }
         let mut pieces = Vec::new();
         self.measure_inlines_into(inlines, &style, 0, &mut pieces)?;
         let line_count =
@@ -8343,7 +8461,7 @@ impl<'d> Layout<'d, '_> {
         }
         let style = self.resolve_div_style(attr);
         let pushed = if style.text.has_any() {
-            self.mods.push(Mod::Style(style.text));
+            self.mods.push(Mod::Style(style.text.clone()));
             1
         } else {
             0
@@ -8612,6 +8730,7 @@ impl<'d> Layout<'d, '_> {
                             style.bold = run.bold;
                             style.italic = run.italic;
                             style.mono = run.mono;
+                            style.family = None;
                             self.words(&mut pieces, &run.text, &style)?;
                         }
                         Tex::Break => pieces.push(Piece::Break),
@@ -9155,7 +9274,7 @@ impl<'d> Layout<'d, '_> {
 
                 let mut style = self.style(size);
                 style.bold = *header;
-                apply_classes(&row.attr, &mut style);
+                self.apply_classes(&row.attr, &mut style);
                 let mut col = 0usize;
                 let mut cells = Vec::new();
                 let mut new_spans: Vec<(usize, usize, usize)> = Vec::new();
@@ -9206,7 +9325,7 @@ impl<'d> Layout<'d, '_> {
                         align = a;
                     }
                     let mut cell_style = style.clone();
-                    apply_classes(&cell.attr, &mut cell_style);
+                    self.apply_classes(&cell.attr, &mut cell_style);
                     let pieces = if measure {
                         self.measure_flow(&cell.content, &cell_style, depth)?
                     } else {
@@ -9584,7 +9703,13 @@ impl<'d> Layout<'d, '_> {
     /// Writes the page number, the header, the footer, and any CSS `@page`
     /// margin boxes (`@top-left`, `@top-center`, `@top-right`, `@bottom-left`,
     /// `@bottom-center`, `@bottom-right`) as PDF/UA pagination `/Artifact`s.
-    fn decorations(&mut self, index: usize, count: usize, counters: &PageCounter) -> String {
+    fn decorations(
+        &mut self,
+        index: usize,
+        count: usize,
+        counters: &PageCounter,
+        family_faces: &[(Vec<String>, Option<usize>)],
+    ) -> String {
         let mut out = String::new();
         let geom = self.page_geom(index);
         let group = self.page_names.group(index);
@@ -9611,6 +9736,8 @@ impl<'d> Layout<'d, '_> {
             slot_align: Align,
             text_align: Align,
             font: Font,
+            /// The face that a `font-family` name selected, if any.
+            family: Option<usize>,
             size: f64,
             color: Rgb,
             border_top: Option<(Rgb, f64)>,
@@ -9675,10 +9802,16 @@ impl<'d> Layout<'d, '_> {
                     .font_size
                     .map_or(default_size, |sz| sz.resolve(layout.s.font_size))
                     .clamp(4.0, 48.0);
+                let family = mbox.family.as_ref().and_then(|family| {
+                    family_faces
+                        .iter()
+                        .find(|(names, _)| names == &family.names)
+                        .and_then(|(_, face)| *face)
+                });
                 let font = Font::pick(
                     mbox.bold.unwrap_or(false),
                     mbox.italic.unwrap_or(false),
-                    mbox.mono.unwrap_or(false),
+                    mbox.family.as_ref().is_some_and(|family| family.mono),
                 );
                 let color = mbox.color.unwrap_or(MUTED);
                 let text_align = mbox.text_align.unwrap_or(slot_align);
@@ -9687,6 +9820,7 @@ impl<'d> Layout<'d, '_> {
                     slot_align,
                     text_align,
                     font,
+                    family,
                     size,
                     color,
                     border_top,
@@ -9708,6 +9842,7 @@ impl<'d> Layout<'d, '_> {
                 slot_align,
                 text_align: slot_align,
                 font: Font::REGULAR,
+                family: None,
                 size: default_size,
                 color: MUTED,
                 border_top: None,
@@ -9800,11 +9935,12 @@ impl<'d> Layout<'d, '_> {
                 let width = if item.text.is_empty() {
                     0.0
                 } else {
-                    measure_text_with_checkboxes(
+                    measure_text_with_checkboxes_in(
                         &mut self.ts.fonts,
                         &item.text,
                         item.font,
                         item.size,
+                        item.family,
                     )
                 };
                 let (box_x1, box_x2) = if single {
@@ -9846,7 +9982,7 @@ impl<'d> Layout<'d, '_> {
                             push_pdf_op(&mut out, &[box_x1, clip_y, box_w, clip_h], "re W n");
                         }
                     }
-                    draw_text_with_checkboxes(
+                    draw_text_with_checkboxes_in(
                         &mut self.ts.fonts,
                         &mut out,
                         &item.text,
@@ -9856,6 +9992,7 @@ impl<'d> Layout<'d, '_> {
                         (x, y),
                         true,
                         box_dir,
+                        item.family,
                     );
                     if clip {
                         out.push_str("Q\n");
@@ -9888,6 +10025,31 @@ impl<'d> Layout<'d, '_> {
         self.check_size()?;
         let count = self.pages.len();
         let counters = PageCounter::compute(&self.s.sheet.page, &self.page_names, count);
+        // The margin boxes resolve each `font-family` list once, before the
+        // pages borrow the layout.
+        let rules = &self.s.sheet.page;
+        let mut names: Vec<Vec<String>> = rules
+            .named
+            .iter()
+            .flat_map(|(_, named)| {
+                std::iter::once(&named.base)
+                    .chain([&named.first, &named.left, &named.right])
+                    .chain(named.nth.iter().map(|(_, rule)| rule))
+            })
+            .chain(rules.nth.iter().map(|(_, _, rule)| rule))
+            .chain([&rules.default, &rules.first, &rules.left, &rules.right])
+            .flat_map(|rule| rule.boxes.iter().flatten())
+            .filter_map(|mbox| mbox.family.as_ref().map(|family| family.names.clone()))
+            .collect();
+        names.sort();
+        names.dedup();
+        let family_faces: Vec<(Vec<String>, Option<usize>)> = names
+            .into_iter()
+            .map(|names| {
+                let face = self.ts.fonts_mut().resolve_family(&names);
+                (names, face)
+            })
+            .collect();
         let mut pages = Vec::with_capacity(count);
         let mut total_bytes = 0usize;
         for (index, mut page) in std::mem::take(&mut self.pages).into_iter().enumerate() {
@@ -9915,7 +10077,7 @@ impl<'d> Layout<'d, '_> {
                 content.push_str("EMC\n");
             }
             content.push_str(&page.fg);
-            content.push_str(&self.decorations(index, count, &counters));
+            content.push_str(&self.decorations(index, count, &counters, &family_faces));
             total_bytes = total_bytes.saturating_add(content.len());
             if total_bytes > self.output_limit {
                 return Err(pdf_err(cat_u(
@@ -10172,22 +10334,24 @@ fn short(tex: &str) -> String {
 }
 
 /// Applies the style change of a supported HTML tag.
-fn apply_tag(tag: &Tag, style: &mut RunStyle) {
-    match tag {
-        Tag::Sup => {
-            style.rise += 0.33 * style.scale;
-            style.scale *= 0.7;
+impl Layout<'_, '_> {
+    fn apply_tag(&mut self, tag: &Tag, style: &mut RunStyle) {
+        match tag {
+            Tag::Sup => {
+                style.rise += 0.33 * style.scale;
+                style.scale *= 0.7;
+            }
+            Tag::Sub => {
+                style.rise -= 0.15 * style.scale;
+                style.scale *= 0.7;
+            }
+            Tag::Underline => style.underline = true,
+            Tag::Bold => style.bold = true,
+            Tag::Italic => style.italic = !style.italic,
+            Tag::Strike => style.strike = true,
+            Tag::Ruby | Tag::RubyBase | Tag::RubyText | Tag::RubyParen => {}
+            Tag::Span(attr) => self.apply_classes(attr, style),
         }
-        Tag::Sub => {
-            style.rise -= 0.15 * style.scale;
-            style.scale *= 0.7;
-        }
-        Tag::Underline => style.underline = true,
-        Tag::Bold => style.bold = true,
-        Tag::Italic => style.italic = !style.italic,
-        Tag::Strike => style.strike = true,
-        Tag::Ruby | Tag::RubyBase | Tag::RubyText | Tag::RubyParen => {}
-        Tag::Span(attr) => apply_classes(attr, style),
     }
 }
 
@@ -10330,50 +10494,53 @@ fn heading_plain_text(inlines: &[Inline]) -> String {
     raw.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn apply_classes(attr: &Attr, style: &mut RunStyle) {
-    for class in &attr.classes {
-        match class.as_str() {
-            INSERTION_CLASS => {
-                style.color = INSERTED;
-                style.underline = true;
+impl Layout<'_, '_> {
+    fn apply_classes(&mut self, attr: &Attr, style: &mut RunStyle) {
+        for class in &attr.classes {
+            match class.as_str() {
+                INSERTION_CLASS => {
+                    style.color = INSERTED;
+                    style.underline = true;
+                }
+                DELETION_CLASS => {
+                    style.color = DELETED;
+                    style.strike = true;
+                }
+                "smallcaps" => style.caps = true,
+                "underline" | "ul" => style.underline = true,
+                "mark" => style.bg = Some(MARK),
+                "small" => style.scale *= 0.85,
+                "kbd" => {
+                    style.mono = true;
+                    style.bg = Some(PILL);
+                    style.scale *= 0.92;
+                }
+                _ => {}
             }
-            DELETION_CLASS => {
-                style.color = DELETED;
-                style.strike = true;
+        }
+        if let Some((_, value)) = attr.attributes.iter().find(|(key, _)| key == "style") {
+            let css = css::inline_style(value);
+            if let Some(bold) = css.bold {
+                style.bold = bold;
             }
-            "smallcaps" => style.caps = true,
-            "underline" | "ul" => style.underline = true,
-            "mark" => style.bg = Some(MARK),
-            "small" => style.scale *= 0.85,
-            "kbd" => {
-                style.mono = true;
-                style.bg = Some(PILL);
-                style.scale *= 0.92;
+            if let Some(italic) = css.italic {
+                style.italic = italic;
             }
-            _ => {}
-        }
-    }
-    if let Some((_, value)) = attr.attributes.iter().find(|(key, _)| key == "style") {
-        let css = css::inline_style(value);
-        if let Some(bold) = css.bold {
-            style.bold = bold;
-        }
-        if let Some(italic) = css.italic {
-            style.italic = italic;
-        }
-        if let Some(mono) = css.mono {
-            style.mono = mono;
-        }
-        style.underline |= css.underline;
-        style.strike |= css.strike;
-        if let Some(color) = css.color {
-            style.color = color;
-        }
-        if let Some(bg) = css.background {
-            style.bg = Some(bg);
-        }
-        if let Some(em) = css.emphasis {
-            style.emphasis = em;
+            if let Some(family) = &css.family {
+                style.mono = family.mono;
+                style.family = self.ts.fonts_mut().resolve_family(&family.names);
+            }
+            style.underline |= css.underline;
+            style.strike |= css.strike;
+            if let Some(color) = css.color {
+                style.color = color;
+            }
+            if let Some(bg) = css.background {
+                style.bg = Some(bg);
+            }
+            if let Some(em) = css.emphasis {
+                style.emphasis = em;
+            }
         }
     }
 }
@@ -11689,7 +11856,7 @@ fn div_style_with_base(mut rule: BoxRule, attr: &Attr, body_size: f64) -> DivSty
             color: rule.color,
             bold: rule.bold,
             italic: rule.italic,
-            mono: rule.mono,
+            family: rule.family,
             underline: rule.underline,
             strike: rule.strike,
         },
@@ -12327,6 +12494,7 @@ mod tests {
                 bold: false,
                 italic: false,
                 mono: false,
+                family: None,
                 caps: false,
                 color: TEXT,
                 underline: false,

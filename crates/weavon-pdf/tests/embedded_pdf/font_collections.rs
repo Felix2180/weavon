@@ -161,3 +161,50 @@ fn a_cjk_system_font_embeds_as_a_small_cff_subset() {
         eprintln!("skipped: no CJK CFF system font on this system");
     }
 }
+
+#[test]
+fn a_css_font_family_selects_the_face_of_that_family() {
+    use weavon_data::fonts::{arimo_bold, cousine_regular};
+    // The main font is Cousine and the fallback is Arimo Bold, so a
+    // `font-family: Arimo` run must take the Arimo face, not the main face.
+    let ttc = font_collection(2, &[cousine_regular(), arimo_bold()]);
+    let css = "span.family { font-family: \"Arimo\"; } h1 { font-family: Arimo; }";
+    let mut context = context_with_files(&[("/fonts/pair.ttc", ttc)]);
+    let pdf = write_embedded_pdf(
+        &doc(
+            &[
+                ("mainfont", meta_text("/fonts/pair.ttc")),
+                ("pdf-font", meta_text("/fonts/pair.ttc#1")),
+                ("pdf-css", meta_text(css)),
+            ],
+            vec![
+                header(1, "title", "Arimo heading"),
+                Block::Para(vec![
+                    Inline::Span(
+                        (
+                            Attr::new("", vec!["family".into()], vec![]),
+                            words("Arimo run"),
+                        )
+                            .into(),
+                    ),
+                    Inline::Space,
+                    Inline::Str("Main run".into()),
+                ]),
+            ],
+        ),
+        &EmbeddedPdfOptions::default(),
+        &mut context,
+    )
+    .unwrap();
+    check_structure(&pdf);
+    assert!(context.diagnostics().is_empty(), "{:?}", codes(&context));
+    let file = String::from_utf8_lossy(&pdf);
+    assert!(file.contains("+Arimo-Bold /"), "the Arimo face");
+    let words = extracted_text(&pdf);
+    assert!(
+        words.contains("Arimo heading")
+            && words.contains("Arimo run")
+            && words.contains("Main run"),
+        "{words}"
+    );
+}

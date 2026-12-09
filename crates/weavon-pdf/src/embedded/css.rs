@@ -291,7 +291,7 @@ pub(super) struct MarginBoxRule {
     pub(super) color: Option<Rgb>,
     pub(super) bold: Option<bool>,
     pub(super) italic: Option<bool>,
-    pub(super) mono: Option<bool>,
+    pub(super) family: Option<FontFamily>,
     pub(super) text_align: Option<Align>,
     pub(super) border_top: Option<Option<(Rgb, f64)>>,
     pub(super) border_bottom: Option<Option<(Rgb, f64)>>,
@@ -314,8 +314,8 @@ impl MarginBoxRule {
         if other.italic.is_some() {
             self.italic = other.italic;
         }
-        if other.mono.is_some() {
-            self.mono = other.mono;
+        if other.family.is_some() {
+            self.family.clone_from(&other.family);
         }
         if other.text_align.is_some() {
             self.text_align = other.text_align;
@@ -557,7 +557,7 @@ pub(super) struct Rule {
     pub(super) margin_top: Option<Size>,
     pub(super) margin_bottom: Option<Size>,
     pub(super) color: Option<Rgb>,
-    pub(super) mono: Option<bool>,
+    pub(super) family: Option<FontFamily>,
     pub(super) columns: Option<usize>,
     pub(super) text_align: Option<Align>,
     pub(super) direction: Option<Direction>,
@@ -665,7 +665,7 @@ pub(super) struct BoxRule {
     pub(super) color: Option<Rgb>,
     pub(super) bold: Option<bool>,
     pub(super) italic: Option<bool>,
-    pub(super) mono: Option<bool>,
+    pub(super) family: Option<FontFamily>,
     pub(super) vertical_align: Option<VerticalAlign>,
     pub(super) underline: bool,
     pub(super) strike: bool,
@@ -713,7 +713,7 @@ impl BoxRule {
             color,
             bold,
             italic,
-            mono,
+            family,
             vertical_align,
             break_before,
             break_inside,
@@ -1622,7 +1622,7 @@ fn apply_margin_box(mbox: &mut MarginBoxRule, decls: &[(String, String)]) {
                 );
             }
             "font-style" => mbox.italic = Some(lower == "italic" || lower == "oblique"),
-            "font-family" => mbox.mono = Some(is_mono(&lower)),
+            "font-family" => mbox.family = FontFamily::parse(value).or(mbox.family.take()),
             "text-align" => mbox.text_align = Align::parse(value).or(mbox.text_align),
             "border-top" => {
                 if let Some(parsed) = parse_border_value(value) {
@@ -2099,7 +2099,7 @@ fn apply(rule: &mut Rule, decls: &[(String, String)]) {
             "margin-top" => rule.margin_top = size(value).or(rule.margin_top),
             "margin-bottom" => rule.margin_bottom = size(value).or(rule.margin_bottom),
             "color" => rule.color = parse_color(value).or(rule.color),
-            "font-family" => rule.mono = Some(is_mono(value)),
+            "font-family" => rule.family = FontFamily::parse(value).or(rule.family.take()),
             "columns" | "column-count" => {
                 rule.columns = value
                     .split_whitespace()
@@ -2410,7 +2410,7 @@ pub(super) fn parse_box_declarations(decls: &[(String, String)], out: &mut BoxRu
                 );
             }
             "font-style" => out.italic = Some(lower == "italic" || lower == "oblique"),
-            "font-family" => out.mono = Some(is_mono(&lower)),
+            "font-family" => out.family = FontFamily::parse(value).or(out.family.take()),
             "text-decoration" | "text-decoration-line" => {
                 out.underline |= lower.contains("underline");
                 out.strike |= lower.contains("line-through");
@@ -2977,6 +2977,69 @@ fn is_mono(family: &str) -> bool {
         .any(|word| family.contains(word))
 }
 
+/// The longest `font-family` list the parser keeps, in names.
+const MAX_FONT_FAMILIES: usize = 16;
+
+/// The longest `font-family` list the parser keeps, in bytes.
+const MAX_FONT_FAMILY_BYTES: usize = 512;
+
+/// A parsed CSS `font-family` list.
+///
+/// The list keeps the family names in CSS order, without quotes, and a mono
+/// flag that selects the bundled monospaced face. A value with no family
+/// name is not a declaration.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub(super) struct FontFamily {
+    /// The family names, in CSS order, without quotes or surrounding spaces.
+    pub(super) names: Vec<String>,
+    /// `true` when the list asks for a monospaced face.
+    pub(super) mono: bool,
+}
+
+impl FontFamily {
+    /// Parses a `font-family` value. Returns `None` when the value holds no
+    /// family name.
+    pub(super) fn parse(value: &str) -> Option<Self> {
+        let mut names = Vec::new();
+        let mut total = 0usize;
+        let bytes = value.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() && names.len() < MAX_FONT_FAMILIES {
+            while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b',') {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                break;
+            }
+            let name = if bytes[i] == b'"' || bytes[i] == b'\'' {
+                let (text, next) = parse_css_string(value, i)?;
+                i = next;
+                text
+            } else {
+                let start = i;
+                while i < bytes.len() && bytes[i] != b',' {
+                    i += 1;
+                }
+                str_range(value, start, i).trim().to_owned()
+            };
+            let name = name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            total += name.len();
+            if total > MAX_FONT_FAMILY_BYTES {
+                break;
+            }
+            names.push(name.to_owned());
+        }
+        if names.is_empty() {
+            return None;
+        }
+        let mono = names.iter().any(|name| is_mono(name));
+        Some(FontFamily { names, mono })
+    }
+}
+
 /// The styles of a `style` attribute.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct InlineStyle {
@@ -2984,7 +3047,7 @@ pub(super) struct InlineStyle {
     pub(super) background: Option<Rgb>,
     pub(super) bold: Option<bool>,
     pub(super) italic: Option<bool>,
-    pub(super) mono: Option<bool>,
+    pub(super) family: Option<FontFamily>,
     pub(super) underline: bool,
     pub(super) strike: bool,
     pub(super) emphasis: Option<Option<EmphasisStyle>>,
@@ -3026,7 +3089,7 @@ pub(super) fn inline_style(style: &str) -> InlineStyle {
                 );
             }
             "font-style" => out.italic = Some(lower == "italic" || lower == "oblique"),
-            "font-family" => out.mono = Some(is_mono(&lower)),
+            "font-family" => out.family = FontFamily::parse(&value).or(out.family.take()),
             "text-decoration" | "text-decoration-line" => {
                 out.underline |= lower.contains("underline");
                 out.strike |= lower.contains("line-through");
