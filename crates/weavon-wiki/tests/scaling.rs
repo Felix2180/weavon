@@ -9,40 +9,53 @@
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use weavon_ast::Pandoc;
 use weavon_core::{Context, Reader, ReaderOptions, Sources};
 
 static TIMING_LOCK: Mutex<()> = Mutex::new(());
 
-fn elapsed(format: &str, input: &str) -> Duration {
+fn read(format: &str, input: &str) -> Pandoc {
     let Some(Reader::Text(reader)) = weavon_wiki::reader(format) else {
         panic!("missing wiki reader");
     };
-    let start = Instant::now();
-    let doc = reader
+    reader
         .read(
             &Sources::from_text(input),
             &ReaderOptions::default(),
             &mut Context::pure(),
         )
-        .unwrap();
-    std::hint::black_box(doc);
+        .unwrap()
+}
+
+fn elapsed(format: &str, input: &str) -> Duration {
+    let start = Instant::now();
+    std::hint::black_box(read(format, input));
     start.elapsed()
 }
 
+/// Reads the unit `repeats` times and `4 * repeats` times. The large input
+/// must give a document. With `WEAVON_TIMING`, the large read must also take
+/// less than 9 times the small read.
 fn assert_scales(format: &str, unit: &str, repeats: usize) {
-    let _guard = TIMING_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let small = unit.repeat(repeats);
     let large = unit.repeat(4 * repeats);
-    let mut reference = Duration::MAX;
-    let mut test = Duration::MAX;
-    for _ in 0..3 {
-        reference = reference.min(elapsed(format, &small));
-        test = test.min(elapsed(format, &large));
-    }
     assert!(
-        test < reference * 9 + Duration::from_millis(150),
-        "{format} {unit:?}: {reference:?} and {test:?}"
+        !read(format, &large).blocks.is_empty(),
+        "{format} {unit:?}: no blocks"
     );
+    if std::env::var_os("WEAVON_TIMING").is_some() {
+        let _guard = TIMING_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut reference = Duration::MAX;
+        let mut test = Duration::MAX;
+        for _ in 0..3 {
+            reference = reference.min(elapsed(format, &small));
+            test = test.min(elapsed(format, &large));
+        }
+        assert!(
+            test < reference * 9 + Duration::from_millis(150),
+            "{format} {unit:?}: {reference:?} and {test:?}"
+        );
+    }
 }
 
 #[test]

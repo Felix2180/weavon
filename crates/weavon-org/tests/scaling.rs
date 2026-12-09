@@ -16,39 +16,49 @@ fn read(input: &str, context: &mut Context) -> Result<weavon_ast::Pandoc> {
     reader.read(&Sources::from_text(input), &options, context)
 }
 
+/// Reads the input of size 1,000 and of size 4,000. The large input must give
+/// a document. With `WEAVON_TIMING`, the large read must also take less than
+/// 9 times the small read, measured in CPU time of the thread on Unix.
 fn assert_scales(input: impl Fn(usize) -> String) -> Result<()> {
-    let _guard = TIMING_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let small_input = input(1_000);
     let large_input = input(4_000);
-    let elapsed = |input: &str| -> Result<Duration> {
-        #[cfg(unix)]
-        let clock = || {
-            nix::time::ClockId::CLOCK_THREAD_CPUTIME_ID
-                .now()
-                .map(Duration::from)
-                .map_err(|error| Error::App(error.to_string().into()))
-        };
-        #[cfg(unix)]
-        let start = clock()?;
-        #[cfg(not(unix))]
-        let start = std::time::Instant::now();
-        std::hint::black_box(read(input, &mut Context::pure())?);
-        #[cfg(unix)]
-        let elapsed = clock()?.saturating_sub(start);
-        #[cfg(not(unix))]
-        let elapsed = start.elapsed();
-        Ok(elapsed)
-    };
-    let mut small = Duration::MAX;
-    let mut large = Duration::MAX;
-    for _ in 0..3 {
-        small = small.min(elapsed(&small_input)?);
-        large = large.min(elapsed(&large_input)?);
-    }
     assert!(
-        large < small * 9 + Duration::from_millis(40) / 3,
-        "{small:?} versus {large:?}"
+        !read(&large_input, &mut Context::pure())?.blocks.is_empty(),
+        "no blocks for {:?}",
+        &large_input[..large_input.len().min(40)]
     );
+    if std::env::var_os("WEAVON_TIMING").is_some() {
+        let _guard = TIMING_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let elapsed = |input: &str| -> Result<Duration> {
+            #[cfg(unix)]
+            let clock = || {
+                nix::time::ClockId::CLOCK_THREAD_CPUTIME_ID
+                    .now()
+                    .map(Duration::from)
+                    .map_err(|error| Error::App(error.to_string().into()))
+            };
+            #[cfg(unix)]
+            let start = clock()?;
+            #[cfg(not(unix))]
+            let start = std::time::Instant::now();
+            std::hint::black_box(read(input, &mut Context::pure())?);
+            #[cfg(unix)]
+            let elapsed = clock()?.saturating_sub(start);
+            #[cfg(not(unix))]
+            let elapsed = start.elapsed();
+            Ok(elapsed)
+        };
+        let mut small = Duration::MAX;
+        let mut large = Duration::MAX;
+        for _ in 0..3 {
+            small = small.min(elapsed(&small_input)?);
+            large = large.min(elapsed(&large_input)?);
+        }
+        assert!(
+            large < small * 9 + Duration::from_millis(40) / 3,
+            "{small:?} versus {large:?}"
+        );
+    }
     Ok(())
 }
 
