@@ -465,7 +465,7 @@ fn make_plain(block: &mut Block) {
     }
 }
 
-fn is_list_block(block: &Block) -> bool {
+pub(super) fn is_list_block(block: &Block) -> bool {
     matches!(
         block,
         Block::BulletList(_) | Block::OrderedList(_) | Block::DefinitionList(_)

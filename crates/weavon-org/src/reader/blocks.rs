@@ -277,6 +277,16 @@ impl Boundaries {
         lookup_pos(&self.ends, index)
     }
 
+    /// Returns whether `lines[index]` is the last line of a block.
+    pub(super) fn closes_block(&self, index: usize) -> bool {
+        self.ends
+            .iter()
+            .chain(&self.latex)
+            .chain(&self.dynamic)
+            .any(|&(_, end)| end == index)
+            || self.drawers.contains(&Some(index))
+    }
+
     pub(super) fn opaque_end(&self, index: usize) -> Option<usize> {
         self.block_end(index)
             .or(self.drawers[index])

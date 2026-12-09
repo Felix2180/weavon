@@ -2244,3 +2244,98 @@ fn a_results_line_in_a_block_in_a_list_item_keeps_its_result() -> Result<()> {
         ),
     ])
 }
+
+/// Checks each included file against the blocks that Pandoc 3.14 gives for a
+/// document that includes it.
+fn assert_included_blocks(cases: &[(&str, &str)]) -> Result<()> {
+    let Some(Reader::Text(native)) = weavon_native::reader("native") else {
+        return Err(Error::App("Missing native reader.".into()));
+    };
+    let Some(Reader::Text(org)) = reader("org") else {
+        return Err(Error::App("Missing Org reader.".into()));
+    };
+    let mut options = ReaderOptions::default();
+    options.extensions = default_extensions("org");
+    options.columns = 72;
+    for (file, expected) in cases {
+        let expected = native.read(
+            &Sources::from_text(*expected),
+            &ReaderOptions::default(),
+            &mut Context::pure(),
+        )?;
+        let mut host = PureHost::default();
+        host.files.insert("f.org".into(), file.as_bytes().to_vec());
+        let actual = org.read(
+            &Sources::from_text("#+include: \"f.org\"\n"),
+            &options,
+            &mut Context::new(Box::new(host)),
+        )?;
+        assert_eq!(actual.blocks, expected.blocks, "{file:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_last_line_of_an_included_file_without_a_newline_starts_no_item() -> Result<()> {
+    assert_included_blocks(&[
+        (
+            "- k :: v\n\n  c",
+            "[ DefinitionList [ ( [ Str \"k\" ] , [ [ Plain [ Str \"v\" ] ] ] ) ] , Plain [ Str \"c\" ] ]",
+        ),
+        ("- a", "[ Plain [ Str \"-\" , Space , Str \"a\" ] ]"),
+        (
+            "- a\n- b",
+            "[ BulletList [ [ Plain [ Str \"a\" ] ] ] , Plain [ Str \"-\" , Space , Str \"b\" ] ]",
+        ),
+        (
+            "- a\n  b",
+            "[ BulletList [ [ Plain [ Str \"a\" ] ] ] , Plain [ Str \"b\" ] ]",
+        ),
+        (
+            "- a\n  - n",
+            "[ BulletList [ [ Plain [ Str \"a\" ] ] ] , Plain [ Str \"-\" , Space , Str \"n\" ] ]",
+        ),
+        (
+            "- a :: b",
+            "[ Plain [ Str \"-\" , Space , Str \"a\" , Space , Str \"::\" , Space , Str \"b\" ] ]",
+        ),
+        (
+            "- a :: b\n- c :: d",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ Plain [ Str \"b\" ] ] ] ) ] , Plain [ Str \"-\" , Space , Str \"c\" , Space , Str \"::\" , Space , Str \"d\" ] ]",
+        ),
+        (
+            "x\n- b",
+            "[ Para [ Str \"x\" ] , Plain [ Str \"-\" , Space , Str \"b\" ] ]",
+        ),
+        (
+            "* h\n- b",
+            "[ Header 1 ( \"h\" , [] , [] ) [ Str \"h\" ] , Plain [ Str \"-\" , Space , Str \"b\" ] ]",
+        ),
+        (
+            "- a\n\n- b",
+            "[ BulletList [ [ Plain [ Str \"a\" ] ] ] , Plain [ Str \"-\" , Space , Str \"b\" ] ]",
+        ),
+        (
+            "- a\n  b\n\n  c",
+            "[ BulletList [ [ Plain [ Str \"a\" , SoftBreak , Str \"b\" ] ] ] , Plain [ Str \"c\" ] ]",
+        ),
+        (
+            "- a\n  # c",
+            "[ BulletList [ [ Plain [ Str \"a\" ] ] ] , Plain [ Str \"#\" , Space , Str \"c\" ] ]",
+        ),
+        (
+            "- a\n  :d:",
+            "[ BulletList [ [ Plain [ Str \"a\" ] ] ] , Plain [ Str \":d:\" ] ]",
+        ),
+        (
+            "1. a\n   b",
+            "[ OrderedList ( 1 , DefaultStyle , DefaultDelim ) [ [ Plain [ Str \"a\" ] ] ] , Plain [ Str \"b\" ] ]",
+        ),
+        ("x\ny", "[ Plain [ Str \"x\" , SoftBreak , Str \"y\" ] ]"),
+        ("p\n\nq", "[ Para [ Str \"p\" ] , Plain [ Str \"q\" ] ]"),
+        (
+            "- k :: v\n\n  c\n",
+            "[ DefinitionList [ ( [ Str \"k\" ] , [ [ Para [ Str \"v\" ] , Plain [ Str \"c\" ] ] ] ) ] ]",
+        ),
+    ])
+}
