@@ -21,6 +21,10 @@ This file records each notable change to Weavon. The version numbers follow
 - On Windows, report a file name that Windows refuses, such as a URL with a
   space, as `invalid argument (Invalid argument)`, as <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> on Windows
   does.
+- In a debug build, the LaTeX reader uses about 20% less stack for each level
+  of a declaration such as `\scshape` or `\bf`. Before, 128 nested `\scshape`
+  overflowed a 2 MB thread in a Windows debug build, although the default
+  nesting limit is documented as safe on such a thread.
 
 ### AsciiDoc
 
