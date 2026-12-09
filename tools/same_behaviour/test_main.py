@@ -46,7 +46,7 @@ class Repository(unittest.TestCase):
         return code, out.getvalue().splitlines(), err.getvalue()
 
     def run_folders(self):
-        return sorted(self.kit.glob("run-*"))
+        return entries(self.kit, "run-*")
 
 
 class Comparison(Repository):
@@ -89,7 +89,7 @@ class KitFolder(Repository):
         self.assertFalse(self.seen.run_dir.exists())
         self.assertEqual(self.run_folders(), [])
         self.assertTrue((self.kit / "base" / "file").is_file())
-        self.assertEqual(list(self.seen.run_dir.parent.glob("run-*")), [])
+        self.assertEqual(entries(self.seen.run_dir.parent, "run-*"), [])
 
     def test_run_folder_is_deleted_after_a_part_cannot_run(self):
         def fail(sides):
@@ -116,7 +116,7 @@ class KitFolder(Repository):
         self.main({"a": part("a", action=lambda sides: setattr(self, "second", sides.base.root))})
         self.assertEqual(self.first, self.second)
         self.assertEqual(self.run_folders(), [])
-        kept = sorted(path.name for path in self.kit.iterdir() if not path.name.startswith("."))
+        kept = [path.name for path in entries(self.kit)]
         self.assertEqual(kept, ["base", "head", "lock"])
 
     def test_temporary_files_go_to_the_run_folder_and_the_setting_returns(self):

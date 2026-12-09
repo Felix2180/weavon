@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from part_conformance import build_programs
-from sides import REPO, KitError, load_module, run_limited
+from sides import REPO, KitError, entries, load_module, run_limited
 
 NAME = "bytes"
 TARGETS = ("json", "html", "markdown", "docx", "epub", "odt", "pdf")
@@ -52,8 +52,7 @@ def corpus_documents(corpus):
 
 
 def jobs(corpus=None, fixtures=REPO / FIXTURES, targets=TARGETS):
-    names = sorted(fixtures.iterdir()) if fixtures.is_dir() else []
-    inputs = [(path, None) for path in names if path.is_file() and not path.name.startswith(".")]
+    inputs = [(path, None) for path in entries(fixtures) if path.is_file()]
     if corpus is not None:
         inputs += corpus_documents(corpus)
     ordered = sorted(inputs, key=lambda item: item[0].name)

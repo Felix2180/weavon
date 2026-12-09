@@ -27,6 +27,11 @@ def git(*args, repo=REPO):
     return done.stdout.rstrip("\n")
 
 
+def entries(folder, pattern="*"):
+    """The sorted children of `folder` that match `pattern`, without hidden files and the `._` companion files of macOS."""
+    return sorted(path for path in Path(folder).glob(pattern) if not path.name.startswith("."))
+
+
 def tail(text, lines=12):
     return "\n".join(text.rstrip().splitlines()[-lines:])
 
@@ -254,7 +259,7 @@ def checkouts(base_ref, head_ref, repo=REPO, folder=None, target=None, target_li
                 "The kit deleted it, and this run builds again.",
                 file=sys.stderr,
             )
-        for orphan in folder.glob("run-*"):
+        for orphan in entries(folder, "run-*"):
             shutil.rmtree(orphan, ignore_errors=True)
         run_dir = Path(tempfile.mkdtemp(prefix="run-", dir=folder))
         saved = os.environ.get("TMPDIR"), tempfile.tempdir
@@ -283,7 +288,7 @@ def clean(folder=None, target=None, repo=REPO):
         used = disk_usage(folder) + disk_usage(target or target_folder())
         for path in folder.iterdir():
             if path.name != "lock":
-                shutil.rmtree(path, ignore_errors=True)
+                shutil.rmtree(path, ignore_errors=True) if path.is_dir() else path.unlink(missing_ok=True)
         shutil.rmtree(target or target_folder(), ignore_errors=True)
     subprocess.run(["git", "-C", str(repo), "worktree", "prune"], capture_output=True, check=False)
     print(f"same-behaviour: --clean deleted {used / 2**30:.1f} GiB", file=sys.stderr)
