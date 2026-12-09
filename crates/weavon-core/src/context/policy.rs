@@ -10,7 +10,7 @@ use weavon_ast::Text;
 use crate::error::{Error, Result};
 use crate::logging::LogMessage;
 
-use super::files::is_plain_file_name;
+use super::files::{is_plain_file_name, is_windows_device_name};
 use super::{
     FetchRequest, FetchResponse, Host, PathKind, PathTimes, ProcessOutput, ProcessRequest,
     Timestamp,
@@ -418,7 +418,11 @@ fn resolve(host: &mut dyn Host, path: &str) -> Option<PathBuf> {
                 {
                     return None;
                 }
-                missing.push(existing.file_name()?.to_owned());
+                let name = existing.file_name()?;
+                if cfg!(windows) && name.to_str().is_some_and(is_windows_device_name) {
+                    return None;
+                }
+                missing.push(name.to_owned());
                 existing = existing.parent()?;
             }
         }
@@ -1115,3 +1119,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "policy_windows_tests.rs"]
+mod windows_tests;

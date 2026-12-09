@@ -23,8 +23,8 @@ use crate::logging::{LogMessage, Verbosity};
 use crate::spans::{SourceMap, SpanTable};
 
 pub use files::{
-    PureHost, is_safe_media_segment, open_regular_nofollow, read_real_file_limited,
-    read_regular_nofollow_file, write_real_media_file,
+    PureHost, canonicalize_real_path, is_safe_media_segment, open_regular_nofollow,
+    read_real_file_limited, read_regular_nofollow_file, write_real_media_file,
 };
 pub use native::{ConfiguredNativeHost, NativeHost, NetworkPolicy};
 pub use net::{

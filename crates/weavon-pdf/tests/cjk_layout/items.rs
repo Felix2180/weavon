@@ -1181,15 +1181,15 @@ fn item12_narrow_table_cells_do_not_break_numbers() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "LIM-269: default_ko bracket step differs on Windows"
-)]
 fn item7_bracket_compression_uses_gpos_and_em_box_across_default_fonts() {
     // Regression for Item 7: nested brackets `（「（例）」` must step by 0.50 em
     // (5.50 pt at 11 pt) per JLReq §3.1.4 regardless of centered glyph ink
     // bounds (such as Arial Unicode MS where `（` ink spans 0.382..0.619 em).
     let sample = "前（「（例）」後。";
+    // Malgun Gothic, the Windows default for `ko`, has narrow proportional
+    // corner brackets and no `halt` or `palt` data, so the em-box rule takes
+    // 0.50 em only next to a full-width bracket.
+    const PROPORTIONAL_BRACKET_FONTS: &[&str] = &["MalgunGothic"];
 
     let check_steps = |label: &str, pdf: &[u8], em: f64| {
         let pages = inspect_pdf_pages(pdf);
@@ -1198,27 +1198,51 @@ fn item7_bracket_compression_uses_gpos_and_em_box_across_default_fonts() {
             .iter()
             .find(|l| l.text().contains("例"))
             .unwrap_or_else(|| panic!("{label}: line containing 例 not found"));
-        let xs: Vec<(char, f64)> = line
+        let seq: Vec<char> = line
             .glyphs
             .iter()
-            .filter_map(|g| g.text.chars().next().map(|c| (c, g.x)))
+            .filter_map(|g| g.text.chars().next())
             .collect();
-        let seq: Vec<char> = xs.iter().map(|&(c, _)| c).collect();
+        let glyphs: Vec<&PlacedGlyph> = line.glyphs.iter().filter(|g| !g.text.is_empty()).collect();
         let pos = seq
             .windows(6)
             .position(|w| w == ['（', '「', '（', '例', '）', '」'])
             .unwrap_or_else(|| panic!("{label}: expected （「（例）」 in {seq:?}"));
-        let d0 = xs[pos + 1].1 - xs[pos].1; // （ -> 「
-        let d1 = xs[pos + 2].1 - xs[pos + 1].1; // 「 -> （
-        let d2 = xs[pos + 3].1 - xs[pos + 2].1; // （ -> 例
-        let d3 = xs[pos + 4].1 - xs[pos + 3].1; // 例 -> ）
-        let d4 = xs[pos + 5].1 - xs[pos + 4].1; // ） -> 」
+        let x = |i: usize| glyphs[pos + i].x;
+        let d0 = x(1) - x(0);
+        let d1 = x(2) - x(1);
+        let d2 = x(3) - x(2);
+        let d3 = x(4) - x(3);
+        let d4 = x(5) - x(4);
+        let font = &glyphs[pos + 1].base_font;
+        let targets = if PROPORTIONAL_BRACKET_FONTS
+            .iter()
+            .any(|name| font.contains(name))
+        {
+            let width = |i: usize| glyphs[pos + i].width_pt;
+            for corner in [1, 5] {
+                assert!(
+                    width(corner) < 0.75 * em,
+                    "{label}: {font} has a full-width corner bracket ({:.2}pt)",
+                    width(corner)
+                );
+            }
+            [
+                width(0),
+                width(1) - 0.5 * em,
+                width(2),
+                width(3),
+                width(4) - 0.5 * em,
+            ]
+        } else {
+            [0.5 * em, 0.5 * em, em, em, 0.5 * em]
+        };
         for (pair, step, target) in [
-            ("（->「", d0, 0.5 * em),
-            ("「->（", d1, 0.5 * em),
-            ("（->例", d2, em),
-            ("例->）", d3, em),
-            ("）->」", d4, 0.5 * em),
+            ("（->「", d0, targets[0]),
+            ("「->（", d1, targets[1]),
+            ("（->例", d2, targets[2]),
+            ("例->）", d3, targets[3]),
+            ("）->」", d4, targets[4]),
         ] {
             assert!(
                 (step - target).abs() <= 0.25,
