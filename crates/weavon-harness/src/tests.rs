@@ -1192,3 +1192,79 @@ fn a_unix_only_unit_on_windows_is_neither_a_regression_nor_skipped() {
         ["s/f/plain#read (skipped: no standard input)"]
     );
 }
+
+/// A unit with `oracle_data` gets the named data files of the declared oracle
+/// at run time, so a Weavon that reads them gives the bytes of the oracle.
+#[cfg(unix)]
+fn oracle_data_fixture(name: &str) -> (Fixture, PathBuf, PathBuf) {
+    let fixture = Fixture::new(name);
+    fixture.cases("[[case]]\nid = \"d\"\ncmd = [\"x\"]\noracle_data = [\"ref.txt\"]\n");
+    let oracle = fixture.program(
+        "oracle",
+        "case \"$1\" in --version) echo 'fake 1'; exit 0;; --print-default-data-file) [ \"$2\" = ref.txt ] && { printf DATA; exit 0; }; exit 97;; esac\nprintf DATA",
+    );
+    let weavon = fixture.program(
+        "weavon",
+        "for a in \"$@\"; do case \"$a\" in --data-dir=*) cat \"${a#--data-dir=}/ref.txt\"; exit 0;; esac; done\nprintf OWN",
+    );
+    assert!(record(fixture.session("record", &[], &oracle, &oracle)).unwrap());
+    (fixture, oracle, weavon)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_unit_that_needs_oracle_data_compares_with_the_data_files_of_the_oracle() {
+    let (fixture, oracle, weavon) = oracle_data_fixture("oracle-data");
+    let baseline = fixture.baseline();
+    let extra = [
+        "--baseline",
+        baseline.to_str().unwrap(),
+        "--update-baseline",
+    ];
+    assert!(run(fixture.session("run", &extra, &oracle, &weavon)).unwrap());
+    assert_eq!(fixture.report_statuses()["s/f/d#cmd"], "pass");
+    assert_eq!(load_baseline(&baseline).unwrap().len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn without_the_oracle_a_unit_that_needs_its_data_files_is_skipped_and_fails_the_run() {
+    use super::run::check_config;
+    let (fixture, _oracle, weavon) = oracle_data_fixture("oracle-data-missing");
+    let baseline = fixture.baseline();
+    write_json(
+        &baseline,
+        &BaselineFile {
+            passing: vec!["s/f/d#cmd".to_owned()],
+        },
+    )
+    .unwrap();
+    let without_oracle = |extra: &[&str]| {
+        let mut list = args(&[
+            "run",
+            "--root",
+            fixture.root.to_str().unwrap(),
+            "--weavon",
+            weavon.to_str().unwrap(),
+            "--report",
+            fixture.root.join("report.json").to_str().unwrap(),
+        ]);
+        list.extend(extra.iter().map(|s| (*s).to_owned()));
+        let mut config = parse_config(&list).unwrap();
+        config.oracle = None;
+        config
+    };
+
+    let config = without_oracle(&["--baseline", baseline.to_str().unwrap()]);
+    assert!(!run(Session::open(config).unwrap()).unwrap());
+    assert_eq!(fixture.report_statuses()["s/f/d#cmd"], "skipped");
+
+    // `cargo test` runs without Pandoc: the unit is listed, not a regression.
+    let check = check_config(without_oracle(&[])).unwrap();
+    assert!(check.regressions.is_empty(), "{:?}", check.regressions);
+    assert!(check.skipped.is_empty(), "{:?}", check.skipped);
+    assert_eq!(
+        check.without_oracle_data,
+        ["s/f/d#cmd (skipped: the unit needs the data files ref.txt of the oracle. Set WEAVON_ORACLE_PANDOC or --oracle to the declared Pandoc)"]
+    );
+}
