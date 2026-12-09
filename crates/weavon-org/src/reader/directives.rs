@@ -677,6 +677,13 @@ impl Parser<'_> {
                 return Ok(literal(slice.to_owned()));
             }
             let lines = slice.lines().collect::<Vec<_>>();
+            if !slice.ends_with('\n')
+                && let Some((&last, head)) = lines.split_last()
+                && needs_newline(last)
+                && !Boundaries::new(&lines).closes_opaque_block(head.len())
+            {
+                return Ok(raw());
+            }
             let shift = field("minlevel")
                 .and_then(weavon_data::parse_i64)
                 .map_or(0, |level| {
@@ -691,12 +698,17 @@ impl Parser<'_> {
             let old_source =
                 std::mem::replace(&mut self.source, path.to_string_lossy().into_owned());
             self.active_includes.push(current);
+            let unterminated_end_address = std::mem::replace(
+                &mut self.unterminated_end_address,
+                (!slice.ends_with('\n')).then(|| slice.as_ptr() as usize + slice.len()),
+            );
             self.collect(&lines, depth + 1);
             let select = self.has_select_tags(&lines);
             // The included lines run on into the lines after the keyword.
             let blank_or_end_after = std::mem::replace(&mut self.blank_or_end_after, false);
             let result = self.included_blocks(&lines, !slice.ends_with('\n'), depth + 1, select);
             self.blank_or_end_after = blank_or_end_after;
+            self.unterminated_end_address = unterminated_end_address;
             self.active_includes.pop();
             self.source = old_source;
             self.heading_shift = old_shift;
@@ -749,6 +761,27 @@ impl Parser<'_> {
         }
         self.source_blocks(lines, depth, select, true, None, false)
     }
+}
+
+/// Pandoc reads a keyword line or a headline up to its newline. At the end of
+/// a file without a final newline the read fails, and so does the include.
+/// The keywords `options`, `macro`, and `link` read to the end of the input
+/// instead, and `macro` and `link` need a value.
+fn needs_newline(line: &str) -> bool {
+    if heading(line).is_some() {
+        return true;
+    }
+    let Some(keyword) = line.trim_start().strip_prefix("#+") else {
+        return false;
+    };
+    let Some((name, value)) = keyword.split_once(':') else {
+        return true;
+    };
+    if name.eq_ignore_ascii_case("options") {
+        return false;
+    }
+    let reads_to_end = name.eq_ignore_ascii_case("macro") || name.eq_ignore_ascii_case("link");
+    !(reads_to_end && !value.trim().is_empty())
 }
 
 fn normalized(path: &Path) -> String {

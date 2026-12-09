@@ -54,6 +54,7 @@ struct Parser<'a> {
     /// list, at any depth.
     in_plain_item: bool,
     blank_or_end_after: bool,
+    unterminated_end_address: Option<usize>,
 }
 
 #[derive(Clone)]
@@ -117,6 +118,7 @@ pub(super) fn read(
         moved_columns: HashMap::new(),
         in_plain_item: false,
         blank_or_end_after: true,
+        unterminated_end_address: None,
     };
     parser.charge(bytes)?;
     // Collect document-wide definitions before reading any inline references.

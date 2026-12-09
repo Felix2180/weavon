@@ -65,11 +65,9 @@ pub(super) fn note_definition(line: &str) -> Option<(&str, &str)> {
 
 fn drawer(line: &str) -> Option<&str> {
     let name = line.trim().strip_prefix(':')?.strip_suffix(':')?;
-    (!name.is_empty()
-        && name
-            .chars()
-            .all(|c| c.is_alphanumeric() || "-_".contains(c)))
-    .then_some(name)
+    name.chars()
+        .all(|c| c.is_alphanumeric() || "-_".contains(c))
+        .then_some(name)
 }
 
 pub(super) fn fixed(line: &str) -> Option<&str> {
@@ -84,6 +82,10 @@ pub(super) fn fixed(line: &str) -> Option<&str> {
 fn rule(line: &str) -> bool {
     let line = line.trim();
     line.len() >= 5 && line.bytes().all(|b| b == b'-')
+}
+
+fn needs_newline_to_end_a_block(line: &str) -> bool {
+    line.trim_start() == "#" || rule(line) || drawer(line).is_some()
 }
 
 pub(super) fn comment(line: &str) -> bool {
@@ -537,7 +539,8 @@ impl Parser<'_> {
                 index = boundaries.opaque_end(index).unwrap_or(index) + 1;
                 continue;
             }
-            if line.trim().is_empty() || comment(line) {
+            if line.trim().is_empty() || (comment(line) && !self.is_unterminated_include_end(line))
+            {
                 index += 1;
                 continue;
             }
@@ -775,7 +778,7 @@ impl Parser<'_> {
                 ));
                 continue;
             }
-            if rule(line) {
+            if rule(line) && !self.is_unterminated_include_end(line) {
                 output.push(Block::HorizontalRule);
                 index += 1;
                 continue;
@@ -890,6 +893,11 @@ impl Parser<'_> {
         Ok(index)
     }
 
+    fn is_unterminated_include_end(&self, line: &str) -> bool {
+        needs_newline_to_end_a_block(line)
+            && self.unterminated_end_address == Some(line.as_ptr() as usize + line.len())
+    }
+
     pub(super) fn paragraph_end(
         &self,
         lines: &[&str],
@@ -913,15 +921,15 @@ impl Parser<'_> {
             }
             if line.trim().is_empty()
                 || heading(line).is_some()
-                || comment(line)
+                || (comment(line) && !self.is_unterminated_include_end(line))
                 || line.trim_start().starts_with('|')
                 || line.trim_start().starts_with("+-")
                 || line.trim_start().starts_with("#+")
                 || marker(line, self.enabled(Extension::FancyLists)).is_some()
                 || note_definition(line).is_some()
                 || fixed(line).is_some()
-                || rule(line)
-                || drawer(line).is_some()
+                || (rule(line) && !self.is_unterminated_include_end(line))
+                || (drawer(line).is_some() && !self.is_unterminated_include_end(line))
                 || (!verbatim && latex_env(line).is_some_and(|env| !math_environment(env)))
             {
                 break;
