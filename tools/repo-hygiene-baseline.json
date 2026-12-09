@@ -15,7 +15,7 @@
         "owner": "fix/pandoc-3.14-proof"
       },
       "crates/": {
-        "count": 20,
+        "count": 14,
         "owner": "fix/pandoc-3.14-proof"
       },
       "docs/CORPUS.md": {
@@ -23,7 +23,7 @@
         "owner": "fix/pandoc-3.14-proof"
       },
       "docs/DATA_FILES_LICENCES.md": {
-        "count": 6,
+        "count": 4,
         "owner": "fix/pandoc-3.14-proof"
       },
       "docs/README.md": {
@@ -47,7 +47,7 @@
         "owner": "fix/pandoc-3.14-proof"
       },
       "tools/site/": {
-        "count": 7,
+        "count": 6,
         "owner": "fix/single-source-facts"
       }
     },
