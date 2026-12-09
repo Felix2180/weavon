@@ -256,7 +256,19 @@ impl PageNames {
         }
     }
 
-    /// The named page group of `page_index`.
+    /// The pages of the named group of `page_index`, up to the next name or
+    /// the last page.
+    pub(super) fn group_len(&self, page_index: usize, count: usize) -> Option<usize> {
+        let name = self.name(page_index)?;
+        let after = self.0.partition_point(|(p, _)| *p <= page_index);
+        let end = self
+            .0
+            .get(after..)
+            .and_then(|rest| rest.iter().find(|(_, n)| n != name))
+            .map_or(count, |(p, _)| (*p).min(count));
+        Some(end.saturating_sub(self.group_start(page_index)))
+    }
+
     fn group(&self, page_index: usize) -> PageGroup<'_> {
         PageGroup {
             name: self.name(page_index),
@@ -3455,6 +3467,14 @@ impl<'d> Layout<'d, '_> {
                 ContentItem::CounterPages => {
                     let total = self.known_page_count.max(self.pages.len()).max(1);
                     push_u64(&mut text, total as u64);
+                }
+                ContentItem::CounterGroupPages => {
+                    let total = self.known_page_count.max(self.pages.len()).max(1);
+                    let len = self
+                        .page_names
+                        .group_len(self.page_index(), total)
+                        .unwrap_or(total);
+                    push_u64(&mut text, len as u64);
                 }
                 ContentItem::StringRef(name, policy) => {
                     let resolved = self.resolve_string(name, *policy, self.page_index());
@@ -9367,7 +9387,9 @@ impl<'d> Layout<'d, '_> {
                 let has_page_counter = items.iter().any(|item| {
                     matches!(
                         item,
-                        ContentItem::CounterPage(_) | ContentItem::CounterPages
+                        ContentItem::CounterPage(_)
+                            | ContentItem::CounterPages
+                            | ContentItem::CounterGroupPages
                     )
                 });
                 let border_top = mbox.border_top.flatten();
@@ -9391,6 +9413,12 @@ impl<'d> Layout<'d, '_> {
                             }
                             ContentItem::CounterPages => {
                                 push_bounded(&mut text, &pages_str, MAX_GENERATED_TEXT_BYTES);
+                            }
+                            ContentItem::CounterGroupPages => {
+                                let len =
+                                    layout.page_names.group_len(index, count).unwrap_or(count);
+                                let s = len.to_string();
+                                push_bounded(&mut text, &s, MAX_GENERATED_TEXT_BYTES);
                             }
                             ContentItem::StringRef(name, policy) => {
                                 let resolved = layout.resolve_string(name, *policy, index);
