@@ -633,3 +633,43 @@ class Counting(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AgainstOracle(unittest.TestCase):
+    """A test where the tree differs from the declared oracle compares with the oracle output."""
+
+    def test_a_command_compares_with_the_oracle_and_not_with_the_tree(self):
+        case = suite.CommandCase("c#1", "command", "pandoc", "in\n", "tree text\n")
+        oracle = lambda c, s: Outcome(0, b"oracle\n", b"")  # noqa: E731
+        self.assertIsNone(case.evaluate_against_oracle(oracle, ".", oracle))
+        failed = case.evaluate_against_oracle(lambda c, s: Outcome(0, b"tree text\n", b""), ".", oracle)
+        self.assertIn("oracle", failed)
+
+    def test_a_golden_file_compares_with_the_oracle_output(self):
+        case = suite.GoldenCase("g", "old", ("x",), "missing-tree-file.txt")
+        oracle = lambda a, s: Outcome(0, b"a\r\nb\n", b"")  # noqa: E731
+        self.assertIsNone(case.evaluate_against_oracle(lambda a, s: Outcome(0, b"a\nb\n", b""), ".", oracle))
+        self.assertIsNotNone(case.evaluate_against_oracle(lambda a, s: Outcome(0, b"a\n", b""), ".", oracle))
+
+    def test_a_reader_test_compares_with_the_oracle_reading_the_same_input(self):
+        case = suite.AstCase("r/1", "readers/x", "pptx", "in.pptx", "native", "tree.native")
+        doc = lambda text: json.dumps({"pandoc-api-version": [1, 23, 1], "meta": {}, "blocks": [text]}).encode()  # noqa: E731
+        calls = []
+
+        def oracle(args, stdin):
+            calls.append(args)
+            return Outcome(0, doc("o"), b"")
+
+        self.assertIsNone(case.evaluate_against_oracle(oracle, ".", oracle))
+        self.assertEqual(calls, [("-f", "pptx", "-t", "json", "in.pptx")] * 2)
+        self.assertIsNotNone(case.evaluate_against_oracle(lambda a, s: Outcome(0, doc("w"), b""), ".", oracle))
+
+    def test_without_the_oracle_a_listed_test_is_skipped_and_with_it_the_test_runs(self):
+        cases = [suite.CommandCase(f"command/{n}.md#1", "command", "pandoc", "", "") for n in (1, 2)]
+        found = suite.Discovery(cases, [])
+        listed = {"command/2.md#1": "the tree differs from the oracle"}
+        skipped = run.summarize(found, {"command/1.md#1": None}, listed, "weavon")
+        self.assertEqual(skipped["totals"]["excluded"], 1)
+        ran = run.summarize(found, {"command/1.md#1": None, "command/2.md#1": None}, listed, "weavon")
+        self.assertEqual((ran["totals"]["pass"], ran["totals"]["skipped"]), (2, 0))
+        self.assertEqual(ran["excluded_tests"], {})
