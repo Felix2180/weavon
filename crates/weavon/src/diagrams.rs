@@ -452,7 +452,10 @@ pub fn expand_diagrams_with_cache(
     let mut stats = DiagramStats::default();
     let mut failure = None;
     #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the walk passes each cache, statistic and error handle as a separate argument"
+    )]
     fn visit(
         block: &mut Block,
         options: &DiagramOptions,

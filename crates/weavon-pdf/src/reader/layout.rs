@@ -1056,7 +1056,10 @@ pub(crate) fn segment_regions_with_layout<'r>(
     Ok(out)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the recursion passes the page geometry and the output as separate arguments"
+)]
 fn segment_rec<'r>(
     runs: &[&'r TextRun],
     rules: &[PageRule],

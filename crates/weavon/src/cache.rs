@@ -259,7 +259,10 @@ impl BatchCache {
     }
 
     /// Keeps a parsed value while the table has space.
-    #[allow(clippy::map_entry)]
+    #[allow(
+        clippy::map_entry,
+        reason = "a new key needs a count check before the insert, so the entry API does not fit"
+    )]
     fn keep_parsed(&self, slot: ParsedKey, value: Parsed) {
         let key = CacheKey::Parsed(slot);
         let mut map = write(&self.entries);
@@ -664,7 +667,10 @@ impl BatchCache {
         })
     }
 
-    #[allow(clippy::map_entry)]
+    #[allow(
+        clippy::map_entry,
+        reason = "a new key needs a count check before the insert, so the entry API does not fit"
+    )]
     fn keep_template(&self, key: TemplateDigestKey, template: Arc<Template>) {
         let slot = CacheKey::Template(key);
         let mut map = write(&self.entries);

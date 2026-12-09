@@ -456,7 +456,10 @@ impl Walker<'_> {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "each field of the loss event is a separate argument"
+    )]
     fn emit(
         &mut self,
         path: &NodePath,
