@@ -635,6 +635,27 @@ fn writer_keeps_the_extra_blank_lines_of_raw_djot_like_pandoc() {
 }
 
 #[test]
+fn writer_puts_empty_braces_before_a_space_that_starts_a_line_like_pandoc() {
+    let s = |text: &str| Inline::Str(text.into());
+    let emph = |nodes| Inline::Emph(nodes);
+    let cases = [
+        (vec![emph(vec![s("x"), s("\n ")])], "{_x\n{} _}\n"),
+        (vec![emph(vec![s("x\n y")])], "_x\n{} y_\n"),
+        (vec![s("a\n b"), s("\n c")], "a\n{} b\n{} c\n"),
+        (vec![s("a\n"), Inline::Space, s("b")], "a\n{} b\n"),
+        (vec![s("a"), Inline::LineBreak, s(" b")], "a\\\n{} b\n"),
+        (vec![s("a\n\tb")], "a\n\tb\n"),
+    ];
+    for (inlines, expected) in cases {
+        let doc = Pandoc {
+            blocks: vec![Block::Para(inlines)],
+            ..Pandoc::default()
+        };
+        assert_eq!(write(&doc, &mut Context::pure()).unwrap(), expected);
+    }
+}
+
+#[test]
 fn writer_matches_pandoc_block_blank_lines_and_chomp() {
     let div = |blocks| Block::Div(Box::new((Attr::default(), blocks)));
     let figure = |blocks| {
