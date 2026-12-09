@@ -111,6 +111,9 @@ struct Render<'a> {
     /// list item, where trailing blank lines and an empty marker space are
     /// chomped.
     in_tight_tail: bool,
+    /// How many of each brace-able delimiter are open around the current
+    /// inline, indexed by [`delimiter_slot`].
+    open: [usize; 6],
 }
 
 const fn other_bullet(bullet: char) -> char {
@@ -136,6 +139,7 @@ impl<'a> Render<'a> {
             bullet: '-',
             allow_section_div: true,
             in_tight_tail: false,
+            open: [0; 6],
         }
     }
 
@@ -488,26 +492,17 @@ impl<'a> Render<'a> {
         let wrapped = |start: &str, end: &str, text: Doc| {
             layout::literal(start) + text + layout::literal(end)
         };
-        let delimited = |mark: &str, nodes: &'a [Inline], text: Doc| {
-            if needs_braced_delims(nodes) {
-                layout::literal(weavon_data::concat2("{", mark))
-                    + text
-                    + layout::literal(weavon_data::concat2(mark, "}"))
-            } else {
-                wrapped(mark, mark, text)
-            }
-        };
         Ok(match node {
             Inline::Str(text) => layout::literal(escape(text, after_markup, trailing_dollar)),
             Inline::Space => layout::space(),
             Inline::SoftBreak if self.options.wrap_text == WrapOption::WrapPreserve => layout::cr(),
             Inline::SoftBreak => layout::space(),
             Inline::LineBreak => layout::literal("\\") + layout::cr(),
-            Inline::Emph(nodes) => delimited("_", nodes, self.inlines(nodes, next)?),
-            Inline::Strong(nodes) => delimited("*", nodes, self.inlines(nodes, next)?),
+            Inline::Emph(nodes) => self.delimited("_", nodes, next)?,
+            Inline::Strong(nodes) => self.delimited("*", nodes, next)?,
             Inline::Strikeout(nodes) => wrapped("{-", "-}", self.inlines(nodes, next)?),
-            Inline::Superscript(nodes) => delimited("^", nodes, self.inlines(nodes, next)?),
-            Inline::Subscript(nodes) => delimited("~", nodes, self.inlines(nodes, next)?),
+            Inline::Superscript(nodes) => self.delimited("^", nodes, next)?,
+            Inline::Subscript(nodes) => self.delimited("~", nodes, next)?,
             Inline::SmallCaps(nodes) => wrapped("[", "]{.smallcaps}", self.inlines(nodes, next)?),
             Inline::Underline(nodes) => wrapped("[", "]{.underline}", self.inlines(nodes, next)?),
             Inline::Quoted(kind, nodes) => {
@@ -516,7 +511,7 @@ impl<'a> Render<'a> {
                 } else {
                     "\""
                 };
-                delimited(q, nodes, self.inlines(nodes, next)?)
+                self.delimited(q, nodes, next)?
             }
             Inline::Cite(b) => {
                 let (_, nodes) = &**b;
@@ -573,6 +568,26 @@ impl<'a> Render<'a> {
                 self.notes.push((blocks, next));
                 layout::literal(weavon_data::wrap_u64("[^", (self.notes.len()) as u64, "]"))
             }
+        })
+    }
+
+    /// Writes inlines between a delimiter that Djot only recognizes in some
+    /// positions, adding braces (`{_ x_}`) where Pandoc does: when the content
+    /// is empty or has whitespace at its edges, or when the same delimiter is
+    /// already open.
+    fn delimited(&mut self, delim: &'static str, nodes: &'a [Inline], depth: usize) -> Result<Doc> {
+        let slot = delimiter_slot(delim);
+        let braces = self.open[slot] > 0 || needs_braces(nodes);
+        self.open[slot] += 1;
+        let contents = self.inlines(nodes, depth);
+        self.open[slot] -= 1;
+        let contents = contents?;
+        Ok(if braces {
+            layout::literal(weavon_data::concat2("{", delim))
+                + contents
+                + layout::literal(weavon_data::concat2(delim, "}"))
+        } else {
+            layout::literal(delim) + contents + layout::literal(delim)
         })
     }
 
@@ -738,16 +753,63 @@ fn code_inline(text: &str) -> Doc {
     layout::literal(weavon_data::concat5(&fence, pad, text, pad, &fence))
 }
 
-fn needs_braced_delims(nodes: &[Inline]) -> bool {
-    let Some((first, rest)) = nodes.split_first() else {
-        return true;
+fn delimiter_slot(delim: &str) -> usize {
+    match delim {
+        "_" => 0,
+        "*" => 1,
+        "^" => 2,
+        "~" => 3,
+        "\"" => 4,
+        _ => 5,
+    }
+}
+
+/// Walks inline nodes forwards or backwards, looking through citations,
+/// whose text is written without markup of its own.
+fn atoms(nodes: &[Inline], reverse: bool) -> impl Iterator<Item = &Inline> {
+    let mut stack = vec![nodes.iter()];
+    std::iter::from_fn(move || {
+        loop {
+            let iter = stack.last_mut()?;
+            match if reverse {
+                iter.next_back()
+            } else {
+                iter.next()
+            } {
+                None => {
+                    stack.pop();
+                }
+                Some(Inline::Cite(b)) => stack.push(b.1.iter()),
+                Some(node) => return Some(node),
+            }
+        }
+    })
+}
+
+/// Whether delimited content needs braces to be read back: it is empty,
+/// starts with a space or tab, or ends with a space, tab or break.
+fn needs_braces(nodes: &[Inline]) -> bool {
+    let edge = |reverse: bool| {
+        for (i, node) in atoms(nodes, reverse).enumerate() {
+            match node {
+                Inline::Space => return true,
+                Inline::SoftBreak | Inline::LineBreak => return reverse && i == 0,
+                Inline::Str(text) => {
+                    let c = if reverse {
+                        text.chars().next_back()
+                    } else {
+                        text.chars().next()
+                    };
+                    if let Some(c) = c {
+                        return matches!(c, ' ' | '\t');
+                    }
+                }
+                _ => return false,
+            }
+        }
+        false
     };
-    let last = rest.last().unwrap_or(first);
-    let leading_space = matches!(first, Inline::Space)
-        || matches!(first, Inline::Str(s) if s.starts_with(char::is_whitespace));
-    let trailing_space = matches!(last, Inline::Space | Inline::SoftBreak | Inline::LineBreak)
-        || matches!(last, Inline::Str(s) if s.ends_with(char::is_whitespace));
-    leading_space || trailing_space
+    atoms(nodes, false).next().is_none() || edge(false) || edge(true)
 }
 
 fn is_raw_djot(format: &weavon_ast::Format) -> bool {
