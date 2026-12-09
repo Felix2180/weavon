@@ -49,8 +49,8 @@ use weavon_vector::{
 use super::cjk::{self, EmphasisPosition, EmphasisStyle, TextAutospace, TextSpacingTrim};
 use super::css::{
     self, AlignItems, BoxRule, BreakAfter, BreakBefore, BreakInside, ContentItem, CounterStyle,
-    Display, FlexBasis, FlexDirection, FlexWrap, JustifyContent, LinkPseudoPos, MarginBoxPos,
-    MarginBoxRule, PageGroup, PageRules, Sheet, StringPolicy, VerticalAlign,
+    Display, FlexBasis, FlexDirection, FlexWrap, JustifyContent, LeaderKind, LinkPseudoPos,
+    MarginBoxPos, MarginBoxRule, PageGroup, PageRules, Sheet, StringPolicy, VerticalAlign,
 };
 use super::font::{Font, Fonts, Rgb};
 use super::hyphen::{self, HyphenLang, Hyphens};
@@ -641,6 +641,10 @@ pub(super) enum Piece {
     Math(MathPiece),
     Checkbox(Checkbox, StyleId),
     Ruby(RubyPiece),
+    /// The page number at the end of a table of contents entry. A `leader()`
+    /// fills the gap from the label to this piece, and the piece sits at the
+    /// right edge of its line.
+    TocPage(String, StyleId, LeaderKind),
 }
 
 /// An image in a text flow, at the size that its attributes ask for.
@@ -710,6 +714,7 @@ struct Formula {
 }
 
 /// An image in a line: its index, its height and its alt text.
+#[derive(Clone)]
 pub(super) struct SegImage {
     pub(super) index: usize,
     pub(super) height: f64,
@@ -718,6 +723,7 @@ pub(super) struct SegImage {
 }
 
 /// A box in a line instead of text.
+#[derive(Clone)]
 pub(super) enum SegBox {
     Image(SegImage),
     Math(MathPiece),
@@ -725,6 +731,7 @@ pub(super) enum SegBox {
     Ruby(RubyPiece),
 }
 
+#[derive(Clone)]
 pub(super) struct Seg {
     pub(super) text: String,
     pub(super) style: StyleId,
@@ -784,6 +791,26 @@ impl Seg {
         }
     }
 
+    /// Builds the fill of a table of contents leader. Dots repeat while their
+    /// natural width stays within `target`.
+    fn leader(kind: LeaderKind, style: StyleId, target: f64, ts: &mut Typeset) -> Self {
+        let text = match kind {
+            LeaderKind::Dots => {
+                let dot = ts.measure(".", style);
+                let count = if dot > 0.0 {
+                    ((target / dot).floor() as usize).max(1)
+                } else {
+                    1
+                };
+                ".".repeat(count)
+            }
+            LeaderKind::Space => " ".to_owned(),
+        };
+        let mut seg = Seg::text(text, style, ts);
+        seg.expandable = false;
+        seg
+    }
+
     pub(super) fn checkbox(kind: Checkbox, style: StyleId, ts: &Typeset) -> Self {
         let size = ts.style(style).font_size();
         Self::checkbox_with_width(kind, style, Checkbox::advance(size))
@@ -805,6 +832,7 @@ impl Seg {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Line {
     pub(super) segs: Vec<Seg>,
     pub(super) width: f64,
@@ -1393,6 +1421,9 @@ struct Layout<'d, 'c> {
     /// The page names from the layout pass before this one, used for the
     /// geometry of pages that this pass has not reached yet.
     known_page_names: PageNames,
+    /// The leader of the last emitted link `::after` content, set while
+    /// `inline_pieces` turns the following page number into a `Piece::TocPage`.
+    pending_leader: Option<LeaderKind>,
 }
 
 impl<'d, 'c> Layout<'d, 'c> {
@@ -1473,6 +1504,7 @@ impl<'d, 'c> Layout<'d, 'c> {
             dir_stack: settings.dir.into_iter().collect(),
             page_names: PageNames::default(),
             known_page_names,
+            pending_leader: None,
         }
     }
 
@@ -1879,7 +1911,7 @@ fn has_visible_piece(pieces: &[Piece]) -> bool {
     pieces.iter().any(|piece| {
         matches!(
             piece,
-            Piece::Text(..) | Piece::Checkbox(..) | Piece::Ruby(_)
+            Piece::Text(..) | Piece::Checkbox(..) | Piece::Ruby(_) | Piece::TocPage(..)
         )
     })
 }
@@ -3330,6 +3362,7 @@ impl<'d> Layout<'d, '_> {
                     !measure,
                 )?;
                 self.inline_pieces(children, &inner, depth + 1, out, measure)?;
+                self.pending_leader = None;
                 let after_text = self.emit_link_pseudo(
                     LinkPseudoPos::After,
                     link_attr,
@@ -3338,6 +3371,16 @@ impl<'d> Layout<'d, '_> {
                     out,
                     !measure,
                 )?;
+                // A `leader()` at the start of `::after` marks the trailing page
+                // number text as a table of contents page number.
+                if let Some(Piece::Text(text, style)) = out.last_mut()
+                    && let Some(leader) = self.pending_leader.take()
+                    && !text.is_empty()
+                {
+                    let page = Piece::TocPage(std::mem::take(text), *style, leader);
+                    out.pop();
+                    out.push(page);
+                }
                 if let Some(idx) = link_idx
                     && let Some(link_info) = self.links.get_mut(idx)
                     && link_info.text.is_empty()
@@ -3469,12 +3512,21 @@ impl<'d> Layout<'d, '_> {
         else {
             return Ok(String::new());
         };
+        // A `leader()` is not text. Its width comes from the line, so the layout
+        // records it and `inline_pieces` turns the following page number into a
+        // `Piece::TocPage`. The leader must open the content to take effect.
+        if pos == LinkPseudoPos::After
+            && matches!(rule.content.first(), Some(ContentItem::Leader(_)))
+        {
+            self.pending_leader = rule.leader;
+        }
         let mut text = String::new();
         for item in &rule.content {
             if text.len() >= MAX_GENERATED_TEXT_BYTES {
                 break;
             }
             match item {
+                ContentItem::Leader(_) => {}
                 ContentItem::Text(s) => push_bounded(&mut text, s, MAX_GENERATED_TEXT_BYTES),
                 ContentItem::TargetCounterPage(style) => {
                     if let Some(id) = anchor_id {
@@ -4736,7 +4788,13 @@ impl<'d> Layout<'d, '_> {
                 start = index + 1;
             }
         }
-        self.text_lines(pieces.get(start..).unwrap_or(&[]), x, w, base, lh, align)?;
+        let tail = pieces.get(start..).unwrap_or(&[]);
+        // A table of contents entry ends its page number with a leader fill.
+        if tail.iter().any(|piece| matches!(piece, Piece::TocPage(..))) {
+            self.fill_toc_leaders(tail, x, w, base, lh, align)?;
+        } else {
+            self.text_lines(tail, x, w, base, lh, align)?;
+        }
         self.gap(gap);
         Ok(())
     }
@@ -5459,8 +5517,16 @@ impl<'d> Layout<'d, '_> {
             if let Some(&page_idx) = self.anchor_pages.get(anchor) {
                 let mut pstyle = self.style(size);
                 pstyle.color = MUTED;
-                let page_str = cat_u(" \u{2026} ", (page_idx + 1) as u64, "");
-                self.words(&mut pieces, &page_str, &pstyle)?;
+                match self.toc_link_leader() {
+                    Some(leader) => {
+                        let id = self.ts.intern(&pstyle)?;
+                        pieces.push(Piece::TocPage((page_idx + 1).to_string(), id, leader));
+                    }
+                    None => {
+                        let page_str = cat_u(" \u{2026} ", (page_idx + 1) as u64, "");
+                        self.words(&mut pieces, &page_str, &pstyle)?;
+                    }
+                }
             }
             self.tagged("TOCI", |layout| {
                 layout.paragraph(&pieces, ix, iw, size, lh, Align::Left, size * 0.25)
@@ -5469,6 +5535,136 @@ impl<'d> Layout<'d, '_> {
         self.tags.end();
         self.gap(size * 1.2);
         Ok(())
+    }
+
+    /// Wraps a table of contents entry and draws each line that ends in its
+    /// page number with a leader before the number, so the number ends at the
+    /// right edge. The stored lines stay without leaders, so a wrap for a new
+    /// page width starts from the entry text alone. A line with less than one
+    /// em of room gets a plain space.
+    fn fill_toc_leaders(
+        &mut self,
+        pieces: &[Piece],
+        x: f64,
+        w: f64,
+        base: f64,
+        lh: f64,
+        align: Align,
+    ) -> Result<()> {
+        let pages: Vec<(String, LeaderKind)> = pieces
+            .iter()
+            .filter_map(|piece| match piece {
+                Piece::TocPage(text, _, kind) => Some((text.clone(), *kind)),
+                _ => None,
+            })
+            .collect();
+        let base_dir = paragraph_base_direction(pieces, self.effective_dir());
+        let mut cur_w = self.effective_width(x, w);
+        let mut lines = self.wrap_prose_with_dir(pieces, x, cur_w, base, align, base_dir);
+        let mut idx = 0;
+        while let Some(cur_line) = lines.get(idx) {
+            let (above, below) = cur_line.line_vertical_extra(base, lh, &self.ts);
+            let (above, below) = (above.max(0.0), below.max(0.0));
+            let page_before = self.page;
+            self.ensure(lh + above + below)?;
+            if self.page != page_before {
+                let next_w = self.effective_width(x, w);
+                if (next_w - cur_w).abs() >= 0.5 {
+                    let remaining = self.lines_to_pieces(lines.get(idx..).unwrap_or(&[]));
+                    cur_w = next_w;
+                    lines = self.wrap_prose_with_dir(&remaining, x, cur_w, base, align, base_dir);
+                    idx = 0;
+                    continue;
+                }
+            }
+            let line = self.with_leader(cur_line.clone(), &pages, cur_w, base);
+            let top = self.y - above;
+            let baseline = self.draw_line(&line, x, cur_w, top, lh, base, align);
+            if let Some(marker) = self.marker.take() {
+                self.draw_marker(&marker, baseline);
+            }
+            self.y -= lh + above + below;
+            self.check_size()?;
+            idx += 1;
+        }
+        Ok(())
+    }
+
+    /// Inserts a leader before the page number that ends `line`. The number
+    /// can share a segment with the text before it in the same style, so the
+    /// last segment is split there.
+    fn with_leader(
+        &mut self,
+        mut line: Line,
+        pages: &[(String, LeaderKind)],
+        width: f64,
+        base: f64,
+    ) -> Line {
+        let Some(last) = line.segs.last().filter(|seg| seg.boxed.is_none()) else {
+            return line;
+        };
+        let Some((page_text, kind)) = pages
+            .iter()
+            .find(|(page, _)| last.text.trim_end().ends_with(page.as_str()))
+        else {
+            return line;
+        };
+        let text = last.text.trim_end();
+        let prefix = text
+            .get(..text.len() - page_text.len())
+            .unwrap_or("")
+            .to_owned();
+        let (style, kind, page_text) = (last.style, *kind, page_text.clone());
+        let page = Seg::text(page_text, style, &mut self.ts);
+        line.segs.pop();
+        if !prefix.is_empty() {
+            line.segs.push(Seg::text(prefix, style, &mut self.ts));
+        }
+        let page_width = page.width;
+        line.segs.push(page);
+        let index = line.segs.len() - 1;
+        let before: f64 = line
+            .segs
+            .iter()
+            .take(index)
+            .map(|seg| seg.width + seg.extra_advance)
+            .sum();
+        let available = width - line.indent - before - page_width;
+        let gap = base * 0.5;
+        let mut leader = if available - gap < base {
+            Seg::text(" ".to_owned(), style, &mut self.ts)
+        } else {
+            Seg::leader(kind, style, available - gap, &mut self.ts)
+        };
+        leader.extra_advance = (available - leader.width).max(0.0);
+        line.width = before + leader.width + leader.extra_advance + page_width;
+        line.segs.insert(index, leader);
+        line.justified = false;
+        line.tz = 100.0;
+        line
+    }
+
+    /// Returns the leader of the `::after` rule that a table of contents link
+    /// matches with its `toc-link` class. Returns `None` when no rule applies,
+    /// and `render_index_list` then keeps its fixed ellipsis and page number.
+    fn toc_link_leader(&self) -> Option<LeaderKind> {
+        let attr = Attr::new("", vec!["toc-link".into()], vec![]);
+        self.s
+            .sheet
+            .link_pseudo
+            .iter()
+            .rev()
+            .find(|rule| {
+                rule.leader.is_some()
+                    && rule.matches(
+                        LinkPseudoPos::After,
+                        &attr,
+                        true,
+                        &self.ancestor_classes,
+                        &self.ancestor_ids,
+                    )
+            })
+            .and_then(|rule| rule.leader)
     }
 
     fn blocks(&mut self, blocks: &'d [Block], x: f64, w: f64, depth: usize) -> Result<()> {
@@ -9474,6 +9670,8 @@ impl<'d> Layout<'d, '_> {
                                 push_bounded(&mut text, &resolved, MAX_GENERATED_TEXT_BYTES);
                             }
                             ContentItem::TargetCounterPage(_) => {}
+                            // A margin box has no line to fill between.
+                            ContentItem::Leader(_) => {}
                         }
                     }
                     text.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -10306,6 +10504,9 @@ pub(super) fn wrap_with_soft_hyphens(
             Piece::Checkbox(kind, style) => {
                 push_to_cur(&mut word, Seg::checkbox(*kind, *style, ts));
             }
+            Piece::TocPage(text, style, _) => {
+                push_to_cur(&mut word, Seg::text(text.clone(), *style, ts));
+            }
             Piece::Ruby(ruby) => {
                 push_to_cur(
                     &mut word,
@@ -10850,6 +11051,7 @@ pub(super) fn widest_word(pieces: &[Piece], ts: &mut Typeset) -> f64 {
                 current += Checkbox::advance(ts.style(*style).font_size());
             }
             Piece::Ruby(ruby) => current += ruby.width,
+            Piece::TocPage(text, style, _) => current += ts.measure(text, *style),
             Piece::Space(_) | Piece::Break | Piece::Soft => {
                 widest = widest.max(current);
                 current = 0.0;

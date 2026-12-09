@@ -267,6 +267,233 @@ fn css_target_counter_resolves_exact_toc_and_cross_reference_pages() {
     );
 }
 
+/// Returns the x position of the first text object of `stream` that shows
+/// `needle` as part of its decoded text.
+fn text_x_of(stream: &str, needle: &str) -> Option<f64> {
+    stream
+        .lines()
+        .filter(|line| line.contains(&format!("({needle}) Tj")))
+        .filter_map(|line| {
+            let (before, _) = line.split_once(" Td ")?;
+            let mut nums = before.split_whitespace().rev();
+            let _y: f64 = nums.next()?.parse().ok()?;
+            nums.next()?.parse().ok()
+        })
+        .next()
+}
+
+/// Returns the x position of the last text object of `stream` that shows
+/// `needle` as part of its decoded text.
+fn last_text_x_of(stream: &str, needle: &str) -> Option<f64> {
+    stream
+        .lines()
+        .rev()
+        .filter(|line| line.contains(&format!("({needle}) Tj")))
+        .filter_map(|line| {
+            let (before, _) = line.split_once(" Td ")?;
+            let mut nums = before.split_whitespace().rev();
+            let _y: f64 = nums.next()?.parse().ok()?;
+            nums.next()?.parse().ok()
+        })
+        .next()
+}
+
+#[test]
+fn css_leader_fills_the_gap_and_right_aligns_toc_page_numbers() {
+    // The engine's table of contents has no ancestor class, so the rule targets
+    // the bare `a` element.
+    let css = r##"
+        a::after {
+            content: leader('.') target-counter(attr(href), page);
+        }
+        h1 { break-before: page; }
+    "##;
+    let filler = "Filler paragraph to keep each chapter clearly separated across pages. ";
+    let document = doc(
+        &[("pdf-css", meta_text(css))],
+        vec![
+            header(1, "intro", "Introduction"),
+            para(filler),
+            header(1, "results", "Results"),
+            para("Final findings appear here."),
+        ],
+    );
+    let mut writer_options = WriterOptions::default();
+    writer_options.table_of_contents = true;
+    let mut ctx = Context::pure();
+    let pdf = write_embedded_pdf_from_writer_options(&document, &writer_options, &mut ctx).unwrap();
+    check_structure(&pdf);
+    assert!(ctx.diagnostics().is_empty(), "{:?}", codes(&ctx));
+    let pages = content_streams(&pdf);
+    assert_eq!(pages.len(), 3, "expected TOC + 2 chapter pages");
+    let toc = &pages[0];
+    // The fixed ellipsis of the plain table of contents must not appear.
+    assert!(
+        !toc.contains('\u{2026}'),
+        "leader table of contents keeps the fixed ellipsis:\n{toc}"
+    );
+
+    // Letter pages have 72pt margins, so the content box ends at x = 540.
+    let (width, _) = media_boxes(&pdf).first().copied().expect("page size");
+    let content_right = width - 72.0;
+    for (label, page_number) in [("Introduction", "2"), ("Results", "3")] {
+        let label_x = text_x_of(toc, label).expect("toc label");
+        let page_x = last_text_x_of(toc, page_number).expect("toc page number");
+        // A digit of the 11-point body font is 6.12 points wide, so the page
+        // number ends at the right edge of the content box.
+        assert!(
+            (page_x + 6.12 - content_right).abs() < 0.1,
+            "{label} page number x {page_x} should sit at the right edge {content_right}:\n{toc}"
+        );
+        assert!(
+            page_x > label_x + 100.0,
+            "{label} page number x {page_x} should follow the label x {label_x}:\n{toc}"
+        );
+        // The dots fill the gap between the label and the page number.
+        let dots_line = toc
+            .lines()
+            .filter(|line| line.contains(" Td ") && line.matches('.').count() >= 3)
+            .filter_map(|line| {
+                let (before, _) = line.split_once(" Td ")?;
+                let mut nums = before.split_whitespace().rev();
+                let _y: f64 = nums.next()?.parse().ok()?;
+                let x: f64 = nums.next()?.parse().ok()?;
+                Some((x, line.matches('.').count()))
+            })
+            .find(|(x, _)| *x > label_x && *x < page_x);
+        let Some((dots_x, dots)) = dots_line else {
+            panic!("no leader dots between {label} and its page number:\n{toc}");
+        };
+        assert!(
+            dots >= 3 && dots_x + 20.0 < page_x,
+            "{label} leader has {dots} dots from x {dots_x}:\n{toc}"
+        );
+    }
+
+    // The PDF text extraction reads each entry as the label, the dots and
+    // the page number.
+    let plain = extracted_text(&pdf);
+    for (label, page_number) in [("Introduction", '2'), ("Results", '3')] {
+        let Some(start) = plain.find(label) else {
+            panic!("extracted text lost {label}:\n{plain}");
+        };
+        let after = plain.get(start + label.len()..).unwrap_or("");
+        let dots = after.chars().take_while(|&c| c == '.').count();
+        let tail = after.get(dots..).unwrap_or("").trim_start();
+        assert!(
+            dots >= 3 && tail.starts_with(page_number),
+            "extracted {label} entry should read {label}...{page_number}, got {after:?}"
+        );
+    }
+}
+
+fn toc_pdf(css: &str, titles: Vec<Vec<Inline>>) -> Vec<u8> {
+    let mut blocks = Vec::new();
+    for (index, title) in titles.into_iter().enumerate() {
+        blocks.push(Block::header(
+            1,
+            Attr::new(format!("c{index}"), vec![], vec![]),
+            title,
+        ));
+        blocks.push(para("Chapter text."));
+    }
+    let css = format!("{css} h1 {{ break-before: page; }}");
+    let document = doc(&[("pdf-css", meta_text(&css))], blocks);
+    let mut writer_options = WriterOptions::default();
+    writer_options.table_of_contents = true;
+    let mut ctx = Context::pure();
+    let pdf = write_embedded_pdf_from_writer_options(&document, &writer_options, &mut ctx).unwrap();
+    check_structure(&pdf);
+    pdf
+}
+
+#[test]
+fn a_space_leader_puts_the_toc_page_number_at_the_right_edge() {
+    let pdf = toc_pdf(
+        "a::after { content: leader(\" \") target-counter(attr(href), page); }",
+        vec![words("Introduction"), words("Results")],
+    );
+    let toc = &content_streams(&pdf)[0];
+    assert!(!toc.contains("..."), "a space leader draws dots:\n{toc}");
+    assert!(!toc.contains('\u{2026}'), "{toc}");
+    let (width, _) = media_boxes(&pdf)[0];
+    for page_number in ["2", "3"] {
+        let page_x = last_text_x_of(toc, page_number).expect("page number");
+        assert!(
+            (page_x + 6.12 - (width - 72.0)).abs() < 0.1,
+            "{page_x}:\n{toc}"
+        );
+    }
+}
+
+#[test]
+fn a_number_in_a_toc_title_keeps_the_leader() {
+    let mut title = words("Part");
+    title.push(Inline::Space);
+    title.push(Inline::Code(Box::new((Attr::default(), "2".into()))));
+    title.push(Inline::Space);
+    title.extend(words("Overview"));
+    let pdf = toc_pdf(
+        "a::after { content: leader('.') target-counter(attr(href), page); }",
+        vec![title, words("Results")],
+    );
+    let plain = extracted_text(&pdf);
+    let start = plain.find("Overview").expect("toc title");
+    let after = plain.get(start + "Overview".len()..).unwrap_or("");
+    let dots = after.chars().take_while(|&c| c == '.').count();
+    assert!(
+        dots >= 3 && after[dots..].trim_start().starts_with('2'),
+        "the entry reads {after:?}"
+    );
+}
+
+#[test]
+fn a_roman_page_number_gets_the_leader() {
+    let css = "a::after { content: leader('.') target-counter(attr(href), page, upper-roman); } \
+               h1 { break-before: page; }";
+    let document = doc(
+        &[("pdf-css", meta_text(css))],
+        vec![
+            Block::Para(vec![link("#second", "Second")]),
+            header(1, "first", "First"),
+            header(1, "second", "Second chapter"),
+        ],
+    );
+    let mut ctx = Context::pure();
+    let pdf = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut ctx).unwrap();
+    let first = &content_streams(&pdf)[0];
+    assert!(
+        first.contains("..."),
+        "no leader before the roman number:\n{first}"
+    );
+    let (width, _) = media_boxes(&pdf)[0];
+    let page_x = last_text_x_of(first, "III").expect("roman page number");
+    assert!(page_x > width - 72.0 - 30.0, "{page_x}:\n{first}");
+}
+
+#[test]
+fn a_word_of_dots_survives_a_page_width_change() {
+    let css = "@page :first { margin-right: 250pt; }";
+    let mut text = Vec::new();
+    for _ in 0..150 {
+        text.push(Inline::Emph(words("Wait")));
+        text.push(Inline::Str("...".into()));
+        text.push(Inline::Emph(words("then")));
+        text.push(Inline::Space);
+        text.extend(words("go on with more words in this sentence."));
+        text.push(Inline::Space);
+    }
+    let document = doc(&[("pdf-css", meta_text(css))], vec![Block::Para(text)]);
+    let mut ctx = Context::pure();
+    let pdf = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut ctx).unwrap();
+    assert!(
+        content_streams(&pdf).len() >= 2,
+        "the paragraph crosses a page"
+    );
+    let plain = extracted_text(&pdf);
+    assert_eq!(plain.matches("Wait...then").count(), 150, "{plain}");
+}
+
 #[test]
 fn css_break_inside_avoid_keeps_cards_intact_and_handles_oversized_blocks() {
     let css = r#"
