@@ -360,6 +360,53 @@ class VerifyResultsPlantedFaultTests(unittest.TestCase):
         self.assertTrue(any("not an ancestor of HEAD" in e and "on main or on a release tag" in e for e in errors), errors)
 
 
+class SquashMergeTests(unittest.TestCase):
+    """A result commit that passes on a pull request must also pass on main after a squash merge."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = pathlib.Path(tmp.name)
+        self.git("init", "-q", "-b", "main")
+        self.main_start = self.commit("a.txt", "main\n")
+        self.git("switch", "-q", "-c", "topic")
+        self.branch_commit = self.commit("b.txt", "topic\n")
+        self.git("switch", "-q", "--detach", self.main_start)
+        self.git("merge", "-q", "--no-ff", "-m", "pull request merge", "topic")
+        self.pull_request = self.git("rev-parse", "HEAD")
+        self.git("switch", "-q", "main")
+        self.git("merge", "-q", "--squash", "topic")
+        self.git("commit", "-q", "-m", "squash merge")
+        self.squash = self.git("rev-parse", "HEAD")
+
+    def git(self, *args: str) -> str:
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        argv = ["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@example.org", *args]
+        return subprocess.run(argv, capture_output=True, text=True, check=True, env=env).stdout.strip()
+
+    def commit(self, name: str, text: str) -> str:
+        (self.root / name).write_text(text, encoding="utf-8")
+        self.git("add", name)
+        self.git("commit", "-q", "-m", name)
+        return self.git("rev-parse", "HEAD")
+
+    def commit_errors(self, head: str, main: str, measured: str) -> list[str]:
+        self.git("checkout", "-q", "--detach", head)
+        self.git("update-ref", "refs/remotes/origin/main", main)
+        data = _make_valid_result()
+        data["weavon"]["commit"] = measured
+        data["weavon"]["short_commit"] = measured[:7]
+        return [e for e in verify_results.validate_result(data, root=self.root) if e.startswith("weavon.commit")]
+
+    def test_a_branch_commit_fails_on_the_pull_request_and_on_main(self) -> None:
+        self.assertNotEqual(self.commit_errors(self.pull_request, self.main_start, self.branch_commit), [])
+        self.assertNotEqual(self.commit_errors(self.squash, self.squash, self.branch_commit), [])
+
+    def test_a_main_commit_passes_on_the_pull_request_and_on_main(self) -> None:
+        self.assertEqual(self.commit_errors(self.pull_request, self.main_start, self.main_start), [])
+        self.assertEqual(self.commit_errors(self.squash, self.squash, self.main_start), [])
+
+
 class ReleaseAssetCollectionTests(unittest.TestCase):
     def test_collect_release_assets_verifies_sha256_and_binary_sizes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_str:
