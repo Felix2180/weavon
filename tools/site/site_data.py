@@ -455,7 +455,7 @@ def _parse_rust_string_slice(text: str, const_name: str, path: Path) -> list[str
     return re.findall(r'"([^"]+)"', body)
 
 
-UNSAFE_OVERRIDE = re.compile(r"#!?\[(?:allow|deny)\(unsafe_code\)\]")
+UNSAFE_OVERRIDE = re.compile(r"#!?\[(?:allow|deny|expect)\(\s*unsafe_code\b")
 
 
 def has_unsafe_override(src_dir: Path) -> bool:
