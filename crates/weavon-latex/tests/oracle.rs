@@ -7,7 +7,7 @@
 // Test code: a missing or broken record file must stop the test.
 #![allow(
     clippy::unwrap_used,
-    reason = "the test helpers stop the test with a panic on a failure"
+    reason = "a failed step stops the test with a panic"
 )]
 
 use std::collections::HashMap;

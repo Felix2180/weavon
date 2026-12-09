@@ -31,7 +31,7 @@ fn data() -> &'static Data {
 /// `weavon-ast` reads each document in them.
 #[allow(
     clippy::expect_used,
-    reason = "the test helpers stop the test with a panic on a failure"
+    reason = "a failed step stops the test with a panic"
 )]
 fn load() -> Data {
     use serde_json::Value;

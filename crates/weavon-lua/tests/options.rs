@@ -6,7 +6,7 @@
 #![allow(
     clippy::panic,
     clippy::unwrap_used,
-    reason = "the test helpers stop the test with a panic on a failure"
+    reason = "a failed step stops the test with a panic"
 )]
 
 use weavon_ast::{MetaValue, Pandoc};

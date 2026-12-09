@@ -2,7 +2,7 @@
 //! inputs with the output of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> and the first line of each warning.
 #![allow(
     clippy::unwrap_used,
-    reason = "the test helpers stop the test with a panic on a failure"
+    reason = "a failed step stops the test with a panic"
 )]
 
 use serde_json::Value;
