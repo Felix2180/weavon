@@ -1211,4 +1211,163 @@ mod tests {
             "Error at (line 3, column 1):\nunexpected ()\nb}\n^\n",
         );
     }
+
+    #[test]
+    fn issue99_citetext_collects_the_citations() {
+        assert_ok(
+            "latex",
+            "Before \\citetext{see \\citealp{a}} after.\n",
+            "[ Para\n    [ Str \"Before\"\n    , Space\n    , Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline (Format \"latex\") \"\\\\citetext{see \\\\citealp{a}}\"\n        ]\n    , Space\n    , Str \"after.\"\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext{\\citealp{a}}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline (Format \"latex\") \"\\\\citetext{\\\\citealp{a}}\" ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext{\\citealp{a}; \\citealp{b}}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        , Citation\n            { citationId = \"b\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline\n            (Format \"latex\") \"\\\\citetext{\\\\citealp{a}; \\\\citealp{b}}\"\n        ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext{see \\citealp{a,b}}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        , Citation\n            { citationId = \"b\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline\n            (Format \"latex\") \"\\\\citetext{see \\\\citealp{a,b}}\"\n        ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext{\\citealp[p.~2]{a}}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = [ Str \"p.\\160\\&2\" ]\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline\n            (Format \"latex\") \"\\\\citetext{\\\\citealp[p.~2]{a}}\"\n        ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext{see \\citealp{a} and \\citealt{b}}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        , Citation\n            { citationId = \"b\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = AuthorInText\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline\n            (Format \"latex\")\n            \"\\\\citetext{see \\\\citealp{a} and \\\\citealt{b}}\"\n        ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext{\\citet{a}}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline (Format \"latex\") \"\\\\citetext{\\\\citet{a}}\" ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext{\\cite{a}}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline (Format \"latex\") \"\\\\citetext{\\\\cite{a}}\" ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext{see \\emph{x} \\citealp{a}}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline\n            (Format \"latex\") \"\\\\citetext{see \\\\emph{x} \\\\citealp{a}}\"\n        ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext{\\citealp*{a}}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline (Format \"latex\") \"\\\\citetext{\\\\citealp*{a}}\" ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext{\\citealp{a} more}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline (Format \"latex\") \"\\\\citetext{\\\\citealp{a} more}\"\n        ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext{see {x} \\citealp{a}}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline\n            (Format \"latex\") \"\\\\citetext{see {x} \\\\citealp{a}}\"\n        ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext{\\citet{a} \\citet{b}}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        , Citation\n            { citationId = \"b\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = AuthorInText\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline\n            (Format \"latex\") \"\\\\citetext{\\\\citet{a} \\\\citet{b}}\"\n        ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext{\\citep{a} \\citeyear{b}}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        , Citation\n            { citationId = \"b\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = SuppressAuthor\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline\n            (Format \"latex\") \"\\\\citetext{\\\\citep{a} \\\\citeyear{b}}\"\n        ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext{\\citealp[see][p.~2]{a}}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = [ Str \"see\" ]\n            , citationSuffix = [ Str \"p.\\160\\&2\" ]\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline\n            (Format \"latex\") \"\\\\citetext{\\\\citealp[see][p.~2]{a}}\"\n        ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext{\\citealp{a}\\citealp{b}}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        , Citation\n            { citationId = \"b\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline\n            (Format \"latex\") \"\\\\citetext{\\\\citealp{a}\\\\citealp{b}}\"\n        ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext*{\\citealp{a}}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline (Format \"latex\") \"\\\\citetext{\\\\citealp{a}}\" ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext{\\citealp{a} %c\n}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline (Format \"latex\") \"\\\\citetext{\\\\citealp{a} %c\\n}\"\n        ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext{\\citealp{a}}\\citetext{\\citealp{b}}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline (Format \"latex\") \"\\\\citetext{\\\\citealp{a}}\" ]\n    , Cite\n        [ Citation\n            { citationId = \"b\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline (Format \"latex\") \"\\\\citetext{\\\\citealp{b}}\" ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\citetext{$x$ \\citealp{a}}\n",
+            "[ Para\n    [ Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline (Format \"latex\") \"\\\\citetext{$x$ \\\\citealp{a}}\"\n        ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "x \\citetext {\\citealp{a}}\n",
+            "[ Para\n    [ Str \"x\"\n    , Space\n    , Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline (Format \"latex\") \"\\\\citetext{\\\\citealp{a}}\" ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex+raw_tex",
+            "Before \\citetext{see \\citealp{a}} after.\n",
+            "[ Para\n    [ Str \"Before\"\n    , Space\n    , Cite\n        [ Citation\n            { citationId = \"a\"\n            , citationPrefix = []\n            , citationSuffix = []\n            , citationMode = NormalCitation\n            , citationNoteNum = 0\n            , citationHash = 0\n            }\n        ]\n        [ RawInline (Format \"latex\") \"\\\\citetext{see \\\\citealp{a}}\"\n        ]\n    , Space\n    , Str \"after.\"\n    ]\n]\n",
+        );
+        assert_err(
+            "latex",
+            "\\citetext{no cite here}\n",
+            "Error at (line 1, column 10):\nunexpected {\n\\citetext{no cite here}\n         ^\n",
+        );
+        assert_err(
+            "latex",
+            "\\citetext{}\n",
+            "Error at (line 1, column 11):\nunexpected }\n\\citetext{}\n          ^\n",
+        );
+        assert_err(
+            "latex",
+            "\\citetext x\n",
+            "Error at (line 1, column 11):\nunexpected x\n\\citetext x\n          ^\n",
+        );
+        assert_err(
+            "latex",
+            "\\citetext[o]{\\citealp{a}}\n",
+            "Error at (line 1, column 10):\nunexpected [\n\\citetext[o]{\\citealp{a}}\n         ^\n",
+        );
+        assert_err(
+            "latex",
+            "\\citetext{see \\textbf{\\citealp{a}}}\n",
+            "Error at (line 1, column 10):\nunexpected {\n\\citetext{see \\textbf{\\citealp{a}}}\n         ^\n",
+        );
+        assert_err(
+            "latex",
+            "\\citetext{\\nocite{a}}\n",
+            "Error at (line 1, column 10):\nunexpected {\n\\citetext{\\nocite{a}}\n         ^\n",
+        );
+        assert_err(
+            "latex",
+            "\\citetext\n",
+            "Error at (line 2, column 2):\nunexpected ()\n\n ^\n",
+        );
+        assert_err(
+            "latex",
+            "\\citetext{\\citealp{a}\n\nb}\n",
+            "Error at (line 3, column 1):\nunexpected ()\nb}\n^\n",
+        );
+        assert_err(
+            "latex",
+            "\\citetext{\\citealp{a}\n",
+            "Error at (line 2, column 2):\nunexpected ()\n\n ^\n",
+        );
+    }
 }
