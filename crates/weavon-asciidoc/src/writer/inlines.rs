@@ -171,19 +171,10 @@ impl Renderer<'_> {
                 };
                 let inside = inside(marks, marks::QUOTE, '"', Form::Constrained);
                 let body = self.inlines_in(body, in_link, in_table, inside);
-                // Asciidoctor cannot close a quote at the start of a line,
-                // and a quote has no unconstrained form.
-                let split = if native {
-                    split_hard_breaks(body)
+                if native {
+                    quote_before_breaks(open, body, close)
                 } else {
-                    Err(body)
-                };
-                match split {
-                    Ok((body, hard_break)) if !body.is_empty() => {
-                        hcat([literal(open), body, literal(close), hard_break])
-                    }
-                    Ok((_, hard_break)) => hcat([literal(open), hard_break, literal(close)]),
-                    Err(body) => hcat([literal(open), body, literal(close)]),
+                    hcat([literal(open), body, literal(close)])
                 }
             }
             Inline::Code(b) => {
@@ -475,6 +466,19 @@ fn delimit(open: &str, body: Doc, close: &str, break_inside: bool) -> Doc {
         Trailing::Break => cr(),
     };
     hcat([literal(open), body, literal(close), after])
+}
+
+/// Asciidoctor cannot close a quote at the start of a line, and a quote has
+/// no unconstrained form, so the closing mark goes before the trailing hard
+/// breaks of `body`.
+fn quote_before_breaks(open: &str, body: Doc, close: &str) -> Doc {
+    match split_hard_breaks(body) {
+        Ok((body, hard_break)) if !body.is_empty() => {
+            hcat([literal(open), body, literal(close), hard_break])
+        }
+        Ok((_, hard_break)) => hcat([literal(open), hard_break, literal(close)]),
+        Err(body) => hcat([literal(open), body, literal(close)]),
+    }
 }
 
 /// Splits the hard breaks off the end of `body`, so that a closing mark can
