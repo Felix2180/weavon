@@ -3,6 +3,7 @@
 //! is the name, the classes, the inline flag, the code and the token dump:
 //! one `class<TAB>text` line for each token (`--` for `Normal`, a tab as
 //! `\t`, a backslash as `\\`), and an empty line after each source line.
+//! `tools/oracle-tokens.py` compares each case with the oracle.
 
 #[path = "clean_languages/unit_a_1.rs"]
 mod unit_a_1;
