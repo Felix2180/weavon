@@ -8,7 +8,19 @@
 use crate::Error;
 
 const SIGNATURE: &[u8; 8] = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1";
-const HEADER_LEN: usize = 512;
+const MAJOR_VERSION_AT: usize = 0x1A;
+const BYTE_ORDER_AT: usize = 0x1C;
+const LITTLE_ENDIAN: u16 = 0xFFFE;
+const SECTOR_SHIFT_AT: usize = 0x1E;
+const FAT_SECTORS_AT: usize = 0x2C;
+const FIRST_DIRECTORY_SECTOR_AT: usize = 0x30;
+const FIRST_DIFAT_SECTOR_AT: usize = 0x44;
+const HEADER_DIFAT_AT: usize = 0x4C;
+/// The number of FAT sector numbers in the header ([MS-CFB] 2.2).
+const HEADER_DIFAT_SLOTS: usize = 109;
+/// The largest regular sector number ([MS-CFB] 2.1). A larger number ends
+/// a chain.
+const MAX_REGULAR_SECTOR: u32 = 0xFFFF_FFFA;
 const DIRECTORY_ENTRY_LEN: usize = 128;
 const NAME_LEN_AT: usize = 64;
 const OBJECT_TYPE_AT: usize = 66;
@@ -25,17 +37,155 @@ pub enum CompoundFile {
 }
 
 /// Returns the kind of compound file when `bytes` start with the compound
-/// file signature.
+/// file signature. The file is [`CompoundFile::Encrypted`] when its
+/// directory chain has the streams `EncryptionInfo` and `EncryptedPackage`.
 pub fn sniff(bytes: &[u8]) -> Option<CompoundFile> {
     if !bytes.starts_with(SIGNATURE) {
         return None;
     }
-    let encrypted = has_stream(bytes, "EncryptionInfo") && has_stream(bytes, "EncryptedPackage");
-    Some(if encrypted {
+    let mut seen = [false; 2];
+    walk_streams(bytes, |name| {
+        for (flag, wanted) in seen.iter_mut().zip(["EncryptionInfo", "EncryptedPackage"]) {
+            *flag |= same_name(name, wanted);
+        }
+    });
+    Some(if seen == [true, true] {
         CompoundFile::Encrypted
     } else {
         CompoundFile::Binary
     })
+}
+
+/// The sectors after the header of a compound file ([MS-CFB] 2.2). Sector
+/// `n` starts at byte `(n + 1) << shift`.
+struct Sectors<'a> {
+    bytes: &'a [u8],
+    shift: u32,
+    count: u32,
+}
+
+impl<'a> Sectors<'a> {
+    fn new(bytes: &'a [u8], shift: u32) -> Self {
+        let whole = (bytes.len() >> shift).saturating_sub(1);
+        Sectors {
+            bytes,
+            shift,
+            count: u32::try_from(whole).unwrap_or(u32::MAX),
+        }
+    }
+
+    fn get(&self, index: u32) -> Option<&'a [u8]> {
+        if index >= self.count {
+            return None;
+        }
+        let start = (index as usize + 1) << self.shift;
+        self.bytes.get(start..start + (1 << self.shift))
+    }
+
+    /// The number of sector numbers in one sector.
+    fn per_sector(&self) -> usize {
+        (1 << self.shift) / 4
+    }
+
+    fn number(&self, sector: u32, slot: usize) -> Option<u32> {
+        let bytes = self.get(sector)?.get(slot * 4..)?;
+        Some(u32::from_le_bytes(*bytes.first_chunk()?))
+    }
+
+    /// Returns the sector after `index` in its chain, from the FAT.
+    fn next(&self, fat: &[u32], index: u32) -> Option<u32> {
+        let per_sector = self.per_sector();
+        self.number(
+            *fat.get(index as usize / per_sector)?,
+            index as usize % per_sector,
+        )
+    }
+}
+
+/// Calls `visit` with the UTF-16LE name of each stream entry in the
+/// directory chain ([MS-CFB] 2.6). The walk stops at a header field, a
+/// sector number or a chain step that the file does not hold, and after
+/// one step for each sector of the file.
+fn walk_streams(bytes: &[u8], mut visit: impl FnMut(&[u8])) -> Option<()> {
+    let u16_at = |at: usize| Some(u16::from_le_bytes(*bytes.get(at..)?.first_chunk()?));
+    let u32_at = |at: usize| Some(u32::from_le_bytes(*bytes.get(at..)?.first_chunk()?));
+    let shift = match (
+        u16_at(MAJOR_VERSION_AT)?,
+        u16_at(BYTE_ORDER_AT)?,
+        u16_at(SECTOR_SHIFT_AT)?,
+    ) {
+        (3, LITTLE_ENDIAN, 9) => 9,
+        (4, LITTLE_ENDIAN, 12) => 12,
+        _ => return None,
+    };
+    let sectors = Sectors::new(bytes, shift);
+    let header_slots = |slot: usize| u32_at(HEADER_DIFAT_AT + slot * 4);
+    let fat = fat_sectors(
+        &sectors,
+        u32_at(FAT_SECTORS_AT)?,
+        u32_at(FIRST_DIFAT_SECTOR_AT)?,
+        header_slots,
+    )?;
+    let mut sector = u32_at(FIRST_DIRECTORY_SECTOR_AT)?;
+    for _ in 0..sectors.count {
+        if sector > MAX_REGULAR_SECTOR {
+            return Some(());
+        }
+        for entry in sectors.get(sector)?.as_chunks::<DIRECTORY_ENTRY_LEN>().0 {
+            let name_len = usize::from(u16::from_le_bytes([
+                entry[NAME_LEN_AT],
+                entry[NAME_LEN_AT + 1],
+            ]));
+            if entry[OBJECT_TYPE_AT] == STREAM_OBJECT
+                && (2..=NAME_LEN_AT).contains(&name_len)
+                && name_len % 2 == 0
+            {
+                visit(&entry[..name_len - 2]);
+            }
+        }
+        sector = sectors.next(&fat, sector)?;
+    }
+    None
+}
+
+/// Returns the FAT sector numbers: the header slots, then the DIFAT chain
+/// ([MS-CFB] 2.5). A file holds at most one FAT sector for each sector.
+fn fat_sectors(
+    sectors: &Sectors<'_>,
+    count: u32,
+    first_difat: u32,
+    header_slot: impl Fn(usize) -> Option<u32>,
+) -> Option<Vec<u32>> {
+    let count = count.min(sectors.count) as usize;
+    let mut fat = (0..count.min(HEADER_DIFAT_SLOTS))
+        .map(header_slot)
+        .collect::<Option<Vec<u32>>>()?;
+    let numbers_per_difat_sector = sectors.per_sector() - 1;
+    let mut difat = first_difat;
+    for _ in 0..sectors.count {
+        if fat.len() == count || difat > MAX_REGULAR_SECTOR {
+            break;
+        }
+        for slot in 0..numbers_per_difat_sector.min(count - fat.len()) {
+            fat.push(sectors.number(difat, slot)?);
+        }
+        difat = sectors.number(difat, numbers_per_difat_sector)?;
+    }
+    Some(fat)
+}
+
+/// Compares a UTF-16LE entry name with `wanted` without case, as [MS-CFB]
+/// 2.6.4 compares names.
+fn same_name(name: &[u8], wanted: &str) -> bool {
+    let units = name
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair));
+    char::decode_utf16(units)
+        .map(|unit| unit.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .flat_map(char::to_uppercase)
+        .eq(wanted.chars().flat_map(char::to_uppercase))
 }
 
 /// Returns the native-mode refusal of the compound file `name` when no
@@ -71,28 +221,6 @@ fn office_program(name: &str) -> (&'static str, &'static str) {
         Some("ppt" | "pps" | "pot") => ("Microsoft PowerPoint", "PPTX"),
         _ => ("Microsoft Office", "DOCX, PPTX or XLSX"),
     }
-}
-
-fn has_stream(bytes: &[u8], name: &str) -> bool {
-    let wanted: Vec<u8> = name
-        .encode_utf16()
-        .chain([0])
-        .flat_map(u16::to_le_bytes)
-        .collect();
-    let wanted_len = u16::try_from(wanted.len())
-        .unwrap_or(u16::MAX)
-        .to_le_bytes();
-    bytes
-        .get(HEADER_LEN..)
-        .unwrap_or_default()
-        .as_chunks::<DIRECTORY_ENTRY_LEN>()
-        .0
-        .iter()
-        .any(|entry| {
-            entry.starts_with(&wanted)
-                && entry[NAME_LEN_AT..NAME_LEN_AT + 2] == wanted_len
-                && entry[OBJECT_TYPE_AT] == STREAM_OBJECT
-        })
 }
 
 #[cfg(test)]
