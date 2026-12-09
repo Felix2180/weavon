@@ -289,7 +289,7 @@ struct Node {
 /// fullwidth CJK punctuation, or ruby annotation.
 pub(super) fn pieces_have_cjk(pieces: &[Piece]) -> bool {
     pieces.iter().any(|piece| match piece {
-        Piece::Text(text, _) | Piece::TocPage(text, _) => cjk::has_cjk(text),
+        Piece::Text(text, _) | Piece::TocPage(text, _, _) => cjk::has_cjk(text),
         Piece::Ruby(_) => true,
         _ => false,
     })
@@ -848,7 +848,7 @@ fn build_items(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> Optio
             }
             // A table of contents page number breaks like text. The leader that
             // fills the gap is sized after the lines are built.
-            Piece::TocPage(text, style_id) => {
+            Piece::TocPage(text, style_id, _) => {
                 if let Some(space_style) = pending_space.take() {
                     push_space_glue(&mut items, space_style, ts);
                 }
@@ -912,7 +912,7 @@ fn peek_next_piece_char(pieces: &[Piece], start: usize) -> Option<char> {
     for piece in pieces.get(start..)? {
         match piece {
             Piece::Anchor(_) | Piece::Soft => continue,
-            Piece::Text(text, _) | Piece::TocPage(text, _) => {
+            Piece::Text(text, _) | Piece::TocPage(text, _, _) => {
                 if let Some(ch) = text.chars().find(|&c| c != '\u{00AD}') {
                     return Some(ch);
                 }
@@ -1537,7 +1537,7 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
                 });
                 prev_was_ruby = true;
             }
-            Piece::TocPage(text, style_id) => {
+            Piece::TocPage(text, style_id, _) => {
                 prev_was_ruby = false;
                 let size = ts.style(*style_id).font_size();
                 let side = BoundarySide {
