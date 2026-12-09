@@ -244,13 +244,20 @@ def changed_files(*trees: str) -> list[tuple[str, str]]:
 
 
 def commit_hits(commits: list[str], index: dict[str, array], allow: set[tuple[str, str, str]],
-                min_hits: int = MIN_HITS) -> list[str]:
-    """One line for each file and part where a commit adds at least `min_hits` indexed shingles."""
+                min_hits: int = MIN_HITS, since: tuple[str, ...] = ()) -> list[str]:
+    """One line for each file and part where a commit adds at least `min_hits` indexed shingles.
+
+    With `since`, also one line for each file and part where HEAD has at least
+    `min_hits` indexed shingles that no commit of `since` has, so that text
+    which comes in over several commits, each under `min_hits`, is found too.
+    """
+    steps = [(sha[:12], sha, git("rev-list", "--parents", "-n", "1", sha).split()[1:], False) for sha in commits]
+    if since:
+        steps.append((f"{since[0][:12]}..HEAD", git("rev-parse", "HEAD").strip(), list(since), True))
     blobs = Blobs()
-    found = []
+    found, reported = [], set()
     try:
-        for sha in commits:
-            parents = git("rev-list", "--parents", "-n", "1", sha).split()[1:]
+        for label, sha, parents, whole_range in steps:
             sources: dict[str, set[tuple[str, str]]] = {}
             for parent in parents or [None]:
                 trees = [parent, sha] if parent else ["--root", sha]
@@ -270,8 +277,12 @@ def commit_hits(commits: list[str], index: dict[str, array], allow: set[tuple[st
                     mine -= shingle_hashes(decode(blobs.get(parent, path)) or "")
                 digest = hashlib.sha256(raw).hexdigest()
                 for part, hits in part_hits(mine, index).items():
-                    if len(hits) >= min_hits and (name, part, digest) not in allow:
-                        found.append(f"{sha[:12]}\t{name}\t{part}\t{len(hits)} shingles\tsha256={digest}")
+                    if len(hits) < min_hits or (name, part, digest) in allow:
+                        continue
+                    if whole_range and (name, part) in reported:
+                        continue
+                    reported.add((name, part))
+                    found.append(f"{label}\t{name}\t{part}\t{len(hits)} shingles\tsha256={digest}")
     finally:
         blobs.close()
     return found
@@ -284,8 +295,7 @@ def scan_commits(base: str | None, index: dict[str, array], min_hits: int) -> in
         return 2
     base = base or git("merge-base", "HEAD", main).strip()
     commits = git("rev-list", "--reverse", "HEAD", "--not", base, main).split()
-    hits = commit_hits(commits, index, allowed(show("HEAD", ALLOW_FILE)),
-                       min_hits)
+    hits = commit_hits(commits, index, allowed(show("HEAD", ALLOW_FILE)), min_hits, (base, main))
     for hit in hits:
         print(f"HIT\t{hit}")
     print(f"licence_scan: {len(commits)} commits after {base[:12]}, {len(hits)} file and part hits to fix")
