@@ -170,12 +170,16 @@ def check_layers(record: Record, links: dict[str, frozenset[str]]) -> list[str]:
     for crate, allowed in sorted(record.planned.items()):
         if crate in crates:
             errors += [f"{crate} -> {dep}: not an allowed dependency of this planned crate" for dep in sorted(links[crate] - allowed)]
-        elif crate in record.layers:
-            errors += [
-                f"{crate} -> {dep}: allowed dependency goes up from layer {record.layers[crate].layer} to layer {record.layers[dep].layer}"
-                for dep in sorted(allowed & record.layers.keys())
-                if RANK[record.layers[dep].layer] > RANK[record.layers[crate].layer]
-            ]
+        for dep in sorted(allowed):
+            target = record.layers.get(dep)
+            if target is None:
+                errors.append(f"{crate} -> {dep}: allowed dependency with no row in the layer table")
+                continue
+            parent = split_parent(dep, set(record.layers))
+            if parent not in (None, crate):
+                errors.append(f"{crate} -> {dep}: allowed dependency is a split crate of {parent}")
+            if crate in record.layers and RANK[target.layer] > RANK[record.layers[crate].layer]:
+                errors.append(f"{crate} -> {dep}: allowed dependency goes up from layer {record.layers[crate].layer} to layer {target.layer}")
 
     def family(crate: str) -> str:
         return split_parent(crate, crates) or crate

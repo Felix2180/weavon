@@ -10,7 +10,7 @@ The workspace has many crates. A contributor must know which crate owns new code
 
 ### Planned crates
 
-Each planned crate has a plane of [0005](0005-four-planes.md). A planned crate with no folder in `crates/` is not built yet. When its folder exists, its `weavon-*` dependencies must be in the column "Allowed dependencies".
+Each planned crate has a plane of [0005](0005-four-planes.md). A planned crate with no folder in `crates/` is not built yet. When its folder exists, its `weavon-*` dependencies must be in the column "Allowed dependencies". Each allowed dependency has a row in the layer table below. It is not in a higher layer, and it is not a split crate of a different crate.
 
 | Crate | Plane | Inputs | Outputs | Allowed dependencies |
 | --- | --- | --- | --- | --- |

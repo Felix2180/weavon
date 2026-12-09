@@ -227,6 +227,14 @@ class CheckCratesTest(unittest.TestCase):
         result = self.run_check(planned={**PLANNED, "weavon-pages": "`weavon-core`"})
         self.assertFailsWith(result, "weavon-pages -> weavon-core: allowed dependency goes up from layer 0 to layer 1")
 
+    def test_a_planned_crate_whose_allowed_dependency_has_no_row_fails(self) -> None:
+        result = self.run_check(planned={**PLANNED, "weavon-pages": "`weavon-nonexistent`"})
+        self.assertFailsWith(result, "weavon-pages -> weavon-nonexistent: allowed dependency with no row in the layer table")
+
+    def test_a_planned_crate_whose_allowed_dependency_is_a_split_crate_of_a_different_crate_fails(self) -> None:
+        result = self.run_check(planned={**PLANNED, "weavon-typeset": "`weavon-ast`, `weavon-layout-core`"})
+        self.assertFailsWith(result, "weavon-typeset -> weavon-layout-core: allowed dependency is a split crate of weavon-layout")
+
     def test_a_built_planned_crate_with_a_dependency_outside_its_list_fails(self) -> None:
         result = self.run_check(links={**LINKS, "weavon-pages": ["weavon-ast"]})
         self.assertFailsWith(result, "weavon-pages -> weavon-ast: not an allowed dependency of this planned crate")
