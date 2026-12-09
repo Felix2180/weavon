@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use weavon_archive::xml::XmlElement;
 use weavon_ast::{
     Alignment, Attr, Block, Caption, Cell, ColSpec, ColWidth, Inline, Meta, MetaValue, Pandoc, Row,
     Table, TableBody,
@@ -172,4 +173,226 @@ fn a_block_quote_in_a_note_uses_the_footnote_block_style_in_compat_mode() {
         native.contains(r#"<w:pStyle w:val="BlockText" />"#),
         "{native}"
     );
+}
+
+const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+const COLUMNS: [&str; 11] = [
+    "type", "size", "font", "colour", "bold", "italic", "before", "after", "line", "jc", "ind",
+];
+/// The values that Word uses when a file gives no value.
+const WORD_DEFAULTS: [(&str, &str); 10] = [
+    ("size", "20"),
+    ("font", "-"),
+    ("colour", "000000"),
+    ("bold", "0"),
+    ("italic", "0"),
+    ("before", "0"),
+    ("after", "0"),
+    ("line", "240"),
+    ("jc", "left"),
+    ("ind", "-"),
+];
+
+type Values = std::collections::BTreeMap<&'static str, String>;
+
+fn run_values(values: &mut Values, rpr: Option<&XmlElement>) {
+    let Some(rpr) = rpr else { return };
+    if let Some(size) = rpr.child(W, "sz").and_then(|e| e.attr(W, "val")) {
+        values.insert("size", size.to_owned());
+    }
+    if let Some(fonts) = rpr.child(W, "rFonts") {
+        if fonts.attr(W, "asciiTheme").is_some() {
+            values.insert("font", "theme".into());
+        } else if let Some(font) = fonts.attr(W, "ascii") {
+            values.insert("font", font.to_owned());
+        }
+    }
+    if let Some(colour) = rpr.child(W, "color") {
+        let value = if colour.attr(W, "themeColor").is_some() {
+            "theme".to_owned()
+        } else {
+            colour.attr(W, "val").unwrap_or("-").to_uppercase()
+        };
+        values.insert("colour", value);
+    }
+    for (key, tag) in [("bold", "b"), ("italic", "i")] {
+        if let Some(element) = rpr.child(W, tag) {
+            let off = matches!(element.attr(W, "val"), Some("0" | "false" | "off"));
+            values.insert(key, if off { "0" } else { "1" }.into());
+        }
+    }
+}
+
+fn paragraph_values(values: &mut Values, ppr: Option<&XmlElement>) {
+    let Some(ppr) = ppr else { return };
+    if let Some(spacing) = ppr.child(W, "spacing") {
+        for key in ["before", "after", "line"] {
+            if let Some(value) = spacing.attr(W, key) {
+                values.insert(key, value.to_owned());
+            }
+        }
+    }
+    if let Some(jc) = ppr.child(W, "jc").and_then(|e| e.attr(W, "val")) {
+        values.insert("jc", jc.to_owned());
+    }
+    if let Some(ind) = ppr.child(W, "ind") {
+        let parts: Vec<String> = ["left", "right", "firstLine", "hanging"]
+            .into_iter()
+            .filter_map(|key| ind.attr(W, key).map(|value| format!("{key}={value}")))
+            .collect();
+        values.insert("ind", parts.join(","));
+    }
+}
+
+/// Resolves the values of each style through `w:docDefaults` and `w:basedOn`,
+/// as `tools/default_style_values.py` does for the oracle file.
+fn effective_values(styles_xml: &str) -> std::collections::BTreeMap<String, Values> {
+    let doc = weavon_archive::xml::parse(
+        styles_xml,
+        &weavon_archive::xml::XmlLimits::default(),
+        weavon_archive::xml::XmlOptions::default(),
+    )
+    .unwrap();
+    let mut defaults: Values = WORD_DEFAULTS
+        .iter()
+        .map(|(key, value)| (*key, (*value).to_owned()))
+        .collect();
+    if let Some(doc_defaults) = doc.root.child(W, "docDefaults") {
+        let rpr = doc_defaults
+            .child(W, "rPrDefault")
+            .and_then(|e| e.child(W, "rPr"));
+        let ppr = doc_defaults
+            .child(W, "pPrDefault")
+            .and_then(|e| e.child(W, "pPr"));
+        run_values(&mut defaults, rpr);
+        paragraph_values(&mut defaults, ppr);
+    }
+    let styles: std::collections::HashMap<&str, &XmlElement> = doc
+        .root
+        .children_local("style")
+        .filter_map(|style| Some((style.attr(W, "styleId")?, style)))
+        .collect();
+    fn resolve(
+        id: &str,
+        styles: &std::collections::HashMap<&str, &XmlElement>,
+        defaults: &Values,
+        depth: usize,
+    ) -> Values {
+        let style = styles[id];
+        let parent = style.child(W, "basedOn").and_then(|e| e.attr(W, "val"));
+        let mut values = match parent {
+            Some(parent) if styles.contains_key(parent) && depth < 20 => {
+                resolve(parent, styles, defaults, depth + 1)
+            }
+            _ => defaults.clone(),
+        };
+        run_values(&mut values, style.child(W, "rPr"));
+        paragraph_values(&mut values, style.child(W, "pPr"));
+        values.insert("type", style.attr(W, "type").unwrap_or("-").to_owned());
+        values
+    }
+    styles
+        .keys()
+        .map(|id| (id.to_string(), resolve(id, &styles, &defaults, 0)))
+        .collect()
+}
+
+#[test]
+fn compat_default_style_values_match_pandoc() {
+    let expected = include_str!("../../tests/data/pandoc-default-style-values.tsv");
+    let actual = effective_values(&write(Vec::new(), CompatMode::Pandoc3_14).styles);
+    let mut lines = expected.lines().filter(|line| !line.starts_with('#'));
+    assert_eq!(
+        lines
+            .next()
+            .unwrap()
+            .split('\t')
+            .skip(1)
+            .collect::<Vec<_>>(),
+        COLUMNS
+    );
+    let mut differences = Vec::new();
+    for line in lines {
+        let mut cells = line.split('\t');
+        let id = cells.next().unwrap();
+        let Some(values) = actual.get(id) else {
+            differences.push(format!("{id}: not defined"));
+            continue;
+        };
+        for (column, expected) in COLUMNS.iter().zip(cells) {
+            if values[column] != expected {
+                differences.push(format!(
+                    "{id} {column}: Pandoc {expected}, Weavon {}",
+                    values[column]
+                ));
+            }
+        }
+    }
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+}
+
+#[test]
+fn compat_default_language_follows_the_lang_field_as_pandoc_does() {
+    let cases = [
+        ("", r#"w:val="en-US" w:eastAsia="zh-CN" w:bidi="ar-SA""#),
+        (
+            "de-DE",
+            r#"w:val="de-DE" w:eastAsia="zh-CN" w:bidi="ar-SA""#,
+        ),
+        (
+            "EN-gb",
+            r#"w:val="en-GB" w:eastAsia="zh-CN" w:bidi="ar-SA""#,
+        ),
+        (
+            "en-US-x-Twain",
+            r#"w:val="en-US-x-twain" w:eastAsia="zh-CN" w:bidi="ar-SA""#,
+        ),
+        ("fa", r#"w:val="fa" w:eastAsia="zh-CN" w:bidi="ar-SA""#),
+        (
+            "ar-EG",
+            r#"w:val="en-US" w:eastAsia="zh-CN" w:bidi="ar-EG""#,
+        ),
+        (
+            "he-IL",
+            r#"w:val="en-US" w:eastAsia="zh-CN" w:bidi="he-IL""#,
+        ),
+        ("ja", r#"w:val="en-US" w:eastAsia="ja" w:bidi="ar-SA""#),
+        (
+            "zh-Hant",
+            r#"w:val="en-US" w:eastAsia="zh-Hant" w:bidi="ar-SA""#,
+        ),
+        (
+            "x-foo",
+            r#"w:val="en-US" w:eastAsia="zh-CN" w:bidi="ar-SA""#,
+        ),
+        (
+            "de DE",
+            r#"w:val="en-US" w:eastAsia="zh-CN" w:bidi="ar-SA""#,
+        ),
+    ];
+    for (lang, expected) in cases {
+        let mut context = Context::pure();
+        context.set_compat_mode(CompatMode::Pandoc3_14);
+        let mut meta = Meta::default();
+        meta.0
+            .insert("lang".into(), MetaValue::MetaString(lang.into()));
+        let doc = Pandoc {
+            meta,
+            blocks: Vec::new(),
+        };
+        let bytes = super::DocxWriter
+            .write(&doc, &WriterOptions::default(), &mut context)
+            .unwrap();
+        let mut archive = weavon_archive::zip::Archive::open(
+            &bytes,
+            weavon_archive::zip::ArchiveLimits::default(),
+        )
+        .unwrap();
+        let styles = String::from_utf8(archive.read("word/styles.xml").unwrap().unwrap()).unwrap();
+        let defaults = &styles[..styles.find("</w:docDefaults>").unwrap_or(0)];
+        assert!(
+            defaults.contains(&format!("<w:lang {expected} />")),
+            "{lang}: {defaults}"
+        );
+    }
 }
