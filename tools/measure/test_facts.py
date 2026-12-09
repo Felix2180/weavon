@@ -582,6 +582,33 @@ class TestSingleSourceFacts(unittest.TestCase):
         self.assertTrue(merged_stale, msg="expected allowlist_pending failure for merged branch")
         self.assertIn(self._DEMO_BRANCH, merged_stale[0].found)
 
+    def test_pending_branch_counts_as_merged_when_it_is_an_ancestor_of_head(self) -> None:
+        """A pull request that brings a pending branch fails before the merge, because the check reads HEAD."""
+        with tempfile.TemporaryDirectory(prefix="weavon-git-head-") as td:
+            groot = Path(td)
+            env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+
+            def git(*args: str) -> None:
+                subprocess.run(["git", "-C", str(groot), *args], check=True, capture_output=True, env=env)
+
+            def commit_on(branch: str, name: str) -> None:
+                git("checkout", "-q", "-b", branch, "main")
+                (groot / name).write_text(name + "\n", encoding="utf-8")
+                git("add", name)
+                git("commit", "-q", "-m", name)
+
+            git("init", "-q", "-b", "main")
+            (groot / "base.txt").write_text("base\n", encoding="utf-8")
+            git("add", "base.txt")
+            git("commit", "-q", "-m", "base")
+            commit_on("fix/brought-by-pr", "brought.txt")
+            commit_on("fix/still-open", "open.txt")
+            git("checkout", "-q", "--detach", "main")
+            git("merge", "-q", "--no-ff", "fix/brought-by-pr", "-m", "pull request merge commit")
+
+            self.assertTrue(check_facts._is_branch_merged_into_main(groot, "fix/brought-by-pr"))
+            self.assertFalse(check_facts._is_branch_merged_into_main(groot, "fix/still-open"))
+
     def test_item5_unified_counts_match_across_cli_modes_and_allowlist_file(self) -> None:
         """--check-facts, --list-facts, --update-facts, and spec/facts-allowlist.json report one consistent set of counts."""
         p_check = self._run_cli("--check-facts", "--root", str(self.tmp_root))
