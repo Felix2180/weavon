@@ -95,7 +95,7 @@ Group related cases in one TOML file in `conformance/cases/`. Take edge cases fr
 
 ## Records to update with a change
 
-- **`CHANGELOG.md`.** Add each change that a user can see to the `[Unreleased]` section.
+- **`CHANGELOG.md`.** For each change that a user can see, add one fragment file to `changelog.d/`. [`changelog.d/README.md`](changelog.d/README.md) tells how to write it. Do not edit the `[Unreleased]` section in a pull request, because the gate check `changelog-fragments` fails on that edit.
 - **`docs/ISSUES.md`.** Add a row for each difference from <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> that stays. Close the row when you correct the difference, then run `python3 -I tools/issues_tidy.py --check`. Do not change a row identifier, because code comments and tests name it.
 - **Reused work.** Before you reuse a crate, a library, or a data file, check the licence, add a row to `docs/PRIOR_ART.md`, add a record to `docs/ADR.md`, add the attribution to `THIRD_PARTY_NOTICES.md`, and store the licence text in `third_party/licences/`.
 - **A new crate.** Add it to the workspace members in the root `Cargo.toml` and to the crate list in `docs/ARCHITECTURE.md`. Add a new fuzz crate to the `exclude` list.

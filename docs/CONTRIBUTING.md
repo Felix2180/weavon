@@ -166,7 +166,7 @@ Only maintainers make a release. A tag `vX.Y.Z` on `main` starts three workflows
    - `bindings/node/package.json` and `bindings/node/native/Cargo.toml`
    - `plugins/vscode/package.json`
 2. Set the same version in the files that no job checks. These are `CITATION.cff`, the `WEAVON_VERSION` default in `Dockerfile`, and the `version` default in `action.yml`.
-3. Move the `[Unreleased]` entries of `CHANGELOG.md` under a heading for the new version, and add the link reference for it.
+3. Run `python3 tools/changelog/join.py --release X.Y.Z`. The tool writes the fragments of `changelog.d/` and the `[Unreleased]` lines of `CHANGELOG.md` as the section of the new version, and deletes the fragments. Then add the link reference for the version.
 4. Run `python3 -B tools/site/build_site.py` to refresh the generated site files, then run `python3 -B tools/site/build_site.py --check` to confirm every manifest, document, and site page agrees with the new version and facts.
 5. Run `scripts/gate.sh`, then push the tag.
 6. When the GitHub Release exists, run `python3 packaging/update_manifests.py vX.Y.Z SHA256SUMS.txt` with the checksum file of the release. The script updates `packaging/homebrew/weavon.rb` and `packaging/scoop/weavon.json`. Update `packaging/winget/` and `packaging/homebrew-core/weavon.rb` by hand, because the script does not change them.
