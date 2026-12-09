@@ -111,7 +111,7 @@ fn drawers_footnotes_and_source_blocks_scale_with_input_size() -> Result<()> {
     assert_scales(|size| ":NOTES:\ntext\n:END:\n".repeat(size))?;
     assert_scales(|size| {
         (0..size)
-            .map(|i| format!("x[fn:{i}]\n\n[fn:{i}] y\n\n"))
+            .map(|i| format!("x[fn:{i}]\n\n[fn:{i}] y\n\n\n"))
             .collect()
     })?;
     assert_scales(|size| "#+begin_src python\nx = 1\n#+end_src\n".repeat(size))?;

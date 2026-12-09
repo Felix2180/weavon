@@ -48,7 +48,7 @@ def bounded_nesting(n: int) -> str:
 
 
 def footnotes(n: int) -> str:
-    return "".join(f"x[fn:{i}]\n\n[fn:{i}] y\n\n" for i in range(n))
+    return "".join(f"x[fn:{i}]\n\n[fn:{i}] y\n\n\n" for i in range(n))
 
 
 SHAPES: dict[str, Callable[[int], str]] = {
