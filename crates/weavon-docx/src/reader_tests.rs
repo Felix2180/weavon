@@ -2,8 +2,6 @@
 //! horizontal rules, table rows, captions, list continuations, comment ends
 //! and table styles. Each input is a small document written for the test.
 
-#![allow(clippy::unwrap_used)]
-
 use weavon_archive::zip::ArchiveWriter;
 use weavon_ast::{Attr, Block, Inline, ListAttributes, Pandoc, Table};
 use weavon_core::{BinaryWriter, Context, Extension, ReaderOptions, TrackChanges, WriterOptions};

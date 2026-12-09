@@ -12,7 +12,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Compact 8-byte boxed string error for internal page-import functions.
 #[derive(Debug)]
-#[allow(clippy::box_collection)]
+#[allow(
+    clippy::box_collection,
+    reason = "the box keeps the error at 8 bytes, so each `Result` stays small"
+)]
 struct StrErr(Box<String>);
 
 type IResult<T> = std::result::Result<T, StrErr>;

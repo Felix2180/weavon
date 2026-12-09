@@ -119,6 +119,7 @@ first.
 | `tools/site/` | Site generator (`build_site.py`, with `--check` for CI) and the IndexNow notifier |
 | `tools/fetch-csl-locales.sh` | Installs the optional upstream CSL style and locale files into a data directory |
 | `tools/icc_gen.py` | Writes the small sRGB ICC profile that the PDF writer embeds |
+| `tools/changelog/join.py` | Joins the fragments of `changelog.d/` into the `[Unreleased]` text of `CHANGELOG.md` (`--check` prints the text, `--release VERSION` writes the version section) |
 | `tools/issues_tidy.py` | Moves closed rows of `ISSUES.md` to the closed table and sorts each table (`--check` only reports) |
 
 ### Commands
@@ -138,7 +139,8 @@ cargo run -q -p weavon-harness -- run --baseline spec/baseline.json
 cargo run -q -p weavon-harness -- show 'json/roundtrip/numbers#write:json'
 
 # Run one measurement suite (harness, pandoc, corpus, readers, writers,
-# defaults, errors, files, ast_roundtrip, lua, custom, server, extension_caps)
+# defaults, errors, files, ast_roundtrip, lua, custom, server, extension_caps).
+# A suite is a file in tools/measure/suites. The suite ast_roundtrip is `ast_roundtrip.py`.
 python3 tools/measure/measure.py --suite harness
 python3 tools/measure/measure.py --suite readers --filter html
 ```

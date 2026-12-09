@@ -433,7 +433,10 @@ impl fmt::Display for NodePath {
 /// The kind of a node: the variant of a block or an inline, or a part of a
 /// block that is not a block itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "each variant has the name of the matching Pandoc block or inline"
+)]
 pub enum NodeKind {
     Plain,
     Para,

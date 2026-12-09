@@ -47,6 +47,7 @@ PUBLISH = ".github/workflows/publish.yml"
 PAGES = ".github/workflows/pages.yml"
 DOCKER = ".github/workflows/docker.yml"
 BENCH = ".github/workflows/benchmarks.yml"
+IGNORED = ".github/workflows/ignored-tests.yml"
 _RUST = "setup: installs the Rust toolchain of rust-toolchain.toml"
 NON_CHECK_STEPS: dict[tuple[str, str, str], str] = {
     (CI, "musl", "Install musl toolchain"): "setup: installs musl-gcc for the musl-binary check",
@@ -96,6 +97,9 @@ NON_CHECK_STEPS: dict[tuple[str, str, str], str] = {
     (PUBLISH, "publish-vscode", "Install the Rust toolchain from rust-toolchain.toml"): _RUST + " for the weavon program of the tests",
     (PUBLISH, "publish-vscode", "Package the extension"): "package: writes weavon.vsix",
     (PUBLISH, "publish-vscode", "Publish to the VS Code Marketplace"): "publish: uploads weavon.vsix",
+    (IGNORED, "ignored", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
+    (IGNORED, "ignored", "Install open CJK fonts for embedded PDF tests"): "setup: installs Noto CJK fonts for the ignored-tests check",
+    (IGNORED, "ignored", "Install the Pandoc 3.14 oracle with a SHA-256 check"): "setup: installs the oracle for the ignored-tests check",
     (PAGES, "build", "Install the Rust toolchain from rust-toolchain.toml and the wasm32 target"): _RUST + " and the wasm32 target",
     (PAGES, "build", "Build the WebAssembly module with the PDF feature"): "build: the pages gate checks the module",
     (PAGES, "build", "Copy the module into the site"): "build: puts the module into site/",

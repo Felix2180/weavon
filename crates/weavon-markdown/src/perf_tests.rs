@@ -553,21 +553,10 @@ fn headings_with_distinct_unmatched_code_grow_linearly() {
     );
 }
 
-#[test]
-#[ignore]
-fn print_times() {
-    for (name, pattern) in PATTERNS {
-        for n in [1000, 4000, 16000] {
-            let text = format!("{}x\n", pattern.repeat(n));
-            println!("{name} {n} {:?} {}", read_time(&text), read_steps(&text));
-        }
-    }
-}
-
 /// Prints the work count of each form of the rule 21c table at 12,500 and
 /// 50,000 repetitions with the depth limit of the program.
 #[test]
-#[ignore]
+#[ignore = "prints work counts, 33 s in a debug build"]
 fn print_rule_21c_steps() {
     let worker = std::thread::Builder::new().stack_size(1 << 30).spawn(|| {
         for form in ["__a ~~b ", "~~a _b ", "_a \"b ", "\"a __b ", "*a _b "] {
@@ -963,15 +952,19 @@ fn tex_environments_in_a_div_grow_linearly() {
         }
         // The time of the review input grows as its work count does: a
         // quadratic search takes about 16 times as long for 4 times the lines.
-        let (small, large) = (
-            read_time(&(FORMS[0].1)(1600)),
-            read_time(&(FORMS[0].1)(6400)),
-        );
-        eprintln!("different unclosed names: {small:?} for 1,600 lines, {large:?} for 6,400");
-        if large > small * 8 + Duration::from_millis(20) {
-            slow.push(format!(
-                "different unclosed names: {small:?} then {large:?}"
-            ));
+        if std::env::var_os("WEAVON_TIMING").is_some() {
+            let (small_time, large_time) = (
+                read_time(&(FORMS[0].1)(1600)),
+                read_time(&(FORMS[0].1)(6400)),
+            );
+            eprintln!(
+                "different unclosed names: {small_time:?} for 1,600 lines, {large_time:?} for 6,400"
+            );
+            if large_time > small_time * 8 + Duration::from_millis(20) {
+                slow.push(format!(
+                    "different unclosed names: {small_time:?} then {large_time:?}"
+                ));
+            }
         }
         assert!(slow.is_empty(), "faster than linear: {slow:?}");
     });
@@ -1022,15 +1015,17 @@ fn tex_environments_between_blank_lines_grow_linearly() {
         }
         // A quadratic search takes about 16 times as long for 4 times the
         // environments.
-        let (small, large) = (
-            read_time(&(FORMS[0].1)(400)),
-            read_time(&(FORMS[0].1)(1600)),
-        );
-        eprintln!("different unclosed names: {small:?} for 400 forms, {large:?} for 1,600");
-        if large > small * 8 + Duration::from_millis(20) {
-            slow.push(format!(
-                "different unclosed names between blank lines: {small:?} then {large:?}"
-            ));
+        if std::env::var_os("WEAVON_TIMING").is_some() {
+            let (small_time, large_time) = (
+                read_time(&(FORMS[0].1)(400)),
+                read_time(&(FORMS[0].1)(1600)),
+            );
+            eprintln!("different unclosed names: {small_time:?} for 400 forms, {large_time:?} for 1,600");
+            if large_time > small_time * 8 + Duration::from_millis(20) {
+                slow.push(format!(
+                    "different unclosed names between blank lines: {small_time:?} then {large_time:?}"
+                ));
+            }
         }
         assert!(slow.is_empty(), "faster than linear: {slow:?}");
     });

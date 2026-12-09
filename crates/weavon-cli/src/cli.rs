@@ -168,7 +168,6 @@ pub fn read_int(text: &str) -> Option<i64> {
         return None;
     }
     // The cast keeps the low 64 bits, which is the wrap-around of Haskell.
-    #[allow(clippy::cast_possible_wrap)]
     let value = value as i64;
     Some(if negative {
         value.wrapping_neg()

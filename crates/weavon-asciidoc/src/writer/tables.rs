@@ -152,7 +152,6 @@ impl Renderer<'_> {
         vcat(output)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn table_rows(
         &mut self,
         table: &Table,

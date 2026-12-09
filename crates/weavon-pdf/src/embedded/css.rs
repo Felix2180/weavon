@@ -576,6 +576,65 @@ pub(super) struct Rule {
     pub(super) page: Option<Option<String>>,
 }
 
+const MAX_VERTICAL_SHIFT: f64 = 720.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum VerticalAlign {
+    Baseline,
+    Middle,
+    Top,
+    Bottom,
+    TextTop,
+    TextBottom,
+    Length(f64),
+    Em(f64),
+    LineHeight(f64),
+}
+
+impl VerticalAlign {
+    pub(super) fn parse(value: &str) -> Option<Self> {
+        let value = value.trim().to_ascii_lowercase();
+        match value.as_str() {
+            "baseline" => Some(VerticalAlign::Baseline),
+            "middle" => Some(VerticalAlign::Middle),
+            "top" => Some(VerticalAlign::Top),
+            "bottom" => Some(VerticalAlign::Bottom),
+            "text-top" => Some(VerticalAlign::TextTop),
+            "text-bottom" => Some(VerticalAlign::TextBottom),
+            _ => {
+                if let Some(percent) = value.strip_suffix('%') {
+                    let fraction = percent.trim().parse::<f64>().ok()? / 100.0;
+                    return fraction
+                        .is_finite()
+                        .then_some(VerticalAlign::LineHeight(fraction));
+                }
+                if let Some(em) = value.strip_suffix("em") {
+                    let factor = em.trim().parse::<f64>().ok()?;
+                    return factor.is_finite().then_some(VerticalAlign::Em(factor));
+                }
+                if let Some(ex) = value.strip_suffix("ex") {
+                    // The x-height is about half the font size without a
+                    // font metric, so `ex` counts as `0.5em`.
+                    let factor = ex.trim().parse::<f64>().ok()? * 0.5;
+                    return factor.is_finite().then_some(VerticalAlign::Em(factor));
+                }
+                let points = parse_points(&value)?;
+                points.is_finite().then_some(VerticalAlign::Length(points))
+            }
+        }
+    }
+
+    pub(super) fn shift(self, font_size: f64, line_height: f64) -> f64 {
+        let shift = match self {
+            VerticalAlign::Length(points) => points,
+            VerticalAlign::Em(factor) => factor * font_size,
+            VerticalAlign::LineHeight(fraction) => fraction * line_height,
+            _ => 0.0,
+        };
+        shift.clamp(-MAX_VERTICAL_SHIFT, MAX_VERTICAL_SHIFT)
+    }
+}
+
 /// Box, flexbox, visual, and pagination declarations for divs and block elements.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct BoxRule {
@@ -604,6 +663,7 @@ pub(super) struct BoxRule {
     pub(super) bold: Option<bool>,
     pub(super) italic: Option<bool>,
     pub(super) mono: Option<bool>,
+    pub(super) vertical_align: Option<VerticalAlign>,
     pub(super) underline: bool,
     pub(super) strike: bool,
     pub(super) break_before: Option<BreakBefore>,
@@ -651,6 +711,7 @@ impl BoxRule {
             bold,
             italic,
             mono,
+            vertical_align,
             break_before,
             break_inside,
             break_after,
@@ -2242,6 +2303,9 @@ pub(super) fn parse_box_declarations(decls: &[(String, String)], out: &mut BoxRu
                     out.min_width = Some(pts);
                 }
             }
+            "vertical-align" => {
+                out.vertical_align = VerticalAlign::parse(value).or(out.vertical_align);
+            }
             "background" => {
                 if let Some(color) = parse_background_shorthand(value) {
                     out.fill = Some(color);
@@ -3304,6 +3368,21 @@ mod tests {
             name: None,
             position: 1,
         }
+    }
+
+    #[test]
+    fn parses_vertical_align_units() {
+        let shift = |value: &str| VerticalAlign::parse(value).map(|align| align.shift(10.0, 14.0));
+        assert_eq!(shift("baseline"), Some(0.0));
+        assert_eq!(shift("middle"), Some(0.0));
+        assert_eq!(shift("-6pt"), Some(-6.0));
+        assert_eq!(shift("-0.2em"), Some(-2.0));
+        assert_eq!(shift("1.5em"), Some(15.0));
+        assert_eq!(shift("2ex"), Some(10.0));
+        assert_eq!(shift("50%"), Some(7.0));
+        assert_eq!(shift("-25%"), Some(-3.5));
+        assert_eq!(shift("2vw"), None);
+        assert_eq!(shift("em"), None);
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! `opt-level = "s"` for `weavon-highlight`.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 
 #[doc(hidden)]
 pub mod regex;
