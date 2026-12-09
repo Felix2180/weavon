@@ -17,3 +17,8 @@
 - Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the LaTeX reader for `\begin{otherlanguage}` without an
   option or a group directly after it. It is an unknown environment. Before, the
   reader took the first letter of the body as the language and lost it.
+- Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the LaTeX reader for metadata arguments. `\title`,
+  `\date`, `\subtitle`, `\address` and the KOMA-Script title-page commands keep
+  the spaces and line ends at the ends of the argument. The commands other than
+  `\title` and `\author` stop with the Pandoc error for a missing argument and
+  for a blank line in the argument.

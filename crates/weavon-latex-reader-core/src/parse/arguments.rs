@@ -456,6 +456,16 @@ impl<'a, 'c> Parser<'a, 'c> {
         })
     }
 
+    /// The inlines of `tokens` with the spaces and line ends at the ends.
+    pub fn inlines_of_untrimmed(&mut self, tokens: Vec<Tok>) -> R<Vec<Inline>> {
+        self.scope(|parser| {
+            parser.with_tokens(tokens, |parser| {
+                let inlines = parser.inlines(Until::Close)?;
+                Ok(parser.finish_inlines(inlines))
+            })
+        })
+    }
+
     /// The inlines of a required argument, without the spaces at the ends.
     pub fn argument_inlines(&mut self) -> R<Vec<Inline>> {
         let buf = self.argument_inlines_buf()?;

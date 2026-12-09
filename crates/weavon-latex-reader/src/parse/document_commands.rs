@@ -119,11 +119,16 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 self.bump();
                 self.star();
                 self.skip_options()?;
-                let value = if name == "author" {
-                    self.author_meta_value()?
-                } else {
-                    let tokens = self.argument_tokens().unwrap_or_default();
-                    MetaValue::MetaInlines(self.inlines_of(tokens)?)
+                let value = match name {
+                    "author" => self.author_meta_value()?,
+                    "title" => {
+                        let tokens = self.argument_tokens().unwrap_or_default();
+                        MetaValue::MetaInlines(self.inlines_of_untrimmed(tokens)?)
+                    }
+                    _ => {
+                        let tokens = self.meta_argument_tokens()?;
+                        MetaValue::MetaInlines(self.inlines_of_untrimmed(tokens)?)
+                    }
                 };
                 self.append_meta(name, value);
                 Ok(true)
@@ -913,4 +918,37 @@ pub(super) fn sectioning_level(name: &str) -> Option<i64> {
         "subparagraph" => 5,
         _ => return None,
     })
+}
+
+impl Cold<'_, '_, '_> {
+    /// The argument of a metadata command other than `\title` and `\author`.
+    /// Pandoc reads it after spaces, line ends and blank lines, as one group
+    /// or one token. It stops at the end of the input and at a blank line in
+    /// the group.
+    fn meta_argument_tokens(&mut self) -> R<Vec<Tok>> {
+        let mut line_ends = 0;
+        while let Some(tok) = self.peek_raw().filter(|tok| {
+            matches!(
+                tok.kind(),
+                Kind::Space | Kind::Newline | Kind::Comment | Kind::Par
+            )
+        }) {
+            line_ends += self.tok_text(tok).matches('\n').count();
+            self.bump();
+        }
+        if self.peek_raw().is_none() {
+            self.ends_inside(if line_ends > 1 {
+                "unexpected end of input"
+            } else {
+                "unexpected ()"
+            })?;
+        }
+        let tokens = self.argument_tokens().unwrap_or_default();
+        if let Some(blank) = tokens.iter().find(|tok| tok.kind() == Kind::Par) {
+            // Pandoc stops at the line after the first blank line.
+            let (line, _) = self.tok_position(blank);
+            self.stop_at(line + 2, 1, "unexpected ()")?;
+        }
+        Ok(tokens)
+    }
 }
