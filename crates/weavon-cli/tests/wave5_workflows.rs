@@ -439,6 +439,8 @@ fn extract_reads_a_url_with_permission() {
                 Err(error) => return Err(error),
             }
         };
+        // On Windows, the accepted socket keeps the non-blocking mode of the listener.
+        conn.set_nonblocking(false)?;
         conn.set_read_timeout(Some(Duration::from_secs(5)))?;
         let mut reader = BufReader::new(&mut conn);
         let mut line = String::new();

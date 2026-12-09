@@ -296,8 +296,7 @@ def audit_macos_needs(rel: str, data: dict, problems: list[str]) -> None:
             problems.append(f"{rel} job {job_id!r}: a macOS job must not have `if:`, so each commit gets a macOS result")
 
 
-# GitHub stops a hosted job after 360 minutes. A job without its own limit can
-# hold a runner that long when a test hangs.
+# GitHub stops a hosted job after 360 minutes.
 MAX_JOB_MINUTES = 360
 
 

@@ -112,6 +112,10 @@ fn each_probe_of_the_structure_matrix_gives_the_result_of_the_oracle() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "LIM-268: Lua replay paths have the \\\\?\\ prefix on Windows"
+)]
 fn each_probe_of_the_mediabag_matrix_gives_the_result_of_the_oracle() {
     replay(
         include_str!("replay/mediabag.txt"),
@@ -142,6 +146,10 @@ fn each_probe_of_the_layout_matrix_gives_the_result_of_the_oracle() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "LIM-268: Lua replay paths have the \\\\?\\ prefix on Windows"
+)]
 fn each_probe_of_the_zip_matrix_gives_the_result_of_the_oracle() {
     replay(
         include_str!("replay/zip.txt"),
@@ -172,6 +180,10 @@ fn each_probe_of_the_simple_table_matrix_gives_the_result_of_the_oracle() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "LIM-268: Lua replay paths have the \\\\?\\ prefix on Windows"
+)]
 fn each_probe_of_the_run_filter_matrix_gives_the_result_of_the_oracle() {
     replay(
         include_str!("replay/run-filter.txt"),

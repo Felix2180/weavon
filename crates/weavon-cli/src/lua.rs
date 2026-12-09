@@ -594,17 +594,14 @@ pub enum ScriptKind {
     Binary,
 }
 
-/// Reuses one Lua state for each worker thread until the guard drops.
 #[cfg(feature = "lua")]
 pub fn enable_thread_pool() -> weavon_lua::ThreadPoolGuard {
     weavon_lua::enable_thread_pool()
 }
 
-/// Without Lua, no Lua state exists to reuse.
 #[cfg(not(feature = "lua"))]
 pub struct ThreadPoolGuard;
 
-/// Without Lua, the guard holds nothing.
 #[cfg(not(feature = "lua"))]
 pub fn enable_thread_pool() -> ThreadPoolGuard {
     ThreadPoolGuard

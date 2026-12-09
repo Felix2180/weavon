@@ -104,6 +104,41 @@ class SkipIsNotPassTests(GateTestCase):
                 self.assertSkips(gate.check_release_notes(gate.GateContext(root=root, profile="local")))
 
 
+class KeepGoingTests(GateTestCase):
+    """With --keep-going, each check runs, and the gate fails at the end with the list."""
+
+    def _run_main(self, argv: list[str]) -> tuple[int, list[str], str]:
+        import contextlib
+        import io
+
+        ran: list[str] = []
+
+        def check(name: str, result: gate.Result) -> gate.Check:
+            def run(ctx: gate.GateContext) -> gate.Result:
+                ran.append(name)
+                return result
+            return gate.Check(name, run, ("ci",), name)
+
+        checks = [check("first-bad", gate.failed("broken one")), check("good", gate.PASSED),
+                  check("second-bad", gate.failed("broken two"))]
+        err = io.StringIO()
+        with mock.patch.object(gate, "CHECKS", checks), \
+                mock.patch.dict(gate.CHECKS_BY_NAME, {c.name: c for c in checks}, clear=True), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = gate.main(argv)
+        return code, ran, err.getvalue()
+
+    def test_without_keep_going_the_gate_stops_at_the_first_failure(self) -> None:
+        code, ran, _ = self._run_main(["--profile", "ci"])
+        self.assertEqual((code, ran), (1, ["first-bad"]))
+
+    def test_keep_going_runs_each_check_and_lists_each_failure(self) -> None:
+        code, ran, err = self._run_main(["--profile", "ci", "--keep-going"])
+        self.assertEqual((code, ran), (1, ["first-bad", "good", "second-bad"]))
+        self.assertIn("gate: FAIL: 2 of 3 checks failed", err)
+        self.assertIn("first-bad, second-bad", err)
+
+
 class WorkflowAuditTests(GateTestCase):
     def _seed_workflows(self, root: Path) -> None:
         for rel in [*gate.GATE_SCRIPTS, *gate.GATE_WORKFLOWS]:

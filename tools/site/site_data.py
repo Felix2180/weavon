@@ -202,6 +202,9 @@ def bench_result_files(root: Path = ROOT) -> dict[str, str]:
     found: dict[str, str] = {}
     commits: dict[str, str] = {}
     for path in sorted((root / BENCH_RESULTS_DIR).glob("*.json")):
+        if path.name.startswith("._"):
+            # On exFAT, macOS writes file metadata to `._` AppleDouble files.
+            continue
         doc = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(doc, dict) or not _is_suite_v2(doc):
             continue

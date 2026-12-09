@@ -58,7 +58,7 @@ jobs:
       - name: Run the unified CI gate
         env:
           PYTHONDONTWRITEBYTECODE: "1"
-        run: python3 -B scripts/gate.py --profile ci
+        run: python3 -B scripts/gate.py --profile ci --keep-going
 
   # The macOS queue is slow and shared. The platform jobs start only after
   # `check` passes on the same commit, so a superseded pull request run is
@@ -92,7 +92,7 @@ jobs:
       - name: Run the unified platform gate
         env:
           PYTHONDONTWRITEBYTECODE: "1"
-        run: python -B scripts/gate.py --profile platform
+        run: python -B scripts/gate.py --profile platform --keep-going
 
   musl:
     runs-on: ubuntu-24.04
@@ -116,7 +116,7 @@ jobs:
       - name: Run the unified musl gate
         env:
           PYTHONDONTWRITEBYTECODE: "1"
-        run: python -B scripts/gate.py --profile musl
+        run: python -B scripts/gate.py --profile musl --keep-going
 
   dist-check:
     runs-on: ubuntu-latest
@@ -135,7 +135,7 @@ jobs:
       - name: Run the unified dist gate
         env:
           PYTHONDONTWRITEBYTECODE: "1"
-        run: python3 -B scripts/gate.py --profile dist
+        run: python3 -B scripts/gate.py --profile dist --keep-going
 
   msrv:
     runs-on: ubuntu-latest
@@ -153,7 +153,7 @@ jobs:
       - name: Run the unified MSRV gate
         env:
           PYTHONDONTWRITEBYTECODE: "1"
-        run: python3 -B scripts/gate.py --profile msrv
+        run: python3 -B scripts/gate.py --profile msrv --keep-going
 
   bindings:
     runs-on: ubuntu-latest
@@ -174,4 +174,4 @@ jobs:
       - name: Run the unified native bindings gate
         env:
           PYTHONDONTWRITEBYTECODE: "1"
-        run: python3 -B scripts/gate.py --profile bindings
+        run: python3 -B scripts/gate.py --profile bindings --keep-going
