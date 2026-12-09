@@ -778,7 +778,10 @@ impl Writer<'_> {
         self.pipe_table(table, &rows, &caption, depth)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the output, the table, the row and the occupancy are separate inputs; no type groups them"
+    )]
     fn media_row(
         &mut self,
         out: &mut String,

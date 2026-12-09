@@ -211,7 +211,6 @@ pub(crate) fn route(request: &Request, metrics: &ServerMetrics) -> Option<Respon
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
 
     use super::*;
 

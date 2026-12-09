@@ -754,7 +754,10 @@ fn ascii_auto_identifier_into(
 /// Gives each heading without an identifier an automatic identifier, and
 /// reports an explicit identifier that is in use. Both go in source order, so
 /// a heading of a note comes where the note is, not where it is referenced.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the blocks, the notes, the options and the heading flags are separate inputs of one pass; no type groups them"
+)]
 fn identify_headings(
     blocks: &mut Vec<Block>,
     notes: &mut [(Text, Vec<Block>, std::ops::Range<usize>, bool)],

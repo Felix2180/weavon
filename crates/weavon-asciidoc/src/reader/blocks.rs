@@ -636,7 +636,10 @@ impl State<'_> {
         Block::code_block(attr, content.into())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the cursor, the path, the attributes and the list scope are separate inputs; no type groups them"
+    )]
     fn list(
         &mut self,
         lines: &[&str],

@@ -264,7 +264,6 @@ pub fn write_plain_heading_fast(
 /// Hot inline loop for contiguous plain/escaped `Str`, `Space`, `SoftBreak`,
 /// and simple `Emph`/`Strong`/`Code`/`Math(InlineMath)` elements in a LaTeX
 /// inline slice, avoiding repeated cross-crate calls per line wrap or span.
-#[allow(clippy::too_many_arguments)]
 pub fn fast_plain_latex_run<'a>(
     sink: &mut Sink,
     escape_buf: &mut String,

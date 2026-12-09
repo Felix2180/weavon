@@ -2,7 +2,10 @@
 //! `opt-level = "s"` in `dist` builds.
 
 #![forbid(unsafe_code)]
-#![allow(missing_docs)]
+#![allow(
+    missing_docs,
+    reason = "this crate is an internal split of `weavon-markdown`; its items are not public API"
+)]
 
 pub mod block;
 pub mod inline;

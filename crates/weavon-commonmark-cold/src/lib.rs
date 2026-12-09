@@ -2,7 +2,10 @@
 //! `opt-level = "z"` in `dist` builds.
 
 #![forbid(unsafe_code)]
-#![allow(missing_docs)]
+#![allow(
+    missing_docs,
+    reason = "this crate is an internal split of `weavon-commonmark`; its items are not public API"
+)]
 
 pub mod attrs;
 pub mod cold_helpers;

@@ -559,7 +559,10 @@ impl W<'_> {
     }
 
     #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the grid, the layout, the caption and the table flags are separate inputs; no type groups them"
+    )]
     fn table_fallback(
         &mut self,
         block: &Block,

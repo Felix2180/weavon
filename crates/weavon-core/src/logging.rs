@@ -65,7 +65,10 @@ impl fmt::Display for SourcePos {
 /// text against the oracle when a workstream first reports it, and send a
 /// difference to the coordinator.
 #[derive(Debug, PartialEq, Eq)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "the variant names and the doc comment above describe each message"
+)]
 pub enum LogMessage {
     SkippedContent(Text, SourcePos),
     IgnoredElement(Text),
