@@ -483,8 +483,8 @@ fn compat_default_language_follows_the_lang_field_as_pandoc_does() {
         ),
         (
             "fr--CA",
-            r#"w:val="en-US" w:eastAsia="zh-CN" w:bidi="ar-SA""#,
-            "en-US",
+            r#"w:val="fr" w:eastAsia="zh-CN" w:bidi="ar-SA""#,
+            "fr",
         ),
         (
             "abcdefghi",

@@ -2,10 +2,11 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt::Write;
 
-use weavon_archive::xml::XmlDoc;
+use weavon_archive::xml::{XmlDoc, XmlElement, XmlNode};
 use weavon_core::{Error, HighlightMethod, Result, WriterOptions};
 use weavon_highlight::{Color, Registry, Style, TokenType};
 
+use super::language::{DefaultLanguage, default_language};
 use super::xml::{Budget, DECL, W, Xml, end_tag, start_tag, write_nodes};
 
 /// The values that Word shows for a heading level of the default Pandoc output.
@@ -76,6 +77,7 @@ pub(super) struct Styles {
     extra: Xml,
     theme: Option<Style>,
     doc_defaults: Option<String>,
+    language: Option<DefaultLanguage>,
 }
 
 impl Styles {
@@ -86,6 +88,7 @@ impl Styles {
         native: bool,
         lang: Option<&str>,
     ) -> Result<Self> {
+        let language = lang.and_then(default_language);
         let mut styles = Self {
             names: Vec::new(),
             ids: HashSet::new(),
@@ -94,7 +97,10 @@ impl Styles {
             pending_source_code: None,
             extra: budget.xml(),
             theme: highlight_theme(options)?,
-            doc_defaults: reference.is_none().then(|| doc_defaults(native, lang)),
+            doc_defaults: reference
+                .is_none()
+                .then(|| doc_defaults(native, language.as_ref())),
+            language,
         };
         if let Some(reference) = reference {
             for element in reference.root.children_local("style") {
@@ -451,7 +457,14 @@ impl Styles {
         budget.check()
     }
 
-    pub(super) fn finish(mut self, reference: Option<XmlDoc>, budget: &Budget) -> Result<String> {
+    pub(super) fn finish(
+        mut self,
+        mut reference: Option<XmlDoc>,
+        budget: &Budget,
+    ) -> Result<String> {
+        if let (Some(reference), Some(language)) = (&mut reference, &self.language) {
+            set_default_language(&mut reference.root, language);
+        }
         if !self.native || self.used_highlighting {
             self.token_styles(budget)?;
         }
@@ -507,21 +520,19 @@ fn compat_heading(level: usize, heading: &Heading) -> String {
     out
 }
 
-/// As in Pandoc output, a valid `lang` replaces the default language of its
-/// script. Native mode takes its run and paragraph defaults from the body
-/// style of `docx_native_para.txt`, so that a style with no font or size
-/// does not fall back to the defaults of the Word application.
-fn doc_defaults(native: bool, lang: Option<&str>) -> String {
-    let (mut latin, mut east_asian, mut bidi) =
-        ("en-US".to_owned(), "zh-CN".to_owned(), "ar-SA".to_owned());
-    if let Some(tag) = lang.and_then(canonical_lang) {
-        let primary = tag.split('-').next().unwrap_or_default();
-        match primary {
-            "ar" | "he" => bidi = tag,
-            "ja" | "ko" | "zh" => east_asian = tag,
-            _ => latin = tag,
+/// Native mode takes its run and paragraph defaults from the body style of
+/// `docx_native_para.txt`, so that a style with no font or size does not fall
+/// back to the defaults of the Word application.
+fn doc_defaults(native: bool, language: Option<&DefaultLanguage>) -> String {
+    let mut languages = [("val", "en-US"), ("eastAsia", "zh-CN"), ("bidi", "ar-SA")];
+    if let Some(language) = language {
+        for (attribute, tag) in &mut languages {
+            if *attribute == language.attribute {
+                *tag = &language.tag;
+            }
         }
     }
+    let [(_, latin), (_, east_asian), (_, bidi)] = languages;
     let (run, paragraph) = if native {
         (
             r#"<w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Calibri" w:cs="Calibri" /><w:color w:val="233546" /><w:sz w:val="22" /><w:szCs w:val="22" />"#,
@@ -538,29 +549,25 @@ fn doc_defaults(native: bool, lang: Option<&str>) -> String {
     )
 }
 
-/// Returns `lang` in canonical BCP 47 case, or `None` when `lang` is not a
-/// full tag.
-fn canonical_lang(lang: &str) -> Option<String> {
-    let (tag, private) = match lang.to_ascii_lowercase().find("-x-") {
-        Some(index) => (&lang[..index], Some(lang[index + 1..].to_ascii_lowercase())),
-        None => (lang, None),
-    };
-    let parsed = weavon_citeproc::parse_lang(tag).ok()?;
-    let mut canonical = weavon_citeproc::render_lang(&parsed);
-    if !canonical.eq_ignore_ascii_case(tag) {
-        return None;
+/// As in Pandoc output, the tag replaces the `w:lang` attribute of its script
+/// in `w:docDefaults` of a reference document, when the attribute is there.
+fn set_default_language(root: &mut XmlElement, language: &DefaultLanguage) {
+    let lang = ["docDefaults", "rPrDefault", "rPr", "lang"]
+        .into_iter()
+        .try_fold(root, |element, local| {
+            element.children.iter_mut().find_map(|node| match node {
+                XmlNode::Element(child) if child.name.local == local => Some(child),
+                _ => None,
+            })
+        });
+    if let Some(lang) = lang
+        && let Some((_, value)) = lang
+            .attrs
+            .iter_mut()
+            .find(|(name, _)| name.local == language.attribute && name.ns.as_deref() == Some(W))
+    {
+        *value = language.tag.as_str().into();
     }
-    if let Some(private) = private {
-        let subtags = private.split('-').skip(1);
-        if !subtags.clone().all(|subtag| {
-            (1..=8).contains(&subtag.len()) && subtag.bytes().all(|b| b.is_ascii_alphanumeric())
-        }) {
-            return None;
-        }
-        canonical.push('-');
-        canonical.push_str(&private);
-    }
-    Some(canonical)
 }
 
 fn native_paragraph(id: &str) -> Option<&'static str> {

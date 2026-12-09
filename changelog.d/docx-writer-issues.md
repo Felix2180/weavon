@@ -24,6 +24,9 @@
   have the colours, sizes and spacing of Pandoc output. The `lang` field sets
   the default language of the styles, as in Pandoc output. The styles are
   hand-written.
+- Apply the `lang` field to the default language of `styles.xml` as Pandoc
+  does, also with `--reference-doc`. The tag keeps its subtags up to the first
+  one that does not parse, so `en-x-a"b` gives `en-x`.
 - In native mode without `--reference-doc`, write `w:docDefaults` with the
   native body text (11 point Calibri) and base each paragraph style on
   `Normal`. Before, list items, table cells, the bibliography and the headings

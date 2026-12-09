@@ -1,6 +1,7 @@
 mod blocks;
 mod collab;
 mod inlines;
+mod language;
 mod limits;
 mod media;
 pub(crate) mod metadata;
