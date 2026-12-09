@@ -48,6 +48,12 @@ class CommandCase:
         actual = command_output(out)
         return None if actual == self.expected else diff_text(self.expected, actual)
 
+    def evaluate_against_oracle(self, execute: Execute, suite: str, reference: Execute) -> str | None:
+        out = reference(self.command, self.stdin.encode("utf-8"))
+        if out.timed_out:
+            return "timeout (oracle)"
+        return replace(self, expected=command_output(out)).evaluate(execute, suite)
+
 
 @dataclass(frozen=True)
 class GoldenCase:
@@ -72,6 +78,18 @@ class GoldenCase:
         with open(os.path.join(suite, self.expected_path), "rb") as handle:
             # Tests/Old.hs removes carriage returns from the output only.
             expected = norm(decode(handle.read()))
+        return None if actual == expected else diff_text(expected, actual)
+
+    def evaluate_against_oracle(self, execute: Execute, suite: str, reference: Execute) -> str | None:
+        texts = []
+        for name, run in (("oracle", reference), ("actual", execute)):
+            out = run(self.args, b"")
+            if out.timed_out:
+                return f"timeout ({name})"
+            if out.code != 0:
+                return f"exit code {out.code} ({name})\n{decode(out.stderr)}"
+            texts.append(NORMALIZERS[self.normalize](decode(out.stdout).replace("\r", "")))
+        expected, actual = texts
         return None if actual == expected else diff_text(expected, actual)
 
 
@@ -108,24 +126,39 @@ class AstCase:
                 return str(error)
         actual = execute(("-f", spec, "-t", "json", *self.extra_args, self.input_path), b"")
         expected = reference(("-f", self.expected_format, "-t", "json", self.expected_path), b"")
-        for name, out in (("actual", actual), ("expected", expected)):
-            if out.timed_out:
-                return f"timeout ({name})"
-            if out.code != 0:
-                return f"exit code {out.code} ({name})\n{decode(out.stderr)}"
-        try:
-            left, right = parse_strict_json(actual.stdout), parse_strict_json(expected.stdout)
-        except ValueError as error:
-            return f"output is not JSON: {error}"
-        for name, doc in (("actual", left), ("expected", right)):
-            problem = document_problem(doc)
-            if problem:
-                return f"{name} output is not a Pandoc JSON document: {problem}"
-        if not json_equal(left["pandoc-api-version"], right["pandoc-api-version"]):
-            return f"pandoc-api-version {left['pandoc-api-version']} is not {right['pandoc-api-version']}"
-        if json_equal(left, right):
-            return None
-        return diff_text(json.dumps(right, indent=1), json.dumps(left, indent=1))
+        return compare_documents(actual, expected)
+
+    def evaluate_against_oracle(self, execute: Execute, suite: str, reference: Execute) -> str | None:
+        spec = self.reader
+        if self.extensions is not None:
+            try:
+                spec = format_with_exact_extensions(reference, self.reader, self.extensions)
+            except HelperError as error:
+                return str(error)
+        command = ("-f", spec, "-t", "json", *self.extra_args, self.input_path)
+        return compare_documents(execute(command, b""), reference(command, b""))
+
+
+def compare_documents(actual: Outcome, expected: Outcome) -> str | None:
+    """Compares two runs that print Pandoc JSON."""
+    for name, out in (("actual", actual), ("expected", expected)):
+        if out.timed_out:
+            return f"timeout ({name})"
+        if out.code != 0:
+            return f"exit code {out.code} ({name})\n{decode(out.stderr)}"
+    try:
+        left, right = parse_strict_json(actual.stdout), parse_strict_json(expected.stdout)
+    except ValueError as error:
+        return f"output is not JSON: {error}"
+    for name, doc in (("actual", left), ("expected", right)):
+        problem = document_problem(doc)
+        if problem:
+            return f"{name} output is not a Pandoc JSON document: {problem}"
+    if not json_equal(left["pandoc-api-version"], right["pandoc-api-version"]):
+        return f"pandoc-api-version {left['pandoc-api-version']} is not {right['pandoc-api-version']}"
+    if json_equal(left, right):
+        return None
+    return diff_text(json.dumps(right, indent=1), json.dumps(left, indent=1))
 
 
 def _reject_constant(name: str):

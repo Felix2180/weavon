@@ -225,13 +225,18 @@ as the name is in a helper body and does not count. `pptxTests` makes two
 tests. The row `readers/docx` counts the 4 media bag tests and the 4 warning
 tests of `Tests/Readers/Docx.hs`, which the tool runs in part.
 
-### Excluded tests
+### Tests that compare with the oracle
 
-`tools/pandoc-testsuite/exclusions.json` lists the tests that the tool does
-not run, each with a reason and a register id. The list has
+`tools/pandoc-testsuite/exclusions.json` lists the tests where the test tree
+differs from the oracle, each with a reason. The list has
 <!-- fact:pandoc_testsuite_excluded -->14<!-- /fact --> tests. The oracle,
 <!-- fact:pandoc_testsuite_oracle -->Pandoc 3.14<!-- /fact -->, fails each of them.
-Weavon gives the bytes of the oracle in each test except
+With `--oracle`, the tool runs each of these tests against the output of the
+oracle for the same command, not against the expected text of the tree. A
+command test compares the text, a golden test compares the standard output,
+and a reader test compares the JSON of both programs for the same input.
+Without `--oracle`, the run counts these tests as skipped.
+Weavon gives the output of the oracle in each test except
 `readers/pptx/text extraction`, where the words of a SmartArt list differ.
 
 ## Limits
