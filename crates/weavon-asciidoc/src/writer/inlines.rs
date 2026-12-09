@@ -198,12 +198,13 @@ impl Renderer<'_> {
                     moved: false,
                 };
                 let marks = if native { marks } else { Marks::Pandoc(false) };
-                let (empty, mark) = match self.form(marks, kind, body) {
-                    Form::Constrained => ("", "`"),
-                    Form::Unconstrained => ("", "``"),
-                    Form::Separated => ("{empty}", "``"),
+                let form = self.form(marks, kind, body);
+                let mark = match form {
+                    Form::Constrained | Form::Fenced { .. } => "`",
+                    Form::Unconstrained | Form::Separated => "``",
                 };
-                literal(weavon_data::concat4(empty, mark, &value, mark))
+                let (open, close) = form.guards();
+                literal(weavon_data::concat5(open, mark, &value, mark, close))
             }
             Inline::Math(MathType::InlineMath, value) if self.dialect == Dialect::Legacy => {
                 literal(weavon_data::concat3("latexmath:[$", value, "$]"))
@@ -491,21 +492,34 @@ const EMPH: Kind = Kind {
 /// Writes `body` in the marks of `form`. With `delimited`, trailing spaces
 /// move out as [`delimit`] does; the value is its `break_inside`.
 fn mark_up(form: Form, role: &str, mark: char, body: Doc, delimited: Option<bool>) -> Doc {
-    let mark = match (mark, form) {
-        ('*', Form::Constrained) => "*",
-        ('*', _) => "**",
-        ('_', Form::Constrained) => "_",
-        ('_', _) => "__",
-        (_, Form::Constrained) => "#",
-        _ => "##",
+    let single = matches!(form, Form::Constrained | Form::Fenced { .. });
+    let mark = match (mark, single) {
+        ('*', true) => "*",
+        ('*', false) => "**",
+        ('_', true) => "_",
+        ('_', false) => "__",
+        (_, true) => "#",
+        (_, false) => "##",
     };
-    let open = match form {
-        Form::Separated => weavon_data::concat3("{empty}", role, mark),
-        _ => weavon_data::concat2(role, mark),
+    let (before, after) = form.guards();
+    let open = weavon_data::concat3(before, role, mark);
+    let close = weavon_data::concat2(mark, after);
+    // A constrained `#` inside the same mark cannot close at the start of a
+    // line, so the break goes after it. A format that holds only the break
+    // has nothing to show, and an empty constrained format prints its marks.
+    let body = match form {
+        Form::Fenced { .. } => match split_hard_breaks(body) {
+            Ok((body, hard_break)) if body.is_empty() => return hard_break,
+            Ok((body, hard_break)) => {
+                return hcat([literal(open), body, literal(close), hard_break]);
+            }
+            Err(body) => body,
+        },
+        _ => body,
     };
     match delimited {
-        Some(break_inside) => delimit(&open, body, mark, break_inside),
-        None => hcat([literal(open), body, literal(mark)]),
+        Some(break_inside) => delimit(&open, body, &close, break_inside),
+        None => hcat([literal(open), body, literal(close)]),
     }
 }
 
