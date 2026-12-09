@@ -2671,7 +2671,7 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-math/src/parse.rs",
+      "path": "crates/weavon-math/src/parse/failure.rs",
       "text": "/// macro expansion, and its description. Boxed to 8 bytes so `Parsed<T>` stays",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"

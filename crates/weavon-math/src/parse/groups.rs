@@ -2,9 +2,8 @@ use weavon_ast::SortCold as _;
 use weavon_ast::Text;
 
 use super::commands::{delimiter_command, lookup_size, sym};
-use super::{
-    Expect, ParseFailure, Parsed, Parser, Stop, char_text, expecting, is_tex_space, quoted, single,
-};
+use super::failure::{Expect, ParseFailure, Parsed, expecting};
+use super::{Parser, Stop, char_text, is_tex_space, quoted, single};
 use crate::symbols::{is_delimiter, is_sized_delimiter};
 use crate::tree::{Aligns, Exp, Row};
 

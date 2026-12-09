@@ -1,12 +1,10 @@
 use weavon_ast::Text;
 
+use super::failure::{Expect, Parsed};
 use super::groups::paired_bars;
 use super::text::padded_text;
 use super::text_commands::text_command;
-use super::{
-    Expect, LIMIT_FUNCS, Parsed, Parser, Stop, char_class, char_text, classed, flatten, primes,
-    single,
-};
+use super::{LIMIT_FUNCS, Parser, Stop, char_class, char_text, classed, flatten, primes, single};
 use crate::symbols::negation;
 use crate::tree::{Aligns, Alphabet, Class, Exp, Mark, Space, Wrap};
 

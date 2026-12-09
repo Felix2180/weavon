@@ -1,6 +1,7 @@
 use weavon_ast::Text;
 
-use super::{Parsed, Parser, char_text, is_tex_space, quoted};
+use super::failure::Parsed;
+use super::{Parser, char_text, is_tex_space, quoted};
 
 #[derive(Clone, Copy)]
 pub(super) enum TextCommand {

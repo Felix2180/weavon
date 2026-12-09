@@ -3,10 +3,11 @@ use weavon_ast::Text;
 use super::commands::{
     MEDIUM, NEGATIVE, NORMAL, TEXT_EDGE, THICK, THIN, lookup_alphabet, symbol, symbol_text_command,
 };
+use super::failure::{Expect, Parsed};
 use super::text_commands::{
     Skipped, TextCommand, accented, longest_word_prefix, starts_command_name, text_command,
 };
-use super::{Expect, LIMIT_FUNCS, Parsed, Parser, Stop, char_text, flatten, is_tex_space, single};
+use super::{LIMIT_FUNCS, Parser, Stop, char_text, flatten, is_tex_space, single};
 use crate::render::{variant_char, variant_chars};
 use crate::tree::{Alphabet, Class, Exp};
 
