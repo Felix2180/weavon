@@ -2236,3 +2236,41 @@ fn pptx_native_mode_reused_svg_targets_rasterized_png_on_every_slide() {
     let roundtrip = read("pptx", &bytes, &mut native()).unwrap();
     assert!(!roundtrip.blocks.is_empty());
 }
+
+/// Pandoc 3.14 compat mode: a line break in a slide title reads as a space,
+/// and a paragraph keeps one space at its end.
+#[test]
+fn pptx_compat_reads_title_breaks_as_spaces_and_keeps_a_trailing_space() {
+    let doc = Pandoc {
+        blocks: vec![
+            Block::header(2, Attr::default(), words("Venn diagram")),
+            Block::Para(words("Some text")),
+        ],
+        ..Pandoc::default()
+    };
+    let bytes = write(&doc, &WriterOptions::default(), &mut native()).unwrap();
+    let mut parts = pptx_parts(&bytes);
+    let slide = std::str::from_utf8(&parts["ppt/slides/slide1.xml"])
+        .unwrap()
+        .replace(
+            "<a:t>Venn diagram</a:t></a:r>",
+            "<a:t>Venn </a:t></a:r><a:br /><a:r><a:rPr /><a:t>diagram</a:t></a:r>",
+        )
+        .replace("<a:t>Some text</a:t>", "<a:t>Some text </a:t>");
+    assert!(slide.contains("<a:br />") && slide.contains("Some text </a:t>"));
+    parts.insert("ppt/slides/slide1.xml".into(), slide.into_bytes());
+    let mut zip = ArchiveWriter::new();
+    for (path, bytes) in &parts {
+        zip.write_deflated(path, bytes).unwrap();
+    }
+    let read_back = read("pptx", &zip.finish().unwrap(), &mut Context::pure()).unwrap();
+    let mut text = words("Some text");
+    text.push(Inline::Space);
+    assert_eq!(
+        read_back.blocks,
+        [
+            Block::header(2, Attr::new("slide-1", vec![], vec![]), words("Venn diagram")),
+            Block::Para(text),
+        ]
+    );
+}
