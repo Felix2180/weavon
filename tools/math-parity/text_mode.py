@@ -38,6 +38,13 @@ TEXT_COMMANDS = [
 ]
 
 
+MATH_ALPHABETS = [
+    "mathrm", "mathit", "mathbf", "mathsf", "mathtt", "mathbb", "mathcal", "mathfrak", "mathscr",
+    "boldsymbol",
+]
+ALPHABET_ITEMS = ["\\ae", "\\ss", "\\o", "\\AA", "\\textbackslash", "\\c{c}", "\\'e", "\\ae b"]
+
+
 def accent_forms(accent: str) -> list[str]:
     word = f"\\{accent}"
     space = " " if accent.isalpha() else ""
@@ -99,11 +106,14 @@ def formulas() -> list[str]:
             out.append(f"{{{form}}}x")
         out += [f"\\text{{{word}", f"\\text{{{word} ", f"\\text{{{word}{{}}", f"\\text{{{word}{{ }}}}",
                 f"\\text{{{word}{{}}}}}}", f"\\text{{{word}{{{{}}}}}}", f"\\text{{{word}{{e}}{{b}}}}"]
+    ends = ["{}x", " {}x", "{ }x", "{}{}x", "{}"]
     for symbol in SYMBOLS:
         out += [f"\\text{{\\{symbol}}}", f"\\text{{a\\{symbol} b}}", f"\\text{{\\{symbol}{{}}x}}",
                 f"\\{symbol}"]
+        out += [f"\\{symbol}{end}" for end in ends]
     for escape in ESCAPES:
         out += [f"\\text{{\\{escape}}}", f"\\text{{a\\{escape} b}}"]
+        out += [f"\\{escape}{end}" for end in ends]
     for special in SPECIALS:
         out += [f"\\text{{{special}}}"]
     for command in TEXT_COMMANDS:
@@ -116,6 +126,9 @@ def formulas() -> list[str]:
             f"\\{command}{{\\'{{e}}$x$}}",
             f"\\{command}\\'e",
         ]
+    for alphabet in MATH_ALPHABETS:
+        out += [f"\\{alphabet}{{{item}}}" for item in ALPHABET_ITEMS]
+        out += [f"x\\{alphabet}{{\\ae}}y", f"\\{alphabet}{{\\ae}}^2"]
     for form in ["\\char`a", "\\char `a", "\\char{}`a", "\\char {} `a", "\\char{`a}", "\\char{ }a",
                  "\\char", "\\char ", "\\char`", "\\char`\\x", "\\char`ab", "\\char65", "\\char\"41",
                  "\\charx", "\\char{}"]:

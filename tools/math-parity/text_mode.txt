@@ -4159,316 +4159,751 @@
 \text{a\ss b}
 \text{\ss{}x}
 \ss
+\ss{}x
+\ss {}x
+\ss{ }x
+\ss{}{}x
+\ss{}
 \text{\ae}
 \text{a\ae b}
 \text{\ae{}x}
 \ae
+\ae{}x
+\ae {}x
+\ae{ }x
+\ae{}{}x
+\ae{}
 \text{\AE}
 \text{a\AE b}
 \text{\AE{}x}
 \AE
+\AE{}x
+\AE {}x
+\AE{ }x
+\AE{}{}x
+\AE{}
 \text{\oe}
 \text{a\oe b}
 \text{\oe{}x}
 \oe
+\oe{}x
+\oe {}x
+\oe{ }x
+\oe{}{}x
+\oe{}
 \text{\OE}
 \text{a\OE b}
 \text{\OE{}x}
 \OE
+\OE{}x
+\OE {}x
+\OE{ }x
+\OE{}{}x
+\OE{}
 \text{\o}
 \text{a\o b}
 \text{\o{}x}
 \o
+\o{}x
+\o {}x
+\o{ }x
+\o{}{}x
+\o{}
 \text{\O}
 \text{a\O b}
 \text{\O{}x}
 \O
+\O{}x
+\O {}x
+\O{ }x
+\O{}{}x
+\O{}
 \text{\aa}
 \text{a\aa b}
 \text{\aa{}x}
 \aa
+\aa{}x
+\aa {}x
+\aa{ }x
+\aa{}{}x
+\aa{}
 \text{\AA}
 \text{a\AA b}
 \text{\AA{}x}
 \AA
+\AA{}x
+\AA {}x
+\AA{ }x
+\AA{}{}x
+\AA{}
 \text{\l}
 \text{a\l b}
 \text{\l{}x}
 \l
+\l{}x
+\l {}x
+\l{ }x
+\l{}{}x
+\l{}
 \text{\L}
 \text{a\L b}
 \text{\L{}x}
 \L
+\L{}x
+\L {}x
+\L{ }x
+\L{}{}x
+\L{}
 \text{\i}
 \text{a\i b}
 \text{\i{}x}
 \i
+\i{}x
+\i {}x
+\i{ }x
+\i{}{}x
+\i{}
 \text{\j}
 \text{a\j b}
 \text{\j{}x}
 \j
+\j{}x
+\j {}x
+\j{ }x
+\j{}{}x
+\j{}
 \text{\SS}
 \text{a\SS b}
 \text{\SS{}x}
 \SS
+\SS{}x
+\SS {}x
+\SS{ }x
+\SS{}{}x
+\SS{}
 \text{\dh}
 \text{a\dh b}
 \text{\dh{}x}
 \dh
+\dh{}x
+\dh {}x
+\dh{ }x
+\dh{}{}x
+\dh{}
 \text{\DH}
 \text{a\DH b}
 \text{\DH{}x}
 \DH
+\DH{}x
+\DH {}x
+\DH{ }x
+\DH{}{}x
+\DH{}
 \text{\th}
 \text{a\th b}
 \text{\th{}x}
 \th
+\th{}x
+\th {}x
+\th{ }x
+\th{}{}x
+\th{}
 \text{\TH}
 \text{a\TH b}
 \text{\TH{}x}
 \TH
+\TH{}x
+\TH {}x
+\TH{ }x
+\TH{}{}x
+\TH{}
 \text{\ng}
 \text{a\ng b}
 \text{\ng{}x}
 \ng
+\ng{}x
+\ng {}x
+\ng{ }x
+\ng{}{}x
+\ng{}
 \text{\NG}
 \text{a\NG b}
 \text{\NG{}x}
 \NG
+\NG{}x
+\NG {}x
+\NG{ }x
+\NG{}{}x
+\NG{}
 \text{\dj}
 \text{a\dj b}
 \text{\dj{}x}
 \dj
+\dj{}x
+\dj {}x
+\dj{ }x
+\dj{}{}x
+\dj{}
 \text{\DJ}
 \text{a\DJ b}
 \text{\DJ{}x}
 \DJ
+\DJ{}x
+\DJ {}x
+\DJ{ }x
+\DJ{}{}x
+\DJ{}
 \text{\dots}
 \text{a\dots b}
 \text{\dots{}x}
 \dots
+\dots{}x
+\dots {}x
+\dots{ }x
+\dots{}{}x
+\dots{}
 \text{\ldots}
 \text{a\ldots b}
 \text{\ldots{}x}
 \ldots
+\ldots{}x
+\ldots {}x
+\ldots{ }x
+\ldots{}{}x
+\ldots{}
 \text{\textbackslash}
 \text{a\textbackslash b}
 \text{\textbackslash{}x}
 \textbackslash
+\textbackslash{}x
+\textbackslash {}x
+\textbackslash{ }x
+\textbackslash{}{}x
+\textbackslash{}
 \text{\textbar}
 \text{a\textbar b}
 \text{\textbar{}x}
 \textbar
+\textbar{}x
+\textbar {}x
+\textbar{ }x
+\textbar{}{}x
+\textbar{}
 \text{\textless}
 \text{a\textless b}
 \text{\textless{}x}
 \textless
+\textless{}x
+\textless {}x
+\textless{ }x
+\textless{}{}x
+\textless{}
 \text{\textgreater}
 \text{a\textgreater b}
 \text{\textgreater{}x}
 \textgreater
+\textgreater{}x
+\textgreater {}x
+\textgreater{ }x
+\textgreater{}{}x
+\textgreater{}
 \text{\textasciitilde}
 \text{a\textasciitilde b}
 \text{\textasciitilde{}x}
 \textasciitilde
+\textasciitilde{}x
+\textasciitilde {}x
+\textasciitilde{ }x
+\textasciitilde{}{}x
+\textasciitilde{}
 \text{\textasciicircum}
 \text{a\textasciicircum b}
 \text{\textasciicircum{}x}
 \textasciicircum
+\textasciicircum{}x
+\textasciicircum {}x
+\textasciicircum{ }x
+\textasciicircum{}{}x
+\textasciicircum{}
 \text{\textunderscore}
 \text{a\textunderscore b}
 \text{\textunderscore{}x}
 \textunderscore
+\textunderscore{}x
+\textunderscore {}x
+\textunderscore{ }x
+\textunderscore{}{}x
+\textunderscore{}
 \text{\textbraceleft}
 \text{a\textbraceleft b}
 \text{\textbraceleft{}x}
 \textbraceleft
+\textbraceleft{}x
+\textbraceleft {}x
+\textbraceleft{ }x
+\textbraceleft{}{}x
+\textbraceleft{}
 \text{\textbraceright}
 \text{a\textbraceright b}
 \text{\textbraceright{}x}
 \textbraceright
+\textbraceright{}x
+\textbraceright {}x
+\textbraceright{ }x
+\textbraceright{}{}x
+\textbraceright{}
 \text{\textdollar}
 \text{a\textdollar b}
 \text{\textdollar{}x}
 \textdollar
+\textdollar{}x
+\textdollar {}x
+\textdollar{ }x
+\textdollar{}{}x
+\textdollar{}
 \text{\textendash}
 \text{a\textendash b}
 \text{\textendash{}x}
 \textendash
+\textendash{}x
+\textendash {}x
+\textendash{ }x
+\textendash{}{}x
+\textendash{}
 \text{\textemdash}
 \text{a\textemdash b}
 \text{\textemdash{}x}
 \textemdash
+\textemdash{}x
+\textemdash {}x
+\textemdash{ }x
+\textemdash{}{}x
+\textemdash{}
 \text{\textquoteleft}
 \text{a\textquoteleft b}
 \text{\textquoteleft{}x}
 \textquoteleft
+\textquoteleft{}x
+\textquoteleft {}x
+\textquoteleft{ }x
+\textquoteleft{}{}x
+\textquoteleft{}
 \text{\textquoteright}
 \text{a\textquoteright b}
 \text{\textquoteright{}x}
 \textquoteright
+\textquoteright{}x
+\textquoteright {}x
+\textquoteright{ }x
+\textquoteright{}{}x
+\textquoteright{}
 \text{\textquotedblleft}
 \text{a\textquotedblleft b}
 \text{\textquotedblleft{}x}
 \textquotedblleft
+\textquotedblleft{}x
+\textquotedblleft {}x
+\textquotedblleft{ }x
+\textquotedblleft{}{}x
+\textquotedblleft{}
 \text{\textquotedblright}
 \text{a\textquotedblright b}
 \text{\textquotedblright{}x}
 \textquotedblright
+\textquotedblright{}x
+\textquotedblright {}x
+\textquotedblright{ }x
+\textquotedblright{}{}x
+\textquotedblright{}
 \text{\textexclamdown}
 \text{a\textexclamdown b}
 \text{\textexclamdown{}x}
 \textexclamdown
+\textexclamdown{}x
+\textexclamdown {}x
+\textexclamdown{ }x
+\textexclamdown{}{}x
+\textexclamdown{}
 \text{\textquestiondown}
 \text{a\textquestiondown b}
 \text{\textquestiondown{}x}
 \textquestiondown
+\textquestiondown{}x
+\textquestiondown {}x
+\textquestiondown{ }x
+\textquestiondown{}{}x
+\textquestiondown{}
 \text{\textbullet}
 \text{a\textbullet b}
 \text{\textbullet{}x}
 \textbullet
+\textbullet{}x
+\textbullet {}x
+\textbullet{ }x
+\textbullet{}{}x
+\textbullet{}
 \text{\textperiodcentered}
 \text{a\textperiodcentered b}
 \text{\textperiodcentered{}x}
 \textperiodcentered
+\textperiodcentered{}x
+\textperiodcentered {}x
+\textperiodcentered{ }x
+\textperiodcentered{}{}x
+\textperiodcentered{}
 \text{\textsection}
 \text{a\textsection b}
 \text{\textsection{}x}
 \textsection
+\textsection{}x
+\textsection {}x
+\textsection{ }x
+\textsection{}{}x
+\textsection{}
 \text{\textparagraph}
 \text{a\textparagraph b}
 \text{\textparagraph{}x}
 \textparagraph
+\textparagraph{}x
+\textparagraph {}x
+\textparagraph{ }x
+\textparagraph{}{}x
+\textparagraph{}
 \text{\textdagger}
 \text{a\textdagger b}
 \text{\textdagger{}x}
 \textdagger
+\textdagger{}x
+\textdagger {}x
+\textdagger{ }x
+\textdagger{}{}x
+\textdagger{}
 \text{\textdaggerdbl}
 \text{a\textdaggerdbl b}
 \text{\textdaggerdbl{}x}
 \textdaggerdbl
+\textdaggerdbl{}x
+\textdaggerdbl {}x
+\textdaggerdbl{ }x
+\textdaggerdbl{}{}x
+\textdaggerdbl{}
 \text{\textcopyright}
 \text{a\textcopyright b}
 \text{\textcopyright{}x}
 \textcopyright
+\textcopyright{}x
+\textcopyright {}x
+\textcopyright{ }x
+\textcopyright{}{}x
+\textcopyright{}
 \text{\textregistered}
 \text{a\textregistered b}
 \text{\textregistered{}x}
 \textregistered
+\textregistered{}x
+\textregistered {}x
+\textregistered{ }x
+\textregistered{}{}x
+\textregistered{}
 \text{\texttrademark}
 \text{a\texttrademark b}
 \text{\texttrademark{}x}
 \texttrademark
+\texttrademark{}x
+\texttrademark {}x
+\texttrademark{ }x
+\texttrademark{}{}x
+\texttrademark{}
 \text{\pounds}
 \text{a\pounds b}
 \text{\pounds{}x}
 \pounds
+\pounds{}x
+\pounds {}x
+\pounds{ }x
+\pounds{}{}x
+\pounds{}
 \text{\S}
 \text{a\S b}
 \text{\S{}x}
 \S
+\S{}x
+\S {}x
+\S{ }x
+\S{}{}x
+\S{}
 \text{\P}
 \text{a\P b}
 \text{\P{}x}
 \P
+\P{}x
+\P {}x
+\P{ }x
+\P{}{}x
+\P{}
 \text{\copyright}
 \text{a\copyright b}
 \text{\copyright{}x}
 \copyright
+\copyright{}x
+\copyright {}x
+\copyright{ }x
+\copyright{}{}x
+\copyright{}
 \text{\dag}
 \text{a\dag b}
 \text{\dag{}x}
 \dag
+\dag{}x
+\dag {}x
+\dag{ }x
+\dag{}{}x
+\dag{}
 \text{\ddag}
 \text{a\ddag b}
 \text{\ddag{}x}
 \ddag
+\ddag{}x
+\ddag {}x
+\ddag{ }x
+\ddag{}{}x
+\ddag{}
 \text{\guillemotleft}
 \text{a\guillemotleft b}
 \text{\guillemotleft{}x}
 \guillemotleft
+\guillemotleft{}x
+\guillemotleft {}x
+\guillemotleft{ }x
+\guillemotleft{}{}x
+\guillemotleft{}
 \text{\guillemotright}
 \text{a\guillemotright b}
 \text{\guillemotright{}x}
 \guillemotright
+\guillemotright{}x
+\guillemotright {}x
+\guillemotright{ }x
+\guillemotright{}{}x
+\guillemotright{}
 \text{\euro}
 \text{a\euro b}
 \text{\euro{}x}
 \euro
+\euro{}x
+\euro {}x
+\euro{ }x
+\euro{}{}x
+\euro{}
 \text{\cent}
 \text{a\cent b}
 \text{\cent{}x}
 \cent
+\cent{}x
+\cent {}x
+\cent{ }x
+\cent{}{}x
+\cent{}
 \text{\textdegree}
 \text{a\textdegree b}
 \text{\textdegree{}x}
 \textdegree
+\textdegree{}x
+\textdegree {}x
+\textdegree{ }x
+\textdegree{}{}x
+\textdegree{}
 \text{\quad}
 \text{a\quad b}
 \text{\quad{}x}
 \quad
+\quad{}x
+\quad {}x
+\quad{ }x
+\quad{}{}x
+\quad{}
 \text{\qquad}
 \text{a\qquad b}
 \text{\qquad{}x}
 \qquad
+\qquad{}x
+\qquad {}x
+\qquad{ }x
+\qquad{}{}x
+\qquad{}
 \text{\LaTeX}
 \text{a\LaTeX b}
 \text{\LaTeX{}x}
 \LaTeX
+\LaTeX{}x
+\LaTeX {}x
+\LaTeX{ }x
+\LaTeX{}{}x
+\LaTeX{}
 \text{\TeX}
 \text{a\TeX b}
 \text{\TeX{}x}
 \TeX
+\TeX{}x
+\TeX {}x
+\TeX{ }x
+\TeX{}{}x
+\TeX{}
 \text{\today}
 \text{a\today b}
 \text{\today{}x}
 \today
+\today{}x
+\today {}x
+\today{ }x
+\today{}{}x
+\today{}
 \text{\par}
 \text{a\par b}
 \text{\par{}x}
 \par
+\par{}x
+\par {}x
+\par{ }x
+\par{}{}x
+\par{}
 \text{\newline}
 \text{a\newline b}
 \text{\newline{}x}
 \newline
+\newline{}x
+\newline {}x
+\newline{ }x
+\newline{}{}x
+\newline{}
 \text{\relax}
 \text{a\relax b}
 \text{\relax{}x}
 \relax
+\relax{}x
+\relax {}x
+\relax{ }x
+\relax{}{}x
+\relax{}
 \text{\{}
 \text{a\{ b}
+\{{}x
+\{ {}x
+\{{ }x
+\{{}{}x
+\{{}
 \text{\}}
 \text{a\} b}
+\}{}x
+\} {}x
+\}{ }x
+\}{}{}x
+\}{}
 \text{\$}
 \text{a\$ b}
+\${}x
+\$ {}x
+\${ }x
+\${}{}x
+\${}
 \text{\%}
 \text{a\% b}
+\%{}x
+\% {}x
+\%{ }x
+\%{}{}x
+\%{}
 \text{\&}
 \text{a\& b}
+\&{}x
+\& {}x
+\&{ }x
+\&{}{}x
+\&{}
 \text{\#}
 \text{a\# b}
+\#{}x
+\# {}x
+\#{ }x
+\#{}{}x
+\#{}
 \text{\_}
 \text{a\_ b}
+\_{}x
+\_ {}x
+\_{ }x
+\_{}{}x
+\_{}
 \text{\ }
 \text{a\  b}
+\ {}x
+\  {}x
+\ { }x
+\ {}{}x
+\ {}
 \text{\,}
 \text{a\, b}
+\,{}x
+\, {}x
+\,{ }x
+\,{}{}x
+\,{}
 \text{\;}
 \text{a\; b}
+\;{}x
+\; {}x
+\;{ }x
+\;{}{}x
+\;{}
 \text{\:}
 \text{a\: b}
+\:{}x
+\: {}x
+\:{ }x
+\:{}{}x
+\:{}
 \text{\!}
 \text{a\! b}
+\!{}x
+\! {}x
+\!{ }x
+\!{}{}x
+\!{}
 \text{\>}
 \text{a\> b}
+\>{}x
+\> {}x
+\>{ }x
+\>{}{}x
+\>{}
 \text{\\}
 \text{a\\ b}
+\\{}x
+\\ {}x
+\\{ }x
+\\{}{}x
+\\{}
 \text{\-}
 \text{a\- b}
+\-{}x
+\- {}x
+\-{ }x
+\-{}{}x
+\-{}
 \text{\/}
 \text{a\/ b}
+\/{}x
+\/ {}x
+\/{ }x
+\/{}{}x
+\/{}
 \text{\@}
 \text{a\@ b}
+\@{}x
+\@ {}x
+\@{ }x
+\@{}{}x
+\@{}
 \text{~}
 \text{a~b}
 \text{`a'}
@@ -4617,6 +5052,106 @@
 \mathop{a $x$ b}
 \mathop{\'{e}$x$}
 \mathop\'e
+\mathrm{\ae}
+\mathrm{\ss}
+\mathrm{\o}
+\mathrm{\AA}
+\mathrm{\textbackslash}
+\mathrm{\c{c}}
+\mathrm{\'e}
+\mathrm{\ae b}
+x\mathrm{\ae}y
+\mathrm{\ae}^2
+\mathit{\ae}
+\mathit{\ss}
+\mathit{\o}
+\mathit{\AA}
+\mathit{\textbackslash}
+\mathit{\c{c}}
+\mathit{\'e}
+\mathit{\ae b}
+x\mathit{\ae}y
+\mathit{\ae}^2
+\mathbf{\ae}
+\mathbf{\ss}
+\mathbf{\o}
+\mathbf{\AA}
+\mathbf{\textbackslash}
+\mathbf{\c{c}}
+\mathbf{\'e}
+\mathbf{\ae b}
+x\mathbf{\ae}y
+\mathbf{\ae}^2
+\mathsf{\ae}
+\mathsf{\ss}
+\mathsf{\o}
+\mathsf{\AA}
+\mathsf{\textbackslash}
+\mathsf{\c{c}}
+\mathsf{\'e}
+\mathsf{\ae b}
+x\mathsf{\ae}y
+\mathsf{\ae}^2
+\mathtt{\ae}
+\mathtt{\ss}
+\mathtt{\o}
+\mathtt{\AA}
+\mathtt{\textbackslash}
+\mathtt{\c{c}}
+\mathtt{\'e}
+\mathtt{\ae b}
+x\mathtt{\ae}y
+\mathtt{\ae}^2
+\mathbb{\ae}
+\mathbb{\ss}
+\mathbb{\o}
+\mathbb{\AA}
+\mathbb{\textbackslash}
+\mathbb{\c{c}}
+\mathbb{\'e}
+\mathbb{\ae b}
+x\mathbb{\ae}y
+\mathbb{\ae}^2
+\mathcal{\ae}
+\mathcal{\ss}
+\mathcal{\o}
+\mathcal{\AA}
+\mathcal{\textbackslash}
+\mathcal{\c{c}}
+\mathcal{\'e}
+\mathcal{\ae b}
+x\mathcal{\ae}y
+\mathcal{\ae}^2
+\mathfrak{\ae}
+\mathfrak{\ss}
+\mathfrak{\o}
+\mathfrak{\AA}
+\mathfrak{\textbackslash}
+\mathfrak{\c{c}}
+\mathfrak{\'e}
+\mathfrak{\ae b}
+x\mathfrak{\ae}y
+\mathfrak{\ae}^2
+\mathscr{\ae}
+\mathscr{\ss}
+\mathscr{\o}
+\mathscr{\AA}
+\mathscr{\textbackslash}
+\mathscr{\c{c}}
+\mathscr{\'e}
+\mathscr{\ae b}
+x\mathscr{\ae}y
+\mathscr{\ae}^2
+\boldsymbol{\ae}
+\boldsymbol{\ss}
+\boldsymbol{\o}
+\boldsymbol{\AA}
+\boldsymbol{\textbackslash}
+\boldsymbol{\c{c}}
+\boldsymbol{\'e}
+\boldsymbol{\ae b}
+x\boldsymbol{\ae}y
+\boldsymbol{\ae}^2
 \char`a
 \text{\char`a}
 \text{\char`a

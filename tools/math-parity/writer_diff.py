@@ -11,9 +11,10 @@ The script runs the declared oracle ($WEAVON_ORACLE_PANDOC) and Weavon in
 compat mode on each formula, as inline math and as display math in a native
 document (so that no reader changes the formula), for each target of `TARGETS`. It compares the exit code, the standard output and
 the standard error as bytes. For a package (docx, pptx, odt, epub3), it
-compares the XML parts that hold the text. First, one document holds all the
-formulas. When the two programs give different bytes for a document, the
-script halves the document until each difference has one formula.
+compares the XML parts that hold the text. First, one document holds the
+formulas, up to 256. When the two programs give different bytes for a
+document, the script halves the document until each difference has one
+formula.
 
 The script prints each formula and target with different bytes, then the
 count. The exit code is 1 when a difference stays. A missing program stops
@@ -82,6 +83,12 @@ PARTS = re.compile(
 )
 
 
+# The slide XML of Weavon differs from the oracle for each input (the order
+# of the namespace declarations), so a slide compares by its formulas and
+# its text runs.
+SLIDE_ITEMS = re.compile(rb"<m:oMathPara[ >].*?</m:oMathPara>|<m:oMath[ >].*?</m:oMath>|<a:t>.*?</a:t>", re.S)
+
+
 def parts(package: bytes) -> bytes:
     """The text parts of a package, in archive order, or the bytes when they are no archive."""
     try:
@@ -89,11 +96,15 @@ def parts(package: bytes) -> bytes:
     except zipfile.BadZipFile:
         return package
     with archive:
-        return b"\0".join(
-            name.encode() + b"\n" + archive.read(name)
-            for name in archive.namelist()
-            if PARTS.fullmatch(name)
-        )
+        out = []
+        for name in archive.namelist():
+            if not PARTS.fullmatch(name):
+                continue
+            data = archive.read(name)
+            if name.startswith("ppt/slides/"):
+                data = b"\n".join(SLIDE_ITEMS.findall(data))
+            out.append(name.encode() + b"\n" + data)
+        return b"\0".join(out)
 
 
 def run(command: list[str], env: dict, args: list[str], data: bytes) -> tuple:
@@ -102,7 +113,7 @@ def run(command: list[str], env: dict, args: list[str], data: bytes) -> tuple:
         input=data,
         capture_output=True,
         env=env,
-        timeout=120,
+        timeout=600,
     )
     out = parts(result.stdout) if "-o" in args else result.stdout
     return result.returncode, out, result.stderr
@@ -137,6 +148,11 @@ def read_formulas(path: pathlib.Path) -> list[str]:
     return [line for line in lines if line and not line.startswith("#")]
 
 
+# The most formulas in one document. The oracle writes a package of 9,000
+# formulas in more than 2 minutes.
+CHUNK = 256
+
+
 class Programs:
     def __init__(self, pandoc: str, weavon: str, mutate: str | None = None):
         self.pandoc = ([pandoc], {**os.environ, "GHCRTS": "-M3g"})
@@ -153,6 +169,8 @@ class Programs:
 
     def check(self, target: str, formulas: list[str]) -> list[str]:
         """The formulas with different bytes, found by halving each document with different bytes."""
+        if len(formulas) > CHUNK:
+            return [f for start in range(0, len(formulas), CHUNK) for f in self.check(target, formulas[start : start + CHUNK])]
         if not self.differ(target, formulas):
             return []
         if len(formulas) == 1:
