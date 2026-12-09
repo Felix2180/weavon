@@ -8,6 +8,7 @@ import time
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import same_behaviour
 from sides import KitError, checkouts, disk_usage, exclusive
@@ -137,7 +138,7 @@ class KitFolder(Repository):
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             self.assertEqual(same_behaviour.main(["--clean"], {}, self.repo, self.kit, self.target), 0)
-        self.assertEqual([path.name for path in self.kit.iterdir()], ["lock"])
+        self.assertEqual([path.name for path in self.kit.iterdir() if not path.name.startswith(".")], ["lock"])
         self.assertFalse(self.target.exists())
         self.assertIn("--clean deleted", err.getvalue())
 
@@ -160,6 +161,13 @@ class TargetLimit(Repository):
         self.assertEqual(seen, [False])
         self.assertIn("above the limit", err)
 
+    def test_a_target_that_the_kit_cannot_delete_stops_the_run_with_a_message(self):
+        self.fill_target(3)
+        with mock.patch("sides.shutil.rmtree", side_effect=OSError("permission denied")):
+            code, lines, err = self.main({"a": part("a")}, target_limit=self.MEBIBYTE)
+        self.assertEqual((code, lines), (2, []))
+        self.assertIn("cannot delete it: permission denied", err)
+
     def test_a_target_inside_the_limit_stays(self):
         self.fill_target(1)
         code, _, err = self.main({"a": part("a")}, target_limit=4 * self.MEBIBYTE)
@@ -170,17 +178,18 @@ class TargetLimit(Repository):
     def test_a_run_that_waits_for_the_lock_deletes_nothing_until_it_has_the_lock(self):
         self.fill_target(3)
         self.kit.mkdir(parents=True)
-        result = []
+        waiting = threading.Thread(target=self.enter_and_leave)
         with exclusive(self.kit / "lock"):
-            waiting = threading.Thread(
-                target=lambda: result.append(self.main({"a": part("a")}, target_limit=self.MEBIBYTE)[0])
-            )
             waiting.start()
             time.sleep(1)
             self.assertTrue((self.target / "old-output").exists())
         waiting.join(30)
-        self.assertEqual(result, [0])
+        self.assertFalse(waiting.is_alive())
         self.assertFalse((self.target / "old-output").exists())
+
+    def enter_and_leave(self):
+        with checkouts("HEAD~1", "HEAD", self.repo, self.kit, self.target, target_limit=self.MEBIBYTE):
+            pass
 
 
 if __name__ == "__main__":

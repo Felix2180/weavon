@@ -16,7 +16,7 @@ The kit keeps one worktree for each side in $SAME_BEHAVIOUR_DIR (default
 ~/.cache/weavon-same-behaviour) and the build output in $SAME_BEHAVIOUR_TARGET
 (default $TMPDIR/same-behaviour-target) for the next run. It deletes the
 files of each run when the run ends. `scripts/same-behaviour.sh --clean`
-deletes both folders.
+deletes the worktrees and the build output.
 """
 
 import argparse
@@ -29,7 +29,17 @@ import part_conformance
 import part_size
 import part_speed
 import part_tests
-from sides import REPO, KitError, checkouts, clean, disk_usage, kit_folder, end_children_with_the_kit, target_folder
+from sides import (
+    REPO,
+    TARGET_LIMIT_BYTES,
+    KitError,
+    checkouts,
+    clean,
+    disk_usage,
+    end_children_with_the_kit,
+    kit_folder,
+    target_folder,
+)
 
 PARTS = {part.NAME: part for part in (part_tests, part_conformance, part_bytes, part_api, part_size, part_speed)}
 
@@ -38,7 +48,7 @@ def names(text):
     return [name for name in text.split(",") if name]
 
 
-def main(argv=None, parts=PARTS, repo=REPO, folder=None, target=None):
+def main(argv=None, parts=PARTS, repo=REPO, folder=None, target=None, target_limit=TARGET_LIMIT_BYTES):
     argv = sys.argv[1:] if argv is None else argv
     folder, target = folder or kit_folder(), target or target_folder()
     if argv == ["--clean"]:
@@ -55,7 +65,7 @@ def main(argv=None, parts=PARTS, repo=REPO, folder=None, target=None):
         parser.error(f"unknown part: {', '.join(unknown)}")
     differences = []
     try:
-        with end_children_with_the_kit(), checkouts(args.base, args.head, repo, folder, target) as sides:
+        with end_children_with_the_kit(), checkouts(args.base, args.head, repo, folder, target, target_limit) as sides:
             for name in args.parts:
                 started = time.monotonic()
                 found = parts[name].run(sides, args.crates)

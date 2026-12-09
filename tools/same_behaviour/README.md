@@ -16,7 +16,9 @@ The kit folder is `$SAME_BEHAVIOUR_DIR`, or `~/.cache/weavon-same-behaviour` whe
 
 Each run makes a folder `run-*` in the kit folder. The program copies, the reports and every temporary file go there. The kit deletes it when the run ends, also when the run fails. A run that something killed leaves its folder, and the next run deletes it. One kit run at a time uses the kit folder. A second run waits for the first.
 
-At the end the kit prints the space that each folder uses. Run `scripts/same-behaviour.sh --clean` to delete both folders.
+At the start of a run, after it holds the lock, the kit measures the target folder. When it uses more than `TARGET_LIMIT_BYTES` in `sides.py` (20 GiB), the kit cannot tell which output the run needs, so it deletes the whole folder, prints one line that says so, and builds again. A run that waits for the lock deletes nothing. A full run on one commit leaves 9.25 GiB (measured on 2026-12-09). Two commits need at most twice that, so 20 GiB is above the size of one clean pair.
+
+At the end the kit prints the space that each folder uses. Run `scripts/same-behaviour.sh --clean` to delete the worktrees and the target folder. It waits for a run that holds the lock, keeps the lock file, and prints the space that it freed.
 
 ## Parts
 

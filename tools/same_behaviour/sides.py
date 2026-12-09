@@ -13,6 +13,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 COMMAND_SECONDS = 3600
+TARGET_LIMIT_BYTES = 20 * 2**30
 
 
 class KitError(Exception):
@@ -220,8 +221,19 @@ def exclusive(lock_file):
         yield
 
 
+def delete_target_above(limit, target):
+    used = disk_usage(target)
+    if used <= limit:
+        return 0
+    try:
+        shutil.rmtree(target)
+    except OSError as error:
+        raise KitError(f"{target} uses {used / 2**30:.1f} GiB, above the limit, and the kit cannot delete it: {error}") from None
+    return used
+
+
 @contextlib.contextmanager
-def checkouts(base_ref, head_ref, repo=REPO, folder=None, target=None):
+def checkouts(base_ref, head_ref, repo=REPO, folder=None, target=None, target_limit=TARGET_LIMIT_BYTES):
     """Yields `Sides` for two Git references.
 
     The kit folder keeps one worktree for each side, and the target folder keeps
@@ -236,6 +248,12 @@ def checkouts(base_ref, head_ref, repo=REPO, folder=None, target=None):
             (("base", base_ref), ("head", head_ref))}
     folder.mkdir(parents=True, exist_ok=True)
     with exclusive(folder / "lock"):
+        if deleted := delete_target_above(target_limit, target):
+            print(
+                f"same-behaviour: {target} used {deleted / 2**30:.1f} GiB, above the limit of {target_limit / 2**30:.0f} GiB. "
+                "The kit deleted it, and this run builds again.",
+                file=sys.stderr,
+            )
         for orphan in folder.glob("run-*"):
             shutil.rmtree(orphan, ignore_errors=True)
         run_dir = Path(tempfile.mkdtemp(prefix="run-", dir=folder))
@@ -259,6 +277,13 @@ def checkouts(base_ref, head_ref, repo=REPO, folder=None, target=None):
 
 
 def clean(folder=None, target=None, repo=REPO):
-    for path in (folder or kit_folder(), target or target_folder()):
-        shutil.rmtree(path, ignore_errors=True)
+    folder = Path(folder or kit_folder())
+    folder.mkdir(parents=True, exist_ok=True)
+    with exclusive(folder / "lock"):
+        used = disk_usage(folder) + disk_usage(target or target_folder())
+        for path in folder.iterdir():
+            if path.name != "lock":
+                shutil.rmtree(path, ignore_errors=True)
+        shutil.rmtree(target or target_folder(), ignore_errors=True)
     subprocess.run(["git", "-C", str(repo), "worktree", "prune"], capture_output=True, check=False)
+    print(f"same-behaviour: --clean deleted {used / 2**30:.1f} GiB", file=sys.stderr)
