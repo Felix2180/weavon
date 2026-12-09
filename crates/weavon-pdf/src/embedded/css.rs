@@ -369,6 +369,10 @@ pub(super) enum VerticalAlign {
     TextBottom,
     /// A shift from the natural position, in points.
     Length(f64),
+    /// A shift from the natural position, as a multiple of the font size.
+    Em(f64),
+    /// A shift from the natural position, as a fraction of the line height.
+    Percent(f64),
 }
 
 impl VerticalAlign {
@@ -382,13 +386,36 @@ impl VerticalAlign {
             "text-top" => Some(VerticalAlign::TextTop),
             "text-bottom" => Some(VerticalAlign::TextBottom),
             _ => {
-                let points = if let Some(percent) = value.strip_suffix('%') {
-                    percent.trim().parse::<f64>().ok()? / 100.0
-                } else {
-                    parse_points(&value)?
-                };
+                if let Some(percent) = value.strip_suffix('%') {
+                    let fraction = percent.trim().parse::<f64>().ok()? / 100.0;
+                    return fraction
+                        .is_finite()
+                        .then_some(VerticalAlign::Percent(fraction));
+                }
+                if let Some(em) = value.strip_suffix("em") {
+                    let factor = em.trim().parse::<f64>().ok()?;
+                    return factor.is_finite().then_some(VerticalAlign::Em(factor));
+                }
+                if let Some(ex) = value.strip_suffix("ex") {
+                    // The x-height is about half the font size without a
+                    // font metric, so `ex` counts as `0.5em`.
+                    let factor = ex.trim().parse::<f64>().ok()? * 0.5;
+                    return factor.is_finite().then_some(VerticalAlign::Em(factor));
+                }
+                let points = parse_points(&value)?;
                 points.is_finite().then_some(VerticalAlign::Length(points))
             }
+        }
+    }
+
+    /// The shift from the natural position, in points. A percentage is a
+    /// fraction of `line_height`, as in CSS.
+    pub(super) fn shift(self, font_size: f64, line_height: f64) -> f64 {
+        match self {
+            VerticalAlign::Length(points) => points,
+            VerticalAlign::Em(factor) => factor * font_size,
+            VerticalAlign::Percent(fraction) => fraction * line_height,
+            _ => 0.0,
         }
     }
 }
@@ -2785,6 +2812,26 @@ pub(super) fn parse_color(value: &str) -> Option<Rgb> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_vertical_align_units() {
+        let shift = |value: &str| VerticalAlign::parse(value).map(|align| align.shift(10.0, 14.0));
+        assert_eq!(shift("baseline"), Some(0.0));
+        assert_eq!(shift("middle"), Some(0.0));
+        // A length is in points.
+        assert_eq!(shift("-6pt"), Some(-6.0));
+        // `em` is a multiple of the font size.
+        assert_eq!(shift("-0.2em"), Some(-2.0));
+        assert_eq!(shift("1.5em"), Some(15.0));
+        // `ex` counts as half an `em`.
+        assert_eq!(shift("2ex"), Some(10.0));
+        // A percentage is a fraction of the line height.
+        assert_eq!(shift("50%"), Some(7.0));
+        assert_eq!(shift("-25%"), Some(-3.5));
+        // Unknown units and malformed values are rejected.
+        assert_eq!(shift("2vw"), None);
+        assert_eq!(shift("em"), None);
+    }
 
     #[test]
     fn parses_the_page_body_and_heading_rules() {

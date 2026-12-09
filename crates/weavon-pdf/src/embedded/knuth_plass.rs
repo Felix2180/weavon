@@ -14,7 +14,7 @@
 use super::hyphen::{self, HyphenLang, Hyphens};
 use super::image::fit;
 use super::layout::{
-    Align, Checkbox, Line, Piece, Seg, SegBox, SegImage, StyleId, Typeset, is_rtl,
+    Align, Checkbox, ImagePiece, Line, Piece, Seg, SegBox, SegImage, StyleId, Typeset, is_rtl,
     wrap_with_soft_hyphens,
 };
 
@@ -52,7 +52,7 @@ const MAX_KP_ITEMS: usize = 16_384;
 const MAX_KP_WORK_BUDGET: usize = 250_000;
 
 /// Configuration for breaking a prose paragraph into lines.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub(super) struct BreakConfig {
     /// Available line width in points.
     pub(super) width: f64,
@@ -72,9 +72,6 @@ pub(super) struct BreakConfig {
     pub(super) max_left_protrusion: f64,
     /// Maximum right protrusion permitted by available physical right page margin.
     pub(super) max_right_protrusion: f64,
-    /// The extra height that an inline image above the text baseline needs,
-    /// in points. A line that holds an image must fit this height.
-    pub(super) image_extra: f64,
 }
 
 /// Returns the right-margin protrusion factor (fraction of the character's
@@ -332,7 +329,7 @@ fn break_subparagraph(
         items,
         anchors,
         has_rtl,
-    }) = build_items(pieces, config, ts)
+    }) = build_items(pieces, config, &|image| image.inline_cap(), ts)
     else {
         return wrap_with_soft_hyphens(pieces, config.width, allow_soft_hyphens, ts);
     };
@@ -455,7 +452,12 @@ struct BuiltItems {
 /// Converts a `Piece::Break`-free slice into a Knuth–Plass item stream plus
 /// anchor attachment points and an RTL flag, returning `None` immediately when
 /// the item stream exceeds [`MAX_KP_ITEMS`].
-fn build_items(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> Option<BuiltItems> {
+fn build_items(
+    pieces: &[Piece],
+    config: BreakConfig,
+    image_cap: &dyn Fn(&ImagePiece) -> f64,
+    ts: &mut Typeset,
+) -> Option<BuiltItems> {
     let cap = pieces
         .len()
         .saturating_mul(2)
@@ -601,11 +603,7 @@ fn build_items(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> Optio
                 if let Some(space_style) = pending_space.take() {
                     push_space_glue(&mut items, space_style, ts);
                 }
-                let (w, h) = fit(
-                    (image.width, image.height),
-                    config.width,
-                    image.inline_cap(),
-                );
+                let (w, h) = fit((image.width, image.height), config.width, image_cap(image));
                 items.push(KpItem::Box {
                     width: w,
                     expandable_width: 0.0,
@@ -817,24 +815,6 @@ fn fitness_class(r: f64) -> u8 {
 /// finishing forced break `items.len() - 1`), or `None` if no feasible break
 /// sequence exists under `(allow_auto, max_r, emergency_stretch)` or if
 /// `work_budget` is exhausted.
-/// The extra height that the images in `items[start..b]` need above the
-/// text baseline, in points. The line must fit this height, so a tall image
-/// starts a new line instead of overlapping the line above it.
-fn line_image_extra(items: &[KpItem], start: usize, b: usize, config: BreakConfig) -> f64 {
-    let mut extra = 0.0f64;
-    for item in items.get(start..b).unwrap_or_default() {
-        if let KpItem::Box {
-            payload: BoxPayload::Image { height, align, .. },
-            ..
-        } = item
-        {
-            let (_, top) = super::layout::image_edges_parts(*height, *align, config.base_size);
-            extra = extra.max(top - 0.9 * config.base_size);
-        }
-    }
-    extra.max(0.0)
-}
-
 fn solve_dp(
     items: &[KpItem],
     prefix: &Prefix,
@@ -976,13 +956,8 @@ fn solve_dp(
             } else {
                 0.0
             };
-            // A line that holds a tall inline image must also fit its height
-            // above the baseline, so the image starts a new line rather than
-            // overlapping the line above it.
-            let image_extra = line_image_extra(items, start, b, config);
             let overfull_beyond_slack = actual_w - shrink_allowance
-                > config.width + a.next_left_prot + max_right_prot_slack + 0.01
-                || image_extra > config.image_extra;
+                > config.width + a.next_left_prot + max_right_prot_slack + 0.01;
             if !is_final && !overfull_beyond_slack {
                 next_active.push(a_idx);
             }
@@ -1532,7 +1507,6 @@ mod tests {
                 expansion: false,
                 max_left_protrusion: 40.0,
                 max_right_protrusion: 40.0,
-                image_extra: 0.0,
             },
             &mut ts,
         );
@@ -1568,7 +1542,6 @@ mod tests {
                 expansion: true,
                 max_left_protrusion: 40.0,
                 max_right_protrusion: 40.0,
-                image_extra: 0.0,
             },
             &mut ts,
         );
@@ -1584,7 +1557,6 @@ mod tests {
                 expansion: true,
                 max_left_protrusion: 40.0,
                 max_right_protrusion: 40.0,
-                image_extra: 0.0,
             },
             &mut ts,
         );
@@ -1623,7 +1595,6 @@ mod tests {
                 expansion: true,
                 max_left_protrusion: 40.0,
                 max_right_protrusion: 40.0,
-                image_extra: 0.0,
             },
             &mut ts,
         );
@@ -1687,7 +1658,6 @@ mod tests {
                 expansion: true,
                 max_left_protrusion: 40.0,
                 max_right_protrusion: 40.0,
-                image_extra: 0.0,
             },
             &mut ts,
         );
@@ -1719,11 +1689,10 @@ mod tests {
             expansion: true,
             max_left_protrusion: 40.0,
             max_right_protrusion: 40.0,
-            image_extra: 0.0,
         };
         let t0 = Instant::now();
         assert!(
-            build_items(&huge_token, cfg, &mut ts).is_none(),
+            build_items(&huge_token, cfg, &|image| image.inline_cap(), &mut ts).is_none(),
             "oversized token must abort incrementally during build_items"
         );
         let lines = break_paragraph(&huge_token, cfg, &mut ts);
@@ -1749,8 +1718,13 @@ mod tests {
             ..cfg
         };
         let t1 = Instant::now();
-        let BuiltItems { items, .. } = build_items(&dense_active, wide_cfg, &mut ts)
-            .expect("6000 1-char words fit under MAX_KP_ITEMS");
+        let BuiltItems { items, .. } = build_items(
+            &dense_active,
+            wide_cfg,
+            &|image| image.inline_cap(),
+            &mut ts,
+        )
+        .expect("6000 1-char words fit under MAX_KP_ITEMS");
         let prefix = Prefix::build(&items);
         let mut budget = MAX_KP_WORK_BUDGET;
         let solved = solve_dp(&items, &prefix, wide_cfg, false, 10.0, 0.0, &mut budget);
@@ -1789,7 +1763,6 @@ mod tests {
                 expansion: true,
                 max_left_protrusion: 0.0,
                 max_right_protrusion: 0.0,
-                image_extra: 0.0,
             },
             &mut ts,
         );
@@ -1830,7 +1803,6 @@ mod tests {
                 expansion: false,
                 max_left_protrusion: 0.0,
                 max_right_protrusion: 0.0,
-                image_extra: 0.0,
             },
             &mut ts,
         );

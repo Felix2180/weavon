@@ -479,22 +479,34 @@ pub(super) struct ImagePiece {
 }
 
 impl ImagePiece {
-    /// The tallest image that stays in a text line. A taller image in a
-    /// paragraph goes on its own line.
+    /// The tallest image that stays in the text line. An explicit
+    /// `vertical-align` asks for an inline placement, so such an image keeps
+    /// its line at any height.
     pub(super) fn inline_cap(&self) -> f64 {
-        self.size * 1.15
+        if matches!(self.align, VerticalAlign::Baseline) {
+            self.size * 1.15
+        } else {
+            f64::INFINITY
+        }
     }
 }
 
 /// The distance of an inline image above and below the text baseline, in
 /// points, after its `vertical-align` shift.
-fn image_edges(image: &SegImage, base: f64) -> (f64, f64) {
-    image_edges_parts(image.height, image.align, base)
+fn image_edges(image: &SegImage, base: f64, line_height: f64) -> (f64, f64) {
+    image_edges_parts(image.height, image.align, base, line_height)
 }
 
 /// The bottom and the top of an inline image of `height`, as distances from
 /// the text baseline (positive is up), after its `vertical-align` shift.
-pub(super) fn image_edges_parts(height: f64, align: VerticalAlign, base: f64) -> (f64, f64) {
+/// `base` is the font size, and `line_height` is the line height in points
+/// that a percentage refers to.
+pub(super) fn image_edges_parts(
+    height: f64,
+    align: VerticalAlign,
+    base: f64,
+    line_height: f64,
+) -> (f64, f64) {
     let (bottom, top) = match align {
         VerticalAlign::Baseline => (-0.2 * base, -0.2 * base + height),
         VerticalAlign::Middle => {
@@ -503,7 +515,10 @@ pub(super) fn image_edges_parts(height: f64, align: VerticalAlign, base: f64) ->
         }
         VerticalAlign::Top | VerticalAlign::TextTop => (0.3 * base, 0.9 * base + height),
         VerticalAlign::Bottom | VerticalAlign::TextBottom => (-0.3 * base - height, -0.3 * base),
-        VerticalAlign::Length(shift) => (-0.2 * base + shift, -0.2 * base + height + shift),
+        VerticalAlign::Length(_) | VerticalAlign::Em(_) | VerticalAlign::Percent(_) => {
+            let shift = align.shift(base, line_height);
+            (-0.2 * base + shift, -0.2 * base + height + shift)
+        }
     };
     (bottom, top)
 }
@@ -663,8 +678,10 @@ impl Line {
     }
 
     /// Returns the height above and below the normal line box that the
-    /// formulas and inline images need: (above, below).
-    fn math_extra(&self, base: f64) -> (f64, f64) {
+    /// formulas and inline images need: (above, below). `base` is the font
+    /// size, and `line_height` is the line height in points, which a
+    /// percentage `vertical-align` refers to.
+    fn math_extra(&self, base: f64, line_height: f64) -> (f64, f64) {
         let mut extra = (0.0f64, 0.0f64);
         let mut is_display = false;
         // The line box holds the text: 0.9 em above the baseline and 0.3 em
@@ -679,8 +696,9 @@ impl Line {
                         is_display = true;
                     }
                 }
-                Some(SegBox::Image(image)) => {
-                    let (top, bottom) = image_edges(image, base);
+                Some(SegBox::Image(piece)) => {
+                    let (bottom, top) =
+                        image_edges_parts(piece.height, piece.align, base, line_height);
                     extra.0 = extra.0.max(top - 0.9 * base);
                     extra.1 = extra.1.max(0.3 * base - bottom);
                 }
@@ -3502,7 +3520,7 @@ impl<'d> Layout<'d, '_> {
             }
             match &seg.boxed {
                 Some(SegBox::Image(image)) => {
-                    let (bottom, _) = image_edges(image, size);
+                    let (bottom, _) = image_edges(image, size, lh);
                     let bottom = baseline + bottom;
                     let parent = link_elem.unwrap_or_else(|| self.tags.top());
                     let rect = [cursor, bottom, cursor + advance, bottom + image.height];
@@ -3819,7 +3837,7 @@ impl<'d> Layout<'d, '_> {
         base: f64,
         align: Align,
     ) -> Result<()> {
-        let (above, below) = line.math_extra(base);
+        let (above, below) = line.math_extra(base, lh);
         let (above, below) = (above.max(0.0), below.max(0.0));
         self.ensure(lh + above + below)?;
         let top = self.y - above;
@@ -3998,7 +4016,6 @@ impl<'d> Layout<'d, '_> {
                 // The line box keeps the normal text height. An image taller
                 // than the text extends the line, and `math_extra` adds the
                 // room above and below it.
-                image_extra: f64::INFINITY,
             },
             &mut self.ts,
         );
@@ -4116,9 +4133,14 @@ impl<'d> Layout<'d, '_> {
             }
         }
         let mut idx = 0;
+        // The first line of a paragraph starts below the line above it, so
+        // it does not use the space that an image needs below the baseline.
+        let mut first = true;
         while let Some(cur_line) = lines.get(idx) {
-            let (above, below) = cur_line.math_extra(base);
+            let (above, below) = cur_line.math_extra(base, lh);
             let (above, below) = (above.max(0.0), below.max(0.0));
+            let below = if first { 0.0 } else { below };
+            first = false;
             let page_before = self.page;
             self.ensure(lh + above + below)?;
             if self.page != page_before {
@@ -5032,7 +5054,7 @@ impl<'d> Layout<'d, '_> {
             let mut idx = 0;
             while let Some(cur_line) = lines.get(idx) {
                 let page_before = layout.page;
-                let (above, below) = cur_line.math_extra(size);
+                let (above, below) = cur_line.math_extra(size, lh);
                 let (above, below) = (above.max(0.0), below.max(0.0));
                 layout.ensure(lh + above + below)?;
                 if layout.page != page_before {
@@ -6617,7 +6639,7 @@ impl<'d> Layout<'d, '_> {
                 let h: f64 = lines
                     .iter()
                     .map(|line| {
-                        let (a, b) = line.math_extra(self.s.font_size);
+                        let (a, b) = line.math_extra(self.s.font_size, lh);
                         lh + a.max(0.0) + b.max(0.0)
                     })
                     .sum();
@@ -9733,9 +9755,9 @@ fn widest_word(pieces: &[Piece], ts: &mut Typeset) -> f64 {
         match piece {
             Piece::Text(text, style) => current += ts.measure(text, *style),
             Piece::Image(image) => {
-                current += image
-                    .width
-                    .min(image.inline_cap() * image.width / image.height.max(0.01))
+                // The image keeps its width unless the height cap scales it.
+                let scale = (image.inline_cap() / image.height.max(0.01)).min(1.0);
+                current += image.width * scale;
             }
             Piece::Math(math) => current += math.width,
             Piece::Checkbox(_, style) => {

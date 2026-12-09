@@ -1899,7 +1899,6 @@ fn inline_images_keep_their_own_baseline_and_line_height() {
     let pdf = render_with(&document, &mut context);
     let streams = content_streams(&pdf);
     assert_eq!(streams.len(), 1, "{:?}", streams);
-    eprintln!("STREAM\n{}", streams[0]);
     let mut bottoms = Vec::new();
     for line in streams[0].lines().filter(|line| line.contains(" Do Q")) {
         let numbers: Vec<f64> = line
@@ -1911,10 +1910,12 @@ fn inline_images_keep_their_own_baseline_and_line_height() {
         }
     }
     assert_eq!(bottoms.len(), 2, "{:?}", streams[0]);
-    // The middle image rises by half its height plus the text allowance
-    // relative to the baseline image: 10 points of image and 0.5 em of text.
+    // `middle` puts the image center half the x-height above the text
+    // baseline, so it rises by half its height and half an em of text, and
+    // the paragraph moves down by the 2.2 points that the baseline image
+    // already hangs below its baseline.
     let rise = bottoms[0] - bottoms[1];
-    assert!((rise - 23.3).abs() < 0.5, "{bottoms:?}");
+    assert!((rise - 27.5).abs() < 0.5, "{bottoms:?}");
 }
 
 #[test]
@@ -1951,9 +1952,62 @@ fn a_negative_vertical_align_lowers_an_inline_image() {
         }
     }
     assert_eq!(bottoms.len(), 2, "{:?}", streams[0]);
-    // The lowered image sits six points below the baseline image.
+    // The lowered image sits six points below the baseline image, and the
+    // paragraph moves down by 0.3 em of text (3.3 points) and the 2.2 points
+    // that the baseline image already hangs below its baseline.
     let drop = bottoms[0] - bottoms[1];
-    assert!((drop - 23.3).abs() < 0.5, "{bottoms:?}");
+    assert!((drop - 21.0).abs() < 0.5, "{bottoms:?}");
+}
+
+#[test]
+fn em_and_percentage_vertical_align_use_the_font_and_line_height() {
+    let dot = png_rows(1, 0, &[vec![200]], 0);
+    // The body is 11 points with a 1.4 line height, so one em is 11 points
+    // and 100% is 15.4 points.
+    let para = |align: &str| {
+        Block::Para(vec![
+            image(
+                "dot.png",
+                "base",
+                &[("height", "20pt"), ("style", "vertical-align: baseline")],
+            ),
+            Inline::Space,
+            image(
+                "dot.png",
+                "shifted",
+                &[("height", "20pt"), ("style", align)],
+            ),
+        ])
+    };
+    let document = doc(
+        &[],
+        vec![para("vertical-align: -1em"), para("vertical-align: -50%")],
+    );
+    let mut context = media_context(&[("dot.png", &dot)]);
+    let pdf = render_with(&document, &mut context);
+    let streams = content_streams(&pdf);
+    assert_eq!(streams.len(), 1, "{:?}", streams);
+    let mut bottoms = Vec::new();
+    for line in streams[0].lines().filter(|line| line.contains(" Do Q")) {
+        let numbers: Vec<f64> = line
+            .split_whitespace()
+            .filter_map(|word| word.parse().ok())
+            .collect();
+        if (numbers[3] - 20.0).abs() < 0.01 {
+            bottoms.push(numbers[5]);
+        }
+    }
+    assert_eq!(bottoms.len(), 4, "{:?}", streams[0]);
+    // Each paragraph moves down by 0.3 em of text (3.3 points) and the 2.2
+    // points that the baseline image already hangs below its baseline, so
+    // `-1em` drops the image 11 points below the baseline image and the
+    // paragraph by 13.2 points.
+    let em_drop = bottoms[0] - bottoms[1];
+    assert!((em_drop - 23.97).abs() < 0.5, "{bottoms:?}");
+    // `-50%` drops it half the 15.4-point line height: 7.7 points, and the
+    // paragraph by 9.9 points.
+    let percent_drop = bottoms[2] - bottoms[3];
+    assert!((percent_drop - 20.88).abs() < 0.5, "{bottoms:?}");
 }
 
 #[test]
