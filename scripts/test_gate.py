@@ -663,6 +663,9 @@ class FactsAndOracleStampsTests(GateTestCase):
                 reason = self.assertSkips(gate.evaluate(check, gate.GateContext(root=root, profile="local")))
                 self.assertIn("check_facts.py", reason)
 
+    def test_quick_profile_runs_the_facts_check(self) -> None:
+        self.assertIn(gate.CHECKS_BY_NAME["facts-check"], gate.checks_for_profile("quick"))
+
     @planted_fault("facts-check")
     def test_facts_check_fails_when_seeded_script_exits_nonzero(self) -> None:
         with tempfile.TemporaryDirectory(prefix="weavon-facts-fail-") as tmp:
