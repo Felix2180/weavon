@@ -1826,6 +1826,7 @@ impl<'c> Builder<'_, '_, 'c> {
                 } else {
                     "$"
                 };
+                flush_run(xml, run, *previous);
                 push_text(
                     xml,
                     run,
@@ -1833,6 +1834,7 @@ impl<'c> Builder<'_, '_, 'c> {
                     &weavon_data::concat3(delimiter, text, delimiter),
                     style,
                 );
+                flush_run(xml, run, *previous);
             }
         }
     }
