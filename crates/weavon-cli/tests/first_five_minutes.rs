@@ -1310,6 +1310,15 @@ fn book_build_refuses_links_and_clean_output_removes_the_output_of_a_dropped_tar
     fs::remove_file(work.0.join("dist").join(&markdown)).unwrap();
     assert_eq!(work.run(&["build", "--no-cache"]).code, 0);
 
+    // A link at the output marker of a folder build: no write through it.
+    work.write("src/a.md", "# A\n");
+    work.write("victim.txt", "victim\n");
+    fs::create_dir_all(work.0.join("out")).unwrap();
+    std::os::unix::fs::symlink("../victim.txt", work.0.join("out/.weavon-output")).unwrap();
+    let res = work.run(&["build", "src", "--output-dir", "out", "--no-cache"]);
+    assert_eq!(res.code, 0, "{}", res.stderr);
+    assert_eq!(read(&work, "victim.txt"), "victim\n");
+
     // A dropped target keeps its output in a default build and loses it with --clean-output.
     work.write(
         "weavon.yaml",
