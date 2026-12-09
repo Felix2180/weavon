@@ -571,7 +571,7 @@ fn apply_book_cli_overrides(config: &mut ResolvedConfig, cli: &BookCli) {
 
 #[inline(never)]
 pub(super) fn run(arguments: &[String]) -> Result<i32> {
-    let _pool = weavon_lua::enable_thread_pool();
+    let _pool = crate::lua::enable_thread_pool();
     let cli = scan_build_args(arguments)?;
     let wants_target = !cli.targets.is_empty();
     if wants_target {
@@ -713,7 +713,7 @@ fn run_workers(threads: usize, worker: &(dyn Fn() + Sync)) {
             if let Ok(handle) = std::thread::Builder::new()
                 .stack_size(crate::CONVERSION_STACK_BYTES)
                 .spawn_scoped(scope, || {
-                    let _pool = weavon_lua::enable_thread_pool();
+                    let _pool = crate::lua::enable_thread_pool();
                     worker();
                 })
             {
