@@ -3647,10 +3647,11 @@ fn convert_one(
         } else {
             None
         };
+    let mut bytes = None;
     let hooks = crate::convert::RunHooks {
         capture,
         post_process,
-        output: None,
+        output: (target_format != "chunkedhtml").then_some(&mut bytes),
         // Each worker has its own working directory and environment, so a
         // filter of one worker does not change the paths of another worker.
         host: Some(Box::new(CachedHost::new(
@@ -3663,7 +3664,12 @@ fn convert_one(
         persistent_cache: persistent_cache.cloned(),
         build_dep_hash: build_dep_hash.map(str::to_owned),
     };
-    if let Err(error) = crate::convert::run_with(file_settings, vec![job.input.clone()], hooks) {
+    let converted = crate::convert::run_with(file_settings, vec![job.input.clone()], hooks)
+        .and_then(|()| match bytes {
+            Some(bytes) => write_bytes_atomic(Path::new(output), &bytes),
+            None => Ok(()),
+        });
+    if let Err(error) = converted {
         return Done {
             error: Some(error.to_string()),
             llms: None,
