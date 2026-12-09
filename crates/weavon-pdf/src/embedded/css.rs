@@ -273,6 +273,9 @@ pub(super) enum ContentItem {
     Text(String),
     CounterPage(CounterStyle),
     CounterPages,
+    /// `counter(group-pages)`: the page count of the current named page
+    /// group. This is a Weavon extension with no CSS specification.
+    CounterGroupPages,
     StringRef(String, StringPolicy),
     TargetCounterPage(CounterStyle),
     Leader(LeaderKind),
@@ -1830,8 +1833,8 @@ fn parse_target_counter_page(args: &str) -> Option<CounterStyle> {
 
 /// Parses a CSS `content:` value into `Some(None)` for `none`/`normal`, or
 /// `Some(Some(items))` for quoted strings, `counter(page)`, `counter(pages)`,
-/// `string(...)`, `target-counter(attr(href), page)`, and `leader('.')` /
-/// `leader(" ")`.
+/// `counter(group-pages)`, `string(...)`, `target-counter(attr(href), page)`,
+/// and `leader('.')` / `leader(" ")`.
 pub(super) fn parse_content(value: &str) -> Option<Option<Vec<ContentItem>>> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
@@ -1891,6 +1894,9 @@ pub(super) fn parse_content(value: &str) -> Option<Option<Vec<ContentItem>>> {
                         parsed_any = true;
                     } else if first.eq_ignore_ascii_case("pages") {
                         items.push(ContentItem::CounterPages);
+                        parsed_any = true;
+                    } else if first.eq_ignore_ascii_case("group-pages") {
+                        items.push(ContentItem::CounterGroupPages);
                         parsed_any = true;
                     }
                 }
@@ -3800,6 +3806,10 @@ mod tests {
         assert_eq!(
             parse_content("counter(pages, upper-roman)"),
             Some(Some(vec![ContentItem::CounterPages]))
+        );
+        assert_eq!(
+            parse_content("counter(group-pages)"),
+            Some(Some(vec![ContentItem::CounterGroupPages]))
         );
         assert_eq!(
             parse_content("target-counter(attr(href), page, upper-roman)"),
