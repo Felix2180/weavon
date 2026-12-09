@@ -73,7 +73,10 @@ fn weavon(dir: &Path, args: &[&str]) -> Run {
 const SENTENCE: &str = "The copper lantern marks the harbor.";
 
 fn docx(document: &str) -> Vec<u8> {
-    let mut zip = ArchiveWriter::new();
+    docx_with(document, &[])
+}
+
+fn docx_with(document: &str, extra: &[(&str, &str)]) -> Vec<u8> {
     let parts = [
         (
             "[Content_Types].xml",
@@ -85,6 +88,11 @@ fn docx(document: &str) -> Vec<u8> {
         ),
         ("word/document.xml", document),
     ];
+    package(parts.iter().chain(extra))
+}
+
+fn package<'a>(parts: impl IntoIterator<Item = &'a (&'a str, &'a str)>) -> Vec<u8> {
+    let mut zip = ArchiveWriter::new();
     for (name, text) in parts {
         zip.write_deflated(name, text.as_bytes())
             .expect("write part");
@@ -241,6 +249,169 @@ fn the_first_declaration_of_an_entity_binds_it_in_native_mode() {
             (compat.code, compat.stdout.as_str()),
             (0, converted.as_str()),
             "{input}: {}",
+            compat.stderr
+        );
+    }
+}
+
+const XML_READERS: [(&str, &str, &str); 4] = [
+    (
+        "fb2",
+        "FB2",
+        r#"<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0"><body><section><p>&xxe;</p></section></body></FictionBook>"#,
+    ),
+    (
+        "jats",
+        "JATS",
+        "<article><body><p>&xxe;</p></body></article>",
+    ),
+    (
+        "docbook",
+        "DocBook",
+        "<article><para>&xxe;</para></article>",
+    ),
+    (
+        "opml",
+        "OPML",
+        r#"<opml version="2.0"><head><title>&xxe;</title></head><body><outline text="a"/></body></opml>"#,
+    ),
+];
+
+#[test]
+fn each_xml_reader_refuses_a_used_external_entity_by_name() {
+    let work = Work::new("xml-readers");
+    let dtd = r#"<!DOCTYPE x [<!ENTITY xxe SYSTEM "file:///etc/hosts">]>"#;
+    for (format, name, body) in XML_READERS {
+        let input = work.write(&format!("in.{format}"), format!("{dtd}{body}").as_bytes());
+        let native = weavon(&work.0, &["-f", format, &input, "-t", "plain"]);
+        assert_native_refusal(
+            &native,
+            &[&format!("The {name} file uses the external entity &xxe;")],
+        );
+        let compat = weavon(
+            &work.0,
+            &["--compat=pandoc-3.14", "-f", format, &input, "-t", "plain"],
+        );
+        assert_eq!(compat.code, 44, "{format}: {}", compat.stderr);
+        assert!(
+            compat.stderr.starts_with("Invalid XML:\n")
+                && compat.stderr.ends_with(": Unresolved entity &xxe;\n"),
+            "{format}: {}",
+            compat.stderr
+        );
+    }
+}
+
+#[test]
+fn a_malformed_external_identifier_is_not_called_an_external_entity() {
+    let work = Work::new("systemx");
+    let doctype = r#"<!DOCTYPE w:document [<!ENTITY xxe SYSTEMX "file:///etc/hosts">]>"#;
+    let input = work.write("systemx.docx", &docx(&document(doctype, "&xxe;")));
+    for mode in [None, Some("--compat=pandoc-3.14")] {
+        let mut args = vec![input.as_str(), "-t", "plain"];
+        args.extend(mode);
+        let run = weavon(&work.0, &args);
+        assert_compat(&run, 63, "couldn't parse docx file: DocxError\n");
+    }
+}
+
+#[test]
+fn each_reference_document_gets_the_named_refusal() {
+    let work = Work::new("reference");
+    let input = work.write("in.md", b"# Slide\n");
+    let encrypted = compound_file(&["EncryptionInfo", "EncryptedPackage"]);
+    let truncated = cut_off(&docx(&document("", "")));
+    for format in ["docx", "odt", "pptx"] {
+        let upper = format.to_ascii_uppercase();
+        let output = format!("out.{format}");
+        for (reference, bytes, cause, pandoc) in [
+            (
+                format!("locked.{format}"),
+                &encrypted,
+                "is encrypted with a password",
+                "Did not find end of central directory signature",
+            ),
+            (
+                format!("cut.{format}"),
+                &truncated,
+                "is cut off",
+                "not enough bytes",
+            ),
+        ] {
+            work.write(&reference, bytes);
+            let args = [
+                "-t",
+                format,
+                "-o",
+                &output,
+                "--reference-doc",
+                &reference,
+                &input,
+            ];
+            let native = weavon(&work.0, &args);
+            assert_native_refusal(
+                &native,
+                &[&format!(
+                    "Could not parse reference-doc {reference:?}: The {upper} file {cause}"
+                )],
+            );
+            let compat = weavon(&work.0, &[&["--compat=pandoc-3.14"], &args[..]].concat());
+            assert_compat(
+                &compat,
+                64,
+                &format!("Could not parse reference-doc {reference:?}: {pandoc}\n"),
+            );
+        }
+    }
+}
+
+#[test]
+fn an_xml_part_of_a_reference_document_refuses_an_external_entity() {
+    let work = Work::new("reference-xml");
+    let input = work.write("in.md", b"text\n");
+    let styles = r#"<?xml version="1.0"?><!DOCTYPE x [<!ENTITY xxe SYSTEM "file:///etc/hosts">]><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" w:x="&xxe;"/>"#;
+    let docx = work.write(
+        "ref.docx",
+        &docx_with(&document("", ""), &[("word/styles.xml", styles)]),
+    );
+    let odt_styles = r#"<?xml version="1.0"?><!DOCTYPE x [<!ENTITY xxe SYSTEM "file:///etc/hosts">]><office:document-styles xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"><office:styles a="&xxe;"/></office:document-styles>"#;
+    let odt = work.write(
+        "ref.odt",
+        &package(&[
+            ("mimetype", "application/vnd.oasis.opendocument.text"),
+            ("styles.xml", odt_styles),
+        ]),
+    );
+    for (format, reference, part) in [
+        ("docx", &docx, "word/styles.xml"),
+        ("odt", &odt, "styles.xml"),
+    ] {
+        let output = format!("out.{format}");
+        let args = [
+            "-t",
+            format,
+            "-o",
+            &output,
+            "--reference-doc",
+            reference,
+            &input,
+        ];
+        let native = weavon(&work.0, &args);
+        assert_native_refusal(
+            &native,
+            &[&format!(
+                "The {} reference file uses the external entity &xxe;",
+                format.to_ascii_uppercase()
+            )],
+        );
+        let compat = weavon(&work.0, &[&["--compat=pandoc-3.14"], &args[..]].concat());
+        assert_eq!(compat.code, 44, "{format}: {}", compat.stderr);
+        assert!(
+            compat
+                .stderr
+                .starts_with(&format!("Invalid XML in '{part}':\n"))
+                && compat.stderr.ends_with(": Unresolved entity &xxe;\n"),
+            "{format}: {}",
             compat.stderr
         );
     }
