@@ -11,8 +11,7 @@ oracle. `compare` prints one line for each style of the first file, with the
 values of both files.
 
 Each value goes through `w:docDefaults` and the `w:basedOn` chain. A theme
-font or a theme colour goes through `word/theme/theme1.xml` of the same file,
-because Word shows the theme value and not the `w:val` value.
+font or a theme colour goes through `word/theme/theme1.xml` of the same file.
 """
 
 import colorsys
@@ -24,7 +23,7 @@ import xml.etree.ElementTree as ET
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 COLUMNS = ["type", "size", "font", "colour", "bold", "italic", "before", "after", "line", "jc", "ind"]
-# Word uses these values when a file gives no value.
+# The values when a file gives no value. `-` means no value.
 WORD_DEFAULTS = {
     "size": "20",
     "font": "-",
@@ -55,7 +54,7 @@ def theme(archive):
 
 
 def theme_colour(rgb_hex, shade, tint):
-    """Applies `w:themeShade` or `w:themeTint` to the luminance, as Word does."""
+    """Applies `w:themeShade` or `w:themeTint` to the HSL luminance."""
     r, g, b = (int(rgb_hex[i : i + 2], 16) / 255 for i in (0, 2, 4))
     hue, light, saturation = colorsys.rgb_to_hls(r, g, b)
     if shade:

@@ -179,7 +179,7 @@ const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const COLUMNS: [&str; 11] = [
     "type", "size", "font", "colour", "bold", "italic", "before", "after", "line", "jc", "ind",
 ];
-/// The values that Word uses when a file gives no value.
+/// The defaults of `WORD_DEFAULTS` in `tools/default_style_values.py`.
 const WORD_DEFAULTS: [(&str, &str); 10] = [
     ("size", "20"),
     ("font", "-"),
@@ -244,8 +244,6 @@ fn paragraph_values(values: &mut Values, ppr: Option<&XmlElement>) {
     }
 }
 
-/// Resolves the values of each style through `w:docDefaults` and `w:basedOn`,
-/// as `tools/default_style_values.py` does for the oracle file.
 fn effective_values(styles_xml: &str) -> std::collections::BTreeMap<String, Values> {
     let doc = weavon_archive::xml::parse(
         styles_xml,

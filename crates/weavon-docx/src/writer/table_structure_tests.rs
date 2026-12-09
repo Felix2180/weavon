@@ -33,8 +33,8 @@ fn assert_each_table_has_a_row(label: &str, xml: &str) {
     }
 }
 
-/// MS-OI29500 section 17.4.65: Word cannot open a file in which the last
-/// block element of a `w:tc` is not a paragraph.
+/// MS-OI29500 section 17.4.65 says that Word cannot open a file in which the
+/// last block element of a `w:tc` is not a paragraph.
 fn assert_each_cell_ends_with_a_paragraph(label: &str, xml: &str) {
     assert!(
         !xml.contains("</w:tbl></w:tc>"),

@@ -8,8 +8,7 @@ use weavon_highlight::{Color, Registry, Style, TokenType};
 
 use super::xml::{Budget, DECL, W, Xml, end_tag, start_tag, write_nodes};
 
-/// A heading level of the default compat styles, with the values that Word
-/// shows for the default Pandoc output.
+/// The values that Word shows for a heading level of the default Pandoc output.
 struct Heading {
     before: Option<u32>,
     after: u32,
@@ -49,9 +48,7 @@ const PANDOC_HEADINGS: [Heading; 9] = [
     heading(None, 0, false, false, "272727", None),
 ];
 
-/// The font of the body text of the default Pandoc output.
 const BODY_FONT: &str = "Aptos";
-/// The font of the title and the first two heading levels.
 const DISPLAY_FONT: &str = "Aptos Display";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -79,7 +76,6 @@ pub(super) struct Styles {
     pending_source_code: Option<(String, String)>,
     extra: Xml,
     theme: Option<Style>,
-    /// The `w:docDefaults` element of the default compat styles.
     doc_defaults: Option<String>,
 }
 
@@ -512,8 +508,7 @@ fn compat_heading(level: usize, heading: &Heading) -> String {
     out
 }
 
-/// Writes the `w:docDefaults` element of the default compat styles. A valid
-/// `lang` value replaces the language of its script, as in Pandoc output.
+/// As in Pandoc output, a valid `lang` replaces the default language of its script.
 fn doc_defaults(lang: Option<&str>) -> String {
     let (mut latin, mut east_asian, mut bidi) =
         ("en-US".to_owned(), "zh-CN".to_owned(), "ar-SA".to_owned());
@@ -539,8 +534,8 @@ fn doc_defaults(lang: Option<&str>) -> String {
     )
 }
 
-/// Returns `lang` in canonical BCP 47 case, or `None` when the full text is
-/// not a tag. Private use subtags stay, in lower case.
+/// Returns `lang` in canonical BCP 47 case, or `None` when `lang` is not a
+/// full tag.
 fn canonical_lang(lang: &str) -> Option<String> {
     let (tag, private) = match lang.to_ascii_lowercase().find("-x-") {
         Some(index) => (&lang[..index], Some(lang[index + 1..].to_ascii_lowercase())),

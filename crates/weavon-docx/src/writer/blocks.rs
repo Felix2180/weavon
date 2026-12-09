@@ -9,15 +9,15 @@ use super::styles::Kind;
 use super::xml::{Xml, block_bookmark_end, bookmark_end};
 use super::{LinkPart, Renderer};
 
-/// The `w:jc` values of a paragraph, as a set. In compat mode, a cell of a
-/// nested table adds its alignment to those of the outer cells, and Pandoc
-/// writes one `w:jc` for each value, in the order of `JUSTIFICATIONS`.
+/// In compat mode, Pandoc adds the alignment of the outer table or figure cell
+/// to a nested cell, and writes one `w:jc` for each value in the order of
+/// `JUSTIFICATIONS`.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct Justification(u8);
+pub(super) struct Justifications(u8);
 
 const JUSTIFICATIONS: [&str; 3] = ["center", "left", "right"];
 
-impl Justification {
+impl Justifications {
     pub(super) const NONE: Self = Self(0);
     pub(super) const CENTER: Self = Self(1);
     pub(super) const LEFT: Self = Self(2);
@@ -40,7 +40,7 @@ impl Justification {
 pub(super) struct Flow<'a> {
     pub(super) style: Option<&'a str>,
     pub(super) custom: Option<&'a str>,
-    pub(super) alignment: Justification,
+    pub(super) alignment: Justifications,
     pub(super) run: Run<'a>,
     pub(super) level: usize,
     pub(super) bidi: bool,
@@ -49,9 +49,7 @@ pub(super) struct Flow<'a> {
     /// Inside a `BlockQuote` container (used in native mode to preserve
     /// code-block-in-quote nesting on DOCX round-trips).
     pub(super) quoted: bool,
-    /// Inside a table cell, and in compat mode inside a list item, each
-    /// `Plain` block takes the `Compact` style.
-    pub(super) compact: bool,
+    pub(super) plain_is_compact: bool,
     /// The bibliography attributes in effect for this paragraph.
     pub(super) bibliography: Option<&'a Attr>,
 }
@@ -91,7 +89,7 @@ impl Renderer<'_> {
         depth: usize,
     ) -> Result<()> {
         match block {
-            Block::Plain(inlines) if flow.compact => {
+            Block::Plain(inlines) if flow.plain_is_compact => {
                 let style = flow.style.replace("Compact");
                 let result = self.paragraphs(out, inlines, flow, depth);
                 flow.style = style;
@@ -517,7 +515,7 @@ impl Renderer<'_> {
                 level: flow.level + 1,
                 list: Some(id),
                 quoted: false,
-                compact: flow.compact || !self.native,
+                plain_is_compact: flow.plain_is_compact || !self.native,
                 ..flow
             };
             for (index, (change, block)) in self.item_blocks(item).into_iter().enumerate() {
@@ -532,7 +530,7 @@ impl Renderer<'_> {
                     out.raw("</w:p>");
                 }
                 let mut paragraph = item_flow;
-                // Pandoc drops the number of an item that starts with a table or a figure.
+                // Pandoc drops the pending number of an item at a table or a figure.
                 if !self.native && matches!(block, Block::Table(_) | Block::Figure(..)) {
                     paragraph.list = None;
                 }
@@ -547,7 +545,7 @@ impl Renderer<'_> {
                     self.block(out, block, &mut paragraph, depth + 1)?;
                 }
                 // In compat mode, the first paragraph with properties takes the number.
-                item_flow.list = if self.native || writes_no_paragraph(block) {
+                item_flow.list = if self.native || writes_no_paragraph_properties(block) {
                     paragraph.list
                 } else {
                     None
@@ -566,12 +564,10 @@ impl Renderer<'_> {
     }
 }
 
-/// Tells if `block` writes no paragraph with properties, so the pending
-/// number of a list item stays for the next block.
-fn writes_no_paragraph(block: &Block) -> bool {
+fn writes_no_paragraph_properties(block: &Block) -> bool {
     match block {
         Block::HorizontalRule | Block::RawBlock(_) => true,
-        Block::Div(b) => b.1.iter().all(writes_no_paragraph),
+        Block::Div(b) => b.1.iter().all(writes_no_paragraph_properties),
         _ => false,
     }
 }

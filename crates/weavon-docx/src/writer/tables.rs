@@ -5,7 +5,7 @@ use weavon_core::shared::stringify_blocks;
 use weavon_core::{CaptionPosition, Error, Extension, Result, Term};
 
 use super::Renderer;
-use super::blocks::{Flow, Justification};
+use super::blocks::{Flow, Justifications};
 use super::inlines::Piece;
 use super::styles::Kind;
 use super::xml::{Xml, block_bookmark_end, bookmark_end};
@@ -77,7 +77,7 @@ impl Renderer<'_> {
         depth: usize,
     ) -> Result<Option<Xml>> {
         let cols = table.col_specs.len();
-        // Pandoc writes a table with no row, so compat mode keeps it.
+        // Pandoc writes a table with no row or no column, so compat mode keeps it.
         if self.native && (cols == 0 || num_rows == 0) {
             return Ok(None);
         }
@@ -263,7 +263,7 @@ impl Renderer<'_> {
             }
             let align = table.col_specs[column].align;
             let mut cell_flow = Flow {
-                compact: true,
+                plain_is_compact: true,
                 alignment: alignment(align),
                 run: flow.run,
                 bidi: flow.bidi,
@@ -355,7 +355,7 @@ impl Renderer<'_> {
                 depth + 1,
             )?;
         } else if blocks.is_empty() {
-            // Pandoc writes a table with no row, so compat mode keeps it.
+            // Pandoc writes an empty figure table for a figure with no content.
             if !self.native {
                 self.open_figure_table(&mut content);
                 content.raw("<w:tblGrid /></w:tbl>");
@@ -420,9 +420,9 @@ impl Renderer<'_> {
             let mut cell_flow = Flow {
                 style: matches!(block, Block::Plain(_)).then_some("Compact"),
                 alignment: if self.native {
-                    Justification::CENTER
+                    Justifications::CENTER
                 } else {
-                    Justification::CENTER.union(flow.alignment)
+                    Justifications::CENTER.union(flow.alignment)
                 },
                 level: if self.native { 0 } else { flow.level },
                 run: flow.run,
@@ -482,9 +482,9 @@ impl Renderer<'_> {
         flow.style = Some(style);
         if !self.native {
             // Pandoc indents a figure caption in a list item but not a table
-            // caption, and gives a plain block in a figure caption its style.
+            // caption. A `Plain` block in a figure caption keeps the caption style.
             if figure {
-                flow.compact = false;
+                flow.plain_is_compact = false;
             } else {
                 flow.level = 0;
             }
@@ -671,12 +671,12 @@ fn is_seq_field(inline: &Inline) -> bool {
     }
 }
 
-fn alignment(align: Alignment) -> Justification {
+fn alignment(align: Alignment) -> Justifications {
     match align {
-        Alignment::AlignDefault => Justification::NONE,
-        Alignment::AlignLeft => Justification::LEFT,
-        Alignment::AlignRight => Justification::RIGHT,
-        Alignment::AlignCenter => Justification::CENTER,
+        Alignment::AlignDefault => Justifications::NONE,
+        Alignment::AlignLeft => Justifications::LEFT,
+        Alignment::AlignRight => Justifications::RIGHT,
+        Alignment::AlignCenter => Justifications::CENTER,
     }
 }
 
