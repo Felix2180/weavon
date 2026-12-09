@@ -376,7 +376,6 @@ fn find_svg_root(nodes: &[Node], node_id: usize) -> Option<usize> {
     None
 }
 
-#[allow(clippy::type_complexity)]
 type CachedClip = Option<(Arc<[(Vec<PathSeg>, FillRule)]>, Transform, bool)>;
 type ViewportCacheKey = (usize, u64, u64);
 
@@ -1235,12 +1234,7 @@ impl<'a> SvgParser<'a> {
         }
     }
 
-    #[allow(clippy::type_complexity)]
-    fn resolve_clip_path(
-        &mut self,
-        id: &str,
-        depth: usize,
-    ) -> VecResult<Option<(Arc<[(Vec<PathSeg>, FillRule)]>, Transform, bool)>> {
+    fn resolve_clip_path(&mut self, id: &str, depth: usize) -> VecResult<CachedClip> {
         let Some(&node_id) = self.ids.get(id) else {
             return Ok(None);
         };
@@ -1361,7 +1355,10 @@ impl<'a> SvgParser<'a> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a marker takes its end point and the stroke width, the style and the transform of its parent path"
+    )]
     fn emit_marker(
         &mut self,
         marker_id: &str,

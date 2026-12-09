@@ -114,7 +114,7 @@ The versions below come from [`Cargo.lock`](../Cargo.lock).
 | `serde_json` | 1.0.154 | MIT OR Apache-2.0 | Run time, test tool, and tests | `weavon-cli`, `weavon-docx`, `weavon-highlight`, `weavon-ipynb`, `weavon-server`, `weavon-harness`, and tests in 26 crates |
 | `toml` | 1.2.1+spec-1.1.0 | MIT OR Apache-2.0 | Test tool and tests | `weavon-harness`. Tests in `weavon-commonmark`, `weavon-html-reader`, `weavon-latex`, `weavon-markdown`, `weavon-markdown-writer`, and `weavon-native`. |
 | `cc` | 1.11.1 | MIT OR Apache-2.0 | Build | `weavon-lua` builds Lua 5.4.8 and LPeg 1.1.0. |
-| `compact_str` | 0.10.0 | MIT | Run time | `weavon-ast`, `weavon-ast-core` (`Text` small-string storage; ADR 35) |
+| `compact_str` | 0.10.0 | MIT | Run time | `weavon-ast-core` (`Text` small-string storage; ADR 35) |
 | `ttf-parser` | 0.25.1 | MIT OR Apache-2.0 | Tests | `weavon-font` (independent outline reader for the CFF subset tests; ADR 38) |
 
 ## Candidates to study

@@ -10,7 +10,7 @@ Weavon is dual-licensed under `MIT OR Apache-2.0`, while Pandoc is licensed unde
 - Verify behaviour as a black box against the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> binary, the Pandoc manual, documented interfaces, and format specifications.
 - Permissively licensed companion libraries (such as `pandoc-types`, `doclayout`, `doctemplates`, `commonmark-hs`, `citeproc`, `skylighting-core`, `tagsoup`, and `hslua`) may be studied and ported under the reuse rules below.
 - The `weavon` binary never invokes Pandoc. Only `crates/weavon-harness`, `tools/`, and test suites run the Pandoc oracle (`$WEAVON_ORACLE_PANDOC`).
-- Maintainers run `python3 -I tools/measure/licence_scan.py scan` before merging to check new code and data against the local hash index. Because that hash index lives outside the repository on maintainer machines, external contributors can skip the licence scan locally and maintainers will run it during review.
+- Maintainers run `python3 -I tools/measure/licence_scan.py scan` before merging to check new code and data against the local hash index. The scan checks each commit after the merge base with `origin/main`, and also the text that all these commits add together. Exit 0 means that the scan ran and found no hit, exit 1 means a hit, and exit 2 means a tool error, for example a missing index. The hash index is in `$WEAVON_ENV/licence-index`, or in `env/licence-index` next to the main clone when `WEAVON_ENV` is not set. Because that hash index lives outside the repository on maintainer machines, external contributors can skip the licence scan locally and maintainers will run it during review.
 
 ## AI-assisted and AI-generated contributions
 
@@ -80,7 +80,7 @@ The macOS runners are the slowest part of CI. The macOS job of `ci.yml` starts o
    - **Low.** Differences that occur only on malformed or adversarial input with no text loss, details of error wording or position on broken input, or small documentation and style issues.
    - **Scope gaps.** Unimplemented features recorded accurately in [`ISSUES.md`](ISSUES.md) that cause no silent text loss.
 6. **No slowdowns.** Benchmarks of changed paths should not regress more than 5% (`tools/bench/`).
-7. **Clean build and licence check.** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`, and the maintainer licence scan (`python3 -I tools/measure/licence_scan.py scan`) must all pass.
+7. **Clean build and licence check.** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`, and the maintainer licence scan (`python3 -I tools/measure/licence_scan.py scan`, exit 0) must all pass.
 
 ## Local environment
 
@@ -91,7 +91,7 @@ The harness and measurement tools read these optional environment variables.
 | `WEAVON_ORACLE_PANDOC` | The pinned <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> binary used as the black-box test oracle |
 | `WEAVON_PANDOC_SRC` | A local Pandoc source tree. `tools/pandoc-testsuite/` discovers and runs command, golden, and reader cases from `test/`, `crates/weavon-data/tests/check_csl.py` replays citation commands from `test/command/*.md` under `--upstream` and `--upstream-locales`, `crates/weavon-html/tools/classes.py` and `tools/measure/suites/defaults.py` read `MANUAL.txt` for candidate names, and ignored crate parity tests run fixtures from `test/` and `data/default.csl` against Weavon and the oracle. None of them copies Pandoc text into tracked files. |
 | `WEAVON_CORPUS` | Directory for the downloaded real-document corpus |
-| `WEAVON_ENV` | Directory for runs, indexes, and temporary files (defaults to `../env`, a folder next to the clone) |
+| `WEAVON_ENV` | Directory for runs, indexes, and temporary files (defaults to `../env`, a folder next to the clone. `licence_scan.py` uses the `env` folder next to the main clone, so it also finds the index from a linked worktree.) |
 | `WEAVON_RUNS` | Directory for the run records of `tools/measure/` (defaults to a folder in `WEAVON_ENV`) |
 | `WEAVON_CACHE` | Directory for cached oracle results of the measurement suites |
 | `WEAVON_ENV_FILE` | A shell file that `init.sh` reads first, for example to set `CARGO_HOME`. Without it, `init.sh` reads `.local/env.sh` when that file exists. |
@@ -166,7 +166,7 @@ Only maintainers make a release. A tag `vX.Y.Z` on `main` starts three workflows
    - `bindings/node/package.json` and `bindings/node/native/Cargo.toml`
    - `plugins/vscode/package.json`
 2. Set the same version in the files that no job checks. These are `CITATION.cff`, the `WEAVON_VERSION` default in `Dockerfile`, and the `version` default in `action.yml`.
-3. Move the `[Unreleased]` entries of `CHANGELOG.md` under a heading for the new version, and add the link reference for it.
+3. Run `python3 tools/changelog/join.py --release X.Y.Z`. The tool writes the fragments of `changelog.d/` and the `[Unreleased]` lines of `CHANGELOG.md` as the section of the new version, and deletes the fragments. Then add the link reference for the version.
 4. Run `python3 -B tools/site/build_site.py` to refresh the generated site files, then run `python3 -B tools/site/build_site.py --check` to confirm every manifest, document, and site page agrees with the new version and facts.
 5. Run `scripts/gate.sh`, then push the tag.
 6. When the GitHub Release exists, run `python3 packaging/update_manifests.py vX.Y.Z SHA256SUMS.txt` with the checksum file of the release. The script updates `packaging/homebrew/weavon.rb` and `packaging/scoop/weavon.json`. Update `packaging/winget/` and `packaging/homebrew-core/weavon.rb` by hand, because the script does not change them.

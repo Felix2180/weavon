@@ -1,6 +1,7 @@
 //! PDF engine support for Weavon.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 
 pub mod compliance;
 mod driver;

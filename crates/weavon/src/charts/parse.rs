@@ -14,9 +14,15 @@ pub(crate) const MAX_TEXT_CHARS: usize = 256;
 pub(crate) struct SourceSpec {
     pub(crate) path: String,
     pub(crate) format: Option<String>,
-    #[cfg_attr(not(feature = "format-office"), allow(dead_code))]
+    #[cfg_attr(
+        not(feature = "format-office"),
+        allow(dead_code, reason = "only the Excel reader reads the sheet name")
+    )]
     pub(crate) sheet: Option<String>,
-    #[cfg_attr(not(feature = "format-office"), allow(dead_code))]
+    #[cfg_attr(
+        not(feature = "format-office"),
+        allow(dead_code, reason = "only the Excel reader reads the range")
+    )]
     pub(crate) range: Option<String>,
     pub(crate) x_col: Option<String>,
     pub(crate) y_cols: Vec<String>,

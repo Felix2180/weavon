@@ -10,7 +10,6 @@ homepage.workspace = true
 authors.workspace = true
 
 [dependencies]
-compact_str = { workspace = true }
 weavon-ast-core = { workspace = true }
 
 [lints]

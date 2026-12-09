@@ -15,6 +15,7 @@
 //! All parsing checks its bounds. Damaged fonts give errors, never panics.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 
 mod cff;
 mod collection;

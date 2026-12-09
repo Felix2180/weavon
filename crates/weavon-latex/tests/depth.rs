@@ -3,7 +3,10 @@
 //! must not overflow the stack for input at the limit.
 
 // Test code: a failed thread must stop the test.
-#![allow(clippy::unwrap_used)]
+#![allow(
+    clippy::unwrap_used,
+    reason = "a failed step stops the test with a panic"
+)]
 
 use weavon_ast::{
     Attr, Block, Caption, Cell, ColSpec, Inline, ListAttributes, Pandoc, Row, Table, TableBody,

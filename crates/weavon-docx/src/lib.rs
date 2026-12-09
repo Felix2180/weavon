@@ -1,6 +1,7 @@
 //! <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> compatible DOCX reader and writer built on `weavon-archive`.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 
 #[cfg(test)]
 mod collab_tests;

@@ -1,6 +1,9 @@
 //! Parity tests for Jupyter notebooks.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    reason = "a failed step stops the test with a panic"
+)]
 
 use std::{
     env, fs,

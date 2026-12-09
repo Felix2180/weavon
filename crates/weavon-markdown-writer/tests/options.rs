@@ -2,7 +2,11 @@
 //! through the library with a `WriterOptions` value, and compares the output with
 //! the stored oracle results. `-s` sets the default template of `weavon-data`,
 //! as the program does.
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a failed step stops the test with a panic"
+)]
 
 use std::collections::BTreeMap;
 use std::path::Path;

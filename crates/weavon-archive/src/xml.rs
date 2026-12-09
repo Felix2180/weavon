@@ -1603,7 +1603,6 @@ fn is_valid_xml_char(ch: char) -> bool {
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used)]
 mod tests {
     use super::*;
 

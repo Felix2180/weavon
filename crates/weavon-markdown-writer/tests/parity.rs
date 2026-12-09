@@ -1,6 +1,9 @@
 //! Replays `tests/parity_cases.jsonl` (`tools/parity_cases.py`): original
 //! inputs with the output of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> and the first line of each warning.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    reason = "a failed step stops the test with a panic"
+)]
 
 use serde_json::Value;
 use weavon_core::{Context, FormatSpec, Output, ReferenceLocation, WrapOption, WriterOptions};
