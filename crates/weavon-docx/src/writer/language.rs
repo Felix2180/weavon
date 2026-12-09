@@ -1,14 +1,28 @@
-//! The default language of `styles.xml`, from the `lang` field.
-
-/// The `w:lang` attribute that a language tag sets, and the tag.
 pub(super) struct DefaultLanguage {
-    pub(super) attribute: &'static str,
+    pub(super) script: Script,
     pub(super) tag: String,
 }
 
-/// Reads `lang` as Pandoc output shows it. The tag keeps its subtags up to
-/// the first one that does not parse. A tag with an inner space or with no
-/// language subtag gives `None`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Script {
+    Latin,
+    EastAsian,
+    Bidi,
+}
+
+impl Script {
+    pub(super) fn attribute(self) -> &'static str {
+        match self {
+            Script::Latin => "val",
+            Script::EastAsian => "eastAsia",
+            Script::Bidi => "bidi",
+        }
+    }
+}
+
+/// Pandoc 3.14 keeps the subtags of `lang` up to the first subtag that does
+/// not parse. It gives `None` for a tag with an inner space or with no
+/// language subtag.
 pub(super) fn default_language(lang: &str) -> Option<DefaultLanguage> {
     let lang = lang.trim();
     if lang.chars().any(char::is_whitespace) {
@@ -59,12 +73,12 @@ pub(super) fn default_language(lang: &str) -> Option<DefaultLanguage> {
             push(&mut tag, &subtag.to_ascii_lowercase());
         }
     }
-    let attribute = match language.as_str() {
-        "ar" | "he" => "bidi",
-        "ja" | "ko" | "zh" => "eastAsia",
-        _ => "val",
+    let script = match language.as_str() {
+        "ar" | "he" => Script::Bidi,
+        "ja" | "ko" | "zh" => Script::EastAsian,
+        _ => Script::Latin,
     };
-    Some(DefaultLanguage { attribute, tag })
+    Some(DefaultLanguage { script, tag })
 }
 
 fn push(tag: &mut String, subtag: &str) {

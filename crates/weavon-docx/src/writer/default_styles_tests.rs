@@ -329,8 +329,6 @@ fn compat_default_style_values_match_pandoc() {
     assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
 
-/// Writes an empty compat document with the `lang` field and returns
-/// `word/styles.xml`.
 fn styles_with_lang(lang: &str, reference: Option<&[u8]>) -> String {
     let host = weavon_core::PureHost {
         files: reference
@@ -383,8 +381,6 @@ fn compat_default_language_follows_the_lang_field_as_pandoc_does() {
         "word/styles.xml",
         &full.replace(r#" w:eastAsia="zh-CN" w:bidi="ar-SA""#, ""),
     );
-    // The lang value, the w:lang of w:docDefaults, and the w:val that a
-    // reference with only w:val gets.
     let cases = [
         (
             "",
@@ -497,8 +493,8 @@ fn compat_default_language_follows_the_lang_field_as_pandoc_does() {
             "en-US",
         ),
     ];
-    for (lang, expected, val) in cases {
-        let expected = format!("<w:lang {expected} />");
+    for (lang, doc_defaults_attributes, only_val_tag) in cases {
+        let expected = format!("<w:lang {doc_defaults_attributes} />");
         assert_eq!(
             default_language(&styles_with_lang(lang, None)),
             expected,
@@ -511,7 +507,7 @@ fn compat_default_language_follows_the_lang_field_as_pandoc_does() {
         );
         assert_eq!(
             default_language(&styles_with_lang(lang, Some(&only_val))),
-            format!(r#"<w:lang w:val="{val}" />"#),
+            format!(r#"<w:lang w:val="{only_val_tag}" />"#),
             "{lang} with a reference document that has only w:val"
         );
     }

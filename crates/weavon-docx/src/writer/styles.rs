@@ -6,7 +6,7 @@ use weavon_archive::xml::{XmlDoc, XmlElement, XmlNode};
 use weavon_core::{Error, HighlightMethod, Result, WriterOptions};
 use weavon_highlight::{Color, Registry, Style, TokenType};
 
-use super::language::{DefaultLanguage, default_language};
+use super::language::{DefaultLanguage, Script, default_language};
 use super::xml::{Budget, DECL, W, Xml, end_tag, start_tag, write_nodes};
 
 /// The values that Word shows for a heading level of the default Pandoc output.
@@ -520,24 +520,29 @@ fn compat_heading(level: usize, heading: &Heading) -> String {
     out
 }
 
-/// Native mode takes its run and paragraph defaults from the body style of
-/// `docx_native_para.txt`, so that a style with no font or size does not fall
-/// back to the defaults of the Word application.
 fn doc_defaults(native: bool, language: Option<&DefaultLanguage>) -> String {
-    let mut languages = [("val", "en-US"), ("eastAsia", "zh-CN"), ("bidi", "ar-SA")];
+    let mut languages = [
+        (Script::Latin, "en-US"),
+        (Script::EastAsian, "zh-CN"),
+        (Script::Bidi, "ar-SA"),
+    ];
     if let Some(language) = language {
-        for (attribute, tag) in &mut languages {
-            if *attribute == language.attribute {
+        for (script, tag) in &mut languages {
+            if *script == language.script {
                 *tag = &language.tag;
             }
         }
     }
     let [(_, latin), (_, east_asian), (_, bidi)] = languages;
     let (run, paragraph) = if native {
-        (
-            r#"<w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Calibri" w:cs="Calibri" /><w:color w:val="233546" /><w:sz w:val="22" /><w:szCs w:val="22" />"#,
-            r#"<w:spacing w:after="135" w:line="282" w:lineRule="auto" />"#,
-        )
+        let normal = native_paragraph("Normal").unwrap_or_default();
+        let inner = |open: &str, close: &str| {
+            normal
+                .split_once(open)
+                .and_then(|(_, rest)| rest.split_once(close))
+                .map_or("", |(inner, _)| inner)
+        };
+        (inner("<w:rPr>", "</w:rPr>"), inner("<w:pPr>", "</w:pPr>"))
     } else {
         (
             r#"<w:rFonts w:ascii="Aptos" w:hAnsi="Aptos" /><w:sz w:val="24" /><w:szCs w:val="24" />"#,
@@ -549,8 +554,8 @@ fn doc_defaults(native: bool, language: Option<&DefaultLanguage>) -> String {
     )
 }
 
-/// As in Pandoc output, the tag replaces the `w:lang` attribute of its script
-/// in `w:docDefaults` of a reference document, when the attribute is there.
+/// Pandoc 3.14 replaces only a `w:lang` attribute that the reference document
+/// already has. It does not add a missing attribute.
 fn set_default_language(root: &mut XmlElement, language: &DefaultLanguage) {
     let lang = ["docDefaults", "rPrDefault", "rPr", "lang"]
         .into_iter()
@@ -561,10 +566,9 @@ fn set_default_language(root: &mut XmlElement, language: &DefaultLanguage) {
             })
         });
     if let Some(lang) = lang
-        && let Some((_, value)) = lang
-            .attrs
-            .iter_mut()
-            .find(|(name, _)| name.local == language.attribute && name.ns.as_deref() == Some(W))
+        && let Some((_, value)) = lang.attrs.iter_mut().find(|(name, _)| {
+            name.local == language.script.attribute() && name.ns.as_deref() == Some(W)
+        })
     {
         *value = language.tag.as_str().into();
     }
