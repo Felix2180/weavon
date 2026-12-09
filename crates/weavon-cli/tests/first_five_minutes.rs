@@ -765,7 +765,6 @@ fn config_filters_warning_pdf_standards_and_doc_consistency() {
 }
 
 #[test]
-#[cfg_attr(windows, ignore = "LIM-267: stdout has CRLF line ends on Windows")]
 fn subcommand_and_version_words_ignore_same_named_directories() {
     let work = Work::new("subcommand-dirs");
     let words = [
