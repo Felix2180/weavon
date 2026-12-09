@@ -1,5 +1,4 @@
 use weavon_archive::opc::Relationship;
-use weavon_archive::xml::escape_xml_text;
 
 use crate::CrateResult as Result;
 use crate::package::{PartXml, xml_limits};
@@ -1743,10 +1742,23 @@ impl<'c> Builder<'_, '_, 'c> {
                                 Ok(math) => {
                                     flush_run(&mut xml, &mut run, previous);
                                     xml.push_str("<a14:m>");
+                                    // Pandoc 3.14 declares the math namespace on the outer math element.
+                                    let namespace = r#" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">"#;
                                     if *kind == MathType::DisplayMath {
-                                        xml.push_str(r#"<m:oMathPara><m:oMathParaPr><m:jc m:val="center" /></m:oMathParaPr>"#);
+                                        xml.push_str("<m:oMathPara");
+                                        xml.push_str(namespace);
+                                        xml.push_str(r#"<m:oMathParaPr><m:jc m:val="center" /></m:oMathParaPr>"#);
+                                        xml.push_str(&math);
+                                    } else {
+                                        match math.strip_prefix("<m:oMath>") {
+                                            Some(rest) => {
+                                                xml.push_str("<m:oMath");
+                                                xml.push_str(namespace);
+                                                xml.push_str(rest);
+                                            }
+                                            None => xml.push_str(&math),
+                                        }
                                     }
-                                    xml.push_str(&math);
                                     if *kind == MathType::DisplayMath {
                                         xml.push_str("</m:oMathPara>");
                                     }
@@ -1885,11 +1897,16 @@ fn make_run(text: &str, style: Style) -> String {
 }
 
 pub(super) fn escape_content(text: &str, xml: &mut String) {
-    if text.chars().any(invalid_xml_char) {
-        let clean: String = text.chars().filter(|ch| !invalid_xml_char(*ch)).collect();
-        escape_xml_text(&clean, xml);
-    } else {
-        escape_xml_text(text, xml);
+    for ch in text.chars() {
+        match ch {
+            '&' => xml.push_str("&amp;"),
+            '<' => xml.push_str("&lt;"),
+            '>' => xml.push_str("&gt;"),
+            '"' => xml.push_str("&quot;"),
+            '\'' => xml.push_str("&#39;"),
+            ch if invalid_xml_char(ch) => {}
+            ch => xml.push(ch),
+        }
     }
 }
 

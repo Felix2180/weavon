@@ -249,6 +249,9 @@ fn pptx_packages_math_links_notes_images_and_animation() {
         .child(m, "jc")
         .unwrap();
     assert_eq!(alignment.attr(m, "val"), Some("center"));
+    assert!(slide.contains(&format!(
+        "<a14:m><m:oMathPara xmlns:m=\"{m}\"><m:oMathParaPr>"
+    )));
     assert!(slide.contains("<p:pRg st=\"1\" end=\"1\""));
     let timing = slide_xml.root.child(P, "timing").unwrap();
     fn child_timing(node: &weavon_archive::xml::XmlElement) -> &weavon_archive::xml::XmlElement {
@@ -1554,4 +1557,21 @@ fn pptx_native_mode_reused_svg_targets_rasterized_png_on_every_slide() {
 
     let roundtrip = read("pptx", &bytes, &mut native()).unwrap();
     assert!(!roundtrip.blocks.is_empty());
+}
+
+#[test]
+fn pptx_escapes_quotes_in_text_and_in_refused_math() {
+    let doc = Pandoc {
+        blocks: vec![Block::Para(vec![
+            Inline::Str("a\"b'c".into()),
+            Inline::Math(MathType::InlineMath, r#"\text{\"{}}"#.into()),
+        ])],
+        ..Pandoc::default()
+    };
+    let mut context = Context::pure();
+    let bytes = write(&doc, &WriterOptions::default(), &mut context).unwrap();
+    let mut archive = Archive::open(&bytes, ArchiveLimits::from_limits(&context.limits)).unwrap();
+    let slide = String::from_utf8(archive.read("ppt/slides/slide1.xml").unwrap().unwrap()).unwrap();
+    assert!(slide.contains("a&quot;b&#39;c"), "{slide}");
+    assert!(slide.contains(r"$\text{\&quot;{}}$"), "{slide}");
 }
