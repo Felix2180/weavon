@@ -13,7 +13,7 @@ use mlua::{Function, Lua, Table, Value};
 
 use crate::runtime::Mode;
 
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "declares `luaopen_lpeg` of the C library LPeg")]
 mod ffi {
     unsafe extern "C-unwind" {
         /// The entry function of LPeg in `lptree.c`.
@@ -24,7 +24,10 @@ mod ffi {
 /// Returns `luaopen_lpeg` as a Lua function.
 ///
 /// This function holds the second `unsafe` call of the crate (ADR 19).
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "makes a Lua function from `luaopen_lpeg` with `create_c_function`"
+)]
 fn lpeg_opener(lua: &Lua) -> mlua::Result<Function> {
     // SAFETY: `create_c_function` is `unsafe` because Lua runs the C
     // function without a check. The argument for `luaopen_lpeg` has four

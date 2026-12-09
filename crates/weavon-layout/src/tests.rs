@@ -281,6 +281,32 @@ fn chomp_trailing_reports_the_widest_whitespace() {
     }
 }
 
+#[test]
+fn strip_suffix_removes_text_from_the_last_item() {
+    let (doc, found) = strip_suffix(literal("a") + literal(" +"), " +");
+    assert!(found);
+    assert_eq!(doc.render(None), "a");
+    let (doc, found) = strip_suffix(literal("a +"), " +");
+    assert!(found);
+    assert_eq!(doc.render(None), "a");
+    let (doc, found) = strip_suffix(literal("a +") + literal("b"), " +");
+    assert!(!found);
+    assert_eq!(doc.render(None), "a +b");
+}
+
+#[test]
+fn strip_prefix_removes_text_from_the_first_item() {
+    let (doc, found) = strip_prefix(literal(" +") + cr() + literal("a"), " +");
+    assert!(found);
+    assert_eq!(doc.render(None), "a");
+    let (doc, found) = strip_prefix(literal(" +b") + literal("a"), " +");
+    assert!(found);
+    assert_eq!(doc.render(None), "ba");
+    let (doc, found) = strip_prefix(literal("a") + literal(" +"), " +");
+    assert!(!found);
+    assert_eq!(doc.render(None), "a +");
+}
+
 /// Expected values match `pandoc.layout`.
 #[test]
 fn rblock_zero_width_drops_empty_line() {

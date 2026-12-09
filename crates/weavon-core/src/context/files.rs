@@ -1,3 +1,8 @@
+#![expect(
+    clippy::disallowed_methods,
+    reason = "these functions are the native file system adapter of the conversion context and name its temporary files with the process id"
+)]
+
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -34,25 +39,28 @@ pub(super) fn is_plain_file_name(name: &str) -> bool {
 ///
 /// The segment must be a plain file name. It must not end with `.` or a
 /// space, and its part before the first `.` must not be a Windows device
-/// name (`CON`, `PRN`, `AUX`, `NUL`, `COM1` to `COM9`, `LPT1` to `LPT9`).
+/// name (`CON`, `PRN`, `AUX`, `NUL`, `COM1` to `COM9`, `LPT1` to `LPT9`, and
+/// `COM` or `LPT` with a superscript 1, 2 or 3).
 pub fn is_safe_media_segment(segment: &str) -> bool {
     is_plain_file_name(segment)
         && !segment.ends_with(['.', ' '])
         && !is_windows_device_name(segment)
 }
 
-fn is_windows_device_name(segment: &str) -> bool {
+pub(super) fn is_windows_device_name(segment: &str) -> bool {
     let stem = segment.split('.').next().unwrap_or_default();
     let stem = stem.trim_end_matches(' ').to_ascii_uppercase();
-    matches!(
-        stem.as_bytes(),
-        b"CON"
-            | b"PRN"
-            | b"AUX"
-            | b"NUL"
-            | [b'C', b'O', b'M', b'1'..=b'9']
-            | [b'L', b'P', b'T', b'1'..=b'9']
-    )
+    let port_number = |rest: &str| {
+        matches!(
+            rest,
+            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "\u{b9}" | "\u{b2}" | "\u{b3}"
+        )
+    };
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || stem
+            .strip_prefix("COM")
+            .or_else(|| stem.strip_prefix("LPT"))
+            .is_some_and(port_number)
 }
 
 pub(super) fn validate_relative_media_path(rel_path: &str) -> io::Result<(&str, Vec<&str>)> {
@@ -403,6 +411,53 @@ fn open_nonblock_unix(path: &Path, nofollow: bool) -> io::Result<std::fs::File> 
         }
         Err(err) => Err(err),
     }
+}
+
+/// Canonicalizes `path` as [`std::fs::canonicalize`] does, but without the
+/// `\\?\` prefix that it adds on Windows when the plain form names the same
+/// file. A message to a user and a path joined with `/` then keep the form
+/// that Windows programs accept.
+pub fn canonicalize_real_path(path: &Path) -> io::Result<std::path::PathBuf> {
+    let canonical = std::fs::canonicalize(path)?;
+    Ok(canonical
+        .to_str()
+        .and_then(without_verbatim_prefix)
+        .map_or(canonical, std::path::PathBuf::from))
+}
+
+pub(super) fn without_verbatim_prefix(path: &str) -> Option<String> {
+    const MAX_PATH: usize = 260;
+    let rest = path.strip_prefix(r"\\?\")?;
+    let (plain, parts) = if let Some(unc) = rest.strip_prefix(r"UNC\") {
+        let mut names = unc.split('\\');
+        let server = names.next().unwrap_or_default();
+        let share = names.next().unwrap_or_default();
+        if matches!(server, "" | "." | "?") || share.is_empty() {
+            return None;
+        }
+        (format!(r"\\{unc}"), unc)
+    } else {
+        let bytes = rest.as_bytes();
+        let has_drive = bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'\\';
+        if !has_drive {
+            return None;
+        }
+        if rest.len() == 3 {
+            return Some(rest.to_owned());
+        }
+        (rest.to_owned(), &rest[3..])
+    };
+    let changes_meaning = |part: &str| {
+        part.is_empty()
+            || part.contains('/')
+            || part.ends_with(['.', ' '])
+            || is_windows_device_name(part)
+    };
+    let fits = plain.len() < MAX_PATH && !parts.split('\\').any(changes_meaning);
+    fits.then_some(plain)
 }
 
 /// On Windows, opening a directory returns `PermissionDenied` and traversing

@@ -6,6 +6,7 @@
 //! panics, or direct filesystem/environment/time access.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 
 mod cold_tables;
 pub mod fetch;

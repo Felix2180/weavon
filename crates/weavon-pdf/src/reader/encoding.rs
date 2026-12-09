@@ -194,6 +194,12 @@ pub(crate) fn glyph_text(name: &str) -> Option<String> {
     {
         return Some(t.glyphs[index].1.to_string());
     }
+    // The Adobe Glyph List specification splits a name at each underscore
+    // before it reads the `uni` and `u` forms of each component.
+    if base.contains('_') {
+        let parts: Option<String> = base.split('_').map(glyph_text).collect();
+        return parts;
+    }
     if let Some(digits) = base.strip_prefix("uni")
         && digits.len() >= 4
         && digits.len() % 4 == 0
@@ -213,10 +219,6 @@ pub(crate) fn glyph_text(name: &str) -> Option<String> {
         && (4..=6).contains(&digits.len())
     {
         return hex_char(digits).map(String::from);
-    }
-    if base.contains('_') {
-        let parts: Option<String> = base.split('_').map(glyph_text).collect();
-        return parts;
     }
     None
 }
@@ -275,6 +277,16 @@ mod tests {
         assert_eq!(glyph_text("a.sc").as_deref(), Some("a"));
         assert_eq!(glyph_text("T_h").as_deref(), Some("Th"));
         assert_eq!(glyph_text("g123"), None);
+    }
+
+    #[test]
+    fn splits_glyph_names_into_components_before_the_uni_form() {
+        assert_eq!(glyph_text("uni0066_uni0069").as_deref(), Some("fi"));
+        assert_eq!(
+            glyph_text("uni0915_uni094D_uni0937.alt").as_deref(),
+            Some("\u{915}\u{94D}\u{937}")
+        );
+        assert_eq!(glyph_text("u1F44D_u1F3FB").as_deref(), Some("👍🏻"));
     }
 
     #[test]

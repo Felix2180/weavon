@@ -61,7 +61,7 @@ pub(crate) fn write_banner_stdout(lua: &Lua, text: &str) {
 }
 
 /// Writes the banner now on a terminal, or keeps it until the state closes.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn banner(lua: &Lua, terminal: bool) {
     write_banner(lua, terminal, BANNER);
 }

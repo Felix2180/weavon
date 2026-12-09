@@ -1,6 +1,10 @@
 //! Deep input on a thread with a 2 MB stack (standing order 21b).
 
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a failed step stops the test with a panic"
+)]
 
 use weavon_core::Context;
 

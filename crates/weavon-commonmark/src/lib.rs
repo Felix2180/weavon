@@ -4,6 +4,8 @@
 //! extensions of the Haskell libraries `commonmark` and
 //! `commonmark-extensions`, which Pandoc uses for these formats.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+
 mod attrs;
 mod blocks;
 mod builder;

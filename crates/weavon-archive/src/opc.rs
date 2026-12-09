@@ -121,7 +121,6 @@ pub fn media_name(part: &str, prefix: &str, contents: &[u8]) -> Text {
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used)]
 mod tests {
     use super::*;
     use crate::xml::{XmlLimits, XmlOptions, parse};

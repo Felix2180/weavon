@@ -1,8 +1,6 @@
-//! Reader rules found with black-box probes of Pandoc 3.13: emoji runs,
+//! Reader rules found with black-box probes of <!-- facts:history-start -->Pandoc 3.13<!-- facts:history-end -->: emoji runs,
 //! horizontal rules, table rows, captions, list continuations, comment ends
 //! and table styles. Each input is a small document written for the test.
-
-#![allow(clippy::unwrap_used)]
 
 use weavon_archive::zip::ArchiveWriter;
 use weavon_ast::{Attr, Block, Inline, ListAttributes, Pandoc, Table};

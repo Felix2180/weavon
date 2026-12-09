@@ -1,8 +1,6 @@
 //! Tests of live Word fields (Zotero and Mendeley citations, `REF` and
 //! `SEQ`) and of the `x_criticmarkup` round trip through DOCX.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 use weavon_archive::zip::{Archive, ArchiveLimits};
 use weavon_ast::walk::{Visitor, Walkable};
 use weavon_ast::{
@@ -1024,7 +1022,7 @@ fn compat_reader_joins_change_parts_as_pandoc_does() {
     let markdown = writer
         .write(&doc, &writer_options, &mut Context::pure())
         .unwrap();
-    // The oracle output of Pandoc 3.13 for the same document.
+    // The oracle output of <!-- facts:history-start -->Pandoc 3.13<!-- facts:history-end --> for the same document.
     assert_eq!(
         markdown.as_str(),
         concat!(

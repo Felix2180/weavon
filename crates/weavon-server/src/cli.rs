@@ -247,7 +247,6 @@ fn number<T: std::str::FromStr>(value: &str) -> Result<T, ServerArgError> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
 
     use super::*;
 

@@ -679,7 +679,6 @@ impl ParsedPara {
 }
 
 #[derive(Debug, Clone)]
-#[allow(clippy::large_enum_variant)]
 enum BodyItem {
     Para(ParsedPara),
     Table(Box<Table>, Option<i64>),

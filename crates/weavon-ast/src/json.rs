@@ -670,41 +670,50 @@ mod tests {
     fn each_type_of_the_model_has_both_json_traits() {
         // A type without one of the traits does not compile.
         fn both<T: FromJson + ToJson>() {}
-        fn with_vec<T: FromJson + ToJson>() {
+        fn with_vec<T: FromJson + ToJson>() -> &'static str {
             both::<T>();
             both::<Vec<T>>();
+            std::any::type_name::<T>()
         }
         use crate::*;
-        with_vec::<Pandoc>();
-        with_vec::<Meta>();
-        with_vec::<MetaValue>();
-        with_vec::<std::collections::BTreeMap<Text, MetaValue>>();
-        with_vec::<Block>();
-        with_vec::<Inline>();
-        with_vec::<Attr>();
-        with_vec::<Target>();
-        with_vec::<Format>();
-        with_vec::<ListAttributes>();
-        with_vec::<ListNumberStyle>();
-        with_vec::<ListNumberDelim>();
-        with_vec::<QuoteType>();
-        with_vec::<MathType>();
-        with_vec::<Citation>();
-        with_vec::<CitationMode>();
-        with_vec::<Alignment>();
-        with_vec::<ColWidth>();
-        with_vec::<ColSpec>();
-        with_vec::<Caption>();
-        with_vec::<Table>();
-        with_vec::<TableHead>();
-        with_vec::<TableBody>();
-        with_vec::<TableFoot>();
-        with_vec::<Row>();
-        with_vec::<Cell>();
-        with_vec::<Text>();
-        with_vec::<i64>();
-        with_vec::<f64>();
-        with_vec::<bool>();
+        let names = [
+            with_vec::<Pandoc>(),
+            with_vec::<Meta>(),
+            with_vec::<MetaValue>(),
+            with_vec::<std::collections::BTreeMap<Text, MetaValue>>(),
+            with_vec::<Block>(),
+            with_vec::<Inline>(),
+            with_vec::<Attr>(),
+            with_vec::<Target>(),
+            with_vec::<Format>(),
+            with_vec::<ListAttributes>(),
+            with_vec::<ListNumberStyle>(),
+            with_vec::<ListNumberDelim>(),
+            with_vec::<QuoteType>(),
+            with_vec::<MathType>(),
+            with_vec::<Citation>(),
+            with_vec::<CitationMode>(),
+            with_vec::<Alignment>(),
+            with_vec::<ColWidth>(),
+            with_vec::<ColSpec>(),
+            with_vec::<Caption>(),
+            with_vec::<Table>(),
+            with_vec::<TableHead>(),
+            with_vec::<TableBody>(),
+            with_vec::<TableFoot>(),
+            with_vec::<Row>(),
+            with_vec::<Cell>(),
+            with_vec::<Text>(),
+            with_vec::<i64>(),
+            with_vec::<f64>(),
+            with_vec::<bool>(),
+        ];
+        let distinct: std::collections::BTreeSet<_> = names.iter().collect();
+        assert_eq!(
+            distinct.len(),
+            names.len(),
+            "a type is listed twice: {names:?}"
+        );
     }
 
     #[test]

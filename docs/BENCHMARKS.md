@@ -619,8 +619,10 @@ into `main` with a squash, recorded results for `main` follow a two-step flow:
 after merging a change to `main` (or tagging a release), run the Benchmarks
 workflow on `main`, then open a small follow-up pull request that adds the new
 `main`-commit result files and removes any superseded branch-commit files.
-`tools/bench/verify_results.py` enforces `git merge-base --is-ancestor <commit> HEAD`
-so every committed result file traces to a reachable commit in history.
+`tools/bench/verify_results.py` enforces
+`git merge-base --is-ancestor <commit> refs/remotes/origin/main`. A commit on
+`main` stays on `main`, so a result file that passes on a pull request also
+passes on `main` after the squash merge.
 
 ```sh
 python3 tools/bench/suite.py --out benchmarks/results/<commit>-<platform>.json

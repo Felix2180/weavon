@@ -97,6 +97,30 @@
       "reason": "workflow build/CI configuration constant or timeout"
     },
     {
+      "path": ".github/workflows/ignored-tests.yml",
+      "text": "- name: Get the test folder and the data folder of Pandoc 3.14",
+      "class": "record",
+      "reason": "the pinned Pandoc 3.14 oracle that the ignored-tests job installs and checks by SHA-256"
+    },
+    {
+      "path": ".github/workflows/ignored-tests.yml",
+      "text": "- name: Install the Pandoc 3.14 oracle with a SHA-256 check",
+      "class": "record",
+      "reason": "the pinned Pandoc 3.14 oracle that the ignored-tests job installs and checks by SHA-256"
+    },
+    {
+      "path": ".github/workflows/ignored-tests.yml",
+      "text": "PANDOC_URL: https://github.com/jgm/pandoc/releases/download/3.14/pandoc-3.14-linux-amd64.tar.gz",
+      "class": "record",
+      "reason": "the pinned Pandoc 3.14 oracle that the ignored-tests job installs and checks by SHA-256"
+    },
+    {
+      "path": ".github/workflows/ignored-tests.yml",
+      "text": "echo \"WEAVON_ORACLE_PANDOC=$RUNNER_TEMP/pandoc-3.14/bin/pandoc\" >> \"$GITHUB_ENV\"",
+      "class": "record",
+      "reason": "the pinned Pandoc 3.14 oracle that the ignored-tests job installs and checks by SHA-256"
+    },
+    {
       "path": "AGENTS.md",
       "text": "- **Limited memory.** A full build and test run needs much memory. On a machine with 16 GB, set `CARGO_BUILD_JOBS=2` and `RUST_TEST_THREADS=3`. On macOS, run a heavy or hostile input through `tools/measure/bin/limit-run MAX_MB SECONDS COMMAND`.",
       "class": "not-a-fact",
@@ -179,6 +203,12 @@
       "text": "# unwind tables and landing pads (about 2.2 MB). The program installs a panic",
       "class": "not-a-fact",
       "reason": "source code, header, or tool constant, limit, or example"
+    },
+    {
+      "path": "Cargo.toml",
+      "text": "# The host-call rule covers the library code of the layer 0 to 2 crates. Each of",
+      "class": "not-a-fact",
+      "reason": "names the crate layers 0 to 2 that the host-call rule covers, not a count"
     },
     {
       "path": "LICENSE-APACHE",
@@ -1093,34 +1123,6 @@
       "reason": "embedded weavon init starter template sample prose or layout percentage"
     },
     {
-      "path": "crates/weavon-cli/src/cli/tests.rs",
-      "text": "// Each value is the result of `--shift-heading-level-by` in Pandoc 3.13.",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-cli/src/cli/tests.rs",
-      "text": "// Pandoc 3.13 rejects `PLAIN` and `MathML`.",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-cli/src/cli/tests.rs",
-      "text": "// Pandoc 3.13: `--math-method=webtex` uses the codecogs service,",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-cli/src/cli/tests.rs",
-      "text": "// Pandoc 3.13: `--mathjax` gives the default script, `--mathjax=` an empty one.",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
       "path": "crates/weavon-cli/src/convert.rs",
       "text": "// Stream built-in `-t json` directly into a 64 KiB BufWriter so peak RSS",
       "class": "not-a-fact",
@@ -1235,13 +1237,6 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-cli/tests/args.rs",
-      "text": "// ADR 28: the expected results are the results of Pandoc 3.13.",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
       "path": "crates/weavon-cli/tests/audit_compat.rs",
       "text": "// ADR 28: the expected results are the results of Pandoc 3.14.",
       "class": "record",
@@ -1258,34 +1253,6 @@
       "text": "// 7. Doctor reports 194 highlighting languages (excluding internal helper).",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-cli/tests/json_depth.rs",
-      "text": "// ADR 28: the expected results are the results of Pandoc 3.13.",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-cli/tests/lua_scripts.rs",
-      "text": "// ADR 28: the expected results are the results of Pandoc 3.13.",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-cli/tests/lua_scripts.rs",
-      "text": "//! is the output of Pandoc 3.13 for the same command line.",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-cli/tests/pdf.rs",
-      "text": "// ADR 28: the expected results are the results of Pandoc 3.13.",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
     },
     {
       "path": "crates/weavon-cli/tests/pdf_assembly_and_redact.rs",
@@ -1364,12 +1331,6 @@
       "text": "time limit of 60 seconds. The case folders are under `$TMPDIR/cli-s4b/yaml/`.",
       "class": "not-a-fact",
       "reason": "tool, binding, or test timeout, repetition count, or diagnostic wording (60 seconds)"
-    },
-    {
-      "path": "crates/weavon-commonmark/src/blocks.rs",
-      "text": "// Boxed to keep `Node` 16 bytes smaller for paragraphs and other leaves without blanks.",
-      "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
       "path": "crates/weavon-core/src/compat.rs",
@@ -1678,20 +1639,6 @@
       "reason": "hex color formatting helper doc comment"
     },
     {
-      "path": "crates/weavon-docx/src/collab_tests.rs",
-      "text": "//! output of Pandoc 3.13.",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-docx/src/csl.rs",
-      "text": "// The values of Pandoc 3.13 (oracle): an integer wraps in a 64-bit",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
       "path": "crates/weavon-docx/src/lib.rs",
       "text": "// 1. Flat paragraphs with increasing ilvl 0..500 must fail cleanly at max_nesting_depth on 2 MiB stack.",
       "class": "not-a-fact",
@@ -1708,13 +1655,6 @@
       "text": "// Deep XML nesting fails cleanly at max_nesting_depth on a 2 MB stack.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-docx/src/live_fields_tests.rs",
-      "text": "// The oracle output of Pandoc 3.13 for the same document.",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
     },
     {
       "path": "crates/weavon-docx/src/numbering.rs",
@@ -1735,30 +1675,16 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-docx/src/reader_tests.rs",
-      "text": "//! Reader rules found with black-box probes of Pandoc 3.13: emoji runs,",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
       "path": "crates/weavon-docx/src/writer/media.rs",
       "text": "/// Other units keep 5 decimals.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-docx/src/writer/tests.rs",
+      "path": "crates/weavon-docx/src/writer/tests/images.rs",
       "text": "// 0.2% / 3 has the scientific form 6.666666666666667e-2%, so Pandoc",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-docx/src/writer/tests.rs",
-      "text": "/// of the files that gave the Pandoc 3.13 measurements.",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
     },
     {
       "path": "crates/weavon-docx/src/xml.rs",
@@ -1936,13 +1862,6 @@
     },
     {
       "path": "crates/weavon-harness/src/tests.rs",
-      "text": "// 1. Record the whole suite with version A (pandoc 3.13).",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-harness/src/tests.rs",
       "text": "// `record` also applies to its `--version` call, which took at most 0.15 s in 200 runs",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -2111,37 +2030,9 @@
     },
     {
       "path": "crates/weavon-highlight/src/xml.rs",
-      "text": "/// An error in the form of the attoparsec `ParseError` of Pandoc 3.13,",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-highlight/src/xml.rs",
       "text": "/// Runs `f` on a thread with a 2 MB stack, as a library user has it.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-highlight/src/xml.rs",
-      "text": "/// The end-of-file error of Pandoc 3.13: the tag text as Haskell's",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-highlight/src/xml.rs",
-      "text": "/// The messages of Pandoc 3.13 for bad definition files.",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-highlight/tests/clean_languages.rs",
-      "text": "//! black-box runs, with the tokens of the oracle (Pandoc 3.13). Each case",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
     },
     {
       "path": "crates/weavon-highlight/tests/replay.rs",
@@ -2226,13 +2117,6 @@
       "text": "/// Returns the CSS form of the length, for example `50.0%` or `2.5in`.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-html/src/standalone.rs",
-      "text": "/// Pandoc 3.13 output. Written inside a flush region so template indentation",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
     },
     {
       "path": "crates/weavon-html/src/standalone.rs",
@@ -2547,13 +2431,6 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-lua/src/prelude.lua",
-      "text": "-- black-box probes of Pandoc 3.13. Each element calls the global function",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
       "path": "crates/weavon-lua/src/runtime.rs",
       "text": "/// 1 GiB of memory. Restricted and sandboxed mode permit 500 million",
       "class": "not-a-fact",
@@ -2698,20 +2575,6 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-markdown-writer/src/blocks/tests.rs",
-      "text": "/// The cases below give `pandoc -f json -t FORMAT ARGS` (Pandoc 3.13).",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "crates/weavon-markdown-writer/src/blocks/tests.rs",
-      "text": "/// `pandoc -f json -t markdown --reference-links` (Pandoc 3.13): labels",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
       "path": "crates/weavon-markdown-writer/tools/mdw_tool.py",
       "text": "\"img-width\": ([Plain(fimg(\"cap\", attr=A(\"\", [], [(\"width\", \"80%\")])))], \"cap\"),",
       "class": "not-a-fact",
@@ -2782,13 +2645,6 @@
       "text": "// The index reads each character twice, one check for each 64 units.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-markdown/src/wave9_tests.rs",
-      "text": "//! output of Pandoc 3.13 (`-t json`, `--strip-comments` when the case says",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
     },
     {
       "path": "crates/weavon-markdown/tools/differ.py",
@@ -3139,67 +2995,67 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-pdf/tests/embedded_pdf.rs",
+      "path": "crates/weavon-pdf/tests/embedded_pdf/images_and_bates.rs",
       "text": "// 1. Oversized 4000x3000 RGBA PNG (48 MB raw > 32 MiB cap) and 9000x40 RGB PNG (> 8192 px).",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-pdf/tests/embedded_pdf.rs",
+      "path": "crates/weavon-pdf/tests/embedded_pdf/columns_and_checkboxes.rs",
       "text": "// 200% / 50% normalizes to 80% / 20% and stays inside page margin (< 540).",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-pdf/tests/embedded_pdf.rs",
+      "path": "crates/weavon-pdf/tests/embedded_pdf/columns_and_checkboxes.rs",
       "text": "// 30% / 30% normalizes to 50% / 50%.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-pdf/tests/embedded_pdf.rs",
+      "path": "crates/weavon-pdf/tests/embedded_pdf/columns_and_checkboxes.rs",
       "text": "// 40% / 60% columns with default gap=14pt: avail=454, col1=181.6 -> x2 = 72 + 181.6 + 14 = 267.6.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-pdf/tests/embedded_pdf.rs",
+      "path": "crates/weavon-pdf/tests/embedded_pdf/tagging.rs",
       "text": "// A 4 x 4 RGB image needs 52 bytes, so 64 KiB of image data is too long.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-pdf/tests/embedded_pdf.rs",
+      "path": "crates/weavon-pdf/tests/embedded_pdf/tagging.rs",
       "text": "// Each file asks for 32 MiB of decoded bytes, so after a few files the",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-pdf/tests/embedded_pdf.rs",
+      "path": "crates/weavon-pdf/tests/embedded_pdf/column_regressions.rs",
       "text": "// Finding 11: extreme weights 1e308% + 1%.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-pdf/tests/embedded_pdf.rs",
+      "path": "crates/weavon-pdf/tests/embedded_pdf/columns_and_checkboxes.rs",
       "text": "// Invalid widths (\"0%\" and \"abc\") fall back to equal 50/50 split.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-pdf/tests/embedded_pdf.rs",
+      "path": "crates/weavon-pdf/tests/embedded_pdf/css_paged_media.rs",
       "text": "// Page 2 (:left): margin-left 96pt, header has \"Even 2\" + \"Chapter One\" + border rule, footer has \"Page 2 of 3\".",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-pdf/tests/embedded_pdf.rs",
+      "path": "crates/weavon-pdf/tests/embedded_pdf/css_paged_media.rs",
       "text": "// Page 3 (:right): margin-left 54pt, header has \"Chapter Two\" + \"Odd 3\", footer has \"Page 3 of 3\".",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-pdf/tests/embedded_pdf.rs",
+      "path": "crates/weavon-pdf/tests/embedded_pdf/tagging.rs",
       "text": "// The header asks for 8192 x 8192 16-bit RGBA pixels: 512 MiB.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -3265,19 +3121,19 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-server/tests/loopback.rs",
+      "path": "crates/weavon-server/tests/loopback/pandoc_routes.rs",
       "text": "// (well below the 8 MiB HTTP body cap) must be rejected immediately during parsing.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-server/tests/loopback.rs",
+      "path": "crates/weavon-server/tests/loopback/pandoc_routes.rs",
       "text": "// 300,000 JSON values (> MAX_JSON_VALUES = 262,144) in a ~600 KB payload",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-server/tests/loopback.rs",
+      "path": "crates/weavon-server/tests/loopback/pandoc_routes.rs",
       "text": "// pause of 3.5 seconds in a request. Only the request deadline ends the wait.",
       "class": "not-a-fact",
       "reason": "Rust code comment describing algorithm, limit, offset, or unit test (3.5 seconds)"
@@ -4412,23 +4268,9 @@
     },
     {
       "path": "docs/DATA_FILES_LICENCES.md",
-      "text": "Pandoc 3.13). The directory has 195 XML files. It also has 5 patch files",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
-    },
-    {
-      "path": "docs/DATA_FILES_LICENCES.md",
       "text": "The audit in this document used Pandoc 3.13. Nobody has repeated it for",
       "class": "record",
       "reason": "third-party licence attribution or upstream provenance record"
-    },
-    {
-      "path": "docs/DATA_FILES_LICENCES.md",
-      "text": "This document examines the data files that Pandoc 3.13 uses for its output.",
-      "class": "pending",
-      "reason": "present-tense Pandoc 3.13 reference pending branch fix/pandoc-3.14-proof",
-      "branch": "fix/pandoc-3.14-proof"
     },
     {
       "path": "docs/DATA_FILES_LICENCES.md",
@@ -6130,21 +5972,9 @@
     },
     {
       "path": "tools/site/site_data.py",
-      "text": "\"recordedFor\": \"v0.2.0\",",
-      "class": "history",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_data.py",
       "text": "# Result-file-backed v0.3.0 measurements (loaded from `benchmarks/results/` and `spec/`).",
       "class": "record",
       "reason": "recorded v0.3.0 benchmark result-file comment"
-    },
-    {
-      "path": "tools/site/site_data.py",
-      "text": "# The upstream Pandoc 3.13 test suite run, recorded for v0.2.0 (`spec/pandoc-testsuite.json`).",
-      "class": "record",
-      "reason": "site generator template or historical benchmark copy"
     },
     {
       "path": "tools/site/site_data.py",
@@ -6283,18 +6113,6 @@
       "text": "// Probed against Pandoc 3.14 on Windows: -D, --list-*, --version, --help,",
       "class": "record",
       "reason": "Pandoc oracle provenance, compatibility note, or test fixture that names the oracle version"
-    },
-    {
-      "path": "crates/weavon-cli/tests/resources.rs",
-      "text": "// (48 of 4,749 cases in `resources.json`) cannot be materialized, and",
-      "class": "not-a-fact",
-      "reason": "code comment, test fixture, or tool constant (48 of 4,749)"
-    },
-    {
-      "path": "crates/weavon-cli/tests/resources.rs",
-      "text": "// Unix `/dev/null` fixtures (3 of 2,833 cases in `yaml-texts.json`)",
-      "class": "not-a-fact",
-      "reason": "code comment, test fixture, or tool constant (3 of 2,833)"
     },
     {
       "path": "crates/weavon-font/src/tests.rs",
@@ -6805,6 +6623,144 @@
       "text": "        self.assertIn(\"gate: FAIL: 2 of 3 checks failed\", err)",
       "class": "not-a-fact",
       "reason": "count of planted checks in a gate unit test, not a Weavon fact"
+    },
+    {
+      "path": "scripts/workflow_audit.py",
+      "text": "(IGNORED, \"ignored\", \"Install the Pandoc 3.14 oracle with a SHA-256 check\"): \"setup: installs the oracle for the ignored-tests check\",",
+      "class": "record",
+      "reason": "Pandoc oracle provenance, compatibility note, or test fixture that names the oracle version"
+    },
+    {
+      "path": "crates/weavon-pdf/tests/pdf_reader/limits.rs",
+      "text": "// One /Pages node with a 20 KB inline /Resources and 50,000 kids that",
+      "class": "not-a-fact",
+      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-pdf/tests/pdf_reader/limits.rs",
+      "text": "// One page runs form X 20,000 times. The form shows a 10 KB string.",
+      "class": "not-a-fact",
+      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-pdf/tests/pdf_reader/limits.rs",
+      "text": "// 20,000 /Figure elements refer to one 20 KB /Alt string.",
+      "class": "not-a-fact",
+      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-pdf/tests/pdf_reader/limits.rs",
+      "text": "// A 50 KB name as the inherited /Resources and /MediaBox of 20,000",
+      "class": "not-a-fact",
+      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-pdf/tests/pdf_reader/limits.rs",
+      "text": "// A /RoleMap that maps /X to a 50 KB name, and 20,000 /X elements.",
+      "class": "not-a-fact",
+      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-pdf/tests/pdf_reader/limits.rs",
+      "text": "// One `bfrange` of 65,535 codes with a 4 KB destination. Each code",
+      "class": "not-a-fact",
+      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-pdf/tests/pdf_reader/limits.rs",
+      "text": "// A range of 49,152 codes with 32 bytes of text each is 1.5 MiB. The",
+      "class": "not-a-fact",
+      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-pdf/tests/pdf_reader/limits.rs",
+      "text": "// CMap keeps 1 MiB, so the parse stops and `<01>` gets no text.",
+      "class": "not-a-fact",
+      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-pdf/tests/pdf_reader/limits.rs",
+      "text": "// Each CMap keeps 512 KiB and maps `<01>` to `Z`. All CMaps of the",
+      "class": "not-a-fact",
+      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-pdf/tests/pdf_reader/limits.rs",
+      "text": "// document keep at most 4 MiB, so only the first 7 fonts map `<01>`.",
+      "class": "not-a-fact",
+      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-pdf/tests/pdf_reader/limits.rs",
+      "text": "// The reader cuts a destination to 64 bytes: 32 UTF-16 code units.",
+      "class": "not-a-fact",
+      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-server/tests/loopback.rs",
+      "text": "/// The error of Pandoc 3.14 for PDF input, from `pandoc server`.",
+      "class": "record",
+      "reason": "names the oracle version of the recorded Pandoc server error"
+    },
+    {
+      "path": "tools/same_behaviour/README.md",
+      "text": "At the start of a run, after it holds the lock, the kit measures the target folder. When it uses more than `TARGET_LIMIT_BYTES` in `sides.py` (20 GiB), the kit cannot tell which output the run needs, so it deletes the whole folder, prints one line that says so, and builds again. A run that waits for the lock deletes nothing. A full run on one commit leaves 9.25 GiB (measured on 2026-12-09). Two commits need at most twice that, so 20 GiB is above the size of one clean pair.",
+      "class": "not-a-fact",
+      "reason": "time limit or size limit constant of the same-behaviour kit"
+    },
+    {
+      "path": "tools/same_behaviour/README.md",
+      "text": "| One test binary of the `tests` part (`TEST_BINARY_SECONDS`) | 1800 s |",
+      "class": "not-a-fact",
+      "reason": "time limit or size limit constant of the same-behaviour kit"
+    },
+    {
+      "path": "tools/same_behaviour/README.md",
+      "text": "| `cargo` before the first test binary, and each other command that runs in a side (`COMMAND_SECONDS`) | 3600 s |",
+      "class": "not-a-fact",
+      "reason": "time limit or size limit constant of the same-behaviour kit"
+    },
+    {
+      "path": "tools/same_behaviour/README.md",
+      "text": "| One conversion of the `bytes` part (`TIMEOUT_SECONDS`) | 120 s |",
+      "class": "not-a-fact",
+      "reason": "time limit or size limit constant of the same-behaviour kit"
+    },
+    {
+      "path": "tools/same_behaviour/README.md",
+      "text": "| `size_ledger.py` (`LEDGER_SECONDS`) | 600 s |",
+      "class": "not-a-fact",
+      "reason": "time limit or size limit constant of the same-behaviour kit"
+    },
+    {
+      "path": "tools/same_behaviour/README.md",
+      "text": "The message of a test binary names the binary and each test that runs without a result. Rust prints `has been running for over 60 seconds` for such a test.",
+      "class": "not-a-fact",
+      "reason": "time limit or size limit constant of the same-behaviour kit"
+    },
+    {
+      "path": "tools/same_behaviour/test_limits.py",
+      "text": "print(\"   Compiling weavon-server v0.1.0\", flush=True)",
+      "class": "not-a-fact",
+      "reason": "planted output or time limit in a same-behaviour kit test"
+    },
+    {
+      "path": "tools/same_behaviour/test_limits.py",
+      "text": "print(\"test sleeps_for_ever has been running for over 60 seconds\", flush=True)",
+      "class": "not-a-fact",
+      "reason": "planted output or time limit in a same-behaviour kit test"
+    },
+    {
+      "path": "tools/same_behaviour/test_limits.py",
+      "text": "self.assertIn(\"ran longer than 1 s\", str(stop.exception))",
+      "class": "not-a-fact",
+      "reason": "planted output or time limit in a same-behaviour kit test"
+    },
+    {
+      "path": "tools/same_behaviour/test_limits.py",
+      "text": "self.assertIn(\"the sleeper ran longer than 1 s\", str(stop.exception))",
+      "class": "not-a-fact",
+      "reason": "planted output or time limit in a same-behaviour kit test"
     }
   ],
   "classes": [

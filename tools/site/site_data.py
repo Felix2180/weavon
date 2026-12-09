@@ -455,6 +455,21 @@ def _parse_rust_string_slice(text: str, const_name: str, path: Path) -> list[str
     return re.findall(r'"([^"]+)"', body)
 
 
+UNSAFE_OVERRIDE = re.compile(r"#!?\[(?:allow|deny|expect)\(\s*unsafe_code\b")
+
+
+def has_unsafe_override(src_dir: Path) -> bool:
+    """True when a Rust file under `src_dir` allows or denies `unsafe_code` in place of the workspace `forbid`."""
+    if not src_dir.is_dir():
+        return False
+    for rs in src_dir.rglob("*.rs"):
+        if rs.name.startswith("._"):
+            continue
+        if UNSAFE_OVERRIDE.search(rs.read_text(encoding="utf-8", errors="ignore")):
+            return True
+    return False
+
+
 def load_repo_facts(root: Path = ROOT) -> dict:
     """Reads and validates all repository-sourced facts from their single authoritative files."""
     cargo = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
@@ -472,16 +487,7 @@ def load_repo_facts(root: Path = ROOT) -> dict:
         m_toml = tomllib.loads((member_path / "Cargo.toml").read_text(encoding="utf-8"))
         if m_toml["package"].get("publish", True) is not False:
             published += 1
-        src_dir = member_path / "src"
-        has_override = False
-        if src_dir.is_dir():
-            for rs in src_dir.rglob("*.rs"):
-                if rs.name.startswith("._"):
-                    continue
-                if re.search(r"#!?\[(?:allow|deny)\(unsafe_code\)\]", rs.read_text(encoding="utf-8", errors="ignore")):
-                    has_override = True
-                    break
-        if has_override:
+        if has_unsafe_override(member_path / "src"):
             unsafe_boundary.append(Path(member).name)
         else:
             forbid_unsafe += 1
@@ -614,7 +620,7 @@ def load_repo_facts(root: Path = ROOT) -> dict:
         "failing": int(suite_data["totals"]["fail"]),
         "total": int(suite_data["totals"]["run"]),
         "oracle": suite_oracle.replace("pandoc ", "Pandoc "),
-        "recordedFor": "v0.2.0",
+        "excluded": int(suite_data["totals"]["excluded"]),
     }
 
     release_yml = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
@@ -722,8 +728,7 @@ SERVER = _REPO["server"]
 CORPUS = _REPO["corpus"]
 PANDOC_TESTSUITE = _REPO["pandocTestSuite"]
 
-# The upstream Pandoc 3.13 test suite run, recorded for v0.2.0 (`spec/pandoc-testsuite.json`).
-TESTSUITE_LABEL = f"{PANDOC_TESTSUITE['oracle']} test suite, recorded for {PANDOC_TESTSUITE['recordedFor']}"
+TESTSUITE_LABEL = f"{PANDOC_TESTSUITE['oracle']} test suite"
 
 LUA = _REPO["lua"]
 HIGHLIGHT_LANGUAGES = _REPO["highlightLanguages"]

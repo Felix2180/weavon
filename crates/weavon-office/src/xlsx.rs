@@ -73,11 +73,10 @@ fn open_worksheet<'a>(
     load_styles: bool,
     context: &Context,
 ) -> Result<Option<OpenedWorksheet<'a>>> {
-    let native = true;
     let mut package = Package::open(bytes, &context.limits, "XLSX")?;
     let root = package.relationships("")?;
     let workbook = match root.iter().find(|rel| rel_kind(rel, "officeDocument")) {
-        Some(rel) => target(&package, "", rel, native)?,
+        Some(rel) => target(&package, "", rel)?,
         None => "xl/workbook.xml".into(),
     };
     let doc = package.xml(&workbook)?;
@@ -130,21 +129,21 @@ fn open_worksheet<'a>(
     let rel = rels_map
         .get(rel_id.as_str())
         .ok_or_else(|| package.error("Missing sheet relationship"))?;
-    let sheet_path = target(&package, &workbook, rel, native)?;
+    let sheet_path = target(&package, &workbook, rel)?;
 
     let mut strings = Vec::new();
     let mut styles = Vec::new();
     for rel in &rels {
         if rel_kind(rel, "sharedStrings") {
-            let path = target(&package, &workbook, rel, native)?;
+            let path = target(&package, &workbook, rel)?;
             let xml = package.xml(&path)?;
             strings = xml
                 .root
                 .children_ns(&ns, "si")
-                .map(|element| SharedText::from(shared_text(element, &ns, native)))
+                .map(|element| SharedText::from(shared_text(element, &ns)))
                 .collect();
         } else if load_styles && rel_kind(rel, "styles") {
-            let path = target(&package, &workbook, rel, true)?;
+            let path = target(&package, &workbook, rel)?;
             styles = font_styles(&package.xml(&path)?.root, &ns);
         }
     }
@@ -180,7 +179,7 @@ fn cell_has_value(cell: &XmlElement, ns: &str, strings: &[SharedText]) -> bool {
     match cell.attr_unqualified("t") {
         Some("inlineStr") => cell
             .child(ns, "is")
-            .is_some_and(|item| !shared_text(item, ns, true).is_empty()),
+            .is_some_and(|item| !shared_text(item, ns).is_empty()),
         Some("s") => cell
             .child(ns, "v")
             .and_then(|v| lookup_shared_string(&v.text(), strings))
@@ -610,7 +609,7 @@ fn decode_sheet_value(
         let Some(item) = cell.child(ns, "is") else {
             return Ok(SheetValue::Empty);
         };
-        let text = SharedText::from(shared_text(item, ns, true));
+        let text = SharedText::from(shared_text(item, ns));
         *remaining_text = remaining_text
             .checked_sub(text.bytes)
             .ok_or_else(|| package.error("Cell text exceeds the output limit"))?;
@@ -714,19 +713,18 @@ impl BinaryReader for XlsxReader {
     fn read(
         &self,
         bytes: &[u8],
-        options: &ReaderOptions,
+        _options: &ReaderOptions,
         context: &mut Context,
     ) -> weavon_core::Result<Pandoc> {
-        read_xlsx_inner(bytes, options, context).map_err(Into::into)
+        read_xlsx_inner(bytes, context).map_err(Into::into)
     }
 }
 
-fn read_xlsx_inner(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<Pandoc> {
-    let native = options.native_features;
+fn read_xlsx_inner(bytes: &[u8], context: &mut Context) -> Result<Pandoc> {
     let mut package = Package::open(bytes, &context.limits, "XLSX")?;
     let root = package.relationships("")?;
     let workbook = match root.iter().find(|rel| rel_kind(rel, "officeDocument")) {
-        Some(rel) => target(&package, "", rel, native)?,
+        Some(rel) => target(&package, "", rel)?,
         None => "xl/workbook.xml".into(),
     };
     let doc = package.xml(&workbook)?;
@@ -741,15 +739,15 @@ fn read_xlsx_inner(bytes: &[u8], options: &ReaderOptions, context: &mut Context)
     let mut styles = Vec::new();
     for rel in &rels {
         if rel_kind(rel, "sharedStrings") {
-            let path = target(&package, &workbook, rel, true)?;
+            let path = target(&package, &workbook, rel)?;
             let xml = package.xml(&path)?;
             strings = xml
                 .root
                 .children_ns(ns, "si")
-                .map(|element| SharedText::from(shared_text(element, ns, true)))
+                .map(|element| SharedText::from(shared_text(element, ns)))
                 .collect();
         } else if rel_kind(rel, "styles") {
-            let path = target(&package, &workbook, rel, true)?;
+            let path = target(&package, &workbook, rel)?;
             styles = font_styles(&package.xml(&path)?.root, ns);
         }
     }
@@ -771,7 +769,7 @@ fn read_xlsx_inner(bytes: &[u8], options: &ReaderOptions, context: &mut Context)
         let rel = rel_attr(sheet, "id")
             .and_then(|id| rels.get(id))
             .ok_or_else(|| package.error("Missing sheet relationship"))?;
-        let path = target(&package, &workbook, rel, true)?;
+        let path = target(&package, &workbook, rel)?;
         let xml = package.xml(&path)?;
         blocks.push(Block::header(
             2,
@@ -793,7 +791,6 @@ fn read_xlsx_inner(bytes: &[u8], options: &ReaderOptions, context: &mut Context)
                 date1904,
                 &mut remaining_cells,
                 &mut remaining_text,
-                native,
             )?
         {
             blocks.push(table);
@@ -808,10 +805,9 @@ fn read_xlsx_inner(bytes: &[u8], options: &ReaderOptions, context: &mut Context)
 /// Resolves the target of `rel` from the part `owner`.
 ///
 /// Writers such as `openpyxl` (used by `pandas`) write absolute targets like
-/// `/xl/worksheets/sheet1.xml`. Native mode resolves them from the package
-/// root. Compat mode gives the error of Pandoc, which joins the target to the
-/// folder of `owner`.
-fn target(package: &Package<'_>, owner: &str, rel: &Relationship, _native: bool) -> Result<String> {
+/// `/xl/worksheets/sheet1.xml`. The function resolves them from the package
+/// root.
+fn target(package: &Package<'_>, owner: &str, rel: &Relationship) -> Result<String> {
     (internal_target(owner, rel)
         .ok_or_else(|| package.error(format_args!("Invalid target: {}", rel.target))))
     .map_err(Into::into)
@@ -820,11 +816,9 @@ fn target(package: &Package<'_>, owner: &str, rel: &Relationship, _native: bool)
 /// Returns the text of a string item: `si` in the shared strings, or `is` in
 /// an inline string cell.
 ///
-/// Native mode joins the `t` of each rich-text run `r` with no separator, so
+/// The function joins the `t` of each rich-text run `r` with no separator, so
 /// that `Hel` and `lo` give `Hello`, and ignores the phonetic runs `rPh`.
-/// Compat mode joins the text of all child elements with a space, as Pandoc
-/// does.
-fn shared_text(element: &XmlElement, ns: &str, _native: bool) -> String {
+fn shared_text(element: &XmlElement, ns: &str) -> String {
     if let Some(text) = element.child(ns, "t") {
         return (text.text()).into_string();
     }
@@ -1137,7 +1131,10 @@ fn coordinate(value: &str) -> Option<(usize, usize)> {
     (row > 0).then_some((row, col))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "a sheet needs the package, the sheet XML, the shared strings and styles, the date base and the two input limits"
+)]
 fn sheet_table(
     package: &Package<'_>,
     root: &XmlElement,
@@ -1148,7 +1145,6 @@ fn sheet_table(
     date1904: bool,
     remaining_cells: &mut usize,
     remaining_text: &mut u64,
-    _native: bool,
 ) -> Result<Option<Block>> {
     let mut raw_occupied = Vec::new();
     let (mut first_row, mut first_col, mut last_row, mut last_col) = (usize::MAX, usize::MAX, 0, 0);
@@ -1324,7 +1320,7 @@ fn inline_string(
     let Some(item) = cell.child(ns, "is") else {
         return Ok(Vec::new());
     };
-    let text = SharedText::from(shared_text(item, ns, true));
+    let text = SharedText::from(shared_text(item, ns));
     *remaining_text = remaining_text
         .checked_sub(text.bytes)
         .ok_or_else(|| package.error("Cell text exceeds the output limit"))?;
@@ -1531,7 +1527,6 @@ fn split_text<'a>(text: &'a str, mut emit: impl FnMut(TextPart<'a>)) {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
 
     use super::*;
     use crate::package::{R, RELS};

@@ -1692,7 +1692,10 @@ fn utf8_and_string_byte_loops_stop_at_deadline_and_instruction_limit() {
 }
 
 #[test]
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "reads the hook of the Lua state through the C API"
+)]
 fn c_poll_interrupt_preserves_caller_lua_hook() {
     let limits = RuntimeLimits {
         max_instructions: Some(50_000),
