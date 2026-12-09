@@ -11,6 +11,12 @@ sys.path.insert(0, str(ROOT / "tools/measure"))
 import licence_scan
 
 REFERENCE = " ".join(f"word{i}" for i in range(40))
+TOOL = ROOT / "tools/measure/licence_scan.py"
+
+
+def scan(cwd, *args, env=None):
+    return subprocess.run([sys.executable, "-I", str(TOOL), "scan", *args], cwd=cwd, capture_output=True,
+                          text=True, env=env)
 
 
 def git(cwd, *args):
@@ -62,6 +68,41 @@ class CommitHits(unittest.TestCase):
         self.commit({"a.txt": "notes\n"})
         sha = self.commit({"b.txt": REFERENCE})
         self.assertEqual(self.hits(sha), ["b.txt"])
+
+
+class IndexErrors(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.index = Path(self.dir.name) / "licence-index"
+        self.repo = Path(self.dir.name) / "repo"
+        self.repo.mkdir()
+        git(self.repo, "init", "-q")
+        git(self.repo, "commit", "-q", "--allow-empty", "-m", "c")
+        git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def assertToolError(self):
+        result = scan(self.repo, "--index", str(self.index))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+
+    def test_a_missing_index_is_a_tool_error(self):
+        self.assertToolError()
+
+    def test_an_index_folder_with_no_part_is_a_tool_error(self):
+        self.index.mkdir()
+        self.assertToolError()
+
+    def test_an_empty_part_is_a_tool_error(self):
+        licence_scan.write_index(self.index, "ref", licence_scan.shingle_hashes(REFERENCE))
+        (self.index / "other.bin").write_bytes(b"")
+        self.assertToolError()
+
+    def test_a_truncated_part_is_a_tool_error(self):
+        self.index.mkdir()
+        (self.index / "ref.bin").write_bytes(b"\1" * 12)
+        self.assertToolError()
 
 
 if __name__ == "__main__":
