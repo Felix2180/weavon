@@ -294,6 +294,10 @@ class CheckCratesTest(unittest.TestCase):
         result = self.run_check(links={**LINKS, "weavon-cli": ["weavon-markdown", "weavon-pages"], "weavon-pages": []})
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_two_owners_for_one_pair_of_planes_fail(self) -> None:
+        result = self.run_check(arrows=[*ARROWS, ("Layer typesetting", "P2", "P3", "weavon-core")])
+        self.assertFailsWith(result, "P2 -> P3: more than one owner, weavon-core, weavon-typeset")
+
     def test_an_arrow_owner_with_no_layer_row_fails(self) -> None:
         result = self.run_check(arrows=[*ARROWS, ("Alignment", "P1", "P2", "weavon-align")])
         self.assertFailsWith(result, "weavon-align: owner of the arrow 'Alignment' with no row in the layer table")

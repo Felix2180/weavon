@@ -25,7 +25,7 @@ Weavon reads and writes text formats, office formats and PDF. Each kind of forma
 
 ### The arrows
 
-5. These five arrows connect the planes. One crate owns each arrow.
+5. These five arrows connect the planes. One crate owns each arrow. Each pair of a From plane and a To plane has one owner, and the check fails on a second owner.
 
    | Arrow | From | To | Owner |
    | --- | --- | --- | --- |

@@ -247,6 +247,16 @@ def check_planes(record: Record, planes: Planes, links: dict[str, dict[str, froz
         for arrow in planes.arrows
         if arrow.owner not in record.layers
     ]
+    owners = {}
+    for arrow in planes.arrows:
+        for pair in itertools.product(sorted(arrow.sources), sorted(arrow.targets)):
+            owners.setdefault(pair, set()).add(arrow.owner)
+    errors += [
+        f"{source} -> {target}: more than one owner, {', '.join(sorted(found))}"
+        for (source, target), found in sorted(owners.items())
+        if len(found) > 1
+    ]
+
     def group(plane: str) -> str:
         return PLANE_GROUP.get(plane, plane)
 
