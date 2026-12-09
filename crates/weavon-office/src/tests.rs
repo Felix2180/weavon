@@ -2269,8 +2269,62 @@ fn pptx_compat_reads_title_breaks_as_spaces_and_keeps_a_trailing_space() {
     assert_eq!(
         read_back.blocks,
         [
-            Block::header(2, Attr::new("slide-1", vec![], vec![]), words("Venn diagram")),
+            Block::header(
+                2,
+                Attr::new("slide-1", vec![], vec![]),
+                words("Venn diagram")
+            ),
             Block::Para(text),
         ]
+    );
+}
+
+/// Pandoc 3.14 compat mode: a table cell drops the space at its end.
+#[test]
+fn pptx_compat_drops_the_trailing_space_of_a_table_cell() {
+    let row = |a: &str, b: &str| Row {
+        cells: [a, b]
+            .iter()
+            .map(|text| Cell {
+                content: vec![Block::Plain(words(text))],
+                ..Cell::default()
+            })
+            .collect(),
+        ..Row::default()
+    };
+    let table = weavon_ast::Table {
+        col_specs: vec![weavon_ast::ColSpec::default(); 2],
+        head: TableHead {
+            rows: vec![row("a", "b")],
+            ..TableHead::default()
+        },
+        bodies: vec![weavon_ast::TableBody {
+            body: vec![row("c", "d")],
+            ..weavon_ast::TableBody::default()
+        }],
+        ..weavon_ast::Table::default()
+    };
+    let doc = Pandoc {
+        blocks: vec![Block::Table(Box::new(table))],
+        ..Pandoc::default()
+    };
+    let bytes = write(&doc, &WriterOptions::default(), &mut native()).unwrap();
+    let mut parts = pptx_parts(&bytes);
+    let slide = std::str::from_utf8(&parts["ppt/slides/slide1.xml"])
+        .unwrap()
+        .replace("<a:t>c</a:t>", "<a:t>c </a:t>");
+    assert!(slide.contains("<a:t>c </a:t>"));
+    parts.insert("ppt/slides/slide1.xml".into(), slide.into_bytes());
+    let mut zip = ArchiveWriter::new();
+    for (path, bytes) in &parts {
+        zip.write_deflated(path, bytes).unwrap();
+    }
+    let read_back = read("pptx", &zip.finish().unwrap(), &mut Context::pure()).unwrap();
+    let Block::Table(table) = &read_back.blocks[1] else {
+        panic!("expected a table, got {:?}", read_back.blocks);
+    };
+    assert_eq!(
+        table.bodies[0].body[0].cells[0].content,
+        [Block::Plain(words("c"))]
     );
 }
