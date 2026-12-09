@@ -1809,7 +1809,7 @@ def _generated_site_paths() -> set[str]:
 
 
 def _check_generated_site(root: Path, repo: dict) -> tuple[set[str], list[Finding]]:
-    """Verifies generated `site/` and `assets/` files byte-for-byte when `repo` matches module data."""
+    """Verifies generated `site/` and `assets/` files byte-for-byte. When `repo` differs from the module data, reports that no compare ran."""
     import build_site  # noqa: E402
 
     site_out = build_site.outputs()
@@ -1817,8 +1817,20 @@ def _check_generated_site(root: Path, repo: dict) -> tuple[set[str], list[Findin
     gen_paths = {"site/" + k for k in site_out.keys()} | {"assets/" + k for k in repo_out.keys()}
     findings: list[Finding] = []
 
-    # When `root` has the same repo facts as build_site's loaded module, compare every generated file byte-for-byte.
-    if repo == D._REPO:
+    # build_site renders from the facts that it loaded at import, so the compare is valid only for a tree with those facts.
+    if repo != D._REPO:
+        differing = sorted(key for key in repo.keys() | D._REPO.keys() if repo.get(key) != D._REPO.get(key))
+        findings.append(
+            Finding(
+                fact="site_generated",
+                path="site/",
+                line=0,
+                status="stale",
+                found=f"not compared: the facts of {root} differ from the facts that build_site loaded ({', '.join(differing)})",
+                expected="run `python3 -B tools/site/check_facts.py` from the checkout that holds this tree",
+            )
+        )
+    else:
         for rel, content in sorted(site_out.items()):
             p = root / "site" / rel
             data = content.encode("utf-8") if isinstance(content, str) else content
