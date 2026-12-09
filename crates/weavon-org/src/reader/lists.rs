@@ -149,11 +149,8 @@ impl Parser<'_> {
                     .iter()
                     .position(|&b| b != b' ' && b != b'\t')
                     .unwrap_or(bytes.len());
-                if indent == bytes.len()
-                    || weavon_core::shared::str_from(line, indent)
-                        .trim()
-                        .is_empty()
-                {
+                let text = weavon_core::shared::str_from(line, indent).trim_start();
+                if text.trim_end().is_empty() {
                     blank += 1;
                     position += 1;
                     // Two blank lines end an item only while it is still its
@@ -169,10 +166,11 @@ impl Parser<'_> {
                 let rest = lines.get(position..).unwrap_or_default();
                 let owned = if indent <= item.indent {
                     self.owned_block(rest, offset + position, boundaries, threshold)
-                } else if position
-                    .checked_sub(1)
-                    .and_then(|previous| lines.get(previous))
-                    .is_some_and(|previous| !Affiliated::default().read(previous))
+                } else if text.starts_with("#+")
+                    && position
+                        .checked_sub(1)
+                        .and_then(|previous| lines.get(previous))
+                        .is_some_and(|previous| !Affiliated::default().read(previous))
                 {
                     // A keyword inside the item takes along a block that starts
                     // left of the item's text. Checking only the first keyword of

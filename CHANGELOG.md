@@ -32,6 +32,9 @@ This file records each notable change to Weavon. The version numbers follow
 - Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the Org reader for definition text before a block, a comment
   or a silent block in a definition list item. The text stays a paragraph
   (#92).
+- The Org reader checks for a keyword block in a list item only on a line that
+  starts with `#+`. Since #91 it read the indentation of each item line three
+  more times at each list level, so a deep list took longer to read.
 - Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the Org reader for drawers. A line `:END:` opens a drawer
   when a later `:END:` line closes it. A drawer name is any text without a
   space or a colon. A drawer runs past a headline. The reader hides a
