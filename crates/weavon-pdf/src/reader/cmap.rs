@@ -820,10 +820,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the variable `WEAVON_TIMING` switches on the timing assertion of the test"
-    )]
     fn repeated_ranges_count_each_code() {
         // 200 copies of the same full range: each copy has 65,535 codes,
         // but the map never grows. The step count stops the work after

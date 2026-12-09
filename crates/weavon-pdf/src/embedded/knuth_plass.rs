@@ -3606,10 +3606,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the variable `WEAVON_TIMING` switches on the timing assertion of the test"
-    )]
     fn bounds_item_construction_and_solver_budget_on_adversarial_inputs() -> Result<()> {
         let (mut ts, id) = test_typeset()?;
 

@@ -1,10 +1,5 @@
 //! Builds the hyphenation and font coverage data.
 
-#![expect(
-    clippy::disallowed_methods,
-    reason = "the `Host` rule covers library code, not build scripts"
-)]
-
 use std::fmt::Write as _;
 use std::io::{self, Read};
 use std::{env, fs, path::PathBuf};

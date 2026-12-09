@@ -3,10 +3,6 @@
 //! hostile input.
 
 #![cfg(test)]
-#![expect(
-    clippy::disallowed_methods,
-    reason = "the `Host` rule covers library code, not tests"
-)]
 
 use std::io::Write as _;
 use std::time::{Duration, Instant};

@@ -1,10 +1,6 @@
 //! Compare DOCX output with the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> executable.
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
-#![expect(
-    clippy::disallowed_methods,
-    reason = "the `Host` rule covers library code, not tests"
-)]
 
 use std::collections::BTreeMap;
 use std::io::Write;
