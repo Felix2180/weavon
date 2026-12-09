@@ -420,13 +420,16 @@ impl VerticalAlign {
 
     /// The shift from the natural position, in points. A percentage is a
     /// fraction of `line_height`, as in CSS.
+    /// The shift is at most 720 points, ten inches, in each direction, so a
+    /// hostile value cannot overflow the page geometry.
     pub(super) fn shift(self, font_size: f64, line_height: f64) -> f64 {
-        match self {
+        let shift = match self {
             VerticalAlign::Length(points) => points,
             VerticalAlign::Em(factor) => factor * font_size,
             VerticalAlign::Percent(fraction) => fraction * line_height,
             _ => 0.0,
-        }
+        };
+        shift.clamp(-720.0, 720.0)
     }
 }
 
@@ -2970,17 +2973,12 @@ mod tests {
         let shift = |value: &str| VerticalAlign::parse(value).map(|align| align.shift(10.0, 14.0));
         assert_eq!(shift("baseline"), Some(0.0));
         assert_eq!(shift("middle"), Some(0.0));
-        // A length is in points.
         assert_eq!(shift("-6pt"), Some(-6.0));
-        // `em` is a multiple of the font size.
         assert_eq!(shift("-0.2em"), Some(-2.0));
         assert_eq!(shift("1.5em"), Some(15.0));
-        // `ex` counts as half an `em`.
         assert_eq!(shift("2ex"), Some(10.0));
-        // A percentage is a fraction of the line height.
         assert_eq!(shift("50%"), Some(7.0));
         assert_eq!(shift("-25%"), Some(-3.5));
-        // Unknown units and malformed values are rejected.
         assert_eq!(shift("2vw"), None);
         assert_eq!(shift("em"), None);
     }

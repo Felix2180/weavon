@@ -548,36 +548,23 @@ impl ImagePiece {
     }
 }
 
-/// The distance of an inline image above and below the text baseline, in
-/// points, after its `vertical-align` shift.
-fn image_edges(image: &SegImage, base: f64, line_height: f64) -> (f64, f64) {
-    image_edges_parts(image.height, image.align, base, line_height)
-}
-
-/// The bottom and the top of an inline image of `height`, as distances from
-/// the text baseline (positive is up), after its `vertical-align` shift.
-/// `base` is the font size, and `line_height` is the line height in points
-/// that a percentage refers to.
-pub(super) fn image_edges_parts(
-    height: f64,
-    align: VerticalAlign,
-    base: f64,
-    line_height: f64,
-) -> (f64, f64) {
-    let (bottom, top) = match align {
-        VerticalAlign::Baseline => (-0.2 * base, -0.2 * base + height),
-        VerticalAlign::Middle => {
-            let half = 0.3 * base + height / 2.0;
-            (-half, half)
-        }
-        VerticalAlign::Top | VerticalAlign::TextTop => (0.3 * base, 0.9 * base + height),
-        VerticalAlign::Bottom | VerticalAlign::TextBottom => (-0.3 * base - height, -0.3 * base),
-        VerticalAlign::Length(_) | VerticalAlign::Em(_) | VerticalAlign::Percent(_) => {
-            let shift = align.shift(base, line_height);
-            (-0.2 * base + shift, -0.2 * base + height + shift)
-        }
-    };
-    (bottom, top)
+impl SegImage {
+    /// The bottom and the top of the image as distances from the text
+    /// baseline, positive up. The text line reaches `0.9 * base` above the
+    /// baseline and `0.3 * base` below it, and the x-height is `0.5 * base`.
+    fn edges(&self, base: f64, line_height: f64) -> (f64, f64) {
+        let height = self.height;
+        let bottom = match self.align {
+            VerticalAlign::Baseline => -0.2 * base,
+            VerticalAlign::Middle => 0.25 * base - height / 2.0,
+            VerticalAlign::Top | VerticalAlign::TextTop => 0.9 * base - height,
+            VerticalAlign::Bottom | VerticalAlign::TextBottom => -0.3 * base,
+            VerticalAlign::Length(_) | VerticalAlign::Em(_) | VerticalAlign::Percent(_) => {
+                -0.2 * base + self.align.shift(base, line_height)
+            }
+        };
+        (bottom, bottom + height)
+    }
 }
 
 /// A laid-out formula in a text flow, in points.
@@ -805,9 +792,6 @@ impl Line {
     fn math_extra(&self, base: f64, line_height: f64) -> (f64, f64) {
         let mut extra = (0.0f64, 0.0f64);
         let mut is_display = false;
-        // The line box holds the text: 0.9 em above the baseline and 0.3 em
-        // below. An image or a formula that reaches past that edge adds the
-        // room it needs.
         for seg in &self.segs {
             match &seg.boxed {
                 Some(SegBox::Math(piece)) => {
@@ -818,10 +802,9 @@ impl Line {
                     }
                 }
                 Some(SegBox::Image(piece)) => {
-                    let (bottom, top) =
-                        image_edges_parts(piece.height, piece.align, base, line_height);
+                    let (bottom, top) = piece.edges(base, line_height);
                     extra.0 = extra.0.max(top - 0.9 * base);
-                    extra.1 = extra.1.max(0.3 * base - bottom);
+                    extra.1 = extra.1.max(-0.3 * base - bottom);
                 }
                 _ => {}
             }
@@ -4087,8 +4070,7 @@ impl<'d> Layout<'d, '_> {
             }
             match &seg.boxed {
                 Some(SegBox::Image(image)) => {
-                    let (bottom, _) = image_edges(image, size, lh);
-                    let bottom = baseline + bottom;
+                    let bottom = baseline + image.edges(size, lh).0;
                     let parent = link_elem.unwrap_or_else(|| self.tags.top());
                     let rect = [cursor, bottom, cursor + advance, bottom + image.height];
                     self.draw_image(image.index, rect, &image.alt, parent);
@@ -4806,14 +4788,9 @@ impl<'d> Layout<'d, '_> {
             }
         }
         let mut idx = 0;
-        // The first line of a paragraph starts below the line above it, so
-        // it does not use the space that an image needs below the baseline.
-        let mut first = true;
         while let Some(cur_line) = lines.get(idx) {
             let (above, below) = cur_line.line_vertical_extra(base, lh, &self.ts);
             let (above, below) = (above.max(0.0), below.max(0.0));
-            let below = if first { 0.0 } else { below };
-            first = false;
             let page_before = self.page;
             self.ensure(lh + above + below)?;
             if self.page != page_before {

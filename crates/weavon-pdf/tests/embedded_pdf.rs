@@ -1932,7 +1932,8 @@ fn vertical_align_places_an_inline_image_against_the_text_line() {
 #[test]
 fn an_extreme_vertical_align_stays_bounded() {
     let (_, bounded) = inline_image_line("vertical-align: 720pt");
-    for align in ["1e308em", "1e300pt", "1e300%"] {
+    let huge_length = format!("1{}pt", "0".repeat(300));
+    for align in ["1e308em", huge_length.as_str(), "1e300%"] {
         let (_, rect) = inline_image_line(&format!("vertical-align: {align}"));
         assert!(
             rect.iter().all(|value| value.is_finite()),
