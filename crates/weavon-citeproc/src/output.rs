@@ -1148,4 +1148,52 @@ mod tests {
             .expect("render Tag::Names");
         assert_eq!(stringify(&rendered), "de la Cruz");
     }
+
+    #[test]
+    fn punctuation_moves_into_a_quote_at_the_end_of_a_formatted_part() {
+        // Pandoc 3.14 with the default style: a book titled `Notes on "the sea"`
+        // gives `*Notes on "the Sea."*`, and `Notes on **"the sea"**` gives
+        // `*Notes on **"the Sea."***`.
+        let quoted = |parts: Vec<Inline>| Inline::Quoted(QuoteType::DoubleQuote, parts);
+        let sea = || vec![Inline::Str("sea".into())];
+        let moved = move_punctuation_inside_quotes(vec![
+            Inline::Emph(vec![Inline::Strong(vec![quoted(sea())])]),
+            Inline::Str(". In".into()),
+        ]);
+        let mut sea_dot = sea();
+        sea_dot.push(Inline::Str(".".into()));
+        assert_eq!(
+            moved,
+            vec![
+                Inline::Emph(vec![Inline::Strong(vec![quoted(sea_dot)])]),
+                Inline::Str(" In".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn punctuation_stops_at_the_first_quote_and_at_text_after_it() {
+        // Pandoc 3.14: `"a "deep""` gives `"a "Deep"."`, and `Notes on "the sea" now`
+        // keeps the period after the title.
+        let quoted = |parts: Vec<Inline>| Inline::Quoted(QuoteType::DoubleQuote, parts);
+        let inner = quoted(vec![Inline::Str("deep".into())]);
+        let moved = move_punctuation_inside_quotes(vec![
+            Inline::Emph(vec![quoted(vec![Inline::Str("a".into()), Inline::Space, inner.clone()])]),
+            Inline::Str(".".into()),
+        ]);
+        assert_eq!(
+            moved,
+            vec![Inline::Emph(vec![quoted(vec![
+                Inline::Str("a".into()),
+                Inline::Space,
+                inner,
+                Inline::Str(".".into()),
+            ])])]
+        );
+        let kept = vec![
+            Inline::Emph(vec![quoted(vec![Inline::Str("sea".into())]), Inline::Str(" now".into())]),
+            Inline::Str(".".into()),
+        ];
+        assert_eq!(move_punctuation_inside_quotes(kept.clone()), kept);
+    }
 }
