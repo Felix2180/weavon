@@ -554,7 +554,8 @@ impl<'a> Render<'a> {
                 {
                     wrapped("{=", "=}", contents)
                 } else if attr.is_empty() {
-                    contents
+                    // Pandoc keeps a span without attributes as `[x]{}`.
+                    wrapped("[", "]{}", contents)
                 } else {
                     wrapped("[", &weavon_data::concat2("]", &attributes(attr)), contents)
                 }

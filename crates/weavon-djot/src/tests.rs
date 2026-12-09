@@ -95,6 +95,37 @@ fn writer_alternates_bullet_markers_like_pandoc() {
 }
 
 #[test]
+fn writer_keeps_spans_without_attributes_like_pandoc() {
+    let span = |nodes| Inline::span(Attr::default(), nodes);
+    let cases = [
+        (vec![span(vec![plain("x")])], "[x]{}\n"),
+        (
+            vec![plain("a"), span(vec![plain("x")]), plain("z")],
+            "a[x]{}z\n",
+        ),
+        (vec![span(vec![])], "[]{}\n"),
+        (
+            vec![Inline::Emph(vec![span(vec![plain("x")])])],
+            "_[x]{}_\n",
+        ),
+        (
+            vec![Inline::span(
+                Attr::new("i", vec![], vec![]),
+                vec![plain("x")],
+            )],
+            "[x]{#i}\n",
+        ),
+    ];
+    for (nodes, expected) in cases {
+        let doc = Pandoc {
+            blocks: vec![Block::Para(nodes)],
+            ..Pandoc::default()
+        };
+        assert_eq!(write(&doc, &mut Context::pure()).unwrap(), expected);
+    }
+}
+
+#[test]
 fn writer_always_writes_the_figure_caption_div() {
     let figure = |blocks| {
         Block::Figure(Box::new((
