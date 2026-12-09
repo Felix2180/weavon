@@ -126,7 +126,7 @@ fn jpeg(width: u16, height: u16, unit: u8, density: u16) -> Vec<u8> {
 }
 
 /// The images of the size tests. The pixel sizes and resolutions are those
-/// of the files that gave the <!-- facts:history-start -->Pandoc 3.13<!-- facts:history-end --> measurements.
+/// of the files that gave the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> measurements.
 fn size_test_images() -> Vec<(&'static str, Vec<u8>)> {
     vec![
         // 3779 dots per meter: Pandoc reads 95 dpi.
@@ -174,7 +174,7 @@ fn sized_document(
         options.reference_doc = Some("ref.docx".into());
     }
     let host = weavon_core::PureHost {
-        files,
+        files: files.clone(),
         ..weavon_core::PureHost::default()
     };
     let mut context = Context::new(Box::new(host));
@@ -184,6 +184,11 @@ fn sized_document(
         blocks,
         ..Pandoc::default()
     };
+    let saved: Vec<_> = files
+        .iter()
+        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+        .collect();
+    crate::oracle_dump::writer_input(&doc, &options, &mut context, &saved);
     let bytes = super::DocxWriter
         .write(&doc, &options, &mut context)
         .unwrap();

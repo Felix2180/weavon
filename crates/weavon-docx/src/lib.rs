@@ -13,6 +13,8 @@ mod ns;
 mod numbering;
 mod omml;
 #[cfg(test)]
+mod oracle_dump;
+#[cfg(test)]
 mod reader_tests;
 mod shadow;
 mod styles;

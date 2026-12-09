@@ -904,9 +904,10 @@ local function is_callable(value)
 end
 
 -- `pandoc.write_classic`: a classic custom writer. The behaviour comes from
--- black-box probes of <!-- facts:history-start -->Pandoc 3.13<!-- facts:history-end -->. Each element calls the global function
--- of its name (normal indexing, so a metatable of `_G` takes part) with
--- the strings of its children, which come first. Each list of blocks calls
+-- black-box probes of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> (`tools/classic-probe.py`).
+-- Each element calls the global function of its name (normal indexing, so
+-- a metatable of `_G` takes part) with the strings of its children, which
+-- come first. Each list of blocks calls
 -- `Blocksep` one time, before its blocks, and joins them with the result.
 -- `Doc` gets the body, the metadata (rendered strings, booleans, lists and
 -- tables, keys in order) and the variables of the writer options; Pandoc

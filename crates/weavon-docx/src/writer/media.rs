@@ -6,7 +6,7 @@ use weavon_archive::media::{
     decode_data_uri, decode_percent_bytes, extension_for_mime, image_size_and_mime,
 };
 use weavon_ast::{Attr, Inline, Target};
-use weavon_core::shared::stringify;
+use weavon_core::shared::{is_haskell_space, stringify};
 use weavon_core::{Context, Diagnostic, Error, LogMessage, PathKind, Result};
 use weavon_vector::SvgLimits;
 
@@ -409,7 +409,7 @@ enum Dimension {
 
 impl Dimension {
     /// Reads digits with an optional fraction (`2`, `2.5`, but not `.5`,
-    /// `2.` or `1e3`) and a unit. A number without a unit is in pixels.
+    /// `2.` or `1e3`), optional spaces and a unit.
     fn parse(value: &str) -> Option<Self> {
         let integer = value.bytes().take_while(u8::is_ascii_digit).count();
         if integer == 0 {
@@ -426,7 +426,7 @@ impl Dimension {
             }
         }
         let number = value[..end].parse::<f64>().ok()?;
-        Some(match &value[end..] {
+        Some(match value[end..].trim_start_matches(is_haskell_space) {
             "" | "px" => Self::Pixel(number.floor()),
             "in" => Self::Inch(number),
             "cm" => Self::Centimeter(number),
@@ -641,8 +641,19 @@ mod tests {
         assert_eq!(Dimension::parse("2.5in"), Some(Dimension::Inch(2.5)));
         assert_eq!(Dimension::parse("3em"), Some(Dimension::Em(3.0)));
         assert_eq!(Dimension::parse("50%"), Some(Dimension::Percent(50.0)));
+        assert_eq!(Dimension::parse("2 \t\u{a0}in"), Some(Dimension::Inch(2.0)));
+        assert_eq!(Dimension::parse("120 "), Some(Dimension::Pixel(120.0)));
         for invalid in [
-            "", ".5in", "2.in", "1e3px", "-2in", " 2in", "2 in", "2IN", "50%25",
+            "",
+            ".5in",
+            "2.in",
+            "1e3px",
+            "-2in",
+            " 2in",
+            "2in ",
+            "2\u{2028}in",
+            "2IN",
+            "50%25",
         ] {
             assert_eq!(Dimension::parse(invalid), None, "{invalid}");
         }
