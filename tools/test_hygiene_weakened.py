@@ -79,6 +79,13 @@ class WeakenedChecksTest(unittest.TestCase):
             ["crates/demo/src/lib.rs:6: new skip mark with no register or issue id: if cfg!(windows) {"],
         )
 
+    def test_platform_code_that_returns_in_a_later_block_is_no_skip(self) -> None:
+        self.write("crates/demo/src/lib.rs",
+                   '#[test]\n#[ignore = "slow, LIM-1"]\nfn old() {}\nfn f(p: &str) -> &str {\n'
+                   '    if cfg!(windows) {\n        if let Some(r) = p.strip_prefix("x") {\n'
+                   '            return r;\n        }\n    }\n    p\n}\n')
+        self.assertEqual(self.findings(), [])
+
     def test_a_raised_baseline_number_fails(self) -> None:
         self.write("tools/measure/size_ledger.py", LEDGER.format(size="105", tail=""))
         self.assertEqual(
