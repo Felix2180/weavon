@@ -103,7 +103,7 @@ impl Redline {
         let at = self
             .rels
             .find(&format!(r#"Target="{target}""#))
-            .unwrap_or_else(|| panic!("no relationship to {part}: {}", self.rels));
+            .expect("a relationship to the image part");
         let start = self.rels[..at].rfind(r#"Id=""#).unwrap() + 4;
         let end = start + self.rels[start..].find('"').unwrap();
         self.rels[start..end].to_owned()

@@ -2,12 +2,14 @@
 
 use std::io::IsTerminal;
 
-use weavon::ast::Pandoc;
 use weavon::ast::diff::{DiffOptions, DiffStats, diff_documents, render_criticmarkup_diff};
+use weavon::ast::walk::{VisitorMut, walk_mut};
+use weavon::ast::{Inline, Pandoc};
 use weavon::{
-    CompatMode, Context, Error, Extension, Output, Result, WriterOptions, default_extensions,
-    formats,
+    CompatMode, Context, Error, Extension, MediaBag, Output, Result, WriterOptions,
+    default_extensions, formats,
 };
+use weavon_archive::media::hashed_media_path;
 
 use super::args::{Arg, Args};
 use super::document::{LoadOptions, load, native_context, note, write_output};
@@ -107,12 +109,20 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
             "weavon diff: give two inputs, OLD and NEW.\nTry weavon diff --help for more information.",
         ));
     };
-    let read = |path: &str, format: Option<String>| -> Result<Pandoc> {
+    let mut media = MediaBag::default();
+    let mut read = |path: &str, format: Option<String>| -> Result<Pandoc> {
         let options = LoadOptions {
             from: format,
             ..LoadOptions::default()
         };
-        Ok(load(Some(path), &options, &mut native_context())?.doc)
+        let mut context = native_context();
+        let mut doc = load(Some(path), &options, &mut context)?.doc;
+        let mut share = ShareMedia {
+            from: &context.media,
+            into: &mut media,
+        };
+        walk_mut(&mut doc, &mut share);
+        Ok(doc)
     };
     // A binary output to a terminal fails before any read or render.
     let format = to.unwrap_or_else(|| DiffFormat::for_output(output.as_deref()));
@@ -135,7 +145,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     if stats {
         note(&stats_line(&result.stats));
     }
-    let bytes = render(&result.document, format, standalone)?;
+    let bytes = render(&result.document, format, standalone, media)?;
     write_output(output.as_deref(), &bytes)?;
     let differs = old.meta != new.meta
         || result.stats.blocks_added > 0
@@ -144,6 +154,29 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         || result.stats.words_added > 0
         || result.stats.words_removed > 0;
     Ok(if exit_code && differs { 1 } else { 0 })
+}
+
+/// Moves the images of one input into the media of the redline. Each image
+/// gets a name from a hash of its bytes. Thus an image in both inputs is one
+/// part, and two images with one name but other bytes stay two parts.
+struct ShareMedia<'a> {
+    from: &'a MediaBag,
+    into: &'a mut MediaBag,
+}
+
+impl VisitorMut for ShareMedia<'_> {
+    fn inline(&mut self, inline: &mut Inline) {
+        let Inline::Image(image) = inline else {
+            return;
+        };
+        let target = &mut image.2;
+        let Some(item) = self.from.get(&target.url) else {
+            return;
+        };
+        let name = hashed_media_path(&target.url, &item.contents);
+        self.into.insert(name.clone(), item.clone());
+        target.url = name;
+    }
 }
 
 fn stats_line(stats: &DiffStats) -> String {
@@ -158,7 +191,9 @@ fn stats_line(stats: &DiffStats) -> String {
     )
 }
 
-fn render(doc: &Pandoc, format: DiffFormat, standalone: bool) -> Result<Vec<u8>> {
+fn render(doc: &Pandoc, format: DiffFormat, standalone: bool, media: MediaBag) -> Result<Vec<u8>> {
+    let mut context = native_context();
+    context.media = media;
     let (writer, extra) = match format {
         DiffFormat::CriticMarkup => {
             let mut text = render_criticmarkup_diff(doc);
@@ -176,14 +211,9 @@ fn render(doc: &Pandoc, format: DiffFormat, standalone: bool) -> Result<Vec<u8>>
         DiffFormat::Pdf => {
             let mut options = WriterOptions::default();
             options.native_features = true;
-            return weavon_pdf::write_embedded_pdf_from_writer_options(
-                doc,
-                &options,
-                &mut native_context(),
-            );
+            return weavon_pdf::write_embedded_pdf_from_writer_options(doc, &options, &mut context);
         }
     };
-    let mut context = native_context();
     let mut options = WriterOptions::default();
     options.extensions = default_extensions(writer);
     options.native_features = true;
@@ -251,8 +281,13 @@ mod tests {
             blocks: vec![para("Kept."), para("Added."), para("Extra.")],
         };
         let diff = diff_documents(&old, &new, &DiffOptions::default());
-        let html =
-            String::from_utf8(render(&diff.document, DiffFormat::Html, true).unwrap()).unwrap();
+        let rendered = render(
+            &diff.document,
+            DiffFormat::Html,
+            true,
+            weavon::MediaBag::default(),
+        );
+        let html = String::from_utf8(rendered.unwrap()).unwrap();
         assert!(html.contains("<div class=\"insertion\">"), "{html}");
         assert!(html.contains("<div class=\"deletion\">"), "{html}");
         assert!(html.contains(".insertion"), "{html}");
