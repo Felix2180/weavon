@@ -501,6 +501,7 @@ fn stop_server(base_url: &str, handle: thread::JoinHandle<()>) {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "LIM-267: stdout has CRLF line ends on Windows")]
 fn url_clipper_converts_to_epub_pdf_and_markdown_and_respects_offline_and_compat() {
     let (base_url, hits, server) = spawn_clipper_server(20);
     let article_url = format!("{base_url}/article");
