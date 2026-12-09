@@ -1,3 +1,6 @@
+//! The `curdir` writer variable of a Lua filter under `--sandbox`. Native mode
+//! hides it. Compat mode keeps the working directory, as the oracle does.
+
 #![allow(clippy::panic, clippy::unwrap_used)]
 
 use std::process::Command;
