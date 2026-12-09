@@ -5,10 +5,6 @@ use std::path::Path;
 use std::time::Duration;
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "LIM-270: Unix-only conformance units are skipped on Windows"
-)]
 fn each_unit_of_the_baseline_passes() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let weavon = Path::new(env!("CARGO_BIN_EXE_weavon"));
