@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Tests for tools/check_adrs.py with planted faults in a copy of docs/adr/."""
 
 from __future__ import annotations
 

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Tests for tools/adr/check_crates.py with planted faults."""
 
 from __future__ import annotations
 

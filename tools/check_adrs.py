@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
-"""Check the index and the sections of the decision records in docs/adr/.
-
-Exit 0 when the records are complete, and 1 when a check fails.
-"""
+"""Check the index and the sections of the decision records in docs/adr/."""
 
 from __future__ import annotations
 

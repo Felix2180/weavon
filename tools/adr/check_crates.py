@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
-"""Compare the crate tables of docs/adr/0006-crates.md with cargo metadata.
-
-Exit 0 when they agree, 1 when they differ, and 2 when an input cannot be read.
-"""
+"""Compare the crate tables of docs/adr/0006-crates.md with cargo metadata."""
 
 from __future__ import annotations
 
