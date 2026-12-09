@@ -48,7 +48,6 @@ const PANDOC_HEADINGS: [Heading; 9] = [
     heading(None, 0, false, false, "272727", None),
 ];
 
-const BODY_FONT: &str = "Aptos";
 const DISPLAY_FONT: &str = "Aptos Display";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -95,7 +94,7 @@ impl Styles {
             pending_source_code: None,
             extra: budget.xml(),
             theme: highlight_theme(options)?,
-            doc_defaults: (!native && reference.is_none()).then(|| doc_defaults(lang)),
+            doc_defaults: reference.is_none().then(|| doc_defaults(native, lang)),
         };
         if let Some(reference) = reference {
             for element in reference.root.children_local("style") {
@@ -178,7 +177,7 @@ impl Styles {
             let properties = if builtin_native {
                 let size = [44, 34, 28, 26, 24, 22, 22, 22, 22, 22][outline];
                 format!(
-                    r#"<w:pPr><w:keepNext /><w:keepLines /><w:spacing w:before="300" w:after="100" /><w:outlineLvl w:val="{outline}" /></w:pPr><w:rPr><w:b /><w:bCs /><w:color w:val="17344A" /><w:sz w:val="{size}" /><w:szCs w:val="{size}" /></w:rPr>"#
+                    r#"<w:basedOn w:val="Normal" /><w:pPr><w:keepNext /><w:keepLines /><w:spacing w:before="300" w:after="100" /><w:outlineLvl w:val="{outline}" /></w:pPr><w:rPr><w:b /><w:bCs /><w:color w:val="17344A" /><w:sz w:val="{size}" /><w:szCs w:val="{size}" /></w:rPr>"#
                 )
             } else if let Some(heading) = PANDOC_HEADINGS.get(outline) {
                 compat_heading(level, heading)
@@ -508,8 +507,11 @@ fn compat_heading(level: usize, heading: &Heading) -> String {
     out
 }
 
-/// As in Pandoc output, a valid `lang` replaces the default language of its script.
-fn doc_defaults(lang: Option<&str>) -> String {
+/// As in Pandoc output, a valid `lang` replaces the default language of its
+/// script. Native mode takes its run and paragraph defaults from the body
+/// style of `docx_native_para.txt`, so that a style with no font or size
+/// does not fall back to the defaults of the Word application.
+fn doc_defaults(native: bool, lang: Option<&str>) -> String {
     let (mut latin, mut east_asian, mut bidi) =
         ("en-US".to_owned(), "zh-CN".to_owned(), "ar-SA".to_owned());
     if let Some(tag) = lang.and_then(canonical_lang) {
@@ -520,17 +522,19 @@ fn doc_defaults(lang: Option<&str>) -> String {
             _ => latin = tag,
         }
     }
+    let (run, paragraph) = if native {
+        (
+            r#"<w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Calibri" w:cs="Calibri" /><w:color w:val="233546" /><w:sz w:val="22" /><w:szCs w:val="22" />"#,
+            r#"<w:spacing w:after="135" w:line="282" w:lineRule="auto" />"#,
+        )
+    } else {
+        (
+            r#"<w:rFonts w:ascii="Aptos" w:hAnsi="Aptos" /><w:sz w:val="24" /><w:szCs w:val="24" />"#,
+            r#"<w:spacing w:after="200" />"#,
+        )
+    };
     format!(
-        concat!(
-            r#"<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="{font}" w:hAnsi="{font}" />"#,
-            r#"<w:sz w:val="24" /><w:szCs w:val="24" />"#,
-            r#"<w:lang w:val="{latin}" w:eastAsia="{east_asian}" w:bidi="{bidi}" /></w:rPr></w:rPrDefault>"#,
-            r#"<w:pPrDefault><w:pPr><w:spacing w:after="200" /></w:pPr></w:pPrDefault></w:docDefaults>"#
-        ),
-        font = BODY_FONT,
-        latin = latin,
-        east_asian = east_asian,
-        bidi = bidi,
+        r#"<w:docDefaults><w:rPrDefault><w:rPr>{run}<w:lang w:val="{latin}" w:eastAsia="{east_asian}" w:bidi="{bidi}" /></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr>{paragraph}</w:pPr></w:pPrDefault></w:docDefaults>"#
     )
 }
 

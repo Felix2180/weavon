@@ -24,5 +24,9 @@
   have the colours, sizes and spacing of Pandoc output. The `lang` field sets
   the default language of the styles, as in Pandoc output. The styles are
   hand-written.
+- In native mode without `--reference-doc`, write `w:docDefaults` with the
+  native body text (11 point Calibri) and base each paragraph style on
+  `Normal`. Before, list items, table cells, the bibliography and the headings
+  had no font and fell back to 10 points in Word.
 - In compat mode, give a block quote in a footnote the `FootnoteBlockText`
   style, as Pandoc does.
