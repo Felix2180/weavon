@@ -1979,7 +1979,7 @@ CHECKS: list[Check] = [
     Check("site-build", cmd_check([PYTHON, "-B", "tools/site/build_site.py", "--check"]), ("local", "ci", "platform", "pages", "release", "publish", "measure"), "site/ matches site generator output"),
     Check("repo-hygiene", cmd_check([PYTHON, "-B", "tools/check_repo_hygiene.py"]), ("local", "quick", "ci", "platform", "release", "publish", "measure"), "Ratcheted repository hygiene: stale Pandoc versions, old names, local paths"),
     Check("site-recorded", cmd_check([PYTHON, "-B", "tools/site/build_site.py", "--check", "--require-recorded"]), ("release", "publish"), "No unrecorded benchmark or parity result file before a release"),
-    Check("facts-check", check_facts, ("local", "release", "publish", "measure"), "Single-source repository facts"),
+    Check("facts-check", check_facts, ("local", "quick", "release", "publish", "measure"), "Single-source repository facts"),
     Check("site-assets", check_site_assets, ("ci", "pages"), "Hosted site assets, CNAME, JS syntax, and IndexNow"),
     Check("site-wasm", check_site_wasm, ("pages",), "The site WebAssembly module is a WebAssembly file"),
     Check("site-seo", cmd_check([PYTHON, "-B", "-m", "unittest", "tools/measure/test_site_seo.py"], env={"PYTHONDONTWRITEBYTECODE": "1"}), ("local", "ci", "platform", "pages", "release", "publish", "measure"), "Static site SEO and integrity suite"),

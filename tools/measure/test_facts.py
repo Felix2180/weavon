@@ -137,8 +137,7 @@ def _build_minimal_repo_copy(dst_root: Path) -> None:
         for rs in src_dir.rglob("*.rs"):
             if rs.name.startswith("._"):
                 continue
-            text = rs.read_text(encoding="utf-8", errors="ignore")
-            if "allow(unsafe_code)" in text or "deny(unsafe_code)" in text:
+            if D.UNSAFE_OVERRIDE.search(rs.read_text(encoding="utf-8", errors="ignore")):
                 rel = rs.relative_to(ROOT).as_posix()
                 _copy_file(ROOT, dst_root, rel)
                 copied.add(rel)
@@ -194,6 +193,9 @@ class TestSingleSourceFacts(unittest.TestCase):
     # -------------------------------------------------------------------------
     # Clean repo & CLI smoke checks
     # -------------------------------------------------------------------------
+
+    def test_minimal_copy_holds_the_facts_of_the_repository(self) -> None:
+        self.assertEqual(D.load_repo_facts(self.tmp_root), D._REPO)
 
     def test_clean_repo_passes_build_site_check(self) -> None:
         proc = self._run_cli("--check")
@@ -957,7 +959,7 @@ class TestSingleSourceFacts(unittest.TestCase):
                         if (rel, ln) in reported_locs or rel in reported_files:
                             reported_hits += 1
                             continue
-                        entry = allowlist0.get((rel, rline.strip()))
+                        entry = allowlist0.get((check_facts.allowlist_path(rel), rline.strip()))
                         if entry and entry.entry_class in ("record", "history"):
                             rec_hist_hits += 1
                             continue

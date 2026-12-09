@@ -312,6 +312,7 @@ class ReaderTests(unittest.TestCase):
 
 ORACLE = os.environ.get("WEAVON_ORACLE_PANDOC", "")
 SUITE = os.path.join(os.environ.get("WEAVON_PANDOC_SRC", ""), "test")
+ORACLE_FAILS = run.load_exclusions(run.EXCLUSIONS)
 
 
 @unittest.skipUnless(os.path.isfile(ORACLE) and os.path.isdir(SUITE), "needs the oracle and the Pandoc tree")
@@ -323,17 +324,19 @@ class ConstantProgram(unittest.TestCase):
         import io
         from unittest import mock
 
+        readers = [case.id for case in suite.discover(SUITE).cases if case.needs_reference]
+        ident = next(i for i in readers if i not in ORACLE_FAILS and sum(i in other for other in readers) == 1)
         with tempfile.TemporaryDirectory() as directory:
             baseline = os.path.join(directory, "baseline.json")
             with open(baseline, "w", encoding="utf-8") as handle:
-                json.dump({"passing": ["readers/pptx/text extraction"]}, handle)
+                json.dump({"passing": [ident]}, handle)
             out = io.StringIO()
             with mock.patch.dict(os.environ, {"WEAVON_ORACLE_PANDOC": ""}), contextlib.redirect_stdout(out):
                 code = run.main(["--pandoc", sys.executable, "--suite", SUITE,
-                                 "--filter", "readers/pptx", "--baseline", baseline])
+                                 "--filter", ident, "--baseline", baseline])
         self.assertEqual(code, 1)
         self.assertIn("1 reader tests not checked: no reference program", out.getvalue())
-        self.assertIn("REGRESSION readers/pptx/text extraction (not checked: no reference program)", out.getvalue())
+        self.assertIn(f"REGRESSION {ident} (not checked: no reference program)", out.getvalue())
 
     def test_each_reader_group_fails(self):
         empty = json.dumps({"pandoc-api-version": [1, 23, 1], "meta": {}, "blocks": []}).encode()
@@ -350,7 +353,8 @@ class ConstantProgram(unittest.TestCase):
             for group, case in cases.items():
                 with self.subTest(group=group):
                     self.assertIsNotNone(case.evaluate(constant, SUITE, oracle.execute))
-                    self.assertIsNone(case.evaluate(oracle.execute, SUITE, oracle.execute))
+                    if case.id not in ORACLE_FAILS:
+                        self.assertIsNone(case.evaluate(oracle.execute, SUITE, oracle.execute))
 
 
 class GoldenFiles(unittest.TestCase):
