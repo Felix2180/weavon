@@ -950,7 +950,7 @@ fn filtered_record_with_new_oracle_version_does_not_relabel_unrecorded_files() {
     let oracle_v1 = make_oracle("oracle-v1", "pandoc 3.13", "v1");
     let oracle_v2 = make_oracle("oracle-v2", "pandoc 3.14", "v2");
 
-    // 1. Record the whole suite with version A (pandoc 3.13).
+    // 1. Record the whole suite with version A (`oracle_v1`).
     assert!(record(fixture.session("record", &[], &oracle_v1, &oracle_v1)).unwrap());
     let f_json_v1 = fs::read_to_string(fixture.root.join("conformance/expected/s/f.json")).unwrap();
     let g_json_v1 = fs::read_to_string(fixture.root.join("conformance/expected/s/g.json")).unwrap();
@@ -1148,4 +1148,42 @@ fn the_declared_oracle_is_the_pandoc_version_that_weavon_emulates() {
         format!("pandoc {}", weavon_core::PANDOC_VERSION)
     );
     assert_eq!(declared.sha256.len(), 64);
+}
+
+#[test]
+fn a_unix_only_unit_on_windows_is_neither_a_regression_nor_skipped() {
+    use super::run::{RunOutcome, UnitResult, baseline_check, unix_only_on};
+    let fixture = Fixture::new("unix-only");
+    fixture.cases(
+        "from = \"markdown\"\nto = [\"html\"]\n[[case]]\nid = \"devnull\"\ncmd = [\"-o\", \"/dev/null\"]\n[[case]]\nid = \"plain\"\ninput = \"abc\\n\"\n",
+    );
+    let program = fixture.echo("echo");
+    let session = fixture.open("run", &[], &program, &program);
+    let unit = |id: &str| session.units.iter().find(|u| u.id == id).unwrap();
+    let devnull = unit("s/f/devnull#cmd");
+    let plain = unit("s/f/plain#read");
+    assert!(unix_only_on(false, devnull).is_none());
+    assert!(unix_only_on(true, plain).is_none());
+    let reason = unix_only_on(true, devnull).unwrap();
+
+    let results = [
+        UnitResult {
+            unit: devnull,
+            outcome: RunOutcome::UnixOnly(reason),
+        },
+        UnitResult {
+            unit: plain,
+            outcome: RunOutcome::Skipped("no standard input".to_owned()),
+        },
+    ];
+    let baseline = [devnull.id.clone(), plain.id.clone()].into_iter().collect();
+    let check = baseline_check(&baseline, &results);
+    assert_eq!(
+        check.regressions,
+        ["s/f/plain#read (skipped: no standard input)"]
+    );
+    assert_eq!(
+        check.skipped,
+        ["s/f/plain#read (skipped: no standard input)"]
+    );
 }

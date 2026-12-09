@@ -222,8 +222,10 @@ pub(crate) struct Node {
     /// The line that set `last_line_blank`. A newer value of a child wins at finalization.
     pub(crate) blank_line: usize,
     /// The blank lines that this container got directly (`blockBlanks` in `Commonmark/Blocks.hs`).
-    // Boxed to keep `Node` 16 bytes smaller for paragraphs and other leaves without blanks.
-    #[allow(clippy::box_collection)]
+    #[allow(
+        clippy::box_collection,
+        reason = "the box keeps `Node` 16 bytes smaller for paragraphs and other leaves without blanks"
+    )]
     pub(crate) blanks: Option<Box<Vec<usize>>>,
     /// For a list item: a blank line ends the item (`listItemBlanksAtEnd`).
     pub(crate) blank_end: bool,

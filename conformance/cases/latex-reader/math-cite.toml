@@ -177,3 +177,123 @@ input = "\\cite[][p. 1]{k}\n"
 [[case]]
 id = "math-cite-044"
 input = "\\cite[\\emph{e}]{k}\n"
+
+[[case]]
+id = "math-cite-045"
+input = "Before \\citetext{see \\citealp{a}} after.\n"
+
+[[case]]
+id = "math-cite-046"
+input = "\\citetext{\\citealp{a}}\n"
+
+[[case]]
+id = "math-cite-047"
+input = "\\citetext{\\citealp{a}; \\citealp{b}}\n"
+
+[[case]]
+id = "math-cite-048"
+input = "\\citetext{see \\citealp{a,b}}\n"
+
+[[case]]
+id = "math-cite-049"
+input = "\\citetext{\\citealp[p.~2]{a}}\n"
+
+[[case]]
+id = "math-cite-050"
+input = "\\citetext{see \\citealp{a} and \\citealt{b}}\n"
+
+[[case]]
+id = "math-cite-051"
+input = "\\citetext{\\citet{a}}\n"
+
+[[case]]
+id = "math-cite-052"
+input = "\\citetext{\\cite{a}}\n"
+
+[[case]]
+id = "math-cite-053"
+input = "\\citetext{see \\emph{x} \\citealp{a}}\n"
+
+[[case]]
+id = "math-cite-054"
+input = "\\citetext{\\citealp*{a}}\n"
+
+[[case]]
+id = "math-cite-055"
+input = "\\citetext{\\citealp{a} more}\n"
+
+[[case]]
+id = "math-cite-056"
+input = "\\citetext{see {x} \\citealp{a}}\n"
+
+[[case]]
+id = "math-cite-057"
+input = "\\citetext{\\citet{a} \\citet{b}}\n"
+
+[[case]]
+id = "math-cite-058"
+input = "\\citetext{\\citep{a} \\citeyear{b}}\n"
+
+[[case]]
+id = "math-cite-059"
+input = "\\citetext{\\citealp[see][p.~2]{a}}\n"
+
+[[case]]
+id = "math-cite-060"
+input = "\\citetext{\\citealp{a}\\citealp{b}}\n"
+
+[[case]]
+id = "math-cite-061"
+input = "\\citetext*{\\citealp{a}}\n"
+
+[[case]]
+id = "math-cite-062"
+input = "\\citetext{\\citealp{a} %c\n}\n"
+
+[[case]]
+id = "math-cite-063"
+input = "\\citetext{\\citealp{a}}\\citetext{\\citealp{b}}\n"
+
+[[case]]
+id = "math-cite-064"
+input = "\\citetext{$x$ \\citealp{a}}\n"
+
+[[case]]
+id = "math-cite-065"
+input = "x \\citetext {\\citealp{a}}\n"
+
+[[case]]
+id = "math-cite-066"
+input = "\\citetext{no cite here}\n"
+
+[[case]]
+id = "math-cite-067"
+input = "\\citetext{}\n"
+
+[[case]]
+id = "math-cite-068"
+input = "\\citetext x\n"
+
+[[case]]
+id = "math-cite-069"
+input = "\\citetext[o]{\\citealp{a}}\n"
+
+[[case]]
+id = "math-cite-070"
+input = "\\citetext{see \\textbf{\\citealp{a}}}\n"
+
+[[case]]
+id = "math-cite-071"
+input = "\\citetext{\\nocite{a}}\n"
+
+[[case]]
+id = "math-cite-072"
+input = "\\citetext\n"
+
+[[case]]
+id = "math-cite-073"
+input = "\\citetext{\\citealp{a}\n\nb}\n"
+
+[[case]]
+id = "math-cite-074"
+input = "\\citetext{\\citealp{a}\n"

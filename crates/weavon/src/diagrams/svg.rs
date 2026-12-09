@@ -264,7 +264,10 @@ impl Svg {
     }
 
     /// Adds a rectangle. `dashed` gives a dashed border.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "each rectangle attribute is a separate argument"
+    )]
     pub(crate) fn rect(
         &mut self,
         x: f64,
@@ -279,7 +282,10 @@ impl Svg {
     }
 
     /// Adds a rectangle with custom stroke and fill.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "each rectangle attribute is a separate argument"
+    )]
     #[inline(never)]
     pub(crate) fn rect_styled(
         &mut self,
@@ -488,7 +494,10 @@ impl Svg {
     }
 
     /// Adds a single line of text with custom font size, fill and weight/italic.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "each text attribute is a separate argument"
+    )]
     #[inline(never)]
     pub(crate) fn text_styled(
         &mut self,

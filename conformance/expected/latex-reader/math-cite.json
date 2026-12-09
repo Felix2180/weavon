@@ -264,6 +264,186 @@
       "exit": 0,
       "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Cite\",\"c\":[[{\"citationId\":\"k\",\"citationPrefix\":[],\"citationSuffix\":[{\"t\":\"Emph\",\"c\":[{\"t\":\"Str\",\"c\":\"e\"}]}],\"citationMode\":{\"t\":\"NormalCitation\"},\"citationNoteNum\":0,\"citationHash\":0}],[{\"t\":\"RawInline\",\"c\":[\"latex\",\"\\\\cite[\\\\emph{e}]{k}\"]}]]}]}]}\n",
       "stderr": ""
+    },
+    "math-cite-045#read": {
+      "key": "0dcfec2fbeb3fd0a",
+      "exit": 0,
+      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Str\",\"c\":\"Before\"},{\"t\":\"Space\"},{\"t\":\"Cite\",\"c\":[[{\"citationId\":\"a\",\"citationPrefix\":[],\"citationSuffix\":[],\"citationMode\":{\"t\":\"NormalCitation\"},\"citationNoteNum\":0,\"citationHash\":0}],[{\"t\":\"RawInline\",\"c\":[\"latex\",\"\\\\citetext{see \\\\citealp{a}}\"]}]]},{\"t\":\"Space\"},{\"t\":\"Str\",\"c\":\"after.\"}]}]}\n",
+      "stderr": ""
+    },
+    "math-cite-046#read": {
+      "key": "7776f7c4cd803432",
+      "exit": 0,
+      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Cite\",\"c\":[[{\"citationId\":\"a\",\"citationPrefix\":[],\"citationSuffix\":[],\"citationMode\":{\"t\":\"NormalCitation\"},\"citationNoteNum\":0,\"citationHash\":0}],[{\"t\":\"RawInline\",\"c\":[\"latex\",\"\\\\citetext{\\\\citealp{a}}\"]}]]}]}]}\n",
+      "stderr": ""
+    },
+    "math-cite-047#read": {
+      "key": "85027176dd2bc58c",
+      "exit": 0,
+      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Cite\",\"c\":[[{\"citationId\":\"a\",\"citationPrefix\":[],\"citationSuffix\":[],\"citationMode\":{\"t\":\"NormalCitation\"},\"citationNoteNum\":0,\"citationHash\":0},{\"citationId\":\"b\",\"citationPrefix\":[],\"citationSuffix\":[],\"citationMode\":{\"t\":\"NormalCitation\"},\"citationNoteNum\":0,\"citationHash\":0}],[{\"t\":\"RawInline\",\"c\":[\"latex\",\"\\\\citetext{\\\\citealp{a}; \\\\citealp{b}}\"]}]]}]}]}\n",
+      "stderr": ""
+    },
+    "math-cite-048#read": {
+      "key": "a2f94744d0995ed5",
+      "exit": 0,
+      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Cite\",\"c\":[[{\"citationId\":\"a\",\"citationPrefix\":[],\"citationSuffix\":[],\"citationMode\":{\"t\":\"NormalCitation\"},\"citationNoteNum\":0,\"citationHash\":0},{\"citationId\":\"b\",\"citationPrefix\":[],\"citationSuffix\":[],\"citationMode\":{\"t\":\"NormalCitation\"},\"citationNoteNum\":0,\"citationHash\":0}],[{\"t\":\"RawInline\",\"c\":[\"latex\",\"\\\\citetext{see \\\\citealp{a,b}}\"]}]]}]}]}\n",
+      "stderr": ""
+    },
+    "math-cite-049#read": {
+      "key": "35039c4a4fba0782",
+      "exit": 0,
+      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Cite\",\"c\":[[{\"citationId\":\"a\",\"citationPrefix\":[],\"citationSuffix\":[{\"t\":\"Str\",\"c\":\"p. 2\"}],\"citationMode\":{\"t\":\"NormalCitation\"},\"citationNoteNum\":0,\"citationHash\":0}],[{\"t\":\"RawInline\",\"c\":[\"latex\",\"\\\\citetext{\\\\citealp[p.~2]{a}}\"]}]]}]}]}\n",
+      "stderr": ""
+    },
+    "math-cite-050#read": {
+      "key": "d3c011130fd2ddca",
+      "exit": 0,
+      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Cite\",\"c\":[[{\"citationId\":\"a\",\"citationPrefix\":[],\"citationSuffix\":[],\"citationMode\":{\"t\":\"NormalCitation\"},\"citationNoteNum\":0,\"citationHash\":0},{\"citationId\":\"b\",\"citationPrefix\":[],\"citationSuffix\":[],\"citationMode\":{\"t\":\"AuthorInText\"},\"citationNoteNum\":0,\"citationHash\":0}],[{\"t\":\"RawInline\",\"c\":[\"latex\",\"\\\\citetext{see \\\\citealp{a} and \\\\citealt{b}}\"]}]]}]}]}\n",
+      "stderr": ""
+    },
+    "math-cite-051#read": {
+      "key": "bb1f922741d10c5d",
+      "exit": 0,
+      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Cite\",\"c\":[[{\"citationId\":\"a\",\"citationPrefix\":[],\"citationSuffix\":[],\"citationMode\":{\"t\":\"NormalCitation\"},\"citationNoteNum\":0,\"citationHash\":0}],[{\"t\":\"RawInline\",\"c\":[\"latex\",\"\\\\citetext{\\\\citet{a}}\"]}]]}]}]}\n",
+      "stderr": ""
+    },
+    "math-cite-052#read": {
+      "key": "d2cf5cdd6e946f92",
+      "exit": 0,
+      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Cite\",\"c\":[[{\"citationId\":\"a\",\"citationPrefix\":[],\"citationSuffix\":[],\"citationMode\":{\"t\":\"NormalCitation\"},\"citationNoteNum\":0,\"citationHash\":0}],[{\"t\":\"RawInline\",\"c\":[\"latex\",\"\\\\citetext{\\\\cite{a}}\"]}]]}]}]}\n",
+      "stderr": ""
+    },
+    "math-cite-053#read": {
+      "key": "61f9a42c4c109720",
+      "exit": 0,
+      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Cite\",\"c\":[[{\"citationId\":\"a\",\"citationPrefix\":[],\"citationSuffix\":[],\"citationMode\":{\"t\":\"NormalCitation\"},\"citationNoteNum\":0,\"citationHash\":0}],[{\"t\":\"RawInline\",\"c\":[\"latex\",\"\\\\citetext{see \\\\emph{x} \\\\citealp{a}}\"]}]]}]}]}\n",
+      "stderr": ""
+    },
+    "math-cite-054#read": {
+      "key": "ee3653aa3379cb57",
+      "exit": 0,
+      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Cite\",\"c\":[[{\"citationId\":\"a\",\"citationPrefix\":[],\"citationSuffix\":[],\"citationMode\":{\"t\":\"NormalCitation\"},\"citationNoteNum\":0,\"citationHash\":0}],[{\"t\":\"RawInline\",\"c\":[\"latex\",\"\\\\citetext{\\\\citealp*{a}}\"]}]]}]}]}\n",
+      "stderr": ""
+    },
+    "math-cite-055#read": {
+      "key": "040b92e28be84fc6",
+      "exit": 0,
+      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Cite\",\"c\":[[{\"citationId\":\"a\",\"citationPrefix\":[],\"citationSuffix\":[],\"citationMode\":{\"t\":\"NormalCitation\"},\"citationNoteNum\":0,\"citationHash\":0}],[{\"t\":\"RawInline\",\"c\":[\"latex\",\"\\\\citetext{\\\\citealp{a} more}\"]}]]}]}]}\n",
+      "stderr": ""
+    },
+    "math-cite-056#read": {
+      "key": "ef432911a90c92ef",
+      "exit": 0,
+      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Cite\",\"c\":[[{\"citationId\":\"a\",\"citationPrefix\":[],\"citationSuffix\":[],\"citationMode\":{\"t\":\"NormalCitation\"},\"citationNoteNum\":0,\"citationHash\":0}],[{\"t\":\"RawInline\",\"c\":[\"latex\",\"\\\\citetext{see {x} \\\\citealp{a}}\"]}]]}]}]}\n",
+      "stderr": ""
+    },
+    "math-cite-057#read": {
+      "key": "86925fe509562f0c",
+      "exit": 0,
+      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Cite\",\"c\":[[{\"citationId\":\"a\",\"citationPrefix\":[],\"citationSuffix\":[],\"citationMode\":{\"t\":\"NormalCitation\"},\"citationNoteNum\":0,\"citationHash\":0},{\"citationId\":\"b\",\"citationPrefix\":[],\"citationSuffix\":[],\"citationMode\":{\"t\":\"AuthorInText\"},\"citationNoteNum\":0,\"citationHash\":0}],[{\"t\":\"RawInline\",\"c\":[\"latex\",\"\\\\citetext{\\\\citet{a} \\\\citet{b}}\"]}]]}]}]}\n",
+      "stderr": ""
+    },
+    "math-cite-058#read": {
+      "key": "b1141ff90c4575ec",
+      "exit": 0,
+      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Cite\",\"c\":[[{\"citationId\":\"a\",\"citationPrefix\":[],\"citationSuffix\":[],\"citationMode\":{\"t\":\"NormalCitation\"},\"citationNoteNum\":0,\"citationHash\":0},{\"citationId\":\"b\",\"citationPrefix\":[],\"citationSuffix\":[],\"citationMode\":{\"t\":\"SuppressAuthor\"},\"citationNoteNum\":0,\"citationHash\":0}],[{\"t\":\"RawInline\",\"c\":[\"latex\",\"\\\\citetext{\\\\citep{a} \\\\citeyear{b}}\"]}]]}]}]}\n",
+      "stderr": ""
+    },
+    "math-cite-059#read": {
+      "key": "9373b885d4644178",
+      "exit": 0,
+      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Cite\",\"c\":[[{\"citationId\":\"a\",\"citationPrefix\":[{\"t\":\"Str\",\"c\":\"see\"}],\"citationSuffix\":[{\"t\":\"Str\",\"c\":\"p. 2\"}],\"citationMode\":{\"t\":\"NormalCitation\"},\"citationNoteNum\":0,\"citationHash\":0}],[{\"t\":\"RawInline\",\"c\":[\"latex\",\"\\\\citetext{\\\\citealp[see][p.~2]{a}}\"]}]]}]}]}\n",
+      "stderr": ""
+    },
+    "math-cite-060#read": {
+      "key": "5753a3f95f31e8a7",
+      "exit": 0,
+      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Cite\",\"c\":[[{\"citationId\":\"a\",\"citationPrefix\":[],\"citationSuffix\":[],\"citationMode\":{\"t\":\"NormalCitation\"},\"citationNoteNum\":0,\"citationHash\":0},{\"citationId\":\"b\",\"citationPrefix\":[],\"citationSuffix\":[],\"citationMode\":{\"t\":\"NormalCitation\"},\"citationNoteNum\":0,\"citationHash\":0}],[{\"t\":\"RawInline\",\"c\":[\"latex\",\"\\\\citetext{\\\\citealp{a}\\\\citealp{b}}\"]}]]}]}]}\n",
+      "stderr": ""
+    },
+    "math-cite-061#read": {
+      "key": "be0c682a68aff355",
+      "exit": 0,
+      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Cite\",\"c\":[[{\"citationId\":\"a\",\"citationPrefix\":[],\"citationSuffix\":[],\"citationMode\":{\"t\":\"NormalCitation\"},\"citationNoteNum\":0,\"citationHash\":0}],[{\"t\":\"RawInline\",\"c\":[\"latex\",\"\\\\citetext{\\\\citealp{a}}\"]}]]}]}]}\n",
+      "stderr": ""
+    },
+    "math-cite-062#read": {
+      "key": "fe8ff1effa6fc1d4",
+      "exit": 0,
+      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Cite\",\"c\":[[{\"citationId\":\"a\",\"citationPrefix\":[],\"citationSuffix\":[],\"citationMode\":{\"t\":\"NormalCitation\"},\"citationNoteNum\":0,\"citationHash\":0}],[{\"t\":\"RawInline\",\"c\":[\"latex\",\"\\\\citetext{\\\\citealp{a} %c\\n}\"]}]]}]}]}\n",
+      "stderr": ""
+    },
+    "math-cite-063#read": {
+      "key": "0e5f8c2ab5fd6aac",
+      "exit": 0,
+      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Cite\",\"c\":[[{\"citationId\":\"a\",\"citationPrefix\":[],\"citationSuffix\":[],\"citationMode\":{\"t\":\"NormalCitation\"},\"citationNoteNum\":0,\"citationHash\":0}],[{\"t\":\"RawInline\",\"c\":[\"latex\",\"\\\\citetext{\\\\citealp{a}}\"]}]]},{\"t\":\"Cite\",\"c\":[[{\"citationId\":\"b\",\"citationPrefix\":[],\"citationSuffix\":[],\"citationMode\":{\"t\":\"NormalCitation\"},\"citationNoteNum\":0,\"citationHash\":0}],[{\"t\":\"RawInline\",\"c\":[\"latex\",\"\\\\citetext{\\\\citealp{b}}\"]}]]}]}]}\n",
+      "stderr": ""
+    },
+    "math-cite-064#read": {
+      "key": "9542699a122ad736",
+      "exit": 0,
+      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Cite\",\"c\":[[{\"citationId\":\"a\",\"citationPrefix\":[],\"citationSuffix\":[],\"citationMode\":{\"t\":\"NormalCitation\"},\"citationNoteNum\":0,\"citationHash\":0}],[{\"t\":\"RawInline\",\"c\":[\"latex\",\"\\\\citetext{$x$ \\\\citealp{a}}\"]}]]}]}]}\n",
+      "stderr": ""
+    },
+    "math-cite-065#read": {
+      "key": "5d99762c4a770105",
+      "exit": 0,
+      "stdout": "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Str\",\"c\":\"x\"},{\"t\":\"Space\"},{\"t\":\"Cite\",\"c\":[[{\"citationId\":\"a\",\"citationPrefix\":[],\"citationSuffix\":[],\"citationMode\":{\"t\":\"NormalCitation\"},\"citationNoteNum\":0,\"citationHash\":0}],[{\"t\":\"RawInline\",\"c\":[\"latex\",\"\\\\citetext{\\\\citealp{a}}\"]}]]}]}]}\n",
+      "stderr": ""
+    },
+    "math-cite-066#read": {
+      "key": "f6e4c2f244919e94",
+      "exit": 64,
+      "stdout": "",
+      "stderr": "Error at (line 1, column 10):\nunexpected {\n\\citetext{no cite here}\n         ^\n"
+    },
+    "math-cite-067#read": {
+      "key": "dca8318b6ecf8dcc",
+      "exit": 64,
+      "stdout": "",
+      "stderr": "Error at (line 1, column 11):\nunexpected }\n\\citetext{}\n          ^\n"
+    },
+    "math-cite-068#read": {
+      "key": "3e97a28c36f0979c",
+      "exit": 64,
+      "stdout": "",
+      "stderr": "Error at (line 1, column 11):\nunexpected x\n\\citetext x\n          ^\n"
+    },
+    "math-cite-069#read": {
+      "key": "a0bd374b727f01f8",
+      "exit": 64,
+      "stdout": "",
+      "stderr": "Error at (line 1, column 10):\nunexpected [\n\\citetext[o]{\\citealp{a}}\n         ^\n"
+    },
+    "math-cite-070#read": {
+      "key": "56f8b270997ba1a9",
+      "exit": 64,
+      "stdout": "",
+      "stderr": "Error at (line 1, column 10):\nunexpected {\n\\citetext{see \\textbf{\\citealp{a}}}\n         ^\n"
+    },
+    "math-cite-071#read": {
+      "key": "a092605bdd814fdd",
+      "exit": 64,
+      "stdout": "",
+      "stderr": "Error at (line 1, column 10):\nunexpected {\n\\citetext{\\nocite{a}}\n         ^\n"
+    },
+    "math-cite-072#read": {
+      "key": "e3d565ca3be7f366",
+      "exit": 64,
+      "stdout": "",
+      "stderr": "Error at (line 2, column 2):\nunexpected ()\n\n ^\n"
+    },
+    "math-cite-073#read": {
+      "key": "928dd7f2f805bfd3",
+      "exit": 64,
+      "stdout": "",
+      "stderr": "Error at (line 3, column 1):\nunexpected ()\nb}\n^\n"
+    },
+    "math-cite-074#read": {
+      "key": "985b6a57f5aa4d94",
+      "exit": 64,
+      "stdout": "",
+      "stderr": "Error at (line 2, column 2):\nunexpected ()\n\n ^\n"
     }
   }
 }

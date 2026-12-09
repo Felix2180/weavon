@@ -6,7 +6,11 @@
 //! reader of this crate, evaluates and renders the citation, and applies the
 //! last steps of `citeproc`.
 
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a failed step stops the test with a panic"
+)]
 
 use weavon_ast::{Block, Inline};
 use weavon_citeproc::eval::{Citation, CitationItem, eval_citation};

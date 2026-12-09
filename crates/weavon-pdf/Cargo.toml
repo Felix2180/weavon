@@ -20,7 +20,6 @@ weavon-highlight = { workspace = true }
 weavon-vector = { workspace = true }
 weavon-math = { workspace = true }
 weavon-tagsoup = { workspace = true }
-weavon-latex-reader = { workspace = true }
 flate2 = { workspace = true }
 
 [dev-dependencies]

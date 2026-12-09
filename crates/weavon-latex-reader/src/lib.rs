@@ -6,6 +6,8 @@
 //! rules that were found with Pandoc as a black box. Math stays TeX source
 //! in a `Math` element, as in Pandoc.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+
 mod parse;
 mod raw;
 #[cfg(test)]
@@ -400,7 +402,7 @@ mod tests {
     /// One nesting of `NESTINGS` at one depth, for a memory measurement:
     /// `LTXR_NESTING` is the index, `LTXR_LEVELS` the depth.
     #[test]
-    #[ignore]
+    #[ignore = "memory measurement; run it by hand with LTXR_NESTING and LTXR_LEVELS set"]
     fn one_nesting_for_a_memory_measurement() {
         let index: usize = std::env::var("LTXR_NESTING")
             .ok()
@@ -438,10 +440,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        windows,
-        ignore = "LIM-279: this test overflows its 2 MB stack in a Windows debug build"
-    )]
     fn round_two_constructs_use_the_default_stack_limit() {
         on_small_stack(|| {
             let limit = Context::pure().limits.max_nesting_depth;

@@ -114,7 +114,7 @@ The versions below come from [`Cargo.lock`](../Cargo.lock).
 | `serde_json` | 1.0.154 | MIT OR Apache-2.0 | Run time, test tool, and tests | `weavon-cli`, `weavon-docx`, `weavon-highlight`, `weavon-ipynb`, `weavon-server`, `weavon-harness`, and tests in 26 crates |
 | `toml` | 1.2.1+spec-1.1.0 | MIT OR Apache-2.0 | Test tool and tests | `weavon-harness`. Tests in `weavon-commonmark`, `weavon-html-reader`, `weavon-latex`, `weavon-markdown`, `weavon-markdown-writer`, and `weavon-native`. |
 | `cc` | 1.11.1 | MIT OR Apache-2.0 | Build | `weavon-lua` builds Lua 5.4.8 and LPeg 1.1.0. |
-| `compact_str` | 0.10.0 | MIT | Run time | `weavon-ast`, `weavon-ast-core` (`Text` small-string storage; ADR 35) |
+| `compact_str` | 0.10.0 | MIT | Run time | `weavon-ast-core` (`Text` small-string storage; ADR 35) |
 | `ttf-parser` | 0.25.1 | MIT OR Apache-2.0 | Tests | `weavon-font` (independent outline reader for the CFF subset tests; ADR 38) |
 
 ## Candidates to study
@@ -140,7 +140,7 @@ snapshot `lts-24.51`, inside the bounds of `pandoc.cabal`:
 | Jupyter notebooks | `ipynb` 0.2 | BSD-3-Clause, with a second BSD-3-Clause notice of the Jupyter Development Team (https://hackage.haskell.org/package/ipynb-0.2/src/LICENSE) | Yes | |
 | Containers of `docx`, `odt`, `epub` | `zip-archive` 0.5 | BSD-3-Clause (https://hackage.haskell.org/package/zip-archive-0.5/src/LICENSE) | Yes | For the byte layout of the archives that the oracle writes. The `.cabal` file says `BSD3`; the third clause of the text is "The names of its contributors may not be used to endorse". |
 | Lua interface | `hslua` 2.5.0, `hslua-core` 2.3.2.1, `hslua-marshalling` 2.3.2, `hslua-objectorientation` 2.5.0, `hslua-packaging` 2.4.1, `hslua-typing` 0.2.0, `hslua-module-doclayout` 1.2.1.1, `-path` 1.2.0, `-system` 1.3.0, `-text` 1.2.0, `-version` 1.2.0.1, `-zip` 1.2.1, `lua` 2.3.4 | MIT (https://hackage.haskell.org/package/hslua-2.5.0/src/LICENSE and the same path for each package) | Yes | The Lua API of Pandoc itself is in GPL code: implement that part from the manual and from oracle behaviour. `lua` 2.3.4 bundles Lua 5.4.8 (`cbits/lua-5.4.8`, MIT, notice in `lua.h`), the same patch version as the oracle (ADR 11). |
-| Lua `pandoc.path`, inline merge and table normalization | `filepath` 1.5.4.0 (POSIX rules of `System.FilePath`), `pandoc-types` 1.23.1 (`Text.Pandoc.Builder`) | BSD-3-Clause (https://hackage.haskell.org/package/filepath-1.5.4.0/src/LICENSE, https://hackage.haskell.org/package/pandoc-types-1.23.1/src/LICENSE) | Yes | Ported in `weavon-lua` (`path.rs`, `utils.rs`, `normalize.rs`); ADR 16. |
+| Lua `pandoc.path`, inline merge and table normalization | `filepath` 1.5.4.0 (POSIX and Windows rules of `System.FilePath`), `pandoc-types` 1.23.1 (`Text.Pandoc.Builder`) | BSD-3-Clause (https://hackage.haskell.org/package/filepath-1.5.4.0/src/LICENSE, https://hackage.haskell.org/package/pandoc-types-1.23.1/src/LICENSE) | Yes | Ported in `weavon-lua` (`path.rs`, `path/rules.rs`, `utils.rs`, `normalize.rs`); ADR 16. |
 
 Rust crates for infrastructure (pin the exact version). "Dependencies"
 names each direct dependency of the release whose licence is outside the

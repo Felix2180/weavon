@@ -58,11 +58,25 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             | "ref" | "vref" | "eqref" | "autoref" | "cref" | "Cref" | "includegraphics" => {
                 self.reference_command(name, source, out)
             }
+            "enquote" | "foreignquote" | "hyphenquote" => self.quoted_argument(name, out),
+            "textcolor" | "colorbox" | "MakeUppercase" | "uppercase" | "MakeLowercase"
+            | "lowercase" | "MakeTitlecase" | "NoCaseChange" | "SI" | "qty" | "si" | "unit"
+            | "num" | "ang" | "SIlist" | "SIrange" | "qtylist" | "qtyrange" | "numlist"
+            | "numrange" | "ensuremath" => self.semantic_command(name, out),
+            _ => self.command_with_own_locals(name, source, depth, out),
+        }
+    }
+
+    #[inline(never)]
+    fn command_with_own_locals(
+        &mut self,
+        name: &str,
+        source: &str,
+        depth: u32,
+        out: &mut Inlines,
+    ) -> R<()> {
+        match name {
             "alert" | "hl" => {
-                if name == "alert" {
-                    self.skip_word_spaces();
-                    self.skip_overlay();
-                }
                 let text = self.argument_inlines_untrimmed()?;
                 let class = if name == "hl" { "mark" } else { name };
                 out.push(Inline::span(
@@ -110,7 +124,6 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 out.push(Inline::Note(content?));
                 Ok(())
             }
-            "enquote" | "foreignquote" | "hyphenquote" => self.quoted_argument(name, out),
             "foreignlanguage" => {
                 let language = babel_language(&self.argument_text()?, self.native_features);
                 let text = self.argument_inlines_untrimmed()?;
@@ -127,10 +140,6 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 out.push(Inline::span(dir_attr(dir), text));
                 Ok(())
             }
-            "textcolor" | "colorbox" | "MakeUppercase" | "uppercase" | "MakeLowercase"
-            | "lowercase" | "MakeTitlecase" | "NoCaseChange" | "SI" | "qty" | "si" | "unit"
-            | "num" | "ang" | "SIlist" | "SIrange" | "qtylist" | "qtyrange" | "numlist"
-            | "numrange" | "ensuremath" => self.semantic_command(name, out),
             _ => {
                 if self.field.is_none()
                     && let Some(term) = caption_term(name)
@@ -179,31 +188,6 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         let p = &mut *self.0;
         translations::switch(p.context, &mut p.translation_tables, &language);
         Ok(())
-    }
-
-    pub(super) fn skip_overlay(&mut self) {
-        if !self
-            .peek_raw()
-            .is_some_and(|tok| tok.tag() == KindTag::Other && tok.raw_payload() == u32::from(b'<'))
-        {
-            return;
-        }
-        let mut tokens = self.scan();
-        let _ = tokens.next();
-        let close = tokens
-            .take_while(|token| {
-                !matches!(
-                    token.kind(),
-                    Kind::Par | Kind::Newline | Kind::Open | Kind::Close
-                )
-            })
-            .position(|token| token.kind() == Kind::Other('>'));
-        if let Some(close) = close {
-            for _ in 0..close + 2 {
-                self.bump();
-            }
-            self.skip_word_spaces();
-        }
     }
 
     fn text_command(&mut self, name: &str, source: &str, out: &mut Inlines, until: Until) -> R<()> {
@@ -589,6 +573,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 }
                 out.push(Inline::raw_inline(Format::new("latex"), raw));
             }
+            "citetext" => self.citetext(source, out)?,
             "footcite" => {
                 let mut cite = Inlines::default();
                 self.citation(source, CitationMode::NormalCitation, true, &mut cite)?;
@@ -841,15 +826,32 @@ pub(super) fn is_latex_unknown_command(name: &str, native: bool) -> bool {
         )
 }
 
+pub(super) fn is_meta_command(name: &str) -> bool {
+    matches!(
+        name,
+        "title"
+            | "subtitle"
+            | "author"
+            | "date"
+            | "address"
+            | "dedication"
+            | "extratitle"
+            | "lowertitleback"
+            | "publishers"
+            | "subject"
+            | "titlehead"
+            | "uppertitleback"
+    )
+}
+
 pub(crate) fn is_block_only(name: &str) -> bool {
     sectioning_level(name).is_some()
+        || is_meta_command(name)
         || matches!(
             name,
             "item"
                 | "rule"
-                | "title"
-                | "author"
-                | "date"
+                | "centerline"
                 | "maketitle"
                 | "caption"
                 | "documentclass"
@@ -1088,6 +1090,7 @@ fn is_unknown_command_for_mode(name: &str, native: bool) -> bool {
                 | "char"
                 | "ifdim"
                 | "footcite"
+                | "citetext"
                 | "begin"
                 | "end"
                 | "item"

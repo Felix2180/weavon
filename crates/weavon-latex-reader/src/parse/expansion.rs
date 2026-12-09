@@ -900,32 +900,36 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             all.extend(end);
         }
         let mut groups = 0usize;
-        let declaration = definition.signature.is_some()
-            && all.iter().any(|token| {
-                match token.kind() {
-                    Kind::Open => groups += 1,
-                    Kind::Close => groups = groups.saturating_sub(1),
-                    Kind::Word if groups == 0 => {
-                        return matches!(
-                            self.tok_word(token),
-                            Some(
-                                "em" | "it"
-                                    | "itshape"
-                                    | "sl"
-                                    | "slshape"
-                                    | "bf"
-                                    | "bfseries"
-                                    | "scshape"
-                                    | "tt"
-                                    | "ttfamily"
-                            )
-                        );
-                    }
-                    _ => {}
+        let declaration = all.iter().any(|token| {
+            match token.kind() {
+                Kind::Open => groups += 1,
+                Kind::Close => groups = groups.saturating_sub(1),
+                Kind::Word if groups == 0 => {
+                    return matches!(
+                        self.tok_word(token),
+                        Some(
+                            "em" | "it"
+                                | "itshape"
+                                | "sl"
+                                | "slshape"
+                                | "bf"
+                                | "bfseries"
+                                | "scshape"
+                                | "tt"
+                                | "ttfamily"
+                        )
+                    );
                 }
-                false
-            });
-        if !declaration {
+                _ => {}
+            }
+            false
+        });
+        let opens_with_line_end = self.block_start
+            && all
+                .iter()
+                .find(|token| token.kind() != Kind::Space)
+                .is_some_and(|token| token.kind() == Kind::Newline);
+        if !declaration && !opens_with_line_end {
             let open = self.synthetic(Kind::Open, "{")?;
             let close = self.synthetic(Kind::Close, "}")?;
             all.insert(0, open);

@@ -408,15 +408,13 @@ impl Renderer<'_> {
                 let separator = if blocks.is_empty() {
                     ""
                 } else if !body.is_empty()
-                    && matches!(
+                    && !matches!(
                         blocks.last(),
                         Some(
-                            Block::Para(_)
-                                | Block::BulletList(_)
-                                | Block::OrderedList(..)
-                                | Block::DefinitionList(_)
-                                | Block::Table(_)
-                                | Block::CodeBlock(..)
+                            Block::Plain(_)
+                                | Block::Header(..)
+                                | Block::RawBlock(..)
+                                | Block::Div(..)
                         )
                     )
                 {
@@ -451,7 +449,8 @@ impl Renderer<'_> {
                             empty()
                         }
                     }
-                    _ => surround("[", self.blocks(blocks, depth)?, "]"),
+                    // Pandoc indents the body and `]`, and ends it like a cell.
+                    _ => literal("[") + nest(2, self.cell_blocks(blocks, depth)? + literal("]")),
                 };
                 let caption = self.blocks(&caption.long, depth)?;
                 hcat([

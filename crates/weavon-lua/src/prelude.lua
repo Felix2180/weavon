@@ -499,8 +499,8 @@ pandoc.path = module_of('path', {
   'directory', 'filename', 'is_absolute', 'is_relative', 'join', 'make_relative', 'normalize',
   'split', 'split_extension', 'split_search_path',
 })
-pandoc.path.separator = '/'
-pandoc.path.search_path_separator = ':'
+pandoc.path.separator = native.path_separator
+pandoc.path.search_path_separator = native.search_path_separator
 function pandoc.path.treat_strings_as_paths()
   local string_mt = getmetatable('')
   string_mt.__add = c_wrap(call, 'path', 'add_extension')
@@ -904,7 +904,7 @@ local function is_callable(value)
 end
 
 -- `pandoc.write_classic`: a classic custom writer. The behaviour comes from
--- black-box probes of Pandoc 3.13. Each element calls the global function
+-- black-box probes of <!-- facts:history-start -->Pandoc 3.13<!-- facts:history-end -->. Each element calls the global function
 -- of its name (normal indexing, so a metatable of `_G` takes part) with
 -- the strings of its children, which come first. Each list of blocks calls
 -- `Blocksep` one time, before its blocks, and joins them with the result.

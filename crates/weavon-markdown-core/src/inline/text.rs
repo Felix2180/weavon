@@ -206,8 +206,8 @@ impl Inl<'_, '_> {
         }
     }
 
-    /// Reads raw TeX with `weavon_latex_reader::raw_tex_inline`. An
-    /// environment reaches its end; a command reads a bounded text.
+    /// Reads the math span that starts with the `$` at the cursor and
+    /// pushes its `Math` inline. Returns false when no math span starts there.
     pub fn dollar_math(&mut self, out: &mut Vec<Inline>) -> bool {
         let Some(span) = self.math_span(self.i) else {
             return false;

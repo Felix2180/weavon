@@ -1,0 +1,456 @@
+# Edges of a \newenvironment body (issue 113). At the start of a block, an
+# environment whose body opens with a line end gives no span, and the line
+# ends at its edges leave the text. In a paragraph, or when text follows
+# \begin directly, the body is a span. A body that starts with a
+# declaration such as \em gives no span.
+from = "latex"
+to = []
+
+[[case]]
+id = "issue-113"
+input = "\\documentclass{article}\n\\newenvironment{boxed}{}{}\n\\begin{document}\nFirst paragraph.\n\n\\begin{boxed}\nBoxed words.\n\\end{boxed}\n\nLast paragraph.\n\\end{document}\n"
+to = ["gfm", "html"]
+
+[[case]]
+id = "plain-own-lines"
+input = "\\newenvironment{bx}{}{}\nFirst.\n\n\\begin{bx}\nBoxed words.\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "plain-one-line"
+input = "\\newenvironment{bx}{}{}\nFirst.\n\n\\begin{bx}Boxed words.\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "plain-start-line"
+input = "\\newenvironment{bx}{}{}\nFirst.\n\n\\begin{bx}\nBoxed words.\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "plain-end-line"
+input = "\\newenvironment{bx}{}{}\nFirst.\n\n\\begin{bx}Boxed words.\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "plain-spaces"
+input = "\\newenvironment{bx}{}{}\nFirst.\n\n\\begin{bx} Boxed words. \\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "plain-blank-lines"
+input = "\\newenvironment{bx}{}{}\nFirst.\n\n\\begin{bx}\n\nBoxed words.\n\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "plain-two-paragraphs"
+input = "\\newenvironment{bx}{}{}\nFirst.\n\n\\begin{bx}\nA.\n\nB.\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "plain-empty"
+input = "\\newenvironment{bx}{}{}\nFirst.\n\n\\begin{bx}\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "plain-empty-lines"
+input = "\\newenvironment{bx}{}{}\nFirst.\n\n\\begin{bx}\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "plain-in-paragraph"
+input = "\\newenvironment{bx}{}{}\nFirst.\n\nBefore \\begin{bx}\nBoxed\n\\end{bx} after.\n\nLast.\n"
+
+[[case]]
+id = "plain-between-lines"
+input = "\\newenvironment{bx}{}{}\nFirst.\n\nBefore\n\\begin{bx}\nBoxed\n\\end{bx}\nafter.\n\nLast.\n"
+
+[[case]]
+id = "plain-comments"
+input = "\\newenvironment{bx}{}{}\nFirst.\n\n\\begin{bx}%\nBoxed words.%\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "plain-nested"
+input = "\\newenvironment{bx}{}{}\nFirst.\n\n\\begin{bx}\n\\begin{bx}\nIn.\n\\end{bx}\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "plain-list"
+input = "\\newenvironment{bx}{}{}\nFirst.\n\n\\begin{bx}\n\\begin{itemize}\\item a\\end{itemize}\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "arg-own-lines"
+input = "\\newenvironment{bx}[1]{}{}\nFirst.\n\n\\begin{bx}{q}\nBoxed words.\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "arg-one-line"
+input = "\\newenvironment{bx}[1]{}{}\nFirst.\n\n\\begin{bx}{q}Boxed words.\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "arg-start-line"
+input = "\\newenvironment{bx}[1]{}{}\nFirst.\n\n\\begin{bx}{q}\nBoxed words.\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "arg-end-line"
+input = "\\newenvironment{bx}[1]{}{}\nFirst.\n\n\\begin{bx}{q}Boxed words.\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "arg-spaces"
+input = "\\newenvironment{bx}[1]{}{}\nFirst.\n\n\\begin{bx}{q} Boxed words. \\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "arg-blank-lines"
+input = "\\newenvironment{bx}[1]{}{}\nFirst.\n\n\\begin{bx}{q}\n\nBoxed words.\n\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "arg-two-paragraphs"
+input = "\\newenvironment{bx}[1]{}{}\nFirst.\n\n\\begin{bx}{q}\nA.\n\nB.\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "arg-empty"
+input = "\\newenvironment{bx}[1]{}{}\nFirst.\n\n\\begin{bx}{q}\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "arg-empty-lines"
+input = "\\newenvironment{bx}[1]{}{}\nFirst.\n\n\\begin{bx}{q}\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "arg-in-paragraph"
+input = "\\newenvironment{bx}[1]{}{}\nFirst.\n\nBefore \\begin{bx}{q}\nBoxed\n\\end{bx} after.\n\nLast.\n"
+
+[[case]]
+id = "arg-between-lines"
+input = "\\newenvironment{bx}[1]{}{}\nFirst.\n\nBefore\n\\begin{bx}{q}\nBoxed\n\\end{bx}\nafter.\n\nLast.\n"
+
+[[case]]
+id = "arg-comments"
+input = "\\newenvironment{bx}[1]{}{}\nFirst.\n\n\\begin{bx}{q}%\nBoxed words.%\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "arg-nested"
+input = "\\newenvironment{bx}[1]{}{}\nFirst.\n\n\\begin{bx}{q}\n\\begin{bx}{q}\nIn.\n\\end{bx}\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "arg-list"
+input = "\\newenvironment{bx}[1]{}{}\nFirst.\n\n\\begin{bx}{q}\n\\begin{itemize}\\item a\\end{itemize}\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "opt-own-lines"
+input = "\\newenvironment{bx}[1][d]{}{}\nFirst.\n\n\\begin{bx}\nBoxed words.\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "opt-one-line"
+input = "\\newenvironment{bx}[1][d]{}{}\nFirst.\n\n\\begin{bx}Boxed words.\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "opt-start-line"
+input = "\\newenvironment{bx}[1][d]{}{}\nFirst.\n\n\\begin{bx}\nBoxed words.\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "opt-end-line"
+input = "\\newenvironment{bx}[1][d]{}{}\nFirst.\n\n\\begin{bx}Boxed words.\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "opt-spaces"
+input = "\\newenvironment{bx}[1][d]{}{}\nFirst.\n\n\\begin{bx} Boxed words. \\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "opt-blank-lines"
+input = "\\newenvironment{bx}[1][d]{}{}\nFirst.\n\n\\begin{bx}\n\nBoxed words.\n\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "opt-two-paragraphs"
+input = "\\newenvironment{bx}[1][d]{}{}\nFirst.\n\n\\begin{bx}\nA.\n\nB.\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "opt-empty"
+input = "\\newenvironment{bx}[1][d]{}{}\nFirst.\n\n\\begin{bx}\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "opt-empty-lines"
+input = "\\newenvironment{bx}[1][d]{}{}\nFirst.\n\n\\begin{bx}\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "opt-in-paragraph"
+input = "\\newenvironment{bx}[1][d]{}{}\nFirst.\n\nBefore \\begin{bx}\nBoxed\n\\end{bx} after.\n\nLast.\n"
+
+[[case]]
+id = "opt-between-lines"
+input = "\\newenvironment{bx}[1][d]{}{}\nFirst.\n\nBefore\n\\begin{bx}\nBoxed\n\\end{bx}\nafter.\n\nLast.\n"
+
+[[case]]
+id = "opt-comments"
+input = "\\newenvironment{bx}[1][d]{}{}\nFirst.\n\n\\begin{bx}%\nBoxed words.%\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "opt-nested"
+input = "\\newenvironment{bx}[1][d]{}{}\nFirst.\n\n\\begin{bx}\n\\begin{bx}\nIn.\n\\end{bx}\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "opt-list"
+input = "\\newenvironment{bx}[1][d]{}{}\nFirst.\n\n\\begin{bx}\n\\begin{itemize}\\item a\\end{itemize}\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "text-own-lines"
+input = "\\newenvironment{bx}{X}{Y}\nFirst.\n\n\\begin{bx}\nBoxed words.\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "text-one-line"
+input = "\\newenvironment{bx}{X}{Y}\nFirst.\n\n\\begin{bx}Boxed words.\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "text-start-line"
+input = "\\newenvironment{bx}{X}{Y}\nFirst.\n\n\\begin{bx}\nBoxed words.\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "text-end-line"
+input = "\\newenvironment{bx}{X}{Y}\nFirst.\n\n\\begin{bx}Boxed words.\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "text-spaces"
+input = "\\newenvironment{bx}{X}{Y}\nFirst.\n\n\\begin{bx} Boxed words. \\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "text-blank-lines"
+input = "\\newenvironment{bx}{X}{Y}\nFirst.\n\n\\begin{bx}\n\nBoxed words.\n\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "text-two-paragraphs"
+input = "\\newenvironment{bx}{X}{Y}\nFirst.\n\n\\begin{bx}\nA.\n\nB.\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "text-empty"
+input = "\\newenvironment{bx}{X}{Y}\nFirst.\n\n\\begin{bx}\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "text-empty-lines"
+input = "\\newenvironment{bx}{X}{Y}\nFirst.\n\n\\begin{bx}\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "text-in-paragraph"
+input = "\\newenvironment{bx}{X}{Y}\nFirst.\n\nBefore \\begin{bx}\nBoxed\n\\end{bx} after.\n\nLast.\n"
+
+[[case]]
+id = "text-between-lines"
+input = "\\newenvironment{bx}{X}{Y}\nFirst.\n\nBefore\n\\begin{bx}\nBoxed\n\\end{bx}\nafter.\n\nLast.\n"
+
+[[case]]
+id = "text-comments"
+input = "\\newenvironment{bx}{X}{Y}\nFirst.\n\n\\begin{bx}%\nBoxed words.%\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "text-list"
+input = "\\newenvironment{bx}{X}{Y}\nFirst.\n\n\\begin{bx}\n\\begin{itemize}\\item a\\end{itemize}\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "space-own-lines"
+input = "\\newenvironment{bx}{ }{ }\nFirst.\n\n\\begin{bx}\nBoxed words.\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "space-one-line"
+input = "\\newenvironment{bx}{ }{ }\nFirst.\n\n\\begin{bx}Boxed words.\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "space-start-line"
+input = "\\newenvironment{bx}{ }{ }\nFirst.\n\n\\begin{bx}\nBoxed words.\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "space-end-line"
+input = "\\newenvironment{bx}{ }{ }\nFirst.\n\n\\begin{bx}Boxed words.\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "space-spaces"
+input = "\\newenvironment{bx}{ }{ }\nFirst.\n\n\\begin{bx} Boxed words. \\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "space-blank-lines"
+input = "\\newenvironment{bx}{ }{ }\nFirst.\n\n\\begin{bx}\n\nBoxed words.\n\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "space-two-paragraphs"
+input = "\\newenvironment{bx}{ }{ }\nFirst.\n\n\\begin{bx}\nA.\n\nB.\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "space-empty"
+input = "\\newenvironment{bx}{ }{ }\nFirst.\n\n\\begin{bx}\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "space-empty-lines"
+input = "\\newenvironment{bx}{ }{ }\nFirst.\n\n\\begin{bx}\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "space-in-paragraph"
+input = "\\newenvironment{bx}{ }{ }\nFirst.\n\nBefore \\begin{bx}\nBoxed\n\\end{bx} after.\n\nLast.\n"
+
+[[case]]
+id = "space-between-lines"
+input = "\\newenvironment{bx}{ }{ }\nFirst.\n\nBefore\n\\begin{bx}\nBoxed\n\\end{bx}\nafter.\n\nLast.\n"
+
+[[case]]
+id = "space-comments"
+input = "\\newenvironment{bx}{ }{ }\nFirst.\n\n\\begin{bx}%\nBoxed words.%\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "space-nested"
+input = "\\newenvironment{bx}{ }{ }\nFirst.\n\n\\begin{bx}\n\\begin{bx}\nIn.\n\\end{bx}\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "space-list"
+input = "\\newenvironment{bx}{ }{ }\nFirst.\n\n\\begin{bx}\n\\begin{itemize}\\item a\\end{itemize}\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "em-own-lines"
+input = "\\newenvironment{bx}{\\em}{}\nFirst.\n\n\\begin{bx}\nBoxed words.\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "em-one-line"
+input = "\\newenvironment{bx}{\\em}{}\nFirst.\n\n\\begin{bx}Boxed words.\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "em-start-line"
+input = "\\newenvironment{bx}{\\em}{}\nFirst.\n\n\\begin{bx}\nBoxed words.\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "em-end-line"
+input = "\\newenvironment{bx}{\\em}{}\nFirst.\n\n\\begin{bx}Boxed words.\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "em-spaces"
+input = "\\newenvironment{bx}{\\em}{}\nFirst.\n\n\\begin{bx} Boxed words. \\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "em-blank-lines"
+input = "\\newenvironment{bx}{\\em}{}\nFirst.\n\n\\begin{bx}\n\nBoxed words.\n\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "em-two-paragraphs"
+input = "\\newenvironment{bx}{\\em}{}\nFirst.\n\n\\begin{bx}\nA.\n\nB.\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "em-empty"
+input = "\\newenvironment{bx}{\\em}{}\nFirst.\n\n\\begin{bx}\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "em-empty-lines"
+input = "\\newenvironment{bx}{\\em}{}\nFirst.\n\n\\begin{bx}\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "em-in-paragraph"
+input = "\\newenvironment{bx}{\\em}{}\nFirst.\n\nBefore \\begin{bx}\nBoxed\n\\end{bx} after.\n\nLast.\n"
+
+[[case]]
+id = "em-between-lines"
+input = "\\newenvironment{bx}{\\em}{}\nFirst.\n\nBefore\n\\begin{bx}\nBoxed\n\\end{bx}\nafter.\n\nLast.\n"
+
+[[case]]
+id = "em-comments"
+input = "\\newenvironment{bx}{\\em}{}\nFirst.\n\n\\begin{bx}%\nBoxed words.%\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "em-nested"
+input = "\\newenvironment{bx}{\\em}{}\nFirst.\n\n\\begin{bx}\n\\begin{bx}\nIn.\n\\end{bx}\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "em-list"
+input = "\\newenvironment{bx}{\\em}{}\nFirst.\n\n\\begin{bx}\n\\begin{itemize}\\item a\\end{itemize}\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "star-own-lines"
+input = "\\newenvironment*{bx}{}{}\nFirst.\n\n\\begin{bx}\nBoxed words.\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "star-one-line"
+input = "\\newenvironment*{bx}{}{}\nFirst.\n\n\\begin{bx}Boxed words.\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "star-start-line"
+input = "\\newenvironment*{bx}{}{}\nFirst.\n\n\\begin{bx}\nBoxed words.\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "star-end-line"
+input = "\\newenvironment*{bx}{}{}\nFirst.\n\n\\begin{bx}Boxed words.\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "star-spaces"
+input = "\\newenvironment*{bx}{}{}\nFirst.\n\n\\begin{bx} Boxed words. \\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "star-blank-lines"
+input = "\\newenvironment*{bx}{}{}\nFirst.\n\n\\begin{bx}\n\nBoxed words.\n\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "star-two-paragraphs"
+input = "\\newenvironment*{bx}{}{}\nFirst.\n\n\\begin{bx}\nA.\n\nB.\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "star-empty"
+input = "\\newenvironment*{bx}{}{}\nFirst.\n\n\\begin{bx}\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "star-empty-lines"
+input = "\\newenvironment*{bx}{}{}\nFirst.\n\n\\begin{bx}\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "star-in-paragraph"
+input = "\\newenvironment*{bx}{}{}\nFirst.\n\nBefore \\begin{bx}\nBoxed\n\\end{bx} after.\n\nLast.\n"
+
+[[case]]
+id = "star-between-lines"
+input = "\\newenvironment*{bx}{}{}\nFirst.\n\nBefore\n\\begin{bx}\nBoxed\n\\end{bx}\nafter.\n\nLast.\n"
+
+[[case]]
+id = "star-comments"
+input = "\\newenvironment*{bx}{}{}\nFirst.\n\n\\begin{bx}%\nBoxed words.%\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "star-nested"
+input = "\\newenvironment*{bx}{}{}\nFirst.\n\n\\begin{bx}\n\\begin{bx}\nIn.\n\\end{bx}\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "star-list"
+input = "\\newenvironment*{bx}{}{}\nFirst.\n\n\\begin{bx}\n\\begin{itemize}\\item a\\end{itemize}\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "renew-own-lines"
+input = "\\newenvironment{bx}{}{}\\renewenvironment{bx}{}{}\nFirst.\n\n\\begin{bx}\nBoxed words.\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "renew-one-line"
+input = "\\newenvironment{bx}{}{}\\renewenvironment{bx}{}{}\nFirst.\n\n\\begin{bx}Boxed words.\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "renew-start-line"
+input = "\\newenvironment{bx}{}{}\\renewenvironment{bx}{}{}\nFirst.\n\n\\begin{bx}\nBoxed words.\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "renew-end-line"
+input = "\\newenvironment{bx}{}{}\\renewenvironment{bx}{}{}\nFirst.\n\n\\begin{bx}Boxed words.\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "renew-spaces"
+input = "\\newenvironment{bx}{}{}\\renewenvironment{bx}{}{}\nFirst.\n\n\\begin{bx} Boxed words. \\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "renew-blank-lines"
+input = "\\newenvironment{bx}{}{}\\renewenvironment{bx}{}{}\nFirst.\n\n\\begin{bx}\n\nBoxed words.\n\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "renew-two-paragraphs"
+input = "\\newenvironment{bx}{}{}\\renewenvironment{bx}{}{}\nFirst.\n\n\\begin{bx}\nA.\n\nB.\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "renew-empty"
+input = "\\newenvironment{bx}{}{}\\renewenvironment{bx}{}{}\nFirst.\n\n\\begin{bx}\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "renew-empty-lines"
+input = "\\newenvironment{bx}{}{}\\renewenvironment{bx}{}{}\nFirst.\n\n\\begin{bx}\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "renew-in-paragraph"
+input = "\\newenvironment{bx}{}{}\\renewenvironment{bx}{}{}\nFirst.\n\nBefore \\begin{bx}\nBoxed\n\\end{bx} after.\n\nLast.\n"
+
+[[case]]
+id = "renew-between-lines"
+input = "\\newenvironment{bx}{}{}\\renewenvironment{bx}{}{}\nFirst.\n\nBefore\n\\begin{bx}\nBoxed\n\\end{bx}\nafter.\n\nLast.\n"
+
+[[case]]
+id = "renew-comments"
+input = "\\newenvironment{bx}{}{}\\renewenvironment{bx}{}{}\nFirst.\n\n\\begin{bx}%\nBoxed words.%\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "renew-nested"
+input = "\\newenvironment{bx}{}{}\\renewenvironment{bx}{}{}\nFirst.\n\n\\begin{bx}\n\\begin{bx}\nIn.\n\\end{bx}\n\\end{bx}\n\nLast.\n"
+
+[[case]]
+id = "renew-list"
+input = "\\newenvironment{bx}{}{}\\renewenvironment{bx}{}{}\nFirst.\n\n\\begin{bx}\n\\begin{itemize}\\item a\\end{itemize}\n\\end{bx}\n\nLast.\n"

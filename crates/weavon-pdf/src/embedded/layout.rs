@@ -48,9 +48,9 @@ use weavon_vector::{
 
 use super::cjk::{self, EmphasisPosition, EmphasisStyle, TextAutospace, TextSpacingTrim};
 use super::css::{
-    self, AlignItems, BoxRule, BreakAfter, BreakBefore, BreakInside, ContentItem, Display,
-    FlexBasis, FlexDirection, FlexWrap, JustifyContent, LinkPseudoPos, MarginBoxPos, MarginBoxRule,
-    Sheet, StringPolicy,
+    self, AlignItems, BoxRule, BreakAfter, BreakBefore, BreakInside, ContentItem, CounterStyle,
+    Display, FlexBasis, FlexDirection, FlexWrap, JustifyContent, LeaderKind, LinkPseudoPos,
+    MarginBoxPos, MarginBoxRule, PageGroup, PageRules, Sheet, StringPolicy, VerticalAlign,
 };
 use super::font::{Font, Fonts, Rgb};
 use super::hyphen::{self, HyphenLang, Hyphens};
@@ -199,14 +199,135 @@ pub(super) struct PageGeom {
     pub(super) left: f64,
 }
 
+/// The page names of each page of a document, sorted by page index.
+///
+/// A page takes the name of the first `page` property that starts inside it.
+/// A page without an entry keeps the name of the page before it, so the name
+/// carries on until another `page` property starts a new group.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct PageNames(Vec<(usize, String)>);
+
+impl PageNames {
+    /// The page name of 0-based `page_index`.
+    pub(super) fn name(&self, page_index: usize) -> Option<&str> {
+        match self.0.binary_search_by_key(&page_index, |(p, _)| *p) {
+            Ok(i) => self.0.get(i).map(|(_, n)| n.as_str()),
+            Err(0) => None,
+            Err(i) => self.0.get(i - 1).map(|(_, n)| n.as_str()),
+        }
+    }
+
+    /// The first name set on a page wins. A name that the page already
+    /// carries on from the page before it is not recorded again.
+    fn start(&mut self, page_index: usize, name: &str) {
+        let before = self.0.partition_point(|(p, _)| *p <= page_index);
+        let previous = before.checked_sub(1).and_then(|i| self.0.get(i));
+        if previous.is_some_and(|(p, n)| *p == page_index || n == name) {
+            return;
+        }
+        self.0.insert(before, (page_index, name.to_owned()));
+    }
+
+    /// The page of the earliest entry in the run of entries that share the
+    /// name of `page_index`.
+    fn group_start(&self, page_index: usize) -> usize {
+        let mut at = self.0.partition_point(|(p, _)| *p <= page_index);
+        let Some(last) = at.checked_sub(1) else {
+            return page_index;
+        };
+        at = last;
+        while let Some(previous) = at.checked_sub(1) {
+            if self.0.get(previous).map(|(_, n)| n) != self.0.get(at).map(|(_, n)| n) {
+                break;
+            }
+            at = previous;
+        }
+        self.0.get(at).map_or(page_index, |(p, _)| *p)
+    }
+
+    /// The 1-based position of `page_index` inside its named group.
+    ///
+    /// A page without a name is its own group, so every unnamed page counts
+    /// from one.
+    pub(super) fn group_position(&self, page_index: usize) -> usize {
+        match self.name(page_index) {
+            Some(_) => page_index - self.group_start(page_index) + 1,
+            None => 1,
+        }
+    }
+
+    /// The pages of the named group of `page_index`, up to the next name or
+    /// the last page.
+    pub(super) fn group_len(&self, page_index: usize, count: usize) -> Option<usize> {
+        let name = self.name(page_index)?;
+        let after = self.0.partition_point(|(p, _)| *p <= page_index);
+        let end = self
+            .0
+            .get(after..)
+            .and_then(|rest| rest.iter().find(|(_, n)| n != name))
+            .map_or(count, |(p, _)| (*p).min(count));
+        Some(end.saturating_sub(self.group_start(page_index)))
+    }
+
+    fn group(&self, page_index: usize) -> PageGroup<'_> {
+        PageGroup {
+            name: self.name(page_index),
+            position: self.group_position(page_index),
+        }
+    }
+}
+
+/// The printed number of each page, from `counter-reset: page` rules.
+///
+/// The page counter counts up from 1. The first page of a named group takes
+/// the `counter-reset: page N` value of its `@page` rules, and the pages
+/// after it count on from there.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct PageCounter(Vec<u64>);
+
+impl PageCounter {
+    fn compute(rules: &PageRules, names: &PageNames, count: usize) -> Self {
+        let mut values = Vec::with_capacity(count);
+        for page_index in 0..count {
+            let group = names.group(page_index);
+            // The reset of a named group applies to its first page only.
+            let named_start = group.name.filter(|_| group.position == 1).and_then(|name| {
+                rules
+                    .named_rule(name)
+                    .and_then(|rule| rule.first.page_counter_start)
+                    .map(|start| (Some(name), start))
+            });
+            let first_page_start = (page_index == 0)
+                .then_some(rules.first.page_counter_start)
+                .flatten()
+                .map(|start| (None, start));
+            let value = match named_start.or(first_page_start) {
+                Some((_, start)) => start,
+                None => values
+                    .last()
+                    .map_or(1, |previous: &u64| previous.saturating_add(1)),
+            };
+            values.push(value);
+        }
+        PageCounter(values)
+    }
+
+    fn get(&self, page_index: usize) -> u64 {
+        self.0.get(page_index).copied().unwrap_or(1)
+    }
+}
+
 impl Settings {
     /// Resolves the geometry for 0-based `page_index`, applying `@page`,
-    /// `@page :left` / `@page :right`, and `@page :first` overrides while
-    /// preserving at least a 72 pt content box.
-    pub(super) fn page_geom(&self, page_index: usize) -> PageGeom {
+    /// `@page :left` / `@page :right`, `@page :first`, and named page rules
+    /// while preserving at least a 72 pt content box.
+    pub(super) fn page_geom(&self, page_index: usize, names: &PageNames) -> PageGeom {
         let mut width = self.width;
         let mut height = self.height;
-        let dims = self.sheet.page.page_dims(page_index);
+        let dims = self
+            .sheet
+            .page
+            .page_dims(page_index, names.group(page_index));
         if let Some(size) = dims.size {
             let (rw, rh) = size.dimensions();
             if rw.is_finite()
@@ -520,6 +641,10 @@ pub(super) enum Piece {
     Math(MathPiece),
     Checkbox(Checkbox, StyleId),
     Ruby(RubyPiece),
+    /// The page number at the end of a table of contents entry. A `leader()`
+    /// fills the gap from the label to this piece, and the piece sits at the
+    /// right edge of its line.
+    TocPage(String, StyleId, LeaderKind),
 }
 
 /// An image in a text flow, at the size that its attributes ask for.
@@ -531,13 +656,42 @@ pub(super) struct ImagePiece {
     pub(super) style: StyleId,
     /// The font size of the text around the image.
     pub(super) size: f64,
+    pub(super) align: Option<VerticalAlign>,
 }
 
 impl ImagePiece {
-    /// The tallest image that stays in a text line. A taller image in a
-    /// paragraph goes on its own line.
     pub(super) fn inline_cap(&self) -> f64 {
-        self.size * 1.15
+        if self.align.is_some() {
+            f64::INFINITY
+        } else {
+            self.size * INLINE_IMAGE_CAP
+        }
+    }
+}
+
+const INLINE_IMAGE_CAP: f64 = 1.15;
+const FONT_ASCENT: f64 = 0.78;
+const FONT_DESCENT: f64 = 0.22;
+const IMAGE_BASELINE_DROP: f64 = 0.2;
+const HALF_X_HEIGHT: f64 = 0.25;
+
+impl SegImage {
+    fn edges(&self, base: f64, line_height: f64) -> (f64, f64) {
+        let half_leading = (line_height - base) / 2.0;
+        let height = self.height;
+        let align = self.align.unwrap_or(VerticalAlign::Baseline);
+        let bottom = match align {
+            VerticalAlign::Baseline => -IMAGE_BASELINE_DROP * base,
+            VerticalAlign::Middle => HALF_X_HEIGHT * base - height / 2.0,
+            VerticalAlign::Top => half_leading + FONT_ASCENT * base - height,
+            VerticalAlign::TextTop => FONT_ASCENT * base - height,
+            VerticalAlign::Bottom => -half_leading - FONT_DESCENT * base,
+            VerticalAlign::TextBottom => -FONT_DESCENT * base,
+            VerticalAlign::Length(_) | VerticalAlign::Em(_) | VerticalAlign::LineHeight(_) => {
+                -IMAGE_BASELINE_DROP * base + align.shift(base, line_height)
+            }
+        };
+        (bottom, bottom + height)
     }
 }
 
@@ -560,13 +714,16 @@ struct Formula {
 }
 
 /// An image in a line: its index, its height and its alt text.
+#[derive(Clone)]
 pub(super) struct SegImage {
     pub(super) index: usize,
     pub(super) height: f64,
     pub(super) alt: String,
+    pub(super) align: Option<VerticalAlign>,
 }
 
 /// A box in a line instead of text.
+#[derive(Clone)]
 pub(super) enum SegBox {
     Image(SegImage),
     Math(MathPiece),
@@ -574,6 +731,7 @@ pub(super) enum SegBox {
     Ruby(RubyPiece),
 }
 
+#[derive(Clone)]
 pub(super) struct Seg {
     pub(super) text: String,
     pub(super) style: StyleId,
@@ -633,6 +791,26 @@ impl Seg {
         }
     }
 
+    /// Builds the fill of a table of contents leader. Dots repeat while their
+    /// natural width stays within `target`.
+    fn leader(kind: LeaderKind, style: StyleId, target: f64, ts: &mut Typeset) -> Self {
+        let text = match kind {
+            LeaderKind::Dots => {
+                let dot = ts.measure(".", style);
+                let count = if dot > 0.0 {
+                    ((target / dot).floor() as usize).max(1)
+                } else {
+                    1
+                };
+                ".".repeat(count)
+            }
+            LeaderKind::Space => " ".to_owned(),
+        };
+        let mut seg = Seg::text(text, style, ts);
+        seg.expandable = false;
+        seg
+    }
+
     pub(super) fn checkbox(kind: Checkbox, style: StyleId, ts: &Typeset) -> Self {
         let size = ts.style(style).font_size();
         Self::checkbox_with_width(kind, style, Checkbox::advance(size))
@@ -654,6 +832,7 @@ impl Seg {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Line {
     pub(super) segs: Vec<Seg>,
     pub(super) width: f64,
@@ -735,7 +914,7 @@ impl Line {
     /// `lh` leaves enough clearance; extra room is added only when `lh` is too
     /// tight to hold the annotation without touching an adjacent line.
     fn line_vertical_extra(&self, base: f64, lh: f64, ts: &Typeset) -> (f64, f64) {
-        let mut extra = self.math_extra(base);
+        let mut extra = self.inline_box_extra(base, lh);
         let interline_gap = (lh - base * 0.98).max(0.0);
         for seg in &self.segs {
             if let Some(SegBox::Ruby(ruby)) = &seg.boxed {
@@ -757,18 +936,25 @@ impl Line {
         extra
     }
 
-    /// Returns the height of the formulas above and below the normal line
-    /// box: (above, below).
-    fn math_extra(&self, base: f64) -> (f64, f64) {
+    fn inline_box_extra(&self, base: f64, line_height: f64) -> (f64, f64) {
         let mut extra = (0.0f64, 0.0f64);
         let mut is_display = false;
         for seg in &self.segs {
-            if let Some(SegBox::Math(piece)) = &seg.boxed {
-                extra.0 = extra.0.max(piece.ascent - 0.9 * base);
-                extra.1 = extra.1.max(piece.descent - 0.3 * base);
-                if piece.display {
-                    is_display = true;
+            match &seg.boxed {
+                Some(SegBox::Math(piece)) => {
+                    extra.0 = extra.0.max(piece.ascent - 0.9 * base);
+                    extra.1 = extra.1.max(piece.descent - 0.3 * base);
+                    if piece.display {
+                        is_display = true;
+                    }
                 }
+                Some(SegBox::Image(piece)) => {
+                    let half_leading = (line_height - base) / 2.0;
+                    let (bottom, top) = piece.edges(base, line_height);
+                    extra.0 = extra.0.max(top - half_leading - FONT_ASCENT * base);
+                    extra.1 = extra.1.max(-bottom - half_leading - FONT_DESCENT * base);
+                }
+                _ => {}
             }
         }
         if is_display {
@@ -871,6 +1057,7 @@ struct DivStyle {
     min_width: Option<f64>,
     string_set: Option<String>,
     direction: Option<Direction>,
+    page: Option<Option<String>>,
 }
 
 impl DivStyle {
@@ -1085,6 +1272,7 @@ pub(super) fn render(
             output_limit,
             HashMap::new(),
             0,
+            PageNames::default(),
             false,
         );
         layout.run_document(doc, info)?;
@@ -1094,6 +1282,7 @@ pub(super) fn render(
 
     let mut anchor_pages: HashMap<String, usize> = HashMap::new();
     let mut known_pages: usize = 0;
+    let mut known_page_names = PageNames::default();
     let mut pass = 0usize;
 
     loop {
@@ -1108,6 +1297,7 @@ pub(super) fn render(
             output_limit,
             anchor_pages.clone(),
             known_pages,
+            known_page_names.clone(),
             dry_run,
         );
         layout.run_document(doc, info)?;
@@ -1118,8 +1308,10 @@ pub(super) fn render(
             .iter()
             .map(|(id, (page, _, _))| (id.clone(), *page))
             .collect();
+        let new_page_names = layout.page_names.clone();
         let converged = !dry_run
             && new_pages == known_pages
+            && new_page_names == known_page_names
             && layout
                 .used_target_anchors
                 .iter()
@@ -1141,6 +1333,7 @@ pub(super) fn render(
         pass += 1;
         anchor_pages = new_anchor_pages;
         known_pages = new_pages;
+        known_page_names = new_page_names;
         fonts = layout.ts.fonts;
         images = layout.images;
     }
@@ -1213,8 +1406,10 @@ struct Layout<'d, 'c> {
     section_numbers: Vec<i64>,
     /// Minimum heading level seen in the document (for Pandoc-compatible section numbering).
     min_heading_level: i64,
-    /// Sequential counter for headings (used to synthesize TOC anchors when `attr.id` is empty).
-    heading_counter: usize,
+    /// The address of each heading block to its index in document order. A
+    /// heading without an id takes its table of contents anchor from this
+    /// index, so the contents and the page agree.
+    heading_index: HashMap<usize, usize>,
     /// Sequential counter for figures (used to synthesize LOF anchors when `attr.id` is empty).
     figure_counter: usize,
     /// Sequential counter for tables (used to synthesize LOT anchors when `attr.id` is empty).
@@ -1223,6 +1418,14 @@ struct Layout<'d, 'c> {
     has_title_on_page_1: bool,
     /// Stack of explicit directions from document metadata, CSS, or enclosing `Div`s.
     dir_stack: Vec<Direction>,
+    /// The CSS `page` names that started on each page.
+    page_names: PageNames,
+    /// The page names from the layout pass before this one, used for the
+    /// geometry of pages that this pass has not reached yet.
+    known_page_names: PageNames,
+    /// The leader of the last emitted link `::after` content, set while
+    /// `inline_pieces` turns the following page number into a `Piece::TocPage`.
+    pending_leader: Option<LeaderKind>,
 }
 
 impl<'d, 'c> Layout<'d, 'c> {
@@ -1239,9 +1442,10 @@ impl<'d, 'c> Layout<'d, 'c> {
         output_limit: usize,
         anchor_pages: HashMap<String, usize>,
         known_page_count: usize,
+        known_page_names: PageNames,
         dry_run: bool,
     ) -> Self {
-        let geom0 = settings.page_geom(0);
+        let geom0 = settings.page_geom(0, &known_page_names);
         let top0 = geom0.height - geom0.top;
         let width0 = geom0.width - geom0.left - geom0.right;
         let initial_section_numbers = init_section_numbers(&settings.number_offset);
@@ -1295,11 +1499,14 @@ impl<'d, 'c> Layout<'d, 'c> {
             pending_diagnostics: Vec::new(),
             section_numbers: initial_section_numbers,
             min_heading_level: 1,
-            heading_counter: 0,
+            heading_index: HashMap::new(),
             figure_counter: 0,
             table_counter: 0,
             has_title_on_page_1: false,
             dir_stack: settings.dir.into_iter().collect(),
+            page_names: PageNames::default(),
+            known_page_names,
+            pending_leader: None,
         }
     }
 
@@ -1313,6 +1520,13 @@ impl<'d, 'c> Layout<'d, 'c> {
         self.title_block(info)?;
         self.abstract_block(doc, info)?;
         if self.s.table_of_contents {
+            // The contents and the pages share one heading order, so a
+            // heading without an id gets the same anchor on both sides.
+            self.heading_index = heading_order(&doc.blocks)
+                .into_iter()
+                .enumerate()
+                .map(|(index, key)| (key, index))
+                .collect();
             self.toc_block(doc, info)?;
         }
         if self.s.list_of_figures {
@@ -1706,7 +1920,7 @@ fn has_visible_piece(pieces: &[Piece]) -> bool {
     pieces.iter().any(|piece| {
         matches!(
             piece,
-            Piece::Text(..) | Piece::Checkbox(..) | Piece::Ruby(_)
+            Piece::Text(..) | Piece::Checkbox(..) | Piece::Ruby(_) | Piece::TocPage(..)
         )
     })
 }
@@ -1850,7 +2064,12 @@ impl<'d> Layout<'d, '_> {
     // Geometry.
 
     fn page_geom(&self, page_index: usize) -> PageGeom {
-        self.s.page_geom(page_index)
+        if page_index <= self.page {
+            self.s.page_geom(page_index, &self.page_names)
+        } else {
+            // Pages ahead of this pass use the names of the previous pass.
+            self.s.page_geom(page_index, &self.known_page_names)
+        }
     }
 
     fn shift_x(&self, x: f64) -> f64 {
@@ -3152,6 +3371,7 @@ impl<'d> Layout<'d, '_> {
                     !measure,
                 )?;
                 self.inline_pieces(children, &inner, depth + 1, out, measure)?;
+                self.pending_leader = None;
                 let after_text = self.emit_link_pseudo(
                     LinkPseudoPos::After,
                     link_attr,
@@ -3160,6 +3380,16 @@ impl<'d> Layout<'d, '_> {
                     out,
                     !measure,
                 )?;
+                // A `leader()` at the start of `::after` marks the trailing page
+                // number text as a table of contents page number.
+                if let Some(Piece::Text(text, style)) = out.last_mut()
+                    && let Some(leader) = self.pending_leader.take()
+                    && !text.is_empty()
+                {
+                    let page = Piece::TocPage(std::mem::take(text), *style, leader);
+                    out.pop();
+                    out.push(page);
+                }
                 if let Some(idx) = link_idx
                     && let Some(link_info) = self.links.get_mut(idx)
                     && link_info.text.is_empty()
@@ -3243,6 +3473,20 @@ impl<'d> Layout<'d, '_> {
         Ok(())
     }
 
+    /// The printed page number of 0-based `page_index`: the page counter of
+    /// the final layout, plus the pages prepended before the body.
+    fn printed_page(&self, page_index: usize) -> u64 {
+        let count = self.known_page_count.max(self.pages.len());
+        let counters = PageCounter::compute(&self.s.sheet.page, &self.page_names, count);
+        if page_index <= self.page {
+            return self.s.prepend_pages as u64 + counters.get(page_index);
+        }
+        // A forward reference lands on a page this pass has not laid out yet,
+        // so take its counter from the previous pass's names.
+        let known = PageCounter::compute(&self.s.sheet.page, &self.known_page_names, count);
+        self.s.prepend_pages as u64 + known.get(page_index)
+    }
+
     /// Appends CSS `::before` / `::after` generated content for a link,
     /// resolving `target-counter(attr(href), page)` from the anchor page map,
     /// and returns the emitted text.
@@ -3277,20 +3521,33 @@ impl<'d> Layout<'d, '_> {
         else {
             return Ok(String::new());
         };
+        // A `leader()` is not text. Its width comes from the line, so the layout
+        // records it and `inline_pieces` turns the following page number into a
+        // `Piece::TocPage`. The leader must open the content to take effect.
+        if pos == LinkPseudoPos::After
+            && matches!(rule.content.first(), Some(ContentItem::Leader(_)))
+        {
+            self.pending_leader = rule.leader;
+        }
         let mut text = String::new();
         for item in &rule.content {
             if text.len() >= MAX_GENERATED_TEXT_BYTES {
                 break;
             }
             match item {
+                ContentItem::Leader(_) => {}
                 ContentItem::Text(s) => push_bounded(&mut text, s, MAX_GENERATED_TEXT_BYTES),
-                ContentItem::TargetCounterPage => {
+                ContentItem::TargetCounterPage(style) => {
                     if let Some(id) = anchor_id {
                         if record_use {
                             self.used_target_anchors.insert(id.to_owned());
                         }
                         if let Some(&page) = self.anchor_pages.get(id) {
-                            push_u64(&mut text, (page + 1) as u64);
+                            push_bounded(
+                                &mut text,
+                                &style.format(self.printed_page(page)),
+                                MAX_GENERATED_TEXT_BYTES,
+                            );
                         } else if self.dry_run {
                             text.push_str("00");
                         } else {
@@ -3298,12 +3555,24 @@ impl<'d> Layout<'d, '_> {
                         }
                     }
                 }
-                ContentItem::CounterPage => {
-                    push_u64(&mut text, (self.page_index() + 1) as u64);
+                ContentItem::CounterPage(style) => {
+                    push_bounded(
+                        &mut text,
+                        &style.format(self.printed_page(self.page_index())),
+                        MAX_GENERATED_TEXT_BYTES,
+                    );
                 }
                 ContentItem::CounterPages => {
                     let total = self.known_page_count.max(self.pages.len()).max(1);
                     push_u64(&mut text, total as u64);
+                }
+                ContentItem::CounterGroupPages => {
+                    let total = self.known_page_count.max(self.pages.len()).max(1);
+                    let len = self
+                        .page_names
+                        .group_len(self.page_index(), total)
+                        .unwrap_or(total);
+                    push_u64(&mut text, len as u64);
                 }
                 ContentItem::StringRef(name, policy) => {
                     let resolved = self.resolve_string(name, *policy, self.page_index());
@@ -3347,6 +3616,7 @@ impl<'d> Layout<'d, '_> {
         let content_h = self.top() - self.bottom();
         let natural = self.images.get(index).natural;
         let (width, height) = requested_size(attr, natural, (content_w, content_h));
+        let align = self.image_align(attr);
         Ok(Some(ImagePiece {
             index,
             width,
@@ -3354,7 +3624,21 @@ impl<'d> Layout<'d, '_> {
             alt: alt.to_owned(),
             style: self.ts.intern(style)?,
             size: style.font_size(),
+            align,
         }))
+    }
+
+    fn image_align(&self, attr: &Attr) -> Option<VerticalAlign> {
+        let mut align = None;
+        for (key, value) in &attr.attributes {
+            if key.eq_ignore_ascii_case("style") {
+                let decls = css::declarations(value);
+                let mut rule = BoxRule::default();
+                css::parse_box_declarations(&decls, &mut rule);
+                align = rule.vertical_align.or(align);
+            }
+        }
+        align.or_else(|| self.resolve_element_box_rule("img", attr).vertical_align)
     }
 
     /// Lays out a formula with the embedded fonts. Returns `None` and
@@ -4013,12 +4297,7 @@ impl<'d> Layout<'d, '_> {
             }
             match &seg.boxed {
                 Some(SegBox::Image(image)) => {
-                    let bottom = (baseline - 0.2 * size).max(top - lh);
-                    let bottom = if bottom + image.height > top {
-                        top - image.height
-                    } else {
-                        bottom
-                    };
+                    let bottom = baseline + image.edges(size, lh).0;
                     let parent = link_elem.unwrap_or_else(|| self.tags.top());
                     let rect = [cursor, bottom, cursor + advance, bottom + image.height];
                     self.draw_image(image.index, rect, &image.alt, parent);
@@ -4518,7 +4797,13 @@ impl<'d> Layout<'d, '_> {
                 start = index + 1;
             }
         }
-        self.text_lines(pieces.get(start..).unwrap_or(&[]), x, w, base, lh, align)?;
+        let tail = pieces.get(start..).unwrap_or(&[]);
+        // A table of contents entry ends its page number with a leader fill.
+        if tail.iter().any(|piece| matches!(piece, Piece::TocPage(..))) {
+            self.fill_toc_leaders(tail, x, w, base, lh, align)?;
+        } else {
+            self.text_lines(tail, x, w, base, lh, align)?;
+        }
         self.gap(gap);
         Ok(())
     }
@@ -4653,6 +4938,7 @@ impl<'d> Layout<'d, '_> {
                             alt: im.alt.clone(),
                             style: seg.style,
                             size: self.ts.style(seg.style).font_size(),
+                            align: im.align,
                         }));
                     }
                     Some(SegBox::Math(m)) => {
@@ -4988,14 +5274,12 @@ impl<'d> Layout<'d, '_> {
     fn toc_block(&mut self, doc: &'d weavon_ast::Pandoc, info: &DocInfo) -> Result<()> {
         let mut entries: Vec<(usize, String, String)> = Vec::new();
         let mut counters = init_section_numbers(&self.s.number_offset);
-        let mut heading_idx = 0usize;
         let max_level = self.s.toc_depth.clamp(1, 6) as i64;
         fn collect(
             layout: &Layout<'_, '_>,
             blocks: &[Block],
             max_level: i64,
             counters: &mut Vec<i64>,
-            heading_idx: &mut usize,
             entries: &mut Vec<(usize, String, String)>,
             depth: usize,
         ) {
@@ -5009,8 +5293,6 @@ impl<'d> Layout<'d, '_> {
                 match block {
                     Block::Header(b) => {
                         let (level, attr, inlines) = &**b;
-                        let idx = *heading_idx;
-                        *heading_idx += 1;
                         let number = layout.advance_section_number(counters, *level, attr);
                         if *level <= max_level && !attr.classes.iter().any(|c| c == "unlisted") {
                             let raw_title = heading_plain_text(inlines);
@@ -5019,11 +5301,14 @@ impl<'d> Layout<'d, '_> {
                                     Some(num) if !num.is_empty() => cat3(&num, " ", &raw_title),
                                     _ => raw_title,
                                 };
-                                let anchor = if attr.id.is_empty() {
-                                    cat_u("__weavon_toc_h_", idx as u64, "")
-                                } else {
-                                    attr.id.to_string()
-                                };
+                                let anchor =
+                                    match (attr.id.is_empty(), layout.heading_anchor(inlines)) {
+                                        (false, _) => attr.id.to_string(),
+                                        (true, Some(idx)) => {
+                                            cat_u("__weavon_toc_h_", idx as u64, "")
+                                        }
+                                        (true, None) => continue,
+                                    };
                                 entries.push((
                                     usize::try_from((*level).clamp(1, 6)).unwrap_or(1),
                                     label,
@@ -5032,37 +5317,15 @@ impl<'d> Layout<'d, '_> {
                             }
                         }
                     }
-                    Block::Div(b) => collect(
-                        layout,
-                        &b.1,
-                        max_level,
-                        counters,
-                        heading_idx,
-                        entries,
-                        depth + 1,
-                    ),
-                    Block::BlockQuote(children) => collect(
-                        layout,
-                        children,
-                        max_level,
-                        counters,
-                        heading_idx,
-                        entries,
-                        depth + 1,
-                    ),
+                    Block::Div(b) => collect(layout, &b.1, max_level, counters, entries, depth + 1),
+                    Block::BlockQuote(children) => {
+                        collect(layout, children, max_level, counters, entries, depth + 1)
+                    }
                     _ => {}
                 }
             }
         }
-        collect(
-            self,
-            &doc.blocks,
-            max_level,
-            &mut counters,
-            &mut heading_idx,
-            &mut entries,
-            0,
-        );
+        collect(self, &doc.blocks, max_level, &mut counters, &mut entries, 0);
         if entries.is_empty() {
             return Ok(());
         }
@@ -5240,8 +5503,16 @@ impl<'d> Layout<'d, '_> {
             if let Some(&page_idx) = self.anchor_pages.get(anchor) {
                 let mut pstyle = self.style(size);
                 pstyle.color = MUTED;
-                let page_str = cat_u(" \u{2026} ", (page_idx + 1) as u64, "");
-                self.words(&mut pieces, &page_str, &pstyle)?;
+                match self.toc_link_leader() {
+                    Some(leader) => {
+                        let id = self.ts.intern(&pstyle)?;
+                        pieces.push(Piece::TocPage((page_idx + 1).to_string(), id, leader));
+                    }
+                    None => {
+                        let page_str = cat_u(" \u{2026} ", (page_idx + 1) as u64, "");
+                        self.words(&mut pieces, &page_str, &pstyle)?;
+                    }
+                }
             }
             self.tagged("TOCI", |layout| {
                 layout.paragraph(&pieces, ix, iw, size, lh, Align::Left, size * 0.25)
@@ -5250,6 +5521,136 @@ impl<'d> Layout<'d, '_> {
         self.tags.end();
         self.gap(size * 1.2);
         Ok(())
+    }
+
+    /// Wraps a table of contents entry and draws each line that ends in its
+    /// page number with a leader before the number, so the number ends at the
+    /// right edge. The stored lines stay without leaders, so a wrap for a new
+    /// page width starts from the entry text alone. A line with less than one
+    /// em of room gets a plain space.
+    fn fill_toc_leaders(
+        &mut self,
+        pieces: &[Piece],
+        x: f64,
+        w: f64,
+        base: f64,
+        lh: f64,
+        align: Align,
+    ) -> Result<()> {
+        let pages: Vec<(String, LeaderKind)> = pieces
+            .iter()
+            .filter_map(|piece| match piece {
+                Piece::TocPage(text, _, kind) => Some((text.clone(), *kind)),
+                _ => None,
+            })
+            .collect();
+        let base_dir = paragraph_base_direction(pieces, self.effective_dir());
+        let mut cur_w = self.effective_width(x, w);
+        let mut lines = self.wrap_prose_with_dir(pieces, x, cur_w, base, align, base_dir);
+        let mut idx = 0;
+        while let Some(cur_line) = lines.get(idx) {
+            let (above, below) = cur_line.line_vertical_extra(base, lh, &self.ts);
+            let (above, below) = (above.max(0.0), below.max(0.0));
+            let page_before = self.page;
+            self.ensure(lh + above + below)?;
+            if self.page != page_before {
+                let next_w = self.effective_width(x, w);
+                if (next_w - cur_w).abs() >= 0.5 {
+                    let remaining = self.lines_to_pieces(lines.get(idx..).unwrap_or(&[]));
+                    cur_w = next_w;
+                    lines = self.wrap_prose_with_dir(&remaining, x, cur_w, base, align, base_dir);
+                    idx = 0;
+                    continue;
+                }
+            }
+            let line = self.with_leader(cur_line.clone(), &pages, cur_w, base);
+            let top = self.y - above;
+            let baseline = self.draw_line(&line, x, cur_w, top, lh, base, align);
+            if let Some(marker) = self.marker.take() {
+                self.draw_marker(&marker, baseline);
+            }
+            self.y -= lh + above + below;
+            self.check_size()?;
+            idx += 1;
+        }
+        Ok(())
+    }
+
+    /// Inserts a leader before the page number that ends `line`. The number
+    /// can share a segment with the text before it in the same style, so the
+    /// last segment is split there.
+    fn with_leader(
+        &mut self,
+        mut line: Line,
+        pages: &[(String, LeaderKind)],
+        width: f64,
+        base: f64,
+    ) -> Line {
+        let Some(last) = line.segs.last().filter(|seg| seg.boxed.is_none()) else {
+            return line;
+        };
+        let Some((page_text, kind)) = pages
+            .iter()
+            .find(|(page, _)| last.text.trim_end().ends_with(page.as_str()))
+        else {
+            return line;
+        };
+        let text = last.text.trim_end();
+        let prefix = text
+            .get(..text.len() - page_text.len())
+            .unwrap_or("")
+            .to_owned();
+        let (style, kind, page_text) = (last.style, *kind, page_text.clone());
+        let page = Seg::text(page_text, style, &mut self.ts);
+        line.segs.pop();
+        if !prefix.is_empty() {
+            line.segs.push(Seg::text(prefix, style, &mut self.ts));
+        }
+        let page_width = page.width;
+        line.segs.push(page);
+        let index = line.segs.len() - 1;
+        let before: f64 = line
+            .segs
+            .iter()
+            .take(index)
+            .map(|seg| seg.width + seg.extra_advance)
+            .sum();
+        let available = width - line.indent - before - page_width;
+        let gap = base * 0.5;
+        let mut leader = if available - gap < base {
+            Seg::text(" ".to_owned(), style, &mut self.ts)
+        } else {
+            Seg::leader(kind, style, available - gap, &mut self.ts)
+        };
+        leader.extra_advance = (available - leader.width).max(0.0);
+        line.width = before + leader.width + leader.extra_advance + page_width;
+        line.segs.insert(index, leader);
+        line.justified = false;
+        line.tz = 100.0;
+        line
+    }
+
+    /// Returns the leader of the `::after` rule that a table of contents link
+    /// matches with its `toc-link` class. Returns `None` when no rule applies,
+    /// and `render_index_list` then keeps its fixed ellipsis and page number.
+    fn toc_link_leader(&self) -> Option<LeaderKind> {
+        let attr = Attr::new("", vec!["toc-link".into()], vec![]);
+        self.s
+            .sheet
+            .link_pseudo
+            .iter()
+            .rev()
+            .find(|rule| {
+                rule.leader.is_some()
+                    && rule.matches(
+                        LinkPseudoPos::After,
+                        &attr,
+                        true,
+                        &self.ancestor_classes,
+                        &self.ancestor_ids,
+                    )
+            })
+            .and_then(|rule| rule.leader)
     }
 
     fn blocks(&mut self, blocks: &'d [Block], x: f64, w: f64, depth: usize) -> Result<()> {
@@ -5343,6 +5744,7 @@ impl<'d> Layout<'d, '_> {
                     self.gap(gap);
                     return Ok(());
                 }
+                self.start_page_group(self.s.sheet.para.page.as_ref());
                 let style = self.style(size);
                 let align = self.s.text_align;
                 let span_dir = if self.effective_dir().is_none()
@@ -5448,6 +5850,9 @@ impl<'d> Layout<'d, '_> {
             }
             Block::Header(b) => {
                 let (level, attr, inlines) = &**b;
+                let h_idx = usize::try_from((*level).clamp(1, 6)).unwrap_or(1) - 1;
+                let page = self.s.sheet.headings[h_idx].page.clone();
+                self.start_page_group(page.as_ref());
                 self.heading(*level, attr, inlines, x, w)?
             }
             Block::HorizontalRule => {
@@ -5563,6 +5968,12 @@ impl<'d> Layout<'d, '_> {
         Ok(true)
     }
 
+    /// Returns the index of the heading that holds `inlines` in the table of
+    /// contents order. Returns `None` when the table of contents is off.
+    fn heading_anchor(&self, inlines: &[Inline]) -> Option<usize> {
+        self.heading_index.get(&heading_key(inlines)).copied()
+    }
+
     fn heading(
         &mut self,
         level: i64,
@@ -5571,8 +5982,6 @@ impl<'d> Layout<'d, '_> {
         x: f64,
         w: f64,
     ) -> Result<()> {
-        let h_idx = self.heading_counter;
-        self.heading_counter += 1;
         let index = usize::try_from(level.clamp(1, 6)).unwrap_or(1) - 1;
         let heading = self.s.headings[index].clone();
         let size = heading.size;
@@ -5638,7 +6047,9 @@ impl<'d> Layout<'d, '_> {
             });
         }
         self.anchor_at(&attr.id, sx, top);
-        if attr.id.is_empty() {
+        if attr.id.is_empty()
+            && let Some(h_idx) = self.heading_anchor(inlines)
+        {
             self.anchor_at(&cat_u("__weavon_toc_h_", h_idx as u64, ""), sx, top);
         }
         const TAGS: [&str; 6] = ["H1", "H2", "H3", "H4", "H5", "H6"];
@@ -6133,6 +6544,7 @@ impl<'d> Layout<'d, '_> {
             alt,
             style: self.ts.intern(&style)?,
             size: style.font_size(),
+            align: None,
         };
         self.tagged("Div", |layout| layout.block_image(&piece, x, w))?;
         let gap = self.para_gap();
@@ -6371,6 +6783,14 @@ impl<'d> Layout<'d, '_> {
         div_style_with_base(base, attr, self.s.font_size)
     }
 
+    /// Applies a CSS `page` property. The name starts a page group at the
+    /// current position, which is the page where the box begins.
+    fn start_page_group(&mut self, page: Option<&Option<String>>) {
+        if let Some(Some(name)) = page {
+            self.page_names.start(self.page, name);
+        }
+    }
+
     fn record_string_set(&mut self, name: &str, page: usize, value: &str) {
         let pos = self
             .page_strings
@@ -6555,6 +6975,7 @@ impl<'d> Layout<'d, '_> {
         if let Some(d) = pushed_dir {
             self.dir_stack.push(d);
         }
+        self.start_page_group(style.page.as_ref());
         let res = if let Some(callout) = Callout::from_block(&Block::div(attr.clone(), Vec::new()))
         {
             let prev = self.push_ancestors(attr);
@@ -6596,6 +7017,7 @@ impl<'d> Layout<'d, '_> {
         if let Some(d) = pushed_dir {
             self.dir_stack.push(d);
         }
+        self.start_page_group(style.page.as_ref());
         let prev = self.push_ancestors(attr);
         let res = self.styled_div_with(attr, &style, children, x, w, depth, false);
         self.pop_ancestors(prev);
@@ -9162,13 +9584,15 @@ impl<'d> Layout<'d, '_> {
     /// Writes the page number, the header, the footer, and any CSS `@page`
     /// margin boxes (`@top-left`, `@top-center`, `@top-right`, `@bottom-left`,
     /// `@bottom-center`, `@bottom-right`) as PDF/UA pagination `/Artifact`s.
-    fn decorations(&mut self, index: usize, count: usize) -> String {
+    fn decorations(&mut self, index: usize, count: usize, counters: &PageCounter) -> String {
         let mut out = String::new();
         let geom = self.page_geom(index);
-        let page_rule = self.s.sheet.page.resolve(index);
+        let group = self.page_names.group(index);
+        let page_rule = self.s.sheet.page.resolve(index, group);
         let default_size = (self.s.font_size * 0.8).max(6.0);
-        let page_str = (self.s.prepend_pages + index + 1).to_string();
         let pages_str = (self.s.prepend_pages + count + self.s.append_pages).to_string();
+        let counter_value = self.s.prepend_pages as u64 + counters.get(index);
+        let format_page = |style: CounterStyle| style.format(counter_value);
 
         let css_places_page_counter = page_rule.boxes.iter().any(|opt| {
             opt.as_ref().is_some_and(|rule| {
@@ -9176,7 +9600,7 @@ impl<'d> Layout<'d, '_> {
                     c.as_ref().is_some_and(|items| {
                         items
                             .iter()
-                            .any(|item| matches!(item, ContentItem::CounterPage))
+                            .any(|item| matches!(item, ContentItem::CounterPage(_)))
                     })
                 })
             })
@@ -9198,7 +9622,12 @@ impl<'d> Layout<'d, '_> {
                 let content = mbox.content.as_ref()?;
                 let items = content.as_ref()?;
                 let has_page_counter = items.iter().any(|item| {
-                    matches!(item, ContentItem::CounterPage | ContentItem::CounterPages)
+                    matches!(
+                        item,
+                        ContentItem::CounterPage(_)
+                            | ContentItem::CounterPages
+                            | ContentItem::CounterGroupPages
+                    )
                 });
                 let border_top = mbox.border_top.flatten();
                 let border_bottom = mbox.border_bottom.flatten();
@@ -9215,17 +9644,26 @@ impl<'d> Layout<'d, '_> {
                             ContentItem::Text(s) => {
                                 push_bounded(&mut text, s, MAX_GENERATED_TEXT_BYTES);
                             }
-                            ContentItem::CounterPage => {
-                                push_bounded(&mut text, &page_str, MAX_GENERATED_TEXT_BYTES);
+                            ContentItem::CounterPage(style) => {
+                                let formatted = format_page(*style);
+                                push_bounded(&mut text, &formatted, MAX_GENERATED_TEXT_BYTES);
                             }
                             ContentItem::CounterPages => {
                                 push_bounded(&mut text, &pages_str, MAX_GENERATED_TEXT_BYTES);
+                            }
+                            ContentItem::CounterGroupPages => {
+                                let len =
+                                    layout.page_names.group_len(index, count).unwrap_or(count);
+                                let s = len.to_string();
+                                push_bounded(&mut text, &s, MAX_GENERATED_TEXT_BYTES);
                             }
                             ContentItem::StringRef(name, policy) => {
                                 let resolved = layout.resolve_string(name, *policy, index);
                                 push_bounded(&mut text, &resolved, MAX_GENERATED_TEXT_BYTES);
                             }
-                            ContentItem::TargetCounterPage => {}
+                            ContentItem::TargetCounterPage(_) => {}
+                            // A margin box has no line to fill between.
+                            ContentItem::Leader(_) => {}
                         }
                     }
                     text.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -9259,7 +9697,7 @@ impl<'d> Layout<'d, '_> {
         let make_fallback = |raw: Option<&String>, slot_align: Align| -> Option<BoxEntry> {
             let raw = raw?;
             let text = raw
-                .replace("{page}", &page_str)
+                .replace("{page}", &format_page(CounterStyle::Decimal))
                 .replace("{pages}", &pages_str);
             let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
             if text.is_empty() {
@@ -9277,8 +9715,8 @@ impl<'d> Layout<'d, '_> {
             })
         };
 
-        let default_page_num =
-            (self.s.page_numbers && !css_places_page_counter).then_some(&page_str);
+        let default_page_num = (self.s.page_numbers && !css_places_page_counter)
+            .then(|| format_page(CounterStyle::Decimal));
         let suppress_first_header = index == 0 && self.has_title_on_page_1;
         let rows = [
             (
@@ -9311,7 +9749,11 @@ impl<'d> Layout<'d, '_> {
                         Align::Left,
                         self.s.footer[0].as_ref(),
                     ),
-                    (MarginBoxPos::BottomCenter, Align::Center, default_page_num),
+                    (
+                        MarginBoxPos::BottomCenter,
+                        Align::Center,
+                        default_page_num.as_ref(),
+                    ),
                     (
                         MarginBoxPos::BottomRight,
                         Align::Right,
@@ -9445,6 +9887,7 @@ impl<'d> Layout<'d, '_> {
         }
         self.check_size()?;
         let count = self.pages.len();
+        let counters = PageCounter::compute(&self.s.sheet.page, &self.page_names, count);
         let mut pages = Vec::with_capacity(count);
         let mut total_bytes = 0usize;
         for (index, mut page) in std::mem::take(&mut self.pages).into_iter().enumerate() {
@@ -9472,7 +9915,7 @@ impl<'d> Layout<'d, '_> {
                 content.push_str("EMC\n");
             }
             content.push_str(&page.fg);
-            content.push_str(&self.decorations(index, count));
+            content.push_str(&self.decorations(index, count, &counters));
             total_bytes = total_bytes.saturating_add(content.len());
             if total_bytes > self.output_limit {
                 return Err(pdf_err(cat_u(
@@ -9518,6 +9961,12 @@ impl<'d> Layout<'d, '_> {
                 });
             }
         }
+        let page_sizes: Vec<(f64, f64)> = (0..count)
+            .map(|i| {
+                let g = self.page_geom(i);
+                (g.width, g.height)
+            })
+            .collect();
         let mut annots = Vec::new();
         for (page, rect, link, elem) in self.link_areas {
             let Some(link_info) = self.links.get(link) else {
@@ -9556,12 +10005,6 @@ impl<'d> Layout<'d, '_> {
                 elem,
             });
         }
-        let page_sizes: Vec<(f64, f64)> = (0..count)
-            .map(|i| {
-                let g = self.s.page_geom(i);
-                (g.width, g.height)
-            })
-            .collect();
         let (width, height) = page_sizes
             .first()
             .copied()
@@ -9798,6 +10241,55 @@ fn needs_redline_gap(out: &[Piece], next: &Inline) -> bool {
     })
 }
 
+/// Returns the index of the heading block that holds `inlines` in the table
+/// of contents order.
+fn heading_key(inlines: &[Inline]) -> usize {
+    inlines.as_ptr() as usize
+}
+
+/// Returns the address of every heading in document order, including the
+/// headings inside lists, figures, and the abstract, which the table of
+/// contents does not list.
+fn heading_order(blocks: &[Block]) -> Vec<usize> {
+    fn walk(blocks: &[Block], out: &mut Vec<usize>, depth: usize) {
+        if depth > 64 {
+            return;
+        }
+        for block in blocks {
+            match block {
+                Block::Header(b) => out.push(heading_key(&b.2)),
+                Block::Div(b) => walk(&b.1, out, depth + 1),
+                Block::BlockQuote(children) => walk(children, out, depth + 1),
+                Block::BulletList(items) => {
+                    for item in items {
+                        walk(item, out, depth + 1);
+                    }
+                }
+                Block::OrderedList(b) => {
+                    for item in &b.1 {
+                        walk(item, out, depth + 1);
+                    }
+                }
+                Block::DefinitionList(items) => {
+                    for (_, definitions) in items {
+                        for definition in definitions {
+                            walk(definition, out, depth + 1);
+                        }
+                    }
+                }
+                Block::Figure(b) => {
+                    walk(&b.1.long, out, depth + 1);
+                    walk(&b.2, out, depth + 1);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(blocks, &mut out, 0);
+    out
+}
+
 fn heading_plain_text(inlines: &[Inline]) -> String {
     fn push_inlines(inlines: &[Inline], out: &mut String, depth: usize) {
         if depth > 32 {
@@ -10028,6 +10520,7 @@ pub(super) fn wrap_with_soft_hyphens(
                             index: image.index,
                             height: h,
                             alt: image.alt.clone(),
+                            align: image.align,
                         })),
                         discretionary_hyphen: false,
                         prefer_cjk_font: false,
@@ -10051,6 +10544,9 @@ pub(super) fn wrap_with_soft_hyphens(
             ),
             Piece::Checkbox(kind, style) => {
                 push_to_cur(&mut word, Seg::checkbox(*kind, *style, ts));
+            }
+            Piece::TocPage(text, style, _) => {
+                push_to_cur(&mut word, Seg::text(text.clone(), *style, ts));
             }
             Piece::Ruby(ruby) => {
                 push_to_cur(
@@ -10588,15 +11084,15 @@ pub(super) fn widest_word(pieces: &[Piece], ts: &mut Typeset) -> f64 {
         match piece {
             Piece::Text(text, style) => current += ts.measure(text, *style),
             Piece::Image(image) => {
-                current += image
-                    .width
-                    .min(image.inline_cap() * image.width / image.height.max(0.01))
+                let scale = (image.inline_cap() / image.height.max(0.01)).min(1.0);
+                current += image.width * scale;
             }
             Piece::Math(math) => current += math.width,
             Piece::Checkbox(_, style) => {
                 current += Checkbox::advance(ts.style(*style).font_size());
             }
             Piece::Ruby(ruby) => current += ruby.width,
+            Piece::TocPage(text, style, _) => current += ts.measure(text, *style),
             Piece::Space(_) | Piece::Break | Piece::Soft => {
                 widest = widest.max(current);
                 current = 0.0;
@@ -11211,6 +11707,7 @@ fn div_style_with_base(mut rule: BoxRule, attr: &Attr, body_size: f64) -> DivSty
         min_width: rule.min_width,
         string_set: rule.string_set,
         direction: rule.direction,
+        page: rule.page,
     }
 }
 

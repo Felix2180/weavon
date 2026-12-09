@@ -185,6 +185,10 @@ todo = "warn"
 unimplemented = "warn"
 panic = "warn"
 dbg_macro = "warn"
+# The host-call rule covers the library code of the layer 0 to 2 crates. Each of
+# their `src/lib.rs` files sets `deny` for the code that tests do not compile.
+# Tests, examples and build scripts keep this level and may call the host.
+disallowed_methods = "allow"
 
 # Debug information is off to keep builds fast and the target directory small.
 [profile.dev]

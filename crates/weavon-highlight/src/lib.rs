@@ -4,6 +4,8 @@
 //! The crate reads KDE syntax definitions, splits code into typed tokens and
 //! formats the tokens as HTML or LaTeX with a highlight style.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+
 mod clean;
 mod html;
 mod latex;

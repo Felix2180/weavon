@@ -1,6 +1,7 @@
 //! Readers and writers for XML document formats.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 
 mod entities;
 mod read;

@@ -643,7 +643,10 @@ impl Html<'_> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the cell, its spans, its content and the column data are separate inputs"
+    )]
     fn render_cell(
         &mut self,
         column: usize,

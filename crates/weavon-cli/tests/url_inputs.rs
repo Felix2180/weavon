@@ -92,11 +92,27 @@ fn run(dir: &Path, args: &[&str]) -> Output {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // Without SYSTEMROOT, Windows cannot start the socket library, so curl
+    // cannot connect.
+    #[cfg(windows)]
+    for key in ["SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP"] {
+        if let Some(val) = std::env::var_os(key) {
+            cmd.env(key, val);
+        }
+    }
     let out = cmd.output().expect("run weavon");
     Output {
         code: out.status.code().unwrap_or(-1),
         stdout: out.stdout,
         stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    }
+}
+
+fn native_eol(text: impl AsRef<str>) -> String {
+    if cfg!(windows) {
+        text.as_ref().replace('\n', "\r\n")
+    } else {
+        text.as_ref().to_owned()
     }
 }
 
@@ -244,10 +260,6 @@ impl Drop for LocalServer {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "LIM-266: curl cannot reach the loopback test server on Windows"
-)]
 fn single_and_multi_url_inputs_compat_and_native() {
     if !curl_is_available() {
         return;
@@ -314,10 +326,6 @@ fn single_and_multi_url_inputs_compat_and_native() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "LIM-266: curl cannot reach the loopback test server on Windows"
-)]
 fn redirects_errors_slow_untrusted_tls_and_oversized_body() {
     if !curl_is_available() {
         return;
@@ -380,7 +388,7 @@ fn redirects_errors_slow_untrusted_tls_and_oversized_body() {
         ],
     );
     assert_eq!(out.code, 0, "stderr={}", out.stderr);
-    assert_eq!(out.stdout_str(), "<p>redirected ok</p>\n");
+    assert_eq!(out.stdout_str(), native_eol("<p>redirected ok</p>\n"));
 
     // Redirect loop stops with exit 61 and clear message.
     let out = run(
@@ -424,7 +432,7 @@ fn redirects_errors_slow_untrusted_tls_and_oversized_body() {
         ],
     );
     assert_eq!(out.code, 0, "stderr={}", out.stderr);
-    assert_eq!(out.stdout_str(), "<p>slow ok</p>\n");
+    assert_eq!(out.stdout_str(), native_eol("<p>slow ok</p>\n"));
 
     // HTTPS against a non-TLS / untrusted endpoint fails with exit 61.
     let https_url = format!("https://127.0.0.1:{}/target.md", server.port());
@@ -445,10 +453,6 @@ fn redirects_errors_slow_untrusted_tls_and_oversized_body() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "LIM-266: curl cannot reach the loopback test server on Windows"
-)]
 fn content_type_charset_format_deduction_and_query_fragment() {
     if !curl_is_available() {
         return;
@@ -528,7 +532,7 @@ fn content_type_charset_format_deduction_and_query_fragment() {
     );
     assert_eq!(out.code, 0, "stderr={}", out.stderr);
     assert!(out.stderr.is_empty(), "stderr={}", out.stderr);
-    assert_eq!(out.stdout_str(), "<p>café</p>\n");
+    assert_eq!(out.stdout_str(), native_eol("<p>café</p>\n"));
 
     // Explicit charset=utf-8 rejects invalid UTF-8 with exit 92.
     let out = run(
@@ -584,7 +588,7 @@ fn content_type_charset_format_deduction_and_query_fragment() {
         ],
     );
     assert_eq!(out.code, 0);
-    assert_eq!(out.stdout_str(), "<p><em>star</em></p>\n");
+    assert_eq!(out.stdout_str(), native_eol("<p><em>star</em></p>\n"));
 
     let out = run(
         &work.0,
@@ -596,7 +600,10 @@ fn content_type_charset_format_deduction_and_query_fragment() {
         ],
     );
     assert_eq!(out.code, 0);
-    assert_eq!(out.stdout_str(), "<p><strong>bold</strong></p>\n");
+    assert_eq!(
+        out.stdout_str(),
+        native_eol("<p><strong>bold</strong></p>\n")
+    );
 
     // Query stays on the wire; fragment is stripped; .md is deduced.
     let out = run(
@@ -610,14 +617,13 @@ fn content_type_charset_format_deduction_and_query_fragment() {
     );
     assert_eq!(out.code, 0, "stderr={}", out.stderr);
     assert!(out.stderr.is_empty(), "stderr={}", out.stderr);
-    assert_eq!(out.stdout_str(), "<p>wire=/query.md?k=v&amp;x=1</p>\n");
+    assert_eq!(
+        out.stdout_str(),
+        native_eol("<p>wire=/query.md?k=v&amp;x=1</p>\n")
+    );
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "LIM-266: curl cannot reach the loopback test server on Windows"
-)]
 fn binary_url_bodies_and_formats() {
     if !curl_is_available() {
         return;
@@ -721,10 +727,6 @@ fn binary_url_bodies_and_formats() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "LIM-266: curl cannot reach the loopback test server on Windows"
-)]
 fn request_headers_and_non_http_schemes() {
     if !curl_is_available() {
         return;
@@ -758,7 +760,10 @@ fn request_headers_and_non_http_schemes() {
     );
     assert_eq!(out.code, 0, "stderr={}", out.stderr);
     let expected_ua = format!("pandoc/{}", weavon::PANDOC_VERSION);
-    assert_eq!(out.stdout_str(), format!("<p>ua={expected_ua} x=abc</p>\n"));
+    assert_eq!(
+        out.stdout_str(),
+        native_eol(format!("<p>ua={expected_ua} x=abc</p>\n"))
+    );
 
     // Custom User-Agent overrides the default.
     let out = run(
@@ -773,7 +778,10 @@ fn request_headers_and_non_http_schemes() {
         ],
     );
     assert_eq!(out.code, 0, "stderr={}", out.stderr);
-    assert_eq!(out.stdout_str(), "<p>ua=CustomAgent/1.0 x=</p>\n");
+    assert_eq!(
+        out.stdout_str(),
+        native_eol("<p>ua=CustomAgent/1.0 x=</p>\n")
+    );
 
     // file: and data: are treated as local file paths, not fetched (exit 1).
     for non_http in [
@@ -786,10 +794,6 @@ fn request_headers_and_non_http_schemes() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "LIM-266: curl cannot reach the loopback test server on Windows"
-)]
 fn sandbox_file_scope_extract_media_embed_and_resource_path() {
     if !curl_is_available() {
         return;
@@ -1032,10 +1036,6 @@ fn native_network_guard_blocks_all_paths_and_address_forms() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "LIM-266: curl cannot reach the loopback test server on Windows"
-)]
 fn whitespace_url_and_quoted_charset_match_pandoc() {
     if !curl_is_available() {
         return;
@@ -1055,11 +1055,13 @@ fn whitespace_url_and_quoted_charset_match_pandoc() {
     let space_url = format!("{}/a b.md", server.base());
     let out = run(&work.0, &["--compat=pandoc-3.14", &space_url]);
     assert_eq!(out.code, 1, "stderr={}", out.stderr);
-    assert!(
-        out.stderr.contains("withBinaryFile: does not exist"),
-        "stderr={}",
-        out.stderr
-    );
+    // Windows refuses `:` in a file name, so the oracle there reports an invalid argument.
+    let missing = if cfg!(windows) {
+        "withBinaryFile: invalid argument (Invalid argument)"
+    } else {
+        "withBinaryFile: does not exist"
+    };
+    assert!(out.stderr.contains(missing), "stderr={}", out.stderr);
 
     // Item 3: Quoted charset fails with exit 94 in compat, succeeds in native.
     let quoted_url = format!("{}/quoted", server.base());
@@ -1080,10 +1082,6 @@ fn whitespace_url_and_quoted_charset_match_pandoc() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "LIM-266: curl cannot reach the loopback test server on Windows"
-)]
 fn gzip_small_decodes_and_gzip_bomb_stops_at_limit() {
     if !curl_is_available() {
         return;
@@ -1137,7 +1135,7 @@ fn gzip_small_decodes_and_gzip_bomb_stops_at_limit() {
         let out = run(&work.0, &[mode, "-f", "markdown", "-t", "html", &small_url]);
         assert_eq!(out.code, 0, "mode={mode} stderr={}", out.stderr);
         assert!(out.stderr.is_empty(), "mode={mode} stderr={}", out.stderr);
-        assert_eq!(out.stdout_str(), "<h1 id=\"gz\">gz</h1>\n");
+        assert_eq!(out.stdout_str(), native_eol("<h1 id=\"gz\">gz</h1>\n"));
     }
     assert!(
         seen_ae.lock().unwrap().iter().any(|ae| ae.contains("gzip")),
@@ -1162,10 +1160,6 @@ fn gzip_small_decodes_and_gzip_bomb_stops_at_limit() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "LIM-266: curl cannot reach the loopback test server on Windows"
-)]
 fn writers_resolve_relative_images_against_source_url() {
     if !curl_is_available() {
         return;
@@ -1255,10 +1249,6 @@ fn writers_resolve_relative_images_against_source_url() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "LIM-266: curl cannot reach the loopback test server on Windows"
-)]
 fn ipv6_loopback_url_works_in_compat_and_native_mode() {
     if !curl_is_available() {
         return;
@@ -1298,7 +1288,7 @@ fn ipv6_loopback_url_works_in_compat_and_native_mode() {
     for mode in ["--compat=pandoc-3.14", "--compat=native"] {
         let out = run(&work.0, &[mode, "-t", "html", &url]);
         assert_eq!(out.code, 0, "mode={mode} stderr={}", out.stderr);
-        assert_eq!(out.stdout_str(), "<p>ipv6 ok</p>\n");
+        assert_eq!(out.stdout_str(), native_eol("<p>ipv6 ok</p>\n"));
     }
 
     stop.store(true, Ordering::Release);

@@ -33,6 +33,8 @@
 //! assert_eq!(doc.render(Some(8)), "  one\n  two\n  three");
 //! ```
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+
 mod operations;
 #[cfg(test)]
 mod oracle_tests;
@@ -57,7 +59,7 @@ pub use operations::{
     freeze_space_before, hang, has_break, hcat, hsep, inside, italic, lblock, lblock_limited, link,
     literal, literal_static, nest, nestle, nowrap, parens, prefixed, quotes, rblock,
     rblock_limited, remove_final_newline, replace_top_blanklines, space, split_edges, strikeout,
-    text, underlined, vcat, vfill, vsep,
+    strip_prefix, strip_suffix, text, underlined, vcat, vfill, vsep,
 };
 pub use sink::{FastLine, FastLineCheckpoint, Mark, Sink, Tape, tape_to_doc};
 pub use style::Color;

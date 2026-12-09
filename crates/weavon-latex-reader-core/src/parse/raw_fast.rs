@@ -8,7 +8,8 @@ impl<'a, 'c> Parser<'a, 'c> {
         let skip_spaces = source
             .get(1..)
             .and_then(|rest| rest.chars().next())
-            .is_some_and(|ch| ch.is_alphabetic() || ch == '@');
+            .is_some_and(|ch| ch.is_alphabetic() || ch == '@')
+            && self.bumps != self.overlay_end;
         let spaces_after_option = matches!(
             source,
             "\\linebreak" | "\\nolinebreak" | "\\pagebreak" | "\\nopagebreak"

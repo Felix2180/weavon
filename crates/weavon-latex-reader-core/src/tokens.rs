@@ -441,6 +441,17 @@ impl Tok {
         self.tag
     }
 
+    /// The count of `bump` steps that read this token. A run of words is
+    /// its words and the spaces between them.
+    #[inline]
+    pub fn bump_count(&self) -> usize {
+        if self.tag == KindTag::TextRun {
+            self.raw_payload() as usize * 2 - 1
+        } else {
+            1
+        }
+    }
+
     #[inline(always)]
     pub fn raw_payload(&self) -> u32 {
         self.payload

@@ -1,6 +1,7 @@
 //! Hot Pandoc AST types, traversal, Unicode categories, and fast JSON codec
 //! compiled at `opt-level = "s"` for `weavon-ast`.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 #![forbid(unsafe_code)]
 
 #[doc(hidden)]

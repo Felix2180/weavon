@@ -30,7 +30,7 @@ pub mod template;
 
 use std::io::{IsTerminal, Write};
 
-use weavon::{CompatMode, Error, Result};
+use weavon::{CompatMode, Error, Result, search_path::Platform};
 
 use crate::cli::{Environment, Step};
 use crate::settings::Settings;
@@ -484,9 +484,9 @@ pub fn pandoc_data_dirs() -> Vec<String> {
 
 /// Parses a `PANDOC_DATA_DIRS` value into its absolute directory paths.
 pub(crate) fn parse_pandoc_data_dirs(raw: &std::ffi::OsStr) -> Vec<String> {
-    std::env::split_paths(raw)
-        .filter(|path| path.is_absolute())
-        .map(|path| path.to_string_lossy().into_owned())
+    weavon::search_path::split_search_path(&raw.to_string_lossy(), Platform::current())
+        .into_iter()
+        .filter(|path| std::path::Path::new(path).is_absolute())
         .collect()
 }
 

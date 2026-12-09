@@ -49,7 +49,10 @@ fn buffer_layout(len: usize) -> Option<Layout> {
 
 /// Allocates `len` bytes in linear memory. Returns null when `len` is 0,
 /// larger than [`MAX_ALLOC_BYTES`], or when there is no memory.
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "exports an unmangled symbol for the JavaScript host and calls the global allocator"
+)]
 // SAFETY: the symbol name is unique, and the signature matches the import
 // in `js/weavon.mjs`.
 #[unsafe(no_mangle)]
@@ -68,7 +71,10 @@ pub extern "C" fn weavon_wasm_alloc(len: usize) -> *mut u8 {
 ///
 /// A non-null `ptr` came from `weavon_wasm_alloc(len)` with the same `len`,
 /// and the caller frees it one time.
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "exports an unmangled symbol that takes raw pointers into linear memory from the JavaScript host"
+)]
 // SAFETY: the symbol name is unique, and the signature matches the import
 // in `js/weavon.mjs`.
 #[unsafe(no_mangle)]
@@ -89,7 +95,10 @@ pub unsafe extern "C" fn weavon_wasm_dealloc(ptr: *mut u8, len: usize) {
 /// # Safety
 ///
 /// `res` is null or a result from this module that the caller did not free.
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "exports an unmangled symbol that takes raw pointers into linear memory from the JavaScript host"
+)]
 // SAFETY: the symbol name is unique, and the signature matches the import
 // in `js/weavon.mjs`.
 #[unsafe(no_mangle)]
@@ -104,7 +113,10 @@ pub unsafe extern "C" fn weavon_wasm_result_code(res: *const WasmResult) -> i32 
 /// # Safety
 ///
 /// `res` is null or a result from this module that the caller did not free.
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "exports an unmangled symbol that takes raw pointers into linear memory from the JavaScript host"
+)]
 // SAFETY: the symbol name is unique, and the signature matches the import
 // in `js/weavon.mjs`.
 #[unsafe(no_mangle)]
@@ -121,7 +133,10 @@ pub unsafe extern "C" fn weavon_wasm_result_ptr(res: *const WasmResult) -> *cons
 /// # Safety
 ///
 /// `res` is null or a result from this module that the caller did not free.
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "exports an unmangled symbol that takes raw pointers into linear memory from the JavaScript host"
+)]
 // SAFETY: the symbol name is unique, and the signature matches the import
 // in `js/weavon.mjs`.
 #[unsafe(no_mangle)]
@@ -136,7 +151,10 @@ pub unsafe extern "C" fn weavon_wasm_result_len(res: *const WasmResult) -> usize
 ///
 /// `res` is null or a result from this module, and the caller frees it one
 /// time and does not use it after the call.
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "exports an unmangled symbol that takes raw pointers into linear memory from the JavaScript host"
+)]
 // SAFETY: the symbol name is unique, and the signature matches the import
 // in `js/weavon.mjs`.
 #[unsafe(no_mangle)]
@@ -150,7 +168,10 @@ pub unsafe extern "C" fn weavon_wasm_result_free(res: *mut WasmResult) {
 }
 
 /// Returns the version and the features as JSON. See [`api::version`].
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "exports an unmangled symbol for the JavaScript host"
+)]
 // SAFETY: the symbol name is unique, and the signature matches the import
 // in `js/weavon.mjs`.
 #[unsafe(no_mangle)]
@@ -164,7 +185,10 @@ pub extern "C" fn weavon_wasm_version() -> *mut WasmResult {
 ///
 /// `ptr` is null with `len` 0, or points to `len` readable bytes that do not
 /// change during the call.
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "exports an unmangled symbol that takes raw pointers into linear memory from the JavaScript host"
+)]
 // SAFETY: the symbol name is unique, and the signature matches the import
 // in `js/weavon.mjs`.
 #[unsafe(no_mangle)]
@@ -179,7 +203,10 @@ pub unsafe extern "C" fn weavon_wasm_sniff_format(ptr: *const u8, len: usize) ->
 ///
 /// `ptr` is null with `len` 0, or points to `len` readable bytes that do not
 /// change during the call.
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "exports an unmangled symbol that takes raw pointers into linear memory from the JavaScript host"
+)]
 // SAFETY: the symbol name is unique, and the signature matches the import
 // in `js/weavon.mjs`.
 #[unsafe(no_mangle)]
@@ -195,7 +222,10 @@ pub unsafe extern "C" fn weavon_wasm_convert(ptr: *const u8, len: usize) -> *mut
 ///
 /// `ptr` is null with `len` 0, or points to `len` readable bytes that do not
 /// change during the call.
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "exports an unmangled symbol that takes raw pointers into linear memory from the JavaScript host"
+)]
 // SAFETY: the symbol name is unique, and the signature matches the import
 // in `js/weavon.mjs`.
 #[unsafe(no_mangle)]
@@ -213,7 +243,10 @@ pub unsafe extern "C" fn weavon_wasm_convert_with_log(
 ///
 /// `ptr` is null with `len` 0, or points to `len` readable bytes that do not
 /// change during the call.
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "exports an unmangled symbol that takes raw pointers into linear memory from the JavaScript host"
+)]
 // SAFETY: the symbol name is unique, and the signature matches the import
 // in `js/weavon.mjs`.
 #[unsafe(no_mangle)]
@@ -228,7 +261,10 @@ pub unsafe extern "C" fn weavon_wasm_diff(ptr: *const u8, len: usize) -> *mut Wa
 ///
 /// `ptr` is null with `len` 0, or points to `len` readable bytes that do not
 /// change during the call.
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "exports an unmangled symbol that takes raw pointers into linear memory from the JavaScript host"
+)]
 // SAFETY: the symbol name is unique, and the signature matches the import
 // in `js/weavon.mjs`.
 #[unsafe(no_mangle)]
@@ -243,7 +279,10 @@ pub unsafe extern "C" fn weavon_wasm_chunk(ptr: *const u8, len: usize) -> *mut W
 ///
 /// `ptr` is null with `len` 0, or points to `len` readable bytes that do not
 /// change during the call.
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "exports an unmangled symbol that takes raw pointers into linear memory from the JavaScript host"
+)]
 // SAFETY: the symbol name is unique, and the signature matches the import
 // in `js/weavon.mjs`.
 #[unsafe(no_mangle)]
@@ -258,7 +297,10 @@ pub unsafe extern "C" fn weavon_wasm_lint(ptr: *const u8, len: usize) -> *mut Wa
 ///
 /// `ptr` is null with `len` 0, or points to `len` readable bytes that do not
 /// change during the call.
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "is an unsafe function over a raw pointer into linear memory from the JavaScript host"
+)]
 unsafe fn call(ptr: *const u8, len: usize, operation: fn(&[u8]) -> WasmOutput) -> *mut WasmResult {
     // SAFETY: the caller keeps the contract of `request_bytes`.
     let output = match unsafe { request_bytes(ptr, len) } {
@@ -274,7 +316,10 @@ unsafe fn call(ptr: *const u8, len: usize, operation: fn(&[u8]) -> WasmOutput) -
 ///
 /// A non-null `ptr` points to `len` readable bytes that do not change during
 /// the call.
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "is an unsafe function over a raw pointer into linear memory from the JavaScript host"
+)]
 unsafe fn request_bytes<'a>(ptr: *const u8, len: usize) -> Result<&'a [u8], WasmOutput> {
     if len > MAX_ALLOC_BYTES {
         return Err(WasmOutput::error(
@@ -322,7 +367,10 @@ fn into_raw(output: WasmOutput) -> *mut WasmResult {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::panic, clippy::unwrap_used, unsafe_code)]
+    #![allow(
+        unsafe_code,
+        reason = "the tests call the unsafe exports with raw pointers"
+    )]
 
     use super::*;
     use crate::api::{CODE_OK, CODE_UTF8};

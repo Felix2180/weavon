@@ -1,7 +1,5 @@
 //! Tests for page labels in BibLaTeX postnotes.
 
-#![allow(clippy::unwrap_used)]
-
 use weavon_ast::{Block, Citation, CitationMode, Inline, MetaValue, Pandoc};
 use weavon_core::{CiteMethod, Context, LogMessage, WrapOption, WriterOptions, default_extensions};
 

@@ -1,6 +1,11 @@
 //! Compare DOCX output with the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> executable.
 
-#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+#![allow(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a failed step stops the test with a panic"
+)]
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -700,7 +705,14 @@ fn repaired_tables_and_figure_layout_match_oracle() {
                 Block::Para(vec![Inline::Str("Right".into())]),
             ]),
         ),
+        ("figure with no content", figure(vec![])),
+        ("table with no row", table(vec![], vec![], vec![], 1)),
+        (
+            "table with no column",
+            table(vec![], vec![], vec![row(vec![])], 0),
+        ),
     ];
+    let total = cases.len();
     let mut differences = Vec::new();
     for (label, block) in cases {
         let doc = Pandoc {
@@ -719,8 +731,8 @@ fn repaired_tables_and_figure_layout_match_oracle() {
         }
     }
     eprintln!(
-        "{}/7 repaired table and figure comparisons",
-        7 - differences.len()
+        "{}/{total} repaired table and figure comparisons",
+        total - differences.len()
     );
     assert!(differences.is_empty(), "{}", differences.join("\n"));
 }

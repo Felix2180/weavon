@@ -1,6 +1,9 @@
 //! Checks XML conversion, limits, and format registration.
 
-#![allow(clippy::unwrap_used)]
+#![allow(
+    clippy::unwrap_used,
+    reason = "a failed step stops the test with a panic"
+)]
 
 use weavon_ast::*;
 use weavon_core::{Context, Error, Reader, ReaderOptions, Sources, WrapOption, WriterOptions};

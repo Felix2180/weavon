@@ -1,7 +1,8 @@
 //! The Lua entrances of the program: `pandoc.read` and `pandoc.write` in a
 //! filter, a custom reader (`-f FILE.lua`), a custom writer
 //! (`-t FILE.lua`) and the interpreter (`pandoc lua`). Each expected result
-//! is the output of Pandoc 3.13 for the same command line.
+//! was the output of <!-- facts:history-start -->Pandoc 3.13<!-- facts:history-end --> for the same command line. Nobody has
+//! repeated the runs with <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 
 #![cfg(feature = "lua")]
 #![allow(clippy::expect_used, reason = "a failed program start stops the test")]
@@ -103,7 +104,7 @@ fn run_in(folder: &Path, program: &str, args: &[&str], stdin: &str) -> (i32, Str
         .args(args)
         .current_dir(folder)
         .env_clear()
-        // ADR 28: the expected results are the results of Pandoc 3.13.
+        // ADR 28: the expected results were recorded with <!-- facts:history-start -->Pandoc 3.13<!-- facts:history-end -->.
         .env("WEAVON_COMPAT", "pandoc-3.14")
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HOME", folder)
@@ -848,7 +849,6 @@ fn sandbox_write_loop_on_deep_div_stops_within_budget() {
 }
 
 #[test]
-#[cfg_attr(windows, ignore = "LIM-267: stdout has CRLF line ends on Windows")]
 fn native_sandbox_hides_host_paths_env_vars_and_non_input_files_while_compat_matches_pandoc() {
     let folder = Folder::new("lua-sandbox-isolation");
     let secret_sub = folder.0.join("secret_sub");
@@ -925,7 +925,12 @@ end
         "",
     );
     assert_eq!(rc, 0, "native --sandbox failed (rc={rc}): {stderr}");
-    assert_eq!(std::fs::read_to_string(&out_path).unwrap(), "SANDBOX_OK\n");
+    let expected = if cfg!(windows) {
+        "SANDBOX_OK\r\n"
+    } else {
+        "SANDBOX_OK\n"
+    };
+    assert_eq!(std::fs::read_to_string(&out_path).unwrap(), expected);
 
     // In compat mode with --sandbox, curdir matches Pandoc 3.14 (real cwd).
     let compat_filter = secret_sub.join("compat_curdir.lua");
