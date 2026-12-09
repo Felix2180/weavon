@@ -508,7 +508,7 @@ fn on_large_stack(check: impl FnOnce() + Send + 'static) {
 
 /// The measurement for the report: 12,500 and 50,000 repetitions.
 #[test]
-#[ignore]
+#[ignore = "a speed measurement, 96 s in a debug build"]
 fn measure_time_at_50000_repetitions() {
     on_large_stack(|| {
         time_ratios(12_500, true);

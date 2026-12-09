@@ -316,11 +316,11 @@ fn replay_samples_and_some_mutations() {
     assert_eq!(replay(8), KNOWN_DIFFERENCES_SAMPLED);
 }
 
-/// The full replay takes minutes in a debug build. Run it with
+/// The full replay. Run it with
 /// `cargo test -p weavon-highlight --test replay -- --ignored --nocapture`.
 /// Add `WEAVON_REPLAY_DIFFS=all` to print each difference with its input.
 #[test]
-#[ignore]
+#[ignore = "fails, 7 CSV inputs give tokens that differ from the oracle"]
 fn replay_everything() {
     assert_eq!(replay(1), KNOWN_DIFFERENCES);
 }
@@ -345,7 +345,7 @@ fn streaming_lines(
 
 /// Runs the full oracle replay with the streaming tokenizer.
 #[test]
-#[ignore]
+#[ignore = "fails, 7 CSV inputs give tokens that differ from the oracle"]
 fn replay_everything_streaming() {
     assert_eq!(
         replay_with(Registry::embedded(), 1, streaming_lines),
@@ -378,7 +378,7 @@ fn streaming_slices_borrow_the_input() {
 /// definitions that the crate does not embed then close the gaps I-HL-01
 /// and I-HL-02.
 #[test]
-#[ignore]
+#[ignore = "needs the definition folder in WEAVON_HIGHLIGHT_XML"]
 fn replay_with_all_definitions() {
     let Ok(dir) = std::env::var("WEAVON_HIGHLIGHT_XML") else {
         return;
@@ -467,7 +467,7 @@ fn long_inputs_match_the_oracle() {
 
 /// All long inputs with an oracle result. Minutes in a debug build.
 #[test]
-#[ignore]
+#[ignore = "15 s in a debug build"]
 fn all_long_inputs_match_the_oracle() {
     let (compared, differ) = replay_long(usize::MAX);
     assert!(compared >= 10, "{compared}");
@@ -529,7 +529,7 @@ fn time_highlight(lang: &str, code: &str) -> f64 {
 
 /// Measures the allocation cost of the owned API on the same input and syntax.
 #[test]
-#[ignore]
+#[ignore = "a speed measurement, 231 s in a debug build"]
 fn streaming_throughput() {
     use std::hint::black_box;
     use std::time::Instant;
@@ -577,7 +577,7 @@ fn streaming_throughput() {
 /// A benchmark: run it with `cargo test --release -p weavon-highlight
 /// --test replay -- --ignored --nocapture one_megabyte`.
 #[test]
-#[ignore]
+#[ignore = "a speed measurement, 1,297 s in a debug build"]
 fn one_megabyte_is_fast_and_linear() {
     let _ = Registry::embedded();
     let prose = "Lorem ipsum dolor sit amet, see `code` and *strong* text. ".repeat(100);

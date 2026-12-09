@@ -184,7 +184,7 @@ fn perl_transliteration_skips_escapes_and_reaches_later_tokens() -> Result<(), S
 /// Run it with `cargo test -p weavon-highlight --test clean_languages --
 /// --ignored --nocapture probe_inputs`.
 #[test]
-#[ignore]
+#[ignore = "a developer aid that needs WEAVON_PROBE_INPUT"]
 fn probe_inputs() {
     let Ok(path) = std::env::var("WEAVON_PROBE_INPUT") else {
         return;

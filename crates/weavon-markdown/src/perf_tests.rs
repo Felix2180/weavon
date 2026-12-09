@@ -556,7 +556,7 @@ fn headings_with_distinct_unmatched_code_grow_linearly() {
 /// Prints the work count of each form of the rule 21c table at 12,500 and
 /// 50,000 repetitions with the depth limit of the program.
 #[test]
-#[ignore]
+#[ignore = "prints work counts, 33 s in a debug build"]
 fn print_rule_21c_steps() {
     let worker = std::thread::Builder::new().stack_size(1 << 30).spawn(|| {
         for form in ["__a ~~b ", "~~a _b ", "_a \"b ", "\"a __b ", "*a _b "] {

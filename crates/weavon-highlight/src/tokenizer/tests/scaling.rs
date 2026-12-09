@@ -318,7 +318,7 @@ fn regex_budget_has_a_margin() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "a profile that prints the slowest rules, 38 s in a debug build"]
 fn profile_rules() {
     let reg = Registry::embedded();
     let cases: Vec<(&str, String)> = vec![
@@ -528,7 +528,7 @@ fn start_strings(rules: &[Rule], out: &mut BTreeSet<String>) {
 /// Run it in a release build with
 /// `cargo test --release -p weavon-highlight --lib worst_lines -- --ignored --nocapture`.
 #[test]
-#[ignore]
+#[ignore = "prints the slowest lines, 746 s in a debug build"]
 fn worst_lines() {
     let reg = Registry::embedded();
     let mut rows = Vec::new();
