@@ -1902,7 +1902,7 @@ fn vertical_align_places_an_inline_image_against_the_text_line() {
     // The body is 11 points with a 1.4 line height. The font reaches 8.58
     // points above the baseline and 2.42 points below it, the line box adds
     // 2.2 points of half leading on each side, the x-height is half an em,
-    // and 100% is the 15.4-point line height.
+    // and a percentage refers to the 15.4-point line height.
     let (plain, _) = inline_image_line("");
     for (align, bottom) in [
         ("baseline", -2.2),
