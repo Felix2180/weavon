@@ -912,6 +912,38 @@ fn div_typst_label_replaces_the_identifier() -> Result<()> {
 }
 
 #[test]
+fn writer_unwraps_a_div_that_starts_with_a_heading_like_pandoc() -> Result<()> {
+    let text = |text: &str| vec![Inline::Str(text.into())];
+    let h = |id: &str, level| Block::header(level, Attr::new(id, vec![], vec![]), text("h"));
+    let div = |id: &str, blocks| Block::div(Attr::new(id, vec![], vec![]), blocks);
+    let z = || Block::Para(text("z"));
+    let cases = [
+        (vec![div("", vec![h("", 2)]), z()], "== h\nz"),
+        (vec![div("a", vec![h("", 2)]), z()], "== h\n<a>\nz"),
+        (
+            vec![div("a", vec![h("", 2), Block::Para(text("p"))]), z()],
+            "== h\n<a>\np\n\nz",
+        ),
+        (
+            vec![div("", vec![div("", vec![h("", 3)])]), z()],
+            "#block[\n=== h\n]\nz",
+        ),
+        (
+            vec![div("", vec![h("", 2), Block::Para(vec![])]), z()],
+            "== h\n\nz",
+        ),
+        (
+            vec![div("a", vec![h("b", 2)]), z()],
+            "#block[\n== h\n<b>\n] <a>\nz",
+        ),
+    ];
+    for (blocks, expected) in cases {
+        assert_eq!(write_blocks(blocks)?.trim_end(), expected);
+    }
+    Ok(())
+}
+
+#[test]
 fn heading_typst_label_replaces_the_identifier() -> Result<()> {
     let attr = Attr::new(
         "section",
