@@ -33,12 +33,17 @@ This file records each notable change to Weavon. The version numbers follow
   or a silent block in a definition list item. The text stays a paragraph
   (#92).
 - Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the Org reader for drawers. A line `:END:` opens a drawer
-  when a later `:END:` line closes it, a drawer name is any text without a
-  space or a colon, a drawer runs past a headline, and a `LOGBOOK` drawer is
-  hidden by default. The reader also reads a counter cookie `[@x]` with one
-  letter, drops a counter cookie in a bullet item, reports an export option
-  without a colon, and reads the last line of an included file without a
-  final newline as Pandoc does.
+  when a later `:END:` line closes it. A drawer name is any text without a
+  space or a colon. A drawer runs past a headline. The reader hides a
+  `LOGBOOK` drawer unless the `d` option names it.
+- Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the Org reader for counter cookies. A cookie such as `[@x]`
+  with one letter sets the number of an ordered list, and a bullet item drops
+  its cookie.
+- Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the Org reader for `#+options`. A word without a colon now
+  gives the warning `Ignoring unknown Org export option`.
+- Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the Org reader for the last line of an included file
+  without a final newline. A comment line or a fixed-width line there is a
+  plain block of text. A file of only comment lines is not included.
 - Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the AsciiDoc writer for short table rows, omitting
   trailing empty `|` cells instead of padding them to the column count.
 - Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the AsciiDoc writer for table cell wrapping under
