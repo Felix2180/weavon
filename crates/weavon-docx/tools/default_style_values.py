@@ -1,4 +1,4 @@
-"""Read the values that Word shows for each style of a DOCX file.
+"""Read the values that the style hierarchy of a DOCX file gives each style.
 
 Usage:
   default_style_values.py record ORACLE.docx > ../tests/data/pandoc-default-style-values.tsv

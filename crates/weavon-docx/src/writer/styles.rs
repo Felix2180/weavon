@@ -9,7 +9,7 @@ use weavon_highlight::{Color, Registry, Style, TokenType};
 use super::language::{DefaultLanguage, Script, default_language};
 use super::xml::{Budget, DECL, W, Xml, end_tag, start_tag, write_nodes};
 
-/// The values that Word shows for a heading level of the default Pandoc output.
+/// The values that the default Pandoc output defines for a heading level.
 struct Heading {
     before: Option<u32>,
     after: u32,
@@ -554,7 +554,7 @@ fn doc_defaults(native: bool, language: Option<&DefaultLanguage>) -> String {
     )
 }
 
-/// Pandoc 3.14 replaces only a `w:lang` attribute that the reference document
+/// Pandoc replaces only a `w:lang` attribute that the reference document
 /// already has. It does not add a missing attribute.
 fn set_default_language(root: &mut XmlElement, language: &DefaultLanguage) {
     let lang = ["docDefaults", "rPrDefault", "rPr", "lang"]

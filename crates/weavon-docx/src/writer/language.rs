@@ -20,8 +20,8 @@ impl Script {
     }
 }
 
-/// Pandoc 3.14 keeps the subtags of `lang` up to the first subtag that does
-/// not parse. It gives `None` for a tag with an inner space or with no
+/// Pandoc keeps the subtags of `lang` up to the first subtag that does
+/// not parse. The function gives `None` for a tag with an inner space or with no
 /// language subtag.
 pub(super) fn default_language(lang: &str) -> Option<DefaultLanguage> {
     let lang = lang.trim();

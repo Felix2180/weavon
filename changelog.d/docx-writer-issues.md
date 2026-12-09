@@ -18,8 +18,9 @@
 - Define the `Bibliography` style in the default `styles.xml` (issue 102).
   Before, `--citeproc` output used the style but did not define it.
 - In compat mode without `--reference-doc`, give each style ID of the Pandoc
-  default the values that Word shows for Pandoc output (issue 102). Body text
-  is 12 point Aptos, with 10 points of space after each paragraph. The title
+  default the values that the style hierarchy of Pandoc output defines (issue
+  102). Body text is 12 point Aptos, with 10 points of space after each
+  paragraph. The title
   is 28 point Aptos Display and centred. Headings have the colours, sizes and
   spacing of Pandoc output. The styles are hand-written.
 - Apply the `lang` field to the default language of `styles.xml` as Pandoc
@@ -27,7 +28,8 @@
   one that does not parse, so `en-x-a"b` gives `en-x`.
 - In native mode without `--reference-doc`, write `w:docDefaults` with the
   native body text, 11 point Calibri, and base each paragraph style on
-  `Normal`. Before, list items, table cells, the bibliography and the headings
-  had no font, and Word showed them at 10 points.
+  `Normal`. Before, the file gave list items, table cells and the bibliography
+  no font and no size, and it gave the headings no font. A reader then used
+  its own defaults.
 - In compat mode, give a block quote in a footnote the `FootnoteBlockText`
   style, as Pandoc does.
