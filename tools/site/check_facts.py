@@ -891,6 +891,17 @@ _NUM, _NB, _UNITS_CS, _NOUNS, _MOD_WORD, QTY_RE, _TABLE_CUE_RE, _BARE_NUM_CELL_R
     QUANTITY_GRAMMAR
 )
 _QTY_PREFILTER_RE = re.compile(rf"\d|\b(?i:{_ONES_W}|{_TEENS_W}|{_TENS_W})\b")
+# Each alternative of QTY_RE starts with a digit or a letter, and none can start after an ASCII letter, digit or underscore.
+_QTY_START_RE = re.compile(r"(?<![A-Za-z0-9_])\w")
+
+
+def first_quantity(text: str) -> re.Match[str] | None:
+    """The match of `QTY_RE.search(text)`, tried only where a match can start."""
+    for start in _QTY_START_RE.finditer(text):
+        found = QTY_RE.match(text, start.start())
+        if found:
+            return found
+    return None
 
 
 def generate_grammar_test_cases(repo: dict) -> list[tuple[str, str]]:
@@ -1313,7 +1324,7 @@ def scan_unbound_quantities(
         if _GH_THIRD_PARTY_PIN_RE.search(cleaned) or _APACHE_V2_RE.search(cleaned):
             cleaned = _GH_THIRD_PARTY_PIN_RE.sub("", cleaned)
             cleaned = _APACHE_V2_RE.sub("", cleaned)
-        m = QTY_RE.search(cleaned)
+        m = first_quantity(cleaned)
         if not m:
             continue
         matched_lines.add(ln)
