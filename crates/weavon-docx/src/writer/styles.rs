@@ -113,6 +113,9 @@ impl Styles {
                 }
             } else {
                 styles.standard(Kind::Paragraph, id, name, properties, reference.is_none());
+                if !native && (id == "Title" || id == "Subtitle") {
+                    styles.linked_character(id, name, properties, reference.is_none());
+                }
             }
         }
         for level in 1..=10 {
@@ -123,15 +126,47 @@ impl Styles {
                     r#"<w:pPr><w:keepNext /><w:keepLines /><w:spacing w:before="300" w:after="100" /><w:outlineLvl w:val="{outline}" /></w:pPr><w:rPr><w:b /><w:bCs /><w:color w:val="17344A" /><w:sz w:val="{size}" /><w:szCs w:val="{size}" /></w:rPr>"#
                 )
             } else {
+                // Pandoc output shows levels 1 to 3 in 20, 16 and 14 points.
+                // These styles have no heading colour, so the deeper levels
+                // are bold.
+                let run = match level {
+                    1 => r#"<w:sz w:val="40" />"#,
+                    2 => r#"<w:sz w:val="32" />"#,
+                    3 => r#"<w:sz w:val="28" />"#,
+                    _ => "<w:b />",
+                };
+                let link = if level < 10 {
+                    format!(r#"<w:link w:val="Heading{level}Char" />"#)
+                } else {
+                    String::new()
+                };
                 format!(
-                    "<w:pPr><w:keepNext /><w:outlineLvl w:val=\"{outline}\" /></w:pPr><w:rPr><w:b /><w:sz w:val=\"28\" /></w:rPr>"
+                    r#"{link}<w:pPr><w:keepNext /><w:outlineLvl w:val="{outline}" /></w:pPr><w:rPr>{run}</w:rPr>"#
                 )
             };
+            let id = format!("Heading{level}");
             styles.standard(
                 Kind::Paragraph,
-                &format!("Heading{level}"),
+                &id,
                 &format!("heading {level}"),
                 &properties,
+                reference.is_none(),
+            );
+            if !native && level < 10 {
+                styles.linked_character(
+                    &id,
+                    &format!("Heading {level}"),
+                    &properties,
+                    reference.is_none(),
+                );
+            }
+        }
+        if !native {
+            styles.standard(
+                Kind::Character,
+                "DefaultParagraphFont",
+                "Default Paragraph Font",
+                "<w:semiHidden /><w:unhideWhenUsed />",
                 reference.is_none(),
             );
         }
@@ -183,11 +218,27 @@ impl Styles {
                 name,
                 base,
                 properties,
-                id == "Normal",
+                matches!(id, "Normal" | "DefaultParagraphFont"),
             );
         }
         self.set_name(kind, id.to_lowercase(), resolved.clone());
         self.set_name(kind, lower, resolved);
+    }
+
+    /// Defines the character style that Word links to the paragraph style
+    /// `id`, with the run properties of `properties`.
+    fn linked_character(&mut self, id: &str, name: &str, properties: &str, fallback: bool) {
+        let run = properties
+            .find("<w:rPr>")
+            .map_or("", |start| &properties[start..]);
+        self.styled(
+            Kind::Character,
+            &format!("{id}Char"),
+            &format!("{name} Char"),
+            Some("DefaultParagraphFont"),
+            &format!(r#"<w:link w:val="{id}" />{run}"#),
+            fallback,
+        );
     }
 
     fn get_name(&self, kind: Kind, lower: &str) -> Option<&String> {

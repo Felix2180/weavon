@@ -22,11 +22,7 @@ fn write(blocks: Vec<Block>, mode: CompatMode) -> Parts {
         "title".into(),
         MetaValue::MetaInlines(vec![Inline::Str("T".into())]),
     );
-    let doc = Pandoc {
-        meta,
-        blocks,
-        ..Pandoc::default()
-    };
+    let doc = Pandoc { meta, blocks };
     let bytes = super::DocxWriter
         .write(&doc, &WriterOptions::default(), &mut context)
         .unwrap();

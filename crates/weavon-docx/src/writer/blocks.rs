@@ -3,11 +3,11 @@ use std::fmt::Write;
 use weavon_ast::{Attr, Block, Inline, ListAttributes, MathType};
 use weavon_core::{Extension, Result};
 
-use super::Renderer;
 use super::inlines::Run;
 use super::numbering::Marker;
 use super::styles::Kind;
 use super::xml::{Xml, block_bookmark_end, bookmark_end};
+use super::{LinkPart, Renderer};
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Flow<'a> {
@@ -139,7 +139,13 @@ impl Renderer<'_> {
                     out,
                     blocks,
                     Flow {
-                        style: Some("BlockText"),
+                        style: Some(
+                            if !self.native && matches!(self.link_part, LinkPart::Footnotes) {
+                                "FootnoteBlockText"
+                            } else {
+                                "BlockText"
+                            },
+                        ),
                         quoted: true,
                         ..*flow
                     },
