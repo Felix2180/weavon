@@ -197,6 +197,13 @@ class TestSingleSourceFacts(unittest.TestCase):
     def test_minimal_copy_holds_the_facts_of_the_repository(self) -> None:
         self.assertEqual(D.load_repo_facts(self.tmp_root), D._REPO)
 
+    def test_generated_site_compare_fails_when_the_facts_differ(self) -> None:
+        self._mutate_file("rust-toolchain.toml", lambda text: text.replace("1.99.1", "9.9.9"))
+        _, findings = check_facts.check_repo(self.tmp_root)
+        skipped = [f for f in findings if f.status == "stale" and f.fact == "site_generated"]
+        self.assertTrue(skipped, msg="the byte compare of the generated site files skipped in silence")
+        self.assertIn("rustToolchain", skipped[0].found)
+
     def test_clean_repo_passes_build_site_check(self) -> None:
         proc = self._run_cli("--check")
         self.assertEqual(proc.returncode, 0, msg=f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
