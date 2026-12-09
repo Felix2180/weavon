@@ -405,10 +405,52 @@ fn open_nonblock_unix(path: &Path, nofollow: bool) -> io::Result<std::fs::File> 
     }
 }
 
-/// The plain form of `path` when it starts with the Windows `\\?\` prefix
-/// and the plain form names the same file.
-pub(super) fn without_verbatim_prefix(_path: &str) -> Option<String> {
-    None
+/// Canonicalizes `path` as [`std::fs::canonicalize`] does, but without the
+/// `\\?\` prefix that it adds on Windows when the plain form names the same
+/// file. A message to a user and a path joined with `/` then keep the form
+/// that Windows programs accept.
+pub fn canonicalize_real_path(path: &Path) -> io::Result<std::path::PathBuf> {
+    let canonical = std::fs::canonicalize(path)?;
+    Ok(canonical
+        .to_str()
+        .and_then(without_verbatim_prefix)
+        .map_or(canonical, std::path::PathBuf::from))
+}
+
+/// The plain form of a Windows path with the `\\?\` prefix: `C:\dir` for
+/// `\\?\C:\dir` and `\\server\share` for `\\?\UNC\server\share`. `None` when
+/// the plain form is too long or Windows reads one of its parts differently.
+pub(super) fn without_verbatim_prefix(path: &str) -> Option<String> {
+    const MAX_PATH: usize = 260;
+    let rest = path.strip_prefix(r"\\?\")?;
+    let (plain, parts) = if let Some(unc) = rest.strip_prefix(r"UNC\") {
+        (format!(r"\\{unc}"), unc)
+    } else {
+        let bytes = rest.as_bytes();
+        let has_drive = bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'\\';
+        if !has_drive {
+            return None;
+        }
+        (rest.to_owned(), &rest[3..])
+    };
+    let changes_meaning = |part: &str| {
+        let stem = part
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .trim_end()
+            .to_ascii_uppercase();
+        let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            || (stem.len() == 4
+                && (stem.starts_with("COM") || stem.starts_with("LPT"))
+                && matches!(stem.as_bytes()[3], b'1'..=b'9'));
+        part.contains('/') || part.ends_with(['.', ' ']) || device
+    };
+    let fits = plain.len() < MAX_PATH && !parts.split('\\').any(changes_meaning);
+    fits.then_some(plain)
 }
 
 /// On Windows, opening a directory returns `PermissionDenied` and traversing

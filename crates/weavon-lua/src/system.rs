@@ -291,7 +291,7 @@ pub(crate) fn call(
                     .or_else(|| os.variable_text("TMP"))
                     .filter(|dir| !dir.is_empty())
                     .unwrap_or_else(default_temp_dir);
-                let canonical = std::fs::canonicalize(&raw)
+                let canonical = weavon_core::canonicalize_real_path(std::path::Path::new(&raw))
                     .ok()
                     .and_then(|path| path.to_str().map(str::to_owned))
                     .unwrap_or(raw);

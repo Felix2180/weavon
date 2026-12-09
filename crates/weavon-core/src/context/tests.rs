@@ -1884,6 +1884,7 @@ fn canonical_windows_paths_lose_the_verbatim_prefix_only_when_the_plain_form_is_
         Some(r"C:\Users\runneradmin\AppData\Local\Temp")
     );
     assert_eq!(plain(r"\\?\d:\").as_deref(), Some(r"d:\"));
+    assert_eq!(plain(r"\\?\C:\éé").as_deref(), Some(r"C:\éé"));
     assert_eq!(
         plain(r"\\?\UNC\server\share\dir").as_deref(),
         Some(r"\\server\share\dir")
