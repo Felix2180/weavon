@@ -41,7 +41,7 @@ fn assert_scales(input: impl Fn(usize) -> String) -> Result<()> {
     };
     let mut small = Duration::MAX;
     let mut large = Duration::MAX;
-    for _ in 0..3 {
+    for _ in 0..5 {
         small = small.min(elapsed(&small_input)?);
         large = large.min(elapsed(&large_input)?);
     }
@@ -81,6 +81,31 @@ fn inline_sources_citations_and_environments_scale_with_input_size() -> Result<(
 fn list_items_with_blocks_scale_with_input_size() -> Result<()> {
     assert_scales(|size| "- a\n  #+begin_example\n x\n  #+end_example\n".repeat(size))?;
     assert_scales(|size| "+---+\n| a |\n".repeat(size) + "+---+\n")
+}
+
+#[test]
+fn list_items_with_keywords_drawers_and_nested_lists_scale_with_input_size() -> Result<()> {
+    assert_scales(|size| "- a\n  #+name: n\n  #+begin_quote\n  q\n  #+end_quote\n".repeat(size))?;
+    assert_scales(|size| "- a\n  :PROPERTIES:\n  :key: value\n  :END:\n".repeat(size))?;
+    assert_scales(|size| "- a\n  #+begin_src sh\n  echo\n  #+end_src\n".repeat(size))?;
+    assert_scales(|size| "- a\n  #+begin_example\n".repeat(size))?;
+    assert_scales(|size| "- a\n  | x | y |\n".repeat(size))?;
+    assert_scales(|size| {
+        let nested: String = (0..10).map(|level| "  ".repeat(level) + "- x\n").collect();
+        nested.repeat(size)
+    })
+}
+
+#[test]
+fn drawers_footnotes_and_source_blocks_scale_with_input_size() -> Result<()> {
+    assert_scales(|size| ":NOTES:\ntext\n:END:\n".repeat(size))?;
+    assert_scales(|size| {
+        (0..size)
+            .map(|i| format!("x[fn:{i}]\n\n[fn:{i}] y\n\n"))
+            .collect()
+    })?;
+    assert_scales(|size| "#+begin_src python\nx = 1\n#+end_src\n".repeat(size))?;
+    assert_scales(|size| "#+begin_quote\n".repeat(size))
 }
 
 #[test]
