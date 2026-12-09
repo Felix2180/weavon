@@ -2365,3 +2365,35 @@ fn the_name_of_an_image_paragraph_is_also_its_title() -> Result<()> {
         ),
     ])
 }
+
+#[test]
+fn a_drawer_may_have_an_empty_name() -> Result<()> {
+    assert_pandoc_blocks(&[
+        ("a\n::", "[ Para [ Str \"a\" ] , Para [ Str \"::\" ] ]"),
+        (
+            "a\n::\nb",
+            "[ Para [ Str \"a\" ] , Para [ Str \"::\" , SoftBreak , Str \"b\" ] ]",
+        ),
+        (
+            "::\nx\n:end:",
+            "[ Div ( \"\" , [ \"\" , \"drawer\" ] , [] ) [ Para [ Str \"x\" ] ] ]",
+        ),
+        (
+            "a\n::\nx\n:end:",
+            "[ Para [ Str \"a\" ] , Div ( \"\" , [ \"\" , \"drawer\" ] , [] ) [ Para [ Str \"x\" ] ] ]",
+        ),
+        (
+            "- a\n  ::",
+            "[ BulletList [ [ Para [ Str \"a\" ] , Para [ Str \"::\" ] ] ] ]",
+        ),
+        (
+            "- a\n  ::\n  x\n  :end:",
+            "[ BulletList [ [ Para [ Str \"a\" ] , Div ( \"\" , [ \"\" , \"drawer\" ] , [] ) [ Para [ Str \"x\" ] ] ] ] ]",
+        ),
+        ("a\n:::", "[ Para [ Str \"a\" , SoftBreak , Str \":::\" ] ]"),
+        (
+            "a\n::\n\nz",
+            "[ Para [ Str \"a\" ] , Para [ Str \"::\" ] , Para [ Str \"z\" ] ]",
+        ),
+    ])
+}

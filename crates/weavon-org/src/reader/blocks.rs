@@ -65,11 +65,9 @@ pub(super) fn note_definition(line: &str) -> Option<(&str, &str)> {
 
 fn drawer(line: &str) -> Option<&str> {
     let name = line.trim().strip_prefix(':')?.strip_suffix(':')?;
-    (!name.is_empty()
-        && name
-            .chars()
-            .all(|c| c.is_alphanumeric() || "-_".contains(c)))
-    .then_some(name)
+    name.chars()
+        .all(|c| c.is_alphanumeric() || "-_".contains(c))
+        .then_some(name)
 }
 
 pub(super) fn fixed(line: &str) -> Option<&str> {
