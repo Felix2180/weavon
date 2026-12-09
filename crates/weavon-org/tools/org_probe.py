@@ -155,7 +155,7 @@ def run(program, args, text, folder):
 def compare(cases, weavon, self_check):
     oracle = os.environ.get("WEAVON_ORACLE_PANDOC")
     if not oracle or not Path(oracle).is_file():
-        sys.exit("org_probe: set WEAVON_ORACLE_PANDOC to the Pandoc 3.14 binary")
+        sys.exit("org_probe: set WEAVON_ORACLE_PANDOC to the oracle binary")
     differ = inconclusive = 0
     for number, (name, text, files) in enumerate(cases):
         targets = ["native", "html"] if number < HTML_CASES else ["native"]
