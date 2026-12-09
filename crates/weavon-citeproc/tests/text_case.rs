@@ -3,7 +3,11 @@
 //! inlines of the citation that <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> gave (`tools/text_case.lua`, with
 //! a style whose layout is one `text` element with the `text-case`).
 
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a failed step stops the test with a panic"
+)]
 
 use weavon_ast::{Block, Inline};
 use weavon_citeproc::case_transform::add_text_case;

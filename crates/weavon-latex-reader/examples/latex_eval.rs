@@ -104,7 +104,10 @@ fn main() -> io::Result<()> {
     out.flush()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "takes the reader, the writer and each field of one evaluation case"
+)]
 fn eval_one(
     reader: &dyn weavon_core::TextReader,
     writer: &dyn weavon_core::TextWriter,

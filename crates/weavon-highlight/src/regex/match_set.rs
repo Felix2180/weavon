@@ -1,8 +1,3 @@
-// A `Path` holds a `Cell` (the child cache of its trie node), but its order
-// and equality use only the node identity, depth and bit, which never
-// change. Sets of matches are therefore safe.
-#![allow(clippy::mutable_key_type)]
-
 use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};

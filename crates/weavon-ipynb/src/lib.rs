@@ -1,6 +1,7 @@
 //! Reader and writer for Jupyter notebooks.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 
 mod reader;
 mod schema;

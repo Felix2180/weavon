@@ -76,7 +76,10 @@ impl XmlElement {
 
 /// An XML error: the text after `CiteprocXMLError: `. Boxed to 8 bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(clippy::box_collection)]
+#[allow(
+    clippy::box_collection,
+    reason = "the box keeps `XmlError` at 8 bytes, so each parser `Result` stays small"
+)]
 pub(crate) struct XmlError(pub(crate) Box<String>);
 
 impl XmlError {

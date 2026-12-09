@@ -6,6 +6,8 @@
 //! in [`WriterOptions::extensions`] select most of the syntax. The variant of
 //! the format selects the rest.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+
 mod blocks;
 mod caption;
 #[cfg(test)]

@@ -1730,7 +1730,6 @@ fn shell(format: PreviewFormat) -> String {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
 
     use super::*;
     use std::io::{Read, Write};

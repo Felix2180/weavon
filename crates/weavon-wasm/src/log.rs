@@ -327,7 +327,6 @@ fn write_log_entry(w: &mut JsonWriter, message: &LogMessage) {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
 
     use super::*;
 

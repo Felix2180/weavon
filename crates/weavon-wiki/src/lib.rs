@@ -1,5 +1,6 @@
 //! Readers and writers for wiki markup.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 #![forbid(unsafe_code)]
 
 mod dialect_inline;

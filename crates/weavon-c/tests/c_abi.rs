@@ -1,7 +1,10 @@
 //! Tests of the C ABI through the exported functions, and a C99 build of
 //! `weavon.h`.
 
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    reason = "a failed step stops the test with a panic"
+)]
 
 use std::ffi::{CStr, CString, c_char};
 use std::path::{Path, PathBuf};
@@ -33,7 +36,7 @@ impl Taken {
 }
 
 /// Copies a result, checks its invariants and releases it.
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "calls the C ABI of `weavon-c`")]
 fn take(mut result: WeavonResult) -> Taken {
     let data = if result.data.is_null() {
         Vec::new()
@@ -74,7 +77,7 @@ fn opt(text: &Option<CString>) -> *const c_char {
     text.as_ref().map_or(ptr::null(), |text| text.as_ptr())
 }
 
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "calls the C ABI of `weavon-c`")]
 fn convert(input: &[u8], from: Option<&str>, to: &str, mode: i32) -> Taken {
     let (from, to) = (from.map(c), c(to));
     // SAFETY: the pointers come from live slices and C strings.
@@ -82,7 +85,7 @@ fn convert(input: &[u8], from: Option<&str>, to: &str, mode: i32) -> Taken {
 }
 
 #[test]
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "calls the C ABI of `weavon-c`")]
 fn version_matches_the_crate_version() {
     // SAFETY: `weavon_version` returns a static C string.
     let version = unsafe { CStr::from_ptr(weavon_version()) };
@@ -115,7 +118,7 @@ fn callouts_are_asides_in_native_mode_and_divs_in_compat_mode() {
 }
 
 #[test]
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "calls the C ABI of `weavon-c`")]
 fn a_null_input_with_length_zero_is_empty() {
     let to = c("html");
     for mode in [WEAVON_MODE_NATIVE, WEAVON_MODE_COMPAT_PANDOC_3_13] {
@@ -128,7 +131,7 @@ fn a_null_input_with_length_zero_is_empty() {
 }
 
 #[test]
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "calls the C ABI of `weavon-c`")]
 fn a_null_input_with_a_length_is_an_invalid_argument() {
     let to = c("html");
     // SAFETY: the function rejects the null input before it reads it.
@@ -139,7 +142,7 @@ fn a_null_input_with_a_length_is_an_invalid_argument() {
 }
 
 #[test]
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "calls the C ABI of `weavon-c`")]
 fn a_null_to_and_an_unknown_mode_are_invalid_arguments() {
     let input = b"text";
     // SAFETY: the pointers come from a live slice, and `to` is null.
@@ -155,7 +158,7 @@ fn a_null_to_and_an_unknown_mode_are_invalid_arguments() {
 }
 
 #[test]
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "calls the C ABI of `weavon-c`")]
 fn invalid_utf8_is_a_utf8_error() {
     let to = c("html");
     let from = [0xFF_u8, 0xFE, 0];
@@ -227,7 +230,7 @@ fn html_input_is_sniffed_in_native_mode() {
 }
 
 #[test]
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "calls the C ABI of `weavon-c`")]
 fn main_content_and_clean_give_llm_markdown() {
     let input = b"<html><body><nav><a href=\"/\">Home</a> <a href=\"/menu\">Menu</a></nav>\
         <main><h1>Article</h1><p>Body <a href=\"/doc\">text</a>.</p></main></body></html>";
@@ -252,7 +255,7 @@ fn main_content_and_clean_give_llm_markdown() {
     assert!(!markdown.contains('<'), "{markdown}");
 }
 
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "calls the C ABI of `weavon-c`")]
 fn diff(old: &[u8], new: &[u8], to: &str, author: Option<&str>) -> Taken {
     let (from, to, author) = (c("markdown"), c(to), author.map(c));
     // SAFETY: the pointers come from live slices and C strings.
@@ -348,7 +351,7 @@ fn compat_mode_does_not_know_the_pdf_writer() {
 }
 
 #[test]
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "calls the C ABI of `weavon-c`")]
 fn native_mode_reads_pdf_input_and_compat_mode_rejects_it() {
     let source = b"# Title\n\nHello *world* paragraph.\n\n- one\n- two\n";
     let pdf = convert(source, Some("markdown"), "pdf", WEAVON_MODE_NATIVE);
@@ -402,7 +405,7 @@ fn zip_entry(bytes: &[u8], name: &str) -> String {
 }
 
 #[test]
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "calls the C ABI of `weavon-c`")]
 fn chunk_gives_json_lines() {
     let input = b"# One\n\nFirst section text.\n\n# Two\n\nSecond section text.\n";
     let from = c("markdown");
@@ -421,7 +424,7 @@ fn chunk_gives_json_lines() {
 }
 
 #[test]
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "calls the C ABI of `weavon-c`")]
 fn lint_gives_sarif() {
     let input = b"# Title\n\n### Skipped level\n\n![](image.png)\n";
     let (from, format) = (c("markdown"), c("sarif"));
@@ -445,7 +448,7 @@ fn lint_gives_sarif() {
 }
 
 #[test]
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "calls the C ABI of `weavon-c`")]
 fn free_accepts_a_zeroed_result_a_null_pointer_and_a_second_call() {
     let mut zeroed = WeavonResult {
         status: 0,
@@ -480,7 +483,7 @@ fn free_accepts_a_zeroed_result_a_null_pointer_and_a_second_call() {
 }
 
 #[test]
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "calls the C ABI of `weavon-c`")]
 fn each_entry_point_rejects_an_input_above_the_limit() {
     let limit = usize::try_from(weavon_core::Limits::restricted().max_input_size).unwrap();
     let large = vec![b'a'; limit + 1];
@@ -658,7 +661,7 @@ fn list_output_formats_matches_registry_per_mode() {
 }
 
 #[test]
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "calls the C ABI of `weavon-c`")]
 fn cancel_token_null_safety_and_lifecycle() {
     // SAFETY: null pointers are documented no-ops.
     unsafe {
@@ -682,7 +685,7 @@ fn cancel_token_null_safety_and_lifecycle() {
 }
 
 #[test]
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "calls the C ABI of `weavon-c`")]
 fn convert_ex_stops_when_pre_cancelled_or_with_active_token() {
     let input = b"# Title\n\nBody text.\n";
     let (from, to_html, to_pdf) = (c("markdown"), c("html"), c("pdf"));
@@ -758,7 +761,7 @@ fn convert_ex_stops_when_pre_cancelled_or_with_active_token() {
 }
 
 #[test]
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "calls the C ABI of `weavon-c`")]
 fn convert_ex_observes_timeout_and_cross_thread_cancel() {
     // A multi-page Markdown input takes long enough to render to embedded PDF
     // that a 1 ms timeout and a cross-thread cancel trigger reliably.
@@ -821,7 +824,7 @@ fn convert_ex_observes_timeout_and_cross_thread_cancel() {
 }
 
 #[test]
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "calls the C ABI of `weavon-c`")]
 fn convert_ex_validates_struct_size_bounds() {
     let input = b"# Title\n";
     let (from, to) = (c("markdown"), c("html"));

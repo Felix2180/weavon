@@ -1263,7 +1263,7 @@ def scan_unbound_quantities(
         ]
 
     def record_hit(ln: int, raw_line: str, found: str) -> None:
-        allow_key = (rel, raw_line.strip())
+        allow_key = ("CHANGELOG.md" if rel.startswith("changelog.d/") else rel, raw_line.strip())
         entry = allowlist.get(allow_key)
         if entry is not None:
             used_allowlist.add(allow_key)

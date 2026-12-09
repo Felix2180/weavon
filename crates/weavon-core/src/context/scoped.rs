@@ -133,6 +133,10 @@ impl Host for ScopedNativeHost {
         NativeHost.current_time()
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "`ScopedNativeHost` reads the real process environment"
+    )]
     fn environment_variable(&mut self, name: &str) -> Option<Text> {
         match self.env_overrides.iter().find(|(k, _)| k == name) {
             Some((_, changed)) => changed.clone(),
@@ -217,6 +221,10 @@ impl Host for ScopedNativeHost {
         Ok(())
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "`ScopedNativeHost` reads the real process environment"
+    )]
     fn environment(&mut self) -> io::Result<Vec<(Text, Text)>> {
         let mut variables: Vec<(Text, Text)> = std::env::vars_os()
             .map(|(name, value)| (os_text(&name), os_text(&value)))
@@ -263,6 +271,10 @@ impl Host for ScopedNativeHost {
         self.run_process_until(request, None, None)
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "`ScopedNativeHost` starts real processes"
+    )]
     fn run_process_until(
         &mut self,
         request: &ProcessRequest<'_>,
