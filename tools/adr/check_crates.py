@@ -264,7 +264,7 @@ def check_planes(record: Record, planes: Planes, links: dict[str, dict[str, froz
     for crate, found in sorted(deps.items()):
         if crate not in record.layers or record.layers[crate].layer not in PLANE_RULE_LAYERS:
             continue
-        reached = {group(planes.models[dep]) for dep in {*found, crate} if dep in planes.models}
+        reached = {group(planes.models[dep]) for dep in {*found, crate} if dep in planes.models and (crate, dep) not in record.allowlist}
         owned = {
             frozenset((group(source), group(target)))
             for arrow in planes.arrows

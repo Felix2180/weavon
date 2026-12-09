@@ -46,7 +46,7 @@ These rules also apply.
 5. A split crate of [ADR 36](../ADR.md#adr-36-hot-and-cold-split-crates) has the layer of its parent crate. The name of a split crate is the name of a different `weavon-*` crate, its parent, with `-core` or `-cold` after it. Only the parent crate can depend on a split crate. A crate and its split crates count as one format.
 6. A link is a normal dependency, a build dependency or a dev dependency. A test that builds a higher crate makes the lower crate pull in that crate too.
 7. Each planned crate has a row in the table below before its folder exists.
-8. Each entry of the allowlist below is an exception to rules 1, 2, 3 and 5 and to the direction rule. The check fails on an entry whose dependency no longer exists, so a temporary entry goes away with its last use.
+8. Each entry of the allowlist below is an exception to rules 1, 2, 3 and 5, to the direction rule and to the plane rule of [0005](0005-four-planes.md). The check fails on an entry whose dependency no longer exists, so a temporary entry goes away with its last use.
 
 This table has one row for each crate, and the check reads it. In each table that the check reads, a second row for the same key is an input error.
 
@@ -129,6 +129,7 @@ This table has one row for each crate, and the check reads it. In each table tha
 | `weavon-lua` | `weavon` | Temporary. A dev dependency only. It goes away when the replay test and the example program of `weavon-lua` move to `weavon-cli`, and the unit tests use a reader list of their own. |
 | `weavon-docx` | `weavon-markdown` | Temporary. A dev dependency only. It goes away when the style hierarchy test and the CriticMarkup round trip move to the tests of `weavon`. |
 | `weavon-docx` | `weavon-markdown-writer` | Temporary. A dev dependency only. It goes away with the entry above. |
+| `weavon-pdf` | `weavon-ast` | Temporary. The present PDF writer reads the tree. The entry goes away when the writer reads positioned pages from `weavon-typeset`. |
 
 ### Disallowed methods
 

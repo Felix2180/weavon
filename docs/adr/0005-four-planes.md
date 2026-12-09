@@ -49,7 +49,8 @@ Weavon reads and writes text formats, office formats and PDF. Each kind of forma
    | P3 | `weavon-pages` |
    | P6 | `weavon-cos` |
 
-9. For this rule, P1 and P2 count as one plane, because P2 lives beside the tree. A reader that fills the tree and a `SceneDoc` owns no arrow. `weavon-core` is P0 and is not a model crate.
+9. The rule skips a link that an entry of the allowlist of [0006](0006-crates.md) covers, for example the link of `weavon-pdf` to the tree.
+10. For this rule, P1 and P2 count as one plane, because P2 lives beside the tree. A reader that fills the tree and a `SceneDoc` owns no arrow. `weavon-core` is P0 and is not a model crate.
 
 ## Reasons
 

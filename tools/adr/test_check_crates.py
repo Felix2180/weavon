@@ -286,6 +286,28 @@ class CheckCratesTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def run_pdf(self, model: str, allowlist: list):
+        return self.run_check(
+            layers={**LAYERS, "weavon-cos": ("1", ""), "weavon-pdf": ("2b", "")},
+            links={**LINKS, "weavon-cos": ["weavon-core"], "weavon-pages": [], "weavon-pdf": ["weavon-ast", "weavon-core", model]},
+            planned={**PLANNED, "weavon-cos": "`weavon-core`"},
+            allowlist=allowlist,
+            arrows=[*ARROWS, ("PDF reading", "P6", "P3", "weavon-pdf"), ("PDF writing", "P3", "P6", "weavon-pdf")],
+        )
+
+    def test_an_allowlist_entry_covers_the_tree_link_of_the_pdf_crate(self) -> None:
+        for model in ("weavon-cos", "weavon-pages"):
+            with self.subTest(model=model):
+                result = self.run_pdf(model, [*ALLOWLIST, ("weavon-pdf", "weavon-ast")])
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_the_tree_link_of_the_pdf_crate_fails_with_no_allowlist_entry(self) -> None:
+        cases = {"weavon-cos": "P1 and P6", "weavon-pages": "P1 and P3"}
+        for model, pair in cases.items():
+            with self.subTest(model=model):
+                result = self.run_pdf(model, ALLOWLIST)
+                self.assertFailsWith(result, f"weavon-pdf: depends on the model crates of {pair}, but owns no arrow between them")
+
     def test_a_planned_crate_across_two_planes_with_no_arrow_fails(self) -> None:
         result = self.run_check(arrows=[("Typesetting", "P1, P2", "P3", "weavon-pages")])
         self.assertFailsWith(result, "weavon-typeset: depends on the model crates of P1 and P3, but owns no arrow between them")
