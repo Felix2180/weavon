@@ -252,10 +252,6 @@ impl Drop for LocalServer {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "LIM-266: curl cannot reach the loopback test server on Windows"
-)]
 fn single_and_multi_url_inputs_compat_and_native() {
     if !curl_is_available() {
         return;
@@ -322,10 +318,6 @@ fn single_and_multi_url_inputs_compat_and_native() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "LIM-266: curl cannot reach the loopback test server on Windows"
-)]
 fn redirects_errors_slow_untrusted_tls_and_oversized_body() {
     if !curl_is_available() {
         return;
@@ -453,10 +445,6 @@ fn redirects_errors_slow_untrusted_tls_and_oversized_body() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "LIM-266: curl cannot reach the loopback test server on Windows"
-)]
 fn content_type_charset_format_deduction_and_query_fragment() {
     if !curl_is_available() {
         return;
@@ -622,10 +610,6 @@ fn content_type_charset_format_deduction_and_query_fragment() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "LIM-266: curl cannot reach the loopback test server on Windows"
-)]
 fn binary_url_bodies_and_formats() {
     if !curl_is_available() {
         return;
@@ -729,10 +713,6 @@ fn binary_url_bodies_and_formats() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "LIM-266: curl cannot reach the loopback test server on Windows"
-)]
 fn request_headers_and_non_http_schemes() {
     if !curl_is_available() {
         return;
@@ -794,10 +774,6 @@ fn request_headers_and_non_http_schemes() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "LIM-266: curl cannot reach the loopback test server on Windows"
-)]
 fn sandbox_file_scope_extract_media_embed_and_resource_path() {
     if !curl_is_available() {
         return;
@@ -1040,10 +1016,6 @@ fn native_network_guard_blocks_all_paths_and_address_forms() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "LIM-266: curl cannot reach the loopback test server on Windows"
-)]
 fn whitespace_url_and_quoted_charset_match_pandoc() {
     if !curl_is_available() {
         return;
@@ -1090,10 +1062,6 @@ fn whitespace_url_and_quoted_charset_match_pandoc() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "LIM-266: curl cannot reach the loopback test server on Windows"
-)]
 fn gzip_small_decodes_and_gzip_bomb_stops_at_limit() {
     if !curl_is_available() {
         return;
@@ -1172,10 +1140,6 @@ fn gzip_small_decodes_and_gzip_bomb_stops_at_limit() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "LIM-266: curl cannot reach the loopback test server on Windows"
-)]
 fn writers_resolve_relative_images_against_source_url() {
     if !curl_is_available() {
         return;
@@ -1265,10 +1229,6 @@ fn writers_resolve_relative_images_against_source_url() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "LIM-266: curl cannot reach the loopback test server on Windows"
-)]
 fn ipv6_loopback_url_works_in_compat_and_native_mode() {
     if !curl_is_available() {
         return;
