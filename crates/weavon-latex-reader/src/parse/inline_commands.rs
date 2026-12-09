@@ -841,15 +841,31 @@ pub(super) fn is_latex_unknown_command(name: &str, native: bool) -> bool {
         )
 }
 
+pub(super) fn is_meta_command(name: &str) -> bool {
+    matches!(
+        name,
+        "title"
+            | "subtitle"
+            | "author"
+            | "date"
+            | "address"
+            | "dedication"
+            | "extratitle"
+            | "lowertitleback"
+            | "publishers"
+            | "subject"
+            | "titlehead"
+            | "uppertitleback"
+    )
+}
+
 pub(crate) fn is_block_only(name: &str) -> bool {
     sectioning_level(name).is_some()
+        || is_meta_command(name)
         || matches!(
             name,
             "item"
                 | "rule"
-                | "title"
-                | "author"
-                | "date"
                 | "maketitle"
                 | "caption"
                 | "documentclass"

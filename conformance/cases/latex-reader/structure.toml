@@ -365,3 +365,31 @@ input = "\\unknown*{a}\n"
 [[case]]
 id = "structure-091"
 input = "Figure:\n\\includegraphics[height=2cm]%\n  {figures/plot.pdf}\n"
+
+[[case]]
+id = "structure-092"
+input = "\\documentclass{beamer}\n\\title{Main}\n\\subtitle{Sub}\n\\begin{document}\n\\maketitle\n\\end{document}\n"
+
+[[case]]
+id = "structure-093"
+input = "\\subtitle[Short]{Long \\emph{Sub}}\n\\subtitle*{B}\n"
+
+[[case]]
+id = "structure-094"
+input = "Before \\subtitle{x} after\n"
+
+[[case]]
+id = "structure-095"
+input = "\\title{T}\\subtitle{}\n"
+
+[[case]]
+id = "structure-096"
+input = "\\documentclass{elsarticle}\n\\begin{document}\n\\begin{frontmatter}\n\\title{T}\n\\author{A}\n\\address{Dept., University}\n\\end{frontmatter}\nBody.\n\\end{document}\n"
+
+[[case]]
+id = "structure-097"
+input = "\\address{Line one\\\\Line two}\n\\address[l1]{B}\n"
+
+[[case]]
+id = "structure-098"
+input = "\\dedication{D}\\publishers{P}\\subject{S}\\titlehead{H}\n\\extratitle{E}\\uppertitleback{U}\\lowertitleback{L}\n"

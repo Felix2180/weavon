@@ -114,7 +114,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 }
                 Ok(true)
             }
-            "title" | "author" | "date" => {
+            name if is_meta_command(name) => {
                 self.bump();
                 self.star();
                 self.skip_options()?;

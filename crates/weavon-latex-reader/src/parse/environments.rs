@@ -969,8 +969,7 @@ impl<'a, 'c> ColdRef<'_, 'a, 'c> {
                     name_in(rest.take(64), self.input, &self.pool)
                         .is_some_and(|name| !is_inline_environment(&name))
                 } else {
-                    sectioning_level(name).is_some()
-                        || matches!(name, "title" | "author" | "date" | "rule")
+                    sectioning_level(name).is_some() || is_meta_command(name) || name == "rule"
                 }
             }),
             _ => false,
