@@ -1185,3 +1185,11 @@ fn rst_writer_matches_pandoc_on_block_edge_spaces_and_breaks() {
         "+---+\n| x |\n+===+\n| b |\n+---+\n"
     );
 }
+
+#[test]
+fn math_directive_blocks_drop_the_indent_of_their_first_line() {
+    // Pandoc 3.14: `.. math::\n\n   x\n\n     a\n     b` gives "x" and "a\n  b".
+    let doc = read(".. math::\n\n   x\n\n     a\n     b\n", &mut Context::pure()).unwrap();
+    let math = |text: &str| Inline::Math(weavon_ast::MathType::DisplayMath, text.into());
+    assert_eq!(doc.blocks, vec![Block::Para(vec![math("x"), math("a\n  b")])]);
+}
