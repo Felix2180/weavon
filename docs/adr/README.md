@@ -15,20 +15,39 @@ Each record in this folder answers where code goes or what a public output promi
 | [0009. Scope guard](0009-scope-guard.md) | Which products does Weavon not build? |
 | [0010. CSS crates under MPL-2.0](0010-css-licence.md) | Under which rules can Weavon use `cssparser` and `lightningcss`? |
 
-[`review-sheet.md`](review-sheet.md) has example locators and placement questions with their answers. A reviewer answers it from the records only.
+[`review-sheet.md`](review-sheet.md) has example locators and placement questions. A reviewer answers it from the records only.
+
+## Status
+
+The line under the title of each record starts with `Status.` and one of two values.
+
+- **Proposed.** The record states the decision, but the owner must accept it before it binds. A record that holds a public name, an output promise or a licence rule starts as proposed.
+- **Accepted.** The decision binds. A change to the decision needs a new record or a change of this record.
 
 ## Checks
 
 Two scripts check that the records and the workspace agree. Each script needs no compile.
 
-- `python3 tools/check_adrs.py` checks the records. It fails when this index names a missing file, or when a record is not in this index. It also fails when a record has no `## Decision` section or no `## Rejected options` section. It also fails when [0008](0008-storage-modes.md) has no section for one of the three storage modes.
-- `python3 tools/adr/check_crates.py` compares the tables of [0006](0006-crates.md) with `cargo metadata --format-version 1 --no-deps`. It fails when a crate has no row, or when a dependency goes up a layer. It also fails when a link between formats is not in the fixed list.
+- `python3 tools/check_adrs.py` checks the records. It fails in these cases.
+  - This index names a missing file, or a record is not in this index.
+  - A record has no `Status.` line, or a status other than `Proposed` and `Accepted`.
+  - A record has no `## Decision` section or no `## Rejected options` section.
+  - [0008](0008-storage-modes.md) has no section for one of the three storage modes.
+- `python3 tools/adr/check_crates.py` compares the tables of [0006](0006-crates.md) and [0005](0005-four-planes.md) with `cargo metadata --format-version 1 --no-deps`. It fails in these cases.
+  - A crate has no row, or a planned crate has no row in the layer table.
+  - A dependency goes up a layer. Normal, build and dev dependencies all count.
+  - A link between formats is not in the fixed list, or it has more than one hop.
+  - An allowlist entry names a dependency that no longer exists.
+  - A crate in layers 0, 1 or 2 depends on the model crates of two planes, and it owns no arrow between them.
+  - The source of a crate holds a name that the table "Forbidden names" of 0006 forbids for it.
 
 The tests of both scripts are in `tools/adr/`. Run them with `python3 -m unittest discover -s tools/adr`.
 
 ## Add a record
 
-1. Use the sections `Context`, `Decision`, `Reasons` and `Rejected options` of an existing record. Add `Not decided` when a part of the question stays open.
-2. Give the file the next free number, for example `0011-name.md`.
-3. Add a row for the file to the table of this index.
-4. Run `python3 tools/check_adrs.py`.
+1. Use the sections `Context`, `Decision`, `Reasons` and `Rejected options` of an existing record.
+2. Add `Not decided` when a part of the question stays open, and name who decides it.
+3. Add `Later records` when a later record must decide a related question. Say in one sentence what that record decides.
+4. Give the file the next free number, for example `0011-name.md`.
+5. Add a row for the file to the table of this index.
+6. Run `python3 tools/check_adrs.py`.
