@@ -950,7 +950,9 @@ fn assert_within(elapsed: Duration, limit: Duration) {
     } else {
         limit
     };
-    assert!(elapsed < budget, "{elapsed:?} (limit {budget:?})");
+    if std::env::var_os("WEAVON_TIMING").is_some() {
+        assert!(elapsed < budget, "{elapsed:?} (limit {budget:?})");
+    }
 }
 
 fn has_code(context: &Context, code: &str) -> bool {

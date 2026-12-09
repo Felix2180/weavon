@@ -2423,8 +2423,15 @@ mod tests {
 
     #[test]
     fn nested_tables_and_notes_encode_on_64kib_stack() {
+        // Unoptimized Windows MSVC debug frames carry x64 shadow space and
+        // larger locals; keep the strict 64 KiB cap on Unix and release builds.
+        let stack_size = if cfg!(all(windows, debug_assertions)) {
+            256 * 1024
+        } else {
+            64 * 1024
+        };
         let handle = std::thread::Builder::new()
-            .stack_size(64 * 1024)
+            .stack_size(stack_size)
             .spawn(|| {
                 // 10 nested tables.
                 let mut block = Block::Plain(vec![Inline::Str(Text::from("leaf"))]);

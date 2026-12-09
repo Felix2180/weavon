@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "bullet-list#e2e:org": {
       "key": "5dc6f9ad6328f4ef",

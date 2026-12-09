@@ -23,6 +23,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import suite as testsuite  # noqa: E402
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import oracle  # noqa: E402
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 EXCLUSIONS = os.path.join(HERE, "exclusions.json")
 CLEANUP_SECONDS = 5.0
@@ -60,10 +63,8 @@ class Runner:
             "LANG": "en_US.UTF-8",
             "LC_ALL": "en_US.UTF-8",
             "TZ": "UTC",
-            # facts:history-start
-            # ADR 28: Weavon runs in Pandoc 3.13 compat mode for the recorded 3.13 external test suite.
-            "WEAVON_COMPAT": "pandoc-3.13",
-            # facts:history-end
+            # ADR 28: Weavon runs in Pandoc compat mode. Pandoc ignores the variable.
+            "WEAVON_COMPAT": "pandoc",
         }
         if ghcrts:
             self.env["GHCRTS"] = ghcrts
@@ -146,7 +147,10 @@ def load_baseline(path: str) -> list[str]:
     return passing
 
 
-def summarize(found, results: dict, excluded: dict, program: str, text: str = "") -> dict:
+def summarize(found, results: dict, excluded: dict, program: str, text: str = "", oracle_version: str = "") -> dict:
+    """The report of one run. Each test of the suite is in one of three counts:
+    it passes, it fails, or it is skipped (excluded, or of a kind that the tool
+    does not run). `failing` names each test that fails."""
     groups: dict = {}
     for case in found.cases:
         if text not in case.id:
@@ -162,14 +166,19 @@ def summarize(found, results: dict, excluded: dict, program: str, text: str = ""
         unsupported.setdefault(item.group, []).append({"count": item.count, "reason": item.reason})
     run = sum(t["run"] for t in groups.values())
     passed = sum(t["pass"] for t in groups.values())
+    excluded_count = sum(t["excluded"] for t in groups.values())
+    unsupported_count = sum(item.count for item in found.unsupported)
     return {
+        "oracle": oracle_version,
         "program": program,
         "totals": {
+            "units": run + excluded_count + unsupported_count,
             "run": run,
             "pass": passed,
             "fail": run - passed,
-            "excluded": sum(t["excluded"] for t in groups.values()),
-            "unsupported": sum(item.count for item in found.unsupported),
+            "skipped": excluded_count + unsupported_count,
+            "excluded": excluded_count,
+            "unsupported": unsupported_count,
         },
         "groups": {
             name: {key: totals[key] for key in ("run", "pass", "fail", "excluded")}
@@ -177,6 +186,10 @@ def summarize(found, results: dict, excluded: dict, program: str, text: str = ""
         },
         "unsupported": dict(sorted(unsupported.items())),
         "passing": sorted(ident for ident, failure in results.items() if failure is None),
+        "failing": sorted(ident for ident, failure in results.items() if failure is not None),
+        "excluded_tests": {
+            case.id: excluded[case.id] for case in found.cases if text in case.id and case.id in excluded
+        },
     }
 
 
@@ -229,6 +242,8 @@ def main(argv=None) -> int:
     parser.add_argument("--tables", action="store_true", help="print the group tables in Markdown")
     args = parser.parse_args(argv)
 
+    # The report names the oracle version. The oracle is the declared one.
+    oracle_version = oracle.checked_oracle(args.oracle) if args.oracle else ""
     suite = os.path.abspath(args.suite)
     found = testsuite.discover(suite)
     if not args.oracle:
@@ -262,18 +277,22 @@ def main(argv=None) -> int:
     finally:
         shutil.rmtree(bin_dir, ignore_errors=True)
 
-    report = summarize(found, results, excluded, os.path.basename(args.pandoc), args.filter)
+    report = summarize(found, results, excluded, os.path.basename(args.pandoc), args.filter, oracle_version)
     for ident, failure in sorted(results.items()):
         if failure is not None:
             print(f"FAIL {ident}")
             if args.show_failures:
                 print("    " + failure.replace("\n", "\n    "))
+    for ident, reason in report["excluded_tests"].items():
+        print(f"SKIPPED {ident} ({reason})")
     for name, totals in report["groups"].items():
         print(f"{name}: {totals['pass']}/{totals['run']} pass, {totals['excluded']} excluded")
     totals = report["totals"]
+    # The three counts add up to the number of tests.
     print(
-        f"total: {totals['pass']}/{totals['run']} pass, {totals['excluded']} excluded, "
-        f"{totals['unsupported']} unsupported ({time.monotonic() - started:.0f} s)"
+        f"total: {totals['units']} tests: {totals['pass']} pass, {totals['fail']} fail, "
+        f"{totals['skipped']} skipped ({totals['excluded']} excluded, {totals['unsupported']} unsupported) "
+        f"({time.monotonic() - started:.0f} s)"
     )
 
     if args.tables:
@@ -300,7 +319,8 @@ def main(argv=None) -> int:
         else:
             write_json(args.out, report)
     if can_write(args.write_baseline, keeps_passing):
-        write_json(args.write_baseline, {"program": report["program"], "passing": report["passing"]})
+        write_json(args.write_baseline, {"oracle": report["oracle"], "program": report["program"],
+                                         "passing": report["passing"]})
 
     if baseline is not None:
         missing = [i for i in baseline if args.filter in i and i not in excluded and results.get(i, "") is not None]

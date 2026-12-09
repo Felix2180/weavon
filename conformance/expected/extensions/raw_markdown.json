@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "disabled-heading-and-list#read": {
       "key": "2cf2e23d2c7c5af7",

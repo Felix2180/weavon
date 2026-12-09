@@ -4,7 +4,8 @@
 Usage:
     python3 tools/math-parity/make_audit_golden.py [PANDOC]
 
-PANDOC is the Pandoc 3.13 program. The default is $WEAVON_ORACLE_PANDOC.
+PANDOC is the oracle that spec/inventory/oracle.json declares. The default
+is $WEAVON_ORACLE_PANDOC.
 Each case is a Markdown input and the arguments of one conversion. The
 cases cover the writer defects of the v0.3.0 audit: spans with an
 identifier, small capitals, HTML attributes in wiki formats, Textile lists,
@@ -19,6 +20,9 @@ import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+
+import oracle  # noqa: E402
 OUT = ROOT / "crates/weavon-cli/tests/data/audit/golden.json"
 
 SPANS = "a [y]{#x} b\n\nc []{#e} d\n\n[]{#f .comment-end} g\n\n[t]{#z .cls} h\n"
@@ -162,17 +166,13 @@ def run(pandoc, args, text):
 
 def main():
     pandoc = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("WEAVON_ORACLE_PANDOC")
-    if not pandoc:
-        sys.exit("Give the Pandoc 3.13 program or set WEAVON_ORACLE_PANDOC.")
-    version = subprocess.run([pandoc, "--version"], capture_output=True, text=True).stdout
-    if not version.startswith("pandoc 3.13"):
-        sys.exit("The program is not Pandoc 3.13.")
+    version = oracle.checked_oracle(pandoc)
     cases = [
         {"name": name, "args": args, "input": text, "expected": run(pandoc, args, text)}
         for name, args, text in CASES
     ]
     OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_text(json.dumps(cases, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    OUT.write_text(json.dumps({"oracle": version, "cases": cases}, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"{OUT}: {len(cases)} cases")
 
 

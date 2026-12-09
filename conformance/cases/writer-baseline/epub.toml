@@ -1,6 +1,6 @@
 from = "native"
 to = ["epub", "epub2", "epub3"]
-args = ["--css=conformance/fixtures/writer-baseline/style.css", "--metadata=identifier:urn:randoc:writer-baseline", "--metadata=title:Dock inspection", "--metadata=lang:en"]
+args = ["--css=conformance/fixtures/writer-baseline/style.css", "--metadata=identifier:urn:weavon:writer-baseline", "--metadata=title:Dock inspection", "--metadata=lang:en"]
 
 [[case]]
 id = "headings-and-paragraphs"

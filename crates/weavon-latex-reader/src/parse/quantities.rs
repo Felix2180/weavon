@@ -5,8 +5,9 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         let options = self
             .bracket_tokens()
             .map_or_else(Text::default, |tokens| self.tokens_text(&tokens));
-        let per_symbol =
-            key_value_options(&options).any(|(key, value)| key == "per-mode" && value == "symbol");
+        let per_symbol = matches!(name, "si" | "unit" | "SIlist" | "qtylist")
+            && key_value_options(&options)
+                .any(|(key, value)| key == "per-mode" && value == "symbol");
         if name == "ang" {
             let angle = self.argument_text()?;
             for (part, suffix) in angle.split(';').zip(["°", "′", "″"]) {
@@ -20,8 +21,8 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         }
         let mut values = Vec::new();
         let count = match name {
-            "si" => 0,
-            "SIrange" | "numrange" => 2,
+            "si" | "unit" => 0,
+            "SIrange" | "qtyrange" | "numrange" => 2,
             _ => 1,
         };
         let has_unit = !name.starts_with("num");
@@ -48,23 +49,63 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         }
         let mut unit = Inlines::default();
         if has_unit {
-            if let Some(tokens) = self.argument_tokens() {
+            if name == "si" || name == "unit" {
+                self.skip_spaces();
+                match self.peek_raw().map(|tok| tok.kind()) {
+                    None | Some(Kind::Par) => {
+                        self.ends_inside("unexpected ()")?;
+                    }
+                    Some(Kind::Open) => {
+                        if let Some(tokens) = self.argument_tokens() {
+                            let expanded = self.expand_tokens(tokens)?;
+                            append_measurement_unit(
+                                &mut unit, &expanded, per_symbol, self.input, &self.pool,
+                            );
+                        }
+                    }
+                    Some(_) => {
+                        let mut tokens = Vec::new();
+                        let mut nesting = 0usize;
+                        while let Some(&tok) = self.peek_raw() {
+                            match tok.kind() {
+                                Kind::Open => nesting += 1,
+                                Kind::Close if nesting == 0 => break,
+                                Kind::Close => nesting -= 1,
+                                _ => {}
+                            }
+                            if let Some(tok) = self.bump() {
+                                tokens.push(tok);
+                            }
+                        }
+                        while tokens.last().is_some_and(|tok| {
+                            matches!(
+                                tok.kind(),
+                                Kind::Space | Kind::Newline | Kind::Par | Kind::Comment
+                            )
+                        }) {
+                            tokens.pop();
+                        }
+                        let expanded = self.expand_tokens(tokens)?;
+                        append_measurement_unit(
+                            &mut unit, &expanded, per_symbol, self.input, &self.pool,
+                        );
+                    }
+                }
+            } else if let Some(tokens) = self.argument_tokens() {
                 let expanded = self.expand_tokens(tokens)?;
                 append_measurement_unit(&mut unit, &expanded, per_symbol, self.input, &self.pool);
             } else {
                 self.ends_inside("unexpected ()")?;
             }
         }
-        if name == "si" {
+        if name == "si" || name == "unit" {
             out.append(unit);
             return Ok(());
         }
         let count = values.len();
         for (index, (value, prefix)) in values.into_iter().enumerate() {
             if index > 0 && is_list {
-                if count > 2 || index + 1 != count {
-                    out.push_str(",");
-                }
+                out.push_str(",");
                 out.push(Inline::Space);
                 if index + 1 == count {
                     out.push_str("&");
@@ -84,6 +125,89 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn has_tex_length_ahead(&self, skip: usize, allow_options: bool) -> bool {
+        let mut tokens = self.scan().skip(skip).peekable();
+        if allow_options {
+            let mut look = tokens.clone();
+            let mut gap = 0usize;
+            while look.peek().is_some_and(|tok| {
+                matches!(tok.kind(), Kind::Space | Kind::Newline | Kind::Comment)
+            }) {
+                look.next();
+                gap += 1;
+            }
+            if look
+                .peek()
+                .is_some_and(|tok| tok.kind() == Kind::Other('['))
+            {
+                for _ in 0..gap {
+                    tokens.next();
+                }
+                while tokens
+                    .next_if(|tok| tok.kind() == Kind::Other('['))
+                    .is_some()
+                {
+                    let mut nesting = 0usize;
+                    let closed = tokens.by_ref().any(|tok| match tok.kind() {
+                        Kind::Open => {
+                            nesting += 1;
+                            false
+                        }
+                        Kind::Close => {
+                            nesting = nesting.saturating_sub(1);
+                            false
+                        }
+                        Kind::Other(']') => nesting == 0,
+                        _ => false,
+                    });
+                    if !closed {
+                        return false;
+                    }
+                    while tokens
+                        .peek()
+                        .is_some_and(|tok| matches!(tok.kind(), Kind::Space))
+                    {
+                        tokens.next();
+                    }
+                }
+            }
+        }
+        while tokens
+            .peek()
+            .is_some_and(|tok| matches!(tok.kind(), Kind::Space | Kind::Newline | Kind::Comment))
+        {
+            tokens.next();
+        }
+        if tokens
+            .peek()
+            .is_some_and(|tok| matches!(tok.kind(), Kind::Other('+' | '-')))
+        {
+            tokens.next();
+        }
+        let is_digits = |tok: &&Tok| {
+            tok.kind() == Kind::Letters
+                && self.tok_first_text(tok).bytes().all(|b| b.is_ascii_digit())
+        };
+        let integer = tokens.next_if(is_digits).is_some();
+        let decimal = tokens
+            .next_if(|tok| tok.kind() == Kind::Other('.'))
+            .is_some();
+        if integer || decimal {
+            let _ = tokens.next_if(is_digits);
+        }
+        while tokens.next_if(|tok| tok.kind() == Kind::Space).is_some() {}
+        let Some(tok) = tokens.next() else {
+            return false;
+        };
+        let tok_text = self.tok_first_text(tok);
+        let unit = tok_text.trim_start_matches(|c: char| c.is_ascii_digit());
+        !(!integer && unit == tok_text)
+            && matches!(
+                unit,
+                "pt" | "pc" | "in" | "bp" | "cm" | "mm" | "dd" | "cc" | "sp" | "em" | "ex" | "mu"
+            )
     }
 
     pub(super) fn tex_length(&mut self) -> R<()> {
@@ -148,58 +272,26 @@ fn append_measurement_number(out: &mut Inlines, value: &str) {
 fn append_measurement_factor(out: &mut Inlines, value: &str) {
     let number = value.trim().trim_start_matches('+').replace(',', ".");
     let value = number.as_str();
-    if let Some((first, second)) = value.split_once("\\pm").or_else(|| value.split_once("+-")) {
+    let (base, exponent) = split_measurement_exponent(value);
+    if let Some((first, second)) = base.split_once("\\pm").or_else(|| base.split_once("+-")) {
         out.push_str(&first.trim().replace('-', "−"));
         out.push_str("\u{a0}±\u{a0}");
         out.push_str(&second.trim().replace('-', "−"));
-        return;
-    }
-    if let Some((number, digits)) = value
+    } else if let Some((num, digits)) = base
         .strip_suffix(')')
         .and_then(|value| value.split_once('('))
-        && let Ok(uncertainty) = digits.parse::<u64>()
-        && number.parse::<f64>().is_ok()
+        && let Ok(uncertainty_val) = digits.parse::<u64>()
+        && num.parse::<f64>().is_ok()
     {
-        let places = number
+        let places = num
             .split_once('.')
             .map_or(0, |(_, fraction)| fraction.len());
-        let digits = uncertainty.to_string();
-        let offset = digits.len().saturating_sub(places);
-        let mut uncertainty = digits[..offset].to_owned();
-        if places > 0 && uncertainty != "0" {
-            if uncertainty.is_empty() {
-                uncertainty.push('0');
-            }
-            uncertainty.push('.');
-            uncertainty.extend(std::iter::repeat_n(
-                '0',
-                places.saturating_sub(digits.len()),
-            ));
-            uncertainty.push_str(&digits[offset..]);
-        }
-        if places > 0 {
-            uncertainty.truncate(
-                uncertainty
-                    .trim_end_matches('0')
-                    .trim_end_matches('.')
-                    .len(),
-            );
-        }
-        out.push_str(&number.replace('-', "−"));
+        let formatted = format_uncertainty(uncertainty_val, places);
+        out.push_str(&num.replace('-', "−"));
         out.push_str("\u{a0}±\u{a0}");
-        out.push_str(if uncertainty.is_empty() {
-            "0"
-        } else {
-            &uncertainty
-        });
-        return;
-    }
-    let normalized = value.replace('-', "−");
-    if let Some((mantissa, exponent)) = value.split_once(['e', 'E'])
-        && mantissa.parse::<f64>().is_ok()
-        && let Ok(exponent) = exponent.parse::<i64>()
-    {
-        let normalized = mantissa.replace('-', "−");
+        out.push_str(&formatted);
+    } else if exponent.is_some() && base.parse::<f64>().is_ok() {
+        let normalized = base.replace('-', "−");
         if let Some(fraction) = normalized.strip_prefix("−.") {
             out.push_str(&format!("−0.{fraction}"));
         } else {
@@ -208,6 +300,11 @@ fn append_measurement_factor(out: &mut Inlines, value: &str) {
             }
             out.push_str(&normalized);
         }
+    } else {
+        out.push_str(&value.replace('-', "−"));
+        return;
+    }
+    if let Some(exponent) = exponent {
         out.push_str("\u{a0}×\u{a0}10");
         let mut exp = Text::default();
         if exponent < 0 {
@@ -218,9 +315,51 @@ fn append_measurement_factor(out: &mut Inlines, value: &str) {
             let _ = std::fmt::Write::write_fmt(&mut exp, format_args!("{exponent}"));
         }
         out.push(Inline::Superscript(vec![Inline::Str(exp)]));
-    } else {
-        out.push_str(&normalized);
     }
+}
+
+fn split_measurement_exponent(value: &str) -> (&str, Option<i64>) {
+    if let Some(pos) = value.rfind(['e', 'E']) {
+        let before = value[..pos].trim_end();
+        let after = value[pos + 1..].trim();
+        if !before.is_empty()
+            && !before.ends_with('\\')
+            && let Ok(exp) = after.parse::<i64>()
+        {
+            return (before, Some(exp));
+        }
+    }
+    (value, None)
+}
+
+fn format_uncertainty(value: u64, places: usize) -> String {
+    let digits = value.to_string();
+    if places == 0 {
+        return digits;
+    }
+    if value == 0 {
+        return String::from("0.0");
+    }
+    if digits.len() > places {
+        let split = digits.len() - places;
+        let mut out = String::with_capacity(digits.len() + 1);
+        out.push_str(&digits[..split]);
+        out.push('.');
+        out.push_str(&digits[split..]);
+        let trimmed = out.trim_end_matches('0').trim_end_matches('.');
+        return trimmed.to_owned();
+    }
+    if digits.len() == places {
+        let mut out = String::with_capacity(digits.len() + 1);
+        out.push('.');
+        out.push_str(digits.trim_end_matches('0'));
+        return out;
+    }
+    let mut out = String::with_capacity(places + 2);
+    out.push_str("0.");
+    out.extend(std::iter::repeat_n('0', places - digits.len()));
+    out.push_str(digits.trim_end_matches('0'));
+    out
 }
 
 fn append_measurement_unit(
@@ -234,7 +373,11 @@ fn append_measurement_unit(
         let mut tokens = tokens.iter().peekable();
         while let Some(token) = tokens.next() {
             match token.kind() {
-                Kind::Other('.') | Kind::Space | Kind::Tilde => out.push_str(NBSP),
+                Kind::Other('.') | Kind::Space | Kind::Newline | Kind::Par | Kind::Tilde => {
+                    if !matches!(out.0.last(), Some(Inline::Str(s)) if s.ends_with(NBSP)) {
+                        out.push_str(NBSP);
+                    }
+                }
                 Kind::Sup | Kind::Sub => {
                     let raw = unit_power(&mut tokens, input, pool);
                     let mut value = Text::with_capacity(raw.len());

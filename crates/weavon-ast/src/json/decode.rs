@@ -784,7 +784,7 @@ mod tests {
 
     #[test]
     fn decimals_follow_the_scientific_rules() {
-        // Each expected text is from a Pandoc 3.13 error message for a Header level.
+        // Each expected text is from a <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> error message for a Header level.
         let shown = [
             ("1.5", "1.5"),
             ("9223372036854775808", "9.223372036854775808e18"),
@@ -892,7 +892,7 @@ mod tests {
 
     #[test]
     fn trailing_zeros_keep_the_aeson_exponent() {
-        // Pandoc 3.13 writes these column widths as "+inf" and "-inf".
+        // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> writes these column widths as "+inf" and "-inf".
         assert_eq!(
             Decimal::parse("1.0e-9223372036854775808").to_f64(),
             f64::INFINITY

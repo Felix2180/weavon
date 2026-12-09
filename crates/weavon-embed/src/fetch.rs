@@ -279,7 +279,7 @@ impl<'a> Fetcher<'a> {
         if self.host().is_sandboxed() {
             return self.failed(&path, "");
         }
-        let absolute = Path::new(&path).is_absolute();
+        let absolute = path.starts_with('/') || Path::new(&path).is_absolute();
         let candidates = if absolute {
             vec![path.clone()]
         } else {

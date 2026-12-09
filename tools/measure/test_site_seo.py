@@ -43,8 +43,8 @@ LICENSES = ["https://spdx.org/licenses/MIT.html", "https://spdx.org/licenses/Apa
 EXPECTED_PAGES = {
     "index.html": "Weavon, Pandoc 3.14 compatible document converter in Rust",
     "pandoc-rust.html": "Pandoc in Rust, fast and Pandoc 3.14 compatible",
-    "weavon-vs-carta.html": "Weavon vs Carta 0.0.16 head-to-head comparison",
-    "weavon-vs-ferrodoc.html": "Weavon vs ferrodoc 1.0.1 head-to-head comparison",
+    "weavon-vs-carta.html": "Weavon vs Carta: scope and packaging compared",
+    "weavon-vs-ferrodoc.html": "Weavon vs ferrodoc: format and runtime scope compared",
     "docx-to-markdown.html": "Convert Word DOCX to Markdown fast in Rust with Weavon",
     "pdf-to-markdown-rust.html": "Convert PDF to Markdown in Rust with Weavon",
     "markitdown-alternative.html": "Weavon as a fast Rust alternative to MarkItDown",
@@ -63,7 +63,7 @@ EXPECTED_PAGES = {
     "pandoc-server-rust.html": "Rust pandoc-server replacement for HTTP and CGI",
     "pandoc-wasm-browser.html": "Run Pandoc in the browser with WebAssembly using Weavon",
     "pandoc-python-node-bindings.html": "Python and Node.js bindings for Pandoc conversion without subprocesses",
-    "benchmarks.html": "Weavon benchmarks against Pandoc 3.14, Carta, and ferrodoc",
+    "benchmarks.html": "Weavon benchmarks against Pandoc 3.14",
     "install.html": "Install Weavon on macOS, Linux, and Windows",
     "playground.html": "Weavon playground, convert documents in your browser",
     "dashboard.html": "Weavon compatibility report for Pandoc 3.14",
@@ -100,8 +100,8 @@ EXPECTED_GRAPHS = {
 
 FAQ_COUNTS = {
     "pandoc-rust.html": 4,
-    "weavon-vs-carta.html": 4,
-    "weavon-vs-ferrodoc.html": 4,
+    "weavon-vs-carta.html": 2,
+    "weavon-vs-ferrodoc.html": 3,
     "docx-to-markdown.html": 4,
     "pdf-to-markdown-rust.html": 4,
     "markitdown-alternative.html": 4,
@@ -109,7 +109,7 @@ FAQ_COUNTS = {
     "weavon-lsp.html": 4,
     "better-pandoc.html": 6,
     "pandoc-replacement.html": 6,
-    "faster-pandoc.html": 6,
+    "faster-pandoc.html": 4,
     "best-pandoc-alternative.html": 6,
     "pandoc-vs-weavon.html": 6,
     "embedded-pdf.html": 6,
@@ -1019,7 +1019,7 @@ class SiteSeoTests(unittest.TestCase):
                         "## Benchmarks", "## Safety", "## Install", "## Differences from Pandoc that a user can see"):
             self.assertIn(heading, full)
         for caveat in ("weavon setup --fonts", "46 units differ on purpose", "15 other units are deliberate",
-                       "Carta 0.0.16", "ferrodoc 1.0.1", "install.sh | sh", "brew install weavon/tap/weavon", "weavon mcp", "weavon lsp"):
+                       "install.sh | sh", "brew install weavon/tap/weavon", "weavon mcp", "weavon lsp"):
             self.assertIn(caveat, full)
         self.assertIn("weavon setup --fonts", short)
         for text in (short, full):
@@ -1095,37 +1095,27 @@ class SiteSeoTests(unittest.TestCase):
         self.assertEqual(page.tables["bench-release"], release)
         self.assertEqual(page.tables["bench-size"], [[r["name"], f"{r['bytes']:,}", f"{r['mib']:.2f}"] for r in bench["binarySize"]])
         self.assertEqual(page.tables["bench-wasm"], [[r["name"], f"{r['rawBytes']:,}", f"{r['gzipBytes']:,}"] for r in bench["wasm"]])
-        comp = bench["competitors"]
-
-        def cell(result: dict, key: str) -> str:
-            if not result["supported"]:
-                return "Not run"
-            parity = "reference" if key == "pandoc" else ("same bytes" if result["byteEqual"] else "differs")
-            return f"{ms(result['fastestWallMs'])}, {result['peakRssMiB']:g} MiB, {parity}"
-
-        self.assertEqual(
-            page.tables["bench-competitors"],
-            [[f"{case['name']}, {case['inputSize']}"] + [cell(case["results"][t["key"]], t["key"]) for t in comp["tools"]] for case in comp["cases"]],
-        )
-        equal = {t["key"]: sum(1 for case in comp["cases"] if case["results"][t["key"]].get("byteEqual")) for t in comp["tools"]}
-        self.assertEqual(len(comp["cases"]), 11)
-        self.assertEqual((equal["weavon"], equal["carta"], equal["ferrodoc"]), (11, 4, 3))
-        for case in comp["cases"]:
-            self.assertNotIn("difference", case["results"]["weavon"])
+        platforms = [
+            [p["platform"], f"{p['speedGeomean']:.0f}x", f"{p['speedMin']:.0f}x to {p['speedMax']:.0f}x",
+             f"{p['rssMin']:.0f}x to {p['rssMax']:.0f}x", f"{p['outputsEqual']} of {p['workloads']}", p["source"]]
+            for p in bench["platforms"]
+        ]
+        self.assertEqual([[row[0], *row[2:]] for row in page.tables["bench-platform-speed"]], platforms)
+        self.assertIn(bench["source"], {p["source"] for p in bench["platforms"]})
         self.assertEqual(len(page.tables["bench-corpus"]), len(bench["release"]["corpus"]))
         for row in bench["wallTime"]["rows"]:
             self.assertAlmostEqual(row["speedup"], round(row["pandocMs"] / row["weavonMs"], 1))
             self.assertLess(row["weavonPeakRssMiB"], row["pandocPeakRssMiB"])
         speedups = [row["pandocMs"] / row["weavonMs"] for row in bench["wallTime"]["rows"]]
-        span = f"{min(speedups):.1f} to {max(speedups):.1f} times"
+        span = f"{min(speedups):.0f} to {max(speedups):.0f} times"
         self.assertGreater(min(speedups), 1.0)
         self.assertGreater(max(speedups), min(speedups))
         for name in ("faster-pandoc.html", "pandoc-vs-weavon.html", "llms.txt", "llms-full.txt"):
             self.assertIn(span, (SITE / name).read_text(encoding="utf-8"), name)
-        for name in ("benchmarks.html", "faster-pandoc.html", "weavon-vs-carta.html"):
-            self.assertIn("Carta 0.0.16", (SITE / name).read_text(encoding="utf-8"), name)
-        for name in ("benchmarks.html", "faster-pandoc.html", "weavon-vs-ferrodoc.html"):
-            self.assertIn("ferrodoc 1.0.1", (SITE / name).read_text(encoding="utf-8"), name)
+        for name in ("benchmarks.html", "faster-pandoc.html", "weavon-vs-carta.html", "weavon-vs-ferrodoc.html"):
+            text = (SITE / name).read_text(encoding="utf-8")
+            self.assertNotIn("Carta 0.0.16</th><td>", text, name)
+            self.assertNotIn("ferrodoc 1.0.1 runs", text, name)
 
     def test_dashboard_tables_match_data(self) -> None:
         latest = load("data/latest.json")
@@ -1142,9 +1132,9 @@ class SiteSeoTests(unittest.TestCase):
     def test_honest_caveats_are_visible(self) -> None:
         checks = {
             "embedded-pdf.html": ("weavon setup --fonts", "W_PDF_UNSUPPORTED_RAW_LATEX"),
-            "faster-pandoc.html": ("ferrodoc 1.0.1 runs in 2.20 ms", "Carta 0.0.16"),
-            "weavon-vs-carta.html": ("Where Carta is the better choice", "opt-level"),
-            "weavon-vs-ferrodoc.html": ("Where ferrodoc is the better choice", "4.92 MB"),
+            "faster-pandoc.html": ("Benchmark limits and tradeoffs", "GitHub Actions"),
+            "weavon-vs-carta.html": ("Where Carta is the better choice", "do not measure Carta"),
+            "weavon-vs-ferrodoc.html": ("Where ferrodoc is the better choice", "do not measure ferrodoc"),
             "markitdown-alternative.html": ("Where MarkItDown is the better choice", "Azure Document Intelligence"),
             "install.html": ("SHA-256", f"Rust {json.loads((SITE / 'data/facts.json').read_text(encoding='utf-8'))['values']['msrv']['value']} or later"),
         }
@@ -1231,8 +1221,8 @@ class SiteSeoTests(unittest.TestCase):
                 self.assertIn('class="float-dock', raw)
         bench = load(f"data/benchmarks-{load('data/latest.json')['weavonVersion']}.json")
         _, bpage = parse("benchmarks.html")
-        self.assertEqual(len(bpage.tables["bench-v02-v03"]), len(bench["v02VsV03"]["rows"]))
-        self.assertGreaterEqual(len(bpage.tables["bench-v02-v03-changes"]), 8)
+        self.assertEqual(len(bpage.tables["bench-platform-speed"]), len(bench["platforms"]))
+        self.assertGreaterEqual(len(bpage.tables["bench-v02-v03-changes"]), 7)
 
     def test_speed_touch_and_responsive_invariants(self) -> None:
         """Stylesheets and scripts enforce load-speed, touch ergonomics, and responsive rules."""
@@ -1295,14 +1285,8 @@ class SiteSeoTests(unittest.TestCase):
 
     def test_comparison_charts(self) -> None:
         raw = (SITE / "benchmarks.html").read_text(encoding="utf-8")
-        self.assertEqual(raw.count("data-compare>"), 1)
-        for metric in ("speed", "memory", "size", "parity"):
-            self.assertIn(f'id="compare-chart-tab-{metric}"', raw)
-        for value in re.findall(r'class="cbar cbar-[a-z]+" style="--v:([0-9.]+)"', raw):
-            self.assertTrue(0 < float(value) <= 1, value)
-        self.assertIn('class="cbar-axis"', raw)
-        self.assertEqual(raw.count('class="compare-group" data-case='), 22, "11 speed and 11 memory groups")
-        self.assertEqual(raw.count('class="bench-svg"'), 3, "efficiency, binary coverage, and speedup SVG charts")
+        self.assertEqual(raw.count("data-compare>"), 0, "the committed results measure no third-party converter")
+        self.assertEqual(raw.count('class="bench-svg"'), 1, "speedup SVG chart")
         for svg_str in re.findall(r'<svg class="bench-svg".*?</svg>', raw, re.DOTALL):
             root = ET.fromstring(svg_str)
             self.assertEqual(root.tag, "svg")
@@ -1445,7 +1429,7 @@ class SiteSeoTests(unittest.TestCase):
         self.assertIn(f"Weavon {version}", og_svg)
         self.assertIn(f'{bench["releaseBinaries"][0]["binaryBytes"] / 1e6:.2f} MB', og_svg)
         max_x = max(row["pandocMs"] / row["weavonMs"] for row in bench["wallTime"]["rows"])
-        self.assertIn(f"{max_x:.1f}x faster", og_svg)
+        self.assertIn(f"{max_x:.0f}x faster", og_svg)
 
     def test_generator_output_is_in_sync(self) -> None:
         spec = importlib.util.spec_from_file_location("build_site", ROOT / "tools/site/build_site.py")

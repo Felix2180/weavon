@@ -5,616 +5,770 @@ to = ["json"]
 
 [[case]]
 id = "block-not-object"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[5]}"
 
 [[case]]
 id = "block-array"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[[]]}"
 
 [[case]]
 id = "block-null"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[null]}"
 
 [[case]]
 id = "block-unknown-tag"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Nonsense\"}]}"
 
 [[case]]
 id = "block-lowercase-tag"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"para\",\"c\":[]}]}"
 
 [[case]]
 id = "block-missing-t"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"c\":[]}]}"
 
 [[case]]
 id = "block-t-number"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":5,\"c\":[]}]}"
 
 [[case]]
 id = "block-t-null"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":null,\"c\":[]}]}"
 
 [[case]]
 id = "block-t-array"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":[\"Para\"],\"c\":[]}]}"
 
 [[case]]
 id = "block-missing-c"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\"}]}"
 
 [[case]]
 id = "block-c-null"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":null}]}"
 
 [[case]]
 id = "block-c-number"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":5}]}"
 
 [[case]]
 id = "block-c-object"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":{}}]}"
 
 [[case]]
 id = "header-short"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Header\",\"c\":[1,[\"\",[],[]]]}]}"
 
 [[case]]
 id = "header-long"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Header\",\"c\":[1,[\"\",[],[]],[],4]}]}"
 
 [[case]]
 id = "header-c-number"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Header\",\"c\":5}]}"
 
 [[case]]
 id = "header-c-object"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Header\",\"c\":{}}]}"
 
 [[case]]
 id = "header-c-null"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Header\",\"c\":null}]}"
 
 [[case]]
 id = "header-c-string"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Header\",\"c\":\"x\"}]}"
 
 [[case]]
 id = "header-missing-c"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Header\"}]}"
 
 [[case]]
 id = "header-level-string"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Header\",\"c\":[\"x\",[\"\",[],[]],[]]}]}"
 
 [[case]]
 id = "header-level-null"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Header\",\"c\":[null,[\"\",[],[]],[]]}]}"
 
 [[case]]
 id = "header-level-fraction"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Header\",\"c\":[1.5,[\"\",[],[]],[]]}]}"
 
 [[case]]
 id = "header-level-overflow"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Header\",\"c\":[9223372036854775808,[\"\",[],[]],[]]}]}"
 
 [[case]]
 id = "codeblock-text-number"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"CodeBlock\",\"c\":[[\"\",[],[]],5]}]}"
 
 [[case]]
 id = "codeblock-class-number"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"CodeBlock\",\"c\":[[\"\",[5],[]],\"\"]}]}"
 
 [[case]]
 id = "codeblock-attr-pair-short"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"CodeBlock\",\"c\":[[\"\",[],[[\"a\"]]],\"\"]}]}"
 
 [[case]]
 id = "codeblock-attr-pair-long"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"CodeBlock\",\"c\":[[\"\",[],[[\"a\",\"b\",\"c\"]]],\"\"]}]}"
 
 [[case]]
 id = "codeblock-attr-pair-object"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"CodeBlock\",\"c\":[[\"\",[],[{}]],\"\"]}]}"
 
 [[case]]
 id = "codeblock-attr-short"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"CodeBlock\",\"c\":[[\"\",[]],\"\"]}]}"
 
 [[case]]
 id = "codeblock-attr-number"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"CodeBlock\",\"c\":[5,\"\"]}]}"
 
 [[case]]
 id = "codeblock-attr-object"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"CodeBlock\",\"c\":[{},\"\"]}]}"
 
 [[case]]
 id = "codeblock-id-number"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"CodeBlock\",\"c\":[[1,[],[]],\"\"]}]}"
 
 [[case]]
 id = "codeblock-classes-object"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"CodeBlock\",\"c\":[[\"\",{},[]],\"\"]}]}"
 
 [[case]]
 id = "rawblock-format-number"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"RawBlock\",\"c\":[5,\"\"]}]}"
 
 [[case]]
 id = "orderedlist-style-unknown"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"OrderedList\",\"c\":[[1,{\"t\":\"Foo\"},{\"t\":\"Period\"}],[]]}]}"
 
 [[case]]
 id = "orderedlist-style-string"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"OrderedList\",\"c\":[[1,\"Decimal\",{\"t\":\"Period\"}],[]]}]}"
 
 [[case]]
 id = "orderedlist-delim-unknown"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"OrderedList\",\"c\":[[1,{\"t\":\"Decimal\"},{\"t\":\"Dot\"}],[]]}]}"
 
 [[case]]
 id = "orderedlist-attrs-short"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"OrderedList\",\"c\":[[1,{\"t\":\"Decimal\"}],[]]}]}"
 
 [[case]]
 id = "orderedlist-attrs-object"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"OrderedList\",\"c\":[{},[]]}]}"
 
 [[case]]
 id = "orderedlist-start-string"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"OrderedList\",\"c\":[[\"1\",{\"t\":\"Decimal\"},{\"t\":\"Period\"}],[]]}]}"
 
 [[case]]
 id = "orderedlist-item-not-list"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"OrderedList\",\"c\":[[1,{\"t\":\"Decimal\"},{\"t\":\"Period\"}],[5]]}]}"
 
 [[case]]
 id = "bulletlist-item-number"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"BulletList\",\"c\":[[5]]}]}"
 
 [[case]]
 id = "bulletlist-items-object"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"BulletList\",\"c\":{}}]}"
 
 [[case]]
 id = "lineblock-inline-number"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"LineBlock\",\"c\":[[5]]}]}"
 
 [[case]]
 id = "lineblock-line-string"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"LineBlock\",\"c\":[\"x\"]}]}"
 
 [[case]]
 id = "deflist-item-short"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"DefinitionList\",\"c\":[[[]]]}]}"
 
 [[case]]
 id = "deflist-def-number"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"DefinitionList\",\"c\":[[[],[5]]]}]}"
 
 [[case]]
 id = "deflist-item-object"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"DefinitionList\",\"c\":[{}]}]}"
 
 [[case]]
 id = "figure-caption-number"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Figure\",\"c\":[[\"\",[],[]],5,[]]}]}"
 
 [[case]]
 id = "figure-caption-short"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Figure\",\"c\":[[\"\",[],[]],[null],[]]}]}"
 
 [[case]]
 id = "figure-short-number"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Figure\",\"c\":[[\"\",[],[]],[5,[]],[]]}]}"
 
 [[case]]
 id = "figure-short-string"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Figure\",\"c\":[[\"\",[],[]],[\"x\",[]],[]]}]}"
 
 [[case]]
 id = "div-blocks-number"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Div\",\"c\":[[\"\",[],[]],[5]]}]}"
 
 [[case]]
 id = "table-head-short"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Table\",\"c\":[[\"\",[],[]],[null,[]],[],[[\"\",[],[]]],[],[[\"\",[],[]],[]]]}]}"
 
 [[case]]
 id = "table-head-number"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Table\",\"c\":[[\"\",[],[]],[null,[]],[],5,[],[[\"\",[],[]],[]]]}]}"
 
 [[case]]
 id = "table-body-number"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Table\",\"c\":[[\"\",[],[]],[null,[]],[],[[\"\",[],[]],[]],[5],[[\"\",[],[]],[]]]}]}"
 
 [[case]]
 id = "table-body-short"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Table\",\"c\":[[\"\",[],[]],[null,[]],[],[[\"\",[],[]],[]],[[[\"\",[],[]],0,[]]],[[\"\",[],[]],[]]]}]}"
 
 [[case]]
 id = "table-body-rhc-string"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Table\",\"c\":[[\"\",[],[]],[null,[]],[],[[\"\",[],[]],[]],[[[\"\",[],[]],\"x\",[],[]]],[[\"\",[],[]],[]]]}]}"
 
 [[case]]
 id = "table-body-rhc-fraction"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Table\",\"c\":[[\"\",[],[]],[null,[]],[],[[\"\",[],[]],[]],[[[\"\",[],[]],0.5,[],[]]],[[\"\",[],[]],[]]]}]}"
 
 [[case]]
 id = "table-row-number"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Table\",\"c\":[[\"\",[],[]],[null,[]],[],[[\"\",[],[]],[5]],[],[[\"\",[],[]],[]]]}]}"
 
 [[case]]
 id = "table-row-short"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Table\",\"c\":[[\"\",[],[]],[null,[]],[],[[\"\",[],[]],[[[\"\",[],[]]]]],[],[[\"\",[],[]],[]]]}]}"
 
 [[case]]
 id = "table-cell-number"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Table\",\"c\":[[\"\",[],[]],[null,[]],[],[[\"\",[],[]],[[[\"\",[],[]],[5]]]],[],[[\"\",[],[]],[]]]}]}"
 
 [[case]]
 id = "table-cell-short"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Table\",\"c\":[[\"\",[],[]],[null,[]],[],[[\"\",[],[]],[[[\"\",[],[]],[[[\"\",[],[]],{\"t\":\"AlignDefault\"},1,1]]]]],[],[[\"\",[],[]],[]]]}]}"
 
 [[case]]
 id = "table-cell-span-fraction"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Table\",\"c\":[[\"\",[],[]],[null,[]],[],[[\"\",[],[]],[[[\"\",[],[]],[[[\"\",[],[]],{\"t\":\"AlignDefault\"},1.5,1,[]]]]]],[],[[\"\",[],[]],[]]]}]}"
 
 [[case]]
 id = "table-cell-align-unknown"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Table\",\"c\":[[\"\",[],[]],[null,[]],[],[[\"\",[],[]],[[[\"\",[],[]],[[[\"\",[],[]],{\"t\":\"AlignMiddle\"},1,1,[]]]]]],[],[[\"\",[],[]],[]]]}]}"
 
 [[case]]
 id = "table-foot-object"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Table\",\"c\":[[\"\",[],[]],[null,[]],[],[[\"\",[],[]],[]],[],{}]}]}"
 
 [[case]]
 id = "table-colspec-number"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Table\",\"c\":[[\"\",[],[]],[null,[]],[5],[[\"\",[],[]],[]],[],[[\"\",[],[]],[]]]}]}"
 
 [[case]]
 id = "table-colspec-short"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Table\",\"c\":[[\"\",[],[]],[null,[]],[[{\"t\":\"AlignDefault\"}]],[[\"\",[],[]],[]],[],[[\"\",[],[]],[]]]}]}"
 
 [[case]]
 id = "table-colspec-long"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Table\",\"c\":[[\"\",[],[]],[null,[]],[[{\"t\":\"AlignDefault\"},{\"t\":\"ColWidthDefault\"},1]],[[\"\",[],[]],[]],[],[[\"\",[],[]],[]]]}]}"
 
 [[case]]
 id = "table-width-string"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Table\",\"c\":[[\"\",[],[]],[null,[]],[[{\"t\":\"AlignDefault\"},{\"t\":\"ColWidth\",\"c\":\"x\"}]],[[\"\",[],[]],[]],[],[[\"\",[],[]],[]]]}]}"
 
 [[case]]
 id = "table-width-inf-word"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Table\",\"c\":[[\"\",[],[]],[null,[]],[[{\"t\":\"AlignDefault\"},{\"t\":\"ColWidth\",\"c\":\"inf\"}]],[[\"\",[],[]],[]],[],[[\"\",[],[]],[]]]}]}"
 
 [[case]]
 id = "table-width-nan-word"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Table\",\"c\":[[\"\",[],[]],[null,[]],[[{\"t\":\"AlignDefault\"},{\"t\":\"ColWidth\",\"c\":\"NaN\"}]],[[\"\",[],[]],[]],[],[[\"\",[],[]],[]]]}]}"
 
 [[case]]
 id = "table-width-true"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Table\",\"c\":[[\"\",[],[]],[null,[]],[[{\"t\":\"AlignDefault\"},{\"t\":\"ColWidth\",\"c\":true}]],[[\"\",[],[]],[]],[],[[\"\",[],[]],[]]]}]}"
 
 [[case]]
 id = "table-width-array"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Table\",\"c\":[[\"\",[],[]],[null,[]],[[{\"t\":\"AlignDefault\"},{\"t\":\"ColWidth\",\"c\":[]}]],[[\"\",[],[]],[]],[],[[\"\",[],[]],[]]]}]}"
 
 [[case]]
 id = "table-width-object"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Table\",\"c\":[[\"\",[],[]],[null,[]],[[{\"t\":\"AlignDefault\"},{\"t\":\"ColWidth\",\"c\":{}}]],[[\"\",[],[]],[]],[],[[\"\",[],[]],[]]]}]}"
 
 [[case]]
 id = "table-width-missing-c"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Table\",\"c\":[[\"\",[],[]],[null,[]],[[{\"t\":\"AlignDefault\"},{\"t\":\"ColWidth\"}]],[[\"\",[],[]],[]],[],[[\"\",[],[]],[]]]}]}"
 
 [[case]]
 id = "table-width-unknown"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Table\",\"c\":[[\"\",[],[]],[null,[]],[[{\"t\":\"AlignDefault\"},{\"t\":\"ColWidthAuto\"}]],[[\"\",[],[]],[]],[],[[\"\",[],[]],[]]]}]}"
 
 [[case]]
 id = "table-caption-number"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Table\",\"c\":[[\"\",[],[]],5,[],[[\"\",[],[]],[]],[],[[\"\",[],[]],[]]]}]}"
 
 [[case]]
 id = "table-short"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Table\",\"c\":[[\"\",[],[]],[null,[]],[]]}]}"
 
 [[case]]
 id = "table-c-object"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Table\",\"c\":{}}]}"
 
 [[case]]
 id = "inline-not-object"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[5]}]}"
 
 [[case]]
 id = "inline-unknown"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Foo\"}]}]}"
 
 [[case]]
 id = "inline-block-tag"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Para\",\"c\":[]}]}]}"
 
 [[case]]
 id = "inline-str-number"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Str\",\"c\":5}]}]}"
 
 [[case]]
 id = "inline-str-null"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Str\",\"c\":null}]}]}"
 
 [[case]]
 id = "inline-str-missing-c"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Str\"}]}]}"
 
 [[case]]
 id = "inline-nested-unknown"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Emph\",\"c\":[{\"t\":\"Foo\"}]}]}]}"
 
 [[case]]
 id = "inline-deep-error"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Emph\",\"c\":[{\"t\":\"Strong\",\"c\":[{\"t\":\"Str\",\"c\":\"x\"},{\"t\":\"Span\",\"c\":[[\"\",[],[]],[5]]}]}]}]}]}"
 
 [[case]]
 id = "quoted-type-unknown"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Quoted\",\"c\":[{\"t\":\"X\"},[]]}]}]}"
 
 [[case]]
 id = "math-type-unknown"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Math\",\"c\":[{\"t\":\"X\"},\"\"]}]}]}"
 
 [[case]]
 id = "math-text-number"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Math\",\"c\":[{\"t\":\"InlineMath\"},1]}]}]}"
 
 [[case]]
 id = "link-target-short"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Link\",\"c\":[[\"\",[],[]],[],[\"u\"]]}]}]}"
 
 [[case]]
 id = "link-target-number"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Link\",\"c\":[[\"\",[],[]],[],5]}]}]}"
 
 [[case]]
 id = "image-target-long"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Image\",\"c\":[[\"\",[],[]],[],[\"u\",\"t\",\"x\"]]}]}]}"
 
 [[case]]
 id = "link-short"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Link\",\"c\":[[\"\",[],[]],[]]}]}]}"
 
 [[case]]
 id = "note-blocks-object"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Note\",\"c\":{}}]}]}"
 
 [[case]]
 id = "code-attr-null"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Code\",\"c\":[null,\"\"]}]}]}"
 
 [[case]]
 id = "rawinline-text-object"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"RawInline\",\"c\":[\"html\",{}]}]}]}"
 
 [[case]]
 id = "cite-citation-array"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Cite\",\"c\":[[[\"k\",[],[],{\"t\":\"NormalCitation\"},1,0]],[]]}]}]}"
 
 [[case]]
 id = "cite-citation-number"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Cite\",\"c\":[[5],[]]}]}]}"
 
 [[case]]
 id = "cite-citations-object"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Cite\",\"c\":[{},[]]}]}]}"
 
 [[case]]
 id = "cite-missing-id"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Cite\",\"c\":[[{\"citationPrefix\":[],\"citationSuffix\":[],\"citationMode\":{\"t\":\"NormalCitation\"},\"citationNoteNum\":1,\"citationHash\":0}],[]]}]}]}"
 
 [[case]]
 id = "cite-missing-prefix"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Cite\",\"c\":[[{\"citationId\":\"k\"}],[]]}]}]}"
 
 [[case]]
 id = "cite-missing-mode"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Cite\",\"c\":[[{\"citationId\":\"k\",\"citationPrefix\":[],\"citationSuffix\":[],\"citationNoteNum\":1}],[]]}]}]}"
 
 [[case]]
 id = "cite-missing-hash"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Cite\",\"c\":[[{\"citationId\":\"k\",\"citationPrefix\":[],\"citationSuffix\":[],\"citationMode\":{\"t\":\"NormalCitation\"},\"citationNoteNum\":1}],[]]}]}]}"
 
 [[case]]
 id = "cite-id-number"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Cite\",\"c\":[[{\"citationId\":5}],[]]}]}]}"
 
 [[case]]
 id = "cite-prefix-null"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Cite\",\"c\":[[{\"citationId\":\"k\",\"citationPrefix\":null,\"citationSuffix\":[],\"citationMode\":{\"t\":\"NormalCitation\"},\"citationNoteNum\":1,\"citationHash\":0}],[]]}]}]}"
 
 [[case]]
 id = "cite-prefix-bad-inline"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Cite\",\"c\":[[{\"citationId\":\"k\",\"citationPrefix\":[5],\"citationSuffix\":[],\"citationMode\":{\"t\":\"NormalCitation\"},\"citationNoteNum\":1,\"citationHash\":0}],[]]}]}]}"
 
 [[case]]
 id = "cite-mode-unknown"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Cite\",\"c\":[[{\"citationId\":\"k\",\"citationPrefix\":[],\"citationSuffix\":[],\"citationMode\":{\"t\":\"X\"},\"citationNoteNum\":1,\"citationHash\":0}],[]]}]}]}"
 
 [[case]]
 id = "cite-mode-string"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Cite\",\"c\":[[{\"citationId\":\"k\",\"citationPrefix\":[],\"citationSuffix\":[],\"citationMode\":\"NormalCitation\",\"citationNoteNum\":1,\"citationHash\":0}],[]]}]}]}"
 
 [[case]]
 id = "cite-notenum-fraction"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Cite\",\"c\":[[{\"citationId\":\"k\",\"citationPrefix\":[],\"citationSuffix\":[],\"citationMode\":{\"t\":\"NormalCitation\"},\"citationNoteNum\":1.5,\"citationHash\":0}],[]]}]}]}"
 
 [[case]]
 id = "cite-hash-string"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":[{\"t\":\"Para\",\"c\":[{\"t\":\"Cite\",\"c\":[[{\"citationId\":\"k\",\"citationPrefix\":[],\"citationSuffix\":[],\"citationMode\":{\"t\":\"NormalCitation\"},\"citationNoteNum\":1,\"citationHash\":\"0\"}],[]]}]}]}"
 
 [[case]]
 id = "meta-not-object"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":[],\"blocks\":[]}"
 
 [[case]]
 id = "meta-null"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":null,\"blocks\":[]}"
 
 [[case]]
 id = "meta-value-number"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{\"a\":5},\"blocks\":[]}"
 
 [[case]]
 id = "meta-value-unknown"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{\"a\":{\"t\":\"X\"}},\"blocks\":[]}"
 
 [[case]]
 id = "meta-nested-unknown"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{\"a\":{\"t\":\"MetaMap\",\"c\":{\"b\":{\"t\":\"X\"}}}},\"blocks\":[]}"
 
 [[case]]
 id = "meta-list-number"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{\"a\":{\"t\":\"MetaList\",\"c\":[1]}},\"blocks\":[]}"
 
 [[case]]
 id = "meta-bool-number"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{\"a\":{\"t\":\"MetaBool\",\"c\":1}},\"blocks\":[]}"
 
 [[case]]
 id = "meta-bool-string"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{\"a\":{\"t\":\"MetaBool\",\"c\":\"true\"}},\"blocks\":[]}"
 
 [[case]]
 id = "meta-string-number"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{\"a\":{\"t\":\"MetaString\",\"c\":1}},\"blocks\":[]}"
 
 [[case]]
 id = "meta-map-array"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{\"a\":{\"t\":\"MetaMap\",\"c\":[]}},\"blocks\":[]}"
 
 [[case]]
 id = "meta-inlines-bad"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{\"a\":{\"t\":\"MetaInlines\",\"c\":[{\"t\":\"Para\",\"c\":[]}]}},\"blocks\":[]}"
 
 [[case]]
 id = "meta-missing-c"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{\"a\":{\"t\":\"MetaString\"}},\"blocks\":[]}"
 
 [[case]]
 id = "meta-error-sorted-first"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{\"b\":5,\"a\":5},\"blocks\":[]}"
 
 [[case]]
 id = "meta-before-blocks"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{\"a\":5},\"blocks\":[5]}"
 
 [[case]]
 id = "blocks-not-array"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":{}}"
 
 [[case]]
 id = "blocks-null"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":null}"
 
 [[case]]
 id = "blocks-string"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{},\"blocks\":\"x\"}"
 
 [[case]]
 id = "top-array"
+reader_error = true
 input = "[]"
 
 [[case]]
 id = "top-number"
+reader_error = true
 input = "5"
 
 [[case]]
 id = "top-null"
+reader_error = true
 input = "null"
 
 [[case]]
 id = "top-string"
+reader_error = true
 input = "\"x\""
 
 [[case]]
 id = "top-true"
+reader_error = true
 input = "true"
 
 [[case]]
 id = "top-empty-object"
+reader_error = true
 input = "{}"
 
 [[case]]
 id = "version-missing"
+reader_error = true
 input = "{\"meta\":{},\"blocks\":[]}"
 
 [[case]]
 id = "version-null"
+reader_error = true
 input = "{\"pandoc-api-version\":null,\"meta\":{},\"blocks\":[]}"
 
 [[case]]
 id = "version-old"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,22],\"meta\":{},\"blocks\":[]}"
 
 [[case]]
 id = "version-new"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,24,0],\"meta\":{},\"blocks\":[]}"
 
 [[case]]
 id = "version-major"
+reader_error = true
 input = "{\"pandoc-api-version\":[2,23],\"meta\":{},\"blocks\":[]}"
 
 [[case]]
 id = "version-one-part"
+reader_error = true
 input = "{\"pandoc-api-version\":[1],\"meta\":{},\"blocks\":[]}"
 
 [[case]]
 id = "version-empty"
+reader_error = true
 input = "{\"pandoc-api-version\":[],\"meta\":{},\"blocks\":[]}"
 
 [[case]]
 id = "version-string"
+reader_error = true
 input = "{\"pandoc-api-version\":\"1.23\",\"meta\":{},\"blocks\":[]}"
 
 [[case]]
 id = "version-object"
+reader_error = true
 input = "{\"pandoc-api-version\":{},\"meta\":{},\"blocks\":[]}"
 
 [[case]]
 id = "version-item-string"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,\"x\"],\"meta\":{},\"blocks\":[]}"
 
 [[case]]
 id = "version-item-fraction"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23.5],\"meta\":{},\"blocks\":[]}"
 
 [[case]]
 id = "version-first-fraction"
+reader_error = true
 input = "{\"pandoc-api-version\":[1.5,23],\"meta\":{},\"blocks\":[]}"
 
 [[case]]
 id = "version-old-bad-item"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,22,\"x\"],\"meta\":{},\"blocks\":[]}"
 
 [[case]]
 id = "version-negative"
+reader_error = true
 input = "{\"pandoc-api-version\":[-1,23],\"meta\":{},\"blocks\":[]}"
 
 [[case]]
 id = "version-before-content"
+reader_error = true
 input = "{\"blocks\":[{\"t\":\"Nonsense\"}],\"meta\":{},\"pandoc-api-version\":[2,0]}"
 
 [[case]]
 id = "missing-meta"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"blocks\":[]}"
 
 [[case]]
 id = "missing-blocks"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"meta\":{}}"
 
 [[case]]
 id = "missing-meta-bad-blocks"
+reader_error = true
 input = "{\"pandoc-api-version\":[1,23,1,2],\"blocks\":5}"

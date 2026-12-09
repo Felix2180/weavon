@@ -20,6 +20,10 @@ import tempfile
 import time
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "tools"))
+import paths as repo_paths  # noqa: E402
+
 PANDOC_API_VERSION = [1, 23, 1, 2]
 
 FILTERS: dict[str, str] = {
@@ -117,7 +121,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--weavon",
-        default="target/release/weavon",
+        default=str(repo_paths.cargo_binary("weavon", "release", root=ROOT)),
         help="Path to the weavon release binary.",
     )
     parser.add_argument(

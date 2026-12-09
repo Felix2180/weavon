@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install the optional Citation Style Language (CSL) data for Pandoc 3.13.
+# Install the optional Citation Style Language (CSL) data of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 set -eu
 
 usage() {
@@ -58,8 +58,8 @@ check_folder "$locale_dir"
 printf '%s\n' \
     'These optional files use the Creative Commons Attribution-ShareAlike 3.0 licence.' \
     'https://creativecommons.org/licenses/by-sa/3.0/' \
-    'Style source: Pandoc 3.13, data/default.csl (Chicago author-date).' \
-    'Locale source: citeproc 0.14.1.1, from the Citation Style Language project.'
+    'Style source: Pandoc 3.14, data/default.csl (Chicago author-date).' \
+    'Locale source: citeproc 0.14.2, from the Citation Style Language project.'
 
 check_folder "${TMPDIR:-/tmp}"
 stage=$(mktemp -d "${TMPDIR:-/tmp}/weavon-csl.XXXXXXXX")
@@ -80,16 +80,16 @@ verify() {
 }
 
 curl -fsSL -o "$stage/default.csl" \
-    https://raw.githubusercontent.com/jgm/pandoc/3.13/data/default.csl
+    https://raw.githubusercontent.com/jgm/pandoc/3.14/data/default.csl
 verify 42a41c813009fcf5b3450345fda4d67464738a2379f1bb90f65f9cc267502075 "$stage/default.csl"
 curl -fsSL -o "$stage/citeproc.tar.gz" \
-    https://hackage-content.haskell.org/package/citeproc-0.14.1.1/citeproc-0.14.1.1.tar.gz
-verify e5a353f975c32169979b4c9e158d3edb9e57a5f653fab8ff0505a2067e2b1b4b "$stage/citeproc.tar.gz"
+    https://hackage-content.haskell.org/package/citeproc-0.14.2/citeproc-0.14.2.tar.gz
+verify a21cf14d223f5db55f71546245f7b1bd59b9b37ed7fa634fd41947c0bee98c3a "$stage/citeproc.tar.gz"
 tar -tzf "$stage/citeproc.tar.gz" > "$stage/archive-members"
-awk '/^citeproc-0\.14\.1\.1\/locales\/[A-Za-z0-9-]+\.xml$/ {print}' \
+awk '/^citeproc-0\.14\.2\/locales\/[A-Za-z0-9-]+\.xml$/ {print}' \
     "$stage/archive-members" > "$stage/locales"
-if [ "$(wc -l < "$stage/locales" | tr -d ' ')" -ne 60 ]; then
-    printf '%s\n' 'Expected 60 locale files in the citeproc archive.' >&2
+if [ "$(wc -l < "$stage/locales" | tr -d ' ')" -ne 64 ]; then
+    printf '%s\n' 'Expected 64 locale files in the citeproc archive.' >&2
     exit 1
 fi
 tar -xzf "$stage/citeproc.tar.gz" -C "$stage" -T "$stage/locales"
@@ -109,4 +109,4 @@ cp "$stage/default.csl" "$data_dir/default.csl"
 while IFS= read -r member; do
     cp "$stage/$member" "$locale_dir/locales-${member##*/}"
 done < "$stage/locales"
-printf 'Installed default.csl and 60 locale files in %s\n' "$data_dir"
+printf 'Installed default.csl and 64 locale files in %s\n' "$data_dir"

@@ -278,7 +278,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             if tok.frozen {
                 return Ok(());
             }
-            let depth = u32::from(tok.depth);
+            let depth = self.next_depth();
             let mut symbol_buf = [0u8; 4];
             let name_cow: std::borrow::Cow<'a, str>;
             let name_str: &str = match tok.kind() {
@@ -334,7 +334,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 _ => {}
             }
             if let Some(value) = self.condition_value(name_str, macros) {
-                if !self.conditional(value, depth)? {
+                if !self.conditional(name_str, value, depth)? {
                     return Ok(());
                 }
                 expanded_any = true;
@@ -355,7 +355,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             if !macros {
                 return Ok(());
             }
-            if name_str == "newif" || !self.flags.is_empty() {
+            if self.math_mode != Some(true) && (name_str == "newif" || !self.flags.is_empty()) {
                 let owned = name_str.to_owned();
                 if self.flag_command(&owned) {
                     expanded_any = true;
@@ -700,6 +700,9 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             match tok.kind() {
                 Kind::Space | Kind::Newline | Kind::Comment | Kind::Par => {}
                 Kind::Close => return (false, found, examined.get()),
+                Kind::Dollar if self.math_mode == Some(true) => {
+                    return (false, found, examined.get());
+                }
                 Kind::Open => {
                     let mut nesting = 1usize;
                     while nesting > 0 {
@@ -759,14 +762,14 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         depth: u32,
         body: &[Tok],
         arguments: &[Vec<Tok>],
-        call: Option<(Tok, Origin)>,
+        call: Option<(Tok, Origin, bool)>,
     ) -> R<()> {
         let limit = self.expansion_limit();
         let (replacement, missing) =
             substitute(body, arguments, limit).ok_or_else(|| self.budget_spent(name))?;
-        if let Some((call_tok, call_origin)) = call.as_ref().filter(|_| missing) {
+        if let Some((call_tok, call_origin, with_note)) = call.as_ref().filter(|_| missing) {
             if replacement.is_empty() {
-                return Err(self.macro_not_found(call_tok, *call_origin, false));
+                return Err(self.macro_not_found(call_tok, *call_origin, false, *with_note));
             }
             let mut nesting = 0usize;
             for token in &replacement {
@@ -796,7 +799,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         let floor = self.pending.len();
         self.push_tokens(name, depth, replacement)?;
         if has_tokens {
-            if let Some((_, origin)) = call {
+            if let Some((_, origin, _)) = call {
                 self.pending_origins.push((floor, origin));
             }
             self.expansion_call = call;
@@ -868,20 +871,20 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         let Some(definition) = self.environments.get(&name).cloned() else {
             return Ok(false);
         };
-        let depth = self.peek_raw().map_or(0, |tok| u32::from(tok.depth));
+        let depth = self.next_depth();
         self.bump();
         self.argument_tokens();
         if !begin {
             self.push_expansion(&name, depth, &definition.end, &[])?;
             return Ok(true);
         }
-        let (arguments, body) = if let Some(signature) = &definition.signature {
+        let (arguments, body, closed) = if let Some(signature) = &definition.signature {
             self.document_environment_arguments(signature, &name)?
         } else {
             let arguments =
                 self.macro_arguments(definition.parameters, definition.default, false)?;
-            let (body, _) = self.environment_body_tokens(&name);
-            (arguments, body)
+            let (body, closed) = self.environment_body_tokens(&name);
+            (arguments, body, closed)
         };
         let limit = self
             .expansion_limit()
@@ -889,11 +892,13 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             .saturating_sub(2);
         let (begin, _) = substitute(&definition.begin, &arguments, limit)
             .ok_or_else(|| self.budget_spent(&name))?;
-        let (end, _) = substitute(&definition.end, &arguments, limit - token_cost(&begin))
-            .ok_or_else(|| self.budget_spent(&name))?;
         let mut all = begin;
         all.extend(body);
-        all.extend(end);
+        if closed {
+            let (end, _) = substitute(&definition.end, &arguments, limit - token_cost(&all))
+                .ok_or_else(|| self.budget_spent(&name))?;
+            all.extend(end);
+        }
         let mut groups = 0usize;
         let declaration = definition.signature.is_some()
             && all.iter().any(|token| {

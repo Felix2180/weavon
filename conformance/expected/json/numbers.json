@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "double-00#e2e:json": {
       "key": "598dbd7721bed0f5",

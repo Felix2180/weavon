@@ -359,10 +359,11 @@ fn all_engine_process_contracts() -> Result<()> {
             "{engine}"
         );
         if tex_env {
+            let sep = if cfg!(windows) { ';' } else { ':' };
             assert_eq!(
                 call.environment,
                 BTreeMap::from([
-                    ("TEXINPUTS".into(), Some(format!("{TEX_ROOT}:").into())),
+                    ("TEXINPUTS".into(), Some(format!("{TEX_ROOT}{sep}").into())),
                     ("TEXMFOUTPUT".into(), Some(TEX_ROOT.into())),
                 ])
             );
@@ -675,9 +676,10 @@ fn latex_output_override_preserves_directory_and_engine_options() -> Result<()> 
         call.environment["TEXMFOUTPUT"].as_deref(),
         Some("my output")
     );
+    let sep = if cfg!(windows) { ';' } else { ':' };
     assert_eq!(
         call.environment["TEXINPUTS"].as_deref(),
-        Some(format!("{TEX_ROOT}:another path").as_str())
+        Some(format!("{TEX_ROOT}{sep}another path").as_str())
     );
     assert_eq!(host.removed, [TEX_ROOT]);
     assert_eq!(host.files[&output], PDF);

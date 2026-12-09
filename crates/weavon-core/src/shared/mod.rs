@@ -1,4 +1,4 @@
-//! Utilities that two or more format crates need, with the results of Pandoc 3.13.
+//! Utilities that two or more format crates need, with the results of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 //!
 //! - The plain text of a tree: [`stringify()`], [`stringify_blocks`], [`stringify_meta`].
 //! - Blocks as inline text: [`blocks_to_inlines`].

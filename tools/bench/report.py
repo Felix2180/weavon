@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
-# facts:history-start
-"""Write the Markdown tables for the Weavon 0.1.0 benchmark results."""
-# facts:history-end
+"""Write the Markdown tables for Weavon benchmark results."""
 
 import argparse
 import json
 import math
+import tomllib
 from pathlib import Path
 
 import run
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def workspace_version() -> str:
+    """Read the current workspace version from the root Cargo.toml."""
+    cargo = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+    return cargo["workspace"]["package"]["version"]
 
 
 def memory(value):
@@ -85,9 +92,10 @@ def corpus_table(data):
     return lines
 
 
-def report(paths):
+def report(paths, version=None):
     """Return a report for one or more run.py and corpus_throughput.py files."""
-    lines = ["## Release 0.1.0", ""]
+    release_version = version or workspace_version()
+    lines = [f"## Release {release_version}", ""]
     for path in paths:
         data = json.loads(path.read_text(encoding="utf-8"))
         env = data["environment"]
@@ -108,9 +116,10 @@ def report(paths):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("results", type=Path, nargs="+")
+    parser.add_argument("--version", help="Release version heading (defaults to Cargo.toml workspace version)")
     args = parser.parse_args(argv)
     try:
-        print(report(args.results))
+        print(report(args.results, version=args.version))
     except (OSError, KeyError, TypeError, ValueError) as error:
         parser.error(str(error))
 

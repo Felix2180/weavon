@@ -5,7 +5,7 @@
 //! redirect wrappers, comment superscript anchors (`#cmnt1` / `#cmnt_ref1`),
 //! and random heading identifiers (`id="h.xxx"`).
 //!
-//! In native mode only (never in `--compat=pandoc-3.13`), `is_google_docs_html`
+//! In native mode only (never in `--compat=pandoc`), `is_google_docs_html`
 //! detects those markers and [`normalize_google_docs_html`] rewrites the token
 //! stream into clean semantic HTML before the standard HTML reader parses it.
 

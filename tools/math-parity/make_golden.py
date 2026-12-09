@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Writes the expected results of the math torture suite from Pandoc 3.13.
+"""Writes the expected results of the math torture suite from the declared Pandoc oracle.
 
 Usage:
     python3 tools/math-parity/make_golden.py [PANDOC]
 
-PANDOC is the Pandoc 3.13 program. The default is $WEAVON_ORACLE_PANDOC.
+PANDOC is the oracle that spec/inventory/oracle.json declares. The default
+is $WEAVON_ORACLE_PANDOC.
 The script reads `crates/weavon-cli/tests/data/math/cases.txt` and writes
 `crates/weavon-cli/tests/data/math/golden.json`. The test
 `crates/weavon-cli/tests/math_parity.rs` compares Weavon with that file.
@@ -23,6 +24,9 @@ import sys
 import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+
+import oracle  # noqa: E402
 DATA = ROOT / "crates/weavon-cli/tests/data/math"
 
 # Each target is a list of steps. Each step is the argument list of one
@@ -119,11 +123,7 @@ def expected(pandoc, case, target):
 
 def main():
     pandoc = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("WEAVON_ORACLE_PANDOC")
-    if not pandoc:
-        sys.exit("Give the Pandoc 3.13 program or set WEAVON_ORACLE_PANDOC.")
-    version = subprocess.run([pandoc, "--version"], capture_output=True, text=True).stdout
-    if not version.startswith("pandoc 3.13"):
-        sys.exit("The program is not Pandoc 3.13.")
+    version = oracle.checked_oracle(pandoc)
     cases = read_cases()
     targets = [*TARGETS, *PACKAGES]
     jobs = {}
@@ -132,6 +132,7 @@ def main():
             for target in targets:
                 jobs[(case["name"], target)] = pool.submit(expected, pandoc, case, target)
     golden = {
+        "oracle": version,
         "targets": {name: steps for name, steps in TARGETS.items()},
         "packages": PACKAGES,
         "cases": [

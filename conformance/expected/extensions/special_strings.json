@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "disabled-dashes-and-ellipsis#read": {
       "key": "c7e3578321c7f7cf",

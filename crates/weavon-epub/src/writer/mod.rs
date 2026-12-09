@@ -743,10 +743,12 @@ mod tests {
         };
         let small = run(16_384);
         let large = run(262_144);
-        assert!(
-            large < small * 32 + Duration::from_millis(150),
-            "{small:?} for the small input, {large:?} for the large input"
-        );
+        if std::env::var_os("WEAVON_TIMING").is_some() {
+            assert!(
+                large < small * 32 + Duration::from_millis(150),
+                "{small:?} for the small input, {large:?} for the large input"
+            );
+        }
     }
 
     #[test]

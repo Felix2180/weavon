@@ -5,18 +5,22 @@ to = ["csljson"]
 
 [[case]]
 id = "empty-input"
+reader_error = true
 input = ""
 
 [[case]]
 id = "not-json"
+reader_error = true
 input = "nope"
 
 [[case]]
 id = "object-without-items"
+reader_error = true
 input = "{\"id\":\"x\"}"
 
 [[case]]
 id = "items-not-array"
+reader_error = true
 input = "{\"items\":5}"
 
 [[case]]
@@ -25,22 +29,27 @@ input = "{\"items\":[{\"id\":\"x\"}],\"other\":1}"
 
 [[case]]
 id = "item-in-items-not-object"
+reader_error = true
 input = "{\"items\":[5]}"
 
 [[case]]
 id = "root-string"
+reader_error = true
 input = "\"x\""
 
 [[case]]
 id = "root-number"
+reader_error = true
 input = "5"
 
 [[case]]
 id = "item-not-object"
+reader_error = true
 input = "[1]"
 
 [[case]]
 id = "trailing-garbage"
+reader_error = true
 input = "[{\"id\":\"a\"}] x"
 
 [[case]]
@@ -53,50 +62,62 @@ input = "[]"
 
 [[case]]
 id = "unclosed-array"
+reader_error = true
 input = "[{\"id\":"
 
 [[case]]
 id = "names-not-array"
+reader_error = true
 input = "[{\"id\": \"k\", \"author\": \"Smith\"}]"
 
 [[case]]
 id = "name-not-object"
+reader_error = true
 input = "[{\"id\": \"k\", \"author\": [{\"family\": \"x\"}, 5]}]"
 
 [[case]]
 id = "name-part-number"
+reader_error = true
 input = "[{\"id\": \"k\", \"author\": [{\"family\": 5}]}]"
 
 [[case]]
 id = "name-flag-array"
+reader_error = true
 input = "[{\"id\": \"k\", \"author\": [{\"family\": \"x\", \"comma-suffix\": [1]}]}]"
 
 [[case]]
 id = "date-number"
+reader_error = true
 input = "[{\"id\": \"k\", \"issued\": 5}]"
 
 [[case]]
 id = "date-parts-number"
+reader_error = true
 input = "[{\"id\": \"k\", \"issued\": {\"date-parts\": 5}}]"
 
 [[case]]
 id = "date-parts-inner-number"
+reader_error = true
 input = "[{\"id\": \"k\", \"issued\": {\"date-parts\": [5]}}]"
 
 [[case]]
 id = "date-part-text"
+reader_error = true
 input = "[{\"id\": \"k\", \"issued\": {\"date-parts\": [[\"x\"]]}, \"volume\": true}]"
 
 [[case]]
 id = "date-part-float"
+reader_error = true
 input = "[{\"id\": \"k\", \"issued\": {\"date-parts\": [[2001.5]]}}]"
 
 [[case]]
 id = "date-part-bool"
+reader_error = true
 input = "[{\"id\": \"k\", \"issued\": {\"date-parts\": [[true]]}}]"
 
 [[case]]
 id = "date-literal-number"
+reader_error = true
 input = "[{\"id\": \"k\", \"issued\": {\"literal\": 5}}]"
 
 [[case]]
@@ -105,34 +126,42 @@ input = "[{\"id\": \"k\", \"issued\": {\"raw\": 5, \"date-parts\": [[2001]]}}]"
 
 [[case]]
 id = "first-error-in-key-order"
+reader_error = true
 input = "[{\"id\": \"k\", \"volume\": true, \"author\": 5}]"
 
 [[case]]
 id = "standard-bool"
+reader_error = true
 input = "[{\"id\": \"k\", \"title\": true}]"
 
 [[case]]
 id = "standard-null"
+reader_error = true
 input = "[{\"id\": \"k\", \"title\": null}]"
 
 [[case]]
 id = "standard-array"
+reader_error = true
 input = "[{\"id\": \"k\", \"title\": [\"x\"]}]"
 
 [[case]]
 id = "standard-float"
+reader_error = true
 input = "[{\"id\": \"k\", \"title\": 1.5}]"
 
 [[case]]
 id = "number-float"
+reader_error = true
 input = "[{\"id\": \"k\", \"volume\": 3.5}]"
 
 [[case]]
 id = "id-float"
+reader_error = true
 input = "[{\"id\": 1.5}]"
 
 [[case]]
 id = "id-huge"
+reader_error = true
 input = "[{\"id\":1e30}]"
 
 [[case]]
@@ -141,10 +170,12 @@ input = "[{\"id\": \"a\", \"type\": 5}]"
 
 [[case]]
 id = "note-number"
+reader_error = true
 input = "[{\"id\": \"k\", \"note\": 5}]"
 
 [[case]]
 id = "unknown-float"
+reader_error = true
 input = "[{\"id\": \"k\", \"a b\": 5.5}]"
 
 [[case]]

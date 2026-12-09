@@ -8,9 +8,11 @@ pub(crate) use access::{call, reader_options, writer_options};
 
 use mlua::{Lua, Table, UserData, UserDataFields, Value};
 use weavon_core::{
-    CaptionPosition, CiteMethod, Extensions, HtmlMathMethod, ObfuscationMethod, ReaderOptions,
-    ReferenceLocation, Text, TopLevelDivision, TrackChanges, WrapOption, WriterOptions,
+    CaptionPosition, CiteMethod, Extensions, HighlightMethod, HtmlMathMethod, ObfuscationMethod,
+    ReaderOptions, ReferenceLocation, Text, TopLevelDivision, TrackChanges, WrapOption,
+    WriterOptions,
 };
+use weavon_highlight::{Color, Style};
 use weavon_templates::{Context as TemplateContext, Template, Val};
 
 use crate::object::{ensure_cache, typed_fields};
@@ -31,14 +33,26 @@ pub(crate) fn default_reader_options(format: &str) -> ReaderOptions {
 /// The writer options of Pandoc for the output format `format` and a
 /// conversion from the standard input to the standard output.
 pub(crate) fn default_writer_options(format: &str) -> WriterOptions {
+    default_writer_options_inner(format, true)
+}
+
+/// Like [`default_writer_options`], without reading the host working directory
+/// into `variables.curdir`.
+pub(crate) fn default_writer_options_sandboxed(format: &str) -> WriterOptions {
+    default_writer_options_inner(format, false)
+}
+
+fn default_writer_options_inner(format: &str, include_curdir: bool) -> WriterOptions {
     let mut options = WriterOptions::default();
     options.extensions = crate::formats::default_extensions_of(format);
     options.number_offset = Vec::new();
-    let current = std::env::current_dir()
-        .map(|path| path.display().to_string())
-        .unwrap_or_default();
     let text = |value: &str| Val::Simple(weavon_layout::literal(value));
-    options.variables.insert("curdir", text(&current));
+    if include_curdir {
+        let current = std::env::current_dir()
+            .map(|path| path.display().to_string())
+            .unwrap_or_default();
+        options.variables.insert("curdir", text(&current));
+    }
     options.variables.insert("outputfile", text("-"));
     options
         .variables
@@ -62,6 +76,8 @@ enum Field<'a> {
     Set(Vec<&'a str>),
     /// A text, or a table with the method and the URL.
     Math(&'static str, Option<&'a str>),
+    /// A resolved skylighting style table for `highlight_method`.
+    HighlightStyle(Box<Style>),
     Variables(&'a TemplateContext),
     Template(&'a Template),
 }
@@ -111,13 +127,37 @@ fn writer_fields(options: &WriterOptions) -> Vec<(&'static str, Field<'_>)> {
         HtmlMathMethod::KaTex(url) => Field::Math("katex", Some(url)),
         HtmlMathMethod::MathSvg => Field::Math("mathsvg", None),
     };
-    // Pandoc gives a table of the style for a named style (row I-LUA-27).
-    let highlight = match (&options.highlight_style, options.listings) {
-        (_, true) => "idiomatic",
-        (None, false) => "none",
-        (Some(style), false) if style == "pygments" => "default",
-        (Some(style), false) => style.as_str(),
-    };
+    let highlight =
+        if options.listings || matches!(options.highlight_method, HighlightMethod::Idiomatic) {
+            Field::Text("idiomatic")
+        } else if options.highlight_style.is_none()
+            || matches!(options.highlight_method, HighlightMethod::None)
+        {
+            Field::Text("none")
+        } else {
+            let named = match &options.highlight_method {
+                HighlightMethod::Style(style) => Some(style.as_str()),
+                HighlightMethod::Default => options
+                    .highlight_style
+                    .as_deref()
+                    .filter(|style| *style != "pygments" && *style != "default"),
+                HighlightMethod::None | HighlightMethod::Idiomatic => None,
+            };
+            if let Some(style_name) = named {
+                let resolved = options
+                    .highlight_theme
+                    .as_ref()
+                    .and_then(|loaded| std::str::from_utf8(&loaded.bytes).ok())
+                    .and_then(|json| Style::from_json(json).ok())
+                    .or_else(|| Style::builtin(style_name));
+                match resolved {
+                    Some(style) => Field::HighlightStyle(Box::new(style)),
+                    None => Field::Text(style_name),
+                }
+            } else {
+                Field::Text("default")
+            }
+        };
     vec![
         ("chunk_template", text(&options.chunk_template)),
         (
@@ -130,7 +170,7 @@ fn writer_fields(options: &WriterOptions) -> Vec<(&'static str, Field<'_>)> {
             "email_obfuscation",
             text(name_of(&OBFUSCATION_METHODS, &options.email_obfuscation)),
         ),
-        // Pandoc 3.13 keeps one value for both names.
+        // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> keeps one value for both names.
         (EPUB_CHAPTER_LEVEL, Integer(options.split_level)),
         ("epub_fonts", Texts(&options.epub_fonts)),
         ("epub_metadata", optional_text(&options.epub_metadata)),
@@ -141,7 +181,7 @@ fn writer_fields(options: &WriterOptions) -> Vec<(&'static str, Field<'_>)> {
             "figure_caption_position",
             text(caption(options.figure_caption_position)),
         ),
-        ("highlight_method", text(highlight)),
+        ("highlight_method", highlight),
         ("html_math_method", math),
         ("html_q_tags", Boolean(options.html_q_tags)),
         ("identifier_prefix", text(&options.identifier_prefix)),
@@ -272,6 +312,7 @@ fn push_field(lua: &Lua, field: &Field, max_depth: usize) -> mlua::Result<Value>
             push::set_text(lua, &table, "url", url)?;
             Value::Table(table)
         }
+        Field::HighlightStyle(style) => push_highlight_style(lua, style)?,
         Field::Variables(context) => Value::Table(push_context(lua, context, 1, max_depth)?),
         Field::Template(template) => crate::template::userdata(lua, (*template).clone())?,
     })
@@ -493,5 +534,152 @@ fn show_reader(
         quote(&options.default_image_extension),
         options.track_changes,
         flag(options.strip_comments)
+    )
+}
+
+fn push_opt_color(lua: &Lua, color: Option<Color>) -> mlua::Result<Value> {
+    match color {
+        Some(color) => push::text(lua, &color.to_string()),
+        None => Ok(crate::json::null()),
+    }
+}
+
+fn push_highlight_style(lua: &Lua, style: &Style) -> mlua::Result<Value> {
+    let table = lua.create_table()?;
+    push::set_value(
+        &table,
+        "text-color",
+        push_opt_color(lua, style.default_color)?,
+    )?;
+    push::set_value(
+        &table,
+        "background-color",
+        push_opt_color(lua, style.background_color)?,
+    )?;
+    push::set_value(
+        &table,
+        "line-number-color",
+        push_opt_color(lua, style.line_number_color)?,
+    )?;
+    push::set_value(
+        &table,
+        "line-number-background-color",
+        push_opt_color(lua, style.line_number_background_color)?,
+    )?;
+    let styles = lua.create_table()?;
+    for (token, ts) in style.token_styles.iter() {
+        let entry = lua.create_table()?;
+        push::set_value(&entry, "text-color", push_opt_color(lua, ts.color)?)?;
+        push::set_value(
+            &entry,
+            "background-color",
+            push_opt_color(lua, ts.background)?,
+        )?;
+        push::set_value(&entry, "bold", Value::Boolean(ts.bold))?;
+        push::set_value(&entry, "italic", Value::Boolean(ts.italic))?;
+        push::set_value(&entry, "underline", Value::Boolean(ts.underline))?;
+        push::set_value(&styles, token.name(), Value::Table(entry))?;
+    }
+    push::set_value(&table, "text-styles", Value::Table(styles))?;
+    Ok(Value::Table(table))
+}
+
+fn show_writer(
+    options: &WriterOptions,
+    custom_extensions: Option<&[Text]>,
+    depth: usize,
+) -> String {
+    let quote = |text: &str| crate::show::show_text(text, depth);
+    let flag = |value| if value { "True" } else { "False" };
+    let extensions = crate::formats::extension_names(options.extensions)
+        .into_iter()
+        .map(|name| format!("Ext_{name}"))
+        .chain(
+            custom_extensions
+                .into_iter()
+                .flatten()
+                .filter(|name| weavon_core::Extension::from_name(name).is_none())
+                .map(|name| format!("CustomExtension {}", quote(name))),
+        )
+        .collect::<Vec<_>>()
+        .join(",");
+    let offsets = options
+        .number_offset
+        .iter()
+        .map(i64::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let fonts = options
+        .epub_fonts
+        .iter()
+        .map(|f| quote(f))
+        .collect::<Vec<_>>()
+        .join(",");
+    let template = if options.template.is_some() {
+        "Just (Template)"
+    } else {
+        "Nothing"
+    };
+    let math = match &options.html_math_method {
+        HtmlMathMethod::PlainMath => "PlainMath".to_owned(),
+        HtmlMathMethod::WebTex(u) => format!("WebTeX {}", quote(u)),
+        HtmlMathMethod::GladTex => "GladTeX".to_owned(),
+        HtmlMathMethod::MathMl => "MathML".to_owned(),
+        HtmlMathMethod::MathJax(u) => format!("MathJax {}", quote(u)),
+        HtmlMathMethod::KaTex(u) => format!("KaTeX {}", quote(u)),
+        HtmlMathMethod::MathSvg => "MathSVG".to_owned(),
+    };
+    let highlight =
+        if options.listings || matches!(options.highlight_method, HighlightMethod::Idiomatic) {
+            "IdiomaticHighlighting".to_owned()
+        } else if options.highlight_style.is_none()
+            || matches!(options.highlight_method, HighlightMethod::None)
+        {
+            "NoHighlighting".to_owned()
+        } else if let HighlightMethod::Style(style) = &options.highlight_method {
+            format!("Skylighting {}", quote(style))
+        } else {
+            "DefaultHighlighting".to_owned()
+        };
+    let opt_text = |value: &Option<Text>| match value {
+        Some(t) => format!("Just {}", quote(t)),
+        None => "Nothing".to_owned(),
+    };
+    let slide_level = match options.slide_level {
+        Some(n) => format!("Just {n}"),
+        None => "Nothing".to_owned(),
+    };
+    format!(
+        "WriterOptions {{writerTemplate = {template}, writerVariables = Context {{unContext = fromList []}}, writerTabStop = {}, writerTableOfContents = {}, writerListOfFigures = {}, writerListOfTables = {}, writerIncremental = {}, writerMathMethod = {math}, writerNumberSections = {}, writerNumberOffset = [{offsets}], writerSectionDivs = {}, writerExtensions = Extensions (fromList [{extensions}]), writerReferenceLinks = {}, writerDpi = {}, writerWrapText = {:?}, writerColumns = {}, writerEmailObfuscation = {:?}, writerIdentifierPrefix = {}, writerCiteMethod = {:?}, writerHtmlQTags = {}, writerSlideLevel = {slide_level}, writerTopLevelDivision = {:?}, writerHighlightMethod = {highlight}, writerSetextHeaders = {}, writerListTables = {}, writerEpubSubdirectory = {}, writerEpubMetadata = {}, writerEpubFonts = [{fonts}], writerEpubTitlePage = {}, writerSplitLevel = {}, writerChunkTemplate = PathTemplate {{unPathTemplate = {}}}, writerTOCDepth = {}, writerReferenceDoc = {}, writerReferenceLocation = {:?}, writerFigureCaptionPosition = {:?}, writerTableCaptionPosition = {:?}, writerSyntaxMap = fromList [], writerPreferAscii = {}, writerLinkImages = {}}}",
+        options.tab_stop,
+        flag(options.table_of_contents),
+        flag(options.list_of_figures),
+        flag(options.list_of_tables),
+        flag(options.incremental),
+        flag(options.number_sections),
+        flag(options.section_divs),
+        flag(options.reference_links),
+        options.dpi,
+        options.wrap_text,
+        options.columns,
+        options.email_obfuscation,
+        quote(&options.identifier_prefix),
+        options.cite_method,
+        flag(options.html_q_tags),
+        options.top_level_division,
+        flag(options.setext_headers),
+        flag(options.list_tables),
+        quote(&options.epub_subdirectory),
+        opt_text(&options.epub_metadata),
+        flag(options.epub_title_page),
+        options.split_level,
+        quote(&options.chunk_template),
+        options.toc_depth,
+        opt_text(&options.reference_doc),
+        options.reference_location,
+        options.figure_caption_position,
+        options.table_caption_position,
+        flag(options.prefer_ascii),
+        flag(options.link_images),
     )
 }

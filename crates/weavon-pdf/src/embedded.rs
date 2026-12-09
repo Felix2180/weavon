@@ -14,8 +14,10 @@
 //! claims PDF/A-2u: it has a structure tree, marked content, the document
 //! language, the sRGB output intent and XMP metadata.
 
+mod cjk;
 mod css;
 pub(crate) mod font;
+mod font_index;
 mod hyphen;
 mod image;
 mod image_decode;
@@ -33,8 +35,8 @@ mod tags;
 
 use std::fmt::Write as _;
 
-use weavon_ast::{Block, Meta, MetaValue, Pandoc};
-use weavon_core::shared::{stringify, stringify_meta};
+use weavon_ast::{Block, Inline, Meta, MetaValue, Pandoc};
+use weavon_core::shared::{stringify, stringify_blocks, stringify_meta};
 use weavon_core::templates::Val;
 use weavon_core::{
     CaptionPosition, Context, Diagnostic, HighlightMethod, LoadedFile, Result, WriterOptions,
@@ -388,6 +390,73 @@ impl EmbeddedPdfOptions {
     }
 }
 
+/// Resolves the localized heading for the endnotes section from the active
+/// translation table or `weavon-data`'s Pandoc term tables (`terms.tsv`).
+///
+/// English documents without a custom override return `None` so the default
+/// `"Notes"` heading stays byte-identical.
+fn translated_notes_title(lang: &str, context: &mut Context) -> Option<String> {
+    let trimmed = lang.trim();
+    let is_english = trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("en")
+        || trimmed
+            .get(..3)
+            .is_some_and(|p| p.eq_ignore_ascii_case("en-") || p.eq_ignore_ascii_case("en_"));
+    if let Some(table) = context.translations_loaded()
+        && let Some(val) = table.get("Note")
+        && !val.is_empty()
+        && !(is_english && val.as_str() == "Note")
+    {
+        return Some(val.as_str().to_owned());
+    }
+    if is_english {
+        return None;
+    }
+    let norm = trimmed.replace('_', "-");
+    let parts: Vec<&str> = norm.split('-').filter(|s| !s.is_empty()).collect();
+    let base = *parts.first()?;
+    let script = parts
+        .iter()
+        .skip(1)
+        .find(|s| s.len() == 4 && s.bytes().all(|b| b.is_ascii_alphabetic()))
+        .copied();
+    let region = parts
+        .iter()
+        .skip(1)
+        .find(|s| {
+            (s.len() == 2 && s.bytes().all(|b| b.is_ascii_alphabetic()))
+                || (s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .copied();
+    let mut candidates: Vec<String> = Vec::with_capacity(4);
+    candidates.push(norm.clone());
+    if let Some(sc) = script {
+        candidates.push(format!("{base}-{sc}"));
+    } else if base.eq_ignore_ascii_case("zh") {
+        let likely = match region {
+            Some(r)
+                if r.eq_ignore_ascii_case("TW")
+                    || r.eq_ignore_ascii_case("HK")
+                    || r.eq_ignore_ascii_case("MO") =>
+            {
+                "zh-Hant"
+            }
+            _ => "zh-Hans",
+        };
+        candidates.push(likely.to_owned());
+    }
+    candidates.push(base.to_owned());
+    for tag in candidates {
+        if let Some(table) = weavon_data::terms::term_table(&tag)
+            && let Some(&(_, value)) = table.iter().find(|&&(k, _)| k == "Note")
+            && !value.is_empty()
+        {
+            return Some(value.to_owned());
+        }
+    }
+    None
+}
+
 /// The document data for the title block and the PDF metadata.
 #[derive(Clone, Debug, Default)]
 struct DocInfo {
@@ -417,16 +486,66 @@ impl DocInfo {
     }
 }
 
+/// Extracts a font or stylesheet path from a metadata value, keeping raw TeX
+/// commands starting with `\` (such as `\Users`, `\Temp`) that Markdown YAML
+/// parsing produces for unquoted Windows file paths.
+pub fn embedded_font_meta_text(value: &MetaValue) -> String {
+    fn push_inlines(inlines: &[Inline], out: &mut String) {
+        for inline in inlines {
+            match inline {
+                Inline::RawInline(b)
+                    if b.0.0.eq_ignore_ascii_case("tex") && b.1.starts_with('\\') =>
+                {
+                    out.push_str(&b.1);
+                }
+                Inline::Emph(c)
+                | Inline::Underline(c)
+                | Inline::Strong(c)
+                | Inline::Strikeout(c)
+                | Inline::Superscript(c)
+                | Inline::Subscript(c)
+                | Inline::SmallCaps(c) => push_inlines(c, out),
+                Inline::Span(b) => push_inlines(&b.1, out),
+                Inline::Link(b) | Inline::Image(b) => push_inlines(&b.1, out),
+                Inline::Cite(b) => push_inlines(&b.1, out),
+                other => out.push_str(&stringify(std::slice::from_ref(other))),
+            }
+        }
+    }
+    match value {
+        MetaValue::MetaInlines(inlines) => {
+            let mut out = String::new();
+            push_inlines(inlines, &mut out);
+            out
+        }
+        MetaValue::MetaBlocks(blocks) => {
+            let mut out = String::new();
+            for block in blocks {
+                match block {
+                    Block::Plain(inlines) | Block::Para(inlines) => push_inlines(inlines, &mut out),
+                    other => out.push_str(&stringify_blocks(std::slice::from_ref(other))),
+                }
+            }
+            out
+        }
+        other => stringify_meta(other).into_string(),
+    }
+}
+
 /// Returns the text of each value of a metadata field. Empty text does not
 /// count.
 fn meta_texts(meta: &Meta, name: &str) -> Vec<String> {
+    let to_text = |item: &MetaValue| {
+        if EMBEDDED_FONT_FIELDS.contains(&name) || name == "pdf-css" {
+            embedded_font_meta_text(item)
+        } else {
+            stringify_meta(item).into_string()
+        }
+    };
     let texts = match meta.0.get(name) {
         None | Some(MetaValue::MetaBool(_)) => Vec::new(),
-        Some(MetaValue::MetaList(items)) => items
-            .iter()
-            .map(|item| stringify_meta(item).into_string())
-            .collect(),
-        Some(value) => vec![stringify_meta(value).into_string()],
+        Some(MetaValue::MetaList(items)) => items.iter().map(to_text).collect(),
+        Some(value) => vec![to_text(value)],
     };
     clean_texts(texts)
 }
@@ -916,7 +1035,7 @@ fn render(
                             format!(
                                 "The embedded PDF engine does not support the standard {name}."
                             ),
-                            "Use a-2b, a-2u or ua-1.",
+                            "Use pdfa-2b, pdfa-2u or pdfua-1.",
                         );
                     }
                     standard
@@ -933,7 +1052,7 @@ fn render(
     if has_attachments {
         if explicit_standards && standards.contains(&PdfStandard::Ua1) {
             return Err(pdf_err(
-                "PDF/UA-1 (--pdf-standard=ua-1) cannot be combined with --pdf-prepend or --pdf-append because imported pages do not preserve full /StructTreeRoot and /ParentTree remapping.",
+                "PDF/UA-1 (--pdf-standard=pdfua-1) cannot be combined with --pdf-prepend or --pdf-append because imported pages do not preserve full /StructTreeRoot and /ParentTree remapping.",
             ));
         }
         if !explicit_standards {
@@ -1110,6 +1229,7 @@ fn render(
     settings.macros = preamble.macros.clone();
     settings.preamble = preamble.source.clone();
     settings.lang = hyphen::HyphenLang::from_bcp47(&info.lang);
+    settings.notes_title = translated_notes_title(&info.lang, context);
     settings.dir = flag("dir")
         .as_deref()
         .and_then(css::parse_direction)
@@ -1163,6 +1283,40 @@ fn render(
     {
         settings.expansion = expansion;
     }
+    if let Some(autospace) = sheet.para.text_autospace.or(sheet.body.text_autospace) {
+        settings.text_autospace = autospace;
+    }
+    if let Some(autospace) = flag("text-autospace").and_then(|v| cjk::TextAutospace::parse(&v)) {
+        settings.text_autospace = autospace;
+    }
+    if let Some(trim) = sheet
+        .para
+        .text_spacing_trim
+        .or(sheet.body.text_spacing_trim)
+    {
+        settings.text_spacing_trim = trim;
+    }
+    if let Some(trim) = flag("text-spacing-trim").and_then(|v| cjk::TextSpacingTrim::parse(&v)) {
+        settings.text_spacing_trim = trim;
+    }
+    if let Some(lb) = sheet.para.line_break.or(sheet.body.line_break) {
+        settings.line_break = lb;
+    }
+    if let Some(lb) = flag("line-break").and_then(|v| cjk::parse_line_break(&v)) {
+        settings.line_break = lb;
+    }
+    if let Some(wb) = sheet.para.word_break.or(sheet.body.word_break) {
+        settings.word_break = wb;
+    }
+    if let Some(wb) = flag("word-break").and_then(|v| cjk::parse_word_break(&v)) {
+        settings.word_break = wb;
+    }
+    if let Some(indent) = sheet.para.text_indent.or(sheet.body.text_indent) {
+        settings.text_indent = indent.resolve(options.font_size_pt);
+    }
+    if let Some(em) = sheet.para.text_emphasis.or(sheet.body.text_emphasis) {
+        settings.text_emphasis = em;
+    }
     if let Some(color) = sheet.body.color {
         settings.color = color;
     }
@@ -1210,6 +1364,15 @@ fn render(
         running(&options.footer_right),
     ];
 
+    // Native mode orders the optional font packs and may find an installed
+    // system font for the document's CJK language. Compat mode uses the core
+    // faces only, so it never scans.
+    let cjk = context
+        .compat_mode()
+        .is_native()
+        .then(|| font::document_cjk_lang(doc, &info.lang))
+        .flatten();
+
     let mut explicit = Vec::new();
     for name in EMBEDDED_FONT_FIELDS {
         let role = match name {
@@ -1217,8 +1380,12 @@ fn render(
             "monofont" => Role::Mono,
             _ => Role::Fallback,
         };
+        let inherit_cjk_lang = name == "CJKmainfont";
         for value in lookup(name) {
-            if let Some(file) = font_file(&value) {
+            if let Some(mut file) = font_file(&value) {
+                if inherit_cjk_lang && file.index.is_none() && file.lang.is_none() {
+                    file.lang = cjk;
+                }
                 explicit.push((role, file));
             } else if value.contains('/') || value.contains('\\') || value.starts_with('.') {
                 explicit.push((
@@ -1226,12 +1393,15 @@ fn render(
                     FontFile {
                         path: value,
                         index: None,
-                        lang: None,
+                        lang: if inherit_cjk_lang { cjk } else { None },
                     },
                 ));
             } else if font::is_bundled_core_family(role, &value) {
                 // Already bundled as the engine's core font for this role (works under --sandbox).
-            } else if let Some(resolved) = font::resolve_system_font_family(context, &value) {
+            } else if let Some(mut resolved) = font::resolve_system_font_family(context, &value) {
+                if inherit_cjk_lang && resolved.index.is_none() && resolved.lang.is_none() {
+                    resolved.lang = cjk;
+                }
                 explicit.push((role, resolved));
             } else if native {
                 let help = if context.host().is_sandboxed() {
@@ -1262,8 +1432,8 @@ fn render(
         .or_else(|| lookup("pdf-bates").into_iter().next())
         .map(|text| text.trim().to_owned())
         .filter(|text| !text.is_empty());
-    let bates = match bates_raw {
-        Some(raw) => Some(BatesSpec::parse(&raw).ok_or_else(|| {
+    let bates = match bates_raw.as_deref() {
+        Some(raw) => Some(BatesSpec::parse(raw).ok_or_else(|| {
             pdf_err(format!(
                 "Invalid pdf-bates specification '{raw}': expected a trailing integer such as CASE-000001."
             ))
@@ -1348,15 +1518,21 @@ fn render(
         effective_info.title = None;
     }
 
-    // Native mode orders the optional font packs and may find an installed
-    // system font for the document's CJK language. Compat mode uses the core
-    // faces only, so it never scans.
-    let cjk = context
-        .compat_mode()
-        .is_native()
-        .then(|| font::document_cjk_lang(doc, &info.lang))
-        .flatten();
-    let mut fonts = Fonts::load(context, &explicit, cjk)?;
+    // Only native mode searches the system fonts for the text, so only
+    // native mode walks the document for it.
+    let doc_text = if context.compat_mode().is_native() {
+        collect_document_text(
+            doc,
+            &effective_info,
+            &options,
+            watermark.as_deref(),
+            bates_raw.as_deref(),
+        )
+    } else {
+        String::new()
+    };
+    let mut fonts = Fonts::load_for_text(context, &explicit, cjk, &doc_text)?;
+    fonts.set_cjk_runs(!font::is_cjk_lang_tag(&info.lang));
 
     // A CFF face that the PDF cannot embed leaves the font set, and the
     // layout runs again: the text then uses the next face of its fallback
@@ -1466,7 +1642,7 @@ fn render(
                         "The document does not satisfy PDF/UA-1 checks ({}); omitting the PDF/UA-1 claim from XMP metadata.",
                         reasons.join("; ")
                     ),
-                    "Start headings at H1 without skipping levels, provide alt text for figures, and verify with --pdf-check=ua-1.",
+                    "Start headings at H1 without skipping levels, provide alt text for figures, and verify with --pdf-check=pdfua-1.",
                 );
             }
         }
@@ -1523,6 +1699,72 @@ fn render(
         );
     }
     Ok(bytes)
+}
+
+/// Collects all visible text strings from the AST, document metadata, headers,
+/// footers, watermarks, and Bates stamps so the font loader can resolve
+/// multi-script system fallback faces on demand for uncovered grapheme clusters.
+fn collect_document_text(
+    doc: &Pandoc,
+    info: &DocInfo,
+    options: &EmbeddedPdfOptions,
+    watermark: Option<&str>,
+    bates: Option<&str>,
+) -> String {
+    use weavon_ast::walk::{Visitor, query};
+    struct Collector {
+        out: String,
+    }
+    impl Collector {
+        fn push(&mut self, text: &str) {
+            if !text.is_empty() {
+                if !self.out.is_empty() {
+                    self.out.push(' ');
+                }
+                self.out.push_str(text);
+            }
+        }
+    }
+    impl Visitor for Collector {
+        fn inline(&mut self, inline: &weavon_ast::Inline) {
+            match inline {
+                weavon_ast::Inline::Str(text) => self.push(text.as_str()),
+                weavon_ast::Inline::Code(content) => self.push(content.1.as_str()),
+                weavon_ast::Inline::Math(_, text) => self.push(text.as_str()),
+                _ => {}
+            }
+        }
+        fn block(&mut self, block: &Block) {
+            if let Block::CodeBlock(content) = block {
+                self.push(content.1.as_str());
+            }
+        }
+    }
+    let mut collector = Collector { out: String::new() };
+    for text in [
+        info.title.as_deref(),
+        info.subtitle.as_deref(),
+        info.date.as_deref(),
+        info.abstract_override.as_deref(),
+        info.abstract_title.as_deref(),
+        info.toc_title.as_deref(),
+        options.header_left.as_deref(),
+        options.header_right.as_deref(),
+        options.footer_left.as_deref(),
+        options.footer_right.as_deref(),
+        watermark,
+        bates,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        collector.push(text);
+    }
+    for author in &info.authors {
+        collector.push(author);
+    }
+    query(doc, &mut collector);
+    collector.out
 }
 
 /// Measures stamp text at size 1 using direction-aware BiDi shaping.
@@ -1621,7 +1863,7 @@ fn build_page_stamps(
 
     let mut overlays = Vec::with_capacity(boxes.len());
     let wm_unit_width =
-        watermark.map(|text| measure_stamp_text(&mut rendered.fonts, text, Font::Bold));
+        watermark.map(|text| measure_stamp_text(&mut rendered.fonts, text, Font::BOLD));
     for (global_idx, (rect, rotate)) in boxes.into_iter().enumerate() {
         let mut ops = String::new();
         let (disp_w, disp_h, [a, b, c, d, e, f]) = display_to_user_transform(rect, rotate);
@@ -1661,7 +1903,7 @@ fn build_page_stamps(
                 &mut rendered.fonts,
                 &mut ops,
                 text,
-                Font::Bold,
+                Font::BOLD,
                 font_size,
                 [0.45, 0.45, 0.48],
                 (-text_w * 0.5, -font_size * 0.35),
@@ -1672,7 +1914,7 @@ fn build_page_stamps(
             let label = spec
                 .format_page(global_idx)
                 .ok_or_else(|| pdf_err("The Bates page counter overflowed u64."))?;
-            let unit_w = measure_stamp_text(&mut rendered.fonts, &label, Font::Mono);
+            let unit_w = measure_stamp_text(&mut rendered.fonts, &label, Font::MONO);
             let margin_l = 18.0_f64.min(disp_w * 0.05);
             let margin_r = 36.0_f64.min(disp_w * 0.1);
             let max_w = (disp_w - margin_l - margin_r).max(36.0);
@@ -1719,7 +1961,7 @@ fn build_page_stamps(
                     &mut rendered.fonts,
                     &mut ops,
                     &label,
-                    Font::Mono,
+                    Font::MONO,
                     size,
                     [0.25, 0.25, 0.28],
                     (0.0, 0.0),
@@ -1729,7 +1971,7 @@ fn build_page_stamps(
                     &mut rendered.fonts,
                     &mut ops,
                     &label,
-                    Font::Mono,
+                    Font::MONO,
                     size,
                     [0.25, 0.25, 0.28],
                     (bx, by),
@@ -1855,8 +2097,15 @@ fn settings(
         dir: None,
         hyphens: hyphen::Hyphens::Auto,
         lang: Some(hyphen::HyphenLang::EnUs),
+        notes_title: None,
         protrusion: true,
         expansion: true,
+        text_autospace: cjk::TextAutospace::Normal,
+        text_spacing_trim: cjk::TextSpacingTrim::Normal,
+        line_break: weavon_font::LineBreakStrictness::Normal,
+        word_break: weavon_font::WordBreak::Normal,
+        text_indent: 0.0,
+        text_emphasis: None,
         sheet: css::Sheet::default(),
         table_of_contents: options.table_of_contents,
         toc_depth: options.toc_depth.clamp(1, 6),
@@ -1932,5 +2181,22 @@ mod tests {
         assert_eq!(parse_margin("0"), Some(0.0));
         assert_eq!(parse_margin("0pt"), Some(0.0));
         assert_eq!(parse_margin("-1pt"), None);
+    }
+
+    #[test]
+    fn embedded_font_meta_text_preserves_windows_backslashes_from_yaml() {
+        use weavon_ast::Format;
+
+        let value = MetaValue::MetaInlines(vec![
+            Inline::Str("C:".into()),
+            Inline::RawInline(Box::new((Format("tex".into()), "\\Users".into()))),
+            Inline::RawInline(Box::new((Format("tex".into()), "\\Temp".into()))),
+            Inline::RawInline(Box::new((Format("tex".into()), "\\synthetic".into()))),
+            Inline::Str(".ttf".into()),
+        ]);
+        assert_eq!(
+            embedded_font_meta_text(&value),
+            r"C:\Users\Temp\synthetic.ttf"
+        );
     }
 }

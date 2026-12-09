@@ -5,7 +5,8 @@
 //! error text. Pandoc reads and writes JSON with the Haskell library `aeson`,
 //! so numbers, string escapes and messages follow the rules of that library.
 //!
-//! The reader of a document first tries a one-pass decoder (`fast.rs`). It
+//! The reader of a document first tries a one-pass decoder
+//! (`crates/weavon-ast-core/src/json/fast.rs`). It
 //! reads the usual form of valid Pandoc JSON directly into the document
 //! model. For all other text, the reader works in two steps. A parser makes
 //! a tape from the text, without recursion: one vector of values in document
@@ -376,7 +377,7 @@ mod tests {
 
     #[test]
     fn version_errors_match_pandoc_messages() {
-        // Pandoc 3.13 prints these messages after "JSON parse error: Error in $: ".
+        // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> prints these messages after "JSON parse error: Error in $: ".
         let old = from_json(r#"{"pandoc-api-version":[1,22],"meta":{},"blocks":[]}"#).unwrap_err();
         assert_eq!(
             old.to_string(),
@@ -543,7 +544,7 @@ mod tests {
 
     #[test]
     fn each_node_type_reads_and_writes_the_oracle_bytes() {
-        // The outputs of Pandoc 3.13 for the cases in conformance/cases/json/nodes.toml.
+        // The outputs of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> for the cases in conformance/cases/json/nodes.toml.
         let expected = include_str!("../../../conformance/expected/json/nodes.json");
         let (tree, _) = parse::parse(expected, 16).unwrap();
         let Some(units) = tree.root().lookup("units") else {

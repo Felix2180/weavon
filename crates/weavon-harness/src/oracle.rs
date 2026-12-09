@@ -6,14 +6,83 @@ use crate::cases::{self, Outcome, Unit, UnitKind};
 use crate::exec::{Program, parallel_map};
 use crate::{Session, write_json};
 
-fn oracle_version(oracle: &Program, work_dir: &Path) -> Result<String, String> {
-    let outcome = oracle.run(&["--version".to_owned()], b"", &BTreeMap::new(), work_dir)?;
+/// The file that declares the official oracle: its version line and the SHA-256 of its binary.
+pub(crate) const DECLARED_ORACLE: &str = "spec/inventory/oracle.json";
+
+/// The official oracle of the repository. Each stored oracle result names
+/// this version, and `record` runs only this binary.
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DeclaredOracle {
+    /// The first line of `pandoc --version`, for example `pandoc 3.14`.
+    pub(crate) version: String,
+    /// The SHA-256 of the oracle binary, in lowercase hexadecimal.
+    pub(crate) sha256: String,
+}
+
+impl DeclaredOracle {
+    pub(crate) fn load(root: &Path) -> Result<Self, String> {
+        let path = root.join(DECLARED_ORACLE);
+        let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+    }
+}
+
+/// Returns the oracle program and its version line after three checks: the
+/// program is not Weavon, and its version and SHA-256 are the declared ones.
+/// With `--register-oracle` the program becomes the declared oracle instead.
+///
+/// The harness starts each program under the name `pandoc`, which selects the
+/// compatibility mode of Weavon. Without these checks, a path to a Weavon
+/// binary would record the output of Weavon as oracle results.
+fn checked_oracle(session: &Session) -> Result<(Program, String), String> {
+    let oracle = session.oracle()?;
+    let outcome = oracle.run(
+        &["--version".to_owned()],
+        b"",
+        &BTreeMap::new(),
+        &session.work_dir(0),
+    )?;
     let stdout = String::from_utf8_lossy(&outcome.stdout_bytes()).into_owned();
-    let first_line = stdout.lines().next().unwrap_or("");
-    if outcome.exit != 0 || first_line.is_empty() {
+    let binary = oracle.binary.display().to_string();
+    // Weavon prints a line `Weavon VERSION (compatible with Pandoc ...)`. Other
+    // lines of Pandoc can hold a path that contains the name.
+    if stdout
+        .lines()
+        .any(|line| line.to_lowercase().starts_with("weavon "))
+    {
+        return Err(format!(
+            "{binary} is Weavon, not Pandoc. Set WEAVON_ORACLE_PANDOC or --oracle to the Pandoc binary."
+        ));
+    }
+    let version = stdout.lines().next().unwrap_or("").to_owned();
+    if outcome.exit != 0 || version.is_empty() {
         return Err("the oracle did not print its version".to_owned());
     }
-    Ok(first_line.to_owned())
+    let bytes = fs::read(&oracle.binary).map_err(|e| format!("{binary}: {e}"))?;
+    let found = DeclaredOracle {
+        version,
+        sha256: weavon_core::shared::sha256_hex(&bytes),
+    };
+    let root = &session.config.root;
+    if session.config.register_oracle {
+        write_json(&root.join(DECLARED_ORACLE), &found)?;
+        println!(
+            "harness: {DECLARED_ORACLE} now declares {} with SHA-256 {}",
+            found.version, found.sha256
+        );
+    } else {
+        let declared = DeclaredOracle::load(root)?;
+        if found != declared {
+            return Err(format!(
+                "{binary} is {} with SHA-256 {}, but {DECLARED_ORACLE} declares {} with SHA-256 {}. \
+                 Use the declared binary, or run `weavon-harness record --register-oracle` \
+                 to make this binary the official oracle on purpose.",
+                found.version, found.sha256, declared.version, declared.sha256
+            ));
+        }
+    }
+    Ok((oracle, found.version))
 }
 
 #[derive(Clone, Copy)]
@@ -29,8 +98,7 @@ enum RecordUpdate {
 }
 
 pub(super) fn record(mut session: Session) -> Result<bool, String> {
-    let oracle = session.oracle()?;
-    let version = oracle_version(&oracle, &session.work_dir(0))?;
+    let (oracle, version) = checked_oracle(&session)?;
     let all = session.config.all;
     let mut recorded = 0usize;
     let mut errors = 0usize;
@@ -149,8 +217,7 @@ struct VerifiedFile {
 }
 
 pub(super) fn verify_oracle(session: Session) -> Result<bool, String> {
-    let oracle = session.oracle()?;
-    let version = oracle_version(&oracle, &session.work_dir(0))?;
+    let (oracle, version) = checked_oracle(&session)?;
     let cache_path = session
         .config
         .root

@@ -286,6 +286,11 @@ fn value_size(vf: u16) -> usize {
     2 * (vf & 0xFF).count_ones() as usize
 }
 
+/// Returns the offset of the x placement in a value record, if it has one.
+fn x_placement_offset(vf: u16) -> Option<usize> {
+    if vf & 0x0001 == 0 { None } else { Some(0) }
+}
+
 /// Returns the offset of the x advance in a value record, if it has one.
 fn x_advance_offset(vf: u16) -> Option<usize> {
     if vf & 0x0004 == 0 {
@@ -293,6 +298,57 @@ fn x_advance_offset(vf: u16) -> Option<usize> {
     } else {
         Some(2 * (vf & 0x0003).count_ones() as usize)
     }
+}
+
+/// Returns `(x_placement, x_advance)` for glyph `g` from single-adjustment
+/// lookups (`GPOS` type 1, such as `halt` and `palt`). Returns `None` when no
+/// lookup covers `g`.
+pub(crate) fn single_pos(gpos: &[u8], lookups: &[u16], g: u16) -> Option<(i16, i16)> {
+    let mut total: Option<(i16, i16)> = None;
+    let mut remaining = MAX_SUBTABLES_PER_CALL;
+    for &index in lookups {
+        if remaining == 0 {
+            break;
+        }
+        visit_subtables(gpos, index, 9, &mut remaining, &mut |kind, sub| {
+            if kind != 1 {
+                return false;
+            }
+            if let Some((xp, xa)) = single_value(sub, g) {
+                let (prev_xp, prev_xa) = total.unwrap_or((0, 0));
+                total = Some((prev_xp.saturating_add(xp), prev_xa.saturating_add(xa)));
+                return true;
+            }
+            false
+        });
+    }
+    total
+}
+
+/// Reads `(x_placement, x_advance)` for glyph `g` from one `GPOS` type 1 subtable.
+fn single_value(sub: &[u8], g: u16) -> Option<(i16, i16)> {
+    let ci = coverage_index(coverage(sub)?, g)?;
+    let vf = u16_at(sub, 4)?;
+    let pos = match u16_at(sub, 0)? {
+        1 => 6,
+        2 => {
+            let count = usize::from(u16_at(sub, 6)?);
+            if ci >= count {
+                return None;
+            }
+            8usize.checked_add(ci.checked_mul(value_size(vf))?)?
+        }
+        _ => return None,
+    };
+    let xp = match x_placement_offset(vf) {
+        Some(o) => i16_at(sub, pos + o)?,
+        None => 0,
+    };
+    let xa = match x_advance_offset(vf) {
+        Some(o) => i16_at(sub, pos + o)?,
+        None => 0,
+    };
+    Some((xp, xa))
 }
 
 /// Returns the x advance adjustment of the first glyph of a pair from the

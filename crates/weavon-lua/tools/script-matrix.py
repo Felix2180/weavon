@@ -8,7 +8,7 @@ Usage (from the root of the worktree, after `. env.sh`):
     python3 -I crates/weavon-lua/tools/script-matrix.py
 
 The tool writes `crates/weavon-lua/tests/replay/scripts.txt` and runs each
-case with Pandoc 3.13 (`$WEAVON_ORACLE_PANDOC`) in a temporary folder, one
+case with Pandoc 3.14 (`$WEAVON_ORACLE_PANDOC`) in a temporary folder, one
 process at a time with a limit of 60 s. It writes the exit code and the
 output to `scripts-expected.txt`: the standard output for the exit code 0
 and the standard error for each other code. An interpreter case writes its

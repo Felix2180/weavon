@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "cluster-a_a_#cmd": {
       "key": "dcae8a26c2ec1cc1",

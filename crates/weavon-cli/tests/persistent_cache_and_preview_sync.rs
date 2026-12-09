@@ -333,17 +333,22 @@ impl Drop for RunningServer {
 }
 
 fn start_preview_cli(work: &Work, args: &[&str]) -> (RunningServer, String) {
-    let mut child = Command::new(WEAVON)
-        .args(args)
+    let mut cmd = Command::new(WEAVON);
+    cmd.args(args)
         .current_dir(&work.0)
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HOME", work.0.join(".home"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn weavon preview");
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    for key in ["SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP"] {
+        if let Some(val) = std::env::var_os(key) {
+            cmd.env(key, val);
+        }
+    }
+    let mut child = cmd.spawn().expect("spawn weavon preview");
     let stderr = child.stderr.take().expect("stderr");
     let mut reader = BufReader::new(stderr);
     let mut line = String::new();

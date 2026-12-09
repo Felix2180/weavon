@@ -107,12 +107,15 @@ class Steps(unittest.TestCase):
         self.assertEqual(record["steps"][-1]["status"], "not-run")
 
     def test_the_real_gate_has_each_step_of_the_contract(self):
-        self.assertEqual([s.name for s in gate.STEPS],
-                         ["format", "licence", "oracle-sha256", "no-oracle-call", "lints", "docs", "tests",
-                          "tool-tests", "oracle-heap-harness", "oracle-heap-pandoc", "oracle-heap-corpus",
-                          "oracle-heap-commonmark", "baseline-harness", "baseline-pandoc", "baseline-corpus",
-                          "oracle-sha256-corpus", "json-duplicate-key-corpus",
-                          "harness", "harness-verdicts", "measurement"])
+        names = [s.name for s in gate.STEPS]
+        expected_shared = [c.name for c in gate.unified_gate.checks_for_profile("measure")]
+        expected_measure = [
+            "oracle-sha256", "tests", "oracle-heap-harness", "oracle-heap-pandoc",
+            "oracle-heap-corpus", "oracle-heap-commonmark", "baseline-harness",
+            "baseline-pandoc", "baseline-corpus", "oracle-sha256-corpus",
+            "json-duplicate-key-corpus", "harness", "harness-verdicts", "measurement",
+        ]
+        self.assertEqual(names, expected_shared + expected_measure)
 
     def test_the_oracle_check_rejects_a_different_executable(self):
         path = self.runs / "oracle"
@@ -127,7 +130,7 @@ class Steps(unittest.TestCase):
         path = self.runs / code
         path.parent.mkdir(parents=True)
         log = self.runs / "source.log"
-        with mock.patch.object(gate, "ROOT", self.runs), mock.patch.object(measure, "git", return_value=f"{code}\0"):
+        with mock.patch.object(gate, "ROOT", self.runs):
             for argument in ['"pandoc"', 'r##"pandoc"##', 'r###"/usr/bin/pandoc"###',
                              '/* first /* nested */ last */ "pandoc"', '// call\n"pandoc"']:
                 with self.subTest(argument=argument):
@@ -139,8 +142,13 @@ class Steps(unittest.TestCase):
         self.assertIsNotNone(gate.ORACLE_REFERENCE.search(gate.without_rust_comments(code)))
 
     def test_the_source_check_reports_an_unreadable_file_as_a_failed_step(self):
-        code = "crates/converter/src/lib.rs"
-        with mock.patch.object(gate, "ROOT", self.runs), mock.patch.object(measure, "git", return_value=f"{code}\0"):
+        repo = self.runs / "unreadable"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        code = Path("crates/converter/src/lib.rs")
+        (repo / code).parent.mkdir(parents=True)
+        (repo / code).write_bytes(b"\xff\xfe\xfd")
+        with mock.patch.object(gate, "ROOT", repo):
             self.assertIn(f"cannot read {code}", gate.no_oracle_call(None, self.runs / "source.log"))
 
     def test_the_source_check_also_scans_untracked_crate_sources(self):
@@ -152,7 +160,7 @@ class Steps(unittest.TestCase):
         path.parent.mkdir(parents=True)
         path.write_text('fn bad() { Command::new("pandoc"); }\n', encoding="utf-8")
         log = self.runs / "untracked.log"
-        with mock.patch.object(gate, "ROOT", repo), mock.patch.object(measure, "git", return_value=""):
+        with mock.patch.object(gate, "ROOT", repo):
             self.assertIn(f"{code}:1", gate.no_oracle_call(None, log))
 
 

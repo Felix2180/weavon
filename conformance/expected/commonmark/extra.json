@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "deep-bracket-link#read": {
       "key": "6f7bb06db5eb6c01",

@@ -781,7 +781,17 @@ impl Parser<'_> {
             .saturating_sub(self.bytes)
             .min(self.context.limits.max_resource_size);
         let max = usize::try_from(remaining).unwrap_or(usize::MAX);
-        let name = Path::new(name);
+        let name_str = name;
+        let name = Path::new(name_str);
+        let is_abs = name_str.starts_with('/') || name.is_absolute();
+        let keep_backslash = name_str.contains('\\')
+            || relative_to.is_some_and(|p| p.to_string_lossy().contains('\\'))
+            || self
+                .context
+                .state
+                .resource_path
+                .iter()
+                .any(|p| p.contains('\\'));
         let resource_path = self.context.state.resource_path.clone();
         let fallback = if relative_to.is_none() {
             resource_path.as_slice()
@@ -791,27 +801,24 @@ impl Parser<'_> {
         let dirs = relative_to
             .into_iter()
             .chain(fallback.iter().map(Path::new));
-        let paths = name
-            .is_absolute()
+        let paths = is_abs
             .then(|| name.to_path_buf())
             .into_iter()
-            .chain(
-                dirs.filter(|_| !name.is_absolute())
-                    .map(|dir| dir.join(name)),
-            );
+            .chain(dirs.filter(|_| !is_abs).map(|dir| dir.join(name)));
         for path in paths {
             let path = normalize_path(&path);
             let cache_key = normalize_path(&self.working_dir.join(&path));
+            let host_path = if keep_backslash {
+                path.to_string_lossy().into_owned()
+            } else {
+                path.to_string_lossy().replace('\\', "/")
+            };
             let (text, size) = if let Some((_, (text, size))) =
                 self.file_cache.iter().find(|(k, _)| k == &cache_key)
             {
                 (Rc::clone(text), *size)
             } else {
-                let bytes = match self
-                    .context
-                    .host()
-                    .read_file_limited(&path.to_string_lossy(), max)
-                {
+                let bytes = match self.context.host().read_file_limited(&host_path, max) {
                     Ok(bytes) => bytes,
                     Err(error) if error.kind() == ErrorKind::FileTooLarge => {
                         return Err(crate::BoxError::from(too_large()));

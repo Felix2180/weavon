@@ -1,4 +1,4 @@
-//! Differential tests for Pandoc 3.13 document conversion.
+//! Differential tests for <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> document conversion.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -23,17 +23,21 @@ struct Oracle {
 
 impl Oracle {
     fn new() -> Self {
-        let pandoc =
-            PathBuf::from(std::env::var_os("WEAVON_ORACLE_PANDOC").expect("Source env/env.sh."));
-        let suite =
-            PathBuf::from(std::env::var_os("WEAVON_PANDOC_SRC").expect("Source env/env.sh."))
-                .join("test");
+        let pandoc = PathBuf::from(
+            std::env::var_os("WEAVON_ORACLE_PANDOC")
+                .expect("Set WEAVON_ORACLE_PANDOC to the Pandoc executable."),
+        );
+        let suite = PathBuf::from(
+            std::env::var_os("WEAVON_PANDOC_SRC")
+                .expect("Set WEAVON_PANDOC_SRC and WEAVON_ORACLE_PANDOC."),
+        )
+        .join("test");
         assert_eq!(
             run(&pandoc, &suite, &["--version"], b"")
                 .stdout
                 .split(|byte| *byte == b'\n')
                 .next(),
-            Some(b"pandoc 3.13".as_slice())
+            Some(format!("pandoc {}", weavon_core::PANDOC_VERSION).as_bytes())
         );
         Self { pandoc, suite }
     }
@@ -658,7 +662,7 @@ fn review_cases(oracle: &Oracle, counts: &mut Counts) {
 }
 
 #[test]
-#[ignore = "requires the Pandoc 3.13 executable"]
+#[ignore = "requires the Pandoc 3.14 executable"]
 fn chunked_html_default_template_and_table_of_contents_match_pandoc() {
     let oracle = Oracle::new();
     let mut counts = Counts::default();
@@ -770,7 +774,7 @@ fn chunked_html_default_template_and_table_of_contents_match_pandoc() {
 }
 
 #[test]
-#[ignore = "requires the Pandoc 3.13 executable"]
+#[ignore = "requires the Pandoc 3.14 executable"]
 fn ansi_standalone_title_block_matches_pandoc() {
     let oracle = Oracle::new();
     let input = b"% A Title\n% Ann Author; Bob Writer\n% 2024-01-02\n\nBody.\n";
@@ -809,7 +813,7 @@ fn ansi_standalone_title_block_matches_pandoc() {
 }
 
 #[test]
-#[ignore = "requires the Pandoc 3.13 executable and non-Haskell fixtures"]
+#[ignore = "requires the Pandoc 3.14 executable and non-Haskell fixtures"]
 fn pandoc_3_13_parity() {
     let oracle = Oracle::new();
     let mut counts = Counts::default();
@@ -822,7 +826,7 @@ fn pandoc_3_13_parity() {
 }
 
 #[test]
-#[ignore = "Requires the Pandoc 3.13 executable."]
+#[ignore = "Requires the Pandoc 3.14 executable."]
 fn wave_10_tail_writer_regressions() {
     let oracle = Oracle::new();
     let cases = [
@@ -866,7 +870,7 @@ fn wave_10_tail_writer_regressions() {
 }
 
 #[test]
-#[ignore = "Requires the Pandoc 3.13 executable."]
+#[ignore = "Requires the Pandoc 3.14 executable."]
 fn context_csl_references() {
     let oracle = Oracle::new();
     let input = b"# Head\n\nStart.\n\n::: {#refs .references .csl-bib-body}\n::: {#ref-one .csl-entry}\nFirst reference.\n:::\n:::\n";

@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "cite-author-in-text#e2e:html": {
       "key": "f4e4a45b4f0cc02f",

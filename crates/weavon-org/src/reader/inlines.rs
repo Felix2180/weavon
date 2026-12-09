@@ -564,10 +564,18 @@ impl Parser<'_> {
                     Footnote::Inline(body) => self
                         .inlines_before(body, Some(']'), depth + 1)
                         .map(|text| vec![Block::Para(text)]),
-                    Footnote::Blocks(body) => {
+                    Footnote::Blocks {
+                        body,
+                        blank_or_end_after,
+                    } => {
                         let outer = std::mem::replace(&mut self.in_plain_item, false);
-                        let blocks = self.blocks(&body.lines().collect::<Vec<_>>(), depth + 1);
+                        let outer_blank_or_end =
+                            std::mem::replace(&mut self.blank_or_end_after, *blank_or_end_after);
+                        let lines = body.lines().collect::<Vec<_>>();
+                        let blocks =
+                            self.source_blocks(&lines, depth + 1, false, false, None, false);
                         self.in_plain_item = outer;
+                        self.blank_or_end_after = outer_blank_or_end;
                         blocks
                     }
                 };
@@ -901,31 +909,12 @@ impl Parser<'_> {
         if self.setting("tex", "t") == "nil" {
             return Some((end, TokenItem::Skip));
         }
-        if pos == 0 {
-            // An environment that starts a paragraph keeps its text.
-            return token(
-                end,
-                Inline::raw_inline(
-                    Format::new("latex"),
-                    weavon_core::shared::text_from(weavon_core::shared::str_to(text, end)),
-                ),
-            );
-        }
-        // Inside a paragraph, the indentation of each line becomes one space.
-        let mut raw = String::with_capacity(end - pos);
-        let mut lines = weavon_core::shared::str_range(text, pos, end).split('\n');
-        raw.push_str(lines.next().unwrap_or_default());
-        for line in lines {
-            raw.push('\n');
-            let content = line.trim_start_matches([' ', '\t']);
-            if content.len() < line.len() {
-                raw.push(' ');
-            }
-            raw.push_str(content);
-        }
         token(
             end,
-            Inline::raw_inline(Format::new("latex"), weavon_core::shared::text_owned(raw)),
+            Inline::raw_inline(
+                Format::new("latex"),
+                weavon_core::shared::text_from(weavon_core::shared::str_range(text, pos, end)),
+            ),
         )
     }
 }

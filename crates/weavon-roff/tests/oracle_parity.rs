@@ -1,4 +1,4 @@
-//! Compare roff conversions with Pandoc 3.13 and the recorded baseline.
+//! Compare roff conversions with <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> and the recorded baseline.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::fs;
@@ -26,7 +26,10 @@ impl Oracle {
             repo,
         };
         let version = oracle.run(&["--version"], "");
-        assert!(String::from_utf8_lossy(&version.stdout).starts_with("pandoc 3.13\n"));
+        assert!(
+            String::from_utf8_lossy(&version.stdout)
+                .starts_with(&format!("pandoc {}\n", weavon_core::PANDOC_VERSION))
+        );
         oracle
     }
 
@@ -382,7 +385,7 @@ with open(sys.argv[1], 'rb') as handle:
         );
         let mut ctx = Context::pure();
         let actual = read("mdoc", input, "", &mut ctx);
-        // Pandoc 3.13 exits with an internal parser error for these final sections.
+        // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> exits with an internal parser error for these final sections.
         if matches!(
             id,
             "synopsis-pump" | "synopsis-valve" | "synopsis-filter" | "synopsis-gauge"
@@ -409,7 +412,7 @@ with open(sys.argv[1], 'rb') as handle:
 }
 
 #[test]
-#[ignore = "Requires Pandoc 3.13, its text fixtures, and the local corpus."]
+#[ignore = "Requires Pandoc 3.14, its text fixtures, and the local corpus."]
 fn oracle_parity() {
     let oracle = Oracle::new();
     let (commands, count) = commands(&oracle);
@@ -489,7 +492,7 @@ fn check_synopsis_subsection(oracle: &Oracle) {
 }
 
 #[test]
-#[ignore = "Requires the Pandoc 3.13 executable."]
+#[ignore = "Requires the Pandoc 3.14 executable."]
 fn predefined_strings_and_spanned_tables() {
     let oracle = Oracle::new();
     let source = concat!(
@@ -518,7 +521,7 @@ fn predefined_strings_and_spanned_tables() {
 }
 
 #[test]
-#[ignore = "Requires the Pandoc 3.13 executable."]
+#[ignore = "Requires the Pandoc 3.14 executable."]
 fn medium_highlighting_and_ms_bibliography() {
     let oracle = Oracle::new();
     for (finding, format, input) in [

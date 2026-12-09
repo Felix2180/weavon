@@ -94,7 +94,7 @@ fn fetch_media_url(
 }
 
 /// Extracts media into `dir` and rewrites matching `Image` URLs in `doc` to
-/// match Pandoc 3.13's `--extract-media` output.
+/// match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->'s `--extract-media` output.
 ///
 /// Outside `--sandbox`, also fetches referenced local images (and `data:` URIs)
 /// into `context.media` within `context.limits`, replacing missing local images
@@ -667,13 +667,11 @@ fn caller_font_files(settings: &Settings) -> HashSet<String> {
     for (name, value) in &settings.metadata {
         if is_font_field(name) {
             match value {
-                MetaValue::MetaList(items) => values.extend(
-                    items
-                        .iter()
-                        .map(|item| weavon::shared::stringify_meta(item).into_string()),
-                ),
+                MetaValue::MetaList(items) => {
+                    values.extend(items.iter().map(weavon_pdf::embedded_font_meta_text));
+                }
                 MetaValue::MetaBool(_) => {}
-                other => values.push(weavon::shared::stringify_meta(other).into_string()),
+                other => values.push(weavon_pdf::embedded_font_meta_text(other)),
             }
         }
     }

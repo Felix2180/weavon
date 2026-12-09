@@ -17,7 +17,7 @@ pandoc-server --port 3030 --timeout 2
 pandoc-server.cgi
 ```
 
-You can also pass `--compat=pandoc-<!-- fact:pandoc_version_num -->3.14<!-- /fact -->` (or its alias `--compat=pandoc-3.13`) to `weavon server` to disable the native routes while keeping the `weavon` binary name.
+You can also pass `--compat=pandoc` to `weavon server` to disable the native routes while keeping the `weavon` binary name.
 
 Native mode listens on `127.0.0.1`, so only the local computer can connect. Compat mode keeps the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> behaviour and listens on all network interfaces (`0.0.0.0`).
 
@@ -62,7 +62,7 @@ Each request runs with a cooperative `CancelToken` tied to the `--timeout` deadl
 
 Choose the build profile that fits how you operate `weavon server` in production.
 
-- **Supervisor fail-fast (`--profile dist`).** The prebuilt `dist` CLI binary and the published `ghcr.io/weavon/weavon` container image are compiled with `panic = "abort"` (saving about 2.2 MB, giving an <!-- fact:binary_size_mb -->8.98 MB<!-- /fact --> shipped macOS ARM64 binary at <!-- fact:binary_size_bytes -->8,979,200 bytes<!-- /fact -->). On an unexpected internal error, the panic hook prints a diagnostic and exits with code 62. Run the `dist` binary or `ghcr.io/weavon/weavon` with `--restart` or behind a process supervisor such as `systemd` or Kubernetes so any fatal internal error restarts a fresh worker immediately.
+- **Supervisor fail-fast (`--profile dist`).** The prebuilt `dist` CLI binary and the published `ghcr.io/weavon/weavon` container image are compiled with `panic = "abort"` (giving an <!-- fact:binary_size_mb -->8.98 MB<!-- /fact --> shipped macOS ARM64 binary at <!-- fact:binary_size_bytes -->8,979,200 bytes<!-- /fact -->). On an unexpected internal error, the panic hook prints a diagnostic and exits with code 62. Run the `dist` binary or `ghcr.io/weavon/weavon` with `--restart` or behind a process supervisor such as `systemd` or Kubernetes so any fatal internal error restarts a fresh worker immediately.
 - **In-process HTTP 500 recovery (`--profile dist-lib` or `--release`).** If you want worker threads to catch an unexpected panic in process with `catch_unwind` and return HTTP 500 without restarting the server process, build `weavon-cli` with `--profile dist-lib` or `--release`, or build the Docker image from source with `docker build --build-arg WEAVON_SOURCE=source .`, which keeps `panic = "unwind"`.
 
 ```sh

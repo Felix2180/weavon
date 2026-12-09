@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "emphasis-filter#read": {
       "key": "0563cddb3d35f627",

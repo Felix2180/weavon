@@ -283,8 +283,20 @@ pub(crate) fn copy_file(source: &str, target: &str) -> Result<(), CopyFailure> {
     let (temporary, mut file) =
         temporary_file(&directory).map_err(|e| fail(Some(&directory), "openBinaryTempFile", e))?;
     let copied = (|| {
-        let mut input = std::fs::File::open(source)
-            .map_err(|e| fail(Some(source), "copyFileToHandle:openFdAt", e))?;
+        let mut input = std::fs::File::open(source).map_err(|e| {
+            if cfg!(windows)
+                && e.kind() == io::ErrorKind::PermissionDenied
+                && std::path::Path::new(source).is_dir()
+            {
+                fail(
+                    None,
+                    "copyFileToHandle:openFile",
+                    io::Error::from(io::ErrorKind::IsADirectory),
+                )
+            } else {
+                fail(Some(source), "copyFileToHandle:openFdAt", e)
+            }
+        })?;
         let metadata = input
             .metadata()
             .map_err(|e| fail(Some(source), "copyFileToHandle:openFdAt", e))?;
@@ -302,8 +314,16 @@ pub(crate) fn copy_file(source: &str, target: &str) -> Result<(), CopyFailure> {
         // (exFAT) refuses the change, and the copy is still correct.
         let _ = std::fs::set_permissions(&temporary, metadata.permissions());
         std::fs::rename(&temporary, target).map_err(|e| {
-            if e.kind() == io::ErrorKind::IsADirectory {
-                fail(Some(target), "renameFile", e)
+            if e.kind() == io::ErrorKind::IsADirectory
+                || (cfg!(windows)
+                    && e.kind() == io::ErrorKind::PermissionDenied
+                    && std::path::Path::new(target).is_dir())
+            {
+                fail(
+                    Some(target),
+                    "renameFile",
+                    io::Error::from(io::ErrorKind::IsADirectory),
+                )
             } else {
                 fail(
                     None,

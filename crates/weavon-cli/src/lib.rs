@@ -125,7 +125,7 @@ Common options:
       --pdf-engine=ENG  PDF engine: embedded (default), typst, xelatex, lualatex, pdflatex
       --clean           Clean markup for LLM and retrieval output
       --profile=NAME    Apply a profile from weavon.yaml
-      --compat=MODE     Select native or pandoc-3.14 compatibility mode
+      --compat=MODE     Select native or pandoc compatibility mode
 
 Run 'weavon --help-all' for the complete list of native and Pandoc options.
 ";
@@ -149,7 +149,7 @@ pub fn try_fast_version() -> Option<i32> {
     let display_program = if mode.is_native() { "weavon" } else { program };
     let dir = default_user_data_dir();
     let text = info::version_text(display_program, &dir);
-    Some(exit_code(write_stdout(text.as_bytes()).map(|()| 0), None))
+    Some(exit_code(write_stdout_text(&text).map(|()| 0), None))
 }
 
 /// Returns `"pandoc"` or `"weavon"` for the `--version` fast path, or `None`
@@ -206,7 +206,7 @@ pub fn main_with_args(args: Vec<String>) -> i32 {
             let display_program = if mode.is_native() { "weavon" } else { &program };
             let dir = default_user_data_dir();
             let text = info::version_text(display_program, &dir);
-            return exit_code(write_stdout(text.as_bytes()).map(|()| 0), None);
+            return exit_code(write_stdout_text(&text).map(|()| 0), None);
         }
         return run(&args);
     }
@@ -216,10 +216,10 @@ pub fn main_with_args(args: Vec<String>) -> i32 {
         match server_dispatch(&program, rest, variable.as_deref()) {
             Some(ServerDispatch::Cgi(arguments)) => {
                 let result = if version_requested(arguments) {
-                    write_stdout(
-                        info::version_text(server_program(&program), &default_user_data_dir())
-                            .as_bytes(),
-                    )
+                    write_stdout_text(&info::version_text(
+                        server_program(&program),
+                        &default_user_data_dir(),
+                    ))
                 } else {
                     weavon_server::run_cgi().map_err(|error| Error::App(error.to_string().into()))
                 };
@@ -279,7 +279,7 @@ enum ServerDispatch<'a> {
 /// `weavon-server` and the `server` subcommand, the mode comes from
 /// `--compat`, then `WEAVON_COMPAT` (`variable`), then the program name, as
 /// for a conversion. So `weavon server` serves the native routes and
-/// `pandoc server` and `weavon --compat=pandoc-3.13 server` do not.
+/// `pandoc server` and `weavon --compat=pandoc server` do not.
 #[cfg(feature = "server")]
 fn server_dispatch<'a>(
     program: &str,
@@ -338,15 +338,16 @@ fn run_server(program: &str, mode: CompatMode, arguments: &[String]) -> i32 {
         Ok(ServerCliAction::Run(config)) => weavon_server::run_server(&config.with_compat(mode)),
         Ok(ServerCliAction::Help(text)) => {
             if mode.is_native() {
-                write_stdout(native_server_help(program).as_bytes())
+                write_stdout_text(&native_server_help(program))
             } else {
-                write_stdout(text.as_bytes())
+                write_stdout_text(&text)
             }
         }
         // Pandoc prints the text of `pandoc --version`.
-        Ok(ServerCliAction::Version(_)) => write_stdout(
-            info::version_text(server_program(program), &default_user_data_dir()).as_bytes(),
-        ),
+        Ok(ServerCliAction::Version(_)) => write_stdout_text(&info::version_text(
+            server_program(program),
+            &default_user_data_dir(),
+        )),
         Err(error) => {
             let _ = write!(std::io::stderr(), "{error}");
             return error.exit_code();
@@ -489,6 +490,29 @@ pub(crate) fn parse_pandoc_data_dirs(raw: &std::ffi::OsStr) -> Vec<String> {
         .collect()
 }
 
+/// Strips a Windows `\\?\` verbatim prefix when the path is a standard drive
+/// or UNC path so downstream relative-segment joins (`${.}/../x`) stay valid
+/// Win32 paths.
+fn strip_verbatim_prefix(path: &std::path::Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows) {
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            return format!(r"\\{rest}");
+        }
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            let bytes = rest.as_bytes();
+            if bytes.len() >= 3
+                && bytes[0].is_ascii_alphabetic()
+                && bytes[1] == b':'
+                && bytes[2] == b'\\'
+            {
+                return rest.to_owned();
+            }
+        }
+    }
+    text.into_owned()
+}
+
 /// The system services of the option phase.
 struct NativeEnvironment {
     defaults_stack: Vec<String>,
@@ -509,7 +533,30 @@ impl Environment for NativeEnvironment {
 
 impl defaults::Loader for NativeEnvironment {
     fn read(&mut self, path: &str) -> std::io::Result<Vec<u8>> {
-        std::fs::read(path)
+        std::fs::read(path).map_err(|error| {
+            if cfg!(windows) {
+                if error.kind() == std::io::ErrorKind::PermissionDenied
+                    && std::path::Path::new(path).is_dir()
+                {
+                    return std::io::Error::new(std::io::ErrorKind::IsADirectory, "Is a directory");
+                }
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && std::path::Path::new(path)
+                        .ancestors()
+                        .skip(1)
+                        .any(|ancestor| {
+                            !ancestor.as_os_str().is_empty()
+                                && std::fs::metadata(ancestor).is_ok_and(|meta| !meta.is_dir())
+                        })
+                {
+                    return std::io::Error::new(
+                        std::io::ErrorKind::NotADirectory,
+                        "Not a directory",
+                    );
+                }
+            }
+            error
+        })
     }
 
     fn user_data_dir(&mut self, data_dir: Option<&str>) -> String {
@@ -521,11 +568,11 @@ impl defaults::Loader for NativeEnvironment {
     }
 
     fn absolute(&mut self, path: &str) -> String {
-        let path = if path.starts_with('/') {
+        let path = if std::path::Path::new(path).is_absolute() || path.starts_with('/') {
             path.to_owned()
         } else {
             let cwd = std::env::current_dir().unwrap_or_default();
-            format!("{}/{path}", cwd.to_string_lossy())
+            format!("{}/{path}", strip_verbatim_prefix(&cwd))
         };
         defaults::collapse_separators(&path)
     }
@@ -534,9 +581,9 @@ impl defaults::Loader for NativeEnvironment {
         if let Ok(canonical) = std::fs::canonicalize(path)
             && let Some(parent) = canonical.parent()
         {
-            return defaults::collapse_separators(&parent.to_string_lossy());
+            return defaults::collapse_separators(&strip_verbatim_prefix(parent));
         }
-        let dir = match path.rfind('/') {
+        let dir = match path.rfind(['/', '\\']) {
             Some(0) => "/",
             Some(index) => &path[..index],
             None => ".",
@@ -585,9 +632,13 @@ fn check_parsed(parsed: &opts::Parsed, mode: CompatMode) -> Result<()> {
             message.push_str(&weavon_data::concat2(&hint, "\n"));
         }
     }
-    let program = if mode.is_native() { "weavon" } else { "pandoc" };
+    let help_hint = if mode.is_native() {
+        "Try weavon --help-all or weavon help convert for more information."
+    } else {
+        "Try pandoc --help for more information."
+    };
     Err(Error::Option(
-        weavon_data::concat4(&message, "Try ", program, " --help for more information.").into(),
+        weavon_data::concat2(&message, help_hint).into(),
     ))
 }
 
@@ -607,25 +658,31 @@ fn apply_actions(
 
 fn run_help_subcommand(arguments: &[String]) -> Result<i32> {
     let Some(topic) = arguments.first().map(String::as_str) else {
-        write_stdout(info::native_help().as_bytes())?;
+        write_stdout_text(&info::native_help())?;
         return Ok(0);
     };
     if matches!(topic, "--all" | "all") {
-        write_stdout(info::native_help_all().as_bytes())?;
+        write_stdout_text(&info::native_help_all())?;
         return Ok(0);
     }
     if matches!(topic, "help" | "-h" | "--help") {
-        write_stdout(b"Usage: weavon help [COMMAND | --all]\n\n")?;
-        write_stdout(info::native_help().as_bytes())?;
+        write_stdout_text("Usage: weavon help [COMMAND | --all]\n\n")?;
+        write_stdout_text(&info::native_help())?;
+        return Ok(0);
+    }
+    if topic == "version" {
+        write_stdout(
+            b"Usage: weavon version\n\nPrints the Weavon version, features, and default user data directory.\nIf a regular file named 'version' exists in the current directory, weavon converts that file instead.\nUse 'weavon --version' to always print the version.\n",
+        )?;
         return Ok(0);
     }
     if topic == "convert" {
-        write_stdout(CONVERT_HELP.as_bytes())?;
+        write_stdout_text(CONVERT_HELP)?;
         return Ok(0);
     }
     #[cfg(feature = "server")]
     if topic == "server" {
-        write_stdout(native_server_help("weavon").as_bytes())?;
+        write_stdout_text(&native_server_help("weavon"))?;
         return Ok(0);
     }
     if let Some(command) = subcommands::Subcommand::from_name(topic) {
@@ -647,7 +704,7 @@ fn check_mistyped_subcommand(positional: &[String]) -> Result<()> {
     if first == "-"
         || convert::is_http_url(first)
         || first.contains(['.', '/', '\\'])
-        || std::path::Path::new(first).exists()
+        || std::path::Path::new(first).is_file()
     {
         return Ok(());
     }
@@ -674,17 +731,24 @@ fn run_checked(
 ) -> Result<i32> {
     if version_requested(rest) {
         let display_program = if mode.is_native() { "weavon" } else { program };
-        write_stdout(info::version_text(display_program, &default_user_data_dir()).as_bytes())?;
+        write_stdout_text(&info::version_text(
+            display_program,
+            &default_user_data_dir(),
+        ))?;
         return Ok(0);
     }
     if mode.is_native() {
         if rest.is_empty() && std::io::stdin().is_terminal() {
-            write_stdout(info::native_help().as_bytes())?;
+            write_stdout_text(&info::native_help())?;
             return Ok(0);
         }
         if let Some((name, arguments)) = rest.split_first() {
             if name == "help" {
                 return run_help_subcommand(arguments);
+            }
+            if name == "version" && arguments.is_empty() && !std::path::Path::new(name).is_file() {
+                write_stdout(info::version_text("weavon", &default_user_data_dir()).as_bytes())?;
+                return Ok(0);
             }
             if name == "convert" {
                 if arguments.is_empty() && std::io::stdin().is_terminal()
@@ -718,12 +782,18 @@ fn run_info(command: &cli::InfoCommand, program: &str, settings: &Settings) -> R
         .data_dir
         .clone()
         .unwrap_or_else(default_user_data_dir);
-    write_stdout(&info::run(
-        command,
-        program,
-        &data_dir,
-        settings.native.mode,
-    )?)
+    let bytes = info::run(command, program, &data_dir, settings.native.mode)?;
+    let bytes = if info::command_uses_native_eol(command, &bytes) {
+        info::apply_native_eol(bytes, cfg!(windows))
+    } else {
+        bytes
+    };
+    write_stdout(&bytes)
+}
+
+fn write_stdout_text(text: &str) -> Result<()> {
+    let bytes = info::apply_native_eol(text.as_bytes().to_vec(), cfg!(windows));
+    write_stdout(&bytes)
 }
 
 /// Runs a conversion in native mode: the native options, `weavon.yaml`,
@@ -912,25 +982,9 @@ fn version_requested(arguments: &[String]) -> bool {
         .any(|arg| arg == "-v" || arg == "--version")
 }
 
-/// Runs the Lua interpreter with the arguments after `pandoc lua`. The
-/// options of the interpreter are not implemented (I-LUA-29); `--` before
-/// the script is permitted, and the script sees it in `arg[-1]`.
+/// Runs the Lua interpreter with the arguments after `pandoc lua`.
 fn lua_interpreter(program: &str, arguments: &[String]) -> Result<()> {
-    let (options, arguments) = match arguments.split_first() {
-        Some((first, _)) if first == "--" => arguments.split_at(1),
-        Some((first, _)) if first.len() > 1 && first.starts_with('-') => {
-            return Err(Error::App(
-                weavon_data::concat3(
-                    "Weavon does not support the option ",
-                    first,
-                    " of pandoc lua yet.",
-                )
-                .into(),
-            ));
-        }
-        _ => (&[][..], arguments),
-    };
-    lua::interpreter(program, options, arguments)
+    lua::interpreter(program, arguments)
 }
 
 /// Writes bytes to standard output. A closed downstream pipe (`BrokenPipe`)
@@ -1012,21 +1066,21 @@ mod tests {
         use CompatMode::{Native, Pandoc3_14};
 
         let http = |mode, rest: &[&str]| Some(ServerDispatch::Http(mode, args(rest)));
-        let compat = args(&["--compat=pandoc-3.13", "server", "--port=0"]);
+        let compat = args(&["--compat=pandoc-3.14", "server", "--port=0"]);
         assert_eq!(
             server_dispatch("weavon", &compat, None),
             http(Pandoc3_14, &["--port=0"])
         );
         let subcommand = args(&["server"]);
         assert_eq!(
-            server_dispatch("weavon", &subcommand, Some("pandoc-3.13")),
+            server_dispatch("weavon", &subcommand, Some("pandoc-3.14")),
             http(Pandoc3_14, &[])
         );
         assert_eq!(
             server_dispatch("pandoc", &subcommand, Some("native")),
             http(Native, &[])
         );
-        let option = args(&["--compat", "pandoc-3.13"]);
+        let option = args(&["--compat", "pandoc-3.14"]);
         assert_eq!(
             server_dispatch("weavon-server", &option, None),
             http(Pandoc3_14, &[])
@@ -1114,7 +1168,7 @@ mod tests {
         for rest in [
             &[][..],
             &["--version", "input.md"],
-            &["--compat=pandoc-3.13", "--version"],
+            &["--compat=pandoc-3.14", "--version"],
             &["server", "--help"],
             &["-sv"],
         ] {
@@ -1145,5 +1199,31 @@ mod tests {
         ] {
             assert_eq!(fast_version_program(special), None, "{special}");
         }
+    }
+
+    #[test]
+    fn native_version_word_prints_version_when_no_file_exists() {
+        assert!(!std::path::Path::new("version").exists());
+        let code = run_checked("weavon", CompatMode::Native, false, &args(&["version"])).unwrap();
+        assert_eq!(code, 0);
+        let compat_err =
+            run_checked("weavon", CompatMode::Pandoc3_14, true, &args(&["version"])).unwrap_err();
+        assert_eq!(compat_err.exit_code(), 1);
+    }
+
+    #[test]
+    fn unknown_option_points_to_help_all_in_native_mode_and_stays_pandoc_in_compat() {
+        let parsed = opts::parse_with_native(&args(&["--unknown-flag"]), native::native_options());
+        let native_err = check_parsed(&parsed, CompatMode::Native).unwrap_err();
+        assert_eq!(
+            native_err.to_string(),
+            "Unknown option --unknown-flag.\nTry weavon --help-all or weavon help convert for more information."
+        );
+        let compat_parsed = opts::parse(&args(&["--clean"]));
+        let compat_err = check_parsed(&compat_parsed, CompatMode::Pandoc3_14).unwrap_err();
+        assert_eq!(
+            compat_err.to_string(),
+            "Unknown option --clean.\nTry pandoc --help for more information."
+        );
     }
 }

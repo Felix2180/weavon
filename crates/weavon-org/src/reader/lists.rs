@@ -3,12 +3,12 @@ use weavon_ast::{Block, Inline, ListAttributes, ListNumberDelim, ListNumberStyle
 use weavon_core::Extension;
 
 use super::Parser;
-use super::blocks::{Boundaries, block_mark, silent_greater_block};
+use super::blocks::{Boundaries, block_mark, heading, silent_greater_block};
 use super::directives::Affiliated;
 
 #[derive(Clone, Copy)]
 pub(super) struct Marker<'a> {
-    indent: usize,
+    pub(super) indent: usize,
     ordering: Option<(ListNumberStyle, ListNumberDelim)>,
     text: &'a str,
 }
@@ -68,9 +68,22 @@ impl Marker<'_> {
     }
 }
 
+/// Moves the blank lines before the next line of an item into `child`. Two
+/// blank lines stay two, so that a nested single-line item still ends there.
+fn keep_gap(child: &mut Vec<&str>, blank: &mut usize, pending_blank: &mut bool) {
+    let lines = if *blank > 0 {
+        (*blank).min(2)
+    } else {
+        usize::from(*pending_blank)
+    };
+    child.extend(std::iter::repeat_n("", lines));
+    (*blank, *pending_blank) = (0, false);
+}
+
 impl Parser<'_> {
     /// Reads the list that starts at `lines[start]` and returns it with its
-    /// number of lines. `boundaries` belong to `lines`.
+    /// number of lines and whether two blank lines ended it. `boundaries`
+    /// belong to `lines`.
     pub(super) fn list(
         &mut self,
         lines: &[&str],
@@ -78,7 +91,7 @@ impl Parser<'_> {
         boundaries: &Boundaries,
         first: Marker<'_>,
         depth: usize,
-    ) -> Result<(Block, usize)> {
+    ) -> Result<(Block, usize, bool)> {
         self.check_depth(depth + 1)?;
         let offset = start;
         let lines = lines.get(start..).unwrap_or_default();
@@ -90,6 +103,7 @@ impl Parser<'_> {
         let mut terms = Vec::new();
         let mut start = 1;
         let mut loose = false;
+        let mut ended = false;
         while let Some(item) = lines.get(position).and_then(|line| marker(line, fancy)) {
             if !first.same_list(item) || (definitions && definition(item.text).is_none()) {
                 break;
@@ -111,6 +125,8 @@ impl Parser<'_> {
                 terms.push(self.inlines(term.trim(), depth + 1)?);
                 body = text.trim_start();
             }
+            // In Pandoc, an item with a headline as its text has no content.
+            let headline = heading(body).is_some();
             let mut checkbox = None;
             if tasks
                 && !definitions
@@ -145,33 +161,48 @@ impl Parser<'_> {
                 {
                     blank += 1;
                     position += 1;
-                    if blank == 2 {
+                    // Two blank lines end an item only while it is still its
+                    // marker line alone.
+                    if blank == 2 && child.len() == 1 {
                         break;
                     }
                     continue;
                 }
-                if indent <= item.indent {
-                    let Some((count, emits_block)) = self.owned_block(
-                        lines.get(position..).unwrap_or_default(),
-                        offset + position,
-                        boundaries,
-                        threshold,
-                    ) else {
-                        break;
-                    };
+                let outdented = |line: &str| {
+                    line.len() - line.trim_start_matches([' ', '\t']).len() <= item.indent
+                };
+                let rest = lines.get(position..).unwrap_or_default();
+                let owned = if indent <= item.indent {
+                    self.owned_block(rest, offset + position, boundaries, threshold)
+                } else if position
+                    .checked_sub(1)
+                    .and_then(|previous| lines.get(previous))
+                    .is_some_and(|previous| !Affiliated::default().read(previous))
+                {
+                    // A keyword inside the item takes along a block that starts
+                    // left of the item's text. Checking only the first keyword of
+                    // a run keeps the time linear.
+                    self.owned_block(rest, offset + position, boundaries, 0)
+                        .filter(|&(count, _)| {
+                            count > 1 && rest.get(count - 1).is_some_and(|line| outdented(line))
+                        })
+                } else {
+                    None
+                };
+                if let Some((count, emits_block)) = owned {
                     if emits_block {
-                        if blank > 0 || pending_blank {
-                            child.push("");
-                            blank = 0;
-                            pending_blank = false;
-                        }
+                        keep_gap(&mut child, &mut blank, &mut pending_blank);
                     } else {
                         pending_blank |= blank > 0;
                         blank = 0;
                     }
                     // The keywords and the first line of the block move to the
                     // start of the item's lines. Their columns are kept aside.
-                    for &line in lines.get(position..position + count).unwrap_or_default() {
+                    for &line in rest.get(..count).unwrap_or_default() {
+                        if indent > item.indent && !outdented(line) {
+                            child.push(weavon_core::shared::str_from(line, item.indent + 1));
+                            continue;
+                        }
                         let column = self.column(line);
                         let text = line.trim_start_matches([' ', '\t']);
                         self.moved_columns.insert(text.as_ptr().addr(), column);
@@ -185,11 +216,10 @@ impl Parser<'_> {
                     position += 1;
                     continue;
                 }
-                if blank > 0 || pending_blank {
-                    child.push("");
-                    blank = 0;
-                    pending_blank = false;
+                if indent <= item.indent {
+                    break;
                 }
+                keep_gap(&mut child, &mut blank, &mut pending_blank);
                 child.push(weavon_core::shared::str_from(line, item.indent + 1));
                 // A block belongs to the item when its first line does. Its other
                 // lines keep their indentation.
@@ -199,13 +229,24 @@ impl Parser<'_> {
                 }
                 position += 1;
             }
+            // Two blank lines after the marker line end the whole list.
+            ended = blank >= 2 && child.len() == 1;
+            let blank_or_end_after =
+                blank > 0 || pending_blank || (position == lines.len() && self.blank_or_end_after);
             let outer = (self.item_offset, self.item_parent, self.in_plain_item);
+            let outer_blank_or_end =
+                std::mem::replace(&mut self.blank_or_end_after, blank_or_end_after);
             self.item_offset = marker_column + 1;
             self.item_parent = Some((marker_column, threshold));
             self.in_plain_item |= !definitions;
             let mut tightness = ItemTightness::default();
-            let blocks = self.item_blocks(&child, depth + 1, &mut tightness);
+            let blocks = if headline {
+                Ok(Vec::new())
+            } else {
+                self.item_blocks(&child, depth + 1, &mut tightness, definitions)
+            };
             (self.item_offset, self.item_parent, self.in_plain_item) = outer;
+            self.blank_or_end_after = outer_blank_or_end;
             if outer.1.is_none() {
                 self.moved_columns.clear();
             }
@@ -229,46 +270,44 @@ impl Parser<'_> {
                     );
                 }
             }
-            let next_item = lines
-                .get(position)
-                .and_then(|line| marker(line, fancy))
-                .is_some_and(|next| {
-                    first.same_list(next) && (!definitions || definition(next.text).is_some())
-                });
+            let next_item = !ended
+                && lines
+                    .get(position)
+                    .and_then(|line| marker(line, fancy))
+                    .is_some_and(|next| {
+                        first.same_list(next) && (!definitions || definition(next.text).is_some())
+                    });
             if definitions {
-                let internal_blank = child.iter().skip(1).any(|line| line.is_empty());
-                let keep_last = (blank > 0 || pending_blank) && (next_item || internal_blank);
-                if !keep_last
-                    && let Some(last @ Block::Para(_)) = blocks.last_mut()
-                    && let Block::Para(text) = last
-                {
-                    *last = Block::Plain(std::mem::take(text));
+                // Inside a bullet or ordered list item, text that a list
+                // follows directly is plain.
+                if self.in_plain_item {
+                    tightness.plain_before_lists(&mut blocks);
                 }
-                if !keep_last && !internal_blank {
-                    for block in &mut blocks {
-                        if let Block::Para(text) = block {
-                            *block = Block::Plain(std::mem::take(text));
-                        }
-                    }
+                // In Pandoc, a paragraph that is the last block of a definition
+                // stays a paragraph only when a blank line or lines without
+                // output follow it. In the last item, the definition also needs
+                // another paragraph.
+                let separated = blank_or_end_after
+                    || tightness
+                        .trailing_para_end
+                        .is_some_and(|end| end < child.len());
+                let mut earlier = blocks.iter().rev().skip(1);
+                let has_earlier_para = earlier.any(|block| matches!(block, Block::Para(_)));
+                let keep_last = separated && (next_item || has_earlier_para);
+                if !keep_last && let Some(last) = blocks.last_mut() {
+                    make_plain(last);
                 }
             } else {
-                let trailing_blank = blank == 1 || (blank == 0 && pending_blank);
-                loose |=
-                    tightness.loosens_list(child.len(), trailing_blank, blank < 2 && next_item);
+                let trailing_blank = blank > 0 || pending_blank;
+                loose |= tightness.loosens_list(child.len(), trailing_blank, next_item);
             }
             items.push(blocks);
-            if blank == 2 {
+            if ended {
                 break;
             }
         }
         if !loose && !definitions {
-            for item in &mut items {
-                for block in item {
-                    if let Block::Para(text) = block {
-                        *block = Block::Plain(std::mem::take(text));
-                    }
-                }
-            }
+            items.iter_mut().flatten().for_each(make_plain);
         }
         Ok((
             if definitions {
@@ -291,6 +330,7 @@ impl Parser<'_> {
                 Block::BulletList(items)
             },
             position,
+            ended,
         ))
     }
 }
@@ -333,13 +373,15 @@ impl Parser<'_> {
     }
 
     /// Reads the blocks of a list item and records whether any paragraph at
-    /// this level makes the list loose. The text on the line of the marker
-    /// always starts a paragraph.
+    /// this level makes the list loose. The text on the line of the marker of
+    /// a bullet or ordered item always starts a paragraph. The text after the
+    /// term of a definition item can start any kind of block.
     fn item_blocks(
         &mut self,
         lines: &[&str],
         depth: usize,
         tightness: &mut ItemTightness,
+        definition: bool,
     ) -> Result<Vec<Block>> {
         self.check_depth(depth)?;
         // Unlike `blocks`, this keeps the source columns of the item's lines
@@ -347,7 +389,7 @@ impl Parser<'_> {
         let boundaries = Boundaries::new(lines);
         let mut blocks = Vec::new();
         let mut end = 0;
-        if lines.first().is_some_and(|line| !line.trim().is_empty()) {
+        if !definition && lines.first().is_some_and(|line| !line.trim().is_empty()) {
             end = self.paragraph_end(lines, &boundaries, 0);
             let text = self.inlines(&lines.get(..end).unwrap_or_default().join("\n"), depth + 1)?;
             if !text.is_empty() {
@@ -374,6 +416,8 @@ impl Parser<'_> {
 pub(super) struct ItemTightness {
     loose: bool,
     trailing_para_end: Option<usize>,
+    block_count: usize,
+    paras_before_list: Vec<usize>,
 }
 
 impl ItemTightness {
@@ -381,12 +425,30 @@ impl ItemTightness {
         let Some(first) = blocks.first() else {
             return;
         };
-        if let Some(para_end) = self.trailing_para_end
-            && (start > para_end || !is_list_block(first))
-        {
-            self.loose = true;
+        if let Some(para_end) = self.trailing_para_end {
+            if start > para_end || !is_list_block(first) {
+                self.loose = true;
+            } else {
+                self.paras_before_list.push(self.block_count - 1);
+            }
         }
+        self.block_count += blocks.len();
         self.trailing_para_end = matches!(blocks.last(), Some(Block::Para(_))).then_some(end);
+    }
+
+    /// Records that the next blocks do not follow the last paragraph directly.
+    /// In Pandoc this is so for the blocks of an included file, also when they
+    /// start with a list.
+    pub(super) fn separate(&mut self) {
+        self.loose |= self.trailing_para_end.take().is_some();
+    }
+
+    pub(super) fn plain_before_lists(&self, blocks: &mut [Block]) {
+        for &index in &self.paras_before_list {
+            if let Some(block) = blocks.get_mut(index) {
+                make_plain(block);
+            }
+        }
     }
 
     fn loosens_list(&self, line_count: usize, trailing_blank: bool, next_item: bool) -> bool {
@@ -397,7 +459,13 @@ impl ItemTightness {
     }
 }
 
-fn is_list_block(block: &Block) -> bool {
+fn make_plain(block: &mut Block) {
+    if let Block::Para(text) = block {
+        *block = Block::Plain(std::mem::take(text));
+    }
+}
+
+pub(super) fn is_list_block(block: &Block) -> bool {
     matches!(
         block,
         Block::BulletList(_) | Block::OrderedList(_) | Block::DefinitionList(_)

@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "all-blocks#e2e:native": {
       "key": "924bed22c3c03e85",

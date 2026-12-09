@@ -17,6 +17,26 @@ use weavon::{
 use crate::opts::{Action, Opt};
 use crate::settings::{Eol, Filter, IpynbOutput, Settings, VarJson, VarValue};
 
+/// Splits a `--resource-path` argument into folder entries. On Unix paths are
+/// separated by `:`. On Windows `;` separates entries (matching Pandoc), and a
+/// drive letter such as `C:\...` is never split on `:`; when no `;` or drive
+/// prefix is present, `:` is also accepted so cross-platform scripts work.
+fn split_resource_path(arg: &str) -> Vec<String> {
+    let has_drive = |s: &str| {
+        let b = s.as_bytes();
+        b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/')
+    };
+    let sep = if cfg!(windows) && (arg.contains(';') || has_drive(arg)) {
+        ';'
+    } else {
+        ':'
+    };
+    arg.split(sep)
+        .map(|folder| if folder.is_empty() { "." } else { folder })
+        .map(str::to_owned)
+        .collect()
+}
+
 /// An information command: it prints a text and ends the program.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InfoCommand {
@@ -417,12 +437,7 @@ pub fn apply(settings: &mut Settings, action: &Action, env: &mut dyn Environment
             }
         }
         Opt::ExtractMedia => s.extract_media = Some(arg.to_owned()),
-        Opt::ResourcePath => s.add_resource_path(
-            arg.split(':')
-                .map(|folder| if folder.is_empty() { "." } else { folder })
-                .map(str::to_owned)
-                .collect(),
-        ),
+        Opt::ResourcePath => s.add_resource_path(split_resource_path(arg)),
         Opt::IncludeInHeader => s.include_in_header.push(arg.to_owned()),
         Opt::IncludeBeforeBody => s.include_before_body.push(arg.to_owned()),
         Opt::IncludeAfterBody => s.include_after_body.push(arg.to_owned()),

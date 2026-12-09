@@ -1291,7 +1291,7 @@ fn compat_docx_output_has_no_native_fields_or_revisions() {
     )]));
     let compat = write(&doc, &WriterOptions::default(), &mut Context::pure());
     let xml = document_xml(&compat);
-    // Compat mode writes the change spans as Pandoc 3.13 does, and the
+    // Compat mode writes the change spans as <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> does, and the
     // comment spans stay text.
     for marker in ["ZOTERO", "REF ", "SEQ ", "commentRangeStart"] {
         assert!(!xml.contains(marker), "{marker}: {xml}");

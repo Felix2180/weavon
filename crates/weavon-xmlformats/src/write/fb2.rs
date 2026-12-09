@@ -124,7 +124,7 @@ impl Write<'_> {
         if let Some(MetaValue::MetaBlocks(abstract_)) = doc.meta.get("abstract") {
             info.push(compact_tag("annotation", "", self.blocks(abstract_, 0)?));
         }
-        // Pandoc 3.13 writes no keywords. Native mode writes the items of a
+        // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> writes no keywords. Native mode writes the items of a
         // list with a comma between them, the usual form in FB2 files.
         if self.opts.native_features
             && let Some(value) = doc.meta.get("keywords")

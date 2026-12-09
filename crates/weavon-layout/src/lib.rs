@@ -3,7 +3,7 @@
 //! Text layout with line wrapping for Weavon writers.
 //!
 //! This crate is a port of the Haskell library `doclayout` 0.6, which
-//! Pandoc 3.13 uses to lay out plain-text output. A [`Doc`] holds text with
+//! <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> uses to lay out plain-text output. A [`Doc`] holds text with
 //! breakable spaces, line breaks, blank lines, indentation, prefixes and
 //! fixed-width blocks. [`Doc::render`] lays the document out at a line width
 //! and gives the same bytes as Pandoc.
@@ -53,10 +53,11 @@ use weavon_layout_core::width;
 pub use operations::Trailing;
 pub use operations::{
     after_break, before_non_blank, bg, blankline, blanklines, bold, braces, brackets, cblock,
-    cblock_limited, char, chomp, chomp_trailing, cr, double_quotes, empty, fg, flush, hang, hcat,
-    hsep, inside, italic, lblock, lblock_limited, link, literal, literal_static, nest, nestle,
-    nowrap, parens, prefixed, quotes, rblock, rblock_limited, remove_final_newline, space,
-    strikeout, text, underlined, vcat, vfill, vsep,
+    cblock_limited, char, chomp, chomp_trailing, cr, double_quotes, empty, fg, flush,
+    freeze_space_before, hang, has_break, hcat, hsep, inside, italic, lblock, lblock_limited, link,
+    literal, literal_static, nest, nestle, nowrap, parens, prefixed, quotes, rblock,
+    rblock_limited, remove_final_newline, replace_top_blanklines, space, split_edges, strikeout,
+    text, underlined, vcat, vfill, vsep,
 };
 pub use sink::{FastLine, FastLineCheckpoint, Mark, Sink, Tape, tape_to_doc};
 pub use style::Color;

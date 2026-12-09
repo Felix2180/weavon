@@ -2,7 +2,7 @@
 //! Lua filters.
 //!
 //! The crate builds Lua 5.4.8 from the unchanged sources of lua.org with the
-//! compile-time configuration of Pandoc 3.13 (ADR 11 in `docs/ADR.md`).
+//! compile-time configuration of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> (ADR 11 in `docs/ADR.md`).
 //!
 //! ```
 //! use weavon_ast::{Block, Inline, Pandoc};
@@ -33,6 +33,7 @@ mod chunks;
 mod clock;
 mod construct;
 mod convert;
+mod encodings;
 mod filter;
 mod formats;
 mod host;
@@ -49,6 +50,7 @@ mod options;
 mod os;
 mod path;
 mod peek;
+mod pool;
 mod properties;
 mod push;
 mod references;
@@ -81,8 +83,12 @@ pub use filter::{
     FilterEnvironment, JsonFilter, LuaFilter, References, apply_filter, apply_filter_files,
 };
 pub use peek::{AST_BYTE_LIMIT_MESSAGE, AST_NODE_LIMIT_MESSAGE};
+pub use pool::{PoolStats, ThreadPoolGuard, enable_thread_pool, pool_stats, reset_pool_stats};
 pub use runtime::{
     CANCELLED_MESSAGE, DEADLINE_MESSAGE, FINALIZER_MESSAGE, INSTRUCTION_LIMIT_MESSAGE, LuaRuntime,
     Mode, PATTERN_LIMIT_MESSAGE, RuntimeLimits,
 };
-pub use script::{CustomScript, Invocation, ScriptKind, read_script, run_script};
+pub use script::{
+    CustomScript, InterpreterAction, InterpreterRequest, Invocation, ScriptKind,
+    parse_interpreter_args, read_script, run_interpreter, run_script,
+};

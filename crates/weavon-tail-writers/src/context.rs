@@ -76,7 +76,7 @@ pub(super) fn write(
             Val::Bool(options.extensions.contains(Extension::Tagging)),
         ),
     ];
-    (super::render_template_with(
+    let mut out = super::render_template_with(
         doc,
         options,
         context,
@@ -112,8 +112,11 @@ pub(super) fn write(
                 scope.insert("papersize", Val::text(weavon_data::concat2("A", number)));
             }
         },
-    ))
-    .map_err(Into::into)
+    )?;
+    if options.template.is_none() && !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    Ok(out)
 }
 
 struct Renderer<'a> {

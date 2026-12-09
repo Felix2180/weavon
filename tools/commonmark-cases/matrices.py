@@ -20,6 +20,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+from paths import cargo_binary  # noqa: E402
 OUT = ROOT / "tools/commonmark-cases/matrices.json"
 LIMIT = int(os.environ.get("MATRIX_SHOW", "20"))
 FORMATS = ["commonmark", "gfm", "commonmark_x"]
@@ -515,7 +517,7 @@ def record(names):
 
 
 def compare(names=None):
-    weavon = str(ROOT / "target/debug/weavon")
+    weavon = str(cargo_binary("weavon", "debug", root=ROOT))
     stored = json.loads(OUT.read_text(encoding="utf-8"))
     if names:
         stored = [e for e in stored if e["matrix"] in names]

@@ -147,7 +147,7 @@ fn source_spans_do_not_change_the_json_output() {
     let plain = run(&work, &["-f", "markdown", "-t", "json"], source);
     let compat = run(
         &work,
-        &["--compat=pandoc-3.13", "-f", "markdown", "-t", "json"],
+        &["--compat=pandoc-3.14", "-f", "markdown", "-t", "json"],
         source,
     );
     assert!(plain.status.success());
@@ -170,7 +170,7 @@ mod filters {
         let work = Work::new("filter-current");
         for version in ["1,23", "1,23,1", "1,23,1,2"] {
             let filter = work.filter("f.sh", &body(version));
-            for mode in [None, Some("--compat=pandoc-3.13")] {
+            for mode in [None, Some("--compat=pandoc-3.14")] {
                 let mut args: Vec<&str> = mode.into_iter().collect();
                 args.extend(["--filter", &filter, "-t", "plain"]);
                 let out = run(&work, &args, "x\n");
@@ -193,10 +193,10 @@ mod filters {
         assert_eq!(blocks.len(), 1, "the Null block goes away");
         assert_eq!(blocks[0]["t"], "Figure");
         assert_eq!(blocks[0]["c"][0][0], "fig1");
-        // Compat mode keeps the error of Pandoc 3.13.
+        // Compat mode keeps the error of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
         let out = run(
             &work,
-            &["--compat=pandoc-3.13", "--filter", &filter, "-t", "json"],
+            &["--compat=pandoc-3.14", "--filter", &filter, "-t", "json"],
             "x\n",
         );
         assert_eq!(out.status.code(), Some(83));
@@ -226,7 +226,7 @@ mod filters {
             assert!(stderr.contains("pandoc-api-version 1.23.1.2"), "{stderr}");
             let out = run(
                 &work,
-                &["--compat=pandoc-3.13", "--filter", &filter, "-t", "plain"],
+                &["--compat=pandoc-3.14", "--filter", &filter, "-t", "plain"],
                 "x\n",
             );
             assert!(
@@ -519,12 +519,12 @@ assert(not pcall(PANDOC_API_VERSION.must_be_at_least, PANDOC_API_VERSION, "1.24"
 function Para() return pandoc.Para("ok") end
 "#,
     );
-    for mode in [None, Some("--compat=pandoc-3.13")] {
+    for mode in [None, Some("--compat=pandoc-3.14")] {
         let mut args: Vec<&str> = mode.into_iter().collect();
         args.extend(["-L", "v.lua", "-t", "plain"]);
         let out = run(&work, &args, "x\n");
         assert!(out.status.success(), "{}", text(&out.stderr));
-        assert_eq!(text(&out.stdout), "ok\n");
+        assert_eq!(text(&out.stdout).replace("\r\n", "\n"), "ok\n");
     }
 }
 
@@ -550,7 +550,7 @@ fn a_failed_lua_version_check_names_the_filter_and_the_versions() {
     // Compat mode keeps the text of Pandoc.
     let out = run(
         &work,
-        &["--compat=pandoc-3.13", "-L", "need.lua", "-t", "plain"],
+        &["--compat=pandoc-3.14", "-L", "need.lua", "-t", "plain"],
         "x\n",
     );
     let stderr = text(&out.stderr);

@@ -1,5 +1,5 @@
 {
-  "oracle": "pandoc 3.13",
+  "oracle": "pandoc 3.14",
   "units": {
     "code-escapes#e2e:native": {
       "key": "73ca744ea0506e6e",
