@@ -487,6 +487,9 @@ pub(super) struct Fonts {
     /// The faces after the core faces, to make the set again without a
     /// face.
     extras: Vec<(Role, Arc<FaceData>, f64)>,
+    /// The faces of each family after the core faces, by normalised
+    /// family key, in load order.
+    families: Vec<(String, Vec<usize>)>,
 }
 
 fn core_faces() -> Result<&'static [Arc<FaceData>; 3]> {
@@ -836,6 +839,18 @@ impl Fonts {
             (stack, order)
         };
         let stacks = orders.map(&build_stack);
+        // A core face never answers a `font-family` name, so a name of a
+        // bundled family keeps the bundled stacks.
+        let mut families: Vec<(String, Vec<usize>)> = Vec::new();
+        for (index, face) in faces.iter().enumerate().skip(CORE_FACE_COUNT) {
+            let Some(key) = family_key(face) else {
+                continue;
+            };
+            match families.iter_mut().find(|(known, _)| *known == key) {
+                Some((_, indexes)) => indexes.push(index),
+                None => families.push((key, vec![index])),
+            }
+        }
         let cjk_stacks = if fallbacks.is_empty()
             && fallbacks_bold.is_empty()
             && styled_fallbacks.is_empty()
@@ -884,6 +899,7 @@ impl Fonts {
             complex: Vec::new(),
             extra_names: 0,
             extras: all_extras,
+            families,
         })
     }
 
@@ -1067,6 +1083,15 @@ impl Fonts {
         self.place_with_cjk_pref(text, font, dir, false)
     }
 
+    /// Returns the chain of the face `index`, which holds only that face, so
+    /// the glyphs of a `font-family` face never come from another face.
+    fn family_chain(&self, index: usize) -> Option<Chain> {
+        let face = self.family_face(index)?;
+        let mut stack = FontStack::new();
+        stack.push(Arc::clone(&face.data));
+        Some((stack, vec![index]))
+    }
+
     fn stack_for(&self, font: Font, prefer_cjk: bool) -> &Chain {
         if let Some(chain) = usize::from(font.cjk)
             .checked_sub(1)
@@ -1095,6 +1120,18 @@ impl Fonts {
     ) -> (Vec<Placed>, Vec<char>, Cow<'a, str>) {
         let norm = normalize_nfc(text);
         let (stack, order) = self.stack_for(font, prefer_cjk);
+        self.place_in(norm, stack, order, dir)
+    }
+
+    /// Places the glyphs of the NFC text `norm` with the chain `stack`, whose
+    /// entries are the face indexes in `order`.
+    fn place_in<'a>(
+        &self,
+        norm: Cow<'a, str>,
+        stack: &FontStack,
+        order: &[usize],
+        dir: Direction,
+    ) -> (Vec<Placed>, Vec<char>, Cow<'a, str>) {
         let shaped = shape(&norm, stack, dir);
         let primary = order.first().copied().unwrap_or(0);
         let mut placed = Vec::with_capacity(shaped.glyphs.len());
@@ -1257,6 +1294,18 @@ impl Fonts {
         font: Font,
         prefer_cjk: bool,
     ) -> Option<(usize, u16, f64)> {
+        self.resolve_char_fast_in_family(c, font, prefer_cjk, None)
+    }
+
+    /// [`Self::resolve_char_fast`] with the face `family` when it is set,
+    /// which resolves the character in that face alone.
+    fn resolve_char_fast_in_family(
+        &mut self,
+        c: char,
+        font: Font,
+        prefer_cjk: bool,
+        family: Option<usize>,
+    ) -> Option<(usize, u16, f64)> {
         let cp = u32::from(c);
         if c.is_control()
             || is_format(c)
@@ -1279,13 +1328,22 @@ impl Fonts {
             (u32::from(font.cjk) << 4) | (font.family() as u32) | if prefer { 8 } else { 0 },
             c,
         );
-        if let Some(&cached) = self.char_fast.get(&key) {
+        if family.is_none()
+            && let Some(&cached) = self.char_fast.get(&key)
+        {
             return cached;
         }
         let mut buf = [0u8; 4];
         let s = c.encode_utf8(&mut buf);
         let computed = if matches!(normalize_nfc(s), Cow::Owned(_)) {
             None
+        } else if let Some(index) = family {
+            let face = self.family_face(index)?;
+            let data = face.data.face();
+            data.glyph(c).map(|gid| {
+                let adv = f64::from(data.advance(gid)) / f64::from(data.units_per_em().max(1));
+                (index, gid.0, adv)
+            })
         } else {
             let (stack, order) = self.stack_for(font, prefer);
             stack.resolve_char(c).and_then(|(stack_idx, gid)| {
@@ -1303,18 +1361,22 @@ impl Fonts {
     }
 
     /// Returns `true` when adjacent characters `(a, b)` in `(font, prefer_cjk)`
-    /// have zero pairwise kerning (O(1) when the resolved face has no `GPOS`/`kern`).
-    pub(super) fn pair_has_zero_kern(
+    /// have zero pairwise kerning, resolved in the face `family` when it is
+    /// set. The check is O(1) when the resolved face has no `GPOS`/`kern`.
+    pub(super) fn pair_has_zero_kern_in_family(
         &mut self,
         a: char,
         b: char,
         font: Font,
         prefer_cjk: bool,
+        family: Option<usize>,
     ) -> bool {
-        let Some((fa, ga, _)) = self.resolve_char_fast(a, font, prefer_cjk) else {
+        let Some((fa, ga, _)) = self.resolve_char_fast_in_family(a, font, prefer_cjk, family)
+        else {
             return false;
         };
-        let Some((fb, gb, _)) = self.resolve_char_fast(b, font, prefer_cjk) else {
+        let Some((fb, gb, _)) = self.resolve_char_fast_in_family(b, font, prefer_cjk, family)
+        else {
             return false;
         };
         if fa != fb {
@@ -1340,7 +1402,19 @@ impl Fonts {
         font: Font,
         prefer_cjk: bool,
     ) -> Option<(usize, u16)> {
-        let (face_idx, gid, _) = self.resolve_char_fast(c, font, prefer_cjk)?;
+        self.resolve_single_glyph_in_family(c, font, prefer_cjk, None)
+    }
+
+    /// [`Self::resolve_single_glyph_cjk`] with the face `family` when it is
+    /// set, which resolves the character in that face alone.
+    pub(super) fn resolve_single_glyph_in_family(
+        &mut self,
+        c: char,
+        font: Font,
+        prefer_cjk: bool,
+        family: Option<usize>,
+    ) -> Option<(usize, u16)> {
+        let (face_idx, gid, _) = self.resolve_char_fast_in_family(c, font, prefer_cjk, family)?;
         let face_entry = self.faces.get_mut(face_idx)?;
         match face_entry.used.get(&GlyphId(gid)) {
             Some(first) if first.len() != 1 || first[0] != c => return None,
@@ -1405,6 +1479,61 @@ impl Fonts {
         extent
     }
 
+    /// Resolves a CSS `font-family` list to the first face of the first
+    /// name that matches a face after the core faces, or to `None` when no
+    /// name matches.
+    pub(super) fn resolve_family(&self, names: &[String]) -> Option<usize> {
+        names.iter().find_map(|name| {
+            let key = normalize_font_key(name);
+            self.families
+                .iter()
+                .find(|(known, _)| *known == key)
+                .and_then(|(_, indexes)| indexes.first().copied())
+        })
+    }
+
+    /// Returns the face `index` when it is a face after the core faces.
+    pub(super) fn family_face(&self, index: usize) -> Option<&Face> {
+        self.faces.get(index).filter(|_| index >= CORE_FACE_COUNT)
+    }
+
+    /// Returns the width of a text at size 1 in the face `index`, or the
+    /// width in `font` when the index is not a face after the core faces.
+    pub(super) fn measure_face(&mut self, text: &str, index: Option<usize>, font: Font) -> f64 {
+        match index.and_then(|index| self.family_face(index).map(|_| index)) {
+            Some(index) => self.measure_with_face(text, index),
+            None => self.measure(text, font),
+        }
+    }
+
+    /// [`Self::measure_face`] with the CJK-first stack for shared
+    /// punctuation. A `font-family` face has no CJK-first stack, so it
+    /// measures like [`Self::measure_face`].
+    pub(super) fn measure_face_prefer_cjk(
+        &mut self,
+        text: &str,
+        index: Option<usize>,
+        font: Font,
+    ) -> f64 {
+        match index.and_then(|index| self.family_face(index).map(|_| index)) {
+            Some(index) => self.measure_with_face(text, index),
+            None => self.measure_prefer_cjk(text, font),
+        }
+    }
+
+    /// Returns the width of a text at size 1 in the face `index`, from the
+    /// same glyph placement as the drawing, so the width and the glyphs
+    /// agree.
+    fn measure_with_face(&self, text: &str, index: usize) -> f64 {
+        let Some(face) = self.family_face(index) else {
+            return 0.0;
+        };
+        let mut stack = FontStack::new();
+        stack.push(Arc::clone(&face.data));
+        let (placed, _, _) = self.place_in(normalize_nfc(text), &stack, &[index], Direction::Ltr);
+        placed.iter().map(|glyph| glyph.advance + glyph.kern).sum()
+    }
+
     /// Returns the width of a text at size 1 shaped in the given direction.
     /// The call records no glyph use.
     pub(super) fn measure_with_dir(&self, text: &str, font: Font, dir: Direction) -> f64 {
@@ -1448,7 +1577,24 @@ impl Fonts {
         dir: Direction,
         prefer_cjk: bool,
     ) -> Vec<GlyphRun> {
-        let (placed, missing, norm) = self.place_with_cjk_pref(text, font, dir, prefer_cjk);
+        self.runs_in(text, font, dir, prefer_cjk, None)
+    }
+
+    /// [`Self::runs_with_cjk_pref`] with the face `family` when it is set,
+    /// which shapes the text with that face alone.
+    fn runs_in(
+        &mut self,
+        text: &str,
+        font: Font,
+        dir: Direction,
+        prefer_cjk: bool,
+        family: Option<usize>,
+    ) -> Vec<GlyphRun> {
+        let chain = family.and_then(|index| self.family_chain(index));
+        let (placed, missing, norm) = match &chain {
+            Some((stack, order)) => self.place_in(normalize_nfc(text), stack, order, dir),
+            None => self.place_with_cjk_pref(text, font, dir, prefer_cjk),
+        };
         for c in missing {
             if !c.is_control()
                 && !is_format(c)
@@ -1552,7 +1698,32 @@ impl Fonts {
         dir: Direction,
         stretch: f64,
     ) {
-        self.show_inner(out, text, None, font, size, color, at, dir, stretch, false);
+        self.show_inner(
+            out, text, None, font, size, color, at, dir, stretch, false, None,
+        );
+    }
+
+    /// Writes a text object like [`Fonts::show`] with the face `family` when
+    /// it is set, which shapes the text with that face alone.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one text object needs each value"
+    )]
+    pub(super) fn show_in_family(
+        &mut self,
+        out: &mut String,
+        text: &str,
+        font: Font,
+        size: f64,
+        color: Rgb,
+        at: (f64, f64),
+        dir: Direction,
+        stretch: f64,
+        family: Option<usize>,
+    ) {
+        self.show_inner(
+            out, text, None, font, size, color, at, dir, stretch, false, family,
+        );
     }
 
     /// Writes a text object like [`Fonts::show`], resolving shared CJK marks
@@ -1572,7 +1743,9 @@ impl Fonts {
         dir: Direction,
         stretch: f64,
     ) {
-        self.show_inner(out, text, None, font, size, color, at, dir, stretch, true);
+        self.show_inner(
+            out, text, None, font, size, color, at, dir, stretch, true, None,
+        );
     }
 
     /// Writes a text object that renders `text` visually while wrapping each
@@ -1606,6 +1779,7 @@ impl Fonts {
             dir,
             stretch,
             false,
+            None,
         );
     }
 
@@ -1625,8 +1799,9 @@ impl Fonts {
         dir: Direction,
         stretch: f64,
         prefer_cjk: bool,
+        family: Option<usize>,
     ) {
-        let runs = self.runs_with_cjk_pref(text, font, dir, prefer_cjk);
+        let runs = self.runs_in(text, font, dir, prefer_cjk, family);
         if runs.is_empty() {
             return;
         }
@@ -2331,6 +2506,20 @@ pub(super) fn document_cjk_lang(doc: &Pandoc, tag: &str) -> Option<CjkLang> {
         None
     }
 }
+
+/// The normalised family key of a face, from its typographic family name or
+/// its PostScript name.
+fn family_key(face: &Face) -> Option<String> {
+    let data = &*face.data;
+    [data.family_name(), data.postscript_name()]
+        .into_iter()
+        .flatten()
+        .map(normalize_font_key)
+        .find(|key| !key.is_empty())
+}
+
+/// The number of core faces: Arimo regular, Arimo bold, and Cousine.
+const CORE_FACE_COUNT: usize = 3;
 
 fn normalize_font_key(text: &str) -> String {
     text.chars()

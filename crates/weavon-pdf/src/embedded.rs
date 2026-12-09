@@ -1339,8 +1339,8 @@ fn render(
         if let Some(color) = rule.color {
             style.color = color;
         }
-        if let Some(mono) = rule.mono {
-            style.mono = mono;
+        if let Some(family) = &rule.family {
+            style.family = Some(family.clone());
         }
         if let Some(align) = rule.text_align {
             style.align = match align {
@@ -2068,7 +2068,7 @@ fn settings(
             before: size * 0.9,
             after: size * 0.45,
             color: layout::HEADING,
-            mono: false,
+            family: None,
             align: layout::Align::Start,
             break_before: None,
             break_after: None,
