@@ -233,7 +233,13 @@ impl fmt::Display for Error {
             Error::UnknownReader(format) if format == "pdf" => f.write_str(
                 "Unknown input format 'pdf'\nPandoc can convert to PDF, but not from PDF.",
             ),
+            Error::UnknownReader(format) if format == "doc" => f.write_str(
+                "Unknown input format 'doc'\nPandoc can convert from DOCX, but not from DOC.\nTry using Word to save your DOC file as DOCX, and convert that with pandoc.",
+            ),
             Error::UnknownReader(format) => write!(f, "Unknown input format '{format}'"),
+            Error::UnknownWriter(format) if format == "doc" => f.write_str(
+                "Unknown output format 'doc'\nPandoc can convert to DOCX, but not to DOC.",
+            ),
             Error::UnknownWriter(format) => write!(f, "Unknown output format '{format}'"),
             Error::UnsupportedExtension { extension, format } => write!(
                 f,

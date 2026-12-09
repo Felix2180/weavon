@@ -5,6 +5,8 @@
 //! document keeps its encrypted package in the stream `EncryptedPackage`
 //! ([MS-OFFCRYPTO] 2.3.4.4) and its key data in the stream `EncryptionInfo`.
 
+use crate::Error;
+
 const SIGNATURE: &[u8; 8] = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1";
 const HEADER_LEN: usize = 512;
 const DIRECTORY_ENTRY_LEN: usize = 128;
@@ -34,6 +36,41 @@ pub fn sniff(bytes: &[u8]) -> Option<CompoundFile> {
     } else {
         CompoundFile::Binary
     })
+}
+
+/// Returns the native-mode refusal of the compound file `name` when no
+/// reader takes it. An empty `name` is standard input.
+pub fn refusal(file: CompoundFile, name: &str) -> Error {
+    let subject = if name.is_empty() {
+        "The input".to_owned()
+    } else {
+        format!("The file '{name}'")
+    };
+    let (program, format) = office_program(name);
+    let message = match file {
+        CompoundFile::Encrypted => format!(
+            "{subject} is encrypted with a password. It is an encrypted OLE compound file, so Weavon cannot read it. Open it in {program} and save it with no password."
+        ),
+        CompoundFile::Binary => format!(
+            "{subject} is a legacy binary Office file (an OLE compound file), which Weavon does not read. Open it in {program} and save it in the {format} format."
+        ),
+    };
+    Error::Parse(message.into())
+}
+
+/// Returns the program that opens the file `name` and the format to save
+/// it in, from the file extension.
+fn office_program(name: &str) -> (&'static str, &'static str) {
+    let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let extension = file
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase());
+    match extension.as_deref() {
+        Some("doc" | "dot") => ("Microsoft Word", "DOCX"),
+        Some("xls" | "xlt") => ("Microsoft Excel", "XLSX"),
+        Some("ppt" | "pps" | "pot") => ("Microsoft PowerPoint", "PPTX"),
+        _ => ("Microsoft Office", "DOCX, PPTX or XLSX"),
+    }
 }
 
 fn has_stream(bytes: &[u8], name: &str) -> bool {

@@ -18,7 +18,7 @@ use weavon_ast::Text;
 use weavon_core::shared::civil_date;
 use weavon_core::{CompatMode, Error, Limits};
 
-use crate::cfb::{self, CompoundFile};
+use weavon_core::cfb::{self, CompoundFile};
 
 /// Threshold above which compression-ratio protection is checked (1 MiB).
 const RATIO_CHECK_MIN_BYTES: u64 = 1 << 20;

@@ -11,6 +11,7 @@
 #![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 
 mod bwt;
+pub mod cfb;
 pub mod compat;
 mod context;
 pub mod control;
