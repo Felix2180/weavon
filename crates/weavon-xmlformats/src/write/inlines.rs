@@ -285,7 +285,7 @@ impl Write<'_> {
             return Ok(tagged("code", "", self.esc(value)));
         }
         if self.dialect == Dialect::Tei {
-            // Pandoc 3.14 writes the TeX without escapes. Native mode keeps the XML valid.
+            // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> writes the TeX without escapes. Native mode keeps the XML valid.
             let tex = if self.context.compat_mode().is_compat() {
                 literal(value)
             } else {

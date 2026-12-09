@@ -141,15 +141,15 @@ def read_formulas(path: pathlib.Path) -> list[str]:
     return [line for line in lines if line and not line.startswith("#")]
 
 
-# The most formulas in one document. The oracle writes an odt package of
-# 9,000 formulas in more than 2 minutes.
+# The most formulas in one document. The oracle is slow on the odt package
+# of a large document.
 CHUNK = 256
 
 
 class Programs:
     def __init__(self, pandoc: str, weavon: str, mutate: str | None = None):
         self.pandoc = ([pandoc], {**os.environ, "GHCRTS": "-M3g"})
-        self.weavon = ([weavon], {**os.environ, "WEAVON_COMPAT": "pandoc-3.14"})
+        self.weavon = ([weavon], {**os.environ, "WEAVON_COMPAT": "pandoc"})
         self.mutate = mutate
 
     def differ(self, target: str, formulas: list[str]) -> bool:
