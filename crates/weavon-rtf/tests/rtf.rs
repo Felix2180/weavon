@@ -567,6 +567,49 @@ fn writes_math_signs_symbols_and_scripts_and_warns_for_tex_fallback() {
 }
 
 #[test]
+fn writes_accents_and_text_symbols_in_math() {
+    let mut context = Context::pure();
+    let rtf = fragment(
+        [r"\text{caf\'e}", r"\text{\ss\o}", r"\v{s}"]
+            .into_iter()
+            .map(|tex| Block::Para(vec![Inline::Math(MathType::InlineMath, tex.into())]))
+            .collect(),
+        &mut context,
+    );
+    for expression in [r"caf\u233 ?", r"\u223 ?\u248 ?", r"\u353 ?"] {
+        assert!(rtf.contains(&format!(r"\fi0 {expression}\par")), "{rtf}");
+    }
+    assert!(context.log().is_empty(), "{:?}", context.log());
+}
+
+#[test]
+fn a_tex_parse_error_reports_its_place_and_an_unsupported_formula_does_not() {
+    let mut context = Context::pure();
+    fragment(
+        [r"\text{\'{\i}}", r"\frac{a}{b}"]
+            .into_iter()
+            .map(|tex| Block::Para(vec![Inline::Math(MathType::InlineMath, tex.into())]))
+            .collect(),
+        &mut context,
+    );
+    let details: Vec<String> = context
+        .log()
+        .iter()
+        .map(|message| match message {
+            LogMessage::CouldNotConvertTexMath(_, detail) => detail.to_string(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        details,
+        [
+            "\\text{\\'{\\i}}\n          ^\nunexpected \"i\"\nexpecting \" \", \"!\", \",\", \":\", \";\" or \">\"",
+            ""
+        ]
+    );
+}
+
+#[test]
 fn metadata_lists_use_simple_markers_and_body_ids_start_at_one() {
     let mut doc = Pandoc {
         blocks: vec![Block::BulletList(vec![vec![para("A")]])],

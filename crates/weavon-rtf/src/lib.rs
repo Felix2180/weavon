@@ -11,7 +11,6 @@ mod blocks;
 mod lexer;
 mod reader;
 mod writer;
-mod writer_math;
 
 /// Returns the reader for the RTF format.
 pub fn reader(format: &str) -> Option<Reader> {
