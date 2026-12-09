@@ -805,7 +805,12 @@ fn subcommand_and_version_words_ignore_same_named_directories() {
     // `weavon help` with a directory named `help` prints help.
     let help = work.run(&["help"]);
     assert_eq!(help.code, 0, "stderr: {}", help.stderr);
-    assert!(help.stdout.contains("Usage:\n  weavon"), "{}", help.stdout);
+    let usage = if cfg!(windows) {
+        "Usage:\r\n  weavon"
+    } else {
+        "Usage:\n  weavon"
+    };
+    assert!(help.stdout.contains(usage), "{}", help.stdout);
 
     // Every other subcommand word with a directory of the same name still dispatches cleanly.
     for word in &words[2..] {
