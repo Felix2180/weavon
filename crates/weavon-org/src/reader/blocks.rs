@@ -1097,8 +1097,11 @@ impl Parser<'_> {
             ));
         }
         if let Some(Inline::Image(b)) = inlines.first_mut() {
-            let (attr, _, _) = &mut **b;
+            let (attr, _, target) = &mut **b;
             *attr = affiliated.attr();
+            if !affiliated.id.is_empty() {
+                target.title = weavon_core::shared::text_from(affiliated.id);
+            }
         }
         Ok(Block::Para(inlines))
     }

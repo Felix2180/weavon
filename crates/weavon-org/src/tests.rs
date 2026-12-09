@@ -2339,3 +2339,29 @@ fn the_last_line_of_an_included_file_without_a_newline_starts_no_item() -> Resul
         ),
     ])
 }
+
+#[test]
+fn the_name_of_an_image_paragraph_is_also_its_title() -> Result<()> {
+    assert_pandoc_blocks(&[
+        (
+            "#+name: n\n[[./i.png]]",
+            "[ Para [ Image ( \"n\" , [] , [] ) [] ( \"./i.png\" , \"n\" ) ] ]",
+        ),
+        (
+            "#+name: n\n#+attr_html: :width 5\n[[./i.png]]",
+            "[ Para [ Image ( \"n\" , [] , [ ( \"width\" , \"5\" ) ] ) [] ( \"./i.png\" , \"n\" ) ] ]",
+        ),
+        (
+            "#+name: n\n[[./i.png]]\n- a",
+            "[ Para [ Image ( \"n\" , [] , [] ) [] ( \"./i.png\" , \"n\" ) ] , BulletList [ [ Plain [ Str \"a\" ] ] ] ]",
+        ),
+        (
+            "#+attr_html: :width 5\n[[./i.png]]",
+            "[ Para [ Image ( \"\" , [] , [ ( \"width\" , \"5\" ) ] ) [] ( \"./i.png\" , \"\" ) ] ]",
+        ),
+        (
+            "#+name: n\n#+caption: c\n[[./i.png]]",
+            "[ Figure ( \"n\" , [] , [] ) (Caption Nothing [ Plain [ Str \"c\" ] ]) [ Plain [ Image ( \"\" , [] , [] ) [] ( \"./i.png\" , \"\" ) ] ] ]",
+        ),
+    ])
+}
