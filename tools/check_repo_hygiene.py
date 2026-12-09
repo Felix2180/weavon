@@ -770,7 +770,6 @@ def evaluate_with_baseline(
 
         for group, spec in sorted(groups.items()):
             expected = spec.get("count")
-            owner = spec.get("owner", "unassigned")
             if not isinstance(expected, int) or expected <= 0:
                 errors.append(
                     f"[{check_name}] {baseline_label}:1: baseline count for '{group}' must be a positive integer "
@@ -781,15 +780,15 @@ def evaluate_with_baseline(
             actual = len(actual_items)
             if actual > expected:
                 errors.append(
-                    f"[{check_name}] {baseline_label}:1: baseline exceeded for '{group}' "
-                    f"(owner {owner}): found {actual}, baseline is {expected}"
+                    f"[{check_name}] {baseline_label}:1: baseline exceeded for '{group}': "
+                    f"found {actual}, baseline is {expected}"
                 )
                 for item in actual_items:
                     errors.append(f"[{check_name}] {item}")
             elif actual < expected:
                 errors.append(
-                    f"[{check_name}] {baseline_label}:1: baseline stale for '{group}' "
-                    f"(owner {owner}): found {actual}, baseline is {expected}; "
+                    f"[{check_name}] {baseline_label}:1: baseline stale for '{group}': "
+                    f"found {actual}, baseline is {expected}; "
                     f"lower {baseline_label} in the same commit"
                 )
 
@@ -809,7 +808,7 @@ def main(argv: list[str] | None = None) -> int:
         "--baseline",
         type=Path,
         default=None,
-        help=f"Baseline JSON file for owned ratchet counts (defaults to <root>/{DEFAULT_BASELINE_REL} if present)",
+        help=f"Baseline JSON file for ratchet counts (defaults to <root>/{DEFAULT_BASELINE_REL} if present)",
     )
     parser.add_argument(
         "--no-baseline",
@@ -847,7 +846,7 @@ def main(argv: list[str] | None = None) -> int:
             for name in results
             for spec in baseline_data.get("checks", {}).get(name, {}).values()
         )
-        print(f"repo-hygiene: ok ({len(results)} checks passed; {ratcheted} owned baseline hits ratcheted)")
+        print(f"repo-hygiene: ok ({len(results)} checks passed; {ratcheted} baseline hits ratcheted)")
         return 0
 
     total = 0

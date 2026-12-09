@@ -8,7 +8,8 @@ So the owner side builds a one-way index once, outside the sandbox:
 
 and the build scans its own work against that index:
 
-    licence_scan.py scan [--base REV]      each commit of REV..HEAD that is not on origin/main
+    licence_scan.py scan [--base REV]      each commit of REV..HEAD that is not on origin/main,
+                                           or HEAD when HEAD is on origin/main
     licence_scan.py scan --all             the whole tree at HEAD
 
 A shingle is a run of 8 words (lower case, split on white space). The index
@@ -264,13 +265,19 @@ def scan_commits(base: str | None, index: dict[str, array], min_hits: int) -> in
     if main is None:
         print("licence_scan: refs/remotes/origin/main is missing; run `git fetch origin main`", file=sys.stderr)
         return 2
-    base = base or git("merge-base", "HEAD", main).strip()
-    commits = git("rev-list", "--reverse", "HEAD", "--not", base, main).split()
+    head = git("rev-parse", "HEAD").strip()
+    merge_base = git("merge-base", "HEAD", main).strip()
+    if base is None and merge_base == head:
+        commits, scope = [head], f"HEAD {head[:12]} is on origin/main, so 1 commit"
+    else:
+        base = base or merge_base
+        commits = git("rev-list", "--reverse", "HEAD", "--not", base, main).split()
+        scope = f"{len(commits)} commits after {base[:12]}"
     hits = commit_hits(commits, index, allowed(show("HEAD", ALLOW_FILE)),
                        min_hits)
     for hit in hits:
         print(f"HIT\t{hit}")
-    print(f"licence_scan: {len(commits)} commits after {base[:12]}, {len(hits)} file and part hits to fix")
+    print(f"licence_scan: {scope}, {len(hits)} file and part hits to fix")
     return 1 if hits else 0
 
 
@@ -315,7 +322,7 @@ def main() -> int:
     b.add_argument("--src", default=str(ENV / "pandoc-src"))
     b.add_argument("--index", default=str(INDEX))
     s = sub.add_parser("scan")
-    s.add_argument("--base", help="scan the commits after REV (default: the merge base with origin/main)")
+    s.add_argument("--base", help="scan the commits after REV (default: the merge base with origin/main, or HEAD alone when HEAD is on origin/main)")
     s.add_argument("--all", action="store_true", help="scan the whole tree at HEAD")
     s.add_argument("--min-hits", type=int, default=MIN_HITS)
     s.add_argument("--index", default=str(INDEX))
