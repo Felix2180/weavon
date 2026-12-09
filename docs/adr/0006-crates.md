@@ -14,26 +14,41 @@ Each planned crate has a plane of [0005](0005-four-planes.md). A planned crate w
 
 | Crate | Plane | Inputs | Outputs | Allowed dependencies |
 | --- | --- | --- | --- | --- |
-| `weavon-scene` | P2 | The page setup, styles, runs, tables and floats that a reader of a page format (DOCX, PPTX, XLSX) finds in the source | `SceneDoc`, and the draw order of `link`, which `weavon-typeset` reads | `weavon-ast`, `weavon-core` |
+| `weavon-scene` | P2 | The page setup, styles, runs, tables and floats that a reader of a page format (DOCX, PPTX, XLSX) finds in the source | `SceneDoc`, the data model of [0007](0007-layout-input.md), which `weavon-align` and `weavon-typeset` read | `weavon-ast`, `weavon-core` |
 | `weavon-pages` | P3 | None. It is a data model | Positioned pages | none |
-| `weavon-cos` | P6 | PDF files | PDF objects | not decided |
-| `weavon-typeset` | P3, as its producer | The document tree (P1) and the typed layers (P2) | Positioned pages (P3) | not decided |
-| `weavon-understand` | From P3 to P1 | Positioned pages (P3) | The document tree (P1) | not decided |
-| `weavon-align` | P1 and P2 | The document tree (P1) and the typed layers (P2) | The links between the tree and each layer | not decided |
-| `weavon-trust` | P6 | PDF objects | Signatures of PDF objects | not decided |
+| `weavon-cos` | P6 | PDF files | PDF objects | `weavon-core` |
+| `weavon-typeset` | P3, as its producer | The document tree (P1) and the typed layers (P2) | Positioned pages (P3) | `weavon-ast`, `weavon-core`, `weavon-data`, `weavon-pages`, `weavon-scene`, `weavon-align`, `weavon-font`, `weavon-math`, `weavon-vector`, `weavon-highlight`, `weavon-archive`, `weavon-tagsoup`, `weavon-buildutil` |
+| `weavon-understand` | From P3 to P1 | Positioned pages (P3) | The document tree (P1) | `weavon-ast`, `weavon-core`, `weavon-pages` |
+| `weavon-align` | P1 and P2 | The document tree (P1) and the typed layers (P2) | The links between the tree and each layer, for example the draw order of `link` | `weavon-ast`, `weavon-core`, `weavon-scene` |
+| `weavon-trust` | P6 | PDF objects | Signatures of PDF objects | `weavon-core`, `weavon-cos` |
+
+`weavon-typeset` uses `weavon-buildutil` only as a build dependency. `weavon-typeset` does not fetch a resource. An image or a file that a document names is in the media bag of `Context` before the tree reaches `weavon-typeset`. It can still read the size of an image with `weavon-archive`.
 
 ### Layers
 
-Each crate has a layer. A dependency goes down. A crate can depend on a crate in a lower layer or in its own layer, and it cannot depend on a crate in a higher layer. The order is 0, 1, 2, 3, 4, 5. Layer 2 has two parts, 2a and 2b. These rules also apply.
+Each crate has a layer. The layer of a crate is the highest layer that the crate may use by its role. It is not the lowest layer that its dependencies permit today. A dependency goes down. A crate can depend on a crate in a lower layer or in its own layer. It cannot depend on a crate in a higher layer. The order is 0, 1, 2, 3, 4, 5.
 
-1. Layer 2 holds the format crates.
-2. A 2a crate is a leaf format. It has no link to a different format crate.
-3. A 2b crate is a composite format, or `weavon-pdf`. It links only to the format crates in its column "Format links". The list is fixed. A new link needs a change of this table in the same change as the code.
-4. A split crate of [ADR 36](../ADR.md#adr-36-hot-and-cold-split-crates) has the layer of its parent crate. The name of a split crate is the name of a different `weavon-*` crate, its parent, with `-core` or `-cold` after it. Only the parent crate can depend on a split crate. A crate and its split crates count as one format.
-5. A link is a normal dependency or a build dependency. A dev dependency is not a link, because only tests use it and it is not in the library.
-6. Each entry of the allowlist below is an exception to rules 2 to 4 and to the direction rule.
+| Layer | What it holds |
+| --- | --- |
+| 0 | The crates that never use `weavon-core` |
+| 1 | The crates that can use `weavon-core` and are not a format |
+| 2 | The format crates, in the two parts 2a and 2b |
+| 3 | The hosts of scripts and filters |
+| 4 | The library `weavon` |
+| 5 | Programs and bindings |
 
-This table has one row for each crate, and the check reads it. The row of a planned crate gives its layer before its folder exists.
+These rules also apply.
+
+1. A 2a crate is a leaf format. It has no link to a different format crate.
+2. A 2b crate is a composite format, or `weavon-pdf`. It links only to the format crates in its column "Format links". The list is fixed. A new link needs a change of this table in the same change as the code.
+3. A 2b crate can link to a different 2b crate in its list for one hop only. The target of that link must link only to 2a crates and to lower layers.
+4. `weavon-pdf` is a 2b crate by its role, though its list is empty today. It is the adapter between PDF bytes and the planes, and it owns the two P6 arrows of [0005](0005-four-planes.md).
+5. A split crate of [ADR 36](../ADR.md#adr-36-hot-and-cold-split-crates) has the layer of its parent crate. The name of a split crate is the name of a different `weavon-*` crate, its parent, with `-core` or `-cold` after it. Only the parent crate can depend on a split crate. A crate and its split crates count as one format.
+6. A link is a normal dependency, a build dependency or a dev dependency. A test that builds a higher crate makes the lower crate pull in that crate too.
+7. Each planned crate has a row in the table below before its folder exists.
+8. Each entry of the allowlist below is an exception to rules 1, 2, 3 and 5 and to the direction rule. The check fails on an entry whose dependency no longer exists, so a temporary entry goes away with its last use.
+
+This table has one row for each crate, and the check reads it.
 
 | Crate | Layer | Format links |
 | --- | --- | --- |
@@ -43,10 +58,13 @@ This table has one row for each crate, and the check reads it. The row of a plan
 | `weavon-data` | 0 |  |
 | `weavon-layout` | 0 |  |
 | `weavon-layout-core` | 0 |  |
+| `weavon-pages` | 0 |  |
 | `weavon-yaml` | 0 |  |
+| `weavon-align` | 1 |  |
 | `weavon-archive` | 1 |  |
 | `weavon-citeproc` | 1 |  |
 | `weavon-core` | 1 |  |
+| `weavon-cos` | 1 |  |
 | `weavon-embed` | 1 |  |
 | `weavon-font` | 1 |  |
 | `weavon-highlight` | 1 |  |
@@ -57,6 +75,9 @@ This table has one row for each crate, and the check reads it. The row of a plan
 | `weavon-tagsoup` | 1 |  |
 | `weavon-tagsoup-core` | 1 |  |
 | `weavon-templates` | 1 |  |
+| `weavon-trust` | 1 |  |
+| `weavon-typeset` | 1 |  |
+| `weavon-understand` | 1 |  |
 | `weavon-vector` | 1 |  |
 | `weavon-commonmark` | 2a |  |
 | `weavon-commonmark-cold` | 2a |  |
@@ -105,26 +126,39 @@ This table has one row for each crate, and the check reads it. The row of a plan
 | From | To | Reason |
 | --- | --- | --- |
 | `weavon-latex-core` | `weavon-layout-core` | The hot LaTeX writer loops use the hot layout sink directly. [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md#internal-hot-and-cold-crates) names this one exception to the parent rule of split crates. |
+| `weavon-lua` | `weavon` | Temporary. A dev dependency only. It goes away when the replay test and the example program of `weavon-lua` move to `weavon-cli`, and the unit tests use a reader list of their own. |
+| `weavon-docx` | `weavon-markdown` | Temporary. A dev dependency only. It goes away when the style hierarchy test and the CriticMarkup round trip move to the tests of `weavon`. |
+| `weavon-docx` | `weavon-markdown-writer` | Temporary. A dev dependency only. It goes away with the entry above. |
+
+### Forbidden names
+
+The check fails when the source of a crate in this table holds the name.
+
+| Crate | Name | Reason |
+| --- | --- | --- |
+| `weavon-typeset` | `fetch_resource` | A typesetter that fetches a URL waits on the network in the middle of a page, and it cannot run in the WebAssembly module. |
 
 ## Reasons
 
 - One row for each crate answers "which crate owns X" from one table.
 - Dependencies that go only down keep a low crate small. A test of `weavon-ast` does not build a format crate.
+- A layer by role keeps a crate in its place when it gets a new dependency. For example, `weavon-math` can later take `Limits` from `weavon-core` and stay in layer 1.
 - A leaf format with no link to a different format can move to a WebAssembly pack or a Cargo feature alone.
-- A fixed list of links makes each new link between formats a visible change in this table.
+- A fixed list of links makes each new link between formats a visible change in this table. A notebook reader must parse Markdown cells, so `weavon-ipynb` links to `weavon-markdown`. The one-hop rule stops a chain of composite formats.
+- A dev dependency counts, because `cargo test -p weavon-lua` builds each crate that `weavon` needs today.
 - A split crate is a part of its parent crate. When Rust can set the optimization level of one function, its code moves back into the parent, and no other crate must change.
+- A list of allowed dependencies written now gives a reviewer something to compare with the first code of a planned crate.
 - The check runs on `cargo metadata --no-deps`, so it needs no compile.
 
 ## Rejected options
 
 - **No layers, only the rule of Cargo that stops cycles.** A low crate could still pull in most of the workspace through a long path.
 - **One layer for all format crates, with no 2a and 2b parts.** Each format could link to each other format, and a format could not move out alone.
+- **A lower part of layer 2 for the Markdown crates.** It adds a layer name for two links. The one-hop rule gives the same limit.
 - **Free links between 2b crates with no list.** A new link between formats would not be visible in a review.
-- **Dev dependencies as links.** A test of `weavon-lua` uses the `weavon` crate. That use does not put `weavon` into the library of `weavon-lua`.
+- **Dev dependencies that do not count.** A test would build most of the workspace for a low crate.
+- **An allowlist entry that stays for `weavon-lua`.** Its tests can move to `weavon-cli`, which already depends on `weavon`.
+- **Layers computed from the dependencies.** `weavon-ast` uses `weavon-ast-core`, so a computed layer would break the rule for split crates.
 - **A layer for each split crate of its own.** The split is temporary. It must not change the place of the code in the layers.
+- **"Not decided" for the dependencies of a planned crate.** The author of the first code would decide alone.
 - **Different names for the planned crates.** The owner settled the names on 2026-12-08.
-
-## Not decided
-
-- The allowed dependencies of the planned crates that have "not decided" in the table. The check fails when the folder of such a crate exists, so the decision comes with the first code of the crate.
-- Whether a 2b crate can link to a different 2b crate. Today `weavon-ipynb` and `weavon-light` link to `weavon-markdown` and to `weavon-markdown-writer`, which are 2b crates. The table records these links as they are.

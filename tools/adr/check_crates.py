@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Compare the crate tables of docs/adr/0006-crates.md with cargo metadata."""
+"""Compare the crate tables of docs/adr/0006-crates.md and the plane tables of 0005 with cargo metadata."""
 
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import re
 import subprocess
@@ -13,14 +14,19 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 RECORD = ROOT / "docs/adr/0006-crates.md"
+PLANES = ROOT / "docs/adr/0005-four-planes.md"
 LAYER_HEADER = "| Crate | Layer | Format links |"
 PLANNED_HEADER = "| Crate | Plane | Inputs | Outputs | Allowed dependencies |"
 ALLOWLIST_HEADER = "| From | To | Reason |"
-NOT_DECIDED = "not decided"
+FORBIDDEN_HEADER = "| Crate | Name | Reason |"
+ARROW_HEADER = "| Arrow | From | To | Owner |"
+MODEL_HEADER = "| Plane | Model crate |"
 RANK = {"0": 0, "1": 1, "2a": 2, "2b": 2, "3": 3, "4": 4, "5": 5}
 FORMAT_LAYERS = {"2a", "2b"}
+PLANE_RULE_LAYERS = {"0", "1", "2a", "2b"}
 SPLIT_SUFFIXES = ("-core", "-cold")
 NAME = re.compile(r"`([^`]+)`")
+PLANE = re.compile(r"\bP\d\b")
 
 
 class InputError(Exception):
@@ -34,21 +40,42 @@ class Row:
 
 
 @dataclass(frozen=True)
+class Arrow:
+    name: str
+    sources: frozenset[str]
+    targets: frozenset[str]
+    owner: str
+
+
+@dataclass(frozen=True)
 class Record:
     layers: dict[str, Row]
-    planned: dict[str, frozenset[str] | None]
+    planned: dict[str, frozenset[str]]
     allowlist: frozenset[tuple[str, str]]
+    forbidden: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True)
+class Planes:
+    models: dict[str, str]
+    arrows: tuple[Arrow, ...]
+
+
+@dataclass(frozen=True)
+class Workspace:
+    links: dict[str, frozenset[str]]
+    folders: dict[str, Path]
 
 
 def table(text: str, header: str, width: int) -> list[list[str]]:
-    lines = text.splitlines()
+    lines = [line.strip() for line in text.splitlines()]
     if header not in lines:
         raise InputError(f"no table with the header {header!r}")
     rows = []
     for line in lines[lines.index(header) + 2 :]:
         if not line.startswith("|"):
             break
-        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        cells = [cell.strip() for cell in line.strip("|").split("|")]
         if len(cells) != width:
             raise InputError(f"row {line!r} has {len(cells)} cells, not {width}")
         rows.append(cells)
@@ -62,6 +89,13 @@ def one_name(cell: str) -> str:
     return found[0]
 
 
+def planes_in(cell: str) -> frozenset[str]:
+    found = frozenset(PLANE.findall(cell))
+    if not found:
+        raise InputError(f"cell {cell!r} names no plane")
+    return found
+
+
 def parse_record(text: str) -> Record:
     layers = {}
     for crate, layer, links in table(text, LAYER_HEADER, 3):
@@ -69,22 +103,36 @@ def parse_record(text: str) -> Record:
         if layer not in RANK:
             raise InputError(f"{name}: unknown layer {layer!r}")
         layers[name] = Row(layer, frozenset(NAME.findall(links)))
-    planned = {
-        one_name(row[0]): None if row[4] == NOT_DECIDED else frozenset(NAME.findall(row[4]))
-        for row in table(text, PLANNED_HEADER, 5)
-    }
+    planned = {one_name(row[0]): frozenset(NAME.findall(row[4])) for row in table(text, PLANNED_HEADER, 5)}
     allowlist = frozenset((one_name(row[0]), one_name(row[1])) for row in table(text, ALLOWLIST_HEADER, 3))
-    return Record(layers, planned, allowlist)
+    forbidden = tuple((one_name(row[0]), one_name(row[1])) for row in table(text, FORBIDDEN_HEADER, 3))
+    return Record(layers, planned, allowlist, forbidden)
 
 
-def workspace_links(metadata: dict) -> dict[str, frozenset[str]]:
+def parse_planes(text: str) -> Planes:
+    models = {}
+    for plane, crate in table(text, MODEL_HEADER, 2):
+        (name,) = planes_in(plane)
+        models[one_name(crate)] = name
+    arrows = tuple(
+        Arrow(name, planes_in(sources), planes_in(targets), one_name(owner))
+        for name, sources, targets, owner in table(text, ARROW_HEADER, 4)
+    )
+    return Planes(models, arrows)
+
+
+def parse_workspace(metadata: dict) -> Workspace:
     crates = {package["name"] for package in metadata["packages"]}
-    return {
-        package["name"]: frozenset(
-            dep["name"] for dep in package["dependencies"] if dep["name"] in crates and dep.get("kind") != "dev"
-        )
+    links = {
+        package["name"]: frozenset(dep["name"] for dep in package["dependencies"] if dep["name"] in crates)
         for package in metadata["packages"]
     }
+    folders = {
+        package["name"]: Path(package["manifest_path"]).parent
+        for package in metadata["packages"]
+        if "manifest_path" in package
+    }
+    return Workspace(links, folders)
 
 
 def split_parent(crate: str, crates: set[str]) -> str | None:
@@ -95,20 +143,28 @@ def split_parent(crate: str, crates: set[str]) -> str | None:
     return None
 
 
-def check(record: Record, links: dict[str, frozenset[str]]) -> list[str]:
+def group(plane: str) -> str:
+    """P2 lives beside the tree, so the plane rule counts P1 and P2 as one plane."""
+    return "P1" if plane == "P2" else plane
+
+
+def check_layers(record: Record, links: dict[str, frozenset[str]]) -> list[str]:
     crates = set(links)
     errors = [f"{crate}: crate folder with no row in the layer table" for crate in sorted(crates - record.layers.keys())]
     errors += [
         f"{crate}: row names no workspace crate and no planned crate"
         for crate in sorted(record.layers.keys() - crates - record.planned.keys())
     ]
+    errors += [f"{crate}: planned crate with no row in the layer table" for crate in sorted(record.planned.keys() - record.layers.keys())]
     for crate, allowed in sorted(record.planned.items()):
-        if crate not in crates:
-            continue
-        if allowed is None:
-            errors.append(f"{crate}: the crate folder exists, so its allowed dependencies must be decided")
-            continue
-        errors += [f"{crate} -> {dep}: not an allowed dependency of this planned crate" for dep in sorted(links[crate] - allowed)]
+        if crate in crates:
+            errors += [f"{crate} -> {dep}: not an allowed dependency of this planned crate" for dep in sorted(links[crate] - allowed)]
+        elif crate in record.layers:
+            errors += [
+                f"{crate} -> {dep}: allowed dependency goes up from layer {record.layers[crate].layer} to layer {record.layers[dep].layer}"
+                for dep in sorted(allowed & record.layers.keys())
+                if RANK[record.layers[dep].layer] > RANK[record.layers[crate].layer]
+            ]
 
     def family(crate: str) -> str:
         return split_parent(crate, crates) or crate
@@ -137,6 +193,12 @@ def check(record: Record, links: dict[str, frozenset[str]]) -> list[str]:
                     errors.append(f"{crate} -> {dep}: a 2a crate links to the format crate {family(dep)}")
                 elif family(dep) not in row.format_links:
                     errors.append(f"{crate} -> {dep}: format link not in the fixed list of {crate}")
+                elif target.layer == "2b":
+                    errors += [
+                        f"{crate} -> {dep}: more than one hop, because {dep} links to the 2b crate {link}"
+                        for link in sorted(target.format_links)
+                        if record.layers.get(link, Row("2a", frozenset())).layer == "2b"
+                    ]
         errors += [
             f"{crate}: the fixed list names {link}, but {crate} has no link to it"
             for link in sorted(row.format_links - found_links)
@@ -145,6 +207,46 @@ def check(record: Record, links: dict[str, frozenset[str]]) -> list[str]:
         f"{source} -> {target}: allowlist entry with no such dependency"
         for source, target in sorted(record.allowlist - used_allowlist)
     ]
+    return errors
+
+
+def check_planes(record: Record, planes: Planes, links: dict[str, frozenset[str]]) -> list[str]:
+    errors = [
+        f"{arrow.owner}: owner of the arrow {arrow.name!r} with no row in the layer table"
+        for arrow in planes.arrows
+        if arrow.owner not in record.layers
+    ]
+    deps = {**{crate: allowed for crate, allowed in record.planned.items() if crate not in links}, **links}
+    for crate, found in sorted(deps.items()):
+        if record.layers.get(crate, Row("5", frozenset())).layer not in PLANE_RULE_LAYERS:
+            continue
+        reached = {group(planes.models[dep]) for dep in found | {crate} if dep in planes.models}
+        owned = {
+            frozenset((group(source), group(target)))
+            for arrow in planes.arrows
+            if arrow.owner == crate
+            for source in arrow.sources
+            for target in arrow.targets
+        }
+        errors += [
+            f"{crate}: depends on the model crates of {first} and {second}, but owns no arrow between them"
+            for first, second in itertools.combinations(sorted(reached), 2)
+            if frozenset((first, second)) not in owned
+        ]
+    return errors
+
+
+def check_forbidden(record: Record, folders: dict[str, Path]) -> list[str]:
+    errors = []
+    for crate, name in record.forbidden:
+        folder = folders.get(crate)
+        if folder is None:
+            continue
+        word = re.compile(rf"\b{re.escape(name)}\b")
+        for path in sorted(folder.rglob("*.rs")):
+            for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                if word.search(line):
+                    errors.append(f"{crate}: {path}:{number} uses the forbidden name {name}")
     return errors
 
 
@@ -162,24 +264,28 @@ def cargo_metadata() -> dict:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--record", type=Path, default=RECORD, help="the crate record to read")
+    parser.add_argument("--planes", type=Path, default=PLANES, help="the plane record to read")
     parser.add_argument("--metadata", type=Path, help="read cargo metadata JSON from this file and do not run cargo")
     args = parser.parse_args(argv)
     try:
         record = parse_record(args.record.read_text(encoding="utf-8"))
+        planes = parse_planes(args.planes.read_text(encoding="utf-8"))
         metadata = json.loads(args.metadata.read_text(encoding="utf-8")) if args.metadata else cargo_metadata()
-        links = workspace_links(metadata)
+        workspace = parse_workspace(metadata)
     except (OSError, ValueError, KeyError, InputError, subprocess.CalledProcessError) as error:
         print(f"check_crates: {error}", file=sys.stderr)
         return 2
-    errors = check(record, links)
+    errors = check_layers(record, workspace.links)
+    errors += check_planes(record, planes, workspace.links)
+    errors += check_forbidden(record, workspace.folders)
     for error in errors:
         print(f"check_crates: {error}", file=sys.stderr)
     if errors:
         return 1
-    for crate in sorted(record.planned.keys() - links.keys()):
+    for crate in sorted(record.planned.keys() - workspace.links.keys()):
         print(f"planned: {crate}")
-    count = sum(len(deps) for deps in links.values())
-    print(f"check_crates: {len(links)} crates and {count} links agree with {args.record.name}")
+    count = sum(len(deps) for deps in workspace.links.values())
+    print(f"check_crates: {len(workspace.links)} crates and {count} links agree with {args.record.name} and {args.planes.name}")
     return 0
 
 

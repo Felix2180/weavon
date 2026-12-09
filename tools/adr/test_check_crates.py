@@ -13,9 +13,11 @@ SCRIPT = Path(__file__).resolve().parent / "check_crates.py"
 
 LAYERS = {
     "weavon-ast": ("0", ""),
+    "weavon-pages": ("0", ""),
     "weavon-layout": ("0", ""),
     "weavon-layout-core": ("0", ""),
     "weavon-core": ("1", ""),
+    "weavon-typeset": ("1", ""),
     "weavon-html": ("2a", ""),
     "weavon-latex": ("2a", ""),
     "weavon-latex-core": ("2a", ""),
@@ -33,11 +35,14 @@ LINKS = {
     "weavon-markdown": ["weavon-html"],
     "weavon-cli": ["weavon-markdown"],
 }
-PLANNED = {"weavon-pages": "none", "weavon-cos": "not decided"}
+PLANNED = {"weavon-pages": "none", "weavon-typeset": "`weavon-ast`, `weavon-core`, `weavon-pages`"}
 ALLOWLIST = [("weavon-latex-core", "weavon-layout-core")]
+FORBIDDEN = [("weavon-markdown", "fetch_resource")]
+MODELS = {"P1": "weavon-ast", "P3": "weavon-pages"}
+ARROWS = [("Typesetting", "P1, P2", "P3", "weavon-typeset")]
 
 
-def record_text(layers: dict, planned: dict, allowlist: list) -> str:
+def record_text(layers: dict, planned: dict, allowlist: list, forbidden: list) -> str:
     lines = [
         "# 0006. Crates and layers",
         "",
@@ -53,16 +58,36 @@ def record_text(layers: dict, planned: dict, allowlist: list) -> str:
         "| --- | --- | --- |",
         *(f"| `{source}` | `{target}` | Test |" for source, target in allowlist),
         "",
+        "| Crate | Name | Reason |",
+        "| --- | --- | --- |",
+        *(f"| `{crate}` | `{name}` | Test |" for crate, name in forbidden),
+        "",
     ]
     return "\n".join(lines)
 
 
-def metadata(links: dict, dev: dict | None = None) -> dict:
-    dev = dev or {}
+def planes_text(arrows: list) -> str:
+    lines = [
+        "# 0005. Four planes",
+        "",
+        "   | Arrow | From | To | Owner |",
+        "   | --- | --- | --- | --- |",
+        *(f"   | {name} | {source} | {target} | `{owner}` |" for name, source, target, owner in arrows),
+        "",
+        "   | Plane | Model crate |",
+        "   | --- | --- |",
+        *(f"   | {plane} | `{crate}` |" for plane, crate in MODELS.items()),
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def metadata(links: dict, dev: dict, folder: Path) -> dict:
     return {
         "packages": [
             {
                 "name": crate,
+                "manifest_path": str(folder / crate / "Cargo.toml"),
                 "dependencies": [{"name": dep, "kind": None} for dep in deps]
                 + [{"name": dep, "kind": "dev"} for dep in dev.get(crate, [])],
             }
@@ -72,17 +97,30 @@ def metadata(links: dict, dev: dict | None = None) -> dict:
 
 
 class CheckCratesTest(unittest.TestCase):
-    def run_check(self, layers=None, links=None, planned=None, allowlist=None, dev=None, text=None):
+    def run_check(self, layers=None, links=None, planned=None, allowlist=None, dev=None, arrows=None, sources=None, text=None):
         with tempfile.TemporaryDirectory(prefix="weavon-adr-") as tmp:
             record = Path(tmp, "0006-crates.md")
             record.write_text(
-                text if text is not None else record_text(layers or LAYERS, PLANNED if planned is None else planned, ALLOWLIST if allowlist is None else allowlist),
+                text
+                if text is not None
+                else record_text(
+                    layers or LAYERS,
+                    PLANNED if planned is None else planned,
+                    ALLOWLIST if allowlist is None else allowlist,
+                    FORBIDDEN,
+                ),
                 encoding="utf-8",
             )
+            planes = Path(tmp, "0005-four-planes.md")
+            planes.write_text(planes_text(ARROWS if arrows is None else arrows), encoding="utf-8")
+            for relative, content in (sources or {}).items():
+                path = Path(tmp, "crates", relative)
+                path.parent.mkdir(parents=True)
+                path.write_text(content, encoding="utf-8")
             meta = Path(tmp, "metadata.json")
-            meta.write_text(json.dumps(metadata(links or LINKS, dev)), encoding="utf-8")
+            meta.write_text(json.dumps(metadata(links or LINKS, dev or {}, Path(tmp, "crates"))), encoding="utf-8")
             return subprocess.run(
-                [sys.executable, "-B", str(SCRIPT), "--record", str(record), "--metadata", str(meta)],
+                [sys.executable, "-B", str(SCRIPT), "--record", str(record), "--planes", str(planes), "--metadata", str(meta)],
                 capture_output=True,
                 text=True,
                 check=False,
@@ -95,7 +133,7 @@ class CheckCratesTest(unittest.TestCase):
     def test_the_workspace_and_the_record_agree(self) -> None:
         result = self.run_check()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("planned: weavon-cos\nplanned: weavon-pages\n", result.stdout)
+        self.assertIn("planned: weavon-pages\nplanned: weavon-typeset\n", result.stdout)
         self.assertIn(f"{len(LINKS)} crates and {sum(map(len, LINKS.values()))} links agree", result.stdout)
 
     def test_a_crate_folder_with_no_row_fails(self) -> None:
@@ -110,9 +148,17 @@ class CheckCratesTest(unittest.TestCase):
         result = self.run_check(links={**LINKS, "weavon-core": ["weavon-ast", "weavon-markdown"]})
         self.assertFailsWith(result, "weavon-core -> weavon-markdown: goes up from layer 1 to layer 2b")
 
-    def test_an_upward_dev_dependency_passes(self) -> None:
+    def test_an_upward_dev_dependency_fails(self) -> None:
         result = self.run_check(dev={"weavon-core": ["weavon-cli"]})
+        self.assertFailsWith(result, "weavon-core -> weavon-cli: goes up from layer 1 to layer 5")
+
+    def test_a_temporary_allowlist_entry_covers_a_dev_dependency(self) -> None:
+        result = self.run_check(dev={"weavon-core": ["weavon-cli"]}, allowlist=[*ALLOWLIST, ("weavon-core", "weavon-cli")])
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_temporary_allowlist_entry_fails_when_the_dev_dependency_goes(self) -> None:
+        result = self.run_check(allowlist=[*ALLOWLIST, ("weavon-core", "weavon-cli")])
+        self.assertFailsWith(result, "weavon-core -> weavon-cli: allowlist entry with no such dependency")
 
     def test_a_2a_crate_with_a_format_link_fails(self) -> None:
         result = self.run_check(links={**LINKS, "weavon-html": ["weavon-core", "weavon-latex"]})
@@ -121,6 +167,20 @@ class CheckCratesTest(unittest.TestCase):
     def test_a_2b_link_outside_its_fixed_list_fails(self) -> None:
         result = self.run_check(links={**LINKS, "weavon-markdown": ["weavon-html", "weavon-latex"]})
         self.assertFailsWith(result, "weavon-markdown -> weavon-latex: format link not in the fixed list of weavon-markdown")
+
+    def test_a_2b_link_of_one_hop_passes(self) -> None:
+        result = self.run_check(
+            layers={**LAYERS, "weavon-ipynb": ("2b", "`weavon-markdown`")},
+            links={**LINKS, "weavon-ipynb": ["weavon-markdown"]},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_2b_link_of_two_hops_fails(self) -> None:
+        result = self.run_check(
+            layers={**LAYERS, "weavon-ipynb": ("2b", "`weavon-markdown`"), "weavon-book": ("2b", "`weavon-ipynb`")},
+            links={**LINKS, "weavon-ipynb": ["weavon-markdown"], "weavon-book": ["weavon-ipynb"]},
+        )
+        self.assertFailsWith(result, "weavon-book -> weavon-ipynb: more than one hop, because weavon-ipynb links to the 2b crate weavon-markdown")
 
     def test_a_stale_entry_of_a_fixed_list_fails(self) -> None:
         result = self.run_check(links={**LINKS, "weavon-markdown": ["weavon-core"]})
@@ -142,22 +202,50 @@ class CheckCratesTest(unittest.TestCase):
         result = self.run_check(allowlist=[*ALLOWLIST, ("weavon-html", "weavon-layout-core")])
         self.assertFailsWith(result, "weavon-html -> weavon-layout-core: allowlist entry with no such dependency")
 
-    def test_a_built_planned_crate_with_no_decision_fails(self) -> None:
-        result = self.run_check(layers={**LAYERS, "weavon-cos": ("1", "")}, links={**LINKS, "weavon-cos": ["weavon-core"]})
-        self.assertFailsWith(result, "weavon-cos: the crate folder exists, so its allowed dependencies must be decided")
+    def test_a_planned_crate_with_no_layer_row_fails(self) -> None:
+        layers = {crate: row for crate, row in LAYERS.items() if crate != "weavon-pages"}
+        result = self.run_check(layers=layers)
+        self.assertFailsWith(result, "weavon-pages: planned crate with no row in the layer table")
+
+    def test_a_planned_crate_whose_allowed_dependency_goes_up_fails(self) -> None:
+        result = self.run_check(planned={**PLANNED, "weavon-pages": "`weavon-core`"})
+        self.assertFailsWith(result, "weavon-pages -> weavon-core: allowed dependency goes up from layer 0 to layer 1")
 
     def test_a_built_planned_crate_with_a_dependency_outside_its_list_fails(self) -> None:
-        result = self.run_check(layers={**LAYERS, "weavon-pages": ("0", "")}, links={**LINKS, "weavon-pages": ["weavon-ast"]})
+        result = self.run_check(links={**LINKS, "weavon-pages": ["weavon-ast"]})
         self.assertFailsWith(result, "weavon-pages -> weavon-ast: not an allowed dependency of this planned crate")
 
     def test_a_built_planned_crate_inside_its_list_passes(self) -> None:
-        result = self.run_check(
-            layers={**LAYERS, "weavon-pages": ("1", "")},
-            links={**LINKS, "weavon-pages": ["weavon-core"]},
-            planned={"weavon-pages": "`weavon-core`"},
-        )
+        result = self.run_check(links={**LINKS, "weavon-pages": []})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("planned: weavon-pages", result.stdout)
+
+    def test_a_crate_across_two_planes_with_no_arrow_fails(self) -> None:
+        result = self.run_check(
+            layers={**LAYERS, "weavon-html": ("1", "")},
+            links={**LINKS, "weavon-html": ["weavon-ast", "weavon-pages"], "weavon-pages": []},
+        )
+        self.assertFailsWith(result, "weavon-html: depends on the model crates of P1 and P3, but owns no arrow between them")
+
+    def test_a_planned_crate_across_two_planes_with_no_arrow_fails(self) -> None:
+        result = self.run_check(arrows=[("Typesetting", "P1, P2", "P3", "weavon-pages")])
+        self.assertFailsWith(result, "weavon-typeset: depends on the model crates of P1 and P3, but owns no arrow between them")
+
+    def test_a_program_across_two_planes_needs_no_arrow(self) -> None:
+        result = self.run_check(links={**LINKS, "weavon-cli": ["weavon-markdown", "weavon-pages"], "weavon-pages": []})
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_an_arrow_owner_with_no_layer_row_fails(self) -> None:
+        result = self.run_check(arrows=[*ARROWS, ("Alignment", "P1", "P2", "weavon-align")])
+        self.assertFailsWith(result, "weavon-align: owner of the arrow 'Alignment' with no row in the layer table")
+
+    def test_a_forbidden_name_in_the_source_fails(self) -> None:
+        result = self.run_check(sources={"weavon-markdown/src/lib.rs": "fn x() {\n    ctx.fetch_resource(url);\n}\n"})
+        self.assertFailsWith(result, "lib.rs:2 uses the forbidden name fetch_resource")
+
+    def test_a_longer_name_that_holds_a_forbidden_name_passes(self) -> None:
+        result = self.run_check(sources={"weavon-markdown/src/lib.rs": "fn fetch_resource_size() {}\n"})
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_a_record_with_no_layer_table_is_an_input_error(self) -> None:
         result = self.run_check(text="# 0006. Crates and layers\n")
