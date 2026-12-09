@@ -128,6 +128,7 @@ GATE_WORKFLOWS: dict[str, dict[str, bool]] = {
     },
     ".github/workflows/benchmarks.yml": {"--check bench-results": True},
     ".github/workflows/timing.yml": {"--profile timing": True},
+    ".github/workflows/font-metrics.yml": {"--profile font-metrics": True},
     ".github/workflows/ignored-tests.yml": {"--check ignored-tests-list": True, "--check ignored-tests": True},
     ".github/workflows/release.yml": {"--profile release": True, "--profile release-build": True},
     ".github/workflows/publish.yml": {
@@ -1216,6 +1217,30 @@ def check_asciidoc_grid(ctx: GateContext) -> Result:
     return PASSED if code == 0 else failed(f"tools/asciidoc-grid/grid.py failed (exit {code})")
 
 
+def check_font_metrics(ctx: GateContext) -> Result:
+    code, _ = run_cmd(
+        [PYTHON, "-B", "-m", "unittest", "discover", "-s", "tools/fonts/tests", "-v"],
+        ctx,
+        env={"PYTHONDONTWRITEBYTECODE": "1"},
+    )
+    if code != 0:
+        return failed(f"tools/fonts/tests failed (exit {code})")
+    result = ctx.root / "target" / "font-metrics.json"
+    result.parent.mkdir(parents=True, exist_ok=True)
+    result.unlink(missing_ok=True)
+    code, out = run_cmd(
+        [PYTHON, "-B", "tools/fonts/metric_widths.py", "--all", "--json", str(result)], ctx, capture=True
+    )
+    if ctx.log_path is None and out:
+        sys.stdout.write(out)
+    if code not in (0, 1) or not result.is_file():
+        return failed(f"tools/fonts/metric_widths.py exited with code {code} and wrote no result")
+    rows = json.loads(result.read_text(encoding="utf-8"))["rows"]
+    if not any(row["status"] == "measured" for row in rows):
+        return failed("tools/fonts/metric_widths.py found no Office font, so it measured no pair")
+    return PASSED
+
+
 def check_install_ps1(ctx: GateContext) -> Result:
     """install.ps1 installs and uninstalls the weavon binary from a local release (Windows)."""
     binary, err = ensure_weavon_binary(ctx)
@@ -2008,6 +2033,7 @@ CHECKS: list[Check] = [
     Check("ignored-tests-list", cmd_check(["cargo", "test", "--workspace", "--release", "--", "--ignored", "--list", "--format", "terse"]), ("ignored",), "List the ignored tests that the weekly job runs"),
     Check("ignored-tests", cmd_check(["cargo", "test", "--workspace", "--release", "--no-fail-fast", "--", "--ignored"]), ("ignored",), "The ignored tests, with the oracle and the Pandoc test folder (weekly job)"),
     Check("asciidoc-grid", check_asciidoc_grid, ("local", "ci"), "Asciidoctor judges the native inline marks of the AsciiDoc writer"),
+    Check("font-metrics", check_font_metrics, ("font-metrics",), "Advance widths of each Office font against its open font (tools/fonts/)"),
     Check("install-ps1", check_install_ps1, ("platform",), "install.ps1 installs and uninstalls a local release", hosts=("windows",)),
     Check("tool-tests", check_tool_tests, ("local", "ci", "release", "publish", "measure"), "Python tool unit tests"),
     Check("dist-smoke", check_dist_smoke, ("dist",), "Stripped dist build and CLI smoke tests"),
