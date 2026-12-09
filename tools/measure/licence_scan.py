@@ -8,8 +8,14 @@ So the owner side builds a one-way index once, outside the sandbox:
 
 and the build scans its own work against that index:
 
-    licence_scan.py scan [--base REV]      each commit of REV..HEAD that is not on origin/main
+    licence_scan.py scan [--base REV]      each commit of REV..HEAD that is not on origin/main,
+                                           and the files of HEAD against REV and origin/main
     licence_scan.py scan --all             the whole tree at HEAD
+
+The index is in $WEAVON_ENV/licence-index. Without WEAVON_ENV, the tool uses
+the `env` folder next to the main clone of the repository (the parent folder
+of `git rev-parse --git-common-dir`), so it finds the same index from each
+linked worktree. REV defaults to the merge base of HEAD and origin/main.
 
 A shingle is a run of 8 words (lower case, split on white space). The index
 holds only 8-byte BLAKE2b hashes of shingles, one sorted file for each part,
@@ -22,6 +28,12 @@ one commit adds and a later commit removes is still found, as the push
 publishes both commits. The Git guard runs the same scan on each outgoing
 commit before a push (its protected copy of this file).
 
+A commit hit needs `--min-hits` (default 3) indexed shingles in one commit.
+So the default scan also counts, for each file that HEAD changes, the
+shingles that the file has at HEAD and does not have at REV or on
+origin/main. This finds text that comes in over several commits, each under
+the limit. Its hit line names the range `REV..HEAD` in place of a commit.
+
 `scan --all` counts all shingles of each file at HEAD. A hit whose shingles
 the same file on origin/main has already is `inherited`: it is listed, but it
 does not fail the scan (main's history is audited apart, with the owner).
@@ -30,7 +42,9 @@ A row of tools/measure/licence-allow.tsv (path, part, sha256, reason)
 allows the hits of one exact file content: the SHA-256 of the file. A change
 of the file makes the row stale, so the changed file needs a new review.
 
-Exit codes of `scan`: 0 no hit to fix; 1 a hit to fix; 2 a tool error.
+Exit codes of `scan`: 0 the scan ran and found no hit to fix; 1 a hit to fix;
+2 a tool error, for example a missing, empty or truncated index. A tool error
+never gives 0 or 1.
 """
 
 from __future__ import annotations
