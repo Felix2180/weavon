@@ -92,6 +92,14 @@ fn run(dir: &Path, args: &[&str]) -> Output {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // Without SYSTEMROOT, Windows cannot start the socket library, so curl
+    // cannot connect.
+    #[cfg(windows)]
+    for key in ["SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP"] {
+        if let Some(val) = std::env::var_os(key) {
+            cmd.env(key, val);
+        }
+    }
     let out = cmd.output().expect("run weavon");
     Output {
         code: out.status.code().unwrap_or(-1),
