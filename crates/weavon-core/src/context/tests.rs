@@ -1898,6 +1898,7 @@ fn canonical_windows_paths_lose_the_verbatim_prefix_only_when_the_plain_form_is_
         r"\\?\C:\dir\..\x",
         r"\\?\C:\dir\nul.txt",
         r"\\?\C:\dir\COM1",
+        "\\\\?\\C:\\dir\\COM\u{b9}",
         r"\\?\C:\a/b",
     ] {
         assert_eq!(plain(kept), None, "{kept}");

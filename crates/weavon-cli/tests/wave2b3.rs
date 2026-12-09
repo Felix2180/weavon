@@ -594,7 +594,6 @@ Copyright 2026 Footer Noise\n\
     );
     assert_eq!(compat.code, 0, "stderr={}", compat.stderr);
     assert_eq!(compat.stderr, EXPECTED_COMPAT_STDERR);
-    // The default `--eol native` writes CRLF on Windows.
     let expected_compat_md = if cfg!(windows) {
         EXPECTED_COMPAT_MD.replace('\n', "\r\n")
     } else {

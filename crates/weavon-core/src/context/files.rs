@@ -34,7 +34,8 @@ pub(super) fn is_plain_file_name(name: &str) -> bool {
 ///
 /// The segment must be a plain file name. It must not end with `.` or a
 /// space, and its part before the first `.` must not be a Windows device
-/// name (`CON`, `PRN`, `AUX`, `NUL`, `COM1` to `COM9`, `LPT1` to `LPT9`).
+/// name (`CON`, `PRN`, `AUX`, `NUL`, `COM1` to `COM9`, `LPT1` to `LPT9`, and
+/// `COM` or `LPT` with a superscript 1, 2 or 3).
 pub fn is_safe_media_segment(segment: &str) -> bool {
     is_plain_file_name(segment)
         && !segment.ends_with(['.', ' '])
@@ -44,15 +45,17 @@ pub fn is_safe_media_segment(segment: &str) -> bool {
 fn is_windows_device_name(segment: &str) -> bool {
     let stem = segment.split('.').next().unwrap_or_default();
     let stem = stem.trim_end_matches(' ').to_ascii_uppercase();
-    matches!(
-        stem.as_bytes(),
-        b"CON"
-            | b"PRN"
-            | b"AUX"
-            | b"NUL"
-            | [b'C', b'O', b'M', b'1'..=b'9']
-            | [b'L', b'P', b'T', b'1'..=b'9']
-    )
+    let port_number = |rest: &str| {
+        matches!(
+            rest,
+            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "\u{b9}" | "\u{b2}" | "\u{b3}"
+        )
+    };
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || stem
+            .strip_prefix("COM")
+            .or_else(|| stem.strip_prefix("LPT"))
+            .is_some_and(port_number)
 }
 
 pub(super) fn validate_relative_media_path(rel_path: &str) -> io::Result<(&str, Vec<&str>)> {
@@ -417,9 +420,8 @@ pub fn canonicalize_real_path(path: &Path) -> io::Result<std::path::PathBuf> {
         .map_or(canonical, std::path::PathBuf::from))
 }
 
-/// The plain form of a Windows path with the `\\?\` prefix: `C:\dir` for
-/// `\\?\C:\dir` and `\\server\share` for `\\?\UNC\server\share`. `None` when
-/// the plain form is too long or Windows reads one of its parts differently.
+/// `None` when the plain form is too long or Windows reads one of its parts
+/// differently.
 pub(super) fn without_verbatim_prefix(path: &str) -> Option<String> {
     const MAX_PATH: usize = 260;
     let rest = path.strip_prefix(r"\\?\")?;
@@ -437,17 +439,7 @@ pub(super) fn without_verbatim_prefix(path: &str) -> Option<String> {
         (rest.to_owned(), &rest[3..])
     };
     let changes_meaning = |part: &str| {
-        let stem = part
-            .split('.')
-            .next()
-            .unwrap_or_default()
-            .trim_end()
-            .to_ascii_uppercase();
-        let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-            || (stem.len() == 4
-                && (stem.starts_with("COM") || stem.starts_with("LPT"))
-                && matches!(stem.as_bytes()[3], b'1'..=b'9'));
-        part.contains('/') || part.ends_with(['.', ' ']) || device
+        part.contains('/') || part.ends_with(['.', ' ']) || is_windows_device_name(part)
     };
     let fits = plain.len() < MAX_PATH && !parts.split('\\').any(changes_meaning);
     fits.then_some(plain)

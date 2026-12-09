@@ -15,6 +15,10 @@ This file records each notable change to Weavon. The version numbers follow
   memory limit (256 MiB in native `--sandbox` mode). Before, a script that
   filled host memory first could then fill the Lua heap to the full limit
   again.
+- On Windows, give plain `C:\...` paths, without the `\\?\` prefix, from
+  `pandoc.system.with_temporary_directory` and from the resolution of
+  symbolic links. Before, a Lua filter that joined such a folder with
+  `/a.txt` got "Invalid argument".
 
 ### AsciiDoc
 

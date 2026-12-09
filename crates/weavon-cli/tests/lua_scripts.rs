@@ -924,7 +924,6 @@ end
         "",
     );
     assert_eq!(rc, 0, "native --sandbox failed (rc={rc}): {stderr}");
-    // The default `--eol native` writes CRLF on Windows.
     let expected = if cfg!(windows) {
         "SANDBOX_OK\r\n"
     } else {
