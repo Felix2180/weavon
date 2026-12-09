@@ -1,8 +1,4 @@
 //! The result of `pandoc.system.xdg` on Windows.
-//!
-//! The rules come from the oracle rows `xdg.*` of the table
-//! `tests/data/xdg-windows.tsv`. The function reads the environment through a
-//! closure, so that the test runs on each platform.
 
 use weavon_core::search_path::Platform;
 
@@ -10,7 +6,6 @@ use crate::path::rules;
 
 const PLATFORM: Platform = Platform::Windows;
 
-/// The result of `xdg`: one directory, or a list of directories.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Found {
     One(String),

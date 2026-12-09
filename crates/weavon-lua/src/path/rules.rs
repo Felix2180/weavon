@@ -1,9 +1,4 @@
 //! The rules of the functions of `pandoc.path`.
-//!
-//! Each function is pure. The platform is the first argument, so that the
-//! tests of both rules run on each platform. The glue of the module and the
-//! callers read the platform that the program runs on, with
-//! `Platform::current`.
 
 use weavon_core::search_path::Platform;
 
@@ -15,7 +10,6 @@ fn is_windows(platform: Platform) -> bool {
     platform == Platform::Windows
 }
 
-/// A drive such as `C:` or `C:\`, and the rest.
 fn read_drive_letter(platform: Platform, path: &str) -> Option<(&str, &str)> {
     let mut chars = path.chars();
     let letter = chars.next()?;
@@ -30,7 +24,6 @@ fn read_drive_letter(platform: Platform, path: &str) -> Option<(&str, &str)> {
     Some(path.split_at(after + separators))
 }
 
-/// A share name with the separators after it, and the rest.
 fn read_drive_share_name(platform: Platform, name: &str) -> (&str, &str) {
     let end = name
         .find(|c| is_separator(platform, c))
@@ -39,7 +32,6 @@ fn read_drive_share_name(platform: Platform, name: &str) -> (&str, &str) {
     name.split_at(end + rest.len() - trim_separators_start(platform, rest).len())
 }
 
-/// A drive of the form `\\?\C:\` or `\\?\UNC\server\share\`, and the rest.
 fn read_drive_unc(platform: Platform, path: &str) -> Option<(&str, &str)> {
     let bytes = path.as_bytes();
     let is_sep = |index: usize| {
@@ -64,7 +56,6 @@ fn read_drive_unc(platform: Platform, path: &str) -> Option<(&str, &str)> {
     Some((path.get(..4 + letter.len())?, rest))
 }
 
-/// A drive of the form `\\server\share\`, and the rest.
 fn read_drive_share(platform: Platform, path: &str) -> Option<(&str, &str)> {
     let bytes = path.as_bytes();
     if bytes.len() >= 2
@@ -78,8 +69,6 @@ fn read_drive_share(platform: Platform, path: &str) -> Option<(&str, &str)> {
     }
 }
 
-/// The drive of a path and the rest. The drive of a POSIX path is its run of
-/// leading slashes.
 fn split_drive(platform: Platform, path: &str) -> (&str, &str) {
     if !is_windows(platform) {
         return path.split_at(path.len() - trim_separators_start(platform, path).len());
@@ -127,22 +116,17 @@ fn drop_trailing_separator(platform: Platform, path: &str) -> &str {
     }
 }
 
-/// A drive such as `\\?\C:\` or `\\server\` has no directory part.
 fn is_incomplete_unc(platform: Platform, drive: &str, rest: &str) -> bool {
-    rest.is_empty() && !has_penultimate_colon(platform, drive)
+    rest.is_empty() && !ends_with_colon_and_separator(platform, drive)
 }
 
-/// True for `//?/a:/` and `//?/a://`, and false for `//?/a:`.
-fn has_penultimate_colon(platform: Platform, drive: &str) -> bool {
+fn ends_with_colon_and_separator(platform: Platform, drive: &str) -> bool {
     has_trailing_separator(platform, drive)
         && drive
             .trim_end_matches(|c| is_separator(platform, c))
             .ends_with(':')
 }
 
-/// The directory part with its last separator, and the file name. On Windows
-/// a share, a `\\?\UNC\` location, and a `\\?\C:` drive keep the separator
-/// as a part of the drive name.
 fn split_file_name_raw(platform: Platform, path: &str) -> (&str, &str) {
     let cut = path
         .rfind(|c| is_separator(platform, c))
@@ -209,7 +193,6 @@ pub(super) fn is_absolute(platform: Platform, path: &str) -> bool {
     !is_relative(platform, path)
 }
 
-/// Each part with its separators, and the drive first.
 fn split_path(platform: Platform, path: &str) -> Vec<&str> {
     let (drive, mut rest) = split_drive(platform, path);
     let mut parts = Vec::new();
@@ -236,7 +219,6 @@ pub(super) fn split_directories(platform: Platform, path: &str) -> Vec<String> {
         .collect()
 }
 
-/// True for a drive such as `C:` that is not followed by a separator.
 fn is_letter_colon(platform: Platform, path: &str) -> bool {
     is_windows(platform)
         && path.len() == 2
@@ -271,8 +253,7 @@ pub(crate) fn combine(platform: Platform, first: &str, second: &str) -> String {
     }
 }
 
-/// `foldr combine ""` in linear time: the pieces are collected from the
-/// end, and a part that is rooted drops each part before it.
+/// Joins the parts in linear time.
 pub(super) fn join_path<S: AsRef<str>>(platform: Platform, parts: &[S]) -> String {
     let separator = platform.path_separator().to_string();
     let mut pieces: Vec<&str> = Vec::new();
@@ -296,8 +277,6 @@ pub(super) fn join_path<S: AsRef<str>>(platform: Platform, parts: &[S]) -> Strin
     pieces.iter().rev().copied().collect()
 }
 
-/// The drive of a normalised path: a drive letter in upper case, and `\` for
-/// each separator.
 fn normalise_drive(platform: Platform, drive: &str) -> String {
     if drive.is_empty() {
         return String::new();
@@ -361,7 +340,6 @@ pub(crate) fn normalise(platform: Platform, path: &str) -> String {
     }
 }
 
-/// The upper case of a character, as `toUpper` of Haskell gives it.
 fn upper(c: char) -> char {
     let mut upper = c.to_uppercase();
     match (upper.next(), upper.next()) {
@@ -370,7 +348,6 @@ fn upper(c: char) -> char {
     }
 }
 
-/// The lower case of a character, as `toLower` of Haskell gives it.
 fn lower(c: char) -> char {
     let mut lower = c.to_lowercase();
     match (lower.next(), lower.next()) {
@@ -393,8 +370,6 @@ fn equal_file_path(platform: Platform, first: &str, second: &str) -> bool {
     fold(first) == fold(second)
 }
 
-/// The part of a path before the first folder: the drive, or the root of the
-/// current drive.
 fn take_abs(platform: Platform, path: &str) -> String {
     if has_leading_separator(platform, path) && !has_drive(platform, path) {
         return platform.path_separator().to_string();
@@ -422,7 +397,6 @@ fn drop_abs(platform: Platform, path: &str) -> &str {
     }
 }
 
-/// `makeRelative root path` of `filepath`.
 pub(super) fn make_relative(platform: Platform, root: &str, path: &str) -> String {
     if equal_file_path(platform, root, path) {
         return ".".to_string();
@@ -430,7 +404,6 @@ pub(super) fn make_relative(platform: Platform, root: &str, path: &str) -> Strin
     if take_abs(platform, root) != take_abs(platform, path) {
         return path.to_string();
     }
-    // Slices of the inputs: each step copies only one directory name.
     fn next(platform: Platform, x: &str) -> (&str, &str) {
         let x = trim_separators_start(platform, x);
         let end = x.find(|c| is_separator(platform, c)).unwrap_or(x.len());
@@ -454,9 +427,7 @@ pub(super) fn make_relative(platform: Platform, root: &str, path: &str) -> Strin
     }
 }
 
-/// `makeRelative` of `hslua-module-path` with `unsafe` set: the result can
-/// start with `..`.
-pub(super) fn make_relative_unsafe(platform: Platform, path: &str, root: &str) -> String {
+pub(super) fn make_relative_unsafe(platform: Platform, root: &str, path: &str) -> String {
     if equal_file_path(platform, root, path) {
         return ".".to_string();
     }

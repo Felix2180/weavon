@@ -49,7 +49,6 @@ fn encode_list(items: &[String]) -> String {
     format!("[{}]", items.join(","))
 }
 
-/// The arguments of a row: strings and lists of strings that a comma separates.
 fn arguments(text: &str) -> Vec<Arg> {
     let mut result = Vec::new();
     let mut rest = text;
@@ -90,7 +89,7 @@ fn call(platform: Platform, function: &str, args: &[Arg]) -> String {
         "split" => encode_list(&rules::split_directories(platform, text(&args[0]))),
         "split_extension" => {
             let (base, extension) = rules::split_extension(platform, text(&args[0]));
-            format!("{} {}", encode(base), encode(&extension))
+            format!("{} {}", encode(base), encode(extension))
         }
         "join" => match &args[0] {
             Arg::List(parts) => encode(&rules::join_path(platform, parts)),
@@ -103,8 +102,8 @@ fn call(platform: Platform, function: &str, args: &[Arg]) -> String {
         )),
         "make_relative_unsafe" => encode(&rules::make_relative_unsafe(
             platform,
-            text(&args[0]),
             text(&args[1]),
+            text(&args[0]),
         )),
         "div" => encode(&rules::combine(platform, text(&args[0]), text(&args[1]))),
         "add" => encode(&rules::add_extension(
@@ -116,7 +115,6 @@ fn call(platform: Platform, function: &str, args: &[Arg]) -> String {
     }
 }
 
-/// Runs the rows of one function and returns each row that differs.
 fn differences(platform: Platform, table: &str, function: &str) -> Vec<String> {
     let mut found = 0;
     let mut wrong = Vec::new();

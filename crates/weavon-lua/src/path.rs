@@ -3,7 +3,6 @@
 //! A port of `HsLua.Module.Path` of `hslua-module-path` 1.2.0 (MIT) and of
 //! the POSIX and Windows rules of `System.FilePath` of `filepath` 1.5.4.0
 //! (BSD-3-Clause), which that module calls. The rules are in `rules.rs`.
-//! The platform selects the rules, and only `call` reads the real platform.
 
 use mlua::Value;
 use weavon_core::search_path::{Platform, split_search_path};
@@ -52,7 +51,7 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Vec<Value>> {
             let unsafe_mode =
                 !is_none_or_nil(&unsafe_mode) && !matches!(unsafe_mode, Value::Boolean(false));
             if unsafe_mode {
-                text(&rules::make_relative_unsafe(platform, &target, &root))
+                text(&rules::make_relative_unsafe(platform, &root, &target))
             } else {
                 text(&rules::make_relative(platform, &root, &target))
             }
@@ -62,7 +61,7 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Vec<Value>> {
         "split_extension" => {
             let file = path(0, "filepath")?;
             let (base, extension) = rules::split_extension(platform, &file);
-            Ok(vec![push::text(lua, base)?, push::text(lua, &extension)?])
+            Ok(vec![push::text(lua, base)?, push::text(lua, extension)?])
         }
         "split_search_path" => {
             let search = call.text(0, "search_path")?;
