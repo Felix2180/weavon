@@ -1,0 +1,61 @@
+name: Ignored tests
+
+# The ignored tests are slow, or they need the Pandoc oracle and the Pandoc
+# test folder at run time. This job runs each of them once a week and on a
+# manual start. It reads the Pandoc files as a black box and copies nothing
+# into the repository.
+on:
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  GHCRTS: "-M3g"
+
+jobs:
+  ignored:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Get the test folder and the data folder of Pandoc 3.14
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: jgm/pandoc
+          ref: "3.14"
+          path: .pandoc-src
+          persist-credentials: false
+          sparse-checkout: |
+            test
+            data
+      - name: Install the Rust toolchain from rust-toolchain.toml
+        run: rustup show
+      - uses: Swatinem/rust-cache@401aff9a7a08acb9d27b64936a90db81024cff97 # v2.8.2
+      - name: Install open CJK fonts for embedded PDF tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+      - name: Install the Pandoc 3.14 oracle with a SHA-256 check
+        env:
+          PANDOC_URL: https://github.com/jgm/pandoc/releases/download/3.14/pandoc-3.14-linux-amd64.tar.gz
+          PANDOC_SHA256: c5f4720cdefb3f7bdc5d07202ef579feef0d1370773c873804dd8fdaa8c4f1b8
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/pandoc.tar.gz" "$PANDOC_URL"
+          echo "$PANDOC_SHA256  $RUNNER_TEMP/pandoc.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/pandoc.tar.gz" -C "$RUNNER_TEMP"
+          echo "WEAVON_ORACLE_PANDOC=$RUNNER_TEMP/pandoc-3.14/bin/pandoc" >> "$GITHUB_ENV"
+          echo "WEAVON_PANDOC_SRC=$GITHUB_WORKSPACE/.pandoc-src" >> "$GITHUB_ENV"
+      - name: List the ignored tests
+        run: cargo test --workspace --release -- --ignored --list --format terse
+      - name: Run the ignored tests
+        run: cargo test --workspace --release --no-fail-fast -- --ignored
