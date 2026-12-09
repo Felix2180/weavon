@@ -14,8 +14,8 @@ use weavon_archive::{
 };
 use weavon_ast::*;
 use weavon_core::{
-    Context, Extension, HtmlMathMethod, Result, TextWriter, TopLevelDivision, WrapOption,
-    WriterOptions,
+    Context, Extension, HtmlMathMethod, LogMessage, Result, TextWriter, TopLevelDivision,
+    WrapOption, WriterOptions,
     shared::{
         meta_context::{meta_to_context, normalize_date},
         sections::make_sections,
