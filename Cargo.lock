@@ -1093,7 +1093,6 @@ dependencies = [
  "weavon-embed",
  "weavon-font",
  "weavon-highlight",
- "weavon-latex-reader",
  "weavon-math",
  "weavon-tagsoup",
  "weavon-vector",
