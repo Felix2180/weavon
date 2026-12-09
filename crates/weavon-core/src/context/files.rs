@@ -405,6 +405,12 @@ fn open_nonblock_unix(path: &Path, nofollow: bool) -> io::Result<std::fs::File> 
     }
 }
 
+/// The plain form of `path` when it starts with the Windows `\\?\` prefix
+/// and the plain form names the same file.
+pub(super) fn without_verbatim_prefix(_path: &str) -> Option<String> {
+    None
+}
+
 /// On Windows, opening a directory returns `PermissionDenied` and traversing
 /// through a non-directory file (`a/x` when `a` is a file) returns `NotFound`;
 /// map both to POSIX/GHC `IsADirectory` and `NotADirectory`.
