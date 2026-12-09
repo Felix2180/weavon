@@ -254,6 +254,134 @@ fn the_first_declaration_of_an_entity_binds_it_in_native_mode() {
     }
 }
 
+const W_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+const R_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const RELS_NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+
+/// A DOCX with styles, numbering, notes and comments, where the part `hostile`
+/// declares the external entity `xxe` and uses it.
+fn docx_with_secondary_parts(hostile: &str) -> Vec<u8> {
+    let rel = |id: &str, kind: &str, target: &str| {
+        format!(r#"<Relationship Id="{id}" Type="{R_NS}/{kind}" Target="{target}"/>"#)
+    };
+    let link = r#"<w:hyperlink r:id="rIdLink"><w:r><w:t>link</w:t></w:r></w:hyperlink>"#;
+    let parts: Vec<(&str, String)> = vec![
+        (
+            "word/document.xml",
+            format!(
+                r#"<w:document xmlns:w="{W_NS}" xmlns:r="{R_NS}"><w:body><w:p><w:r><w:t>{SENTENCE}</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r><w:r><w:endnoteReference w:id="1"/></w:r><w:commentRangeStart w:id="0"/><w:r><w:t>noted</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r></w:p></w:body></w:document>"#
+            ),
+        ),
+        (
+            "word/_rels/document.xml.rels",
+            format!(
+                r#"<Relationships xmlns="{RELS_NS}">{}{}{}{}{}</Relationships>"#,
+                rel("rId1", "styles", "styles.xml"),
+                rel("rId2", "numbering", "numbering.xml"),
+                rel("rId3", "footnotes", "footnotes.xml"),
+                rel("rId4", "endnotes", "endnotes.xml"),
+                rel("rId5", "comments", "comments.xml"),
+            ),
+        ),
+        (
+            "word/styles.xml",
+            format!(
+                r#"<w:styles xmlns:w="{W_NS}"><w:style w:type="paragraph" w:styleId="Normal"/></w:styles>"#
+            ),
+        ),
+        (
+            "word/numbering.xml",
+            format!(r#"<w:numbering xmlns:w="{W_NS}"/>"#),
+        ),
+        (
+            "word/footnotes.xml",
+            format!(
+                r#"<w:footnotes xmlns:w="{W_NS}" xmlns:r="{R_NS}"><w:footnote w:id="1"><w:p>{link}</w:p></w:footnote></w:footnotes>"#
+            ),
+        ),
+        (
+            "word/_rels/footnotes.xml.rels",
+            format!(
+                r#"<Relationships xmlns="{RELS_NS}"><Relationship Id="rIdLink" Type="{R_NS}/hyperlink" Target="https://example.org/" TargetMode="External"/></Relationships>"#
+            ),
+        ),
+        (
+            "word/endnotes.xml",
+            format!(
+                r#"<w:endnotes xmlns:w="{W_NS}"><w:endnote w:id="1"><w:p><w:r><w:t>end</w:t></w:r></w:p></w:endnote></w:endnotes>"#
+            ),
+        ),
+        (
+            "word/comments.xml",
+            format!(
+                r#"<w:comments xmlns:w="{W_NS}"><w:comment w:id="0" w:author="A"><w:p><w:r><w:t>remark</w:t></w:r></w:p></w:comment></w:comments>"#
+            ),
+        ),
+    ];
+    let parts: Vec<(&str, String)> = parts
+        .into_iter()
+        .map(|(name, xml)| {
+            let xml = if name == hostile {
+                let (head, tail) = xml.split_at(xml.find(' ').expect("the root has attributes"));
+                format!(
+                    r#"<!DOCTYPE x [<!ENTITY xxe SYSTEM "file:///etc/hosts">]>{head} xmlns:x="urn:x" x:a="&xxe;"{tail}"#
+                )
+            } else {
+                xml
+            };
+            (name, format!(r#"<?xml version="1.0" encoding="UTF-8"?>{xml}"#))
+        })
+        .collect();
+    let types = r#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>"#;
+    let root = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="{RELS_NS}"><Relationship Id="rId1" Type="{R_NS}/officeDocument" Target="word/document.xml"/></Relationships>"#
+    );
+    let all: Vec<(&str, &str)> = [
+        ("[Content_Types].xml", types),
+        ("_rels/.rels", root.as_str()),
+    ]
+    .into_iter()
+    .chain(parts.iter().map(|(name, xml)| (*name, xml.as_str())))
+    .collect();
+    package(&all)
+}
+
+const SECONDARY_PARTS: [&str; 7] = [
+    "word/_rels/document.xml.rels",
+    "word/styles.xml",
+    "word/numbering.xml",
+    "word/footnotes.xml",
+    "word/_rels/footnotes.xml.rels",
+    "word/endnotes.xml",
+    "word/comments.xml",
+];
+
+#[test]
+fn a_used_external_entity_in_each_secondary_docx_part_is_refused_by_name() {
+    let work = Work::new("secondary");
+    let clean = work.write("clean.docx", &docx_with_secondary_parts(""));
+    let run = weavon(&work.0, &[&clean, "-t", "plain"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    for (index, part) in SECONDARY_PARTS.iter().enumerate() {
+        let input = work.write(
+            &format!("part{index}.docx"),
+            &docx_with_secondary_parts(part),
+        );
+        let native = weavon(&work.0, &[&input, "-t", "plain"]);
+        assert_native_refusal(
+            &native,
+            &["DOCX", "external entity &xxe;", "file:///etc/hosts"],
+        );
+        let compat = weavon(&work.0, &["--compat=pandoc-3.14", &input, "-t", "plain"]);
+        assert_eq!(compat.code, 0, "{part}: {}", compat.stderr);
+        assert!(
+            compat.stdout.starts_with(SENTENCE),
+            "{part}: {}",
+            compat.stdout
+        );
+    }
+}
+
 const XML_READERS: [(&str, &str, &str); 4] = [
     (
         "fb2",
