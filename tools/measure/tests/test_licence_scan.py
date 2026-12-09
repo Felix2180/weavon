@@ -69,6 +69,19 @@ class CommitHits(unittest.TestCase):
         sha = self.commit({"b.txt": REFERENCE})
         self.assertEqual(self.hits(sha), ["b.txt"])
 
+    def test_text_added_over_commits_under_the_limit_is_a_hit(self):
+        self.commit({"a.txt": "notes\n"})
+        git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        words = REFERENCE.split()
+        for end in (9, 11, 13):
+            self.commit({"a.txt": "notes\n" + " ".join(words[:end]) + "\n"})
+        index = Path(self.dir.name) / "licence-index"
+        licence_scan.write_index(index, "ref", licence_scan.shingle_hashes(REFERENCE))
+        result = scan(self.repo, "--index", str(index))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual([line.split("\t")[2] for line in result.stdout.splitlines() if line.startswith("HIT")],
+                         ["a.txt"])
+
 
 class IndexErrors(unittest.TestCase):
     def setUp(self):
