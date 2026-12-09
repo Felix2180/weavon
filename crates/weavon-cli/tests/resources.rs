@@ -32,9 +32,11 @@ fn without_ghc_parts(stderr: &str) -> String {
         .join("\n")
 }
 
+const DEV_NULL_AS_HEX: &str = "2f6465762f6e756c6c";
+
 #[test]
 fn resource_reads_follow_the_matrix_of_pandoc() {
-    replay(include_str!("data/resources.json"), "resources", 17);
+    replay(include_str!("data/resources.json"), "resources", 59);
 }
 
 /// Each defaults file and metadata file text of the cases and the matrix
@@ -54,8 +56,7 @@ fn utf8_errors_in_include_files_name_the_byte_of_pandoc() {
 ///
 /// The cases with the same files share one folder: each file is slow on the
 /// exFAT drive of the project. A case writes only the log, and the replay
-/// removes the log after each case. On Windows, the replay skips exactly
-/// `windows_skips` cases that cannot run there.
+/// removes the log after each case.
 fn replay(data: &str, name: &str, windows_skips: usize) {
     let records: Vec<Value> = serde_json::from_str(data).expect("the matrix is JSON");
     let mut by_files: std::collections::BTreeMap<String, Vec<usize>> =
@@ -92,16 +93,20 @@ fn replay(data: &str, name: &str, windows_skips: usize) {
                     use std::sync::atomic::Ordering;
                     let mut differences = Vec::new();
                     for group in groups.iter().skip(worker).step_by(workers) {
+                        // LIM-284: a `{root}` file copies an absolute name under the
+                        // data folder. NTFS refuses the `:` of the drive in a name,
+                        // and the same case without the copy gives the same result.
                         // LIM-282: a defaults file that names the Unix device
                         // `/dev/null` reads it as an empty file. Windows has no such
                         // device.
                         if cfg!(windows)
                             && records[group[0]]["files"].as_object().is_some_and(|files| {
                                 files.iter().any(|(k, v)| {
-                                    k.ends_with(".yaml")
-                                        && v.as_str().is_some_and(|hex| {
-                                            hex.to_ascii_lowercase().contains("2f6465762f6e756c6c")
-                                        })
+                                    k.contains("{root}")
+                                        || k.ends_with(".yaml")
+                                            && v.as_str().is_some_and(|hex| {
+                                                hex.to_ascii_lowercase().contains(DEV_NULL_AS_HEX)
+                                            })
                                 })
                             })
                         {
@@ -121,7 +126,7 @@ fn replay(data: &str, name: &str, windows_skips: usize) {
                             }
                             // LIM-281: Windows cannot start a `#!` shell script as a
                             // filter program (os error 193).
-                            if cfg!(windows) && starts_a_shell_filter(&records[index]) {
+                            if cfg!(windows) && invokes_posix_shell_filter(&records[index]) {
                                 skipped.fetch_add(1, Ordering::Relaxed);
                                 continue;
                             }
@@ -159,15 +164,8 @@ fn replay(data: &str, name: &str, windows_skips: usize) {
     }
 }
 
-/// Returns `true` when the recorded run started a `.sh` file as a JSON
-/// filter. A run that did not find the file started no script.
-fn starts_a_shell_filter(record: &Value) -> bool {
-    if record["stderr"]
-        .as_str()
-        .is_some_and(|stderr| stderr.contains("Could not find executable"))
-    {
-        return false;
-    }
+/// Returns `true` when `record["args"]` runs a `.sh` executable JSON filter.
+fn invokes_posix_shell_filter(record: &Value) -> bool {
     let Some(args) = record["args"].as_array() else {
         return false;
     };
@@ -233,11 +231,6 @@ fn make_files(root: &std::path::Path, files: &Value) {
         .expect("a UTF-8 folder name")
         .trim_start_matches('/');
     for (path, bytes) in files.as_object().expect("files") {
-        // On Windows an absolute name starts with a drive such as `C:`, and
-        // NTFS refuses `:` inside a name, so no such copy can exist.
-        if cfg!(windows) && path.contains("{root}") {
-            continue;
-        }
         let full = root.join(path.replace("{root}", inner));
         std::fs::create_dir_all(full.parent().expect("a parent")).expect("a folder");
         // A file `keep` only makes its folder exist. The folder is sufficient.

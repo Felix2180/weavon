@@ -108,7 +108,6 @@ fn run(dir: &Path, args: &[&str]) -> Output {
     }
 }
 
-/// `text` with the line ends that the default `--eol native` writes.
 fn native_eol(text: impl AsRef<str>) -> String {
     if cfg!(windows) {
         text.as_ref().replace('\n', "\r\n")

@@ -1900,6 +1900,15 @@ fn canonical_windows_paths_lose_the_verbatim_prefix_only_when_the_plain_form_is_
         r"\\?\C:\dir\COM1",
         "\\\\?\\C:\\dir\\COM\u{b9}",
         r"\\?\C:\a/b",
+        r"\\?\C:\dir\\x",
+        r"\\?\C:\dir\",
+        r"\\?\UNC\",
+        r"\\?\UNC\server",
+        r"\\?\UNC\server\",
+        r"\\?\UNC\\share\dir",
+        r"\\?\UNC\.\C:\dir",
+        r"\\?\UNC\?\C:\dir",
+        r"\\?\UNC\server\share\\dir",
     ] {
         assert_eq!(plain(kept), None, "{kept}");
     }

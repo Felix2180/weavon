@@ -23,4 +23,8 @@ fn each_unit_of_the_baseline_passes() {
         check.skipped.len(),
         check.skipped.join("\n")
     );
+    assert_eq!(
+        check.unix_only, 87,
+        "units that Windows does not run (LIM-270)"
+    );
 }

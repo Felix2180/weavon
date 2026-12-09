@@ -42,7 +42,7 @@ pub fn is_safe_media_segment(segment: &str) -> bool {
         && !is_windows_device_name(segment)
 }
 
-fn is_windows_device_name(segment: &str) -> bool {
+pub(super) fn is_windows_device_name(segment: &str) -> bool {
     let stem = segment.split('.').next().unwrap_or_default();
     let stem = stem.trim_end_matches(' ').to_ascii_uppercase();
     let port_number = |rest: &str| {
@@ -420,12 +420,16 @@ pub fn canonicalize_real_path(path: &Path) -> io::Result<std::path::PathBuf> {
         .map_or(canonical, std::path::PathBuf::from))
 }
 
-/// `None` when the plain form is too long or Windows reads one of its parts
-/// differently.
 pub(super) fn without_verbatim_prefix(path: &str) -> Option<String> {
     const MAX_PATH: usize = 260;
     let rest = path.strip_prefix(r"\\?\")?;
     let (plain, parts) = if let Some(unc) = rest.strip_prefix(r"UNC\") {
+        let mut names = unc.split('\\');
+        let server = names.next().unwrap_or_default();
+        let share = names.next().unwrap_or_default();
+        if matches!(server, "" | "." | "?") || share.is_empty() {
+            return None;
+        }
         (format!(r"\\{unc}"), unc)
     } else {
         let bytes = rest.as_bytes();
@@ -436,10 +440,16 @@ pub(super) fn without_verbatim_prefix(path: &str) -> Option<String> {
         if !has_drive {
             return None;
         }
+        if rest.len() == 3 {
+            return Some(rest.to_owned());
+        }
         (rest.to_owned(), &rest[3..])
     };
     let changes_meaning = |part: &str| {
-        part.contains('/') || part.ends_with(['.', ' ']) || is_windows_device_name(part)
+        part.is_empty()
+            || part.contains('/')
+            || part.ends_with(['.', ' '])
+            || is_windows_device_name(part)
     };
     let fits = plain.len() < MAX_PATH && !parts.split('\\').any(changes_meaning);
     fits.then_some(plain)

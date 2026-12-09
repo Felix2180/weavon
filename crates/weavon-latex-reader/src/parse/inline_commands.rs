@@ -1,10 +1,6 @@
 use super::*;
 
 impl<'a, 'c> Cold<'_, 'a, 'c> {
-    /// Reads one inline command. A nested command calls this function again,
-    /// so its frame is on the stack once for each level of nesting. The arms
-    /// with their own locals are in [`Self::command_rest`] to keep this frame
-    /// small.
     pub(super) fn command(
         &mut self,
         name: &str,
@@ -67,13 +63,18 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             | "lowercase" | "MakeTitlecase" | "NoCaseChange" | "SI" | "qty" | "si" | "unit"
             | "num" | "ang" | "SIlist" | "SIrange" | "qtylist" | "qtyrange" | "numlist"
             | "numrange" | "ensuremath" => self.semantic_command(name, out),
-            _ => self.command_rest(name, source, depth, out),
+            _ => self.command_with_own_locals(name, source, depth, out),
         }
     }
 
-    /// The commands that [`Self::command`] does not pass to a named handler.
     #[inline(never)]
-    fn command_rest(&mut self, name: &str, source: &str, depth: u32, out: &mut Inlines) -> R<()> {
+    fn command_with_own_locals(
+        &mut self,
+        name: &str,
+        source: &str,
+        depth: u32,
+        out: &mut Inlines,
+    ) -> R<()> {
         match name {
             "alert" | "hl" => {
                 if name == "alert" {

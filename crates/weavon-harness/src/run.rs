@@ -461,6 +461,9 @@ pub struct BaselineCheck {
     pub regressions: Vec<String>,
     /// Each unit of the suite that cannot run, with the cause.
     pub skipped: Vec<String>,
+    /// The number of units that Windows does not run, because they need
+    /// Unix. The number is the same on each platform.
+    pub unix_only: usize,
 }
 
 /// Runs the conformance suite under `root` with the program `weavon` and
@@ -515,11 +518,16 @@ pub(super) fn baseline_check(
         .filter(|result| matches!(result.outcome, RunOutcome::Skipped(_)))
         .map(|result| format!("{} ({})", result.unit.id, failure_reason(result)))
         .collect();
+    let unix_only = results
+        .iter()
+        .filter(|result| unix_only_reason(result.unit).is_some())
+        .count();
     BaselineCheck {
         units: results.len(),
         passing,
         regressions,
         skipped,
+        unix_only,
     }
 }
 
