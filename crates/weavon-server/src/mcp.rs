@@ -25,9 +25,9 @@ use weavon::lint::{LintOptions, lint_document};
 use weavon::pipeline::{PipelineOptions, convert_bytes, read_bytes};
 use weavon::rag::{ChunkOptions, chunk_document, chunks_to_jsonl};
 use weavon::{
-    CapabilityPolicy, CompatMode, ConfiguredNativeHost, Context, HtmlMathMethod, NetworkPolicy,
-    Output, PolicyHost, Reader, Result as WResult, WrapOption, WriterOptions, formats, render_json,
-    sniff_format,
+    CapabilityPolicy, CompatMode, ConfiguredNativeHost, Context, HtmlMathMethod,
+    LOCAL_SERVER_INPUT, Limits, NetworkPolicy, Output, PolicyHost, Reader, Result as WResult,
+    WrapOption, WriterOptions, formats, render_json, sniff_format,
 };
 use weavon_archive::media::{base64_decode, base64_encode};
 
@@ -37,7 +37,6 @@ use crate::sse::{self, ServeHandle};
 
 /// The MCP protocol version of the server.
 pub const PROTOCOL_VERSION: &str = "2025-03-26";
-const MAX_INPUT: usize = 16 << 20;
 const MAX_SESSIONS: usize = 256;
 /// A session that gets no request for this time ends.
 const SESSION_IDLE: Duration = Duration::from_secs(30 * 60);
@@ -62,6 +61,9 @@ pub struct McpConfig {
     pub token: Option<String>,
     /// The time limit of one tool call.
     pub timeout: Duration,
+    /// The largest input file in bytes. The other limits of a call follow
+    /// it, see [`Limits::local_server`].
+    pub max_input: u64,
 }
 
 impl Default for McpConfig {
@@ -72,6 +74,7 @@ impl Default for McpConfig {
             allow_network: false,
             token: None,
             timeout: Duration::from_secs(30),
+            max_input: LOCAL_SERVER_INPUT,
         }
     }
 }
@@ -210,7 +213,7 @@ impl McpServer {
             }
         };
         context.set_compat_mode(CompatMode::Native);
-        context.limits = crate::convert::conversion_limits(MAX_INPUT, 2 * MAX_INPUT);
+        context.limits = Limits::local_server(self.config.max_input);
         context.set_deadline(deadline);
         context
     }
@@ -275,9 +278,10 @@ impl McpServer {
             .as_deref()
             .ok_or("file paths are off in sandbox mode; give `input`")?;
         let full = Path::new(root).join(path).to_string_lossy().into_owned();
+        let max_input = usize::try_from(cx.limits.max_input_size).unwrap_or(usize::MAX);
         let bytes = cx
             .host()
-            .read_file_limited(&full, MAX_INPUT)
+            .read_file_limited(&full, max_input)
             .map_err(|error| format!("{path}: {error}"))?;
         Ok((bytes, full))
     }

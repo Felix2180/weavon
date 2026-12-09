@@ -45,7 +45,7 @@ impl<'a> Package<'a> {
         let archive = Archive::open(bytes, ArchiveLimits::from_limits(limits)).map_err(on_error)?;
         Ok(Self {
             source: PackageSource::Zip(Box::new(archive)),
-            xml_limits: xml_limits(limits),
+            xml_limits: XmlLimits::from_limits(limits),
             format,
             mode,
         })
@@ -54,7 +54,7 @@ impl<'a> Package<'a> {
     pub(crate) fn from_shadow(source: &'a SourcePackage, context: &Context) -> Self {
         Self {
             source: PackageSource::Shadow(source),
-            xml_limits: xml_limits(&context.limits),
+            xml_limits: XmlLimits::from_limits(&context.limits),
             format: "PPTX",
             mode: context.compat_mode(),
         }
@@ -110,14 +110,6 @@ impl<'a> Package<'a> {
         }
         let document = self.xml(&path)?;
         Ok(opc::parse_relationships(&document))
-    }
-}
-
-pub(crate) fn xml_limits(limits: &Limits) -> XmlLimits {
-    // The cell limit applies to padding. The XML parser has its own node limit.
-    XmlLimits {
-        max_nodes: xml::DEFAULT_MAX_DOM_NODES,
-        ..XmlLimits::from_limits(limits)
     }
 }
 

@@ -5,13 +5,11 @@ use weavon_ast::SortCold as _;
 use crate::CrateResult as Result;
 use weavon_archive::media::is_safe_media_path;
 use weavon_archive::opc::{self, Relationship};
-use weavon_archive::xml::{XmlElement, XmlNode, escape_xml_attr, escape_xml_text};
+use weavon_archive::xml::{XmlElement, XmlLimits, XmlNode, escape_xml_attr, escape_xml_text};
 use weavon_ast::Text;
 use weavon_core::{Context, Error, LogMessage, PathKind, WriterOptions};
 
-use crate::package::{
-    A, P, Package, PartXml, R, RELS, internal_target, rel_kind, resource_path, xml_limits,
-};
+use crate::package::{A, P, Package, PartXml, R, RELS, internal_target, rel_kind, resource_path};
 
 pub(super) const NAMESPACES: &str = concat!(
     r#"xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" "#,
@@ -478,8 +476,7 @@ fn reads_the_title_slot_and_supplies_missing_shape_properties() {
         P,
         "\"><nvSpPr><cNvPr id=\"6\"/><nvPr><ph idx=\"3\"/></nvPr></nvSpPr></sp>\n             </p:spTree></p:cSld>\n           </p:sldLayout>",
     ]);
-    let parsed =
-        PartXml::from_bytes(source.as_bytes(), &xml_limits(&Context::pure().limits)).unwrap();
+    let parsed = PartXml::from_bytes(source.as_bytes(), &XmlLimits::default()).unwrap();
     let slide = parsed.root.child(P, "cSld").unwrap();
     let layout = LayoutPart::read("layout.xml".into(), &parsed.root, slide);
     let title = &layout
@@ -1127,7 +1124,7 @@ impl Reference {
             &weavon_data::i64_str(width),
             "\" /></p:presentation>",
         ]);
-        let main = PartXml::parse(&main, &xml_limits(&context.limits))
+        let main = PartXml::parse(&main, &XmlLimits::from_limits(&context.limits))
             .map_err(|error| Error::App(error.format_pandoc()))?;
         let mut reference = Self {
             parts: BTreeMap::new(),

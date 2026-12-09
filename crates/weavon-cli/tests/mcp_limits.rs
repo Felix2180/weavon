@@ -120,7 +120,10 @@ fn a_long_valid_docx_converts_through_mcp() {
     assert_eq!(code, 0);
     assert_eq!(result["isError"], false, "{}", result_text(&result));
     let text = result_text(&result);
-    assert!(text.starts_with("Paragraph 0.\n\nParagraph 1.\n"), "{text:.200}");
+    assert!(
+        text.starts_with("Paragraph 0.\n\nParagraph 1.\n"),
+        "{text:.200}"
+    );
     assert!(text.ends_with("Paragraph 39999.\n"), "{text:.200}");
 }
 

@@ -553,6 +553,9 @@ pub struct Limits {
     /// custom reader or custom writer can run. The Lua runtime limits also
     /// apply. [`usize::MAX`] adds no limit.
     pub max_filter_steps: usize,
+    /// The largest number of nodes (elements, attributes, text nodes and
+    /// declarations) that a reader makes for one XML part of a package.
+    pub max_xml_nodes: usize,
 }
 
 impl Default for Limits {
@@ -568,9 +571,13 @@ impl Default for Limits {
             max_output_size: 4 << 30,
             max_macro_expansions: 1_000_000,
             max_filter_steps: usize::MAX,
+            max_xml_nodes: 1_000_000,
         }
     }
 }
+
+/// The default input limit of [`Limits::local_server`]: 64 MiB.
+pub const LOCAL_SERVER_INPUT: u64 = 64 << 20;
 
 impl Limits {
     /// Returns strict limits for a server that converts input from the network.
@@ -588,6 +595,27 @@ impl Limits {
             // compat mode does not change. A caller can set a lower budget.
             max_macro_expansions: 1_000_000,
             max_filter_steps: 500_000_000,
+            max_xml_nodes: 1_000_000,
+        }
+    }
+
+    /// Returns the limits of a tool server that a program on the same
+    /// computer starts for the files of its user (`weavon mcp`).
+    ///
+    /// The byte limits follow `max_input`: the output can be 2 times as
+    /// large and the unpacked archive 4 times as large, so a hostile archive
+    /// stops before a large allocation. The other limits are those of
+    /// [`Limits::restricted`].
+    pub fn local_server(max_input: u64) -> Self {
+        let restricted = Limits::restricted();
+        let max_output = max_input.saturating_mul(2);
+        Limits {
+            max_input_size: max_input,
+            max_output_size: max_output,
+            max_archive_size: max_input.saturating_mul(4),
+            max_resource_size: max_input,
+            max_embedded_size: max_output,
+            ..restricted
         }
     }
 }

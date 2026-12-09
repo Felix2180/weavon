@@ -6,7 +6,7 @@ use weavon_ast::SortCold as _;
 
 use crate::CrateResult as Result;
 use weavon_archive::media::{decode_data_uri, extension_for_mime, image_size_and_mime, sha1_hex};
-use weavon_archive::xml::escape_xml_attr;
+use weavon_archive::xml::{XmlLimits, escape_xml_attr};
 use weavon_archive::zip::ArchiveWriter;
 use weavon_ast::{Attr, Block, Inline, MetaValue, Pandoc};
 use weavon_core::shared::sections::{prepare_slides, slide_level};
@@ -16,7 +16,7 @@ use weavon_core::{
     WriterOptions,
 };
 
-use crate::package::{P, R, rel_kind, resource_path, xml_limits};
+use crate::package::{P, R, rel_kind, resource_path};
 
 use super::reference::{
     Layout, Reference, TYPES, append_main_children, relationship, relative_target,
@@ -838,7 +838,7 @@ fn finish(
         reference.main_rels = slide_rels;
     }
     slide_xml.push_str("</p:sldIdLst>");
-    let xml_limits = xml_limits(&context.limits);
+    let xml_limits = XmlLimits::from_limits(&context.limits);
     if !source_ids.is_empty() {
         super::reference::prune_section_slides(&mut reference.main.root, &retained_ids);
     }

@@ -22,9 +22,6 @@ pub const DEFAULT_MAX_ENTITIES: usize = 100_000;
 /// Default maximum size of a single attribute value in bytes (16 MiB).
 pub const DEFAULT_MAX_ATTR_BYTES: usize = 16 << 20;
 
-/// Default maximum total DOM nodes (elements, text nodes, attributes, declarations).
-pub const DEFAULT_MAX_DOM_NODES: usize = 1_000_000;
-
 /// Default maximum total allocated DOM string bytes in one document (64 MiB).
 pub const DEFAULT_MAX_DOM_BYTES: usize = 64 << 20;
 
@@ -71,7 +68,7 @@ impl XmlLimits {
             max_entity_bytes: DEFAULT_MAX_ENTITY_BYTES.min(cap),
             max_entities: DEFAULT_MAX_ENTITIES,
             max_attr_bytes: DEFAULT_MAX_ATTR_BYTES.min(cap),
-            max_nodes: DEFAULT_MAX_DOM_NODES.min(limits.max_table_cells.saturating_mul(5)),
+            max_nodes: limits.max_xml_nodes,
             max_dom_bytes: DEFAULT_MAX_DOM_BYTES.min(cap),
         }
     }
