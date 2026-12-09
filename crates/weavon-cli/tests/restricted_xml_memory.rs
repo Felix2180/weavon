@@ -1,8 +1,10 @@
 //! The peak memory of `weavon server`, which reads with `Limits::restricted`,
 //! for small packages whose XML parts hold many nodes.
 //!
-//! Each test file is a separate program, so the peak of the children of
-//! this program is the peak of the one server that the test starts.
+//! Each input goes to a new server, because the macOS allocator keeps the
+//! freed large blocks of one request. Each test file is a separate program,
+//! so the peak of the children of this program is the largest peak of one
+//! input.
 #![cfg(all(unix, feature = "server"))]
 #![allow(
     clippy::expect_used,
@@ -188,6 +190,36 @@ fn many_small_xml_nodes_stay_below_64_mib_or_get_the_budget_refusal() {
     ];
     let reference = odt("", &paragraphs);
 
+    let converted = serve_one("odt", &reference);
+    let mut outcomes = vec![format!(
+        "49,000 ODT paragraphs: status {} with {} bytes",
+        converted.status,
+        converted.body.len()
+    )];
+    let mut wrong = Vec::new();
+    if converted.status != 200 || converted.body.matches('x').count() != 49_000 {
+        wrong.push("49,000 ODT paragraphs did not convert".to_owned());
+    }
+    for (label, from, input) in &hostile {
+        let reply = serve_one(from, input);
+        outcomes.push(format!(
+            "{label}: status {} {:?}",
+            reply.status,
+            reply.body.chars().take(80).collect::<String>()
+        ));
+        if reply.status != 200 && !reply.body.contains(BUDGET_REFUSAL) {
+            wrong.push(format!("{label}: a refusal that does not name the budget"));
+        }
+    }
+    let peak = peak_memory_of_children();
+    if peak > PEAK_LIMIT {
+        wrong.push(format!("peak memory {peak} bytes, limit {PEAK_LIMIT} bytes"));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}\n{outcomes:#?}");
+}
+
+/// Starts a new server, converts `input` with it and stops it.
+fn serve_one(from: &str, input: &[u8]) -> Reply {
     let mut child = Command::new(env!("CARGO_BIN_EXE_weavon"))
         .args(["server", "--port", "0", "--timeout", "300"])
         .stdin(Stdio::null())
@@ -205,33 +237,8 @@ fn many_small_xml_nodes_stay_below_64_mib_or_get_the_budget_refusal() {
         .expect("an address")
         .trim_end_matches("...")
         .to_owned();
-
-    let converted = post(&addr, "odt", &reference);
-    let mut outcomes = vec![format!(
-        "49,000 ODT paragraphs: status {} with {} bytes",
-        converted.status,
-        converted.body.len()
-    )];
-    let mut wrong = Vec::new();
-    if converted.status != 200 || converted.body.matches('x').count() != 49_000 {
-        wrong.push("49,000 ODT paragraphs did not convert".to_owned());
-    }
-    for (label, from, input) in &hostile {
-        let reply = post(&addr, from, input);
-        outcomes.push(format!(
-            "{label}: status {} {:?}",
-            reply.status,
-            reply.body.chars().take(80).collect::<String>()
-        ));
-        if reply.status != 200 && !reply.body.contains(BUDGET_REFUSAL) {
-            wrong.push(format!("{label}: a refusal that does not name the budget"));
-        }
-    }
+    let reply = post(&addr, from, input);
     let _ = child.kill();
     let _ = child.wait();
-    let peak = peak_memory_of_children();
-    if peak > PEAK_LIMIT {
-        wrong.push(format!("peak memory {peak} bytes, limit {PEAK_LIMIT} bytes"));
-    }
-    assert!(wrong.is_empty(), "{wrong:#?}\n{outcomes:#?}");
+    reply
 }
