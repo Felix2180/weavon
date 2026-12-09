@@ -36,6 +36,8 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
+from paths import cargo_binary
+
 try:
     from pdfminer.high_level import extract_pages
     from pdfminer.layout import LTChar, LTComponent
@@ -200,9 +202,8 @@ def resolve_weavon(explicit: str | None) -> Path:
         if not p.is_file():
             raise FileNotFoundError(f"weavon binary not found: {p}")
         return p
-    repo_root = Path(__file__).resolve().parents[1]
-    for rel in ("target/release/weavon", "target/debug/weavon"):
-        cand = repo_root / rel
+    for profile in ("release", "debug"):
+        cand = cargo_binary("weavon", profile)
         if cand.is_file():
             return cand
     found = shutil.which("weavon")

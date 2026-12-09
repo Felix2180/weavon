@@ -1010,7 +1010,7 @@ class TestSingleSourceFacts(unittest.TestCase):
         after_same = {rel: (self.tmp_root / rel).read_bytes() for rel in check_facts._USER_HELP_PANDOC_FILES}
         self.assertEqual(before, after_same)
 
-        # Bump oracle.json 3.14 -> 3.15: without rewrite, all 9 help lines are reported stale.
+        # Bump oracle.json 3.14 -> 3.15: without rewrite, all 8 help lines are reported stale.
         oracle_path = self.tmp_root / "spec/inventory/oracle.json"
         orig_oracle = oracle_path.read_text(encoding="utf-8")
         try:
@@ -1022,19 +1022,18 @@ class TestSingleSourceFacts(unittest.TestCase):
             self.assertEqual(
                 stale_lines,
                 [
-                    ("crates/weavon-cli/cold_texts.txt", 86),
-                    ("crates/weavon-cli/cold_texts.txt", 98),
-                    ("crates/weavon-cli/cold_texts.txt", 107),
+                    ("crates/weavon-cli/cold_texts.txt", 93),
+                    ("crates/weavon-cli/cold_texts.txt", 105),
+                    ("crates/weavon-cli/cold_texts.txt", 114),
                     ("crates/weavon-data/data/cold/cli_info_native_help_start.txt", 1),
                     ("crates/weavon-data/data/cold/cli_info_native_help_start.txt", 13),
                     ("crates/weavon-data/data/cold/cli_info_native_options_help.txt", 2),
                     ("crates/weavon-data/data/cold/cli_lib_convert_help.txt", 14),
-                    ("crates/weavon-data/data/cold/cli_lib_native_server_help.txt", 21),
                     ("crates/weavon-data/data/cold/cli_usage_setup.txt", 5),
                 ],
             )
 
-            # With rewrite, all 9 lines update to 3.15 (preserving pandoc-3.13 alias) and pass check_repo.
+            # With rewrite, all 8 lines update to 3.15 and pass check_repo.
             check_facts.rewrite_repo(self.tmp_root)
             _, findings_after = check_facts.check_repo(self.tmp_root)
             stale_help_after = [f for f in findings_after if f.status == "stale" and f.path in help_set]
@@ -1043,10 +1042,6 @@ class TestSingleSourceFacts(unittest.TestCase):
                 line_text = (self.tmp_root / rel).read_text(encoding="utf-8").splitlines()[ln - 1]
                 self.assertIn("3.15", line_text, msg=f"{rel}:{ln} not updated")
                 self.assertNotIn("3.14", line_text, msg=f"{rel}:{ln} kept 3.14")
-            self.assertIn(
-                "(pandoc-3.13 alias)",
-                (self.tmp_root / "crates/weavon-cli/cold_texts.txt").read_text(encoding="utf-8"),
-            )
         finally:
             oracle_path.write_text(orig_oracle, encoding="utf-8")
             for rel, raw_b in before.items():
@@ -1148,7 +1143,11 @@ class TestSingleSourceFacts(unittest.TestCase):
         """Point 5: release gate fails on unrecorded result files, CI does not, and site_data reads the schema-v2 bench file."""
         release_yml = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         ci_yml = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        self.assertIn("build_site.py --check --require-recorded", release_yml)
+        gate = (ROOT / "scripts/gate.py").read_text(encoding="utf-8")
+        recorded = next(line for line in gate.splitlines() if 'Check("site-recorded"' in line)
+        self.assertIn('"--check", "--require-recorded"]', recorded)
+        self.assertIn('("release", "publish")', recorded)
+        self.assertIn("scripts/gate.py --profile release", release_yml)
         self.assertNotIn("--require-recorded", ci_yml)
 
         proc = self._run_cli("--check-facts", "--require-recorded", "--root", str(self.tmp_root))
@@ -1245,15 +1244,21 @@ class TestSingleSourceFacts(unittest.TestCase):
                 server.server_close()
 
     def test_ci_pages_and_gate_wire_site_and_facts_checks(self) -> None:
-        """PR 45 defect 4: PR CI, Pages trigger paths, and gate.sh cover generator inputs and outputs."""
-        gate = (ROOT / "scripts/gate.sh").read_text(encoding="utf-8")
-        self.assertIn("python3 -B tools/site/build_site.py --check", gate)
+        """PR 45 defect 4: PR CI, Pages trigger paths, and the gate cover generator inputs and outputs."""
+        gate = (ROOT / "scripts/gate.py").read_text(encoding="utf-8")
+        site_build = next(line for line in gate.splitlines() if 'Check("site-build"' in line)
+        self.assertIn('"tools/site/build_site.py", "--check"]', site_build)
+        self.assertIn('"ci"', site_build)
+        site_seo = next(line for line in gate.splitlines() if 'Check("site-seo"' in line)
+        self.assertIn('"tools/measure/test_site_seo.py"', site_seo)
+        self.assertIn('"ci"', site_seo)
+        tool_tests = next(line for line in gate.splitlines() if 'Check("tool-tests"' in line)
+        self.assertIn('"ci"', tool_tests)
+        self.assertIn('ctx.root / "tools/measure/test_facts.py"', gate)
 
         ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         self.assertIn("pull_request:", ci)
-        self.assertIn("python3 -B tools/site/build_site.py --check", ci)
-        self.assertIn("python3 -B -m unittest tools/measure/test_facts.py", ci)
-        self.assertIn("python3 -B -m unittest tools/measure/test_site_seo.py", ci)
+        self.assertIn("scripts/gate.py --profile ci", ci)
 
         pages = (ROOT / ".github/workflows/pages.yml").read_text(encoding="utf-8")
         for required_path in (
