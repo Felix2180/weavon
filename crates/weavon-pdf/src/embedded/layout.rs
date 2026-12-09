@@ -769,11 +769,6 @@ impl Seg {
         seg
     }
 
-    /// `true` for the page number that ends a table of contents entry.
-    pub(super) fn is_toc_page(&self) -> bool {
-        self.boxed.is_none() && self.text.bytes().all(|b| b.is_ascii_digit())
-    }
-
     pub(super) fn checkbox(kind: Checkbox, style: StyleId, ts: &Typeset) -> Self {
         let size = ts.style(style).font_size();
         Self::checkbox_with_width(kind, style, Checkbox::advance(size))
@@ -5488,13 +5483,13 @@ impl<'d> Layout<'d, '_> {
         lh: f64,
         align: Align,
     ) -> Result<()> {
-        let kind = pieces
+        let pages: Vec<(String, LeaderKind)> = pieces
             .iter()
-            .find_map(|piece| match piece {
-                Piece::TocPage(_, _, kind) => Some(*kind),
+            .filter_map(|piece| match piece {
+                Piece::TocPage(text, _, kind) => Some((text.clone(), *kind)),
                 _ => None,
             })
-            .unwrap_or(LeaderKind::Dots);
+            .collect();
         let base_dir = paragraph_base_direction(pieces, self.effective_dir());
         let mut cur_w = self.effective_width(x, w);
         let mut lines = self.wrap_prose_with_dir(pieces, x, cur_w, base, align, base_dir);
@@ -5514,7 +5509,7 @@ impl<'d> Layout<'d, '_> {
                     continue;
                 }
             }
-            let line = self.with_leader(cur_line.clone(), kind, cur_w, base);
+            let line = self.with_leader(cur_line.clone(), &pages, cur_w, base);
             let top = self.y - above;
             let baseline = self.draw_line(&line, x, cur_w, top, lh, base, align);
             if let Some(marker) = self.marker.take() {
@@ -5527,12 +5522,38 @@ impl<'d> Layout<'d, '_> {
         Ok(())
     }
 
-    /// Inserts a leader before the page number that ends `line`.
-    fn with_leader(&mut self, mut line: Line, kind: LeaderKind, width: f64, base: f64) -> Line {
-        let Some(page) = line.segs.last().filter(|seg| seg.is_toc_page()) else {
+    /// Inserts a leader before the page number that ends `line`. The number
+    /// can share a segment with the text before it in the same style, so the
+    /// last segment is split there.
+    fn with_leader(
+        &mut self,
+        mut line: Line,
+        pages: &[(String, LeaderKind)],
+        width: f64,
+        base: f64,
+    ) -> Line {
+        let Some(last) = line.segs.last().filter(|seg| seg.boxed.is_none()) else {
             return line;
         };
-        let (style, page_width) = (page.style, page.width);
+        let Some((page_text, kind)) = pages
+            .iter()
+            .find(|(page, _)| last.text.trim_end().ends_with(page.as_str()))
+        else {
+            return line;
+        };
+        let text = last.text.trim_end();
+        let prefix = text
+            .get(..text.len() - page_text.len())
+            .unwrap_or("")
+            .to_owned();
+        let (style, kind, page_text) = (last.style, *kind, page_text.clone());
+        let page = Seg::text(page_text, style, &mut self.ts);
+        line.segs.pop();
+        if !prefix.is_empty() {
+            line.segs.push(Seg::text(prefix, style, &mut self.ts));
+        }
+        let page_width = page.width;
+        line.segs.push(page);
         let index = line.segs.len() - 1;
         let before: f64 = line
             .segs
