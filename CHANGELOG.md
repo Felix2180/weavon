@@ -163,6 +163,13 @@ This file records each notable change to Weavon. The version numbers follow
   wider merged-column tables across span-safe horizontal bands without
   overflow or dropped cells.
 
+### PDF input
+
+- The PDF reader reads a `/Differences` glyph name that joins `uni` names
+  with underscores, such as `uni0066_uni0069`, as the text of each part
+  (`fi`), as the Adobe Glyph List specification describes. Before, such a
+  code gave the character of the base encoding or U+FFFD.
+
 ### Deprecated
 
 - `weavon build --clean` is deprecated because it deletes planned outputs in

@@ -682,6 +682,26 @@ fn reads_xref_streams_object_streams_to_unicode_and_differences() {
     }
 }
 
+#[test]
+fn a_differences_name_of_uni_components_gives_their_text() {
+    let content = b"BT /F1 12 Tf 72 700 Td (\\200x) Tj ET\n";
+    let pdf = classic_pdf(
+        &[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>".to_vec(),
+            stream("", content),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [128 /uni0066_uni0069] >> >>".to_vec(),
+        ],
+        "/Root 1 0 R",
+    );
+    let (doc, _) = read(&pdf);
+    assert_eq!(
+        doc.blocks,
+        vec![Block::Para(vec![Inline::Str("fix".into())])]
+    );
+}
+
 fn hex(bytes: &[u8]) -> String {
     let mut out: String = bytes.iter().map(|byte| format!("{byte:02X}")).collect();
     out.push('>');
