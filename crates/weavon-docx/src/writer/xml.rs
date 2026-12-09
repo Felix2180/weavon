@@ -130,10 +130,8 @@ impl Xml {
         self.content.ends_with(suffix)
     }
 
-    /// Returns `true` when the buffer, after its trailing bookmarks, is empty
-    /// or ends with a table. Word requires a paragraph at the end of a table
-    /// cell, so such cell content needs one.
-    pub(super) fn ends_without_paragraph(&self) -> bool {
+    /// Word requires a paragraph at the end of a table cell.
+    pub(super) fn needs_paragraph_at_cell_end(&self) -> bool {
         let mut rest = self.content.trim_end();
         while let Some(start) = rest.rfind("<w:bookmark")
             && rest[start..].ends_with(" />")

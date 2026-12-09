@@ -90,7 +90,6 @@ fn values(xml: &str, prefix: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// Returns the `w:style` element with the identifier `id`.
 fn style<'a>(styles: &'a str, id: &str) -> &'a str {
     let start = styles
         .find(&format!(r#"w:styleId="{id}""#))

@@ -50,10 +50,7 @@ impl Renderer<'_> {
                 depth + 1,
             )?;
         }
-        // Word cannot read a table with no row, so such a table keeps only
-        // its caption.
-        if cols > 0 && num_rows > 0 {
-            let tbl = self.table_grid_and_rows(table, num_rows, table_bidi, table_flow, depth)?;
+        if let Some(tbl) = self.table_element(table, num_rows, table_bidi, table_flow, depth)? {
             out.append(tbl);
         }
         if !above {
@@ -71,17 +68,20 @@ impl Renderer<'_> {
         Ok(())
     }
 
-    /// Writes the `w:tbl` element of a table with at least one column and
-    /// one row.
-    fn table_grid_and_rows(
+    fn table_element(
         &mut self,
         table: &Table,
         num_rows: usize,
         table_bidi: bool,
         table_flow: Flow<'_>,
         depth: usize,
-    ) -> Result<Xml> {
+    ) -> Result<Option<Xml>> {
         let cols = table.col_specs.len();
+        // Word cannot read a table with no row, so such a table keeps only
+        // its caption.
+        if cols == 0 || num_rows == 0 {
+            return Ok(None);
+        }
         let fixed = table
             .col_specs
             .iter()
@@ -204,7 +204,7 @@ impl Renderer<'_> {
             }
         }
         tbl.raw("</w:tbl>");
-        Ok(tbl)
+        Ok(Some(tbl))
     }
 
     fn charge_cells(&mut self, rows: usize, cols: usize) -> Result<()> {
@@ -426,7 +426,7 @@ impl Renderer<'_> {
         let mut content = self.budget.xml();
         self.first = true;
         self.blocks(&mut content, blocks, flow, depth)?;
-        if content.ends_without_paragraph() {
+        if content.needs_paragraph_at_cell_end() {
             content.raw("<w:p />");
         }
         out.append(content);
