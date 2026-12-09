@@ -322,7 +322,7 @@ fn into_raw(output: WasmOutput) -> *mut WasmResult {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::panic, clippy::unwrap_used, unsafe_code)]
+    #![allow(unsafe_code)]
 
     use super::*;
     use crate::api::{CODE_OK, CODE_UTF8};

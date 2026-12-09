@@ -1299,7 +1299,6 @@ mod preserve_tests {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod numeric_tests {
     use super::*;
 

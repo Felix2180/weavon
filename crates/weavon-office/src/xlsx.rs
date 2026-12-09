@@ -1524,7 +1524,6 @@ fn split_text<'a>(text: &'a str, mut emit: impl FnMut(TextPart<'a>)) {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
 
     use super::*;
     use crate::package::{R, RELS};

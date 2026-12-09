@@ -830,7 +830,6 @@ fn polygons_to_edges(polys: &[Vec<(f64, f64)>], xform: Transform) -> Vec<Edge> {
 }
 
 /// Converts a stroked path into filled offset polygons in local user space.
-#[allow(clippy::too_many_arguments)]
 fn stroke_to_polygons(
     segs: &[PathSeg],
     stroke: &Stroke,

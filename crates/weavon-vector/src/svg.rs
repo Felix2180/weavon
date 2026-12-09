@@ -376,7 +376,6 @@ fn find_svg_root(nodes: &[Node], node_id: usize) -> Option<usize> {
     None
 }
 
-#[allow(clippy::type_complexity)]
 type CachedClip = Option<(Arc<[(Vec<PathSeg>, FillRule)]>, Transform, bool)>;
 type ViewportCacheKey = (usize, u64, u64);
 

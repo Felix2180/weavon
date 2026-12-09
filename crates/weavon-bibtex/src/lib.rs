@@ -324,7 +324,6 @@ impl From<BoxError> for weavon_core::Error {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::panic)]
 
     use super::*;
 

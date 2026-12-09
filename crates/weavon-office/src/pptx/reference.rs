@@ -464,7 +464,6 @@ fn collects_prefixes_in_markup_compatibility_values() {
 }
 
 #[test]
-#[allow(clippy::unwrap_used)]
 fn reads_the_title_slot_and_supplies_missing_shape_properties() {
     let source = weavon_data::concat_slices(&[
         "<p:sldLayout xmlns=\"",
@@ -1554,7 +1553,6 @@ pub(super) fn append_main_children(
 }
 
 #[test]
-#[allow(clippy::unwrap_used)]
 fn register_master_uses_set_membership_for_many_occupied_ids() {
     let context = Context::pure();
     let mut reference = Reference::default_package(&context).unwrap();

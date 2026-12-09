@@ -457,7 +457,7 @@ pub unsafe extern "C" fn weavon_convert(
 /// `input` is null or points to `input_len` readable bytes. `from` and
 /// `base_url` are null or NUL-terminated strings. `to` is a NUL-terminated
 /// string. The data does not change during the call.
-#[allow(unsafe_code, clippy::too_many_arguments)]
+#[allow(unsafe_code)]
 // SAFETY: the symbol name is unique in this library, and the signature
 // matches `weavon_convert_with_options` in `weavon.h`.
 #[unsafe(no_mangle)]
@@ -489,7 +489,7 @@ pub unsafe extern "C" fn weavon_convert_with_options(
 /// `new_len` readable bytes. `old_from`, `new_from` and `author` are null
 /// or NUL-terminated strings. `to` is a NUL-terminated string. The data
 /// does not change during the call.
-#[allow(unsafe_code, clippy::too_many_arguments)]
+#[allow(unsafe_code)]
 // SAFETY: the symbol name is unique in this library, and the signature
 // matches `weavon_diff` in `weavon.h`.
 #[unsafe(no_mangle)]
@@ -1264,7 +1264,6 @@ fn lint(document: Document<'_>, format: DiagnosticFormat) -> Result<Vec<u8>, Fai
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::panic)]
 
     use super::*;
 
