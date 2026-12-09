@@ -135,10 +135,25 @@ impl BinaryWriter for DocxWriter {
         } else {
             HashMap::new()
         };
+        let lang = match options.variables.0.get("lang") {
+            Some(weavon_templates::Val::Simple(value)) => Some(value.render(None)),
+            Some(weavon_templates::Val::Bool(_)) => None,
+            _ => doc
+                .meta
+                .0
+                .get("lang")
+                .map(|value| stringify_meta(value).into_string()),
+        };
         let mut renderer = Renderer {
             options,
             context,
-            styles: styles::Styles::new(reference.styles.as_ref(), options, &budget, native)?,
+            styles: styles::Styles::new(
+                reference.styles.as_ref(),
+                options,
+                &budget,
+                native,
+                lang.as_deref(),
+            )?,
             numbering: numbering::Numbering::new(
                 reference.numbering.as_ref().filter(|_| replay.is_some()),
             ),

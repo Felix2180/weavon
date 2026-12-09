@@ -18,8 +18,11 @@
 - Define the `Bibliography` style in the default `styles.xml` (issue 102).
   Before, `--citeproc` output used the style but did not define it.
 - In compat mode without `--reference-doc`, define each style ID of the
-  Pandoc default, and write the title and the headings of levels 1 to 3 in
-  28, 20, 16 and 14 points, not bold, as Pandoc does (issue 102). The styles
-  are hand-written. Captions are italic.
+  Pandoc default with the values that Word shows for Pandoc output (issue
+  102). Body text is 12 point Aptos with 10 points of space after each
+  paragraph, the title is 28 point Aptos Display and centred, and headings
+  have the colours, sizes and spacing of Pandoc output. The `lang` field sets
+  the default language of the styles, as in Pandoc output. The styles are
+  hand-written.
 - In compat mode, give a block quote in a footnote the `FootnoteBlockText`
   style, as Pandoc does.
