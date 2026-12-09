@@ -137,6 +137,7 @@ enum BoxPayload {
         height: f64,
         alt: String,
         style: StyleId,
+        align: Option<super::css::VerticalAlign>,
     },
     Math(super::layout::MathPiece),
     Checkbox(Checkbox, StyleId),
@@ -804,6 +805,7 @@ fn build_items(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> Optio
                         height: h,
                         alt: image.alt.clone(),
                         style: image.style,
+                        align: image.align,
                     },
                 });
                 has_box = true;
@@ -1401,6 +1403,7 @@ fn build_items_cjk(pieces: &[Piece], config: BreakConfig, ts: &mut Typeset) -> O
                         height: h,
                         alt: image.alt.clone(),
                         style: image.style,
+                        align: image.align,
                     },
                 });
                 prev_side = Some(BoundarySide {
@@ -3171,6 +3174,7 @@ fn payload_to_seg(payload: &BoxPayload, width: f64, ts: &Typeset) -> Seg {
             height,
             alt,
             style,
+            align,
         } => Seg {
             text: String::new(),
             style: *style,
@@ -3183,6 +3187,7 @@ fn payload_to_seg(payload: &BoxPayload, width: f64, ts: &Typeset) -> Seg {
                 index: *index,
                 height: *height,
                 alt: alt.clone(),
+                align: *align,
             })),
             discretionary_hyphen: false,
             prefer_cjk_font: false,
@@ -3267,6 +3272,7 @@ fn push_justified_payload(out: &mut Vec<(Seg, bool)>, payload: &BoxPayload, widt
             height,
             alt,
             style,
+            align,
         } => {
             out.push((
                 Seg {
@@ -3281,6 +3287,7 @@ fn push_justified_payload(out: &mut Vec<(Seg, bool)>, payload: &BoxPayload, widt
                         index: *index,
                         height: *height,
                         alt: alt.clone(),
+                        align: *align,
                     })),
                     discretionary_hyphen: false,
                     prefer_cjk_font: false,
