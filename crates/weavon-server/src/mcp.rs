@@ -32,7 +32,7 @@ use weavon::{
 };
 use weavon_archive::media::{base64_decode, base64_encode};
 
-use crate::http::{Deadline, RequestReader};
+use crate::http::{Deadline, ReadError, RequestReader};
 use crate::rpc::{self, Call, FrameReader, Framing, INVALID_PARAMS, METHOD_NOT_FOUND, quote as q};
 use crate::sse::{self, ServeHandle};
 
@@ -65,6 +65,56 @@ pub struct McpConfig {
     /// The largest input file in bytes. [`Limits::local_server`] sets the
     /// other limits of a call from this value.
     pub max_input: u64,
+}
+
+const MIB: u64 = 1 << 20;
+/// The frame bytes of one input byte in the worst case. `\u001f` is the
+/// longest JSON escape.
+const FRAME_BYTES_PER_INPUT_BYTE: u64 = 6;
+/// The frame bytes for the other members of a tool call.
+const FRAME_ROOM: u64 = MIB;
+
+/// The largest value of `weavon mcp --max-input`, in mebibytes. With a
+/// larger value, the frame limit does not fit in a memory size.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "a usize has 64 bits or less, so it fits in a u64"
+)]
+pub const MAX_INPUT_MIB: u64 = (usize::MAX as u64 - FRAME_ROOM) / FRAME_BYTES_PER_INPUT_BYTE / MIB;
+
+impl McpConfig {
+    /// Returns the largest message, in bytes. It holds one inline document
+    /// of [`McpConfig::max_input`] bytes in which each byte has the longest
+    /// JSON escape, and 1 MiB for the other members.
+    pub fn max_frame(&self) -> usize {
+        let bytes = self
+            .max_input
+            .saturating_mul(FRAME_BYTES_PER_INPUT_BYTE)
+            .saturating_add(FRAME_ROOM);
+        usize::try_from(bytes).unwrap_or(usize::MAX)
+    }
+}
+
+/// Returns the refusal of a `what` that is larger than `limit` bytes, for a
+/// server with the input limit `max_input`.
+fn too_large(what: &str, limit: u64, max_input: u64) -> String {
+    if max_input.is_multiple_of(MIB) {
+        format!(
+            "the {what} is larger than {limit} bytes, the limit that --max-input {} sets",
+            max_input / MIB
+        )
+    } else {
+        format!("the {what} is larger than {limit} bytes")
+    }
+}
+
+/// Returns the refusal of an inline document larger than the input limit.
+fn check_document(document: &[u8], cx: &Context) -> Result<(), String> {
+    let max_input = cx.limits.max_input_size;
+    if u64::try_from(document.len()).unwrap_or(u64::MAX) > max_input {
+        return Err(too_large("document", max_input, max_input));
+    }
+    Ok(())
 }
 
 impl Default for McpConfig {
@@ -264,12 +314,13 @@ impl McpServer {
             .str("from")
             .and_then(|from| formats::reader_with_mode(from, CompatMode::Native))
             .is_some_and(|reader| matches!(reader, Reader::Binary(_)));
-        if binary {
-            return base64_decode(input)
-                .map(|bytes| (bytes, None))
-                .ok_or_else(|| "`input` of a binary format must be Base64".to_owned());
-        }
-        Ok((input.as_bytes().to_vec(), None))
+        let bytes = if binary {
+            base64_decode(input).ok_or("`input` of a binary format must be Base64")?
+        } else {
+            input.as_bytes().to_vec()
+        };
+        check_document(&bytes, cx)?;
+        Ok((bytes, None))
     }
 
     /// Reads a file in the root through the policy host.
@@ -279,11 +330,17 @@ impl McpServer {
             .as_deref()
             .ok_or("file paths are off in sandbox mode; give `input`")?;
         let full = Path::new(root).join(path).to_string_lossy().into_owned();
-        let max_input = usize::try_from(cx.limits.max_input_size).unwrap_or(usize::MAX);
+        let limit = cx.limits.max_input_size;
+        let max_input = usize::try_from(limit).unwrap_or(usize::MAX);
         let bytes = cx
             .host()
             .read_file_limited(&full, max_input)
-            .map_err(|error| format!("{path}: {error}"))?;
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::FileTooLarge => {
+                    format!("{path}: {}", too_large("document", limit, limit))
+                }
+                _ => format!("{path}: {error}"),
+            })?;
         Ok((bytes, full))
     }
 
@@ -580,6 +637,7 @@ fn diff(a: Args<'_>, cx: &mut Context) -> Result<Out, String> {
     let from = a.str("from").unwrap_or("markdown");
     let read = |key: &str, cx: &mut Context| -> Result<Pandoc, String> {
         let source = a.need(key)?;
+        check_document(source.as_bytes(), cx)?;
         Ok(
             read_bytes(source.as_bytes(), "", Some(from), false, false, cx)
                 .map_err(text)?
@@ -610,7 +668,9 @@ fn fmt(a: Args<'_>, cx: &mut Context) -> Result<Out, String> {
         },
         verify_ast: true,
     };
-    let result = format_markdown(a.need("input")?, &options, cx).map_err(text)?;
+    let input = a.need("input")?;
+    check_document(input.as_bytes(), cx)?;
+    let result = format_markdown(input, &options, cx).map_err(text)?;
     Ok(Out::Text(result.formatted))
 }
 
@@ -807,19 +867,30 @@ fn tools_list() -> String {
 ///
 /// # Errors
 ///
-/// A read or write error of the streams, or a frame over the size limit.
+/// A read or write error of the streams, or a bad header block. A frame
+/// over [`McpConfig::max_frame`] gets an error reply, and the stream goes on.
 pub fn serve_stream(
     server: &McpServer,
     input: &mut dyn BufRead,
     out: &mut dyn Write,
 ) -> io::Result<()> {
-    let mut reader = FrameReader::new(input, None);
-    while let Some(frame) = reader.read_frame()? {
-        if let Some(reply) = server.handle(&frame) {
+    let config = server.config();
+    let mut reader = FrameReader::new(input, None).with_max_frame(config.max_frame());
+    loop {
+        let reply = match reader.read_frame() {
+            Ok(Some(frame)) => server.handle(&frame),
+            Ok(None) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::FileTooLarge => {
+                let limit = u64::try_from(config.max_frame()).unwrap_or(u64::MAX);
+                let message = too_large("message", limit, config.max_input);
+                Some(rpc::error("null", rpc::INVALID_REQUEST, &message))
+            }
+            Err(error) => return Err(error),
+        };
+        if let Some(reply) = reply {
             rpc::write_frame(out, reader.framing().unwrap_or(Framing::Lines), &reply)?;
         }
     }
-    Ok(())
 }
 
 /// Serves MCP on standard input and standard output. Messages for people
@@ -921,8 +992,15 @@ fn serve_http(state: &HttpState, stream: &TcpStream) {
     let session = request.header("mcp-session-id");
     match request.method.as_str() {
         "POST" => {
-            let Ok(body) = reader.body(&request, rpc::MAX_FRAME_BYTES) else {
-                return reply(413, &[], b"");
+            let config = state.server.config();
+            let body = match reader.body(&request, config.max_frame()) {
+                Ok(body) => body,
+                Err(ReadError::BodyLimit) => {
+                    let limit = u64::try_from(config.max_frame()).unwrap_or(u64::MAX);
+                    let message = too_large("message", limit, config.max_input);
+                    return reply(413, &[], message.as_bytes());
+                }
+                Err(_) => return reply(413, &[], b""),
             };
             // An `initialize` request is one message, never a batch.
             let init = rpc::parse(&body).is_ok_and(|tape| {
