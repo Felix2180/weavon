@@ -86,6 +86,10 @@ fn needs_newline_to_end_a_block(line: &str) -> bool {
     line.trim_start() == "#" || rule(line) || drawer(line).is_some()
 }
 
+pub(super) fn comment_with_text(line: &str) -> bool {
+    comment(line) && line.trim() != "#"
+}
+
 pub(super) fn comment(line: &str) -> bool {
     line.trim_start()
         .strip_prefix('#')
@@ -535,8 +539,8 @@ impl Parser<'_> {
             }
             // A comment line and a fixed-width line need a newline, so the
             // last line of an included file without one is text.
-            if self.is_include_end(line)
-                && ((comment(line) && line.trim() != "#") || fixed(line).is_some())
+            if self.is_unterminated_last_line(line)
+                && (comment_with_text(line) || fixed(line).is_some())
             {
                 output.push(Block::Plain(self.inlines(line.trim(), depth + 1)?));
                 index += 1;
@@ -773,7 +777,7 @@ impl Parser<'_> {
                 let mut text = String::new();
                 while let Some(value) = lines
                     .get(index)
-                    .filter(|line| !self.is_include_end(line))
+                    .filter(|line| !self.is_unterminated_last_line(line))
                     .and_then(|line| fixed(line))
                 {
                     text.push_str(value);
@@ -902,11 +906,10 @@ impl Parser<'_> {
     }
 
     fn is_unterminated_include_end(&self, line: &str) -> bool {
-        needs_newline_to_end_a_block(line) && self.is_include_end(line)
+        needs_newline_to_end_a_block(line) && self.is_unterminated_last_line(line)
     }
 
-    /// Tells whether `line` is the last line of an included file without a final newline.
-    fn is_include_end(&self, line: &str) -> bool {
+    fn is_unterminated_last_line(&self, line: &str) -> bool {
         self.unterminated_end_address == Some(line.as_ptr() as usize + line.len())
     }
 

@@ -467,8 +467,6 @@ pub(super) fn is_list_block(block: &Block) -> bool {
     )
 }
 
-/// Reads a counter cookie `[@N]`, where N is digits or one ASCII letter.
-/// Digits wrap at 64 bits as in Pandoc, and a letter counts from 1 in either case.
 fn counter_cookie(text: &str) -> Option<(i64, &str)> {
     let (value, rest) = text.strip_prefix("[@")?.split_once(']')?;
     let number = match value.as_bytes() {

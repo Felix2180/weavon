@@ -7,7 +7,8 @@ use weavon_ast::{Attr, Block, Format, Inline, MetaValue, Text};
 use weavon_core::{Extension, LogMessage, SourcePos};
 
 use super::blocks::{
-    Boundaries, block_mark, comment, fixed, heading, heading_tags, note_definition,
+    Boundaries, block_mark, comment, comment_with_text, fixed, heading, heading_tags,
+    note_definition,
 };
 use super::lists::{is_list_block, marker};
 use super::{Footnote, Parser};
@@ -687,7 +688,7 @@ impl Parser<'_> {
                 && ((needs_newline(last)
                     && !Boundaries::new(&lines).closes_opaque_block(head.len()))
                     // The read of a file of comment lines fails in the same way.
-                    || (last.trim() != "#" && lines.iter().all(|line| comment(line))))
+                    || (comment_with_text(last) && lines.iter().all(|line| comment(line))))
             {
                 return Ok(raw());
             }
@@ -757,7 +758,7 @@ impl Parser<'_> {
             }
         {
             let item = marker(last, fancy).is_some();
-            if (item || last.starts_with([' ', '\t'])) && !keyword_reads_to_end(last) {
+            if (item || last.starts_with([' ', '\t'])) && !keyword_reads_to_end_of_input(last) {
                 let mut blocks = self.source_blocks(head, depth, select, false, None, false)?;
                 if item || blocks.last().is_some_and(is_list_block) {
                     let text = self.inlines(last.trim(), depth + 1)?;
@@ -773,12 +774,11 @@ impl Parser<'_> {
 /// Pandoc reads a keyword line or a headline up to its newline. At the end of
 /// a file without a final newline the read fails, and so does the include.
 fn needs_newline(line: &str) -> bool {
-    heading(line).is_some() || (line.trim_start().starts_with("#+") && !keyword_reads_to_end(line))
+    heading(line).is_some()
+        || (line.trim_start().starts_with("#+") && !keyword_reads_to_end_of_input(line))
 }
 
-/// The keyword `options`, and `macro` and `link` with a value, read to the end
-/// of the input instead of to the newline.
-fn keyword_reads_to_end(line: &str) -> bool {
+fn keyword_reads_to_end_of_input(line: &str) -> bool {
     let Some((name, value)) = line
         .trim_start()
         .strip_prefix("#+")

@@ -8,16 +8,18 @@ Each case runs `-f org -t native`, and the first 20 cases of each set also run
 standard error. A case with files runs `#+include:` lines in a new folder
 that holds those files.
 
-The oracle is `$WEAVON_ORACLE_PANDOC`, with `GHCRTS=-M3g`. An oracle run that
-fails with exit code 251 (heap exhausted) is inconclusive, not a match.
+The oracle is `$WEAVON_ORACLE_PANDOC`, with `GHCRTS=-M3g`. A run that takes
+more than 30 seconds, and an oracle run that fails with exit code 251 (heap
+exhausted), is inconclusive, not a match.
 
-`--self-check` changes one byte of each Weavon output and requires a
+`--self-check` adds one byte to each Weavon output and requires a
 difference for each case, to prove that the comparison sees a change.
 
 `--toml` prints the cases as a conformance case file instead (read units
 only). The list set gives the cases that `CONFORMANCE` selects.
 
 Exit code: 0 when each case is equal, 1 when a case differs or is inconclusive.
+With `--self-check`, 0 when each run differs. With `--toml`, 0.
 """
 
 import argparse
