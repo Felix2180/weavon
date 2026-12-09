@@ -203,6 +203,46 @@ fn an_unused_external_entity_declaration_still_converts() {
     }
 }
 
+#[test]
+fn the_first_declaration_of_an_entity_binds_it_in_native_mode() {
+    let work = Work::new("first-binds");
+    let external = r#"<!ENTITY xxe SYSTEM "file:///etc/hosts">"#;
+    let internal = r#"<!ENTITY xxe "SAFE">"#;
+    let external_first = work.write(
+        "external-first.docx",
+        &docx(&document(
+            &format!("<!DOCTYPE w:document [{external}{internal}]>"),
+            "&xxe;",
+        )),
+    );
+    let internal_first = work.write(
+        "internal-first.docx",
+        &docx(&document(
+            &format!("<!DOCTYPE w:document [{internal}{external}]>"),
+            "&xxe;",
+        )),
+    );
+    let converted = format!("{SENTENCE}\n\nSAFE\n");
+
+    let native = weavon(&work.0, &[&external_first, "-t", "plain"]);
+    assert_native_refusal(
+        &native,
+        &["DOCX", "external entity &xxe;", "file:///etc/hosts"],
+    );
+    let native = weavon(&work.0, &[&internal_first, "-t", "plain"]);
+    assert_eq!((native.code, native.stdout.as_str()), (0, converted.as_str()));
+
+    for input in [&external_first, &internal_first] {
+        let compat = weavon(&work.0, &["--compat=pandoc-3.14", input, "-t", "plain"]);
+        assert_eq!(
+            (compat.code, compat.stdout.as_str()),
+            (0, converted.as_str()),
+            "{input}: {}",
+            compat.stderr
+        );
+    }
+}
+
 fn cut_off(bytes: &[u8]) -> Vec<u8> {
     bytes[..bytes.len() - 64].to_vec()
 }
