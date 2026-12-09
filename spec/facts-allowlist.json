@@ -6314,7 +6314,7 @@
     },
     {
       "path": "docs/CONTRIBUTING.md",
-      "text": "- `scripts/gate.sh --profile quick` runs the fast checks before a commit: formatting, the workflow audit, the metadata checks, the wall-clock test scan, and Clippy on the crates that changed since `origin/main`. With one changed crate it took 6 minutes 46 seconds on an 8-core laptop at a load average of 25; Clippy took 6 minutes 20 seconds of that time.",
+      "text": "- `scripts/gate.sh --profile quick` runs the fast checks before a commit: formatting, the workflow audit, the metadata checks, the single-source facts check, the wall-clock test scan, and Clippy on the crates that changed since `origin/main`. With one changed crate it took 6 minutes 46 seconds on an 8-core laptop at a load average of 25; Clippy took 6 minutes 20 seconds of that time.",
       "class": "not-a-fact",
       "reason": "code comment, test fixture, or tool constant (6 minutes)"
     },
