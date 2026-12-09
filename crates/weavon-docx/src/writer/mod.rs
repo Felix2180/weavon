@@ -26,6 +26,8 @@ pub(crate) fn parse_err_fmt(args: std::fmt::Arguments<'_>) -> weavon_core::Error
 #[cfg(test)]
 mod default_styles_tests;
 #[cfg(test)]
+mod list_item_tests;
+#[cfg(test)]
 mod table_structure_tests;
 #[cfg(test)]
 mod tests;
