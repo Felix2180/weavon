@@ -1,8 +1,6 @@
 name: Timing
 
-# The real time limits inside `if std::env::var_os("WEAVON_TIMING").is_some()`.
-# tools/timing_tests.py runs each guarded test one at a time and runs a failed
-# test 2 more times. The job is not a required check (LIM-294).
+# Not a required check (LIM-294).
 on:
   push:
     branches: [main]

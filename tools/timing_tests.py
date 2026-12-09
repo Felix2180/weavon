@@ -10,8 +10,6 @@ and runs a failed test again up to `--attempts` times in total.
 A test fails the check when it fails each attempt. A guarded test that no
 run executes (no match, or only `ignored`) also fails the check, because a
 time limit that no run executes is a dead check.
-
-Usage: timing_tests.py [--root DIR] [--attempts N] [--list] [--package NAME]
 """
 
 from __future__ import annotations
@@ -46,7 +44,6 @@ def package_name(crate_dir: Path) -> str:
 
 
 def guarded_tests(root: Path) -> dict[str, Package]:
-    """The tests that reach a WEAVON_TIMING block, by package."""
     guards: list[wallclock_tests.GuardedAssert] = []
     wallclock_tests.scan(root, guards)
     guarded_by_file: dict[str, set[str]] = {}
@@ -73,7 +70,6 @@ def guarded_tests(root: Path) -> dict[str, Package]:
 
 
 def run_tests(root: Path, package: str, filters: list[str], exact: bool = False) -> dict[str, str]:
-    """Runs the filtered tests of one package with WEAVON_TIMING=1; returns verdict by test path."""
     argv = ["cargo", "test", "--locked", "-p", package, "--", "--test-threads=1"]
     if exact:
         argv.append("--exact")
@@ -86,25 +82,29 @@ def run_tests(root: Path, package: str, filters: list[str], exact: bool = False)
     return verdicts
 
 
-def check_package(root: Path, package: Package, attempts: int) -> tuple[list[str], list[str], int]:
-    """Returns (problems, tests that passed only on a later attempt, tests run)."""
+@dataclass
+class Outcome:
+    problems: list[str] = field(default_factory=list)
+    passed_on_retry: list[str] = field(default_factory=list)
+    run: int = 0
+
+
+def check_package(root: Path, package: Package, attempts: int) -> Outcome:
     filters = sorted(package.tests)
     verdicts = run_tests(root, package.name, filters)
-    problems: list[str] = []
+    outcome = Outcome(run=sum(1 for v in verdicts.values() if v != "ignored"))
     for name in filters:
         ran = [p for p, v in verdicts.items() if p.rsplit("::", 1)[-1] == name and v != "ignored"]
         if not ran:
-            problems.append(f"{package.name}: {name}: no run executes this guarded test (dead timing check)")
-    retried: list[str] = []
+            outcome.problems.append(f"{package.name}: {name}: no run executes this guarded test (dead timing check)")
     for path in sorted(p for p, v in verdicts.items() if v == "FAILED"):
         for _ in range(attempts - 1):
             if run_tests(root, package.name, [path], exact=True).get(path) == "ok":
-                retried.append(f"{package.name}: {path}")
+                outcome.passed_on_retry.append(f"{package.name}: {path}")
                 break
         else:
-            problems.append(f"{package.name}: {path}: failed {attempts} of {attempts} attempts")
-    run = sum(1 for v in verdicts.values() if v != "ignored")
-    return problems, retried, run
+            outcome.problems.append(f"{package.name}: {path}: failed {attempts} of {attempts} attempts")
+    return outcome
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -122,14 +122,13 @@ def main(argv: list[str] | None = None) -> int:
             for name in sorted(package.tests):
                 print(f"{package.name}\t{name}")
         return 0
-    problems: list[str] = []
-    retried: list[str] = []
-    run = 0
+    total = Outcome()
     for package in packages.values():
-        p, r, n = check_package(args.root, package, args.attempts)
-        problems += p
-        retried += r
-        run += n
+        outcome = check_package(args.root, package, args.attempts)
+        total.problems += outcome.problems
+        total.passed_on_retry += outcome.passed_on_retry
+        total.run += outcome.run
+    problems, retried, run = total.problems, total.passed_on_retry, total.run
     for item in retried:
         print(f"RETRIED {item}: passed after a failed attempt")
     for item in problems:
